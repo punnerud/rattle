@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What each family of forms proves of its instructions.
+
+from Arm64.Decode use Instr, decode
+from Arm64.Execute use access_of, execute, is_predictable
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Lemmas.Stepping use LeavesFlags, PassesFlags
+from Rattle.arm64_performs.specs.Shown use AreLow, Host, Shows, permissions
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, first_step, word_at
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Inst
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Processor use IsWellFormed
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLists.Cases use both_true
+from native.List use length
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- Where the instruction's words lie.
+pub record Site (host : Host) (image : Image) (here next : ℕ) (sets : Bool) (it : Inst) (code : List ℕ) : Type 0 where
+  pub has_words : HasWords image here code
+  pub is_aligned : here % 4 ≡ 0
+  pub ends_at : next ≡ here + 4 * length code
+  pub is_low : next < 2 ^ 47
+  pub passes_flags : PassesFlags host sets it here next
+  pub leaves_flags : LeavesFlags host it here
+
+-- Its words do what it does.
+abbrev pub Does : Host → Image → (here next : ℕ) → Inst → Type 0
+Does host image here next it =
+    (readable writable : ℕ → Bool)
+    → AreLow (plain readable writable)
+    → (core : Core) (cpu : Cpu Registers) (after : State)
+    → IsWellFormed core
+    → Shows host core here cpu
+    → exec it next (record core { perm = permissions image (plain readable writable) }) ≡ some after
+    → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+
+-- If the instruction has these words, they do what it does.
+pub record Sound (sets : Bool) (it : Inst) (own : Option (List ℕ)) : Type 0 where
+  pub does : (host : Host) (image : Image) (here next : ℕ) (code : List ℕ)
+      → own ≡ some code
+      → Site host image here next sets it code
+      → Does host image here next it
+  pub fits : (code : List ℕ) → own ≡ some code → AreWords code
+
+pub refused : {sets : Bool} {it : Inst} → Sound sets it none
+refused = record {
+  does = λ _ _ _ _ code never _. absurd (none-ne-some code never);
+  fits = λ code never. absurd (none-ne-some code never);
+}
+
+pub are_ours : (d n : ℕ) → (is_ours d && is_ours n) ≡ true → (d < 16) × (n < 16)
+are_ours d n both =
+    let (first, second) = both_true (is_ours d) (is_ours n) both in (lt_of_ltb d 16 first, lt_of_ltb n 16 second)
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {now : Cpu Registers} {pc word : ℕ} (i : Instr) where
+  -- A word that touches no memory.
+  pub goes : {Then : Cpu Registers → Type 0}
+      → HasWord image pc word
+      → decode word ≡ some i
+      → is_predictable i ≡ true
+      → access_of i now.registers ≡ none
+      → now.registers.pc ≡ pc
+      → pc % 4 ≡ 0
+      → Runs arm64_chip image (plain readable writable) Then (cpu_of (execute i (machine_of now)))
+      → Goes image (plain readable writable) Then now
+  goes has means can_predict touches_none is_there is_aligned rest =
+      first_step (word_at is_there has) (ap (λ (n : ℕ). n % 4) is_there ∙ is_aligned) means can_predict
+        (rw touches_none tt) rest

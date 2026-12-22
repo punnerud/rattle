@@ -12,11 +12,22 @@ output is proved by one of the two. `try_encode`'s contract says when it refuses
 | --- | --- |
 | `specs/Shown.antt` | How an ARM64 processor shows the state that `exec` works on, and what it may access |
 | `specs/Words.antt` | `words`: an instruction's words, or none |
-| `lemmas/` | `words_do`: whatever has words, they do it |
+| `lemmas/Encodes.antt` | `words_are_sound`: whatever has words, they do it |
 | `src/lib.rt` | `try_encode`, which writes exactly those words |
+| `lemmas/Stepping.antt`, `lemmas/Sites.antt` | What every family uses |
 | `../over/.../emission/bytes` | From loaded bytes to `Behaves`, in place of x86-64's |
 
 With those, `assembled_is_emitted` holds here from the same source as on x86-64.
+
+## Families
+
+A family of forms has a file in each of `specs/Forms`, `lemmas` and `src`, so that two people can each add one. `Integers`
+is an example with flags, and `Moves` one without. To add one:
+
+1. `specs/Forms/X.antt` gives the words, or `none`, for all arguments of its constructors.
+2. `lemmas/X.antt` proves that they are `Sound`: they do what `exec` says, wherever they lie, and each fits in 32 bits.
+3. `src/x.rt` returns the same words, up to four.
+4. Each constructor gets one line in each of `Words.antt`, `Encodes.antt` and `lib.rt`, and one in `origin` if it changes flags.
 
 ## What has words
 
@@ -53,7 +64,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong
 
-This proves everything that these theorems need, with no axiom, and sees 11 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and sees 12 wrong variants refused and a changed comment
 accepted. `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15 and
 the flags with C's answers.
 

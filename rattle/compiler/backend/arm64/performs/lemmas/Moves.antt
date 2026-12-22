@@ -1,54 +1,34 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- Moves, constants and the return.
+-- Moves between registers, and constants.
 
-from Arm64.Decode use Instr, bits64, br, decode, decode_more, ldr, logic, movk, movz, orr, post, richer
-from Arm64.Execute use access_of, execute, wrap
-use Arm64.Execute
-use Arm64.Richer as Richer
-from Arm64.State use Registers, reg
-from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_performs.specs.Lemmas.Integers use Does, Site, goes
-from Rattle.arm64_performs.specs.Lemmas.Stepping use
-    PassesFlags, Stands, aside, put, reads, sets as sets_register, shows, stands
-from Rattle.arm64_performs.specs.Shown use
-    Host, Shows, is_code, permission_for, permissions, reads_allowed, shown_flag
-from Rattle.arm64_theory.specs.Chip use arm64_chip, cpu_of, machine_of
-from Rattle.arm64_theory.specs.Lemmas.Decoding use is_movk, is_movz, is_orr, is_pop
-from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, ends, first_step, on, then, word_at
-from Rattle.assembler.specs.Encoding use constant_words, pop_word, three_registers
-from Rattle.assembler.specs.Follows use AllPass, Allows, arrives
+from Arm64.Decode use logic, movk, movz, orr
+from Arm64.State use reg
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Moves use const_words, move_words
+from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, are_ours, goes, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use reads, sets as sets_register, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_movk, is_movz, is_orr
+from Rattle.arm64_theory.specs.Lemmas.Steps use and_word, ends, no_words, on, then
+from Rattle.assembler.specs.Encoding use constant_words, three_registers
+from Rattle.assembler.specs.Follows use arrives
 from Rattle.machine.types use Reg, Size
-from Rattle.x64.specs.Exec use exec, meaning, pop
-from Rattle.x64.specs.Flags use Is, flag
-from Rattle.x64.specs.State use Core, State, rsp
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.State use State
 from Rattle.x64.types use Coding, Inst, Op-Type as Op, Rm
-from RattleFunction.Processor use Cpu, Image, plain, reads as reads_range
-from RattleLanguage.Bytes use range
+from RattleFunction.Processor use Image
 from RattleLemmas.Instructions use perform
-from RattleLemmas.Memory use allowed, can_read, load_bytes, update
-from RattleLemmas.Processor use IsWellFormed, at, set_gpr
-from RattleLemmas.Proofs.Memory use allowed_at, load_bytes-lt
-from RattleLemmas.Proofs.Tests use true_of_Passes
-from RattleLists.Cases use by_test, same_some
+from RattleLemmas.Memory use update
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLists.Cases use both_true, guarded, same_some
 from native.Bits use zero-bit_or
 from native.Bool use ltb
 from package.X86.State.Control use Flag
-from std.Bool use Bool, false, true, ◌||◌
+from std.Bool use Bool, false, true, ◌&&◌
 from std.List use [], ◌∷◌
-from std.Option use some
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-
-pub loads_alike : (bytes memory : ℕ → ℕ)
-    → ((address : ℕ) → bytes address ≡ memory address)
-    → ((address : ℕ) → memory address < 256)
-    → (count address : ℕ) → Arm64.Execute.load count address bytes ≡ load_bytes memory count address
-unfolding Arm64.Execute.load load_bytes
-loads_alike bytes memory same small zero address = refl
-loads_alike bytes memory same small (suc count) address =
-    let next : address + 1 ≡ suc address = omega in
-    rw (next, same address)
-      (omega only (small address, loads_alike bytes memory same small count (suc address)))
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
 
 mod _ (host : Host) (image : Image) (here next : ℕ) where
   abbrev pub move_word : (d n : Reg) → Inst
@@ -115,71 +95,30 @@ mod _ (host : Host) (image : Image) (here next : ℕ) where
       passes true f is_read = site.passes_flags f is_read
       passes false f is_read = site.passes_flags f is_read
 
-  -- ## The return
+pub moves_are_sound : (sets : Bool) (s : Size) (d : Reg) (src : Rm)
+    → Sound sets (Inst.Op Coding.Plain (Op.Mov s d src)) (move_words s d src)
+moves_are_sound sets Size.S64 d (Rm.Reg n) = record {
+  does = λ host image here next code same site.
+      let (fits, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+      does_move host image here next sets d n (are_ours d.n n.n fits) (rw (same_some is) site);
+  fits = λ code same.
+      let (fits, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+      rw (← same_some is) (and_word (omega only (are_ours d.n n.n fits)) no_words);
+}
+moves_are_sound _ _ _ _ = refused
 
-  pops : (core : Core) (after : State)
-      → exec Inst.Ret next core ≡ some after
-      → let target = load_bytes core.mem 8 (core.gpr rsp) in
-        (allowed can_read core.perm 8 (core.gpr rsp) ≡ true)
-        × (after ≡ at target (set_gpr core rsp ((core.gpr rsp + 8) % 2 ^ 64)))
-  unfolding exec
-  pops core after =
-      by_test (allowed can_read core.perm 8 (core.gpr rsp))
-        (λ may. rw may (by_test (ltb (load_bytes core.mem 8 (core.gpr rsp)) (2 ^ 47))
-          (λ low. rw low λ ran. (refl, sym (same_some ran)))
-          λ high. rw high λ never. absurd (cc only never)))
-        λ may_not. rw may_not λ never. absurd (cc only never)
-
-  is_return : decode 0xD65F0200 ≡ some (richer (Richer.return 16))
-  unfolding decode decode_more Richer.decode_richer
-  is_return = refl
-
-  pub does_return : (sets : Bool)
-      → ((f : Flag) → host.is_read next f ≡ false)
-      → HasWords image here [ pop_word, 0xD65F0200 ]
-      → (here % 4 ≡ 0) × (here + 8 < 2 ^ 47)
-      → ((address : ℕ) (f : Flag) → host.is_read address f ≡ true → host.is_read here f ≡ true)
-      → Does host image here next Inst.Ret
-  unfolding update Arm64.Execute.load
-  does_return sets _ (then first (then second ends)) sizes passes readable writable low core cpu after well shown ran =
-      let (may, is_after) = pops _ _ ran in
-      first_step (word_at shown.rip first) (omega only (shown.rip, sizes)) is_pop refl (allows may) (on (
-        goes (richer (Richer.return 16)) second is_return refl refl (omega only (shown.rip, sizes)) (omega only sizes.0)
-          (arrives (
-            subst (λ (last : State). Shows host last.core last.pc _) (sym is_after)
-              (shows is_target (λ f is_read. shown.flags f (passes _ f is_read))
-                (record {
-                  gpr = λ n small. grind_qf only (shown.gpr n small, small, shown.gpr 4 omega);
-                  vec = shown.vec;
-                  same_bytes = shown.bytes;
-                }))))))
-    where
-      place : ℕ
-      place = core.gpr rsp
-
-      stack : cpu.registers.x 4 % 2 ^ 64 ≡ place
-      stack = shown.gpr 4 omega
-
-      readable_at : (k : ℕ) → k < 8 → allowed can_read (permissions image (plain readable writable)) 8 place ≡ true
-          → readable (place + k) ≡ true
-      readable_at k small may =
-          reads_allowed (writable (place + k)) (is_code image (place + k)) (readable (place + k))
-            (true_of_Passes _ (allowed_at can_read (permissions image (plain readable writable)) 8 place (rw may tt) k small))
-
-      allows : allowed can_read (permissions image (plain readable writable)) 8 place ≡ true
-          → Allows (plain readable writable) (some (reads_range (range (cpu.registers.x 4 % 2 ^ 64) 8)))
-      allows may = rw stack (record {
-        each = λ address above below.
-            subst (λ at. readable at ≡ true) (omega only above)
-              (readable_at (address - place) (omega only (above, below)) may);
-        is_low = omega only (low (place + 0) (rw (readable_at 0 omega may) refl));
-      })
-
-      loaded : ℕ
-      loaded = Arm64.Execute.load 8 (cpu.registers.x 4 % 2 ^ 64) cpu.bytes
-
-      is_target : reg (record cpu.registers { x = put 16 loaded cpu.registers.x }) 16 ≡ load_bytes core.mem 8 place
-      is_target =
-          let same : loaded ≡ load_bytes core.mem 8 place =
-            rw stack (loads_alike cpu.bytes core.mem shown.bytes well.2 8 place) in
-          omega only (same, load_bytes-lt core.mem well.2 8 place)
+pub constants_are_sound : (sets : Bool) (d : Reg) (value : ℕ)
+    → Sound sets (Inst.Op Coding.Plain (Op.Const d value)) (const_words d value)
+constants_are_sound sets d value = record {
+  does = λ host image here next code same site.
+      let (fits, is) = guarded (is_ours d.n && ltb value (2 ^ 64)) _ code same in
+      let (first, second) = both_true (is_ours d.n) (ltb value (2 ^ 64)) fits in
+      does_constant host image here next sets d value (lt_of_ltb d.n 16 first) (lt_of_ltb value (2 ^ 64) second)
+        (rw (same_some is) site);
+  fits = λ code same.
+      let (fits, is) = guarded (is_ours d.n && ltb value (2 ^ 64)) _ code same in
+      let small = lt_of_ltb d.n 16 (both_true (is_ours d.n) (ltb value (2 ^ 64)) fits).0 in
+      rw (← same_some is) (
+        and_word (omega only small) (and_word (omega only small) (
+            and_word (omega only small) (and_word (omega only small) no_words))));
+}

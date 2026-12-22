@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The return.
+
+from Arm64.Decode use bits64, br, decode, decode_more, ldr, post, richer
+use Arm64.Execute
+use Arm64.Richer as Richer
+from Arm64.State use reg
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use put, shows
+from Rattle.arm64_performs.specs.Shown use Host, Shows, is_code, permissions, reads_allowed
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_pop
+from Rattle.arm64_theory.specs.Lemmas.Steps use and_word, ends, first_step, no_words, on, then, word_at
+from Rattle.assembler.specs.Encoding use pop_word
+from Rattle.assembler.specs.Follows use Allows, arrives
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core, State, rsp
+from Rattle.x64.types use Inst
+from RattleFunction.Processor use Image, plain, reads as reads_range
+from RattleLanguage.Bytes use range
+from RattleLemmas.Memory use allowed, can_read, load_bytes, update
+from RattleLemmas.Processor use at, set_gpr
+from RattleLemmas.Proofs.Memory use allowed_at, load_bytes-lt
+from RattleLemmas.Proofs.Tests use true_of_Passes
+from RattleLists.Cases use by_test, same_some
+from native.Bool use ltb
+from std.Bool use Bool, true
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use refl, subst, sym, ◌≡◌
+
+pub loads_alike : (bytes memory : ℕ → ℕ)
+    → ((address : ℕ) → bytes address ≡ memory address)
+    → ((address : ℕ) → memory address < 256)
+    → (count address : ℕ) → Arm64.Execute.load count address bytes ≡ load_bytes memory count address
+unfolding Arm64.Execute.load load_bytes
+loads_alike bytes memory same small zero address = refl
+loads_alike bytes memory same small (suc count) address =
+    let next : address + 1 ≡ suc address = omega in
+    rw (next, same address)
+      (omega only (small address, loads_alike bytes memory same small count (suc address)))
+
+mod _ (host : Host) (image : Image) (here next : ℕ) where
+  pops : (core : Core) (after : State)
+      → exec Inst.Ret next core ≡ some after
+      → let target = load_bytes core.mem 8 (core.gpr rsp) in
+        (allowed can_read core.perm 8 (core.gpr rsp) ≡ true)
+        × (after ≡ at target (set_gpr core rsp ((core.gpr rsp + 8) % 2 ^ 64)))
+  unfolding exec
+  pops core after =
+      by_test (allowed can_read core.perm 8 (core.gpr rsp))
+        (λ may. rw may (by_test (ltb (load_bytes core.mem 8 (core.gpr rsp)) (2 ^ 47))
+          (λ low. rw low λ ran. (refl, sym (same_some ran)))
+          λ high. rw high λ never. absurd (cc only never)))
+        λ may_not. rw may_not λ never. absurd (cc only never)
+
+  is_return : decode 0xD65F0200 ≡ some (richer (Richer.return 16))
+  unfolding decode decode_more Richer.decode_richer
+  is_return = refl
+
+  pub does_return : (sets : Bool)
+      → Site host image here next sets Inst.Ret [ pop_word, 0xD65F0200 ]
+      → Does host image here next Inst.Ret
+  unfolding update Arm64.Execute.load
+  does_return sets site readable writable low core cpu after well shown ran = elim site.has_words [
+    | then first (then second ends) ↦
+      let (may, is_after) = pops _ _ ran in
+      first_step (word_at shown.rip first) (omega only (shown.rip, sizes)) is_pop refl (allows may) (on (
+        goes (richer (Richer.return 16)) second is_return refl refl (omega only (shown.rip, sizes)) (omega only sizes.0)
+          (arrives (
+            subst (λ (last : State). Shows host last.core last.pc _) (sym is_after)
+              (shows is_target (λ f is_read. shown.flags f (site.leaves_flags _ f is_read))
+                (record {
+                  gpr = λ n small. grind_qf only (shown.gpr n small, small, shown.gpr 4 omega);
+                  vec = shown.vec;
+                  same_bytes = shown.bytes;
+                }))))))
+  ]
+    where
+      sizes : (here % 4 ≡ 0) × (here + 8 < 2 ^ 47)
+      sizes = omega only (site.is_aligned, site.ends_at, site.is_low)
+
+      place : ℕ
+      place = core.gpr rsp
+
+      stack : cpu.registers.x 4 % 2 ^ 64 ≡ place
+      stack = shown.gpr 4 omega
+
+      readable_at : (k : ℕ) → k < 8 → allowed can_read (permissions image (plain readable writable)) 8 place ≡ true
+          → readable (place + k) ≡ true
+      readable_at k small may =
+          reads_allowed (writable (place + k)) (is_code image (place + k)) (readable (place + k))
+            (true_of_Passes _ (allowed_at can_read (permissions image (plain readable writable)) 8 place (rw may tt) k small))
+
+      allows : allowed can_read (permissions image (plain readable writable)) 8 place ≡ true
+          → Allows (plain readable writable) (some (reads_range (range (cpu.registers.x 4 % 2 ^ 64) 8)))
+      allows may = rw stack (record {
+        each = λ address above below.
+            subst (λ at. readable at ≡ true) (omega only above)
+              (readable_at (address - place) (omega only (above, below)) may);
+        is_low = omega only (low (place + 0) (rw (readable_at 0 omega may) refl));
+      })
+
+      loaded : ℕ
+      loaded = Arm64.Execute.load 8 (cpu.registers.x 4 % 2 ^ 64) cpu.bytes
+
+      is_target : reg (record cpu.registers { x = put 16 loaded cpu.registers.x }) 16 ≡ load_bytes core.mem 8 place
+      is_target =
+          let same : loaded ≡ load_bytes core.mem 8 place =
+            rw stack (loads_alike cpu.bytes core.mem shown.bytes well.2 8 place) in
+          omega only (same, load_bytes-lt core.mem well.2 8 place)
+
+pub returns_are_sound : (sets : Bool) → Sound sets Inst.Ret (some [ pop_word, 0xD65F0200 ])
+returns_are_sound sets = record {
+  does = λ host image here next code same site.
+      does_return host image here next sets (rw (same_some same) site);
+  fits = λ code same. rw (← same_some same) (and_word omega (and_word omega no_words));
+}

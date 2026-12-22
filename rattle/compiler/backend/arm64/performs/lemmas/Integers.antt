@@ -6,15 +6,18 @@ from Arm64.Decode use Instr, add, adds, and, ands, cfinv, decode, eor, logic, or
 from Arm64.Execute use access_of, execute, invert, is_predictable, with_flags, with_logic_flags, wrap
 from Arm64.State use Registers, reg
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers, flip, is_ours, test_word
+from Rattle.arm64_performs.specs.Forms.Integers use alu_words, integer_words
+from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, are_ours, goes, refused
 from Rattle.arm64_performs.specs.Lemmas.Stepping use
     PassesFlags, Stands, aside, put, reads, sets, shows, stands
-from Rattle.arm64_performs.specs.Shown use AreLow, Host, Shows, permissions, shown_flag
-from Rattle.arm64_performs.specs.Words use Origin, after_integers, alu_words, flip, origin, test_word
-from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of
+from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions, shown_flag
+from Rattle.arm64_performs.specs.Words use origin
+from Rattle.arm64_theory.specs.Chip use cpu_of, machine_of
 from Rattle.arm64_theory.specs.Lemmas.Decoding use is_add, is_adds, is_ands, is_cfinv, is_eor, is_orr, is_subs
-from Rattle.arm64_theory.specs.Lemmas.Steps use Goes, HasWords, ends, first_step, on, then, word_at
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, and_word, ends, no_words, on, then
 from Rattle.assembler.specs.Encoding use three_registers
-from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.assembler.specs.Follows use arrives
 from Rattle.machine.types use Reg, Size, Width
 from Rattle.x64.specs.Exec use exec, meaning
 from Rattle.x64.specs.Flags use Flags, Is, flag
@@ -23,18 +26,17 @@ from Rattle.x64.specs.Values use alu_flags, alu_val
 from Rattle.x64.types use AluOp, Coding, Inst, Op-Type as Op, Rm
 from Rattle.x64_theory.specs.Lemmas.Alu use
     alu_flags_is, alu_number, alu_val_is, flags_number, logical
-from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleFunction.Processor use Cpu, Image, plain
 from RattleLemmas.Instructions use perform
 from RattleLemmas.Processor use IsWellFormed, at, set_flags, set_gpr
 from RattleLemmas.Widths use w64
-from RattleLists.Cases use same_some
+from RattleLists.Cases use guarded, same_some
 from native.Bits use bit_and-le_left, bit_and_self, bit_or-lt-two-pow, bit_xor-lt-two-pow, zero-bit_or
 from native.Bool use eqb
 from package.X86.State.Control use Flag
-from std.Bool use Bool, false, false≢true, not, true
-from native.List use length
+from std.Bool use Bool, false, false≢true, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌
-from std.Option use Option, none, some
+from std.Option use none, none-ne-some, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ (d n m : ℕ) (are_numbers : (d < 32) × (n < 32) × (m < 32)) where
@@ -93,25 +95,6 @@ by_logic s r Flag.of fits _ = refl
 
 -- ## Operations
 
--- Where the instruction's words lie.
-pub record Site (host : Host) (image : Image) (here next : ℕ) (sets : Bool) (it : Inst) (code : List ℕ) : Type 0 where
-  pub has_words : HasWords image here code
-  pub is_aligned : here % 4 ≡ 0
-  pub ends_at : next ≡ here + 4 * length code
-  pub is_low : next < 2 ^ 47
-  pub passes_flags : PassesFlags host sets it here next
-
--- Its words do what it does.
-abbrev pub Does : Host → Image → (here next : ℕ) → Inst → Type 0
-Does host image here next it =
-    (readable writable : ℕ → Bool)
-    → AreLow (plain readable writable)
-    → (core : Core) (cpu : Cpu Registers) (after : State)
-    → IsWellFormed core
-    → Shows host core here cpu
-    → exec it next (record core { perm = permissions image (plain readable writable) }) ≡ some after
-    → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
-
 abbrev pub Writes : AluOp → Type 0
 Writes op = elim op [
   | AluOp.Cmp ↦ false ≡ true
@@ -145,32 +128,17 @@ mod _ (d n : Reg) (next : ℕ) (core : Core) where
   unfolding exec perform meaning
   exec_compare = refl
 
-mod _ {image : Image} {readable writable : ℕ → Bool} {now : Cpu Registers} {pc word : ℕ} (i : Instr) where
-  -- A word that touches no memory.
-  pub goes : {Then : Cpu Registers → Type 0}
-      → HasWord image pc word
-      → decode word ≡ some i
-      → is_predictable i ≡ true
-      → access_of i now.registers ≡ none
-      → now.registers.pc ≡ pc
-      → pc % 4 ≡ 0
-      → Runs arm64_chip image (plain readable writable) Then (cpu_of (execute i (machine_of now)))
-      → Goes image (plain readable writable) Then now
-  goes has means can_predict touches_none is_there is_aligned rest =
-      first_step (word_at is_there has) (ap (λ (n : ℕ). n % 4) is_there ∙ is_aligned) means can_predict
-        (rw touches_none tt) rest
-
-mod _ (host : Host) (image : Image) (here next : ℕ) (d n : Reg) (are_ours : (d.n < 16) × (n.n < 16)) where
+mod _ (host : Host) (image : Image) (here next : ℕ) (d n : Reg) (both_ours : (d.n < 16) × (n.n < 16)) where
   mod _ {core : Core} {cpu : Cpu Registers} {readable writable : ℕ → Bool} {after : State} (op : AluOp)
       (writes : Writes op) (well : IsWellFormed core) (shown : Shows host core here cpu)
       (ran : exec (on_registers op d n) next
           (record core { perm = permissions image (plain readable writable) })
         ≡ some after) where
     left_is : reg cpu.registers d.n ≡ core.gpr d.n
-    left_is = reads {s = cpu.registers} d.n are_ours.0 (stands shown)
+    left_is = reads {s = cpu.registers} d.n both_ours.0 (stands shown)
 
     right_is : reg cpu.registers n.n ≡ core.gpr n.n
-    right_is = reads {s = cpu.registers} n.n are_ours.1 (stands shown)
+    right_is = reads {s = cpu.registers} n.n both_ours.1 (stands shown)
 
     -- The last state, if this is what the destination and the flags have.
     finishes : (pc word : ℕ) (has_n has_z has_c has_v : Bool)
@@ -198,7 +166,7 @@ mod _ (host : Host) (image : Image) (here next : ℕ) (d n : Reg) (are_ours : (d
             }))
 
   numbers : (d.n < 32) × (d.n < 32) × (n.n < 32)
-  numbers = omega only are_ours
+  numbers = omega only both_ours
 
   mod _ (sets : Bool) (op : AluOp) (writes : Writes op) where
     abbrev it : Inst
@@ -299,8 +267,8 @@ mod _ (host : Host) (image : Image) (here next : ℕ) (d n : Reg) (are_ours : (d
       → Does host image here next (on_registers AluOp.Cmp d n)
   compares sets site readable writable low core cpu after well shown ran = elim site.has_words [
     | then word ends ↦
-        goes (sum subs 31 d.n n.n) word (is_subs _ _ _ (omega only are_ours)) refl refl shown.rip site.is_aligned
-          (rw (reads {s = cpu.registers} d.n are_ours.0 (stands shown), reads {s = cpu.registers} n.n are_ours.1 (stands shown))
+        goes (sum subs 31 d.n n.n) word (is_subs _ _ _ (omega only both_ours)) refl refl shown.rip site.is_aligned
+          (rw (reads {s = cpu.registers} d.n both_ours.0 (stands shown), reads {s = cpu.registers} n.n both_ours.1 (stands shown))
             (arrives (
               subst (λ (last : State). Shows host last.core last.pc _)
                 (same_some (sym (exec_compare d n next _) ∙ ran))
@@ -379,7 +347,7 @@ mod _ (host : Host) (image : Image) (here next : ℕ) (d n : Reg) (are_ours : (d
     | then word (then second (then third ends)) ↦
         goes i word means can_predict (touches_none cpu) shown.rip site.is_aligned
           (rw (runs cpu) (on (
-            goes (logic ands 31 d.n d.n) second (is_ands _ _ _ (omega only are_ours)) refl refl
+            goes (logic ands 31 d.n d.n) second (is_ands _ _ _ (omega only both_ours)) refl refl
               (omega only (shown.rip, site.ends_at, site.is_low)) (omega only site.is_aligned)
               (on (goes cfinv third is_cfinv refl refl (omega only (shown.rip, site.ends_at, site.is_low))
                 (omega only site.is_aligned)
@@ -419,7 +387,7 @@ mod _ (host : Host) (image : Image) (here next : ℕ) (d n : Reg) (are_ours : (d
             (reg (record cpu.registers { x = put d.n word_of cpu.registers.x }) d.n)
           ≡ result a b
       reads_back =
-          bit_and_self _ ∙ grind_qf only (are_ours, same_word, known.0)
+          bit_and_self _ ∙ grind_qf only (both_ours, same_word, known.0)
 
       flags : (f : Flag)
           → host.is_read next f ≡ true
@@ -463,3 +431,39 @@ mod _ (host : Host) (image : Image) (here next : ℕ) (d n : Reg) (are_ours : (d
   does_alu false AluOp.Xor code same site = does_quietly AluOp.Xor code tt same site
   does_alu false AluOp.Adc _ never _ = absurd (cc only never)
   does_alu false AluOp.Sbb _ never _ = absurd (cc only never)
+
+of_alu : (sets : Bool) (op : AluOp) (d n : ℕ) (code : List ℕ)
+    → (d < 16) × (n < 16)
+    → alu_words sets op d n ≡ some code → AreWords code
+of_alu false AluOp.Add _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
+of_alu true AluOp.Add _ _ _ small is =
+    rw (← same_some is) (and_word (omega only small) (and_word omega no_words))
+of_alu false AluOp.Sub _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
+of_alu true AluOp.Sub _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
+of_alu false AluOp.Cmp _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
+of_alu true AluOp.Cmp _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
+of_alu false AluOp.And _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
+of_alu true AluOp.And _ _ _ small is =
+    rw (← same_some is) (and_word (omega only small) (and_word omega no_words))
+of_alu false AluOp.Or _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
+of_alu true AluOp.Or _ _ _ small is =
+    rw (← same_some is) (and_word (omega only small) (and_word (omega only small) (and_word omega no_words)))
+of_alu false AluOp.Xor _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
+of_alu true AluOp.Xor _ _ _ small is =
+    rw (← same_some is) (and_word (omega only small) (and_word (omega only small) (and_word omega no_words)))
+of_alu false AluOp.Adc _ _ code _ never = absurd (none-ne-some code never)
+of_alu true AluOp.Adc _ _ code _ never = absurd (none-ne-some code never)
+of_alu false AluOp.Sbb _ _ code _ never = absurd (none-ne-some code never)
+of_alu true AluOp.Sbb _ _ code _ never = absurd (none-ne-some code never)
+
+pub integers_are_sound : (sets : Bool) (op : AluOp) (w : Width) (d : Reg) (src : Rm)
+    → Sound sets (Inst.Op Coding.Plain (Op.Alu op w d src)) (integer_words sets op w d src)
+integers_are_sound sets op Width.W64 d (Rm.Reg n) = record {
+  does = λ host image here next code same site.
+      let (fits, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+      does_alu host image here next d n (are_ours d.n n.n fits) sets op code is site;
+  fits = λ code same.
+      let (fits, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+      of_alu sets op d.n n.n code (are_ours d.n n.n fits) is;
+}
+integers_are_sound _ _ _ _ _ = refused

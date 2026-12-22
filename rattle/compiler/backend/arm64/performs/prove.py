@@ -34,24 +34,27 @@ o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission")
-WORDS, MOVES = A + "performs/specs/Words.antt", A + "performs/lemmas/Moves.antt"
-SHOWN, CODE = A + "performs/specs/Shown.antt", A + "performs/src/lib.rt"
+FORMS, RETURNS = A + "performs/specs/Forms/Integers.antt", A + "performs/lemmas/Returns.antt"
+COMMON, SHOWN = A + "performs/specs/Forms/Common.antt", A + "performs/specs/Shown.antt"
+CODE, INTEGER_CODE = A + "performs/src/lib.rt", A + "performs/src/integers.rt"
 INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/specs/Behaves.antt"
+STEPPING = A + "performs/lemmas/Stepping.antt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
 # What, the file, its text, the replacement, and the crate and step that refuse it. The first is a control.
 WRONG = [
-    ("only a comment", WORDS, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
-    ("the carry isn't inverted after ADDS", WORDS, "0xAB000000 d d n, flip", "0xAB000000 d d n, 0xD503201F", "arm64_performs contracts"),
-    ("the carry is inverted after CMP", WORDS, "0xEB000000 31 d n ]", "0xEB000000 31 d n, flip ]", "arm64_performs contracts"),
+    ("only a comment", COMMON, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
+    ("the carry isn't inverted after ADDS", FORMS, "0xAB000000 d d n, flip", "0xAB000000 d d n, 0xD503201F", "arm64_performs contracts"),
+    ("the carry is inverted after CMP", FORMS, "0xEB000000 31 d n ]", "0xEB000000 31 d n, flip ]", "arm64_performs contracts"),
     ("CFINV is taken to change nothing", INTEGERS, "c = not s.c", "c = s.c", "arm64_performs contracts"),
-    ("ADC gets ADD's words", WORDS, "alu_words _ _ _ _ = none", "alu_words _ _ d n = some [ three_registers 0x8B000000 d d n ]", "arm64_performs contracts"),
-    ("RET X17", MOVES, "[ pop_word, 0xD65F0200 ]", "[ pop_word, 0xD65F0220 ]", "arm64_performs contracts"),
+    ("ADC gets ADD's words", FORMS, "alu_words _ _ _ _ = none", "alu_words _ _ d n = some [ three_registers 0x8B000000 d d n ]", "arm64_performs contracts"),
+    ("RET X17", RETURNS, "[ pop_word, 0xD65F0200 ]", "[ pop_word, 0xD65F0220 ]", "arm64_performs contracts"),
     ("what is only writable may be read", SHOWN, "permission_for true _ true = Permission.writable", "permission_for true _ _ = Permission.writable", "arm64_performs contracts"),
     ("the last register isn't shown", SHOWN, "pub gpr : (n : ℕ) → n < 16", "pub gpr : (n : ℕ) → n < 15", "arm64_performs contracts"),
-    ("the encoder writes SUB for ADD", CODE, "one(registers(0x8B000000, d, d, n))", "one(registers(0xCB000000, d, d, n))", "arm64_performs theorem"),
-    ("the encoder answers where it has no words", CODE, "        return None;\n    };\n    put_all", "        return Some(at);\n    };\n    put_all", "arm64_performs theorem"),
+    ("the encoder writes SUB for ADD", INTEGER_CODE, "one(registers(0x8B000000, d, d, n))", "one(registers(0xCB000000, d, d, n))", "arm64_performs theorem"),
+    ("the encoder answers where it has no words", CODE, "        return None;\n    };\n    store::put_all", "        return Some(at);\n    };\n    store::put_all", "arm64_performs theorem"),
     ("a jump lands 4 bytes off", BEHAVES, "some (at (label to.id) core)", "some (at (label to.id + 4) core)", "o3_emission contracts"),
     ("labels stand where lines do", THEOREM, "label = label_address it.relocated entry", "label = line_address it.relocated entry", "o3_emission contracts"),
+    ("RET takes no account of the flags", STEPPING, "LeavesFlags host Inst.Ret here =\n    (address : ℕ) (f : Flag) → host.is_read address f ≡ true → host.is_read here f ≡ true", "LeavesFlags host Inst.Ret here = Unit", "arm64_performs contracts"),
 ]
 
 

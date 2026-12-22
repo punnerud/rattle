@@ -8,85 +8,19 @@
 #![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
-ghost { from Rattle.arm64_performs.specs.Lemmas.Storing use Placed };
-ghost { from Rattle.arm64_performs.specs.Spelled use Agrees, Lie, Listed, first };
-ghost { from Rattle.arm64_performs.specs.Words use alu_words, words };
-ghost { from Rattle.assembler.specs.Encoding use code_bytes, part_word, three_registers };
+mod integers;
+mod moves;
+mod spell;
+mod store;
 
-use machine::{Reg, Size, Width};
-use x64::{AluOp, Coding, Inst, Op, Rm};
+ghost { from Rattle.arm64_performs.specs.Spelled use Agrees, Lie, Listed };
+ghost { from Rattle.arm64_performs.specs.Words use words };
+ghost { from Rattle.assembler.specs.Encoding use code_bytes };
 
-/// No instruction takes more words.
-pub const MOST_WORDS: usize = 4;
+use spell::{Words, two};
+use x64::{Coding, Inst, Op};
 
-const FLIP: u32 = 0xD500401F;
-
-/// The first `count` of these.
-#[derive(Clone, Copy, Drop)]
-struct Words {
-    count: usize,
-    a: u32,
-    b: u32,
-    c: u32,
-    d: u32,
-}
-
-fn one(a: u32) -> Option<Words>
-    ensures { Listed result (Option.some (a ∷ [])) }
-{
-    Some(Words { count: 1, a, b: 0, c: 0, d: 0 })
-}
-
-fn two(a: u32, b: u32) -> Option<Words>
-    ensures { Listed result (Option.some (a ∷ b ∷ [])) }
-{
-    Some(Words { count: 2, a, b, c: 0, d: 0 })
-}
-
-fn three(a: u32, b: u32, c: u32) -> Option<Words>
-    ensures { Listed result (Option.some (a ∷ b ∷ c ∷ [])) }
-{
-    Some(Words { count: 3, a, b, c, d: 0 })
-}
-
-fn registers(opcode: u32, d: u32, n: u32, m: u32) -> u32
-    requires { (opcode < 2 ^ 32 - 2 ^ 22) × (d < 32) × (n < 32) × (m < 32) }
-    ensures { result ≡ three_registers opcode d n m }
-{
-    opcode + m * 0x10000 + n * 32 + d
-}
-
-fn alu(sets: bool, op: AluOp, d: u32, n: u32) -> Option<Words>
-    requires { (d < 16) × (n < 16) }
-    ensures { Listed result (alu_words sets op d n) }
-{
-    match (op, sets) {
-        (AluOp::Add, false) => one(registers(0x8B000000, d, d, n)),
-        (AluOp::Add, true) => two(registers(0xAB000000, d, d, n), FLIP),
-        (AluOp::Sub, false) => one(registers(0xCB000000, d, d, n)),
-        (AluOp::Sub, true) => one(registers(0xEB000000, d, d, n)),
-        (AluOp::Cmp, _) => one(registers(0xEB000000, 31, d, n)),
-        (AluOp::And, false) => one(registers(0x8A000000, d, d, n)),
-        (AluOp::And, true) => two(registers(0xEA000000, d, d, n), FLIP),
-        (AluOp::Or, false) => one(registers(0xAA000000, d, d, n)),
-        (AluOp::Or, true) => {
-            three(registers(0xAA000000, d, d, n), registers(0xEA000000, 31, d, d), FLIP)
-        }
-        (AluOp::Xor, false) => one(registers(0xCA000000, d, d, n)),
-        (AluOp::Xor, true) => {
-            three(registers(0xCA000000, d, d, n), registers(0xEA000000, 31, d, d), FLIP)
-        }
-        (AluOp::Adc | AluOp::Sbb, _) => None,
-    }
-}
-
-/// `part` is one of the constant's four parts of 16 bits.
-fn part(opcode: u32, d: u32, value: u64, part: u32) -> u32
-    requires { (opcode ≤ 0xF2800000) × (d < 16) × (part < 4) }
-    ensures { result ≡ part_word opcode d value part }
-{
-    opcode + part * 0x200000 + ((value >> (16 * part)) % 0x10000) as u32 * 32 + d
-}
+pub use spell::MOST_WORDS;
 
 fn words(sets: bool, inst: &Inst) -> Option<Words>
     ensures { Listed result (words sets inst.now) }
@@ -95,66 +29,10 @@ fn words(sets: bool, inst: &Inst) -> Option<Words>
         return if let Inst::Ret = inst { two(0xF8408490, 0xD65F0200) } else { None };
     };
     match op {
-        Op::Mov { s: Size::S64, dst, src: Rm::Reg { reg } } if dst.n < 16 && reg.n < 16 => {
-            one(registers(0xAA000000, dst.n, 31, reg.n))
-        }
-        Op::Const { dst, value } if dst.n < 16 => Some(Words {
-            count: 4,
-            a: part(0xD2800000, dst.n, *value, 0),
-            b: part(0xF2800000, dst.n, *value, 1),
-            c: part(0xF2800000, dst.n, *value, 2),
-            d: part(0xF2800000, dst.n, *value, 3),
-        }),
-        Op::Alu { op, w: Width::W64, dst, src: Rm::Reg { reg } } if dst.n < 16 && reg.n < 16 => {
-            alu(sets, *op, dst.n, reg.n)
-        }
+        Op::Mov { s, dst, src } => moves::words(*s, *dst, src),
+        Op::Const { dst, value } => moves::constant(*dst, *value),
+        Op::Alu { op, w, dst, src } => integers::words(sets, *op, *w, *dst, src),
         _ => None,
-    }
-}
-
-fn put(out: &mut [u8], at: usize, word: u32)
-    requires { at + 4 ≤ length out.old }
-    ensures { Placed out.old out.new at (word ∷ []) }
-{
-    out[at] = (word % 0x100) as u8;
-    out[at + 1] = (word / 0x100 % 0x100) as u8;
-    out[at + 2] = (word / 0x10000 % 0x100) as u8;
-    out[at + 3] = (word / 0x1000000) as u8;
-}
-
-fn put2(out: &mut [u8], at: usize, a: u32, b: u32)
-    requires { at + 8 ≤ length out.old }
-    ensures { Placed out.old out.new at (a ∷ b ∷ []) }
-{
-    put(out, at, a);
-    put(out, at + 4, b);
-}
-
-fn put3(out: &mut [u8], at: usize, a: u32, b: u32, c: u32)
-    requires { at + 12 ≤ length out.old }
-    ensures { Placed out.old out.new at (a ∷ b ∷ c ∷ []) }
-{
-    put2(out, at, a, b);
-    put(out, at + 8, c);
-}
-
-fn put4(out: &mut [u8], at: usize, a: u32, b: u32, c: u32, d: u32)
-    requires { at + 16 ≤ length out.old }
-    ensures { Placed out.old out.new at (a ∷ b ∷ c ∷ d ∷ []) }
-{
-    put3(out, at, a, b, c);
-    put(out, at + 12, d);
-}
-
-fn put_all(out: &mut [u8], at: usize, it: Words)
-    requires { (at + 16 ≤ length out.old) × (1 ≤ it.count) × (it.count ≤ 4) }
-    ensures { Placed out.old out.new at (first it.count it.a it.b it.c it.d) }
-{
-    match it.count {
-        1 => put(out, at, it.a),
-        2 => put2(out, at, it.a, it.b),
-        3 => put3(out, at, it.a, it.b, it.c),
-        _ => put4(out, at, it.a, it.b, it.c, it.d),
     }
 }
 
@@ -176,6 +54,6 @@ pub fn try_encode(sets: bool, inst: &Inst, out: &mut [u8], at: usize) -> Option<
     let Some(it) = words(sets, inst) else {
         return None;
     };
-    put_all(out, at, it);
+    store::put_all(out, at, it);
     Some(at + 4 * it.count)
 }
