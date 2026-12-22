@@ -33,20 +33,21 @@ from Rattle.o3_interface.specs.Held use Held, memory_of
 from Rattle.o3_interface.specs.Names use on_stack, stack_words
 from Rattle.wide_run.specs.Run use Act, AreBytes, Bytes, Junk, Mem, call, go, perm_of, ret, stuck
 from Rattle.x64.specs.State use Core
-from Rattle.x86_processor.specs.Instruction use Registers, is_code
-from Rattle.x86_processor.specs.Lemmas.Attempt use permission_allows
+from Rattle.o3_bytes.specs.Processor use
+    Registers, allows_reading, allows_writing, is_code, permission_for
 from RattleFunction.Processor use Cpu
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use in_range
 from RattleLanguage.Options use is_some
 from RattleLanguage.Proofs.Options use index_in_bounds
-from RattleLemmas.Memory use load_bytes, unmapped
+from RattleLemmas.Memory use Permission, can_read, can_write, load_bytes, unmapped
 from RattleLemmas.Processor use set_mem
 from RattleLemmas.Proofs.Memory use load_bytes_alike
+from RattleLemmas.Proofs.Tests use true_of_Passes
 from RattleTables.Table use IsIn
 from native.Bool use eqb
 from native.List use length
-from std.Bool use Bool, false, true
+from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
@@ -91,6 +92,24 @@ words_with (suc count) more =
 
 pub stack_keys_count : (count : ℕ) → stack_words (map place_of (stack_keys count)) ≡ count
 stack_keys_count count = rw (← append-nil (stack_keys count)) (omega only (words_with count []))
+
+joined_bits : (first second : Bool) → first ≡ true → second ≡ true → first && second ≡ true
+joined_bits _ _ one other = grind_qf only (one, other)
+
+writes_read : (it : Permission) → can_write it ≡ true → can_read it ≡ true
+writes_read Permission.writable _ = refl
+writes_read Permission.readable _ = refl
+writes_read Permission.unmapped never = never
+writes_read Permission.shared _ = refl
+writes_read Permission.executable _ = refl
+
+has_both : (may_write may_fetch may_read : Bool)
+    → may_read && may_write ≡ true
+    → let held = permission_for may_write may_fetch may_read in can_read held && can_write held ≡ true
+has_both may_write may_fetch may_read both =
+    let reads : may_read ≡ true = grind_qf only both in
+    joined_bits _ _ (true_of_Passes _ (allows_reading may_write may_fetch may_read reads))
+      (true_of_Passes _ (allows_writing may_write may_fetch may_read both))
 
 mod _ (it : Call) where
   pub top_is : top (frame it) ≡ (entry_core it).gpr 4 + 8 + 8 * it.setup.program.stack_parameters
@@ -164,9 +183,7 @@ mod _ (it : Call) where
             (granted (processor it) readable writable core)
             (seen held bytes)
     sees held bytes readable writable avoids within grants matches mapped =
-        let allows = λ (address : ℕ).
-          permission_allows (writable address) (is_code it.x86.setting.image address)
-            (readable address) in
+        let code = is_code it.x86.setting.image in
         record {
           is_low = omega only (top_is_low, top_is, opened.has_rsp);
           has_symbols = λ _. refl;
@@ -179,11 +196,17 @@ mod _ (it : Call) where
               (matches address outside, grind_qf only (own, outside));
           are_low = λ address may. (mapped address (grind_qf only ((within address).0 may))).1;
           may_read = λ address may.
-              let read = (within address).0 may in (allows address).0 ∙ grind_qf only read;
-          may_write = λ address may. (allows address).1 ∙ (within address).1 may;
+              true_of_Passes _ (
+                allows_reading (writable address) (code address) (readable address)
+                  ((within address).0 may));
+          may_write = λ address may.
+              true_of_Passes _ (
+                allows_writing (writable address) (code address) (readable address)
+                  (joined_bits _ _ ((within address).0 (writes_read _ may))
+                    ((within address).1 may)));
           has_spills = λ address spill.
-              let both = grants address (own_is_spill address spill) in
-              rw ((allows address).0, (allows address).1) (grind_qf only both);
+              has_both (writable address) (code address) (readable address)
+                (grants address (own_is_spill address spill));
         }
 
     mod _ (held : Held) (bytes : Bytes) (avoids : AvoidsSpills (frame it) held) (rights : Held)
@@ -303,11 +326,8 @@ mod _ (it : Call) where
       may_read = λ _ never. cc;
       may_write = λ _ never. cc;
       has_spills = λ address spill.
-          let allows =
-            permission_allows (writable address) (is_code it.x86.setting.image address)
-              (readable address) in
-          let both = grants address (own_is_spill it opened address spill) in
-          rw (allows.0, allows.1) (grind_qf only both);
+          has_both (writable address) (is_code it.x86.setting.image address) (readable address)
+            (grants address (own_is_spill it opened address spill));
     }
 
     mod _ (rights : Held) (new : Core)
