@@ -58,6 +58,18 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 
 With `--slow` it also puts those six errors in the model at once, and sees the proofs refuse each.
 
+The logic is checked in three layers, as upstream has them, and a crate gets the lowest that its own `BUILD.bazel` allows (`layers.py`).
+So an edit to `model/` doesn't change what the library's steps read. This matters only with a store of results, such as
+[rattle-store](../../../tools/rattle-store/README.md).
+
+- `JOBS` is how many steps run at once, and `THREADS` how many threads each has. Both are 1 unless set.
+- `COPY_LAYERS=1` starts each layer from a copy of the checked one below, as upstream's build does. The trust in it rests on
+  the lower layer being accepted by the same compiler from the same files, which the compiler checks by its list of hashes, and on
+  AnTT's rules for reading checked files again.
+
+**Before a push to `main` or a release, run it in a new OUT, without a store and without `COPY_LAYERS`.** Then each layer is
+checked from nothing, and no result is reused.
+
 A refusal shows that the proof depends on what was changed. It doesn't prove that the changed encoding is wrong.
 
 ## What is proved
