@@ -39,9 +39,11 @@ is an example with flags, and `Moves` one without. To add one:
 - Moves between registers, 64 bits.
 - Constants.
 - `add`, `or`, `and`, `sub`, `xor` and `cmp` of two registers, 64 bits, with x86's flags but PF, or without flags.
+- Loads of 8 to 64 bits that clear what is above, and stores of 8 to 64 bits, with every form of address. X16 takes an
+  offset with no room in the access. With an index such an offset has at most 16 bits.
 - `ret`.
 
-Everything else is refused: other widths, memory, shifts, division, branches, calls, floats, and atomic accesses.
+Everything else is refused: other widths, loads with a sign, addresses alone, shifts, division, branches, calls, floats, and atomic accesses.
 
 ## How the state is shown
 

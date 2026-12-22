@@ -1,0 +1,527 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How the words before an access reach its place in memory.
+
+from Arm64.Decode use Instr, add, decode, decode_more, movk, movz, richer, sub, sum, unscaled
+from Arm64.Execute use access_address, signed, wrap
+use Arm64.Richer as Richer
+from Arm64.State use Registers, base, reg
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Memory use
+    Way, base_way, far_words, index_way, index_word, scale_bits, sum_word, way_to
+from Rattle.arm64_performs.specs.Lemmas.Sites use are_ours, goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, aside, put
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_add, is_movk, is_movz
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, ends, no_words, on, then
+from Rattle.assembler.specs.Encoding use part_word, three_registers
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.machine.specs.Sizes use factor
+from Rattle.machine.types use Scale
+from Rattle.x64.specs.State use Core, address
+from Rattle.x64.types use Mem-Type as Mem
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from RattleLemmas.Processor use IsWellFormed
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Words use displace
+from RattleLists.Cases use by_test, guarded, same_some
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ where
+  unfolding decode
+
+  is_sub : (n : ℕ) → n < 32 → decode (sum_word true n) ≡ some (sum sub 16 n 16)
+  is_sub n small = grind_qf only small
+
+-- A shift takes the decoder past two tables.
+mod _ (n m : ℕ) (small : (n < 32) × (m < 32)) where
+  mod _ where
+    unfolding decode
+
+    passes_first : (scale : Scale) → 0 < scale_bits scale
+        → decode (index_word n m (scale_bits scale)) ≡ decode_more (index_word n m (scale_bits scale))
+    passes_first Scale.X1 never = absurd (omega only never)
+    passes_first Scale.X2 _ = grind_qf only small
+    passes_first Scale.X4 _ = grind_qf only small
+    passes_first Scale.X8 _ = grind_qf only small
+
+  mod _ where
+    unfolding Richer.decode_richer
+
+    -- By the word's fields.
+    is_shifted_sum : (w k : ℕ)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b01011) × (w / 2 ^ 22 % 2 ^ 2 ≡ 0) × (w / 2 ^ 21 % 2 ^ 1 ≡ 0)
+        → (w / 2 ^ 31 % 2 ^ 1 ≡ 1) × (w / 2 ^ 30 % 2 ^ 1 ≡ 0) × (w / 2 ^ 29 % 2 ^ 1 ≡ 0)
+        → (w / 2 ^ 10 % 2 ^ 6 ≡ k) × (ltb k 64 ≡ true)
+        → (w / 2 ^ 0 % 2 ^ 5 ≡ 16) × (w / 2 ^ 5 % 2 ^ 5 ≡ n) × (w / 2 ^ 16 % 2 ^ 5 ≡ m)
+        → Richer.decode_richer w ≡ some (Richer.sum true false false Richer.lsl k 16 n m)
+    is_shifted_sum w k kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, by.0, by.1, registers.0, registers.1, registers.2) refl
+
+    is_richer : (scale : Scale)
+        → Richer.decode_richer (index_word n m (scale_bits scale))
+          ≡ some (Richer.sum true false false Richer.lsl (scale_bits scale) 16 n m)
+    is_richer scale =
+        let few = few_bits scale in
+        is_shifted_sum (index_word n m (scale_bits scale)) (scale_bits scale)
+          (omega only (small, few), omega only (small, few), omega only (small, few))
+          (omega only (small, few), omega only (small, few), omega only (small, few))
+          (omega only (small, few), grind_qf only few)
+          (omega only (small, few), omega only (small, few), omega only (small, few))
+      where
+        few_bits : (scale : Scale) → scale_bits scale < 4
+        few_bits Scale.X1 = omega
+        few_bits _ = omega
+
+  mod _ where
+    unfolding decode_more
+
+    passes_second : (scale : Scale) → 0 < scale_bits scale
+        → decode_more (index_word n m (scale_bits scale))
+          ≡ some (richer (Richer.sum true false false Richer.lsl (scale_bits scale) 16 n m))
+    passes_second Scale.X1 never = absurd (omega only never)
+    passes_second Scale.X2 _ = grind_qf only (small, is_richer Scale.X2)
+    passes_second Scale.X4 _ = grind_qf only (small, is_richer Scale.X4)
+    passes_second Scale.X8 _ = grind_qf only (small, is_richer Scale.X8)
+
+  is_index_sum : (scale : Scale) → 0 < scale_bits scale
+      → decode (index_word n m (scale_bits scale))
+        ≡ some (richer (Richer.sum true false false Richer.lsl (scale_bits scale) 16 n m))
+  is_index_sum scale some_bits = passes_first scale some_bits ∙ passes_second scale some_bits
+
+-- ## Steps before an access
+
+-- The register's word, or zero.
+abbrev pub register_of : Core → (n : ℕ) → ℕ
+register_of core n = cond (eqb n 31) 0 (core.gpr n)
+
+abbrev pub Names : (n : ℕ) → Type 0
+Names n = (n < 16) ⊎ (n ≡ 31)
+
+abbrev pub moved : (subtracts : Bool) (value by : ℕ) → ℕ
+moved subtracts value by = (value + cond subtracts (2 ^ 64 - by) by) % 2 ^ 64
+
+-- Some words of an instruction have run. They touched X16 and X17 at most.
+pub record Between (core : Core) (start now : Cpu Registers) (pc : ℕ) : Type 0 where
+  pub is_at : now.registers.pc ≡ pc
+  pub stands_for : Stands core now.registers.x now.registers.q now.bytes
+  pub flags :
+      (now.registers.n ≡ start.registers.n) × (now.registers.z ≡ start.registers.z)
+      × (now.registers.c ≡ start.registers.c) × (now.registers.v ≡ start.registers.v)
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (well : IsWellFormed core) where
+  reads_named : (now : Cpu Registers) {pc : ℕ} (n : ℕ) → Names n
+      → Between core start now pc
+      → (reg now.registers n ≡ register_of core n) × (register_of core n < 2 ^ 64)
+  reads_named now n (inl small) it =
+      let is_no_zero : eqb n 31 ≡ false = grind_qf only small in
+      rw is_no_zero (it.stands_for.gpr n small, well.0 n)
+  reads_named now n (inr is) it = rw is (refl, omega only)
+
+  abbrev Next : (now : Cpu Registers) (pc value : ℕ) → Type 0
+  Next now pc value =
+      (later : Cpu Registers)
+      → Between core start later pc
+      → later.registers.x 16 % 2 ^ 64 ≡ value
+      → Runs arm64_chip image (plain readable writable) Then later
+
+  abbrev Room : (pc : ℕ) → Type 0
+  Room pc = (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+
+  sets_low : (by pc : ℕ) (now : Cpu Registers)
+      → Between core start now pc
+      → Room pc
+      → HasWord image pc (part_word 0xD2800000 16 by 0)
+      → Next now (pc + 4) (by % 2 ^ 16)
+      → Goes image (plain readable writable) Then now
+  sets_low by pc now it room word rest =
+      goes (movz 16 (by % 2 ^ 16) 0) word (is_movz 16 by omega) refl refl it.is_at room.0
+        (rest _ (record {
+          is_at = omega only (it.is_at, room);
+          stands_for = aside 16 _ omega it.stands_for;
+          flags = it.flags;
+        }) omega)
+
+  sets_high : (by pc : ℕ) (now : Cpu Registers)
+      → by < 2 ^ 32
+      → Between core start now pc
+      → now.registers.x 16 % 2 ^ 64 ≡ by % 2 ^ 16
+      → Room pc
+      → HasWord image pc (part_word 0xF2800000 16 by 1)
+      → Next now (pc + 4) by
+      → Goes image (plain readable writable) Then now
+  sets_high by pc now fits it has room word rest =
+      goes (movk 16 (by / 2 ^ 16 % 2 ^ 16) 1) word (is_movk 16 by 1 omega omega) refl refl it.is_at room.0
+        (rest _ (record {
+          is_at = omega only (it.is_at, room);
+          stands_for = aside 16 _ omega it.stands_for;
+          flags = it.flags;
+        }) (grind_qf only (fits, has)))
+
+  sums : (subtracts : Bool) (n by pc : ℕ) (now : Cpu Registers)
+      → Names n
+      → by < 2 ^ 32
+      → Between core start now pc
+      → now.registers.x 16 % 2 ^ 64 ≡ by
+      → Room pc
+      → HasWord image pc (sum_word subtracts n)
+      → Next now (pc + 4) (moved subtracts (register_of core n) by)
+      → Goes image (plain readable writable) Then now
+  sums false n by pc now named fits it has room word rest =
+      let (reads, small) = reads_named now n named it in
+      goes (sum add 16 n 16) word (is_add 16 n 16 (omega only named)) refl refl it.is_at room.0
+        (rest _ (record {
+          is_at = omega only (it.is_at, room);
+          stands_for = aside 16 _ omega it.stands_for;
+          flags = it.flags;
+        }) (rw reads (omega only (has, small, fits))))
+  sums true n by pc now named fits it has room word rest =
+      let (reads, small) = reads_named now n named it in
+      goes (sum sub 16 n 16) word (is_sub n (omega only named)) refl refl it.is_at room.0
+        (rest _ (record {
+          is_at = omega only (it.is_at, room);
+          stands_for = aside 16 _ omega it.stands_for;
+          flags = it.flags;
+        }) (rw reads (omega only (has, small, fits))))
+
+  -- Xn is X16 itself, or one that stands for something.
+  indexes : (n m : ℕ) (scale : Scale) (pc value : ℕ) (now : Cpu Registers)
+      → (n < 32) × (m < 16)
+      → Between core start now pc
+      → (reg now.registers n ≡ value) × (value < 2 ^ 64)
+      → Room pc
+      → HasWord image pc (index_word n m (scale_bits scale))
+      → Next now (pc + 4) ((value + core.gpr m * factor scale) % 2 ^ 64)
+      → Goes image (plain readable writable) Then now
+  indexes n m scale pc value now small it (has, fits) room word rest = by_scale scale word rest
+    where
+      unshifted : decode (index_word n m 0) ≡ decode (three_registers 0x8B000000 16 n m)
+      unshifted = ap decode omega
+
+      index : (reg now.registers m ≡ core.gpr m) × (core.gpr m < 2 ^ 64)
+      index =
+          let is_no_zero : eqb m 31 ≡ false = grind_qf only small in
+          rw is_no_zero (it.stands_for.gpr m small.1, well.0 m)
+
+      shifted : (scale : Scale) → 0 < scale_bits scale
+          → HasWord image pc (index_word n m (scale_bits scale))
+          → Next now (pc + 4) ((value + core.gpr m * factor scale) % 2 ^ 64)
+          → Goes image (plain readable writable) Then now
+      shifted scale some_bits word rest =
+          goes (richer (Richer.sum true false false Richer.lsl (scale_bits scale) 16 n m)) word
+            (is_index_sum n m (small.0, omega only small) scale some_bits) refl refl it.is_at room.0
+            (rest _ (record {
+              is_at = omega only (it.is_at, room);
+              stands_for = aside 16 _ omega it.stands_for;
+              flags = it.flags;
+            }) (rw (has, index.0) (by_factor scale)))
+        where
+          by_factor : (scale : Scale)
+              → (value % 2 ^ 64 + core.gpr m % 2 ^ 64 * 2 ^ scale_bits scale % 2 ^ 64 + 0) % 2 ^ 64 % 2 ^ 64
+                ≡ (value + core.gpr m * factor scale) % 2 ^ 64
+          by_factor Scale.X1 = omega only (fits, index.1)
+          by_factor Scale.X2 = omega only (fits, index.1)
+          by_factor Scale.X4 = omega only (fits, index.1)
+          by_factor Scale.X8 = omega only (fits, index.1)
+
+      by_scale : (scale : Scale)
+          → HasWord image pc (index_word n m (scale_bits scale))
+          → Next now (pc + 4) ((value + core.gpr m * factor scale) % 2 ^ 64)
+          → Goes image (plain readable writable) Then now
+      by_scale Scale.X1 word rest =
+          goes (sum add 16 n m) word (unshifted ∙ is_add 16 n m (omega only small)) refl refl it.is_at room.0
+            (rest _ (record {
+              is_at = omega only (it.is_at, room);
+              stands_for = aside 16 _ omega it.stands_for;
+              flags = it.flags;
+            }) (rw (has, index.0) (omega only (fits, index.1))))
+      by_scale Scale.X2 word rest = shifted Scale.X2 omega word rest
+      by_scale Scale.X4 word rest = shifted Scale.X4 omega word rest
+      by_scale Scale.X8 word rest = shifted Scale.X8 omega word rest
+
+-- ## Reaching the place
+
+near : (by : ℕ) → by < 256 → (signed 9 by ≡ by) × (signed 9 (511 - by) ≡ 2 ^ 64 - 1 - by)
+near by small = (grind_qf only small, grind_qf only small)
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (well : IsWellFormed core) (last : List ℕ) where
+  -- What is left, once the address is there.
+  abbrev pub Access : Way → (pc target : ℕ) → Type 0
+  Access way pc target =
+      (later : Cpu Registers)
+      → Between core start later pc
+      → access_address unscaled way.from way.offset later.registers ≡ target
+      → HasWords image pc last
+      → Goes image (plain readable writable) Then later
+
+  abbrev Start : Way → (pc : ℕ) → Cpu Registers → (target : ℕ) → Type 0
+  Start way pc now target =
+      Between core start now pc
+      → (pc % 4 ≡ 0) × (pc + 4 * length way.before < 2 ^ 47)
+      → HasWords image pc (way.before ++ last)
+      → Access way (pc + 4 * length way.before) target
+      → Goes image (plain readable writable) Then now
+
+  -- An offset that fits, from a register that has a value.
+  at_near : (from offset value more : ℕ) (now : Cpu Registers)
+      → from < 31
+      → now.registers.x from % 2 ^ 64 ≡ value
+      → signed 9 offset ≡ more
+      → access_address unscaled from offset now.registers ≡ (value + more) % 2 ^ 64
+  at_near from offset value more now is_ours has is_offset =
+      let is_no_stack : eqb from 31 ≡ false = grind_qf only is_ours in
+      rw (is_no_stack, is_offset, has) refl
+
+  far : (subtracts : Bool) (n by pc : ℕ) (now : Cpu Registers)
+      → n < 16
+      → by < 2 ^ 32
+      → Start (record { before = far_words subtracts n by; from = 16; offset = 0 }) pc now (moved subtracts (core.gpr n) by)
+  far subtracts n by pc now is_ours fits it sizes (then first (then second (then third others))) rest =
+      let is_no_zero : eqb n 31 ≡ false = grind_qf only is_ours in
+      sets_low well by pc now it (omega only sizes) first λ one is_one has_one. on (
+        sets_high well by (pc + 4) one fits is_one has_one (omega only sizes) second λ two is_two has_two. on (
+          sums well subtracts n by (pc + 4 + 4) two (inl is_ours) fits is_two has_two (omega only sizes) third
+            λ three is_three has_three.
+              on (rest three (record { is_at = omega only is_three.is_at; stands_for = is_three.stands_for; flags = is_three.flags })
+                (at_near 16 0 _ 0 three omega has_three refl ∙ again subtracts ∙ rw is_no_zero refl)
+                (subst (λ at. HasWords image at last) omega others))))
+    where
+      again : (subtracts : Bool)
+          → (moved subtracts (register_of core n) by + 0) % 2 ^ 64 ≡ moved subtracts (register_of core n) by
+      again _ = omega
+
+  base_reaches : (n : ℕ) (by : ℤ) (way : Way) (pc : ℕ) (now : Cpu Registers)
+      → n < 16
+      → base_way n by ≡ some way
+      → Start way pc now (displace (core.gpr n) by)
+  base_reaches n (pos by) way pc now is_ours same it sizes words rest = by_test (ltb by 256)
+    (λ is_near.
+      let is : some (record { before = []; from = n; offset = by }) ≡ some way = sym (rw is_near refl) ∙ same in
+      let way_is = same_some is in
+      subst (λ way. Start way pc now (displace (core.gpr n) (pos by))) way_is
+        (λ it sizes words rest.
+          rest now (record { is_at = omega only it.is_at; stands_for = it.stands_for; flags = it.flags })
+            (at_near n by _ by now (omega only is_ours) (it.stands_for.gpr n is_ours) (near by (lt_of_ltb by 256 is_near)).0)
+            (subst (λ at. HasWords image at last) omega words))
+        it sizes words rest)
+    λ is_far. by_test (ltb by (2 ^ 32))
+      (λ fits.
+        let is : some (record { before = far_words false n by; from = 16; offset = 0 }) ≡ some way =
+          sym (rw (is_far, fits) refl) ∙ same in
+        subst (λ way. Start way pc now (displace (core.gpr n) (pos by))) (same_some is)
+          (far false n by pc now is_ours (lt_of_ltb by (2 ^ 32) fits)) it sizes words rest)
+      λ never. absurd (none-ne-some way (sym (rw (is_far, never) refl) ∙ same))
+  base_reaches n (negsuc by) way pc now is_ours same it sizes words rest = by_test (ltb by 256)
+    (λ is_near.
+      let is : some (record { before = []; from = n; offset = 511 - by }) ≡ some way = sym (rw is_near refl) ∙ same in
+      subst (λ way. Start way pc now (displace (core.gpr n) (negsuc by))) (same_some is)
+        (λ it sizes words rest.
+          rest now (record { is_at = omega only it.is_at; stands_for = it.stands_for; flags = it.flags })
+            (at_near n (511 - by) _ (2 ^ 64 - suc by) now (omega only is_ours) (it.stands_for.gpr n is_ours)
+              ((near by (lt_of_ltb by 256 is_near)).1 ∙ omega))
+            (subst (λ at. HasWords image at last) omega words))
+        it sizes words rest)
+    λ is_far. by_test (ltb by (2 ^ 32 - 1))
+      (λ fits.
+        let is : some (record { before = far_words true n (suc by); from = 16; offset = 0 }) ≡ some way =
+          sym (rw (is_far, fits) refl) ∙ same in
+        subst (λ way. Start way pc now (displace (core.gpr n) (negsuc by))) (same_some is)
+          (far true n (suc by) pc now is_ours (omega only (lt_of_ltb by (2 ^ 32 - 1) fits))) it sizes words rest)
+      λ never. absurd (none-ne-some way (sym (rw (is_far, never) refl) ∙ same))
+
+  -- One word if the offset fits in the access.
+  index_near : (n m : ℕ) (scale : Scale) (offset more pc : ℕ) (now : Cpu Registers)
+      → Names n
+      → m < 16
+      → signed 9 offset ≡ more
+      → Start (record { before = [ index_word n m (scale_bits scale) ]; from = 16; offset = offset }) pc now
+          ((register_of core n + core.gpr m * factor scale + more) % 2 ^ 64)
+  index_near n m scale offset more pc now named is_ours is_offset it sizes (then first others) rest =
+      indexes well n m scale pc (register_of core n) now (omega only (named, is_ours)) it (reads_named {image = image} {readable = readable} {writable = writable} {Then = Then} well now n named it)
+        (omega only sizes) first λ one is_one has_one. on (
+          rest one (record { is_at = omega only is_one.is_at; stands_for = is_one.stands_for; flags = is_one.flags })
+            (at_near 16 offset _ more one omega has_one is_offset ∙ omega)
+            (subst (λ at. HasWords image at last) omega others))
+
+  index_far : (subtracts : Bool) (n m by : ℕ) (scale : Scale) (pc : ℕ) (now : Cpu Registers)
+      → Names n
+      → m < 16
+      → by < 2 ^ 16
+      → Start
+          (record {
+            before = [ part_word 0xD2800000 16 by 0, sum_word subtracts n, index_word 16 m (scale_bits scale) ];
+            from = 16;
+            offset = 0;
+          })
+          pc now ((register_of core n + core.gpr m * factor scale + cond subtracts (2 ^ 64 - by) by) % 2 ^ 64)
+  index_far subtracts n m by scale pc now named is_ours fits it sizes (then first (then second (then third others))) rest =
+      sets_low well by pc now it (omega only sizes) first λ one is_one has_one. on (
+        sums well subtracts n by (pc + 4) one named (omega only fits) is_one (has_one ∙ omega only fits) (omega only sizes)
+          second λ two is_two has_two. on (
+            indexes well 16 m scale (pc + 4 + 4) (moved subtracts (register_of core n) by) two (omega only is_ours) is_two
+              (has_two, omega) (omega only sizes) third λ three is_three has_three. on (
+                rest three (record { is_at = omega only is_three.is_at; stands_for = is_three.stands_for; flags = is_three.flags })
+                  (at_near 16 0 _ 0 three omega has_three refl ∙ omega)
+                  (subst (λ at. HasWords image at last) omega others))))
+
+  index_reaches : (n m : ℕ) (scale : Scale) (by : ℤ) (way : Way) (pc : ℕ) (now : Cpu Registers)
+      → Names n
+      → m < 16
+      → index_way n m scale by ≡ some way
+      → Start way pc now (displace (register_of core n + core.gpr m * factor scale) by)
+  index_reaches n m scale (pos by) way pc now named is_ours same = by_test (ltb by 256)
+    (λ is_near.
+      let is : some (record { before = [ index_word n m (scale_bits scale) ]; from = 16; offset = by }) ≡ some way =
+        sym (rw is_near refl) ∙ same in
+      subst (λ way. Start way pc now (displace (register_of core n + core.gpr m * factor scale) (pos by)))
+        (same_some is)
+        (index_near n m scale by by pc now named is_ours (near by (lt_of_ltb by 256 is_near)).0))
+    λ is_far. by_test (ltb by (2 ^ 16))
+      (λ fits.
+        let is : some (record { before = [ part_word 0xD2800000 16 by 0, sum_word false n, index_word 16 m (scale_bits scale) ]; from = 16; offset = 0 }) ≡ some way =
+          sym (rw (is_far, fits) refl) ∙ same in
+        subst (λ way. Start way pc now (displace (register_of core n + core.gpr m * factor scale) (pos by)))
+          (same_some is)
+          (index_far false n m by scale pc now named is_ours (lt_of_ltb by (2 ^ 16) fits)))
+      λ never. absurd (none-ne-some way (sym (rw (is_far, never) refl) ∙ same))
+  index_reaches n m scale (negsuc by) way pc now named is_ours same = by_test (ltb by 256)
+    (λ is_near.
+      let is : some (record { before = [ index_word n m (scale_bits scale) ]; from = 16; offset = 511 - by }) ≡ some way =
+        sym (rw is_near refl) ∙ same in
+      subst (λ way. Start way pc now (displace (register_of core n + core.gpr m * factor scale) (negsuc by)))
+        (same_some is)
+        (index_near n m scale (511 - by) (2 ^ 64 - suc by) pc now named is_ours
+          ((near by (lt_of_ltb by 256 is_near)).1 ∙ omega)))
+    λ is_far. by_test (ltb by (2 ^ 16 - 1))
+      (λ fits.
+        let is : some (record { before = [ part_word 0xD2800000 16 (suc by) 0, sum_word true n, index_word 16 m (scale_bits scale) ]; from = 16; offset = 0 }) ≡ some way =
+          sym (rw (is_far, fits) refl) ∙ same in
+        subst (λ way. Start way pc now (displace (register_of core n + core.gpr m * factor scale) (negsuc by)))
+          (same_some is)
+          (index_far true n m (suc by) scale pc now named is_ours (omega only (lt_of_ltb by (2 ^ 16 - 1) fits))))
+      λ never. absurd (none-ne-some way (sym (rw (is_far, never) refl) ∙ same))
+
+  -- Every place that has a way.
+  pub reaches : (place : Mem) (way : Way) (pc : ℕ) (now : Cpu Registers)
+      → way_to place ≡ some way
+      → Between core start now pc
+      → (pc % 4 ≡ 0) × (pc + 4 * length way.before < 2 ^ 47)
+      → HasWords image pc (way.before ++ last)
+      → Access way (pc + 4 * length way.before) (address core.gpr place)
+      → Goes image (plain readable writable) Then now
+  reaches (Mem.Base base by) way pc now same =
+      let (is_ours, is_way) = guarded (is_ours base.n) _ way same in
+      base_reaches base.n by way pc now (lt_of_ltb base.n 16 is_ours) is_way
+  reaches (Mem.Indexed base index scale by) way pc now same =
+      let (both, is_way) = guarded (is_ours base.n && is_ours index.n) _ way same in
+      let (first, second) = are_ours base.n index.n both in
+      let is_no_zero : eqb base.n 31 ≡ false = grind_qf only first in
+      subst (λ value. Start way pc now (displace (value + core.gpr index.n * factor scale) by)) (rw is_no_zero refl)
+        (index_reaches base.n index.n scale by way pc now (inl first) second is_way)
+  reaches (Mem.Scaled index scale by) way pc now same =
+      let (is_ours, is_way) = guarded (is_ours index.n) _ way same in
+      let no_base : 0 + core.gpr index.n * factor scale ≡ core.gpr index.n * factor scale = omega in
+      subst (λ value. Start way pc now (displace value by)) no_base
+        (index_reaches 31 index.n scale by way pc now (inr refl) (lt_of_ltb index.n 16 is_ours) is_way)
+
+-- ## What a way has
+
+pub record Usable (way : Way) : Type 0 where
+  pub from : way.from < 31
+  pub offset : way.offset < 512
+  pub before : AreWords way.before
+
+base_usable : (n : ℕ) (by : ℤ) (way : Way) → n < 16 → base_way n by ≡ some way → Usable way
+base_usable n (pos by) way is_ours same = by_test (ltb by 256)
+  (λ is_near.
+    let is : some (record { before = []; from = n; offset = by }) ≡ some way = sym (rw is_near refl) ∙ same in
+    subst Usable (same_some is)
+      (record { from = omega only is_ours; offset = omega only (lt_of_ltb by 256 is_near); before = no_words }))
+  λ is_far. by_test (ltb by (2 ^ 32))
+    (λ fits.
+      let is : some (record { before = far_words false n by; from = 16; offset = 0 }) ≡ some way =
+        sym (rw (is_far, fits) refl) ∙ same in
+      subst Usable (same_some is)
+        (record { from = omega; offset = omega; before = and_word omega (and_word omega (and_word (omega only is_ours) no_words)) }))
+    λ never. absurd (none-ne-some way (sym (rw (is_far, never) refl) ∙ same))
+base_usable n (negsuc by) way is_ours same = by_test (ltb by 256)
+  (λ is_near.
+    let is : some (record { before = []; from = n; offset = 511 - by }) ≡ some way = sym (rw is_near refl) ∙ same in
+    subst Usable (same_some is) (record { from = omega only is_ours; offset = omega; before = no_words }))
+  λ is_far. by_test (ltb by (2 ^ 32 - 1))
+    (λ fits.
+      let is : some (record { before = far_words true n (suc by); from = 16; offset = 0 }) ≡ some way =
+        sym (rw (is_far, fits) refl) ∙ same in
+      subst Usable (same_some is)
+        (record { from = omega; offset = omega; before = and_word omega (and_word omega (and_word (omega only is_ours) no_words)) }))
+    λ never. absurd (none-ne-some way (sym (rw (is_far, never) refl) ∙ same))
+
+index_fits : (n m : ℕ) (scale : Scale) → (n < 32) × (m < 32) → index_word n m (scale_bits scale) < 2 ^ 32
+index_fits n m Scale.X1 small = omega only small
+index_fits n m Scale.X2 small = omega only small
+index_fits n m Scale.X4 small = omega only small
+index_fits n m Scale.X8 small = omega only small
+
+index_usable : (n m : ℕ) (scale : Scale) (by : ℤ) (way : Way)
+    → (n < 32) × (m < 16)
+    → index_way n m scale by ≡ some way
+    → Usable way
+index_usable n m scale (pos by) way small same = by_test (ltb by 256)
+  (λ is_near.
+    let is : some (record { before = [ index_word n m (scale_bits scale) ]; from = 16; offset = by }) ≡ some way =
+      sym (rw is_near refl) ∙ same in
+    subst Usable (same_some is)
+      (record {
+        from = omega;
+        offset = omega only (lt_of_ltb by 256 is_near);
+        before = and_word (index_fits n m scale (omega only small)) no_words;
+      }))
+  λ is_far. by_test (ltb by (2 ^ 16))
+    (λ fits.
+      let is : some (record { before = [ part_word 0xD2800000 16 by 0, sum_word false n, index_word 16 m (scale_bits scale) ]; from = 16; offset = 0 }) ≡ some way =
+        sym (rw (is_far, fits) refl) ∙ same in
+      subst Usable (same_some is)
+        (record {
+          from = omega;
+          offset = omega;
+          before = and_word omega (and_word (omega only small) (and_word (index_fits 16 m scale (omega only small)) no_words));
+        }))
+    λ never. absurd (none-ne-some way (sym (rw (is_far, never) refl) ∙ same))
+index_usable n m scale (negsuc by) way small same = by_test (ltb by 256)
+  (λ is_near.
+    let is : some (record { before = [ index_word n m (scale_bits scale) ]; from = 16; offset = 511 - by }) ≡ some way =
+      sym (rw is_near refl) ∙ same in
+    subst Usable (same_some is)
+      (record { from = omega; offset = omega; before = and_word (index_fits n m scale (omega only small)) no_words }))
+  λ is_far. by_test (ltb by (2 ^ 16 - 1))
+    (λ fits.
+      let is : some (record { before = [ part_word 0xD2800000 16 (suc by) 0, sum_word true n, index_word 16 m (scale_bits scale) ]; from = 16; offset = 0 }) ≡ some way =
+        sym (rw (is_far, fits) refl) ∙ same in
+      subst Usable (same_some is)
+        (record {
+          from = omega;
+          offset = omega;
+          before = and_word omega (and_word (omega only small) (and_word (index_fits 16 m scale (omega only small)) no_words));
+        }))
+    λ never. absurd (none-ne-some way (sym (rw (is_far, never) refl) ∙ same))
+
+pub way_usable : (place : Mem) (way : Way) → way_to place ≡ some way → Usable way
+way_usable (Mem.Base base by) way same =
+    let (is_ours, is_way) = guarded (is_ours base.n) _ way same in
+    base_usable base.n by way (lt_of_ltb base.n 16 is_ours) is_way
+way_usable (Mem.Indexed base index scale by) way same =
+    let (both, is_way) = guarded (is_ours base.n && is_ours index.n) _ way same in
+    index_usable base.n index.n scale by way (omega only (are_ours base.n index.n both)) is_way
+way_usable (Mem.Scaled index scale by) way same =
+    let (is_ours, is_way) = guarded (is_ours index.n) _ way same in
+    index_usable 31 index.n scale by way (omega only (lt_of_ltb index.n 16 is_ours)) is_way

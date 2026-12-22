@@ -1,0 +1,116 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Loads and stores.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.assembler.specs.Encoding use part_word, three_registers
+from Rattle.machine.types use Reg, Scale, Size, Width
+from Rattle.x64.types use Mem-Type as Mem, Narrow, Rm
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- The words that come before an access, and then its base and its offset, which has 9 bits and a sign.
+pub record Way : Type 0 where
+  pub before : List ℕ
+  pub from : ℕ
+  pub offset : ℕ
+
+-- `ADD` and `SUB` of three registers. X16 is free, and gets the sum of Xn and X16.
+abbrev pub sum_word : (subtracts : Bool) (n : ℕ) → ℕ
+sum_word subtracts n = three_registers (cond subtracts 0xCB000000 0x8B000000) 16 n 16
+
+-- X16 is Xn and `by` more, or less.
+abbrev pub far_words : (subtracts : Bool) (n by : ℕ) → List ℕ
+far_words subtracts n by =
+    [ part_word 0xD2800000 16 by 0, part_word 0xF2800000 16 by 1, sum_word subtracts n ]
+
+-- The low nine bits of the offset have it all if it is near.
+abbrev pub base_way : (n : ℕ) → ℤ → Option Way
+base_way n (pos by) =
+    cond (ltb by 256) (some (record { before = []; from = n; offset = by }))
+      (cond (ltb by (2 ^ 32)) (some (record { before = far_words false n by; from = 16; offset = 0 })) none)
+base_way n (negsuc by) =
+    cond (ltb by 256) (some (record { before = []; from = n; offset = 511 - by }))
+      (cond (ltb by (2 ^ 32 - 1))
+        (some (record { before = far_words true n (suc by); from = 16; offset = 0 })) none)
+
+abbrev pub scale_bits : Scale → ℕ
+scale_bits Scale.X1 = 0
+scale_bits Scale.X2 = 1
+scale_bits Scale.X4 = 2
+scale_bits Scale.X8 = 3
+
+-- `ADD X16, Xn, Xm, LSL #by`.
+abbrev pub index_word : (n m by : ℕ) → ℕ
+index_word n m by = three_registers 0x8B000000 16 n m + by * 2 ^ 10
+
+-- With an index, only an offset of 16 bits leaves room for the access. Register 31 is zero here.
+abbrev pub index_way : (n m : ℕ) → Scale → ℤ → Option Way
+index_way n m scale (pos by) =
+    cond (ltb by 256)
+      (some (record { before = [ index_word n m (scale_bits scale) ]; from = 16; offset = by }))
+      (cond (ltb by (2 ^ 16))
+        (some (record {
+          before = [ part_word 0xD2800000 16 by 0, sum_word false n, index_word 16 m (scale_bits scale) ];
+          from = 16;
+          offset = 0;
+        }))
+        none)
+index_way n m scale (negsuc by) =
+    cond (ltb by 256)
+      (some (record { before = [ index_word n m (scale_bits scale) ]; from = 16; offset = 511 - by }))
+      (cond (ltb by (2 ^ 16 - 1))
+        (some (record {
+          before =
+              [ part_word 0xD2800000 16 (suc by) 0, sum_word true n, index_word 16 m (scale_bits scale) ];
+          from = 16;
+          offset = 0;
+        }))
+        none)
+
+abbrev pub way_to : Mem → Option Way
+way_to (Mem.Base base by) = cond (is_ours base.n) (base_way base.n by) none
+way_to (Mem.Indexed base index scale by) =
+    cond (is_ours base.n && is_ours index.n) (index_way base.n index.n scale by) none
+way_to (Mem.Scaled index scale by) = cond (is_ours index.n) (index_way 31 index.n scale by) none
+
+-- `LDUR` or `STUR`, of 2^log bytes.
+abbrev pub access_word : (opcode log : ℕ) → (t n offset : ℕ) → ℕ
+access_word opcode log t n offset = opcode + log * 2 ^ 30 + offset * 2 ^ 12 + n * 2 ^ 5 + t
+
+abbrev pub by_way : (opcode log t : ℕ) → Option Way → Option (List ℕ)
+by_way _ _ _ none = none
+by_way opcode log t (some way) =
+    some (way.before ++ [ access_word opcode log t way.from way.offset ])
+
+abbrev pub access_words : (opcode log : ℕ) → Reg → Mem → Option (List ℕ)
+access_words opcode log t place = cond (is_ours t.n) (by_way opcode log t.n (way_to place)) none
+
+-- A load clears what is above it, as on x86.
+abbrev pub load_words : (log : ℕ) → Reg → Mem → Option (List ℕ)
+load_words = access_words 0x38400000
+
+abbrev pub width_log : Width → ℕ
+width_log Width.W8 = 0
+width_log Width.W16 = 1
+width_log Width.W32 = 2
+width_log Width.W64 = 3
+
+abbrev pub store_words : Width → Mem → Reg → Option (List ℕ)
+store_words w place t = access_words 0x38000000 (width_log w) t place
+
+abbrev pub size_log : Size → ℕ
+size_log Size.S32 = 2
+size_log Size.S64 = 3
+
+abbrev pub narrow_log : Narrow → ℕ
+narrow_log Narrow.N8 = 0
+narrow_log Narrow.N16 = 1
+
+abbrev pub extend_words : Narrow → Reg → Rm → Option (List ℕ)
+extend_words n d (Rm.Mem place) = load_words (narrow_log n) d place
+extend_words _ _ _ = none
