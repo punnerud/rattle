@@ -924,7 +924,7 @@ static void test_sockets(void) {
     char byte = 0;
     struct iovec in = {&byte, 1};
     unsigned char back[64];
-    memset(back, 0, sizeof back);
+    memset(back, 0xaa, sizeof back);
     struct { uint64_t name; uint32_t name_size, pad; uint64_t iov, iov_count, control, control_size;
              int32_t flags, pad2; } reply = {0, 0, 0, A(&in), 1, A(back), sizeof back, 0, 0};
     // Darwin returns placeholder zeros for peeked rights. They must never
@@ -932,21 +932,28 @@ static void test_sockets(void) {
     int stdin_flags = fcntl(STDIN_FILENO, F_GETFD);
     CHECK(stdin_flags >= 0, "stdin must be open for the peek test");
     EQ(fcntl(STDIN_FILENO, F_SETFD, 0), 0);
-    int before_peek = open_descriptors();
+    const char *consume = getenv("RATTLE_TEST_CONSUME_ONLY");
+    int peek = !(consume && strcmp(consume, "1") == 0);
     // A completed socketpair send has already queued this byte. Do not
     // block if a peek loses it or an unexpected receive consumes it.
-    puts("# SCM_RIGHTS peek with CLOEXEC");
-    REQUIRE_EQ(L(recvmsg, pair[1], A(&reply), DONTWAIT | 2 | 0x40000000), 1);
-    EQ(byte, 'm');
-    EQ(reply.control_size, 0);
-    CHECK(reply.flags & 8, "peek must signal MSG_CTRUNC, flags %#x", reply.flags);
-    EQ(fcntl(STDIN_FILENO, F_GETFD), 0);
-    EQ(open_descriptors(), before_peek);
+    if (peek) {
+        int before_peek = open_descriptors();
+        puts("# SCM_RIGHTS peek with CLOEXEC");
+        REQUIRE_EQ(L(recvmsg, pair[1], A(&reply), DONTWAIT | 2 | 0x40000000), 1);
+        EQ(byte, 'm');
+        EQ(reply.control_size, 0);
+        CHECK(reply.flags & 8, "peek must signal MSG_CTRUNC, flags %#x", reply.flags);
+        unsigned char untouched[sizeof back];
+        memset(untouched, 0xaa, sizeof untouched);
+        EQ(memcmp(back, untouched, sizeof back), 0);
+        EQ(fcntl(STDIN_FILENO, F_GETFD), 0);
+        EQ(open_descriptors(), before_peek);
+    }
     EQ(fcntl(STDIN_FILENO, F_SETFD, stdin_flags), 0);
     reply.control_size = sizeof back;
     reply.flags = 0;
     byte = 0;
-    puts("# SCM_RIGHTS consume after peek");
+    puts("# SCM_RIGHTS consume with CLOEXEC");
     REQUIRE_EQ(L(recvmsg, pair[1], A(&reply), DONTWAIT | 0x40000000 /* MSG_CMSG_CLOEXEC */), 1);
     EQ(byte, 'm');
     REQUIRE_EQ(reply.control_size, 24);
@@ -1023,9 +1030,13 @@ static void test_sockets(void) {
     send_rights(flood_pair[0], &flood, &flood_count);
     reply.control = 0;
     reply.control_size = 0;
-    printf("# SCM_RIGHTS peek %d fds, no room\n", flood_count);
-    REQUIRE_EQ(L(recvmsg, flood_pair[1], A(&reply), DONTWAIT | 2 /* MSG_PEEK */), 1);
-    EQ(open_descriptors(), open_before);
+    if (peek) {
+        printf("# SCM_RIGHTS peek %d fds, no room\n", flood_count);
+        REQUIRE_EQ(L(recvmsg, flood_pair[1], A(&reply), DONTWAIT | 2 /* MSG_PEEK */), 1);
+        CHECK(reply.flags & 8, "peek without space must signal MSG_CTRUNC");
+        EQ(reply.control_size, 0);
+        EQ(open_descriptors(), open_before);
+    }
     printf("# SCM_RIGHTS consume %d fds, room %llu\n", flood_count, (unsigned long long)reply.control_size);
     REQUIRE_EQ(L(recvmsg, flood_pair[1], A(&reply), DONTWAIT), 1);
     EQ(open_descriptors(), open_before);

@@ -2279,9 +2279,13 @@ HANDLER(recvmsg) {
     // Darwin opens every descriptor it is sent here, even those that don't fit in the control buffer or
     // come where there is none. So it always gets room for the 254 that one message can carry, and the
     // loop below closes those that the caller has no room for.
-    unsigned char control[2048];
+    _Alignas(struct cmsghdr) unsigned char control[2048];
     d.msg_control = control;
-    d.msg_controllen = sizeof control;
+    // For MSG_PEEK we only report that ancillary data was present. A
+    // header lets Darwin signal MSG_CTRUNC without copying placeholder
+    // rights. A null buffer would lose that signal on macOS. Consuming
+    // reads still need every installed descriptor so we can close extras.
+    d.msg_controllen = (flags & MSG_PEEK) ? CMSG_LEN(0) : sizeof control;
     if (!l.control) l.control_size = 0;
     ssize_t got = recvmsg(INT(a0), &d, flags);
     if (got < 0) return fail();
