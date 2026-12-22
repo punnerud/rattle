@@ -5,7 +5,7 @@
     RATTLE_REAL=/path/to/rattle RATTLE_STORE=/path/to/store RATTLE=.../rattle-store.py script-that-runs-$RATTLE
 
 It takes the compiler's own arguments. See README.md for what a result's key covers, and when not to use it."""
-import hashlib, json, os, re, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
+import hashlib, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
 
 VERSION = "2"
 STEPS = {"logic", "interface", "codegen-interface", "contracts", "theorem"}
@@ -232,14 +232,16 @@ def main():
     ran = time.time()
     code, out, err = through(real, words, capture=True)
     seconds = time.time() - ran
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
+    used = f"ran {seconds:.1f}, processor {used.ru_utime + used.ru_stime:.1f}"
     sys.stdout.buffer.write(out); sys.stderr.buffer.write(err); sys.stdout.flush(); sys.stderr.flush()
-    if code: note("refused", key); leave(code)
-    if warm: note("warm", key); return
+    if code: note("refused", key, used); leave(code)
+    if warm: note("warm", key, used); return
     try:
         # What it read may have changed while it ran.
         if key_of(real, words, hashes, started)[0] != key: note("changed", key); return
         keep(store, entry, outputs, [out.decode(errors="replace"), err.decode(errors="replace")], lines, seconds, hashes)
-        note("stored", key)
+        note("stored", key, used)
         if int(key[:2], 16) % 16 == 0: prune(store)
     except (Unknown, OSError, subprocess.CalledProcessError) as e: note("not-stored", key, str(e))
 

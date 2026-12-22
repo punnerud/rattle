@@ -6,6 +6,7 @@ It is written after roscopeco/rattle's prove.py and layer.py (see README.md). It
 and $ANTT, and writes only in OUT, whose disk needs 5 GB. It lays out the tree in OUT/tree as links, with `over/` in front of the
 compiler's own files, so that nothing in the repository changes."""
 import hashlib, os, re, shutil, struct, subprocess, sys, time
+import layers
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../../..")
@@ -16,6 +17,7 @@ if len(sys.argv) < 2 or sys.argv[1].startswith("-") or sys.argv[2:] not in ([], 
     sys.exit("usage: prove.py OUT [--slow]")
 OUT = os.path.realpath(sys.argv[1])
 THREADS = os.environ.get("THREADS", "1")
+JOBS = int(os.environ.get("JOBS", "1"))  # steps at once, each with THREADS
 LIBRARY = "core os access heap global alloc std".split()
 
 # Each crate's folder and what it depends on, in order.
@@ -208,7 +210,8 @@ def libraries():
             if label.startswith("antt:"): folder = "antt/" + known[label[5:]]
             found.append((library, folder))
     model = [("X86", "../x86-model/x86/antt/X86"), ("X86User", "../x86-model/x86-user/antt/X86User")]
-    return [(n, f + "/src") for n, f in found + LOGIC] + model + [(n, f + "/src") for n, f in X86_LOGIC]
+    all = [(n, f + "/src") for n, f in found + LOGIC] + model + [(n, f + "/src") for n, f in X86_LOGIC]
+    return all, layers.split(all, len(found))
 
 
 def below(crate):
@@ -239,14 +242,12 @@ class Proof:
 
     def logic(self):
         lines = []
-        self.logic_words = ["--logic-hashes", self.out + "/hashes"]
-        for name, folder in libraries():
+        for name, folder in libraries()[0]:
             its = sorted(files(f"{self.src}/{folder}", ".antt"), key=str.encode)
             text = b"".join(open(f"{self.src}/{folder}/{f}", "rb").read() + b"\0" for f in its)
             lines.append(f"{name} {hashlib.sha256(struct.pack('<Q', len(text)) + text).hexdigest()} {' '.join(its)}\n")
-            self.logic_words += ["--logic", f"{name}={folder}"]
-        open(self.out + "/hashes", "w").write("".join(lines))
-        self.must("core", "logic", ["--threads", THREADS, *self.logic_words], "logic")
+        layers.check(self.out, *libraries(), lines,
+                     lambda layer, words, end: self.must(layer, "logic", ["--threads", THREADS, *words], end))
 
     def interfaces(self, crate):
         return [w for d in CRATES[crate][1:] for w in ("--interface", f"{self.out}/{d}.interface",
@@ -274,7 +275,9 @@ class Proof:
         return words
 
     def words(self, crate):
-        return ["--threads", THREADS, "--checked-logic", self.out + "/logic", *self.logic_words, *self.interfaces(crate),
+        layer = layers.layer_of(crate, LIBRARY, f"{self.src}/{CRATES[crate][0]}/BUILD.bazel")
+        logic = ["--checked-logic", layers.folder(self.out, layer), *layers.words(self.out, layer, *libraries())]
+        return ["--threads", THREADS, *logic, *self.interfaces(crate),
                 *(w for d in below(crate) for w in ("--contracts", f"{self.out}/{d}.contracts"))]
 
     def contracts(self, crate):
@@ -294,16 +297,21 @@ def prove(proof):
                      (f"{d}/{g}" for g in files(f"{HERE}/{d}", ".antt")))
     for name in (n for all in THEOREMS.values() for n in all if " " not in n):
         if not re.search(rf"^ *pub {name} :", names, re.M): raise Surprise(f"no {name} in the sources")
-    done = set()
-    for crate, theorems in THEOREMS.items():
+    def contracts(crate):
+        code, said = proof.contracts(crate)
+        if code: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
+    def theorem(crate):
+        proof.theorem(crate)
+        print(f"accepted: {', '.join(THEOREMS[crate])}", flush=True)
+    tasks, done = [], []
+    for crate in THEOREMS:
         for d in below(crate) + [crate]:
             if d in done: continue
-            proof.interface(d)
-            code, said = proof.contracts(d)
-            if code: raise Surprise(f"{d} contracts was refused:\n{said[:6000]}")
-            done.add(d)
-        proof.theorem(crate)
-        print(f"accepted: {', '.join(theorems)}", flush=True)
+            tasks.append((d + " interface", [e + " interface" for e in below(d)], lambda d=d: proof.interface(d)))
+            tasks.append((d + " contracts", [d + " interface", *(e + " contracts" for e in below(d))], lambda d=d: contracts(d)))
+            done.append(d)
+        tasks.append((crate + " theorem", [crate + " contracts"], lambda crate=crate: theorem(crate)))
+    layers.together(tasks, JOBS)
     return len(done)
 
 
@@ -358,7 +366,6 @@ def wrong_words(tree, proof):
     shutil.rmtree(keep, ignore_errors=True)
     subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
     wrong = Proof(tree, keep)
-    wrong.logic_words = [w.replace(proof.out + "/", keep + "/") for w in proof.logic_words]
     for name, old, new, module in [("only a comment", "-- ## Instructions\n", "-- ## The instructions\n", None), *WRONG_WORDS]:
         edits = [(ENCODING, old, new)] + ([ALONG[name]] if name in ALONG else [])
         ats = [(changed(tree, file, [(a, b)]), file) for file, a, b in edits]

@@ -29,8 +29,8 @@ what the crates above read.
   leaves its folder.
 - Only accepted results are kept, never refusals.
 - The logic step trusts the checked files that it finds in its output folder, so they are in its key.
-- A step that starts with a `.cache` folder from before adds nothing to the store. AnTT's record lists open faults where such a
-  cache changes an answer, and a result like that would be passed on.
+- A step never starts from the crate's own earlier `.cache`, and one that finds such a folder adds nothing to the store. AnTT's
+  [soundness record](../../../antt/docs/soundness-record.md) lists open faults of its cache, some of which accept false statements.
 - The key is computed again after the step. If an input changed as it ran, the result isn't kept.
 - A result is used only if its files still have the hashes that they were stored with.
 - The logic libraries that a step is given are in its key, as they are in the compiler's own outputs. `prove.py` gives a crate only
@@ -38,7 +38,7 @@ what the crates above read.
 
 ## When not to use it
 
-**Before a push to `main` or a release, run the check with the compiler itself.** A result from the store is no
+**Before a push to `main` or a release, run the check with the compiler itself, in a new folder and without `COPY_LAYERS`.** A result from the store is no
 better than the key: if a step read something that isn't in it, an old result could hide a proof that no longer holds.
 Anyone who can write in the folder can also put results there, so it isn't for sharing with others.
 
