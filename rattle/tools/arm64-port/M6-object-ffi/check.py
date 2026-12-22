@@ -12,7 +12,7 @@ RUNTIME = HERE.parents[2]/'compiler/backend/runtime/darwin'
 EXPORTS = {'_adjust', '_rattle_fee', '_split_amount', '_total'}
 
 
-def check(compiler, work, check_imports=False):
+def check(compiler, work, direct_o3=False):
     def run(*args, status=0):
         p = subprocess.run(args, cwd=work, text=True, capture_output=True, timeout=90,
                            env={**os.environ, 'RATTLE_NATIVE_TRACE': '1'}, stdin=subprocess.DEVNULL)
@@ -51,10 +51,10 @@ def check(compiler, work, check_imports=False):
         extra = [arg for path in objects for arg in ('--native-object', path)]
         step('link', 'app', label+'-direct', '--unproved', '--executable', *extra, *inputs)
         execute(label+'-direct', status)
-        if check_imports:
-            step('link', 'app', label+'-checked', '--unproved', '--executable', '--check-imports',
+        if direct_o3:
+            step('link', 'app', label+'-unchecked', '--unproved', '--executable', '--allow-missing-imports',
                  *extra, *inputs)
-            if (work/(label+'-direct')).read_bytes() != (work/(label+'-checked')).read_bytes():
+            if (work/(label+'-direct')).read_bytes() != (work/(label+'-unchecked')).read_bytes():
                 raise ValueError(('import checking changed executable', label))
 
     for name in ['shim', 'threads']:
@@ -86,20 +86,20 @@ def check(compiler, work, check_imports=False):
                         raise ValueError(log)
         linked(mode+'-roundtrip', inputs, 'client.o')
 
-    if check_imports:
+    if direct_o3:
         # Exercise the whole-program executable writer directly from source.
         # The only callers of ledger's exports are in the native C object.
         source = [f'ledger={HERE}/lib.rt', f'app={HERE}/main.rt,ledger']
         native = ['--executable', '--native-object', 'shim.o', '--native-object', 'threads.o']
         whole = ['-O3', '--whole-program', *native]
-        for output, options in [('whole', []), ('whole-checked', ['--check-imports'])]:
+        for output, options in [('whole', []), ('whole-unchecked', ['--allow-missing-imports'])]:
             log = step('build', 'app', output, '--unproved', *whole, *options,
                        '--native-object', 'client.o', *source)
             if 'native-arm64 selected ledger::fee' not in log:
                 raise ValueError(('direct O3 did not select ledger::fee', log))
-        if (work/'whole').read_bytes() != (work/'whole-checked').read_bytes():
+        if (work/'whole').read_bytes() != (work/'whole-unchecked').read_bytes():
             raise ValueError('import checking changed direct O3 output')
-        execute('whole-checked', 42)
+        execute('whole', 42)
         # The same build without --executable must leave an Apple-linkable
         # object. Imports are resolved by cc, not during MIR optimization.
         trace = step('build', 'app', 'whole.o', '--unproved', '-O3', '--whole-program', *source)
@@ -110,15 +110,15 @@ def check(compiler, work, check_imports=False):
             raise ValueError(('wrong hosted object boundary', symbols))
         run('cc', '-arch', 'arm64', 'whole.o', 'shim.o', 'threads.o', 'client.o', '-o', 'whole-apple')
         execute('whole-apple', 42)
-        missing = 'unresolved Mach-O import _price_batch'
+        missing = 'refers to `_price_batch`, which no object defines'
         objects = ['o3-ledger.rto', 'o3-app.rto']
         for action, out, flags, inputs, expected in [
-            ('link', 'wrong-mode', [], objects, '`--check-imports` needs `--executable`'),
+            ('link', 'wrong-mode', ['--allow-missing-imports'], objects, '`--allow-missing-imports` needs `--executable`'),
             ('link', 'missing-client', native, objects, missing),
             ('build', 'whole-missing-client', whole, source, missing),
         ]:
             p = run(compiler, action, '--target', 'aarch64-macos', '--threads', '1',
-                    '--crate-name', 'app', '--output', out, '--unproved', '--check-imports',
+                    '--crate-name', 'app', '--output', out, '--unproved',
                     *flags, *inputs, status=None)
             if expected not in p.stderr or (work/out).exists():
                 raise ValueError((out, p.stderr, (work/out).exists()))
@@ -132,13 +132,13 @@ def check(compiler, work, check_imports=False):
     step('object', 'app', 'plain.rto', '-O3', 'plain.rtb', 'ledger.rtb')
     linked('o3-exports', ['o3-ledger.rto', 'plain.rto'])
     print('Four C-only roots, indirect callback, ninth argument and division fallback passed')
-    print(12 if check_imports else 10, 'signed executions including two detected C callback mismatches')
+    print(12 if direct_o3 else 10, 'signed executions including two detected C callback mismatches')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('compiler', type=Path)
-    parser.add_argument('--check-imports', action='store_true')
+    parser.add_argument('--direct-o3', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        check(args.compiler.resolve(strict=True), Path(tmp), args.check_imports)
+        check(args.compiler.resolve(strict=True), Path(tmp), args.direct_o3)

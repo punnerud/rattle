@@ -51,29 +51,6 @@ def stage(work):
             return steps::write_mach_executable(arguments, built.bytes, pool);
         }
         return disk::write_executable(arguments.output, &built.bytes);''')
-    patch('cli/src/steps.rt',
-          'link::link_macho_executable(inputs.as_slice(), arguments.crate_name.as_bytes(), pool)',
-          'link::link_macho_checked(inputs.as_slice(), arguments.crate_name.as_bytes(), pool, arguments.is_whole_program)')
-    patch('backend/link/src/lib.rt', '    macho::executable::write(inputs, identifier, pool)',
-          '''    link_macho_checked(inputs, identifier, pool, false)
-}
-
-#[partial]
-pub fn link_macho_checked(
-    inputs: &[MachInput], identifier: &[u8], pool: &Pool, require_runtime: bool,
-) -> Result<MachExecutable, String> {
-    macho::executable::write(inputs, identifier, pool, require_runtime)''')
-    patch('backend/link/src/macho/executable.rt',
-          '    pool: &Pool,\n) -> Result<MachExecutable, String> {',
-          '    pool: &Pool,\n    require_runtime: bool,\n) -> Result<MachExecutable, String> {')
-    # The executable writer binds undefined symbols against libSystem.
-    # A missing Rattle runtime object cannot be resolved there.
-    patch('backend/link/src/macho/executable.rt',
-          '        import_index.insert(imports[index].clone(), index);',
-          '''        if require_runtime && imports[index].as_slice().starts_with(b"_rattle_") {
-            return Err(String::from("unresolved Rattle runtime symbol: check Darwin shim and thread objects"));
-        }
-        import_index.insert(imports[index].clone(), index);''')
     for path, text in files.items():
         path.write_text(text)
 

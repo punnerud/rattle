@@ -41,7 +41,7 @@ def check(compiler, work):
         native.extend(["--native-object", obj])
     for mode, flags in (("baseline", ["--baseline"]), ("native", ["-O3", "--whole-program"])):
         exe = work/mode
-        link = ["--executable", "--check-imports", *native] if mode == "native" else []
+        link = ["--executable", *native] if mode == "native" else []
         output = exe if link else work/"baseline.o"
         run(compiler, "build", "--target", "aarch64-macos", "--threads", "3",
             "--crate-name", "app", "--unproved", "--library-crates", ",".join(libraries),

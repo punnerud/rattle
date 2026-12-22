@@ -4,14 +4,16 @@
 //! Links Mach-O relocatable objects into one signed arm64 macOS executable (`MH_EXECUTE`), with no
 //! `ld` and no `codesign`: Rattle's own object (from [`super::object`]) and any others, such as the
 //! objects that clang made of the runtime's C half and the shim. Each symbol that no object defines
-//! is imported from libSystem, but `__mh_execute_header`, which is the image's header.
+//! is imported from libSystem, but `__mh_execute_header`, which is the image's header. C's common
+//! symbols become one variable each, in `__common` (see [`super::commons`]). One difference from `ld`:
+//! of two that are as large, `ld` keeps the first one's alignment, and this keeps the larger.
 //!
 //! | Segment        | Holds, in this order                                                          |
 //! |----------------|-------------------------------------------------------------------------------|
 //! | `__PAGEZERO`   | the first 4 GiB, with no access                                               |
 //! | `__TEXT`       | the header and load commands, `__text`, `__stubs`, `__const`, `__cstring`, the literals, the rest |
 //! | `__DATA_CONST` | `__got`, then the objects' `__DATA,__const`; read-only after dyld's fixups     |
-//! | `__DATA`       | the variables, `__thread_vars`, `__thread_data`, then the zeros: `__thread_bss`, `__bss`, Rattle's tables and thread locals |
+//! | `__DATA`       | the variables, `__thread_vars`, `__thread_data`, then the zeros: `__thread_bss`, `__bss`, `__common`, Rattle's tables and thread locals |
 //! | `__LINKEDIT`   | rebases, binds, exports, symbols, indirect symbols, names, the signature      |
 //!
 //! Segments are aligned to 16 KiB pages. Sections of the same segment and name are joined, in the
@@ -20,7 +22,7 @@
 //!
 //! The imports and the pointers that the slide moves are classic `LC_DYLD_INFO_ONLY` opcodes, all
 //! bound at launch: a call to an import goes through a 12-byte stub (`adrp x16`, `ldr x16`, `br x16`)
-//! and a GOT slot, which also serves loads of its address. The commands are `LC_MAIN` at `_main`,
+//! and a GOT slot, which also serves loads of its address. The commands are `LC_MAIN` at the entry point,
 //! `LC_LOAD_DYLINKER`, `LC_LOAD_DYLIB` of libSystem, `LC_BUILD_VERSION` (the largest `minos` and `sdk`
 //! of the objects, else 13.0), `LC_UUID`, `LC_SYMTAB`, `LC_DYSYMTAB` and `LC_CODE_SIGNATURE`.
 //!
@@ -30,10 +32,11 @@
 //! `ld` defines, or an image over `MAX_IMAGE_BYTES`.
 //!
 //! Nothing depends on the time or the paths: the UUID is a hash of the file's page hashes, and the
-//! signature's identifier is given. Unwind tables (`__LD,__compact_unwind`, `__eh_frame`) and debug
-//! sections are left out, so no `catch` or destructor runs when a panic or an exception unwinds. An
+//! signature's identifier is given. Unwind tables (`__LD,__compact_unwind`, `__eh_frame`), debug
+//! sections and the LLVM bitcode in rustc's objects are left out, so no `catch` or destructor runs when a panic or an exception unwinds. An
 //! object that has such functions gives a warning.
 
+use super::commons;
 use super::exports::{Export, put_sleb, put_uleb, trie};
 use super::format::{
     ARM64_RELOC_ADDEND, ARM64_RELOC_BRANCH26, ARM64_RELOC_GOT_LOAD_PAGE21,
@@ -48,7 +51,7 @@ use super::reader::{
     S_THREAD_LOCAL_ZEROFILL, Section, is_named, is_zerofill, text,
 };
 use super::sign;
-use crate::align::padding_at;
+use link::padding_at;
 use pool::Pool;
 use std::collections::HashMap;
 
@@ -90,7 +93,6 @@ const ARM64_RELOC_TLVP_LOAD_PAGEOFF12: u32 = 9;
 const LOAD_ADDRESS: &[u8] = b"__mh_execute_header";
 /// The same address, as C++ and the destructors of C name it.
 const DSO_HANDLE: &[u8] = b"___dso_handle";
-const ENTRY: &[u8] = b"_main";
 const DYLINKER: &[u8] = b"/usr/lib/dyld";
 const LIBSYSTEM: &[u8] = b"/usr/lib/libSystem.B.dylib";
 const DYLINKER_BYTES: u64 = 32;
@@ -138,11 +140,32 @@ pub struct MachInput {
     pub bytes: Vec<u8>,
 }
 
-/// A signed executable, and what its user should know: at most one message for each object.
+/// A signed executable, and what its user should know: at most one message for each object. If libSystem
+/// lacks one of `imports` that isn't weak, dyld refuses to start it.
 #[derive(Drop)]
 pub struct MachExecutable {
     pub bytes: Vec<u8>,
     pub warnings: Vec<String>,
+    /// By name.
+    pub imports: Vec<MachImport>,
+}
+
+/// A symbol that no object defines, so that dyld has to find it in libSystem.
+#[derive(Drop)]
+pub struct MachImport {
+    /// With C's underscore, and no zero.
+    pub name: Vec<u8>,
+    /// The first object that refers to it, and not weakly if one does so.
+    pub object: String,
+    /// Whether the program runs without it.
+    pub is_weak: bool,
+}
+
+impl MachImport {
+    /// Its name for a message.
+    pub fn text(&self) -> String {
+        text(self.name.as_slice())
+    }
 }
 
 /// A section of the executable.
@@ -280,16 +303,17 @@ struct Fixups {
     binds: Vec<(usize, u64, i64)>,
 }
 
-/// Links `inputs` into an executable that starts at `_main` and is signed as `identifier`.
+/// Links `inputs` into an executable that starts at the symbol `entry` and is signed as `identifier`.
 #[partial]
 pub fn write(
-    inputs: &[MachInput],
+    mut inputs: Vec<MachInput>,
     identifier: &[u8],
+    entry: &[u8],
     pool: &Pool,
 ) -> Result<MachExecutable, String> {
     let mut parsed: Vec<Parsed> = Vec::with_capacity(inputs.len());
     let mut warnings = Vec::new();
-    for input in inputs {
+    for input in inputs.iter() {
         let bytes = input.bytes.as_slice();
         match reader::read(bytes) {
             Ok(it) => {
@@ -305,16 +329,22 @@ pub fn write(
             Err(error) => return Err(format!("{} {}", input.name, error)),
         }
     }
+    let mut defined = definitions(inputs.as_slice(), parsed.as_slice())?;
+    if let Some(object) = commons::object_of(inputs.as_slice(), parsed.as_slice(), &defined)? {
+        parsed.push(reader::read(object.bytes.as_slice())?);
+        inputs.push(object);
+        defined = definitions(inputs.as_slice(), parsed.as_slice())?;
+    }
+    let inputs = inputs.as_slice();
     let (mut outputs, places) = gather(inputs, parsed.as_slice())?;
-    let defined = definitions(inputs, parsed.as_slice())?;
-    let (imports, is_weak) = imports_of(inputs, parsed.as_slice(), &defined)?;
+    let (imports, is_weak, importers) = imports_of(inputs, parsed.as_slice(), &defined)?;
     let mut import_index: HashMap<Vec<u8>, usize> = HashMap::with_capacity(imports.len());
     for index in 0..imports.len() {
         import_index.insert(imports[index].clone(), index);
     }
     let resolutions = resolutions_of(inputs, parsed.as_slice(), &defined, &import_index)?;
-    let Some(&(entry_input, entry_symbol)) = defined.get(&ENTRY.to_vec()) else {
-        return Err(String::from("no object defines `_main`"));
+    let Some(&(entry_input, entry_symbol)) = defined.get(&entry.to_vec()) else {
+        return Err(format!("no object defines `{}`", text(entry)));
     };
 
     // The GOT holds the imports that are called or loaded, by name, then the defined targets of
@@ -657,9 +687,12 @@ pub fn write(
     if sdk == 0 {
         sdk = minos;
     }
-    let Target::At(entry) = world.target_of(Resolution::Defined(entry_input, entry_symbol))? else {
-        return Err(String::from("`_main` isn't in a section"));
+    let Target::At(start) = world.target_of(Resolution::Defined(entry_input, entry_symbol))? else {
+        return Err(format!("`{}` isn't in a section", text(entry)));
     };
+    if !is_code_at(outputs.as_slice(), start) {
+        return Err(format!("`{}` isn't code, so the program can't start there", text(entry)));
+    }
 
     // The header and load commands.
     let mut head: Vec<u8> = Vec::with_capacity(header_bytes as usize);
@@ -776,7 +809,7 @@ pub fn write(
     put_u32s(&mut head, &[LC_UUID, 24, 0, 0, 0, 0]);
     put_u32s(&mut head, &[LC_BUILD_VERSION, 24, PLATFORM_MACOS, minos, sdk, 0]);
     put_u32s(&mut head, &[LC_MAIN, 24]);
-    put_u64s(&mut head, &[entry - BASE, 0]);
+    put_u64s(&mut head, &[start - BASE, 0]);
     put_u32s(&mut head, &[LC_LOAD_DYLIB, DYLIB_BYTES as u32, 24, 2, LIBSYSTEM_VERSION, LIBSYSTEM_VERSION]);
     put_padded(&mut head, LIBSYSTEM, DYLIB_BYTES - 24);
     put_u32s(&mut head, &[LC_CODE_SIGNATURE, 16, signature_offset as u32, signature_bytes as u32]);
@@ -832,7 +865,11 @@ pub fn write(
     if file.len() as u64 != file_bytes {
         return Err(String::from("internal: the signature's size is wrong"));
     }
-    Ok(MachExecutable { bytes: file, warnings })
+    let mut unbound = Vec::with_capacity(imports.len());
+    for (index, name) in imports.into_iter().enumerate() {
+        unbound.push(MachImport { name, object: inputs[importers[index]].name.clone(), is_weak: is_weak[index] });
+    }
+    Ok(MachExecutable { bytes: file, warnings, imports: unbound })
 }
 
 impl<'a> World<'a> {
@@ -878,6 +915,17 @@ impl<'a> World<'a> {
         };
         Ok(self.got_address + 8 * slot as u64)
     }
+}
+
+/// Whether an instruction can be at `address`.
+fn is_code_at(outputs: &[Output], address: u64) -> bool {
+    for output in outputs {
+        let is_code = output.attributes & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0;
+        if is_code && output.address <= address && address - output.address < output.size {
+            return address % 4 == 0;
+        }
+    }
+    false
 }
 
 fn local_key(resolution: Resolution) -> u64 {
@@ -979,9 +1027,6 @@ fn definitions(inputs: &[MachInput], parsed: &[Parsed]) -> Result<HashMap<Vec<u8
             }
             let kind = symbol.type_bits();
             let name = reader::symbol_name(bytes, &symbol);
-            if kind == N_UNDF && symbol.value != 0 {
-                return Err(format!("{} has a common symbol `{}`", inputs[number].name, text(name)));
-            }
             if kind == N_SECT || kind == N_ABS {
                 let key = name.to_vec();
                 if defined.contains_key(&key) {
@@ -995,13 +1040,14 @@ fn definitions(inputs: &[MachInput], parsed: &[Parsed]) -> Result<HashMap<Vec<u8
 }
 
 /// The undefined symbols that no object defines, sorted, each once, and whether all its references
-/// are weak: then the program runs without it, and its address is 0.
+/// are weak: then the program runs without it, and its address is 0. Last, an object that refers to it,
+/// the first of those that need it.
 fn imports_of(
     inputs: &[MachInput],
     parsed: &[Parsed],
     defined: &HashMap<Vec<u8>, (usize, usize)>,
-) -> Result<(Vec<Vec<u8>>, Vec<bool>), String> {
-    let mut names: Vec<(Vec<u8>, bool)> = Vec::new();
+) -> Result<(Vec<Vec<u8>>, Vec<bool>, Vec<usize>), String> {
+    let mut names: Vec<(Vec<u8>, bool, usize)> = Vec::new();
     for number in 0..parsed.len() {
         let bytes = inputs[number].bytes.as_slice();
         for symbol in parsed[number].symbols.iter() {
@@ -1017,27 +1063,27 @@ fn imports_of(
                 if name.starts_with(b"section$") || name.starts_with(b"segment$") {
                     return Err(format!("{} refers to `{}`, which only ld defines", inputs[number].name, text(name)));
                 }
-                names.push((key, symbol.description & N_WEAK_REF != 0));
+                names.push((key, symbol.description & N_WEAK_REF != 0, number));
             }
         }
     }
-    names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    names.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     let mut unique: Vec<Vec<u8>> = Vec::with_capacity(names.len());
     let mut is_weak: Vec<bool> = Vec::with_capacity(names.len());
-    for (name, weak) in names.into_iter() {
+    let mut importers: Vec<usize> = Vec::with_capacity(names.len());
+    for (name, weak, number) in names.into_iter() {
         let is_new = match unique.last() {
             Some(last) => last.as_slice() != name.as_slice(),
             None => true,
         };
         if is_new {
             unique.push(name);
+            // The first of its references needs it, if any does.
             is_weak.push(weak);
-        } else if !weak {
-            let last = is_weak.len() - 1;
-            is_weak[last] = false;
+            importers.push(number);
         }
     }
-    Ok((unique, is_weak))
+    Ok((unique, is_weak, importers))
 }
 
 fn resolutions_of(

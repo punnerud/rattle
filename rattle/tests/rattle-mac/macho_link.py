@@ -45,11 +45,11 @@ def build_driver(work):
 
     for name in LIBRARY:
         add("library/" + name, name)
-    add("compiler/backend/link", "link")
+    add("compiler/backend/macho", "macho")
     add("compiler/pool", "pool")
     main = ROOT / "tools/arm64-port/P5.1/app/main.rt"
     result = run([RATTLE, "build", "--unproved", "--baseline", "--threads", "1", "--target", "aarch64-macos", "--crate-name", "app",
-                  "--library-crates", ",".join(LIBRARY), "--output", work / "driver.o", *crates.values(), f"app={main},core,std,link,pool"])
+                  "--library-crates", ",".join(LIBRARY), "--output", work / "driver.o", *crates.values(), f"app={main},core,std,macho,pool"])
     if result.returncode:
         sys.exit(result.stderr)
     darwin = ROOT / "compiler/backend/runtime/darwin"
@@ -115,7 +115,35 @@ __attribute__((noinline)) double g(double x) { return x * 3.14159265358979 + 2.7
 const char *const tab[] = {"alpha", "beta", "gamma"}; static const short sh[] = {1, -2, 3}; static volatile int zeros[1000];
 int main(int c, char **q) { v r = f((v){c, c, c, c}); printf("%f %f %f %s %d %s %d\\n", r[0], r[3], g(c), tab[c], sh[c], __func__, zeros[999]); }
 """},
+    # `-fcommon` is in the C files' own options below. `real` is defined in b.c, `half` is larger there, and `page` too, and
+    # more aligned. (Of two that are as large, ld takes the first one's alignment, and ours the larger.)
+    "commons": {"a.c": """#include <stdint.h>
+#include <stdio.h>
+int shared, half[3], page[4]; long real; char tail; extern int *where(void); extern long there(void);
+int main(void) { shared = 7; half[2] = 5; page[3]++; tail = 1;
+printf("%d %d %ld %ld %d %d\\n", *where(), half[2], real, there(), (int)((uintptr_t)page % 4096), page[3]); }
+""", "b.c": """int shared, half[900]; long real = 40; __attribute__((aligned(4096))) int page[8]; extern int puts(const char *);
+int *where(void) { return &shared; } long there(void) { return real + half[2] + half[899]; }
+"""},
+    # rustc's objects carry their bitcode so.
+    "bitcode": {"a.s": """.globl _main
+.p2align 2
+_main: mov w0, #42
+ ret
+.section __LLVM,__bitcode
+ .byte 0
+.section __LLVM,__cmdline
+ .byte 0
+"""},
+    # A constructor's new environment only reaches `main` through this entry point, runtime/darwin/entry.c.
+    "entry": {"a.c": """#include <stdio.h>
+#include <stdlib.h>
+__attribute__((constructor)) static void up(void) { for (int i = 0; i < 99; i++) { char n[9]; snprintf(n, 9, "V%d", i); setenv(n, "x", 1); } }
+int main(int c, char **q, char **e) { int n = 0; for (; *e; e++) n += **e == 'V'; printf("%d %d\\n", c, n >= 99); }
+""", "entry.c": (ROOT / "compiler/backend/runtime/darwin/entry.c").read_text()},
 }
+# Where these start, if not at `_main`.
+ENTRY = {"entry": "_rattle_darwin_main"}
 
 
 def check_valid(work):
@@ -127,9 +155,9 @@ def check_valid(work):
             for file, text in files.items():
                 (folder / file).write_text(text)
                 objects.append(folder / (file + ".o"))
-                subprocess.run(["cc", "-arch", "arm64", level, "-c", folder / file, "-o", objects[-1]], check=True, stderr=subprocess.DEVNULL)
-            subprocess.run(["cc", "-arch", "arm64", *objects, "-Wl,-U,_absent", "-o", folder / "ld"], check=True, stderr=subprocess.DEVNULL)
-            linked = run([work / "driver", folder / "ours", *objects])
+                subprocess.run(["cc", "-arch", "arm64", level, *(["-fcommon"] if name == "commons" else []), "-c", folder / file, "-o", objects[-1]], check=True, stderr=subprocess.DEVNULL)
+            subprocess.run(["cc", "-arch", "arm64", *objects, "-Wl,-U,_absent", f"-Wl,-e,{ENTRY.get(name, '_main')}", "-o", folder / "ld"], check=True, stderr=subprocess.DEVNULL)
+            linked = run([work / "driver", *(["--entry", ENTRY[name]] if name in ENTRY else []), folder / "ours", *objects])
             if linked.returncode or linked.stderr:
                 faults.append(f"{name} {level}: refused: {linked.stderr}")
                 continue
@@ -181,6 +209,13 @@ BAD = {
     "two relocations of one field": (make(text=b"\0\0\0\x94" * 4, relocations=[(0, 0, 2, 1, BRANCH26)] * 2), "two relocations of the same bytes"),
     "adrp of an absolute symbol": (make([MAIN, (7, 3, 0, 0, 64)], relocations=[(0, 1, 2, 1, PAGE21)]), "an adrp of an absolute symbol"),
     "absolute _main": (make([(1, 3, 0, 0, 64)]), "`_main` isn't in a section"),
+    "no _main": (make([(6, 0xF, 1, 0, 0)]), "no object defines `_main`"),
+    "_main in data": (make([(1, 0xF, 2, 0, 16)], sections=[(DATA, b"__bss", 16, 8, 0, 0, 0, 0, 1)]), "`_main` isn't code"),
+    "_main within an instruction": (make([(1, 0xF, 1, 0, 2)]), "`_main` isn't code"),
+    "_main after the code": (make([(1, 0xF, 1, 0, 16)]), "`_main` isn't code"),
+    "a common symbol of 4 GiB": (make([MAIN, (7, 1, 0, 0, 2**32)]), "a common symbol `_abs` of 4 GiB or more"),
+    "common symbols of 4 GiB": (make([MAIN, (7, 1, 0, 0, 2**32 - 1), (2, 1, 0, 0, 2**32 - 1)]), "the common symbols would take 4 GiB or more"),
+    "a common symbol aligned to 32 KiB": (make([MAIN, (7, 1, 0, 15 << 8, 8)]), "`__common` aligned to more than 16 KiB"),
     "ld's own symbol": (make([MAIN, (7, 1, 0, 0, 0)], strings=b"\0_main\0section$start$__TEXT$__text\0"), "which only ld defines"),
     "aligned to 32 KiB": (make(sections=[(DATA, b"__big", 16, 0, 0, 15, 0, 0, 0)]), "`__big` aligned to more than 16 KiB"),
     "two sections that overlap": (make(sections=[(DATA, b"__data", 0, 16, None, 0, 0, 0, 0)]), "parts that overlap"),
@@ -289,7 +324,7 @@ def check_damaged(work):
         else:
             for _ in range(chance.choice([1, 1, 2, 3])):
                 # Most numbers that matter are in the header and the commands.
-                at = 4 * chance.randrange((800 if chance.random() < 0.7 else len(data)) // 4 - 1)
+                at = 4 * chance.randrange((min(800, len(data)) if chance.random() < 0.7 else len(data)) // 4 - 1)
                 old = struct.unpack_from("<I", data, at)[0]
                 new = chance.choice([0, 1, 2**32 - 1, 2**31, 2**31 - 1, old + 1, old - 1, old + 8, len(data), len(data) - 1, len(data) - old, chance.getrandbits(32), old ^ 1 << chance.randrange(32)])
                 struct.pack_into("<I", data, at, new % 2**32)

@@ -1,0 +1,53 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Asks dyld for each import in the libSystem that this compiler runs with. It opens no other library, and
+//! looks in no other that is loaded.
+
+use macho::MachImport;
+
+/// `RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD | RTLD_FIRST` of `<dlfcn.h>`.
+const LOADED_ONLY: i32 = 0x1 | 0x4 | 0x10 | 0x100;
+
+unsafe extern "C" {
+    #[partial]
+    #[link_name = "dlopen"]
+    fn open_library(path: *const u8, flags: i32) -> *mut u8;
+    #[partial]
+    #[link_name = "dlsym"]
+    fn find_symbol(library: *mut u8, name: *const u8) -> *mut u8;
+    #[partial]
+    #[link_name = "dlclose"]
+    fn close_library(library: *mut u8) -> i32;
+}
+
+/// The places in `imports` of those that libSystem lacks and that aren't weak.
+#[partial]
+pub(crate) fn missing(imports: &[MachImport]) -> Result<Option<Vec<usize>>, String> {
+    let path: &[u8] = b"/usr/lib/libSystem.B.dylib\0";
+    let library = unsafe { open_library(path.as_ptr(), LOADED_ONLY) };
+    if library.is_null() {
+        return Err(String::from("error: can't look into this Mac's libSystem; `--allow-missing-imports` links without that"));
+    }
+    let mut missing = Vec::new();
+    for index in 0..imports.len() {
+        let import = &imports[index];
+        if !import.is_weak && !has(library, import.name.as_slice()) {
+            missing.push(index);
+        }
+    }
+    // It stays loaded, as the compiler itself uses it.
+    let _ = unsafe { close_library(library) };
+    Ok(Some(missing))
+}
+
+/// `dlsym` takes C's name, and only a name with an underscore has one.
+#[partial]
+fn has(library: *mut u8, name: &[u8]) -> bool {
+    if name.len() < 2 || name[0] != b'_' {
+        return false;
+    }
+    let mut key = name[1..].to_vec();
+    key.push(0);
+    !unsafe { find_symbol(library, key.as_ptr()) }.is_null()
+}

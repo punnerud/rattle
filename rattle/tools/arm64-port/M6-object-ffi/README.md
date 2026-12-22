@@ -28,8 +28,8 @@ The archive17 executable writer accepts an omitted client as an
 unresolved libSystem import. The test checks for unresolved fixture
 symbols before executing any image.
 
-For compilers staged with [enable-imports.py](../M6-native/enable-imports.py),
-run `python3 -B check.py /path/to/rattle-aarch64-macos --check-imports`.
+For compilers staged with [enable.py](../M6-native/enable.py), run
+`python3 -B check.py /path/to/rattle-aarch64-macos --direct-o3`.
 The five separate links and one direct `build -O3 --whole-program`
 must produce byte-identical signed images with the check on and off.
 The direct build must select ledger's optimized fee function and execute
@@ -63,7 +63,7 @@ The third run builds all seven standard library crates. The app passes
 with dead stripping. Rattle links whole-program O3 with import checks.
 Both signed programs must exit with 42 and produce no output.
 
-With `--check-imports`, the test also requests a whole-program O3
+With `--direct-o3`, the test also requests a whole-program O3
 Mach-O object without `--executable`. The object must retain its C
 exports and leave `_price_batch` undefined until Apple links the C
 client. This case also occurs with [standard library I/O](../M6-zlib/).

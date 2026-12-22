@@ -135,6 +135,7 @@ fi
 if [ "$m6_mir" = 1 ]; then
   say "experimental ARM64 whole-program MIR optimization"
   python3 "$R/tools/arm64-port/M6-mir/enable.py" "$work"
+  "$M42/gen-crates.sh" "$R" > "$work/tree.crates"
 fi
 if [ "$m6_native" = 1 ]; then
   say "experimental native ARM64 O3 integer leaves"

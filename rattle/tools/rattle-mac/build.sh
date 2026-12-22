@@ -661,37 +661,49 @@ say "phase link $(since "$t") s"
 # --- 7. the executable ---------------------------------------------------------------------------------
 t=$(now)
 rm -f "$out"
+# Foreign constructors may change the environment before main, which only this entry point passes on.
+entry=
+if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then
+  clang -arch arm64 -Wall -Werror -O2 -c "$rt/entry.c" -o "$work/entry.o" || die "the entry point did not compile"
+  entry=$work/entry.o
+fi
 if [ $self_link = 0 ]; then
-  # Foreign constructors may change the environment before main, which only this entry point passes on.
-  entry=()
-  if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then
-    clang -arch arm64 -Wall -Werror -O2 -c "$rt/entry.c" -o "$work/entry.o" || die "the entry point did not compile"
-    entry=("$work/entry.o" -Wl,-e,_rattle_darwin_main)
-  fi
-  ccline=(${CC:-cc} -arch arm64 "$linked" "$mac/shim.o" "$mac/threads.o" ${entry[@]+"${entry[@]}"} ${c_objects[@]+"${c_objects[@]}"}
+  ccline=(${CC:-cc} -arch arm64 "$linked" "$mac/shim.o" "$mac/threads.o" ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }
   how=cc
 else
+  # The releases before `link --entry` also refuse the bitcode in rustc's objects.
+  is_new=0
+  # No pipe: `grep -q` stops at the first match, and pipefail then fails on the compiler's broken pipe.
+  help=$({ "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1)
+  case $help in *--entry*) is_new=1 ;; esac
   # P5.1's writer reads relocatable Mach-O objects only, so the staticlib's members are handed over one by one.
   natives=("$mac/shim.o" "$mac/threads.o" ${c_objects[@]+"${c_objects[@]}"})
   if [ -n "$foreign_a" ]; then
     rm -rf "$work/members"
     python3 "$here/crates.py" unar "$foreign_a" "$work/members" > "$work/members.txt" || die "could not read $foreign_a"
-    # rustc's objects (the prebuilt std's too) carry LLVM bitcode in an `__LLVM` segment, which the writer
-    # refuses and ld ignores. It is removed from each member; the code is not touched.
-    OBJCOPY=${OBJCOPY:-$( [ -x /opt/homebrew/opt/llvm/bin/llvm-objcopy ] && echo /opt/homebrew/opt/llvm/bin/llvm-objcopy || command -v llvm-objcopy)}
-    [ -n "$OBJCOPY" ] || die "--self-link with Rust needs llvm-objcopy (brew install llvm, or set OBJCOPY)"
+    # rustc's objects (the prebuilt std's too) carry LLVM bitcode in an `__LLVM` segment, which ld ignores. For
+    # an old writer it is removed from each member; the code is not touched.
+    [ $is_new = 1 ] || OBJCOPY=${OBJCOPY:-$( [ -x /opt/homebrew/opt/llvm/bin/llvm-objcopy ] && echo /opt/homebrew/opt/llvm/bin/llvm-objcopy || command -v llvm-objcopy)}
+    [ $is_new = 1 ] || [ -n "$OBJCOPY" ] || die "--self-link with Rust needs llvm-objcopy (brew install llvm, or set OBJCOPY)"
     while IFS= read -r m; do
-      "$OBJCOPY" --remove-section=__LLVM,__bitcode --remove-section=__LLVM,__cmdline "$m" "$m.tmp" && mv "$m.tmp" "$m" ||
+      [ $is_new = 1 ] ||
+        { "$OBJCOPY" --remove-section=__LLVM,__bitcode --remove-section=__LLVM,__cmdline "$m" "$m.tmp" && mv "$m.tmp" "$m"; } ||
         die "llvm-objcopy failed on $m"
       natives+=("$m")
     done < "$work/members.txt"
   fi
-  if "$RATTLE_BIN" link --help 2>&1 | grep -q -- '--executable' ||
-     "$RATTLE_BIN" --help 2>&1 | grep -q -- '--executable'; then
+  if [[ $help = *--executable* ]]; then
     nat=(); for f in "${natives[@]}"; do nat+=(--native-object "$f"); done
+    if [ -n "$entry" ]; then
+      if [ $is_new = 1 ]; then
+        nat+=(--native-object "$entry" --entry _rattle_darwin_main)
+      else
+        echo "warning: this rattle has no \`link --entry\`, so main won't see what a C or Rust constructor does to the environment" >&2
+      fi
+    fi
     "$RATTLE_BIN" link --library-crates $LIBS --crate-name "$program" --output "$out" --unproved --target aarch64-macos \
       --executable "${nat[@]}" ${axioms[@]+"${axioms[@]}"} ${link_options[@]+"${link_options[@]}"} "${objs[@]}" \
       > "$work/self-link.log" 2>&1 || { tail -20 "$work/self-link.log" >&2; die "rattle link --executable failed"; }

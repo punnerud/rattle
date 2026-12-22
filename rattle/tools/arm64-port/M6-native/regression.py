@@ -65,7 +65,7 @@ def regression(archive, assembler, proofs=False):
     run("../M6-object/check.py", compiler, "--direct-bool")
     run("../M6-constants/check.py", compiler)
     run("../M6-scalar/check.py", compiler)
-    run("../M6-object-ffi/check.py", compiler, "--check-imports")
+    run("../M6-object-ffi/check.py", compiler, "--direct-o3")
     run("../M6-object-ffi/transitive.py", compiler)
     run("../M6-object-ffi/transitive.py", compiler, "--library-crates")
     if assembler:

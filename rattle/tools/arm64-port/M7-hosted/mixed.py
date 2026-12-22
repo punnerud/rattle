@@ -178,7 +178,7 @@ def build(compiler, work):
         run("cc", "-arch", "arm64", "-O2", *flags, "-c", FIX/"bridge.c", "-o", name+".o")
         run(compiler, "build", "--threads", "1", "--target", "aarch64-macos",
             "--crate-name", "app", "--output", name, "--whole-program", "-O3",
-            "--unproved", "--executable", "--check-imports", *objects,
+            "--unproved", "--executable", *objects,
             "--native-object", name+".o", "--library-crates", "helper",
             "helper=helper.rt", f"app={FIX/'app.rt'},helper")
         run("codesign", "-v", name)

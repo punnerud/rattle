@@ -107,9 +107,8 @@ compiler emits a Mach-O object for an external linker for closed programs.
 
 With C imports or exports, direct executable builds use the merged
 object path to retain functions reached only by C. Pass the C objects
-via `--native-object`. On macOS, `--check-imports` checks remaining
-imports against the running Mac's libSystem. This is optional and
-does not verify the C ABI. [Callback tests](../M6-object-ffi/) cover
+via `--native-object`. On macOS, the remaining imports are checked
+against the running Mac's libSystem, which does not verify the C ABI. [Callback tests](../M6-object-ffi/) cover
 direct builds and separate links, including missing C definitions.
 
 ```sh

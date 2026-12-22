@@ -24,7 +24,7 @@ while IFS=$'\t' read -r name crates status stdout options; do
   built=$?
   secs=$(( $(date +%s) - start ))
   if [ $built != 0 ] && [ $built != 3 ]; then
-    printf '%-18s FAIL  build exit %s (%s s), %s\n' "$name" "$built" "$secs" "$work/$name.build.log"; failed=1; continue
+    printf '%-30s FAIL  build exit %s (%s s), %s\n' "$name" "$built" "$secs" "$work/$name.build.log"; failed=1; continue
   fi
   mkdir -p "$work/$name/run"
   (cd "$work/$name/run" && perl -e 'alarm 60; exec @ARGV' "$work/$name/$name" > stdout 2> stderr < /dev/null); got=$?
@@ -32,6 +32,6 @@ while IFS=$'\t' read -r name crates status stdout options; do
   else out=differs; cmp -s "$work/$name/run/stdout" "$here/$stdout" && out=same; fi
   check=; [ -f "$work/$name/build/check.tsv" ] && check="; rustc: $(cut -f 2,3 "$work/$name/build/check.tsv")"
   verdict=PASS; [ "$got" = "$status" ] && [ $out = same ] && [ $built = 0 ] || { verdict=FAIL; failed=1; }
-  printf '%-18s %s  status %s (wanted %s), stdout %s, build %s s%s\n' "$name" "$verdict" "$got" "$status" "$out" "$secs" "$check"
+  printf '%-30s %s  status %s (wanted %s), stdout %s, build %s s%s\n' "$name" "$verdict" "$got" "$status" "$out" "$secs" "$check"
 done < "$here/expected.tsv"
 exit $failed

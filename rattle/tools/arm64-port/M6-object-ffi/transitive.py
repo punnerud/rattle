@@ -96,7 +96,7 @@ def check(compiler, work, expect_missing, library, expect_unused_import):
         run("codesign", "-v", name)
         run(work/name, status=42)
 
-    runtime = ["--unproved", "--executable", "--check-imports"]
+    runtime = ["--unproved", "--executable"]
     for path in (RUNTIME/"shim.c", RUNTIME/"threads.c"):
         obj = path.stem+".o"
         run("cc", "-arch", "arm64", "-O2", "-c", path, "-o", obj)
@@ -139,7 +139,7 @@ def check(compiler, work, expect_missing, library, expect_unused_import):
             if imported:
                 trace = step("build", "app", "missing", *flags, *runtime, *extra, "helper="+src,
                              "app=app.rt,helper", status=1)
-                if "unresolved Mach-O import _invoke" not in trace or (work/"missing").exists():
+                if "refers to `_invoke`, which no object defines" not in trace or (work/"missing").exists():
                     raise ValueError("missing live import did not fail as expected: "+trace)
 
     # Same import declaration, but nothing reaches read(). Remove the C
@@ -149,7 +149,7 @@ def check(compiler, work, expect_missing, library, expect_unused_import):
     trace = step("build", "app", "unused", *flags, *runtime, *extra, "helper=import.rt",
                  "app=unused.rt,helper", status=1 if broken else 0)
     if broken:
-        if "unresolved Mach-O import _invoke" not in trace or (work/"unused").exists():
+        if "refers to `_invoke`, which no object defines" not in trace or (work/"unused").exists():
             raise ValueError(trace)
         print("Reproduced unnecessary import of _invoke")
     else:
@@ -167,7 +167,7 @@ def check(compiler, work, expect_missing, library, expect_unused_import):
                  *extra, "helper=mixed.rt", "app=read.rt,helper",
                  status=1 if expect_unused_import else 0)
     if expect_unused_import:
-        if "unresolved Mach-O import _unrelated" not in trace or (work/"mixed").exists():
+        if "refers to `_unrelated`, which no object defines" not in trace or (work/"mixed").exists():
             raise ValueError(trace)
         print("Reproduced unnecessary import of _unrelated beside live _invoke")
     else:
@@ -189,7 +189,7 @@ def check(compiler, work, expect_missing, library, expect_unused_import):
         execute(live, trace, "read")
         missing = live+"-missing"
         trace = step("build", "app", missing, *flags, *runtime, *extra, *inputs, status=1)
-        if "unresolved Mach-O import _invoke:" not in trace or (work/missing).exists():
+        if "refers to `_invoke`, which no object defines" not in trace or (work/missing).exists():
             raise ValueError(f"lost shared C symbol for {live}: {trace}")
     print("Each live wrapper kept the shared symbol and dropped its unused sibling")
 

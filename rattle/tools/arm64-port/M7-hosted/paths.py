@@ -80,7 +80,7 @@ def build(compiler, work):
     path = work/"probe"
     subprocess.run([compiler, "build", "--threads", "1", "--target", "aarch64-macos",
                     "--crate-name", "app", "--output", path, "--whole-program", "-O3",
-                    "--unproved", "--executable", "--check-imports", *objects,
+                    "--unproved", "--executable", *objects,
                     "--library-crates", "helper", f"helper={FIX/'helper.rt'}",
                     f"app={FIX/'app.rt'},helper"], cwd=work, check=True, timeout=60)
     verify(path)

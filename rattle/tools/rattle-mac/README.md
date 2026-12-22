@@ -130,10 +130,11 @@ baseline build. `tests/rattle-mac/unproved-o3.sh` does so for a program that cal
 **`--self-link`** links with Rattle's own Mach-O writer (P5.1) instead of `cc`: no cc, ld or codesign runs. If
 your `rattle` has `link --executable`, build.sh uses it; the release of 2026-12-19 predates P5.1 and does not,
 so then `MACHO_EXEC` must name P5.1's writer driver (`macho-exec OUT OBJECT...`). The writer takes relocatable
-objects, not archives, so build.sh hands it every member of the staticlib, after removing the LLVM bitcode that
-rustc embeds (`__LLVM` sections, which the writer refuses) with `llvm-objcopy` (Homebrew's `llvm`, or
-`OBJCOPY=`). Limits, measured in `tools/arm64-port/M-RUSTFB/README.md`: the writer drops unwind tables, so a
-Rust panic that unwinds aborts the program (`catch_unwind` cannot work); every import is bound to libSystem;
+objects, not archives, so build.sh hands it every member of the staticlib. A `rattle` with no `link --entry`
+refuses the LLVM bitcode that rustc embeds (`__LLVM` sections), so for one, build.sh first removes it with
+`llvm-objcopy` (Homebrew's `llvm`, or `OBJCOPY=`). Limits, measured in `tools/arm64-port/M-RUSTFB/README.md`: the writer drops unwind tables, so a
+Rust panic that unwinds aborts the program (`catch_unwind` cannot work, so the example `ffi-rust` in
+`tests/rattle-mac` fails with `--self-link`: status 134 instead of 0); every import is bound to libSystem;
 there is no dead stripping, so executables are about 0.8 MB larger, and the link takes about 40 s instead of
 1 s. `cc` stays the default.
 

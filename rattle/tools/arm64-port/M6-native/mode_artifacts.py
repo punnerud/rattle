@@ -139,7 +139,7 @@ pub fn quotient(x: u64, y: u64) -> u64 { x / y }
             step('build', 'app', 'blocked', '--executable', *flags, *source, reject='only `link`')
         for shim in shims:
             step('build', 'app', 'blocked', *O3, '--executable', '--native-object', shim, *source,
-                 reject='unresolved Rattle runtime symbol')
+                 reject='refers to `_rattle_')
         step('build', 'app', 'blocked', *O3, '--executable', '--native-object', 'absent.o',
              *source, reject='absent.o')
         step('build', 'app', 'blocked', *O3, '--executable', '--native-object', 'lib.rt',
