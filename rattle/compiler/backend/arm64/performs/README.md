@@ -4,9 +4,14 @@ The original's O3 passes choose, allocate and order x86-shaped instructions, and
 gives those instructions words of A64, with a proof that the words do what `exec` says. The passes and their proofs stay
 as they are. **No build uses it yet.**
 
-An instruction without words refuses its **whole function**. The compiler then has to take that function's code from the
-proved baseline. It never falls back to an encoder without a proof, so "O3 is proved" can mean that each function in the
-output is proved by one of the two. `try_encode`'s contract says when it refuses: exactly where `words` has none.
+An instruction without words refuses its **whole function**, and so does a flag that is read but can't be supplied, such as PF
+after integer arithmetic. The function's code then has to come from the proved baseline, as it does for one that
+[O3 itself refuses](../../codegen/optimizing/README.md). In a proved build, a function that the baseline's proof doesn't cover
+either is an error, `Unproved`, so none gets code without a proof. So "O3 is proved" can mean that each function in
+the output is proved by one of the two.
+
+`try_encode`'s contract says when it refuses: exactly where `words` has none. What takes a function to the baseline isn't
+written for ARM64 yet, nor is the reason that it should give.
 
 | File | What it has |
 | --- | --- |
@@ -44,7 +49,10 @@ X0 to X15 are `rax` to `r15` by number, so SP is X4, and V0 to V15 are the vecto
 one instruction. N, Z and V are SF, ZF and OF. **C is the opposite of CF**, as after `SUBS`, so `CFINV` follows an
 addition. PF is lost.
 
-Only flags that later lines read have to be right. So far nothing with words reads one, so `reads_of` is empty.
+Only flags that later code reads have to be right. Whoever writes a function claims which those are, from each offset on, and
+each line has to show that the claim follows from the next line's (`Flows`). A line that can't has no place in `Relocated`,
+so its function is refused. That happens when PF is read after integer arithmetic. `ret` may go to any address, as
+`Behaves` has it, so a flag that is read anywhere has to be right at each `ret` too.
 
 The processor may read a byte only where it has the right to read. So a byte that may only be written is no byte of
 `exec`'s here. Otherwise no load, nor `ret`, could be proved.
@@ -57,14 +65,14 @@ The processor may read a byte only where it has the right to read. So a byte tha
 - The loop that writes a function's instructions, and its labels. `Relocated` says what it has to give, and
   `can_be_relocated` is an example in bytes that `try_encode` wrote.
 - Constants in memory, and references to other functions.
-- Flags that later lines read. `Behaves` lets `ret` go to any address, so also to a line that reads a flag. A flag that is
-  read anywhere in the function therefore has to be right at each `ret`, or the function has to be refused.
+- Finding which flags later code reads. `Flows` only checks what is claimed. No instruction with words reads a flag yet, so it is
+  right for now to claim none.
 
 ## Checking it
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong
 
-This proves everything that these theorems need, with no axiom, and sees 12 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and sees 14 wrong variants refused and a changed comment
 accepted. `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15 and
 the flags with C's answers.
 

@@ -6,6 +6,7 @@
 -- must come from elsewhere: from the proved baseline, never from an encoder without a proof.
 
 from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Flows
 from Rattle.arm64_performs.specs.Words use words
 from Rattle.assembler.specs.Encoding use code_bytes
 from Rattle.image_theory.specs.Image use Assembled
@@ -14,8 +15,10 @@ from Rattle.o3_bytes.specs.Lines use Line, item_of
 from Rattle.o3_bytes.specs.Processor use Reads
 from Rattle.object.specs.Code use Code
 from Rattle.x64_asm.types use Item
+from native.Bool use leb
 from native.List use get_or, length
-from std.Bool use Bool, false
+from package.X86.State.Control use Flag
+from std.Bool use Bool, ◌&&◌
 from std.List use List, [], map
 from std.Option use none, some
 from std.Path use ◌≡◌
@@ -24,30 +27,35 @@ from std.Path use ◌≡◌
 abbrev pub Lie : List ℕ → (at : ℕ) → List ℕ → Type 0
 Lie code at bytes = (i : ℕ) → i < length bytes → get_or code (at + i) 0 ≡ get_or bytes i 0
 
-abbrev pub Written : List ℕ → (ℕ → ℕ) → (at end : ℕ) → Item → Type 0
-Written code _ at end (Item.Inst it) =
+-- `flags at` are those that code may read from `at` in the code on. Whoever writes the code claims them, and each line shows
+-- that the claim follows from the next line's. A line that can't supply a flag that is read has no `Flows`, so its
+-- function isn't `Relocated` either.
+abbrev pub Written : (ℕ → Flag → Bool) → List ℕ → (ℕ → ℕ) → (at end : ℕ) → Item → Type 0
+Written flags code _ at end (Item.Inst it) =
     (sets : Bool) × (own : List ℕ) × (words sets it ≡ some own)
+    × Flows (record { is_read = flags }) sets it at end
     × Lie code at (code_bytes own)
     × (end ≡ at + 4 * length own)
-Written _ label at end (Item.Here it) = (label it.id ≡ at) × (end ≡ at)
-Written _ _ _ _ _ = ⊥
+Written _ _ label at end (Item.Here it) = (label it.id ≡ at) × (end ≡ at)
+Written _ _ _ _ _ _ = ⊥
 
-abbrev pub spelling : Any.Spelling
-spelling = record {
+abbrev pub spelling : (ℕ → Flag → Bool) → Any.Spelling
+spelling flags = record {
   Item = Item;
   callee = λ _. none;
-  Written = Written;
+  Written = Written flags;
   wrote_via = Unit;
   via = 0;
   hop = 0;
   call = 0;
 }
 
-abbrev pub Piece : Type 0
-Piece = Any.Piece spelling
+abbrev pub Piece : (ℕ → Flag → Bool) → Type 0
+Piece flags = Any.Piece (spelling flags)
 
 pub record Relocated (lines : List Line) (constants : List ℕ) (code : Code) : Type 0 where
-  pub piece : Piece
+  pub flags : ℕ → Flag → Bool
+  pub piece : Piece flags
   pub has_items : piece.items ≡ map item_of lines
   pub is_assembled : Assembled piece code.bytes
   pub starts : piece.at ≡ 0
@@ -69,6 +77,5 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
   abbrev pub pool_address : ℕ
   pool_address = entry - 16
 
-  -- No instruction with words reads a flag.
   abbrev pub reads_of : Reads
-  reads_of _ _ = false
+  reads_of address f = leb entry address && it.flags (address - entry) f

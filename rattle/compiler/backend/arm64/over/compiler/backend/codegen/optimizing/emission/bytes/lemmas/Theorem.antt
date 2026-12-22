@@ -4,8 +4,8 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_performs.specs.Lemmas.Encodes use words_are_sound, words_share_nothing
-from Rattle.arm64_performs.specs.Lemmas.Stepping use LeavesFlags
-from Rattle.arm64_performs.specs.Words use words
+from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, Flows, LeavesFlags, consults
+from Rattle.arm64_performs.specs.Words use Origin, origin, words
 from Rattle.arm64_theory.specs.Lemmas.Steps use has_words
 from Rattle.assembler.specs.Encoding use code_bytes
 from Rattle.assembler.specs.Follows use HasCode
@@ -27,9 +27,12 @@ from Rattle.x64.specs.State use Core
 from Rattle.x64.types use Inst
 from Rattle.x64_asm.types use Item
 from RattleFunction.Processor use Access, Image
+from RattleLists.Cases use both_true
+from native.Bool use leb
 from native.List use get_elem?, get_or, length
-from std.Bool use Bool, false≢true
-from std.List use List
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
 from std.Option use none-ne-some, some
 from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
 
@@ -59,14 +62,14 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
   offset = it.piece.offset
 
   is_written : (i : ℕ) (line : Line) → get_elem? lines i ≡ some line
-      → Written code.bytes it.piece.label (offset i) (offset (suc i)) (item_of line)
+      → Written it.flags code.bytes it.piece.label (offset i) (offset (suc i)) (item_of line)
   is_written i line is_there =
       it.is_assembled.each i (item_of line)
         (ap (λ items. get_elem? items i) it.has_items ∙ get_elem?-map item_of lines i line is_there)
 
   grows : (own : Item) (at end : ℕ)
-      → Written code.bytes it.piece.label at end own → at % 4 ≡ 0 → end % 4 ≡ 0
-  grows (Item.Inst _) _ _ (_, _, _, _, ends) aligned = omega only (ends, aligned)
+      → Written it.flags code.bytes it.piece.label at end own → at % 4 ≡ 0 → end % 4 ≡ 0
+  grows (Item.Inst _) _ _ (_, _, _, _, _, ends) aligned = omega only (ends, aligned)
   grows (Item.Here _) _ _ (_, ends) aligned = omega only (ends, aligned)
   grows _ _ _ never _ = absurd never
 
@@ -76,18 +79,45 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
       let (line, is_there) = found lines i inside in
       grows (item_of line) _ _ (is_written i line is_there) (is_aligned i (omega only inside))
 
-  -- No line reads a flag.
-  leaves : (own : Inst) (here : ℕ) → LeavesFlags host own here
-  leaves Inst.Ret _ = λ _ _ never. absurd (false≢true never)
-  leaves _ _ = tt
+  -- What the line says of offsets, the processor says of addresses.
+  same_flags : (at : ℕ) (f : Flag) → host.is_read (entry + at) f ≡ it.flags at f
+  same_flags at f =
+      let back : entry + at - entry ≡ at = omega in
+      let inside : leb entry (entry + at) ≡ true = grind_qf only [] in rw (back, inside) refl
+
+  flows : (sets : Bool) (own : Inst) (at end : ℕ)
+      → Flows (record { is_read = it.flags }) sets own at end
+      → Flows host sets own (entry + at) (entry + end)
+  flows sets own at end known = record {
+    passes = λ f is_read.
+        subst
+          (λ there. elim (origin sets own f) [
+              | Origin.kept ↦ there ≡ true
+              | Origin.set ↦ Unit
+              | Origin.lost ↦ false ≡ true
+            ])
+          (sym (same_flags at f)) (known.passes f (sym (same_flags end f) ∙ is_read));
+    leaves = leaves own known.leaves;
+    reads = are_read (consults own) known.reads;
+  }
+    where
+      leaves : (own : Inst) → LeavesFlags (record { is_read = it.flags }) own at → LeavesFlags host own (entry + at)
+      leaves Inst.Ret known = λ address f is_read.
+          same_flags at f
+          ∙ known (address - entry) f (both_true (leb entry address) (it.flags (address - entry) f) is_read).1
+      leaves _ _ = tt
+
+      are_read : (list : List Flag) → AreRead (record { is_read = it.flags }) at list → AreRead host (entry + at) list
+      are_read [] _ = tt
+      are_read (f ∷ rest) (is_read, others) = (same_flags at f ∙ is_read, are_read rest others)
 
   runs : (i : ℕ) (own : Inst) (at end : ℕ)
-      → Written code.bytes it.piece.label at end (Item.Inst own)
+      → Written it.flags code.bytes it.piece.label at end (Item.Inst own)
       → at % 4 ≡ 0
       → end ≤ length code.bytes
       → From host image (entry + at) (exec own (entry + end))
         × Syncs host image (entry + at) own (entry + end)
-  runs i own at end (sets, code_of, same, lies, ends) aligned inside =
+  runs i own at end (sets, code_of, same, known, lies, ends) aligned inside =
       let size = length-words code_of in
       let text : HasText linked.text (entry + at) (code_bytes code_of) = record {
         in_user_space = omega only (has_text.in_user_space, inside, ends, size);
@@ -101,8 +131,7 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
         is_aligned = omega only (aligned, is_loaded.is_aligned.0);
         ends_at = omega only ends;
         is_low = omega only (has_text.in_user_space, inside);
-        passes_flags = λ _ never. absurd (false≢true never);
-        leaves_flags = leaves own (entry + at);
+        flags = flows sets own at end known;
       })),
         λ access core _ _ makes _ _. absurd (shares_nothing own sets code_of core access same makes))
 
@@ -125,17 +154,17 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
       aligned = is_aligned i (omega only (found_below lines i line is_there))
 
       by_line : (line : Line)
-          → Written code.bytes it.piece.label (offset i) (offset (suc i)) (item_of line)
+          → Written it.flags code.bytes it.piece.label (offset i) (offset (suc i)) (item_of line)
           → LineBehaves host image (line_address it entry) (label_address it entry)
               (place_in linked (pool_address it entry)) (line_address it entry i) (line_address it entry (suc i)) line
       by_line (item (Item.Inst own)) written =
           subst₂ (λ a b. From host image a (exec own b) × Syncs host image a own b) here next
             (runs i own _ _ written aligned (line_is_inside (suc i)))
       by_line (item (Item.Here own)) (is_here, ends) = (omega only (is_here), omega only ends)
-      by_line (call_to _) (_, code_of, never, _, _) = absurd (none-ne-some code_of never)
-      by_line (jump_to _) (_, code_of, never, _, _) = absurd (none-ne-some code_of never)
-      by_line (branch_to _ _) (_, code_of, never, _, _) = absurd (none-ne-some code_of never)
-      by_line (address_of _ _) (_, code_of, never, _, _) = absurd (none-ne-some code_of never)
+      by_line (call_to _) (_, code_of, never, _, _, _) = absurd (none-ne-some code_of never)
+      by_line (jump_to _) (_, code_of, never, _, _, _) = absurd (none-ne-some code_of never)
+      by_line (branch_to _ _) (_, code_of, never, _, _, _) = absurd (none-ne-some code_of never)
+      by_line (address_of _ _) (_, code_of, never, _, _, _) = absurd (none-ne-some code_of never)
       by_line (item _) never = absurd never
 
 places_are_low : (linked : Linked) (entry : ℕ)

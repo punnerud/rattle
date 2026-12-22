@@ -39,6 +39,7 @@ COMMON, SHOWN = A + "performs/specs/Forms/Common.antt", A + "performs/specs/Show
 CODE, INTEGER_CODE = A + "performs/src/lib.rt", A + "performs/src/integers.rt"
 INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/specs/Behaves.antt"
 STEPPING = A + "performs/lemmas/Stepping.antt"
+WITNESS = O + "emission/bytes/lemmas/Witness.antt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
 # What, the file, its text, the replacement, and the crate and step that refuse it. The first is a control.
 WRONG = [
@@ -55,6 +56,8 @@ WRONG = [
     ("a jump lands 4 bytes off", BEHAVES, "some (at (label to.id) core)", "some (at (label to.id + 4) core)", "o3_emission contracts"),
     ("labels stand where lines do", THEOREM, "label = label_address it.relocated entry", "label = line_address it.relocated entry", "o3_emission contracts"),
     ("RET takes no account of the flags", STEPPING, "LeavesFlags host Inst.Ret here =\n    (address : ℕ) (f : Flag) → host.is_read address f ≡ true → host.is_read here f ≡ true", "LeavesFlags host Inst.Ret here = Unit", "arm64_performs contracts"),
+    ("a sum's parity is read later", WITNESS, "flags at Flag.cf = leb 8 at", "flags at Flag.pf = leb 8 at", "o3_bytes contracts"),
+    ("a line reads on a flag that it wasn't given", WITNESS, "flags at Flag.cf = leb 8 at", "flags at Flag.cf = leb 9 at", "o3_bytes contracts"),
 ]
 
 
