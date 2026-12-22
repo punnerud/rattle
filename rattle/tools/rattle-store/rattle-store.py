@@ -11,7 +11,7 @@ VERSION = "2"
 STEPS = {"logic", "interface", "codegen-interface", "contracts", "theorem"}
 FILES = {"--interface", "--codegen-interface", "--contracts", "--checked-logic", "--records", "--logic-hashes"}
 NAMED = {"--antt", "--logic"}
-PLAIN = {"--target", "--library-crates", "--crate-name", "--only", "--feature", "--no-debug-assertions", "--edition", "--env",
+PLAIN = {"--target", "--max-type-depth", "--library-crates", "--crate-name", "--only", "--feature", "--no-debug-assertions", "--edition", "--env",
          "--axiom", "--processor", "--unproved-module"}
 ALONE = {"--untracked", "--trial", "--no-callees", "--sliced"}
 IGNORED = {"--threads"}  # changes the time only
