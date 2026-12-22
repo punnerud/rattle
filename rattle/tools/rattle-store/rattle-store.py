@@ -27,19 +27,47 @@ class Hashes:
     """Contents of files, remembered by what changes whenever a file does."""
     def __init__(self, store):
         self.db = sqlite3.connect(store + "/files.db", timeout=60, isolation_level=None)
+        self.db.execute("pragma journal_mode = wal")
+        self.db.execute("pragma synchronous = normal")
         self.db.execute("create table if not exists files (path text primary key, stamp text, hash text)")
+        self.new = {}
+
+    @staticmethod
+    def stamp(path):
+        s = os.stat(path)
+        return s, f"{s.st_dev} {s.st_ino} {s.st_size} {s.st_mtime_ns} {s.st_ctime_ns}"
+
+    def write(self):
+        """In one short transaction, as other runs may be waiting. If it fails, the files are only read again."""
+        try:
+            self.db.execute("begin immediate")
+            self.db.executemany("insert or replace into files values (?, ?, ?)", [(p, *it) for p, it in self.new.items()])
+            self.db.execute("commit")
+        except sqlite3.OperationalError:
+            if self.db.in_transaction: self.db.execute("rollback")
+        self.new = {}
 
     def file(self, path):
         path = os.path.realpath(path)
-        s = os.stat(path)
-        stamp = f"{s.st_dev} {s.st_ino} {s.st_size} {s.st_mtime_ns} {s.st_ctime_ns}"
-        row = self.db.execute("select stamp, hash from files where path = ?", (path,)).fetchone()
+        s, stamp = self.stamp(path)
+        row = self.new.get(path) or self.db.execute("select stamp, hash from files where path = ?", (path,)).fetchone()
         if row and row[0] == stamp: return row[1]
         with open(path, "rb") as f: found = hashlib.file_digest(f, "sha256").hexdigest()
         # A file written within the last two seconds could still change under the same stamp.
         if time.time_ns() - s.st_mtime_ns > 2_000_000_000:
-            self.db.execute("insert or replace into files values (?, ?, ?)", (path, stamp, found))
+            self.new[path] = (stamp, found)
         return found
+
+    def copied(self, source, to):
+        """Notes the hashes of a copy, so that it isn't read. The source has just been hashed, or checked against its hash."""
+        for at, _, names in os.walk(source) if os.path.isdir(source) else [(os.path.dirname(source), [], [os.path.basename(source)])]:
+            for name in names:
+                own = os.path.join(at, name)
+                path = os.path.realpath(to if own == source else os.path.join(to, os.path.relpath(own, source)))
+                s, stamp = self.stamp(path)
+                if s.st_size != os.path.getsize(own): raise Unknown(f"a bad copy {path}")
+                self.new[path] = (stamp, self.file(own))
+        self.write()
 
     def folder(self, path, skip=()):
         all = hashlib.sha256()
@@ -54,7 +82,9 @@ class Hashes:
         return all.hexdigest()
 
     def any(self, path):
-        return self.folder(path) if os.path.isdir(path) else self.file(path)
+        found = self.folder(path) if os.path.isdir(path) else self.file(path)
+        self.write()
+        return found
 
 
 def beside(path):
@@ -160,6 +190,7 @@ def take(entry, outputs, hashes):
     for name in kept["files"]:
         flag = "--codegen-output" if name.startswith("--codegen-output") else "--output"
         clone(f"{entry}/{name}", outputs[flag] + name[len(flag):])
+        hashes.copied(f"{entry}/{name}", outputs[flag] + name[len(flag):])
     os.utime(entry + "/entry.json")
     return kept
 
@@ -169,14 +200,15 @@ def keep(store, entry, outputs, said, lines, seconds, hashes):
     try:
         sums = {}
         for name, path in results(outputs).items():
+            sums[name] = hashes.any(path)
             clone(path, f"{work}/{name}")
-            sums[name] = hashes.any(f"{work}/{name}")
         json.dump({"files": sums, "said": said, "seconds": seconds, "key": lines}, open(work + "/entry.json", "w"), indent=1)
         os.makedirs(os.path.dirname(entry), exist_ok=True)
         try: os.rename(work, entry)
         except OSError:  # another run was first, or a damaged entry is in the way
             old = tempfile.mkdtemp(prefix="old-", dir=store)
             os.rename(entry, old + "/entry"); os.rename(work, entry); shutil.rmtree(old)
+        for name, path in results(outputs).items(): hashes.copied(path, f"{entry}/{name}")
     finally: shutil.rmtree(work, ignore_errors=True)
 
 
