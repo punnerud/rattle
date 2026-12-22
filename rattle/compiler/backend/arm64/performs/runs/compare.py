@@ -13,17 +13,22 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
     value = words.pop(0) if words[1] == "const" else "0"
     name, d, n, sets, *own = words
     if own == ["refused"]:
-        if name not in ("adc", "ud2") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
+        if name not in ("adc", "ud2") and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
         refused += 1
         continue
-    if name in ("adc", "ud2") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
+    if name in ("adc", "ud2") or (name, d) == ("callto", "4") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
         raise SystemExit(f"accepted: {line}")
     k = len(table)
+    body = f" .byte {','.join(own)}\\n"
+    if name in ("jcc", "jmp"):  # X17 says whether it was taken, and goes in the state's last word.
+        other, taken = " mov x17, #0\\n", " mov x17, #1\\n"
+        body = f" b 5f\\n{taken} b 6f\\n5:\\n{body}{other}6:\\n" if sets == "1" else f"{body}{other} b 6f\\n{taken}6:\\n"
+        body += " str x17, [x19, #136]\\n"
     # X19 holds the state. X0 to X15 and the flags come from it and go back.
     asm.append(f'''__asm__(".text\\n.p2align 2\\n_case{k}:\\n stp x29, x30, [sp, #-32]!\\n str x19, [sp, #16]\\n mov x19, x0\\n"
 " ldr x16, [x19, #128]\\n msr nzcv, x16\\n adr x17, 1f\\n ldr x16, [x19, #136]\\n cbz x16, 2f\\n str x17, [x16]\\n2:\\n"
 "{''.join(f" ldp x{i}, x{i+1}, [x19, #{8*i}]\\n" for i in range(0, 16, 2))}"
-" .byte {','.join(own)}\\n1:\\n"
+"{body}1:\\n"
 "{''.join(f" stp x{i}, x{i+1}, [x19, #{8*i}]\\n" for i in range(0, 16, 2))}"
 " mrs x16, nzcv\\n str x16, [x19, #128]\\n ldr x19, [sp, #16]\\n ldp x29, x30, [sp], #32\\n ret\\n");
 extern void case{k}(W *);
@@ -35,11 +40,20 @@ source.write_text('''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t W;
-enum { add_, or_, and_, sub_, xor_, cmp_, mov_, const_, ret_ };
+enum { add_, or_, and_, sub_, xor_, cmp_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_ };
 ''' + "".join(asm) + "static struct { const char *name; int op, d, n, sets; W value; void (*run)(W *); } all[] = {\n"
     + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
 static W flags(W r, int cf, int of) { return (W)(r >> 63) << 31 | (W)(r == 0) << 30 | (W)!cf << 29 | (W)of << 28; }
+/* What x86-64 says of its condition, by its number. PF is V, as after floats are compared. */
+static int taken(int code, W nzcv) {
+  int sf = nzcv >> 31 & 1, zf = nzcv >> 30 & 1, cf = !(nzcv >> 29 & 1), of = nzcv >> 28 & 1, pf = of, it = 0;
+  switch (code / 2) {
+  case 0: it = of; break; case 1: it = cf; break; case 2: it = zf; break; case 3: it = cf | zf; break;
+  case 4: it = sf; break; case 5: it = pf; break; case 6: it = sf != of; break; case 7: it = zf | (sf != of); break;
+  }
+  return it ^ (code & 1);
+}
 int main(void) {
   W edge[] = {0, 1, 2, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF, 0x100000000};
   int cases = sizeof all / sizeof *all; long runs = 0, carries = 0, overflows = 0;
@@ -50,6 +64,8 @@ int main(void) {
     if (k < 64) { before[all[c].d] = edge[k / 8]; before[all[c].n] = edge[k % 8]; }
     if (k % 7 == 0) before[all[c].n] = before[all[c].d];
     before[16] = (W)(k & 15) << 28; before[17] = 0;
+    if (all[c].op == jmpto_ || all[c].op == callto_) before[17] = (W)&now[all[c].d];
+    if (all[c].op == callto_) before[4] = (W)(&cell + 1);
     if (all[c].op == ret_) { before[4] = (W)&cell; before[17] = (W)&cell; }
     memcpy(want, before, sizeof want); memcpy(now, before, sizeof now);
     W a = before[all[c].d], b = before[all[c].n], r = 0; __int128 s; int cf = 0, of = 0, writes = 1;
@@ -62,13 +78,21 @@ int main(void) {
     case xor_: r = a ^ b; break;
     case mov_: r = b; break;
     case const_: r = all[c].value; break;
+    case jcc_: case jmp_: case jmpto_: writes = 0; break;
+    case callto_: writes = 0; want[4] -= 8; break;
     case ret_: writes = 0; want[4] += 8; break;
     }
     if (writes) want[all[c].d] = r;
     int has_flags = all[c].op <= cmp_ && (all[c].sets || all[c].op == cmp_);
     if (has_flags) { want[16] = flags(r, cf, of); carries += cf; overflows += of; }
     all[c].run(now);
-    if (memcmp(now, want, sizeof want)) {
+    int right = 1;
+    if (all[c].op == jcc_) right = now[17] == taken(all[c].d, before[16]);
+    if (all[c].op == jmp_) right = now[17] == 1;
+    if (all[c].op == jmpto_) { right = now[all[c].d] != before[all[c].d]; want[all[c].d] = now[all[c].d]; }
+    // The target is right after the call, so it is also the return address.
+    if (all[c].op == callto_) { right = cell && cell == now[all[c].d]; want[all[c].d] = cell; }
+    if (!right || memcmp(now, want, sizeof want)) {
       printf("%s X%d, X%d (flags read: %d) differs from C\\n", all[c].name, all[c].d, all[c].n, all[c].sets);
       return 1;
     }

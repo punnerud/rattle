@@ -1,0 +1,211 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Jumps and branches to a label of the same function.
+
+from Arm64.Decode use branch, branch_if, decode
+from Arm64.Execute use holds as chip_holds, signed, wrap
+from Arm64.State use Registers, with_pc
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Branches use
+    BranchFlows, Carries, IsWithin, branch_word, branch_words, code_of, distance, jump_word, long_reach,
+    opposite_code, reach_of, short_reach
+from Rattle.arm64_performs.specs.Lemmas.Sites use goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows, shown_flag
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, ends, no_words, on, then
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.x64.specs.Flags use Flags, Is, flag, holds, tested
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Cond
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Processor use at
+from RattleLists.Cases use same_some
+from X86.Arith.Scalar use Cond-holds
+from X86.State.Control use Flags-set
+from native.List use length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub is_jump : (n : ℕ) → n < 2 ^ 26 → decode (0x14000000 + n) ≡ some (branch n)
+unfolding decode
+is_jump n is_small = grind_qf only is_small
+
+pub is_branch : (n code : ℕ) → n < 2 ^ 19 → code < 14
+    → decode (0x54000000 + n * 2 ^ 5 + code) ≡ some (branch_if code n)
+unfolding decode
+is_branch n code is_small is_code = grind_qf only (is_small, is_code)
+
+pub lands_long : (here to : ℕ) → here % 4 ≡ 0 → here < 2 ^ 47 → to < 2 ^ 47 → IsWithin long_reach here to
+    → wrap (here + signed 28 (4 * distance 26 here to)) ≡ to
+lands_long here to aligned low to_low near =
+    grind_qf only (aligned, low, to_low, near.is_aligned, near.after, near.before)
+
+pub lands_short : (here to : ℕ) → here % 4 ≡ 0 → here < 2 ^ 47 → to < 2 ^ 47 → IsWithin short_reach here to
+    → wrap (here + signed 21 (4 * distance 19 here to)) ≡ to
+lands_short here to aligned low to_low near =
+    grind_qf only (aligned, low, to_low, near.is_aligned, near.after, near.before)
+
+code-lt : (c : Cond) → code_of c < 14
+code-lt Cond.E = omega
+code-lt _ = omega
+
+opposite-lt : (c : Cond) → opposite_code c < 14
+opposite-lt Cond.E = omega
+opposite-lt _ = omega
+
+abbrev AreAlike : Registers → Flags → List Flag → Type 0
+AreAlike r flags [] = Unit
+AreAlike r flags (f ∷ rest) = Is (shown_flag r f) (flag flags f) × AreAlike r flags rest
+
+-- The chip's test is x86's, where the flags that it takes are right.
+tests_alike : (c : Cond) (r : Registers) (flags : Flags) (taken : Bool)
+    → AreAlike r flags (tested c)
+    → holds c flags ≡ some taken
+    → chip_holds (code_of c) r ≡ taken
+unfolding holds Cond-holds Flags-set
+tests_alike Cond.E r flags taken alike is_taken = grind_qf only (alike, is_taken)
+tests_alike _ r flags taken alike is_taken = grind_qf only (alike, is_taken)
+
+is_opposite : (c : Cond) (r : Registers) → chip_holds (opposite_code c) r ≡ not (chip_holds (code_of c) r)
+is_opposite Cond.E r = grind_qf only []
+is_opposite _ r = grind_qf only []
+
+mod _ (host : Host) (image : Image) (here : ℕ) where
+  abbrev pub Moves : (to : ℕ) → Type 0
+  Moves to =
+      (readable writable : ℕ → Bool) (core : Core) (cpu : Cpu Registers)
+      → Shows host core here cpu
+      → Goes image (plain readable writable) (Shows host core to) cpu
+
+  pub does_jump : (to : ℕ)
+      → HasWords image here [ jump_word here to ]
+      → here % 4 ≡ 0
+      → here < 2 ^ 47
+      → to < 2 ^ 47
+      → IsWithin long_reach here to
+      → Carries host here to
+      → Moves to
+  does_jump to words aligned low to_low near carries readable writable core cpu shown = elim words [
+    | then word ends ↦
+        goes (branch (distance 26 here to)) word (is_jump _ omega) refl refl shown.rip aligned
+          (arrives (
+            shows (ap (λ (pc : ℕ). wrap (pc + signed 28 (4 * distance 26 here to))) shown.rip
+                ∙ lands_long here to aligned low to_low near)
+              (λ f is_read. shown.flags f (carries f is_read)) (stands shown)))
+  ]
+
+  does_test : (code to next : ℕ) (taken : Bool)
+      → code < 14
+      → HasWord image here (branch_word code here to)
+      → here % 4 ≡ 0
+      → next ≡ here + 4
+      → next < 2 ^ 47
+      → to < 2 ^ 47
+      → IsWithin short_reach here to
+      → (readable writable : ℕ → Bool) (Then : Cpu Registers → Type 0) (cpu : Cpu Registers)
+      → cpu.registers.pc ≡ here
+      → chip_holds code cpu.registers ≡ taken
+      → ((later : ℕ) → later ≡ cond taken to next
+          → Runs arm64_chip image (plain readable writable) Then
+              (record { registers = with_pc later cpu.registers; bytes = cpu.bytes }))
+      → Goes image (plain readable writable) Then cpu
+  does_test code to next taken is_code word aligned ends_at low to_low near readable writable Then cpu is_there is_taken rest =
+      goes (branch_if code (distance 19 here to)) word (is_branch _ code omega is_code) refl refl is_there aligned
+        (rest _ (lands taken is_taken))
+    where
+      lands : (taken : Bool) → chip_holds code cpu.registers ≡ taken
+          → cond (chip_holds code cpu.registers) (wrap (cpu.registers.pc + signed 21 (4 * distance 19 here to)))
+              (wrap (cpu.registers.pc + 4))
+            ≡ cond taken to next
+      lands true holds = rw (holds, is_there) (lands_short here to aligned (omega only (low, ends_at)) to_low near)
+      lands false fails = rw (fails, is_there) (omega only (low, ends_at))
+
+  abbrev pub Branches : Cond → (to next : ℕ) → Type 0
+  Branches c to next =
+      (readable writable : ℕ → Bool) (core : Core) (cpu : Cpu Registers) (after : State)
+      → Shows host core here cpu
+      → (holds c core.flags >>= λ taken. some (at (cond taken to next) core)) ≡ some after
+      → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+
+  pub does_branch : (is_long : Bool) (c : Cond) (to next : ℕ)
+      → HasWords image here (branch_words is_long c here to)
+      → here % 4 ≡ 0
+      → next ≡ here + 4 * length (branch_words is_long c here to)
+      → next < 2 ^ 47
+      → to < 2 ^ 47
+      → IsWithin (reach_of is_long) here to
+      → BranchFlows host c here next to
+      → Branches c to next
+  does_branch is_long c to next words aligned ends_at low to_low near flows readable writable core cpu after shown ran =
+      by_flags (holds c core.flags) refl
+    where
+      alike : (list : List Flag) → AreRead host here list → AreAlike cpu.registers core.flags list
+      alike [] _ = tt
+      alike (f ∷ rest) (is_read, others) = (shown.flags f is_read, alike rest others)
+
+      Ends : Cpu Registers → Type 0
+      Ends = Shows host after.core after.pc
+
+      arrive : (taken : Bool) → at (cond taken to next) core ≡ after
+          → (later : ℕ) → later ≡ cond taken to next
+          → Ends (record { registers = with_pc later cpu.registers; bytes = cpu.bytes })
+      arrive true is_after later is_there =
+          subst (λ (last : State). Shows host last.core last.pc _) is_after
+            (shows is_there (λ f is_read. shown.flags f (flows.jumps f is_read)) (stands shown))
+      arrive false is_after later is_there =
+          subst (λ (last : State). Shows host last.core last.pc _) is_after
+            (shows is_there (λ f is_read. shown.flags f (flows.goes_on f is_read)) (stands shown))
+
+      by_length : (is_long : Bool) (taken : Bool)
+          → HasWords image here (branch_words is_long c here to)
+          → next ≡ here + 4 * length (branch_words is_long c here to)
+          → IsWithin (reach_of is_long) here to
+          → chip_holds (code_of c) cpu.registers ≡ taken
+          → at (cond taken to next) core ≡ after
+          → Goes image (plain readable writable) Ends cpu
+      by_length false taken (then word ends) ends_at near test is_after =
+          does_test (code_of c) to next taken (code-lt c) word aligned ends_at low to_low near readable writable Ends cpu
+            shown.rip test (λ later is_there. arrives (arrive taken is_after later is_there))
+      by_length true taken (then first (then second ends)) ends_at near test is_after =
+          does_test (opposite_code c) (here + 8) (here + 4) (not taken) (opposite-lt c) first aligned refl
+            (omega only (low, ends_at)) (omega only (low, ends_at))
+            (record { is_aligned = omega only aligned; after = omega; before = omega }) readable writable Ends cpu shown.rip
+            (is_opposite c cpu.registers ∙ ap not test) (over taken is_after)
+        where
+          over : (taken : Bool) → at (cond taken to next) core ≡ after
+              → (later : ℕ) → later ≡ cond (not taken) (here + 8) (here + 4)
+              → Runs arm64_chip image (plain readable writable) Ends
+                  (record { registers = with_pc later cpu.registers; bytes = cpu.bytes })
+          over false is_after later is_there =
+              arrives (arrive false is_after later (omega only (is_there, ends_at)))
+          over true is_after later is_there = on (
+              goes (branch (distance 26 (here + 4) to)) second (is_jump _ omega) refl refl is_there (omega only aligned)
+                (arrives (arrive true is_after _ (
+                  ap (λ (pc : ℕ). wrap (pc + signed 28 (4 * distance 26 (here + 4) to))) is_there
+                  ∙ lands_long (here + 4) to (omega only aligned) (omega only (low, ends_at)) to_low
+                      (record { is_aligned = near.is_aligned; after = omega only near.after; before = omega only near.before })))))
+
+      tested_as : (test : Option Bool) → holds c core.flags ≡ test
+          → (test >>= λ taken. some (at (cond taken to next) core)) ≡ some after
+      tested_as test known =
+          subst (λ (test : Option Bool). (test >>= λ taken. some (at (cond taken to next) core)) ≡ some after) known ran
+
+      by_flags : (test : Option Bool) → holds c core.flags ≡ test
+          → Goes image (plain readable writable) Ends cpu
+      by_flags none unknown = absurd (none-ne-some after (tested_as none unknown))
+      by_flags (some taken) known =
+          by_length is_long taken words ends_at near
+            (tests_alike c cpu.registers core.flags taken (alike (tested c) flows.reads) known)
+            (same_some (tested_as (some taken) known))
+
+pub jump_fits : (here to : ℕ) → AreWords [ jump_word here to ]
+jump_fits here to = and_word omega no_words
+
+pub branch_fits : (is_long : Bool) (c : Cond) (here to : ℕ) → AreWords (branch_words is_long c here to)
+branch_fits true c here to = and_word (omega only (opposite-lt c)) (and_word omega no_words)
+branch_fits false c here to = and_word (omega only (code-lt c)) no_words

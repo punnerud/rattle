@@ -8,18 +8,20 @@
 #![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
+mod branches;
 mod integers;
 mod memory;
 mod moves;
 mod spell;
 mod store;
 
+ghost { from Rattle.arm64_performs.specs.Branches use IsWithin, branch_words, jump_word, long_reach, reach_of };
 ghost { from Rattle.arm64_performs.specs.Spelled use Agrees, Lie, Listed };
 ghost { from Rattle.arm64_performs.specs.Words use words };
 ghost { from Rattle.assembler.specs.Encoding use code_bytes };
 
-use spell::{Words, two};
-use x64::{Coding, Inst, Op};
+use spell::{Words, one, three, two};
+use x64::{Coding, Cond, Inst, Op};
 
 pub use spell::MOST_WORDS;
 
@@ -27,7 +29,15 @@ fn words(sets: bool, inst: &Inst) -> Option<Words>
     ensures { Listed result (words sets inst.now) }
 {
     let Inst::Op { coding: Coding::Plain, op } = inst else {
-        return if let Inst::Ret = inst { two(0xF8408490, 0xD65F0200) } else { None };
+        return match inst {
+            Inst::JmpTo { target } if target.n < 16 => one(0xD61F0000 + target.n * 32),
+            // `ADR X16`, past these words. The push changes X4.
+            Inst::CallTo { target } if target.n < 16 && target.n != 4 => {
+                three(0x10000070, 0xF81F8C90, 0xD61F0000 + target.n * 32)
+            }
+            Inst::Ret => two(0xF8408490, 0xD65F0200),
+            _ => None,
+        };
     };
     match op {
         Op::Mov { s, dst, src } => moves::words(*s, *dst, src),
@@ -59,4 +69,49 @@ pub fn try_encode(sets: bool, inst: &Inst, out: &mut [u8], at: usize) -> Option<
     };
     store::put_all(out, at, it);
     Some(at + 4 * it.count)
+}
+
+/// Writes a jump at `at` to `to`, both in the same function, and returns its end. `None` if it is too far.
+pub fn try_jump(out: &mut [u8], at: usize, to: usize) -> Option<usize>
+    requires { (at + 16 ≤ length out.old) × (at < 2 ^ 31) × (to < 2 ^ 31) }
+    ensures wrote {
+        (end : ℕ)
+        → result ≡ Option.some end
+        → IsWithin long_reach at to × Lie out.new at (code_bytes (jump_word at to ∷ [])) × (end ≡ at + 4)
+    }
+    ensures kept { Agrees out.old out.new at (at + 16) }
+{
+    if !branches::is_within(branches::LONG_REACH, at, to) {
+        return None;
+    }
+    store::put_all(out, at, Words { count: 1, a: branches::jump(at, to), b: 0, c: 0, d: 0 });
+    Some(at + 4)
+}
+
+/// The same for a branch. With `is_long` it takes two words and reaches as far as a jump.
+pub fn try_branch(is_long: bool, cond: Cond, out: &mut [u8], at: usize, to: usize) -> Option<usize>
+    requires { (at + 16 ≤ length out.old) × (at < 2 ^ 31 - 8) × (to < 2 ^ 31) }
+    ensures wrote {
+        (end : ℕ)
+        → result ≡ Option.some end
+        → IsWithin (reach_of is_long) at to
+          × Lie out.new at (code_bytes (branch_words is_long cond at to))
+          × (end ≡ at + 4 * length (branch_words is_long cond at to))
+    }
+    ensures kept { Agrees out.old out.new at (at + 16) }
+{
+    if is_long {
+        if !branches::is_within(branches::LONG_REACH - 4, at, to) {
+            return None;
+        }
+        let a = branches::branch(branches::opposite(cond), at, at + 8);
+        store::put_all(out, at, Words { count: 2, a, b: branches::jump(at + 4, to), c: 0, d: 0 });
+        return Some(at + 8);
+    }
+    if !branches::is_within(branches::SHORT_REACH, at, to) {
+        return None;
+    }
+    let a = branches::branch(branches::code_of(cond), at, to);
+    store::put_all(out, at, Words { count: 1, a, b: 0, c: 0, d: 0 });
+    Some(at + 4)
 }

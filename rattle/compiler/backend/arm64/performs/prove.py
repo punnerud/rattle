@@ -8,6 +8,7 @@ refused, in the crate that it names, and a changed comment accepted."""
 import os, re, shutil, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+WORDS, sys.argv = sys.argv, sys.argv[:2]  # it knows no other arguments
 import prove
 from prove import A, B, CRATES, OUT, Proof, Surprise, below, lay_out
 
@@ -39,7 +40,9 @@ COMMON, SHOWN = A + "performs/specs/Forms/Common.antt", A + "performs/specs/Show
 CODE, INTEGER_CODE = A + "performs/src/lib.rt", A + "performs/src/integers.rt"
 INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/specs/Behaves.antt"
 STEPPING = A + "performs/lemmas/Stepping.antt"
-WITNESS = O + "emission/bytes/lemmas/Witness.antt"
+WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
+CALLS = A + "performs/specs/Forms/Calls.antt"
+BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
 # What, the file, its text, the replacement, and the crate and step that refuse it. The first is a control.
 WRONG = [
@@ -53,11 +56,24 @@ WRONG = [
     ("the last register isn't shown", SHOWN, "pub gpr : (n : ℕ) → n < 16", "pub gpr : (n : ℕ) → n < 15", "arm64_performs contracts"),
     ("the encoder writes SUB for ADD", INTEGER_CODE, "one(registers(0x8B000000, d, d, n))", "one(registers(0xCB000000, d, d, n))", "arm64_performs theorem"),
     ("the encoder answers where it has no words", CODE, "        return None;\n    };\n    store::put_all", "        return Some(at);\n    };\n    store::put_all", "arm64_performs theorem"),
-    ("a jump lands 4 bytes off", BEHAVES, "some (at (label to.id) core)", "some (at (label to.id + 4) core)", "o3_emission contracts"),
+    ("a jump lands 4 bytes off", BEHAVES, "some (at (label to.id) core)", "some (at (label to.id + 4) core)", "o3_bytes contracts"),
     ("labels stand where lines do", THEOREM, "label = label_address it.relocated entry", "label = line_address it.relocated entry", "o3_emission contracts"),
-    ("RET takes no account of the flags", STEPPING, "LeavesFlags host Inst.Ret here =\n    (address : ℕ) (f : Flag) → host.is_read address f ≡ true → host.is_read here f ≡ true", "LeavesFlags host Inst.Ret here = Unit", "arm64_performs contracts"),
+    ("RET takes no account of the flags", STEPPING, "LeavesFlags host Inst.Ret here = LeavesAll host here", "LeavesFlags host Inst.Ret here = Unit", "arm64_performs contracts"),
     ("a sum's parity is read later", WITNESS, "flags at Flag.cf = leb 8 at", "flags at Flag.pf = leb 8 at", "o3_bytes contracts"),
     ("a line reads on a flag that it wasn't given", WITNESS, "flags at Flag.cf = leb 8 at", "flags at Flag.cf = leb 9 at", "o3_bytes contracts"),
+    ("JA goes where JBE does", BRANCHES, "code_of Cond.A = 8", "code_of Cond.A = 9", "arm64_performs contracts"),
+    ("JP tests the sign", BRANCHES, "code_of Cond.P = 6", "code_of Cond.P = 4", "arm64_performs contracts"),
+    ("a long branch skips no jump", BRANCHES, "(opposite_code c) at (at + 8)", "(opposite_code c) at (at + 4)", "arm64_performs contracts"),
+    ("a branch reaches twice as far", BRANCHES, "short_reach = 2 ^ 20", "short_reach = 2 ^ 21", "arm64_performs contracts"),
+    ("a jump may go to half a word", BRANCHES, "pub is_aligned : to % 4 ≡ 0", "pub is_aligned : to % 2 ≡ 0", "arm64_performs contracts"),
+    ("a branch reads a flag that nobody promised", BRANCHES, "pub reads : AreRead host here (tested c)", "pub reads : Unit", "arm64_performs contracts"),
+    ("BR takes no account of the flags", STEPPING, "LeavesFlags host (Inst.JmpTo _) here = LeavesAll host here", "LeavesFlags host (Inst.JmpTo _) here = Unit", "arm64_performs contracts"),
+    ("a call returns to its last word", CALLS, "[ next_word 3, push_word", "[ next_word 2, push_word", "arm64_performs contracts"),
+    ("a call jumps before it pushes", CALLS, "push_word, branch_to r.n ]", "branch_to r.n, push_word ]", "arm64_performs contracts"),
+    ("a call takes its target from the moved stack pointer", CALLS, "is_ours r.n && not (eqb r.n 4)", "is_ours r.n && not (eqb r.n 5)", "arm64_performs contracts"),
+    ("the encoder writes JB for JAE", BRANCH_CODE, "Cond::Ae => 2,", "Cond::Ae => 3,", "arm64_performs theorem"),
+    ("the encoder jumps a word too far", BRANCH_CODE, "(to + 0x10000000 - at) / 4", "(to + 0x10000004 - at) / 4", "arm64_performs theorem"),
+    ("the loop's branch isn't told that ZF is read", LOOPING, "flags at Flag.zf = leb 4 at", "flags at Flag.zf = leb 5 at", "o3_bytes contracts"),
 ]
 
 
@@ -96,7 +112,7 @@ def wrong(tree, proof):
 
 
 def main():
-    words = sys.argv[2:]
+    words = WORDS[2:]
     start = words[words.index("--from") + 1] if "--from" in words else None
     tree = OUT + "/tree"
     os.makedirs(OUT, exist_ok=True)

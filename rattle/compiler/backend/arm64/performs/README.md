@@ -41,9 +41,12 @@ is an example with flags, and `Moves` one without. To add one:
 - `add`, `or`, `and`, `sub`, `xor` and `cmp` of two registers, 64 bits, with x86's flags but PF, or without flags.
 - Loads of 8 to 64 bits that clear what is above, and stores of 8 to 64 bits, with every form of address. X16 takes an
   offset with no room in the access. With an index such an offset has at most 16 bits.
-- `ret`.
+- `ret`, and jumps and calls to an address in a register. A call pushes the return address, as `exec` has it, so it isn't `BLR`.
+- Jumps and branches to a label of the same function, with all 16 conditions: `specs/Branches.antt`. A branch takes one word
+  and reaches 1 MB, or two and reaches as far as a jump, 128 MB. A longer way is refused.
 
-Everything else is refused: other widths, loads with a sign, addresses alone, shifts, division, branches, calls, floats, and atomic accesses.
+Everything else is refused: other widths, loads with a sign, addresses alone, shifts, division, calls to a symbol, jumps by a
+table, floats, and atomic accesses.
 
 ## How the state is shown
 
@@ -53,8 +56,8 @@ addition. PF is lost.
 
 Only flags that later code reads have to be right. Whoever writes a function claims which those are, from each offset on, and
 each line has to show that the claim follows from the next line's (`Flows`). A line that can't has no place in `Relocated`,
-so its function is refused. That happens when PF is read after integer arithmetic. `ret` may go to any address, as
-`Behaves` has it, so a flag that is read anywhere has to be right at each `ret` too.
+so its function is refused. That happens when PF is read after integer arithmetic. `ret` and a jump to a register may go to
+any address, as `Behaves` has it, so a flag that is read anywhere has to be right at each of them too.
 
 The processor may read a byte only where it has the right to read. So a byte that may only be written is no byte of
 `exec`'s here. Otherwise no load, nor `ret`, could be proved.
@@ -64,19 +67,19 @@ The processor may read a byte only where it has the right to read. So a byte tha
 - **Memory order.** The model doesn't say in which order other threads see accesses. On x86 a release store is a plain
   store, so its instruction can't be told from one here. When stores get words, a function with an atomic access has to be
   refused before encoding, or its accesses marked.
-- The loop that writes a function's instructions, and its labels. `Relocated` says what it has to give, and
-  `can_be_relocated` is an example in bytes that `try_encode` wrote.
+- The loop that writes a function's instructions, and finds its labels. `Relocated` says what it has to give.
+  `can_be_relocated` and `can_loop` are examples, in bytes that this crate wrote.
 - Constants in memory, and references to other functions.
-- Finding which flags later code reads. `Flows` only checks what is claimed. No instruction with words reads a flag yet, so it is
-  right for now to claim none.
+- Finding which flags later code reads. `Flows` only checks what is claimed. A branch reads its
+  condition's flags, so a function with one has to claim them.
 
 ## Checking it
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong
 
-This proves everything that these theorems need, with no axiom, and sees 14 wrong variants refused and a changed comment
-accepted. `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15 and
-the flags with C's answers.
+This proves everything that these theorems need, with no axiom, and sees 27 wrong variants refused and a changed comment
+accepted. `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
+flags and which way each branch goes with C's answers.
 
 `lemmas/Stepping.antt` is after `performs/lemmas/Stepping.antt` of
 [roscopeco/rattle](https://github.com/roscopeco/rattle), commit `da0d20e225849c26dda5ea91d905639adae91786`, Apache-2.0. The

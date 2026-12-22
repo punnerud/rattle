@@ -1,0 +1,141 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `Relocated` can be met with branches: a loop that subtracts until 0, in the bytes that the encoder writes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_performs.specs.Branches use Carries, branch_words, jump_word
+from Rattle.arm64_performs.specs.Lemmas.Stepping use LeavesAll, PassesFlags
+from Rattle.arm64_performs.specs.Shown use Host
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.machine.types use Reg, Width
+from Rattle.o3_bytes.specs.Lemmas.Witness use by_bytes
+from Rattle.o3_bytes.specs.Lines use Line, item, item_of
+from Rattle.o3_bytes.specs.Relocated use Relocated, Written
+from Rattle.object.specs.Code use Code, little_endian
+from Rattle.x64.types use AluOp, Coding, Cond, Inst, Op-Type as Op, Rm
+from Rattle.x64_asm.types use Item
+from native.Bool use leb
+from native.List use get_elem?
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use refl, ◌≡◌
+
+abbrev less : Inst
+less = Inst.Op Coding.Plain (Op.Alu AluOp.Sub Width.W64 (record { n = 0 }) (Rm.Reg (record { n = 7 })))
+
+pub lines : List Line
+lines = [
+  item (Item.Here (record { id = 0 })),
+  item (Item.Inst less),
+  item (Item.Jcc Cond.Ne (record { id = 0 })),
+  item (Item.Jmp (record { id = 1 })),
+  item (Item.Here (record { id = 1 })),
+  item (Item.Inst Inst.Ret)
+]
+
+pub code : Code
+code = record {
+  bytes = [ 0, 0, 7, 235, 225, 255, 255, 84, 1, 0, 0, 20, 144, 132, 64, 248, 0, 2, 95, 214 ];
+  relocations = [];
+}
+
+pub offset : ℕ → ℕ
+offset zero = 0
+offset (suc zero) = 0
+offset (suc (suc zero)) = 4
+offset (suc (suc (suc zero))) = 8
+offset (suc (suc (suc (suc zero)))) = 12
+offset (suc (suc (suc (suc (suc zero))))) = 12
+offset _ = 20
+
+pub label : ℕ → ℕ
+label (suc zero) = 12
+label _ = 0
+
+-- The branch reads ZF. The return keeps it right, since it may go to the branch.
+pub flags : ℕ → Flag → Bool
+flags at Flag.zf = leb 4 at
+flags _ _ = false
+
+pub can_loop : Relocated lines [] code
+unfolding lines code offset label flags code_bytes little_endian
+can_loop = record {
+  flags = flags;
+  piece = record {
+    id = 0; items = map item_of lines; frame = 0; at = 0; end = 20; offset = offset; label = label;
+  };
+  has_items = refl;
+  is_assembled = record { first = refl; last = refl; each = each; inside = inside; labels = labels };
+  starts = refl;
+  fits = omega;
+  is_small = omega;
+  has_no_pool = refl;
+  waits_for_nothing = refl;
+}
+  where
+    host : Host
+    host = record { is_read = flags }
+
+    -- Whatever holds for ZF holds for each flag, since no other is read.
+    only_zero : (from to : ℕ) → (flags to Flag.zf ≡ true → flags from Flag.zf ≡ true) → Carries host from to
+    only_zero from to known Flag.zf is_read = known is_read
+    only_zero _ _ _ Flag.cf never = absurd (false≢true never)
+    only_zero _ _ _ Flag.pf never = absurd (false≢true never)
+    only_zero _ _ _ Flag.af never = absurd (false≢true never)
+    only_zero _ _ _ Flag.sf never = absurd (false≢true never)
+    only_zero _ _ _ Flag.of never = absurd (false≢true never)
+
+    less_passes : PassesFlags host true less 0 4
+    less_passes Flag.zf _ = tt
+    less_passes Flag.cf never = absurd (false≢true never)
+    less_passes Flag.pf never = absurd (false≢true never)
+    less_passes Flag.af never = absurd (false≢true never)
+    less_passes Flag.sf never = absurd (false≢true never)
+    less_passes Flag.of never = absurd (false≢true never)
+
+    leaves : LeavesAll host 12
+    leaves address = only_zero 12 address (λ _. refl)
+
+    inside : (i : ℕ) → (0 ≤ offset i) × (offset i ≤ 20)
+    inside zero = omega
+    inside (suc zero) = omega
+    inside (suc (suc zero)) = omega
+    inside (suc (suc (suc zero))) = omega
+    inside (suc (suc (suc (suc zero)))) = omega
+    inside (suc (suc (suc (suc (suc zero))))) = omega
+    inside (suc (suc (suc (suc (suc (suc _)))))) = omega
+
+    labels : (it : ℕ) → label it ≤ 20
+    labels zero = omega
+    labels (suc zero) = omega
+    labels (suc (suc _)) = omega
+
+    each : (i : ℕ) (x : Item)
+        → get_elem? (map item_of lines) i ≡ some x
+        → Written flags code.bytes label (offset i) (offset (suc i)) x
+    each zero _ same = rw (← some-injective _ _ same) (refl, refl)
+    each (suc zero) _ same =
+        rw (← some-injective _ _ same) (
+          true, [ 0xEB070000 ], refl,
+          record { passes = less_passes; leaves = tt; reads = tt },
+          by_bytes code.bytes 0 (code_bytes [ 0xEB070000 ])
+            [ 225, 255, 255, 84, 1, 0, 0, 20, 144, 132, 64, 248, 0, 2, 95, 214 ] refl, refl)
+    each (suc (suc zero)) _ same =
+        rw (← some-injective _ _ same) (
+          false, record { is_aligned = refl; after = omega; before = omega },
+          record { reads = (refl, tt); goes_on = only_zero 4 8 (λ _. refl); jumps = only_zero 4 0 (λ _. refl) },
+          by_bytes code.bytes 4 (code_bytes (branch_words false Cond.Ne 4 0))
+            [ 1, 0, 0, 20, 144, 132, 64, 248, 0, 2, 95, 214 ] refl, refl)
+    each (suc (suc (suc zero))) _ same =
+        rw (← some-injective _ _ same) (
+          record { is_aligned = refl; after = omega; before = omega }, only_zero 8 12 (λ _. refl),
+          by_bytes code.bytes 8 (code_bytes [ jump_word 8 12 ]) [ 144, 132, 64, 248, 0, 2, 95, 214 ] refl, refl)
+    each (suc (suc (suc (suc zero)))) _ same = rw (← some-injective _ _ same) (refl, refl)
+    each (suc (suc (suc (suc (suc zero))))) _ same =
+        rw (← some-injective _ _ same) (
+          false, [ 0xF8408490, 0xD65F0200 ], refl,
+          record { passes = only_zero 12 20 (λ _. refl); leaves = leaves; reads = tt },
+          by_bytes code.bytes 12 (code_bytes [ 0xF8408490, 0xD65F0200 ]) [] refl, refl)
+    each (suc (suc (suc (suc (suc (suc _)))))) x never = absurd (none-ne-some x never)
