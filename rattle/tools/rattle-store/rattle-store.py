@@ -5,7 +5,7 @@
     RATTLE_REAL=/path/to/rattle RATTLE_STORE=/path/to/store RATTLE=.../rattle-store.py script-that-runs-$RATTLE
 
 It takes the compiler's own arguments. See README.md for what a result's key covers, and when not to use it."""
-import hashlib, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
+import fcntl, hashlib, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
 
 VERSION = "2"
 STEPS = {"logic", "interface", "codegen-interface", "contracts", "theorem"}
@@ -26,10 +26,13 @@ class Unknown(Exception):
 class Hashes:
     """Contents of files, remembered by what changes whenever a file does."""
     def __init__(self, store):
-        self.db = sqlite3.connect(store + "/files.db", timeout=60, isolation_level=None)
-        self.db.execute("pragma journal_mode = wal")
-        self.db.execute("pragma synchronous = normal")
-        self.db.execute("create table if not exists files (path text primary key, stamp text, hash text)")
+        # SQLite doesn't wait when several runs make the file at once, so they take turns.
+        with open(store + "/lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.db = sqlite3.connect(store + "/files.db", timeout=60, isolation_level=None)
+            self.db.execute("pragma journal_mode = wal")
+            self.db.execute("pragma synchronous = normal")
+            self.db.execute("create table if not exists files (path text primary key, stamp text, hash text)")
         self.new = {}
 
     @staticmethod
@@ -247,16 +250,24 @@ def main():
     real, store, words = os.path.realpath(os.environ["RATTLE_REAL"]), os.environ.get("RATTLE_STORE", ""), sys.argv[1:]
     if not store or not words or words[0] not in STEPS or os.path.realpath(__file__) == real: leave(through(real, words)[0])
     os.makedirs(store + "/entries", exist_ok=True)
-    hashes, start = Hashes(store), time.time()
+    start = time.time()
+    try: hashes = Hashes(store)
+    except (OSError, sqlite3.Error): leave(through(real, words)[0])
     def note(what, key="", more=""):
         name = words[words.index("--crate-name") + 1] if "--crate-name" in words[:-1] else ""
         with open(store + "/log.tsv", "a") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{what}\t{name}\t{words[0]}\t{time.time() - start:.1f}\t{key[:16]}\t{more}\t{os.getcwd()}\n")
     try: key, lines, outputs = key_of(real, words, hashes)
-    except (Unknown, OSError) as e:
+    except (Unknown, OSError, sqlite3.Error) as e:
         note("no-key", more=str(e)); leave(through(real, words)[0])
     entry = f"{store}/entries/{key[:2]}/{key}"
-    kept = take(entry, outputs, hashes)
+    try: kept = take(entry, outputs, hashes)
+    except (Unknown, OSError, subprocess.CalledProcessError, sqlite3.Error) as e:
+        # Another run may have dropped the entry meanwhile. Nothing half placed may stay, as a step could trust it.
+        for to in outputs.values():
+            remove(to)
+            for n in beside(to): remove(os.path.dirname(os.path.abspath(to)) + "/" + n)
+        note("not-taken", key, str(e)); leave(through(real, words)[0])
     if kept:
         sys.stdout.write(kept["said"][0]); sys.stderr.write(kept["said"][1])
         note("hit", key, f"saved {kept['seconds']:.0f}"); return
@@ -275,7 +286,7 @@ def main():
         keep(store, entry, outputs, [out.decode(errors="replace"), err.decode(errors="replace")], lines, seconds, hashes)
         note("stored", key, used)
         if int(key[:2], 16) % 16 == 0: prune(store)
-    except (Unknown, OSError, subprocess.CalledProcessError) as e: note("not-stored", key, str(e))
+    except (Unknown, OSError, subprocess.CalledProcessError, sqlite3.Error) as e: note("not-stored", key, str(e))
 
 
 if __name__ == "__main__": main()

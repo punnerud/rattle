@@ -138,6 +138,26 @@ def main():
     before = os.path.getsize(count)
     subprocess.run([sys.executable, HERE + "/rattle-store.py", *words(two)], cwd=two, env={**env, "RATTLE_STORE": ""}, capture_output=True)
     expect("without RATTLE_STORE it always runs", os.path.getsize(count) - before, 1)
+
+    # Many runs at once, over a store that isn't there yet, and while its entries are taken away. Each has its own tree.
+    trees = [f"{work}/many/{i}" for i in range(12)]
+    for tree in trees: lay(tree)
+    many = work + "/many-store"
+    def at_once():
+        all = [subprocess.Popen([sys.executable, HERE + "/rattle-store.py", *words(tree)], cwd=tree, env={**env, "RATTLE_STORE": many},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for tree in trees]
+        for _ in range(20):
+            if dropping:
+                for e in glob.glob(many + "/entries/*/*"): shutil.rmtree(e, ignore_errors=True)
+            time.sleep(0.02)
+        good = [p.wait() for p in all] == [0] * len(all)
+        return good and all_same([open(tree + "/out/a.contracts").read() for tree in trees])
+    all_same = lambda found: len(set(found)) == 1
+    for dropping in (False, False, True, True, True):
+        expect("twelve runs at once" + (" as entries are dropped" if dropping else ""), at_once(), True)
+    open(work + "/many-store/files.db", "w").write("no database" * 100)
+    for f in glob.glob(many + "/files.db-*"): os.remove(f)
+    expect("a damaged file of hashes doesn't stop a step", at_once(), True)
     shutil.rmtree(work)
     print(f"{len(fails)} failed"); sys.exit(bool(fails))
 
