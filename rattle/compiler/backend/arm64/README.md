@@ -21,6 +21,7 @@ Anthropic's originals, and keep their header.
 | `loading/` | `linked_implements`, and `can_be_started` |
 | `darwin/` | macOS in place of Linux, and `a_whole_program`: see [its README](darwin/README.md) |
 | `witness/` | A program that meets the premises of `arm64_implements` |
+| `performs/` | Ours: words for the instructions of the O3 passes, with their own [README](performs/README.md) |
 | `over/` | Files that stand in for the compiler's at the same path, in a tree of links that `prove.py` makes. `over/absent` names files to leave out |
 
 Our changes:
@@ -46,6 +47,7 @@ Our changes:
 - Some names in `witness/lemmas` are `pub` now, for `darwin/`.
 - `darwin/` is ours. For its start code `model/` has one more instruction, `add_stack`: `ADD` of a constant where a
   register is SP. It is decoded only where nothing was before. `darwin/tests/run.py` compares it with this Mac.
+- `over/` also has our files for O3's emission and what it needs of `x86/assembler/theory`.
 
 ## Checking it
 

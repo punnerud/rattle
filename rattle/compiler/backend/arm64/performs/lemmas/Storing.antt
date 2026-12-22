@@ -1,0 +1,130 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Words that are written one after another.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Spelled use Agrees, Lie, Listed, first
+from Rattle.arm64_performs.types use Words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Lemmas.Words use length-words
+from Rattle.assembler.specs.Lemmas.Appends use code_bytes-append
+from Rattle.object.specs.Code use little_endian
+from RattleLemmas.Proofs.Lists.Appending use get_or-append_from
+from RattleLemmas.Proofs.Lists.Edits use get_or-set_other
+from native.Decide use dec_lt
+from native.List use get_or, get_or-append, get_or-set_same, length, length-append, length-set, set
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub stored : List ℕ → (at word : ℕ) → List ℕ
+stored old at word =
+    set (set (set (set old at (word % 256)) (at + 1) (word / 256 % 256)) (at + 2) (word / 65536 % 256))
+      (at + 3) (word / 16777216)
+
+pub record Placed (old new : List ℕ) (at : ℕ) (own : List ℕ) : Type 0 where
+  pub agrees : Agrees old new at (at + 4 * length own)
+  pub lies : Lie new at (code_bytes own)
+
+mod _ (old : List ℕ) (at word : ℕ) (fits : at + 4 ≤ length old) (is_word : word < 2 ^ 32) where
+  abbrev one : List ℕ
+  one = set old at (word % 256)
+
+  abbrev two : List ℕ
+  two = set one (at + 1) (word / 256 % 256)
+
+  abbrev three : List ℕ
+  three = set two (at + 2) (word / 65536 % 256)
+
+  lengths : (length one ≡ length old) × (length two ≡ length old) × (length three ≡ length old)
+      × (length (stored old at word) ≡ length old)
+  lengths =
+      let a = length-set old at (word % 256) in
+      let b = length-set one (at + 1) (word / 256 % 256) in
+      let c = length-set two (at + 2) (word / 65536 % 256) in
+      let d = length-set three (at + 3) (word / 16777216) in
+      omega only (a, b, c, d)
+
+  pub is_placed : Placed old (stored old at word) at [ word ]
+  unfolding code_bytes little_endian
+  is_placed = record {
+    agrees = (lengths.3, λ i apart.
+      get_or-set_other three (at + 3) i _ 0 (omega only apart)
+      ∙ get_or-set_other two (at + 2) i _ 0 (omega only apart)
+      ∙ get_or-set_other one (at + 1) i _ 0 (omega only apart)
+      ∙ get_or-set_other old at i _ 0 (omega only apart));
+    lies = each;
+  }
+    where
+      each : Lie (stored old at word) at (code_bytes [ word ])
+      each zero _ =
+          let same : at + 0 ≡ at = omega in
+          rw same (
+              get_or-set_other three (at + 3) at _ 0 omega
+              ∙ get_or-set_other two (at + 2) at _ 0 omega
+              ∙ get_or-set_other one (at + 1) at _ 0 omega
+              ∙ get_or-set_same old at _ 0 (omega only fits))
+      each (suc zero) _ =
+          get_or-set_other three (at + 3) (at + 1) _ 0 omega
+          ∙ get_or-set_other two (at + 2) (at + 1) _ 0 omega
+          ∙ get_or-set_same one (at + 1) _ 0 (omega only (fits, lengths))
+      each (suc (suc zero)) _ =
+          get_or-set_other three (at + 3) (at + 2) _ 0 omega
+          ∙ get_or-set_same two (at + 2) _ 0 (omega only (fits, lengths))
+          ∙ omega only
+      each (suc (suc (suc zero))) _ =
+          get_or-set_same three (at + 3) _ 0 (omega only (fits, lengths)) ∙ omega only is_word
+      each (suc (suc (suc (suc _)))) never = absurd (omega only never)
+
+pub then_placed : (old between new : List ℕ) (at : ℕ) (own : List ℕ) (word : ℕ)
+    → Placed old between at own
+    → Placed between new (at + 4 * length own) [ word ]
+    → Placed old new at (own ++ [ word ])
+then_placed old between new at own word before after = record {
+  agrees =
+      let size = length-append own [ word ] in
+      (after.agrees.0 ∙ before.agrees.0,
+        λ i apart. after.agrees.1 i (grind_qf only (apart, size)) ∙ before.agrees.1 i (grind_qf only (apart, size)));
+  lies = λ i inside.
+      let bytes = code_bytes-append own [ word ] in
+      let sizes = length-words own in
+      let whole = length-append (code_bytes own) (code_bytes [ word ]) in
+      rw bytes (elim (dec_lt i (length (code_bytes own))) [
+        | yes early ↦
+            after.agrees.1 (at + i) (inl (omega only (early, sizes)))
+            ∙ before.lies i early
+            ∙ sym (get_or-append (code_bytes own) (code_bytes [ word ]) 0 i early)
+        | no late ↦
+            let moved : at + i ≡ at + 4 * length own + (i - length (code_bytes own)) = omega only (late, sizes) in
+            rw moved (after.lies (i - length (code_bytes own))
+                (omega only (inside, ap length bytes, whole, late)))
+            ∙ sym (get_or-append_from (code_bytes own) (code_bytes [ word ]) _ i 0 refl (omega only late))
+      ]);
+}
+
+-- What the encoder answers with, once its words are written.
+pub is_spelled : (old new : List ℕ) (at end : ℕ) (it : Words) (own : Option (List ℕ))
+    → Listed (some it) own
+    → Placed old new at (first it.count it.a it.b it.c it.d)
+    → end ≡ at + 4 * it.count
+    → (own_words : List ℕ) × (own ≡ some own_words)
+      × Lie new at (code_bytes own_words)
+      × (end ≡ at + 4 * length own_words)
+      × (end ≤ at + 16)
+is_spelled _ _ _ _ _ none never _ _ = absurd never
+is_spelled old new at end it (some own) (same, some_words, few) placed ends =
+    let size = length_first it.count it.a it.b it.c it.d some_words few in
+    (own, refl, subst (λ words. Lie new at (code_bytes words)) (sym same) placed.lies,
+      omega only (ends, ap length same, size), omega only (ends, few))
+  where
+    length_first : (count a b c d : ℕ) → 1 ≤ count → count ≤ 4 → length (first count a b c d) ≡ count
+    length_first zero _ _ _ _ never _ = absurd (omega only never)
+    length_first (suc zero) _ _ _ _ _ _ = refl
+    length_first (suc (suc zero)) _ _ _ _ _ _ = refl
+    length_first (suc (suc (suc zero))) _ _ _ _ _ _ = refl
+    length_first (suc (suc (suc (suc zero)))) _ _ _ _ _ _ = refl
+    length_first (suc (suc (suc (suc (suc _))))) _ _ _ _ _ never = absurd (omega only never)
+
+pub agrees_more : (old new : List ℕ) (at to more : ℕ) → to ≤ more → Agrees old new at to → Agrees old new at more
+agrees_more _ _ _ _ _ wider (size, each) = (size, λ i apart. each i (grind_qf only (apart, wider)))

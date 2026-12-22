@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What stands for the core between the words of one instruction.
+--
+-- After `performs/lemmas/Stepping.antt` of roscopeco/rattle at da0d20e225849c26dda5ea91d905639adae91786.
+
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Shown use Host, Shows, shown_flag
+from Rattle.arm64_performs.specs.Words use Origin, origin
+from Rattle.x64.specs.Flags use Is, flag
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use Inst
+from RattleFunction.Processor use Cpu
+from RattleLemmas.Memory use update
+from RattleLemmas.Processor use set_gpr
+from native.Bool use eqb
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, true
+from std.Path use refl, ◌≡◌
+
+-- All but the flags and the program counter.
+pub record Stands (core : Core) (x q bytes : ℕ → ℕ) : Type 0 where
+  pub gpr : (n : ℕ) → n < 16 → x n % 2 ^ 64 ≡ core.gpr n
+  pub vec : (n : ℕ) → n < 16 → q n % 2 ^ 128 ≡ core.vec n
+  pub same_bytes : (address : ℕ) → bytes address ≡ core.mem address
+
+abbrev pub put : (d word : ℕ) → (ℕ → ℕ) → ℕ → ℕ
+put d word x = λ other. cond (eqb other d) word (x other)
+
+-- Code reads no flag after this instruction that its words don't leave right.
+abbrev pub PassesFlags : Host → (sets : Bool) → Inst → (here next : ℕ) → Type 0
+PassesFlags host sets it here next =
+    (f : Flag) → host.is_read next f ≡ true → elim (origin sets it f) [
+      | Origin.kept ↦ host.is_read here f ≡ true
+      | Origin.set ↦ Unit
+      | Origin.lost ↦ false ≡ true
+    ]
+
+mod _ {core : Core} {x q bytes : ℕ → ℕ} where
+  -- X16 to X31 stand for nothing.
+  pub aside : (d word : ℕ) → 16 ≤ d → Stands core x q bytes → Stands core (put d word x) q bytes
+  aside d word is_spare old = record {
+    gpr = λ n is_ours.
+        let differs : eqb n d ≡ false = grind_qf only (is_spare, is_ours) in
+        rw differs (old.gpr n is_ours);
+    vec = old.vec;
+    same_bytes = old.same_bytes;
+  }
+
+  pub sets : (d word value : ℕ)
+      → word % 2 ^ 64 ≡ value
+      → Stands core x q bytes
+      → Stands (set_gpr core d value) (put d word x) q bytes
+  unfolding update
+  sets d word value is_value old = record {
+    gpr = λ n is_ours. by_same n is_ours (eqb n d) refl;
+    vec = old.vec;
+    same_bytes = old.same_bytes;
+  }
+    where
+      by_same : (n : ℕ) → n < 16 → (same : Bool) → eqb n d ≡ same
+          → put d word x n % 2 ^ 64 ≡ (set_gpr core d value).gpr n
+      by_same n is_ours true is_same = rw is_same is_value
+      by_same n is_ours false differs = rw differs (old.gpr n is_ours)
+
+pub reads : {core : Core} {s : Registers} {bytes : ℕ → ℕ} (n : ℕ)
+    → n < 16
+    → Stands core s.x s.q bytes
+    → reg s n ≡ core.gpr n
+reads n is_ours old =
+    let is_no_zero : eqb n 31 ≡ false = grind_qf only is_ours in rw is_no_zero (old.gpr n is_ours)
+
+mod _ {host : Host} {core : Core} {pc : ℕ} {cpu : Cpu Registers} where
+  pub stands : Shows host core pc cpu → Stands core cpu.registers.x cpu.registers.q cpu.bytes
+  stands it = record { gpr = it.gpr; vec = it.vec; same_bytes = it.bytes }
+
+  pub shows : cpu.registers.pc ≡ pc
+      → ((f : Flag) → host.is_read pc f ≡ true → Is (shown_flag cpu.registers f) (flag core.flags f))
+      → Stands core cpu.registers.x cpu.registers.q cpu.bytes
+      → Shows host core pc cpu
+  shows is_there flags it =
+      record { rip = is_there; gpr = it.gpr; flags = flags; vec = it.vec; bytes = it.same_bytes }

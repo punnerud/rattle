@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""prove.py OUT [--wrong] [--from CRATE]: proves the optimizer's leaf forms on ARM64, up to a whole function.
+
+It takes $RATTLE and $ANTT, and writes only in OUT, which needs 5 GB. It lays out ../prove.py's tree. Nothing comes from a
+cache, but for --from, which keeps what an earlier run proved before that crate. --wrong also sees each wrong variant
+refused, in the crate that it names, and a changed comment accepted."""
+import os, re, shutil, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+import prove
+from prove import A, B, CRATES, OUT, Proof, Surprise, below, lay_out
+
+O = B + "codegen/optimizing/"
+for line in f"""
+machine {B}x86/machine core std_lemmas std
+wide_limits compiler/limits/optimizing core goal_lemmas std
+ids {O}ir/ids core machine goal_lemmas std_lemmas std
+wide_low {O}ir/low core ids wide_run machine goal_lemmas std_lemmas wide_limits std
+cells_theory {O}theory/cells core wide_run std
+image_theory {O}theory/back/image core wide_run std
+x64 {B}x86/inst core machine goal_lemmas std_lemmas std
+x64_support {B}x86/support core x64 machine goal_lemmas std
+x64_theory {B}x86/theory/laws core x64 machine std
+x64_asm {O}x86/asm core ids wide_run x64 machine goal_lemmas wide_limits std
+wide_x64_low {O}x86/low core wide_low wide_run x64 goal_lemmas std
+parts {B}x86/encode/parts core x64 machine x64_support goal_lemmas std_lemmas std
+x64_layout_theory {O}x86/theory/layout core ids wide_low wide_run cells_theory x64_asm wide_x64_low parts x64 machine x64_support x64_theory std
+assembler_theory {B}x86/assembler/theory core object assembler parts x64 machine x64_theory std
+arm64_performs {A}performs core goal_lemmas object assembler arm64_theory x64 machine x64_theory std
+o3_bytes {O}emission/bytes core image_theory arm64_performs o3_interface wide_run x64_asm object assembler arm64_theory x64 machine x64_theory std
+o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o3_interface o3_bytes ids wide_low wide_run x64_asm wide_x64_low x64_layout_theory object assembler assembler_theory arm64_theory x64 machine x64_theory std
+""".split("\n"):
+    if line: CRATES[line.split()[0]] = line.split()[1:]
+
+GOALS = ("arm64_performs", "o3_bytes", "o3_emission")
+WORDS, MOVES = A + "performs/specs/Words.antt", A + "performs/lemmas/Moves.antt"
+SHOWN, CODE = A + "performs/specs/Shown.antt", A + "performs/src/lib.rt"
+INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/specs/Behaves.antt"
+THEOREM = O + "emission/theory/lemmas/Theorem.antt"
+# What, the file, its text, the replacement, and the crate and step that refuse it. The first is a control.
+WRONG = [
+    ("only a comment", WORDS, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
+    ("the carry isn't inverted after ADDS", WORDS, "0xAB000000 d d n, flip", "0xAB000000 d d n, 0xD503201F", "arm64_performs contracts"),
+    ("the carry is inverted after CMP", WORDS, "0xEB000000 31 d n ]", "0xEB000000 31 d n, flip ]", "arm64_performs contracts"),
+    ("CFINV is taken to change nothing", INTEGERS, "c = not s.c", "c = s.c", "arm64_performs contracts"),
+    ("ADC gets ADD's words", WORDS, "alu_words _ _ _ _ = none", "alu_words _ _ d n = some [ three_registers 0x8B000000 d d n ]", "arm64_performs contracts"),
+    ("RET X17", MOVES, "[ pop_word, 0xD65F0200 ]", "[ pop_word, 0xD65F0220 ]", "arm64_performs contracts"),
+    ("what is only writable may be read", SHOWN, "permission_for true _ true = Permission.writable", "permission_for true _ _ = Permission.writable", "arm64_performs contracts"),
+    ("the last register isn't shown", SHOWN, "pub gpr : (n : ℕ) → n < 16", "pub gpr : (n : ℕ) → n < 15", "arm64_performs contracts"),
+    ("the encoder writes SUB for ADD", CODE, "one(registers(0x8B000000, d, d, n))", "one(registers(0xCB000000, d, d, n))", "arm64_performs theorem"),
+    ("the encoder answers where it has no words", CODE, "        return None;\n    };\n    put_all", "        return Some(at);\n    };\n    put_all", "arm64_performs theorem"),
+    ("a jump lands 4 bytes off", BEHAVES, "some (at (label to.id) core)", "some (at (label to.id + 4) core)", "o3_emission contracts"),
+    ("labels stand where lines do", THEOREM, "label = label_address it.relocated entry", "label = line_address it.relocated entry", "o3_emission contracts"),
+]
+
+
+def check(proof, crate, step):
+    """What refuses it, or none."""
+    if step == "contracts":
+        proof.interface(crate)
+        code, said = proof.contracts(crate)
+        return said if code else None
+    try: proof.theorem(crate)
+    except Surprise as e: return str(e)
+
+
+def wrong(tree, proof):
+    keep = OUT + "/wrong"
+    for name, file, old, new, where in WRONG:
+        shutil.rmtree(keep, ignore_errors=True)
+        prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+        other = Proof(tree, keep)
+        other.logic_words = [w.replace(proof.out + "/", keep + "/") for w in proof.logic_words]
+        at = f"{tree}/rattle/{file}"
+        source, text = os.readlink(at), open(at).read()
+        if old not in text: raise Surprise(f"{file} has no: {old}")
+        os.remove(at)
+        open(at, "w").write(text.replace(old, new, 1))
+        found = None
+        for step in [f"{c} {s}" for s in ("contracts", "theorem") for c in GOALS]:
+            said = check(other, *step.split())
+            if said: found = step; break
+        os.remove(at)
+        os.symlink(source, at)
+        if found != where: raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
+        place = re.search(r"--> \S*?([\w/]+\.(?:antt|rt):\d+)", said or "")
+        print(f"refused by {found}, at {place and place[1]}: {name}" if where else f"accepted: {name}", flush=True)
+    shutil.rmtree(keep)
+
+
+def main():
+    words = sys.argv[2:]
+    start = words[words.index("--from") + 1] if "--from" in words else None
+    tree = OUT + "/tree"
+    os.makedirs(OUT, exist_ok=True)
+    if not start: shutil.rmtree(OUT + "/proved", ignore_errors=True)
+    lay_out(tree)
+    proof = Proof(tree, OUT + "/proved")
+    proof.logic()
+    crates = list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
+    if start: crates = crates[crates.index(start):]
+    for crate in crates:
+        said = check(proof, crate, "contracts")
+        if said: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
+    for crate in [c for c in GOALS if c in crates]:
+        said = check(proof, crate, "theorem")
+        if said: raise Surprise(said)
+    print(f"accepted: contracts of {len(crates)} crates and theorems of {', '.join(c for c in GOALS if c in crates)}", flush=True)
+    if "--wrong" in words: wrong(tree, proof)
+
+
+if __name__ == "__main__":
+    try: main()
+    except Surprise as e: sys.exit(f"FAILED: {e}")

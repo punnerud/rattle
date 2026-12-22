@@ -1,0 +1,161 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Object code that is loaded behaves as its lines say, on ARM64.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Lemmas.Encodes use words_do, words_fit, words_share_nothing
+from Rattle.arm64_performs.specs.Words use words
+from Rattle.arm64_theory.specs.Lemmas.Steps use has_words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use HasCode
+from Rattle.assembler.specs.Lemmas.Words use length-words
+from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked, linked_bytes
+from Rattle.image_theory.specs.Lemmas.Spots use found, found_below
+from Rattle.o3_bytes.specs.Behaves use Behaves, From, ItemBehaves, LineBehaves, Makes, Syncs
+from Rattle.o3_bytes.specs.Lemmas.Lists use get_elem?-map
+from Rattle.o3_bytes.specs.Lemmas.Single use from_words
+from Rattle.o3_bytes.specs.Lines use
+    Line, Referent, address_of, branch_to, call_to, item, item_of, jump_to, place_in, pool, symbol
+from Rattle.o3_bytes.specs.Processor use Host, host_with
+from Rattle.o3_bytes.specs.Relocated use
+    Relocated, Written, label_address, line_address, pool_address, reads_of
+from Rattle.o3_interface.specs.Compiled use X86
+from Rattle.object.specs.Code use Code
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use Inst
+from Rattle.x64_asm.types use Item
+from RattleFunction.Processor use Access, Image
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool
+from std.List use List
+from std.Option use none-ne-some, some
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- Nothing with words makes an atomic access.
+shares_nothing : (own : Inst) (sets : Bool) (code : List ℕ) (core : Core) (access : Access)
+    → words sets own ≡ some code
+    → ¬ (Makes core own access)
+shares_nothing (Inst.Sync _ _ _ _) _ code _ _ never _ = none-ne-some code never
+shares_nothing own sets code core access same makes = words_share_nothing sets own code core.gpr access same makes
+
+mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)
+    (linked : Linked) (x86 : X86 linked) (entry : ℕ) (is_loaded : IsLoaded linked entry code) where
+  abbrev host : Host
+  host = host_with x86 (reads_of it entry)
+
+  abbrev image : Image
+  image = x86.setting.image
+
+  -- No relocation changes the code.
+  has_text : HasText linked.text entry code.bytes
+  has_text =
+      subst (λ relocations. HasText linked.text entry
+          (linked_bytes linked is_loaded.detours entry (record code { relocations = relocations })))
+        it.waits_for_nothing is_loaded.has_text
+
+  abbrev offset : ℕ → ℕ
+  offset = it.piece.offset
+
+  is_written : (i : ℕ) (line : Line) → get_elem? lines i ≡ some line
+      → Written code.bytes it.piece.label (offset i) (offset (suc i)) (item_of line)
+  is_written i line is_there =
+      it.is_assembled.each i (item_of line)
+        (ap (λ items. get_elem? items i) it.has_items ∙ get_elem?-map item_of lines i line is_there)
+
+  grows : (own : Item) (at end : ℕ)
+      → Written code.bytes it.piece.label at end own → at % 4 ≡ 0 → end % 4 ≡ 0
+  grows (Item.Inst _) _ _ (_, _, _, _, ends) aligned = omega only (ends, aligned)
+  grows (Item.Here _) _ _ (_, ends) aligned = omega only (ends, aligned)
+  grows _ _ _ never _ = absurd never
+
+  is_aligned : (i : ℕ) → i ≤ length lines → offset i % 4 ≡ 0
+  is_aligned zero _ = omega only (it.is_assembled.first, it.starts)
+  is_aligned (suc i) inside =
+      let (line, is_there) = found lines i inside in
+      grows (item_of line) _ _ (is_written i line is_there) (is_aligned i (omega only inside))
+
+  runs : (i : ℕ) (own : Inst) (at end : ℕ)
+      → Written code.bytes it.piece.label at end (Item.Inst own)
+      → at % 4 ≡ 0
+      → end ≤ length code.bytes
+      → From host image (entry + at) (exec own (entry + end))
+        × Syncs host image (entry + at) own (entry + end)
+  runs i own at end (sets, code_of, same, lies, ends) aligned inside =
+      let size = length-words code_of in
+      let text : HasText linked.text (entry + at) (code_bytes code_of) = record {
+        in_user_space = omega only (has_text.in_user_space, inside, ends, size);
+        byte = λ k is_index.
+            let moved : entry + at + k ≡ entry + (at + k) = omega in
+            rw (moved, ← lies k is_index) (has_text.byte (at + k) (omega only (is_index, inside, ends, size)));
+      } in
+      (from_words host image _ _ own (
+          words_do host image _ _ (λ _ _. refl) sets own code_of same
+            (has_words image linked code_of _ x86.is_linked.has_code text (words_fit sets own code_of same))
+            (omega only (aligned, is_loaded.is_aligned.0)) (omega only ends)
+            (omega only (has_text.in_user_space, inside))),
+        λ access core _ _ makes _ _. absurd (shares_nothing own sets code_of core access same makes))
+
+  line_is_inside : (i : ℕ) → offset i ≤ length code.bytes
+  line_is_inside i = omega only (it.is_assembled.inside i, it.fits)
+
+  line_does : (i : ℕ) (line : Line)
+      → get_elem? lines i ≡ some line
+      → LineBehaves host image (line_address it entry) (label_address it entry)
+          (place_in linked (pool_address it entry)) (line_address it entry i) (line_address it entry (suc i)) line
+  line_does i line is_there = by_line line (is_written i line is_there)
+    where
+      here : entry + offset i ≡ line_address it entry i
+      here = omega only it.starts
+
+      next : entry + offset (suc i) ≡ line_address it entry (suc i)
+      next = omega only it.starts
+
+      aligned : offset i % 4 ≡ 0
+      aligned = is_aligned i (omega only (found_below lines i line is_there))
+
+      by_line : (line : Line)
+          → Written code.bytes it.piece.label (offset i) (offset (suc i)) (item_of line)
+          → LineBehaves host image (line_address it entry) (label_address it entry)
+              (place_in linked (pool_address it entry)) (line_address it entry i) (line_address it entry (suc i)) line
+      by_line (item (Item.Inst own)) written =
+          subst₂ (λ a b. From host image a (exec own b) × Syncs host image a own b) here next
+            (runs i own _ _ written aligned (line_is_inside (suc i)))
+      by_line (item (Item.Here own)) (is_here, ends) = (omega only (is_here), omega only ends)
+      by_line (call_to _) (_, code_of, never, _, _) = absurd (none-ne-some code_of never)
+      by_line (jump_to _) (_, code_of, never, _, _) = absurd (none-ne-some code_of never)
+      by_line (branch_to _ _) (_, code_of, never, _, _) = absurd (none-ne-some code_of never)
+      by_line (address_of _ _) (_, code_of, never, _, _) = absurd (none-ne-some code_of never)
+      by_line (item _) never = absurd never
+
+places_are_low : (linked : Linked) (entry : ℕ)
+    → entry < 2 ^ 47
+    → (referent : Referent) → place_in linked (entry - 16) referent < 2 ^ 47
+places_are_low linked _ _ (symbol name) = omega only (linked.has_symbol name, linked.in_user_space)
+places_are_low _ _ low pool = omega only low
+
+pub relocated_behaves :
+    {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)
+    (linked : Linked) (x86 : X86 linked) (entry : ℕ)
+    → IsLoaded linked entry code
+    → Behaves (host_with x86 (reads_of it entry)) x86.setting.image
+        (line_address it entry)
+        (label_address it entry)
+        (place_in linked (pool_address it entry))
+        lines constants
+relocated_behaves it linked x86 entry is_loaded =
+    let is_low = (has_text it linked x86 entry is_loaded).in_user_space in
+    let is_empty = ap length it.has_no_pool in
+    record {
+      each = line_does it linked x86 entry is_loaded;
+      are_low = λ i. (omega only (line_is_inside it linked x86 entry is_loaded i, is_low),
+          omega only (it.is_assembled.labels i, it.fits, is_low));
+      are_near = λ first second. omega only (it.is_assembled.labels first, it.fits, it.is_small, it.starts);
+      places_are_low = places_are_low linked entry (omega only is_low);
+      has_pool = λ i is_index. absurd (omega only (is_index, is_empty));
+      pool_is_low = omega only (is_low, is_empty);
+    }
+
+pub first_line : {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)
+    (entry : ℕ) → line_address it entry 0 ≡ entry
+first_line it _ = omega only it.is_assembled.first
