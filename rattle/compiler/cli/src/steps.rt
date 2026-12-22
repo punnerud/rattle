@@ -9,14 +9,14 @@ use crate::header::Kind;
 use crate::stored::{self, Input};
 use crate::{disk, imports, messages, render};
 use base::{ItemId, Name};
-use codegen::{BuildError, Program, Unit};
+use codegen::{BuildError, Unit};
 use driver::{Diagnostic, Loaded, Session, Tests};
 use encoding::Encode;
 use engine::Mode;
 use files::Disk;
 use hosted::{Boundary, Image};
-use link::Update;
 use link_versions::Versions;
+use macho::{MachImport, MachInput};
 use mir_library::{Foreign, Layouts};
 use object::{Object, Rope};
 use pool::Pool;
@@ -264,7 +264,7 @@ pub fn link_inputs(
     outcome
 }
 
-/// Writes the whole Mach-O object, as a [`Program`] for macOS does on each link.
+/// Writes the whole Mach-O object, on each link: a patch would break the executable's signature.
 #[unconfined]
 fn link_mach_object(
     arguments: &Arguments<'_>,
@@ -272,16 +272,9 @@ fn link_mach_object(
     pool: &Pool,
 ) -> Result<(), String> {
     let (limits, config) = (arguments.limits, arguments.runtime());
-    let mut program = Program::new_mach_object(arguments.crate_name, limits, config);
-    let file = match program.link(needed, pool) {
-        Ok(Update::Whole(file)) => file,
-        Ok(Update::Patches(_)) => {
-            return Err(String::from("error: internal: a Mach-O object was patched"));
-        }
-        Err(error) => return Err(link_error(arguments, &error)),
-    };
-    // As in `interface`.
-    std::mem::forget(program);
+    let objects = codegen::with_macos_runtime(needed, arguments.crate_name, limits, config, pool)
+        .map_err(|error| link_error(arguments, &error))?;
+    let file = mach_object(arguments, objects, pool)?;
     if arguments.writes_executable {
         return write_mach_executable(arguments, file, pool);
     }
@@ -292,25 +285,32 @@ fn link_mach_object(
     outcome
 }
 
+fn mach_object(arguments: &Arguments<'_>, objects: Vec<Object>, pool: &Pool) -> Result<Rope, String> {
+    let linked = macho::link_macho_object(&objects, pool);
+    // As in `interface`.
+    std::mem::forget(objects);
+    linked.map_err(|error| link_error(arguments, &BuildError::Link(error)))
+}
+
 /// With `--executable`: links the program's Mach-O object and each `--native-object` into the
 /// signed executable, as `cc prog.o shim.o threads.o` would, with no `ld`. Its signature names the
 /// crate, so the bytes don't depend on the output's path.
 #[unconfined]
 fn write_mach_executable(arguments: &Arguments<'_>, object: Rope, pool: &Pool) -> Result<(), String> {
     let mut inputs = Vec::with_capacity(1 + arguments.native_objects.len());
-    inputs.push(link::MachInput {
+    inputs.push(MachInput {
         name: String::from("the program's object"),
         bytes: object.to_vec(),
     });
     parallel::leave(pool, object.into_runs());
     for &path in arguments.native_objects.iter() {
-        inputs.push(link::MachInput {
+        inputs.push(MachInput {
             name: String::from(path),
             bytes: disk::read(path)?,
         });
     }
     let (name, entry) = (arguments.crate_name.as_bytes(), arguments.entry.unwrap_or("_main").as_bytes());
-    let linked = link::link_macho_executable(inputs, name, entry, pool)
+    let linked = macho::link_macho_executable(inputs, name, entry, pool)
         .map_err(|error| format!("error: {error}"))?;
     for warning in linked.warnings.iter() {
         disk::warn(warning.as_str())?;
@@ -323,7 +323,7 @@ fn write_mach_executable(arguments: &Arguments<'_>, object: Rope, pool: &Pool) -
 
 /// This Mac's libSystem has each of them that isn't weak, or dyld wouldn't start the program.
 #[unconfined]
-fn check_imports(imports: &[link::MachImport]) -> Result<(), String> {
+fn check_imports(imports: &[MachImport]) -> Result<(), String> {
     let Some(missing) = imports::missing(imports)? else {
         return disk::warn("only a Mac can check that its libSystem has what the program imports");
     };
@@ -371,15 +371,15 @@ fn link_hosted_mach_object(
     needed.push(exports);
 
     let (limits, config) = (arguments.limits, arguments.runtime());
-    let file = codegen::link_hosted_mach_object(
+    let objects = codegen::with_hosted_macos_runtime(
         needed,
         arguments.crate_name,
         limits,
         config,
         arguments.foreign_stack,
-        pool,
     )
     .map_err(|error| link_error(arguments, &error))?;
+    let file = mach_object(arguments, objects, pool)?;
     if arguments.writes_executable {
         return write_mach_executable(arguments, file, pool);
     }

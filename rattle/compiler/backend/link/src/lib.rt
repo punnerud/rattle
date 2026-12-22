@@ -1,9 +1,8 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! The linker. It joins objects into a static, position-independent ELF executable, or, for arm64
-//! macOS, into one Mach-O object that Apple's `ld` makes an executable, or that
-//! [`link_macho_executable`] links with other Mach-O objects into a signed executable.
+//! The linker. It joins objects into a static, position-independent ELF executable. The `macho` crate
+//! writes arm64 macOS's Mach-O files, and lays them out with this crate's [`Layout`].
 //!
 //! Only adding up the items' sizes is serial. An executable of 2 GiB or more is laid out a second
 //! time, with stubs for the references that may not reach.
@@ -26,7 +25,6 @@ mod contents;
 mod elf;
 mod layout;
 mod locals;
-mod macho;
 mod parts;
 mod reach;
 mod recent;
@@ -35,15 +33,18 @@ mod relink;
 mod section;
 mod stubs;
 
+pub use align::padding_at;
 use base::Name;
-use layout::Layout;
+pub use elf::symbols::write_name;
+pub use layout::{Layout, Owner, Placed};
 pub use locals::thread_locals;
-pub use macho::executable::{MachExecutable, MachImport, MachInput};
 pub use object::Rope;
 use object::{Object, Runtime, Symbol};
 use parts::Parts;
 use pool::Pool;
+pub use references::is_from_runtime;
 pub use relink::{Patch, Relinker, Update, share, unshare};
+pub use section::{MACOS_PAGE_BYTES, Section, Site, Sizes};
 
 #[derive(Debug, Drop)]
 pub enum Error {
@@ -87,36 +88,6 @@ pub fn link(objects: &[Object], pool: &Pool) -> Result<Rope, Error>
 
     let larger = stubs::added(objects, pool);
     write(&larger, &Layout::new_in(&larger, pool)?, pool)
-}
-
-/// Makes a Mach-O object (`MH_OBJECT`) for arm64 macOS, laid out in 16 KiB pages. Its `_main` is
-/// `Runtime::Start`, and a foreign function is an undefined symbol with a leading `_`. So
-/// `cc program.o -o program` links it with libSystem and signs it.
-///
-/// The objects' code holds arm64 relocations, which become Mach-O ones, but for branches within the
-/// code, which are filled in here. The pointers in statics become relocations too, which dyld fills
-/// in, so the runtime's list of them is empty. No item may be aligned to more than a page.
-#[partial]
-pub fn link_macho_object(objects: &[Object], pool: &Pool) -> Result<Rope, Error> {
-    let layout = Layout::new_paged(objects, section::MACOS_PAGE_BYTES, pool)?;
-    macho::object::write(objects, &layout)
-}
-
-/// Links Mach-O relocatable objects for arm64 macOS (such as [`link_macho_object`]'s and the C
-/// shim's) into a signed executable (`MH_EXECUTE`) that starts at the symbol
-/// `entry`, such as `_main`, and loads `/usr/lib/libSystem.B.dylib`, with no `ld` and no `codesign`. Each symbol that no object defines
-/// is libSystem's, but `__mh_execute_header`, the image's header. The ad hoc signature names
-/// `identifier`. The same inputs give the same bytes, with any number of the pool's threads: the
-/// UUID is a hash of the content. It has no unwind tables, and an object that needs them gives a
-/// warning. `imports` is what libSystem has to have, which isn't checked here: that depends on the Mac.
-#[partial]
-pub fn link_macho_executable(
-    inputs: Vec<MachInput>,
-    identifier: &[u8],
-    entry: &[u8],
-    pool: &Pool,
-) -> Result<MachExecutable, String> {
-    macho::executable::write(inputs, identifier, entry, pool)
 }
 
 #[partial]
