@@ -79,7 +79,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
 This proves everything that these theorems need, with no axiom, and sees 27 wrong variants refused and a changed comment
 accepted. `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
-flags and which way each branch goes with C's answers.
+flags and which way each branch goes with C's answers. `runs/memory.rt` and
+`runs/memory.py` do the same for loads and stores, with the memory.
 
 `lemmas/Stepping.antt` is after `performs/lemmas/Stepping.antt` of
 [roscopeco/rattle](https://github.com/roscopeco/rattle), commit `da0d20e225849c26dda5ea91d905639adae91786`, Apache-2.0. The
