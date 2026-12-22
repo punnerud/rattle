@@ -7,7 +7,7 @@
 It takes the compiler's own arguments. See README.md for what a result's key covers, and when not to use it."""
 import hashlib, json, os, re, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
 
-VERSION = "1"
+VERSION = "2"
 STEPS = {"logic", "interface", "codegen-interface", "contracts", "theorem"}
 FILES = {"--interface", "--codegen-interface", "--contracts", "--checked-logic", "--records", "--logic-hashes"}
 NAMED = {"--antt", "--logic"}
@@ -85,12 +85,26 @@ def read(words):
     return inputs, outputs, root
 
 
-def key_of(real, words, hashes):
+def started_from(words, outputs, hashes):
+    """What the step finds in its output's place. The logic step trusts the checked files there, so they are an input."""
+    to = outputs["--output"]
+    if words[0] == "logic" and os.path.isdir(to) and os.listdir(to): return "started from " + hashes.folder(to)
+    return "started from nothing"
+
+
+def is_warm(outputs):
+    """Whether the prover has a cache from before. A step that trusts one may use the store, but adds nothing to it."""
+    cache = outputs["--output"] + ".cache"
+    return os.path.isdir(cache) and bool(os.listdir(cache))
+
+
+def key_of(real, words, hashes, started=None):
     inputs, outputs, root = read(words)
     lines = [f"rattle-store {VERSION}", f"compiler {hashes.file(real)}", f"step {words[0]}"]
     lines += [f"env {k}={v}" for k, v in sorted(os.environ.items())
               if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB")]
     lines += [f"output {flag} {os.path.basename(to)}" for flag, to in sorted(outputs.items())]
+    lines.append(started or started_from(words, outputs, hashes))
     for flag, name, path in inputs:
         if path is None: lines.append(f"{flag} {name}"); continue
         # Errors and records may name a file, so a relative path counts. An absolute one is where a run keeps its outputs.
@@ -214,14 +228,16 @@ def main():
     if kept:
         sys.stdout.write(kept["said"][0]); sys.stderr.write(kept["said"][1])
         note("hit", key, f"saved {kept['seconds']:.0f}"); return
+    warm, started = is_warm(outputs), next(l for l in lines if l.startswith("started from "))
     ran = time.time()
     code, out, err = through(real, words, capture=True)
     seconds = time.time() - ran
     sys.stdout.buffer.write(out); sys.stderr.buffer.write(err); sys.stdout.flush(); sys.stderr.flush()
     if code: note("refused", key); leave(code)
+    if warm: note("warm", key); return
     try:
         # What it read may have changed while it ran.
-        if key_of(real, words, hashes)[0] != key: note("changed", key); return
+        if key_of(real, words, hashes, started)[0] != key: note("changed", key); return
         keep(store, entry, outputs, [out.decode(errors="replace"), err.decode(errors="replace")], lines, seconds, hashes)
         note("stored", key)
         if int(key[:2], 16) % 16 == 0: prune(store)

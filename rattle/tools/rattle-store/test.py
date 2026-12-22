@@ -13,6 +13,7 @@ if os.environ.get("SLOW"):
     import time; open(os.environ["SLOW"], "a").write(" "); 
 print("said", a[0]); print("warned", file=sys.stderr)
 if os.environ.get("REFUSE"): sys.exit(3)
+if a[0] == "logic": os.makedirs(out, exist_ok=True); open(out + "/made", "a").write("made"); sys.exit(0)
 open(out, "w").write(repr([w for w in a if not w.startswith("/")]))
 open(out + ".below", "w").write("below")
 os.makedirs(out + ".cache", exist_ok=True); open(out + ".cache/m", "w").write("cache")
@@ -109,9 +110,27 @@ def main():
         expect(f"nor a result whose input changed as it ran ({i})", runs(two, {"SLOW": two + "/lib/a/src/m.rt"}, name="d")[0], 1)
     write(two + "/lib/a/src/m.rt", "fn f() {}\n")
 
+    # What was there before a step.
+    def logic(before):
+        shutil.rmtree(two + "/out/new", ignore_errors=True)
+        if before is not None: write(two + "/out/new/below", before)
+        was = os.path.getsize(count)
+        subprocess.run([sys.executable, HERE + "/rattle-store.py", "logic", "--crate-name", "x", "--output", two + "/out/new",
+                        "--logic-hashes", two + "/out/hashes", "--logic", "X=logic/X/src"], cwd=two, env=env, capture_output=True)
+        return os.path.getsize(count) - was
+    for what, before in [("an empty folder", None), ("a lower layer", "one"), ("another lower layer", "two")]:
+        expect("the logic runs over " + what, logic(before), 1); expect("  and not again", logic(before), 0)
+    expect("  and the lower layer is in the result", sorted(os.listdir(two + "/out/new")), ["below", "made"])
+    for i in range(2):
+        write(two + "/out/a.contracts.cache/x", "from before")
+        expect(f"a step over an old cache of the prover isn't stored ({i})", runs(two, name="e")[0], 1)
+    shutil.rmtree(two + "/out/a.contracts.cache")
+    expect("  so it runs without one too", runs(two, name="e")[0], 1); expect("  and that is stored", runs(two, name="e")[0], 0)
+
     # Damage in the store.
     entry = [e for e in glob.glob(store + "/entries/*/*") if '"--trial' not in open(e + "/entry.json").read()]
-    for e in entry: open(e + "/--output", "a").write("damaged")
+    for e in entry:
+        if os.path.isfile(e + "/--output"): open(e + "/--output", "a").write("damaged")
     expect("a damaged entry isn't used", runs(two)[0], 1)
     expect("  and is replaced", (runs(two)[0], open(two + "/out/a.contracts").read()), (0, made))
     open(two + "/out/a.contracts", "a").write("changed by someone")

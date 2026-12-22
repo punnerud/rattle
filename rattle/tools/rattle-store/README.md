@@ -28,10 +28,13 @@ what the crates above read.
 - A step with an option that the script doesn't know runs as if there were no store. So does a crate with a path that
   leaves its folder.
 - Only accepted results are kept, never refusals.
+- The logic step trusts the checked files that it finds in its output folder, so they are in its key.
+- A step that starts with a `.cache` folder from before adds nothing to the store. AnTT's record lists open faults where such a
+  cache changes an answer, and a result like that would be passed on.
 - The key is computed again after the step. If an input changed as it ran, the result isn't kept.
 - A result is used only if its files still have the hashes that they were stored with.
-- All logic libraries are in every key, as they are in the compiler's own outputs. So a change to the ARM64 model
-  still proves `core` again.
+- The logic libraries that a step is given are in its key, as they are in the compiler's own outputs. `prove.py` gives a crate only
+  the layer that it needs, so a change to the ARM64 model leaves `core` as it was.
 
 ## When not to use it
 
