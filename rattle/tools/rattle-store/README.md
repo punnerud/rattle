@@ -1,0 +1,42 @@
+# rattle-store
+
+Keeps the results of the compiler's checking steps, and takes one from the store if nothing that it was made from has
+changed. In a full check of the ARM64 proofs, 35 to 47 % of the time went to `core`, `std` and the rest of the library,
+which hardly ever change.
+
+It stands where the compiler does, so the scripts that run `$RATTLE` need no change:
+
+```sh
+export RATTLE_REAL=/path/to/rattle-aarch64-macos
+export RATTLE_STORE=/path/to/store            # its own folder; several runs may share it at once
+export RATTLE=$PWD/rattle/tools/rattle-store/rattle-store.py
+bash rattle/compiler/backend/arm64/check.sh OUT
+```
+
+`$RATTLE_STORE/log.tsv` says of each step whether it was a `hit`, was `stored`, or why it couldn't be. The store drops
+what was used longest ago once it's over `RATTLE_STORE_GB` (80). To empty it, delete the folder.
+
+## What a key covers
+
+SHA-256 of everything that a step can read: the compiler's own bytes, the step and its options, the whole folder of
+the crate, each `--antt` file, the interfaces and contracts of the crates below with the files beside them, the logic's
+sources and the checked logic. So a change far down gives new keys to all that rests on it, but only if it changes
+what the crates above read.
+
+`--threads` and the prover's `.cache` folders aren't in the key, since they only save time.
+
+- A step with an option that the script doesn't know runs as if there were no store. So does a crate with a path that
+  leaves its folder.
+- Only accepted results are kept, never refusals.
+- The key is computed again after the step. If an input changed as it ran, the result isn't kept.
+- A result is used only if its files still have the hashes that they were stored with.
+- All logic libraries are in every key, as they are in the compiler's own outputs. So a change to the ARM64 model
+  still proves `core` again.
+
+## When not to use it
+
+**Before a push to `main` or a release, run the check with the compiler itself.** A result from the store is no
+better than the key: if a step read something that isn't in it, an old result could hide a proof that no longer holds.
+Anyone who can write in the folder can also put results there, so it isn't for sharing with others.
+
+`python3 test.py` checks, with a stand-in for the compiler, that a change to each kind of input runs the step again.

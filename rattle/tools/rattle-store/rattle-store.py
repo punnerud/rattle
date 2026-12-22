@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""rattle-store: runs one step of the compiler, or takes its result from a store if nothing that it reads has changed.
+
+    RATTLE_REAL=/path/to/rattle RATTLE_STORE=/path/to/store RATTLE=.../rattle-store.py script-that-runs-$RATTLE
+
+It takes the compiler's own arguments. See README.md for what a result's key covers, and when not to use it."""
+import hashlib, json, os, re, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
+
+VERSION = "1"
+STEPS = {"logic", "interface", "codegen-interface", "contracts", "theorem"}
+FILES = {"--interface", "--codegen-interface", "--contracts", "--checked-logic", "--records", "--logic-hashes"}
+NAMED = {"--antt", "--logic"}
+PLAIN = {"--target", "--library-crates", "--crate-name", "--only", "--feature", "--no-debug-assertions", "--edition", "--env",
+         "--axiom", "--processor", "--unproved-module"}
+ALONE = {"--untracked", "--trial", "--no-callees", "--sliced"}
+IGNORED = {"--threads"}  # changes the time only
+OUTPUTS = {"--output", "--codegen-output"}
+LIMIT = float(os.environ.get("RATTLE_STORE_GB", "80")) * 1e9
+
+
+class Unknown(Exception):
+    """Something whose inputs we can't name, so the step runs without the store."""
+
+
+class Hashes:
+    """Contents of files, remembered by what changes whenever a file does."""
+    def __init__(self, store):
+        self.db = sqlite3.connect(store + "/files.db", timeout=60, isolation_level=None)
+        self.db.execute("create table if not exists files (path text primary key, stamp text, hash text)")
+
+    def file(self, path):
+        path = os.path.realpath(path)
+        s = os.stat(path)
+        stamp = f"{s.st_dev} {s.st_ino} {s.st_size} {s.st_mtime_ns} {s.st_ctime_ns}"
+        row = self.db.execute("select stamp, hash from files where path = ?", (path,)).fetchone()
+        if row and row[0] == stamp: return row[1]
+        with open(path, "rb") as f: found = hashlib.file_digest(f, "sha256").hexdigest()
+        # A file written within the last two seconds could still change under the same stamp.
+        if time.time_ns() - s.st_mtime_ns > 2_000_000_000:
+            self.db.execute("insert or replace into files values (?, ?, ?)", (path, stamp, found))
+        return found
+
+    def folder(self, path, skip=()):
+        all = hashlib.sha256()
+        for at, folders, names in os.walk(path, followlinks=True):
+            folders.sort()
+            for name in sorted(names):
+                if name in skip: continue
+                p = os.path.join(at, name)
+                if not os.path.exists(p): raise Unknown(f"a dangling link {p}")
+                if not stat.S_ISREG(os.stat(p).st_mode): raise Unknown(f"no plain file {p}")
+                all.update(f"{os.path.relpath(p, path)}\0{self.file(p)}\n".encode())
+        return all.hexdigest()
+
+    def any(self, path):
+        return self.folder(path) if os.path.isdir(path) else self.file(path)
+
+
+def beside(path):
+    """What a step writes next to its output, but for the prover's own cache, which only saves time."""
+    at, name = os.path.split(os.path.abspath(path))
+    return [n for n in sorted(os.listdir(at)) if n.startswith(name + ".") and not n.endswith(".cache")]
+
+
+def read(words):
+    """The step's inputs as (flag, name, path or None), its outputs, and its root."""
+    step, inputs, outputs, root, i = words[0], [], {}, None, 1
+    while i < len(words):
+        w = words[i]
+        if w in ALONE: inputs.append((w, "", None)); i += 1; continue
+        if not w.startswith("-"):
+            if root: raise Unknown(f"a second root {w}")
+            root = w; i += 1; continue
+        if i + 1 == len(words): raise Unknown(w)
+        value = words[i + 1]; i += 2
+        if w in IGNORED: continue
+        if w in OUTPUTS: outputs[w] = value
+        elif w in PLAIN: inputs.append((w, value, None))
+        elif w in FILES: inputs.append((w, os.path.basename(value), value))
+        elif w in NAMED: inputs.append((w, value.split("=", 1)[0], value.split("=", 1)[1]))
+        else: raise Unknown(w)
+    if "--output" not in outputs: raise Unknown("no --output")
+    if (root is None) != (step == "logic"): raise Unknown("the root")
+    return inputs, outputs, root
+
+
+def key_of(real, words, hashes):
+    inputs, outputs, root = read(words)
+    lines = [f"rattle-store {VERSION}", f"compiler {hashes.file(real)}", f"step {words[0]}"]
+    lines += [f"env {k}={v}" for k, v in sorted(os.environ.items())
+              if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB")]
+    lines += [f"output {flag} {os.path.basename(to)}" for flag, to in sorted(outputs.items())]
+    for flag, name, path in inputs:
+        if path is None: lines.append(f"{flag} {name}"); continue
+        # Errors and records may name a file, so a relative path counts. An absolute one is where a run keeps its outputs.
+        shown = os.path.basename(path) if os.path.isabs(path) else path
+        lines.append(f"{flag} {name} {shown} {hashes.any(path)}")
+        if flag == "--contracts": lines += [f"  beside {n} {hashes.any(os.path.dirname(os.path.abspath(path)) + '/' + n)}" for n in beside(path)]
+    if root:
+        source = os.path.dirname(root)
+        crate = os.path.dirname(source)
+        if os.path.isabs(root) or os.path.basename(source) != "src": raise Unknown(f"the root {root}")
+        for at, _, names in os.walk(source, followlinks=True):
+            for n in names:
+                if n.endswith((".rt", ".rs")):
+                    text = open(os.path.join(at, n), encoding="utf-8", errors="replace").read()
+                    if re.search(r'(include\w*!\s*\(|#\s*!?\[\s*path\s*=)[^;\]]*\.\./', text): raise Unknown(f"{n} may read outside its crate")
+        lines.append(f"root {root} {hashes.folder(crate)}")
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest(), lines, outputs
+
+
+def clone(source, to):
+    """A copy that shares its blocks where the disk can (APFS), and can be changed without changing the original."""
+    if subprocess.run(["/bin/cp", "-cR", source, to], capture_output=True).returncode:
+        shutil.rmtree(to, ignore_errors=True)
+        subprocess.run(["/bin/cp", "-R", source, to], check=True)
+
+
+def remove(path):
+    if os.path.isdir(path) and not os.path.islink(path): shutil.rmtree(path)
+    elif os.path.lexists(path): os.remove(path)
+
+
+def results(outputs):
+    """The files that the step has written: each output, and what stands beside it."""
+    found = {}
+    for flag, to in outputs.items():
+        if not os.path.exists(to): raise Unknown(f"no output {to}")
+        found[flag] = to
+        if flag == "--output":
+            for n in beside(to): found[flag + n[len(os.path.basename(to)):]] = os.path.dirname(os.path.abspath(to)) + "/" + n
+    return found
+
+
+def take(entry, outputs, hashes):
+    """Puts a stored result in place, if each of its files still has its hash."""
+    try: kept = json.load(open(entry + "/entry.json"))
+    except (OSError, ValueError): return None
+    for name, sum in kept["files"].items():
+        if not os.path.exists(f"{entry}/{name}") or hashes.any(f"{entry}/{name}") != sum: return None
+    for flag, to in outputs.items():
+        remove(to)
+        for n in beside(to): remove(os.path.dirname(os.path.abspath(to)) + "/" + n)
+        remove(to + ".cache")
+    for name in kept["files"]:
+        flag = "--codegen-output" if name.startswith("--codegen-output") else "--output"
+        clone(f"{entry}/{name}", outputs[flag] + name[len(flag):])
+    os.utime(entry + "/entry.json")
+    return kept
+
+
+def keep(store, entry, outputs, said, lines, seconds, hashes):
+    work = tempfile.mkdtemp(prefix="new-", dir=store)
+    try:
+        sums = {}
+        for name, path in results(outputs).items():
+            clone(path, f"{work}/{name}")
+            sums[name] = hashes.any(f"{work}/{name}")
+        json.dump({"files": sums, "said": said, "seconds": seconds, "key": lines}, open(work + "/entry.json", "w"), indent=1)
+        os.makedirs(os.path.dirname(entry), exist_ok=True)
+        try: os.rename(work, entry)
+        except OSError:  # another run was first, or a damaged entry is in the way
+            old = tempfile.mkdtemp(prefix="old-", dir=store)
+            os.rename(entry, old + "/entry"); os.rename(work, entry); shutil.rmtree(old)
+    finally: shutil.rmtree(work, ignore_errors=True)
+
+
+def size_of(folder): return sum(os.path.getsize(os.path.join(at, n)) for at, _, ns in os.walk(folder) for n in ns)
+
+
+def prune(store):
+    """Drops what was used longest ago, over the limit. Shared blocks count in full, so it errs towards less."""
+    entries = []
+    for two in os.listdir(store + "/entries"):
+        for e in os.listdir(f"{store}/entries/{two}"):
+            p = f"{store}/entries/{two}/{e}"
+            try: entries.append((os.path.getmtime(p + "/entry.json"), size_of(p), p))
+            except OSError: pass
+    total = sum(s for _, s, _ in entries)
+    for _, size, path in sorted(entries):
+        if total <= LIMIT: break
+        shutil.rmtree(path, ignore_errors=True); total -= size
+
+
+def through(real, words, capture=False):
+    pipe = subprocess.PIPE if capture else None
+    child = subprocess.Popen([real, *words], stdout=pipe, stderr=pipe)
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP): signal.signal(s, lambda n, _: child.send_signal(n))
+    out, err = child.communicate()
+    return child.returncode, out, err
+
+
+def leave(code):
+    if code < 0:  # died from a signal, and so do we
+        signal.signal(-code, signal.SIG_DFL); os.kill(os.getpid(), -code)
+    sys.exit(code)
+
+
+def main():
+    real, store, words = os.path.realpath(os.environ["RATTLE_REAL"]), os.environ.get("RATTLE_STORE", ""), sys.argv[1:]
+    if not store or not words or words[0] not in STEPS or os.path.realpath(__file__) == real: leave(through(real, words)[0])
+    os.makedirs(store + "/entries", exist_ok=True)
+    hashes, start = Hashes(store), time.time()
+    def note(what, key="", more=""):
+        name = words[words.index("--crate-name") + 1] if "--crate-name" in words[:-1] else ""
+        with open(store + "/log.tsv", "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{what}\t{name}\t{words[0]}\t{time.time() - start:.1f}\t{key[:16]}\t{more}\t{os.getcwd()}\n")
+    try: key, lines, outputs = key_of(real, words, hashes)
+    except (Unknown, OSError) as e:
+        note("no-key", more=str(e)); leave(through(real, words)[0])
+    entry = f"{store}/entries/{key[:2]}/{key}"
+    kept = take(entry, outputs, hashes)
+    if kept:
+        sys.stdout.write(kept["said"][0]); sys.stderr.write(kept["said"][1])
+        note("hit", key, f"saved {kept['seconds']:.0f}"); return
+    ran = time.time()
+    code, out, err = through(real, words, capture=True)
+    seconds = time.time() - ran
+    sys.stdout.buffer.write(out); sys.stderr.buffer.write(err); sys.stdout.flush(); sys.stderr.flush()
+    if code: note("refused", key); leave(code)
+    try:
+        # What it read may have changed while it ran.
+        if key_of(real, words, hashes)[0] != key: note("changed", key); return
+        keep(store, entry, outputs, [out.decode(errors="replace"), err.decode(errors="replace")], lines, seconds, hashes)
+        note("stored", key)
+        if int(key[:2], 16) % 16 == 0: prune(store)
+    except (Unknown, OSError, subprocess.CalledProcessError) as e: note("not-stored", key, str(e))
+
+
+if __name__ == "__main__": main()
