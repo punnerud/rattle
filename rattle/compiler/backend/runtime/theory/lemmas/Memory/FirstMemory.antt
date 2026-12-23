@@ -23,9 +23,11 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Arrays use
     context_of, faults, gives, range_of, static_of, weakened, whole_layout
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
     Mapped, Owns, address_of, bounds_range, final_bytes, first_stack, has_item, is_in_item,
-    is_not_bounds, is_not_settings, item_holds, item_is_inside, items, lists_are_placed, place_of,
-    same_or_apart, same_owner, stack_is_above, strings_are_placed
+    is_not_bounds, is_not_settings, item_holds, item_is_inside, items, place_of, same_or_apart,
+    same_owner, stack_is_above
 from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Memory.OnLinux use
+    OnLinux, lists_are_placed, mapped_of, strings_are_placed
 from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use filling_is_pointwise
 from Rattle.runtime_theory.specs.Lemmas.Memory.Space use
     IsSpace, bounds_are_set, keeps_file, keeps_stack, prepared_ram
@@ -124,15 +126,19 @@ mod _ (mapped : Mapped) where
     pub is_read_only : block.writable ≡ false
     pub is_inside :
         ((first_stack mapped).start < block.addresses.start)
-        × (end_of block.addresses < mapped.process.stackTop)
+        × (end_of block.addresses < end_of (first_stack mapped))
 
   abbrev pub IsResident : Block → Type 0
   IsResident block = IsInItem block ⊎ IsOnFirstStack block
 
+  stack_is_high : 4096 ≤ (first_stack mapped).start
+  stack_is_high =
+      let bounds = mapped.program.has_bounds in
+      omega only (mapped.stack_is_above, bounds.has_locals, bounds.is_above_null)
+
   pub resident_is_real : (block : Block) → IsResident block → is_real block ≡ true
   resident_is_real _ (inl it) = grind_qf only (it.is_inside, place_is_real mapped it.is_item)
-  resident_is_real _ (inr it) =
-      grind_qf only (it.is_inside, pointer_is_high mapped.is_valid, top_is_low mapped.is_valid)
+  resident_is_real _ (inr it) = grind_qf only (it.is_inside, stack_is_high, mapped.stack_is_above)
 
   pub item_owns : {block : Block} (it : IsInItem block) (address : ℕ)
       → has_byte address block ≡ true
@@ -159,31 +165,45 @@ mod _ (mapped : Mapped) where
         cc only (sym it.has_symbol ∙ ap symbol_of same ∙ mapped.input_bounds.2.0) in
       grind_qf only (is_same, differs, it.has_kind)
 
+  mod _ (Describes : Provenance → Type 0) (space : Space) (late : List Entry) (HasTables : Type 0)
+      (ram : ℕ → ℕ) where
+    pub record IsFirstMemory (memory : Memory) : Type 0 where
+      pub are_resident : Each IsResident memory
+      pub agree :
+          IsSpace mapped space
+          → IsFinished mapped space late ram
+          → HasTables
+          → Agree Describes memory ram
+
+mod _ (linux : OnLinux) where
+  abbrev mapped : Mapped
+  mapped = mapped_of linux
+
   -- ## The inputs
 
   abbrev start : ℕ
-  start = strings_start mapped.is_valid
+  start = strings_start linux.is_valid
 
   abbrev text : List ℕ
-  text = input_bytes (inputs_of mapped.launch)
+  text = input_bytes (inputs_of linux.launch)
 
   abbrev characters : List Constant
   characters = map (scalar_constant (Ty.int u8)) text
 
   text_fits :
       ((first_stack mapped).start < start)
-      × (start + length characters * 1 < mapped.process.stackTop)
-  text_fits = omega only (strings_are_above mapped.is_valid, strings_are_below mapped.is_valid,
+      × (start + length characters * 1 < linux.process.stackTop)
+  text_fits = omega only (strings_are_above linux.is_valid, strings_are_below linux.is_valid,
       length-map text (scalar_constant (Ty.int u8)))
 
   abbrev middle : ℕ
-  middle = length (terminated (inputs_of mapped.launch).arguments)
+  middle = length (terminated (inputs_of linux.launch).arguments)
 
   abbrev argv : List Constant
-  argv = pointers_to 0 (inputs_of mapped.launch).arguments
+  argv = pointers_to 0 (inputs_of linux.launch).arguments
 
   abbrev envp : List Constant
-  envp = pointers_to middle (inputs_of mapped.launch).environment
+  envp = pointers_to middle (inputs_of linux.launch).environment
 
   bounds_fit :
       let place = place_of mapped mapped.input_bounds.0 in
@@ -200,21 +220,21 @@ mod _ (mapped : Mapped) where
     constants = characters;
     is_scalar = λ _. refl;
     has_layout = refl;
-    is_low = omega only (text_fits, pointer_is_high mapped.is_valid, top_is_low mapped.is_valid);
+    is_low = omega only (text_fits, pointer_is_high linux.is_valid, top_is_low linux.is_valid);
     is_aligned = omega only;
   }
 
   abbrev lists : Array
   lists = record {
     id = input_pointers_id;
-    start = lists_start mapped.is_valid;
+    start = lists_start linux.is_valid;
     element = Ty.raw_pointer;
     one = pointer_layout x86_64 0;
     constants = argv ++ envp;
     is_scalar = λ _. refl;
     has_layout = refl;
-    is_low = omega only (lists_are_below mapped.is_valid, text_fits, top_is_low mapped.is_valid);
-    is_aligned = (lists_are_below mapped.is_valid).0;
+    is_low = omega only (lists_are_below linux.is_valid, text_fits, top_is_low linux.is_valid);
+    is_aligned = (lists_are_below linux.is_valid).0;
   }
 
   abbrev bounds : Array
@@ -234,7 +254,7 @@ mod _ (mapped : Mapped) where
         rw mapped.input_bounds.2.1 at (has_item mapped mapped.input_bounds.1).is_aligned);
   }
 
-  bounds_are_in_item : (bytes : Bytes) → IsInItem (block_with bounds bytes)
+  bounds_are_in_item : (bytes : Bytes) → IsInItem mapped (block_with bounds bytes)
   bounds_are_in_item _ = record {
     id = input_bounds_id;
     it = mapped.input_bounds.0;
@@ -247,7 +267,7 @@ mod _ (mapped : Mapped) where
 
   is_clear_of_stack : (part : Range)
       → (first_stack mapped).start ≤ part.start
-      → (block : Block) → IsInItem block
+      → (block : Block) → IsInItem mapped block
       → is_clear_of part block ≡ true
   is_clear_of_stack part is_above block it =
       let is_apart : overlap block.addresses part ≡ false =
@@ -263,12 +283,12 @@ mod _ (mapped : Mapped) where
       grind_qf only is_apart
 
   is_clear_of_bounds : (block : Block)
-      → IsResident block × (is_other block ≡ true)
+      → IsResident mapped block × (is_other block ≡ true)
       → is_clear_of (bounds_range mapped) block ≡ true
   is_clear_of_bounds block (resident, differs) =
       let is_apart : overlap block.addresses (bounds_range mapped) ≡ false = elim resident [
         | inl it ↦ elim (same_or_apart mapped it.is_item mapped.input_bounds.1) [
-          | inl same ↦ absurd (is_not_the_bounds it differs same)
+          | inl same ↦ absurd (is_not_the_bounds mapped it differs same)
           | inr apart ↦ grind_qf only (apart, it.is_inside, bounds_fit)
         ]
         | inr it ↦ grind_qf only (it.is_inside, (item_is_inside mapped mapped.input_bounds.1).1,
@@ -278,14 +298,6 @@ mod _ (mapped : Mapped) where
 
   mod _ (Describes : Provenance → Type 0) (space : Space) (late : List Entry) (HasTables : Type 0)
       (ram : ℕ → ℕ) where
-    pub record IsFirstMemory (memory : Memory) : Type 0 where
-      pub are_resident : Each IsResident memory
-      pub agree :
-          IsSpace mapped space
-          → IsFinished mapped space late ram
-          → HasTables
-          → Agree Describes memory ram
-
     mod _ (is_space : IsSpace mapped space) (finished : IsFinished mapped space late ram)
         (memory : Memory) where
       abbrev Agrees : Block → Type 0
@@ -364,7 +376,7 @@ mod _ (mapped : Mapped) where
 
         strings_agree : AllAgree strings
         strings_agree = by_words strings text (bytes_stand text) (
-            holds_strings mapped.is_valid (in_range (first_stack mapped))
+            holds_strings linux.is_valid (in_range (first_stack mapped))
               (λ _ above below. grind_qf only (above, below)) ram
               λ address inside.
                 finished_strings finished is_space address inside
@@ -395,13 +407,13 @@ mod _ (mapped : Mapped) where
 
           lists_agree : AllAgree lists
           lists_agree =
-              let inputs = inputs_of mapped.launch in
+              let inputs = inputs_of linux.launch in
               let variables = addresses_from (start + middle) inputs.environment ++ [] in
               by_words lists (addresses_from start inputs.arguments ++ variables)
                 (pointers_stand 0 start inputs.arguments envp variables (omega only) (
                   subst (λ own. Stand lists own variables) (append-nil envp)
                     (pointers_stand middle (start + middle) inputs.environment [] [] refl tt)))
-                (holds_lists mapped.is_valid (in_range (first_stack mapped))
+                (holds_lists linux.is_valid (in_range (first_stack mapped))
                   (λ _ above below. grind_qf only (above, below)) ram
                   λ address inside.
                     finished_strings finished is_space address inside
@@ -409,13 +421,13 @@ mod _ (mapped : Mapped) where
 
           bounds_agree : IsAt input_pointers_id lists.start → AllAgree bounds
           bounds_agree has_lists =
-              let it = bounds_of mapped.is_valid in
+              let it = bounds_of linux.is_valid in
               let to_text = points 1 input_bounds_id input_bytes_id has_strings in
               let to_list = points 1 input_bounds_id input_pointers_id has_lists in
               by_words bounds [ it.start, it.middle, it.end, it.argv, it.envp, it.after_envp ]
                 (to_text 0, (to_text middle, (to_text (length text), (to_list 0,
                   (to_list (8 * length argv), (to_list (8 * length (argv ++ envp)), tt))))))
-                (holds_bounds (bounds_range mapped).start it (ram_of mapped.process) ram
+                (holds_bounds (bounds_range mapped).start it (ram_of linux.process) ram
                   λ address inside.
                     finished_bounds finished is_space address inside
                     ∙ bounds_are_set mapped space is_space address inside)
@@ -427,7 +439,7 @@ mod _ (mapped : Mapped) where
       IsOwn fill = IsStatic mapped program placement Describes late HasTables fill []
 
       abbrev own_is_in_item :
-          {fill : Bytes → Bytes} (block : Block) → IsOwn fill block → IsInItem block
+          {fill : Bytes → Bytes} (block : Block) → IsOwn fill block → IsInItem mapped block
       own_is_in_item _ own = record {
         id = own.item.id;
         it = own.emitted.it;
@@ -451,7 +463,7 @@ mod _ (mapped : Mapped) where
           → Agrees is_space finished memory block
       own_agrees has_tables is_space finished memory block are_real own differs address has =
           let item = own_is_in_item block own in
-          let owns = item_owns item address has in
+          let owns = item_owns mapped item address has in
           let addresses = place_of mapped own.emitted.it in
           let is_inside : in_range addresses address ≡ true = grind_qf only owns.is_inside in
           let is_at : addresses.start + (address - addresses.start) ≡ address =
@@ -464,7 +476,7 @@ mod _ (mapped : Mapped) where
               (is_not_settings mapped owns
                 λ same. cc only (sym item.has_symbol ∙ ap symbol_of same ∙ mapped.has_settings.1.0))
               (is_not_bounds mapped address
-                λ also. is_not_the_bounds item differs (same_owner mapped owns also)) in
+                λ also. is_not_the_bounds mapped item differs (same_owner mapped owns also)) in
           let is_plain : (contents : Contents)
               → MayHold own.item.writable contents
               → is_cache contents ≡ false =
@@ -482,7 +494,7 @@ mod _ (mapped : Mapped) where
               is_at encodes)
 
       abbrev loaded : Program
-      loaded = holding program (program.statics ++ input_statics (inputs_of mapped.launch))
+      loaded = holding program (program.statics ++ input_statics (inputs_of linux.launch))
 
       mod _ (contents : Filling) where
         -- The block was there before this array, or is the array's.
@@ -494,23 +506,23 @@ mod _ (mapped : Mapped) where
 
         earlier_is_resident : (fill : Bytes → Bytes) (block : Block)
             → UpTo lists (UpTo strings (IsOwn fill)) block
-            → IsResident block
+            → IsResident mapped block
         earlier_is_resident _ block (inl (inl (own, _), _)) = inl (own_is_in_item block own)
         earlier_is_resident _ _ (inl (inr (_, _, same), _)) = inr (
-            subst IsOnFirstStack same (record {
+            subst (IsOnFirstStack mapped) same (record {
               id = input_bytes_id;
               has_kind = refl;
-              has_start = sym (strings_are_placed mapped).0;
+              has_start = sym (strings_are_placed linux).0;
               is_read_only = refl;
-              is_inside = text_fits;
+              is_inside = omega only text_fits;
             }))
         earlier_is_resident _ _ (inr (_, _, same)) = inr (
-            subst IsOnFirstStack same (record {
+            subst (IsOnFirstStack mapped) same (record {
               id = input_pointers_id;
               has_kind = refl;
-              has_start = sym (lists_are_placed mapped);
+              has_start = sym (lists_are_placed linux);
               is_read_only = refl;
-              is_inside = omega only (lists_are_below mapped.is_valid, text_fits);
+              is_inside = omega only (lists_are_below linux.is_valid, text_fits);
             }))
 
         -- What one of `initial_memory`'s two passes makes.
@@ -528,10 +540,10 @@ mod _ (mapped : Mapped) where
             program.statics)
           (distinct : AreDistinct program.statics) where
         strings_are_at : placement.of_static input_bytes_id ≡ start
-        strings_are_at = is_placed input_bytes_id ∙ (strings_are_placed mapped).0
+        strings_are_at = is_placed input_bytes_id ∙ (strings_are_placed linux).0
 
         lists_are_at : placement.of_static input_pointers_id ≡ lists.start
-        lists_are_at = is_placed input_pointers_id ∙ lists_are_placed mapped
+        lists_are_at = is_placed input_pointers_id ∙ lists_are_placed linux
 
         one_more : (contents : Filling) (it : Array) (Was : Block → Type 0) (memory : Memory)
             → Each Was memory
@@ -566,7 +578,7 @@ mod _ (mapped : Mapped) where
                 (IsFilled contents fill)
                 (add_statics loaded placement contents loaded.statics [])
         one_pass contents fill has_contents =
-            let more = input_statics (inputs_of mapped.launch) in
+            let more = input_statics (inputs_of linux.launch) in
             let add = add_statics program placement contents in
             let (own, is_done, are_own, has_count) =
               adds_statics mapped program placement Describes late HasTables is_placed is_for_x86
@@ -587,7 +599,7 @@ mod _ (mapped : Mapped) where
                             is_clear_of_stack (range_of lists) (omega only) block
                               (own_is_in_item block older.0)
                         | inr (_, _, same) ↦ is_clear_above (range_of lists) block (
-                            omega only (lists_are_below mapped.is_valid,
+                            omega only (lists_are_below linux.is_valid,
                               ap (λ (one : Block). one.addresses.start) same))
                       ])
                     λ second b.
@@ -601,21 +613,22 @@ mod _ (mapped : Mapped) where
 
         is_first_memory : (memory : Memory)
             → IsFilled (initial_bytes loaded placement) (λ bytes. bytes) memory
-            → IsFirstMemory memory
+            → IsFirstMemory mapped Describes space late HasTables ram memory
         is_first_memory memory (each, has_count) =
             let contents = initial_bytes loaded placement in
             let Was =
               UpTo contents bounds
                 (UpTo contents lists (UpTo contents strings (IsOwn λ bytes. bytes))) in
             let are_resident =
-              each_weaken Was IsResident
+              each_weaken Was (IsResident mapped)
                 (λ block. elim [
                   | inl older ↦ earlier_is_resident contents (λ bytes. bytes) block older.0
-                  | inr (bytes, _, same) ↦ subst IsResident same (inl (bounds_are_in_item bytes))
+                  | inr (bytes, _, same) ↦
+                      subst (IsResident mapped) same (inl (bounds_are_in_item bytes))
                 ])
                 memory each in
-            let are_real = all_are_real memory are_resident in
-            let more = input_statics (inputs_of mapped.launch) in
+            let are_real = all_are_real mapped memory are_resident in
+            let more = input_statics (inputs_of linux.launch) in
             let (first, has_first, is_early) =
               has_position input_bytes_id more program.statics 0 refl in
             let (second, has_second, also_early) =
@@ -654,7 +667,7 @@ mod _ (mapped : Mapped) where
         pub has_first_memory :
             ¬ (initial_memory loaded placement ≡ undefined)
             → (memory : Memory) × (initial_memory loaded placement ≡ done memory)
-              × IsFirstMemory memory
+              × IsFirstMemory mapped Describes space late HasTables ram memory
         has_first_memory is_sound =
             let contents = initial_bytes loaded placement in
             let (memory, is_done, filled) =
@@ -671,7 +684,7 @@ mod _ (mapped : Mapped) where
                             encode it.has_bytes in
                         (λ i.
                           bind
-                            (same_value program placement (input_statics (inputs_of mapped.launch))
+                            (same_value program placement (input_statics (inputs_of linux.launch))
                               item.id it.context item.initial value has_value i)
                             encode)
                         ∙ has_bytes)
