@@ -86,6 +86,8 @@ So an edit to `model/` doesn't change what the library's steps read. This matter
 the store, so it is no full check: it ends with 10 when all that was asked for is accepted, never with 0. A refusal gives 1,
 and a fault of the store 2.
 
+`RATTLE` may also be `rattle-store.py`, with the compiler in `RATTLE_REAL`: the key has that compiler.
+
 **Before a push to `main` or a release, run it in a new OUT, without a store and without `COPY_LAYERS`.** Then each layer is
 checked from nothing, and no result is reused.
 

@@ -45,16 +45,17 @@ class Hashes:
             self.db.execute("pragma synchronous = normal")
             self.db.execute("create table if not exists files (path text primary key, stamp text, hash text)")
         self.new, self.is_held = {}, False
+        self.seen = {}  # by path as given: the stamp that the file had, and the hash, so that the next look is one `stat`
 
     @staticmethod
-    def stamp(path):
-        s = os.stat(path)
+    def stamp(path, s=None):
+        s = s or os.stat(path)
         return s, f"{s.st_dev} {s.st_ino} {s.st_size} {s.st_mtime_ns} {s.st_ctime_ns}"
 
     def write(self):
         """In one short transaction, as other runs may be waiting. If it fails, the files are only read again, and it isn't
         tried again: a run that is paused in its own transaction would make each try wait."""
-        if self.is_held: return
+        if self.is_held or not self.new: return
         try:
             self.db.execute("begin immediate")
             self.db.executemany("insert or replace into files values (?, ?, ?)", [(p, *it) for p, it in self.new.items()])
@@ -64,15 +65,21 @@ class Hashes:
             if self.db.in_transaction: self.db.execute("rollback")
         self.new = {}
 
-    def file(self, path):
-        path = os.path.realpath(path)
-        s, stamp = self.stamp(path)
-        row = self.new.get(path) or self.db.execute("select stamp, hash from files where path = ?", (path,)).fetchone()
+    def file(self, path, s=None):
+        """`s` is what `os.stat` has just said of it. That is about the file itself, also if the path has links."""
+        given = path
+        s, stamp = self.stamp(path, s)
+        row = self.seen.get(given)
         if row and row[0] == stamp: return row[1]
+        path = os.path.realpath(path)
+        row = self.new.get(path) or self.db.execute("select stamp, hash from files where path = ?", (path,)).fetchone()
+        if row and row[0] == stamp:
+            self.seen[given] = row
+            return row[1]
         with open(path, "rb") as f: found = hashlib.file_digest(f, "sha256").hexdigest()
         # A file written within the last two seconds could still change under the same stamp.
         if time.time_ns() - s.st_mtime_ns > 2_000_000_000:
-            self.new[path] = (stamp, found)
+            self.new[path] = self.seen[given] = (stamp, found)
         return found
 
     def copied(self, source, to):
@@ -88,40 +95,44 @@ class Hashes:
 
     def folder(self, path, skip=()):
         all = hashlib.sha256()
-        for at, folders, names in os.walk(path, followlinks=True):
-            folders.sort()
-            for name in sorted(names):
+        def look(at, shown):
+            """The files here in order, and then the folders. Links are followed."""
+            folders = []
+            for name in sorted(os.listdir(at)):
+                p = f"{at}/{name}"
+                try: s = os.stat(p)
+                except FileNotFoundError: raise Unknown(f"a dangling link {p}")
+                if stat.S_ISDIR(s.st_mode): folders.append(name); continue
                 if name in skip: continue
-                p = os.path.join(at, name)
-                if not os.path.exists(p): raise Unknown(f"a dangling link {p}")
-                if not stat.S_ISREG(os.stat(p).st_mode): raise Unknown(f"no plain file {p}")
-                all.update(f"{os.path.relpath(p, path)}\0{self.file(p)}\n".encode())
+                if not stat.S_ISREG(s.st_mode): raise Unknown(f"no plain file {p}")
+                all.update(f"{shown}{name}\0{self.file(p, s)}\n".encode())
+            for name in folders: look(f"{at}/{name}", f"{shown}{name}/")
+        look(path, "")
         return all.hexdigest()
 
     def beside(self, path): return beside(path)
 
+    def remembered(self, name, make):
+        """What `make` gives, which may depend only on contents that `name` has the hash of."""
+        row = self.new.get(name) or self.db.execute("select stamp, hash from files where path = ?", (name,)).fetchone()
+        if not row: row = self.new[name] = ("", make())
+        return row[1]
+
+    def text(self, path, own):
+        with open(path, "rb") as f: text = f.read()
+        if hashlib.sha256(text).hexdigest() != own: raise Unknown(f"{path} is changing")
+        return text
+
     def strays(self, path):
         """Whether a source may read a file outside its folder. It is remembered by the source's hash."""
         own = self.file(path)
-        sum = "strays " + own
-        row = self.new.get(sum) or self.db.execute("select stamp, hash from files where path = ?", (sum,)).fetchone()
-        if not row:
-            with open(path, "rb") as f: text = f.read()
-            if hashlib.sha256(text).hexdigest() != own: raise Unknown(f"{path} is changing")
-            text = text.decode(errors="replace")
-            row = self.new[sum] = ("", "yes" if re.search(r'(include\w*!\s*\(|#\s*!?\[\s*path\s*=)[^;\]]*\.\./', text) else "no")
-        return row[1] == "yes"
+        return self.remembered("strays " + own, lambda: "yes" if re.search(
+            r'(include\w*!\s*\(|#\s*!?\[\s*path\s*=)[^;\]]*\.\./', self.text(path, own).decode(errors="replace")) else "no") == "yes"
 
     def proof(self, path):
         """The hash of an AnTT file without the lines that are blank or only a comment. It is remembered by the file's hash."""
         own = self.file(path)
-        name = "proof " + own
-        row = self.new.get(name) or self.db.execute("select stamp, hash from files where path = ?", (name,)).fetchone()
-        if not row:
-            with open(path, "rb") as f: text = f.read()
-            if hashlib.sha256(text).hexdigest() != own: raise Unknown(f"{path} is changing")
-            row = self.new[name] = ("", hashlib.sha256(without_comments(text)).hexdigest())
-        return row[1]
+        return self.remembered("proof " + own, lambda: hashlib.sha256(without_comments(self.text(path, own))).hexdigest())
 
     def any(self, path):
         found = self.folder(path) if os.path.isdir(path) else self.file(path)
