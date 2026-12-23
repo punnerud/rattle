@@ -37,6 +37,7 @@ o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission")
 OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
+NARROW = A + "performs/specs/Forms/Narrow.antt"
 OPERANDS = A + "performs/specs/Forms/Operands.antt"
 UNARY = A + "performs/specs/Forms/Unary.antt"
 FORMS, RETURNS = A + "performs/specs/Forms/Integers.antt", A + "performs/lemmas/Returns.antt"
@@ -76,7 +77,13 @@ WRONG = [
     ("an operand of 32 bits is loaded with 64", OPERANDS, "operand_log wide = cond wide 3 2", "operand_log wide = cond wide 3 3", "arm64_performs contracts"),
     ("the operand is loaded without its address", OPERANDS, "some (way.before ++ access_word", "some (access_word", "arm64_performs contracts"),
     ("an addition to memory has the words of a comparison", OPERANDS, "[ AluOp.Cmp ↦ own | _ ↦ none ]", "[ _ ↦ own ]", "arm64_performs contracts"),
-    ("the encoder loads 64 bits for 32", A + "performs/src/memory.rt", "0xB8400000", "0xF8400000", "arm64_performs theorem"),
+    ("the encoder loads 64 bits for 32", A + "performs/src/operands.rt", "if wide { 3 } else { 2 }", "if wide { 3 } else { 3 }", "arm64_performs theorem"),
+    ("8 bits move up as far as 16", NARROW, "above byte = cond byte 24 16", "above byte = cond byte 16 16", "arm64_performs contracts"),
+    ("the right side doesn't move up", NARROW, "0x6B000000 31 n m + above byte * 2 ^ 10", "0x6B000000 31 n m", "arm64_performs contracts"),
+    ("the left side goes over the right", NARROW, "(narrow_compare byte 16 d.n 17)", "(narrow_compare byte 17 d.n 17)", "arm64_performs contracts"),
+    ("zero is taken from X16", NARROW, "(some (narrow_compare byte 17 a 31))", "(some (narrow_compare byte 17 a 16))", "arm64_performs contracts"),
+    ("a test doesn't move its result up", NARROW, "raise_word byte 17 17, zero_test false 17", "zero_test false 17", "arm64_performs contracts"),
+    ("the encoder moves 8 bits up as far as 16", A + "performs/src/narrow.rt", "if byte { 0x6000 }", "if byte { 0x4000 }", "arm64_performs theorem"),
     ("the encoder forgets a constant's width", INTEGER_CODE, "Imm::I32 { bits } => (false,", "Imm::I32 { bits } => (true,", "arm64_performs theorem"),
     ("the encoder answers where it has no words", CODE, "        return None;\n    };\n    store::put_both", "        return Some(at);\n    };\n    store::put_both", "arm64_performs theorem"),
     ("a jump lands 4 bytes off", BEHAVES, "some (at (label to.id) core)", "some (at (label to.id + 4) core)", "o3_bytes contracts"),

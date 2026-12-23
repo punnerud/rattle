@@ -16,7 +16,7 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
     t, base, index, by = int(t), int(base), int(index), int(by)
     used = [t] * (side != "by") + [base] * (form != "scaled") + [index] * (form != "base")
     fits = max(used) < 16 and (form == "base" or -65536 < by < 65536 or -256 <= by < 256)
-    if side != "none": fits = fits and bits != "8" and name != "adc" and (side == "into" or name in ("cmp", "test"))
+    if side != "none": fits = fits and name != "adc" and (side == "into" and int(bits) > 16 or name in ("cmp", "test"))
     if (own == ["refused"]) == fits: raise SystemExit(f"{'refused' if fits else 'accepted'}: {line}")
     if not fits:
         refused += 1

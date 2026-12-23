@@ -16,11 +16,12 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
         bits, by = int(bits), int(form == "by")
     elif words[1] == "const": value = words.pop(0)
     name, d, n, sets, *own = words
+    narrow = bits < 32 and name not in ("cmp", "test")
     if own == ["refused"]:
-        if name not in ("adc", "ud2") and bits > 16 and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
+        if name not in ("adc", "ud2") and not narrow and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
         refused += 1
         continue
-    if name in ("adc", "ud2") or bits < 32 or (name, d) == ("callto", "4") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
+    if name in ("adc", "ud2") or narrow or (name, d) == ("callto", "4") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
         raise SystemExit(f"accepted: {line}")
     k = len(table)
     body = f" .byte {','.join(own)}\\n"

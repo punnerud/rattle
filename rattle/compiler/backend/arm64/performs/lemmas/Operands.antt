@@ -12,7 +12,7 @@ from Rattle.arm64_performs.specs.Forms.Constants use load_words
 from Rattle.arm64_performs.specs.Forms.Integers use operation_with, with_constant
 from Rattle.arm64_performs.specs.Forms.Memory use Way, access_word, way_to, width_log
 from Rattle.arm64_performs.specs.Forms.Operands use
-    all_constant_test_words, all_test_words, alu_constant_words, alu_to_words, alu_words, fetched, fetched_by
+    wide_constant_test_words, wide_test_words, wide_alu_constant_words, wide_alu_to_words, wide_alu_words, fetched, fetched_by
 from Rattle.arm64_performs.specs.Forms.Operations use at_width, is_short, operation_words, short_word, test_words
 from Rattle.arm64_performs.specs.Lemmas.Constants use loads
 from Rattle.arm64_performs.specs.Lemmas.Integers use
@@ -90,7 +90,7 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
 -- ## Instructions that read one operand from memory
 
 -- `effect` has what the instruction does with the value.
-record Fetching (it : Inst) (w : Width) (place : Mem) (effect : ℕ → Core → Core) : Type 0 where
+pub record Fetching (it : Inst) (w : Width) (place : Mem) (effect : ℕ → Core → Core) : Type 0 where
   pub runs : (next : ℕ) (core : Core) (after : State)
       → exec it next core ≡ some after
       → (allowed can_read core.perm (byte_size w) (address core.gpr place) ≡ true)
@@ -116,9 +116,9 @@ parts log place own code same = by_found (way_to place) own refl refl same
     by_found (some way) (some words) is_way is_own is =
         record { way = way; words = words; is_way = is_way; is_own = is_own; is_code = same_some is }
 
-mod _ (sets : Bool) (it : Inst) (w : Width) (place : Mem) (effect : ℕ → Core → Core) (own : Option (List ℕ)) where
-  -- The words after the load do the rest, wherever they lie.
-  abbrev Acts : Type 0
+mod _ (sets : Bool) (it : Inst) (effect : ℕ → Core → Core) (own : Option (List ℕ)) where
+  -- The words do the rest, wherever they lie, once the value is in X17.
+  abbrev pub Acts : Type 0
   Acts =
       (host : Host) (image : Image) (here next : ℕ) (readable writable : ℕ → Bool) (core : Core) (value : ℕ) (words : List ℕ)
       → PassesFlags host sets it here next
@@ -136,11 +136,11 @@ mod _ (sets : Bool) (it : Inst) (w : Width) (place : Mem) (effect : ℕ → Core
       → Goes image (plain readable writable)
         (Shows host (effect value (record core { perm = permissions image (plain readable writable) })) next) now
 
-  fetched_is_sound : Fetching it w place effect
+  pub fetched_is_sound : (w : Width) (place : Mem) → Fetching it w place effect
       → Acts
       → ((words : List ℕ) → own ≡ some words → AreWords words)
       → Sound sets it (fetched (width_log w) place own)
-  fetched_is_sound form acts own_fits = record {
+  fetched_is_sound w place form acts own_fits = record {
     does = λ host image here next code same site readable writable low core cpu after well shown ran.
         let it = parts (width_log w) place own code same in
         let count = ap length it.is_code in
@@ -175,17 +175,17 @@ puts wide op d value core =
     set_flags (set_gpr core d (alu_val op 0 (width_of wide) (seen wide (core.gpr d)) (seen wide value)))
       (alu_flags op 0 (width_of wide) (seen wide (core.gpr d)) (seen wide value))
 
-abbrev judges : (wide : Bool) (op : AluOp) (left right : ℕ → Core → ℕ) → ℕ → Core → Core
+abbrev judges : (wide : Bool) (op : AluOp) (left right : ℕ → (ℕ → ℕ) → ℕ) → ℕ → Core → Core
 judges wide op left right value core =
-    set_flags core (alu_flags op 0 (width_of wide) (seen wide (left value core)) (seen wide (right value core)))
+    set_flags core (alu_flags op 0 (width_of wide) (seen wide (left value core.gpr)) (seen wide (right value core.gpr)))
 
-abbrev loaded : ℕ → Core → ℕ
+abbrev pub loaded : ℕ → (ℕ → ℕ) → ℕ
 loaded value _ = value
 
-abbrev kept : (n : ℕ) → ℕ → Core → ℕ
-kept n _ core = core.gpr n
+abbrev pub kept : (n : ℕ) → ℕ → (ℕ → ℕ) → ℕ
+kept n _ gpr = gpr n
 
-abbrev fixed : (n : ℕ) → ℕ → Core → ℕ
+abbrev pub fixed : (n : ℕ) → ℕ → (ℕ → ℕ) → ℕ
 fixed n _ _ = n
 
 mod _ (place : Mem) where
@@ -297,14 +297,14 @@ mod _ (place : Mem) where
 abbrev compare_word : (wide : Bool) (n m : ℕ) → ℕ
 compare_word wide n m = three_registers (at_width wide 0xEB000000) 31 n m
 
-mod _ (sets wide : Bool) (it : Inst) (w : Width) (place : Mem) where
+mod _ (sets wide : Bool) (it : Inst) where
   -- The flags that a comparison sets.
-  abbrev Judging : Type 0
+  abbrev pub Judging : Type 0
   Judging = (f : Flag) → origin sets it f ≡ after_integers f
 
   puts_acts : (op : AluOp) (writes : Writes op) (d : ℕ)
       → ((f : Flag) → origin sets it f ≡ cond sets (after_integers f) Origin.lost)
-      → Acts sets it w place (puts wide op d) (cond (is_ours d) (operation_words wide sets op d 17) none)
+      → Acts sets it (puts wide op d) (cond (is_ours d) (operation_words wide sets op d 17) none)
   puts_acts op writes d origins host image here next readable writable core value words passes is_low well fits same now pc is_at
       is_aligned stands_for has has_words ends =
       let (ours, is) = guarded (is_ours d) _ words same in
@@ -321,7 +321,7 @@ mod _ (sets wide : Bool) (it : Inst) (w : Width) (place : Mem) where
         (is_set {host = host} {sets = sets} {loud = true} {it = it} {here = here} {next = next} passes judging f is_read).1
 
     into_acts : (d : ℕ)
-        → Acts sets it w place (judges wide AluOp.Cmp (kept d) loaded) (cond (is_ours d) (some [ compare_word wide d 17 ]) none)
+        → Acts sets it (judges wide AluOp.Cmp (kept d) loaded) (cond (is_ours d) (some [ compare_word wide d 17 ]) none)
     into_acts d host image here next readable writable core value words passes is_low well fits same now pc is_at is_aligned
         stands_for has has_words ends =
         let (ours, is) = guarded (is_ours d) _ words same in
@@ -332,7 +332,7 @@ mod _ (sets wide : Bool) (it : Inst) (w : Width) (place : Mem) where
           λ later compared. compared_shows compared (is_judged {host = host} {here = here} {next = next} passes)
 
     to_acts : (n : ℕ)
-        → Acts sets it w place (judges wide AluOp.Cmp loaded (kept n)) (cond (is_ours n) (some [ compare_word wide 17 n ]) none)
+        → Acts sets it (judges wide AluOp.Cmp loaded (kept n)) (cond (is_ours n) (some [ compare_word wide 17 n ]) none)
     to_acts n host image here next readable writable core value words passes is_low well fits same now pc is_at is_aligned
         stands_for has has_words ends =
         let (ours, is) = guarded (is_ours n) _ words same in
@@ -343,7 +343,7 @@ mod _ (sets wide : Bool) (it : Inst) (w : Width) (place : Mem) where
           λ later compared. compared_shows compared (is_judged {host = host} {here = here} {next = next} passes)
 
     test_acts : (n : ℕ)
-        → Acts sets it w place (judges wide AluOp.And loaded (kept n)) (cond (is_ours n) (some (test_words wide 17 n)) none)
+        → Acts sets it (judges wide AluOp.And loaded (kept n)) (cond (is_ours n) (some (test_words wide 17 n)) none)
     test_acts n host image here next readable writable core value words passes is_low well fits same now pc is_at is_aligned
         stands_for has has_words ends =
         let (ours, is) = guarded (is_ours n) _ words same in
@@ -354,7 +354,7 @@ mod _ (sets wide : Bool) (it : Inst) (w : Width) (place : Mem) where
 
     -- A constant goes in X16 after the load, and leaves X17 alone.
     constant_acts : (number : ℕ)
-        → Acts sets it w place (judges wide AluOp.Cmp loaded (fixed number)) (operation_with wide true AluOp.Cmp 17 number)
+        → Acts sets it (judges wide AluOp.Cmp loaded (fixed number)) (operation_with wide true AluOp.Cmp 17 number)
     constant_acts number host image here next readable writable core value words passes is_low well fits same now pc is_at
         is_aligned stands_for has has_words ends =
         by_test (ltb number 4096)
@@ -381,7 +381,7 @@ mod _ (sets wide : Bool) (it : Inst) (w : Width) (place : Mem) where
                   λ last compared. compared_shows compared (is_judged {host = host} {here = here} {next = next} passes)
 
     constant_test_acts : (number : ℕ)
-        → Acts sets it w place (judges wide AluOp.And loaded (fixed number))
+        → Acts sets it (judges wide AluOp.And loaded (fixed number))
           (with_constant number (some (test_words wide 17 16)))
     constant_test_acts number host image here next readable writable core value words passes is_low well fits same now pc is_at
         is_aligned stands_for has has_words ends =
@@ -443,24 +443,24 @@ compared_with : (sets wide : Bool) (d : Reg) (place : Mem)
     → Sound sets (plain_op (Op.Alu AluOp.Cmp (own_width wide) d (Rm.Mem place)))
       (fetched (width_log (own_width wide)) place (cond (is_ours d.n) (operation_words wide sets AluOp.Cmp d.n 17) none))
 compared_with true true d place =
-    fetched_is_sound true _ _ place _ _ (into_judges place d true)
-      (into_acts true true (plain_op (Op.Alu AluOp.Cmp Width.W64 d (Rm.Mem place))) Width.W64 place (λ _. refl) d.n)
+    fetched_is_sound true _ _ _ _ place (into_judges place d true)
+      (into_acts true true (plain_op (Op.Alu AluOp.Cmp Width.W64 d (Rm.Mem place))) (λ _. refl) d.n)
       (into_fits true true AluOp.Cmp d.n)
 compared_with true false d place =
-    fetched_is_sound true _ _ place _ _ (into_judges place d false)
-      (into_acts true false (plain_op (Op.Alu AluOp.Cmp Width.W32 d (Rm.Mem place))) Width.W32 place (λ _. refl) d.n)
+    fetched_is_sound true _ _ _ _ place (into_judges place d false)
+      (into_acts true false (plain_op (Op.Alu AluOp.Cmp Width.W32 d (Rm.Mem place))) (λ _. refl) d.n)
       (into_fits false true AluOp.Cmp d.n)
 compared_with false true d place =
-    fetched_is_sound false _ _ place _ _ (into_judges place d true)
-      (into_acts false true (plain_op (Op.Alu AluOp.Cmp Width.W64 d (Rm.Mem place))) Width.W64 place (λ _. refl) d.n)
+    fetched_is_sound false _ _ _ _ place (into_judges place d true)
+      (into_acts false true (plain_op (Op.Alu AluOp.Cmp Width.W64 d (Rm.Mem place))) (λ _. refl) d.n)
       (into_fits true false AluOp.Cmp d.n)
 compared_with false false d place =
-    fetched_is_sound false _ _ place _ _ (into_judges place d false)
-      (into_acts false false (plain_op (Op.Alu AluOp.Cmp Width.W32 d (Rm.Mem place))) Width.W32 place (λ _. refl) d.n)
+    fetched_is_sound false _ _ _ _ place (into_judges place d false)
+      (into_acts false false (plain_op (Op.Alu AluOp.Cmp Width.W32 d (Rm.Mem place))) (λ _. refl) d.n)
       (into_fits false false AluOp.Cmp d.n)
 
 -- An operation that reads CF has no words.
-no_words_for : {sets : Bool} {it : Inst} (log : ℕ) (place : Mem) (own : Option (List ℕ))
+pub no_words_for : {sets : Bool} {it : Inst} (log : ℕ) (place : Mem) (own : Option (List ℕ))
     → ((words : List ℕ) → own ≡ some words → ⊥)
     → Sound sets it (fetched log place own)
 no_words_for log place own never = record {
@@ -468,146 +468,146 @@ no_words_for log place own never = record {
   fits = λ code same. let it = parts log place own code same in absurd (never it.words it.is_own);
 }
 
-pub alu_is_sound : (sets : Bool) (op : AluOp) (w : Width) (d : Reg) (src : Rm)
-    → Sound sets (plain_op (Op.Alu op w d src)) (alu_words sets op w d src)
-alu_is_sound sets op w d (Rm.Reg n) = integers_are_sound sets op w d (Rm.Reg n)
-alu_is_sound _ _ Width.W8 _ (Rm.Mem _) = refused
-alu_is_sound _ _ Width.W16 _ (Rm.Mem _) = refused
-alu_is_sound sets AluOp.Add Width.W64 d (Rm.Mem place) =
-    fetched_is_sound sets _ _ place _ _ (puts_wide place d AluOp.Add tt)
-      (puts_acts sets true (plain_op (Op.Alu AluOp.Add Width.W64 d (Rm.Mem place))) Width.W64 place AluOp.Add tt d.n λ _. refl)
+pub wide_alu_is_sound : (sets : Bool) (op : AluOp) (w : Width) (d : Reg) (src : Rm)
+    → Sound sets (plain_op (Op.Alu op w d src)) (wide_alu_words sets op w d src)
+wide_alu_is_sound sets op w d (Rm.Reg n) = integers_are_sound sets op w d (Rm.Reg n)
+wide_alu_is_sound _ _ Width.W8 _ (Rm.Mem _) = refused
+wide_alu_is_sound _ _ Width.W16 _ (Rm.Mem _) = refused
+wide_alu_is_sound sets AluOp.Add Width.W64 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ _ place (puts_wide place d AluOp.Add tt)
+      (puts_acts sets true (plain_op (Op.Alu AluOp.Add Width.W64 d (Rm.Mem place))) AluOp.Add tt d.n λ _. refl)
       (into_fits true sets AluOp.Add d.n)
-alu_is_sound sets AluOp.Or Width.W64 d (Rm.Mem place) =
-    fetched_is_sound sets _ _ place _ _ (puts_wide place d AluOp.Or tt)
-      (puts_acts sets true (plain_op (Op.Alu AluOp.Or Width.W64 d (Rm.Mem place))) Width.W64 place AluOp.Or tt d.n λ _. refl)
+wide_alu_is_sound sets AluOp.Or Width.W64 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ _ place (puts_wide place d AluOp.Or tt)
+      (puts_acts sets true (plain_op (Op.Alu AluOp.Or Width.W64 d (Rm.Mem place))) AluOp.Or tt d.n λ _. refl)
       (into_fits true sets AluOp.Or d.n)
-alu_is_sound sets AluOp.And Width.W64 d (Rm.Mem place) =
-    fetched_is_sound sets _ _ place _ _ (puts_wide place d AluOp.And tt)
-      (puts_acts sets true (plain_op (Op.Alu AluOp.And Width.W64 d (Rm.Mem place))) Width.W64 place AluOp.And tt d.n λ _. refl)
+wide_alu_is_sound sets AluOp.And Width.W64 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ _ place (puts_wide place d AluOp.And tt)
+      (puts_acts sets true (plain_op (Op.Alu AluOp.And Width.W64 d (Rm.Mem place))) AluOp.And tt d.n λ _. refl)
       (into_fits true sets AluOp.And d.n)
-alu_is_sound sets AluOp.Sub Width.W64 d (Rm.Mem place) =
-    fetched_is_sound sets _ _ place _ _ (puts_wide place d AluOp.Sub tt)
-      (puts_acts sets true (plain_op (Op.Alu AluOp.Sub Width.W64 d (Rm.Mem place))) Width.W64 place AluOp.Sub tt d.n λ _. refl)
+wide_alu_is_sound sets AluOp.Sub Width.W64 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ _ place (puts_wide place d AluOp.Sub tt)
+      (puts_acts sets true (plain_op (Op.Alu AluOp.Sub Width.W64 d (Rm.Mem place))) AluOp.Sub tt d.n λ _. refl)
       (into_fits true sets AluOp.Sub d.n)
-alu_is_sound sets AluOp.Xor Width.W64 d (Rm.Mem place) =
-    fetched_is_sound sets _ _ place _ _ (puts_wide place d AluOp.Xor tt)
-      (puts_acts sets true (plain_op (Op.Alu AluOp.Xor Width.W64 d (Rm.Mem place))) Width.W64 place AluOp.Xor tt d.n λ _. refl)
+wide_alu_is_sound sets AluOp.Xor Width.W64 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ _ place (puts_wide place d AluOp.Xor tt)
+      (puts_acts sets true (plain_op (Op.Alu AluOp.Xor Width.W64 d (Rm.Mem place))) AluOp.Xor tt d.n λ _. refl)
       (into_fits true sets AluOp.Xor d.n)
-alu_is_sound sets AluOp.Cmp Width.W64 d (Rm.Mem place) = compared_with sets true d place
-alu_is_sound sets AluOp.Adc Width.W64 d (Rm.Mem place) =
+wide_alu_is_sound sets AluOp.Cmp Width.W64 d (Rm.Mem place) = compared_with sets true d place
+wide_alu_is_sound sets AluOp.Adc Width.W64 d (Rm.Mem place) =
     no_words_for 3 place _ λ words same.
       no_carry true sets AluOp.Adc d.n 17 words tt (guarded (is_ours d.n) _ words same).1
-alu_is_sound sets AluOp.Sbb Width.W64 d (Rm.Mem place) =
+wide_alu_is_sound sets AluOp.Sbb Width.W64 d (Rm.Mem place) =
     no_words_for 3 place _ λ words same.
       no_carry true sets AluOp.Sbb d.n 17 words tt (guarded (is_ours d.n) _ words same).1
-alu_is_sound sets AluOp.Add Width.W32 d (Rm.Mem place) =
-    fetched_is_sound sets _ _ place _ _ (puts_low place d AluOp.Add tt)
-      (puts_acts sets false (plain_op (Op.Alu AluOp.Add Width.W32 d (Rm.Mem place))) Width.W32 place AluOp.Add tt d.n λ _. refl)
+wide_alu_is_sound sets AluOp.Add Width.W32 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ _ place (puts_low place d AluOp.Add tt)
+      (puts_acts sets false (plain_op (Op.Alu AluOp.Add Width.W32 d (Rm.Mem place))) AluOp.Add tt d.n λ _. refl)
       (into_fits false sets AluOp.Add d.n)
-alu_is_sound sets AluOp.Or Width.W32 d (Rm.Mem place) =
-    fetched_is_sound sets _ _ place _ _ (puts_low place d AluOp.Or tt)
-      (puts_acts sets false (plain_op (Op.Alu AluOp.Or Width.W32 d (Rm.Mem place))) Width.W32 place AluOp.Or tt d.n λ _. refl)
+wide_alu_is_sound sets AluOp.Or Width.W32 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ _ place (puts_low place d AluOp.Or tt)
+      (puts_acts sets false (plain_op (Op.Alu AluOp.Or Width.W32 d (Rm.Mem place))) AluOp.Or tt d.n λ _. refl)
       (into_fits false sets AluOp.Or d.n)
-alu_is_sound sets AluOp.And Width.W32 d (Rm.Mem place) =
-    fetched_is_sound sets _ _ place _ _ (puts_low place d AluOp.And tt)
-      (puts_acts sets false (plain_op (Op.Alu AluOp.And Width.W32 d (Rm.Mem place))) Width.W32 place AluOp.And tt d.n λ _. refl)
+wide_alu_is_sound sets AluOp.And Width.W32 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ _ place (puts_low place d AluOp.And tt)
+      (puts_acts sets false (plain_op (Op.Alu AluOp.And Width.W32 d (Rm.Mem place))) AluOp.And tt d.n λ _. refl)
       (into_fits false sets AluOp.And d.n)
-alu_is_sound sets AluOp.Sub Width.W32 d (Rm.Mem place) =
-    fetched_is_sound sets _ _ place _ _ (puts_low place d AluOp.Sub tt)
-      (puts_acts sets false (plain_op (Op.Alu AluOp.Sub Width.W32 d (Rm.Mem place))) Width.W32 place AluOp.Sub tt d.n λ _. refl)
+wide_alu_is_sound sets AluOp.Sub Width.W32 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ _ place (puts_low place d AluOp.Sub tt)
+      (puts_acts sets false (plain_op (Op.Alu AluOp.Sub Width.W32 d (Rm.Mem place))) AluOp.Sub tt d.n λ _. refl)
       (into_fits false sets AluOp.Sub d.n)
-alu_is_sound sets AluOp.Xor Width.W32 d (Rm.Mem place) =
-    fetched_is_sound sets _ _ place _ _ (puts_low place d AluOp.Xor tt)
-      (puts_acts sets false (plain_op (Op.Alu AluOp.Xor Width.W32 d (Rm.Mem place))) Width.W32 place AluOp.Xor tt d.n λ _. refl)
+wide_alu_is_sound sets AluOp.Xor Width.W32 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ _ place (puts_low place d AluOp.Xor tt)
+      (puts_acts sets false (plain_op (Op.Alu AluOp.Xor Width.W32 d (Rm.Mem place))) AluOp.Xor tt d.n λ _. refl)
       (into_fits false sets AluOp.Xor d.n)
-alu_is_sound sets AluOp.Cmp Width.W32 d (Rm.Mem place) = compared_with sets false d place
-alu_is_sound sets AluOp.Adc Width.W32 d (Rm.Mem place) =
+wide_alu_is_sound sets AluOp.Cmp Width.W32 d (Rm.Mem place) = compared_with sets false d place
+wide_alu_is_sound sets AluOp.Adc Width.W32 d (Rm.Mem place) =
     no_words_for 2 place _ λ words same.
       no_carry false sets AluOp.Adc d.n 17 words tt (guarded (is_ours d.n) _ words same).1
-alu_is_sound sets AluOp.Sbb Width.W32 d (Rm.Mem place) =
+wide_alu_is_sound sets AluOp.Sbb Width.W32 d (Rm.Mem place) =
     no_words_for 2 place _ λ words same.
       no_carry false sets AluOp.Sbb d.n 17 words tt (guarded (is_ours d.n) _ words same).1
 
-pub alu_to_is_sound : (sets : Bool) (op : AluOp) (w : Width) (dst : Rm) (n : Reg)
-    → Sound sets (plain_op (Op.AluTo op w dst n)) (alu_to_words sets op w dst n)
-alu_to_is_sound sets op w (Rm.Reg d) n = to_integers_are_sound sets op w (Rm.Reg d) n
-alu_to_is_sound sets AluOp.Cmp Width.W64 (Rm.Mem place) n =
-    fetched_is_sound sets _ _ place _ _ (to_judges place n true)
-      (to_acts sets true (plain_op (Op.AluTo AluOp.Cmp Width.W64 (Rm.Mem place) n)) Width.W64 place (λ _. refl) n.n)
+pub wide_alu_to_is_sound : (sets : Bool) (op : AluOp) (w : Width) (dst : Rm) (n : Reg)
+    → Sound sets (plain_op (Op.AluTo op w dst n)) (wide_alu_to_words sets op w dst n)
+wide_alu_to_is_sound sets op w (Rm.Reg d) n = to_integers_are_sound sets op w (Rm.Reg d) n
+wide_alu_to_is_sound sets AluOp.Cmp Width.W64 (Rm.Mem place) n =
+    fetched_is_sound sets _ _ _ _ place (to_judges place n true)
+      (to_acts sets true (plain_op (Op.AluTo AluOp.Cmp Width.W64 (Rm.Mem place) n)) (λ _. refl) n.n)
       (to_fits true n.n)
-alu_to_is_sound sets AluOp.Cmp Width.W32 (Rm.Mem place) n =
-    fetched_is_sound sets _ _ place _ _ (to_judges place n false)
-      (to_acts sets false (plain_op (Op.AluTo AluOp.Cmp Width.W32 (Rm.Mem place) n)) Width.W32 place (λ _. refl) n.n)
+wide_alu_to_is_sound sets AluOp.Cmp Width.W32 (Rm.Mem place) n =
+    fetched_is_sound sets _ _ _ _ place (to_judges place n false)
+      (to_acts sets false (plain_op (Op.AluTo AluOp.Cmp Width.W32 (Rm.Mem place) n)) (λ _. refl) n.n)
       (to_fits false n.n)
-alu_to_is_sound _ _ Width.W8 (Rm.Mem _) _ = refused
-alu_to_is_sound _ _ Width.W16 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Add Width.W64 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Or Width.W64 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Adc Width.W64 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Sbb Width.W64 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.And Width.W64 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Sub Width.W64 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Xor Width.W64 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Add Width.W32 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Or Width.W32 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Adc Width.W32 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Sbb Width.W32 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.And Width.W32 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Sub Width.W32 (Rm.Mem _) _ = refused
-alu_to_is_sound _ AluOp.Xor Width.W32 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ _ Width.W8 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ _ Width.W16 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Add Width.W64 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Or Width.W64 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Adc Width.W64 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Sbb Width.W64 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.And Width.W64 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Sub Width.W64 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Xor Width.W64 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Add Width.W32 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Or Width.W32 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Adc Width.W32 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Sbb Width.W32 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.And Width.W32 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Sub Width.W32 (Rm.Mem _) _ = refused
+wide_alu_to_is_sound _ AluOp.Xor Width.W32 (Rm.Mem _) _ = refused
 
-pub alu_constant_is_sound : (sets : Bool) (op : AluOp) (dst : Rm) (value : Imm)
-    → Sound sets (plain_op (Op.AluImm op dst value)) (alu_constant_words sets op dst value)
-alu_constant_is_sound sets op (Rm.Reg d) value = constants_do sets op (Rm.Reg d) value
-alu_constant_is_sound sets AluOp.Cmp (Rm.Mem place) (Imm.I64 value) =
-    fetched_is_sound sets _ _ place _ _ (long_judges place value)
-      (constant_acts sets true (plain_op (Op.AluImm AluOp.Cmp (Rm.Mem place) (Imm.I64 value))) Width.W64 place (λ _. refl) (imm_val (Imm.I64 value)))
+pub wide_alu_constant_is_sound : (sets : Bool) (op : AluOp) (dst : Rm) (value : Imm)
+    → Sound sets (plain_op (Op.AluImm op dst value)) (wide_alu_constant_words sets op dst value)
+wide_alu_constant_is_sound sets op (Rm.Reg d) value = constants_do sets op (Rm.Reg d) value
+wide_alu_constant_is_sound sets AluOp.Cmp (Rm.Mem place) (Imm.I64 value) =
+    fetched_is_sound sets _ _ _ _ place (long_judges place value)
+      (constant_acts sets true (plain_op (Op.AluImm AluOp.Cmp (Rm.Mem place) (Imm.I64 value))) (λ _. refl) (imm_val (Imm.I64 value)))
       (with_fits true (imm_val (Imm.I64 value)))
-alu_constant_is_sound sets AluOp.Cmp (Rm.Mem place) (Imm.I32 value) =
-    fetched_is_sound sets _ _ place _ _ (low_judges place value)
-      (constant_acts sets false (plain_op (Op.AluImm AluOp.Cmp (Rm.Mem place) (Imm.I32 value))) Width.W32 place (λ _. refl) (imm_val (Imm.I32 value)))
+wide_alu_constant_is_sound sets AluOp.Cmp (Rm.Mem place) (Imm.I32 value) =
+    fetched_is_sound sets _ _ _ _ place (low_judges place value)
+      (constant_acts sets false (plain_op (Op.AluImm AluOp.Cmp (Rm.Mem place) (Imm.I32 value))) (λ _. refl) (imm_val (Imm.I32 value)))
       (with_fits false (imm_val (Imm.I32 value)))
-alu_constant_is_sound _ _ (Rm.Mem _) (Imm.I8 _) = refused
-alu_constant_is_sound _ _ (Rm.Mem _) (Imm.I16 _) = refused
-alu_constant_is_sound _ AluOp.Add (Rm.Mem _) (Imm.I64 _) = refused
-alu_constant_is_sound _ AluOp.Or (Rm.Mem _) (Imm.I64 _) = refused
-alu_constant_is_sound _ AluOp.Adc (Rm.Mem _) (Imm.I64 _) = refused
-alu_constant_is_sound _ AluOp.Sbb (Rm.Mem _) (Imm.I64 _) = refused
-alu_constant_is_sound _ AluOp.And (Rm.Mem _) (Imm.I64 _) = refused
-alu_constant_is_sound _ AluOp.Sub (Rm.Mem _) (Imm.I64 _) = refused
-alu_constant_is_sound _ AluOp.Xor (Rm.Mem _) (Imm.I64 _) = refused
-alu_constant_is_sound _ AluOp.Add (Rm.Mem _) (Imm.I32 _) = refused
-alu_constant_is_sound _ AluOp.Or (Rm.Mem _) (Imm.I32 _) = refused
-alu_constant_is_sound _ AluOp.Adc (Rm.Mem _) (Imm.I32 _) = refused
-alu_constant_is_sound _ AluOp.Sbb (Rm.Mem _) (Imm.I32 _) = refused
-alu_constant_is_sound _ AluOp.And (Rm.Mem _) (Imm.I32 _) = refused
-alu_constant_is_sound _ AluOp.Sub (Rm.Mem _) (Imm.I32 _) = refused
-alu_constant_is_sound _ AluOp.Xor (Rm.Mem _) (Imm.I32 _) = refused
+wide_alu_constant_is_sound _ _ (Rm.Mem _) (Imm.I8 _) = refused
+wide_alu_constant_is_sound _ _ (Rm.Mem _) (Imm.I16 _) = refused
+wide_alu_constant_is_sound _ AluOp.Add (Rm.Mem _) (Imm.I64 _) = refused
+wide_alu_constant_is_sound _ AluOp.Or (Rm.Mem _) (Imm.I64 _) = refused
+wide_alu_constant_is_sound _ AluOp.Adc (Rm.Mem _) (Imm.I64 _) = refused
+wide_alu_constant_is_sound _ AluOp.Sbb (Rm.Mem _) (Imm.I64 _) = refused
+wide_alu_constant_is_sound _ AluOp.And (Rm.Mem _) (Imm.I64 _) = refused
+wide_alu_constant_is_sound _ AluOp.Sub (Rm.Mem _) (Imm.I64 _) = refused
+wide_alu_constant_is_sound _ AluOp.Xor (Rm.Mem _) (Imm.I64 _) = refused
+wide_alu_constant_is_sound _ AluOp.Add (Rm.Mem _) (Imm.I32 _) = refused
+wide_alu_constant_is_sound _ AluOp.Or (Rm.Mem _) (Imm.I32 _) = refused
+wide_alu_constant_is_sound _ AluOp.Adc (Rm.Mem _) (Imm.I32 _) = refused
+wide_alu_constant_is_sound _ AluOp.Sbb (Rm.Mem _) (Imm.I32 _) = refused
+wide_alu_constant_is_sound _ AluOp.And (Rm.Mem _) (Imm.I32 _) = refused
+wide_alu_constant_is_sound _ AluOp.Sub (Rm.Mem _) (Imm.I32 _) = refused
+wide_alu_constant_is_sound _ AluOp.Xor (Rm.Mem _) (Imm.I32 _) = refused
 
-pub all_tests_do : (sets : Bool) (w : Width) (a : Rm) (b : Reg)
-    → Sound sets (plain_op (Op.Test w a b)) (all_test_words w a b)
-all_tests_do sets w (Rm.Reg a) b = tests_do sets w (Rm.Reg a) b
-all_tests_do sets Width.W64 (Rm.Mem place) b =
-    fetched_is_sound sets _ _ place _ _ (test_judges place b true)
-      (test_acts sets true (plain_op (Op.Test Width.W64 (Rm.Mem place) b)) Width.W64 place (λ _. refl) b.n)
+pub wide_tests_do : (sets : Bool) (w : Width) (a : Rm) (b : Reg)
+    → Sound sets (plain_op (Op.Test w a b)) (wide_test_words w a b)
+wide_tests_do sets w (Rm.Reg a) b = tests_do sets w (Rm.Reg a) b
+wide_tests_do sets Width.W64 (Rm.Mem place) b =
+    fetched_is_sound sets _ _ _ _ place (test_judges place b true)
+      (test_acts sets true (plain_op (Op.Test Width.W64 (Rm.Mem place) b)) (λ _. refl) b.n)
       (tested_fits true b.n)
-all_tests_do sets Width.W32 (Rm.Mem place) b =
-    fetched_is_sound sets _ _ place _ _ (test_judges place b false)
-      (test_acts sets false (plain_op (Op.Test Width.W32 (Rm.Mem place) b)) Width.W32 place (λ _. refl) b.n)
+wide_tests_do sets Width.W32 (Rm.Mem place) b =
+    fetched_is_sound sets _ _ _ _ place (test_judges place b false)
+      (test_acts sets false (plain_op (Op.Test Width.W32 (Rm.Mem place) b)) (λ _. refl) b.n)
       (tested_fits false b.n)
-all_tests_do _ Width.W8 (Rm.Mem _) _ = refused
-all_tests_do _ Width.W16 (Rm.Mem _) _ = refused
+wide_tests_do _ Width.W8 (Rm.Mem _) _ = refused
+wide_tests_do _ Width.W16 (Rm.Mem _) _ = refused
 
-pub all_constant_tests_do : (sets : Bool) (a : Rm) (value : Imm)
-    → Sound sets (plain_op (Op.TestImm a value)) (all_constant_test_words a value)
-all_constant_tests_do sets (Rm.Reg a) value = constant_tests_do sets (Rm.Reg a) value
-all_constant_tests_do sets (Rm.Mem place) (Imm.I64 value) =
-    fetched_is_sound sets _ _ place _ _ (long_test_judges place value)
-      (constant_test_acts sets true (plain_op (Op.TestImm (Rm.Mem place) (Imm.I64 value))) Width.W64 place (λ _. refl) (imm_val (Imm.I64 value)))
+pub wide_constant_tests_do : (sets : Bool) (a : Rm) (value : Imm)
+    → Sound sets (plain_op (Op.TestImm a value)) (wide_constant_test_words a value)
+wide_constant_tests_do sets (Rm.Reg a) value = constant_tests_do sets (Rm.Reg a) value
+wide_constant_tests_do sets (Rm.Mem place) (Imm.I64 value) =
+    fetched_is_sound sets _ _ _ _ place (long_test_judges place value)
+      (constant_test_acts sets true (plain_op (Op.TestImm (Rm.Mem place) (Imm.I64 value))) (λ _. refl) (imm_val (Imm.I64 value)))
       (constant_test_fits true (imm_val (Imm.I64 value)))
-all_constant_tests_do sets (Rm.Mem place) (Imm.I32 value) =
-    fetched_is_sound sets _ _ place _ _ (low_test_judges place value)
-      (constant_test_acts sets false (plain_op (Op.TestImm (Rm.Mem place) (Imm.I32 value))) Width.W32 place (λ _. refl) (imm_val (Imm.I32 value)))
+wide_constant_tests_do sets (Rm.Mem place) (Imm.I32 value) =
+    fetched_is_sound sets _ _ _ _ place (low_test_judges place value)
+      (constant_test_acts sets false (plain_op (Op.TestImm (Rm.Mem place) (Imm.I32 value))) (λ _. refl) (imm_val (Imm.I32 value)))
       (constant_test_fits false (imm_val (Imm.I32 value)))
-all_constant_tests_do _ (Rm.Mem _) (Imm.I8 _) = refused
-all_constant_tests_do _ (Rm.Mem _) (Imm.I16 _) = refused
+wide_constant_tests_do _ (Rm.Mem _) (Imm.I8 _) = refused
+wide_constant_tests_do _ (Rm.Mem _) (Imm.I16 _) = refused

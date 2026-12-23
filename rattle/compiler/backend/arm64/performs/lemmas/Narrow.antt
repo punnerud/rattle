@@ -1,0 +1,356 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the words of `Narrow` do, whatever is in the registers.
+
+from Arm64.Decode use Instr, decode, decode_more, richer
+from Arm64.Execute use access_of, execute, is_predictable, wrap
+use Arm64.Richer as Richer
+from Arm64.RicherRuns use flags_of
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers
+from Rattle.arm64_performs.specs.Forms.Narrow use above, judge_word, narrow_compare, narrow_test, raise_word
+from Rattle.arm64_performs.specs.Forms.Operations use zero_test
+from Rattle.arm64_performs.specs.Lemmas.Operations use IsRight, result, with_nzcv
+from Rattle.arm64_performs.specs.Lemmas.Sites use goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, aside, put
+from Rattle.arm64_performs.specs.Lemmas.Steps use does_quiet, does_zero_test
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.Steps use Goes, HasWords, on, then
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use AluOp
+from Rattle.x64_theory.specs.Lemmas.Alu use flags_number, logical
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Proofs.Tests use eq_of_eqb
+from RattleLemmas.Widths use Width, w16, w8
+from RattleLists.Cases use by_test
+from native.Bits use bit_and-mod-two-pow, bit_and_self
+from native.Bool use eqb, ltb
+from native.List use length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub low_width : (byte : Bool) → Width
+low_width byte = cond byte w8 w16
+
+-- The operand is these bits of a register.
+abbrev pub low : (byte : Bool) → ℕ → ℕ
+low byte a = a % 2 ^ cond byte 8 16
+
+abbrev pub raised : (byte : Bool) → ℕ → ℕ
+raised byte a = a % 2 ^ 32 * 2 ^ above byte % 2 ^ 32
+
+abbrev shifted_sum : (subtracts sets byte : Bool) (d n m : ℕ) → Instr
+shifted_sum subtracts sets byte d n m = richer (Richer.sum false subtracts sets Richer.lsl (above byte) d n m)
+
+abbrev sum_opcode : (judges : Bool) → ℕ
+sum_opcode judges = cond judges 0x6B000000 0x0B000000
+
+-- ## Decoding
+
+mod _ (d n m : ℕ) (small : (d < 32) × (n < 32) × (m < 32)) where
+  abbrev sum_word : (judges byte : Bool) → ℕ
+  sum_word judges byte = three_registers (sum_opcode judges) d n m + above byte * 2 ^ 10
+
+  mod _ where
+    unfolding decode
+
+    passes : (judges byte : Bool) → decode (sum_word judges byte) ≡ decode_more (sum_word judges byte)
+    passes true true = grind_qf only small
+    passes true false = grind_qf only small
+    passes false true = grind_qf only small
+    passes false false = grind_qf only small
+
+  mod _ where
+    unfolding Richer.decode_richer
+
+    by_fields : (w k : ℕ) (judges : Bool)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b01011) × (w / 2 ^ 22 % 2 ^ 2 ≡ 0) × (w / 2 ^ 21 % 2 ^ 1 ≡ 0)
+        → (w / 2 ^ 31 % 2 ^ 1 ≡ 0) × (w / 2 ^ 30 % 2 ^ 1 ≡ cond judges 1 0) × (w / 2 ^ 29 % 2 ^ 1 ≡ cond judges 1 0)
+        → (w / 2 ^ 10 % 2 ^ 6 ≡ k) × (ltb k 32 ≡ true)
+        → (w / 2 ^ 0 % 2 ^ 5 ≡ d) × (w / 2 ^ 5 % 2 ^ 5 ≡ n) × (w / 2 ^ 16 % 2 ^ 5 ≡ m)
+        → Richer.decode_richer w ≡ some (Richer.sum false judges judges Richer.lsl k d n m)
+    by_fields w k true kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, by.0, by.1, registers.0, registers.1, registers.2) refl
+    by_fields w k false kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, by.0, by.1, registers.0, registers.1, registers.2) refl
+
+    by_word : (k : ℕ) (judges : Bool) → k < 32 → ltb k 32 ≡ true
+        → Richer.decode_richer (three_registers (sum_opcode judges) d n m + k * 2 ^ 10)
+          ≡ some (Richer.sum false judges judges Richer.lsl k d n m)
+    by_word k true few is =
+        by_fields (three_registers 0x6B000000 d n m + k * 2 ^ 10) k true (omega only (small, few), omega only (small, few), omega only (small, few))
+          (omega only (small, few), omega only (small, few), omega only (small, few)) (omega only (small, few), is)
+          (omega only (small, few), omega only (small, few), omega only (small, few))
+    by_word k false few is =
+        by_fields (three_registers 0x0B000000 d n m + k * 2 ^ 10) k false (omega only (small, few), omega only (small, few), omega only (small, few))
+          (omega only (small, few), omega only (small, few), omega only (small, few)) (omega only (small, few), is)
+          (omega only (small, few), omega only (small, few), omega only (small, few))
+
+    is_richer : (judges byte : Bool)
+        → Richer.decode_richer (sum_word judges byte) ≡ some (Richer.sum false judges judges Richer.lsl (above byte) d n m)
+    is_richer true true = by_word 24 true omega refl
+    is_richer true false = by_word 16 true omega refl
+    is_richer false true = by_word 24 false omega refl
+    is_richer false false = by_word 16 false omega refl
+
+  mod _ where
+    unfolding decode_more
+
+    follows : (judges byte : Bool) → decode_more (sum_word judges byte) ≡ some (shifted_sum judges judges byte d n m)
+    follows true true = grind_qf only (small, is_richer true true)
+    follows true false = grind_qf only (small, is_richer true false)
+    follows false true = grind_qf only (small, is_richer false true)
+    follows false false = grind_qf only (small, is_richer false false)
+
+  is_shifted_sum : (judges byte : Bool) → decode (sum_word judges byte) ≡ some (shifted_sum judges judges byte d n m)
+  is_shifted_sum judges byte = passes judges byte ∙ follows judges byte
+
+-- ## What they leave
+
+raise_runs : (byte : Bool) (d a : ℕ) (cpu : Cpu Registers)
+    → cpu_of (execute (shifted_sum false false byte d 31 a) (machine_of cpu)) ≡ record {
+      registers = record cpu.registers {
+        x = put d ((0 + raised byte (reg cpu.registers a) + 0) % 2 ^ 32) cpu.registers.x;
+        pc = wrap (cpu.registers.pc + 4);
+      };
+      bytes = cpu.bytes;
+    }
+raise_runs true _ _ _ = refl
+raise_runs false _ _ _ = refl
+
+abbrev judged : (a b : ℕ) → Registers → Registers
+judged a b s = flags_of 32 a (2 ^ 32 - 1 - b) 1 s
+
+judge_runs : (byte : Bool) (n m : ℕ) (cpu : Cpu Registers)
+    → cpu_of (execute (shifted_sum true true byte 31 n m) (machine_of cpu)) ≡ record {
+      registers =
+          record (with_nzcv (judged (reg cpu.registers n % 2 ^ 32) (raised byte (reg cpu.registers m)) cpu.registers) cpu.registers) {
+            x = put 31 ((reg cpu.registers n % 2 ^ 32 + (2 ^ 32 - 1 - raised byte (reg cpu.registers m)) + 1) % 2 ^ 32) cpu.registers.x;
+            pc = wrap (cpu.registers.pc + 4);
+          };
+      bytes = cpu.bytes;
+    }
+judge_runs true _ _ _ = refl
+judge_runs false _ _ _ = refl
+
+raised_is : (byte : Bool) (a : ℕ) → raised byte a ≡ low byte a * 2 ^ above byte
+raised_is true a = omega
+raised_is false a = omega
+
+-- ## Their flags
+
+mod _ (s : Registers) (a b : ℕ) where
+  judges_8 : (f : Flag) → (a < 2 ^ 8) × (b < 2 ^ 8) → after_integers f ≡ Origin.set
+      → IsRight (judged (a * 2 ^ 24) (b * 2 ^ 24) s) (flags_number AluOp.Cmp 0 w8 a b) f
+  judges_8 Flag.pf fits never = absurd (cc only never)
+  judges_8 Flag.af fits _ = tt
+  judges_8 Flag.cf fits _ = grind_qf only fits
+  judges_8 Flag.zf fits _ = grind_qf only fits
+  judges_8 Flag.sf fits _ = grind_qf only fits
+  judges_8 Flag.of fits _ = grind_qf only fits
+
+  judges_16 : (f : Flag) → (a < 2 ^ 16) × (b < 2 ^ 16) → after_integers f ≡ Origin.set
+      → IsRight (judged (a * 2 ^ 16) (b * 2 ^ 16) s) (flags_number AluOp.Cmp 0 w16 a b) f
+  judges_16 Flag.pf fits never = absurd (cc only never)
+  judges_16 Flag.af fits _ = tt
+  judges_16 Flag.cf fits _ = grind_qf only fits
+  judges_16 Flag.zf fits _ = grind_qf only fits
+  judges_16 Flag.sf fits _ = grind_qf only fits
+  judges_16 Flag.of fits _ = grind_qf only fits
+
+mod _ (s : Registers) (a : ℕ) where
+  zero_8 : (f : Flag) → a < 2 ^ 8 → after_integers f ≡ Origin.set
+      → IsRight (judged (a * 2 ^ 24) 0 s) (logical w8 a) f
+  zero_8 Flag.pf fits never = absurd (cc only never)
+  zero_8 Flag.af fits _ = tt
+  zero_8 Flag.cf fits _ = grind_qf only fits
+  zero_8 Flag.zf fits _ = grind_qf only fits
+  zero_8 Flag.sf fits _ = grind_qf only fits
+  zero_8 Flag.of fits _ = grind_qf only fits
+
+  zero_16 : (f : Flag) → a < 2 ^ 16 → after_integers f ≡ Origin.set
+      → IsRight (judged (a * 2 ^ 16) 0 s) (logical w16 a) f
+  zero_16 Flag.pf fits never = absurd (cc only never)
+  zero_16 Flag.af fits _ = tt
+  zero_16 Flag.cf fits _ = grind_qf only fits
+  zero_16 Flag.zf fits _ = grind_qf only fits
+  zero_16 Flag.sf fits _ = grind_qf only fits
+  zero_16 Flag.of fits _ = grind_qf only fits
+
+judges_right : (byte : Bool) (s : Registers) (a b : ℕ) (f : Flag)
+    → after_integers f ≡ Origin.set
+    → IsRight (judged (raised byte a) (raised byte b) s) (flags_number AluOp.Cmp 0 (low_width byte) (low byte a) (low byte b)) f
+judges_right true s a b f is =
+    rw (raised_is true a, raised_is true b) (judges_8 s (low true a) (low true b) f (omega, omega) is)
+judges_right false s a b f is =
+    rw (raised_is false a, raised_is false b) (judges_16 s (low false a) (low false b) f (omega, omega) is)
+
+zero_right : (byte : Bool) (s : Registers) (a : ℕ) (f : Flag)
+    → after_integers f ≡ Origin.set
+    → IsRight (judged (raised byte a) 0 s) (logical (low_width byte) (low byte a)) f
+zero_right true s a f is = rw (raised_is true a) (zero_8 s (low true a) f omega is)
+zero_right false s a f is = rw (raised_is false a) (zero_16 s (low false a) f omega is)
+
+-- The low bits of an `AND` are the `AND` of the low bits.
+and_low : (byte : Bool) (a b : ℕ) → low byte (bit_and (a % 2 ^ 32) (b % 2 ^ 32)) ≡ bit_and (low byte a) (low byte b)
+and_low true a b = bit_and-mod-two-pow 8 (a % 2 ^ 32) (b % 2 ^ 32) ∙ ap₂ bit_and omega omega
+and_low false a b = bit_and-mod-two-pow 16 (a % 2 ^ 32) (b % 2 ^ 32) ∙ ap₂ bit_and omega omega
+
+-- ## The steps
+
+-- Only the flags have changed, which are those of `op` on the low bits.
+pub record LowCompared (byte : Bool) (op : AluOp) (core : Core) (a b next : ℕ) (later : Cpu Registers) : Type 0 where
+  pub is_at : later.registers.pc ≡ next
+  pub stands_for : Stands core later.registers.x later.registers.q later.bytes
+  pub flags : (f : Flag) → after_integers f ≡ Origin.set
+      → IsRight later.registers (flags_number op 0 (low_width byte) (low byte a) (low byte b)) f
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    (now : Cpu Registers) (pc next : ℕ) (is_at : now.registers.pc ≡ pc) (is_aligned : pc % 4 ≡ 0) (is_low : next < 2 ^ 47)
+    (stands_for : Stands core now.registers.x now.registers.q now.bytes) (byte : Bool) where
+  abbrev Now : Type 0
+  Now = Goes image (plain readable writable) Then now
+
+  -- `d` gets the operand of `a` at its top.
+  raises : (d a : ℕ) → (15 < d) × (d < 31) × (a < 32)
+      → HasWord image pc (raise_word byte d a)
+      → ((later : Cpu Registers)
+          → later.registers.pc ≡ wrap (now.registers.pc + 4)
+          → Stands core later.registers.x later.registers.q later.bytes
+          → reg later.registers d ≡ raised byte (reg now.registers a)
+          → ((n : ℕ) → eqb n d ≡ false → reg later.registers n ≡ reg now.registers n)
+          → Goes image (plain readable writable) Then later)
+      → Now
+  raises d a small word rest =
+      goes (shifted_sum false false byte d 31 a) word (is_shifted_sum d 31 a (omega only small) false byte)
+        (is_plain byte).0 (is_plain byte).1 is_at is_aligned
+        (rw (raise_runs byte d a now) (on (rest _ refl (aside d _ (omega only small) stands_for)
+          (has_it small.1) λ n apart. rw apart refl)))
+    where
+      is_plain : (byte : Bool)
+          → (is_predictable (shifted_sum false false byte d 31 a) ≡ true)
+            × (access_of (shifted_sum false false byte d 31 a) now.registers ≡ none)
+      is_plain true = (refl, refl)
+      is_plain false = (refl, refl)
+
+      has_it : d < 31
+          → reg (record now.registers {
+            x = put d ((0 + raised byte (reg now.registers a) + 0) % 2 ^ 32) now.registers.x;
+            pc = wrap (now.registers.pc + 4);
+          }) d ≡ raised byte (reg now.registers a)
+      has_it few =
+          let no_zero : eqb d 31 ≡ false = grind_qf only few in
+          let same : eqb d d ≡ true = grind_qf only [] in
+          rw (no_zero, same) omega
+
+  pub low_compares : (free a m x y : ℕ) → (15 < free) × (free < 31) × (a < 32) × (m < 32) → eqb m free ≡ false
+      → reg now.registers a ≡ x
+      → reg now.registers m ≡ y
+      → HasWords image pc (narrow_compare byte free a m)
+      → next ≡ pc + 8
+      → ((later : Cpu Registers) → LowCompared byte AluOp.Cmp core x y next later → Then later)
+      → Now
+  low_compares free a m x y small apart left right (then first (then second _)) ends_at rest =
+      raises free a (small.0, small.1, small.2) first λ later later_at stands has others.
+        goes (shifted_sum true true byte 31 free m) second (is_shifted_sum 31 free m (omega only small) true byte)
+          (is_plain byte).0 ((is_plain byte).1 later.registers) (omega only (later_at, is_at, ends_at, is_low))
+          (omega only is_aligned)
+          (rw (judge_runs byte free m later) (arrives (rest _ (record {
+            is_at = omega only (later_at, is_at, ends_at, is_low);
+            stands_for = aside 31 _ omega stands;
+            flags = λ f is.
+                let low_half : reg later.registers free % 2 ^ 32 ≡ raised byte x = rw (has, left) omega in
+                rw (low_half, others m apart, right) (judges_right byte later.registers x y f is);
+          }))))
+    where
+      is_plain : (byte : Bool)
+          → (is_predictable (shifted_sum true true byte 31 free m) ≡ true)
+            × ((s : Registers) → access_of (shifted_sum true true byte 31 free m) s ≡ none)
+      is_plain true = (refl, λ _. refl)
+      is_plain false = (refl, λ _. refl)
+
+-- The last two words of a test, with the result in `a`.
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    (now : Cpu Registers) (pc next : ℕ) (is_at : now.registers.pc ≡ pc) (is_aligned : pc % 4 ≡ 0) (is_low : next < 2 ^ 47)
+    (stands_for : Stands core now.registers.x now.registers.q now.bytes) (byte : Bool) where
+  judges_result : (a x : ℕ) → a < 31
+      → reg now.registers a ≡ x
+      → HasWords image pc [ raise_word byte 17 a, zero_test false 17 ]
+      → next ≡ pc + 8
+      → ((later : Cpu Registers)
+          → later.registers.pc ≡ next
+          → Stands core later.registers.x later.registers.q later.bytes
+          → ((f : Flag) → after_integers f ≡ Origin.set → IsRight later.registers (logical (low_width byte) (low byte x)) f)
+          → Then later)
+      → Goes image (plain readable writable) Then now
+  judges_result a x small left (then first (then second _)) ends_at rest =
+      raises now pc next is_at is_aligned is_low stands_for byte 17 a (omega, omega, omega only small) first
+        λ later later_at stands has _.
+          does_zero_test later (pc + 4) (omega only (later_at, is_at, ends_at, is_low)) (omega only is_aligned) false 17 omega second
+            (arrives (rest _ (omega only (later_at, is_at, ends_at, is_low)) (aside 31 _ omega stands) λ f is.
+              let low_half : reg later.registers 17 % 2 ^ 32 ≡ raised byte x = rw (has, left) omega in
+              rw low_half (zero_right byte later.registers x f is)))
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    (now : Cpu Registers) (pc next : ℕ) (is_at : now.registers.pc ≡ pc) (is_aligned : pc % 4 ≡ 0) (is_low : next < 2 ^ 47)
+    (stands_for : Stands core now.registers.x now.registers.q now.bytes) (byte : Bool) where
+  pub low_tests : (a m x y : ℕ) → (a < 31) × (m < 31)
+      → reg now.registers a ≡ x
+      → reg now.registers m ≡ y
+      → HasWords image pc (narrow_test byte a m)
+      → next ≡ pc + 4 * length (narrow_test byte a m)
+      → ((later : Cpu Registers) → LowCompared byte AluOp.And core x y next later → Then later)
+      → Goes image (plain readable writable) Then now
+  low_tests a m x y small left right words ends_at rest = by_test (eqb a m)
+    (λ is.
+      let own : narrow_test byte a m ≡ [ raise_word byte 17 a, zero_test false 17 ] = rw is refl in
+      let same : x ≡ y = sym left ∙ ap (reg now.registers) (eq_of_eqb a m is) ∙ right in
+      judges_result now pc next is_at is_aligned is_low stands_for byte a x small.0 left (rw (← own) words) (ends_at ∙ ap (λ code. pc + 4 * length code) own)
+        λ later later_at stands flags. rest later (record {
+          is_at = later_at;
+          stands_for = stands;
+          flags = λ f is. rw (← same, bit_and_self (low byte x)) (flags f is);
+        }))
+    λ differs.
+      let own : narrow_test byte a m ≡ [ three_registers 0x0A000000 17 a m, raise_word byte 17 17, zero_test false 17 ] =
+        rw differs refl in
+      another (rw (← own) words) (ends_at ∙ ap (λ code. pc + 4 * length code) own)
+    where
+      finishes : (later : Cpu Registers)
+          → later.registers.pc ≡ pc + 4
+          → Stands core later.registers.x later.registers.q later.bytes
+          → reg later.registers 17 ≡ result false AluOp.And (reg now.registers a) (reg now.registers m) % 2 ^ 64
+          → HasWords image (pc + 4) [ raise_word byte 17 17, zero_test false 17 ]
+          → next ≡ pc + 12
+          → Goes image (plain readable writable) Then later
+      finishes later later_at stands has words ends_at =
+          judges_result later (pc + 4) next later_at (omega only is_aligned) is_low stands byte 17 _ omega has words
+            (omega only ends_at) λ last last_at stands flags. rest last (record {
+              is_at = last_at;
+              stands_for = stands;
+              flags = λ f is. rw (← (same_low byte)) (flags f is);
+            })
+        where
+          same_low : (byte : Bool)
+              → low byte (result false AluOp.And (reg now.registers a) (reg now.registers m) % 2 ^ 64) ≡ bit_and (low byte x) (low byte y)
+          same_low byte = rw (left, right) (again byte ∙ ap (λ b. low byte (bit_and (x % 2 ^ 32) b)) unshifted ∙ and_low byte x y)
+            where
+              unshifted : y % 2 ^ 32 * 2 ^ 0 % 2 ^ 32 ≡ y % 2 ^ 32
+              unshifted = omega
+
+              again : (byte : Bool) {n : ℕ} → low byte (n % 2 ^ 64) ≡ low byte n
+              again true = omega
+              again false = omega
+
+      another : HasWords image pc [ three_registers 0x0A000000 17 a m, raise_word byte 17 17, zero_test false 17 ]
+          → next ≡ pc + 12
+          → Goes image (plain readable writable) Then now
+      another (then first others) ends_at =
+          does_quiet now pc is_at is_aligned false AluOp.And 17 a m tt (omega only small) first (on (
+            finishes _ (omega only (is_at, ends_at, is_low)) (aside 17 _ omega stands_for) refl others ends_at))
