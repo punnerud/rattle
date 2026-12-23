@@ -151,14 +151,34 @@ fn put_back(w: &mut Words)
 }
 
 /// `routines::unmap_pages`, by libSystem's `munmap` itself. That takes every page of 16 KiB that a range touches, and
-/// Rattle's pages are 4 KiB. So this asks only for the pages that lie whole in the range, if there are any. As on
-/// Linux, the range ends at the next 4 KiB: the heap's segments are 16 bytes short of 2 MiB.
+/// Rattle's pages are 4 KiB. So this asks only for the pages that lie whole in the range. As on Linux, the range
+/// ends at the next 4 KiB: the heap's segments are 16 bytes short of 2 MiB.
+///
+/// If no page lies whole in it, it asks for 0 bytes, which fails and changes nothing. So does an address or a
+/// size from 2^62, where the sums below could wrap: no memory of a program is there. Only a size of 0 asks for
+/// nothing.
+///
+/// The barriers are for other threads. What this thread did before the call comes before the call, and that comes
+/// before what the thread does later. A call isn't itself a barrier, least of all one that fails at once.
 pub fn unmap_pages() -> Words
     ensures { IsWhole result }
 {
     let mut w = Words::new();
     let done = w.label();
+    let is_low = w.label();
+    let nothing = w.label();
+    let asks = w.label();
     keep(&mut w);
+    w.jump(Jump::Cbz(6), done);
+    w.put(runtime_words::movz(8, 0x4000, 48));
+    w.put(runtime_words::udiv(0, 7, 8));
+    w.put(runtime_words::udiv(1, 6, 8));
+    w.put(runtime_words::add_reg(0, 0, 1));
+    w.jump(Jump::Cbz(0), is_low);
+    w.put(runtime_words::movz(0, 0, 0));
+    w.jump(Jump::B, nothing);
+
+    w.bind(is_low);
     w.put(runtime_words::movz(8, PAGE_BYTES, 0));
     w.put(runtime_words::add_reg(0, 7, 8));
     w.put(runtime_words::sub_imm(0, 0, 1));
@@ -171,9 +191,14 @@ pub fn unmap_pages() -> Words
     w.put(runtime_words::mul(1, 1, 8));
 
     w.put(runtime_words::cmp_reg(1, 0));
-    w.jump(Jump::BCond(LOWER_OR_SAME), done);
+    w.jump(Jump::BCond(HIGHER), asks);
+    w.bind(nothing);
+    w.put(runtime_words::mov_reg(1, 0));
+    w.bind(asks);
     w.put(runtime_words::sub_reg(1, 1, 0));
+    w.put(runtime_words::dmb_ish());
     w.call(Target::Foreign("munmap"));
+    w.put(runtime_words::dmb_ish());
     w.bind(done);
     put_back(&mut w);
     w.finish();
@@ -237,7 +262,7 @@ pub fn wake() -> Words
 /// macOS's page.
 const PAGE_BYTES: u32 = 16384;
 
-const LOWER_OR_SAME: u32 = 9;
+const HIGHER: u32 = 8;
 
 /// `UL_COMPARE_AND_WAIT`: four bytes of this process.
 const WAIT_OR_WAKE: u32 = 1;

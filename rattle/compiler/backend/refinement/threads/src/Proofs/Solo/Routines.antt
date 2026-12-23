@@ -3,7 +3,7 @@
 
 -- A call of one of the linker's routines, as part of a plan.
 
-from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleBehavior.Budget use asks
 from RattleDenotation.Denotation use goes_on
 from RattleDenotation.Intrinsics use null
@@ -17,28 +17,30 @@ from RattleFunction.Processor use Cpu, Processor, Routine
 from RattleFunction.Proofs.Blocks use by_equality
 from RattleFunction.Simulation use IsCall, IsReturn, State, Synchronizes, after_step, synchronizes
 from RattleIntegers.Integer use negsuc, pos
-from RattleLanguage.Bytes use end_of, range
+from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.MemoryOp use MemoryOp
 from RattleLanguage.Value use
     BlockId, Pointer, Provenance, Value, bool, no_provenance, ptr, to_block, unit
+from RattleFunction.Proofs.Blocks use by_test
 from RattleMachine.Thread use Caller, Computation, Thread
 from RattleMemory.Memory use Memory, ThreadId, pointer_into
-from RattleThreads.Build use ArePages, Build, Region, kept_at, region_in, setting_of
+from RattleThreads.Build use
+    ArePages, Build, Region, kept_at, locals_in, region_in, setting_of
 from RattleThreads.Kernel use
-    Service, discards, maps, remaps, starts_thread, unmaps, waits, wakes, yields
+    Service, discards, maps, remaps, starts_thread, unmaps, waits, wakes, whole_pages, yields
 from RattleThreads.Proofs.Protocol use
-    GoesOnAlone, IsClean, MirMove, Reserve, Sequel, Spare, cleared, discarded, for_discard, for_map,
+    GoesOnAlone, IsClean, MirMove, Reserve, Sequel, Shows, Spare, discarded, filled, for_discard, for_map,
     for_remap, for_reserve, for_spawn, for_unmap, for_wait, for_wake, for_yield, fresh, left_over,
     may_advise, misunmaps, no_spare, remaps_nothing, reserved, unmaps_nothing, used
 from RattleThreads.Proofs.Sharing.Space use in_whole_pages
 from RattleThreads.Proofs.Solo.Plans use
     Given, Plan, Tail, after_code, after_mir, at_last, is_undefined, known_in, newborn, recounted
 from RattleThreads.Proofs.Solo.Ranks use if_found, if_reserved
-from RattleThreads.Proofs.Solo.Slots use by_clearing, by_taking
+from RattleThreads.Proofs.Solo.Slots use by_filling, by_taking
 from RattleThreads.Proofs.Solo.Stretches use free_is_private
 from RattleThreads.Stubs use
-    Clears, Condition, Does, JustReturns, Knowledge, MakesRoom, MapsRegion, Reuses, RunsWithin,
-    StartsThread, Takes, encoding_in
+    Clears, Condition, Does, HandsOver, IfHanded, JustReturns, Knowledge, MakesRoom, MapsRegion,
+    Reuses, RunsWithin, StartsThread, Stores, Takes, encoding_in, handed_from
 from std.Bool use Bool, false, true
 from std.List use List
 from std.Logic use inl, inr
@@ -62,6 +64,19 @@ mod _ {Tables : Type 0} {cache : Cache Tables} where
   still_public _ _ _ _ no_provenance holds = holds
   still_public _ _ _ blocks (to_block block) holds = blocks block holds
   still_public _ _ later _ it holds = still_described it later holds
+
+-- The stack lies in the region's pages, and the thread locals after it.
+stack_is_within : {processor : Processor} (build : Build processor) (pages : Range) (address : ℕ)
+    → in_range (region_in build pages).stack address ≡ true
+    → in_range pages address ≡ true
+stack_is_within _ _ _ inside = grind_qf only inside
+
+locals_are_apart : {processor : Processor} (build : Build processor) (pages : Range)
+    (address from : ℕ)
+    → from + 8 ≤ end_of (region_in build pages).stack
+    → in_range (locals_in build (region_in build pages)) address ≡ true
+    → in_range (range from 8) address ≡ false
+locals_are_apart _ _ _ _ is_low among = grind_qf only (is_low, among)
 
 mod _ {processor : Processor} {build : Build processor} (given : Given build) (id : ThreadId)
     (region : Region) (routine : Routine) (arguments : List Value) (start : State processor)
@@ -222,9 +237,9 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
         by_equality (pointer.address % 4096) 0
           (λ aligned. elim (does aligned) [
             | inl asks ↦
-                until_request (unmaps part) _ start.cpu m n at_the_call asks
+                until_request (unmaps (build.host.freed part)) _ start.cpu m n at_the_call asks
                   λ cpu k _ inside well_formed requests results.
-                    at_last (some (unmaps part)) requests λ _.
+                    at_last (some (unmaps (build.host.freed part))) requests λ _.
                       for_unmap pointer (suc last) next callers is_at inside.agree λ result.
                         giving cpu m k inside well_formed result unit _ (λ _. tt) (results result)
                           (goes_on tt)
@@ -335,15 +350,39 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
           making_room thread (bool false) (suc m) (λ _. tt)
             (subst (λ it. CallerGoesOn it (bool false)) (sym is_next) (it.2 false))
 
+      -- What the new thread will find.
+      abbrev HasWords : (count : ℕ) (words : ℕ → ℕ) → Reserve → Type 0
+      HasWords count words spare =
+          (address : ℕ)
+          → in_range
+              (range (handed_from build count (region_in build spare.pages)) (8 * count))
+              address
+            ≡ true
+          → in_range (whole_pages spare.pages) address ≡ true
+            × (spare.is_dirty address ≡ false)
+            × (spare.value address ≡ words address)
+
+      find_words : (count : ℕ) (words : ℕ → ℕ) (spare : Reserve) (bytes : ℕ → ℕ) {Then : Type 0}
+          → HasWords count words spare
+          → Shows spare bytes
+          → IfHanded build count words (region_in build spare.pages) bytes Then
+          → Then
+      find_words zero _ _ _ _ _ then_ = then_
+      find_words (suc _) _ _ _ has shows then_ =
+          then_ λ address inside.
+            let it = has address inside in shows address it.0 it.1 ∙ it.2
+
       with_region : (spare : Reserve)
           → ArePages build spare.pages
           → IsClean build spare
           → (first : Cpu processor.Registers) (j : ℕ) → InStub start.memory first.bytes start.tables
+          → (count : ℕ) (words : ℕ → ℕ)
+          → HasWords count words spare
           → StartsThread build region
               (known_in build start)
-              routine arguments start.cpu invocation spare.pages first
+              routine arguments start.cpu count words invocation spare.pages first
           → Spawning true (reserved spare) first j
-      with_region spare is_region is_clean first j before asks =
+      with_region spare is_region is_clean first j before count words has_words asks =
           until_request starts_thread _ first m j before asks
             λ cpu k _ inside well_formed requests results.
               at_last (some starts_thread) requests λ _.
@@ -359,12 +398,83 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
                       (results.0 number) (it.2 true))
                   (elim [
                     | zero ↦ λ _ not_main. absurd (not_main refl)
-                    | suc number ↦ λ child _ is_forked is_newborn tables blocks.
+                    | suc number ↦ λ child _ is_forked is_newborn shows tables blocks.
                         newborn invocation child (given.holds_region spare.pages is_region)
                           is_newborn
-                          (results.2 number (known_in build child) child.cpu is_forked
-                            (still_public start.memory child.memory tables blocks))
+                          (find_words count words spare child.cpu.bytes has_words shows
+                            (results.2 number (known_in build child) child.cpu is_forked
+                              (still_public start.memory child.memory tables blocks)))
                   ])
+
+      -- The words below `from` are there.
+      storing : (n : ℕ) (words : ℕ → ℕ) (count from : ℕ) (spare : Reserve)
+          → let own = region_in build spare.pages in
+            ArePages build spare.pages
+            → IsClean build spare
+            → 8 * n ≤ own.stack.size
+            → handed_from build n own ≤ from × (from + 8 * count ≡ end_of own.stack)
+            → ((address : ℕ)
+                → handed_from build n own ≤ address
+                → address < from
+                → (spare.is_dirty address ≡ false) × (spare.value address ≡ words address))
+            → (first : Cpu processor.Registers) (j : ℕ)
+            → InStub start.memory first.bytes start.tables
+            → Stores build scratch words count from
+                (StartsThread build region
+                  (known_in build start)
+                  routine arguments start.cpu n words invocation spare.pages)
+                first
+            → Spawning true (reserved spare) first j
+      storing n words zero from spare is_region is_clean fits bounds has first j before asks =
+          with_region spare is_region is_clean first j before n words
+            (λ address inside.
+              let known = has address (grind_qf only inside) (grind_qf only (inside, bounds, fits)) in
+              (in_whole_pages spare.pages address
+                  (stack_is_within build spare.pages address (grind_qf only (inside, bounds, fits))),
+                known.0, known.1))
+            asks
+      storing n words (suc count) from spare is_region is_clean fits bounds has first j before gets =
+          in_stub_gets (asking_at first m j) _ before gets λ cpu k still stores.
+            let plan : Spawning true (reserved spare) cpu k =
+              by_filling (asking_at cpu m k) spare words (range from 8)
+                (Stores build scratch words count (from + 8) (
+                  StartsThread build region (known_in build start) routine arguments start.cpu n
+                    words invocation spare.pages))
+                (λ address inside.
+                  in_whole_pages spare.pages address
+                    (stack_is_within build spare.pages address (grind_qf only (inside, bounds, fits))))
+                stores
+                λ registers.
+                  storing n words count (from + 8) (filled words (range from 8) spare) is_region
+                    (λ address among.
+                      let apart : in_range (range from 8) address ≡ false =
+                        locals_are_apart build spare.pages address from (omega bounds) among in
+                      let clean = is_clean address among in
+                      (grind_qf only (apart, clean.0), grind_qf only (apart, clean.1)))
+                    fits (omega bounds)
+                    (λ address low high.
+                      by_test (in_range (range from 8) address)
+                        (λ is_in. (grind_qf only is_in, grind_qf only is_in))
+                        λ apart.
+                          let old = has address low (grind_qf only (apart, high)) in
+                          (grind_qf only (apart, old.0), grind_qf only (apart, old.1)))
+                    (record cpu { registers = registers }) (suc k) still in
+            (plan, plan)
+
+      handing : (count : ℕ) (spare : Reserve)
+          → ArePages build spare.pages
+          → IsClean build spare
+          → (first : Cpu processor.Registers) (j : ℕ) → InStub start.memory first.bytes start.tables
+          → HandsOver build region
+              (known_in build start)
+              routine arguments start.cpu count invocation spare.pages first
+          → Spawning true (reserved spare) first j
+      handing zero spare is_region is_clean first j before asks =
+          with_region spare is_region is_clean first j before zero (λ _. 0)
+            (λ _ never. absurd (grind_qf only never)) asks
+      handing (suc n) spare is_region is_clean first j before (words, fits, stores) =
+          storing (suc n) words (suc n) _ spare is_region is_clean fits (omega fits)
+            (λ _ low high. absurd (omega (low, high))) first j before stores
 
       mapping : {has_moved : Bool} (first : Cpu processor.Registers) (j : ℕ)
           → InStub start.memory first.bytes start.tables
@@ -390,7 +500,7 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
                     λ address registers is_region is_resumed.
                       onward (address, registers, is_region, is_resumed))
                 λ way.
-                  with_region (fresh (range way.0 size)) way.2 (λ _ _. refl)
+                  handing build.host.handed (fresh (range way.0 size)) way.2 (λ _ _. (refl, refl))
                     (record cpu { registers = way.1 }) k inside
                     (results.1 way.0 way.2 (record cpu { registers = way.1 }) way.3 λ _ _. refl)
 
@@ -402,32 +512,38 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
           → ((address : ℕ)
               → (region_in build spare.pages).locals ≤ address
               → address < from
-              → spare.is_dirty address ≡ false)
+              → (spare.is_dirty address ≡ false) × (spare.value address ≡ 0))
           → (first : Cpu processor.Registers) (j : ℕ) → InStub start.memory first.bytes start.tables
           → Clears build scratch count from
-              (StartsThread build region
+              (HandsOver build region
                 (known_in build start)
-                routine arguments start.cpu invocation spare.pages)
+                routine arguments start.cpu build.host.handed invocation spare.pages)
               first
           → Spawning true (reserved spare) first j
       clearing zero from spare is_region bounds fits clean first j before asks =
-          with_region spare is_region
+          handing build.host.handed spare is_region
             (λ address among.
               clean address (grind_qf only among) (grind_qf only (among, bounds, fits)))
             first j before asks
       clearing (suc count) from spare is_region bounds fits clean first j before gets =
           in_stub_gets (asking_at first m j) _ before gets λ cpu k still stores.
             let plan : Spawning true (reserved spare) cpu k =
-              by_clearing (asking_at cpu m k) spare (range from 8)
+              by_filling (asking_at cpu m k) spare (λ _. 0) (range from 8)
                 (Clears build scratch count (from + 8) (
-                  StartsThread build region (known_in build start) routine arguments start.cpu
-                    invocation spare.pages))
+                  HandsOver build region (known_in build start) routine arguments start.cpu
+                    build.host.handed invocation spare.pages))
                 (λ address inside.
                   in_whole_pages spare.pages address (grind_qf only (inside, bounds)))
                 stores
                 λ registers.
-                  clearing count (from + 8) (cleared (range from 8) spare) is_region (omega bounds)
-                    fits (λ address low high. grind_qf only (high, clean address low))
+                  clearing count (from + 8) (filled (λ _. 0) (range from 8) spare) is_region
+                    (omega bounds) fits
+                    (λ address low high.
+                      by_test (in_range (range from 8) address)
+                        (λ is_in. (grind_qf only is_in, grind_qf only is_in))
+                        λ apart.
+                          let old = clean address low (grind_qf only (apart, high)) in
+                          (grind_qf only (apart, old.0), grind_qf only (apart, old.1)))
                     (record cpu { registers = registers }) (suc k) still in
             (plan, plan)
 

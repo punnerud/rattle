@@ -6,6 +6,8 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<�
 from Prim.Native.String use String
 from Rattle.arm64_darwin.specs.Lemmas.Kept use IsLinkedBut
 from Rattle.arm64_darwin.specs.Lemmas.Start use words_there
+from Rattle.arm64_darwin.specs.Lemmas.Unmapping use freed_is_inside
+from Rattle.arm64_darwin.specs.Freed use freed_on_darwin
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use IsDarwin, break_word
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
@@ -55,8 +57,10 @@ from RattleLinux.Proofs use
     last_calls, rows
 from RattleLinux.SystemCalls use linux_calls, same_name
 from RattleLists.Cases use by_test
-from RattleThreads.Build use Build
+from RattleMemory.Memory use Memory
+from RattleThreads.Build use Build, IsRegion, Region
 from RattleThreads.Kernel use Kernel
+from RattleThreads.Loaded use IsLaidOut, IsLoaded
 from RattleThreads.Machine use Host, code_bytes as code_in
 from RattleThreads.Start use no_pages
 from native.List use get_or, length
@@ -265,11 +269,61 @@ mod _ (source : Behavior.Source) (mapped : Mapped) (space : Space) (is_space : I
     is_loaded_writable = may_be_written mapped;
     stack_limit = mapped.stack_limit;
     stack_room = no_pages;
+    freed = freed_on_darwin;
+    freed_is_inside = freed_is_inside;
+    handed = 0;
   }
 
   mod _ (kernel : Kernel processor) where
     abbrev pub build : Build processor
-    build = build_of mapped space symbol_for kernel source
+    build =
+        let it = build_of mapped space symbol_for kernel source in
+        record it {
+          host = record it.host { freed = freed_on_darwin; freed_is_inside = freed_is_inside };
+        }
+
+    -- `build` differs from the shared one in what unmapping frees, and none of the facts below is about that.
+    abbrev shared : Build processor
+    shared = build_of mapped space symbol_for kernel source
+
+    laid_out_too : IsLaidOut shared → IsLaidOut build
+    laid_out_too it = record {
+      has_locals = it.has_locals;
+      has_align = it.has_align;
+      locals_fit = it.locals_fit;
+      locals_are_apart = it.locals_are_apart;
+      is_in_user_space = it.is_in_user_space;
+      writable_is_loaded = it.writable_is_loaded;
+      image_is_loaded = it.image_is_loaded;
+      cache_is_loaded = it.cache_is_loaded;
+      slots_are_loaded = it.slots_are_loaded;
+    }
+
+    region_too : {region : Region} → IsRegion shared region → IsRegion build region
+    region_too it = record {
+      has_stack = it.has_stack;
+      has_room = it.has_room;
+      has_locals = it.has_locals;
+      has_first_local = it.has_first_local;
+      are_apart = it.are_apart;
+    }
+
+    pub loaded_too :
+        {region : Region} {statics : Memory} {tables : processor.Tables} {ram : ℕ → ℕ}
+        → IsLoaded shared region statics tables ram
+        → IsLoaded build region statics tables ram
+    loaded_too it = record {
+      has_bytes = it.has_bytes;
+      has_image = it.has_image;
+      has_cache = it.has_cache;
+      has_statics = it.has_statics;
+      statics_agree = it.statics_agree;
+      statics_are_loaded = it.statics_are_loaded;
+      is_region = region_too it.is_region;
+      main_has_region = it.main_has_region;
+      slots_are_empty = it.slots_are_empty;
+      main_locals_are_zero = it.main_locals_are_zero;
+    }
 
     -- The least that a thread's region is, which no thread but the first has.
     abbrev pub least : ℕ
@@ -284,7 +338,7 @@ mod _ (source : Behavior.Source) (mapped : Mapped) (space : Space) (is_space : I
         → IsLinkedBut Good build
     is_linked _ covers sizes_fit = record {
       implements = λ region _. compiled.implements space is_space region;
-      is_laid_out = is_laid_out mapped space symbol_for kernel source is_space;
+      is_laid_out = laid_out_too (is_laid_out mapped space symbol_for kernel source is_space);
       region_fits =
           λ asked. region_is_allowed source.config space.stack_size least asked covers sizes_fit;
       is_x86 = compiled.is_for_x86;

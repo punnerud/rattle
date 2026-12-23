@@ -101,7 +101,7 @@ THEOREMS = {
     "arm64_witness": ["its lemmas and proofs"],
     "arm64_theorems": ["arm64_implements", "linked_implements"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "follows_if_kept", "does_kept_wait", "does_kept_wake", "never_writes", "one_word_is_refused", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "panics_is_outside", "a_host", "add_checked_implements"],
+    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "never_writes", "one_word_is_refused", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "panics_is_outside", "a_host", "add_checked_implements"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -371,6 +371,16 @@ class Proof:
         if re.search(r"\n    (unproved|axioms) = ", open(build).read()): raise Surprise(f"{crate} asks for something unproved")
         self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
+        self.typing(crate)
+
+    def typing(self, crate):
+        """What the theorem assumes: that its MIR has the types it says, and that its statics and thread locals start as described.
+        A program's verdict checks that again, but a library gets none. It reads the theorem, and no source or interface."""
+        kept, words = [], iter(self.words(crate))
+        for flag in words:
+            value = next(words)  # each has one
+            if flag not in ("--interface", "--codegen-interface"): kept += [flag, value]
+        self.must(crate, "typing", [*kept, f"{self.out}/{crate}.theorem"], crate + ".typing")
 
 
 def only_contracts():
@@ -404,6 +414,7 @@ def prove(proof, only=None):
     def theorem(crate):
         proof.theorem(crate)
         print(f"{parts.verdict(crate, found)}: {', '.join(THEOREMS[crate])}", flush=True)
+        print(f"typing {parts.verdict(crate, found)}: the types and first values in {crate}", flush=True)
     tasks, done = [], []
     for crate in only or THEOREMS:
         for d in below(crate) + [crate]:
@@ -551,20 +562,68 @@ WRONG_THEOREMS = [
 
 # The routines that call libSystem. Where a routine's words change, so does what is said of them, if the change is about more than the words.
 WRONG_ROUTINES = [
-    ("only a comment", "Sleeping", [("-- ## The words.", "-- ## Words.")], None),
+    ("only a comment about a routine", "Sleeping", [("-- ## The words.", "-- ## Words.")], None),
     ("a routine that loses the limit of the stack", "Library", [("move 26 14, move 27 15 ]", "move 26 14, move 27 14 ]")], "Library"),
     ("a `wake` that wakes one where all are asked for", "Sleeping", [("0xB4000068, 0xD2802020, 0xF2A02000,", "0xB4000068, 0xD2800020, 0xF2A02000,")], "Sleeping"),
     ("a `wait` that sleeps for ever if its timeout is over", "Sleeping", [("move 3 1, 0xB4000103,", "move 3 1, 0xD503201F,")], "Sleeping"),
-    ("an `unmap_pages` that takes the rest of its last page", "Unmapping",
+    ("an `unmap_pages` that takes the rest of its last page", "../specs/Freed",
      [("inner_end address size = (address + size + 4095)", "inner_end address size = (address + size + 16383)")], "Unmapping"),
-    ("an `unmap_pages` that takes the start of its first page", "Unmapping",
+    ("an `unmap_pages` that takes the start of its first page", "../specs/Freed",
      [("inner_start address = (address + 16383) / 16384", "inner_start address = address / 16384")], "Unmapping"),
     ("a C that keeps 16 bytes of the stack", "../specs/Threads", [("      → after.sp ≡ before.sp\n  pub new_stack", "      → after.sp + 16 ≡ before.sp\n  pub new_stack")], "Promise"),
     ("a new thread that may begin without room", "../specs/Threads", [("      → HasRoom may_call child.sp", "      → HasRoom may_call parent.sp")], "Promise"),
     ("a check that takes `MOV SP, X12`", "Scanned", [("leaves_sp word = elim (decode word) [ some i ↦ not (writes_sp i) |", "leaves_sp word = elim (decode word) [ some i ↦ true |")], "Scanned"),
     ("a check of every other word", "Scanned", [("= leaves_sp (word_of a b c d) && all_leave_sp rest", "= all_leave_sp rest")], "Scanned"),
-    ("a promise that an instruction may break", "Promise", [("    → writes_sp i ≡ false\n\nmod _ (may_call", "    → writes_sp i ≡ writes_sp i\n\nmod _ (may_call")], "Promise"),
+    ("a promise that an instruction may break", "Promise", [("    → writes_sp i ≡ false\n\n-- Whatever", "    → writes_sp i ≡ writes_sp i\n\n-- Whatever")], "Promise"),
 ]
+
+
+# What a system frees of a range that a program unmaps, and the words that a caller leaves for a new thread, in the thread
+# model. It is checked by itself, as a library.
+REFINEMENT = "rattle/compiler/backend/refinement"
+WRONG_THREADS = [
+    ("Machine", "only a comment in the thread model", "-- What the system's routine asks", "-- What a system's routine asks", None),
+    ("Machine", "a system that may free the page after the range", "      → in_range (whole_pages part) address ≡ true\n  -- How many words",
+     "      → in_range (range part.start ((part.size + 4095) / 4096 * 4096 + 4096)) address ≡ true\n  -- How many words", "Proofs/Steps/Sound"),
+    ("Machine", "unmapping that changes the byte after the range", "            stable = λ other address.\n                not (in_range (whole_pages part) address) && now.stable other address;\n          })\n      keeps_pages",
+     "            stable = λ other address.\n                not (in_range (whole_pages part) address) && now.stable other address;\n            memory = record now.memory {\n              ram = λ address. cond (eqb address (end_of (whole_pages part))) 0 (now.memory.ram address);\n            };\n          })\n      keeps_pages", "Proofs/Steps/Services"),
+    ("Stubs", "a new thread that finds other words than the caller left", "        → bytes address ≡ words address)\n      → Then",
+     "        → bytes address ≡ suc (words address))\n      → Then", "Proofs/Solo/Routines"),
+    ("Stubs", "words that the caller leaves outside the new stack", "      (words : ℕ → ℕ) × 8 * suc n ≤ region.stack.size\n      × Stores build scratch_of words (suc n) (handed_from build (suc n) region)",
+     "      (words : ℕ → ℕ) × 8 * suc n ≤ region.stack.size\n      × Stores build scratch_of words (suc n) (end_of region.stack)", "Proofs/Solo/Routines"),
+]
+
+
+def check_library(folder):
+    r = subprocess.run([ANTT, "check", "-j", "1", folder], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def wrong_threads():
+    """In a copy of the library, with links to those that it stands on."""
+    tree = OUT + "/wrong-threads"
+    shutil.rmtree(tree, ignore_errors=True)
+    os.makedirs(f"{tree}/{REFINEMENT}")
+    os.symlink(REPO + "/antt", tree + "/antt")
+    for name in ("logic", "antt"): os.symlink(f"{REPO}/rattle/{name}", f"{tree}/rattle/{name}")
+    for name in sorted(os.listdir(f"{REPO}/{REFINEMENT}")):
+        if name != "threads": os.symlink(f"{REPO}/{REFINEMENT}/{name}", f"{tree}/{REFINEMENT}/{name}")
+    shutil.copytree(f"{REPO}/{REFINEMENT}/threads", f"{tree}/{REFINEMENT}/threads")
+    for file, name, old, new, module in WRONG_THREADS:
+        at = f"{tree}/{REFINEMENT}/threads/src/{file}.antt"
+        whole = open(at).read()
+        if whole.count(old) != 1: raise Surprise(f"no such text for: {name}")
+        with open(at, "w") as out: out.write(whole.replace(old, new))
+        code, said = check_library(f"{tree}/{REFINEMENT}/threads")
+        refused = re.findall(r"threads/src/([\w/]+)\.antt: \d+ declaration\(s\) admitted, [1-9]\d* rejected", said)
+        if module is None:
+            if code: raise Surprise(f"the control was refused: {name}:\n{said[-3000:]}")
+            print(f"accepted: control, {name}", flush=True)
+        elif module not in refused or "Proofs/Theorem" not in refused: raise Surprise(f"{name}: refused in {refused}, not in {module} and the theorem")
+        else: print(f"refused in {module} and the theorem: {name}", flush=True)
+        with open(at, "w") as out: out.write(whole)
+    shutil.rmtree(tree)
+    return sum(1 for *_, module in WRONG_THREADS if module)
 
 
 def wrong_theorems(tree, proof):
@@ -586,7 +645,7 @@ def wrong_in(tree, proof, crate, variants):
         elif not code: raise Surprise(f"accepted, but wrong: {name}")
         elif module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
         else: print(f"refused in {module}: {name}", flush=True)
-    shutil.rmtree(keep)
+    shutil.rmtree(keep, ignore_errors=True)  # with no variants there is none
     return sum(1 for *_, module in variants if module)
 
 
@@ -639,6 +698,53 @@ def plain_load(tree, proof):
     os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{LINES}"), at)
     if "line-add-returns" not in said: raise Surprise(f"a plain load of a shared word: refused, but not in `add`:\n{said[:3000]}")
     print("refused in `add`: a plain load of a shared word", flush=True)
+    shutil.rmtree(keep)
+
+
+# A thread local of the source starts as zero. The theorem takes what is said of it here as given.
+FIRST_VALUE = {
+    "BUILD.bazel": "",
+    "src/lib.rt": "#[thread_local] static COUNT: u8;\n",
+    "proofs/Invariants.antt": """from RattleDescriptions.ThreadLocal use ThreadLocalItem
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Ty, u8
+from RattleLanguage.Value use Value
+from RattleOwnership.Builtin use Scalar
+from RattleOwnership.Model use number
+
+abbrev pub COUNT {𝓁} : ThreadLocalItem {𝓁}
+COUNT = record { type = λ _. Scalar (Ty.int u8); model = number 0; value = λ _. Value.int u8 (pos 0) }
+"""}
+
+
+def first_value(tree, proof):
+    """A wrong description of how a thread local starts: `theorem` accepts it, so only `typing` can refuse it."""
+    keep, crate, folder = OUT + "/wrong", "first_value", A + "first_value"
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    wrong = Proof(tree, keep)
+    CRATES[crate] = [folder, "core"]
+    try:
+        for value in (0, 1):
+            for name, text in FIRST_VALUE.items():
+                at = f"{tree}/rattle/{folder}/{name}"
+                os.makedirs(os.path.dirname(at), exist_ok=True)
+                open(at, "w").write(text.replace("pos 0", f"pos {value}"))
+            code, said = wrong.contracts(crate)
+            if code: raise Surprise(f"the thread local that starts as {value} was refused too early:\n{said[:3000]}")
+            try: wrong.theorem(crate)
+            except Surprise as e: said = str(e)
+            else: said = ""
+            if value == 0:
+                if said: raise Surprise(f"the control was refused: {said[:3000]}")
+                print("accepted: control, a thread local's first value", flush=True)
+            elif not said: raise Surprise("accepted, but wrong: a thread local's first value")
+            elif not said.startswith(f"{crate} typing was refused") or not re.search("COUNT.*type and first value", said):
+                raise Surprise(f"a thread local's first value: refused, but not by `typing` for that:\n{said[:3000]}")
+            else: print("refused in typing: a thread local's first value", flush=True)
+    finally:
+        del CRATES[crate]
+        shutil.rmtree(f"{tree}/rattle/{folder}", ignore_errors=True)
     shutil.rmtree(keep)
 
 
@@ -717,18 +823,20 @@ def main():
     found = prove(proof)
     words = wrong_words(tree, proof)
     theorems = wrong_theorems(tree, proof)
+    threads = wrong_threads()
     odd_code(tree, proof)
     word_with_stub(tree, proof)
     plain_load(tree, proof)
+    first_value(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
-    print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, with no axiom and nothing marked unproved in them. "
+    print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word and {model} wrong models are refused, "
+          f"{words} wrong encodings, {theorems} wrong last theorems, {threads} wrong thread models, code of one byte, a stub for a NearWord, a plain load of a shared word, a thread local's wrong first value and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
-          "Their theorems are those of the x86 build, run by its own `theorem` steps and not by this script. "
+          "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "
           "Those of core, alloc and std leave out the modules that their BUILD.bazel lists as unproved.\n"
           "All of it is about the sources as for x86_64-linux.")
 

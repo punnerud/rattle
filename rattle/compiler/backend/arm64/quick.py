@@ -14,6 +14,8 @@ if len(sys.argv) < 2 or sys.argv[1].startswith("-"): sys.exit("usage: quick.py O
 names = sys.argv[2:]; del sys.argv[2:]
 os.environ.setdefault("THREADS", "2")  # the outputs have the same bytes with any number
 import layers, prove
+# With rattle-store.py in RATTLE the keys would have the sum of that file, and not of the compiler that it runs.
+if os.path.basename(prove.RATTLE) == "rattle-store.py": prove.RATTLE = os.path.realpath(os.environ["RATTLE_REAL"])
 spec = importlib.util.spec_from_file_location("rattle_store", prove.REPO + "/rattle/tools/rattle-store/rattle-store.py")
 store = importlib.util.module_from_spec(spec); spec.loader.exec_module(store)
 ACCEPTED = 10
@@ -38,6 +40,11 @@ class Known(store.Hashes):
         if start[:-1] not in self.outputs: return super().beside(path)
         return sorted(os.path.basename(p) for p in self.outputs if p.startswith(start))
 
+    def is_whole(self, path):
+        """Whether an output that was put in place is still what it was."""
+        path = os.path.abspath(path)
+        return path not in self.outputs or os.path.exists(path) and super().any(path) == self.outputs[path][0]
+
     def put(self, path):
         """Puts an output in place, unless it's there with the right hash."""
         path = os.path.abspath(path)
@@ -58,6 +65,20 @@ class Quick(prove.Proof):
         self.at, self.known, self.lock = at, Known(at), threading.Lock()
         self.ran, self.found = [], 0
         os.chdir(self.src)  # a step names its files from here
+
+    def logic(self, check=None):
+        """prove.py's, but it reads a library only if one of its files has changed since the list's hash was made."""
+        lines = []
+        for name, folder in prove.libraries()[0]:
+            its = sorted(prove.files(f"{self.src}/{folder}", ".antt"), key=str.encode)
+            at = [(f"{self.src}/{folder}/{f}", self.known.file(f"{self.src}/{folder}/{f}")) for f in its]
+            def make():
+                text = b"".join(self.known.text(*it) + b"\0" for it in at)
+                return prove.hashlib.sha256(prove.struct.pack("<Q", len(text)) + text).hexdigest()
+            of = prove.hashlib.sha256(" ".join(own for _, own in at).encode()).hexdigest()
+            lines.append(f"{name} {self.known.remembered('library ' + of, make)} {' '.join(its)}\n")
+        self.known.write()
+        layers.check(self.out, *prove.libraries(), lines, check or self.layer)
 
     def find(self, words, started=None):
         """The step's key, and its result if the store has one."""
@@ -85,10 +106,11 @@ class Quick(prove.Proof):
                 started = "started from " + self.known.any(below)
                 key, lines, outputs, entry, is_kept = self.find(words, started)
             if is_kept: return 0, ""
-            for _, _, path in store.read(words)[0]:
-                if path is None: continue
-                self.known.put(path)
-                for n in self.known.beside(path): self.known.put(os.path.dirname(os.path.abspath(path)) + "/" + n)
+            placed = []
+            inputs, _, root = store.read(words)
+            for path in [path for _, _, path in inputs if path] + [root] * (step == "typing"):
+                placed += [path, *(os.path.dirname(os.path.abspath(path)) + "/" + n for n in self.known.beside(path))]
+            for path in placed: self.known.put(path)
             for to in outputs.values():
                 for n in store.beside(to): store.remove(os.path.dirname(to) + "/" + n)
                 store.remove(to); store.remove(to + ".cache")
@@ -102,7 +124,7 @@ class Quick(prove.Proof):
             if code: return code, said
             self.known.folders = {}  # they may have changed as it ran
             started = next(l for l in lines if l.startswith("started from "))
-            if store.key_of(prove.RATTLE, words, self.known, started)[1] != lines:
+            if store.key_of(prove.RATTLE, words, self.known, started)[1] != lines or not all(map(self.known.is_whole, placed)):
                 raise prove.Surprise(f"a file changed while {crate} {step} ran. Run this again")
             store.keep(self.at, entry, outputs, ["", said], lines, seconds, self.known)
             self.note(outputs, entry, store.json.load(open(entry + "/entry.json"))["files"])

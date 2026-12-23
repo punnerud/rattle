@@ -7,11 +7,15 @@ on:
         description: Build without the cache, and compare the cache with that build
         type: boolean
         default: false
+  schedule:
+    - cron: "7 3 * * *"
   push:
     branches: [main]
     paths:
       - '.github/workflows/arm64-darwin.yml'
       - 'rattle/tools/release/ci-cache.py'
+      - 'rattle/tools/release/ci-macs.sh'
+      - 'rattle/library/**'
       - 'rattle/tests/rattle-mac/darwin/**'
       - 'rattle/tools/arm64-port/M7-darwin/**'
       - 'rattle/tools/arm64-port/M7-execution/**'
@@ -37,15 +41,37 @@ permissions:
   contents: read
 
 concurrency:
-  group: arm64-darwin-${{ github.ref }}
+  group: arm64-darwin-${{ github.event_name == 'schedule' && 'night' || github.ref }}
   cancel-in-progress: false
 
 jobs:
+  # Which Macs to use, since GitHub has few: one for a push, and both at night and by hand. The night's run is
+  # skipped if its last pass was of the same commit.
+  macs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      os: ${{ steps.macs.outputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: rattle/tools/release
+      - id: macs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash rattle/tools/release/ci-macs.sh arm64-darwin.yml | tee -a "$GITHUB_OUTPUT"
+
   native:
+    needs: macs
+    if: needs.macs.outputs.os != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: ${{ fromJSON(needs.macs.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350
     steps:
@@ -95,6 +121,7 @@ jobs:
             --jobs 3 --no-bundle
           echo "RATTLE_BIN=$RUNNER_TEMP/native/dist/rattle-aarch64-macos" >> "$GITHUB_ENV"
           echo "ANTT=$RUNNER_TEMP/native/tree/rattle/build/cargo-mac/release/antt" >> "$GITHUB_ENV"
+          # Proved here, and not taken from Linux: AnTT refuses what another build of it wrote.
           echo "RATTLE_PROVE_CACHE=$RUNNER_TEMP/proofs" >> "$GITHUB_ENV"
           echo "RATTLE_PROVE_ARGS=--threads 3" >> "$GITHUB_ENV"
       - name: Pack the build cache

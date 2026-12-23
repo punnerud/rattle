@@ -199,9 +199,19 @@ fn a_constructor_whose_name_another_shares_is_shown_with_its_sort() {
 #[test]
 fn a_print_that_cannot_be_written_is_no_yes() {
     let dir = Scratch::new("full");
-    let run = std::process::Command::new(env!("CARGO_BIN_EXE_antt-core"))
-        .args(["--allow-axioms", "far", &dir.put("t.core.antt", TEXT)])
-        .stdout(std::fs::File::create("/dev/full").expect("it opens"))
-        .status();
-    assert_eq!(run.expect("it runs").code(), Some(2));
+    let text = dir.put("t.core.antt", TEXT);
+    let ends_with_2 = |out: std::process::Stdio| {
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_antt-core"))
+            .args(["--allow-axioms", "far", &text])
+            .stdout(out)
+            .status();
+        assert_eq!(run.expect("it runs").code(), Some(2));
+    };
+    let (nobody_reads, out) = std::io::pipe().expect("a pipe");
+    drop(nobody_reads);
+    ends_with_2(out.into());
+    if cfg!(target_os = "linux") {
+        let full = std::fs::File::create("/dev/full");
+        ends_with_2(full.expect("it opens").into());
+    }
 }

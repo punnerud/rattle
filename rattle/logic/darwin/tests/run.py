@@ -67,7 +67,11 @@ def maps(it):
 def unmaps(it):
     start = c.mmap(0, 2**16, 3, 0x1002, 2**32 - 1, 0); places = [(start, 2**14), (start + 2**14 + 4096, 4096), (start, 0)]
     asked = it.ask(*((B, f"Munmap.asks {at} {size}") for at, size in places)); failed, = it.ask((N, "Words.failed"))
-    fine = all(in_child(lambda: c.munmap(at, size) == (0 if asks else failed)) == 1 for (at, size), asks in zip(places, asked)) and asked[0]
+    may = it.ask(*((B, f"Munmap.may_succeed {size}") for _, size in places))
+    fine = all(in_child(lambda: c.munmap(at, size) == (0 if asks and can else failed)) == 1 for (at, size), asks, can in zip(places, asked, may)) and asked[0] and asked[2]
+    # No bytes at all: refused at every start, and what is there stays.
+    ctypes.memset(start, 7, 2**16); again = lambda: ctypes.string_at(start, 2**16) == bytes([7]) * 2**16
+    fine = fine and all(in_child(lambda: c.munmap(at, 0) == failed and again()) == 1 for at in (0, start, start + 1, start + 4096, 2**46, 2**47, FULL, FULL - 2**14 + 1))
     def after():
         c.munmap(start, 2**14); return ctypes.string_at(start, 1)
     return fine and in_child(after) in (-signal.SIGSEGV, -signal.SIGBUS)
@@ -202,7 +206,7 @@ trials = {"Exit": exits, "Mmap": maps, "Munmap": unmaps, "Read": reads, "Write":
 wrong = {
     "Exit": [("a status of 7 bits", "status % 256", "status % 128")],
     "Mmap": [("pages of a file", "flags_wanted = 0x1002", "flags_wanted = 0x0002"), ("pages to read only", "protection_wanted = 3", "protection_wanted = 1")],
-    "Munmap": [("pages of 4 KiB", "(start % page) 0 && ltb 0 size && eqb (size % page)", "(start % 4096) 0 && ltb 0 size && eqb (size % 4096)")],
+    "Munmap": [("pages of 4 KiB", "(start % page) 0 && eqb (size % page)", "(start % 4096) 0 && eqb (size % 4096)"), ("no bytes at all, unmapped", "may_succeed size = ltb 0 size", "may_succeed size = eqb 0 0")],
     "Read": [("2 GiB", "(2 ^ 31)", "(2 ^ 32)")],
     "Write": [("2 GiB", "(2 ^ 31)", "(2 ^ 32)")],
     "WaitOnAddress": [("eight bytes", "eqb size 4", "eqb size 8")],

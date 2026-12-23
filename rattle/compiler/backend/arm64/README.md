@@ -70,10 +70,16 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 
 - the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved. Three of them
   pass [without some of their modules](#what-is-left-out),
+- each of those theorems then passes `typing`: its MIR has the types that it says, and its statics and thread locals start as
+  described. `theorem` only assumes this, and a crate that isn't a program gets no verdict that would check it,
 - the modules left out are those in `left_out.tsv`,
+- the library's crates have their theorems accepted for `x86_64-linux` and for `aarch64-macos`, as `rattle-prove` checks them
+  for a program on each,
+- `targets.tsv` names every crate with a theorem that depends on the target, by `cfg`, `#![targets]` or its specs,
 - those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
+- a thread local whose description has the wrong first value is refused by `typing`, after `theorem` has accepted it,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
 - the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
 - this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
@@ -109,10 +115,33 @@ So an edit to `model/` doesn't change what the library's steps read. This matter
 `python3 quick.py OUT [CRATE or THEOREM...]` is for daily work. It takes the same settings, with 2 `THREADS` unless set, and a store in `RATTLE_STORE`
 (`OUT/store` unless set), and runs only the steps for which the store has no result. It tries no wrong variant and trusts
 the store, so it is no full check: it ends with 10 when all that was asked for is accepted, never with 0. A refusal gives 1,
-and a fault of the store 2.
+and a fault of the store 2. Each theorem needs a `typing` result too, also one from the store: that is kept by the theorem's own hash.
+
+`RATTLE` may also be `rattle-store.py`, with the compiler in `RATTLE_REAL`: the key has that compiler.
 
 **Before a push to `main` or a release, run it in a new OUT, without a store and without `COPY_LAYERS`.** Then each layer is
 checked from nothing, and no result is reused.
+
+**For a release, then let AnTT's checker with no elaborator check the terms again**, from the logic up:
+
+    (cd ../../../../antt && cargo build --release -p antt-core)
+    ANTT_CORE=.../antt-core python3 recheck.py OUT --wrong
+
+A pass has these limits:
+
+- **Definitions.** Only a statement's own words are held to `statements.tsv`. What they mean can change without a
+  refusal. The definitions' hashes are in `OUT/recheck.txt`: compare them with the last release's.
+- **Sealing.** The proof of AnTT's proved kernel says nothing of it, and our theorems use it.
+- **Native numbers and texts.** Native code computes with `nat`, `char` and `string`, and is trusted.
+
+Nor does it say that the terms are of today's sources: that rests on `check.sh` having run from nothing just before.
+See [the kernel's page](../../../../antt/docs/kernel/proved.md) for the rest. Its authors have tested AnTT mostly on
+x86-64 Linux.
+
+It runs AnTT's main kernel and its proved one (`KERNEL=proved` for that alone) on what `check.sh OUT` left. Each
+theorem in `statements.tsv` has to be there, rest on no axiom, and have the statement whose hash is listed. If you change
+a statement on purpose, `--write` lists the new hash. `--wrong` sees the proved kernel refuse a changed statement, another
+theorem's term and files with one bit changed. A bit that changes only a name may pass, with the same statement.
 
 A refusal shows that the proof depends on what was changed. It doesn't prove that the changed encoding is wrong.
 
@@ -228,9 +257,12 @@ compiler's:
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` and to give an `Image` on x86's Linux.
   For macOS there is one: `add_checked_implements`.
 - **The functions of the 16 crates that get only `contracts` here**, such as `core`, `std`, `mir` and `base`. That step
-  doesn't read their proofs. Their theorems are the ones that the x86 build runs, on the same files. Those of `core`,
-  `alloc` and `std` leave out the modules that their `BUILD.bazel` lists as `unproved`.
-- **The sources as for `aarch64-macos`.** All steps take `--target x86_64-linux`. The next section lists the differences.
+  doesn't read their proofs. For those in `library/`, `check.sh` then runs `targets.py`, which proves them. The others' theorems
+  are the ones that the x86 build runs, on the same files. Those of `core`, `alloc` and `std` leave out the modules that their
+  `BUILD.bazel` lists as `unproved`.
+- **The compiler's sources as for `aarch64-macos`.** `prove.py` takes `--target x86_64-linux` in all steps. The next section
+  lists the differences. `targets.tsv` lists every crate whose theorem depends on the target, and for which targets
+  `check.sh` proves it. The library is proved for both.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
   `codegen/common/linking` that name x86's crates, and those that need them: [30 of 71 and 2 of 29](#what-is-left-out). A
@@ -261,6 +293,7 @@ By `cfg`:
 | --- | --- |
 | `library/std/src/sys.rs` | libSystem (`darwin`, `macos`) in place of Linux's system calls, unless std has the feature `linux-calls` |
 | `library/std/src/os.rs` | also `os::darwin`, on the same condition |
+| `library/heap/src/host.rs` | large blocks aren't mapped 4 KiB longer than whole units |
 | `library/std/src/env/consts.rs` | other values of `ARCH`, `OS`, `DLL_EXTENSION` and `DLL_SUFFIX` |
 | `compiler/backend/macho/image/src/sign/digest.rs` | Apple's `CC_SHA256` in place of our SHA-256 |
 

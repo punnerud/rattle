@@ -62,7 +62,9 @@ struct rattle_darwin_stack rattle_darwin_start(int argc, char **argv, char **env
 // MapPages: `size` bytes of zeros (at least one page), or 0 if mmap refuses.
 uint64_t rattle_darwin_map_pages(uint64_t size);
 
-// UnmapPages: unmaps whole pages; a size of 0 does nothing. Answers 0 or minus a Linux errno.
+// UnmapPages: unmaps the 16 KiB pages that lie whole in the range, whose end counts from the next 4 KiB, and
+// never anything outside it. A page that is only partly in it stays mapped, also if nothing else uses it. A size
+// of 0 does nothing. Answers 0 or minus a Linux errno: EINVAL if `start` isn't a multiple of 4 KiB.
 int64_t rattle_darwin_unmap_pages(uint64_t start, uint64_t size);
 
 // Wait: sleeps while the u32 at `word` equals `expected`, until a wake, a signal or the timeout,
