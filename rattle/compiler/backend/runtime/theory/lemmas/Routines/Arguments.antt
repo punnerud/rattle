@@ -1,0 +1,228 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a routine finds in its registers and on its stack, and what a system call owes, on any system.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.assembler.specs.Follows use Chip, Follows, core_of
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use Core
+from Rattle.assembler.types use R8, R9, Rcx, Rdi, Rdx, Rsi, Rsp, instruction-Register as Register
+from Rattle.linux.specs.Lemmas.Operands use counts_in, find_transfer, for_rows, itself, may_ask
+from Rattle.runtime_theory.specs.Lemmas.Asking use asks
+from Rattle.runtime_theory.specs.Lemmas.Requests use HasFrame
+from Rattle.runtime_theory.specs.Lemmas.SystemCalls use
+    AreHeld, IsHeldAs, are_passed, at_front, is_a_transfer, same_front
+from Rattle.runtime_theory.specs.Lemmas.Vectored use is_shared
+from Rattle.runtime_theory.specs.Lemmas.Words use
+    read_pointer, read_u32, read_u64, takes_a_register, word_of_register, words_taken
+use Rattle.x64_refinement.specs.Convention
+from Rattle.x64_refinement.specs.Convention use
+    Holds, Passing, Signature, in_word, signature_by, type_of, word_bytes, word_passing,
+    word_register
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleFunction.Agreement use is_private
+from RattleFunction.Processor use Cpu, Encoding, Routine
+from RattleIntegers.Integer use pos, ℤ
+from RattleLanguage.Bytes use end_of
+from RattleLanguage.Syntax use Ty, i64, u32, u64
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use Callee, Pointer, Provenance, Value, fits, int, ptr
+from RattleLinux.Proofs use Row, call_of, kinds_of, rows
+from RattleTables.View use View
+from RattleThreads.Build use Build, IsRegion, Region, setting_of
+from RattleThreads.Kernel use Transfer, finds_transfer
+use RattleThreads.Stubs
+from RattleThreads.Stubs use
+    DoesCall, HasBuilt, IsCalled, IsPublicIn, Knowledge, Requests, ReturnsOn, encoding_in,
+    stack_below
+from X86.Std.List use ◌∈◌
+from native.Bool use ltb
+from native.List use get_elem?, get_or, take
+from std.Bool use Bool, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, transport, ◌∙◌, ◌≡◌
+mod Arguments {chip : Chip} {interface : Interface}
+    {build : Build (processor_of chip (abi_for chip interface))} (follows : Follows chip)
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64) (region : Region)
+    (known : Knowledge build) (start : Cpu chip.Registers) (is_region : IsRegion build region) where
+
+abbrev pub first : Core
+first = core_of chip start
+
+abbrev pub scratch : ℕ → Bool
+scratch = stack_below build region (first.register Rsp + 8 + 8 * 0)
+
+abbrev pub IsCalledAs : Routine → List Value → Type 0
+IsCalledAs routine arguments =
+    IsCalled build (setting_of build region) known routine arguments start
+
+abbrev pub Described : Knowledge build → Provenance → Type 0
+Described it =
+    ((abi_for chip interface).cache build.source.program build.host.image).Describes it.tables
+
+pub has_frame :
+    {signature : Signature} {Stands : Encoding} {is_own : ℕ → Bool} {view : View} {callee : Callee}
+    {arguments : List Value} {result : Concrete}
+    → Convention.IsStart
+        (setting_of build region)
+        signature first Stands is_own view callee arguments result
+    → signature.result ≡ in_word
+    → HasFrame scratch first
+has_frame passed in_register =
+    let is_inside = (rw in_register at passed.has_result_place).is_above.1 in
+    let bounds : (region.stack.start + 16 ≤ first.register Rsp)
+        × (first.register Rsp + 8 ≤ end_of region.stack) =
+      omega only (is_inside, passed.has_limit, passed.is_above_limit) in
+    record {
+      is_low = omega only (bounds, is_region.has_stack);
+      is_scratch = λ _ above below. grind_qf only (above, below, bounds);
+      can_return = passed.can_return;
+    }
+
+abbrev IsPassed : Register → Value → Type 0
+IsPassed r value =
+    Holds build.source.program.declarations (encoding_in build known) value
+      (word_bytes (first.register r))
+
+pub has_u32 : {n : ℕ} (r : Register) → IsPassed r (int u32 (pos n)) → first.register r % 2 ^ 32 ≡ n
+has_u32 {n} r = read_u32 (Described known) known.memory _ is_for_x86 n (first.register r)
+
+pub has_u64 : {n : ℕ} (r : Register) → IsPassed r (int u64 (pos n)) → first.register r ≡ n
+has_u64 {n} r has = omega only (follows.are_words start.registers r,
+    read_u64 (Described known) known.memory _ is_for_x86 n (first.register r) has)
+
+pub has_pointer : {p : Pointer} (r : Register)
+    → IsPassed r (ptr p)
+    → (first.register r ≡ p.address) × IsPublicIn build known p.provenance
+has_pointer {p} r =
+    read_pointer (Described known) known.memory _ is_for_x86 p (first.register r)
+      (follows.are_words start.registers r)
+
+abbrev pub passings_of : List Value → List Passing
+passings_of values = (signature_by word_passing values (scalar Ty.unit)).parameters
+
+mod _ (signature : Signature) (is_own : ℕ → Bool) where
+  is_held : (value : Value) (count : ℕ)
+      → ltb count 6 ≡ true
+      → Convention.HasArgument
+          (setting_of build region)
+          signature first
+          (encoding_in build known)
+          is_own
+          (word_passing (type_of value))
+          value
+          (words_taken count)
+      → IsHeldAs known.memory (first.register (word_register count)) value
+  is_held (int u32 (pos _)) count has_room has = has_u32 (word_register count) (rw has_room at has)
+  is_held (int u64 (pos _)) count has_room has = has_u64 (word_register count) (rw has_room at has)
+  is_held (ptr p) count has_room has =
+      let (has_start, is_public) = has_pointer {p = p} (word_register count) (rw has_room at has) in
+      (has_start, is_shared (Described known) known.memory p is_public)
+  is_held _ _ _ _ = tt
+
+  are_held : (values : List Value) (count : ℕ)
+      → Convention.HasArguments
+          (setting_of build region)
+          signature first
+          (encoding_in build known)
+          is_own
+          (passings_of values)
+          values
+          (words_taken count)
+      → (k index : ℕ) (value : Value) → (count + k ≡ index) × index < 6
+      → get_elem? values k ≡ some value
+      → IsHeldAs known.memory (first.register (word_register index)) value
+  are_held [] _ _ _ _ _ _ never = cc only never
+  are_held (own ∷ _) count passed zero index value place found =
+      let same : count ≡ index = omega only place in
+      transport
+        (λ i.
+          IsHeldAs known.memory (first.register (word_register (same i)))
+            (some-injective own value found i))
+        (is_held own count (grind_qf only place) passed.0)
+  are_held (own ∷ rest) count passed (suc k) index value place found =
+      are_held rest (count + 1)
+        (subst
+          (Convention.HasArguments (setting_of build region) signature first
+            (encoding_in build known) is_own (passings_of rest) rest)
+          (takes_a_register count (type_of own) (grind_qf only place)) passed.1)
+        k index value (omega only place) found
+
+abbrev pub held : (index : ℕ) → ℕ
+held index = get_or (map first.register [ Rdi, Rsi, Rdx, Rcx, R8 ]) index (first.register R9)
+
+pub holds_operands : (name : String) (operands values : List Value)
+    → take 6 values ≡ take 6 operands
+    → IsCalledAs (Routine.system_call name) values
+    → AreHeld operands known.memory held
+holds_operands _ operands values same (_, passed) k value is_low is_there =
+    subst (λ word. IsHeldAs known.memory word value) (sym (word_of_register first.register k))
+      (are_held (signature_by word_passing values (scalar Ty.unit))
+        (is_private (setting_of build region) known.memory) values 0 passed.has_arguments k k value
+        (omega only is_low)
+        (grind_qf only (is_low, is_there, at_front 6 operands k, rw same at (at_front 6 values k))))
+
+-- The routine may also use the stack that holds any later arguments.
+pub has_whole_frame : (name : String) (values : List Value)
+    → IsCalledAs (Routine.system_call name) values
+    → HasFrame (Stubs.scratch_of build region known (Routine.system_call name) values start) first
+has_whole_frame _ _ (_, passed) =
+    let it = has_frame passed refl in
+    record {
+      is_low = it.is_low;
+      is_scratch = λ address above below. grind_qf only (it.is_scratch address above below);
+      can_return = it.can_return;
+    }
+
+pub same_six : (operands values : List Value)
+    → (operands ≡ values) ⊎ (take 6 operands ≡ values)
+    → take 6 values ≡ take 6 operands
+same_six _ _ (inl same) = ap (take 6) (sym same)
+same_six operands _ (inr same) = ap (take 6) (sym same) ∙ same_front 6 operands
+
+-- A system call of the table, by a routine that asks for a transfer and gives what comes back. `find` finds all that
+-- the table's own search does.
+pub does_transfer : {row : Row} (operands values : List Value)
+    → row ∈ rows
+    → AreHeld operands known.memory held
+    → (find : (ℕ → ℕ) → Option Transfer)
+    → let word = counts_in (kinds_of row) held in
+      ((bytes : ℕ → ℕ) (it : Transfer)
+        → find_transfer itself row word bytes ≡ some it
+        → find bytes ≡ some it)
+      → (may_ask row word ≡ true
+          → let routine = Routine.system_call row.name in
+            Requests build
+              (Stubs.scratch_of build region known routine values start)
+              (finds_transfer find)
+              (λ cpu.
+                HasBuilt [] (λ _. 0) cpu.bytes
+                × Unit {0}
+                × ((result : ℤ)
+                    → fits i64 result ≡ true
+                    → ReturnsOn build region known routine values start result
+                        (int i64 result)
+                        cpu))
+              start)
+      → DoesCall build region known
+          (Routine.system_call row.name)
+          values start row.name operands
+          (call_of row)
+does_transfer {row} operands values member holds find finds asks =
+    let word = counts_in (kinds_of row) held in
+    (λ _ never. cc only never,
+      λ header _ _. (λ _ never. cc only never,
+        λ listed footprint _ found.
+          let passed =
+            for_rows member (λ own. are_passed 6 (kinds_of own) 0 (kinds_of own)) (λ _. true)
+              refl in
+          let it = is_a_transfer operands 6 row header listed footprint passed omega found in
+          let named = it.is_named known.memory word (it.stays_held known.memory held holds) in
+          inr (refl, named.1.0, named.1.1, none, λ _ never. cc only never, [], λ _. 0,
+            λ _ never. absurd (cc only never), find,
+            λ bytes _ _ _ accepted. finds bytes _ (named.2 bytes accepted), asks named.0)))
