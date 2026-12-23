@@ -6,10 +6,9 @@
 //! That encoder has its own registers: x0 to x15 are `rax` to `r15` by their x86 numbers, so the stack
 //! pointer is x4, the stack's limit x15 and the thread pointer x14. A call pushes the return address
 //! at x4 and jumps, and a return pops it into x16. It changes no register but x0 to x17, v0 to v7 and
-//! v16 to v19, and never sp. So C has a stack of its own at sp:
-//! - on the main thread, the one that dyld gave,
-//! - on another, the room below its region's limit, which is `FOREIGN_STACK_BYTES` more than the
-//!   code's reserve, above the region's guard.
+//! v16 to v19, and never sp. So sp stays on the stack that macOS gave the thread, dyld's or the
+//! pthread's, and C runs there. `spawn` picks the pthread's size. The region at x4 is for that code
+//! alone, and each of the two has a guard page below it.
 //!
 //! MIR's arguments are in x7, x6, x2, x1, x8 and x9 (`rdi`, `rsi`, `rdx`, `rcx`, `r8` and `r9`), and a
 //! result is in x0, as C's is. A routine may change x0, x1, x10, x11, x16, x17 and the flags, as the
@@ -23,10 +22,15 @@ use super::start::{self, STACK_SIZE};
 use super::words::{FP, LR, SP, Jump, Label, Target, Words};
 use runtime_words::block;
 
-/// x2 to x9 and x12 to x15 from sp, then q0 to q7 at 96. A multiple of 16, as sp must stay.
-const FRAME_BYTES: u32 = 224;
+/// Where x19 and what C may change are saved, from the encoder's stack pointer: x2, x3, x19, x5 to x9 and
+/// x12 to x15, then q0 to q7. Nothing else writes below that pointer, since C is at sp, and a call from
+/// C gets another stack.
+const SAVED: i64 = -224;
 
-const SAVED_Q: i64 = 96;
+const SAVED_Q: i64 = SAVED + 96;
+
+/// What a routine needs below the limit: that, the return address, and `run_main`'s.
+pub const ROUTINE_BYTES: u64 = 240;
 
 /// The encoder's stack pointer, limit and thread pointer.
 const STACK: u32 = 4;
@@ -43,21 +47,22 @@ fn put_return(w: &mut Words)
     w.put(runtime_words::br(16));
 }
 
-/// Saves what C may change and the caller needs, and moves the arguments to C's registers.
+/// Saves what C may change and the caller needs, and moves the arguments to C's registers. x19, which C
+/// keeps, has the encoder's stack pointer until `close_frame`.
 fn open_frame(w: &mut Words)
     ensures { view w.new ≡ parts.open_pushed (view w.old) }
 {
-    w.put(runtime_words::sub_imm(SP, SP, FRAME_BYTES));
-    w.put(runtime_words::stp(2, 3, SP, 0));
-    w.put(runtime_words::stp(4, 5, SP, 16));
-    w.put(runtime_words::stp(6, 7, SP, 32));
-    w.put(runtime_words::stp(8, 9, SP, 48));
-    w.put(runtime_words::stp(12, 13, SP, 64));
-    w.put(runtime_words::stp(14, 15, SP, 80));
-    w.put(runtime_words::stp_q(0, 1, SP, SAVED_Q));
-    w.put(runtime_words::stp_q(2, 3, SP, SAVED_Q + 32));
-    w.put(runtime_words::stp_q(4, 5, SP, SAVED_Q + 64));
-    w.put(runtime_words::stp_q(6, 7, SP, SAVED_Q + 96));
+    w.put(runtime_words::stp(2, 3, STACK, SAVED));
+    w.put(runtime_words::stp(19, 5, STACK, SAVED + 16));
+    w.put(runtime_words::stp(6, 7, STACK, SAVED + 32));
+    w.put(runtime_words::stp(8, 9, STACK, SAVED + 48));
+    w.put(runtime_words::stp(12, 13, STACK, SAVED + 64));
+    w.put(runtime_words::stp(14, 15, STACK, SAVED + 80));
+    w.put(runtime_words::stp_q(0, 1, STACK, SAVED_Q));
+    w.put(runtime_words::stp_q(2, 3, STACK, SAVED_Q + 32));
+    w.put(runtime_words::stp_q(4, 5, STACK, SAVED_Q + 64));
+    w.put(runtime_words::stp_q(6, 7, STACK, SAVED_Q + 96));
+    w.put(runtime_words::mov_reg(19, STACK));
 
     // The third is in x2 already.
     w.put(runtime_words::mov_reg(3, 1));
@@ -71,17 +76,17 @@ fn open_frame(w: &mut Words)
 fn close_frame(w: &mut Words)
     ensures { view w.new ≡ parts.close_pushed (view w.old) }
 {
-    w.put(runtime_words::ldp(2, 3, SP, 0));
-    w.put(runtime_words::ldp(4, 5, SP, 16));
-    w.put(runtime_words::ldp(6, 7, SP, 32));
-    w.put(runtime_words::ldp(8, 9, SP, 48));
-    w.put(runtime_words::ldp(12, 13, SP, 64));
-    w.put(runtime_words::ldp(14, 15, SP, 80));
-    w.put(runtime_words::ldp_q(0, 1, SP, SAVED_Q));
-    w.put(runtime_words::ldp_q(2, 3, SP, SAVED_Q + 32));
-    w.put(runtime_words::ldp_q(4, 5, SP, SAVED_Q + 64));
-    w.put(runtime_words::ldp_q(6, 7, SP, SAVED_Q + 96));
-    w.put(runtime_words::add_imm(SP, SP, FRAME_BYTES));
+    w.put(runtime_words::mov_reg(STACK, 19));
+    w.put(runtime_words::ldp(2, 3, STACK, SAVED));
+    w.put(runtime_words::ldp(19, 5, STACK, SAVED + 16));
+    w.put(runtime_words::ldp(6, 7, STACK, SAVED + 32));
+    w.put(runtime_words::ldp(8, 9, STACK, SAVED + 48));
+    w.put(runtime_words::ldp(12, 13, STACK, SAVED + 64));
+    w.put(runtime_words::ldp(14, 15, STACK, SAVED + 80));
+    w.put(runtime_words::ldp_q(0, 1, STACK, SAVED_Q));
+    w.put(runtime_words::ldp_q(2, 3, STACK, SAVED_Q + 32));
+    w.put(runtime_words::ldp_q(4, 5, STACK, SAVED_Q + 64));
+    w.put(runtime_words::ldp_q(6, 7, STACK, SAVED_Q + 96));
     put_return(w);
 }
 
@@ -171,9 +176,11 @@ pub fn tail() -> Words
     w
 }
 
-/// As `spawn::spawn`, by this C function. `code_reserve`, a multiple of 16, is the part of `reserve` that
-/// isn't C's.
-pub fn spawn(by: &'static str, reserve: u64, code_reserve: u64) -> Words
+/// The C function that `spawn` calls unless C may call the program.
+pub const SPAWN: &str = "rattle_darwin_spawn_beside";
+
+/// As `spawn::spawn`, by this C function, which gives the pthread at least `c_bytes` of stack for C.
+pub fn spawn(by: &'static str, reserve: u64, c_bytes: u64) -> Words
     ensures { IsWhole result }
 {
     let mut w = Words::new();
@@ -187,17 +194,18 @@ pub fn spawn(by: &'static str, reserve: u64, code_reserve: u64) -> Words
     w.put(runtime_words::sub_reg(5, 9, 10));
     w.address(9, Target::Settings);
     w.put(runtime_words::ldr_x(6, 9, STACK_SIZE));
+    w.constant(7, c_bytes);
     w.call(Target::Foreign(by));
     close_frame(&mut w);
 
     w.bind(enter);
-    enter_code(&mut w, code_reserve);
+    enter_code(&mut w);
     w.finish();
     w
 }
 
-/// `enter(top, limit, entry, argument)`, as in spawn.rt. sp goes to C's room below the limit.
-fn enter_code(w: &mut Words, code_reserve: u64)
+/// `enter(top, limit, entry, argument)`, as in spawn.rt, but sp stays where it is.
+fn enter_code(w: &mut Words)
     ensures { view w.new ≡ parts.enter_pushed (view w.old) }
 {
     start::open_c_frame(w);
@@ -218,10 +226,6 @@ fn enter_code(w: &mut Words, code_reserve: u64)
     w.address(12, Target::FirstLocal);
     w.put(runtime_words::sub_reg(LOCALS, 11, 12));
 
-    w.constant(9, code_reserve);
-    w.put(runtime_words::sub_reg(9, LIMIT, 9));
-    w.put(runtime_words::and_align16(9, 9));
-    w.put(runtime_words::mov_sp(SP, 9));
     w.put(runtime_words::and_align16(STACK, 0));
     w.put(runtime_words::movz(5, 0, 0));
 

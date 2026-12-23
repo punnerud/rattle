@@ -425,6 +425,44 @@ static uint64_t spawn_twin(struct test_thread *t, uint64_t size) {
   return out[6];
 }
 
+// rattle_darwin_spawn_beside's thread, which stays on the pthread's stack.
+struct beside {
+  uint64_t c_bytes, room, sp;
+  uint32_t done;
+};
+
+static void enter_beside(uint64_t top, uint64_t limit, uint64_t entry, uint64_t argument) {
+  struct beside *t = (struct beside *)(uintptr_t)argument;
+  (void)top, (void)limit, (void)entry;
+  t->sp = address(__builtin_frame_address(0));
+  t->room = t->sp - (address(pthread_get_stackaddr_np(pthread_self())) -
+                     pthread_get_stacksize_np(pthread_self()));
+  store(&t->done, 1);
+  rattle_darwin_wake(address(&t->done), 1);
+}
+
+static uint64_t spawn_beside(struct beside *t) {
+  return rattle_darwin_spawn_beside(0, address(t), 1 << 20, enter_beside, 240, 0, 0, t->c_bytes);
+}
+
+static void test_spawn_beside(void) {
+  const uint64_t sizes[] = {176 << 10, 576 << 10, (8 << 20) + 1};
+  for (int i = 0; i < 3; i++) {
+    struct beside t = {.c_bytes = sizes[i]};
+    CHECK(spawn_beside(&t) == 1, "a thread with %llu bytes for C", (unsigned long long)sizes[i]);
+    double start = now();
+    while (!load(&t.done) && now() - start < 5) usleep(1000);
+    // pthreads and threads.c use a few KiB.
+    CHECK(load(&t.done) && t.room + (8 << 10) >= sizes[i], "C has %llu of %llu bytes",
+          (unsigned long long)t.room, (unsigned long long)sizes[i]);
+  }
+  struct beside none = {.c_bytes = 0}, large = {.c_bytes = 1ull << 60};
+  CHECK(spawn_beside(&none) == 0, "a stack size that pthreads refuse fails the spawn");
+  CHECK(spawn_beside(&large) == 0, "and so does one that can't be mapped");
+  usleep(10000);
+  CHECK(!load(&none.done) && !load(&large.done), "and no thread ran");
+}
+
 static void test_spawn(void) {
   test_settings[RATTLE_DARWIN_SETTINGS_STACK_SIZE / 8] = 1 << 20;
   uint64_t locals = address(test_locals_end) - address(test_locals_start);
@@ -694,6 +732,7 @@ int main(int argc, char **argv) {
   GROUP(races);
   GROUP(routines);
   GROUP(spawn);
+  GROUP(spawn_beside);
   GROUP(children);
   printf("%d checks, %d failed\n", checks, failures);
   return failures != 0;

@@ -152,7 +152,9 @@ On a thread that foreign code started, those drops don't wait for a call that on
 A compiler built with `--proved-baseline` for Apple's ARM64 has a stack for Rattle code beside C's, and [foreign.c](../../runtime/darwin/foreign.c) manages both:
 
 - Each call from C gets a new Rattle stack, even one that C makes while Rattle calls it. C goes on where it is, unless its stack is under 512 KiB or foreign.c doesn't know it, as on a coroutine. Then it gets 8 MiB.
-- A thread that Rattle starts has as much room for C as it asked for, besides its own.
+- C runs on the stack that macOS gave the thread. Below both stacks is a guard page, so running past either ends the process.
+- A thread that Rattle starts has as much room for C as it asked for, and at least 512 KiB, besides its own. In a program that doesn't call C, the runtime's own C code has 176 KiB there, of which pthreads take a little. If macOS refuses a stack of that size, no thread starts, and `spawn` fails as for any other refusal. C never gets a smaller one.
+- The guard page is 16 KiB. A C function with a larger frame could step over it, so Apple's clang makes such functions touch each page first. C code built without that check (`-fno-stack-check` or `-ffreestanding`), or by a compiler that has none, can write past the guard, as in any C program.
 - An import's pointer is the one that C has, as with the other compiler for arm64 macOS.
 
 ## Rattle
