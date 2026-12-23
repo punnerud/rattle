@@ -47,8 +47,10 @@ fn main() -> u8 {
     c as u8 + rust_part() as u8
 }
 S
-echo 'fn main() -> u8 { 42 }' > "$work/plain.rt"
-echo 'plain plain.rt std' > "$work/plain.crates"
+mkdir -p "$work/plain.source/src" # --prove wants a crate's folder.
+echo 'fn main() -> u8 { 42 }' > "$work/plain.source/src/main.rt"
+echo 'plain plain.source/src/main.rt std' > "$work/plain.crates"
+echo 'plain plain.source/src/main.rt core' > "$work/core.crates" # Without std, there is less to prove.
 printf 'part c:part.c\nrs rust:part.rs edition=2024\nboth both.rt std part rs\n' > "$work/both.crates"
 build() { # CRATES OUT [OPTION...]
   local crates=$1 out=$2 status=0
@@ -85,7 +87,7 @@ else
   echo 'min-macos: Quick: not run, this rattle has none'
 fi
 if [ "${PROVE:-0}" = 1 ]; then
-  build plain proved --prove && is "$work/proved" 13.0 'a proved program'
+  build core proved --prove && is "$work/proved" 13.0 'a proved program'
 else
   echo 'min-macos: --prove: not run without PROVE=1'
 fi
