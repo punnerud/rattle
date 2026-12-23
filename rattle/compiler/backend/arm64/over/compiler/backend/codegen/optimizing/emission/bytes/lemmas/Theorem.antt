@@ -6,7 +6,8 @@ from Arm64.Execute use signed, wrap
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_performs.specs.Branches use Carries, IsWithin, branch_words, distance, jump_word
 from Rattle.arm64_performs.specs.Lemmas.Branches use branch_fits, does_branch, does_jump, jump_fits, opposite-lt
-from Rattle.arm64_performs.specs.Lemmas.Encodes use words_are_sound, words_share_nothing
+from Rattle.arm64_performs.specs.Lemmas.Encodes use words_are_sound, words_fit
+from Rattle.arm64_performs.specs.Lemmas.Sites use Site
 from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, Flows, LeavesAll, LeavesFlags, consults
 from Rattle.arm64_performs.specs.Symbols use entry_word, near_address
 from Rattle.arm64_performs.specs.Words use Origin, origin, words
@@ -16,14 +17,14 @@ from Rattle.assembler.specs.Lemmas.Words use length-words
 from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked
 from Rattle.image_theory.specs.Lemmas.Spots use found, found_below
 from Rattle.machine.types use Reg
-from Rattle.o3_bytes.specs.Behaves use Behaves, Executes, From, HasConstant, LineBehaves, Makes, Syncs, before, leaves, settles
+from Rattle.o3_bytes.specs.Behaves use Behaves, Executes, From, HasConstant, LineBehaves, Syncs, before, leaves
 from Rattle.o3_bytes.specs.Lemmas.Linking use
     base, bytes, is_near as symbol_is_near, is_written, keeps_after, keeps_all, lies_filled, piece_is_inside,
     same_length
 from Rattle.o3_bytes.specs.Lemmas.Naming use address_of_acts, branch_to_acts, call_to_acts, jump_to_acts, lands_at
 from Rattle.o3_bytes.specs.Lemmas.Near use near_acts, near_fits, near_stays
 from Rattle.o3_bytes.specs.Lemmas.Single use from_branch, from_jump, from_leaving, from_words, quiet
-from Rattle.o3_bytes.specs.Lemmas.Syncing use executes
+from Rattle.o3_bytes.specs.Lemmas.Atomic use executes_by_words, syncs_by_words
 from Rattle.o3_bytes.specs.Lines use
     Line, Referent, address_of, branch_to, byte_of, call_to, item, jump_to, place_in, pool, pool_byte, pool_header,
     referent_of, symbol
@@ -33,14 +34,14 @@ from Rattle.o3_bytes.specs.Relocated use
 from Rattle.o3_interface.specs.Compiled use X86
 from Rattle.object.specs.Code use Code, distance as distance_to, little_endian
 from Rattle.object.types use symbol-Symbol as Symbol
-from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.Exec use exec, is_sync
 from Rattle.x64.specs.Flags use holds, tested
 from Rattle.x64.specs.State use Core
 from Rattle.x64.types use Cond, Inst
 from Rattle.x64_asm.types use Item
-from RattleFunction.Processor use Access, Image
+from RattleFunction.Processor use Image
 from RattleLanguage.Options use ◌>>=◌
-from RattleLemmas.Processor use at as address_at, set_gpr, set_mem
+from RattleLemmas.Processor use at as address_at, set_gpr
 from RattleLists.Cases use both_true, by_test
 from native.Bool use leb
 from native.List use get_elem?, get_or, length, length-append
@@ -58,13 +59,6 @@ one_word word (suc zero) _ = omega only
 one_word word (suc (suc zero)) _ = omega only
 one_word word (suc (suc (suc zero))) _ = omega only
 one_word word (suc (suc (suc (suc _)))) never = absurd (omega only never)
-
--- Nothing with words makes an atomic access.
-shares_nothing : (own : Inst) (sets : Bool) (code : List ℕ) (core : Core) (access : Access)
-    → words sets own ≡ some code
-    → ¬ (Makes core own access)
-shares_nothing (Inst.Sync _ _ _ _) _ code _ _ never _ = none-ne-some code never
-shares_nothing own sets code core access same makes = words_share_nothing sets own code core.gpr access same makes
 
 mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)
     (linked : Linked) (x86 : X86 linked) (entry : ℕ) (is_loaded : IsLoaded linked entry code) where
@@ -214,18 +208,24 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
       → Executes host image (entry + at) own (entry + end)
         × Syncs host image (entry + at) own (entry + end)
   runs i own at end (sets, code_of, same, known, lies, ends) aligned inside =
-      let is_sound = words_are_sound sets own in
-      let site = λ (whose : Host) (none_lost : Flows whose sets own (entry + at) (entry + end)). is_sound.does whose image (entry + at) (entry + end) code_of same (record {
-        has_words = has_words_at at code_of (is_sound.fits code_of same) lies (omega only (inside, ends));
+      let site = λ (whose : Host) (none_lost : Flows whose sets own (entry + at) (entry + end)). placed whose none_lost in
+      let does = λ (plain : is_sync own ≡ false) (whose : Host) (none_lost : Flows whose sets own (entry + at) (entry + end)).
+        (words_are_sound sets own plain).does whose image (entry + at) (entry + end) code_of same (site whose none_lost) in
+      (executes_by_words host image (entry + at) own (entry + end) (λ plain. by_test (leaves own)
+          (λ leaving. rw leaving (from_leaving host image _ _ own leaving (does plain quiet (needs_none sets own _ _ leaving))))
+          (λ stays. rw stays (from_words host image _ _ own (does plain host (flows sets own at end stays (known stays)))))),
+        syncs_by_words host image sets (entry + at) (entry + end) own code_of same
+          λ stays. site host (flows sets own at end stays (known stays)))
+    where
+      placed : (whose : Host) → Flows whose sets own (entry + at) (entry + end)
+          → Site whose image (entry + at) (entry + end) sets own code_of
+      placed whose none_lost = record {
+        has_words = has_words_at at code_of (words_fit sets own code_of same) lies (omega only (inside, ends));
         is_aligned = omega only (aligned, is_loaded.is_aligned);
         ends_at = omega only ends;
         is_low = omega only (text_is_low, inside);
         flags = none_lost;
-      }) in
-      (executes host image (entry + at) own (entry + end) (by_test (leaves own)
-          (λ leaving. rw leaving (from_leaving host image _ _ own leaving (site quiet (needs_none sets own _ _ leaving))))
-          (λ stays. rw stays (from_words host image _ _ own (site host (flows sets own at end stays (known stays)))))),
-        λ core _ _. settles λ access bytes _ _ makes _. absurd (shares_nothing own sets code_of (set_mem core bytes) access same makes))
+      }
 
   carries : (at to : ℕ) → Carries (record { is_read = it.flags }) at to → Carries host (entry + at) (entry + to)
   carries at to known f is_read = same_flags at f ∙ known f (sym (same_flags to f) ∙ is_read)

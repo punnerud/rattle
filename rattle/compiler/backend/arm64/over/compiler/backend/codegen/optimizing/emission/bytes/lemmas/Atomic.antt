@@ -5,26 +5,26 @@
 from Arm64.Decode use Instr, decode
 from Arm64.State use with_pc
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
-from Rattle.arm64_performs.specs.Forms.Common use is_ours
-from Rattle.arm64_performs.specs.Forms.Memory use way_to, width_log
-from Rattle.arm64_performs.specs.Forms.Syncing use acquire_word, by_name
-from Rattle.arm64_performs.specs.Lemmas.Acquiring use Ready, acquires, load_of
+from Rattle.arm64_performs.specs.Lemmas.Acquiring use IsMade, Ready
+from Rattle.arm64_performs.specs.Lemmas.Encodes use syncs_are_sound, words_share_nothing
 from Rattle.arm64_performs.specs.Lemmas.Sites use Site
 from Rattle.arm64_performs.specs.Lemmas.Syncing use IsIdle, bars_failures
+from Rattle.arm64_performs.specs.Words use words
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
 use Rattle.assembler.specs.Follows as Follows
-from Rattle.o3_bytes.specs.Behaves use IsDone, IsReady, Makes, Quietly, Syncs, settles, waits
+from Rattle.o3_bytes.specs.Behaves use
+    Executes, From, IsDone, IsReady, Makes, Quietly, Syncs, before, leaves, settles, waits
 from Rattle.o3_bytes.specs.Processor use Host, Registers
-from Rattle.machine.types use Reg, Width
+from Rattle.x64.specs.Exec use exec, is_sync
 from Rattle.x64.specs.State use Core, State
-from Rattle.x64.types use Inst, Mem-Type as Mem, SyncOp
+from Rattle.x64.types use Inst, SyncOp
 from RattleFunction.Processor use Access, Image
 from RattleLemmas.Processor use set_mem
-from std.Bool use Bool, cond
+from std.Bool use Bool, false
 from std.List use List, [], ◌∷◌
-from std.Option use none, some
-from std.Path use ◌≡◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
 
 pub from_chip : (host : Host) (image : Image) {Then : Registers → Type 0} {now : Registers}
     → Follows.Quietly arm64_chip image Then now
@@ -46,7 +46,7 @@ then_ready host image gives (waits may keeps rest) =
       then_ready host image gives (rest readable writable bytes later went)
 
 pub ready_from_chip : (host : Host) (image : Image) (core : Core) (it : Inst) (next : ℕ) {now : Registers}
-    → Quietly host image (Ready host image core it next (Makes core it)) now
+    → Quietly host image (Ready host image core it next (IsMade core.gpr it)) now
     → Quietly host image (IsReady host image core it next) now
 ready_from_chip host image core it next = then_ready host image
   λ now ready access bytes after are_bytes makes ran.
@@ -55,20 +55,55 @@ ready_from_chip host image core it next = then_ready host image
         let (keeps, settling) = (ready access bytes after are_bytes (still_makes it bytes makes) ran went.0).1 later went.1 in
         (keeps, from_chip host image settling))
   where
-    still_makes : (it : Inst) {access : Access} (bytes : ℕ → ℕ) → Makes (set_mem core bytes) it access → Makes core it access
+    still_makes : (it : Inst) {access : Access} (bytes : ℕ → ℕ) → Makes (set_mem core bytes) it access → IsMade core.gpr it access
     still_makes (Inst.Sync SyncOp.Load _ _ _) _ made = made
     still_makes (Inst.Sync SyncOp.Store _ _ _) _ made = made
     still_makes (Inst.Sync _ _ _ _) _ made = made
     still_makes _ _ made = made
 
-pub load_syncs : (host : Host) (image : Image) (sets : Bool) (here next : ℕ) (w : Width) (place : Mem) (r : Reg)
-    (code : List ℕ)
-    → cond (is_ours r.n) (by_name (way_to place) [ acquire_word (width_log w) r.n ]) none ≡ some code
-    → Site host image here next sets (load_of w place r) code
-    → Syncs host image here (load_of w place r) next
-load_syncs host image sets here next w place r code same site core registers shown =
-    ready_from_chip host image core (load_of w place r) next
-      (from_chip host image (acquires sets w place r host image here next code same site core registers shown))
+-- An instruction with words does its atomic access, if it has one.
+pub syncs_by_words : (host : Host) (image : Image) (sets : Bool) (here next : ℕ) (it : Inst) (code : List ℕ)
+    → words sets it ≡ some code
+    → (leaves it ≡ false → Site host image here next sets it code)
+    → Syncs host image here it next
+syncs_by_words host image sets here next (Inst.Sync op w place r) code same site core registers shown =
+    let it = Inst.Sync op w place r in
+    ready_from_chip host image core it next
+      (from_chip host image
+        ((syncs_are_sound sets op w place r).does host image here next code same (site refl) core registers shown))
+syncs_by_words host image sets here next (Inst.Op coding op) code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing (Inst.Op coding op) core.gpr access refl makes)
+syncs_by_words host image sets here next (Inst.Jmp to) code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing (Inst.Jmp to) core.gpr access refl makes)
+syncs_by_words host image sets here next (Inst.Jcc k to) code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing (Inst.Jcc k to) core.gpr access refl makes)
+syncs_by_words host image sets here next (Inst.JmpTo r) code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing (Inst.JmpTo r) core.gpr access refl makes)
+syncs_by_words host image sets here next (Inst.Call z) code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing (Inst.Call z) core.gpr access refl makes)
+syncs_by_words host image sets here next (Inst.CallTo r) code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing (Inst.CallTo r) core.gpr access refl makes)
+syncs_by_words host image sets here next Inst.Ret code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing Inst.Ret core.gpr access refl makes)
+syncs_by_words host image sets here next (Inst.LeaRip r z) code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing (Inst.LeaRip r z) core.gpr access refl makes)
+syncs_by_words host image sets here next Inst.Ud2 code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing Inst.Ud2 core.gpr access refl makes)
+syncs_by_words host image sets here next Inst.Vzeroupper code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing Inst.Vzeroupper core.gpr access refl makes)
+syncs_by_words host image sets here next Inst.Pause code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing Inst.Pause core.gpr access refl makes)
+syncs_by_words host image sets here next (Inst.Push r) code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing (Inst.Push r) core.gpr access refl makes)
+syncs_by_words host image sets here next (Inst.Pop r) code same site core registers shown =
+    settles λ access _ _ _ makes _. absurd (words_share_nothing (Inst.Pop r) core.gpr access refl makes)
+
+-- And the rest of its effect, if it has none.
+pub executes_by_words : (host : Host) (image : Image) (here : ℕ) (it : Inst) (next : ℕ)
+    → (is_sync it ≡ false → From host image here (λ core. exec it next (before it core)))
+    → Executes host image here it next
+executes_by_words _ _ _ (Inst.Sync _ _ _ _) _ _ = tt
+executes_by_words _ _ _ _ _ does = does refl
 
 -- After its access an instruction may take one step more on one path than on the other. So a compare-exchange can have a
 -- barrier that only a failure runs.
