@@ -216,7 +216,7 @@ def split(names, count, weight):
 def changes(prove):
     """Every wrong variant that prove.py tries on finished outputs: words, theorems, and the single ones."""
     return ([("word", name) for name, *_ in prove.WRONG_WORDS] + [("theorem", name) for name, *_ in prove.WRONG_THEOREMS]
-            + [("single", name) for name in SINGLE])
+            + [("single", name) for name in SINGLE] + [("programs", "wrong_programs")])
 
 
 @functools.cache
@@ -234,7 +234,7 @@ def guess(prove, crate):
 def group(prove, job):
     kind, number = re.fullmatch(r"(.*)-(\d+)", job).groups()
     if kind == "x86-all": return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
-    if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: 3 if c[0] == "word" else 2)[int(number) - 1]
+    if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: {"word": 3, "programs": 8}.get(c[0], 2))[int(number) - 1]
     return split(list(prove.THEOREMS), GROUPS[kind], lambda c: SECONDS.get(c, 60))[int(number) - 1]
 
 
@@ -266,7 +266,10 @@ def steps_of(job):
     if "-wrong-" in job:
         controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
         its = group(prove, job)
-        found = [f"arm64 control accepted: {n}" if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for _, n in its]
+        found = [f"arm64 control accepted: {n}" if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for k, n in its if k != "programs"]
+        if ("programs", "wrong_programs") in its:
+            found += [f"arm64 {'wrong one refused' if module else 'control accepted'}: {n}" for n, *_, module in prove.WRONG_PROGRAMS]
+            found += [f"arm64 wrong one refused: {n}" for n, *_ in prove.WRONG_CODE]
         if ("single", "first_value") in its: found.append(f"arm64 control accepted: {SINGLE['first_value']}")
         return ["arm64 control accepted: only a comment"] * any(k == "word" for k, _ in its) + found
     if job == "arm64-model": return [f"arm64 wrong model refused by the proofs: {n}" for n, *_ in prove.WRONG_MODEL]
@@ -431,6 +434,7 @@ def wrong(prove, tree, job, result):
         if prove.WRONG_THEOREMS: prove.wrong_theorems(tree, proof)
         for name in SINGLE:
             if name in of("single"): getattr(prove, name)(tree, proof)
+        if of("programs"): prove.wrong_programs(tree, proof)
 
 
 def model(prove, result):

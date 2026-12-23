@@ -43,6 +43,11 @@ def stand_in(prove, seen, out):
         if differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns"
         if (crate, step) == ("first_value", "typing") and "pos 1" in text_of(f"{tree}/{prove.CRATES[crate][0]}/proofs/Invariants.antt"):
             return "COUNT doesn't have the type and first value"
+        if (crate, step) == ("codegen", "contracts"):
+            for _, file, edits, module in prove.WRONG_PROGRAMS:
+                if module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"
+        if (crate, step) == ("codegen", "theorem") and all(differs(tree, file) for _, file, *_ in prove.WRONG_CODE):
+            return "".join(f"\nerror: {claim}" for *_, claim in prove.WRONG_CODE)
         text = differs(tree, prove.LINKING)
         if text and (crate, step) == ("arm64_theorems", "contracts"):
             module, = [m for _, edits, m in prove.EVERY_THEOREM if text == edited(prove.LINKING, edits)]
