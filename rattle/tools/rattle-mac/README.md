@@ -97,6 +97,12 @@ Other options: `--store DIR` (the Rattle step cache, default `~/Library/Caches/r
 `--work DIR` (default `OUT.build`), `--library DIR`, `--axiom PATH`, `--link-option "--stack-size N"`,
 `--slot DIR` (a lock folder to hold while Rattle steps run). `build.sh --help` lists them.
 
+Several builds can run at once. They take turns in the step cache and in the prover's cache, and one that waits says after 2 s
+which lock it waits for and who has it. If a build is killed, the next one takes its lock over as soon as nothing that it
+started runs. A lock from an older version doesn't say whose it is, so it's only named: remove that folder yourself if nothing
+runs. `tools/prove/lock.sh` has the rule, and `tests/rattle-mac/locks.py` tests it. Two complete `--prove` builds at once are
+not tested: only their lock and the step where both compile the runtime's C half are.
+
 What runs, in order: selfbuild.py (`tools/arm64-port/W6.3`) runs the Rattle steps with your `rattle` into
 the store, content-keyed, so the library is built once (about 10 to 20 minutes the first time) and each
 later build redoes only the crates that changed. Then `rattle shims` for each crate with an `extern "Rust"`
