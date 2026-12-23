@@ -6,22 +6,20 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌
 from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot, code_of, is_usable, passes
 from Rattle.arm64_witness.specs.Lemmas.Routines use
     compare_lines, compare_passes, copy_lines, copy_passes, fill_lines, fill_passes, lines_of,
-    listing_passes, read_variant_passes, remainder_lines, remainder_passes, trap_passes,
-    write_tag_passes
+    listing_passes, read_variant_passes, remainder_lines, remainder_passes, write_tag_passes
 from Rattle.object.specs.Code use Code
 from Rattle.object.specs.Object use Definition, symbol_of
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
     Compare, Copy, Fill, Function, Overflow, Remainder, Runtime, Settings, Table,
     contents-Contents as Kinds, symbol-Symbol as Symbol
-from Rattle.table_listings.types use Emit, Line
+from Rattle.table_listings.types use Line
 from Rattle.tables.specs.Stubs use read_variant_lines, write_tag_lines
-from Rattle.x64_refinement.specs.Instructions use Ud2
 from RattleTableAssembly.Listings use listings
 from RattleTables.BuiltIn use built_in_bytes
 from RattleTables.Table use IsIn
 from native.Bool use eqb, leb
-from native.List use get_elem?
+from native.List use get_elem?, get_or
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -95,6 +93,25 @@ is_own_slot slot inside =
           rw (a, b, c, d, e, f, g) (omega only between)
     ]
 
+-- `BRK #1`, as the runtime has for a stack that overflows. The backend's own trap is another.
+abbrev pub trap_code : Code
+trap_code = record { bytes = [ 32, 0, 32, 212 ]; relocations = [] }
+
+pub trap_fits : FitsSlot trap_code
+trap_fits = record {
+  has_room = omega only;
+  slide = λ _ _ never. absurd (omega only never);
+  are_inside = λ _ _ never. absurd (omega only never);
+  are_bytes = each;
+}
+  where
+    each : (i : ℕ) → get_or [ 32, 0, 32, 212 ] i 0 < 256
+    each zero = omega only
+    each (suc zero) = omega only
+    each (suc (suc zero)) = omega only
+    each (suc (suc (suc zero))) = omega only
+    each (suc (suc (suc (suc _)))) = omega only
+
 mod _ (own : Code) (own_fits : FitsSlot own) where
   abbrev pub table_lines : (index : ℕ) → List Line
   table_lines index =
@@ -104,9 +121,8 @@ mod _ (own : Code) (own_fits : FitsSlot own) where
   abbrev pub lines_in : (slot : ℕ) → List Line
   lines_in slot = cond (eqb slot 1) copy_lines (
       cond (eqb slot 2) fill_lines (
-        cond (eqb slot 3) compare_lines (
-          cond (eqb slot 4) remainder_lines
-            (cond (eqb slot trap_slot) [ Emit Ud2 ] (table_lines (slot - 5))))))
+        cond (eqb slot 3) compare_lines
+          (cond (eqb slot 4) remainder_lines (table_lines (slot - 5)))))
 
   either : (test : Bool) (first second : List Line)
       → passes first ≡ true
@@ -120,19 +136,25 @@ mod _ (own : Code) (own_fits : FitsSlot own) where
       either (eqb slot 2) _ _ fill_passes (
         either (eqb slot 3) _ _ compare_passes (
           either (eqb slot 4) _ _ remainder_passes (
-            either (eqb slot trap_slot) _ _ trap_passes (
-              either (eqb (slot - 5) 254) _ _ read_variant_passes
-                (either (eqb (slot - 5) 255) _ _ write_tag_passes (listing_passes (slot - 5))))))))
+            either (eqb (slot - 5) 254) _ _ read_variant_passes
+              (either (eqb (slot - 5) 255) _ _ write_tag_passes (listing_passes (slot - 5)))))))
 
   abbrev pub code_in : (slot : ℕ) → Code
-  code_in slot = cond (eqb slot function_slot) own (code_of (lines_in slot))
+  code_in slot =
+      cond (eqb slot function_slot) own
+        (cond (eqb slot trap_slot) trap_code (code_of (lines_in slot)))
+
+  one_fits : (test : Bool) (first second : Code)
+      → FitsSlot first
+      → FitsSlot second
+      → FitsSlot (cond test first second)
+  one_fits true _ _ fits _ = fits
+  one_fits false _ _ _ fits = fits
 
   code_fits : (slot : ℕ) → FitsSlot (code_in slot)
-  code_fits slot =
-      elim (eqb slot function_slot) as (λ is. FitsSlot (cond is own (code_of (lines_in slot)))) [
-        | true ↦ own_fits
-        | false ↦ (is_usable (lines_in slot) (each_passes slot)).fits
-      ]
+  code_fits slot = one_fits (eqb slot function_slot) own _ own_fits (
+      one_fits (eqb slot trap_slot) trap_code _ trap_fits
+        (is_usable (lines_in slot) (each_passes slot)).fits)
 
   abbrev pub contents_in : (slot : ℕ) → Contents
   contents_in slot =
