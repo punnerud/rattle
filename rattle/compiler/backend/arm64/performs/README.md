@@ -65,6 +65,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - `cmov` of a register or memory, on 64 and 32 bits, and `set` of a register, with all 16 conditions.
 - `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
   word more than `LDRSW` would.
+- `shlx` and `shrx` of a register by a register, on 64 and 32 bits: `LSLV` and `LSRV`.
 - All of these leave the flags alone.
 - `lea`, on 64 and 32 bits, with every form of address that loads have. An `ADD` or `SUB` stands where the access would.
 - Stores of a constant of 8 to 64 bits. It goes in X17 first, in one or two words. Zero is stored from XZR.
@@ -73,6 +74,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   access, as in a table that is a field of something large.
 - Moves of 128 bits between vector registers, and from and to memory: `ORR`, `LDUR` and `STUR` of Q registers, with every
   form of address. And `xorps` and `vxorps` of a register with itself, which is zero: `EOR`.
+- `punpcklqdq` and `vpunpcklqdq` of registers, and `pshufd` with 0xEE, which takes the upper half twice: `ZIP1` and `ZIP2`.
 - `movd` and `movq` between a general register and a vector register: `FMOV`.
 - Atomic loads and stores of 8 to 64 bits, `LDAR` and `STLR`, and atomic swaps and additions of 32 and 64 bits, `SWPAL` and
   `LDADDAL`. X16 takes the address first. An addition leaves no flag. And `pause`, as `YIELD`.
@@ -94,7 +96,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   addition and a jump through a register, which are above. The constants follow the code.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, `adc` and `sbb` with memory, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, other shifts, other multiplication, `div` by memory, `idiv`, floats, other
+`movsx` to 32 bits, other shifts, `sar` and `sarx` among them, `rol` by one place where flags are kept, other multiplication, `div` by memory, `idiv`, floats, other
 operations on vectors, and atomic updates of 8 and 16 bits.
 
 ## How the state is shown
