@@ -126,6 +126,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
   proved of an atomic instruction is that it makes the one indivisible access that `exec` makes, with the same result. That
   `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier also order memory as x86-64 does is argued by hand. A plain load
   in the place of `LDAR`, or a `NOP` in the place of the barrier, would be refused only since the theorem names the word.
+  These five are all that `sync_words` has, and any other atomic form refuses its function. A new one needs a place in the
+  memory model first. The order itself belongs to M7.4.
 - The loop that writes a function's instructions, and finds its labels. `Relocated` says what it has to give.
   `can_be_relocated`, `can_loop`, `can_name` and `can_find` are examples, the first two in bytes that this crate wrote.
 - Finding which flags later code reads. `Flows` only checks what is claimed. A branch reads its
