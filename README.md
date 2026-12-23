@@ -40,6 +40,9 @@ programs. Both are experimental on macOS. Quick is in the prebuilt compiler, and
 the old one serves requests, migrate sessions one at a time and roll back. This experimental
 demo runs in a separate host. AnTT checks the [migration model](hotswap/README.md#the-theorems).
 
+**[Trace a running program back to its code](rattle/tools/trace-back/README.md)** · Mark something on a program's page, get the
+code behind it, change it and swap it in. An experimental development tool, for programs written with its `traceable` crate.
+
 **[Call Rattle from Python](rattle/tools/python/README.md)** · Build a Rattle file and call it with typed
 arguments. A panic becomes a Python exception. Risky calls can run in a separate process, or twice with
 the answers compared. The package `rattle-native` is experimental, and proves nothing unless you ask for it.

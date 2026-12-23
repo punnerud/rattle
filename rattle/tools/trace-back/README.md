@@ -2,22 +2,41 @@
 
 Mark something in a running Rattle program, get the code behind it, change it, and put the change in the program while it runs. A person marks and approves. An LLM, or a person at a terminal, does the rest through a local tool.
 
-It's a tool for development, on native arm64 macOS only. It proves nothing itself: where it says "proved", `rattle-prove` has checked the contracts of that crate.
+**It works only for programs that use the crate `traceable`:** the program describes its page with that crate's elements, keeps its state in types with `#[derive(Keep)]`, and is run by its `serve`. It can't be attached to another program. `shop/` and `world/` are two examples.
 
-## Run it
+**It's a development tool on 127.0.0.1, not for a public network.** It's for native arm64 macOS only. Don't forward its port, and don't run a shop for real customers on it. It proves nothing itself: where it says "proved", `rattle-prove` has checked the contracts of that crate.
 
-It needs `RATTLE_BIN`, a compiler with its library bundle beside it.
+**What an agent may do,** when it has only this tool's commands:
+
+| Without asking you | Only when you say yes on the page | Never |
+|---|---|---|
+| See the page and the state, with private fields hidden | Put a version in the running program (`swap`) | Click, pay or type in the running program |
+| Read and change its own copy of the source | Take it back (`undo`) | Answer the page's questions |
+| Compile it, run it beside the program and prove it | Write it to your project (`keep`) | See private fields that you haven't shown it |
+
+What it writes also runs without asking you, in macOS's sandbox: no network, no file writes, no other processes, and no reading of files under `/Users`, `/Volumes` and the temporary folders, except the version's own. That limits mistakes. It isn't a wall against code that is made to break out. An agent with a shell of its own has all your rights, and none of this holds it back.
+
+## Install and run it
+
+You need an Apple Silicon Mac with macOS 13 or later, Xcode's Command Line Tools (`xcode-select --install`, which has Python 3.9) and [Homebrew](https://brew.sh). Homebrew's package has the compiler, its library and Bash. The tool itself comes from a checkout.
 
 ```sh
-cd rattle/tools/trace-back
-python3 host.py shop/shop.crates --folder /tmp/shop-run     # prints the page's address
-python3 tool.py --folder /tmp/shop-run help                 # the commands
+brew install punnerud/rattle/rattle-macos
+git clone --depth 1 https://github.com/punnerud/rattle-mpe
+cd rattle-mpe/rattle/tools/trace-back
+export RATTLE_BIN="$(brew --prefix)/bin/rattle"
+/usr/bin/python3 host.py shop/shop.crates --folder ~/shop-run
 ```
 
-Open the address, press **Mark**, and click the total. Then:
+The first start compiles the example and proves what it needs. That took 2 minutes and 220 MB on a busy M3 Pro, with nothing in place from before.
+
+It prints an address when it's ready. Stop it with Ctrl-C: the next start goes on where it was. All that it writes is in `~/shop-run`, but for the build store in `~/Library/Caches/rattle-mac`.
+
+Open the address, press **Mark**, and click the total. Then, in the same folder in another terminal, with the same `RATTLE_BIN`:
 
 ```sh
-t() { python3 tool.py --folder /tmp/shop-run "$@"; }
+t() { /usr/bin/python3 tool.py --folder ~/shop-run "$@"; }
+t help                    # all the commands
 t trace
 t source function=prices::member_price
 t edit file=prices/src/lib.rt "old_text=price / 10" "new_text=price / 5"
@@ -27,7 +46,7 @@ t swap                    # the page asks you; add mode=restart for stop, dump, 
 t finish action=undo      # or keep, which also writes the edit to the project
 ```
 
-An LLM gets the same commands from the MCP server `python3 tool.py --folder /tmp/shop-run mcp`, over stdio. It calls no LLM and needs no key.
+An LLM gets the same commands from the MCP server `python3 tool.py --folder ~/shop-run mcp`, over stdio. It calls no LLM and needs no key.
 
 ## How it works
 
@@ -46,7 +65,7 @@ An LLM gets the same commands from the MCP server `python3 tool.py --folder /tmp
 | `world/` | A second example, which goes on by itself |
 | `draw.js` | Draws a program's `canvas` element |
 
-**A version is a process of its own**, in macOS's sandbox with no network, no file writes and no children. Units of state (an order, in the example) move between the two processes. So the old code is gone when its process ends, and no pointer can lead back to it.
+**A version is a process of its own**, in macOS's sandbox with no network, no file writes, no children and no reading of your files. Units of state (an order, in the example) move between the two processes. So the old code is gone when its process ends, and no pointer can lead back to it.
 
 **The map isn't stored.** `trace` builds the source again and compares all code with the running program's memory. If it differs, it tries the source that was recorded with the version, and says so. If that differs too, it refuses and gives no line.
 
