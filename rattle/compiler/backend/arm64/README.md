@@ -137,6 +137,10 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   distance, so 2 GiB is the real limit, and an image with such code can't be larger. In our compiler's code, BL and B
   reach 128 MiB and a conditional branch 1 MiB. ADRP reaches 4 GiB.
 - Foreign functions have to come with a proof.
+- **C that a program calls** keeps x19 to x29 and `sp`: Arm's AAPCS64 promises that under "General-purpose Registers",
+  and Apple's rules follow it. With `--proved-baseline`, `_call_c` finds `sp` again through x29, and what C calls or starts
+  (`_enter`, `_end_thread`, the program's start and a thread's) through x21 and x22. All five put `sp` back, and no other
+  code changes it. [M7-apple-abi](../../../tools/arm64-port/M7-apple-abi/) has the rules and how C's compiler was compared.
 - The target in the MIR is still `x86_64`, as its layouts and rules for pointers are.
 
 ## What the ordered load of a table's part costs

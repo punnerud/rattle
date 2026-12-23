@@ -151,12 +151,13 @@ On a thread that foreign code started, those drops don't wait for a call that on
 
 A compiler built with `--proved-baseline` for Apple's ARM64 has a stack for Rattle code beside C's, and [beside.rt](hosted/src/beside.rt) lends both:
 
-- A call that comes while Rattle calls C, on the stack where C was then, stays: the new Rattle code goes on below the one that called C. Every other call borrows a pair of stacks of the default size, one for each.
+- A call that comes while Rattle calls C, on the stack where C was then, stays: the new Rattle code goes on below the one that called C. Every other call borrows a pair of stacks, one for each. Each has the default size and 64 KiB more, so a small `--stack-size` is raised for these. Rattle code that C calls always starts with 64 KiB free on C's stack, or the program overflows.
 - If a coroutine that is suspended in a call has its stack within C's borrowed one, the program panics as an earlier call returns. Above, that is ruled out.
 - C runs on the stack that macOS gave the thread. Below both stacks is a guard page, so running past either ends the process.
 - A thread that Rattle starts has as much room for C as it asked for, and at least 512 KiB, besides its own. In a program that doesn't call C, the runtime's own C code has 176 KiB there, of which pthreads take a little. If macOS refuses a stack of that size, no thread starts, and `spawn` fails as for any other refusal. C never gets a smaller one.
 - The guard page is 16 KiB. A C function with a larger frame could step over it, so Apple's clang makes such functions touch each page first. C code built without that check (`-fno-stack-check` or `-ffreestanding`), or by a compiler that has none, can write past the guard, as in any C program.
 - An import's pointer is the one that C has, as with the other compiler for arm64 macOS.
+- The routines that call C, or that C calls, find C's `sp` again through x29, x21 and x22. So C has to return with x19 to x29 and `sp` as they were, as Arm's AAPCS64 promises under "General-purpose Registers". Apple's "Writing ARM64 code for Apple platforms" keeps to Arm's rules but for the differences that it lists ("Overview"), and it lists none here but that x29 is the frame pointer. Nothing checks this.
 
 ## Rattle
 
