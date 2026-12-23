@@ -452,7 +452,7 @@ WRONG_THEOREMS = [
     ("the proof for another processor", [OTHER_CHIP, OTHER_FOLLOWS], "Linking"),
     ("a theorem about another processor", [OTHER_CHIP, ("(processor_of arm64_chip (abi", "(processor_of other_chip (abi")], "Linking"),
     ("a theorem that asks for the proof", [("\nmod _ (source", "\nfrom Rattle.assembler.specs.Follows use Follows\n\nmod _ (source"),
-                                           (PREMISE, "(region : Region)\n    (follows : Follows arm64_chip) where")], "Witness"),
+                                           (PREMISE, "(region : Region)\n    (follows : Follows arm64_chip) where")], "Runs"),
 ]
 
 
