@@ -16,6 +16,9 @@ bash rattle/compiler/backend/arm64/check.sh OUT
 `$RATTLE_STORE/log.tsv` says of each step whether it was a `hit`, was `stored`, or why it couldn't be. The store drops
 what was used longest ago once it's over `RATTLE_STORE_GB` (80). To empty it, delete the folder.
 
+A step that has waited `RATTLE_STORE_WAIT` seconds (30) for another run's lock runs the compiler without the store, and the log says
+`no-lock`. `quick.py` can't do without the store, so it stops with exit code 2 and says why.
+
 `rattle-store.py why CRATE STEP` prints the lines that differ between the keys of the newest two results for that step, and
 `why KEY KEY` those of any two, named as in the log. They tell why a step got no hit: another compiler, option, file or interface.
 
@@ -30,6 +33,10 @@ what the crates above read.
 
 - A step with an option that the script doesn't know runs as if there were no store. So does a crate with a path that
   leaves its folder.
+- A line of a file in `lemmas/` that is blank or only a `-- ` comment isn't in the key, as the outputs don't depend on it. A file with
+  a block comment or another language's syntax counts whole. So do `specs/` and `proofs/`, whose text the compiler reads itself,
+  and all files if the step isn't `--untracked`, as it then records their hashes. A step that printed something may have named lines, so its result is
+  only for the very same text. Comments in Rattle files count, since a panic's message has its line.
 - Only accepted results are kept, never refusals.
 - The logic step trusts the checked files that it finds in its output folder, so they are in its key.
 - A step never starts from the crate's own earlier `.cache`, and one that finds such a folder adds nothing to the store. AnTT's
