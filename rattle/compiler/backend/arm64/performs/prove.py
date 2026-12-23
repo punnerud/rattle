@@ -219,13 +219,16 @@ def check(proof, crate, step):
 
 def refusal(said, file):
     """Where the first error is, what it says, and whether it can be about the claim that the change made false. A warning
-    isn't what refuses. An error in the changed file itself, or about names or syntax, shows nothing of the claim. The
-    others still have to be read: it may be only a text that no longer fits another."""
+    isn't what refuses. An error in the changed file itself, or about names or syntax, shows nothing of the claim. But the
+    contract of changed code is in that code's file, so there a goal that isn't proved does, and nothing else. The others
+    still have to be read: it may be only a text that no longer fits another."""
     first = re.search(r"^.*?error: (.*)\n(?:(?!.*error: ).*\n)*?\s*--> (\S+?):(\d+)", said, re.M)
     if not first: return None, said.strip()[:300], False
     reason, at, line = first[1], first[2], first[3]
     about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
-    return f"{at}:{line}", reason[:300], not about_text and not file.endswith(at) and not at.endswith(file)
+    if file.endswith(at) or at.endswith(file):
+        return f"{at}:{line}", reason[:300], file.endswith(".rt") and "has goals that its tactic doesn't prove" in reason
+    return f"{at}:{line}", reason[:300], not about_text
 
 
 def wrong(tree, proof):
