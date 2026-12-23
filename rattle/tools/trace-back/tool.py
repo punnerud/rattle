@@ -307,6 +307,7 @@ class Tool:
     def build(self):
         builder = self.builder()
         built = builder.version(self.work)
+        (built / "of-trial").unlink(missing_ok=True)  # it stays when the trial goes on to another
         facts = json.loads((built / "version.json").read_text())
         rest = [n for n, _, _ in build.crates(built / "source/program.crates") if n not in facts["proved"]]
         fits = self.ask("fits", version=str(built))

@@ -121,6 +121,17 @@ def copy_project(manifest, to):
 OBJECTS = 200  # compiled crates that are kept
 
 
+def put(new, final):
+    """Moves a finished folder to its place. False if another session, or the trial, made the same one first."""
+    try:
+        new.rename(final)
+        return True
+    except OSError:
+        if not final.is_dir():
+            raise
+        return False
+
+
 class Builder:
     def __init__(self, folder, threads=2):
         self.folder, self.threads, self.is_wanted = Path(folder), threads, lambda crate: True
@@ -200,8 +211,7 @@ class Builder:
                 new.mkdir()
                 for suffix in ("rti", "rtc", "rto"):
                     shutil.copyfile(out / f"{name}.{suffix}", new / f"{name}.{suffix}")
-                if not kept.exists():
-                    new.rename(kept)
+                put(new, kept)
         for old in sorted((p for p in (self.folder / "objects").iterdir() if len(p.name) == 32), key=lambda p: -p.stat().st_mtime)[OBJECTS:]:
             shutil.rmtree(old, ignore_errors=True)
         objects = [self.library / f"{n}.rto" for n in LIBRARY] + [out / f"{n}.rto" for n, _, _ in rows]
@@ -298,8 +308,10 @@ class Builder:
             facts = {"version": key, "compiler": self.compiler, "proved": proved, **({} if is_proved or not waits else {"to_prove": waits}),
                      "program": hashlib.sha256((new / "program").read_bytes()).hexdigest()}
             (new / "version.json").write_text(json.dumps(facts))
-            if not final.exists():
-                new.rename(final)
+            if not put(new, final) and is_proved:  # the other one may lack the proof
+                seconds = self.seconds
+                self.finish(final)  # it finds the proofs that were just made
+                self.seconds = seconds
         return final
 
     def probed(self, version):
@@ -307,9 +319,11 @@ class Builder:
         import probe
         folder = Path(version) / "probed"
         if not (folder / "calls.json").exists():
-            shutil.rmtree(folder, ignore_errors=True)
-            folder.mkdir()
-            self.compile(Path(version) / "source", folder, has_probe=True)
-            own = {n for n, _, _ in crates(Path(version) / "source/program.crates")} - {"traceable"}
-            (folder / "calls.json").write_text(json.dumps(probe.instrument(folder / "program", own)))
+            with tempfile.TemporaryDirectory(dir=self.folder) as work:
+                new = Path(work) / "new"
+                new.mkdir()
+                self.compile(Path(version) / "source", new, has_probe=True)
+                own = {n for n, _, _ in crates(Path(version) / "source/program.crates")} - {"traceable"}
+                (new / "calls.json").write_text(json.dumps(probe.instrument(new / "program", own)))
+                put(new, folder)
         return folder / "program", json.loads((folder / "calls.json").read_text())

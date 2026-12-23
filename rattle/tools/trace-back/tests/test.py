@@ -214,6 +214,21 @@ class Loop(unittest.TestCase):
             build.Builder(self.host.folder).compile(work / "source", work)
             self.assertIn("ledger::member_price", macho.Image(work / "program").functions)
 
+    def test_02_sandbox(self):
+        """The program's process reads what is beside it, and not the user's other files. It writes nothing."""
+        own, other = self.base / "own", self.base / "other"
+        own.mkdir()
+        for path in (own / "text", other):
+            path.write_text("words")
+        run = lambda *command: subprocess.run(["sandbox-exec", "-D", f"OWN={own.resolve()}", "-p", worker.RULES, *command], cwd="/", capture_output=True, text=True)
+        self.assertEqual(run("/bin/cat", own / "text").stdout, "words")
+        for command in (["/bin/cat", other], ["/bin/ls", self.base], ["/usr/bin/touch", own / "new"], ["/usr/bin/nc", "-z", "127.0.0.1", self.host.address.rsplit(":", 1)[1]],
+                        ["/bin/sh", "-c", "/bin/ls / & wait"]):
+            done = run(*command)
+            self.assertNotEqual((done.returncode, done.stderr), (0, ""), command)
+            self.assertEqual(done.stdout, "")
+        self.assertFalse((own / "new").exists())
+
     def test_02_doors(self):
         page = {"unit": "ada"}
         self.assertEqual(self.host.page("/page", page, token="wrong")["status"], 403)

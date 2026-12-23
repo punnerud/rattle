@@ -12,7 +12,10 @@ import threading
 import time
 
 # All that a program wants done outside goes through the host's queue, and macOS holds it to that.
-RULES = "(version 1)(allow default)(deny network*)(deny file-write*)(deny process-fork)(deny signal (target others))"
+# An LLM can write the program, and see what it shows. So it can't read the user's files either.
+RULES = """(version 1)(allow default)(deny network*)(deny file-write*)(deny process-fork)(deny signal (target others))
+(deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/private/var/folders") (subpath "/private/tmp"))
+(allow file-read-data (subpath (param "OWN")))"""
 LIMIT = 1 << 30
 
 
@@ -32,7 +35,7 @@ class Worker:
         environment = {"PATH": "/usr/bin:/bin"}
         if calls:
             environment["TRACE_BACK_CALLS"] = str(calls.fd)
-        self.process = subprocess.Popen(["sandbox-exec", "-p", RULES, *command], cwd="/", stdin=subprocess.PIPE,
+        self.process = subprocess.Popen(["sandbox-exec", "-D", f"OWN={Path(program).resolve().parent}", "-p", RULES, *command], cwd="/", stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, env=environment,
                                         pass_fds=[calls.fd] if calls else [])
         self.lock, self.rest, self.errors = threading.Lock(), b"", deque(maxlen=20)

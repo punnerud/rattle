@@ -3,12 +3,16 @@
 
 Run `RATTLE_BIN=... python3 tests/trial_test.py`. It uses the same example and host as test.py.
 """
+import concurrent.futures
 import json
 import pathlib
+import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
+import unittest.mock
 
 import test as loop
 from test import LIBRARY, MAIN
@@ -192,6 +196,53 @@ class Trial(unittest.TestCase):
             loop.build.run(["bash", "-c", script, cache, "60"], cache, is_wanted=lambda: time.monotonic() < began + 1)
         self.assertLess(time.monotonic() - began, 10)
         self.assertEqual(loop.build.run(["bash", "-c", script, cache, "0"], cache, 10), (0, "done\n"))
+
+    def test_4_build_beside_the_trial(self):
+        """The trial makes the same version while `build` works on it. It's proved all the same, and can take over."""
+        build, folder = loop.build, self.host.folder
+        with tempfile.TemporaryDirectory(dir=folder) as work:
+            source = pathlib.Path(work) / "source"
+            shutil.copytree(folder / "versions" / self.host.tool("status")["version"] / "source", source)
+            path = source / MAIN
+            path.write_text(path.read_text().replace(VIEW, '"Made twice")'))
+            builder, other = build.Builder(folder), build.Builder(folder)
+            compile = builder.compile
+
+            def slow(*given, **more):
+                compile(*given, **more)
+                self.assertIn("to_prove", json.loads((other.version(source, is_proved=False) / "version.json").read_text()))
+            builder.compile = slow
+            facts = json.loads((builder.version(source) / "version.json").read_text())
+        self.assertEqual(facts["proved"], ["prices"])
+        self.assertNotIn("to_prove", facts)
+
+    def test_4_the_same_at_once(self):
+        """Three make the same version at the same moment, with nothing of it there from before. All get it."""
+        build, folder = loop.build, self.host.folder
+        with tempfile.TemporaryDirectory(dir=folder) as work, concurrent.futures.ThreadPoolExecutor() as pool:
+            source = pathlib.Path(work) / "source"
+            shutil.copytree(folder / "versions" / self.host.tool("status")["version"] / "source", source)
+            path = source / "traceable/src/lib.rs"
+            path.write_text(path.read_text() + "\n// so two of the three crates are new\n")
+            together = threading.Barrier(3)
+
+            def make(_):
+                builder = build.Builder(folder)
+                together.wait()
+                version = builder.version(source, is_proved=False)
+                return version, builder.probed(version)[1]
+            real = build.put
+
+            def put(new, final):
+                try:
+                    together.wait(60)  # so that they meet at each place
+                except threading.BrokenBarrierError:
+                    pass
+                return real(new, final)
+            with unittest.mock.patch.object(build, "put", put):
+                made = list(pool.map(make, range(3)))
+        self.assertEqual(len({(v, tuple(n)) for v, n in made}), 1)
+        self.assertEqual([p.name for p in made[0][0].iterdir() if p.name.startswith("tmp")], [])
 
     def test_5_stops_at_once(self):
         """What a contract would have shown can also show itself: this one can't draw a member's order, so it never comes in."""
