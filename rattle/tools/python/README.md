@@ -76,6 +76,19 @@ import text  # builds text.rt from sys.path
 
 This is off until you call it. An import then compiles files that it finds on `sys.path`.
 
+## Change a program while it runs
+
+```sh
+python -m rattle_native live new counter
+cd counter
+python -m rattle_native live
+```
+
+This is experimental. It needs the compiler from Homebrew, but not rustc. It runs a Rattle program with a page on 127.0.0.1, and swaps in each change that you save, with
+the state kept. `python -m rattle_native trace` gives the source line of what you marked on the page. Both print JSON with
+`--json`. Saving a file runs its code. It works only for programs with the crate `traceable`, and nothing about these
+tools is proved. [More, and its limits](https://github.com/punnerud/rattle-mpe/tree/arm64-macos/rattle/tools/trace-back#write-your-own-program).
+
 ## Types
 
 The functions come from the crate's `extern "C"` exports, as rattle-build reads them. A type that isn't in

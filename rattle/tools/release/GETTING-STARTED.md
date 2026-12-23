@@ -18,6 +18,22 @@ The single-file command uses the prebuilt library and Rattle’s own linker. Use
 and the compiler is named `rattle`.
 For the examples that use a checkout, follow the instructions below.
 
+### Change a program while it runs
+
+This is experimental, and comes with the first Homebrew release after 2026-12-23.
+
+```sh
+rattle-live new counter
+cd counter
+rattle-live
+```
+
+Open the address that it prints, change `STEP` in `app/src/main.rs` and save. The new code takes over, and the count is
+kept. Press **Mark** and click something on the page, and `rattle-trace` in the same folder gives the line behind it.
+It works only for programs with the crate `traceable`, which `new` puts in the folder. Saving a file runs its code, and so
+can a yes on the page, so keep the address to yourself. Nothing about these tools is proved.
+[More, and its limits](../trace-back/README.md#write-your-own-program).
+
 ## Manual installation and examples
 
 This guide installs the native `rattle` for arm64 macOS, builds a first program, calls a Rust crate,
