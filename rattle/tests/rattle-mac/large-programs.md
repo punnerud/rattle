@@ -43,10 +43,37 @@ sections, symbols and the signature in the file have to be below 4 GiB. An `adrp
 
 ## If larger programs are wanted
 
-Not planned now. In this order, each step is useful without the next:
+Not planned before M7 is done. What follows is a design. Nothing in it is built or measured, except that a dylib with
+3 GiB of zeros loads.
+
+### First choice: several files
+
+The program is split into files of less than 2 GiB each, and a reference from one to another is a file number and a
+byte offset.
+
+- **Within a file**, code uses distances, as today.
+- **Across files**, a small table holds the address where each file was loaded, and is filled in at start. A reference is
+  then one load and an add. Nothing is looked up by name, as all the files are built together.
+- **A hash of each file**, checked at start, keeps an old file from being mixed with a new one.
+
+It can come in two steps:
+
+1. Large read-only data in a file of its own, which is mapped at start.
+2. Code in several dylibs, with functions that call each other kept in the same one.
+
+It needs:
+
+- one runtime that all the files share. Today two Rattle dylibs in a process have one each;
+- a signature on every file;
+- a proof about loading that covers several images.
+
+It also suits hot swap, where one file is replaced, and reuse, since a file that hasn't changed isn't linked again.
+
+### Otherwise: one larger file
 
 1. **A higher load address in `--self-link`**, for programs up to 4 GiB of memory. The proofs about loading assume where
    a program loads, so they change with it.
 2. **Several sections for code and for data**, each below 2 GiB, for objects with more code or data than one
    section's relocations reach.
-3. **Dylibs**, for a program whose file would reach 4 GiB, such as `large_code`.
+
+A program whose file would reach 4 GiB, such as `large_code`, needs several files in any case.
