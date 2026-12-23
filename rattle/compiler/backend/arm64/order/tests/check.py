@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -45,6 +45,10 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("LDUR and LDAR do the same", WORDS, "(events 0xF85F00C1 now ≡ events 0xC8DFFE21 now)", "(events 0xF85F00C1 now ≡ events 0xF85F00C1 now)", "old_guard_is"),
     ("an LDADDAL that drops its result acquires", WORDS, "drops_result (ldaddal _ _ t _) = eqb t 31", "drops_result (ldaddal _ _ t _) = false", "dropped_add_is"),
     ("a CASAL that fails stores", WORDS, "cond (stores_too i now)", "cond true", "failed_cas_is"),
+    ("DMB ISHLD is a DMB ISH", WORDS, "kind = load_fence;", "kind = fence;", "load_fence_is"),
+    ("a CASAL that fails orders what came before it, without a fence", FAILING, "never_with_fence : IsAllowed (fails false true)", "never_with_fence : IsAllowed (fails false false)", "never_with_fence"),
+    ("the fence doesn't matter", FAILING, "allowed_as_it_is : IsFormed (fails false false) × IsAllowed (fails false false)", "allowed_as_it_is : IsFormed (fails false true) × IsAllowed (fails false true)", "allowed_as_it_is"),
+    ("DMB ISHLD orders nothing before it", GRAPH, "Loads r → Before r f → LoadFences f → Ob r f", "Loads r → Before r f → LoadFences f → Ob f r", "never_with_fence"),
     ("ISB is a fence", WORDS, "(eqb word 0xD5033BBF)", "(eqb word 0xD5033FDF)", "isb_is"),
     # What a word's results come from, where the unsound direction is to feel too much.
     ("a place is felt though nothing differs", FEELS, "  pub differs : ¬ (result one ≡ result other)\n", "  pub differs : result one ≡ result one\n", "zero_isn't_felt"),

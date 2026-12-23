@@ -4,6 +4,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Graph use
+    LoadFences, after_load_fence, before_load_fence, load_fence,
     Accesses, Acquires, Apart, Before, Fences, Graph, IsAllowed, IsFormed, Kind, Loads, Misses, Ob,
     Overwrites, Pair, ReadsFrom, Releases, Stores, acquire_load, after_acquire, after_fence,
     after_swap, before_fence, before_release, depended, fence, initial, missed, overwritten, plain_load,
@@ -42,6 +43,7 @@ number_of release_store = 4
 number_of swap_load = 5
 number_of swap_store = 6
 number_of fence = 7
+number_of load_fence = 8
 
 unfoldable pub kind_of : ℕ → Kind
 kind_of zero = initial
@@ -51,7 +53,8 @@ kind_of (suc (suc (suc zero))) = acquire_load
 kind_of (suc (suc (suc (suc zero)))) = release_store
 kind_of (suc (suc (suc (suc (suc zero))))) = swap_load
 kind_of (suc (suc (suc (suc (suc (suc zero)))))) = swap_store
-kind_of _ = fence
+kind_of (suc (suc (suc (suc (suc (suc (suc zero))))))) = fence
+kind_of _ = load_fence
 
 pub comes_back : (k : Kind) → kind_of (number_of k) ≡ k
 unfolding kind_of number_of
@@ -63,6 +66,7 @@ comes_back release_store = refl
 comes_back swap_load = refl
 comes_back swap_store = refl
 comes_back fence = refl
+comes_back load_fence = refl
 
 unfoldable pub is : (a b : Kind) → Dec (a ≡ b)
 is a b = elim (ℕ_discrete (number_of a) (number_of b)) [
@@ -218,6 +222,9 @@ mod _ (g : Graph) where
   unfoldable pub fences : (x : ℕ) → Dec (Fences g x)
   fences x = both (dec_lt x g.size) (is (g.kind x) fence)
 
+  unfoldable pub load_fences : (x : ℕ) → Dec (LoadFences g x)
+  load_fences x = both (dec_lt x g.size) (is (g.kind x) load_fence)
+
   unfoldable pub before : (x y : ℕ) → Dec (Before g x y)
   before x y = both (ℕ_discrete (g.thread x) (g.thread y)) (dec_lt (g.slot x) (g.slot y))
 
@@ -265,6 +272,8 @@ mod _ (g : Graph) where
       ⊎ (Fences g x × Before g x y × Accesses g y)
       ⊎ (Accesses g x × Starts x y × Accesses g y)
       ⊎ (Loads g x × Stores g y × Before g x y × (g.depends x y ≡ true))
+      ⊎ (Loads g x × Before g x y × LoadFences g y)
+      ⊎ (LoadFences g x × Before g x y × Accesses g y)
 
   unfoldable pub steps : (x y : ℕ) → Dec (Step x y)
   steps x y =
@@ -286,9 +295,12 @@ mod _ (g : Graph) where
                               (both (ℕ_discrete (g.thread x) (g.started_by (g.thread y)))
                                 (dec_lt (g.slot x) (g.started_at (g.thread y))))
                               (accesses y))
-                            (map_dec (λ it. (it.0, it.1.0, it.1.1, it.1.2)) (λ it. (it.0, (it.1, it.2, it.3)))
-                              (both (loads x)
-                                (all_three (stores y) (before x y) (is_true (g.depends x y)))))))))))))))
+                            (either
+                              (map_dec (λ it. (it.0, it.1.0, it.1.1, it.1.2)) (λ it. (it.0, (it.1, it.2, it.3)))
+                                (both (loads x)
+                                  (all_three (stores y) (before x y) (is_true (g.depends x y)))))
+                              (either (all_three (loads x) (before x y) (load_fences y))
+                                (all_three (load_fences x) (before x y) (accesses y))))))))))))))
 
   low : (x : ℕ) → Accesses g x → x < g.size
   low _ (inl it) = it.0
@@ -307,6 +319,8 @@ mod _ (g : Graph) where
   within (after_fence a _ b) = (a.0, low _ b)
   within (starts a _ _ b) = (low _ a, low _ b)
   within (depended a b _ _) = (a.0, b.0)
+  within (before_load_fence a _ b) = (a.0, b.0)
+  within (after_load_fence a _ b) = (a.0, low _ b)
   within (then_ob a b) = ((within a).0, (within b).1)
 
   -- What holds of each step, and of two in a row, holds of `Ob`.
@@ -331,7 +345,11 @@ mod _ (g : Graph) where
   by_steps Rel one more (starts a b c d) =
       one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (a, (b, c), d))))))))))))
   by_steps Rel one more (depended a b c d) =
-      one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (a, b, c, d))))))))))))
+      one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (a, b, c, d)))))))))))))
+  by_steps Rel one more (before_load_fence a b c) =
+      one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (a, b, c))))))))))))))
+  by_steps Rel one more (after_load_fence a b c) =
+      one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (a, b, c))))))))))))))
   by_steps Rel one more (then_ob a b) =
       more _ _ _ (within a).1 (by_steps Rel one more a) (by_steps Rel one more b)
 
@@ -350,8 +368,10 @@ mod _ (g : Graph) (formed : IsFormed g) where
   orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl it)))))))))) = after_fence it.0 it.1 it.2
   orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl it))))))))))) =
       starts it.0 it.1.0 it.1.1 it.2
-  orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr it))))))))))) =
+  orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl it)))))))))))) =
       depended it.0 it.1 it.2 it.3
+  orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl it))))))))))))) = before_load_fence it.0 it.1 it.2
+  orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr it))))))))))))) = after_load_fence it.0 it.1 it.2
 
 mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) where
   a_step : ℕ → ℕ → Bool
