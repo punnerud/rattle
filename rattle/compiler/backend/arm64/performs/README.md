@@ -49,6 +49,9 @@ is an example with flags, and `Moves` one without. To add one:
   a register with memory. The operand is loaded into X17 first.
 - `shl` and `shr` of a register by a constant, on 64 and 32 bits: `EXTR` with zero on one side, and then `CMP d, #0` where
   flags are read. CF isn't kept, nor OF after one place, so a function that reads those is refused.
+- `imul` of two factors, on 64 and 32 bits, the second in a register or memory, and of a register and a constant. `mul` of 64
+  bits, of a register or memory. CF and OF are right after them: the words compare the upper half with what it is when the
+  product has room. ZF and SF are undefined on x86, and nothing is claimed of them.
 - `cmov` of a register or memory, on 64 and 32 bits, and `set` of a register, with all 16 conditions.
 - `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
   word more than `LDRSW` would.
@@ -68,7 +71,7 @@ is an example with flags, and `Moves` one without. To add one:
   and reaches 1 MB, or two and reaches as far as a jump, 128 MB. A longer way is refused.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, addresses that name a symbol, other shifts, multiplication, division, calls to a symbol, jumps by a table, floats, other operations on vectors, and atomic accesses.
+`movsx` to 32 bits, addresses that name a symbol, other shifts, `imul` of memory and a constant (more than eight words), other multiplication, division, calls to a symbol, jumps by a table, floats, other operations on vectors, and atomic accesses.
 
 ## How the state is shown
 

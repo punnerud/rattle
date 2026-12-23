@@ -57,6 +57,7 @@ STORED = A + "performs/specs/Forms/Stored.antt"
 SHIFTS = A + "performs/specs/Forms/Shifts.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
 KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kinds.rt"
+PRODUCTS, PRODUCT_CODE = A + "performs/specs/Forms/Products.antt", A + "performs/src/products.rt"
 CALLS = A + "performs/specs/Forms/Calls.antt"
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
@@ -159,6 +160,12 @@ WRONG = [
     ("MOVD takes 64 bits", KINDS, "to_vector_opcode Size.S32 = 0x1E270000", "to_vector_opcode Size.S32 = 0x9E670000", "arm64_performs contracts"),
     ("MOVD to a general register takes 64 bits", KINDS, "from_vector_opcode Size.S32 = 0x1E260000", "from_vector_opcode Size.S32 = 0x9E660000", "arm64_performs contracts"),
     ("the encoder moves the wrong way", KIND_CODE, "Size::S64 => crossing(0x9E660000", "Size::S64 => crossing(0x9E670000", "arm64_performs theorem"),
+    ("a product has room when it has none", PRODUCTS, "room_word = 0xFA5F03E1", "room_word = 0xFA5F13E1", "arm64_performs contracts"),
+    ("the upper half has no sign", PRODUCTS, "0x9B407C00 h n m", "0x9BC07C00 h n m", "arm64_performs contracts"),
+    ("the lower half's sign isn't looked at", PRODUCTS, "0xEB80FC00 31 h d", "0xEB000000 31 h 31", "arm64_performs contracts"),
+    ("a product of 32 bits keeps 64", PRODUCTS, "three_registers 0xD3407C00 d h 0", "three_registers 0xAA0003E0 d 31 h", "arm64_performs contracts"),
+    ("MUL writes RDX before RAX is read", PRODUCTS, "0x9BC07C00 16 0 m, three_registers 0x9B007C00 0 0 m", "0x9BC07C00 16 0 m, three_registers 0x9B007C00 0 16 m", "arm64_performs contracts"),
+    ("the encoder multiplies the wrong register", PRODUCT_CODE, "registers(0x9B007C00, d, n, m)", "registers(0x9B007C00, d, n, n)", "arm64_performs theorem"),
     ("the encoder writes JB for JAE", BRANCH_CODE, "Cond::Ae => 2,", "Cond::Ae => 3,", "arm64_performs theorem"),
     ("the encoder jumps a word too far", BRANCH_CODE, "(to + 0x10000000 - at) / 4", "(to + 0x10000004 - at) / 4", "arm64_performs theorem"),
     ("the loop's branch isn't told that ZF is read", LOOPING, "flags at Flag.zf = leb 4 at", "flags at Flag.zf = leb 5 at", "o3_bytes contracts"),

@@ -49,7 +49,7 @@ source.write_text('''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t W;
-enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, shl_, shr_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_ };
+enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, shl_, shr_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_, imul_, imulby_, mul_ };
 ''' + "".join(asm) + "static struct { const char *name; int op, d, n, sets, bits, by; W value; void (*run)(W *); } all[] = {\n"
     + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
@@ -98,6 +98,15 @@ int main(void) {
     case shl_: r = a << b % bits & low; break;
     case shr_: r = a >> b % bits; break;
     case mov_: r = b; break;
+    case imul_: case imulby_: {
+      if (all[c].op == imulby_) { a = b; b = all[c].value & low; }
+      sa = (int64_t)(a << up) >> up; sb = (int64_t)(b << up) >> up;
+      s = sa * sb; r = (W)s & low; cf = of = s != (int64_t)(r << up) >> up; break;
+    }
+    case mul_: {
+      unsigned __int128 all_of_it = (unsigned __int128)a * b;
+      r = (W)all_of_it; want[2] = (W)(all_of_it >> 64); cf = of = want[2] != 0; break;
+    }
     case cmov_: r = taken(all[c].value, before[16]) ? b : a; break;
     case sext_: r = (W)(int64_t)sb; break;
     case setcc_: r = (a & ~(W)0xFF) | taken(all[c].value, before[16]); break;
@@ -111,7 +120,10 @@ int main(void) {
     if (writes) want[all[c].d] = r;
     int has_flags = all[c].op <= neg_ && (all[c].sets || all[c].op == cmp_ || all[c].op == test_);
     if (has_flags) { want[16] = flags(r, bits, cf, of); carries += cf; overflows += of; }
+    int product = all[c].op >= imul_;
+    if (product) { want[16] = (W)!cf << 29 | (W)of << 28; carries += cf; overflows += of; }
     all[c].run(now);
+    if (product) now[16] &= (W)3 << 28;  // ZF and SF are undefined after a product.
     if (all[c].op == inc_ || all[c].op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; }  // Nobody may read CF then.
     if (all[c].op == shl_ || all[c].op == shr_) { now[16] |= (W)3 << 28; want[16] |= (W)3 << 28; }  // Nor CF and OF after a shift.
     int right = 1;

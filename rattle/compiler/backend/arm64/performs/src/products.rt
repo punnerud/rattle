@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Multiplication.
+
+ghost { from Rattle.arm64_performs.specs.Forms.Memory use size_log };
+ghost {
+    from Rattle.arm64_performs.specs.Forms.Products use
+        multiply_by_words, multiply_wide_words, multiply_words, signed_words, wide_words
+};
+ghost { from Rattle.arm64_performs.specs.Spelled use AreListed, Listed };
+
+use crate::integers::{constant_first, pattern};
+use crate::operands::after;
+use crate::spell::{Long, Words, alone, registers};
+use machine::{Reg, Size};
+use x64::{Rm, WideOp};
+
+const ROOM: u32 = 0xFA5F03E1;
+
+fn signed(s: Size, d: u32, h: u32, n: u32, m: u32) -> Words
+    requires { (d < 32) × (h < 32) × (n < 32) × (m < 32) }
+    ensures { Listed (Option.some result) (Option.some (signed_words s d h n m)) }
+{
+    match s {
+        Size::S64 => Words {
+            count: 4,
+            a: registers(0x9B407C00, h, n, m),
+            b: registers(0x9B007C00, d, n, m),
+            c: registers(0xEB80FC00, 31, h, d),
+            d: ROOM,
+        },
+        Size::S32 => Words {
+            count: 4,
+            a: registers(0x9B207C00, h, n, m),
+            b: registers(0xEB20C000, 31, h, h),
+            c: ROOM,
+            d: registers(0xD3407C00, d, h, 0),
+        },
+    }
+}
+
+fn log(s: Size) -> u32
+    ensures { result ≡ size_log s }
+{
+    match s {
+        Size::S64 => 3,
+        Size::S32 => 2,
+    }
+}
+
+pub(crate) fn multiply(s: Size, dst: Reg, src: &Rm) -> Option<Long>
+    ensures { AreListed result (multiply_words s dst src.now) }
+{
+    match src {
+        Rm::Reg { reg } => alone(if dst.n < 16 && reg.n < 16 { Some(signed(s, dst.n, 16, dst.n, reg.n)) } else { None }),
+        Rm::Mem { mem } => after(log(s), mem, if dst.n < 16 { Some(signed(s, dst.n, 16, dst.n, 17)) } else { None }),
+    }
+}
+
+pub(crate) fn multiply_by(s: Size, dst: Reg, src: &Rm, imm: i32) -> Option<Long>
+    ensures { AreListed result (multiply_by_words s dst src.now imm) }
+{
+    let Rm::Reg { reg } = src else {
+        return None;
+    };
+    if dst.n >= 16 || reg.n >= 16 {
+        return None;
+    }
+    let value = if let Size::S64 = s { pattern(imm) } else { imm.cast_unsigned() as u64 };
+    Some(Long { head: constant_first(value)?, tail: signed(s, dst.n, 17, reg.n, 16) })
+}
+
+fn wide(m: u32) -> Words
+    requires { m < 32 }
+    ensures { Listed (Option.some result) (Option.some (wide_words m)) }
+{
+    Words {
+        count: 4,
+        a: registers(0x9BC07C00, 16, 0, m),
+        b: registers(0x9B007C00, 0, 0, m),
+        c: registers(0xEB000000, 2, 16, 31),
+        d: ROOM,
+    }
+}
+
+pub(crate) fn multiply_wide(op: WideOp, s: Size, src: &Rm) -> Option<Long>
+    ensures { AreListed result (multiply_wide_words op s src.now) }
+{
+    let (WideOp::Mul, Size::S64) = (op, s) else {
+        return None;
+    };
+    match src {
+        Rm::Reg { reg } => alone(if reg.n < 16 { Some(wide(reg.n)) } else { None }),
+        Rm::Mem { mem } => after(3, mem, Some(wide(17))),
+    }
+}
