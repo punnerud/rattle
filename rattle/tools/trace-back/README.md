@@ -1,5 +1,7 @@
 # Trace back
 
+> **An experimental development tool and demo.** It's outside what Rattle MPE proves, and no part of [M7](../../docs/STATUS.md). A program that doesn't use the crate `traceable` contains none of it. One that does has no marks in an ordinary build, but still has that crate's page elements and state functions. [What it costs](#what-it-costs-to-be-able-to-swap) is below.
+
 Mark something in a running Rattle program, get the code behind it, change it, and put the change in the program while it runs. A person marks and approves. An LLM, or a person at a terminal, does the rest through a local tool.
 
 **It works only for programs that use the crate `traceable`:** the program describes its page with that crate's elements, keeps its state in types with `#[derive(Keep)]`, and is run by its `serve`. It can't be attached to another program. `shop/` and `world/` are two examples.
@@ -149,6 +151,22 @@ The host can't be swapped. The next start goes on with the same version and stat
 `tests/kill.py` kills the host at random moments while clients click, pay, and make and remove orders, a developer edits, and versions are swapped. In 30 kills, 10 hit a dump, 20 a swap or an undo, and 20 a payment. In 20 more, one in ten of the host's writes, flushes and renames took up to 1 s. All 14,182 clicks, 1,892 payments and 3,193 edits that were answered were there afterwards, each once. The longest answer with the slow writes was 526 ms to a click and 145 ms to an edit.
 
 `history.jsonl` has each start, swap, undo and keep: the version, the compiler's hash, the pair, who approved and what the comparison showed.
+
+## What it costs to be able to swap
+
+For one click and one drawing of the example's order, in thousands. The medians of 5 rounds of 5,000 calls, with the compiler of 2026-12-23. macOS counts these for each process. The client isn't counted.
+
+| Program | Instructions | Cycles | What the row includes |
+|---|---|---|---|
+| Ordinary build, `-O3` | 39 | 8 | The click and the drawing, in a loop in one process. No marks, host or journal |
+| Ordinary build, Quick | 71 | 14 | The same |
+| Ordinary build, baseline | 567 | 190 | The same |
+| Development build, baseline | 3,745 | 1,565 | The same, with the marks |
+| In a process of its own | 4,379 | 1,709 | The marks, and each question and answer through a pipe |
+| With the host | 7,805 | 3,700 | The row above and the host: its journal, and the page over HTTP |
+| With the trial version beside it | 7,838 | 5,390 | The running program and the host. The trial's own processes are not included |
+
+Versions that can be swapped are baseline builds, so the third row is the one to compare with. `python3 tests/cost_swap.py 5000` gives these numbers.
 
 ## Tests and measurements
 
