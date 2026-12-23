@@ -38,6 +38,7 @@ for line in ("core library/core", "low compiler/low core", "front compiler/front
              f"top {A}top core front model_user"): prove.CRATES[line.split()[0]] = line.split()[1:]
 prove.THEOREMS.clear(); prove.THEOREMS.update({"front": ["the front one"], "top": ["the top one"]})
 LOGIC = [("std", "logic/std/src"), ("Front", "logic/front/src"), ("X86", "logic/x86/src"), ("Arm64", "logic/arm64/src")]
+prove.parts.RECORD = work + "/left_out.tsv"  # nothing is left out of these
 prove.libraries = lambda: (LOGIC, quick.layers.split(LOGIC, 1))
 prove.below.cache_clear()
 tree = work + "/tree"
