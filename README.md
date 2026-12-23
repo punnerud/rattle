@@ -6,6 +6,7 @@
 
 **Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
 with Apple Silicon (M1 and newer). macOS and Linux from the same compiler are planned next, and Windows later.
+A longer-term plan is [RMPE](rattle/docs/RMPE.md): programs that their users can change, with changes that can be shared and combined.
 
 Rattle is a Rust-like language that lets you state what a function should do and prove that it does it.
 On a Mac, you can build a program, check its proofs and run it natively. The [full compiler rebuilds itself byte for byte](rattle/tools/release/CHECK-FIXPOINT.md#local-result),
@@ -30,7 +31,7 @@ For everyday builds, use the default baseline compiler. Quick targets shorter
 build times. [Native ARM64 O3](rattle/tools/arm64-port/M6-native/) targets faster
 programs. Both are experimental on macOS. Quick is in the prebuilt compiler, and O3 needs a source build.
 
-**[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/rattle-native-aarch64-macos-2026-12-23) · [How the port works](rattle/docs/ARM64-MACOS.md)
+**[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/rattle-native-aarch64-macos-2026-12-23b) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
 **What’s verified?** Rattle checks proofs against its intermediate representation
 (MIR). For a supported function, you can also check the instructions in the
@@ -196,7 +197,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     specifications now describe the ARM64 relocations, page sizes and reach. The linker's x86 theorem is accepted in full,
     and so are those of the baseline code generator, the runtime and programs that call C. The object format had no open goals in a trial
     run of its theorem. [What writes Mach-O files](rattle/compiler/backend/macho/README.md) is a crate of its own,
-    and **nothing in it is proved yet**. The command line's theorem is accepted too, but relies on that crate's promise never to panic. The proved ARM64 baseline still uses older versions of these files.
+    and **nothing in it is proved yet**. The theorem of the crate `cli` is accepted too, but relies on that crate's promise never to panic. The theorem of `rattle`, the crate with `rattle build`, is refused: a function that the port added, `open_for`, isn't in its list of functions that may open files. The contracts of all 210 crates of the compiler are accepted. The proved ARM64 baseline still uses older versions of these files.
     The x86 theorems of `resolve` and of `adapters`, the code between C and Rattle, are accepted again after the port broke them.
     A run of every crate's x86 theorem is under way; those not named here may not have been run.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](rattle/tools/arm64-port/M7-darwin/README.md),

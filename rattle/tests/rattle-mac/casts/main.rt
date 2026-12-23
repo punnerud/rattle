@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+#![dialect(Rust)]
+
+//! Numbers that cross to libSystem with another sign. `as` needs one that fits, and a build without
+//! proofs checks nothing, so a wrong cast here gave wrong answers. `openat`, `newfstatat` and `poll`
+//! go through the runtime's C shim, as all of `std::os::linux` does, and the rest through `sys/macos.rt`.
+
+use std::fs::{self, File};
+use std::io::{self, IoSliceMut, Read, Seek, Write, read_vectored_with};
+use std::os::linux::{newfstatat, openat, poll};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::io::AsRawFd;
+use std::time::{Duration, UNIX_EPOCH};
+
+unsafe extern "C" {
+    safe fn c_device(path: u64, special: u64) -> u64;
+    safe fn c_is_negative() -> u64;
+}
+
+const HERE: u32 = 0xffff_ff9c;
+/// Darwin's number for the current folder, which is no descriptor on Linux.
+const DARWIN_HERE: u32 = 0xffff_fffe;
+
+fn main() -> io::Result<()> {
+    println!("negative {}", c_is_negative());
+    for (index, path) in ["/", "/dev", "/dev/null", "/dev/zero"].iter().enumerate() {
+        let found = fs::metadata(path)?;
+        let opened = File::open(path)?.metadata()?;
+        let (device, special) = (c_device(index as u64, 0), c_device(index as u64, 1));
+        println!("{path} {} {}", found.dev() == device && found.rdev() == special, opened.dev() == device && opened.rdev() == special);
+    }
+
+    fs::write("file", "0123456789")?;
+    let mut status = [0u8; 144];
+    println!("here {} {}", openat(HERE, b"file\0", 0, 0) >= 0, newfstatat(HERE, b"file\0", &mut status, 0));
+    for directory in [DARWIN_HERE, 0xffff_ffff, 0x7fff_ffff] {
+        println!("no folder {} {}", openat(directory, b"file\0", 0, 0), newfstatat(directory, b"file\0", &mut status, 0));
+    }
+
+    let mut file = File::options().read(true).write(true).open("file")?;
+    for (seconds, nanoseconds) in [(1, 0), (1_000_000_000, 250_000_000), (5_000_000_000, 0)] {
+        let time = UNIX_EPOCH - Duration::new(seconds, nanoseconds);
+        file.set_modified(time)?;
+        println!("time {}", file.metadata()?.modified()? == time && fs::metadata("file")?.modified()? == time);
+    }
+
+    file.seek(io::SeekFrom::End(-7))?;
+    let mut bytes = [0u8; 3];
+    println!("seek {:?} {:?}", file.read(&mut bytes)?, std::str::from_utf8(&bytes));
+    println!("before the start {:?}", file.seek(io::SeekFrom::Current(-20)).map_err(|error| error.raw_os_error()));
+    let descriptor = file.as_raw_fd() as u32;
+    let count = read_vectored_with(descriptor, &mut [IoSliceMut::new(&mut bytes)], usize::MAX, 0);
+    println!("position {:?} {:?}", count.ok(), std::str::from_utf8(&bytes));
+
+    // It waits without an end, for what is there.
+    let (mut reader, mut writer) = io::pipe()?;
+    writer.write_all(b"x")?;
+    let mut entry = [0u8; 8];
+    entry[..4].copy_from_slice(&(reader.as_raw_fd() as u32).to_le_bytes());
+    entry[4] = 1;
+    println!("poll {} {}", poll(&mut entry, 1, 0xffff_ffff), entry[6]);
+    println!("pipe {}", reader.read(&mut bytes)?);
+    Ok(())
+}
