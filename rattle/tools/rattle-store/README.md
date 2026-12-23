@@ -30,8 +30,9 @@ what the crates above read.
 
 - A step with an option that the script doesn't know runs as if there were no store. So does a crate with a path that
   leaves its folder.
-- A line of an `--antt` file that is blank or only a `--` comment isn't in the key, as the outputs don't depend on it. A file with a
-  block comment or another language's syntax counts whole. A step that printed something may have named lines, so its result is
+- A line of a file in `lemmas/` that is blank or only a `-- ` comment isn't in the key, as the outputs don't depend on it. A file with
+  a block comment or another language's syntax counts whole. So do `specs/` and `proofs/`, whose text the compiler reads itself,
+  and all files if the step isn't `--untracked`, as it then records their hashes. A step that printed something may have named lines, so its result is
   only for the very same text. Comments in Rattle files count, since a panic's message has its line.
 - Only accepted results are kept, never refusals.
 - The logic step trusts the checked files that it finds in its output folder, so they are in its key.

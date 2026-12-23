@@ -68,7 +68,7 @@ So an edit to `model/` doesn't change what the library's steps read. This matter
   the lower layer being accepted by the same compiler from the same files, which the compiler checks by its list of hashes, and on
   AnTT's rules for reading checked files again.
 
-`python3 quick.py OUT [CRATE or THEOREM...]` is for daily work. It takes the same settings and a store in `RATTLE_STORE`
+`python3 quick.py OUT [CRATE or THEOREM...]` is for daily work. It takes the same settings, with 2 `THREADS` unless set, and a store in `RATTLE_STORE`
 (`OUT/store` unless set), and runs only the steps for which the store has no result. It tries no wrong variant and trusts
 the store, so it is no full check: it ends with 10 when all that was asked for is accepted, never with 0. A refusal gives 1,
 and a fault of the store 2.

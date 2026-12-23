@@ -12,6 +12,7 @@ import importlib.util, os, shutil, subprocess, sys, threading, time
 sys.dont_write_bytecode = True
 if len(sys.argv) < 2 or sys.argv[1].startswith("-"): sys.exit("usage: quick.py OUT [CRATE or THEOREM...]")
 names = sys.argv[2:]; del sys.argv[2:]
+os.environ.setdefault("THREADS", "2")  # the outputs have the same bytes with any number
 import layers, prove
 spec = importlib.util.spec_from_file_location("rattle_store", prove.REPO + "/rattle/tools/rattle-store/rattle-store.py")
 store = importlib.util.module_from_spec(spec); spec.loader.exec_module(store)

@@ -137,11 +137,17 @@ def main():
     expect("  and of another output", compared(OTHER="1"), (1, ["compared", "DIFFERS: --output"]))
     expect("  and the store keeps what it had", (runs(two)[0], open(two + "/out/a.contracts").read()), (0, made))
 
-    # Comments in AnTT files, which no output depends on. A step that said something named lines, so it runs again.
-    def proof(text, quiet="1"):
-        write(two + "/lib/a/specs/Lib.antt", text); shutil.rmtree(two + "/out/a.contracts.cache", ignore_errors=True)
-        return runs(two, {"QUIET": quiet}, name="q")[0]
-    expect("a proof file", proof("pub a : b\n  c = d -- e\n"), 1)
+    # Comments in lemmas, which no output depends on. A step that said something named lines, so it runs again.
+    def proof(text, quiet="1", name="Lemmas/M.antt"):
+        write(two + "/lib/a/lemmas/M.antt", text); shutil.rmtree(two + "/out/a.contracts.cache", ignore_errors=True)
+        return runs(two, {"QUIET": quiet}, name="q", extra=["--antt", name + "=lib/a/lemmas/M.antt"])[0]
+    def exact(text):
+        write(two + "/lib/a/lemmas/M.antt", text); shutil.rmtree(two + "/out/a.contracts.cache", ignore_errors=True)
+        before = os.path.getsize(count)
+        w = [x for x in words(two, name="q", extra=["--antt", "Lemmas/M.antt=lib/a/lemmas/M.antt"]) if x != "--untracked"]
+        subprocess.run([sys.executable, HERE + "/rattle-store.py", *w], cwd=two, env={**env, "QUIET": "1"}, capture_output=True)
+        return os.path.getsize(count) - before
+    expect("a file of lemmas", proof("pub a : b\n  c = d -- e\n"), 1)
     for what, text in [("a comment line more", "-- one\n\npub a : b\n  -- two\n  c = d -- e\n"), ("  or a blank one", "\npub a : b\n\n  c = d -- e\n")]:
         expect(what + " doesn't run it", proof(text), 0)
     for what, text in [("a change beside a comment", "pub a : b\n  c = d -- f\n"), ("another indent", "pub a : b\n   c = d -- e\n"),
@@ -150,7 +156,11 @@ def main():
         expect(what + " does", proof(text), 1)
     expect("a step that says something", proof("pub b : c\n", ""), 1); expect("  is taken for the same text", proof("pub b : c\n", ""), 0)
     expect("  and not with another comment", proof("-- one\npub b : c\n", ""), 1)
-    shutil.copy(one + "/lib/a/specs/Lib.antt", two + "/lib/a/specs/Lib.antt"); shutil.rmtree(two + "/out/a.contracts.cache", ignore_errors=True)
+    for name in ("M.antt", "../proofs/Impls.antt"):
+        expect("a file that is no lemma", proof("pub c : d\n", name=name), 1); expect("  has its comments in the key", proof("-- one\npub c : d\n", name=name), 1)
+    for text in ("pub c : d\n--@ one\n", "pub c : d\n--one\n", "pub c : d\n\t-- one\n"): expect("a line that isn't surely a comment counts", proof(text), 1)
+    proof("pub d : e\n"); expect("without --untracked", exact("pub d : e\n"), 1); expect("  a comment counts", exact("-- one\npub d : e\n"), 1)
+    shutil.rmtree(two + "/out/a.contracts.cache", ignore_errors=True)
 
     # What differs between two results.
     def why(*names):

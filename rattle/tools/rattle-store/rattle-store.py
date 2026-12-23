@@ -117,10 +117,10 @@ class Hashes:
 
 
 def without_comments(text):
-    """Leaves out each line that is blank, or only a comment after spaces. By AnTT's rule (token.rs) a quoted text ends on
+    """Leaves out each line that is blank, or only `--` and a space with what follows them. By AnTT's rule (token.rs) a quoted text ends on
     its line, so such a line is what it seems, unless it is in a block comment or in text of another language."""
     if b"{-" in text or b"syntax" in text or b"\r" in text: return text
-    return b"\n".join(l for l in text.split(b"\n") if not re.fullmatch(rb" *(--.*)?", l))
+    return b"\n".join(l for l in text.split(b"\n") if not re.fullmatch(rb" *(--( .*)?)?", l))
 
 
 def beside(path):
@@ -182,7 +182,8 @@ def key_of(real, words, hashes, started=None):
         if path is None: lines.append(f"{flag} {name}"); continue
         # Errors and records may name a file, so a relative path counts. An absolute one is where a run keeps its outputs.
         shown = os.path.basename(path) if os.path.isabs(path) else path
-        if flag == "--antt": exact.append(hashes.file(path)); lines.append(f"{flag} {name} {shown} {hashes.proof(path)}"); continue
+        # The compiler reads the text of specs and proofs itself, and without --untracked it records the hash of each file.
+        if flag == "--antt" and name.startswith("Lemmas/") and ("--untracked", "", None) in inputs: exact.append(hashes.file(path)); lines.append(f"{flag} {name} {shown} {hashes.proof(path)}"); continue
         lines.append(f"{flag} {name} {shown} {hashes.any(path)}")
         if flag == "--contracts": lines += [f"  beside {n} {hashes.any(os.path.dirname(os.path.abspath(path)) + '/' + n)}" for n in hashes.beside(path)]
     if root:
