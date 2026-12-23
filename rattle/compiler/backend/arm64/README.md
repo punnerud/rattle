@@ -111,8 +111,31 @@ So an edit to `model/` doesn't change what the library's steps read. This matter
 the store, so it is no full check: it ends with 10 when all that was asked for is accepted, never with 0. A refusal gives 1,
 and a fault of the store 2.
 
+`RATTLE` may also be `rattle-store.py`, with the compiler in `RATTLE_REAL`: the key has that compiler.
+
 **Before a push to `main` or a release, run it in a new OUT, without a store and without `COPY_LAYERS`.** Then each layer is
 checked from nothing, and no result is reused.
+
+**For a release, then let AnTT's checker with no elaborator check the terms again**, from the logic up:
+
+    (cd ../../../../antt && cargo build --release -p antt-core)
+    ANTT_CORE=.../antt-core python3 recheck.py OUT --wrong
+
+A pass has these limits:
+
+- **Definitions.** Only a statement's own words are held to `statements.tsv`. What they mean can change without a
+  refusal. The definitions' hashes are in `OUT/recheck.txt`: compare them with the last release's.
+- **Sealing.** The proof of AnTT's proved kernel says nothing of it, and our theorems use it.
+- **Native numbers and texts.** Native code computes with `nat`, `char` and `string`, and is trusted.
+
+Nor does it say that the terms are of today's sources: that rests on `check.sh` having run from nothing just before.
+See [the kernel's page](../../../../antt/docs/kernel/proved.md) for the rest. Its authors have tested AnTT mostly on
+x86-64 Linux.
+
+It runs AnTT's main kernel and its proved one (`KERNEL=proved` for that alone) on what `check.sh OUT` left. Each
+theorem in `statements.tsv` has to be there, rest on no axiom, and have the statement whose hash is listed. If you change
+a statement on purpose, `--write` lists the new hash. `--wrong` sees the proved kernel refuse a changed statement, another
+theorem's term and files with one bit changed. A bit that changes only a name may pass, with the same statement.
 
 A refusal shows that the proof depends on what was changed. It doesn't prove that the changed encoding is wrong.
 

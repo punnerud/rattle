@@ -154,14 +154,15 @@ fn each_limit_ends_with_3() {
     ends(&[&wide], 0, &[]);
     ends(&["--memory-limit", "1MiB", &wide], 3, &[]);
     ends(&["--arena-nodes", "65536", &wide], 3, &["--arena-nodes"]);
-    ends(
-        &["--process-memory", "1MiB", &wide],
-        3,
-        &["--process-memory"],
-    );
+    // (only Linux says how much memory the process holds)
+    if cfg!(target_os = "linux") {
+        let args = ["--process-memory", "1MiB", &wide];
+        ends(&args, 3, &["--process-memory"]);
+    }
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_stop_for_memory_names_what_was_being_checked() {
     let (nat, add) = ("\"Prim.Native.Nat.ℕ\"", "\"Prim.Native.Nat.◌+◌\"");
     let deep =
