@@ -50,19 +50,18 @@ pub fn reserve_for(reserve: u32) -> u64 {
     (reserve as u64).max(FOREIGN_STACK_BYTES)
 }
 
-/// The same for code whose calls push (`pushed.rt`), where C has room of its own below the code's: that
-/// room and the code's.
-fn reserves_for(reserve: u32) -> (u64, u64) {
-    let code = code_reserve(reserve);
-    (code + FOREIGN_STACK_BYTES, code)
+/// The same for code whose calls push (`pushed.rt`), where C has a stack of its own: `reserve` in whole
+/// units of 16 bytes, and at least room for what the routines save.
+fn code_reserve(reserve: u32) -> u64
+    ensures { result ≤ reserve + 240 }
+{
+    let whole = (reserve as u64 + 15) / 16 * 16;
+    if whole < pushed::ROUTINE_BYTES { pushed::ROUTINE_BYTES } else { whole }
 }
 
-/// `reserve` in whole units of 16 bytes.
-fn code_reserve(reserve: u32) -> u64
-    ensures { result ≤ reserve + 15 }
-{
-    (reserve as u64 + 15) / 16 * 16
-}
+/// The pthread's stack for C under a thread of such code: `FOREIGN_STACK_BYTES`, what threads.c and
+/// pthreads use themselves, and the rest of the last page.
+const BESIDE_STACK_BYTES: u64 = 176 << 10;
 
 /// An object that calls `main` and returns its result to libSystem, which exits with it. The caller
 /// checks that `main` is a function that isn't generic, takes nothing and returns a `u8`. Each stack
@@ -124,7 +123,7 @@ fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u32
     let slots = crate::slots::END as u32;
     let mut asm = Assembler::new();
     if PUSHES {
-        let (reserve, _) = reserves_for(reserve);
+        let reserve = code_reserve(reserve);
         asm.append(&code_of(&pushed::head(stack, tables, reserve, slots), main));
         fills.make_tables(&mut asm);
         asm.refer(RelativeOp::Call, main);
@@ -147,7 +146,7 @@ pub fn foreign_routines(reserve: u32, foreign: u64, main: Symbol) -> ForeignRout
         run_main: code_of(&pushed::run_main(), main),
         call_c: code_of(&pushed::call_c(), main),
         enter: code_of(&pushed::enter(code), main),
-        spawn: code_of(&pushed::spawn("rattle_foreign_spawn", code + room, code), main),
+        spawn: code_of(&pushed::spawn("rattle_foreign_spawn", code, room), main),
         exit: code_of(&pushed::calling("exit"), main),
     }
 }
@@ -216,8 +215,7 @@ fn spawn_code(reserve: u32) -> Words
     ensures { IsWhole result }
 {
     if PUSHES {
-        let (reserve, code) = reserves_for(reserve);
-        pushed::spawn(spawn::SPAWN, reserve, code)
+        pushed::spawn(pushed::SPAWN, code_reserve(reserve), BESIDE_STACK_BYTES)
     } else {
         spawn::spawn(reserve_for(reserve))
     }
@@ -235,6 +233,9 @@ fn imports(main: Declaration, fills: &Fills) -> Vec<Declaration> {
     all.push(main);
     for name in routines::FOREIGN {
         all.push(Declaration::foreign(name));
+    }
+    if PUSHES {
+        all.push(Declaration::foreign(pushed::SPAWN));
     }
     all
 }

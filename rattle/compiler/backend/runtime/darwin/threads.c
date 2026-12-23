@@ -5,7 +5,8 @@
 // compiler/backend/runtime/src/macos_arm64/ (start.rt, spawn.rt, routines.rt).
 //
 // Everything here runs on a Rattle stack, below sp, in the reserve below the stack's limit, except
-// rattle_darwin_thread, which runs on a pthread's own stack. Nothing keeps state between calls.
+// rattle_darwin_thread, which runs on a pthread's own stack. For code of the proved encoder all of it
+// runs on the stack that macOS gave the thread. Nothing keeps state between calls.
 
 #include "threads.h"
 
@@ -274,9 +275,9 @@ static void *rattle_darwin_thread(void *record) {
   return NULL;
 }
 
-uint64_t rattle_darwin_spawn(uint64_t entry, uint64_t argument, uint64_t size,
-                             rattle_darwin_enter *enter, uint64_t reserve, uint64_t locals_size,
-                             uint64_t default_size) {
+uint64_t rattle_darwin_spawn_beside(uint64_t entry, uint64_t argument, uint64_t size,
+                                    rattle_darwin_enter *enter, uint64_t reserve,
+                                    uint64_t locals_size, uint64_t default_size, uint64_t c_bytes) {
   uint64_t bytes = rattle_darwin_region_bytes(size, reserve, locals_size, default_size);
   if (!bytes) return 0;
   char *map = rattle_map_guarded(bytes);
@@ -300,8 +301,9 @@ uint64_t rattle_darwin_spawn(uint64_t entry, uint64_t argument, uint64_t size,
   int refused = pthread_attr_init(&attributes);
   if (!refused) {
     pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
-    pthread_attr_setstacksize(&attributes, RATTLE_DARWIN_PTHREAD_STACK);
-    refused = pthread_create(&thread, &attributes, rattle_darwin_thread, start);
+    // If the size were ignored, C would have less room than it was promised.
+    refused = pthread_attr_setstacksize(&attributes, rattle_round_up(c_bytes, RATTLE_DARWIN_PAGE));
+    if (!refused) refused = pthread_create(&thread, &attributes, rattle_darwin_thread, start);
     pthread_attr_destroy(&attributes);
   }
   if (refused) {
@@ -310,4 +312,11 @@ uint64_t rattle_darwin_spawn(uint64_t entry, uint64_t argument, uint64_t size,
     return 0;
   }
   return 1;
+}
+
+uint64_t rattle_darwin_spawn(uint64_t entry, uint64_t argument, uint64_t size,
+                             rattle_darwin_enter *enter, uint64_t reserve, uint64_t locals_size,
+                             uint64_t default_size) {
+  return rattle_darwin_spawn_beside(entry, argument, size, enter, reserve, locals_size,
+                                    default_size, RATTLE_DARWIN_PTHREAD_STACK);
 }

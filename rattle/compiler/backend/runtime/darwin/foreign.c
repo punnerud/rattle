@@ -37,8 +37,7 @@ _Static_assert(sizeof(struct rattle_foreign_lease) == 96, "as pushed.rt has it")
 
 struct rattle_foreign_record {
   uint64_t locals;
-  // On a thread that Rattle started: where its locals' room begins, and C's part of its stack.
-  uint64_t own_top, own_low, own_high;
+  uint64_t own_top;  // on a thread that Rattle started: where its locals' room begins
   int has_locals, is_main;
   uint64_t first_local;  // in the image that they are of
   char *spares[RATTLE_FOREIGN_SPARES];  // all of `spare_bytes`, which never changes
@@ -58,7 +57,7 @@ struct rattle_foreign_record {
 #define RATTLE_FOREIGN_C_BYTES (8 << 20)
 
 // What macOS gives a thread by default. On a smaller stack C may expect our code to have its own.
-// `foreign_routines` in macos_arm64.rt gives C at least this much of a thread too.
+// `foreign_routines` in macos_arm64.rt gives C at least this much on a thread of ours too.
 #define RATTLE_FOREIGN_SMALL_BYTES (512 << 10)
 
 static pthread_key_t rattle_foreign_key;
@@ -88,9 +87,7 @@ static int rattle_foreign_has_room(const struct rattle_foreign_record *record) {
   uint64_t top = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(pthread_self());
   uint64_t bytes = pthread_get_stacksize_np(pthread_self());
   uint64_t low = top - bytes;
-  if (here > record->own_low && here <= record->own_high) {
-    low = record->own_low;
-  } else if (here <= low || here > top || bytes < RATTLE_FOREIGN_SMALL_BYTES) {
+  if (here <= low || here > top || bytes < RATTLE_FOREIGN_SMALL_BYTES) {
     const struct rattle_foreign_lease *lease = record->with_c;
     for (; lease; lease = lease->below) {
       low = (uint64_t)(uintptr_t)lease->c_map + RATTLE_DARWIN_GUARD;
@@ -227,10 +224,10 @@ void rattle_foreign_give_back(struct rattle_foreign_lease *lease) {
   if (lease->map) munmap(lease->map, lease->map_bytes);
 }
 
-// `rattle_darwin_spawn`, for a program that C may call: the thread's record names its own locals.
+// `rattle_darwin_spawn_beside`, for a program that C may call: the thread's record names its own locals.
 struct rattle_foreign_thread {
   rattle_darwin_enter *enter;
-  uint64_t argument, reserve;
+  uint64_t argument;
 };
 
 static void rattle_foreign_thread(uint64_t top, uint64_t limit, uint64_t entry, uint64_t argument) {
@@ -238,8 +235,6 @@ static void rattle_foreign_thread(uint64_t top, uint64_t limit, uint64_t entry, 
   free((void *)(uintptr_t)argument);
   struct rattle_foreign_record *record = rattle_foreign_record();
   record->own_top = top;
-  record->own_low = limit - start.reserve;
-  record->own_high = limit;
   start.enter(top, limit, entry, start.argument);
 
   // A later call, as from one of C's destructors, gets new locals. A call that is still open uses
@@ -251,20 +246,21 @@ static void rattle_foreign_thread(uint64_t top, uint64_t limit, uint64_t entry, 
 
 uint64_t rattle_foreign_spawn(uint64_t entry, uint64_t argument, uint64_t size,
                               rattle_darwin_enter *enter, uint64_t reserve, uint64_t locals_size,
-                              uint64_t default_size) {
+                              uint64_t default_size, uint64_t c_bytes) {
   struct rattle_foreign_thread *start = malloc(sizeof *start);
   if (!start) return 0;
   start->enter = enter;
   start->argument = argument;
 
-  // C has as much room as the thread asked for, below our code's. `reserve` has some of it.
+  // C has as much room as the thread asked for, on the pthread's own stack, besides what this file,
+  // threads.c and pthreads use there. `c_bytes` has the first of it.
   uint64_t room = size ? size : default_size;
   if (room > (uint64_t)1 << 47) room = (uint64_t)1 << 47;
   if (room > RATTLE_FOREIGN_SMALL_BYTES)
-    reserve += rattle_foreign_round_up(room - RATTLE_FOREIGN_SMALL_BYTES, RATTLE_DARWIN_PAGE);
-  start->reserve = reserve;
-  uint64_t started = rattle_darwin_spawn(entry, (uint64_t)(uintptr_t)start, size,
-                                         rattle_foreign_thread, reserve, locals_size, default_size);
+    c_bytes += room - RATTLE_FOREIGN_SMALL_BYTES;
+  uint64_t started = rattle_darwin_spawn_beside(
+      entry, (uint64_t)(uintptr_t)start, size, rattle_foreign_thread, reserve, locals_size,
+      default_size, c_bytes + RATTLE_DARWIN_PTHREAD_STACK);
   if (!started) free(start);
   return started;
 }
