@@ -38,6 +38,7 @@ pub record Parts : Type 0 where
   pub limit : ℕ  -- No byte is higher. That each step has pieces for all its bytes is asked for where a run is drawn.
   pub rises : (thread step : ℕ) → first thread step ≤ first thread (suc step)
   pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ slot
+  pub is_in : (thread step slot : ℕ) → first thread step ≤ slot → slot < first thread (suc step) → number thread slot ≡ step
 
 abbrev pub within : (limit address size offset part a : ℕ) → Bool
 within limit address size offset part a =
@@ -146,7 +147,7 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
       go true here _ = here refl
       go false _ later = later
 
-  same_found : (thread slot count limit : ℕ) (d : Does) (one other : History) (address : ℕ)
+  pub same_found : (thread slot count limit : ℕ) (d : Does) (one other : History) (address : ℕ)
       → slot + count ≤ limit → SameBelow one other limit
       → found thread slot count d one address ≡ found thread slot count d other address
   unfolding found
@@ -189,14 +190,23 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
   same_at thread slot limit one other low same =
       same_state thread (parts.number thread slot) limit one other (omega only (low, parts.is_begun thread slot)) same
 
+  -- What the access itself loads, and 0 elsewhere.
+  abbrev pub own : (thread slot : ℕ) → Does → History → (address : ℕ) → ℕ
+  own thread slot d now = found thread slot 1 d now
+
+  -- An update that finds other bytes elsewhere is none the wiser, so it is given only its own.
+  abbrev pub written : (thread slot : ℕ) → State → History → (address : ℕ) → Option ℕ
+  written thread slot at now a =
+      let mine = own thread slot (steps.does at) now in
+      puts (steps.does at) (covered thread slot (steps.does at) a) (steps.leaves at mine a) (mine a)
+
   abbrev pub code : Code
   code = record {
     reads = λ t j now a. does_load (does_at t j now) && covered t j (does_at t j now) a;
     is_atomic = λ t j now. does_order (does_at t j now);
     only_loads = λ t j now. is_acquire_load (does_at t j now);
     covers = λ t j now a. covered t j (does_at t j now) a;
-    writes = λ t j now a.
-        puts (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (now j) a) (now j a);
+    writes = λ t j now a. written t j (at_slot t j now) now a;
     can = λ _ _ _. Unit;
     same_reads = λ t j a one other same.
         ap (λ s. does_load (steps.does s) && covered t j (steps.does s) a) (same_at t j j one other omega same);
@@ -205,18 +215,17 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
     same_covers = λ t j a one other same. ap (λ s. covered t j (steps.does s) a) (same_at t j j one other omega same);
     reads_covered = λ t j a now it. (both_true (does_load (does_at t j now)) (covered t j (does_at t j now) a) it).1;
     writes_covered = λ t j a n now it.
-        is_put (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (now j) a) (now j a) n it;
+        is_put (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (own t j (does_at t j now) now) a) (own t j (does_at t j now) now a) n it;
     is_whole = λ t j a now orders it.
-        is_all (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (now j) a) (now j a) orders it;
+        is_all (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (own t j (does_at t j now) now) a) (own t j (does_at t j now) now a) orders it;
     same_writes = λ t j a one other same.
-        ap (λ s. puts (steps.does s) (covered t j (steps.does s) a) (steps.leaves s (one j) a) (one j a))
-          (same_at t j (suc j) one other omega same)
-        ∙ ap (λ (gave : ℕ → ℕ).
-            puts (does_at t j other) (covered t j (does_at t j other) a) (steps.leaves (at_slot t j other) gave a) (gave a))
-          (fun_ext (λ b. same j b omega));
+        ap (λ s. written t j s one a) (same_at t j (suc j) one other omega same)
+        ∙ ap (λ (mine : ℕ → ℕ).
+            puts (does_at t j other) (covered t j (does_at t j other) a) (steps.leaves (at_slot t j other) mine a) (mine a))
+          (fun_ext (λ b. same_found t j 1 (suc j) (does_at t j other) one other b omega same));
     same_can = λ _ _ _ _ _ it. it;
     shape = λ t j now.
-        shaped (does_at t j now) (covered t j (does_at t j now)) (steps.leaves (at_slot t j now) (now j)) (now j);
+        shaped (does_at t j now) (covered t j (does_at t j now)) (steps.leaves (at_slot t j now) (own t j (does_at t j now) now)) (own t j (does_at t j now) now);
   }
 
   -- ## The laws
@@ -244,10 +253,10 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
     covers_low = λ t j a now it. is_low (does_at t j now) (parts.offset t j) (parts.size t j) a it;
     writes_low = λ t j a n now it.
         is_low (does_at t j now) (parts.offset t j) (parts.size t j) a
-          (is_put (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (now j) a) (now j a) n it);
+          (is_put (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (own t j (does_at t j now) now) a) (own t j (does_at t j now) now a) n it);
     loads_can = λ _ _ _ _. tt;
     loads_only = λ t j a now it.
-        puts_nothing (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (now j) a) (now j a) it;
+        puts_nothing (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (own t j (does_at t j now) now) a) (own t j (does_at t j now) now a) it;
     plain_can = λ _ _ _ _. tt;
     silent_can = λ _ _ _ _. tt;
   }

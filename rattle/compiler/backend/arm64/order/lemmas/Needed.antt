@@ -1,0 +1,245 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `Weak` asks of the needs of an access, for the accesses of the ARM64 model: `needs_before`, `needs_through` and `settled`. An
+-- access needs those that its instruction needs, and what it loads itself.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Feels use Feels, stores_at
+from Rattle.arm64_order.specs.Lemmas.Needs use Needs, Reaches, Spot, by_address, by_branch, by_value, felt, kept, loaded, place_of
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Settled use at, same_left, same_way, word
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, alike_found, code, covered, does_load, does_order, is_acquire_load, loads, own, puts, quiet, stores, updates
+from Rattle.arm64_order.specs.Lemmas.Threads use Code, History
+from Rattle.arm64_order.specs.Lemmas.Weak use writes_it
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ {word : ℕ → ℕ} {keeps : (store load : ℕ) → Type 0} where
+  reaches_later : {load slot : ℕ} {spot : Spot} → Reaches word keeps load slot spot → load < slot
+  reaches_later (loaded _) = omega
+  reaches_later (felt _ before _) = omega only (reaches_later before)
+  reaches_later (kept _ _ before _ _ less _) = omega only (reaches_later before, less)
+
+  needs_later : {load store : ℕ} → Needs word keeps load store → load < store
+  needs_later (by_value _ _ reaches _) = reaches_later reaches
+  needs_later (by_address _ low reaches _) = omega only (reaches_later reaches, low)
+  needs_later (by_branch low reaches) = omega only (reaches_later reaches, low)
+
+-- With nothing loaded, whether something is written goes by the place alone.
+only_place : (d : Does) (has : Bool) (new old new_too old_too : ℕ) → does_load d && has ≡ false
+    → writes_it (puts d has new old) ≡ writes_it (puts d has new_too old_too)
+only_place quiet _ _ _ _ _ _ = refl
+only_place (loads _ _ _) _ _ _ _ _ _ = refl
+only_place (stores _ _ _) true _ _ _ _ _ = refl
+only_place (stores _ _ _) false _ _ _ _ _ = refl
+only_place (updates _ _) false _ _ _ _ _ = refl
+only_place (updates _ _) true _ _ _ _ wrong = grind only wrong
+
+-- What a load needs that finds the thread's own store, and then what needs the load.
+mod _ {word : ℕ → ℕ} {keeps : (store load : ℕ) → Type 0} (first store later : ℕ) (is_kept : keeps store later) (less : store < later)
+    (from : Spot) (bytes : ℕ → ℕ) (address : ℕ) (reaches : Reaches word keeps first store from)
+    (feels : Feels (stores_at (word store) bytes address) (place_of from)) where
+  goes_on : {slot : ℕ} {spot : Spot} → Reaches word keeps later slot spot → Reaches word keeps first slot spot
+  goes_on (loaded it) = kept bytes address reaches feels is_kept less it
+  goes_on (felt more before it) = felt more (goes_on before) it
+  goes_on (kept more at before it keeps_it then into) = kept more at (goes_on before) it keeps_it then into
+
+  through_value : {last : ℕ} → Needs word keeps later last → Needs word keeps first last
+  through_value (by_value more at it feels_it) = by_value more at (goes_on it) feels_it
+  through_value (by_address more low it feels_it) = by_address more low (goes_on it) feels_it
+  through_value (by_branch low it) = by_branch low (goes_on it)
+
+pub through : {word : ℕ → ℕ} {keeps : (store load : ℕ) → Type 0} (first store later last : ℕ)
+    → keeps store later → store < later
+    → Needs word keeps first store → Needs word keeps later last → Needs word keeps first last
+through first store later last is_kept less (by_value {from = from} bytes address reaches feels) it =
+    through_value first store later is_kept less from bytes address reaches feels it
+through _ _ _ _ _ less (by_address bytes low reaches feels) it =
+    by_address bytes (omega only (low, less, needs_later it)) reaches feels
+through _ _ _ _ _ less (by_branch low reaches) it = by_branch (omega only (low, less, needs_later it)) reaches
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts)
+    (gave : (thread : ℕ) → History) (keeps : (thread store load : ℕ) → Type 0) where
+  abbrev pub on_arm64 : Code
+  on_arm64 = code (arm64 word_at) start parts
+
+  abbrev pub ran : (thread step : ℕ) → ℕ
+  ran t = word word_at start parts t (gave t) (gave t) (keeps t)
+
+  -- The access is one of its step. In a run that ends, the slots after the last access have no step.
+  abbrev pub IsOne : (thread slot : ℕ) → Type 0
+  IsOne t j = j < parts.first t (suc (parts.number t j))
+
+  abbrev pub Reads : (t i : ℕ) → Type 0
+  Reads t i = IsOne t i × ((a : ℕ) × (on_arm64.reads t i (gave t) a ≡ true))
+
+  abbrev pub Writes : (t i : ℕ) → Type 0
+  Writes t i = (a : ℕ) × (n : ℕ) × (on_arm64.writes t i (gave t) a ≡ some n)
+
+  -- An access needs what its instruction does, and what it loads itself. Where that finds a store of its own thread, it needs all that
+  -- the store needed. `finds t load store` says that it does.
+  pub data Need (finds : (thread load store : ℕ) → Type 0) (t : ℕ) : (i j : ℕ) → Type 0 where
+    directly : {i j : ℕ} → Needs (ran t) (keeps t) (parts.number t i) (parts.number t j) → Need finds t i j
+    itself : {i j : ℕ} → i ≡ j → Need finds t i j
+    passed : {i j : ℕ} (later store : ℕ) → Need finds t later j → Reads t later → finds t later store → Need finds t i store
+        → Need finds t i j
+
+  -- That a load finds a store of its thread, where the thread did what the machine does.
+  pub record IsOwn (finds : (thread load store : ℕ) → Type 0) : Type 0 where
+    pub is_kept : (t later store : ℕ) → finds t later store → keeps t (parts.number t store) (parts.number t later)
+    pub is_before : (t later store : ℕ) → finds t later store → (store < later) × (parts.number t store < parts.number t later)
+    pub did_write : (t later store : ℕ) → finds t later store → Writes t store
+
+  first_rises : (t low high : ℕ) → low ≤ high → parts.first t low ≤ parts.first t high
+  first_rises t low zero under = go low (omega only under)
+    where
+      go : (n : ℕ) → n ≡ 0 → parts.first t n ≤ parts.first t 0
+      go n is_first = subst⁻¹ (λ m. parts.first t m ≤ parts.first t 0) is_first omega
+  first_rises t low (suc high) under =
+      elim (ℕ_discrete low (suc high)) [
+        | yes same ↦ subst⁻¹ (λ n. parts.first t n ≤ parts.first t (suc high)) same omega
+        | no differs ↦ omega only (first_rises t low high (omega only (under, differs)), parts.rises t high)
+      ]
+
+  pub in_order : (t i j : ℕ) → IsOne t i → parts.number t i < parts.number t j → i < j
+  in_order t i j is_one less = go (parts.number t j) less (parts.is_begun t j)
+    where
+      go : (high : ℕ) → parts.number t i < high → parts.first t high ≤ j → i < j
+      go high under begun = omega only (is_one, first_rises t (suc (parts.number t i)) high under, begun)
+
+  -- Every need is one of Arm's dependencies or goes by an update, which is itself a barrier to both sides.
+  pub data Way (t i j : ℕ) : Type 0 where
+    same : i ≡ j → Way t i j
+    depends : Needs (ran t) (keeps t) (parts.number t i) (parts.number t j) → Way t i j
+    by_update : (between : ℕ) → i ≤ between → between ≤ j → Reads t between → Writes t between → Way t i j
+
+  mod _ (finds : (thread load store : ℕ) → Type 0) (owns : IsOwn finds) (t : ℕ) where
+    -- The one that needs is not the earlier.
+    pub no_later : (i j : ℕ) → IsOne t i → Need finds t i j → i ≤ j
+    no_later i j is_one (directly it) = omega only (in_order t i j is_one (needs_later it))
+    no_later i j is_one (itself is_j) = omega only is_j
+    no_later i j is_one (passed later store then reads it first) =
+        omega only (no_later i store is_one first, (owns.is_before t later store it).0,
+          no_later later j reads.0 then)
+
+    join : (i j later store : ℕ) → Reads t i → Writes t j → Reads t later → finds t later store → i ≤ store → later ≤ j
+        → Way t i store → Way t later j → Way t i j
+    join i j later store reads _ _ it _ then (same is_store) _ =
+        by_update store (omega only is_store) (omega only ((owns.is_before t later store it).0, then))
+          (subst (Reads t) is_store reads) (owns.did_write t later store it)
+    join i j later store _ _ _ it _ then (by_update between low high reads writes) _ =
+        by_update between low (omega only (high, (owns.is_before t later store it).0, then)) reads writes
+    join i j later store _ writes reads it first then (depends _) (same is_j) =
+        by_update j (omega only (first, (owns.is_before t later store it).0, then)) omega (subst (Reads t) is_j reads) writes
+    join i j later store _ _ _ it first _ (depends _) (by_update between low high reads writes) =
+        by_update between (omega only (first, (owns.is_before t later store it).0, low)) high reads writes
+    join i j later store _ _ _ it _ _ (depends one) (depends other) =
+        depends (through (parts.number t i) (parts.number t store) (parts.number t later) (parts.number t j)
+          (owns.is_kept t later store it) (owns.is_before t later store it).1 one other)
+
+    pub way_of : (i j : ℕ) → Reads t i → Writes t j → Need finds t i j → Way t i j
+    way_of _ _ _ _ (directly it) = depends it
+    way_of _ _ _ _ (itself is_j) = same is_j
+    way_of i j reads writes (passed later store then reads_it it first) =
+        join i j later store reads writes reads_it it (no_later i store reads.0 first) (no_later later j reads_it.0 then)
+          (way_of i store reads (owns.did_write t later store it) first)
+          (way_of later j reads_it writes then)
+
+  pub settled : (t j : ℕ) → IsOne t j → (other : History)
+      → ((i a : ℕ) → Reads t i → Needs (ran t) (keeps t) (parts.number t i) (parts.number t j) ⊎ (i ≡ j) → other i a ≡ gave t i a)
+      → ((k : ℕ) → parts.number t k ≤ parts.number t j
+        → (on_arm64.is_atomic t k other ≡ on_arm64.is_atomic t k (gave t))
+          × (on_arm64.only_loads t k other ≡ on_arm64.only_loads t k (gave t))
+          × ((a : ℕ) → on_arm64.reads t k other a ≡ on_arm64.reads t k (gave t) a)
+          × (((a : ℕ) → on_arm64.reads t k (gave t) a ≡ false)
+            → (a : ℕ) → writes_it (on_arm64.writes t k other a) ≡ writes_it (on_arm64.writes t k (gave t) a)))
+        × ((a : ℕ) → on_arm64.writes t j other a ≡ on_arm64.writes t j (gave t) a)
+  settled t j is_last other agree = (alike, λ a. writes_same a)
+    where
+      here : (k : ℕ) → History → Registers
+      here k now = at word_at start parts t (gave t) other (keeps t) (parts.number t k) now
+
+      does_at : (k : ℕ) → History → Does
+      does_at k now = (arm64 word_at).does (at word_at start parts t (gave t) other (keeps t) (parts.number t k) now)
+
+      has : (k : ℕ) → Does → (a : ℕ) → Bool
+      has k d a = covered (arm64 word_at) start parts t k d a
+
+      mine : Does → History → (a : ℕ) → ℕ
+      mine d now = own (arm64 word_at) start parts t j d now
+
+      -- That a slot reads the byte, if its step were `n`.
+      Loads : (slot a n : ℕ) → Type 0
+      Loads slot a n =
+          (let d = (arm64 word_at).does (at word_at start parts t (gave t) other (keeps t) n (gave t)) in
+          does_load d && covered (arm64 word_at) start parts t slot d a) ≡ true
+
+      is_one : (step slot : ℕ) → parts.number t slot ≡ step → slot < parts.first t (suc step) → IsOne t slot
+      is_one step slot is_step low = subst⁻¹ (λ n. slot < parts.first t (suc n)) is_step low
+
+      same : (from_here slot a : ℕ) → from_here < parts.number t j → Needs (ran t) (keeps t) from_here (parts.number t j)
+          → parts.first t from_here ≤ slot → slot < parts.first t (suc from_here) → Loads slot a from_here → gave t slot a ≡ other slot a
+      same from_here slot a _ it from to loads_it =
+          let is_step = parts.is_in t from_here slot from to in
+          sym (agree slot a (is_one from_here slot is_step to, (a, subst⁻¹ (Loads slot a) is_step loads_it))
+            (inl (subst⁻¹ (λ n. Needs (ran t) (keeps t) n (parts.number t j)) is_step it)))
+
+      way : (k : ℕ) → parts.number t k ≤ parts.number t j → does_at k other ≡ does_at k (gave t)
+      way k low = same_way word_at start parts t (gave t) other (keeps t) (parts.number t j) same (parts.number t k) low
+
+      same_mine : mine (does_at j other) other ≡ mine (does_at j (gave t)) (gave t)
+      same_mine =
+          ap (λ d. mine d other) (way j omega)
+          ∙ fun_ext (λ b. alike_found (arm64 word_at) start parts t j 1 (does_at j (gave t)) other (gave t) b
+              (λ piece low high loads_it. agree piece b (is_there piece (omega only (low, high)), (b, is_mine piece b (omega only (low, high)) loads_it)) (inr (omega only (low, high)))))
+        where
+          is_there : (piece : ℕ) → piece ≡ j → IsOne t piece
+          is_there piece is_j = subst⁻¹ (IsOne t) is_j is_last
+
+          is_mine : (piece b : ℕ) → piece ≡ j → does_load (does_at j (gave t)) && has piece (does_at j (gave t)) b ≡ true
+              → on_arm64.reads t piece (gave t) b ≡ true
+          is_mine piece b is_j it =
+              subst⁻¹ (λ slot. does_load (does_at slot (gave t)) && has piece (does_at slot (gave t)) b ≡ true) is_j it
+
+      alike : (k : ℕ) → parts.number t k ≤ parts.number t j
+          → (on_arm64.is_atomic t k other ≡ on_arm64.is_atomic t k (gave t))
+            × (on_arm64.only_loads t k other ≡ on_arm64.only_loads t k (gave t))
+            × ((a : ℕ) → on_arm64.reads t k other a ≡ on_arm64.reads t k (gave t) a)
+            × (((a : ℕ) → on_arm64.reads t k (gave t) a ≡ false)
+              → (a : ℕ) → writes_it (on_arm64.writes t k other a) ≡ writes_it (on_arm64.writes t k (gave t) a))
+      alike k low = (
+        ap does_order (way k low),
+        ap is_acquire_load (way k low),
+        (λ a. ap (λ d. does_load d && has k d a) (way k low)),
+        (λ nothing a. silent low a (nothing a)),
+      )
+        where
+          left : (now : History) (a : ℕ) → ℕ
+          left now a = own (arm64 word_at) start parts t k (does_at k now) now a
+
+          silent : (k_low : parts.number t k ≤ parts.number t j) (a : ℕ)
+              → on_arm64.reads t k (gave t) a ≡ false
+              → writes_it (on_arm64.writes t k other a) ≡ writes_it (on_arm64.writes t k (gave t) a)
+          silent k_low a nothing =
+              only_place (does_at k other) (has k (does_at k other) a)
+                ((arm64 word_at).leaves (here k other) (left other) a) (left other a)
+                ((arm64 word_at).leaves (here k (gave t)) (left (gave t)) a) (left (gave t) a)
+                (ap (λ d. does_load d && has k d a) (way k k_low) ∙ nothing)
+              ∙ ap (λ d. writes_it (puts d (has k d a) ((arm64 word_at).leaves (here k (gave t)) (left (gave t)) a) (left (gave t) a)))
+                (way k k_low)
+
+      writes_same : (a : ℕ) → on_arm64.writes t j other a ≡ on_arm64.writes t j (gave t) a
+      writes_same a =
+          ap (λ new. puts (does_at j other) (has j (does_at j other) a) new (mine (does_at j other) other a))
+            (same_left word_at start parts t (gave t) other (keeps t) (parts.number t j) same (mine (does_at j other) other) a)
+          ∙ ap (λ (found_here : ℕ → ℕ).
+              puts (does_at j other) (has j (does_at j other) a) ((arm64 word_at).leaves (here j (gave t)) found_here a) (found_here a))
+            same_mine
+          ∙ ap (λ d. puts d (has j d a)
+              ((arm64 word_at).leaves (here j (gave t)) (mine (does_at j (gave t)) (gave t)) a) (mine (does_at j (gave t)) (gave t) a))
+            (way j omega)
