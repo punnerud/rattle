@@ -21,6 +21,7 @@ Each library's `src/Lib.antt` lists its modules in reading order.
 | [`routines`](routines/README.md), `swapping` | A program's theorem with an `asm fn`'s code in it |
 | [`foreign`](foreign/README.md) | A program's theorem, given its foreign functions' contracts |
 | `linux` | Linux's system calls, and the host that programs link with |
+| [`darwin`](darwin/README.md) | What macOS's libSystem is assumed to do |
 
 All of the logic beyond the choice tree, its folds and the form of a spec may still change.
 

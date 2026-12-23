@@ -127,18 +127,22 @@ following.
 
 **libSystem** (`System.antt`)
 
-11. Nine functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `write`,
-    `sched_yield`, `os_sync_wait_on_address`, `os_sync_wake_by_address_any` and `_all`.
+11. Ten functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `write`,
+    `sched_yield`, `os_sync_wait_on_address`, `os_sync_wake_by_address_any` and `_all`, and `sigaction`. What the
+    last one does is in [`logic/darwin`](../../../../logic/darwin/README.md), with its own number. The others will
+    follow it there.
 12. A call returns to X30, and keeps SP, X19 to X29 and the low halves of V8 to V15.
 13. It may write below SP, in `errno`, and in libSystem's own memory. The kernel's interface can't say this, so
     it's a rule for programs: SP must have 64 KiB below it that the program doesn't use, in no stack of MIR's.
     At the entry point it has them (`has_stack`), and 64 KiB is taken to be enough.
-14. A failed call gives -1. Its number is in `errno`, which isn't modelled.
+14. A failed call gives -1. Its number is in `errno`, which isn't modelled. `sigaction` may fail too, so the code
+    before `main` has to look at what it gives, and end the process if SIGPIPE isn't ignored. No start code here
+    calls it yet.
 15. A word of zeros ends the process as a panic does, and `BRK #1` as an overflow does.
 16. `os_sync_wait_on_address` needs macOS 14.4.
 
 Not described: `pthread_create` and the other thread functions, timeouts, signals, `errno`, and calls other than
-those nine.
+those ten.
 
 ## Checking
 
