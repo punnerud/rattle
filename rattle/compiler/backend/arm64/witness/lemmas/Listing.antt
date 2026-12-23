@@ -18,18 +18,22 @@ from Rattle.assembler.specs.Lemmas.Appends use
     finished_meets, opcode_is_in_words, valid_bound_at, valid_with_instruction, valid_with_jump,
     valid_with_label, weaken, with_binding, with_bytes, with_instruction, with_jump, ◌▸◌
 from Rattle.assembler.specs.Lemmas.Symbols use
-    appends_reference, valid_with_reference, with_reference
+    appends_reference, reference, valid_with_reference, with_reference
 from Rattle.assembler.specs.Targets use load_shared
-from Rattle.object.specs.Code use AreInside, Code, distance, fill, is_close, little_endian, overwrite, relocate
+from Rattle.object.specs.Code use
+    AllSlide, AreInside, Code, close_or, distance, fill, is_close, little_endian, overwrite, pages,
+    relocate, set_bits, set_move, set_pages, slides
 from Rattle.object.specs.Lemmas.Relocate use length-little_endian, length-relocate
 from Rattle.object.types use
-    AddressOrStub, NearOrStub, Overflow, Runtime, Settings, Table, relocation-Field as Field,
+    Abs64, AddressOrStub, AdrpAdd, AdrpLdr, Branch26, Branch26OrStub, Cond19, Cond19OrStub, MovWide,
+    Overflow, Runtime, Settings, Table, relocation-Field as Field,
     relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from Rattle.table_listings.types use
     Bind, Emit, Fail, FindOverflow, FindSettings, Goto, Limit, Line, LoadLimit, LoadShared, Refer
 from Rattle.tables.specs.Listings use AreListed, IsListed, limit_value
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Limits use CompilationConfig
+from RattleLemmas.Proofs.Quantifiers use All-append, All-cons, All-nil
 from native.Bool use ltb
 from native.List use
     drop, elements, get_elem?, get_or, length, length-append, lengths, set, take
@@ -239,6 +243,12 @@ overwritten_bytes offset word bytes are_bytes =
         (λ i. grind (lengths, elements, are_bytes i)) (little_endian_bytes 4 word))
       λ i. grind (lengths, elements, are_bytes (offset + 4 + i))
 
+set_have_bytes : (offset keep bits : ℕ) (bytes : List ℕ)
+    → AreBytes bytes
+    → AreBytes (set_bits offset keep bits bytes)
+unfolding set_bits
+set_have_bytes offset _ _ bytes = overwritten_bytes offset _ bytes
+
 filled_bytes : (field : Field) (offset place target : ℕ) (bytes : List ℕ)
     → AreBytes bytes
     → AreBytes (fill field offset place target bytes)
@@ -249,6 +259,22 @@ filled_bytes (AddressOrStub gap) offset place target bytes are_bytes =
       | true ↦ overwritten_bytes _ _ bytes are_bytes
       | false ↦ overwritten_bytes _ gap _ (overwritten_bytes offset 0xE9 bytes are_bytes)
     ]
+filled_bytes Branch26 _ _ _ bytes are_bytes = set_have_bytes _ _ _ bytes are_bytes
+filled_bytes (Branch26OrStub _) _ _ _ bytes are_bytes = set_have_bytes _ _ _ bytes are_bytes
+filled_bytes Cond19 _ _ _ bytes are_bytes = set_have_bytes _ _ _ bytes are_bytes
+filled_bytes (Cond19OrStub _) _ _ _ bytes are_bytes = set_have_bytes _ _ _ bytes are_bytes
+filled_bytes AdrpAdd _ _ _ bytes are_bytes =
+    set_have_bytes _ _ _ _ (set_have_bytes _ _ _ bytes are_bytes)
+filled_bytes AdrpLdr _ _ _ bytes are_bytes =
+    set_have_bytes _ _ _ _ (set_have_bytes _ _ _ bytes are_bytes)
+filled_bytes MovWide _ _ _ bytes are_bytes =
+    set_have_bytes _ _ _ _ (
+      set_have_bytes _ _ _ _ (set_have_bytes _ _ _ _ (set_have_bytes _ _ _ bytes are_bytes)))
+filled_bytes Abs64 offset _ target bytes are_bytes =
+    joined_bytes (take offset bytes ++ little_endian 8 target) (drop (offset + 8) bytes)
+      (joined_bytes (take offset bytes) (little_endian 8 target)
+        (λ i. grind (lengths, elements, are_bytes i)) (little_endian_bytes 8 target))
+      λ i. grind (lengths, elements, are_bytes (offset + 8 + i))
 filled_bytes _ _ _ _ bytes are_bytes = overwritten_bytes _ _ bytes are_bytes
 
 pub relocated_bytes : {Target : Type 0}
@@ -266,6 +292,7 @@ pub record Tracks (draft : Draft) (size : ℕ) (labels : Labels) : Type 0 where
   pub has_size : length draft.code.bytes ≡ size
   pub has_labels : draft.labels ≡ labels
   pub is_supported : draft.is_supported ≡ true
+  pub slide : AllSlide draft.code.relocations
   pub are_bytes : AreBytes draft.code.bytes
 
 length-with : (draft : Draft) (op : RelativeOp)
@@ -298,6 +325,7 @@ mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size
         has_size = omega only (length-append draft.code.bytes (encode i), so_far.has_size);
         has_labels = so_far.has_labels;
         is_supported = grind_qf only (so_far.is_supported, supported);
+        slide = so_far.slide;
         are_bytes =
             joined_bytes draft.code.bytes (encode i) so_far.are_bytes (instruction_has_bytes i);
       },
@@ -312,6 +340,11 @@ mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size
         has_size = omega only (length-with draft op, so_far.has_size);
         has_labels = so_far.has_labels;
         is_supported = so_far.is_supported;
+        slide =
+            let added = reference draft op symbol in
+            let Does = λ (r : Relocation Symbol). slides r.field ≡ true in
+            All-append Does draft.code.relocations [ added ] so_far.slide
+              (All-cons Does added [] refl (All-nil Does));
         are_bytes = bytes-with draft op so_far.are_bytes;
       },
         appends_reference op symbol so_far.valid)
@@ -334,6 +367,7 @@ mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size
         has_size = omega only (length-with draft op, so_far.has_size);
         has_labels = so_far.has_labels;
         is_supported = so_far.is_supported;
+        slide = so_far.slide;
         are_bytes = bytes-with draft op so_far.are_bytes;
       },
         appends_jump op so_far.valid name
@@ -351,6 +385,7 @@ mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size
         has_size = omega only so_far.has_size;
         has_labels = λ i. set (so_far.has_labels i) name (some (so_far.has_size i));
         is_supported = so_far.is_supported;
+        slide = so_far.slide;
         are_bytes = so_far.are_bytes;
       },
         appends_binding so_far.valid name unbound)
@@ -383,6 +418,7 @@ starts_empty = record {
   has_size = refl;
   has_labels = refl;
   is_supported = refl;
+  slide = λ _ _ never. absurd (omega only never);
   are_bytes = λ _. omega only;
 }
 
@@ -396,13 +432,14 @@ starts (suc count) =
       has_size = now.has_size;
       has_labels = refl;
       is_supported = now.is_supported;
+      slide = now.slide;
       are_bytes = now.are_bytes;
     },
       weaken (adds ▸ appends_label now.valid) λ _ _ _ both. both.rest ∙ both.first)
 
 pub record FitsSlot (code : Code) : Type 0 where
   pub has_room : (0 < length code.bytes) × (length code.bytes < slot_size)
-  pub is_whole : length code.bytes % 4 ≡ 0
+  pub slide : AllSlide code.relocations
   pub are_inside : AreInside code.relocations (length code.bytes)
   pub are_bytes : AreBytes code.bytes
 
@@ -422,7 +459,7 @@ is_usable lines good =
     record {
       fits = record {
         has_room = omega only (same, last.has_size, fits);
-        is_whole = omega only (same, last.valid.is_whole);
+        slide = last.slide;
         are_inside = subst (AreInside draft.code.relocations) (sym same) last.valid.relocations;
         are_bytes = relocated_bytes offset 0 draft.jumps draft.code.bytes last.are_bytes;
       };
