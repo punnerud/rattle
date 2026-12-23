@@ -640,9 +640,12 @@ HANDLER(preadv2) {
 }
 
 // Linux's fsync and fdatasync ask the drive to write its cache too. Darwin's don't, and F_FULLFSYNC does. A file system
-// that refuses it gets fsync. std does the same in library/std/src/sys/macos/files.rt.
+// that has no F_FULLFSYNC gets fsync: XNU takes these three numbers to mean that (F_BARRIERFSYNC in kern_descrip.c). Any
+// other is a sync that failed. std does the same in library/std/src/sys/macos/files.rt.
 static long full_sync(int file) {
-    return fcntl(file, F_FULLFSYNC, 0) == 0 ? 0 : answer(fsync(file));
+    if (fcntl(file, F_FULLFSYNC, 0) == 0) return 0;
+    if (errno != ENOTSUP && errno != ENOTTY && errno != EINVAL) return fail();
+    return answer(fsync(file));
 }
 
 // Writes at the end of a regular file in one step, and moves the position there only if `moves`. Finding the end and

@@ -9,10 +9,15 @@ use std::os::fd::AsRawFd;
 
 const CURSOR: usize = usize::MAX;
 const APPEND: u32 = 0x10;
+// macOS's numbers.
+const EIO: i32 = 5;
+const EINVAL: i32 = 22;
+const ENOTTY: i32 = 25;
+const ENOTSUP: i32 = 45;
 
 unsafe extern "C" {
     #[partial]
-    fn fail_syncs(fails: i32);
+    fn set_errors(full: i32, plain: i32);
 }
 
 fn write(file: i32, flags: u32) -> bool {
@@ -22,14 +27,24 @@ fn write(file: i32, flags: u32) -> bool {
 fn main() -> io::Result<()> {
     let file = File::create("synced")?;
     let (_reader, writer) = io::pipe()?;
+    // Only a file system without F_FULLFSYNC gets fsync instead. An error of the drive isn't hidden by it.
+    for full in [ENOTSUP, ENOTTY, EINVAL, EIO] {
+        for plain in [0, EIO] {
+            unsafe { set_errors(full, plain) };
+            println!("{full} {plain}: {} {}", file.sync_all().is_ok(), file.sync_data().is_ok());
+        }
+    }
+    unsafe { set_errors(0, EIO) };
+    println!("0 {EIO}: {}", file.sync_all().is_ok());
+    unsafe { set_errors(0, 0) };
     let (file, pipe) = (file.as_raw_fd(), writer.as_raw_fd());
     for flag in [2, 4] {
         println!("synced {} {}", write(file, flag), write(file, flag | APPEND));
-        unsafe { fail_syncs(1) };
+        unsafe { set_errors(EIO, 0) };
         println!("failing {} {}", write(file, flag), write(file, flag | APPEND));
         // No sync was asked for, or, as on Linux, there is none.
         println!("without {} pipe {}", write(file, 0), write(pipe, flag));
-        unsafe { fail_syncs(0) };
+        unsafe { set_errors(0, 0) };
     }
     Ok(())
 }

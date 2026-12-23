@@ -148,7 +148,8 @@ static void test_errno_map(void) {
 
 // These stand in for libSystem's, in the shim too: they count the syncs, and can make them fail.
 int __fcntl(int file, int command, long argument);
-static int full_syncs, plain_syncs, no_full_sync, sync_fails;
+static int full_syncs, plain_syncs;
+static int full_error, plain_error;  // 0 if the sync works
 
 int fcntl(int file, int command, ...) {
     va_list rest;
@@ -157,14 +158,14 @@ int fcntl(int file, int command, ...) {
     va_end(rest);
     if (command == F_FULLFSYNC) {
         full_syncs++;
-        if (no_full_sync || sync_fails) return errno = ENOTSUP, -1;
+        if (full_error) return errno = full_error, -1;
     }
     return __fcntl(file, command, argument);
 }
 
 int fsync(int file) {
     plain_syncs++;
-    if (sync_fails) return errno = EIO, -1;
+    if (plain_error) return errno = plain_error, -1;
     return __fcntl(file, F_FULLFSYNC, 0);
 }
 
@@ -287,14 +288,15 @@ static void test_files(void) {
     REQUIRE_EQ(pipe(unsynced), 0);
     for (int flag = 2; flag <= 4; flag += 2) {
         EQ(L(pwritev2, fd, A(parts), 2, -1, 0, flag), 4);
-        sync_fails = 1;
+        full_error = flag == 2 ? EIO : ENOTSUP;
+        plain_error = EIO;
         EQ(L(pwritev2, fd, A(parts), 2, -1, 0, flag), -5);
         EQ(L(pwritev2, fd, A(parts), 2, 0, 0, flag | 16), -5);
         EQ(L(pwritev2, fd, A(parts), 2, -1, 0, 0), 4);
         EQ(L(pwritev2, unsynced[1], A(parts), 2, -1, 0, flag), 4);
-        sync_fails = 0;
+        full_error = plain_error = 0;
     }
-    // Each sync asks for the drive's cache too, and falls back on fsync where the file system refuses.
+    // Each sync asks for the drive's cache too, and falls back on fsync only where the file system has no such call.
     full_syncs = plain_syncs = 0;
     EQ(L(fsync, fd), 0);
     EQ(L(fdatasync, fd), 0);
@@ -302,15 +304,27 @@ static void test_files(void) {
     EQ(L(pwritev2, fd, A(parts), 2, -1, 0, 4), 4);
     EQ(full_syncs, 4);
     EQ(plain_syncs, 0);
-    no_full_sync = 1;
-    EQ(L(fsync, fd), 0);
-    EQ(L(fdatasync, fd), 0);
-    EQ(plain_syncs, 2);
-    no_full_sync = 0;
-    sync_fails = 1;
+    const int lacks[] = {ENOTSUP, ENOTTY, EINVAL};
+    for (int i = 0; i < 3; i++) {
+        full_error = lacks[i];
+        plain_syncs = 0;
+        EQ(L(fsync, fd), 0);
+        EQ(L(fdatasync, fd), 0);
+        EQ(plain_syncs, 2);
+        plain_error = EIO;
+        EQ(L(fsync, fd), -5);
+        plain_error = 0;
+    }
+    // fsync would work here, and hide that the drive failed.
+    plain_syncs = 0;
+    full_error = EIO;
     EQ(L(fsync, fd), -5);
     EQ(L(fdatasync, fd), -5);
-    sync_fails = 0;
+    EQ(L(pwritev2, fd, A(parts), 2, -1, 0, 4), -5);
+    full_error = ENOSPC;
+    EQ(L(fsync, fd), -28);
+    EQ(plain_syncs, 0);
+    full_error = 0;
     EQ(L(fsync, 999), -9);
     close(unsynced[0]);
     close(unsynced[1]);
