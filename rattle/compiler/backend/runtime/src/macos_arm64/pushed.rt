@@ -1,0 +1,236 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The same routines for code of the proved A64 encoder (compiler/backend/arm64/over), whose calls push.
+//!
+//! That encoder has its own registers: x0 to x15 are `rax` to `r15` by their x86 numbers, so the stack
+//! pointer is x4, the stack's limit x15 and the thread pointer x14. A call pushes the return address
+//! at x4 and jumps, and a return pops it into x16. It changes no register but x0 to x17, v0 to v7 and
+//! v16 to v19, and never sp. So C has a stack of its own at sp:
+//! - on the main thread, the one that dyld gave,
+//! - on another, the room below its region's limit, which is `FOREIGN_STACK_BYTES` more than the
+//!   code's reserve, above the region's guard.
+//!
+//! MIR's arguments are in x7, x6, x2, x1, x8 and x9 (`rdi`, `rsi`, `rdx`, `rcx`, `r8` and `r9`), and a
+//! result is in x0, as C's is. A routine may change x0, x1, x10, x11, x16, x17 and the flags, as the
+//! x86 one does, and x30, which that code never uses.
+
+ghost { use Rattle.runtime.specs.Darwin as parts };
+ghost { from Rattle.runtime.specs.Words use IsWhole, view };
+
+use super::encode::{self, SP};
+use super::routines::LINUX_CALL;
+use super::spawn::SPAWN;
+use super::start::{self, STACK_SIZE};
+use super::words::{Jump, Target, Words};
+
+/// x2 to x9 and x12 to x15 from sp, then q0 to q7 at 96. A multiple of 16, as sp must stay.
+const FRAME_BYTES: u32 = 224;
+
+const SAVED_Q: i64 = 96;
+
+/// The encoder's stack pointer, limit and thread pointer.
+const STACK: u32 = 4;
+
+const LIMIT: u32 = 15;
+
+const LOCALS: u32 = 14;
+
+/// `ldr x16, [x4], #8; br x16`, the encoder's return.
+const POP: u32 = 0xF840_8490;
+
+const RETURN: u32 = 0xD61F_0200;
+
+/// `str x16, [x4, #-8]!`, which its calls push with.
+const PUSH: u32 = 0xF81F_8C90;
+
+/// Saves what C may change and the caller needs, and moves the arguments to C's registers.
+fn open_frame(w: &mut Words)
+    ensures { view w.new ≡ parts.open_pushed (view w.old) }
+{
+    w.put(encode::sub_imm(SP, SP, FRAME_BYTES));
+    w.put(encode::stp(2, 3, SP, 0));
+    w.put(encode::stp(4, 5, SP, 16));
+    w.put(encode::stp(6, 7, SP, 32));
+    w.put(encode::stp(8, 9, SP, 48));
+    w.put(encode::stp(12, 13, SP, 64));
+    w.put(encode::stp(14, 15, SP, 80));
+    w.put(encode::stp_q(0, 1, SP, SAVED_Q));
+    w.put(encode::stp_q(2, 3, SP, SAVED_Q + 32));
+    w.put(encode::stp_q(4, 5, SP, SAVED_Q + 64));
+    w.put(encode::stp_q(6, 7, SP, SAVED_Q + 96));
+
+    // The third is in x2 already.
+    w.put(encode::mov_reg(3, 1));
+    w.put(encode::mov_reg(0, 7));
+    w.put(encode::mov_reg(1, 6));
+    w.put(encode::mov_reg(4, 8));
+    w.put(encode::mov_reg(5, 9));
+}
+
+/// Puts that back, and returns C's answer, which is in x0.
+fn close_frame(w: &mut Words)
+    ensures { view w.new ≡ parts.close_pushed (view w.old) }
+{
+    w.put(encode::ldp(2, 3, SP, 0));
+    w.put(encode::ldp(4, 5, SP, 16));
+    w.put(encode::ldp(6, 7, SP, 32));
+    w.put(encode::ldp(8, 9, SP, 48));
+    w.put(encode::ldp(12, 13, SP, 64));
+    w.put(encode::ldp(14, 15, SP, 80));
+    w.put(encode::ldp_q(0, 1, SP, SAVED_Q));
+    w.put(encode::ldp_q(2, 3, SP, SAVED_Q + 32));
+    w.put(encode::ldp_q(4, 5, SP, SAVED_Q + 64));
+    w.put(encode::ldp_q(6, 7, SP, SAVED_Q + 96));
+    w.put(encode::add_imm(SP, SP, FRAME_BYTES));
+    w.put(POP);
+    w.put(RETURN);
+}
+
+/// As `routines::system_call`.
+pub fn system_call(number: u16, narrow: u8) -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    open_frame(&mut w);
+    for index in 0..6u32 {
+        if (narrow >> index) & 1 == 1 {
+            w.put(encode::mov_w(index, index));
+        }
+    }
+    w.put(encode::movz(6, number as u32, 0));
+    w.call(Target::Foreign(LINUX_CALL));
+    close_frame(&mut w);
+    w.finish();
+    w
+}
+
+/// As `routines::calling`, for `map_pages` and the others.
+pub fn calling(name: &'static str) -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    open_frame(&mut w);
+    w.call(Target::Foreign(name));
+    close_frame(&mut w);
+    w.finish();
+    w
+}
+
+/// As `routines::remap_pages`: always null.
+pub fn remap_pages() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    w.put(encode::movz(0, 0, 0));
+    w.put(POP);
+    w.put(RETURN);
+    w
+}
+
+/// As `start::head`, but sp stays on C's stack, and the Rattle stack is in x4. After the tables,
+/// `macos_arm64.rt` calls `main` through the encoder.
+pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    let mapped = w.label();
+    start::open_c_frame(&mut w);
+
+    w.address(3, Target::InputBounds);
+    w.address(4, Target::Settings);
+    w.put(encode::mov_reg(23, 4));
+    w.constant(5, default_stack);
+    w.constant(6, reserve);
+    w.call(Target::Foreign("rattle_darwin_start"));
+    w.jump(Jump::Cbnz(0), mapped);
+    w.branch(Target::Overflow);
+    w.bind(mapped);
+
+    w.put(encode::add_imm(9, 23, tables_offset));
+    w.put(encode::str_x(9, 23, start::TABLES_START));
+    w.constant(10, tables);
+    w.put(encode::str_x(10, 23, start::TABLES_SIZE));
+
+    w.put(encode::mov_sp(22, SP));
+    w.put(encode::mov_reg(STACK, 0));
+    w.put(encode::mov_reg(LIMIT, 1));
+    w.put(encode::movz(LOCALS, 0, 0));
+    w.put(encode::movz(5, 0, 0));
+    start::fill_in_pointers(&mut w);
+    w.finish();
+    w
+}
+
+/// After `main`, whose `u8` is in x0.
+pub fn tail() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    w.put(encode::and_low_byte(0, 0));
+    start::close_c_frame(&mut w);
+    w.finish();
+    w
+}
+
+/// As `spawn::spawn`. `code_reserve`, a multiple of 16, is the part of `reserve` that isn't C's.
+pub fn spawn(reserve: u64, code_reserve: u64) -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    let enter = w.label();
+    open_frame(&mut w);
+
+    w.jump(Jump::Adr(3), enter);
+    w.constant(4, reserve);
+    w.address(9, Target::LocalsEnd);
+    w.address(10, Target::LocalsStart);
+    w.put(encode::sub_reg(5, 9, 10));
+    w.address(9, Target::Settings);
+    w.put(encode::ldr_x(6, 9, STACK_SIZE));
+    w.call(Target::Foreign(SPAWN));
+    close_frame(&mut w);
+
+    w.bind(enter);
+    enter_code(&mut w, code_reserve);
+    w.finish();
+    w
+}
+
+/// `enter(top, limit, entry, argument)`, as in spawn.rt. sp goes to C's room below the limit.
+fn enter_code(w: &mut Words, code_reserve: u64)
+    ensures { view w.new ≡ parts.enter_pushed (view w.old) }
+{
+    start::open_c_frame(w);
+    let back = w.label();
+    w.put(encode::mov_sp(22, SP));
+    w.put(encode::mov_reg(LIMIT, 1));
+    w.put(encode::mov_reg(10, 2));
+    w.put(encode::mov_reg(7, 3));
+
+    // x14 = top rounded up to LocalsAlign - LoadAddress, less FirstLocal.
+    w.address(9, Target::LocalsAlign);
+    w.address(12, Target::LoadAddress);
+    w.put(encode::sub_reg(9, 9, 12));
+    w.put(encode::sub_imm(11, 9, 1));
+    w.put(encode::add_reg(11, 0, 11));
+    w.put(encode::udiv(11, 11, 9));
+    w.put(encode::mul(11, 11, 9));
+    w.address(12, Target::FirstLocal);
+    w.put(encode::sub_reg(LOCALS, 11, 12));
+
+    w.constant(9, code_reserve);
+    w.put(encode::sub_reg(9, LIMIT, 9));
+    w.put(encode::and_align16(9, 9));
+    w.put(encode::mov_sp(SP, 9));
+    w.put(encode::and_align16(STACK, 0));
+    w.put(encode::movz(5, 0, 0));
+
+    // The callee finds its generic arguments through x10 (r10), at the descriptor.
+    w.put(encode::ldur_x(17, 10, -8));
+    w.jump(Jump::Adr(16), back);
+    w.put(PUSH);
+    w.put(encode::br(17));
+    w.bind(back);
+    start::close_c_frame(w);
+}
