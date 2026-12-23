@@ -67,6 +67,7 @@ SYMBOLS, SYMBOL_CODE = A + "performs/specs/Symbols.antt", A + "performs/src/symb
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
 # What, the file, its text, the replacement, and the crate and step that refuse it. The first is a control.
+SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
 WRONG = [
     ("only a comment", COMMON, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
     ("the carry isn't inverted after ADDS", OPERATIONS, "0xAB000000) d d m, flip", "0xAB000000) d d m, 0xD503201F", "arm64_performs contracts"),
@@ -169,6 +170,11 @@ WRONG = [
     ("zero comes from an OR", VECTORS, "0x6E201C00", "0x4EA01C00", "arm64_performs contracts"),
     ("the encoder stores 128 bits of another register", VECTOR_CODE, "0x3C800000, 0, src.n", "0x3C800000, 0, 0", "arm64_performs theorem"),
     ("the lower halves change places", VECTORS, "low_halves_word = three_registers 0x4EC03800", "low_halves_word d n m = three_registers 0x4EC03800 d m n", "arm64_performs contracts"),
+    ("a shift by a register goes the other way", SHIFTS_BY, "cond goes_up 0x9AC02000 0x9AC02400", "cond goes_up 0x9AC02400 0x9AC02000", "arm64_performs contracts"),
+    ("a shift by a register keeps the sign", SHIFTS_BY, "0x9AC02400", "0x9AC02800", "arm64_performs contracts"),
+    ("a shift by a register swaps its operands", SHIFTS_BY, "0x9AC02400)) d n by", "0x9AC02400)) d by n", "arm64_performs contracts"),
+    ("a shift by a register of 32 bits has 64", SHIFTS_BY, "(is_long s) goes_up", "true goes_up", "arm64_performs contracts"),
+    ("the encoder shifts by the wrong register", A + "performs/src/shifts_by.rt", "dst.n, reg.n, by.n))", "dst.n, by.n, reg.n))", "arm64_performs theorem"),
     ("the lower half comes twice", VECTORS, "0x4EC07800", "0x4EC03800", "arm64_performs contracts"),
     ("another order takes the upper half twice", VECTORS, "eqb order 0xEE", "eqb order 0x44", "arm64_performs contracts"),
     ("the encoder puts a half where it was", VECTOR_CODE, "0x4EC03800, dst.n, first.n, xmm.n", "0x4EC03800, dst.n, dst.n, xmm.n", "arm64_performs theorem"),

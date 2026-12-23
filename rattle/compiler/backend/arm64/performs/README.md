@@ -63,6 +63,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - `cmov` of a register or memory, on 64 and 32 bits, and `set` of a register, with all 16 conditions.
 - `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
   word more than `LDRSW` would.
+- `shlx` and `shrx` of a register by a register, on 64 and 32 bits: `LSLV` and `LSRV`.
 - All of these leave the flags alone.
 - `lea`, on 64 and 32 bits, with every form of address that loads have. An `ADD` or `SUB` stands where the access would.
 - Stores of a constant of 8 to 64 bits. It goes in X17 first, in one or two words. Zero is stored from XZR.
@@ -89,7 +90,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   addition and a jump through a register, which are above. The constants follow the code.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, other shifts, other multiplication, `div` by memory, `idiv`, floats, other
+`movsx` to 32 bits, other shifts, `sarx` among them, other multiplication, `div` by memory, `idiv`, floats, other
 operations on vectors, and atomic accesses.
 
 ## How the state is shown

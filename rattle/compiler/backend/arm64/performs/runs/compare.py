@@ -49,7 +49,7 @@ source.write_text('''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t W;
-enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, shl_, shr_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_, imul_, imulby_, mul_, div_ };
+enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, shl_, shr_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_, imul_, imulby_, mul_, div_, shlx_, shrx_ };
 ''' + "".join(asm) + "static struct { const char *name; int op, d, n, sets, bits, by; W value; void (*run)(W *); } all[] = {\n"
     + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
@@ -104,6 +104,8 @@ int main(void) {
     case shl_: { int by = b % bits; r = a << by & low; cf = a >> (bits - by) & 1; of = (r >> (bits - 1) & 1) ^ cf; break; }
     case shr_: { int by = b % bits; r = a >> by; cf = a >> (by - 1) & 1; of = a >> (bits - 1) & 1; break; }
     case mov_: r = b; break;
+    case shlx_: r = b << before[all[c].value] % bits & low; break;
+    case shrx_: r = b >> before[all[c].value] % bits; break;
     case imul_: case imulby_: {
       if (all[c].op == imulby_) { a = b; b = all[c].value & low; }
       sa = (int64_t)(a << up) >> up; sb = (int64_t)(b << up) >> up;
