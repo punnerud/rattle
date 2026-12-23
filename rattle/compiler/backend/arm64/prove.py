@@ -45,6 +45,7 @@ runtime_words {B}runtime/words core goal_lemmas std
 arm64_runtime_words {A}runtime_words core goal_lemmas runtime_words std
 arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object assembler
 arm64_processor {A}processor core std std_lemmas goal_lemmas limits base object assembler arm64_decoding
+arm64_order {A}order core std std_lemmas goal_lemmas
 arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding arm64_processor
 table_listings {B}abi/tables/listings core assembler std
 table_linking {B}abi/tables/linking core object assembler std
@@ -71,6 +72,7 @@ THEOREMS = {
     "arm64_decoding": ["the words are decoded as specified"],
     "runtime_words": ["the functions give the specified words"],
     "arm64_runtime_words": ["the runtime's words are decoded as specified"],
+    "arm64_order": ["its lemmas and proofs"],
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
@@ -632,6 +634,14 @@ def lay_model(tree):
     os.symlink(REPO + "/antt", tree + "/antt"); os.symlink(REPO + "/rattle/logic", tree + "/rattle/logic")
 
 
+def order():
+    """The wrong variants of order/, and its litmus tests on this Mac."""
+    r = subprocess.run([sys.executable, "-B", HERE + "/order/tests/check.py"], capture_output=True, text=True, env={**os.environ, "ANTT": ANTT})
+    if r.returncode: raise Surprise("order/: " + (r.stdout + r.stderr)[-3000:])
+    print(r.stdout, end="", flush=True)
+    return r.stdout.count("\nrefused in ")
+
+
 def main():
     slow = sys.argv[2:] == ["--slow"]
     rest = only_contracts()
@@ -648,10 +658,11 @@ def main():
     odd_code(tree, proof)
     word_with_stub(tree, proof)
     plain_load(tree, proof)
+    variants = order()
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
     print(f"{len(THEOREMS)} of {crates} crates have their theorems accepted here, with no axiom and nothing marked unproved in them. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word and {model} wrong models are refused, "
+          f"{words} wrong encodings, {theorems} wrong last theorems, {variants} wrong variants of order/, code of one byte, a stub for a NearWord, a plain load of a shared word and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems are those of the x86 build, run by its own `theorem` steps and not by this script. "

@@ -35,6 +35,7 @@ Anthropic's originals, and keep their header.
 | `linking/` | A program in memory gives the generator's theorem the host that it asks for, on a processor that follows the small machine |
 | `loading/` | A linked file, once loaded, is laid out as `linking` asks. `can_be_started` |
 | `darwin/` | macOS in place of Linux, and `a_whole_program`: see [its README](darwin/README.md) |
+| `order/` | The order in which threads see each other's stores, and that they see the fixed words of a table: see [its README](order/README.md) |
 | `witness/` | A program that meets the premises of `arm64_implements` |
 | `theorems/` | `arm64_implements`, `linked_implements` and `add_checked_implements`: all of the above, with `arm64_follows` |
 | `over/` | Files that stand in for the compiler's at the same path, in a tree of links that `prove.py` makes. `over/absent` names files to leave out |
@@ -54,6 +55,7 @@ Our changes:
 - Some names in `witness/lemmas` are `pub` now, for `darwin/`.
 - `darwin/` is ours. For its start code `model/` has one more instruction, `add_stack`: `ADD` of a constant where a
   register is SP. It is decoded only where nothing was before. `darwin/tests/run.py` compares it with this Mac.
+- `order/` is ours too, and `arm64_implements` doesn't use it yet.
 
 ## Checking it
 
@@ -67,6 +69,7 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
+- each of 13 wrong variants of `order/` is refused, and its litmus tests see no surprise on this Mac,
 - the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
 - this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
 
@@ -117,7 +120,15 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   stores is assumed. Of two accesses of one thread, to any addresses, the first is ordered before the second if
   - the first is an acquire: LDAR, or the load of LDADDAL, SWPAL or CASAL, whether or not CASAL stores,
   - the second is a release: STLR, or the store of LDADDAL, SWPAL or CASAL, or
-  - the first is a STLR and the second a LDAR.
+  - the first is a STLR and the second a LDAR,
+  - the first is the store of LDADDAL, SWPAL or CASAL, or
+  - a `dmb ish` is between them.
+
+  The last two are only used in [`order/`](order/README.md). They are Arm's rules
+  `[range([Exp & R & A]; amo; [Exp & W & L])]; po; [Exp & M | ...]` and `[Exp & M | ...]; po; [dmb.full]; po; [Exp & M | ...]`,
+  from `bob` in [aarch64hwreqs.cat](https://github.com/herd/herdtools7/blob/8676ae7090f2faa6bf01e6900ad71d2fc31c65a4/herd/libdir/aarch64hwreqs.cat).
+  `order/` also uses that model's rules for one thread's accesses to one word, and that no other store lands inside a swap.
+  `order/tests/litmus.c` looks for a run on this Mac that breaks them, and finds none, which can't prove them.
 
   An acquire that reads what a release stored comes after it, and so after all that is ordered before it. An
   LDADDAL, SWPAL or CASAL loads and stores with no other thread's store to that address in between. Nothing is
@@ -185,18 +196,13 @@ compiler's:
 
 ## What isn't shown
 
-- **That a thread sees a table's fixed words in order (M7.4, open).** A word of a table that is filled before the table
-  is shared never changes again, and the runtime's routines read it with a plain load. The proofs take for granted
-  that such a load gives the filled word. That is a claim about our code, not about the CPU, and nothing here
-  proves it. Our compiler relies on the acquire that found the table and on the `dmb ish` after each load off the
-  stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers have to stay. A proof would need
-  - in [M7-arm-ob](../../../tools/arm64-port/M7-arm-ob/)'s `Ob`, which has LDAR and STLR but no barrier, an event for
-    `dmb ish`, with all accesses before it ordered before all those after it,
-  - for each routine, the events of its words in program order, as
-    [M7-arm-events](../../../tools/arm64-port/M7-arm-events/) reads them from a linked program for one path,
-  - for each plain load of a fixed word, that the store that filled it is ordered before the store that shared the
-    table, and that the load comes after an acquire, or a load and a `dmb ish`, that read the latter. `fresh` in
-    M7-arm-ob then says that the load can't give an older word.
+- **That the threads of a program fit together (M7.4, partly open).** A word of a table that is filled before the table is
+  shared never changes again, and is read with a plain load. [`order/`](order/README.md) proves that such a load gives
+  the filled word, by ARM64's rules for memory, if each exchange on a table keeps to upstream's protocol. That each does is
+  proved for one thread at a time, whatever others do by the same rules. Joining the two needs a machine of several
+  threads, as `refinement/threads` has for x86, and nothing here has one. Our compiler relies on the acquire that found the
+  table and on the `dmb ish` after each load off the stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers
+  have to stay.
 - **What our compiler writes.** The generator is our own, but it ends at a list of instructions of the small
   machine. From there on the proofs are about the encoder in `over/`, which is
   roscopeco's. Our compiler uses `assembler/` and `encode/`, which no proof here covers.

@@ -1,0 +1,307 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A run that the model allows, so that what is proved of all such runs isn't about none. One thread fills a word of a
+-- table and then puts the table in a link, each with a CASAL. Another finds the link with LDAR, and loads the word.
+--
+-- 0 and 1 are what the word and the link have first. 2 and 3 are the CASAL that fills the word, 4 and 5 the one that
+-- shares the table, 6 is the LDAR and 7 the plain load.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Before, Graph, IsAllowed, IsFormed, Kind, Loads, Ob, Overwrites, Pair, ReadsFrom, Stores,
+    acquire_load, after_acquire, after_swap, initial,
+    missed, plain_load, seen, swap_load, swap_store, then_ob
+from Rattle.arm64_order.specs.Lemmas.Places use
+    Step, accesses, acquires, all_three, apart, before, both, by_steps, either, fences, gives, holds,
+    is, kind_of, loads, negated, number_of, orders, overwrites, pairs, reads_from, releases, steps,
+    stores, within
+from native.Bool use eqb
+from native.Decide use dec_le, dec_lt, ℕ_discrete
+from std.Bool use cond, true
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym, ◌≡◌
+
+abbrev pub row : {A : Type 0} → (a b c d e f h i : A) → ℕ → A
+row a b c d e f h i n =
+    cond (eqb n 0) a (cond (eqb n 1) b (cond (eqb n 2) c (cond (eqb n 3) d
+      (cond (eqb n 4) e (cond (eqb n 5) f (cond (eqb n 6) h i))))))
+
+-- `finds` is what loads the link, and `filler` the store that the plain load reads from.
+abbrev pub shares : (finds : Kind) (filler : ℕ) → Graph
+shares finds filler = record {
+  size = 8;
+  kind = row initial initial swap_load swap_store swap_load swap_store finds plain_load;
+  thread = row 0 0 1 1 1 1 2 2;
+  slot = row 0 1 1 1 2 2 1 2;
+  location = row 64 128 64 64 128 128 128 64;
+  source = row 0 0 0 0 1 0 5 filler;
+  version = row 0 0 0 1 0 1 0 0;
+  value = row 0 0 0 7 0 64 0 0;
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+-- The plain load can't give what the word had first.
+pub never_stale : IsAllowed (shares acquire_load 0) → ⊥
+never_stale allowed =
+    let g = shares acquire_load 0 in
+    let fills : Ob g 3 5 =
+      after_swap {r = 2} (omega, omega, refl, refl, refl, refl, refl) (refl, omega)
+        (inr (omega, inr (inr (inr refl)))) in
+    let shared : Ob g 5 6 =
+      seen ((omega, inr (inr (inr refl))), (omega, inr (inl refl)), refl, refl) (λ same. omega only same) in
+    let finds : Ob g 6 7 = after_acquire (omega, inl refl) (refl, omega) (inl (omega, inl refl)) in
+    let stale : Ob g 7 3 =
+      missed
+        (((omega, inl refl), (omega, inl refl), refl, refl),
+          ((omega, inl refl), (omega, inr (inr (inr refl))), refl, omega))
+        (λ same. omega only same) in
+    allowed.external 3 (then_ob fills (then_ob shared (then_ob finds stale)))
+
+-- ## Small runs can be checked by trying all their events
+
+unfoldable implied : {A B : Type 0} → Dec A → Dec B → Dec (A → B)
+implied (no wrong) _ = yes λ a. absurd (wrong a)
+implied (yes _) (yes b) = yes λ _. b
+implied (yes a) (no wrong) = no λ f. wrong (f a)
+
+unfoldable one_more : {P : ℕ → Type 0} (m : ℕ) → Dec (P m) → Dec ((x : ℕ) → x < m → P x)
+    → Dec ((x : ℕ) → x < suc m → P x)
+one_more m (no wrong) _ = no λ all. wrong (all m omega)
+one_more m (yes _) (no wrong) = no λ all. wrong λ x low. all x (omega only low)
+one_more {P} m (yes last) (yes rest) = yes λ x low. elim (ℕ_discrete x m) [
+  | yes same ↦ subst P (sym same) last
+  | no differs ↦ rest x (omega only (low, differs))
+]
+
+unfoldable all_below : (limit : ℕ) {P : ℕ → Type 0} → ((x : ℕ) → Dec (P x))
+    → Dec ((x : ℕ) → x < limit → P x)
+all_below zero _ = yes λ _ never. absurd (omega only never)
+all_below (suc m) test = one_more m (test m) (all_below m test)
+
+abbrev Same : Graph → ℕ → ℕ → Type 0
+Same g x y =
+    (g.thread x ≡ g.thread y) × (g.slot x ≡ g.slot y) × (g.location x ≡ g.location y)
+
+unfoldable same : (g : Graph) (x y : ℕ) → Dec (Same g x y)
+same g x y =
+    all_three (ℕ_discrete (g.thread x) (g.thread y)) (ℕ_discrete (g.slot x) (g.slot y))
+      (ℕ_discrete (g.location x) (g.location y))
+
+-- `rank` is an order that keeps to `Ob`.
+mod _ (g : Graph) (rank : ℕ → ℕ) where
+  abbrev Rises : Type 0
+  Rises =
+      (x : ℕ) → x < g.size → (y : ℕ) → y < g.size → Step g x y → rank x < rank y
+
+  unfoldable rises_test : Dec Rises
+  rises_test =
+      (all_below g.size λ x. all_below g.size λ y. implied (steps g x y) (dec_lt (rank x) (rank y)))
+
+  abbrev ApartFirst : Type 0
+  ApartFirst =
+      (x : ℕ) → x < g.size
+      → (g.kind x ≡ initial → g.thread x ≡ 0) × (g.thread x ≡ 0 → g.kind x ≡ initial)
+
+  unfoldable apart_first_test : Dec ApartFirst
+  apart_first_test =
+      (all_below g.size λ x.
+          both (implied (is (g.kind x) initial) (ℕ_discrete (g.thread x) 0))
+            (implied (ℕ_discrete (g.thread x) 0) (is (g.kind x) initial)))
+
+  abbrev FirstFirst : Type 0
+  FirstFirst =
+      (x : ℕ) → x < g.size → (y : ℕ) → y < g.size
+      → g.kind x ≡ initial → Overwrites g y x → ⊥
+
+  unfoldable first_first_test : Dec FirstFirst
+  first_first_test =
+      (all_below g.size λ x. all_below g.size λ y.
+          implied (is (g.kind x) initial) (negated (overwrites g y x)))
+
+  abbrev Sources : Type 0
+  Sources =
+      (r : ℕ) → r < g.size → Loads g r → ReadsFrom g (g.source r) r
+
+  unfoldable sources_test : Dec Sources
+  sources_test =
+      (all_below g.size λ r. implied (loads g r) (reads_from g (g.source r) r))
+
+  abbrev Distinct : Type 0
+  Distinct =
+      (v : ℕ) → v < g.size → (w : ℕ) → w < g.size
+      → Stores g v × Stores g w
+        × ((g.location v ≡ g.location w) × (g.version v ≡ g.version w))
+      → v ≡ w
+
+  unfoldable distinct_test : Dec Distinct
+  distinct_test =
+      (all_below g.size λ v. all_below g.size λ w.
+          implied
+            (all_three (stores g v) (stores g w)
+              (both (ℕ_discrete (g.location v) (g.location w))
+                (ℕ_discrete (g.version v) (g.version w))))
+            (ℕ_discrete v w))
+
+  abbrev Paired : Type 0
+  Paired =
+      (r : ℕ) → r < g.size → (w : ℕ) → w < g.size
+      → Loads g r × Stores g w × Same g r w → Pair g r w
+
+  unfoldable paired_test : Dec Paired
+  paired_test =
+      (all_below g.size λ r. all_below g.size λ w.
+          implied (all_three (loads g r) (stores g w) (same g r w)) (pairs g r w))
+
+  abbrev Once : Type 0
+  Once =
+      (v : ℕ) → v < g.size → (w : ℕ) → w < g.size
+      → (Stores g v × Stores g w × Same g v w) × ¬ (g.kind v ≡ initial) → v ≡ w
+
+  unfoldable once_test : Dec Once
+  once_test =
+      (all_below g.size λ v. all_below g.size λ w.
+          implied
+            (both (all_three (stores g v) (stores g w) (same g v w))
+              (negated (is (g.kind v) initial)))
+            (ℕ_discrete v w))
+
+  abbrev WithLoad : Type 0
+  WithLoad =
+      (w : ℕ) → w < g.size → g.kind w ≡ swap_store → Pair g (w - 1) w
+
+  unfoldable with_load_test : Dec WithLoad
+  with_load_test =
+      (all_below g.size λ w. implied (is (g.kind w) swap_store) (pairs g (w - 1) w))
+
+  abbrev NoLater : Type 0
+  NoLater =
+      (r : ℕ) → r < g.size → (w : ℕ) → w < g.size
+      → ReadsFrom g w r × (g.thread r ≡ g.thread w) × g.slot r ≤ g.slot w → ⊥
+
+  unfoldable no_later_test : Dec NoLater
+  no_later_test =
+      (all_below g.size λ r. all_below g.size λ w.
+          negated (all_three (reads_from g w r) (ℕ_discrete (g.thread r) (g.thread w))
+            (dec_le (g.slot r) (g.slot w))))
+
+  abbrev NoneMissed : Type 0
+  NoneMissed =
+      (w : ℕ) → w < g.size → (r : ℕ) → r < g.size
+      → Before g w r × (ReadsFrom g (g.source r) r × Overwrites g (g.source r) w) → ⊥
+
+  unfoldable none_missed_test : Dec NoneMissed
+  none_missed_test =
+      (all_below g.size λ w. all_below g.size λ r.
+          negated (both (before g w r)
+            (both (reads_from g (g.source r) r) (overwrites g (g.source r) w))))
+
+  abbrev NoneReversed : Type 0
+  NoneReversed =
+      (v : ℕ) → v < g.size → (w : ℕ) → w < g.size → Before g v w × Overwrites g w v → ⊥
+
+  unfoldable none_reversed_test : Dec NoneReversed
+  none_reversed_test =
+      (all_below g.size λ v. all_below g.size λ w. negated (both (before g v w) (overwrites g w v)))
+
+  abbrev NoneBetween : Type 0
+  NoneBetween =
+      (r : ℕ) → r < g.size → (v : ℕ) → v < g.size → (w : ℕ) → w < g.size
+      → Pair g r w × Overwrites g (g.source r) v × Overwrites g v w → ⊥
+
+  unfoldable none_between_test : Dec NoneBetween
+  none_between_test =
+      (all_below g.size λ r. all_below g.size λ v. all_below g.size λ w.
+          negated (all_three (pairs g r w) (overwrites g (g.source r) v)
+            (overwrites g v w)))
+
+  abbrev All : Type 0
+  All = Rises × (ApartFirst × (FirstFirst × (Sources × (Distinct × (Paired × (Once × (WithLoad × (NoLater × (NoneMissed × (NoneReversed × (NoneBetween)))))))))))
+
+  unfoldable test : Dec All
+  test = both rises_test (both apart_first_test (both first_first_test (both sources_test (both distinct_test (both paired_test (both once_test (both with_load_test (both no_later_test (both none_missed_test (both none_reversed_test (none_between_test)))))))))))
+
+mod _ (g : Graph) (rank : ℕ → ℕ) (passes : holds (test g rank) ≡ true) where
+  found : All g rank
+  found = gives (test g rank) passes
+
+  rises : Rises g rank
+  rises = found.0
+
+  apart_first : ApartFirst g rank
+  apart_first = found.1.0
+
+  first_first : FirstFirst g rank
+  first_first = found.1.1.0
+
+  sources : Sources g rank
+  sources = found.1.1.1.0
+
+  distinct : Distinct g rank
+  distinct = found.1.1.1.1.0
+
+  paired : Paired g rank
+  paired = found.1.1.1.1.1.0
+
+  once : Once g rank
+  once = found.1.1.1.1.1.1.0
+
+  with_load : WithLoad g rank
+  with_load = found.1.1.1.1.1.1.1.0
+
+  no_later : NoLater g rank
+  no_later = found.1.1.1.1.1.1.1.1.0
+
+  none_missed : NoneMissed g rank
+  none_missed = found.1.1.1.1.1.1.1.1.1.0
+
+  none_reversed : NoneReversed g rank
+  none_reversed = found.1.1.1.1.1.1.1.1.1.1.0
+
+  none_between : NoneBetween g rank
+  none_between = found.1.1.1.1.1.1.1.1.1.1.1
+
+  formed : IsFormed g
+  formed = record {
+    initial_apart = apart_first;
+    initial_first = λ x y stores is over. first_first x stores.0 y over.0.0 is over;
+    has_source = λ r loads. sources r loads.0 loads;
+    are_distinct = λ v w a b same version. distinct v a.0 w b.0 (a, b, (same, version));
+    are_paired = λ r w a b thread slot location. paired r a.0 w b.0 (a, b, (thread, slot, location));
+    has_load = λ w low is_swap. (w - 1, with_load w low is_swap);
+    stores_once = λ v w a b not_first thread slot location.
+        once v a.0 w b.0 ((a, b, (thread, slot, location)), not_first);
+  }
+
+  allowed : IsAllowed g
+  allowed = record {
+    external = λ x round. omega only
+        (by_steps g (λ x y. rank x < rank y)
+          (λ x y step.
+            let ends = within g (orders g formed x y step) in rises x ends.0 y ends.1 step)
+          (λ x z y _ first second. omega only (first, second)) round);
+    not_later = λ r w from thread slot. no_later r from.1.0 w from.0.0 (from, thread, slot);
+    not_missed = λ w r earlier miss. none_missed w miss.1.1.0 r miss.0.1.0 (earlier, miss);
+    not_reversed = λ v w earlier over. none_reversed v over.1.0 w over.0.0 (earlier, over);
+    atomic = λ r v w pair miss over _.
+        none_between r pair.0 v over.0.0 w pair.1 (pair, miss.1, over);
+  }
+
+-- ## The good run, and a bad one without LDAR
+
+pub allowed_good : IsFormed (shares acquire_load 3) × IsAllowed (shares acquire_load 3)
+unfolding implied one_more all_below both either negated number_of kind_of is all_three stores loads
+    accesses acquires releases fences before apart reads_from overwrites pairs steps holds
+    dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
+allowed_good = (formed _ (λ x. x) refl, allowed _ (λ x. x) refl)
+
+-- With LDR for the LDAR, and no fence after it, the plain load may come before the word is filled.
+pub stale_without_order : IsFormed (shares plain_load 0) × IsAllowed (shares plain_load 0)
+unfolding implied one_more all_below both either negated number_of kind_of is all_three stores loads
+    accesses acquires releases fences before apart reads_from overwrites pairs steps holds
+    dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
+stale_without_order = (formed _ early refl, allowed _ early refl)
+  where
+    early : ℕ → ℕ
+    early = row 0 1 3 4 5 6 7 2
+

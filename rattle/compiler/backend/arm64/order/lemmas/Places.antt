@@ -1,0 +1,396 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A run whose `Ob` has no cycle has one order that keeps to it, since it has finitely many events.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Accesses, Acquires, Apart, Before, Fences, Graph, IsAllowed, IsFormed, Kind, Loads, Misses, Ob,
+    Overwrites, Pair, ReadsFrom, Releases, Stores, acquire_load, after_acquire, after_fence,
+    after_swap, before_fence, before_release, fence, initial, missed, overwritten, plain_load,
+    plain_store, release_acquire, release_store, seen, starts, swap_load, swap_store, swaps, then_ob
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from native.Decide use dec_lt, map_dec, ℕ_discrete
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The steps can be tested
+
+unfoldable pub both : {A B : Type 0} → Dec A → Dec B → Dec (A × B)
+both (yes a) (yes b) = yes (a, b)
+both (no wrong) _ = no λ it. wrong it.0
+both (yes _) (no wrong) = no λ it. wrong it.1
+
+unfoldable pub all_three : {A B C : Type 0} → Dec A → Dec B → Dec C → Dec (A × B × C)
+all_three a b c = map_dec (λ it. (it.0, it.1.0, it.1.1)) (λ it. (it.0, (it.1, it.2))) (both a (both b c))
+
+unfoldable pub either : {A B : Type 0} → Dec A → Dec B → Dec (A ⊎ B)
+either (yes a) _ = yes (inl a)
+either (no _) (yes b) = yes (inr b)
+either (no wrong) (no also) = no λ it. elim it [ | inl a ↦ wrong a | inr b ↦ also b ]
+
+unfoldable pub negated : {A : Type 0} → Dec A → Dec (¬ A)
+negated (yes a) = no λ wrong. wrong a
+negated (no wrong) = yes wrong
+
+unfoldable pub number_of : Kind → ℕ
+number_of initial = 0
+number_of plain_load = 1
+number_of plain_store = 2
+number_of acquire_load = 3
+number_of release_store = 4
+number_of swap_load = 5
+number_of swap_store = 6
+number_of fence = 7
+
+unfoldable pub kind_of : ℕ → Kind
+kind_of zero = initial
+kind_of (suc zero) = plain_load
+kind_of (suc (suc zero)) = plain_store
+kind_of (suc (suc (suc zero))) = acquire_load
+kind_of (suc (suc (suc (suc zero)))) = release_store
+kind_of (suc (suc (suc (suc (suc zero))))) = swap_load
+kind_of (suc (suc (suc (suc (suc (suc zero)))))) = swap_store
+kind_of _ = fence
+
+pub comes_back : (k : Kind) → kind_of (number_of k) ≡ k
+unfolding kind_of number_of
+comes_back initial = refl
+comes_back plain_load = refl
+comes_back plain_store = refl
+comes_back acquire_load = refl
+comes_back release_store = refl
+comes_back swap_load = refl
+comes_back swap_store = refl
+comes_back fence = refl
+
+unfoldable pub is : (a b : Kind) → Dec (a ≡ b)
+is a b = elim (ℕ_discrete (number_of a) (number_of b)) [
+  | yes same ↦ yes (sym (comes_back a) ∙ ap kind_of same ∙ comes_back b)
+  | no differs ↦ no λ same. differs (ap number_of same)
+]
+
+unfoldable pub holds : {A : Type 0} → Dec A → Bool
+holds (yes _) = true
+holds (no _) = false
+
+mod _ where
+  unfolding holds
+
+  pub gives : {A : Type 0} (it : Dec A) → holds it ≡ true → A
+  gives (yes a) _ = a
+  gives (no _) wrong = absurd (grind_qf only wrong)
+
+  takes : {A : Type 0} (it : Dec A) → A → holds it ≡ true
+  takes (yes _) _ = refl
+  takes (no wrong) a = absurd (wrong a)
+
+-- ## Paths of steps
+
+mod _ (step : ℕ → ℕ → Bool) where
+  -- Whether steps lead from one to the other, with only events below the limit between them.
+  via : (limit : ℕ) → ℕ → ℕ → Bool
+  via zero x y = step x y
+  via (suc m) x y = via m x y || via m x m && via m m y
+
+  mod _ where
+    unfolding via
+
+    through_last : (m x y : ℕ) → via (suc m) x m ≡ true → via (suc m) m y ≡ true
+        → via (suc m) x y ≡ true
+    through_last m x y p q = grind_qf only (p, q)
+
+    has_step : (limit x y : ℕ) → step x y ≡ true → via limit x y ≡ true
+    has_step zero _ _ is_step = is_step
+    has_step (suc m) x y is_step = grind_qf only (has_step m x y is_step)
+
+    joins : (limit x z y : ℕ) → z < limit → via limit x z ≡ true → via limit z y ≡ true
+        → via limit x y ≡ true
+    joins zero _ _ _ never _ _ = absurd (omega only never)
+    joins (suc m) x z y inside first second = elim (ℕ_discrete z m) [
+      | yes same ↦
+          through_last m x y (subst (λ i. via (suc m) x i ≡ true) same first)
+            (subst (λ i. via (suc m) i y ≡ true) same second)
+      | no differs ↦
+          let more = λ (a b : ℕ). joins m a z b (omega only (inside, differs)) in
+          grind_qf only (first, second, more x y, more x m, more m y, more m m)
+    ]
+
+    parts : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+    parts true true _ = (refl, refl)
+    parts true false wrong = absurd (grind_qf only wrong)
+    parts false _ wrong = absurd (grind_qf only wrong)
+
+    splits : (m x y : ℕ) → via (suc m) x y ≡ true
+        → (via m x y ≡ true) ⊎ ((via m x m ≡ true) × (via m m y ≡ true))
+    splits m x y it = go (via m x y) refl
+      where
+        go : (short : Bool) → via m x y ≡ short
+            → (via m x y ≡ true) ⊎ ((via m x m ≡ true) × (via m m y ≡ true))
+        go true is_short = inl is_short
+        go false isn't = inr (parts (via m x m) (via m m y) (grind_qf only (it, isn't)))
+
+    makes : (Rel : ℕ → ℕ → Type 0)
+        → ((x y : ℕ) → step x y ≡ true → Rel x y)
+        → ((x y z : ℕ) → Rel x y → Rel y z → Rel x z)
+        → (limit x y : ℕ) → via limit x y ≡ true → Rel x y
+    makes Rel one more zero x y it = one x y it
+    makes Rel one more (suc m) x y it = elim (splits m x y it) [
+      | inl short ↦ makes Rel one more m x y short
+      | inr (first, last) ↦
+          more x m y (makes Rel one more m x m first) (makes Rel one more m m y last)
+    ]
+
+-- ## Counting what comes before
+
+count : (ℕ → Bool) → (limit : ℕ) → ℕ
+count _ zero = 0
+count test (suc m) = cond (test m) 1 0 + count test m
+
+mod _ where
+  unfolding count
+
+  counts_fewer : (f g : ℕ → Bool) (limit : ℕ)
+      → ((z : ℕ) → f z ≡ true → g z ≡ true)
+      → count f limit ≤ count g limit
+  counts_fewer f g zero _ = omega
+  counts_fewer f g (suc m) within =
+      grind_qf only (counts_fewer f g m within, within m)
+
+  counts_less : (f g : ℕ → Bool) (limit x : ℕ)
+      → ((z : ℕ) → f z ≡ true → g z ≡ true)
+      → x < limit → f x ≡ false → g x ≡ true
+      → count f limit < count g limit
+  counts_less f g zero _ _ never _ _ = absurd (omega only never)
+  counts_less f g (suc m) x within inside isn't is_so = elim (ℕ_discrete x m) [
+    | yes same ↦
+        let lacks : f m ≡ false = subst (λ i. f i ≡ false) same isn't in
+        let has : g m ≡ true = subst (λ i. g i ≡ true) same is_so in
+        grind_qf only (lacks, has, counts_fewer f g m within)
+    | no differs ↦
+        grind_qf only
+          (counts_less f g m x within (omega only (inside, differs)) isn't is_so, within m)
+  ]
+
+scaled : (a b n x y : ℕ) → a < b → x < n → a * n + x < b * n + y
+scaled a b n x y less inside = grind only (less, inside)
+
+unscaled : (a b n x y : ℕ) → x < n → y < n → a * n + x ≡ b * n + y → x ≡ y
+unscaled a b n x y first second same = elim (dec_lt a b) [
+  | yes less ↦ absurd (omega only (scaled a b n x y less first, same))
+  | no more ↦ elim (dec_lt b a) [
+      | yes less ↦ absurd (omega only (scaled b a n y x less second, same))
+      | no equal ↦
+          let one : a ≡ b = omega only (more, equal) in
+          let also : a * n ≡ b * n = ap (λ i. i * n) one in
+          omega only (also, same)
+    ]
+]
+
+-- ## The order
+
+mod _ (g : Graph) where
+  unfoldable pub stores : (x : ℕ) → Dec (Stores g x)
+  stores x =
+      both (dec_lt x g.size)
+        (either (is (g.kind x) initial) (either (is (g.kind x) plain_store)
+          (either (is (g.kind x) release_store) (is (g.kind x) swap_store))))
+
+  unfoldable pub loads : (x : ℕ) → Dec (Loads g x)
+  loads x =
+      both (dec_lt x g.size)
+        (either (is (g.kind x) plain_load)
+          (either (is (g.kind x) acquire_load) (is (g.kind x) swap_load)))
+
+  unfoldable pub accesses : (x : ℕ) → Dec (Accesses g x)
+  accesses x = either (loads x) (stores x)
+
+  unfoldable pub acquires : (x : ℕ) → Dec (Acquires g x)
+  acquires x = both (dec_lt x g.size) (either (is (g.kind x) acquire_load) (is (g.kind x) swap_load))
+
+  unfoldable pub releases : (x : ℕ) → Dec (Releases g x)
+  releases x = both (dec_lt x g.size) (either (is (g.kind x) release_store) (is (g.kind x) swap_store))
+
+  unfoldable pub fences : (x : ℕ) → Dec (Fences g x)
+  fences x = both (dec_lt x g.size) (is (g.kind x) fence)
+
+  unfoldable pub before : (x y : ℕ) → Dec (Before g x y)
+  before x y = both (ℕ_discrete (g.thread x) (g.thread y)) (dec_lt (g.slot x) (g.slot y))
+
+  unfoldable pub apart : (x y : ℕ) → Dec (Apart g x y)
+  apart x y = negated (ℕ_discrete (g.thread x) (g.thread y))
+
+  unfoldable pub reads_from : (w r : ℕ) → Dec (ReadsFrom g w r)
+  reads_from w r =
+      map_dec (λ it. (it.0.0, it.0.1, it.1.0, it.1.1)) (λ it. ((it.0, it.1), (it.2, it.3)))
+        (both (both (stores w) (loads r))
+          (both (ℕ_discrete (g.source r) w) (ℕ_discrete (g.location w) (g.location r))))
+
+  unfoldable pub overwrites : (v w : ℕ) → Dec (Overwrites g v w)
+  overwrites v w =
+      map_dec (λ it. (it.0.0, it.0.1, it.1.0, it.1.1)) (λ it. ((it.0, it.1), (it.2, it.3)))
+        (both (both (stores v) (stores w))
+          (both (ℕ_discrete (g.location v) (g.location w)) (dec_lt (g.version v) (g.version w))))
+
+  unfoldable pub pairs : (r w : ℕ) → Dec (Pair g r w)
+  pairs r w =
+      map_dec
+        (λ it. (it.0.0, it.0.1, it.1.0.0, it.1.0.1, it.1.1.0, it.1.1.1, it.1.1.2))
+        (λ it. ((it.0, it.1), ((it.2, it.3), (it.4, it.5, it.6))))
+        (both (both (dec_lt r g.size) (dec_lt w g.size))
+          (both (both (is (g.kind r) swap_load) (is (g.kind w) swap_store))
+            (all_three (ℕ_discrete (g.thread r) (g.thread w)) (ℕ_discrete (g.slot r) (g.slot w))
+              (ℕ_discrete (g.location r) (g.location w)))))
+
+  abbrev pub Starts : ℕ → ℕ → Type 0
+  Starts x y =
+      (g.thread x ≡ g.started_by (g.thread y)) × g.slot x < g.started_at (g.thread y)
+
+  -- One step of `Ob`.
+  abbrev pub Step : ℕ → ℕ → Type 0
+  Step x y =
+      (ReadsFrom g x y × Apart g x y)
+      ⊎ (Misses g x y × Apart g x y)
+      ⊎ (Overwrites g x y × Apart g x y)
+      ⊎ Pair g x y
+      ⊎ (Accesses g x × Before g x y × Releases g y)
+      ⊎ (Acquires g x × Before g x y × Accesses g y)
+      ⊎ ((x < g.size × (g.kind x ≡ release_store)) × Before g x y × Acquires g y)
+      ⊎ ((x < g.size × (g.kind x ≡ swap_store)) × Before g x y × Accesses g y)
+      ⊎ (Accesses g x × Before g x y × Fences g y)
+      ⊎ (Fences g x × Before g x y × Accesses g y)
+      ⊎ (Accesses g x × Starts x y × Accesses g y)
+
+  unfoldable pub steps : (x y : ℕ) → Dec (Step x y)
+  steps x y =
+      either (both (reads_from x y) (apart x y))
+        (either (both (both (reads_from (g.source x) x) (overwrites (g.source x) y)) (apart x y))
+          (either (both (overwrites x y) (apart x y))
+            (either (pairs x y)
+              (either (all_three (accesses x) (before x y) (releases y))
+                (either (all_three (acquires x) (before x y) (accesses y))
+                  (either (all_three (both (dec_lt x g.size) (is (g.kind x) release_store)) (before x y)
+                      (acquires y))
+                    (either
+                      (all_three (both (dec_lt x g.size) (is (g.kind x) swap_store)) (before x y)
+                        (accesses y))
+                      (either (all_three (accesses x) (before x y) (fences y))
+                        (either (all_three (fences x) (before x y) (accesses y))
+                          (all_three (accesses x)
+                            (both (ℕ_discrete (g.thread x) (g.started_by (g.thread y)))
+                              (dec_lt (g.slot x) (g.started_at (g.thread y))))
+                            (accesses y)))))))))))
+
+  low : (x : ℕ) → Accesses g x → x < g.size
+  low _ (inl it) = it.0
+  low _ (inr it) = it.0
+
+  pub within : {x y : ℕ} → Ob g x y → x < g.size × y < g.size
+  within (seen it _) = (it.0.0, it.1.0)
+  within (missed it _) = (it.0.1.0, it.1.1.0)
+  within (overwritten it _) = (it.0.0, it.1.0)
+  within (swaps it) = (it.0, it.1)
+  within (before_release a _ b) = (low _ a, b.0)
+  within (after_acquire a _ b) = (a.0, low _ b)
+  within (release_acquire a _ _ b) = (a, b.0)
+  within (after_swap a _ b) = (a.1, low _ b)
+  within (before_fence a _ b) = (low _ a, b.0)
+  within (after_fence a _ b) = (a.0, low _ b)
+  within (starts a _ _ b) = (low _ a, low _ b)
+  within (then_ob a b) = ((within a).0, (within b).1)
+
+  -- What holds of each step, and of two in a row, holds of `Ob`.
+  pub by_steps : (Rel : ℕ → ℕ → Type 0)
+      → ((x y : ℕ) → Step x y → Rel x y)
+      → ((x z y : ℕ) → z < g.size → Rel x z → Rel z y → Rel x y)
+      → {x y : ℕ} → Ob g x y → Rel x y
+  by_steps Rel one more (seen a b) = one _ _ (inl (a, b))
+  by_steps Rel one more (missed a b) = one _ _ (inr (inl (a, b)))
+  by_steps Rel one more (overwritten a b) = one _ _ (inr (inr (inl (a, b))))
+  by_steps Rel one more (swaps a) = one _ _ (inr (inr (inr (inl a))))
+  by_steps Rel one more (before_release a b c) = one _ _ (inr (inr (inr (inr (inl (a, b, c))))))
+  by_steps Rel one more (after_acquire a b c) = one _ _ (inr (inr (inr (inr (inr (inl (a, b, c)))))))
+  by_steps Rel one more (release_acquire a k b c) =
+      one _ _ (inr (inr (inr (inr (inr (inr (inl ((a, k), b, c))))))))
+  by_steps Rel one more (after_swap a b c) =
+      one _ _ (inr (inr (inr (inr (inr (inr (inr (inl ((a.1, a.3), b, c)))))))))
+  by_steps Rel one more (before_fence a b c) =
+      one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inl (a, b, c))))))))))
+  by_steps Rel one more (after_fence a b c) =
+      one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (a, b, c)))))))))))
+  by_steps Rel one more (starts a b c d) =
+      one _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (a, (b, c), d)))))))))))
+  by_steps Rel one more (then_ob a b) =
+      more _ _ _ (within a).1 (by_steps Rel one more a) (by_steps Rel one more b)
+
+mod _ (g : Graph) (formed : IsFormed g) where
+  pub orders : (x y : ℕ) → Step g x y → Ob g x y
+  orders _ _ (inl it) = seen it.0 it.1
+  orders _ _ (inr (inl it)) = missed it.0 it.1
+  orders _ _ (inr (inr (inl it))) = overwritten it.0 it.1
+  orders _ _ (inr (inr (inr (inl it)))) = swaps it
+  orders _ _ (inr (inr (inr (inr (inl it))))) = before_release it.0 it.1 it.2
+  orders _ _ (inr (inr (inr (inr (inr (inl it)))))) = after_acquire it.0 it.1 it.2
+  orders _ _ (inr (inr (inr (inr (inr (inr (inl it))))))) = release_acquire it.0.0 it.0.1 it.1 it.2
+  orders x _ (inr (inr (inr (inr (inr (inr (inr (inl it)))))))) =
+      after_swap (formed.has_load x it.0.0 it.0.1).1 it.1 it.2
+  orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inl it))))))))) = before_fence it.0 it.1 it.2
+  orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl it)))))))))) = after_fence it.0 it.1 it.2
+  orders _ _ (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr it)))))))))) =
+      starts it.0 it.1.0 it.1.1 it.2
+
+mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) where
+  a_step : ℕ → ℕ → Bool
+  a_step x y = holds (steps g x y)
+
+  mod _ where
+    unfolding a_step
+
+    is_step : (x y : ℕ) → Step g x y → a_step x y ≡ true
+    is_step x y = takes (steps g x y)
+
+    of_step : (x y : ℕ) → a_step x y ≡ true → Ob g x y
+    of_step x y it = orders g formed x y (gives (steps g x y) it)
+
+  leads : ℕ → ℕ → Bool
+  leads = via a_step g.size
+
+  mod _ where
+    unfolding leads
+
+    leads_on : (x z y : ℕ) → z < g.size → leads x z ≡ true → leads z y ≡ true → leads x y ≡ true
+    leads_on = joins a_step g.size
+
+    leads_by : (x y : ℕ) → Step g x y → leads x y ≡ true
+    leads_by x y it = has_step a_step g.size x y (is_step x y it)
+
+    is_led : (x y : ℕ) → leads x y ≡ true → Ob g x y
+    is_led = makes a_step (Ob g) of_step (λ _ _ _. then_ob) g.size
+
+  is_leading : {x y : ℕ} → Ob g x y → leads x y ≡ true
+  is_leading = by_steps g (λ x y. leads x y ≡ true) leads_by leads_on
+
+  isn't_true : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+  isn't_true true wrong = absurd (wrong refl)
+  isn't_true false _ = refl
+
+  earlier : ℕ → ℕ
+  earlier y = count (λ x. leads x y) g.size
+
+  mod _ where
+    unfolding earlier
+
+    has_fewer : (x y : ℕ) → Ob g x y → earlier x < earlier y
+    has_fewer x y it =
+        counts_less (λ z. leads z x) (λ z. leads z y) g.size x
+          (λ z to_x. leads_on z x y (within g it).0 to_x (is_leading it))
+          (within g it).0
+          (isn't_true (leads x x) λ round. allowed.external x (is_led x x round))
+          (is_leading it)
+
+  pub placed : Placed g
+  placed = record {
+    place = λ x. earlier x * g.size + x;
+    are_apart = λ x y x_low y_low same. unscaled _ _ g.size x y x_low y_low same;
+    keeps = λ {x} {y} it. scaled _ _ g.size x y (has_fewer x y it) (within g it).0;
+  }
