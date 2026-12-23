@@ -1,0 +1,126 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes a program that has no native objects as an executable for arm64 macOS, with chained fixups
+//! for the functions of libSystem that it names. The program is laid out by `link`.
+//!
+//! The theorem says that the file has the bytes that `specs/Writing.antt` describes, with `link`'s
+//! layout. `arm64/darwin` proves what macOS makes of such a file. That the signature is right is only
+//! tested. macOS refuses to start a file with a wrong one, and no other byte depends on it.
+//!
+//! The `macho` crate links programs with native objects, which this can't.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![never_panics]
+
+ghost { from Rattle.macho_image.specs.Image use IsLinked, names_of };
+ghost { from Rattle.macho_image.specs.Writing use AreImports, is_name };
+ghost { from RattleLemmas.Results use IfOk };
+
+mod commands;
+mod plan;
+pub mod sign;
+
+use link::{Layout, MACOS_PAGE_BYTES};
+use object::{Object, Runtime, Symbol};
+use plan::Plan;
+use pool::Pool;
+
+const PAGE: usize = MACOS_PAGE_BYTES as usize;
+
+/// The table of functions has to fit in one page.
+const MAX_IMPORTS: usize = PAGE / 8;
+
+const MAX_NAME_BYTES: usize = 1023;
+
+#[derive(Debug, Drop)]
+pub enum Error {
+    /// `link` refuses the program.
+    Link(link::Error),
+    /// An item is aligned to more than a page, and macOS may load the file at any page.
+    TooAligned,
+    /// There is no function to import, or there are more than 2048. macOS starts no program here
+    /// without `_exit`.
+    ImportCount,
+    /// This one of the functions' names has a zero in it, or 1024 bytes or more.
+    ImportName(usize),
+    /// The signature's identifier has 1024 bytes or more.
+    LongIdentifier,
+    /// The file would have 4 GiB or more, or its names 4 MiB or more.
+    TooLarge,
+}
+
+/// Makes an executable that starts at `Runtime::Start`. A table of pointers to the functions of
+/// libSystem that `imports` names, in their order, starts at `Marker::LocalsEnd`. The names have C's
+/// underscore. `identifier` names the signature.
+#[partial]
+pub fn write(
+    objects: &[Object],
+    imports: &[&[u8]],
+    identifier: &[u8],
+    pool: &Pool,
+) -> Result<Vec<u8>, Error>
+    ensures { IfOk result (IsLinked objects.now (names_of imports.now)) }
+{
+    check_imports(imports)?;
+    if identifier.len() > MAX_NAME_BYTES {
+        return Err(Error::LongIdentifier);
+    }
+    let layout = match Layout::new_paged(objects, MACOS_PAGE_BYTES, pool) {
+        Ok(layout) => layout,
+        Err(error) => return Err(Error::Link(error)),
+    };
+    if layout.sizes().align() > MACOS_PAGE_BYTES {
+        return Err(Error::TooAligned);
+    }
+    let body = match link::body(objects, &layout, pool) {
+        Ok(body) => body,
+        Err(error) => return Err(Error::Link(error)),
+    };
+
+    let entry = layout.address(Symbol::Runtime(Runtime::Start));
+    let links = commands::links(layout.sizes().locals_end(), imports);
+    let plan = Plan::new(layout.sizes(), entry, imports, links.len(), identifier)?;
+
+    let mut file = commands::headers(&plan);
+    file.resize(PAGE, 0);
+    body.write_to(&mut file);
+    commands::put_table(&mut file, imports);
+    file.resize(plan.links_offset() as usize, 0);
+    file.extend_from_slice(links.as_slice());
+    file.resize(plan.signature as usize, 0);
+
+    let mut signature = sign::signature(file.as_slice(), identifier, MACOS_PAGE_BYTES, pool);
+    signature.resize(plan.signature_size as usize, 0);
+    file.extend_from_slice(signature.as_slice());
+    Ok(file)
+}
+
+fn check_imports(imports: &[&[u8]]) -> Result<(), Error>
+    ensures { IfOk result λ _. AreImports (names_of imports.now) }
+{
+    if imports.is_empty() || imports.len() > MAX_IMPORTS {
+        return Err(Error::ImportCount);
+    }
+    for index in 0..imports.len() {
+        if !is_name(imports[index]) {
+            return Err(Error::ImportName(index));
+        }
+    }
+    Ok(())
+}
+
+/// Whether C could have a name as this one. The file ends each with a zero.
+fn is_name(name: &[u8]) -> bool
+    ensures { result ≡ is_name name.now }
+{
+    if name.len() > MAX_NAME_BYTES {
+        return false;
+    }
+    for byte in name {
+        if *byte == 0 {
+            return false;
+        }
+    }
+    true
+}

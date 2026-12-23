@@ -13,7 +13,7 @@
 #[cfg(target_os = "macos")]
 mod libsystem;
 #[cfg(target_os = "macos")]
-pub(crate) use libsystem::sha256;
+pub use libsystem::sha256;
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use super::sha256_into as sha256;
+pub use super::sha256_into as sha256;
