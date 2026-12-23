@@ -108,11 +108,15 @@ argument registers number = registers.x number % 2 ^ 64
 abbrev pub library_room : ℕ
 library_room = 2 ^ 16
 
-abbrev pub can_call : (stack : Range) → Registers → Bool
-can_call stack registers =
-    eqb (registers.sp % 16) 0
-    && leb (stack.start + library_room) registers.sp
-    && leb registers.sp (end_of stack)
+-- Whether a function of libSystem has the room that it needs below this SP, for a program with one stack. The
+-- record below takes any such test, since each thread has a stack of its own.
+abbrev pub on_stack : (stack : Range) → Name → (sp : ℕ) → Bool
+on_stack stack _ sp =
+    eqb (sp % 16) 0 && leb (stack.start + library_room) sp && leb sp (end_of stack)
+
+-- There is room for each of them.
+abbrev pub MayCall : (may_call : Name → (sp : ℕ) → Bool) (sp : ℕ) → Type 0
+MayCall may_call sp = (call : Call) → may_call (symbol_of call) sp ≡ true
 
 -- X0 once `read` or `write` has moved this many bytes, or failed with any number at all.
 abbrev pub moves_bytes : (result : ℤ) (word : ℕ) → Type 0
@@ -150,7 +154,7 @@ abbrev pub break_word : ℕ
 break_word = 0xD4200020
 
 pub record IsDarwin (abi : Running.Abi arm64_chip) (kernel : Kernel (processor_of arm64_chip abi))
-    (image : Image) (address_of : Name → ℕ) (stack : Range) : Type 0 where
+    (image : Image) (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) : Type 0 where
   pub is_not_run : (rights : Rights) (cpu : Cpu Registers)
       → arm64_chip.MayRun image rights cpu
       → kernel.service_at cpu.registers ≡ none
@@ -162,7 +166,7 @@ pub record IsDarwin (abi : Running.Abi arm64_chip) (kernel : Kernel (processor_o
       → kernel.service_at registers ≡ some (ends_process overflowed)
   pub serves : (registers : Registers) (call : Call) (service : Service)
       → registers.pc ≡ address_of (symbol_of call)
-      → can_call stack registers ≡ true
+      → may_call (symbol_of call) registers.sp ≡ true
       → service_for image call (argument registers) ≡ some service
       → kernel.service_at registers ≡ some service
   pub resumes : (before after : Registers) (call : Call) (service : Service) (result : ℤ)
@@ -170,3 +174,10 @@ pub record IsDarwin (abi : Running.Abi arm64_chip) (kernel : Kernel (processor_o
       → service_for image call (argument before) ≡ some service
       → kernel.Resumes before result after
       → Returns service before result after
+  -- C gives SP back, whatever was called.
+  pub keeps_stack : (before after : Registers) (result : ℤ)
+      → kernel.Resumes before result after
+      → after.sp ≡ before.sp
+  -- A new thread has a stack with room.
+  pub new_stack_has_room :
+      (parent child : Registers) → kernel.Forks parent child → MayCall may_call child.sp

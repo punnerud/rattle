@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- A check, yes or no, of a program's MIR: it asks the system for nothing. No system call, no pages, no
--- thread, no wait and no wake. The traversal and its proof are the original's.
+-- A check, yes or no, of a program's MIR: it asks the system for no more than this. `is_quiet` is the one that
+-- lets nothing through: no system call, no pages, no thread, no wait and no wake. The traversal and its proof are
+-- the original's.
 --
 -- A panic with a message is a system call in MIR, so the check refuses a program with one. An `abort`
 -- that says nothing passes: the backend has a trap for it.
@@ -15,7 +16,8 @@ from RattleInstances.Calls use Allows, asks_only
 from RattleInstances.Proofs.Calls use asks_only_for
 from RattleInstances.Proofs.Calls.Trees use ForeignAsks, may_perform, no_foreign_asks
 from RattleLanguage.Syntax use Function, FunctionId
-from std.Bool use Bool, false, true, ◌&&◌
+from RattleLinux.SystemCalls use same_name
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, some
@@ -24,31 +26,52 @@ from std.Path use ap, subst⁻¹, sym, ◌∙◌, ◌≡◌
 abbrev pub nothing : Allows
 nothing = record { calls = λ _. false; asks = false }
 
+-- Which of the three system calls with a routine for macOS a program is linked with.
+pub record Uses : Type 0 where
+  pub reads : Bool
+  pub writes : Bool
+  pub leaves : Bool
+
+-- None of them.
+abbrev pub no_uses : Uses
+no_uses = record { reads = false; writes = false; leaves = false }
+
+abbrev pub allowed : Uses → Allows
+allowed uses = record {
+  calls = λ name.
+      (uses.reads && same_name name "read")
+      || ((uses.writes && same_name name "write") || (uses.leaves && same_name name "exit_group"));
+  asks = false;
+}
+
+abbrev pub keeps_to : Allows → List Function → Bool
+keeps_to _ [] = true
+keeps_to allows (f ∷ rest) = asks_only allows f.body && keeps_to allows rest
+
 abbrev pub is_quiet : List Function → Bool
-is_quiet [] = true
-is_quiet (f ∷ rest) = asks_only nothing f.body && is_quiet rest
+is_quiet = keeps_to nothing
 
 -- The list has all the program's functions.
 abbrev pub AreAll : (functions : FunctionId → Option Function) → List Function → Type 0
 AreAll functions all = (id : FunctionId) (f : Function) → functions id ≡ some f → IsIn all f
 
-pub each_is_quiet : (all : List Function) (f : Function)
-    → is_quiet all ≡ true
+pub each_keeps_to : (allows : Allows) (all : List Function) (f : Function)
+    → keeps_to allows all ≡ true
     → IsIn all f
-    → asks_only nothing f.body ≡ true
-each_is_quiet [] _ _ inside = absurd (omega only inside.is_index)
-each_is_quiet (first ∷ rest) f quiet inside = elim (first_or_later inside) [
-  | inl same ↦ ap (λ (it : Function). asks_only nothing it.body) (sym same) ∙ grind_qf only quiet
-  | inr further ↦ each_is_quiet rest f (grind_qf only quiet) further
+    → asks_only allows f.body ≡ true
+each_keeps_to _ [] _ _ inside = absurd (omega only inside.is_index)
+each_keeps_to allows (first ∷ rest) f keeps inside = elim (first_or_later inside) [
+  | inl same ↦ ap (λ (it : Function). asks_only allows it.body) (sym same) ∙ grind_qf only keeps
+  | inr further ↦ each_keeps_to allows rest f (grind_qf only keeps) further
 ]
 
 -- What the check finds, it finds for every way to run the program.
-pub never_asks : (source : Source) (all : List Function)
+pub asks_for_no_more : (allows : Allows) (source : Source) (all : List Function)
     → AreAll source.program.functions all
     → source.program.foreign ≡ no_foreign_code
-    → is_quiet all ≡ true
+    → keeps_to allows all ≡ true
     → {operation : Builtin} → MayReach source operation
-    → may_perform nothing (inl operation) ≡ true
-never_asks source all has_all no_foreign quiet =
-    asks_only_for nothing (λ id f found. each_is_quiet all f quiet (has_all id f found))
-      (subst⁻¹ (ForeignAsks nothing) no_foreign (no_foreign_asks nothing))
+    → may_perform allows (inl operation) ≡ true
+asks_for_no_more allows source all has_all no_foreign keeps =
+    asks_only_for allows (λ id f found. each_keeps_to allows all f keeps (has_all id f found))
+      (subst⁻¹ (ForeignAsks allows) no_foreign (no_foreign_asks allows))

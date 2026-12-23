@@ -8,12 +8,12 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
 from Prim.Native.String use String
 from Rattle.arm64_darwin.specs.Lemmas.Leaving use runs_exit
 from Rattle.arm64_darwin.specs.Lemmas.Library use move
-from Rattle.arm64_darwin.specs.Lemmas.Stub use Reaches
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets
 from Rattle.arm64_darwin.specs.Lemmas.Transferring use HasTransfer, runs_transfer
 from Rattle.arm64_darwin.specs.MachO use Name
 use Rattle.arm64_darwin.specs.System
 from Rattle.arm64_darwin.specs.System use
-    Call, IsDarwin, can_call, exits, reads_file, symbol_of, writes_file
+    Call, IsDarwin, MayCall, exits, reads_file, symbol_of, writes_file
 from Rattle.arm64_darwin.specs.Told use as_told
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
 from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
@@ -34,13 +34,14 @@ from RattleLanguage.Value use Value
 from RattleLinux.Proofs use Row, call_of, call_table, kinds_of, rows
 from RattleLinux.Row use row
 from RattleLinux.SystemCalls use exit_group, linux_calls
+from RattleThreads.Buffers use Holds
 from RattleThreads.Build use Build, IsRegion, Region, setting_of
 from RattleThreads.Kernel use Kernel, Transfer, ends_process, finds_transfer
 use RattleThreads.Stubs
 from RattleThreads.Stubs use DoesCall, Knowledge, Requests
 from X86.Std.List use ◌∈◌
 from native.List use take
-from std.Bool use true
+from std.Bool use Bool, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some, some-injective
@@ -123,13 +124,11 @@ mod _ {interface : Interface}
     (build : Build (processor_of arm64_chip (abi_for arm64_chip interface)))
     (is_for_x86 : build.source.program.declarations.target ≡ x86_64)
     (kernel : Kernel (processor_of arm64_chip (abi_for arm64_chip interface)))
-    (is_told : build.host.kernel ≡ as_told kernel) (address_of : Name → ℕ) (stack : Range)
-    (darwin : IsDarwin (abi_for arm64_chip interface) kernel build.host.image address_of stack)
+    (is_told : build.host.kernel ≡ as_told kernel) (address_of : Name → ℕ)
+    (may_call : Name → (sp : ℕ) → Bool)
+    (darwin : IsDarwin (abi_for arm64_chip interface) kernel build.host.image address_of may_call)
     (region : Region) (known : Knowledge build) (start : Cpu Registers)
-    (is_region : IsRegion build region)
-    (has_room : (registers : Registers)
-      → registers.sp ≡ start.registers.sp
-      → can_call stack registers ≡ true) where
+    (is_region : IsRegion build region) (has_room : MayCall may_call start.registers.sp) where
   from Rattle.runtime_theory.specs.Lemmas.Routines.Arguments {chip = arm64_chip}
       {interface = interface} {build = build} arm64_follows is_for_x86 region known start
       is_region use
@@ -148,7 +147,8 @@ mod _ {interface : Interface}
             ≡ some (finds_transfer λ _. some (transfer (x 0) (x 1) (x 2))))
       → (operands values : List Value) → take 6 values ≡ take 6 operands
       → {base : ℕ} → Entered (Routine.system_call row.name) base
-      → HasTransfer build.host.image start.bytes base (address_of (symbol_of call))
+      → (Holds start.bytes build.host.image.bytes
+          → HasTransfer build.host.image start.bytes base (address_of (symbol_of call)))
       → IsCalledAs (Routine.system_call row.name) values
       → DoesCall build region known
           (Routine.system_call row.name)
@@ -161,14 +161,15 @@ mod _ {interface : Interface}
         (λ _. some (transfer (held 0) (held 1) (held 2))) (finds held)
         λ _.
           runs_transfer {interface = interface} build region known routine values start base aligned
-            low (has_whole_frame row.name values called) is_for_x86 kernel is_told address_of stack
-            darwin has_room (some-injective _ _ (sym called.0 ∙ entry)) call transfer
+            low (has_whole_frame row.name values called) is_for_x86 kernel is_told address_of
+            may_call darwin has_room (some-injective _ _ (sym called.0 ∙ entry)) call transfer
             (passings_of values) asks code
 
   pub does_read : (operands values : List Value)
       → take 6 values ≡ take 6 operands
       → {base : ℕ} → Entered (Routine.system_call "read") base
-      → HasTransfer build.host.image start.bytes base (address_of (symbol_of reads_file))
+      → (Holds start.bytes build.host.image.bytes
+          → HasTransfer build.host.image start.bytes base (address_of (symbol_of reads_file)))
       → IsCalledAs (Routine.system_call "read") values
       → DoesCall build region known
           (Routine.system_call "read")
@@ -179,7 +180,8 @@ mod _ {interface : Interface}
   pub does_write : (operands values : List Value)
       → take 6 values ≡ take 6 operands
       → {base : ℕ} → Entered (Routine.system_call "write") base
-      → HasTransfer build.host.image start.bytes base (address_of (symbol_of writes_file))
+      → (Holds start.bytes build.host.image.bytes
+          → HasTransfer build.host.image start.bytes base (address_of (symbol_of writes_file)))
       → IsCalledAs (Routine.system_call "write") values
       → DoesCall build region known
           (Routine.system_call "write")
@@ -191,17 +193,17 @@ mod _ {interface : Interface}
       → IsExit own footprint
       → own ≡ values
       → {base : ℕ} → Entered (Routine.system_call "exit_group") base
-      → HasWord build.host.image (base + 4 * 0) (move 0 7)
-      → Reaches build.host.image start.bytes (base + 4) (address_of (symbol_of exits))
+      → (Holds start.bytes build.host.image.bytes
+          → HasWord build.host.image (base + 4 * 0) (move 0 7)
+            × Gets build.host.image start.bytes (base + 4) (address_of (symbol_of exits)))
       → IsCalledAs (Routine.system_call "exit_group") values
       → Stubs.DoesExit build region known
           (Routine.system_call "exit_group")
           values start exit_group footprint
-  ends_with_code _ values _ (is_exit code) is_own {base} (entry, aligned, low) moves reaches
-        called =
+  ends_with_code _ values _ (is_exit code) is_own {base} (entry, aligned, low) has_code called =
       let routine = Routine.system_call "exit_group" in
       let passed = subst (λ all. IsCalledAs routine all) (sym is_own) called in
-      let has_code : start.registers.x 7 % 2 ^ 64 % 256 ≡ code % 256 = omega only (
+      let same_code : start.registers.x 7 % 2 ^ 64 % 256 ≡ code % 256 = omega only (
         read_u8 (Described known) known.memory _ is_for_x86 code (start.registers.x 7 % 2 ^ 64)
           passed.1.has_arguments.0) in
       (refl, code, refl,
@@ -209,29 +211,30 @@ mod _ {interface : Interface}
           (λ own.
             Requests build (Stubs.scratch_of build region known routine values start)
               (ends_process (exited own)) (λ _. Unit) start)
-          has_code
+          same_code
           (runs_exit {interface = interface} build region known routine values start base aligned
-            low kernel is_told address_of stack darwin has_room
-            (some-injective _ _ (sym called.0 ∙ entry)) moves reaches))
+            low kernel is_told address_of may_call darwin has_room
+            (some-injective _ _ (sym called.0 ∙ entry)) has_code))
 
   pub does_leave : (operands values : List Value)
       → (operands ≡ values) ⊎ (take 6 operands ≡ values)
       → {base : ℕ} → Entered (Routine.system_call "exit_group") base
-      → HasWord build.host.image (base + 4 * 0) (move 0 7)
-      → Reaches build.host.image start.bytes (base + 4) (address_of (symbol_of exits))
+      → (Holds start.bytes build.host.image.bytes
+          → HasWord build.host.image (base + 4 * 0) (move 0 7)
+            × Gets build.host.image start.bytes (base + 4) (address_of (symbol_of exits)))
       → IsCalledAs (Routine.system_call "exit_group") values
       → DoesCall build region known
           (Routine.system_call "exit_group")
           values start "exit_group" operands exit_group
-  does_leave operands values same {base} entered moves reaches called = (λ _ never. cc only never,
+  does_leave operands values same {base} entered has_code called = (λ _ never. cc only never,
       λ _ _ _. (λ _ never. cc only never,
         λ _ footprint _ found.
           let it = which_exit operands footprint found in
           inl (refl,
             elim same [
               | inl whole ↦
-                  ends_with_code operands values footprint it whole entered moves reaches called
+                  ends_with_code operands values footprint it whole entered has_code called
               | inr front ↦
                   ends_with_code (take 6 operands) values footprint (still_exits it) front entered
-                    moves reaches called
+                    has_code called
             ])))

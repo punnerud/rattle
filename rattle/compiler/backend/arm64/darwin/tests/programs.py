@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""programs.py: lets `macho_image::write` make the programs of ../lemmas/Whole.antt and TableWhole.antt,
-and runs them.
+"""programs.py: lets `macho_image::write` make the programs of ../lemmas/Whole.antt, TableWhole.antt
+and SayingWhole.antt, and runs them.
 
     RATTLE=... ANTT=... programs.py OUT [FOLDER]
 
 OUT is where ../../check.sh has passed. The objects are the ones that the theorems are about: the prover computes them.
 A statement that they are 0 is refused, and the error says what they are instead. The files go to FOLDER, or nowhere.
-Each file has to pass `codesign -v` and to end with its status. With a byte of its signature changed, or a byte of its code,
+Each file has to pass `codesign -v`, to write what it should and to end with its status. With a byte of its signature changed, or a byte of its code,
 macOS has to refuse it."""
 import os, re, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
@@ -28,6 +28,8 @@ SUM = f"""unfolding main_code front rest prologue body clear compare call_add su
     code_for joined_for draft_for {CODE}"""
 TABLE = f"""unfolding main_code front rest prologue body clear compare find_table load_entry call_add subtract leave
     code_for joined_for draft_for {CODE}"""
+SAYING = f"""unfolding main_code front rest prologue body find_table call_write call_exit code_for joined_for
+    draft_for {CODE}"""
 
 def ask(questions):
     """What each of these computes to. The prover shows 100 errors at a time."""
@@ -38,7 +40,7 @@ def ask_some(questions):
     texts = {f"lemmas/{m}.antt": (crate / f"lemmas/{m}.antt").read_text().replace("\nfrom ", "\nfrom Rattle.arm64_darwin.specs.Lemmas.Encoded use piece, size, written_code\nfrom ", 1)
                                  .replace("Code use Code, little_endian, overwrite\n", "Code use Code, little_endian\n")
                                  .replace("Code use Code, little_endian\n", "Code use Code, little_endian, overwrite, set_bits, word_at\n")
-             for m in ("Main", "SumCode", "TableCode")}
+             for m in ("Main", "SumCode", "TableCode", "SayingCode")}
     for m in ("Encoded", "Objects"): texts[f"lemmas/{m}.antt"] = (crate / f"tests/{m}.antt").read_text()
     texts["specs/Lemmas.antt"] = (crate / "specs/Lemmas.antt").read_text() + "pub mod Encoded\npub mod Objects\n"
     where = {}
@@ -85,7 +87,7 @@ def symbols(data):
     at = 0
     while at < len(data):
         first = at; kind = data[at]
-        at += {0: 9, 1: 9, 3: 3 if data[at + 1] == 10 else 2}[kind]; symbol = data[first:at]
+        at += {0: 9, 1: 9, 3: {9: 10, 10: 3}.get(data[at + 1], 2)}[kind]; symbol = data[first:at]
         if data[at:at + 5] != bytes(5): sys.exit("an item with a name")
         at += 5; kind = data[at]; start = at; at += 1
         if kind == 1:
@@ -99,6 +101,10 @@ def definitions():
     """The files that the app reads, one for each program."""
     wanted = {"outline": ("Objects", "outline", "unfolding outline items built_in_bytes"),
               "table outline": ("Objects", "table_outline", "unfolding table_outline items built_in_bytes table_compiled"),
+              "saying outline": ("Objects", "saying_outline", "unfolding saying_outline items built_in_bytes saying_compiled"),
+              "write": ("Objects", "written_code (moving_code loads_write)", "unfolding code_bytes little_endian"),
+              "exit": ("Objects", "written_code (leaving_code loads_exit)", "unfolding code_bytes little_endian"),
+              "saying": ("SayingCode", "written_code main_code", SAYING),
               "opening": ("Objects", "written_code opening", "unfolding code_bytes little_endian"),
               "panic": ("Objects", "written_code panic_code", ""), "table": ("TableCode", "written_code main_code", TABLE),
               "start": ("Objects", "written_code the_start", "unfolding code_bytes little_endian"),
@@ -111,9 +117,11 @@ def definitions():
     # The symbols of the runtime's items, in the order of their slots, and the others.
     code = {bytes([3, 0]): "start", function(1): "callee", bytes([3, 7]): "slot 1", bytes([3, 13]): "slot 2", bytes([3, 14]): "slot 3",
             bytes([3, 16]): "slot 4", bytes([3, 1]): f"slot {TRAP}", **{bytes([3, 10, n]): f"slot {n + 5}" for n in range(256)}}
-    for program in ("main", "sum", "table"):
-        items = list(symbols(parts["table outline" if program == "table" else "outline"]))
-        if program == "table": code |= {bytes([3, 0]): "opening", bytes([3, 12]): "panic"}
+    for program in ("main", "sum", "table", "saying"):
+        items = list(symbols(parts[f"{program} outline" if program in ("table", "saying") else "outline"]))
+        # Their names are hashes, and `write` comes first.
+        code |= dict(zip([symbol for symbol, _ in items if symbol[:2] == bytes([3, 9])], ("write", "exit"), strict=True))
+        if program in ("table", "saying"): code |= {bytes([3, 0]): "opening", bytes([3, 12]): "panic"}
         out = struct.pack("<I", len(items))
         for symbol, rest in items:
             out += symbol + bytes(5) + (rest or bytes([0]) + parts[{**code, function(0): program}[symbol]])
@@ -134,15 +142,17 @@ def tell(good, text):
 
 with tempfile.TemporaryDirectory() as at:
     work = Path(at); driver = app(work)
-    for (name, data), status in zip(definitions(), (42, 55, 42)):
+    for (name, data), status in zip(definitions(), (42, 55, 42, 42)):
+        imports = {"table": ["_sigaction"], "saying": ["_sigaction", "_read", "_write"]}.get(name, [])
         (work / f"{name}.definitions").write_bytes(data); file = work / name
-        r = subprocess.run([driver, file, work / f"{name}.definitions", "__exit", *(["_sigaction"] if name == "table" else [])], capture_output=True, text=True)
+        r = subprocess.run([driver, file, work / f"{name}.definitions", "__exit", *imports], capture_output=True, text=True)
         if r.returncode: tell(False, f"{name}: {r.stderr}"); continue
         file.chmod(0o755)
         signed = subprocess.run(["codesign", "-v", "--strict", file], capture_output=True, text=True)
         tell(signed.returncode == 0, f"{name}: codesign {signed.stderr.strip() or 'has nothing to say'}")
         r = subprocess.run([file], capture_output=True, timeout=20)
-        tell(r.returncode == status, f"{name}: {file.stat().st_size} bytes, ends with {r.returncode}")
+        tell(r.returncode == status and r.stdout == (bytes([7, 14, 21]) if name == "saying" else b"") and not r.stderr,
+             f"{name}: {file.stat().st_size} bytes, writes {list(r.stdout)} and ends with {r.returncode}")
         if keep: shutil.copy(file, keep)
         bytes_there = bytearray(file.read_bytes())
         # A hash in the signature, and a byte of the start code's page.

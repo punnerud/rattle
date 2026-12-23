@@ -1,0 +1,342 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The routines of a linked program that calls `read`, `write` and `exit_group`, as the original's theorem about
+-- threads asks for them. `Uses` says which of the three it's linked with. The others are never reached, which
+-- `Quiet.antt` has found in the program's MIR.
+--
+-- SP has room for libSystem here because the promise says so (`Kept.antt`), not as a premise.
+
+from Arm64.Decode use bits64, decode, decode_more, ldr, unscaled
+from Arm64.Richer use decode_richer
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+use Rattle.arm64_darwin.specs.Lemmas.Hosted
+from Rattle.arm64_darwin.specs.Lemmas.Hosted use HasTrap, has_trap
+from Rattle.arm64_darwin.specs.Lemmas.Kept use call_kept, own_build, plain_known, plain_region
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use KeptRegisters, bare, kept
+from Rattle.arm64_darwin.specs.Lemmas.Quiet use AreAll, Uses, allowed, asks_for_no_more, keeps_to
+from Rattle.arm64_darwin.specs.Lemmas.Routed use
+    HasRoutine, IsImported, IsPlaced, has_exit, has_transfer, leaving_code, loads_exit, loads_read,
+    loads_write, moving_code, named
+from Rattle.arm64_darwin.specs.Lemmas.Served use
+    are_their_own, does_leave, does_read, does_write, read_row, write_row
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use
+    IsDarwin, MayCall, break_word, exits, reads_file, symbol_of as symbol_for_call, writes_file
+from Rattle.arm64_darwin.specs.Told use as_told
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.link.specs.Placement use start_of_item
+from Rattle.object.specs.Code use Code, has_near, little_endian
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.types use
+    LocalsEnd, Marker, Overflow, Panic, Runtime, contents-Contents as Kinds,
+    symbol-Runtime as Runtimes, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Routines use Hole
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, address_of, has_item, image_end, item_is_inside, items, stack_is_above
+from Rattle.runtime_theory.specs.Lemmas.Memory.Space use IsSpace
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from Rattle.runtime_theory.specs.Lemmas.SystemCalls use same_front
+from Rattle.runtime_theory.specs.Lemmas.Theorem.Compiled use IsCompiled
+from Rattle.x64_refinement.specs.Linking use Linking, abi_of, interface_of
+use RattleBehavior.Behavior
+from RattleDenotation.Operations use Builtin
+from RattleDenotation.Platform use SystemCall as Row
+from RattleDenotation.Program use no_foreign_code
+from RattleFunction.Operations use IsRoutine
+from RattleFunction.Processor use Cpu, Processor, Routine
+from RattleInstances.Declaring use declaring
+from RattleInstances.Proofs.Calls.Trees use may_perform
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Value
+from RattleLinux.Proofs use call_of
+from RattleLinux.SystemCalls use exit_group, linux_calls, same_name
+from RattleLists.Cases use by_test
+from RattleThreads.Build use Build, IsRegion, Region, setting_of
+from RattleThreads.Kernel use Kernel
+from RattleThreads.Stubs use Does, DoesCall, IsCalled, Knowledge, Stubs
+from native.List use take
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from text.TextEquality use path_by_compare
+
+-- ## What is linked with it
+
+-- The code for each call that the program may make.
+pub record HasRoutines (uses : Uses) (among : List Definition) : Type 0 where
+  pub reads : uses.reads ≡ true → HasRoutine among (Runtime (named "read")) (moving_code loads_read)
+  pub writes :
+      uses.writes ≡ true → HasRoutine among (Runtime (named "write")) (moving_code loads_write)
+  pub leaves :
+      uses.leaves ≡ true → HasRoutine among (Runtime (named "exit_group")) (leaving_code loads_exit)
+
+mod _ (mapped : Mapped) (address_of_function : Name → ℕ) where
+  -- And where each of them finds libSystem's function.
+  pub record HasImports (uses : Uses) : Type 0 where
+    pub reads :
+        uses.reads ≡ true → IsImported mapped 16 (address_of_function (symbol_for_call reads_file))
+    pub writes :
+        uses.writes ≡ true
+        → IsImported mapped 24 (address_of_function (symbol_for_call writes_file))
+    pub leaves :
+        uses.leaves ≡ true → IsImported mapped 0 (address_of_function (symbol_for_call exits))
+
+  -- The linker has a routine at a multiple of 16, and the table close to it.
+  is_placed : (name : Runtimes) (code : Code) (size : ℕ)
+      → HasRoutine (items mapped) (Runtime name) code
+      → size_of (Kinds.Code code) ≡ size
+      → has_near code.relocations ≡ true
+      → IsPlaced mapped (Runtime name) size
+  is_placed name code size (it, is_listed, same, is) has_size nears =
+      let offset = mapped.program.offset in
+      let held = has_item mapped is_listed in
+      let first : start_of_item offset it ≡ offset (Runtime name) = ap offset same in
+      let own_size : size_of it.contents ≡ size = ap size_of is ∙ has_size in
+      let slot : start_of_item offset it % 16 ≡ 0 = elim held.starts_a_slot [
+        | inl (_, local) ↦ absurd (cc only (local, same))
+        | inr starts ↦ starts
+      ] in
+      let near : offset (Marker LocalsEnd) < 2 ^ 31 = held.reaches (rw is nears) in
+      let inside = (item_is_inside mapped is_listed).1 in
+      record {
+        is_aligned = omega only (first, slot, mapped.program.has_bounds.is_aligned.0);
+        is_below = omega only (first, own_size, inside);
+        is_near = omega only near;
+        is_low = omega only (stack_is_above mapped, mapped.stack_is_above);
+      }
+
+-- ## The routines
+
+moving_size : (load_word : ℕ) → size_of (Kinds.Code (moving_code load_word)) ≡ 104
+unfolding code_bytes little_endian
+moving_size _ = refl
+
+leaving_size : (load_word : ℕ) → size_of (Kinds.Code (leaving_code load_word)) ≡ 36
+unfolding code_bytes little_endian
+leaving_size _ = refl
+
+loads_from_16 : decode loads_read ≡ some (ldr bits64 unscaled 16 16 16)
+unfolding decode decode_more decode_richer
+loads_from_16 = refl
+
+loads_from_24 : decode loads_write ≡ some (ldr bits64 unscaled 16 16 24)
+unfolding decode decode_more decode_richer
+loads_from_24 = refl
+
+loads_from_0 : decode loads_exit ≡ some (ldr bits64 unscaled 16 16 0)
+unfolding decode decode_more decode_richer
+loads_from_0 = refl
+
+mod _ (source : Behavior.Source) (mapped : Mapped) (space : Space) (is_space : IsSpace mapped space)
+    {holes : List Hole} (compiled : IsCompiled source arm64_chip mapped [] holes)
+    (kernel : Kernel (Hosted.processor source mapped space is_space compiled))
+    (address_of_function : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool)
+    (darwin : IsDarwin
+      (abi_of arm64_chip (Hosted.linking source mapped space is_space compiled))
+      kernel
+      (Hosted.image source mapped space is_space compiled)
+      address_of_function may_call) where
+  abbrev the_linking : Linking
+  the_linking = Hosted.linking source mapped space is_space compiled
+
+  abbrev processor : Processor
+  processor = Hosted.processor source mapped space is_space compiled
+
+  abbrev symbols : Routine → Option Symbol
+  symbols = Hosted.symbol_for source mapped space is_space compiled
+
+  -- What every thread promises of its registers.
+  abbrev pub Good : processor.Registers → Type 0
+  Good registers = MayCall may_call registers.sp
+
+  -- Its kernel is macOS, with every failure told as error 1.
+  abbrev pub plain : Build processor
+  plain = Hosted.build source mapped space is_space compiled (as_told kernel)
+
+  abbrev pub own : Build (kept processor Good)
+  own = own_build Good plain
+
+  mod _ (uses : Uses) (routines : HasRoutines uses (items mapped))
+      (imports : HasImports mapped address_of_function uses) where
+    mod _ (region : Region) (known : Knowledge own) (start : Cpu (KeptRegisters processor Good))
+        (is_region : IsRegion own region) where
+      abbrev IsCalledBy : (name : String) → List Value → Type 0
+      IsCalledBy name values =
+          IsCalled own (setting_of own region) known (Routine.system_call name) values start
+
+      abbrev DoesNamed : (name : String) (operands values : List Value) → Type 0
+      DoesNamed name operands values =
+          IsCalledBy name values
+          → (row : Row) → source.program.system_calls name ≡ some row
+          → DoesCall own region known (Routine.system_call name) values start name operands row
+
+      abbrev Follows : (operands values : List Value) → Type 0
+      Follows operands values = (operands ≡ values) ⊎ (take 6 operands ≡ values)
+
+      front_of :
+          (operands values : List Value) → Follows operands values → take 6 values ≡ take 6 operands
+      front_of _ _ (inl same) = ap (take 6) (sym same)
+      front_of operands _ (inr same) = ap (take 6) (sym same) ∙ same_front 6 operands
+
+      -- A routine that does the row of its own name does what is asked of it.
+      by_row : (name : String) (operands values : List Value) (its : Row)
+          → linux_calls name ≡ some its
+          → (IsCalledBy name values
+              → DoesCall plain region
+                  (plain_known Good plain known)
+                  (Routine.system_call name)
+                  values
+                  (bare processor Good start)
+                  name operands its)
+          → DoesNamed name operands values
+      by_row name operands values its is does called row found =
+          subst
+            (λ (row : Row).
+              DoesCall own region known (Routine.system_call name) values start name operands row)
+            (some-injective _ _ (
+              sym is
+              ∙ ap (λ (calls : String → Option Row). calls name) (sym compiled.has_calls)
+              ∙ found))
+            (call_kept Good plain region known (Routine.system_call name) values start name operands
+              its (does called))
+
+      entry : (name : String)
+          → plain.host.image.entry (Routine.system_call name)
+            ≡ some (address_of mapped (Runtime (named name)))
+      unfolding std.Option.bind
+      entry name = rw (compiled.names_calls name) refl
+
+      by_reading :
+          uses.reads ≡ true
+          → (operands values : List Value) → Follows operands values
+          → DoesNamed "read" operands values
+      by_reading used operands values same =
+          let has = routines.reads used in
+          let place =
+            is_placed mapped address_of_function (named "read") (moving_code loads_read) 104 has
+              (moving_size loads_read) refl in
+          by_row "read" operands values (call_of read_row) are_their_own.0 (
+            does_read {interface = interface_of the_linking} plain compiled.is_for_x86 kernel refl
+              address_of_function may_call darwin region (plain_known Good plain known)
+              (bare processor Good start) (plain_region Good plain is_region) start.registers.1
+              operands values (front_of operands values same)
+              {base = address_of mapped (Runtime (named "read"))}
+              (entry "read", place.is_aligned, omega only (place.is_below, place.is_low))
+              λ holds.
+                has_transfer mapped space symbols {slot = 16} loads_read start.bytes has
+                  (omega only) loads_from_16 place (imports.reads used) holds)
+
+      by_writing :
+          uses.writes ≡ true
+          → (operands values : List Value) → Follows operands values
+          → DoesNamed "write" operands values
+      by_writing used operands values same =
+          let has = routines.writes used in
+          let place =
+            is_placed mapped address_of_function (named "write") (moving_code loads_write) 104 has
+              (moving_size loads_write) refl in
+          by_row "write" operands values (call_of write_row) are_their_own.1 (
+            does_write {interface = interface_of the_linking} plain compiled.is_for_x86 kernel refl
+              address_of_function may_call darwin region (plain_known Good plain known)
+              (bare processor Good start) (plain_region Good plain is_region) start.registers.1
+              operands values (front_of operands values same)
+              {base = address_of mapped (Runtime (named "write"))}
+              (entry "write", place.is_aligned, omega only (place.is_below, place.is_low))
+              λ holds.
+                has_transfer mapped space symbols {slot = 24} loads_write start.bytes has
+                  (omega only) loads_from_24 place (imports.writes used) holds)
+
+      by_leaving :
+          uses.leaves ≡ true
+          → (operands values : List Value) → Follows operands values
+          → DoesNamed "exit_group" operands values
+      by_leaving used operands values same =
+          let has = routines.leaves used in
+          let place =
+            is_placed mapped address_of_function (named "exit_group") (leaving_code loads_exit) 36
+              has (leaving_size loads_exit) refl in
+          by_row "exit_group" operands values exit_group are_their_own.2 (
+            does_leave {interface = interface_of the_linking} plain compiled.is_for_x86 kernel refl
+              address_of_function may_call darwin region (plain_known Good plain known)
+              (bare processor Good start) (plain_region Good plain is_region) start.registers.1
+              operands values same {base = address_of mapped (Runtime (named "exit_group"))}
+              (entry "exit_group", place.is_aligned, omega only (place.is_below, place.is_low))
+              λ holds.
+                has_exit mapped space symbols {slot = 0} loads_exit start.bytes has (omega only)
+                  loads_from_0 place (imports.leaves used) holds)
+
+      -- Which of the three it is.
+      by_name : (name : String) (operands values : List Value)
+          → Follows operands values
+          → (allowed uses).calls name ≡ true
+          → DoesNamed name operands values
+      by_name name operands values same is_allowed =
+          let as_named =
+            λ (own : String) (is : same_name name own ≡ true)
+                (does : DoesNamed own operands values).
+              subst⁻¹ (λ (name : String). DoesNamed name operands values)
+                (path_by_compare name own (grind_qf only is)) does in
+          by_test (same_name name "read" && uses.reads)
+            (λ is_it.
+              as_named "read" (grind_qf only is_it)
+                (by_reading (grind_qf only is_it) operands values same))
+            λ no_read.
+              by_test (same_name name "write" && uses.writes)
+                (λ is_it.
+                  as_named "write" (grind_qf only is_it)
+                    (by_writing (grind_qf only is_it) operands values same))
+                λ no_write.
+                  let is_it : same_name name "exit_group" && uses.leaves ≡ true =
+                    grind_qf only (is_allowed, no_read, no_write) in
+                  as_named "exit_group" (grind_qf only is_it)
+                    (by_leaving (grind_qf only is_it) operands values same)
+
+      pub serves : (o : Builtin) (routine : Routine) (arguments : List Value)
+          → IsRoutine o routine arguments
+          → may_perform (allowed uses) (inl o) ≡ true
+          → IsCalled own (setting_of own region) known routine arguments start
+          → Does own region known routine arguments start o
+      serves _ _ _ IsRoutine.maps never = cc only never
+      serves _ _ _ IsRoutine.unmaps never = cc only never
+      serves _ _ _ IsRoutine.remaps never = cc only never
+      serves _ _ _ IsRoutine.spawns never = cc only never
+      serves _ _ _ IsRoutine.waits never = cc only never
+      serves _ _ _ IsRoutine.wakes never = cc only never
+      serves _ _ _ (IsRoutine.calls_system {name} {operands}) is_allowed =
+          by_name name operands operands (inl refl) is_allowed
+      serves _ _ _ (IsRoutine.calls_system_with_six {name} {operands}) is_allowed =
+          by_name name operands (take 6 operands) (inr refl) is_allowed
+
+    -- All that the original asks for besides compiled code.
+    pub has_stubs :
+        HasTrap (items mapped) (Runtime Overflow) break_word
+        → HasTrap (items mapped) (Runtime Panic) 0
+        → (functions : List Function) → AreAll source.program.functions functions
+        → source.program.foreign ≡ no_foreign_code
+        → keeps_to (allowed uses) functions ≡ true
+        → Stubs own
+    unfolding std.Option.bind
+    has_stubs overflow panic functions has_all no_foreign keeps = record {
+      are_not_run = λ rights cpu may. darwin.is_not_run rights (bare processor Good cpu) may;
+      do_overflow = λ registers is_at. darwin.overflows registers.0 (
+          subst (λ pc. HasWord plain.host.image pc break_word)
+            (some-injective (address_of mapped (Runtime Overflow)) registers.0.pc is_at)
+            (has_trap mapped space symbols (omega only) overflow));
+      do_panic = λ registers is_at. darwin.panics registers.0 (
+          subst (λ pc. HasWord plain.host.image pc 0)
+            (some-injective (address_of mapped (Runtime Panic)) registers.0.pc is_at)
+            (has_trap mapped space symbols (omega only) panic));
+      do_routines = λ region known o routine arguments start is_region is_routine called.
+          by_test (may_perform (allowed uses) (inl o))
+            (λ is_allowed. inl (
+              serves region known start is_region o routine arguments is_routine is_allowed called))
+            λ refused. inr λ reached. absurd (
+              cc only (refused,
+                asks_for_no_more (allowed uses) (declaring source mapped.instances) functions
+                  has_all no_foreign keeps reached));
+    }

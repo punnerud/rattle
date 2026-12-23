@@ -1,0 +1,192 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A `BL` to a routine's own stub, which finds the table of imports by its distance, as the start code does.
+-- The linker for this generator has no other way to an address: each is a distance in a word of its own.
+--
+-- `Stub.antt` has the stub that `macho` makes. A routine asks for `Gets`, so it may use either.
+
+from Arm64.Decode use bits64, br, decode, ldr, richer, unscaled
+from Arm64.Execute use execute, signed
+from Arm64.Richer use call
+from Arm64.RicherRuns use extended
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use CanFind, Knows, is_free
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use without
+from Rattle.arm64_darwin.specs.Lemmas.Stub use ImageIsRead, Reaches, calls
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Operands use same_load
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, word_at
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.assembler.specs.Machine use load
+from Rattle.object.specs.Code use distance
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Options use is_some
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+-- ## A routine's own stub
+
+-- The import's place in the table, in bytes, is part of the first word after the distance.
+abbrev pub near_words : (gap load_word : ℕ) → List ℕ
+near_words gap load_word = [
+  0x100000B0,  -- ADR X16, the address after the distance
+  0x98000071,  -- LDRSW X17, the distance
+  0x8B110210,  -- ADD X16, X16, X17
+  0x14000002,  -- B past the distance
+  gap, load_word,  -- LDUR X16, [X16, #slot]
+  0xD61F0200,  -- BR X16
+]
+
+pub record IsNear (image : Image) (ram : ℕ → ℕ) (address destination : ℕ) : Type 0 where
+  pub word : ℕ
+  pub imm26 : ℕ
+  pub has_word : HasWord image address word
+  pub means : decode word ≡ some (richer (call imm26))
+  pub is_aligned : address % 4 ≡ 0
+  pub stub : ℕ
+  pub leads : (address + extended 28 64 (4 * imm26)) % 2 ^ 64 ≡ stub
+  pub stub_is_aligned : stub % 4 ≡ 0
+  pub stub_is_low : stub + 28 < 2 ^ 47
+  pub table : ℕ
+  pub is_close : (stub + 20 < table + 2 ^ 31) × (table < stub + 20 + 2 ^ 31)
+  pub load_word : ℕ
+  pub slot : ℕ
+  pub load_means : decode load_word ≡ some (ldr bits64 unscaled 16 16 slot)
+  pub slot_is_small : slot < 256
+  pub has_words : HasWords image stub (near_words (distance (stub + 20) table) load_word)
+  pub has_distance : load 4 (stub + 16) ram ≡ distance (stub + 20) table
+  pub slot_is_low : table + slot + 8 < 2 ^ 47
+  pub slot_is_fixed : (i : ℕ) → i < 8 → is_some (image.bytes (table + slot + i)) ≡ true
+  pub distance_is_fixed : (i : ℕ) → i < 4 → is_some (image.bytes (stub + 16 + i)) ≡ true
+  pub holds : load 8 (table + slot) ram ≡ destination
+  pub destination_is_low : destination < 2 ^ 64
+
+still_free : (number other : ℕ) (known : List (ℕ × ℕ))
+    → is_free number known ≡ true
+    → is_free number (without other known) ≡ true
+still_free _ _ [] _ = refl
+still_free number other ((first, word) ∷ rest) free =
+    elim (eqb first other)
+      as (λ b.
+        is_free number (cond b (without other rest) ((first, word) ∷ without other rest)) ≡ true) [
+          | true ↦ still_free number other rest (grind_qf only free)
+          | false ↦ rw (still_free number other rest (grind_qf only free)) (grind_qf only free)
+        ]
+
+near_calls :
+    {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    {address destination : ℕ} (sp : ℕ) {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+    → ImageIsRead image readable
+    → (near : IsNear image ram address destination) → address + 4 < 2 ^ 64
+    → is_free 17 known ≡ true
+    → Knows address sp known ram now
+    → ((after : Cpu Registers)
+        → Knows destination sp (without 16 ((30, address + 4) ∷ without 30 known)) ram after
+        → Runs arm64_chip image (plain readable writable) Goal after)
+    → Runs arm64_chip image (plain readable writable) Goal now
+unfolding decode
+near_calls {image} {readable} {writable} Goal {address} {destination} sp {known} {ram} {now}
+      image_is_read near is_low free knows arrived =
+    let stub = near.stub in
+    let table = near.table in
+    let linked = (30, address + 4) ∷ without 30 known in
+    let kept = without 16 linked in
+    let is_free_17 : is_free 17 kept ≡ true =
+      still_free 17 16 linked (rw (still_free 17 30 known free) refl) in
+    let word : (k : ℕ)
+        → k < 7
+        → HasWord image (stub + 4 * k)
+            (get_or (near_words (distance (stub + 20) table) near.load_word) k 0) =
+      λ k inside. Entering.word_of near.has_words k inside in
+    Entering.step {readable = readable} {writable = writable} Goal address sp
+      {i = richer (call near.imm26)} knows.at near.is_aligned near.has_word near.means refl tt
+      (Entering.finds {image = image} {readable = readable} {writable = writable} Goal stub sp 0
+        {to = table} {known = kept} {ram = ram}
+        (record {
+          at = rw (knows.at, near.leads) omega;
+          has_sp = knows.has_sp;
+          has = Library.fewer 16 linked _ (rw knows.at (omega only is_low),
+              Library.still_without 30 _ known now.registers.x knows.has);
+          has_ram = knows.has_ram;
+        })
+        (record {
+          is_aligned = (near.stub_is_aligned, refl);
+          are_low = (omega only near.stub_is_low, omega only near.slot_is_low);
+          are_close = near.is_close;
+          has_distance = near.has_distance;
+          can_read = record {
+            each = λ byte above below.
+                let same : byte ≡ stub + 16 + (byte - (stub + 16)) = omega only above in
+                image_is_read byte (
+                  rw same
+                    (near.distance_is_fixed (byte - (stub + 16)) (omega only (above, below))));
+            is_low = omega only near.stub_is_low;
+          };
+        })
+        (word_at omega (word 0 omega)) (word_at omega (word 1 omega)) (word_at omega (word 2 omega))
+        (word_at omega (word 3 omega)) (Library.is_without 16 linked, is_free_17)
+        λ found a.
+          let at_slot : (found.registers.x 16 % 2 ^ 64 + signed 9 near.slot) % 2 ^ 64
+              ≡ table + near.slot =
+            rw a.has.0 (grind_qf only (near.slot_is_low, near.slot_is_small)) in
+          Entering.sets {image = image} {readable = readable} {writable = writable} Goal stub sp
+            {value = destination} {i = ldr bits64 unscaled 16 16 near.slot} {known = kept}
+            {ram = ram} 20 24 16 _
+            (Entering.keeping {image = image} {readable = readable} {writable = writable} Goal stub
+              sp (λ has. has.1) a)
+            (near.stub_is_aligned, refl, omega only near.stub_is_low, refl)
+            (word_at omega (word 5 omega)) near.load_means refl
+            (rw at_slot (record {
+              each = λ byte above below.
+                  let same : byte ≡ table + near.slot + (byte - (table + near.slot)) =
+                    omega only above in
+                  image_is_read byte (
+                    rw same (
+                      near.slot_is_fixed (byte - (table + near.slot)) (omega only (above, below))));
+              is_low = near.slot_is_low;
+            }))
+            refl
+            (rw (at_slot, a.has_ram, same_load 8 (table + near.slot) ram, near.holds)
+              (omega only near.destination_is_low))
+            (Library.is_without 16 linked)
+            λ _ b.
+              Entering.step {readable = readable} {writable = writable} Goal stub sp {i = br 16}
+                b.at (omega only near.stub_is_aligned) (word_at omega (word 6 omega)) refl refl tt
+                (arrived _
+                  (record { at = b.has.0; has_sp = b.has_sp; has = b.has.1; has_ram = b.has_ram })))
+
+-- ## Either way
+
+abbrev pub Gets : (image : Image) (ram : ℕ → ℕ) (address destination : ℕ) → Type 0
+Gets image ram address destination =
+    Reaches image ram address destination ⊎ IsNear image ram address destination
+
+pub gets :
+    {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    {address destination : ℕ} (sp : ℕ) {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+    → ImageIsRead image readable
+    → Gets image ram address destination
+    → address % 4 ≡ 0
+    → address + 4 < 2 ^ 64
+    → is_free 17 known ≡ true
+    → Knows address sp known ram now
+    → ((after : Cpu Registers)
+        → Knows destination sp (without 16 ((30, address + 4) ∷ without 30 known)) ram after
+        → Runs arm64_chip image (plain readable writable) Goal after)
+    → Runs arm64_chip image (plain readable writable) Goal now
+gets {readable = readable} {writable = writable} Goal sp image_is_read (inl reaches) is_aligned
+      is_low _ knows arrived =
+    calls {readable = readable} {writable = writable} Goal sp image_is_read reaches is_aligned
+      is_low knows arrived
+gets {readable = readable} {writable = writable} Goal sp image_is_read (inr near) _ is_low free
+      knows arrived =
+    near_calls {readable = readable} {writable = writable} Goal sp image_is_read near is_low free
+      knows arrived

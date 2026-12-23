@@ -8,10 +8,11 @@ from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
 use Rattle.arm64_darwin.specs.Lemmas.Library
 from Rattle.arm64_darwin.specs.Lemmas.Library use move
-from Rattle.arm64_darwin.specs.Lemmas.Stub use ImageIsRead, Reaches, as_asked, calls
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets, gets
+from Rattle.arm64_darwin.specs.Lemmas.Stub use ImageIsRead, as_asked
 from Rattle.arm64_darwin.specs.Lemmas.Transferring use read_of
 from Rattle.arm64_darwin.specs.MachO use Name
-from Rattle.arm64_darwin.specs.System use IsDarwin, can_call, exits, symbol_of
+from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, exits, symbol_of
 from Rattle.arm64_darwin.specs.Told use as_told
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
 from Rattle.assembler.specs.Follows use arrives
@@ -22,10 +23,11 @@ use RattleDarwin.Exit
 from RattleFunction.Processor use Cpu, Routine
 from RattleLanguage.Bytes use Range
 from RattleLanguage.Value use Value
+from RattleThreads.Buffers use Holds
 from RattleThreads.Build use Build, Region
 from RattleThreads.Kernel use Kernel, ends_process
 use RattleThreads.Stubs
-from RattleThreads.Stubs use Knowledge, Requests
+from RattleThreads.Stubs use Knowledge, Requests, knows_image
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
 from std.Option use some
@@ -36,25 +38,24 @@ mod _ {interface : Interface}
     (known : Knowledge build) (routine : Routine) (arguments : List Value) (start : Cpu Registers)
     (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47)
     (kernel : Kernel (processor_of arm64_chip (abi_for arm64_chip interface)))
-    (is_told : build.host.kernel ≡ as_told kernel) (address_of : Name → ℕ) (stack : Range)
-    (darwin : IsDarwin (abi_for arm64_chip interface) kernel build.host.image address_of stack)
-    (has_room : (registers : Registers)
-      → registers.sp ≡ start.registers.sp
-      → can_call stack registers ≡ true)
-    (is_there : start.registers.pc ≡ base) where
+    (is_told : build.host.kernel ≡ as_told kernel) (address_of : Name → ℕ)
+    (may_call : Name → (sp : ℕ) → Bool)
+    (darwin : IsDarwin (abi_for arm64_chip interface) kernel build.host.image address_of may_call)
+    (has_room : MayCall may_call start.registers.sp) (is_there : start.registers.pc ≡ base) where
   abbrev scratch : ℕ → Bool
   scratch = Stubs.scratch_of build region known routine arguments start
 
   -- `MOV X0, X7`, and `BL`. Nothing comes back.
   pub runs_exit :
-      HasWord build.host.image (base + 4 * 0) (move 0 7)
-      → Reaches build.host.image start.bytes (base + 4) (address_of (symbol_of exits))
+      (Holds start.bytes build.host.image.bytes
+        → HasWord build.host.image (base + 4 * 0) (move 0 7)
+          × Gets build.host.image start.bytes (base + 4) (address_of (symbol_of exits)))
       → Requests build scratch
           (ends_process (exited (Exit.code_of (start.registers.x 7 % 2 ^ 64))))
           (λ _. Unit)
           start
   unfolding decode
-  runs_exit moves reaches readable writable may_write may_read =
+  runs_exit has_code readable writable may_write may_read =
       let sp = start.registers.sp in
       let code = start.registers.x 7 % 2 ^ 64 in
       let service = ends_process (exited (Exit.code_of code)) in
@@ -63,19 +64,21 @@ mod _ {interface : Interface}
         × ((build.host.kernel.service_at cpu.registers ≡ some service) × Unit {0}) in
       let image_is_read : ImageIsRead build.host.image readable =
         λ address inside. may_read address (grind_qf only inside) in
-      as_asked {interface = interface} build region start (
-        Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned is_low
-          {known = [ (7, code) ]} 0 0 7
-          (record { at = omega only is_there; has_sp = refl; has = (refl, tt); has_ram = refl })
-          omega moves refl refl refl omega
-          λ _ a.
-            calls {readable = readable} {writable = writable} Ends sp image_is_read reaches
-              (omega only is_aligned) (omega only is_low) a
-              λ asking there.
-                arrives (λ address _. ap (λ (bytes : ℕ → ℕ). bytes address) there.has_ram,
-                  ((λ i. (is_told i).service_at asking.registers)
-                    ∙ darwin.serves asking.registers exits service there.at
-                        (has_room asking.registers there.has_sp)
-                        (ap (λ word. some (ends_process (exited (Exit.code_of word))))
-                          (read_of 0 there refl)),
-                  tt)))
+      knows_image λ has_image.
+        let (moves, reaches) = has_code has_image.1 in
+        as_asked {interface = interface} build region start (
+          Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned is_low
+            {known = [ (7, code) ]} 0 0 7
+            (record { at = omega only is_there; has_sp = refl; has = (refl, tt); has_ram = refl })
+            omega moves refl refl refl omega
+            λ _ a.
+              gets {readable = readable} {writable = writable} Ends sp image_is_read reaches
+                (omega only is_aligned) (omega only is_low) refl a
+                λ asking there.
+                  arrives (λ address _. ap (λ (bytes : ℕ → ℕ). bytes address) there.has_ram,
+                    ((λ i. (is_told i).service_at asking.registers)
+                      ∙ darwin.serves asking.registers exits service there.at
+                          (rw there.has_sp (has_room exits))
+                          (ap (λ word. some (ends_process (exited (Exit.code_of word))))
+                            (read_of 0 there refl)),
+                    tt)))
