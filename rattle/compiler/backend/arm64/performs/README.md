@@ -52,6 +52,13 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   a register with memory. The operand is loaded into X17 first.
 - `shl` and `shr` of a register by a constant, on 64 and 32 bits: `EXTR` with zero on one side, and then `CMP d, #0` where
   flags are read. CF isn't kept, nor OF after one place, so a function that reads those is refused.
+- `imul` of two factors, on 64 and 32 bits, the second in a register or memory, and of a register and a constant. `mul` of 64
+  bits, of a register or memory. CF and OF are right after them: the words compare the upper half with what it is when the
+  product has room. ZF and SF are undefined on x86, and nothing is claimed of them.
+- `div` of 32 bits by a register. X16 has room for all of the dividend. x86 leaves every flag undefined, and nothing is claimed
+  of them. Where x86 faults, `exec` gives no result, and neither do these words claim one.
+- `div` of 64 bits by a register, with a dividend of 128, in 15 words: the baseline's, with its proof (`lemmas/LongDivision.antt`). Where
+  RDX is zero they are a `UDIV`. Otherwise they take 64 steps in a loop.
 - `cmov` of a register or memory, on 64 and 32 bits, and `set` of a register, with all 16 conditions.
 - `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
   word more than `LDRSW` would.
@@ -59,7 +66,11 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - `lea`, on 64 and 32 bits, with every form of address that loads have. An `ADD` or `SUB` stands where the access would.
 - Stores of a constant of 8 to 64 bits. It goes in X17 first, in one or two words. Zero is stored from XZR.
 - Loads of 8 to 64 bits that clear what is above, and stores of 8 to 64 bits, with every form of address. X16 takes an
-  offset with no room in the access. With an index such an offset has at most 16 bits.
+  offset with no room in the access. With an index such an offset has at most 16 bits, or its low half fits in the
+  access, as in a table that is a field of something large.
+- Moves of 128 bits between vector registers, and from and to memory: `ORR`, `LDUR` and `STUR` of Q registers, with every
+  form of address. And `xorps` and `vxorps` of a register with itself, which is zero: `EOR`.
+- `movd` and `movq` between a general register and a vector register: `FMOV`.
 - `push` and `pop` of a register, through X16, so that X4 may be the register.
 - `ud2`, as `UDF #0`. `exec` gives it no result, so any word would do for that. `is_no_instruction` proves that the
   processor's model has no step from this one.
@@ -77,8 +88,8 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   addition and a jump through a register, which are above. The constants follow the code.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, other shifts, multiplication, division, floats, and atomic
-accesses.
+`movsx` to 32 bits, other shifts, `imul` of memory and a constant, other multiplication, `div` by memory, `idiv`, floats, other
+operations on vectors, and atomic accesses.
 
 ## How the state is shown
 
@@ -111,7 +122,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 109 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 137 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the

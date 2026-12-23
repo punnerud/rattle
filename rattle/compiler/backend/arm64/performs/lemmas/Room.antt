@@ -1,0 +1,141 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Products as numbers: their halves, and whether the lower one has room for all.
+
+from Arm64.RicherRuns use extended, flipped, is_top_set
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.x64.specs.Wide use high_half, low_half, product, spills
+from Rattle.x64_theory.specs.Lemmas.Product use high_half_eq, low_half_eq, overflows_unsigned, product_nat
+from RattleX86Words.Proofs.Bits use msb-eq-leb
+from RattleX86Words.Proofs.Signed use toNat-sext
+from RattleX86Words.Proofs.Words use toNat-mul, toNat-ofNat_of_lt, toNat-slice, toNat-zext
+from X86.Arith.Scalar use Sign-extend, Sign-overflows, Sign-product
+from X86.Base.Bits use Bits, ofNat, sext, toNat, zext
+from X86.Syntax.General use Sign
+from native.Bool use eqb, leb
+from native.Nat use mod-eq_of_lt
+from std.List use []
+from std.Bool use Bool, cond, false, not, true
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- Both processors see the same number in a pattern of 64 or 32 bits.
+extends_64 : (x : Bits 64) (a : ℕ) → toNat x ≡ a → toNat (sext 128 x) ≡ extended 64 128 a
+extends_64 x a is = toNat-sext 128 x omega ∙ rw (msb-eq-leb x, is) (by_sign (leb (2 ^ 63) a))
+  where
+    by_sign : (s : Bool) → cond s (a + 2 ^ 128 - 2 ^ 64) a ≡ cond s (a + (2 ^ 128 - 2 ^ 64)) a
+    by_sign true = omega
+    by_sign false = refl
+
+extends_32 : (x : Bits 32) (a : ℕ) → toNat x ≡ a → toNat (sext 64 x) ≡ extended 32 64 a
+extends_32 x a is = toNat-sext 64 x omega ∙ rw (msb-eq-leb x, is) (by_sign (leb (2 ^ 31) a))
+  where
+    by_sign : (s : Bool) → cond s (a + 2 ^ 64 - 2 ^ 32) a ≡ cond s (a + (2 ^ 64 - 2 ^ 32)) a
+    by_sign true = omega
+    by_sign false = refl
+
+abbrev pub whole_64 : (a b : ℕ) → ℕ
+whole_64 a b = extended 64 128 a * extended 64 128 b % 2 ^ 128
+
+abbrev pub whole_32 : (a b : ℕ) → ℕ
+whole_32 a b = extended 32 64 a * extended 32 64 b % 2 ^ 64
+
+mod _ (a b : ℕ) where
+  unfolding Sign-product Sign-extend
+
+  is_whole_64 : (a < 2 ^ 64) × (b < 2 ^ 64) → toNat (product Sign.signed 64 a b) ≡ whole_64 a b
+  is_whole_64 small =
+      toNat-mul _ _
+      ∙ ap₂ (λ (x y : ℕ). x * y % 2 ^ 128) (extends_64 (ofNat 64 a) a (toNat-ofNat_of_lt 64 a small.0))
+        (extends_64 (ofNat 64 b) b (toNat-ofNat_of_lt 64 b small.1))
+
+  is_whole_32 : (a < 2 ^ 32) × (b < 2 ^ 32) → toNat (product Sign.signed 32 a b) ≡ whole_32 a b
+  is_whole_32 small =
+      toNat-mul _ _
+      ∙ ap₂ (λ (x y : ℕ). x * y % 2 ^ 64) (extends_32 (ofNat 32 a) a (toNat-ofNat_of_lt 32 a small.0))
+        (extends_32 (ofNat 32 b) b (toNat-ofNat_of_lt 32 b small.1))
+
+mod _ (a b : ℕ) where
+  unfolding low_half
+
+  pub low_64 : (a < 2 ^ 64) × (b < 2 ^ 64) → whole_64 a b % 2 ^ 64 ≡ low_half Sign.signed 64 a b
+  low_64 small =
+      let sliced : low_half Sign.signed 64 a b ≡ toNat (product Sign.signed 64 a b) / 2 ^ 0 % 2 ^ 64 = toNat-slice _ 0 64 in
+      omega only (sliced, is_whole_64 a b small)
+
+  pub low_32 : (a < 2 ^ 32) × (b < 2 ^ 32) → whole_32 a b % 2 ^ 32 ≡ low_half Sign.signed 32 a b
+  low_32 small =
+      let sliced : low_half Sign.signed 32 a b ≡ toNat (product Sign.signed 32 a b) / 2 ^ 0 % 2 ^ 32 = toNat-slice _ 0 32 in
+      omega only (sliced, is_whole_32 a b small)
+
+  pub low_product : (a < 2 ^ 64) × (b < 2 ^ 64) → a * b % 2 ^ 64 ≡ low_half Sign.signed 64 a b
+  low_product _ = sym (low_half_eq Sign.signed 64 a b)
+
+-- ## Whether there was room
+
+-- What `CMP Xh, Xl, ASR #63` finds, and `CMP Xp, Wp, SXTW`.
+abbrev pub had_room_64 : (high low : ℕ) → Bool
+had_room_64 high low =
+    eqb ((high + (2 ^ 64 - 1 - cond (is_top_set 64 low) (flipped 64 (flipped 64 low / 2 ^ 63)) (low / 2 ^ 63)) + 1) % 2 ^ 64) 0
+
+abbrev pub had_room_32 : (whole : ℕ) → Bool
+had_room_32 whole = eqb ((whole + (2 ^ 64 - 1 - extended 32 64 (whole % 2 ^ 32) % 2 ^ 64) + 1) % 2 ^ 64) 0
+
+rooms_64 : (whole : ℕ) → whole < 2 ^ 128
+    → eqb (extended 64 128 (whole % 2 ^ 64)) whole ≡ had_room_64 (whole / 2 ^ 64) (whole % 2 ^ 64)
+rooms_64 whole small = by_sign (leb (2 ^ 63) (whole % 2 ^ 64)) refl
+  where
+    by_sign : (s : Bool) → leb (2 ^ 63) (whole % 2 ^ 64) ≡ s
+        → eqb (extended 64 128 (whole % 2 ^ 64)) whole ≡ had_room_64 (whole / 2 ^ 64) (whole % 2 ^ 64)
+    by_sign true is =
+        let shifts : flipped 64 (flipped 64 (whole % 2 ^ 64) / 2 ^ 63) ≡ 2 ^ 64 - 1 = grind_qf only is in
+        rw (is, shifts) (grind_qf only (is, small))
+    by_sign false is =
+        let shifts : whole % 2 ^ 64 / 2 ^ 63 ≡ 0 = grind_qf only is in
+        rw (is, shifts) (grind_qf only (is, small))
+
+rooms_32 : (whole : ℕ) → whole < 2 ^ 64 → eqb (extended 32 64 (whole % 2 ^ 32)) whole ≡ had_room_32 whole
+rooms_32 whole small = by_sign (leb (2 ^ 31) (whole % 2 ^ 32)) refl
+  where
+    by_sign : (s : Bool) → leb (2 ^ 31) (whole % 2 ^ 32) ≡ s
+        → eqb (extended 32 64 (whole % 2 ^ 32)) whole ≡ had_room_32 whole
+    by_sign true is = rw is (grind_qf only (is, small))
+    by_sign false is = rw is (grind_qf only (is, small))
+
+mod _ (a b : ℕ) where
+  unfolding spills Sign-overflows Sign-extend
+
+  pub spills_64 : (a < 2 ^ 64) × (b < 2 ^ 64)
+      → spills Sign.signed 64 a b ≡ not (had_room_64 (whole_64 a b / 2 ^ 64) (whole_64 a b % 2 ^ 64))
+  spills_64 small =
+      let low : toNat (zext 64 (product Sign.signed 64 a b)) ≡ whole_64 a b % 2 ^ 64 =
+        toNat-zext 64 _ ∙ ap (◌% 2 ^ 64) (is_whole_64 a b small) in
+      ap₂ (λ (x y : ℕ). not (eqb x y)) (extends_64 _ _ low) (is_whole_64 a b small)
+      ∙ ap not (rooms_64 (whole_64 a b) omega)
+
+  pub spills_32 : (a < 2 ^ 32) × (b < 2 ^ 32) → spills Sign.signed 32 a b ≡ not (had_room_32 (whole_32 a b))
+  spills_32 small =
+      let low : toNat (zext 32 (product Sign.signed 32 a b)) ≡ whole_32 a b % 2 ^ 32 =
+        toNat-zext 32 _ ∙ ap (◌% 2 ^ 32) (is_whole_32 a b small) in
+      ap₂ (λ (x y : ℕ). not (eqb x y)) (extends_32 _ _ low) (is_whole_32 a b small)
+      ∙ ap not (rooms_32 (whole_32 a b) omega)
+
+-- ## Without a sign
+
+mod _ (a b : ℕ) (small : (a < 2 ^ 64) × (b < 2 ^ 64)) where
+  pub high_unsigned : a * b / 2 ^ 64 ≡ high_half Sign.unsigned 64 a b
+  high_unsigned = sym (high_half_eq 64 a b ∙ rw (mod-eq_of_lt small.0, mod-eq_of_lt small.1) refl)
+
+  pub low_unsigned : a * b % 2 ^ 64 ≡ low_half Sign.unsigned 64 a b
+  low_unsigned = sym (low_half_eq Sign.unsigned 64 a b)
+
+  pub spills_unsigned : spills Sign.unsigned 64 a b ≡ not (eqb (a * b / 2 ^ 64) 0)
+  unfolding spills
+  spills_unsigned =
+      overflows_unsigned 64 (product Sign.unsigned 64 a b) omega
+      ∙ ap (leb (2 ^ 64))
+          (product_nat (ofNat 64 a) (ofNat 64 b)
+            ∙ ap₂ ◌*◌ (toNat-ofNat_of_lt 64 a small.0) (toNat-ofNat_of_lt 64 b small.1))
+      ∙ by_size (a * b)
+    where
+      by_size : (n : ℕ) → leb (2 ^ 64) n ≡ not (eqb (n / 2 ^ 64) 0)
+      by_size n = grind_qf only []

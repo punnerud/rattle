@@ -1,0 +1,668 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Multiplication does what `exec` says, with CF and OF.
+
+from Arm64.Decode use Instr, ccmp, decode, decode_more, madd, richer, subs, sum, ubfm, umulh
+from Arm64.Execute use execute, wrap
+use Arm64.Richer as Richer
+from Arm64.RicherRuns use extended
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Common use after_integers, is_ours
+from Rattle.arm64_performs.specs.Forms.Conditional use is_long
+from Rattle.arm64_performs.specs.Forms.Integers use with_constant
+from Rattle.arm64_performs.specs.Forms.Memory use size_log
+from Rattle.arm64_performs.specs.Forms.Operands use fetched
+from Rattle.arm64_performs.specs.Forms.Products use
+    multiply_by_words, multiply_wide_words, multiply_words, room_word, signed_words, wide_words
+from Rattle.arm64_performs.specs.Lemmas.Constants use loads
+from Rattle.arm64_performs.specs.Lemmas.Integers use both_words, is_set, joined, load_fits, own_width, plain_op, reg_fits
+from Rattle.arm64_performs.specs.Lemmas.Operands use Acts, Fetching, fetched_is_sound
+from Rattle.arm64_performs.specs.Lemmas.Operated use put_apart, reads_back
+from Rattle.arm64_performs.specs.Lemmas.Reading use
+    is_half_comparison, is_high_product, is_long_product, is_sign_comparison
+from Rattle.arm64_performs.specs.Lemmas.Room use
+    had_room_32, had_room_64, high_unsigned, low_32, low_64, low_product, low_unsigned, spills_32, spills_64,
+    spills_unsigned, whole_32, whole_64
+from Rattle.arm64_performs.specs.Lemmas.Sites use Site, Sound, are_ours, goes, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use PassesFlags, Stands, aside, put, reads, sets as sets_register, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions, shown_flag
+from Rattle.arm64_performs.specs.Words use Origin, origin
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, ends, no_words, on, then
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.machine.specs.Sizes use size
+from Rattle.machine.types use Reg, Size, Width
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Flags use Is, flag
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.specs.Values use imul_flags, mul_flags, spilled
+from Rattle.x64.specs.Wide use high_half, low_half, spills
+from Rattle.x64.types use Inst, Mem-Type as Mem, Op-Type as Op, Rm, WideOp
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleIntegers.Integer use ℤ
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use allowed, can_read, load_bytes
+from RattleLemmas.Processor use IsWellFormed, at, set_flags, set_gpr
+from RattleLemmas.Proofs.Numbers use div-two-pow-lt
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Widths use bits, of_ℤ, w64
+from RattleLemmas.Words use low_part
+from RattleLists.Cases use both_true, by_test, guarded, same_some
+from X86.Syntax.General use Sign
+from native.Bool use eqb, ltb
+from native.List use length, length-append
+from native.Nat use mod-eq_of_lt, zero-add
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+square : (a b most : ℕ) → a < most → b < most → a * b < most * most
+square a b most first second = grind
+
+-- ## Decoding
+
+mod _ (d n m : ℕ) (small : (d < 32) × (n < 32) × (m < 32)) where
+  unfolding decode decode_more
+
+  is_high_unsigned : decode (three_registers 0x9BC07C00 d n m) ≡ some (umulh d n m)
+  is_high_unsigned = grind_qf only small
+
+  is_low : decode (three_registers 0x9B007C00 d n m) ≡ some (madd d n m 31)
+  is_low = grind_qf only small
+
+  is_moved : decode (three_registers 0xEB000000 d n m) ≡ some (sum subs d n m)
+  is_moved = grind_qf only small
+
+abbrev judges_sign : (h d : ℕ) → Instr
+judges_sign h d = richer (Richer.sum true true true Richer.asr 63 31 h d)
+
+abbrev judges_half : (h : ℕ) → Instr
+judges_half h = richer (Richer.sum_of_half true true true true 31 h h)
+
+is_room : decode room_word ≡ some (ccmp 31 31 0 1)
+unfolding decode decode_more
+is_room = refl
+
+is_cleared : (d h : ℕ) → (d < 32) × (h < 32) → decode (three_registers 0xD3407C00 d h 0) ≡ some (ubfm d h 31)
+unfolding decode decode_more
+is_cleared d h small = grind_qf only small
+
+-- ## One step at a time
+
+abbrev pub Later : (now later : Cpu Registers) → Type 0
+Later now later =
+    (later.registers.pc ≡ wrap (now.registers.pc + 4))
+    × (later.registers.q ≡ now.registers.q) × (later.bytes ≡ now.bytes)
+
+-- After a word that writes one register, and leaves the flags.
+pub record Wrote (d word : ℕ) (now later : Cpu Registers) : Type 0 where
+  pub goes_on : Later now later
+  pub x_is : later.registers.x ≡ put d word now.registers.x
+  pub keeps_flags : (later.registers.c ≡ now.registers.c) × (later.registers.v ≡ now.registers.v)
+
+-- After a word that writes flags only.
+record Flagged (now later : Cpu Registers) : Type 0 where
+  goes_on : Later now later
+  others : (n : ℕ) → n < 31 → later.registers.x n ≡ now.registers.x n
+
+mod _ {now later : Cpu Registers} where
+  pub wrote_here : {d word : ℕ} → Wrote d word now later → (d < 31) × (word < 2 ^ 64) → reg later.registers d ≡ word
+  wrote_here {d} {word} it small = rw it.x_is (grind_qf only small)
+
+  pub wrote_apart : {d word : ℕ} (n : ℕ) → Wrote d word now later → n < 31 → eqb n d ≡ false
+      → reg later.registers n ≡ reg now.registers n
+  wrote_apart n it small apart = let is_no_zero : eqb n 31 ≡ false = grind_qf only small in rw (it.x_is, is_no_zero, apart) refl
+
+  flagged_same : (n : ℕ) → Flagged now later → n < 31 → reg later.registers n ≡ reg now.registers n
+  flagged_same n it small = let is_no_zero : eqb n 31 ≡ false = grind_qf only small in rw (is_no_zero, it.others n small) refl
+
+  pub wrote_aside : {core : Core} {d word : ℕ} → Wrote d word now later → 16 ≤ d
+      → Stands core now.registers.x now.registers.q now.bytes
+      → Stands core later.registers.x later.registers.q later.bytes
+  wrote_aside {d = d} {word} it is_spare old =
+      rw (it.x_is, it.goes_on.1, it.goes_on.2) (aside d word is_spare old)
+
+  pub wrote_ours : {core : Core} {d word : ℕ} (value : ℕ) → Wrote d word now later → word % 2 ^ 64 ≡ value
+      → Stands core now.registers.x now.registers.q now.bytes
+      → Stands (set_gpr core d value) later.registers.x later.registers.q later.bytes
+  wrote_ours {d = d} {word} value it is old =
+      rw (it.x_is, it.goes_on.1, it.goes_on.2) (sets_register d word value is old)
+
+  flagged_stands : {core : Core} → Flagged now later
+      → Stands core now.registers.x now.registers.q now.bytes
+      → Stands core later.registers.x later.registers.q later.bytes
+  flagged_stands it old = record {
+    gpr = λ n is_ours. rw (it.others n (omega only is_ours)) (old.gpr n is_ours);
+    vec = rw it.goes_on.1 old.vec;
+    same_bytes = rw it.goes_on.2 old.same_bytes;
+  }
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} (now : Cpu Registers) (pc : ℕ)
+    (is_at : now.registers.pc ≡ pc) (is_aligned : pc % 4 ≡ 0) where
+  abbrev pub Now : Type 0
+  Now = Goes image (plain readable writable) Then now
+
+  abbrev pub After : (Cpu Registers → Type 0) → Type 0
+  After Is = (later : Cpu Registers) → Is later → Runs arm64_chip image (plain readable writable) Then later
+
+  mod _ (d n m : ℕ) (small : (d < 32) × (n < 32) × (m < 32)) where
+    high_goes : HasWord image pc (three_registers 0x9B407C00 d n m)
+        → After (Wrote d (whole_64 (reg now.registers n) (reg now.registers m) / 2 ^ 64) now)
+        → Now
+    high_goes word rest =
+        goes (richer (Richer.high_product true d n m)) word (is_high_product d m n (small.0, small.2, small.1)) refl refl is_at is_aligned
+          (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl) }))
+
+    low_goes : HasWord image pc (three_registers 0x9B007C00 d n m)
+        → After (Wrote d (wrap (0 + reg now.registers n * reg now.registers m)) now)
+        → Now
+    low_goes word rest =
+        goes (madd d n m 31) word (is_low d n m small) refl refl is_at is_aligned
+          (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl) }))
+
+    abbrev extended_product : ℕ
+    extended_product =
+        extended 32 64 (reg now.registers n % 2 ^ 32) * extended 32 64 (reg now.registers m % 2 ^ 32)
+
+    whole_goes : HasWord image pc (three_registers 0x9B207C00 d n m)
+        → After (Wrote d ((0 + extended_product) % 2 ^ 64) now)
+        → Now
+    whole_goes word rest =
+        goes (richer (Richer.long_product true d n m 31)) word (is_long_product d m n (small.0, small.2, small.1)) refl refl is_at is_aligned
+          (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl) }))
+
+    high_unsigned_goes : HasWord image pc (three_registers 0x9BC07C00 d n m)
+        → After (Wrote d (reg now.registers n * reg now.registers m / 2 ^ 64) now)
+        → Now
+    high_unsigned_goes word rest =
+        goes (umulh d n m) word (is_high_unsigned d n m small) refl refl is_at is_aligned
+          (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl) }))
+
+  pub clears_goes : (d h : ℕ) → (d < 32) × (h < 32)
+      → HasWord image pc (three_registers 0xD3407C00 d h 0)
+      → After (Wrote d (reg now.registers h % 2 ^ 32) now)
+      → Now
+  clears_goes d h small word rest =
+      goes (ubfm d h 31) word (is_cleared d h small) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl) }))
+
+  sign_goes : (h d : ℕ) → (h < 31) × (d < 32)
+      → HasWord image pc (three_registers 0xEB80FC00 31 h d)
+      → After (λ later. Flagged now later
+        × (later.registers.z ≡ had_room_64 (reg now.registers h % 2 ^ 64) (reg now.registers d % 2 ^ 64)))
+      → Now
+  sign_goes h d small word rest =
+      goes (judges_sign h d) word (is_sign_comparison d h (omega only small)) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); others = λ n is_low. put_apart 31 _ now.registers.x n is_low (grind_qf only is_low) }, refl))
+
+  half_goes : (h : ℕ) → h < 31
+      → HasWord image pc (three_registers 0xEB20C000 31 h h)
+      → After (λ later. Flagged now later × (later.registers.z ≡ had_room_32 (reg now.registers h)))
+      → Now
+  half_goes h small word rest =
+      goes (judges_half h) word (is_half_comparison h small) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); others = λ n is_low. put_apart 31 _ now.registers.x n is_low (grind_qf only is_low) },
+          ap (λ (it : ℕ). eqb ((it + (2 ^ 64 - 1 - extended 32 64 (reg now.registers h % 2 ^ 32) % 2 ^ 64) + 1) % 2 ^ 64) 0)
+            {x = reg now.registers h % 2 ^ 64} {y = reg now.registers h} (omega only (reg_fits now.registers h))))
+
+  abbrev after_room : Cpu Registers
+  after_room = cpu_of (execute (ccmp 31 31 0 1) (machine_of now))
+
+  -- Z says that there was room.
+  room_goes : (room : Bool) → now.registers.z ≡ room
+      → HasWord image pc room_word
+      → After (λ later. Flagged now later × (later.registers.c ≡ room) × (later.registers.v ≡ not room))
+      → Now
+  room_goes room is word rest =
+      goes (ccmp 31 31 0 1) word is_room refl refl is_at is_aligned
+        (rest _ (record { goes_on = (told.0, told.1, refl); others = λ n _. told.2 n }, told.3, told.4))
+    where
+      told : (after_room.registers.pc ≡ wrap (now.registers.pc + 4)) × (after_room.registers.q ≡ now.registers.q)
+          × ((n : ℕ) → after_room.registers.x n ≡ now.registers.x n)
+          × (after_room.registers.c ≡ room) × (after_room.registers.v ≡ not room)
+      told = by_z room is
+        where
+          by_z : (room : Bool) → now.registers.z ≡ room
+              → (after_room.registers.pc ≡ wrap (now.registers.pc + 4)) × (after_room.registers.q ≡ now.registers.q)
+                × ((n : ℕ) → after_room.registers.x n ≡ now.registers.x n)
+                × (after_room.registers.c ≡ room) × (after_room.registers.v ≡ not room)
+          by_z true is = rw is (refl, refl, λ _. refl, refl, refl)
+          by_z false is = rw is (refl, refl, λ _. refl, refl, refl)
+
+-- ## The words of a product
+
+-- The registers have `result`, and CF and OF are `over`.
+record Produced (result : Core) (over : Bool) (next : ℕ) (later : Cpu Registers) : Type 0 where
+  is_at : later.registers.pc ≡ next
+  stands_for : Stands result later.registers.x later.registers.q later.bytes
+  has_carry : later.registers.c ≡ not over
+  has_overflow : later.registers.v ≡ over
+
+twice_not : (b : Bool) → not (not b) ≡ b
+twice_not true = refl
+twice_not false = refl
+
+abbrev pub seen : Size → ℕ → ℕ
+seen s a = low_part (size s) a
+
+abbrev product_of : Size → (a b : ℕ) → ℕ
+product_of s a b = low_half Sign.signed (bits (size s)) (seen s a) (seen s b)
+
+abbrev is_over : Size → (a b : ℕ) → Bool
+is_over s a b = spills Sign.signed (bits (size s)) (seen s a) (seen s b)
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    (now : Cpu Registers) (pc next : ℕ) (is_at : now.registers.pc ≡ pc) (is_aligned : pc % 4 ≡ 0) (is_low : next < 2 ^ 47)
+    (ends_at : next ≡ pc + 16) (stands_for : Stands core now.registers.x now.registers.q now.bytes) where
+
+  mod _ (d h n m a b : ℕ) (small : (d < 16) × (16 ≤ h) × (h < 31) × (n < 31) × (m < 31))
+      (apart : (eqb n h ≡ false) × (eqb m h ≡ false))
+      (left : reg now.registers n ≡ a) (right : reg now.registers m ≡ b) (fits : (a < 2 ^ 64) × (b < 2 ^ 64)) where
+    apart_too : eqb h d ≡ false
+    apart_too = grind_qf only small
+
+    multiplies : (s : Size)
+        → HasWords image pc (signed_words s d h n m)
+        → ((later : Cpu Registers) → Produced (set_gpr core d (product_of s a b)) (is_over s a b) next later → Then later)
+        → Goes image (plain readable writable) Then now
+    multiplies Size.S64 (then first (then second (then third (then fourth _)))) rest =
+        let whole = whole_64 a b in
+        let small_whole : whole < 2 ^ 128 = omega only [] in
+        high_goes now pc is_at is_aligned h n m (omega only small) first λ one wrote.
+        let high : reg one.registers h ≡ whole / 2 ^ 64 =
+          wrote_here wrote (omega only small, rw (left, right) (omega only small_whole)) ∙ rw (left, right) refl in
+        let one_at : one.registers.pc ≡ pc + 4 = omega only (wrote.goes_on.0, is_at, ends_at, is_low) in
+        on (low_goes one (pc + 4) one_at (omega only is_aligned) d n m (omega only small) second λ two writes.
+        let product : wrap (0 + reg one.registers n * reg one.registers m) ≡ a * b % 2 ^ 64 =
+          rw (wrote_apart n wrote small.3 apart.0, wrote_apart m wrote small.4 apart.1, left, right) (ap (◌% 2 ^ 64) (zero-add _)) in
+        let is_low_half : a * b % 2 ^ 64 ≡ product_of Size.S64 a b = low_product a b fits in
+        let low : reg two.registers d ≡ whole % 2 ^ 64 =
+          wrote_here writes (omega only small, omega only []) ∙ product ∙ is_low_half ∙ sym (low_64 a b fits) in
+        let high_still : reg two.registers h ≡ whole / 2 ^ 64 = wrote_apart h writes small.2 apart_too ∙ high in
+        let two_at : two.registers.pc ≡ pc + 4 + 4 = omega only (writes.goes_on.0, one_at, ends_at, is_low) in
+        on (sign_goes two (pc + 4 + 4) two_at (omega only is_aligned) h d (omega only small) third λ three (judged, z_is).
+        let three_at : three.registers.pc ≡ pc + 4 + 4 + 4 = omega only (judged.goes_on.0, two_at, ends_at, is_low) in
+        let room = had_room_64 (whole / 2 ^ 64) (whole % 2 ^ 64) in
+        let has_room : three.registers.z ≡ room =
+          z_is ∙ ap₂ had_room_64 (ap (◌% 2 ^ 64) high_still ∙ omega only small_whole) (ap (◌% 2 ^ 64) low ∙ omega only []) in
+        on (room_goes three (pc + 4 + 4 + 4) three_at (omega only is_aligned) room has_room fourth λ four (told, c_is, v_is).
+        let is_over_too : is_over Size.S64 a b ≡ not room = spills_64 a b fits in
+        arrives (rest four (record {
+          is_at = omega only (told.goes_on.0, three_at, ends_at, is_low);
+          stands_for =
+              flagged_stands told (flagged_stands judged (
+                wrote_ours (product_of Size.S64 a b) writes (omega only (product, is_low_half)) (
+                  wrote_aside wrote small.1 stands_for)));
+          has_carry = c_is ∙ sym (rw is_over_too (twice_not room));
+          has_overflow = v_is ∙ sym is_over_too;
+        })))))
+    multiplies Size.S32 (then first (then second (then third (then fourth _)))) rest =
+        let low_a = a % 2 ^ 32 in
+        let low_b = b % 2 ^ 32 in
+        let cuts : (low_a < 2 ^ 32) × (low_b < 2 ^ 32) = (omega only [], omega only []) in
+        let whole = whole_32 low_a low_b in
+        whole_goes now pc is_at is_aligned h n m (omega only small) first λ one wrote.
+        let all : reg one.registers h ≡ whole =
+          wrote_here wrote (omega only small, omega only []) ∙ rw (left, right) (ap (◌% 2 ^ 64) (zero-add _)) in
+        let one_at : one.registers.pc ≡ pc + 4 = omega only (wrote.goes_on.0, is_at, ends_at, is_low) in
+        on (half_goes one (pc + 4) one_at (omega only is_aligned) h small.2 second λ two (judged, z_is).
+        let two_at : two.registers.pc ≡ pc + 4 + 4 = omega only (judged.goes_on.0, one_at, ends_at, is_low) in
+        let room = had_room_32 whole in
+        on (room_goes two (pc + 4 + 4) two_at (omega only is_aligned) room (z_is ∙ ap had_room_32 all) third λ three (told, c_is, v_is).
+        let three_at : three.registers.pc ≡ pc + 4 + 4 + 4 = omega only (told.goes_on.0, two_at, ends_at, is_low) in
+        let still : reg three.registers h ≡ whole = flagged_same h told small.2 ∙ flagged_same h judged small.2 ∙ all in
+        on (clears_goes three (pc + 4 + 4 + 4) three_at (omega only is_aligned) d h (omega only small) fourth λ four writes.
+        let is_over_too : is_over Size.S32 a b ≡ not room = spills_32 low_a low_b cuts in
+        arrives (rest four (record {
+          is_at = omega only (writes.goes_on.0, three_at, ends_at, is_low);
+          stands_for =
+              wrote_ours (product_of Size.S32 a b) writes (omega only (still, low_32 low_a low_b cuts)) (
+                flagged_stands told (flagged_stands judged (wrote_aside wrote small.1 stands_for)));
+          has_carry = writes.keeps_flags.0 ∙ c_is ∙ sym (rw is_over_too (twice_not room));
+          has_overflow = writes.keeps_flags.1 ∙ v_is ∙ sym is_over_too;
+        })))))
+
+  -- `MUL` of X0 and `m`, with the upper half in X2.
+  mod _ (m b : ℕ) (small : (m < 31) × (eqb m 16 ≡ false)) (left : reg now.registers 0 ≡ core.gpr 0)
+      (right : reg now.registers m ≡ b) (fits : (core.gpr 0 < 2 ^ 64) × (b < 2 ^ 64)) where
+    abbrev a : ℕ
+    a = core.gpr 0
+
+    multiplies_wide :
+        HasWords image pc (wide_words m)
+        → ((later : Cpu Registers)
+          → Produced (set_gpr (set_gpr core 0 (low_half Sign.unsigned 64 a b)) 2 (high_half Sign.unsigned 64 a b))
+              (spills Sign.unsigned 64 a b) next later
+          → Then later)
+        → Goes image (plain readable writable) Then now
+    multiplies_wide (then first (then second (then third (then fourth _)))) rest =
+        let high = a * b / 2 ^ 64 in
+        let small_high : high < 2 ^ 64 = by_product a b fits in
+        high_unsigned_goes now pc is_at is_aligned 16 0 m (omega only small) first λ one wrote.
+        let high_is : reg one.registers 16 ≡ high =
+          wrote_here wrote (omega only [], rw (left, right) small_high) ∙ rw (left, right) refl in
+        let one_at : one.registers.pc ≡ pc + 4 = omega only (wrote.goes_on.0, is_at, ends_at, is_low) in
+        on (low_goes one (pc + 4) one_at (omega only is_aligned) 0 0 m (omega only small) second λ two writes.
+        let product : wrap (0 + reg one.registers 0 * reg one.registers m) ≡ a * b % 2 ^ 64 =
+          rw (wrote_apart 0 wrote omega refl, wrote_apart m wrote small.0 small.1, left, right) (ap (◌% 2 ^ 64) (zero-add _)) in
+        let high_still : reg two.registers 16 ≡ high = wrote_apart 16 writes omega refl ∙ high_is in
+        let two_at : two.registers.pc ≡ pc + 4 + 4 = omega only (writes.goes_on.0, one_at, ends_at, is_low) in
+        on (moves_goes two (pc + 4 + 4) two_at (omega only is_aligned) third λ three (moved, x_is, z_is).
+        let three_at : three.registers.pc ≡ pc + 4 + 4 + 4 = omega only (moved.0, two_at, ends_at, is_low) in
+        let word_is : wrap (reg two.registers 16 + (2 ^ 64 - 1) + 1) ≡ high = omega only (high_still, small_high) in
+        let room = eqb high 0 in
+        on (room_goes three (pc + 4 + 4 + 4) three_at (omega only is_aligned) room (z_is ∙ ap (λ (it : ℕ). eqb it 0) word_is) fourth
+          λ four (told, c_is, v_is).
+        let is_over_too : spills Sign.unsigned 64 a b ≡ not room = spills_unsigned a b fits in
+        let halves_stand : Stands (set_gpr (set_gpr core 0 (low_half Sign.unsigned 64 a b)) 2 (high_half Sign.unsigned 64 a b))
+              three.registers.x three.registers.q three.bytes =
+          rw (x_is, moved.1, moved.2) (
+            sets_register 2 _ (high_half Sign.unsigned 64 a b)
+              (omega only (word_is, high_unsigned a b fits, small_high)) (
+              wrote_ours (low_half Sign.unsigned 64 a b) writes (omega only (product, low_unsigned a b fits)) (
+                wrote_aside wrote omega stands_for))) in
+        arrives (rest four (record {
+          is_at = omega only (told.goes_on.0, three_at, ends_at, is_low);
+          stands_for = flagged_stands told halves_stand;
+          has_carry = c_is ∙ sym (rw is_over_too (twice_not room));
+          has_overflow = v_is ∙ sym is_over_too;
+        })))))
+      where
+        by_product : (a b : ℕ) → (a < 2 ^ 64) × (b < 2 ^ 64) → a * b / 2 ^ 64 < 2 ^ 64
+        by_product a b fits = div-two-pow-lt 64 64 (square a b (2 ^ 64) fits.0 fits.1)
+
+        moves_goes : (now : Cpu Registers) (pc : ℕ) → now.registers.pc ≡ pc → pc % 4 ≡ 0
+            → HasWord image pc (three_registers 0xEB000000 2 16 31)
+            → ((later : Cpu Registers)
+              → Later now later
+                × (later.registers.x ≡ put 2 (wrap (reg now.registers 16 + (2 ^ 64 - 1) + 1)) now.registers.x)
+                × (later.registers.z ≡ eqb (wrap (reg now.registers 16 + (2 ^ 64 - 1) + 1)) 0)
+              → Runs arm64_chip image (plain readable writable) Then later)
+            → Goes image (plain readable writable) Then now
+        moves_goes now pc is_at is_aligned word rest =
+            goes (sum subs 2 16 31) word (is_moved 2 16 31 omega) refl refl is_at is_aligned
+              (rest _ ((refl, refl, refl), refl, refl))
+
+-- ## The instructions
+
+-- Whatever else is in the flags, the words leave CF and OF right.
+produced_shows : {host : Host} {result : Core} {over : Bool} {next : ℕ} {later : Cpu Registers}
+    → Produced result over next later
+    → (result.flags ≡ (spilled over))
+    → ((f : Flag) → host.is_read next f ≡ true → after_integers f ≡ Origin.set)
+    → Shows host result next later
+produced_shows {host} {result} {over} {next} {later} it flags_are are_set =
+    shows it.is_at (λ f is_read. rw flags_are (by_flag f (are_set f is_read))) it.stands_for
+  where
+    by_flag : (f : Flag) → after_integers f ≡ Origin.set → Is (shown_flag later.registers f) (flag (spilled over) f)
+    by_flag Flag.cf _ = rw it.has_carry (twice_not over)
+    by_flag Flag.pf never = absurd (cc only never)
+    by_flag Flag.af _ = tt
+    by_flag Flag.zf _ = tt
+    by_flag Flag.sf _ = tt
+    by_flag Flag.of _ = it.has_overflow
+
+product_set : {host : Host} {sets : Bool} {it : Inst} {here next : ℕ}
+    → PassesFlags host sets it here next
+    → ((f : Flag) → origin sets it f ≡ after_integers f)
+    → (f : Flag) → host.is_read next f ≡ true → after_integers f ≡ Origin.set
+product_set {host} {sets} {it} {here} {next} passes origins f is_read =
+    (is_set {host = host} {sets = sets} {loud = true} {it = it} {here = here} {next = next} passes origins f is_read).1
+
+abbrev multiplied : Size → (d : ℕ) (a b : ℕ) → Core → Core
+multiplied s d a b core = set_flags (set_gpr core d (product_of s a b)) (imul_flags (size s) (seen s a) (seen s b))
+
+abbrev multiplied_wide : (b : ℕ) → Core → Core
+multiplied_wide b core =
+    set_flags (set_gpr (set_gpr core 0 (low_half Sign.unsigned 64 (core.gpr 0) b)) 2 (high_half Sign.unsigned 64 (core.gpr 0) b))
+      (mul_flags w64 (core.gpr 0) b)
+
+signed_fit : (s : Size) (d h n m : ℕ) → (d < 32) × (h < 32) × (n < 32) × (m < 32) → AreWords (signed_words s d h n m)
+signed_fit Size.S64 d h n m small =
+    and_word (omega only small) (and_word (omega only small) (and_word (omega only small) (and_word omega no_words)))
+signed_fit Size.S32 d h n m small =
+    and_word (omega only small) (and_word (omega only small) (and_word omega (and_word (omega only small) no_words)))
+
+wide_fit : (m : ℕ) → m < 32 → AreWords (wide_words m)
+wide_fit m small =
+    and_word (omega only small) (and_word (omega only small) (and_word omega (and_word omega no_words)))
+
+four_long : (s : Size) (d h n m : ℕ) → length (signed_words s d h n m) ≡ 4
+four_long Size.S64 _ _ _ _ = refl
+four_long Size.S32 _ _ _ _ = refl
+
+mod _ (place : Mem) where
+  unfolding exec perform meaning
+
+  loads_factor : (s : Size) (d : Reg)
+      → Fetching (plain_op (Op.Imul s d (Rm.Mem place))) (own_width (is_long s)) place
+        (λ value core. multiplied s d.n (core.gpr d.n) value core)
+  loads_factor Size.S64 d = record {
+    runs = λ next core after. by_test (allowed can_read core.perm 8 (address core.gpr place))
+      (λ may. rw may λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never);
+  }
+  loads_factor Size.S32 d = record {
+    runs = λ next core after. by_test (allowed can_read core.perm 4 (address core.gpr place))
+      (λ may. rw may λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never);
+  }
+
+  loads_wide_factor : Fetching (plain_op (Op.Wide WideOp.Mul Size.S64 (Rm.Mem place))) Width.W64 place multiplied_wide
+  loads_wide_factor = record {
+    runs = λ next core after. by_test (allowed can_read core.perm 8 (address core.gpr place))
+      (λ may. rw may λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never);
+  }
+
+mod _ where
+  unfolding exec perform meaning
+
+  factors_run : (s : Size) (d n : Reg) (next : ℕ) (core : Core)
+      → exec (plain_op (Op.Imul s d (Rm.Reg n))) next core
+        ≡ some (at next (multiplied s d.n (core.gpr d.n) (core.gpr n.n) core))
+  factors_run _ _ _ _ _ = refl
+
+  constant_runs : (s : Size) (d n : Reg) (z : ℤ) (next : ℕ) (core : Core)
+      → exec (plain_op (Op.ImulImm s d (Rm.Reg n) z)) next core
+        ≡ some (at next (
+          set_flags (set_gpr core d.n (low_half Sign.signed (bits (size s)) (seen s (core.gpr n.n)) (of_ℤ (size s) z)))
+            (imul_flags (size s) (seen s (core.gpr n.n)) (of_ℤ (size s) z))))
+  constant_runs _ _ _ _ _ _ = refl
+
+  wide_runs : (m : Reg) (next : ℕ) (core : Core)
+      → exec (plain_op (Op.Wide WideOp.Mul Size.S64 (Rm.Reg m))) next core ≡ some (at next (multiplied_wide (core.gpr m.n) core))
+  wide_runs _ _ _ = refl
+
+constant_same : (s : Size) (value : ℕ) → value < 2 ^ bits (size s) → seen s value ≡ value
+constant_same Size.S64 value _ = refl
+constant_same Size.S32 value small = mod-eq_of_lt small
+
+abbrev constant_of : Size → ℤ → ℕ
+constant_of s z = of_ℤ (size s) z
+
+factor_fits : (s : Size) (d : Reg) (words : List ℕ)
+    → cond (is_ours d.n) (some (signed_words s d.n 16 d.n 17)) none ≡ some words
+    → AreWords words
+factor_fits s d words same =
+    let (is_ours, is) = guarded (is_ours d.n) _ words same in
+    subst AreWords (same_some is) (signed_fit s d.n 16 d.n 17 (omega only (lt_of_ltb d.n 16 is_ours)))
+
+mod _ (sets : Bool) (s : Size) (d : Reg) where
+  multiply_acts : (place : Mem)
+      → Acts sets (plain_op (Op.Imul s d (Rm.Mem place)))
+        (λ value core. multiplied s d.n (core.gpr d.n) value core)
+        (cond (is_ours d.n) (some (signed_words s d.n 16 d.n 17)) none)
+  multiply_acts place host image here next readable writable core value words passes is_low well fits same now pc is_at
+    is_aligned stands_for has has_words ends_at =
+      let (is_ours, is) = guarded (is_ours d.n) _ words same in
+      let small = lt_of_ltb d.n 16 is_ours in
+      let is_words = same_some is in
+      multiplies {core = core} now pc next is_at is_aligned is_low
+        (ends_at ∙ rw (← is_words, four_long s d.n 16 d.n 17) refl) stands_for d.n 16 d.n 17 (core.gpr d.n) value
+        (omega only small) (grind_qf only small, refl) (reads {s = now.registers} d.n small stands_for) has (well.0 d.n, fits) s
+        (rw is_words has_words)
+        λ later produced.
+          produced_shows (record {
+            is_at = produced.is_at;
+            stands_for = record {
+              gpr = produced.stands_for.gpr;
+              vec = produced.stands_for.vec;
+              same_bytes = produced.stands_for.same_bytes;
+            };
+            has_carry = produced.has_carry;
+            has_overflow = produced.has_overflow;
+          }) refl (product_set {host = host} {sets = sets} {it = plain_op (Op.Imul s d (Rm.Mem place))} {here = here} {next = next} passes λ _. refl)
+
+  registers_multiply : (n : Reg) → Sound sets (plain_op (Op.Imul s d (Rm.Reg n))) (multiply_words s d (Rm.Reg n))
+  registers_multiply n = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (ours, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+        let small = are_ours d.n n.n ours in
+        let is_words = same_some is in
+        multiplies {core = core} cpu here next shown.rip site.is_aligned site.is_low
+          (site.ends_at ∙ rw (← is_words, four_long s d.n 16 d.n n.n) refl) (stands shown) d.n 16 d.n n.n (core.gpr d.n) (core.gpr n.n)
+          (omega only small) (grind_qf only small, grind_qf only small)
+          (reads {s = cpu.registers} d.n small.0 (stands shown)) (reads {s = cpu.registers} n.n small.1 (stands shown))
+          (well.0 d.n, well.0 n.n) s (rw is_words site.has_words)
+          λ later produced.
+            subst (λ (last : State). Shows host last.core last.pc later) (same_some (sym (factors_run s d n next _) ∙ ran)) (
+              produced_shows (record {
+                is_at = produced.is_at;
+                stands_for = record {
+                  gpr = produced.stands_for.gpr;
+                  vec = produced.stands_for.vec;
+                  same_bytes = produced.stands_for.same_bytes;
+                };
+                has_carry = produced.has_carry;
+                has_overflow = produced.has_overflow;
+              }) refl (product_set {host = host} {sets = sets} {it = plain_op (Op.Imul s d (Rm.Reg n))} {here = here} {next = next} site.flags.passes λ _. refl));
+    fits = λ code same.
+        let (ours, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+        subst AreWords (same_some is) (signed_fit s d.n 16 d.n n.n (omega only (are_ours d.n n.n ours)));
+  }
+
+  constant_multiplies : (n : Reg) (z : ℤ)
+      → Sound sets (plain_op (Op.ImulImm s d (Rm.Reg n) z)) (multiply_by_words s d (Rm.Reg n) z)
+  constant_multiplies n z = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (all_fit, is) = guarded (is_ours d.n && is_ours n.n && ltb (constant_of s z) (2 ^ bits (size s))) _ code same in
+        let (ours, few) = both_true (is_ours d.n && is_ours n.n) _ all_fit in
+        let small = are_ours d.n n.n ours in
+        let it = joined (constant_of s z) (some (signed_words s d.n 17 n.n 16)) code is in
+        let is_words = same_some it.is_own in
+        let count = length-append it.before it.words in
+        let total = ap length it.is_code in
+        let four : length it.words ≡ 4 = rw (← is_words) (four_long s d.n 17 n.n 16) in
+        let ends : next ≡ here + 4 * length it.before + 16 = omega only (site.ends_at, count, total, four) in
+        loads {core = core} {start = cpu} well it.words (constant_of s z) here cpu
+          (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+          it.before it.is_before (site.is_aligned, omega only (ends, site.is_low))
+          (subst (HasWords image here) (sym it.is_code) site.has_words)
+          λ later is_later has_constant left.
+            multiplies {core = core} later (here + 4 * length it.before) next is_later.is_at (omega only site.is_aligned) site.is_low
+              ends is_later.stands_for d.n 17 n.n 16 (core.gpr n.n) (constant_of s z) (omega only small) (grind_qf only small, refl)
+              (reads {s = later.registers} n.n small.1 is_later.stands_for) has_constant
+              (well.0 n.n, subst (λ n. n < 2 ^ 64) has_constant (reg_fits later.registers 16)) s (rw is_words left)
+              λ last produced.
+                let same_factor : seen s (constant_of s z) ≡ (constant_of s z) = constant_same s (constant_of s z) (lt_of_ltb _ _ few) in
+                subst (λ (last_state : State). Shows host last_state.core last_state.pc last)
+                  (same_some (sym (constant_runs s d n z next _) ∙ ran)) (
+                  subst (λ (factor : ℕ). Shows host
+                      (set_flags (set_gpr (record core { perm = permissions image (plain readable writable) }) d.n
+                        (low_half Sign.signed (bits (size s)) (seen s (core.gpr n.n)) factor))
+                        (imul_flags (size s) (seen s (core.gpr n.n)) factor)) next last) same_factor (
+                    produced_shows (record {
+                      is_at = produced.is_at;
+                      stands_for = record {
+                        gpr = produced.stands_for.gpr;
+                        vec = produced.stands_for.vec;
+                        same_bytes = produced.stands_for.same_bytes;
+                      };
+                      has_carry = produced.has_carry;
+                      has_overflow = produced.has_overflow;
+                    }) refl (product_set {host = host} {sets = sets} {it = plain_op (Op.ImulImm s d (Rm.Reg n) z)} {here = here} {next = next} site.flags.passes λ _. refl)));
+    fits = λ code same.
+        let (all_fit, is) = guarded (is_ours d.n && is_ours n.n && ltb (constant_of s z) (2 ^ bits (size s))) _ code same in
+        let (ours, _) = both_true (is_ours d.n && is_ours n.n) _ all_fit in
+        let it = joined (constant_of s z) (some (signed_words s d.n 17 n.n 16)) code is in
+        subst AreWords it.is_code (both_words it.before it.words (load_fits (constant_of s z) it.before it.is_before)
+          (subst AreWords (same_some it.is_own) (signed_fit s d.n 17 n.n 16 (omega only (are_ours d.n n.n ours)))));
+  }
+wide_acts : (sets : Bool) (place : Mem)
+    → Acts sets (plain_op (Op.Wide WideOp.Mul Size.S64 (Rm.Mem place))) multiplied_wide (some (wide_words 17))
+wide_acts sets place host image here next readable writable core value words passes is_low well fits same now pc is_at
+  is_aligned stands_for has has_words ends_at =
+    let is_words = same_some same in
+    multiplies_wide {core = core} now pc next is_at is_aligned is_low (ends_at ∙ rw (← is_words) refl) stands_for
+      17 value (omega, refl) (reads {s = now.registers} 0 omega stands_for) has (well.0 0, fits)
+      (rw is_words has_words)
+      λ later produced.
+        produced_shows (record {
+          is_at = produced.is_at;
+          stands_for = record {
+            gpr = produced.stands_for.gpr;
+            vec = produced.stands_for.vec;
+            same_bytes = produced.stands_for.same_bytes;
+          };
+          has_carry = produced.has_carry;
+          has_overflow = produced.has_overflow;
+        }) refl (product_set {host = host} {sets = sets} {it = plain_op (Op.Wide WideOp.Mul Size.S64 (Rm.Mem place))} {here = here} {next = next} passes λ _. refl)
+
+wide_registers : (sets : Bool) (m : Reg)
+    → Sound sets (plain_op (Op.Wide WideOp.Mul Size.S64 (Rm.Reg m))) (multiply_wide_words WideOp.Mul Size.S64 (Rm.Reg m))
+wide_registers sets m = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (is_ours, is) = guarded (is_ours m.n) _ code same in
+      let small = lt_of_ltb m.n 16 is_ours in
+      let is_words = same_some is in
+      multiplies_wide {core = core} cpu here next shown.rip site.is_aligned site.is_low
+        (site.ends_at ∙ rw (← is_words) refl) (stands shown) m.n (core.gpr m.n) (omega only small, grind_qf only small)
+        (reads {s = cpu.registers} 0 omega (stands shown)) (reads {s = cpu.registers} m.n small (stands shown))
+        (well.0 0, well.0 m.n) (rw is_words site.has_words)
+        λ later produced.
+          subst (λ (last : State). Shows host last.core last.pc later) (same_some (sym (wide_runs m next _) ∙ ran)) (
+            produced_shows (record {
+              is_at = produced.is_at;
+              stands_for = record {
+                gpr = produced.stands_for.gpr;
+                vec = produced.stands_for.vec;
+                same_bytes = produced.stands_for.same_bytes;
+              };
+              has_carry = produced.has_carry;
+              has_overflow = produced.has_overflow;
+            }) refl (product_set {host = host} {sets = sets} {it = plain_op (Op.Wide WideOp.Mul Size.S64 (Rm.Reg m))} {here = here} {next = next} site.flags.passes λ _. refl));
+  fits = λ code same.
+      let (is_ours, is) = guarded (is_ours m.n) _ code same in
+      subst AreWords (same_some is) (wide_fit m.n (omega only (lt_of_ltb m.n 16 is_ours)));
+}
+
+pub products_are_sound : (sets : Bool) (s : Size) (d : Reg) (src : Rm)
+    → Sound sets (plain_op (Op.Imul s d src)) (multiply_words s d src)
+products_are_sound sets s d (Rm.Reg n) = registers_multiply sets s d n
+products_are_sound sets Size.S64 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ Width.W64 place (loads_factor place Size.S64 d) (multiply_acts sets Size.S64 d place)
+      (factor_fits Size.S64 d)
+products_are_sound sets Size.S32 d (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ Width.W32 place (loads_factor place Size.S32 d) (multiply_acts sets Size.S32 d place)
+      (factor_fits Size.S32 d)
+
+pub products_by_are_sound : (sets : Bool) (s : Size) (d : Reg) (src : Rm) (z : ℤ)
+    → Sound sets (plain_op (Op.ImulImm s d src z)) (multiply_by_words s d src z)
+products_by_are_sound sets s d (Rm.Reg n) z = constant_multiplies sets s d n z
+products_by_are_sound _ _ _ (Rm.Mem _) _ = refused
+
+pub wide_products_are_sound : (sets : Bool) (op : WideOp) (s : Size) (src : Rm)
+    → Sound sets (plain_op (Op.Wide op s src)) (multiply_wide_words op s src)
+wide_products_are_sound sets WideOp.Mul Size.S64 (Rm.Reg m) = wide_registers sets m
+wide_products_are_sound sets WideOp.Mul Size.S64 (Rm.Mem place) =
+    fetched_is_sound sets _ _ _ Width.W64 place (loads_wide_factor place) (wide_acts sets place)
+      λ words same. subst AreWords (same_some same) (wide_fit 17 omega)
+wide_products_are_sound _ WideOp.Mul Size.S32 _ = refused
+wide_products_are_sound _ WideOp.Div _ _ = refused
+wide_products_are_sound _ WideOp.Idiv _ _ = refused
+wide_products_are_sound _ WideOp.Imul _ _ = refused
