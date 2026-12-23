@@ -4,14 +4,14 @@
 It starts from the snapshots, repeats the inputs since, and then follows the live input. A second process of the
 old version gets the same, so the live one is never asked and never waits. What either wants outside is compared.
 """
-from collections import deque
+from collections import Counter, deque
 import json
 from pathlib import Path
 import queue
 import threading
 
 from probe import MARK, Calls
-from worker import Died, Pair, Refused, Side, Worker, private_words, quoted
+from worker import Died, Pair, Refused, Side, Worker, hidden_view, private_words, quoted
 import source
 
 WAITING = 1000  # inputs that may wait before it is dropped
@@ -45,8 +45,8 @@ class Shadow:
         self.pair = Pair(Side(live.active.folder).start(), Side(version).start())
         self.queue, self.known, self.status = queue.Queue(WAITING), set(), "running"
         self.inputs = self.different = 0
-        self.found, self.first, self.words = deque(maxlen=50), None, set()
-        self.trail = {}
+        self.found, self.first, self.words = deque(maxlen=500), None, set()
+        self.trail, self.counts = {}, {}
         self.lock = threading.Lock()  # one question to both, or a view for the page
         busy = sorted(list(live.units.items()), key=lambda u: -len(u[1].inputs))[:first_units]
         for key, unit in busy:
@@ -180,6 +180,12 @@ class Shadow:
             self.different += 1
             self.words |= words if len(self.words) < 10000 else set()
             at = {"unit": key, "after": None if made is None else {"clock": made[0], "action": made[1], "argument": made[2]}}
+            hidden = [flat(hidden_view(side.worker, key, text, view)) for side, text, view in
+                      zip((self.pair.old, self.pair.new), (before, after), views)]
+            for d in out:
+                self.counts.setdefault(key, Counter())[d.get("element") or d.get("field") or d["in"]] += 1
+                if d["in"] == "view":
+                    d["hidden"] = [h.get(d["element"]) for h in hidden]
             self.found.append({**at, "differences": out[:30]})
             if self.first is None and not (made and made[1] == "create"):
                 saved, inputs = self.trail[key]
@@ -195,10 +201,22 @@ class Shadow:
             except (Died, Refused):
                 return None
 
-    def report(self):
+    def report(self, may_see_private=True, unit=None):
+        """`examples` are the last few. `counts` has all, for each unit and element."""
+        examples = []
+        for e in [e for e in list(self.found) if unit in (None, e["unit"])][-10:]:
+            shown = []
+            for d in e["differences"]:
+                d = dict(d)
+                hidden = d.pop("hidden", None)
+                if hidden and not may_see_private:
+                    d["old"], d["new"] = hidden
+                shown.append(d)
+            examples.append({**e, "differences": shown})
+        counts = {k: dict(v.most_common(20)) for k, v in list(self.counts.items()) if unit in (None, k)}
         return {"version": self.version, "status": self.status, "pair": self.pair.describe(), "inputs": self.inputs,
                 "units": len(self.known), "waiting": self.queue.qsize(), "with_differences": self.different,
-                "examples": list(self.found)[-10:]}
+                "counts": dict(list(counts.items())[:50]), "examples": examples}
 
 
 def record(program, names, put, inputs, question):

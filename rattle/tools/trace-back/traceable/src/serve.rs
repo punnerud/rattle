@@ -153,6 +153,12 @@ fn answer<P: Program>(units: &mut Units<P>, words: &[&str]) -> Result<String, St
             P::view(words[1], unit).write(&mut out);
             out.finish()
         }
+        ("view_of", 3) => {
+            ui::restart();
+            let mut out = Out::new();
+            P::view(words[1], &keep::load::<P::Unit>(words[2])?).write(&mut out);
+            out.finish()
+        }
         ("forward", 2) => {
             let old = keep::load::<P::Old>(words[1])?;
             let rest = keep::save(&P::rex(&old))?;

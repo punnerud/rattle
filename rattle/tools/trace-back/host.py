@@ -7,13 +7,14 @@ be swapped: README.md says what a restart of it means.
 """
 import argparse
 import base64
-import difflib
+from collections import deque
 import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import shutil
@@ -25,10 +26,12 @@ import threading
 import time
 
 import build
+from journal import Journal, Outside
 import live
 from live import Live, read_dump
+import sets
 import shadow as beside
-from worker import Died, Refused, Side, mask, private_words
+from worker import Died, Refused, Side, count_hidden, hidden_view, mask, private_words
 
 HERE = Path(__file__).resolve().parent
 LEASE = 900  # seconds that a silent session lasts
@@ -47,15 +50,6 @@ def plain(element):
     return {**out, "children": [plain(c) for c in element["children"]]}
 
 
-def source_diff(old, new):
-    names = sorted({str(p.relative_to(f)) for f in (old, new) for p in build.files(f)})
-    out = []
-    for name in names:
-        a, b = ((f / name).read_text().splitlines() if (f / name).exists() else [] for f in (old, new))
-        out += difflib.unified_diff(a, b, "old/" + name, "new/" + name, lineterm="")
-    return "\n".join(out)
-
-
 def contracts(folder):
     lines = [l.strip() for p in build.files(folder) if p.suffix == ".rt" for l in p.read_text().splitlines()]
     return sorted(l for l in lines if l.startswith(("requires", "ensures", "ghost", "#[total]", "#![total]")))
@@ -68,6 +62,8 @@ class Host:
         self.history = folder / "history.jsonl"
         self.sessions, self.mark, self.request, self.numbers = {}, None, None, 0
         self.lock = threading.RLock()
+        self.author = None  # who asked for the swap that can still be undone
+        self.edits, self.met, self.told = sets.Edits() if not sets.MISSING else None, {}, threading.Condition()
         self.picture = {"wanted": None, "got": None}
         self.pictured = threading.Condition()
         past = self.past()
@@ -87,6 +83,8 @@ class Host:
         self.catch_up(past)
         if self.live.active.facts["compiler"] != build.Builder(folder).compiler:
             print("note: RATTLE_BIN isn't the compiler that built this version", flush=True)
+        if self.edits:
+            self.edits.start_from(self.live.active.folder / "source")
         with_state = self.live.recovered is not None
         self.write("start", with_state=with_state, after_a_kill=with_state and [h["what"] for h in past[-1:]] != ["stop"])
         threading.Thread(target=self.expire, daemon=True).start()
@@ -146,6 +144,9 @@ class Host:
         """Leaves the program as it is."""
         with self.lock:
             self.sessions.pop(name, None)
+            if self.edits:
+                self.edits.end(name)
+                self.met = {k: v for k, v in self.met.items() if name not in k}
             if self.live.shadow and self.live.shadow.session == name:
                 self.live.end_shadow("its session ended")
             if self.request and self.request["session"] == name and self.request["answer"] is None:
@@ -154,6 +155,15 @@ class Host:
 
     def hide(self, value, session, words):
         return value if self.sessions[session]["may_see_private"] else mask(value, words)
+
+    def seen(self, key, session):
+        """A unit as this session may see it, and how many places are hidden."""
+        with self.live.healing("showing this unit"), self.live.unit(key) as unit:
+            view, text = unit.side.worker.ask("view", key), unit.side.worker.ask_raw("get", key)
+            version, state = unit.side.version, json.loads(text)
+            if not self.sessions[session]["may_see_private"]:
+                view, state = hidden_view(unit.side.worker, key, text, view), mask(state, private_words(state))
+        return version, plain(view), state, count_hidden([view, state])
 
     def words(self, key):
         """The private values of a unit, now and in the shadow."""
@@ -165,13 +175,24 @@ class Host:
         op = q["op"]
         if op == "attach":
             name = secrets.token_hex(8)
-            self.sessions[name] = {"seen": time.monotonic(), "may_see_private": False, "since": time.time()}
+            self.sessions[name] = {"seen": time.monotonic(), "may_see_private": False, "since": time.time(),
+                                   "name": str(q.get("name") or name[:6])[:40], "notices": deque(maxlen=50), "claims": []}
             return {"session": name, "folder": str(self.folder)}
         session = q.get("session")
         if session not in self.sessions:
             raise Refused("no such session, or it has expired: attach again")
         self.sessions[session]["seen"] = time.monotonic()
         live, shadow = self.live, self.live.shadow
+        if op == "watch":
+            with self.told:
+                self.told.wait_for(lambda: session not in self.sessions or self.sessions[session]["notices"], min(q.get("wait", 50), 50))
+            return {}
+        if op == "copy":
+            return self.copy(session)
+        if op == "edited":
+            return self.edited(session, q["file"])
+        if op == "claim":
+            return self.claim(session, q["functions"])
         if op == "end":
             self.end(session)
             return {}
@@ -179,20 +200,21 @@ class Host:
             return {"version": live.active.version, "proved": live.active.facts["proved"], "units": len(live.units),
                     "some_units": list(live.units)[:20], "swap_open": live.pair is not None, "stuck": live.stuck,
                     "may_see_private": self.sessions[session]["may_see_private"], "waiting_for_the_user": self.pending(),
-                    "comparison": shadow.status if shadow else None, "outside_actions_done": live.outside.done,
+                    "comparison": shadow.status if shadow else None, "others": self.others(session), "outside_actions_done": live.outside.done,
                     "outside_actions_in_doubt": self.hide(self.doubts(), session, set().union(*(
                         self.words(d["unit"]) for d in self.doubts() if d["unit"] in live.units))),
                     "trouble": live.trouble,
                     "longest_request_s": live.longest}
         if op == "look":
-            version, view = live.view(q["unit"])
-            words = self.words(q["unit"])
-            return {"note": DATA, "version": version, "view": self.hide(plain(view), session, words),
-                    "state": self.hide(live.state(q["unit"]), session, words)}
+            version, view, state, hidden = self.seen(q["unit"], session)
+            return {"note": DATA, "version": version, "view": view, "state": state, "places_hidden": hidden}
         if op == "mark":
             if not self.mark:
                 raise Refused("nothing is marked: ask the user to press Mark and click an element")
-            return {"note": DATA, "mark": self.hide(self.mark, session, self.words(self.mark["unit"]))}
+            mark = {k: v for k, v in self.mark.items() if k != "hidden_text"}
+            if not self.sessions[session]["may_see_private"]:
+                mark["element"] = {**mark["element"], "text": self.mark["hidden_text"]}
+            return {"note": DATA, "mark": mark, "places_hidden": count_hidden(mark)}
         if op == "code":
             side = next((s for s in ([live.active, live.pair.old, live.pair.new] if live.pair else [live.active])
                          if s.version == q["version"] and s.worker), None)
@@ -211,9 +233,11 @@ class Host:
                 live.end_shadow("another comparison began")
                 live.shadow = beside.Shadow(live, version, session)
             live.shadow.caught_up.wait(60)
-            return self.comparison(session)
+            return self.comparison(session, q.get("unit"))
         if op == "comparison":
-            return self.comparison(session)
+            return self.comparison(session, q.get("unit"))
+        if op == "fits":
+            return self.fits(self.check(q["version"]))
         if op == "first_function":
             if not shadow or not shadow.first:
                 return {"first": None}
@@ -235,17 +259,161 @@ class Host:
         with self.live.unit(key) as unit:
             return unit.side.worker.ask_raw("get", key)
 
-    def comparison(self, session):
+    def comparison(self, session, unit=None):
         shadow = self.live.shadow
         if not shadow:
             raise Refused("no comparison is running: `compare` a version first")
-        return {"note": DATA, "comparison": self.hide(shadow.report(), session, shadow.words)}
+        report = shadow.report(self.sessions[session]["may_see_private"], unit)
+        out = self.hide(report, session, shadow.words)
+        return {"note": DATA, "comparison": out, "places_hidden": count_hidden(out)}
+
+    # Several sessions at once
+
+    def tell(self, session, kind, text, **more):
+        with self.told:
+            if session in self.sessions:
+                self.sessions[session]["notices"].append({"at": time.strftime("%H:%M:%S"), "kind": kind, "text": text, **more})
+                self.told.notify_all()
+
+    def notices(self, session):
+        """What was told since the session's last answer. Reading takes them away."""
+        with self.told:
+            waiting = self.sessions.get(session, {}).get("notices")
+            out = list(waiting or ())
+            if waiting:
+                waiting.clear()
+            return out
+
+    def others(self, session):
+        with self.lock:
+            return [{"session": s["name"], "claims": s["claims"],
+                     "changed": self.edits.written(k) if self.edits and k in self.edits.copies else []}
+                    for k, s in self.sessions.items() if k != session]
+
+    def claim(self, session, functions):
+        own = self.sessions[session]
+        own["claims"] = [f for f in (x.strip()[:200] for x in functions.split(",")) if f][:50]
+        for other in list(self.sessions):
+            if other != session and own["claims"]:
+                self.tell(other, "claim", f"{own['name']} means to change {', '.join(own['claims'])}")
+        return {"claims": own["claims"], "others": self.others(session)}
+
+    def copy(self, session):
+        """A fresh copy of the source that runs."""
+        with self.lock:
+            to = self.folder / "sessions" / session / "source"
+            shutil.rmtree(to, ignore_errors=True)
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(self.live.active.folder / "source", to)
+            if self.edits:
+                self.edits.begin(session)
+                self.compare_sets(session)
+            return {}
+
+    def edited(self, session, file):
+        """Reads an edited file of the session's copy, and says at once whether the edit meets another session's."""
+        if not self.edits:
+            return {"others": f"not compared with other sessions' edits: {sets.MISSING}"}
+        began = time.perf_counter()
+        with self.lock:
+            root = (self.folder / "sessions" / session / "source").resolve()
+            path = (root / file).resolve()
+            if root not in path.parents:
+                raise Refused("that isn't in this session's copy")
+            why = self.edits.edit(session, str(path.relative_to(root)), path.read_text() if path.exists() else None)
+            if why:
+                return {"private": f"it doesn't parse yet, so nobody else sees it: {why}"}
+            found = self.compare_sets(session)
+            wrote = self.edits.written(session)
+            claimed = [f"{s['name']} means to change {c}" for k, s in self.sessions.items() if k != session
+                       for c in s["claims"] if any(is_claimed(c, w) for w in wrote)]
+        return {"is_free": not any(m["same"] for m in found.values()), "changed_here": wrote,
+                "others": [line for other, m in found.items() for line in self.lines(session, other, m)] + claimed,
+                "milliseconds": round((time.perf_counter() - began) * 1000, 1)}
+
+    def lines(self, me, other, met):
+        """The same facts, said to `me`."""
+        name, out = self.sessions[other]["name"], []
+        for c in met["same"]:
+            out.append(f"COLLISION with {name}: {c['item']}, {c['why'].replace(me, 'you').replace(other, name)}")
+        for x in met["reads"]:
+            surely = "" if x["sure"] else "perhaps "
+            if x["who"] == me:
+                out.append(f"your {x['item']} {surely}uses {x['reads']}, whose {x['what']} {name} changed")
+            elif x["who"] == other:
+                out.append(f"{name}'s {x['item']} {surely}uses {x['reads']}, whose {x['what']} you changed")
+            else:
+                out.append(f"{x['item']}, which neither of you changed, {surely}uses changes of both: {x['reads']}")
+        for x in met["bodies"]:
+            at = f" at {time.strftime('%H:%M:%S', time.localtime(x['at']))}" if x["at"] else ""
+            out.append(f"your {x['item']} calls {x['calls']}, whose body {name} changed{at}" if x["who"] == me else
+                       f"{name}'s {x['item']} calls {x['calls']}, whose body you changed")
+        return out
+
+    def compare_sets(self, session):
+        """Compares with every other session, and tells each what is new to it."""
+        found = self.edits.meet(session)
+        for other in self.sessions:
+            if other == session:
+                continue
+            now = self.lines(other, session, found[other]) if other in found else []
+            plain = {re.sub(r" at \d\d:\d\d:\d\d$", "", line) for line in now}
+            before = self.met.get(frozenset((session, other)), {}).get(other, set())
+            for line in now:
+                if re.sub(r" at \d\d:\d\d:\d\d$", "", line) not in before:
+                    self.tell(other, "collision" if line.startswith("COLLISION") else "look", line)
+            for line in before - plain:
+                if line.startswith("COLLISION"):
+                    self.tell(other, "free", f"no longer: {line}")
+            mine = {re.sub(r" at \d\d:\d\d:\d\d$", "", line) for line in (self.lines(session, other, found[other]) if other in found else [])}
+            self.met[frozenset((session, other))] = {other: plain, session: mine}
+        return found
+
+    def follow(self, author=None, is_undo=False):
+        """The running version changed, so each copy gets its changes under the edits that it has."""
+        if not self.edits:
+            return
+        with self.lock:
+            old, new = self.edits.base, self.edits.read(self.live.active.folder / "source")
+            copies, self.edits.base = dict(self.edits.copies), new
+            for session, copy in copies.items():
+                if session == author and is_undo:
+                    continue  # its edits are what was taken back, and they stay its edits
+                self.edits.base = old
+                tree, collisions = self.edits.follow(session, new)
+                self.edits.base = new
+                self.edits.copies[session] = tree
+                if tree == copy:
+                    continue
+                left = self.edits.write(copy, tree, self.folder / "sessions" / session / "source")
+                text = f"the running version changed, and your copy has its changes now, with your edits on them ({self.live.active.version})"
+                if collisions:
+                    text += ". Yours were kept where both changed the same: " + ", ".join(sets.shown(c["item"]) for c in collisions)
+                if left:
+                    text += ". These files don't parse yet and were left as they are: " + ", ".join(left)
+                self.tell(session, "collision" if collisions else "follows", text)
+            for session in copies:
+                self.compare_sets(session)
 
     # What only the user decides
 
     def pending(self):
         r = self.request
         return {k: r[k] for k in ("id", "action", "version", "mode")} if r and r["answer"] is None else None
+
+    def fits(self, version):
+        """Whether the state can go to a version, as far as the types say."""
+        if version.name == self.live.active.version:
+            return {}
+        side, shape = Side(version).start(), self.live.active.shape
+        side.stop()
+        if side.old_shape == shape:
+            return {}
+        if side.shape == shape:
+            return {"warning": "change.rs is left from an earlier change of the data. The data has the same shape now, so it isn't used",
+                    "next": "`plain_change` puts the plain one back, and `build` again"}
+        return {"warning": "the data's shape changed, but `Old` in change.rs isn't the running version's shape, so a swap will be refused",
+                "running_shape": shape, "old_in_change_rs": side.old_shape, "new_shape": side.shape}
 
     def ask(self, q, session):
         with self.lock:
@@ -260,7 +428,7 @@ class Host:
                 facts = json.loads((version / "version.json").read_text())
                 compared = live.shadow.report() if live.shadow and live.shadow.version == version.name else None
                 side = Side(version).start()
-                r["facts"] = {"diff": source_diff(old, new), "proved": facts["proved"],
+                r["facts"] = {"diff": build.difference(old, new), "proved": facts["proved"],
                               "contracts_changed": contracts(old) != contracts(new),
                               "private_changed": side.shape.count("private ") < live.active.shape.count("private "),
                               "shape": [live.active.shape, side.shape] if side.shape != live.active.shape else None,
@@ -280,7 +448,7 @@ class Host:
         if not r or r["id"] != number:
             raise Refused("no such question")
         r["done"].wait(min(wait, 60))
-        return {"id": number, "answer": r["answer"] or "the user hasn't answered yet", "result": r["result"]}
+        return {"id": number, "action": r["action"], "answer": r["answer"] or "the user hasn't answered yet", "result": r["result"]}
 
     def decide(self, number, is_yes):
         """The user's answer, from the page."""
@@ -316,9 +484,12 @@ class Host:
                 facts.update(mode=r["mode"], compared=r["facts"]["compared"], note=r["note"])
                 result = live.restart(version, facts) if r["mode"] == "restart" else live.swap(version, facts)
                 self.write("swap", n=result["n"], before=before, pair=result["pair"], **facts)
+                self.author = r["session"]
+                self.follow(self.author)
             elif r["action"] == "undo":
                 result = live.undo(facts)
                 self.write("undo", n=result["n"], before=before, **facts)
+                self.follow(self.author, is_undo=True)
             else:
                 n = live.keep(facts)
                 result = {"kept": before, "project": self.write_back(before)}
@@ -357,7 +528,7 @@ class Host:
 
     def take_picture(self, key, session):
         """The open page draws the masked view, as it's laid out there."""
-        view = self.hide(plain(self.live.view(key)[1]), session, self.words(key))
+        view = self.seen(key, session)[1]
         with self.pictured:
             number = secrets.token_hex(4)
             self.picture = {"wanted": {"id": number, "unit": key, "view": view}, "got": None}
@@ -391,7 +562,9 @@ class Host:
                 "picture": self.picture["wanted"]}
 
     def set_mark(self, key, path):
-        version, view = self.live.view(key)
+        with self.live.healing("showing this unit"), self.live.unit(key) as unit:
+            version, view = unit.side.version, unit.side.worker.ask("view", key)
+            hidden = dict(walk(hidden_view(unit.side.worker, key, unit.side.worker.ask_raw("get", key), view)))
         element = dict(walk(view)).get(tuple(path))
         if element is None:
             raise Refused("no such element")
@@ -401,7 +574,13 @@ class Host:
             place = {"file": file, "line": int(line), "column": int(column)}
         self.mark = {"format": "trace-back.mark/1", "unit": key, "program": {"language": "rattle", "version": version},
                      "element": {**{k: element[k] for k in ("kind", "id", "text", "action")}, "path": list(path)},
+                     "hidden_text": hidden[tuple(path)]["text"],
                      "origin": {"place": place, "stack": element.get("frames", []), "made": element.get("made")}}
+
+
+def is_claimed(claim, item):
+    """`shop::total` for `shop/src/main.rs: fn total`."""
+    return claim.split("::")[0] == item.split("/")[0] and claim.split("::")[-1] == item.split(" ")[-1].split("::")[-1]
 
 
 def act_outside(command):
@@ -421,6 +600,27 @@ def end_leftovers(folder):
         number, parent, program = line.split(None, 2)
         if parent == "1" and program.startswith(f"{folder}/versions/"):
             os.kill(int(number), signal.SIGKILL)
+
+
+def forget(folder):
+    """Removes all that has the program's data: for when it has ended for good. Versions, source and proofs stay."""
+    outside = Outside(folder, None, None)
+    if not outside.is_free():
+        raise Refused("what the stopped host began outside is still going on. Wait until it has ended")
+    kept = Journal(folder).read()
+    waiting = set(outside.pending)
+    if kept:
+        head, _, records = kept
+        waiting |= {*head["outside"], *(f"{r[0]}.{i}" for r in records if r[1] in ("input", "create", "remove") for i in range(len(r[7])))}
+    waiting -= {name for name, entry in outside.known.items() if entry["what"] in ("began", "done", "failed")}
+    if waiting or outside.doubts:
+        raise Refused(f"actions outside aren't settled: {len(waiting)} not begun, {len(outside.doubts)} in doubt. Start the host again, "
+                      "let the first be done and answer for the others on the page")
+    end_leftovers(folder)
+    found = [p for p in folder.iterdir() if re.fullmatch(r"(dump|journal)-\d+|dump-\d+\.new|state\.dump|outside\.(jsonl|lock)|history\.jsonl", p.name)]
+    for path in found:
+        path.unlink()
+    return sorted(p.name for p in found)
 
 
 def page_server(host):
@@ -519,6 +719,8 @@ def tool_server(host, path):
                 try:
                     q = json.loads(line)
                     out = {"ok": host.answer(q)}
+                    if q["op"] != "attach":
+                        out["notices"] = host.notices(q.get("session"))
                     if q["op"] == "attach" and q.get("is_bound"):
                         bound.add(out["ok"]["session"])
                 except (Refused, Died, build.Refused) as why:
@@ -538,15 +740,21 @@ def tool_server(host, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("crates", type=Path, help="the program's crates file")
+    parser.add_argument("crates", type=Path, nargs="?", help="the program's crates file")
     parser.add_argument("--folder", type=Path, required=True, help="where the versions, history and socket are kept")
     parser.add_argument("--outside", metavar="COMMAND", help="does an action outside, given its number and its text; "
                         "without it they are only written down in outside.jsonl")
     parser.add_argument("--dump-every", type=float, default=live.JOURNAL_TIME, metavar="SECONDS",
                         help="how often the state is dumped, if there was input (default: %(default)s)")
+    parser.add_argument("--forget", action="store_true", help="removes the state, the inputs, what was done outside and the history "
+                        "from a folder where no host runs. This can't be undone")
     options = parser.parse_args()
+    if bool(options.crates) == options.forget:
+        parser.error("give the program's crates file, or --forget")
     live.JOURNAL_TIME = options.dump_every
     folder = options.folder.resolve()
+    if options.forget and not (folder / "lock").exists():
+        sys.exit(f"no host has run in {folder}")
     folder.mkdir(parents=True, exist_ok=True)
     folder.chmod(0o700)
     lock = open(folder / "lock", "w")
@@ -554,6 +762,12 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         sys.exit("a host is running in this folder already")
+    if options.forget:
+        try:
+            print("removed:", ", ".join(forget(folder)) or "nothing was left")
+        except Refused as why:
+            sys.exit(f"nothing was removed: {why}")
+        return
     (folder / "project").write_text(str(options.crates.resolve()))
     shutil.rmtree(folder / "sessions", ignore_errors=True)
 

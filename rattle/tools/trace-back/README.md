@@ -38,6 +38,7 @@ An LLM gets the same commands from the MCP server `python3 tool.py --folder /tmp
 | `tool.py` | The commands, as CLI and MCP |
 | `trace.py`, `macho.py`, `source.py` | From stack addresses to functions, MIR items and lines |
 | `build.py` | Versions, by the compiler's own steps |
+| `sets.py` | Each session's edits, compared at every `edit` |
 | `shadow.py`, `probe.py`, `traceable/probe.c` | The comparison, and the first function that differs |
 | `traceable/` | What a program links: the elements, and the walk of its state |
 | `shop/` | The example |
@@ -51,6 +52,21 @@ An LLM gets the same commands from the MCP server `python3 tool.py --folder /tmp
 **The marks are only in development builds**, under the feature `traceable/dev`. The tests check that an ordinary build has the same code as one whose source has no marks.
 
 **Development builds use `--baseline`.** Quick also keeps frame pointers, symbols and line constants, but it inlines, and inlined functions are missing from the chain.
+
+## Several developers at once
+
+Each session has its own copy of the source. For a session with a name of its own, set `TRACE_BACK_NAME`. At each `edit`, the host compares that copy with every other one and answers at once:
+
+- **A collision:** both changed the same item, or one changed what the other removed.
+- **A contract or a type that the other's code uses** has changed.
+- **A body that the other's code calls** has changed. This is only a notice, since both can go in.
+- **Text that doesn't parse yet** stays private, and nobody else is told.
+
+Nothing is blocked. The other session gets a notice with its next answer, or at once from `watch`. `claim` tells the others what you mean to change, and `diff` shows what your copy changes in the running version. When another version takes over, each copy gets it under its own edits.
+
+The rule is `merge_check.py`'s, and `sets.py` only runs it in memory. It isn't in this tree yet: set `RATTLE_MERGE_CHECK` to the folder that has it. Without it, edits work and aren't compared. `tests/sets_test.py` compares the two on all 272 ordered pairs of 17 edits, and they gave the same answers: 18 collisions, 34 to prove or check again, and 220 free. It took 4 to 5 ms for each pair in memory, and 416 to 752 ms with git, in two runs.
+
+A whole `edit`, from the call to the answer, took a median of 3 ms with two sessions, 5 ms with four and 46 ms with eight, on a busy Mac. The check was 2, 3 and 30 ms of it. The slowest were 0.4 to 0.7 s, nearly all of it spent on writing the file to a busy external disk. In a later run that write alone took a median of 0.5 s, so put `--folder` on a quick disk. The check reads the source only. It doesn't say that two edits are right together.
 
 ## The state
 
@@ -69,7 +85,7 @@ With `mode=restart`, the state is dumped at a safe point and loaded in the new v
 
 - **Only the page activates.** The tool can ask, and has no command to answer. The page is on 127.0.0.1 with a random token for each run, and the host checks the token, `Host` and `Origin`. The tool never gets the token. This stops other pages and an LLM that has only these commands. It doesn't stop a program with all of the user's rights, such as an LLM with a free shell.
 - **Actions that can't be undone** go through one queue, from the live version's requests only. The shadow's are recorded and compared. A repeat after a crash sends nothing again. What was still waiting in the queue when the host was killed is done after the next start.
-- **Private fields** (`Private<T>`) are hidden in every answer to the tool, also where the program shows the same words elsewhere. The user can show them for one session, on the page. New code that hides a value in another form, such as reversed, gets past this.
+- **Private fields** (`Private<T>`) are hidden in every answer to the tool, unless the user shows them for one session, on the page. The program draws each view again with other private values, and what changes is hidden. So a name is hidden also when it's written backwards, and a price that has the same digits as a private value isn't. `places_hidden` says how many places were hidden. What gets past this: the length of a text, and code that shows something about a value that the two other values share, such as whether it's longer than five letters. In messages and traced values there is no view to draw again, so only the same letters are hidden there, and numbers of five digits or more.
 - **Text from the program is marked as data** in the answers, so that an LLM doesn't take it as instructions.
 - **A comparison** has limits on waiting inputs, time and memory. Over one of them it's dropped, and the live program never waits for it. The host keeps at most 64 inputs for each unit and 4 MiB in all, and then takes a new snapshot.
 
@@ -77,7 +93,8 @@ With `mode=restart`, the state is dumped at a safe point and loaded in the new v
 
 The host can't be swapped. The next start goes on with the same version and state, whether the host was stopped or killed, also in the middle of a swap. The address and token are then new, so open pages have to be opened again.
 
-- **What is on the disk:** `dump-N` has each unit's last snapshot and the inputs since it. `journal-N` has what came after that dump. A new dump comes every 60 s if there was input (`--dump-every`), or after 4 MiB of journal. No request waits for it. Only the owner can read the files, but they have private fields too, as long as the program is used.
+- **What is on the disk:** `dump-N` has each unit's last snapshot and the inputs since it. `journal-N` has what came after that dump. A new dump comes every 60 s if there was input (`--dump-every`), or after 4 MiB of journal. No request waits for it. Only the owner can read the files, but private fields are in them as they are, not encrypted.
+- **How long it stays:** until you remove it. Each new dump replaces the one before, so a dump or journal has the current state and at most the inputs since the last dump. But a stop, a kill or a restart of the Mac removes nothing, since the next start needs it, and `outside.jsonl` and `history.jsonl` only grow. When the program has ended for good, `python3 host.py --folder FOLDER --forget` removes the state, the inputs, what was done outside and the history. It refuses while a host runs there, and while an action outside waits or is in doubt. Versions, source and proofs stay. The files are deleted and not overwritten, so copies in a backup or a snapshot of the disk are not reached.
 - **What was answered isn't lost** when the host is killed: a line goes to the journal before the answer. A question with no answer may have happened or not. If the Mac loses power, the last second may be lost, since the journal is flushed once a second. It is always flushed before something is done outside.
 - **Actions outside** are done by the command in `--outside COMMAND`, which gets a number and the text. The action is written to `outside.jsonl` before it starts and after it has ended. If the host is killed between those, the page asks the user whether it happened, and it is never done again without that answer. It then has the same number, so that a payment service can refuse the second one.
 
@@ -105,7 +122,9 @@ For a small state both ways are fine. For a large one, a live swap takes longer 
 
 **Many swaps:** 200 swaps, each with an undo, in one run of the example: half of them live, half with a stop. All clicks made meanwhile were in the data afterwards, and neither the host nor the program had grown.
 
-**Slow disks:** the longest wait of a click was once 1.1 s, in the half with a stop. The dump was then flushed to the disk while requests waited, and a flush took up to 1 s on an external disk. No request waits for a flush now. In two runs of 200 swaps after that, the longest waits were 26 and 33 ms with a stop, and 6 and 344 ms live. In the 344 ms, none of the host's threads ran for 310 ms, on a busy machine.
+**Slow disks:** the longest wait of a click was once 1.1 s, in the half with a stop. The dump was then flushed to the disk while requests waited, and a flush took up to 1 s on an external disk. No request waits for a flush now. In two runs of 200 swaps after that, the longest waits were 26 and 33 ms with a stop, and 6 and 344 ms live. A click still waits until its line is written to the journal, though not flushed, and a write can also wait for a busy disk: one was seen to take 1.0 s. In a later run of the whole test on such a disk, the longest clicks were 0.7 s with a stop and 1.3 s live. What those two waited for wasn't measured. With the same disk idle, the longest click in 200 swaps was 3 ms.
+
+**A busy Mac:** in those 344 ms, none of the host's threads ran for 310 ms. So the host was run four times with 300 swaps and four times with none, beside an idle process that only noted when it woke late. Other work gave a load average of 10 to 15, and all of this ran at `nice 10`. With no swaps, the host once stood still for 324 ms, and the idle process was as late at the same moment. In three of the four rounds with swaps, the same was so for each pause over 100 ms. In the fourth the idle process noted nothing, so its two pauses of 130 and 132 ms aren't explained. Garbage collection took at most 7 ms. So pauses of this length come from the machine also without a swap. The 344 ms itself was measured without the idle process beside it.
 
 ## Limits
 

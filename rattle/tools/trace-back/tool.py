@@ -8,7 +8,9 @@ The commands are in TOOLS below; `tool.py --folder FOLDER help` lists them. It c
 """
 import argparse
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import sys
@@ -29,11 +31,20 @@ TOOLS = {
     "source": ("One function (`shop::total`, as `trace` names it), with the contracts of what it calls; or what is in a file.",
                {"function": "string", "file": "string"}, []),
     "edit": ("Replaces text in a copy of the source. The running program and the project aren't touched. `old_text` must "
-             "occur once; leave it out to write a whole new file. `start_over`: first drop all edits.",
-             {"file": "string", "old_text": "string", "new_text": "string", "start_over": "boolean"}, []),
+             "occur once; leave it out to write a whole new file. `replacements`: a list of [old, new] in place of those two. "
+             "`start_over`: first drop all edits. The answer says whether the edit meets another session's.",
+             {"file": "string", "old_text": "string", "new_text": "string", "start_over": "boolean",
+              "replacements": "array"}, []),
+    "diff": ("What your copy changes in the version that runs.", {}, []),
+    "claim": ("Says which functions you mean to change (`shop::total,prices::member_price`), before the first edit. Others see it. "
+              "It's advice and stops nobody. Empty takes it back.", {"functions": "string"}, ["functions"]),
+    "watch": ("Waits until something happens that concerns you: another session's edit meets yours, or the running version changes. "
+              "`wait`: at most 50 seconds.", {"wait": "integer"}, []),
     "build": ("Compiles the edited copy, and proves the crates that have proofs.", {}, []),
     "compare": ("Runs the built version beside the running one, on the same recorded and live input. Shows it to the "
-                "user, and gives the differences and the first function that differs. Does nothing outside.", {}, []),
+                "user, and gives the differences and the first function that differs. Does nothing outside. "
+                "`counts` has every difference by unit and element, and `examples` the last ones. `unit`: only that one.", {"unit": "string"}, []),
+    "plain_change": ("Puts the plain change.rs back in the copy, for when the data's shape doesn't change.", {}, []),
     "swap": ("Asks the user to activate the built version. `mode`: `live` (default) or `restart`. `note`: why, for the user.",
              {"mode": "string", "note": "string", "wait": "integer"}, []),
     "finish": ("Asks the user to `keep` the last swap for good, or `undo` it with the data's edits kept.",
@@ -42,11 +53,32 @@ TOOLS = {
 }
 
 
+PLAIN = """// SPDX-License-Identifier: Apache-2.0
+//! The rRETL pair from the version before this one. While the state keeps its shape, nothing changes.
+use crate::UNIT;
+
+pub type Old = UNIT;
+pub type Rest = ();
+
+pub fn forward(old: Old) -> UNIT {
+    old
+}
+
+pub fn rex(_old: &Old) -> Rest {}
+
+pub fn inverse(unit: UNIT, _rest: Rest) -> Result<Old, String> {
+    Ok(unit)
+}
+
+pub fn rest_of_new(_unit: &UNIT) -> Rest {}
+"""
+
+
 class Tool:
     def __init__(self, folder, session=None, is_bound=False):
         self.is_bound = is_bound
         self.folder = Path(folder).resolve()
-        self.session, self.socket = session, None
+        self.session, self.socket, self.notices = session, None, []
 
     def ask(self, op, **more):
         if self.socket is None:
@@ -68,12 +100,13 @@ class Tool:
             self.socket = None
             raise Refused("the host ended or doesn't answer", "start it again; its page then has a new address")
         answer = json.loads(line)
+        self.notices += answer.get("notices", [])
         if "error" in answer:
             raise Refused(answer["error"])
         return answer["ok"]
 
     def attach(self):
-        self.session = self.ask("attach", is_bound=self.is_bound)["session"]
+        self.session = self.ask("attach", is_bound=self.is_bound, name=os.environ.get("TRACE_BACK_NAME"))["session"]
 
     @property
     def own(self):
@@ -83,8 +116,7 @@ class Tool:
     def work(self):
         """This session's copy of the source that runs."""
         if not (self.own / "source").exists():
-            self.own.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(self.running() / "source", self.own / "source")
+            self.ask("copy")
         return self.own / "source"
 
     def running(self):
@@ -214,35 +246,65 @@ class Tool:
             raise Refused(f"{trace.OWN} is the tool's own crate, and an edit can't change it", "edit the program's crates")
         return path
 
-    def edit(self, file=None, old_text=None, new_text=None, start_over=False):
+    def edit(self, file=None, old_text=None, new_text=None, start_over=False, replacements=None):
         if start_over:
-            shutil.rmtree(self.work)
+            self.ask("copy")
         if file is None:
             return {"files": self.files()}
         path = self.path(file)
-        before = path.read_text() if path.exists() else ""
-        if old_text is None:
+        after = path.read_text() if path.exists() else ""
+        if replacements is None and old_text is None:
             after = new_text or ""
-        elif not old_text or before.count(old_text) != 1:
-            raise Refused(f"`old_text` occurs {before.count(old_text) if old_text else 0} times in {file}",
-                          "read it with `source`, and give the exact text, with enough around it")
-        else:
-            after = before.replace(old_text, new_text or "")
+        else:  # all of them or none
+            for old, new in [(old_text, new_text or "")] if replacements is None else self.pairs(replacements):
+                if not old or after.count(old) != 1:
+                    raise Refused(f"`old_text` occurs {after.count(old) if old else 0} times in {file}: {old[:80]}",
+                                  "read it with `source`, and give the exact text, with enough around it. Nothing was changed")
+                after = after.replace(old, new)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(after)
-        return {"edited": file, "next": "`build`", "certain": ["only this session's copy changed"]}
+        return {"edited": file, **self.ask("edited", file=file), "next": "`build`", "certain": ["only this session's copy changed"],
+                "not_certain": ["no collision doesn't mean that two edits are right together"]}
+
+    @staticmethod
+    def pairs(replacements):
+        if not all(isinstance(p, list) and len(p) == 2 and all(isinstance(t, str) for t in p) for p in replacements):
+            raise Refused("`replacements` is a list of [old text, new text]")
+        return replacements
+
+    def diff(self):
+        """What this copy changes in the version that runs."""
+        return {"diff": build.difference(self.running() / "source", self.work)}
+
+    def claim(self, functions):
+        return self.ask("claim", functions=functions)
+
+    def watch(self, wait=50):
+        if not self.notices:
+            self.ask("watch", wait=wait)
+        return {"next": "`watch` again, or go on"} if self.notices else {"nothing_in_s": wait}
 
     def build(self):
-        built = self.builder().version(self.work)
+        builder = self.builder()
+        built = builder.version(self.work)
         facts = json.loads((built / "version.json").read_text())
         rest = [n for n, _, _ in build.crates(built / "source/program.crates") if n not in facts["proved"]]
-        return {"version": facts["version"], "next": "`compare`", "certain": [
+        fits = self.ask("fits", version=str(built))
+        return {"version": facts["version"], "next": "`compare`", **fits, "seconds": builder.seconds, "certain": [
             "it compiles", *(f"the contracts of {n} are proved, by the compiler's prover" for n in facts["proved"])],
             "not_certain": [f"nothing is proved of {', '.join(rest)}, nor of the machine code"]}
 
-    def compare(self):
+    def plain_change(self):
+        """`change.rs` as it is while the data keeps its shape."""
+        found = [p for p in build.files(self.work) if p.name == "change.rs" and p.relative_to(self.work).parts[0] != trace.OWN]
+        name = re.search(r"\bfn forward\(\w+: Old\) -> (\w+)", found[0].read_text()) if len(found) == 1 else None
+        if not name:
+            raise Refused("there is no single change.rs with `fn forward(old: Old) -> TYPE`", "write it with `edit`")
+        return self.edit(str(found[0].relative_to(self.work)), new_text=PLAIN.replace("UNIT", name[1]))
+
+    def compare(self, unit=None):
         new, old, builder = self.built(), self.running(), self.builder()
-        out = self.ask("compare", version=str(new))
+        out = self.ask("compare", version=str(new), unit=unit)
         if out["comparison"]["with_differences"]:
             runs = [(str(p), names, str(v / "source")) for v in (old, new) for p, names in [builder.probed(v)]]
             out["first_function_that_differs"] = self.ask("first_function", runs=runs)["first"]
@@ -274,6 +336,8 @@ class Tool:
             decision["next"] = "the program runs on as before. Fix the cause with `edit`."
         elif "kept" in result:
             decision["project"] = result["project"]
+        elif decision["answer"] == "yes" and decision["action"] == "undo":
+            decision["next"] = "the version before runs again, with the data's later changes. Your copy still has your edits: `edit` and `build` go on"
         elif decision["answer"] == "yes":
             decision["next"] = "`finish` with keep or undo, if that is still open: see `swap_open` in `status`"
             decision["certain"] = ["the user said yes", "each unit's state was moved by the pair, and moved back to check it"]
@@ -303,7 +367,7 @@ def call(tool, name, given):
     if wrong:
         raise Refused(f"wrong arguments for {name}: {', '.join(wrong)}", f"it takes {', '.join(kinds) or 'none'}")
     for key, value in given.items():
-        if not isinstance(value, {"string": str, "integer": int, "boolean": bool}[kinds[key]]):
+        if not isinstance(value, {"string": str, "integer": int, "boolean": bool, "array": list}[kinds[key]]):
             raise Refused(f"{key} has to be of the type {kinds[key]}")
     if tool.session:
         try:
@@ -314,7 +378,10 @@ def call(tool, name, given):
             tool.session = None
     if not tool.session:
         tool.attach()
-    return getattr(tool, name)(**given)
+    out = getattr(tool, name)(**given)
+    if tool.notices:
+        out, tool.notices = {**out, "notices": tool.notices}, []
+    return out
 
 
 def mcp(tool):
@@ -333,7 +400,8 @@ def mcp(tool):
             try:
                 out, is_error = call(tool, q["params"]["name"], q["params"].get("arguments") or {}), False
             except Refused as why:
-                out, is_error = {"error": str(why), "next": why.next}, True
+                out, is_error = {"error": str(why), "next": why.next, **({"notices": tool.notices} if tool.notices else {})}, True
+                tool.notices = []
             picture = out.pop("png", None)
             content = [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}]
             if picture:
@@ -372,19 +440,23 @@ def main():
         return 0
     if options.command == "mcp":
         return mcp(Tool(options.folder, is_bound=True))
-    memory = options.folder / "cli-session"
-    tool, given = Tool(options.folder, memory.read_text() if memory.exists() else None), {}
+    name = re.sub(r"\W", "-", os.environ.get("TRACE_BACK_NAME", ""))  # each developer at a shell has a session of their own
+    memory = options.folder / ("cli-session" + ("-" + name if name else ""))
+    known = memory.read_text() if memory.exists() else None
+    tool, given = Tool(options.folder, known), {}
     try:
         for word in options.arguments:
             key, _, value = word.partition("=")
             kind = TOOLS.get(options.command, ("", {}, []))[1].get(key)
-            given[key] = value == "true" if kind == "boolean" else int(value) if kind == "integer" else value
+            given[key] = value == "true" if kind == "boolean" else int(value) if kind == "integer" else json.loads(value) if kind == "array" else value
         out, status = call(tool, options.command, given), 0
+    except ValueError as why:
+        out, status = {"error": f"{options.arguments}: {why}", "next": "`help` shows what each command takes"}, 1
     except Refused as why:
-        out, status = {"error": str(why), "next": why.next}, 1
-    if tool.session:
+        out, status = {"error": str(why), "next": why.next, **({"notices": tool.notices} if tool.notices else {})}, 1
+    if tool.session and tool.session != known:  # a write can wait a second for a busy disk
         memory.write_text(tool.session)
-    else:
+    elif not tool.session:
         memory.unlink(missing_ok=True)
     print(json.dumps(out, indent=1, ensure_ascii=False))
     return status

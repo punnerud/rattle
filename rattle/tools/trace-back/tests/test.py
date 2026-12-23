@@ -4,6 +4,7 @@
 Run `RATTLE_BIN=... python3 tests/test.py`. It works in $TMPDIR and takes some minutes, most of them for the proofs.
 The user's answers are given here through the page's own address, which this test knows since it started the host.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -28,6 +29,8 @@ import build  # noqa: E402
 import journal  # noqa: E402
 import live  # noqa: E402
 import macho  # noqa: E402
+import sets  # noqa: E402
+import shadow  # noqa: E402
 import source  # noqa: E402
 import worker  # noqa: E402
 
@@ -296,6 +299,7 @@ class Loop(unittest.TestCase):
         self.host.edits(LIBRARY, ("price / 10", "price / 5"))
         self.assertIn("version", self.host.tool("build"))
         compared = self.host.tool("compare")
+        self.assertEqual({e for c in compared["comparison"]["counts"].values() for e in c}, {"discount-amount", "total-amount"})
         changed = {d.get("element", d["in"]) for e in compared["comparison"]["examples"] for d in e["differences"]}
         self.assertEqual(changed, {"discount-amount", "total-amount"})
         self.assertEqual(compared["first_function_that_differs"]["function"], "prices::member_price")
@@ -319,16 +323,26 @@ class Loop(unittest.TestCase):
         self.assertNotIn("error", self.host.finish("undo"))
         view = self.host.view("ada")
         self.assertEqual((view["line-1-item"], view["total-amount"]), ("3 x Bun", "201.60"))
+        self.assertIn("the version before runs again", self.host.tool("status")["your_last_question"]["next"])
+
+    @staticmethod
+    def until(holds):
+        """For what happens beside the answer. A busy disk can take a second for each write. The caller checks the result."""
+        end = time.monotonic() + 30
+        while not holds() and time.monotonic() < end:
+            time.sleep(0.05)
 
     def test_07_outside(self):
         self.host.edits(MAIN, ('format!("pay {} {}"', 'format!("PAY {} {}"'))
         self.host.tool("build")
         self.assertEqual(self.host.tool("compare")["comparison"]["status"], "running")
         self.assertEqual(self.host.event("eve", "pay"), {})
-        time.sleep(0.5)
-        compared = self.host.tool("status")
-        self.host.view("eve")
-        found = [d for e in self.host.last["shadow"]["examples"] for d in e["differences"] if d["in"] == "outside"]
+
+        def outside():
+            self.host.view("eve")
+            return [d for e in self.host.last["shadow"]["examples"] for d in e["differences"] if d["in"] == "outside"]
+        self.until(lambda: outside() and self.host.tool("status")["outside_actions_done"])
+        compared, found = self.host.tool("status"), outside()
         self.assertEqual([(d["old"]["outside"], d["new"]["outside"]) for d in found], [(["pay eve 12200"], ["PAY eve 12200"])])
         self.assertEqual([e["action"] for e in self.host.done_outside()], ["pay eve 12200"])
         self.assertEqual(compared["outside_actions_done"], 1)
@@ -342,14 +356,13 @@ class Loop(unittest.TestCase):
         self.host.tool("build")
         self.host.tool("compare")
         self.host.event("bob", "pay")
-        time.sleep(0.5)
-        self.host.view("bob")
+        self.until(lambda: self.host.view("bob") and "dropped" in self.host.last["shadow"]["status"])
         self.assertIn("dropped", self.host.last["shadow"]["status"])
         # That version takes over. The payments that it has in its data aren't made again.
         self.assertNotIn("error", self.host.swap())
         self.assertEqual(self.host.event("bob", "pay")["error"], "already paid")
         self.assertNotIn("error", self.host.finish("undo"))
-        time.sleep(0.2)
+        self.until(lambda: len(self.host.done_outside()) > 1)
         self.assertEqual([e["unit"] for e in self.host.done_outside()], ["eve", "bob"])
         # A program that goes past the queue is stopped by macOS.
         self.host.tool("edit", start_over=True)
@@ -418,6 +431,14 @@ class Loop(unittest.TestCase):
                 self.assertEqual((view["name"], view["line-2-item"]), ("Augusta Byron", bought))
         self.assertFalse((self.host.folder / "state.dump").exists())
         self.host.event("ada", "rename", "Ada Lovelace")
+
+    def test_09_left_change(self):
+        """A change.rs for a change that has been kept."""
+        self.host.tool("edit", file="shop/src/change.rs", new_text=(HERE / "names/same.rs").read_text())
+        built = self.host.tool("build")
+        self.assertIn("is left from an earlier change", built["warning"])
+        self.assertIn("edited", self.host.tool("plain_change"))
+        self.assertNotIn("warning", self.host.tool("build"))
 
     def test_10_failing_versions(self):
         before, view = self.host.tool("status")["version"], self.host.view("ada")
@@ -549,10 +570,25 @@ class Loop(unittest.TestCase):
         self.assertIn("[private]", seen)
         self.host.mark("ada", "name")
         self.assertNotIn("Lovelace", json.dumps([self.host.tool("mark"), self.host.tool("trace")]))
+        # Digits in a private value hide themselves, and no amount that happens to have them.
+        amounts = {k: v for k, v in self.host.view("ada").items() if "amount" in k or "price" in k}
+        for name in ("Ada 7", "Ada 1", amounts["total-amount"], "Ada 2 x Bun"):
+            self.host.event("ada", "rename", name)
+            looked = self.host.tool("look", unit="ada")
+            flat = shadow.flat(looked["view"])
+            self.assertEqual({k: flat[k]["text"] for k in amounts}, amounts)
+            self.assertNotIn(name, flat["name"]["text"])
+            self.assertGreaterEqual(looked["places_hidden"], 2)
+        self.host.event("ada", "rename", "Ada Lovelace")
         # A version that shows the name elsewhere doesn't get it past the mask.
         self.host.edits(MAIN, ('ui::title("title", "Order")', 'ui::title("title", &format!("for {}", order.name.0.to_uppercase()))'))
         self.host.tool("build")
         self.assertNotIn("lovelace", json.dumps(self.host.tool("compare")).lower())
+        # Nor one that shows it backwards, since what depends on it is hidden, and not only its letters.
+        self.host.tool("edit", start_over=True)
+        self.host.edits(MAIN, ('ui::title("title", "Order")', 'ui::title("title", &order.name.0.chars().rev().collect::<String>())'))
+        self.host.tool("build")
+        self.assertNotIn("ecalevol", json.dumps(self.host.tool("compare", unit="ada")).lower())
         session = (self.host.folder / "cli-session").read_text()
         self.host.page("/allow", {"session": session, "yes": True})
         self.assertIn("Ada Lovelace", json.dumps(self.host.tool("look", unit="ada")))
@@ -572,9 +608,10 @@ class Loop(unittest.TestCase):
         def call(tool, name, **given):
             answer = ask(tool, "tools/call", name=name, arguments=given)
             return json.loads(answer["content"][0]["text"]), answer["isError"]
+        import tool as local
         tool = start()
         self.assertEqual(ask(tool, "initialize", protocolVersion="2025-06-18")["serverInfo"]["name"], "trace-back")
-        self.assertEqual(len(ask(tool, "tools/list")["tools"]), 11)
+        self.assertEqual({t["name"] for t in ask(tool, "tools/list")["tools"]}, set(local.TOOLS))
         self.host.mark("ada", "discount-amount")
         self.assertEqual(call(tool, "trace")[0]["chain"][0]["function"], "shop::amount_row")
         self.assertTrue(call(tool, "source", function="shop::nothing")[1])
@@ -595,7 +632,7 @@ class Loop(unittest.TestCase):
         """Swaps and undos in one run, with requests all the while."""
         self.names()
         built = str(self.host.folder / "versions" / self.host.tool("build")["version"])
-        stop, slow, failed, mode = threading.Event(), {"live": [], "restart": []}, [], "restart"
+        stop, slow, failed, mode, turns = threading.Event(), {"live": [], "restart": []}, [], "restart", 0
 
         counts = lambda: [int(self.host.view("grace")[f"line-{i}-item"].split()[0]) for i in range(3)]
         clicks = [0, 0, 0]
@@ -612,7 +649,9 @@ class Loop(unittest.TestCase):
                     failed.append(answer)
                 else:
                     clicks[line] += 1
-                time.sleep(0.1)  # a line holds 1000
+                time.sleep(0.005)
+                while sum(clicks) >= 12 * (turns + 1) and not stop.is_set():  # so there are some to the end: a line holds 1000
+                    time.sleep(0.001)
         before = counts()
 
         import tool as local
@@ -626,28 +665,133 @@ class Loop(unittest.TestCase):
         state = self.host.view("ada")
         thread = threading.Thread(target=requests)
         thread.start()
+        start = time.monotonic()
         try:
             sizes = []
             for i in range(SWAPS):
                 mode = "live" if i % 2 else "restart"
                 turn("swap", version=built, mode=mode)
                 turn("undo")
+                turns += 1
                 if i % 10 == 9:
                     sizes.append(self.host.memory())
         finally:
+            took = time.monotonic() - start
             stop.set()
             thread.join()
             attached.ask("end")
         self.assertEqual(failed, [])
         self.assertEqual(self.host.view("ada"), state)
         self.assertEqual(counts(), [a + b for a, b in zip(before, clicks)])
-        self.assertGreater(sum(clicks), SWAPS)
-        self.assertLess(sum(clicks), 2900)  # so there were clicks to the end
-        print(f"\n{SWAPS} swaps and undos. KiB of the host and the program after each 10: {sizes}. "
+        print(f"\n{SWAPS} swaps and undos in {took:.0f} s. KiB of the host and the program after each 10: {sizes}. "
               f"{sum(clicks)} clicks, all counted; ms of a click, median and longest: "
               + ", ".join(f"{k} {sorted(v)[len(v) // 2] * 1000:.1f} and {max(v) * 1000:.0f}" for k, v in slow.items()))
+        self.assertGreater(sum(clicks), SWAPS)
         self.assertEqual({len(s) for s in sizes}, {2})
         self.assertLess(sum(sizes[-1]) - sum(sizes[0]), 20_000)
+
+    def session(self, name):
+        import tool as local
+        os.environ["TRACE_BACK_NAME"] = name
+        attached = local.Tool(self.host.folder)
+        attached.attach()
+        del os.environ["TRACE_BACK_NAME"]
+        self.addCleanup(lambda: attached.ask("end"))
+        return lambda command, **given: self.outcome(local, attached, command, given)
+
+    @staticmethod
+    def outcome(local, attached, command, given):
+        try:
+            return local.call(attached, command, given)
+        except build.Refused as why:
+            return {"error": str(why)}
+
+    def test_11_forget(self):
+        """Nothing private is left once the program has ended for good, and nothing that waits is forgotten."""
+        folder = self.base / "forget"
+        folder.mkdir()
+        run = lambda: subprocess.run([sys.executable, "-B", TOOLS / "host.py", "--folder", folder, "--forget"], capture_output=True, text=True)
+        self.assertIn("no host has run", run().stderr)
+        lock = open(folder / "lock", "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        self.assertIn("a host is running", run().stderr)
+        lock.close()
+        kept = journal.Journal(folder)
+        kept.rotate()
+        kept.write_dump(lambda: {"n": 0, "outside": {}}, [["ada", "Ada Lovelace"]])
+        n = kept.append(["input", "ada", "v", 1, "pay", "", ["pay 7"]])
+        kept.close()
+        (folder / "versions").mkdir()
+        (folder / "history.jsonl").write_text("Ada Lovelace")
+        self.assertIn("1 not begun, 0 in doubt", run().stderr)
+        ledger = journal.Outside(folder, None, None)
+        ledger.write("began", f"{n}.0", "ada", "pay 7")
+        self.assertIn("0 not begun, 1 in doubt", run().stderr)
+        self.assertTrue((folder / "dump-1").exists())
+        handle = journal.private_file(folder / "outside.lock", 0)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        self.assertIn("still going on", run().stderr)
+        os.close(handle)
+        ledger.write("done", f"{n}.0", "ada", "pay 7")
+        done = run()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual({p.name for p in folder.iterdir()}, {"lock", "versions"})
+
+    def test_12_two_developers(self):
+        """The check at each edit, and what the other is told. sets_test.py compares its rule with merge_check.py's."""
+        self.assertIsNone(sets.MISSING, "set RATTLE_MERGE_CHECK")
+        ann, ben = self.session("ann"), self.session("ben")
+        kinds = lambda answer: [n["kind"] for n in answer.get("notices", [])]
+        # Different functions of one file.
+        got = ann("edit", file=MAIN, old_text='"{}.{:02}"', new_text='"{},{:02}"')
+        self.assertTrue(got["is_free"], got)
+        got = ben("edit", file=MAIN, old_text='"Order")', new_text='"Your order")')
+        self.assertEqual((got["is_free"], got["others"], got["changed_here"]), (True, [], ["shop/src/main.rs: fn view"]))
+        self.assertLess(got["milliseconds"], 100)
+        self.assertNotIn("notices", ann("status"))
+        # The same function twice, and then no longer.
+        got = ben("edit", file=MAIN, old_text='"{}.{:02}"', new_text='"{} {:02}"')
+        self.assertFalse(got["is_free"])
+        self.assertIn("COLLISION with ann: shop/src/main.rs: fn money", got["others"][0])
+        told = ann("watch", wait=5)
+        self.assertEqual(kinds(told), ["collision"])
+        self.assertIn("ben", told["notices"][0]["text"])
+        self.assertTrue(ben("edit", file=MAIN, old_text='"{} {:02}"', new_text='"{}.{:02}"')["is_free"])
+        self.assertEqual(kinds(ann("status")), ["free"])
+        # A contract that the other's code uses, and a body that it calls.
+        ben("edit", file=MAIN, old_text="else { sum(order) }", new_text="else { prices::member_price(sum(order)) }")
+        got = ann("edit", file=LIBRARY, old_text="ensures { result ≤ price }", new_text="ensures { result ≤ price + 1 }")
+        self.assertEqual((got["is_free"], got["others"]), (True, ["ben's shop/src/main.rs: fn total uses prices/src/lib.rt: fn member_price, whose contract you changed"]))
+        self.assertIn("your shop/src/main.rs: fn total uses prices/src/lib.rt: fn member_price, whose contract ann changed", json.dumps(ben("status"), ensure_ascii=False))
+        ann("edit", file=LIBRARY, old_text="price / 10", new_text="price / 5")
+        self.assertRegex(ben("watch", wait=5)["notices"][0]["text"], r"^your .*fn total calls .*fn member_price, whose body ann changed at \d\d:")
+        # Half-finished code is nobody else's concern.
+        got = ben("edit", file=MAIN, old_text="fn customer(order: &Order) -> Element {", new_text="fn customer(order: &Order) -> Element { if {")
+        self.assertIn("doesn't parse yet", got["private"])
+        self.assertNotIn("notices", ann("status"))
+        ben("edit", file=MAIN, old_text="-> Element { if {", new_text="-> Element {")
+        # A claim, and several replacements at once, which are all made or none.
+        ann("claim", functions="shop::sum")
+        self.assertIn("ann means to change shop::sum", json.dumps(ben("status")))
+        got = ben("edit", file=MAIN, replacements=[["let mut sum = 0;", "let mut sum = 0u64;"], ["not there", ""]])
+        self.assertIn("occurs 0 times", got["error"])
+        self.assertNotIn("0u64", ben("diff")["diff"])
+        got = ben("edit", file=MAIN, replacements=[["let mut sum = 0;", "let mut sum = 0u64;"]])
+        self.assertIn("ann means to change shop::sum", got["others"])
+        self.assertIn("+    let mut sum = 0u64;", ben("diff")["diff"])
+        # Ann's version takes over. Ben's copy gets it under his edits, and gives it back at the undo.
+        ann("edit", file=LIBRARY, old_text="result ≤ price + 1", new_text="result ≤ price")
+        self.assertIn("version", ann("build"))
+        self.assertIn("id", ann("swap", wait=0))
+        self.assertNotIn("error", self.host.answer())
+        self.assertIn("follows", kinds(ben("watch", wait=5)))
+        diff = ben("diff")["diff"]
+        self.assertIn("0u64", diff)
+        self.assertNotIn("price / ", diff)
+        self.assertIn("price / 5", ben("source", file=LIBRARY)["rest"] + json.dumps(ben("source", function="prices::member_price")))
+        self.assertNotIn("error", self.host.page("/finish", {"action": "undo"}))
+        self.assertNotIn("price / ", ben("diff")["diff"])
+        self.assertIn("price / 5", ann("diff")["diff"])  # her edits are still hers
 
     def test_16_keep_and_restart(self):
         self.host.edits(LIBRARY, ("price / 10", "price / 5"))

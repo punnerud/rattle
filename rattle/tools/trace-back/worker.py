@@ -4,6 +4,7 @@ from collections import deque
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import subprocess
@@ -200,8 +201,67 @@ def private_words(value, out=None, inside=False):
     return out
 
 
+def written(value):
+    """JSON in the one form that the program reads and writes."""
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{quoted(k)}:{written(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(map(written, value)) + "]"
+    return quoted(value) if isinstance(value, str) else json.dumps(value)
+
+
+def altered(value, by, inside=False):
+    """A state with other private values, of the same kinds and lengths."""
+    if isinstance(value, dict):
+        return {k: altered(v, by, inside or (k == "private" and len(value) == 1)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [altered(v, by, inside) for v in value]
+    if not inside or value is None:
+        return value
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, int):
+        return value ^ (by << 50 if value >> 52 else by)
+    turn = lambda c, first, size: chr((ord(c) - ord(first) + by) % size + ord(first))
+    return "".join(turn(c, "0", 10) if "0" <= c <= "9" else turn(c, "a", 26) if "a" <= c.lower() <= "z" and c.islower()
+                   else turn(c, "A", 26) if "A" <= c <= "Z" else "xyz"[by] if c.isalpha() else c for c in value)
+
+
+def without(text, others):
+    """The text with what isn't the same in the others hidden, by whole words."""
+    if any(len(o) != len(text) for o in others):
+        return HIDDEN
+    out, at = "", 0
+    for piece in re.findall(r"\w+|\W+", text):
+        is_same = all(o[at:at + len(piece)] == piece for o in others)
+        out += piece if is_same else HIDDEN
+        at += len(piece)
+    return re.sub(r"(\[private\])(\W{0,2}\[private\])+", HIDDEN, out)
+
+
+def hidden_view(worker, key, state, view):
+    """The view with all that comes from private values hidden: what changes in it if only they are changed.
+
+    So a price that happens to have the digits of a private value stays as it is.
+    """
+    try:
+        others = [json.loads(worker.ask_raw("view_of", key, written(altered(json.loads(state), by)), timeout=2)) for by in (1, 2)]
+    except Refused:  # the program takes no such state, so nothing is known, and nothing is shown
+        others = [{"id": None, "text": None, "children": []}]
+
+    def walk(element, same):
+        is_known = all(o["id"] == element["id"] and len(o["children"]) == len(element["children"]) for o in same)
+        return {**element, "text": without(element["text"], [o["text"] for o in same]) if is_known else HIDDEN if element["text"] else "",
+                "children": [walk(c, [o["children"][i] for o in same] if is_known else [{"id": None, "text": None, "children": []}])
+                             for i, c in enumerate(element["children"])]}
+    return walk(view, others)
+
+
 def mask(value, words):
-    """Hides private values, also where the program shows them again in another form or field."""
+    """Hides private values where only their letters are known, such as in a message or another field.
+
+    Digits alone are hidden only as a whole word of five or more, so that amounts stay right.
+    """
     if isinstance(value, dict):
         if len(value) == 1 and "private" in value:
             return HIDDEN
@@ -210,9 +270,16 @@ def mask(value, words):
         return [mask(v, words) for v in value]
     if isinstance(value, str):
         for word in sorted((str(w) for w in words), key=len, reverse=True):
-            at = value.lower().find(word)
-            while at >= 0 and len(value.lower()) == len(value):
-                value = value[:at] + HIDDEN + value[at + len(word):]
-                at = value.lower().find(word, at + len(HIDDEN))
+            if any(c.isalpha() for c in word):
+                pattern = re.escape(word) if len(word) > 3 else rf"(?<!\w){re.escape(word)}(?!\w)"
+            elif len(re.sub(r"\D", "", word)) > 4:
+                pattern = rf"(?<![\w.,]){re.escape(word)}(?![\w]|[.,]\d)"
+            else:
+                continue
+            value = re.sub(pattern, HIDDEN, value, flags=re.I)
         return value
     return HIDDEN if value in words and not isinstance(value, bool) else value
+
+
+def count_hidden(value):
+    return json.dumps(value).count(HIDDEN)

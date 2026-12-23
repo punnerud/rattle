@@ -4,6 +4,7 @@
 It runs the compiler's own steps with the baseline generator, from a folder with relative paths, so the same
 sources give the same code wherever they are. tools/rattle-mac/build.sh makes the standard library once.
 """
+import difflib
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parent.parent
@@ -60,6 +62,15 @@ def files(source):
     return sorted(p for p in Path(source).rglob("*") if p.is_file())
 
 
+def difference(old, new):
+    names = sorted({str(p.relative_to(f)) for f in (old, new) for p in files(f)})
+    out = []
+    for name in names:
+        a, b = ((f / name).read_text().splitlines() if (f / name).exists() else [] for f in (old, new))
+        out += difflib.unified_diff(a, b, "old/" + name, "new/" + name, lineterm="")
+    return "\n".join(out)
+
+
 def copy_project(manifest, to):
     """Copies each crate's folder to `to`/NAME. Its root stays in src/."""
     manifest, to, rows = Path(manifest).resolve(), Path(to), []
@@ -83,6 +94,7 @@ class Builder:
             raise Refused("no compiler", "set RATTLE_BIN to the native rattle")
         self.compiler = hashlib.sha256(self.rattle.read_bytes()).hexdigest()
         self.library = self.folder / "library" / self.compiler[:16]
+        self.seconds = {"compile": 0, "prove": 0}  # of the last build; nothing if it was built before
 
     def prepare(self):
         """The library's interfaces and objects, and the C half of the runtime."""
@@ -196,8 +208,12 @@ class Builder:
         with tempfile.TemporaryDirectory(dir=final.parent) as work:
             new = Path(work) / "new"
             shutil.copytree(source, new / "source")
+            began = time.monotonic()
             self.compile(new / "source", new)
-            facts = {"version": key, "compiler": self.compiler, "proved": self.prove(new / "source"),
+            compiled = time.monotonic()
+            proved = self.prove(new / "source")
+            self.seconds = {"compile": round(compiled - began, 1), "prove": round(time.monotonic() - compiled, 1)}
+            facts = {"version": key, "compiler": self.compiler, "proved": proved,
                      "program": hashlib.sha256((new / "program").read_bytes()).hexdigest()}
             (new / "version.json").write_text(json.dumps(facts))
             if not final.exists():
