@@ -7,7 +7,7 @@
 # CC is the command that links (default cc). RATTLE_LD_BYTES replaces the limit in tests.
 set -euo pipefail
 # The files' sizes are at least their data's, and this leaves 73 MB for what isn't counted.
-bytes=$(stat -L -f %z "$@" | awk '{ n += $1 } END { printf "%.0f", n }')
+bytes=$(/usr/bin/stat -L -f %z "$@" | awk '{ n += $1 } END { printf "%.0f", n }')
 [ "$bytes" -gt "${RATTLE_LD_BYTES:-1000000000}" ] || exit 0
 option=-Wl,-no_fixup_chains
 tmp=$(mktemp -d)
