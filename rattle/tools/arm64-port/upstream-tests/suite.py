@@ -530,6 +530,8 @@ class Runner:
         t = self.targets[label]
         if variant.startswith("darwin"):
             t = t | {"darwin": True} | ADAPTED[label]
+        elif variant == "interpret-darwin" and set(ADAPTED.get(label, ())) == {"expected_text"}:
+            t = t | ADAPTED[label]  # The program prints its target's own names and numbers, interpreted or not.
         reason = excluded(t, variant)
         if reason:
             return reason
