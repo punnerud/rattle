@@ -36,14 +36,35 @@ The commit has to have this folder. Without one, it is the head of the branch th
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
+| `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
 | `hardware` | The model against a Mac's processor. It checks no proof, and Linux can't do it | |
 | `verdict` | Fails unless every step has its result | all |
 
-At most 14 jobs run at once, and one of them on macOS. Only one run goes at a time.
+With `all`, at most 14 jobs run at once, and one of them on macOS. Only one run goes at a time.
 
 The jobs call `prove.py`'s own functions. So an edit to its crates, theorems or wrong variants comes along, and `plan`
 fails if `prove.py` gets a step that no job runs.
+
+`check.sh` also proves the library for both targets, with `targets.py --prove`. **No job here does that yet.** `plan` only sees that
+`targets.tsv` names every crate with a theorem that depends on the target.
+
+## The part `x86-all`
+
+`all` proves the crates in `X86`, and `check.sh` those that ARM64 changes. The compiler has many more. `x86-all` has the x86-64 theorem
+of each crate under `compiler/` that isn't in `X86`: 193 now. **It hasn't been run yet.** Start it with `-f parts=x86-all`. It ends
+with exit code 10 even if all is accepted, since it is no full check.
+
+- **The list comes from the build files**: every `theorem_test` outside folders of tests, and the crates below that are proved without one.
+- The summary names what is left: `macho`, which has no theorem, the library, whose theorems aren't checked here and of which `core`, `alloc`
+  and `std` have unproved modules, and the number of `theorem_test`s in folders of tests, now 96. Those are about test programs.
+- One that is refused doesn't stop the others in its job.
+- A step fails if a crate has an attribute, such as `unproved`, that it doesn't pass on.
+- The split into 12 is a guess from the sizes of the files. `flat` and `simplify` have a job each. Upstream reserves 16 GB for
+  `simplify` and 19 GB for `proof_terms`, and the machines have 16. So those may be ended.
+
+**`typing` comes after each theorem**, in all parts. It checks the types of the theorem's MIR and how its statics and thread locals
+start, and a library isn't proved without it. Upstream's `theorem_test` waits for it too. A run from before 469960107 didn't have it.
 
 ## Nothing is reused from before
 
@@ -123,13 +144,14 @@ outputs are a few GB. How much is free without it isn't known until the next run
 
 ## The library's proofs for macOS
 
-`mac-library.sh` is for another workflow, `arm64-darwin.yml`. On Linux it builds a compiler that writes ARM64 code for macOS, and
-proves the standard library with `--target aarch64-macos`, as a Mac would. The Mac job takes over the proofs as a cache for
-`rattle-prove`. It first checks the archive's sha256, and that its own compiler has the same sources and the same AnTT. If a
-crate of the library isn't in the cache, the job stops, so the Mac never proves the library again unnoticed.
+`mac-library.sh` builds a compiler on Linux that writes ARM64 code for macOS, and proves the standard library with
+`--target aarch64-macos`. That is a check of its own. It passed once, in
+[run 51431138686](https://github.com/punnerud/rattle-mpe/actions/runs/51431138686): 65 minutes with the build, and a peak of 8.4 GB.
+No workflow runs it now.
 
-The Mac still proves the test program itself, makes its verdict, and builds and runs it. **No run of this has finished yet.**
-The keys are tested with a stand-in for the compiler.
+**A Mac can't go on from those proofs.** The idea was that `arm64-darwin.yml` would take them over as a cache. In that run the Mac's
+compiler had the same sources, and every crate was found, but the next step ended with `another build of antt wrote it`. AnTT puts
+the linker's id of its own program in what it writes, and refuses another's. So `arm64-darwin.yml` proves the library on the Mac again.
 
 ## What is tested
 
