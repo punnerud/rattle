@@ -16,13 +16,14 @@ from Rattle.assembler.specs.Lemmas.Words use length-words
 from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked
 from Rattle.image_theory.specs.Lemmas.Spots use found, found_below
 from Rattle.machine.types use Reg
-from Rattle.o3_bytes.specs.Behaves use Behaves, From, HasConstant, LineBehaves, Makes, Syncs
+from Rattle.o3_bytes.specs.Behaves use Behaves, Executes, From, HasConstant, LineBehaves, Makes, Syncs, before, leaves, settles
 from Rattle.o3_bytes.specs.Lemmas.Linking use
     base, bytes, is_near as symbol_is_near, is_written, keeps_after, keeps_all, lies_filled, piece_is_inside,
     same_length
 from Rattle.o3_bytes.specs.Lemmas.Naming use address_of_acts, branch_to_acts, call_to_acts, jump_to_acts, lands_at
 from Rattle.o3_bytes.specs.Lemmas.Near use near_acts, near_fits, near_stays
-from Rattle.o3_bytes.specs.Lemmas.Single use from_branch, from_jump, from_words
+from Rattle.o3_bytes.specs.Lemmas.Single use from_branch, from_jump, from_leaving, from_words, quiet
+from Rattle.o3_bytes.specs.Lemmas.Syncing use executes
 from Rattle.o3_bytes.specs.Lines use
     Line, Referent, address_of, branch_to, byte_of, call_to, item, jump_to, place_in, pool, pool_byte, pool_header,
     referent_of, symbol
@@ -39,12 +40,12 @@ from Rattle.x64.types use Cond, Inst
 from Rattle.x64_asm.types use Item
 from RattleFunction.Processor use Access, Image
 from RattleLanguage.Options use ◌>>=◌
-from RattleLemmas.Processor use at as address_at, set_gpr
-from RattleLists.Cases use both_true
+from RattleLemmas.Processor use at as address_at, set_gpr, set_mem
+from RattleLists.Cases use both_true, by_test
 from native.Bool use leb
 from native.List use get_elem?, get_or, length, length-append
 from package.X86.State.Control use Flag
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, false≢true, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use none-ne-some, some
@@ -158,9 +159,10 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
       ∙ known (address - entry) f (both_true (leb entry address) (it.flags (address - entry) f) is_read).1
 
   flows : (sets : Bool) (own : Inst) (at end : ℕ)
+      → leaves own ≡ false
       → Flows (record { is_read = it.flags }) sets own at end
       → Flows host sets own (entry + at) (entry + end)
-  flows sets own at end known = record {
+  flows sets own at end stays known = record {
     passes = λ f is_read.
         subst
           (λ there. elim (origin sets own f) [
@@ -169,15 +171,27 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
               | Origin.lost ↦ false ≡ true
             ])
           (sym (same_flags at f)) (known.passes f (sym (same_flags end f) ∙ is_read));
-    leaves = leaves own known.leaves;
+    leaves = leaves_as own stays known.leaves;
     reads = are_read_at at (consults own) known.reads;
   }
     where
-      leaves : (own : Inst) → LeavesFlags (record { is_read = it.flags }) own at → LeavesFlags host own (entry + at)
-      leaves Inst.Ret known = leaves_all at known
-      leaves (Inst.JmpTo _) known = leaves_all at known
-      leaves (Inst.CallTo _) known = leaves_all at known
-      leaves _ _ = tt
+      leaves_as : (own : Inst)
+          → leaves own ≡ false
+          → LeavesFlags (record { is_read = it.flags }) own at
+          → LeavesFlags host own (entry + at)
+      leaves_as Inst.Ret never _ = absurd (false≢true (sym never))
+      leaves_as (Inst.JmpTo _) _ known = leaves_all at known
+      leaves_as (Inst.CallTo _) never _ = absurd (false≢true (sym never))
+      leaves_as _ _ _ = tt
+
+  needs_none : (sets : Bool) (own : Inst) (at end : ℕ) → leaves own ≡ true → Flows quiet sets own at end
+  needs_none _ Inst.Ret _ _ _ = record {
+    passes = λ _ never. absurd (false≢true never); leaves = λ _ _ never. absurd (false≢true never); reads = tt;
+  }
+  needs_none _ (Inst.CallTo _) _ _ _ = record {
+    passes = λ _ never. absurd (false≢true never); leaves = λ _ _ never. absurd (false≢true never); reads = tt;
+  }
+  needs_none _ _ _ _ never = absurd (false≢true never)
 
   has_words_at : (at : ℕ) (own : List ℕ)
       → AreWords own
@@ -197,18 +211,21 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
       → Written it.flags (base it) text it.piece.label at end (item (Item.Inst own))
       → at % 4 ≡ 0
       → end ≤ length code.bytes
-      → From host image (entry + at) (exec own (entry + end))
+      → Executes host image (entry + at) own (entry + end)
         × Syncs host image (entry + at) own (entry + end)
   runs i own at end (sets, code_of, same, known, lies, ends) aligned inside =
       let is_sound = words_are_sound sets own in
-      (from_words host image _ _ own (is_sound.does host image _ _ code_of same (record {
+      let site = λ (whose : Host) (none_lost : Flows whose sets own (entry + at) (entry + end)). is_sound.does whose image (entry + at) (entry + end) code_of same (record {
         has_words = has_words_at at code_of (is_sound.fits code_of same) lies (omega only (inside, ends));
         is_aligned = omega only (aligned, is_loaded.is_aligned);
         ends_at = omega only ends;
         is_low = omega only (text_is_low, inside);
-        flags = flows sets own at end known;
-      })),
-        λ access core _ _ makes _ _. absurd (shares_nothing own sets code_of core access same makes))
+        flags = none_lost;
+      }) in
+      (executes host image (entry + at) own (entry + end) (by_test (leaves own)
+          (λ leaving. rw leaving (from_leaving host image _ _ own leaving (site quiet (needs_none sets own _ _ leaving))))
+          (λ stays. rw stays (from_words host image _ _ own (site host (flows sets own at end stays (known stays)))))),
+        λ core _ _. settles λ access bytes _ makes _. absurd (shares_nothing own sets code_of (set_mem core bytes) access same makes))
 
   carries : (at to : ℕ) → Carries (record { is_read = it.flags }) at to → Carries host (entry + at) (entry + to)
   carries at to known f is_read = same_flags at f ∙ known f (sym (same_flags to f) ∙ is_read)
@@ -371,7 +388,7 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
           → LineBehaves host image (line_address it entry) (label_address it entry)
               (place_in linked (pool_address it entry)) (line_address it entry i) (line_address it entry (suc i)) line
       by_line (item (Item.Inst own)) is_there =
-          subst₂ (λ a b. From host image a (exec own b) × Syncs host image a own b) here next
+          subst₂ (λ a b. Executes host image a own b × Syncs host image a own b) here next
             (runs i own _ _ (stays_written i (Item.Inst own) is_there) aligned (line_is_inside (suc i)))
       by_line (item (Item.Here own)) is_there =
           let (is_here, ends) = stays_written i (Item.Here own) is_there in (omega only is_here, omega only ends)
@@ -411,8 +428,7 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
             (waiting_words own target is_there refl ends lies
               (and_word omega (and_word omega (and_word omega (and_word omega (and_word omega
                 (and_word (omega only) no_words)))))))
-            (omega only (ends, it.starts)) next_is_low (leads own target is_there refl)
-            (rw (← here) (leaves_all (offset i) known (linked.address target))))
+            (omega only (ends, it.starts)) next_is_low (leads own target is_there refl))
       by_line (jump_to (symbol target)) is_there =
           let own = jump_to (symbol target) in
           let (known, lies, ends) = is_written it i own is_there in
@@ -421,18 +437,16 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
             (waiting_words own target is_there refl ends lies
               (and_word omega (and_word omega (and_word omega (and_word omega
                 (and_word (omega only) no_words))))))
-            (rw is_next at leads own target is_there refl)
-            (rw (← here) (leaves_all (offset i) known (linked.address target))))
+            (rw is_next at leads own target is_there refl))
       by_line (branch_to c (symbol target)) is_there =
           let own = branch_to c (symbol target) in
-          let ((reads, known, goes_on), lies, ends) = is_written it i own is_there in
+          let (reads, lies, ends) = is_written it i own is_there in
           (false, branch_to_acts host image _ starts_aligned (omega only (next_is_low, ends, it.starts)) c _ _ _
             (waiting_words own target is_there refl ends lies
               (and_word (omega only (opposite-lt c)) (and_word omega (and_word omega (and_word omega (and_word omega
                 (and_word (omega only) no_words)))))))
             (omega only (ends, it.starts)) next_is_low (leads own target is_there refl)
-            (rw (← here) (are_read_at _ (tested c) reads))
-            (rw (← here) (leaves_all (offset i) known (linked.address target)), rw (← here, ← next) (carries _ _ goes_on)))
+            (rw (← here) (are_read_at _ (tested c) reads)))
       by_line (address_of register (symbol target)) is_there =
           let own = address_of register (symbol target) in
           let ((small, goes_on), lies, ends) = is_written it i own is_there in

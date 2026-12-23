@@ -82,8 +82,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   words, 5 or 6. The last holds how far the symbol is from the line's end, and the code loads it, so it relies on code
   that may be read. The linker fills it in. `Relocated` asks for a relocation there and nowhere else, and
   `lemmas/Linking.antt` of `o3_bytes` proves that linking changes only these words, each to the right distance. It
-  reaches 2 GB, with no stub. Before a call, jump or branch to a symbol, each flag that is read anywhere in the function
-  has to be right, as at `ret`.
+  reaches 2 GB, with no stub.
 - The address of a label or of the function's constants in a register, as one `ADR`. It reaches 1 MB. Further is refused.
   An entry of a jump table is how far its label is from the table, in 4 bytes, as on x86-64. The jump itself is a load, an
   addition and a jump through a register, which are above. The constants follow the code.
@@ -100,18 +99,21 @@ addition. PF is lost.
 
 Only flags that later code reads have to be right. Whoever writes a function claims which those are, from each offset on, and
 each line has to show that the claim follows from the next line's (`Flows`). A line that can't has no place in `Relocated`,
-so its function is refused. That happens when PF is read after integer arithmetic. `ret` and a jump to a register may go to
-any address, as `Behaves` has it, so a flag that is read anywhere has to be right at each of them too.
+so its function is refused. That happens when PF is read after integer arithmetic.
+
+**No flag is known in another function.** The statement about lines (`Behaves`) has a return, a call, and a line that names a
+symbol leave every flag undefined on ARM64: see `outside` in `Processor.antt`. By our convention, as by AAPCS64, no flag has a
+meaning at a call or a return, and after a call O3's own semantics gives the caller arbitrary flags (`clobber`). So neither
+side can rely on one. This is what the statement promises, and it assumes nothing about the processor, which still has some
+value in each flag. On x86-64 `outside` leaves the core as it is. The theory of emission is proved with it for both. So
+these lines need no flag. A jump to an address in a register does, since it may be to a row of a table, whose code may read
+one: before it, a flag that is read anywhere in the function has to be right.
 
 The processor may read a byte only where it has the right to read. So a byte that may only be written is no byte of
 `exec`'s here. Otherwise no load, nor `ret`, could be proved.
 
 ## Not covered
 
-- **Where returns land.** Each function is proved with its own claims about flags. Nothing yet says that a return, or a jump
-  or call through a register, lands in another function at a place where that one reads no flags. A proof about
-  functions together needs that, as a proved check of the code's own return places, not as an assumption. With it, flags
-  that are read elsewhere in a function would no longer have to be right at its `ret`.
 - **Memory order.** The model doesn't say in which order other threads see accesses. An access that other threads see is an
   instruction of its own, `Inst.Sync`, and has no words here, so a function with one is refused.
 - The loop that writes a function's instructions, and finds its labels. `Relocated` says what it has to give.
@@ -123,7 +125,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 137 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 142 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the

@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What threads synchronize by.
+
+from Arm64.Decode use Instr, branch_if, decode, hint
+from Arm64.Execute use access_of, execute, holds, is_predictable, wrap
+from Arm64.State use Registers, with_pc
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_nop
+from Rattle.arm64_performs.specs.Forms.Syncing use pause_words
+from Rattle.arm64_performs.specs.Lemmas.Alone use one_word_is_sound
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, wanted
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, goes_one_way, may_run, then
+from Rattle.assembler.specs.Follows use Allows, Quietly, settles, waits
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.types use Inst
+from RattleFunction.Processor use Cpu, Image, plain
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+pub pauses_are_sound : (sets : Bool) → Sound sets Inst.Pause pause_words
+unfolding exec
+pauses_are_sound sets =
+    one_word_is_sound sets Inst.Pause 0 0 0xD503203F hint (λ core. core)
+      (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+      (λ _. (is_nop.1, omega))
+      (λ _ _. refl) (λ _. refl)
+      λ _ _ _ _ stands. record { gpr = stands.gpr; vec = stands.vec; same_bytes = stands.same_bytes }
+
+-- ## After a compare-exchange
+
+-- The word goes on to the next and changes nothing else.
+abbrev pub IsIdle : Instr → Type 0
+IsIdle j =
+    (is_predictable j ≡ true)
+    × ((now : Registers) → access_of j now ≡ none)
+    × ((now : Registers) (bytes : ℕ → ℕ)
+      → cpu_of (execute j (record { registers = now; bytes = bytes }))
+        ≡ record { registers = with_pc (wrap (now.pc + 4)) now; bytes = bytes })
+
+is_branch : decode 0x54000040 ≡ some (branch_if 0 2)
+unfolding decode
+is_branch = refl
+
+mod _ {image : Image} {Then : Registers → Type 0} where
+  goes_quietly : {now : Registers} (next : ℕ) {j : Instr} {word : ℕ}
+      → HasWord image now.pc word
+      → now.pc % 4 ≡ 0
+      → decode word ≡ some j
+      → (is_predictable j ≡ true) × (access_of j now ≡ none)
+      → ((bytes : ℕ → ℕ)
+          → cpu_of (execute j (record { registers = now; bytes = bytes }))
+            ≡ record { registers = with_pc next now; bytes = bytes })
+      → Quietly arm64_chip image Then (with_pc next now)
+      → Quietly arm64_chip image Then now
+  goes_quietly {now} next has_word is_aligned means plainly does rest =
+      waits
+        (λ readable writable bytes.
+          may_run {rights = plain readable writable} {now = record { registers = now; bytes = bytes }} has_word
+            is_aligned means plainly.0
+            (subst⁻¹ (λ it. Allows (plain readable writable) (wanted it)) plainly.1 tt))
+        (λ readable writable bytes after went.
+          ap (λ (cpu : Cpu Registers). cpu.bytes) (there readable writable bytes after went))
+        λ readable writable bytes after went.
+          subst⁻¹ (λ (cpu : Cpu Registers). Quietly arm64_chip image Then cpu.registers)
+            (there readable writable bytes after went) rest
+    where
+      there : (readable writable : ℕ → Bool) (bytes : ℕ → ℕ) (after : Cpu Registers)
+          → arm64_chip.Step image (plain readable writable) (record { registers = now; bytes = bytes }) after
+          → after ≡ record { registers = with_pc next now; bytes = bytes }
+      there readable writable bytes after went =
+          goes_one_way {rights = plain readable writable} {now = record { registers = now; bytes = bytes }}
+            has_word is_aligned means plainly.0 after went
+          ∙ does bytes
+
+  -- `B.EQ` over a barrier: one step if the exchange was made, and two if not.
+  pub bars_failures : (now : Registers) (j : Instr) {barrier : ℕ}
+      → HasWords image now.pc [ 0x54000040, barrier ]
+      → (now.pc % 4 ≡ 0) × (now.pc + 8 < 2 ^ 47)
+      → decode barrier ≡ some j
+      → IsIdle j
+      → Then (with_pc (now.pc + 8) now)
+      → Quietly arm64_chip image Then now
+  bars_failures now j (then first (then second _)) sizes means idle done = by_path now.z refl
+    where
+      by_path : (equal : Bool) → now.z ≡ equal → Quietly arm64_chip image Then now
+      by_path true equal =
+          goes_quietly (now.pc + 8) first sizes.0 is_branch (refl, refl)
+            (λ bytes. ap (λ pc. record { registers = with_pc pc now; bytes = bytes }) (grind_qf only (equal, sizes)))
+            (settles done)
+      by_path false differs =
+          let next = with_pc (now.pc + 4) now in
+          goes_quietly (now.pc + 4) first sizes.0 is_branch (refl, refl)
+            (λ bytes. ap (λ pc. record { registers = with_pc pc now; bytes = bytes }) (grind_qf only (differs, sizes)))
+            (goes_quietly {now = next} (now.pc + 8) second (omega only sizes) means (idle.0, idle.1 next)
+              (λ bytes. idle.2 next bytes
+                ∙ ap (λ pc. record { registers = with_pc pc now; bytes = bytes }) (omega only sizes))
+              (settles done))
+
+-- There are such words.
+pub is_idle : IsIdle hint
+is_idle = (refl, λ _. refl, λ _ _. refl)
