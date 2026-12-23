@@ -3,7 +3,7 @@
 -- How the words before an access reach its place in memory.
 
 from Arm64.Decode use Instr, add, decode, decode_more, movk, movz, richer, sub, sum, unscaled
-from Arm64.Execute use access_address, signed, wrap
+from Arm64.Execute use access_address, access_of, execute, is_predictable, signed, wrap
 use Arm64.Richer as Richer
 from Arm64.State use Registers, base, reg
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
@@ -12,11 +12,12 @@ from Rattle.arm64_performs.specs.Forms.Memory use
     Way, base_way, far_words, index_way, index_word, is_table, scale_bits, sum_word, table_way, way_to
 from Rattle.arm64_performs.specs.Lemmas.Sites use are_ours, goes
 from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, aside, put
-from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
 from Rattle.arm64_theory.specs.Lemmas.Decoding use is_add, is_movk, is_movz
-from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, ends, no_words, on, then
+from Rattle.arm64_theory.specs.Lemmas.Steps use
+    AreWords, Goes, HasWords, and_word, ends, goes_one_way, may_run, no_words, on, then
 from Rattle.assembler.specs.Encoding use part_word, three_registers
-from Rattle.assembler.specs.Follows use Runs
+from Rattle.assembler.specs.Follows use Allows, Quietly, Runs, waits
 from Rattle.machine.specs.Sizes use factor
 from Rattle.machine.types use Scale
 from Rattle.x64.specs.State use Core, address
@@ -33,7 +34,7 @@ from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 mod _ where
   unfolding decode
@@ -129,8 +130,77 @@ pub record Between (core : Core) (start now : Cpu Registers) (pc : ℕ) : Type 0
       × (now.registers.c ≡ start.registers.c) × (now.registers.v ≡ start.registers.v)
       × (now.registers.x 17 ≡ start.registers.x 17)
 
-mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
-    {start : Cpu Registers} (well : IsWellFormed core) where
+-- ## Two ways to go on
+
+-- What a word that touches no memory leads from and to: ordinary code, which has rights and some bytes, or a few steps
+-- that don't depend on the bytes, before an atomic access.
+record Path (image : Image) : Type 1 where
+  Here : Cpu Registers → Type 0
+  There : Cpu Registers → Type 0
+  step : {now : Cpu Registers} {pc word : ℕ} (i : Instr)
+      → HasWord image pc word
+      → decode word ≡ some i
+      → is_predictable i ≡ true
+      → access_of i now.registers ≡ none
+      → ((bytes : ℕ → ℕ)
+          → cpu_of (execute i (record { registers = now.registers; bytes = bytes }))
+            ≡ record { registers = (cpu_of (execute i (machine_of now))).registers; bytes = bytes })
+      → now.registers.pc ≡ pc
+      → pc % 4 ≡ 0
+      → There (cpu_of (execute i (machine_of now)))
+      → Here now
+  on : {now : Cpu Registers} → Here now → There now
+
+plainly : (image : Image) (readable writable : ℕ → Bool) (Then : Cpu Registers → Type 0) → Path image
+plainly image readable writable Then = record {
+  Here = Goes image (plain readable writable) Then;
+  There = Runs arm64_chip image (plain readable writable) Then;
+  step = λ i has means can_predict touches_none _ is_there is_aligned rest.
+      goes i has means can_predict touches_none is_there is_aligned rest;
+  on = λ goes_on. on goes_on;
+}
+
+quietly : (image : Image) (Then : Registers → Type 0) → Path image
+quietly image Then = record {
+  Here = λ now. Quietly arm64_chip image Then now.registers;
+  There = λ now. Quietly arm64_chip image Then now.registers;
+  step = λ {now} i has means can_predict touches_none ignores is_there is_aligned rest.
+      waits_once image Then now.registers _ i (subst⁻¹ (λ at. HasWord image at _) is_there has)
+        (ap (◌% 4) is_there ∙ is_aligned) means can_predict touches_none ignores rest;
+  on = λ goes_on. goes_on;
+}
+  where
+    waits_once : (image : Image) (Then : Registers → Type 0) (now next : Registers) (i : Instr) {word : ℕ}
+        → HasWord image now.pc word
+        → now.pc % 4 ≡ 0
+        → decode word ≡ some i
+        → is_predictable i ≡ true
+        → access_of i now ≡ none
+        → ((bytes : ℕ → ℕ)
+            → cpu_of (execute i (record { registers = now; bytes = bytes }))
+              ≡ record { registers = next; bytes = bytes })
+        → Quietly arm64_chip image Then next
+        → Quietly arm64_chip image Then now
+    waits_once image Then now next i has is_aligned means can_predict touches_none does rest =
+        waits
+          (λ readable writable bytes.
+            may_run {rights = plain readable writable} {now = record { registers = now; bytes = bytes }} has is_aligned
+              means can_predict (subst⁻¹ (λ it. Allows (plain readable writable) (wanted it)) touches_none tt))
+          (λ readable writable bytes after went.
+            ap (λ (cpu : Cpu Registers). cpu.bytes) (there readable writable bytes after went))
+          λ readable writable bytes after went.
+            subst⁻¹ (λ (cpu : Cpu Registers). Quietly arm64_chip image Then cpu.registers)
+              (there readable writable bytes after went) rest
+      where
+        there : (readable writable : ℕ → Bool) (bytes : ℕ → ℕ) (after : Cpu Registers)
+            → arm64_chip.Step image (plain readable writable) (record { registers = now; bytes = bytes }) after
+            → after ≡ record { registers = next; bytes = bytes }
+        there readable writable bytes after went =
+            goes_one_way {rights = plain readable writable} {now = record { registers = now; bytes = bytes }} has
+              is_aligned means can_predict after went
+            ∙ does bytes
+
+mod _ {image : Image} (path : Path image) {core : Core} {start : Cpu Registers} (well : IsWellFormed core) where
   reads_named : (now : Cpu Registers) {pc : ℕ} (n : ℕ) → Names n
       → Between core start now pc
       → (reg now.registers n ≡ register_of core n) × (register_of core n < 2 ^ 64)
@@ -144,19 +214,19 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       (later : Cpu Registers)
       → Between core start later pc
       → later.registers.x 16 % 2 ^ 64 ≡ value
-      → Runs arm64_chip image (plain readable writable) Then later
+      → path.There later
 
   abbrev Room : (pc : ℕ) → Type 0
   Room pc = (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
 
-  pub sets_low : (by pc : ℕ) (now : Cpu Registers)
+  gets_low : (by pc : ℕ) (now : Cpu Registers)
       → Between core start now pc
       → Room pc
       → HasWord image pc (part_word 0xD2800000 16 by 0)
       → Next now (pc + 4) (by % 2 ^ 16)
-      → Goes image (plain readable writable) Then now
-  sets_low by pc now it room word rest =
-      goes (movz 16 (by % 2 ^ 16) 0) word (is_movz 16 by omega) refl refl it.is_at room.0
+      → path.Here now
+  gets_low by pc now it room word rest =
+      path.step (movz 16 (by % 2 ^ 16) 0) word (is_movz 16 by omega) refl refl (λ _. refl) it.is_at room.0
         (rest _ (record {
           is_at = omega only (it.is_at, room);
           stands_for = aside 16 _ omega it.stands_for;
@@ -164,30 +234,30 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
         }) omega)
 
   -- The high half alone.
-  sets_part : (by pc : ℕ) (now : Cpu Registers)
+  gets_part : (by pc : ℕ) (now : Cpu Registers)
       → Between core start now pc
       → Room pc
       → HasWord image pc (part_word 0xD2800000 16 by 1)
       → Next now (pc + 4) (by / 2 ^ 16 % 2 ^ 16 * 2 ^ 16)
-      → Goes image (plain readable writable) Then now
-  sets_part by pc now it room word rest =
-      goes (movz 16 (by / 2 ^ 16 % 2 ^ 16) 1) word (is_high_movz by) refl refl it.is_at room.0
+      → path.Here now
+  gets_part by pc now it room word rest =
+      path.step (movz 16 (by / 2 ^ 16 % 2 ^ 16) 1) word (is_high_movz by) refl refl (λ _. refl) it.is_at room.0
         (rest _ (record {
           is_at = omega only (it.is_at, room);
           stands_for = aside 16 _ omega it.stands_for;
           flags = it.flags;
         }) omega)
 
-  pub sets_high : (by pc : ℕ) (now : Cpu Registers)
+  gets_high : (by pc : ℕ) (now : Cpu Registers)
       → by < 2 ^ 32
       → Between core start now pc
       → now.registers.x 16 % 2 ^ 64 ≡ by % 2 ^ 16
       → Room pc
       → HasWord image pc (part_word 0xF2800000 16 by 1)
       → Next now (pc + 4) by
-      → Goes image (plain readable writable) Then now
-  sets_high by pc now fits it has room word rest =
-      goes (movk 16 (by / 2 ^ 16 % 2 ^ 16) 1) word (is_movk 16 by 1 omega omega) refl refl it.is_at room.0
+      → path.Here now
+  gets_high by pc now fits it has room word rest =
+      path.step (movk 16 (by / 2 ^ 16 % 2 ^ 16) 1) word (is_movk 16 by 1 omega omega) refl refl (λ _. refl) it.is_at room.0
         (rest _ (record {
           is_at = omega only (it.is_at, room);
           stands_for = aside 16 _ omega it.stands_for;
@@ -202,10 +272,10 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       → Room pc
       → HasWord image pc (sum_word subtracts n)
       → Next now (pc + 4) (moved subtracts (register_of core n) by)
-      → Goes image (plain readable writable) Then now
+      → path.Here now
   sums false n by pc now named fits it has room word rest =
       let (reads, small) = reads_named now n named it in
-      goes (sum add 16 n 16) word (is_add 16 n 16 (omega only named)) refl refl it.is_at room.0
+      path.step (sum add 16 n 16) word (is_add 16 n 16 (omega only named)) refl refl (λ _. refl) it.is_at room.0
         (rest _ (record {
           is_at = omega only (it.is_at, room);
           stands_for = aside 16 _ omega it.stands_for;
@@ -213,7 +283,7 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
         }) (rw reads (omega only (has, small, fits))))
   sums true n by pc now named fits it has room word rest =
       let (reads, small) = reads_named now n named it in
-      goes (sum sub 16 n 16) word (is_sub n (omega only named)) refl refl it.is_at room.0
+      path.step (sum sub 16 n 16) word (is_sub n (omega only named)) refl refl (λ _. refl) it.is_at room.0
         (rest _ (record {
           is_at = omega only (it.is_at, room);
           stands_for = aside 16 _ omega it.stands_for;
@@ -228,7 +298,7 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       → Room pc
       → HasWord image pc (index_word n m (scale_bits scale))
       → Next now (pc + 4) ((value + core.gpr m * factor scale) % 2 ^ 64)
-      → Goes image (plain readable writable) Then now
+      → path.Here now
   indexes n m scale pc value now small it (has, fits) room word rest = by_scale scale word rest
     where
       unshifted : decode (index_word n m 0) ≡ decode (three_registers 0x8B000000 16 n m)
@@ -242,10 +312,10 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       shifted : (scale : Scale) → 0 < scale_bits scale
           → HasWord image pc (index_word n m (scale_bits scale))
           → Next now (pc + 4) ((value + core.gpr m * factor scale) % 2 ^ 64)
-          → Goes image (plain readable writable) Then now
+          → path.Here now
       shifted scale some_bits word rest =
-          goes (richer (Richer.sum true false false Richer.lsl (scale_bits scale) 16 n m)) word
-            (is_index_sum n m (small.0, omega only small) scale some_bits) refl refl it.is_at room.0
+          path.step (richer (Richer.sum true false false Richer.lsl (scale_bits scale) 16 n m)) word
+            (is_index_sum n m (small.0, omega only small) scale some_bits) refl refl (λ _. refl) it.is_at room.0
             (rest _ (record {
               is_at = omega only (it.is_at, room);
               stands_for = aside 16 _ omega it.stands_for;
@@ -263,9 +333,9 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       by_scale : (scale : Scale)
           → HasWord image pc (index_word n m (scale_bits scale))
           → Next now (pc + 4) ((value + core.gpr m * factor scale) % 2 ^ 64)
-          → Goes image (plain readable writable) Then now
+          → path.Here now
       by_scale Scale.X1 word rest =
-          goes (sum add 16 n m) word (unshifted ∙ is_add 16 n m (omega only small)) refl refl it.is_at room.0
+          path.step (sum add 16 n m) word (unshifted ∙ is_add 16 n m (omega only small)) refl refl (λ _. refl) it.is_at room.0
             (rest _ (record {
               is_at = omega only (it.is_at, room);
               stands_for = aside 16 _ omega it.stands_for;
@@ -280,16 +350,16 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
 near : (by : ℕ) → by < 256 → (signed 9 by ≡ by) × (signed 9 (511 - by) ≡ 2 ^ 64 - 1 - by)
 near by small = (grind_qf only small, grind_qf only small)
 
-mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
-    {start : Cpu Registers} (well : IsWellFormed core) (last : List ℕ) where
+mod _ {image : Image} (path : Path image) {core : Core} {start : Cpu Registers} (well : IsWellFormed core)
+    (last : List ℕ) where
   -- What is left, once the address is there.
-  abbrev pub Access : Way → (pc target : ℕ) → Type 0
+  abbrev Access : Way → (pc target : ℕ) → Type 0
   Access way pc target =
       (later : Cpu Registers)
       → Between core start later pc
       → access_address unscaled way.from way.offset later.registers ≡ target
       → HasWords image pc last
-      → Goes image (plain readable writable) Then later
+      → path.Here later
 
   abbrev Start : Way → (pc : ℕ) → Cpu Registers → (target : ℕ) → Type 0
   Start way pc now target =
@@ -297,7 +367,7 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       → (pc % 4 ≡ 0) × (pc + 4 * length way.before < 2 ^ 47)
       → HasWords image pc (way.before ++ last)
       → Access way (pc + 4 * length way.before) target
-      → Goes image (plain readable writable) Then now
+      → path.Here now
 
   -- An offset that fits, from a register that has a value.
   at_near : (from offset value more : ℕ) (now : Cpu Registers)
@@ -315,11 +385,11 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       → Start (record { before = far_words subtracts n by; from = 16; offset = 0 }) pc now (moved subtracts (core.gpr n) by)
   far subtracts n by pc now is_ours fits it sizes (then first (then second (then third others))) rest =
       let is_no_zero : eqb n 31 ≡ false = grind_qf only is_ours in
-      sets_low well by pc now it (omega only sizes) first λ one is_one has_one. on (
-        sets_high well by (pc + 4) one fits is_one has_one (omega only sizes) second λ two is_two has_two. on (
-          sums well subtracts n by (pc + 4 + 4) two (inl is_ours) fits is_two has_two (omega only sizes) third
+      gets_low path well by pc now it (omega only sizes) first λ one is_one has_one. path.on (
+        gets_high path well by (pc + 4) one fits is_one has_one (omega only sizes) second λ two is_two has_two. path.on (
+          sums path well subtracts n by (pc + 4 + 4) two (inl is_ours) fits is_two has_two (omega only sizes) third
             λ three is_three has_three.
-              on (rest three (record { is_at = omega only is_three.is_at; stands_for = is_three.stands_for; flags = is_three.flags })
+              path.on (rest three (record { is_at = omega only is_three.is_at; stands_for = is_three.stands_for; flags = is_three.flags })
                 (at_near 16 0 _ 0 three omega has_three refl ∙ again subtracts ∙ rw is_no_zero refl)
                 (subst (λ at. HasWords image at last) omega others))))
     where
@@ -374,8 +444,8 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       → Start (record { before = [ index_word n m (scale_bits scale) ]; from = 16; offset = offset }) pc now
           ((register_of core n + core.gpr m * factor scale + more) % 2 ^ 64)
   index_near n m scale offset more pc now named is_ours is_offset it sizes (then first others) rest =
-      indexes well n m scale pc (register_of core n) now (omega only (named, is_ours)) it (reads_named {image = image} {readable = readable} {writable = writable} {Then = Then} well now n named it)
-        (omega only sizes) first λ one is_one has_one. on (
+      indexes path well n m scale pc (register_of core n) now (omega only (named, is_ours)) it (reads_named path well now n named it)
+        (omega only sizes) first λ one is_one has_one. path.on (
           rest one (record { is_at = omega only is_one.is_at; stands_for = is_one.stands_for; flags = is_one.flags })
             (at_near 16 offset _ more one omega has_one is_offset ∙ omega)
             (subst (λ at. HasWords image at last) omega others))
@@ -392,11 +462,11 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
           })
           pc now ((register_of core n + core.gpr m * factor scale + cond subtracts (2 ^ 64 - by) by) % 2 ^ 64)
   index_far subtracts n m by scale pc now named is_ours fits it sizes (then first (then second (then third others))) rest =
-      sets_low well by pc now it (omega only sizes) first λ one is_one has_one. on (
-        sums well subtracts n by (pc + 4) one named (omega only fits) is_one (has_one ∙ omega only fits) (omega only sizes)
-          second λ two is_two has_two. on (
-            indexes well 16 m scale (pc + 4 + 4) (moved subtracts (register_of core n) by) two (omega only is_ours) is_two
-              (has_two, omega) (omega only sizes) third λ three is_three has_three. on (
+      gets_low path well by pc now it (omega only sizes) first λ one is_one has_one. path.on (
+        sums path well subtracts n by (pc + 4) one named (omega only fits) is_one (has_one ∙ omega only fits) (omega only sizes)
+          second λ two is_two has_two. path.on (
+            indexes path well 16 m scale (pc + 4 + 4) (moved subtracts (register_of core n) by) two (omega only is_ours) is_two
+              (has_two, omega) (omega only sizes) third λ three is_three has_three. path.on (
                 rest three (record { is_at = omega only is_three.is_at; stands_for = is_three.stands_for; flags = is_three.flags })
                   (at_near 16 0 _ 0 three omega has_three refl ∙ omega)
                   (subst (λ at. HasWords image at last) omega others))))
@@ -408,11 +478,11 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       → (by < 2 ^ 32) × (by % 2 ^ 16 < 256)
       → Start (table_way n m scale by) pc now ((register_of core n + core.gpr m * factor scale + by) % 2 ^ 64)
   index_table n m by scale pc now named is_ours fits it sizes (then first (then second (then third others))) rest =
-      sets_part well by pc now it (omega only sizes) first λ one is_one has_one. on (
-        sums well false n (by / 2 ^ 16 % 2 ^ 16 * 2 ^ 16) (pc + 4) one named omega is_one has_one (omega only sizes)
-          second λ two is_two has_two. on (
-            indexes well 16 m scale (pc + 4 + 4) (moved false (register_of core n) (by / 2 ^ 16 % 2 ^ 16 * 2 ^ 16)) two
-              (omega only is_ours) is_two (has_two, omega) (omega only sizes) third λ three is_three has_three. on (
+      gets_part path well by pc now it (omega only sizes) first λ one is_one has_one. path.on (
+        sums path well false n (by / 2 ^ 16 % 2 ^ 16 * 2 ^ 16) (pc + 4) one named omega is_one has_one (omega only sizes)
+          second λ two is_two has_two. path.on (
+            indexes path well 16 m scale (pc + 4 + 4) (moved false (register_of core n) (by / 2 ^ 16 % 2 ^ 16 * 2 ^ 16)) two
+              (omega only is_ours) is_two (has_two, omega) (omega only sizes) third λ three is_three has_three. path.on (
                 rest three (record { is_at = omega only is_three.is_at; stands_for = is_three.stands_for; flags = is_three.flags })
                   (at_near 16 (by % 2 ^ 16) _ (by % 2 ^ 16) three omega has_three (near (by % 2 ^ 16) fits.1).0 ∙ omega only fits)
                   (subst (λ at. HasWords image at last) omega others))))
@@ -462,27 +532,89 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       λ never. absurd (none-ne-some way (sym (rw (is_far, never) refl) ∙ same))
 
   -- Every place that has a way.
-  pub reaches : (place : Mem) (way : Way) (pc : ℕ) (now : Cpu Registers)
+  gets_there : (place : Mem) (way : Way) (pc : ℕ) (now : Cpu Registers)
       → way_to place ≡ some way
       → Between core start now pc
       → (pc % 4 ≡ 0) × (pc + 4 * length way.before < 2 ^ 47)
       → HasWords image pc (way.before ++ last)
       → Access way (pc + 4 * length way.before) (address core.gpr place)
-      → Goes image (plain readable writable) Then now
-  reaches (Mem.Base base by) way pc now same =
+      → path.Here now
+  gets_there (Mem.Base base by) way pc now same =
       let (is_ours, is_way) = guarded (is_ours base.n) _ way same in
       base_reaches base.n by way pc now (lt_of_ltb base.n 16 is_ours) is_way
-  reaches (Mem.Indexed base index scale by) way pc now same =
+  gets_there (Mem.Indexed base index scale by) way pc now same =
       let (both, is_way) = guarded (is_ours base.n && is_ours index.n) _ way same in
       let (first, second) = are_ours base.n index.n both in
       let is_no_zero : eqb base.n 31 ≡ false = grind_qf only first in
       subst (λ value. Start way pc now (displace (value + core.gpr index.n * factor scale) by)) (rw is_no_zero refl)
         (index_reaches base.n index.n scale by way pc now (inl first) second is_way)
-  reaches (Mem.Scaled index scale by) way pc now same =
+  gets_there (Mem.Scaled index scale by) way pc now same =
       let (is_ours, is_way) = guarded (is_ours index.n) _ way same in
       let no_base : 0 + core.gpr index.n * factor scale ≡ core.gpr index.n * factor scale = omega in
       subst (λ value. Start way pc now (displace value by)) no_base
         (index_reaches 31 index.n scale by way pc now (inr refl) (lt_of_ltb index.n 16 is_ours) is_way)
+
+-- ## For ordinary code
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (well : IsWellFormed core) where
+  pub sets_low : (by pc : ℕ) (now : Cpu Registers)
+      → Between core start now pc
+      → (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+      → HasWord image pc (part_word 0xD2800000 16 by 0)
+      → ((later : Cpu Registers)
+          → Between core start later (pc + 4)
+          → later.registers.x 16 % 2 ^ 64 ≡ by % 2 ^ 16
+          → Runs arm64_chip image (plain readable writable) Then later)
+      → Goes image (plain readable writable) Then now
+  unfolding plainly
+  sets_low = gets_low (plainly image readable writable Then) well
+
+  pub sets_high : (by pc : ℕ) (now : Cpu Registers)
+      → by < 2 ^ 32
+      → Between core start now pc
+      → now.registers.x 16 % 2 ^ 64 ≡ by % 2 ^ 16
+      → (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+      → HasWord image pc (part_word 0xF2800000 16 by 1)
+      → ((later : Cpu Registers)
+          → Between core start later (pc + 4)
+          → later.registers.x 16 % 2 ^ 64 ≡ by
+          → Runs arm64_chip image (plain readable writable) Then later)
+      → Goes image (plain readable writable) Then now
+  unfolding plainly
+  sets_high = gets_high (plainly image readable writable Then) well
+
+  pub reaches : (last : List ℕ) (place : Mem) (way : Way) (pc : ℕ) (now : Cpu Registers)
+      → way_to place ≡ some way
+      → Between core start now pc
+      → (pc % 4 ≡ 0) × (pc + 4 * length way.before < 2 ^ 47)
+      → HasWords image pc (way.before ++ last)
+      → ((later : Cpu Registers)
+          → Between core start later (pc + 4 * length way.before)
+          → access_address unscaled way.from way.offset later.registers ≡ address core.gpr place
+          → HasWords image (pc + 4 * length way.before) last
+          → Goes image (plain readable writable) Then later)
+      → Goes image (plain readable writable) Then now
+  unfolding plainly
+  reaches = gets_there (plainly image readable writable Then) well
+
+-- ## Before an atomic access
+
+pub reaches_quietly : {image : Image} {Then : Registers → Type 0} {core : Core} {start : Cpu Registers}
+    → IsWellFormed core
+    → (last : List ℕ) (place : Mem) (way : Way) (pc : ℕ) (now : Cpu Registers)
+    → way_to place ≡ some way
+    → Between core start now pc
+    → (pc % 4 ≡ 0) × (pc + 4 * length way.before < 2 ^ 47)
+    → HasWords image pc (way.before ++ last)
+    → ((later : Cpu Registers)
+        → Between core start later (pc + 4 * length way.before)
+        → access_address unscaled way.from way.offset later.registers ≡ address core.gpr place
+        → HasWords image (pc + 4 * length way.before) last
+        → Quietly arm64_chip image Then later.registers)
+    → Quietly arm64_chip image Then now.registers
+unfolding quietly
+reaches_quietly {image} {Then} well = gets_there (quietly image Then) well
 
 -- ## What a way has
 
