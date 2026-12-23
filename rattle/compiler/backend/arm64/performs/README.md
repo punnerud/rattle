@@ -50,6 +50,10 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   bits, whose flags are then those of their own width.
 - `inc`, `dec`, `neg` and `not` of a register, and `inc` and `dec` of memory, on 64 and 32 bits. x86 keeps CF over `inc` and `dec` and these words don't, so
   a function that reads it after one is refused.
+- `add`, `sub`, `and`, `or` and `xor` that write memory, with a register or a constant on the right, and `shl` and `shr` of
+  memory by a constant. X17 holds the value between a load and a store. A constant that needs X16 takes the address's
+  place there, so the address is worked out again before the store. On 8 and 16 bits, and for the shifts, no later code may
+  read a flag: else they are refused.
 - `cmp` and `test` on 64 and 32 bits with memory on either side, or with memory and a constant, and the other operations of
   a register with memory. The operand is loaded into X17 first.
 - `shl` and `shr` of a register by a constant, on 64 and 32 bits: `EXTR` with zero on one side. Where flags are read the last
@@ -101,7 +105,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   An entry of a jump table is how far its label is from the table, in 4 bytes, as on x86-64. The jump itself is a load, an
   addition and a jump through a register, which are above. The constants follow the code.
 
-Everything else is refused: other arithmetic on 8 and 16 bits, `adc` and `sbb` with memory, other arithmetic that writes memory, `set` of memory,
+Everything else is refused: other arithmetic on 8 and 16 bits, `adc` and `sbb` with memory, `neg` and `not` of memory, `set` of memory,
 `movsx` to 32 bits, other shifts, `sar` and `sarx` among them, `rol` by one place where flags are kept, other multiplication, `div` by memory, `idiv`, floats, other
 operations on vectors, and atomic updates of 8 and 16 bits.
 
@@ -145,7 +149,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 209 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 216 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
