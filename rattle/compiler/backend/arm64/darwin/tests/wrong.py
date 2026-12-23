@@ -39,15 +39,15 @@ wrong = {
     "no room for libSystem": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 21", "asks_for_pages"),
     "one command too few": (W, "0, 2, 15, 776", "0, 2, 14, 776", "parses"),
     "a name one byte off": (W, "(1 + 512 * at) ∷", "(1 + 512 * (at + 1)) ∷", "finds_chain"),
-    "a pointer that skips one": (W, "2 ^ 63 + 2 ^ 52 + index", "2 ^ 63 + 2 ^ 53 + index", "finds_chain"),
+    "a pointer that skips one": (W, "2 ^ 63 + 2 ^ 52 + index", "2 ^ 63 + 2 ^ 53 + index", "one"),
     "a table that isn't read-only later": (W, " 0x10\n", " 0\n", "finds_segments"),
     "code that may be written": ("image/specs/Writing.antt specs/Writing.antt", "(plan.variables - plan.text) 5 0", "(plan.variables - plan.text) 7 0", "are_all_in_order"),
     "a stack size out of nowhere": ("specs/Writing.antt", "stack = 0;", "stack = 8;", "parses"),
-    "a body that starts at 0": (W, "HasAt file page body", "HasAt file 0 body", "file_byte"),
+    "a body that starts at 0": (W, "HasAt file page body", "HasAt file 0 body", "is_written"),
     "a pointer in the first page": (D, "let at = start + place_of it in", "let at = place_of it in", "unchanged"),
     "ones after the file's bytes": (D, "(file.byte (s.offset + index)) 0", "(file.byte (s.offset + index)) 1", "byte_of"),
-    "alignment past a page": (IM, "layout.sizes.align ≤ page", "layout.sizes.align ≤ page + page", "holds_body"),
-    "an entry point elsewhere": (IM, "plan.entry ≡ start\n", "plan.entry ≡ start + 4\n", "starts_at_start"),
+    "alignment past a page": (IM, "layout.sizes.align ≤ page", "layout.sizes.align ≤ 32768", "holds_body"),
+    "an entry point elsewhere": (IM, "plan.entry ≡ start\n", "plan.entry ≡ start_of sizes Text\n", "starts_at_start"),
     "start code that counts from a word too early": (LX, "0x100000B0", "0x10000090", "by_words"),  # inside `start_runs`
     "start code that stores the wrong register": (LX + " " + LT, "0xF8000211", "0xF8000210", "stores_start"),
     "start code with half the tables": (LX + " " + LT, "0xD2820011", "0xD2810011", "takes_size"),
@@ -138,10 +138,22 @@ def source(file): return os.path.realpath(f"{crate}/../../macho/{file}") if file
 
 def place(file): return f"{proof.src}/{prove.B}macho/{file}" if file.startswith("image/") else f"{proof.src}/{prove.A}darwin/{file}"
 
+stale = False  # Whether the last change to the writer left its proof missing, or wrong.
+
+def restore():
+    for step in ("interface", "codegen-interface"):
+        proof.step("macho_image", step, [*proof.interfaces("macho_image"), proof.source("macho_image")], f"macho_image.{step}")
+    code, said = proof.contracts("macho_image")
+    if code: sys.exit("the writer's own proof is refused:\n" + said[:6000])
+
 def image(texts):
     """The writer's own proof, if a file of its crate is changed: all of it for its source, or else up to its lemmas."""
+    global stale
     of = [f for f in texts if f.startswith("image/")]
-    if not of: return 0, ""
+    if not of:
+        if stale: restore(); stale = False
+        return 0, ""
+    stale = True
     if any(f.endswith(".rt") for f in of):
         for step in ("interface", "codegen-interface"):
             code, said = proof.step("macho_image", step, [*proof.interfaces("macho_image"), proof.source("macho_image")], f"macho_image.{step}")
@@ -204,7 +216,6 @@ if not names or "alarms" in names:
     for name in alarms: print(f"{'silent' if name in found else 'ALARM'}: {name}")
     for name in rings: print(f"{'BROKEN' if name in found else 'rings'}: {name}")
     if not good: print(said[:6000]); bad += 1
-for step in ("interface", "codegen-interface"): proof.step("macho_image", step, [*proof.interfaces("macho_image"), proof.source("macho_image")], f"macho_image.{step}")
-proof.contracts("macho_image"); proof.contracts("arm64_darwin")  # The last of them left none, or wrong ones.
+restore(); proof.contracts("arm64_darwin")  # The last of them left none, or wrong ones.
 print(f"{'FAILED' if bad else 'passed'}: {bad} surprises")
 sys.exit(bad > 0)
