@@ -197,6 +197,7 @@ class Outside:
     def __init__(self, folder, perform, journal):
         self.path, self.perform, self.journal = Path(folder) / "outside.jsonl", perform, journal
         self.lock, self.busy, self.queue = threading.Lock(), threading.Lock(), queue.Queue()
+        self.opening = threading.Lock()
         self.pending, self.doubts, self.done, self.known, self.handle = {}, {}, 0, {}, None
         if self.path.exists():
             with open(self.path, "rb+") as f:
@@ -217,17 +218,24 @@ class Outside:
                 self.pending[name] = [entry["unit"], entry["action"]]
                 self.queue.put(name)
 
-    def is_free(self, may_wait=False):
+    def is_free(self):
         """Whether nothing of an earlier host is still acting."""
-        if self.handle is None:
-            handle = private_file(self.path.with_suffix(".lock"), 0)
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | (0 if may_wait else fcntl.LOCK_NB))
-            except BlockingIOError:
-                os.close(handle)
-                return False
-            self.handle = handle
-        return True
+        with self.opening:  # two handles of our own would wait for each other
+            if self.handle is None:
+                handle = private_file(self.path.with_suffix(".lock"), 0)
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    os.close(handle)
+                    return False
+                self.handle = handle
+            return True
+
+    def shown(self):
+        """The doubts as the user sees them. Whoever looks before the attempt has ended can see too little."""
+        doubts = list(self.doubts.values())
+        has_ended = not doubts or self.is_free()
+        return [d | {"has_ended": has_ended} for d in doubts]
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
@@ -266,7 +274,8 @@ class Outside:
             name = self.queue.get()
             self.busy.acquire()
             unit, action = self.pending[name]
-            self.is_free(may_wait=True)
+            while not self.is_free():
+                time.sleep(0.05)
             try:
                 self.journal.sync()  # an action that happened must not be without the input that asked for it
                 self.write("began", name, unit, action)
@@ -283,14 +292,17 @@ class Outside:
             self.pending.pop(name, None)
             self.busy.release()
 
-    def settle(self, name, was_done):
-        """The user has looked. If it didn't happen it's done now, as a new attempt."""
+    def settle(self, name, was_done, had_ended):
+        """The user has looked. If it didn't happen it's done now, as a new attempt.
+
+        `had_ended` is what `shown` said when the user looked. Without it, an attempt that ends between the look and the
+        answer would be done twice."""
         with self.lock:
             doubt = self.doubts.get(name)
             if doubt is None:
                 raise Refused("that action isn't in doubt")
-            if not was_done and not self.is_free():
-                raise Refused("what the stopped host began is still going on. Wait until it has ended, and look again")
+            if not was_done and not (had_ended and self.is_free()):
+                raise Refused("what the stopped host began was still going on when you looked. Wait until the page says that it has ended, and look again")
             if was_done:
                 self.write("done", name, doubt["unit"], doubt["action"], by="the user says so")
                 self.done += 1

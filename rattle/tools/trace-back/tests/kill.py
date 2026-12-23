@@ -163,16 +163,17 @@ def check(host, clients, seen, shop):
     """What the clients were told is what is there."""
     status = host.tool("status")
     assert "error" not in status, status
-    doubts = {d["id"]: d for d in host.page("/page", {})["doubts"]}
-    for name in doubts:
+    for name in [d["id"] for d in host.page("/page", {})["doubts"]]:
         seen["payments in doubt"] += 1
-        for _ in range(100):
+        for _ in range(100):  # as a user: the page first, then a look at what happened, then the answer
+            had_ended = next(d["has_ended"] for d in host.page("/page", {})["doubts"] if d["id"] == name)
             was_done = any(l.startswith(f"end {name} ") for l in shop.read_text().splitlines())
-            got = host.page("/settle", {"id": name, "was_done": was_done})
+            time.sleep(0.05)  # what is still going on can end here
+            got = host.page("/settle", {"id": name, "was_done": was_done, "had_ended": had_ended})
             if "still going on" not in got.get("error", ""):
                 break
-            seen["asked while it was still going on"] += 1
-            time.sleep(0.05)
+            assert not had_ended, got
+            seen["answered while it was still going on"] += 1
         assert "error" not in got, got
     units = set()
     for client in clients:

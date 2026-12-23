@@ -642,7 +642,7 @@ class Host:
         return result
 
     def doubts(self):
-        return list(self.live.outside.doubts.values())
+        return self.live.outside.shown()
 
     def create(self, key, argument):
         """Without a key it gets a number, since keys aren't private and the argument may be."""
@@ -830,7 +830,7 @@ def page_server(host):
                 elif self.path == "/remove":
                     host.live.remove(q["unit"], q.get("argument", ""))
                 elif self.path == "/settle":
-                    host.live.outside.settle(q["id"], q["was_done"] is True)
+                    host.live.outside.settle(q["id"], q["was_done"] is True, q.get("had_ended") is True)
                 elif self.path == "/finish":
                     answer = host.finish(q["action"])
                 elif self.path == "/allow":

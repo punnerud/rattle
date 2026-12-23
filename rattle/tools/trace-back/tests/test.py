@@ -842,6 +842,32 @@ class Loop(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual({p.name for p in folder.iterdir()}, {"lock", "versions"})
 
+    def test_11_looked_too_early(self):
+        """A payment outlives its host, and ends between the user's look and the answer. It isn't done twice."""
+        folder = self.base / "early"
+        folder.mkdir()
+        done = []
+        old = journal.Outside(folder, None, None)
+        old.write("began", "1.0", "ada", "pay 7")
+        handle = journal.private_file(folder / "outside.lock", 0)
+        fcntl.flock(handle, fcntl.LOCK_EX)  # what the payment has
+        new = journal.Outside(folder, lambda name, *_: done.append(name), types.SimpleNamespace(sync=lambda: None))
+        new.add(2, "ben", ["pay 8"])  # this waits for the same lock
+        new.start()
+        looked = new.shown()
+        self.assertEqual([d["has_ended"] for d in looked], [False])
+        os.close(handle)  # now it has ended
+        with self.assertRaisesRegex(worker.Refused, "when you looked"):
+            new.settle("1.0", False, looked[0]["has_ended"])
+        until = time.monotonic() + 10
+        while (new.done < 1 or not new.shown()[0]["has_ended"]) and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertEqual(done, ["2.0"])
+        new.settle("1.0", False, new.shown()[0]["has_ended"])
+        while new.done < 2 and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertEqual((done, new.shown()), (["2.0", "1.0"], []))
+
     def test_12_two_developers(self):
         """The check at each edit, and what the other is told. sets_test.py compares its rule with merge_check.py's."""
         self.assertIsNone(sets.MISSING)
