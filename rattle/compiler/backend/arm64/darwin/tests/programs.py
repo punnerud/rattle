@@ -149,7 +149,7 @@ with tempfile.TemporaryDirectory() as at:
         status = STATUS[name]
         imports = {"table": ["_sigaction"], "saying": ["_sigaction", "_read", "_write"]}.get(name, [])
         (work / f"{name}.definitions").write_bytes(data); file = work / name
-        r = subprocess.run([driver, file, work / f"{name}.definitions", "__exit", *imports], capture_output=True, text=True)
+        r = subprocess.run([driver, file, work / f"{name}.definitions", "__exit", *imports], capture_output=True, text=True, timeout=20)
         if r.returncode: tell(False, f"{name}: {r.stderr}"); continue
         file.chmod(0o755)
         signed = subprocess.run(["codesign", "-v", "--strict", file], capture_output=True, text=True)

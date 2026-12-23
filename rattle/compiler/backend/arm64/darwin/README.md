@@ -291,6 +291,12 @@ A run of x86's full theorems on `main` is still to come.
 
 `tests/programs.py OUT` lets `write` make the files of the four programs from the objects that the theorems are about,
 which the prover computes in about a quarter of an hour. It runs the files and asks `codesign` about the signature.
+With names after OUT and FOLDER, it does so for these programs alone.
+
+`saying` has been run so, on macOS 26.7.2, by itself and once. `codesign` had nothing to say, and the program wrote the
+bytes 7, 14, 21 and ended with 42. Two copies, with one byte changed in the signature or in the code, were killed. The
+driver around `write` and the program ran with a limit of 20 seconds and none on memory, since macOS refuses
+`ulimit -v`. `main`, `sum` and `table` haven't been made again since the routines for `write` and `exit_group` came in.
 
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
 says, and runs them. Five of them have the start code of `Words.antt` before a `main` written by hand, which looks at what
