@@ -1,5 +1,16 @@
 # M7.4 · From Quick instructions to memory events
 
+**The rules of order here are replaced by [`compiler/backend/arm64/order`](../../../compiler/backend/arm64/order/README.md)**, and so is the
+way from a word to its event: `lemmas/Words.antt` there takes any word
+that the ARM64 model decodes, where `decode` below knows six. The
+checks of the ready guard and of LDXR are there too. What a thread
+stored before it started another is `is_there_at_start` there.
+
+What isn't replaced is everything about one built program: the check of
+its words, `rattle_copy`, the worker's frame and the layouts. Most of
+this folder is that. Keep running it on a new `quick.o`, since it reads
+what the compiler really wrote.
+
 Run `ANTT=/path/to/antt python3 -B check.py` for the model and 80
 negative checks. Append an unstripped arm64 `quick.o` from the
 [M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 69

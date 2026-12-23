@@ -1,0 +1,122 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Which events of `Graph` an instruction word makes. Its address and its size are those of the ARM64 model, so only
+-- the kinds are said here.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌
+from Arm64.Decode use Instr, casal, decode, decode_more, ldaddal, richer, swpal
+from Arm64.Execute use Machine, access_of, byte_count, load, reads, updates, writes
+use Arm64.Richer
+from Arm64.Richer use load_acquire, store_release
+from Arm64.State use base, reg
+from Rattle.arm64_order.specs.Graph use
+    Kind, acquire_load, fence, plain_load, plain_store, release_store, swap_load, swap_store
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+pub record Event : Type 0 where
+  pub kind : Kind
+  pub address : ℕ
+  pub size : ℕ
+
+abbrev pub loads_as : Instr → Kind
+loads_as (richer (load_acquire _ _ _)) = acquire_load
+loads_as _ = plain_load
+
+abbrev pub stores_as : Instr → Kind
+stores_as (richer (store_release _ _ _)) = release_store
+stores_as _ = plain_store
+
+-- LDADDAL and SWPAL acquire unless what they load goes to XZR. CASAL compares and loads with one register, and `Graph`
+-- has none where that is XZR.
+abbrev pub drops_result : Instr → Bool
+drops_result (swpal _ _ t _) = eqb t 31
+drops_result (ldaddal _ _ t _) = eqb t 31
+drops_result (casal _ own _ _) = eqb own 31
+drops_result _ = true
+
+-- A CASAL that finds another value than it expects stores nothing.
+abbrev pub stores_too : Instr → Machine → Bool
+stores_too (casal size own _ n) now =
+    eqb (load (byte_count size) (base now.registers n) now.bytes)
+      (reg now.registers own % 256 ^ byte_count size)
+stores_too _ _ = true
+
+abbrev pub events_of : Instr → Machine → Option (List Event)
+events_of i now = elim (access_of i now.registers) [
+  | none ↦ some []
+  | some (reads a n) ↦ some [ record { kind = loads_as i; address = a; size = n } ]
+  | some (writes a n) ↦ some [ record { kind = stores_as i; address = a; size = n } ]
+  | some (updates a n) ↦
+      cond (drops_result i) none
+        (some (
+            record { kind = swap_load; address = a; size = n }
+            ∷ cond (stores_too i now) [ record { kind = swap_store; address = a; size = n } ] []))
+]
+
+-- `none` is for a word that the ARM64 model hasn't, or `Graph` has no kind for. The model has one instruction for
+-- `dmb ish` and `isb`, as neither does anything to one thread, so the first is told by its word.
+abbrev pub events : (word : ℕ) → Machine → Option (List Event)
+events word now =
+    cond (eqb word 0xD5033BBF) (some [ record { kind = fence; address = 0; size = 0 } ]) (
+      elim (decode word) [
+        | none ↦ none
+        | some i ↦ events_of i now
+      ])
+
+-- ## Words that the compiler writes
+
+mod _ (now : Machine) where
+  unfolding decode decode_more Richer.decode_richer
+
+  abbrev at : (register : ℕ) → ℕ
+  at n = base now.registers n
+
+  -- `stlr x6, [x0]`, `ldar x6, [x0]`, and `ldar x1, [x17]` before a thread reuses a table.
+  stlr_is : events 0xC89FFC06 now
+      ≡ some [ record { kind = release_store; address = at 0; size = 8 } ]
+  stlr_is = refl
+
+  ldar_is : events 0xC8DFFC06 now ≡ some [ record { kind = acquire_load; address = at 0; size = 8 } ]
+  ldar_is = refl
+
+  guard_is : events 0xC8DFFE21 now
+      ≡ some [ record { kind = acquire_load; address = at 17; size = 8 } ]
+  guard_is = refl
+
+  -- `ldur x1, [x6, #-16]`, which the guard once was.
+  old_guard_is : (events 0xF85F00C1 now ≡ events 0xC8DFFE21 now) → ⊥
+  old_guard_is same = grind only same
+
+  -- `ldaddal w6, w16, [x0]`, and with `wzr` for `w16`.
+  add_is : events 0xB8E60010 now
+      ≡ some [ record { kind = swap_load; address = at 0; size = 4 },
+        record { kind = swap_store; address = at 0; size = 4 } ]
+  add_is = refl
+
+  dropped_add_is : events 0xB8E6001F now ≡ none
+  dropped_add_is = refl
+
+  -- `casal x16, x0, [x17]`, when it finds what it expects and when not.
+  cas_is : (same : eqb (load 8 (at 17) now.bytes) (reg now.registers 16 % 256 ^ 8) ≡ true)
+      → events 0xC8F0FE20 now
+        ≡ some [ record { kind = swap_load; address = at 17; size = 8 },
+          record { kind = swap_store; address = at 17; size = 8 } ]
+  cas_is same = rw same refl
+
+  failed_cas_is : eqb (load 8 (at 17) now.bytes) (reg now.registers 16 % 256 ^ 8) ≡ false
+      → events 0xC8F0FE20 now ≡ some [ record { kind = swap_load; address = at 17; size = 8 } ]
+  failed_cas_is differs = rw differs refl
+
+  fence_is : events 0xD5033BBF now ≡ some [ record { kind = fence; address = 0; size = 0 } ]
+  fence_is = refl
+
+  -- `isb` orders nothing here, and `dmb ishld` and `ldxr x1, [x17]` aren't in the model.
+  isb_is : events 0xD5033FDF now ≡ some []
+  isb_is = refl
+
+  others_are_unknown : (events 0xD50339BF now ≡ none) × (events 0xC85F7E21 now ≡ none)
+  others_are_unknown = (refl, refl)

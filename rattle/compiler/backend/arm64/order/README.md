@@ -23,6 +23,19 @@ allow. It holds for all code at once: no routine has a proof of its own here.
 - **It isn't about nothing.** `Example` has a run where one thread fills a word and shares it, and another finds it. The
   model allows it, and forbids the same run with the old value. With LDR for LDAR and no fence, it allows the old value.
 
+## Data outside the tables, and words
+
+`lemmas/Plain.antt` is about data that any instruction may write. If one thread stores it and then a sign with STLR or a
+swap, and another finds that sign with LDAR or a swap, the second gets that data or something newer. The same is so of
+what a thread stored before it started another. `Example.antt` has a run that goes wrong with STR for the STLR, and one
+with LDR for the LDAR.
+
+`lemmas/Words.antt` says which events an instruction word makes, by the ARM64 model's own decoder. The proofs above don't
+use it yet: they take a run's events as given. Joining the threads will.
+
+This replaces the rules in three older folders under `tools/arm64-port`: `M7-arm-ob`, `M7-rmw-sync` and, for its rules
+only, `M7-arm-events`.
+
 ## What is still open
 
 - **It isn't joined to `arm64_implements`.** `are_shared` takes as given that each swap keeps to the protocol. The proofs
@@ -42,7 +55,7 @@ allow. It holds for all code at once: no routine has a proof of its own here.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 13 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 29 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
 already assume. No forbidden result was seen in 49 million tries of each on an Apple M3 Pro. Without the rule, the result
 does show: 103 times with CASL for CASAL, and twice with LDR for LDAR. That agrees with the rules, but can't prove them.

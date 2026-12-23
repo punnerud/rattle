@@ -7,7 +7,8 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, SHARED, TABLES, SEQUENCE, EXAMPLE = "Order", "Fixed", "Graph", "Shared", "Tables", "Sequence", "Example"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words"
+MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
     ("a load after a swap isn't ordered after its store", GRAPH, "after_swap : {r w y : ℕ} → Pair r w → Before w y → Accesses y → Ob w y",
@@ -26,6 +27,22 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("an exchange stores another value", TABLES, "≡ cond (eqb other (g.location store)) (g.value store)", "≡ cond (eqb other (g.location store)) (g.version store)", "changes_by_exchange"),
     ("the good run's LDAR may be an LDR", EXAMPLE, "shares acquire_load 0", "shares plain_load 0", "never_stale"),
     ("a run without LDAR can't go wrong because its loads are in order", EXAMPLE, "early = row 0 1 3 4 5 6 7 2", "early = row 0 1 2 3 4 5 6 7", "stale_without_order"),
+    ("what a thread does before a release needn't come before it", GRAPH, "Accesses x → Before x w → Releases w → Ob x w", "Accesses x → Before x w → Releases w → Ob w x", "is_handed_over"),
+    ("what a thread does after an acquire needn't come after it", GRAPH, "Acquires r → Before r y → Accesses y → Ob r y", "Acquires r → Before r y → Accesses y → Ob y r", "is_handed_over"),
+    ("starting a thread orders nothing", GRAPH, "g.slot x < g.started_at (g.thread y) → Accesses y → Ob x y", "g.slot x < g.started_at (g.thread y) → Accesses y → Ob y x", "is_there_at_start"),
+    ("the thread finds another store than the sign", PLAIN, "      → ReadsFrom g sign finds", "      → ReadsFrom g w finds", "is_handed_over"),
+    ("the data has later stores", PLAIN, "Overwrites g w later → ⊥", "Overwrites g w later → later ≡ later", "is_the_last"),
+    ("STR for the STLR can't go wrong because the data lands first", EXAMPLE, "late = row 0 1 5 2 3 4 6 7", "late = row 0 1 2 3 4 5 6 7", "untold_without_release"),
+    ("with STLR the data may be missed", EXAMPLE, "tells plain_store acquire_load", "tells release_store acquire_load", "untold_without_release"),
+    ("with LDAR the data may be missed", EXAMPLE, "tells release_store plain_load", "tells release_store acquire_load", "untold_without_acquire"),
+    ("LDAR is a plain load", WORDS, "(load_acquire _ _ _)) = acquire_load", "(load_acquire _ _ _)) = plain_load", "ldar_is"),
+    ("STLR is a plain store", WORDS, "(store_release _ _ _)) = release_store", "(store_release _ _ _)) = plain_store", "stlr_is"),
+    ("the guard is LDUR", WORDS, "guard_is : events 0xC8DFFE21", "guard_is : events 0xF85F00C1", "guard_is"),
+    ("the guard is LDXR", WORDS, "guard_is : events 0xC8DFFE21", "guard_is : events 0xC85F7E21", "guard_is"),
+    ("LDUR and LDAR do the same", WORDS, "(events 0xF85F00C1 now ≡ events 0xC8DFFE21 now)", "(events 0xF85F00C1 now ≡ events 0xF85F00C1 now)", "old_guard_is"),
+    ("an LDADDAL that drops its result acquires", WORDS, "drops_result (ldaddal _ _ t _) = eqb t 31", "drops_result (ldaddal _ _ t _) = false", "dropped_add_is"),
+    ("a CASAL that fails stores", WORDS, "cond (stores_too i now)", "cond true", "failed_cas_is"),
+    ("ISB is a fence", WORDS, "(eqb word 0xD5033BBF)", "(eqb word 0xD5033FDF)", "isb_is"),
 ]
 
 
@@ -33,6 +50,7 @@ def project(root):
     """The crate's files under the names that the compiler gives them, with the logic that they use."""
     config = json.load(open(CACHE + "/antt-project.json"))
     mounts = {k: os.path.realpath(f"{CACHE}/{v}") for k, v in config["mounts"].items()}
+    mounts["Arm64"] = MODEL
     more = [*mounts.values()]
     while more:  # what those use in turn
         at = more.pop()

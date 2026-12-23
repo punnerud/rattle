@@ -1,5 +1,14 @@
 # M7.4 · Ordered-before for the Quick atomic instructions
 
+**Replaced by [`compiler/backend/arm64/order`](../../../compiler/backend/arm64/order/README.md).** Its rules are Arm's own, each quoted, and it
+also covers `dmb ish`, thread start and what a run must be at all. It
+has the message from STLR to LDAR for data that any instruction may
+write, and shows runs that go wrong without either. New proofs should
+use that one. What stays only here is `adjacent`, that an RMW's version
+is exactly one more than the version it read, and `view_bound`, which
+joins the graph to the views of M7-rmw-sync. No proof outside these folders needs
+them, but M7-arm-events still imports this folder, so don't delete it.
+
 Run `ANTT=/absolute/path/to/antt python3 -B check.py`. The checker uses one
 worker. It checks the [model](src/Lib.antt) and twelve independent mutations.
 No compiler build, hardware probe or herd7 installation is required.
