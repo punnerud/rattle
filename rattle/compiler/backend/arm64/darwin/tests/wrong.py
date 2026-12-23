@@ -44,7 +44,7 @@ wrong = {
     "a pointer that skips one": (W, "2 ^ 63 + 2 ^ 52 + index", "2 ^ 63 + 2 ^ 53 + index", "one"),
     "a table that isn't read-only later": (W, " 0x10\n", " 0\n", "finds_segments"),
     "code that may be written": ("image/specs/Writing.antt specs/Writing.antt", "(plan.variables - plan.text) 5 0", "(plan.variables - plan.text) 7 0", "are_all_in_order"),
-    "a stack size out of nowhere": ("specs/Writing.antt", "stack = 0;", "stack = 8;", "parses"),
+    "a stack size out of nowhere": ("specs/Writing.antt", "stack = stack_asked;", "stack = 0;", "parses"),
     "a body that starts at 0": (W, "HasAt file page body", "HasAt file 0 body", "is_written"),
     "a pointer in the first page": (D, "let at = start + place_of it in", "let at = place_of it in", "unchanged"),
     "ones after the file's bytes": (D, "(file.byte (s.offset + index)) 0", "(file.byte (s.offset + index)) 1", "byte_of"),

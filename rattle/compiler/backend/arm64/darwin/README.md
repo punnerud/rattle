@@ -27,6 +27,10 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Sum.antt`, `SumCode.antt` | The same for a `main` with a loop and a call, and that it keeps a contract | proved |
 | `lemmas/Returning.antt` | A `main` whose steps can be computed keeps a contract that gives its status | proved |
 | `lemmas/Arriving.antt` | The code of such a `main` gets to its return after finitely many moves | proved |
+| `lemmas/Opening.antt`, `Opened.antt` | The start code of any program, and what it does | proved |
+| `lemmas/Placed.antt`, `Hosted.antt`, `Begun.antt` | Memory as that code leaves it, the program as the original's theorems take it, and how its `main` begins | proved |
+| `lemmas/Quiet.antt` | `is_quiet`: a check that a program's MIR asks the system for nothing | proved |
+| `lemmas/Correct.antt` | `quiet_program_follows`: the process of any such program follows its source | proved |
 | `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `add_checked_implements`: the second meets every premise of `arm64_implements`. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
@@ -69,6 +73,28 @@ returned in X0.
 `sum_ends_with_55` has one way out: a call may find that the stack is full, and then the process stops with a trap. MIR
 allows that for any call, so no proof about MIR excludes it. The theorem is also about MIR and the code side by side,
 which is what `Reaches` means: it isn't yet one run of the processor from the entry point to the end.
+
+## Any program that asks the system for nothing
+
+`quiet_program_follows` (`lemmas/Correct.antt`) isn't about one program. It takes any source and objects with
+`Suits`, any file that `write` makes of them, any process that loads it and any kernel with `IsDarwin`. If MIR allows
+no fault (`IsSafe`), the process does only what the source allows: every state that its threads reach follows a state
+of the source (`FollowsSource`), from the entry point on.
+
+- **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code and two
+  traps are linked with it, and that a yes-or-no check of the MIR passes.
+- **The check** is `is_quiet` (`Quiet.antt`). It refuses a function with a system call, a mapping, a thread, a wait or a
+  wake in it. A panic with a message is a system call in MIR, so the check refuses that too. A bare `abort`
+  passes, since the backend has a trap for it.
+- **The start code** is another one (`Opening.antt`, 81 words). It fills in the pointers and the settings, asks to
+  ignore SIGPIPE, and looks at the answer: if that failed, it stops with a trap. `main`'s stack ends 64 KiB below the
+  SP that `dyld` gives. If that isn't above the program, it stops with a trap as well. So `main` uses the main thread's own stack,
+  and libSystem has what is above and below it.
+- **`stack_is_given`**: macOS lets the process read and write that stack.
+- The source's target is still `x86_64`, and its system calls are Linux's (`linux_calls`), which such a program doesn't
+  make. The backend's theorems have no other.
+- No tables are built at the start (`no_holes`), there are no arguments (`no_inputs`), and the start code has no guard
+  page: the compiled code compares with a limit before it uses its stack.
 
 ## What the theorems leave open
 
@@ -121,7 +147,9 @@ following.
 7. The rights are those the file asks for, and a segment with `SG_READ_ONLY` is read-only once `dyld` is done.
 8. libSystem's functions lie outside the image, at multiples of 4. Nobody interposes them.
 9. The main thread's stack is apart from the image, may be written, and is as large as the file asks. SP is in
-   it, at a multiple of 16.
+   it, at a multiple of 16, and has at least that size less 2 MiB below it: the arguments and the environment are
+   above SP, and `execve` takes at most 1 MiB of them. `write` asks for 16 MiB. `tests/run.py` fills the environment
+   and writes to every word of the 8 MiB that `main` may use.
 10. The entry point gets `argc`, `argv` and `envp` in X0 to X2. Both lists end in a null pointer, `envp` starts
     where `argv` ends, and the strings end in a zero.
 
@@ -136,8 +164,7 @@ following.
     it's a rule for programs: SP must have 64 KiB below it that the program doesn't use, in no stack of MIR's.
     At the entry point it has them (`has_stack`), and 64 KiB is taken to be enough.
 14. A failed call gives -1. Its number is in `errno`, which isn't modelled. `sigaction` may fail too, so the code
-    before `main` has to look at what it gives, and end the process if SIGPIPE isn't ignored. No start code here
-    calls it yet.
+    before `main` has to look at what it gives, and end the process if SIGPIPE isn't ignored.
 15. A word of zeros ends the process as a panic does, and `BRK #1` as an overflow does.
 16. `os_sync_wait_on_address` needs macOS 14.4.
 

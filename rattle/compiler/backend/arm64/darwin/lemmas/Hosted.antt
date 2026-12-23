@@ -1,0 +1,334 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A program as the original's theorem about threads takes one, on macOS and for a program that asks the
+-- system for nothing. Its only stubs are the two traps, and no routine is owed for what `Quiet` refuses.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Lemmas.Quiet use AreAll, is_quiet, never_asks, nothing
+from Rattle.arm64_darwin.specs.Lemmas.Start use words_there
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use IsDarwin, break_word
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, and_word, no_words, then
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.link.specs.Link use is_cache, is_code
+from Rattle.link.specs.Memory use bytes_at, initial_bytes, rights_of
+from Rattle.link.specs.Placement use end_of_item, start_of_item
+from Rattle.object.specs.Code use Code
+from Rattle.object.specs.Contents use pointers_of
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use
+    Overflow, Panic, Runtime, contents-Contents as Kinds, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Routines use Hole
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, Owns, address_of, final_ram, first_stack, has_item, has_no_pointer, image_of,
+    in_an_item, is_fixed, is_in_item, is_outside_cache, is_outside_locals, is_per_thread,
+    is_present, item_is_inside, items, linked_of, may_be_written, not_in_other_item, place_of,
+    same_owner, settings_are_not_code, stack_is_above, text_range, which_item
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Memory.Loads use build_of, is_laid_out
+from Rattle.runtime_theory.specs.Lemmas.Memory.Space use IsSpace
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from Rattle.runtime_theory.specs.Lemmas.Theorem.Compiled use IsCompiled, linking_at
+from Rattle.runtime_theory.specs.Sizes use locals_size, region_size_for
+from Rattle.x64_refinement.specs.Convention use reserved_stack
+from Rattle.x64_refinement.specs.Interface use symbol_in
+from Rattle.x64_refinement.specs.Linking use Linking, abi_of, interface_of
+use RattleBehavior.Behavior
+from RattleBehavior.Budget use RuntimeConfig, bytes_for, thread_size
+from RattleDenotation.Operations use Builtin
+from RattleDenotation.Platform use Event, Exchange, SystemCall, calls_in
+from RattleDenotation.Program use no_foreign_code
+from RattleFunction.Operations use IsRoutine
+from RattleFunction.Processor use Image, Processor, Routine
+from RattleInstances.Declaring use declaring
+from RattleInstances.Proofs.Calls.Trees use may_perform
+from RattleLanguage.Bytes use Range, in_range
+from RattleLanguage.Options use bind, find
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Value
+from RattleLemmas.Tests use MatchBool
+from RattleLinux.Proofs use
+    Indirect, Row, as_computed, by_attribute, by_header, by_list, call_of, computed, indirect_calls,
+    last_calls, rows
+from RattleLinux.SystemCalls use linux_calls, same_name
+from RattleLists.Cases use by_test
+from RattleThreads.Build use Build
+from RattleThreads.Kernel use Kernel
+from RattleThreads.Machine use Host, code_bytes as code_in
+from RattleThreads.Start use no_pages
+from RattleThreads.Stubs use Stubs
+from RattleThreads.Theorem use IsLinked
+from native.List use get_or, length
+from std.Bool use false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Code in the image
+
+code_is_fixed : (contents : Contents)
+    → is_code contents ≡ true
+    → (is_fixed contents ≡ true) × (pointers_of contents ≡ [])
+code_is_fixed (Kinds.Code _) _ = (refl, refl)
+code_is_fixed (Kinds.Constant _) never = cc only never
+code_is_fixed (Kinds.Variable _) never = cc only never
+code_is_fixed (Kinds.Zeroed _ _) never = cc only never
+code_is_fixed (Kinds.ThreadLocal _ _) never = cc only never
+code_is_fixed (Kinds.Cache _ _) never = cc only never
+
+-- A trap is a word by itself.
+abbrev pub HasTrap : List Definition → Symbol → (word : ℕ) → Type 0
+HasTrap definitions symbol word =
+    (it : Definition) × IsIn definitions it
+    × (symbol_of it ≡ symbol)
+    × (code : Code) × (it.contents ≡ Kinds.Code code)
+    × (code.relocations ≡ [])
+    × (4 ≤ length code.bytes)
+    × ((i : ℕ) → i < 4 → get_or code.bytes i 0 ≡ get_or (code_bytes [ word ]) i 0)
+
+code_is_plain : (contents : Contents)
+    → is_code contents ≡ true
+    → ((rights_of contents).may_write ≡ false)
+      × (is_cache contents ≡ false)
+      × (is_per_thread contents ≡ false)
+code_is_plain (Kinds.Code _) _ = (refl, refl, refl)
+code_is_plain (Kinds.Constant _) never = cc only never
+code_is_plain (Kinds.Variable _) never = cc only never
+code_is_plain (Kinds.Zeroed _ _) never = cc only never
+code_is_plain (Kinds.ThreadLocal _ _) never = cc only never
+code_is_plain (Kinds.Cache _ _) never = cc only never
+
+mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol) where
+  abbrev the_image : Image
+  the_image = image_of mapped space symbol_for
+
+  abbrev IsTogether : Definition → Type 0
+  IsTogether one =
+      let offset = mapped.program.offset in
+      let text = mapped.program.has_text in
+      MatchBool (is_code one.contents)
+        ((text.start ≤ start_of_item offset one) × (end_of_item offset one ≤ text.end))
+        ((end_of_item offset one ≤ text.start) ⊎ (text.end ≤ start_of_item offset one))
+
+  -- A byte of code is in the image as the file has it.
+  pub code_is_seen : {it : Definition} {address : ℕ}
+      → Owns mapped it address
+      → is_code it.contents ≡ true
+      → (the_image.bytes address ≡ some (mapped.ram address))
+        × (in_range the_image.code address ≡ true)
+  code_is_seen {it} {address} owns is_code_there =
+      let (fixed, no_pointers) = code_is_fixed it.contents is_code_there in
+      let kept : final_ram mapped address ≡ mapped.ram address =
+        has_no_pointer mapped address
+          (λ other also.
+            ap (λ (one : Definition). pointers_of one.contents) (same_owner mapped also owns)
+            ∙ no_pointers)
+          mapped.ram in
+      let together =
+        subst (λ (one : Definition). IsTogether one) (owns.is_item.is_at it)
+          (mapped.program.has_text.separates owns.is_item.index it owns.is_item.is_index) in
+      let inside = rw is_code_there at together in
+      (rw (is_in_item mapped is_fixed owns fixed, kept) refl,
+        grind_qf only (inside, owns.is_inside))
+
+  -- The code is the file's, and nothing may write to it.
+  pub file_has_code : (address byte : ℕ)
+      → code_in the_image address ≡ some byte
+      → (mapped.ram address ≡ byte)
+        × (is_present mapped address ≡ true)
+        × (may_be_written mapped address ≡ false)
+  file_has_code address byte found =
+      let is_there : (in_range (text_range mapped) address ≡ true)
+          × (the_image.bytes address ≡ some byte) =
+        grind_qf only found in
+      let fixed : in_an_item mapped is_fixed address ≡ true =
+        grind_qf only (is_there, settings_are_not_code mapped address) in
+      let (it, owns, _) = which_item mapped is_fixed address fixed in
+      let together =
+        subst (λ (one : Definition). IsTogether one) (owns.is_item.is_at it)
+          (mapped.program.has_text.separates owns.is_item.index it owns.is_item.is_index) in
+      by_test (is_code it.contents)
+        (λ is_code_there.
+          let (seen, _) = code_is_seen owns is_code_there in
+          let (is_plain, shared, fast) = code_is_plain it.contents is_code_there in
+          let below : address < (first_stack mapped).start =
+            omega only
+              (owns.is_inside, item_is_inside mapped owns.is_item, stack_is_above mapped) in
+          (some-injective _ _ (sym seen ∙ is_there.1),
+            grind_qf only (is_in_item mapped (λ _. true) owns refl),
+            grind_qf only (not_in_other_item mapped (λ it. (rights_of it).may_write) owns is_plain,
+              is_outside_cache mapped owns shared, is_outside_locals mapped owns fast, below)))
+        λ other. absurd (grind_qf only (rw other at together, is_there.0, owns.is_inside))
+
+  pub has_trap : {symbol : Symbol} {word : ℕ}
+      → word < 2 ^ 32
+      → HasTrap (items mapped) symbol word
+      → HasWord the_image (address_of mapped symbol) word
+  has_trap {symbol} {word} is_word (it, is_listed, named, code, is, no_slots, has_some, same) =
+      let offset = mapped.program.offset in
+      let start = address_of mapped symbol in
+      let first : (place_of mapped it).start ≡ start = ap (address_of mapped) named in
+      let held = has_item mapped is_listed in
+      let bytes : initial_bytes offset it ≡ code.bytes =
+        ap (bytes_at offset (offset (symbol_of it))) is ∙ rw no_slots refl in
+      let words = words_there the_image start [ word ] (and_word is_word no_words) λ i few.
+        let owns : Owns mapped it (start + i) = record {
+          is_item = is_listed;
+          is_inside = omega only (first, few, has_some, held.has_size, ap length bytes);
+        } in
+        let (seen, in_code) = code_is_seen owns (ap is_code is) in
+        let byte : mapped.ram (start + i) ≡ get_or (code_bytes [ word ]) i 0 =
+          ap (λ place. mapped.ram (place + i)) (sym first)
+          ∙ held.has_bytes i (omega only (few, has_some, ap length bytes))
+          ∙ ap (λ all. get_or all i 0) bytes
+          ∙ same i (omega only few) in
+        (seen ∙ ap some byte, in_code) in
+      first_word words
+    where
+      first_word : {image : Image} {at first : ℕ} {rest : List ℕ}
+          → HasWords image at (first ∷ rest)
+          → HasWord image at first
+      first_word (then has _) = has
+
+-- ## What the original's theorem needs of its host
+
+-- From the original's `Prepare`, which is about Linux: a region isn't too large to ask for.
+region_is_allowed : (config : RuntimeConfig) (default least asked : ℕ)
+    → (least + 4095) / 4096 * 4096 ≤ config.thread_overhead
+    → (default ≤ config.stack_size) × (config.stack_size ≤ 2 ^ 46) × (least ≤ 2 ^ 45)
+    → let size = region_size_for default least asked in
+      ((size % 4096 ≡ 0) × least ≤ size)
+      × bytes_for size ≤ thread_size config asked
+      × (bytes_for size ≡ 0 → bytes_for (asked + config.thread_overhead) ≡ 0)
+region_is_allowed _ _ _ _ covers fits =
+    ((omega, omega), grind_qf only (covers, fits), λ is_huge. grind_qf only (covers, fits, is_huge))
+
+-- No row of the table looks at what the trace has. The original's proof of it is in its part about Linux.
+abbrev IgnoresTrace : SystemCall → Type 0
+IgnoresTrace row = (a b : List Event) (it : Exchange) → row.allows a it ≡ row.allows b it
+
+abbrev AllIgnore : List (String × SystemCall) → Type 0
+AllIgnore [] = Unit
+AllIgnore (first ∷ rest) = IgnoresTrace first.1 × AllIgnore rest
+
+indirect_ignore : (among : List Indirect) → AllIgnore (last_calls among)
+indirect_ignore [] = (λ _ _ _. refl, tt)
+indirect_ignore (by_list _ ∷ rest) = (λ _ _ _. refl, indirect_ignore rest)
+indirect_ignore (by_header _ ∷ rest) = (λ _ _ _. refl, indirect_ignore rest)
+indirect_ignore (by_attribute _ ∷ rest) = (λ _ _ _. refl, indirect_ignore rest)
+
+direct_ignore : (among : List Row)
+    → AllIgnore (map (λ (it : Row). (it.name, call_of it)) among ++ last_calls indirect_calls)
+direct_ignore [] = indirect_ignore indirect_calls
+direct_ignore (_ ∷ rest) = (λ _ _ _. refl, direct_ignore rest)
+
+one_ignores : (name : String) (calls : List (String × SystemCall)) (row : SystemCall)
+    → AllIgnore calls
+    → bind (find (λ (it : String × SystemCall). same_name it.0 name) calls) (λ it. some it.1)
+      ≡ some row
+    → IgnoresTrace row
+one_ignores _ [] row _ never = absurd (none-ne-some row never)
+one_ignores name (first ∷ rest) row (ignores, others) found =
+    by_test (same_name first.0 name)
+      (λ same. subst IgnoresTrace (some-injective _ _ (rw same at found)) ignores)
+      λ differs. one_ignores name rest row others (rw differs at found)
+
+calls_ignore_trace :
+    (name : String) (row : SystemCall) → linux_calls name ≡ some row → IgnoresTrace row
+calls_ignore_trace name row found =
+    one_ignores name computed row (λ _ _ _. refl, direct_ignore rows) (as_computed name ∙ found)
+
+asks_no_routine : (o : Builtin) (routine : Routine) (arguments : List Value)
+    → IsRoutine o routine arguments
+    → may_perform nothing (inl o) ≡ true
+    → ⊥
+asks_no_routine _ _ _ IsRoutine.maps never = cc only never
+asks_no_routine _ _ _ IsRoutine.unmaps never = cc only never
+asks_no_routine _ _ _ IsRoutine.remaps never = cc only never
+asks_no_routine _ _ _ IsRoutine.spawns never = cc only never
+asks_no_routine _ _ _ IsRoutine.waits never = cc only never
+asks_no_routine _ _ _ IsRoutine.wakes never = cc only never
+asks_no_routine _ _ _ IsRoutine.calls_system never = cc only never
+asks_no_routine _ _ _ IsRoutine.calls_system_with_six never = cc only never
+
+mod _ (source : Behavior.Source) (mapped : Mapped) (space : Space) (is_space : IsSpace mapped space)
+    {holes : List Hole} (compiled : IsCompiled source arm64_chip mapped [] holes) where
+  abbrev pub linking : Linking
+  linking = linking_at mapped compiled.linkings space (compiled.growth space is_space)
+
+  abbrev pub processor : Processor
+  processor = processor_of arm64_chip (abi_of arm64_chip linking)
+
+  abbrev pub symbol_for : Routine → Option Symbol
+  symbol_for = symbol_in (interface_of linking)
+
+  abbrev pub image : Image
+  image = image_of mapped space symbol_for
+
+  -- The program's own memory, and the byte and the page beside it.
+  abbrev pub host : Kernel processor → Host processor
+  host kernel = record {
+    kernel = kernel;
+    image = image;
+    system_calls = linux_calls;
+    is_loaded = is_present mapped;
+    is_loaded_writable = may_be_written mapped;
+    stack_limit = mapped.stack_limit;
+    stack_room = no_pages;
+  }
+
+  mod _ (kernel : Kernel processor) where
+    abbrev pub build : Build processor
+    build = build_of mapped space symbol_for kernel source
+
+    mod _ (address_of_function : Name → ℕ) (stack : Range)
+        (is_darwin : IsDarwin (abi_of arm64_chip linking) kernel image address_of_function stack)
+        (overflow : HasTrap (items mapped) (Symbol.Runtime Overflow) break_word)
+        (panic : HasTrap (items mapped) (Symbol.Runtime Panic) 0) (functions : List Function)
+        (has_all : AreAll source.program.functions functions)
+        (no_foreign : source.program.foreign ≡ no_foreign_code)
+        (quiet : is_quiet functions ≡ true) where
+      stubs : Stubs build
+      unfolding bind std.Option.bind
+      stubs = record {
+        are_not_run = is_darwin.is_not_run;
+        do_overflow = λ registers is_at. is_darwin.overflows registers (
+            subst (λ pc. HasWord image pc break_word)
+              (some-injective (address_of mapped (Runtime Overflow)) registers.pc is_at)
+              (has_trap mapped space symbol_for (omega only) overflow));
+        do_panic = λ registers is_at. is_darwin.panics registers (
+            subst (λ pc. HasWord image pc 0)
+              (some-injective (address_of mapped (Runtime Panic)) registers.pc is_at)
+              (has_trap mapped space symbol_for (omega only) panic));
+        do_routines = λ _ _ o routine arguments _ _ is_routine _. inr λ reached.
+            asks_no_routine o routine arguments is_routine (
+              never_asks (declaring source mapped.instances) functions has_all no_foreign quiet
+                reached);
+      }
+
+      -- The least that a thread's region is, which no thread but the first has.
+      abbrev pub least : ℕ
+      least = locals_size (linked_of mapped) + reserved_stack source.program + 16
+
+      pub is_linked :
+          (least + 4095) / 4096 * 4096 ≤ source.config.thread_overhead
+          → (space.stack_size ≤ source.config.stack_size)
+            × (source.config.stack_size ≤ 2 ^ 46)
+            × (least ≤ 2 ^ 45)
+          → IsLinked build
+      is_linked covers sizes_fit = record {
+        implements = λ region _. compiled.implements space is_space region;
+        stubs = stubs;
+        is_laid_out = is_laid_out mapped space symbol_for kernel source is_space;
+        region_fits =
+            λ asked. region_is_allowed source.config space.stack_size least asked covers sizes_fit;
+        is_x86 = compiled.is_for_x86;
+        same_calls = λ _. rw compiled.has_calls;
+        ignores_refusals =
+            λ name row trace it found. calls_ignore_trace name row found trace (calls_in trace) it;
+      }
