@@ -2,7 +2,8 @@
 
 -- The words of A64 for Quick's own lines, which have no `Inst`, and that they do what the lines say.
 
-from Arm64.Decode use Instr, adr, bits64, br, branch, decode, ldr, logic, orr, post, pre, str, unscaled
+from Arm64.Decode use
+    Instr, adr, add, bits64, br, branch, decode, ldr, ldrsw_literal, logic, orr, post, pre, str, sum, unscaled
 from Arm64.Execute use access_of, execute, signed, wrap
 use Arm64.Execute
 from Arm64.State use Registers as Registers', base, reg
@@ -11,12 +12,15 @@ from Rattle.arm64_performs.specs.Lemmas.Returns use loads_alike
 from Rattle.arm64_performs.specs.Lemmas.Sites use goes
 from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, aside, put, reads, sets, shows, stands
 from Rattle.arm64_performs.specs.Shown use
-    AreLow, Host, Shows, is_code, permissions, reads_allowed, shown_flag, writes_allowed
+    AreLow, Assumes, Host, Shows, is_code, permissions, reads_allowed, shown_flag, writes_allowed
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of
-from Rattle.arm64_theory.specs.Lemmas.Decoding use is_br, is_next_word, is_orr, is_pop, is_push
+from Rattle.arm64_theory.specs.Lemmas.Control use may_read_word, reads_word
+from Rattle.arm64_theory.specs.Lemmas.Decoding use
+    is_add, is_br, is_distance_load, is_next_word, is_orr, is_pop, is_push
 from Rattle.arm64_theory.specs.Lemmas.Steps use Goes, HasWords, ends, first_step, on, then, word_at
-from Rattle.assembler.specs.Encoding use next_word, pop_word, push_word, three_registers
+from Rattle.assembler.specs.Encoding use next_word, pop_word, push_word, relative_words, three_registers
 from Rattle.assembler.specs.Follows use Allows, arrives
+from Rattle.assembler.specs.Instructions use Jump
 use Rattle.assembler.specs.Follows
 from Rattle.flat_machine.specs.Lines use
     LineBehaves, calls_through, effect, entry, exchanges, pops, pushes, word_below
@@ -38,9 +42,9 @@ from native.Bool use eqb, ltb
 from native.Nat use div-div-eq-div-mul, pow-succ'
 from package.X86.State.Control use Flag
 from std.Bool use Bool, cond, false, true, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## Words
 
@@ -451,3 +455,45 @@ mod _ (host : Host) (image : Image) (label : ℕ → ℕ) (place : Symbol → �
                 (rw shown.rip lands_there) _ refl
                 (record { gpr = shown.gpr; vec = shown.vec; same_bytes = shown.bytes }) (refl, refl, refl, refl)))),
         is_next)
+
+  -- A jump to a symbol, in the words of the baseline's: the last one is how far the symbol is from their end. This is
+  -- the only line here that takes more from the scene than its rights. Its load is from the code.
+  pub jump_to_acts : (target distance : ℕ)
+      → HasWords image here (relative_words Jump ++ [ distance ])
+      → (here + 20 < 2 ^ 47) × (wrap (here + 20 + signed 32 distance) ≡ target)
+      → Keeps host here target
+      → From host image here (λ core. some (at target core))
+  jump_to_acts target distance (then first (then second (then third (then fourth (then fifth ends))))) (is_near, lands_there)
+      keeps readable writable core cpu after well shown ran =
+      ((λ given. (runs given).0), λ later (given, step). comes ((runs given).1 later step))
+    where
+      rights' : Rights
+      rights' = plain readable writable
+
+      runs : Assumes image rights' cpu.bytes → Goes image rights' (Shows host after.core after.pc) cpu
+      runs (low, reads_image, has_image) =
+          let base : wrap (cpu.registers.pc + signed 21 20) ≡ here + 20 = omega only (shown.rip, is_near) in
+          let at_load : wrap (cpu.registers.pc + 4) ≡ here + 4 = omega only (shown.rip, is_near) in
+          let from : wrap (wrap (cpu.registers.pc + 4) + signed 21 (4 * 3)) ≡ here + 16 = omega only (at_load, is_near) in
+          let word_there : HasWord image (here + 16) distance = word_at omega fifth in
+          let found : Arm64.Execute.load 4 (wrap (wrap (cpu.registers.pc + 4) + signed 21 (4 * 3))) cpu.bytes ≡ distance =
+            rw from (reads_word cpu.bytes has_image word_there) in
+          goes (adr 16 20) first is_next_word.1 refl refl shown.rip is_aligned (on (
+            first_step (word_at at_load second) (omega only (at_load, is_aligned)) is_distance_load refl
+              (subst⁻¹ (λ a. Allows rights' (some (reads_range (range a 4)))) from
+                (may_read_word readable writable reads_image (omega only is_near) word_there)) (on (
+              goes (sum add 16 16 17) third (is_add 16 16 17 (omega only)) refl refl
+                (omega only (at_load, is_near)) (omega only is_aligned) (on (
+                goes (br 16) fourth (is_br 16 omega) refl refl
+                  (omega only (at_load, is_near)) (omega only is_aligned) (arrives (
+                    rw (← same_some ran) (settles host image here is_aligned is_low readable writable low core cpu _ target
+                      shown keeps (rw (base, found) (omega only lands_there)) _ refl
+                      (record {
+                        gpr = λ n is_ours.
+                            let first_aside : eqb n 16 ≡ false = grind_qf only is_ours in
+                            let second_aside : eqb n 17 ≡ false = grind_qf only is_ours in
+                            rw (first_aside, second_aside) (shown.gpr n is_ours);
+                        vec = shown.vec;
+                        same_bytes = shown.bytes;
+                      })
+                      (refl, refl, refl, refl))))))))))

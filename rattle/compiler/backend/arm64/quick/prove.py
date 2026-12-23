@@ -34,7 +34,7 @@ flat_emission {Q}emission core x64_refinement o3_interface o3_bytes o3_emission 
 GOALS = ("flat_sweeping", "flat_emission")
 TRIED = ("o3_interface", "arm64_performs", "o3_bytes", "flat_machine", "o3_refinement", "o3_emission", "flat_emission")
 OVER = "over/" + Q
-SCENE = C + "interface/specs/Scene.antt"
+SCENE, SHOWN = C + "interface/specs/Scene.antt", A + "performs/specs/Shown.antt"
 LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "Internal/Selected", "Allocated"))
 TARGET, OWN, WITNESS, ENTRIES = (Q + f for f in (
     "machine/specs/Target.antt", "emission/lemmas/Own.antt", "emission/lemmas/Witness.antt", "emission/lemmas/Entries.antt"))
@@ -53,6 +53,8 @@ WRONG = [
     ("a call that returns to its last word", OWN, "[ below_word r, next_word 3,", "[ below_word r, next_word 2,", "Own"),
     ("a call that loads the word above", OWN, "below_word r = 0xF85F8011", "below_word r = 0xF8400011", "Own"),
     ("plain code may load any address, and not only the image's", SCENE, "scene.host.setting.image.bytes address ≡ some n → readable", "some n ≡ some n → readable", "Running"),
+    ("a distance is loaded with no right to read the image", SHOWN, "image.bytes address ≡ some n → readable address ≡ true", "image.bytes address ≡ some n → true ≡ true", "Own"),
+    ("a distance is loaded though memory may not hold it", SHOWN, "image.bytes address ≡ some n → bytes address ≡ n", "image.bytes address ≡ some n → n ≡ n", "Own"),
     ("an entry that lands one word late", WITNESS, "branch_word 2", "branch_word 3", "Witness"),
 ]
 
