@@ -172,6 +172,7 @@ not given to the driver.
 - `RATTLE_BIN=... tests/rattle-mac/verdict-target.sh` checks that a verdict for aarch64-macos needs `--mir`.
 - `RATTLE_BIN=... tests/rattle-mac/large-memory.sh WORK` checks that a program of 2 GiB or more of memory is refused, and that one from 2.04 GB gets a warning ([why](../../tests/rattle-mac/large-programs.md)).
 - `RATTLE_BIN=... tests/rattle-mac/large-data.sh WORK` builds and runs programs with up to 1.76 GB of data in the file, below and above the 1 GiB where Apple's `ld` needs an option that build.sh gives it (about an hour).
+- `RATTLE_BIN=... tests/rattle-mac/large-link.sh WORK` checks what happens above that limit if a later `ld` refuses the option.
 - `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
 - `tests/rattle-mac/redundant.sh WORK` tests [`library/redundant`](../../library/redundant/README.md), and that quick
   and LLVM `-O3` don't merge its runs.

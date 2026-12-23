@@ -27,7 +27,8 @@ for crate in plan["c"]:
         objects.append(target)
 # C constructors may change the environment before main, which only this entry point passes on.
 entry = [runtime / "entry.c", "-Wl,-e,_rattle_darwin_main"] if objects else []
-# As in build.sh: `ld` crashes on 1 GiB of data without this option.
-large = ["-Wl,-no_fixup_chains"] if sum(os.path.getsize(o) for o in [obj, *objects]) > 1_000_000_000 else []
-subprocess.run([os.environ.get("CC", "cc"), "-arch", "arm64", "-O2", *large, obj, *objects, *entry,
+large = subprocess.run([Path(__file__).with_name("large-link.sh"), obj, *objects], stdout=subprocess.PIPE, text=True)
+if large.returncode:
+    raise SystemExit("Quick can't link this program: build it without --quick")
+subprocess.run([os.environ.get("CC", "cc"), "-arch", "arm64", "-O2", *large.stdout.split(), obj, *objects, *entry,
                 runtime / "shim.c", runtime / "threads.c", "-o", output], check=True)

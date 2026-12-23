@@ -46,7 +46,12 @@ pages of a segment in 16 bits, so 65,535 pages of 16 KiB is all that it can desc
 `-no_fixup_chains` asks for, has no such limit, and our own linker uses it too. So above 1,000,000,000 bytes of input
 `build.sh`, `library.sh`, Quick and `rattle-build` give `ld` that option, and `build.sh` says so. C and Rust crates,
 native libraries and unwinding work as before. Programs below that are linked as they always were. `ld`'s manual
-doesn't mention the option, so a later `ld` may drop it; `--self-link` doesn't depend on it.
+doesn't mention the option, so a later `ld` may drop it. [large-link.sh](../../tools/rattle-mac/large-link.sh) tries it on
+a small program first. If `ld` refuses it, `build.sh` links with our own linker, unless the program has Rust, which
+needs `ld` for its unwind tables and native libraries. Rust, Quick, `-O3`, dylibs and Cargo then stop with a message.
+
+The option doesn't change the minimum version in the load commands, and for macOS 11 `ld` chooses the older format
+itself. With it, `dyld` adjusts every pointer before the program starts: about 3 ms more for each million pointers.
 
 `rattle link` can't know who links the object that it writes, so there it is a warning.
 [large-data.sh](large-data.sh) tests both sides of the limit, C and Rust crates, `--self-link` and the largest sizes.
@@ -83,6 +88,10 @@ It needs:
 It also suits hot swap, where one file is replaced, and reuse, since a file that hasn't changed isn't linked again.
 
 ### Otherwise: one larger file
+
+The original has no such limit on x86: from 2 GiB it lays the program out again with stubs, up to about 5.3 TiB. The
+shortest way to almost 4 GiB here may be the two steps below with the code placed between two halves of the data, since
+an instruction in the ARM64 encoder that the proofs use reaches 2 GiB each way.
 
 1. **A higher load address in `--self-link`**, for programs up to 4 GiB of memory. The proofs about loading assume where
    a program loads, so they change with it.

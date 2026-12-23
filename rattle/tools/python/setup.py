@@ -18,6 +18,7 @@ here = Path(__file__).resolve().parent
 rattle = here.parents[1]
 FILES = (
     "tools/rattle-mac/library.sh",
+    "tools/rattle-mac/large-link.sh",
     "tools/rattle-mac/library/catch.c",
     "tools/rattle-mac/library/catch.rs",
     "tools/rattle-mac/library/catch.s",
