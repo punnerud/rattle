@@ -48,3 +48,5 @@ a word that the proved encoder could have written isn't proved when another wrot
 and `words_of` by hand, and `--model` compares the first with the model in AnTT. `every.rt` prints what `arm64/assembler`
 writes for each kind of instruction. `corpus.py` builds the test programs. `blocks.py` counts the functions that what is
 missing in O3's and Quick's proved encoders sends to the baseline.
+
+[REPORT.md](REPORT.md) has the result of 2026-12-23.
