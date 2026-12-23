@@ -32,7 +32,8 @@ def dependencies(folder, name):
         yield package or folder, crate or package.rsplit("/", 1)[-1]
 
 
-def build_driver(work, main=ROOT / "tools/arm64-port/P5.1/app/main.rt"):
+def build_driver(work, main=ROOT / "tools/arm64-port/P5.1/app/main.rt", uses=None):
+    uses = uses or {"compiler/backend/macho": "macho", "compiler/pool": "pool"}
     crates = {}
 
     def add(folder, name):
@@ -45,10 +46,10 @@ def build_driver(work, main=ROOT / "tools/arm64-port/P5.1/app/main.rt"):
 
     for name in LIBRARY:
         add("library/" + name, name)
-    add("compiler/backend/macho", "macho")
-    add("compiler/pool", "pool")
+    for folder, name in uses.items():
+        add(folder, name)
     result = run([RATTLE, "build", "--unproved", "--baseline", "--threads", "1", "--target", "aarch64-macos", "--crate-name", "app",
-                  "--library-crates", ",".join(LIBRARY), "--output", work / "driver.o", *crates.values(), f"app={main},core,std,macho,pool"])
+                  "--library-crates", ",".join(LIBRARY), "--output", work / "driver.o", *crates.values(), f"app={main},core,std," + ",".join(uses.values())])
     if result.returncode:
         sys.exit(result.stderr)
     darwin = ROOT / "compiler/backend/runtime/darwin"

@@ -14,6 +14,7 @@
 #![never_panics]
 
 ghost { from Rattle.link.specs.Internal.Layout use IsLayoutOf };
+ghost { from Rattle.link.specs.Internal.Parts use CanJoin, IsBodyOf };
 ghost { from Rattle.link.specs.Link use CanLink, definitions_of, image_size };
 ghost { from Rattle.link.specs.Loading use FitsIn, IsStaticPie, WhenLoaded };
 ghost { from Rattle.link.specs.Memory use HasProgram };
@@ -92,11 +93,26 @@ pub fn link(objects: &[Object], pool: &Pool) -> Result<Rope, Error>
 
 #[partial]
 fn write(objects: &[Object], layout: &Layout<'_>, pool: &Pool) -> Result<Rope, Error>
-    requires { IsLayoutOf layout.now (definitions_of objects.now) }
+    requires laid_out { IsLayoutOf layout.now (definitions_of objects.now) }
+    requires is_for_linux { layout.now.sizes.page ≡ 4096 }
     ensures succeeds { IsOk result ↔ CanLink objects.now }
     ensures format { IfOk result IsStaticPie }
     ensures size { IfOk result (FitsIn (image_size objects.now)) }
     ensures loads { IfOk result (λ file. WhenLoaded file (HasProgram objects.now)) }
+{
+    let body = body(objects, layout, pool)?;
+    let symbols = elf::SymbolTable::new(layout, pool)?;
+    let entry = layout.address(Symbol::Runtime(Runtime::Start));
+    Ok(elf::write(layout.sizes(), entry, body, symbols, pool))
+}
+
+/// Checks the program, and writes the sections that are in the file, each padded to the layout's
+/// pages. They follow the file's first page, whatever its format.
+#[partial]
+pub fn body(objects: &[Object], layout: &Layout<'_>, pool: &Pool) -> Result<Rope, Error>
+    requires { IsLayoutOf layout.now (definitions_of objects.now) }
+    ensures succeeds { IsOk result ↔ CanJoin layout.now objects.now }
+    ensures body { IfOk result (IsBodyOf layout.now (definitions_of objects.now)) }
 {
     if !layout.defines(Symbol::Runtime(Runtime::Start)) {
         return Err(Error::NoStart);
@@ -110,14 +126,11 @@ fn write(objects: &[Object], layout: &Layout<'_>, pool: &Pool) -> Result<Rope, E
     reach::check(objects, layout)?;
     reach::check_each(objects, layout)?;
 
-    let body = elf::join_sections(
+    Ok(elf::join_sections(
         layout.sizes(),
         contents::joined(pointers),
         contents::joined(rodata),
         contents::joined(text),
         contents::joined(variables),
-    );
-    let symbols = elf::SymbolTable::new(layout, pool)?;
-    let entry = layout.address(Symbol::Runtime(Runtime::Start));
-    Ok(elf::write(layout.sizes(), entry, body, symbols, pool))
+    ))
 }

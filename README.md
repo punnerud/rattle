@@ -195,9 +195,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     including the function addresses after rebasing and binding.
     The [object format](rattle/compiler/backend/object/)'s and the [linker](rattle/compiler/backend/link/)'s own
     specifications now describe the ARM64 relocations, page sizes and reach. The linker's x86 theorem is accepted in full,
-    and so are those of the baseline code generator, the runtime and programs that call C. The object format had no open goals in a trial
-    run of its theorem. [What writes Mach-O files](rattle/compiler/backend/macho/README.md) is a crate of its own,
-    and **nothing in it is proved yet**. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. (`rattle` and the contracts were last run on `9ea1cbb17`; the Mach-O writer and some macOS files in `std` have changed since.) The proved ARM64 baseline still uses older versions of these files.
+    and so are those of the baseline code generator, the runtime and programs that call C. The object format's
+    theorem is accepted too. [What writes Mach-O files](rattle/compiler/backend/macho/README.md) is a crate of its own,
+    and **nothing in it is proved yet**. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. (`rattle` and the contracts were last run on `9ea1cbb17`; the Mach-O writer and some macOS files in `std` have changed since.) The proved ARM64 baseline uses these same files, and the same runtime.
     The x86 theorems of `resolve` and of `adapters`, the code between C and Rattle, are accepted again after the port broke them.
     A run of every crate's x86 theorem is under way; those not named here may not have been run.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](rattle/tools/arm64-port/M7-darwin/README.md),

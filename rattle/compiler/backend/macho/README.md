@@ -1,9 +1,10 @@
 # Mach-O files for arm64 macOS
 
 `link_macho_object` writes a program's items as one relocatable object, laid out by the `link` crate.
-`link_macho_executable` links Mach-O objects into a signed executable.
+`link_macho_executable` links Mach-O objects into a signed executable. The signature is that of
+[`macho_image`](image/README.md), the crate that writes programs without native objects.
 
-**Nothing here is proved.** The crate has no theorem, no contracts and no `theorem_test`:
+**Nothing in this crate is proved.** It has no theorem, no contracts and no `theorem_test`:
 
 - Neither the object nor the executable is proved to hold the program that `link` lays out.
 - The two public functions and `MachImport::text` are marked `#[never_panics]`, since `cli` calls them and makes that claim

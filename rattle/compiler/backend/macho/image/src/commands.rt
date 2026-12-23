@@ -1,0 +1,210 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The file's own parts: its header and load commands, the table of pointers to libSystem's
+//! functions, and what `dyld` reads to fill that in.
+//!
+//! The format is that of roscopeco/rattle da0d20e22 (Apache-2.0),
+//! `over/compiler/backend/link/src/macho.rt`, changed for this port: contracts, no words that are
+//! looked up while writing, and the image's own page of headers holds the Mach-O headers.
+
+ghost { from Rattle.macho_image.specs.Image use names_of, plan_of };
+ghost {
+  from Rattle.macho_image.specs.Writing use
+    Fits, AreImports, header_words, headers_of, high, links_from, links_of, longs, low,
+    segment_command, table_words
+};
+ghost { from RattleLemmas.Digits use to_le_bytes };
+ghost { from RattleLemmas.Lists use flat_map };
+ghost { from RattleLemmas.Widths use w32, w64 };
+
+use crate::plan::Plan;
+use link::MACOS_PAGE_BYTES;
+
+const PAGE: u64 = MACOS_PAGE_BYTES;
+
+/// Where macOS puts an executable before it slides it. All below is left unmapped.
+const BASE: u64 = 1 << 32;
+
+const MAGIC: u32 = 0xfeed_facf;
+const ARM64: u32 = 0x100_000c;
+const EXECUTE: u32 = 2;
+/// All symbols are found, by library, and the image may go anywhere.
+const FLAGS: u32 = 0x20_0085;
+
+const SEGMENT: u32 = 0x19;
+const SEGMENT_BYTES: u32 = 72;
+const READ: u32 = 1;
+const READ_WRITE: u32 = 3;
+const READ_RUN: u32 = 5;
+/// `dyld` makes the segment read-only once it has filled it in.
+const READ_ONLY_LATER: u32 = 0x10;
+
+// The names, four letters to a word.
+const PAGE_ZERO: [u32; 4] = [0x4150_5f5f, 0x455a_4547, 0x4f52, 0];
+const TEXT: [u32; 4] = [0x4554_5f5f, 0x5458, 0, 0];
+const RATTLE_CONST: [u32; 4] = [0x4152_5f5f, 0x454c_5454, 0x4e4f_435f, 0x5453];
+const RATTLE_TEXT: [u32; 4] = [0x4152_5f5f, 0x454c_5454, 0x5845_545f, 0x54];
+const RATTLE_DATA: [u32; 4] = [0x4152_5f5f, 0x454c_5454, 0x5441_445f, 0x41];
+const DATA_CONST: [u32; 4] = [0x4144_5f5f, 0x435f_4154, 0x5453_4e4f, 0];
+const LINK_EDIT: [u32; 4] = [0x494c_5f5f, 0x4445_4b4e, 0x5449, 0];
+/// `/usr/lib/dyld`
+const LOADER: [u32; 5] = [0x7273_752f, 0x6269_6c2f, 0x6c79_642f, 0x64, 0];
+/// `/usr/lib/libSystem.B.dylib`
+const LIBRARY: [u32; 8] = [
+    0x7273_752f, 0x6269_6c2f, 0x6269_6c2f, 0x7473_7953, 0x422e_6d65, 0x6c79_642e, 0x6269, 0,
+];
+
+/// macOS 14.4, the first with `os_sync_wait_on_address`.
+const OLDEST: u32 = 0xe_0400;
+
+/// `DYLD_CHAINED_PTR_64_OFFSET`
+const POINTER_FORMAT: u32 = 6;
+
+/// Each function's entry has its name's place from this bit.
+const NAME_UNIT: u32 = 1 << 9;
+
+/// An entry of the table is a bind, and says how far the next is, in units of 4 bytes.
+const BIND: u64 = 1 << 63;
+const NEXT: u64 = 2 << 51;
+
+/// The first page of the file, without the zeros that fill it.
+pub fn headers(plan: &Plan<'_>) -> Vec<u8>
+    requires fits { Fits (plan_of plan.now) }
+    requires links { plan.now.links_bytes ≡ length (links_of (plan_of plan.now)) }
+    ensures { result ≡ headers_of (plan_of plan.now) }
+{
+    let mut out = Vec::with_capacity(PAGE as usize);
+    put_u32s(&mut out, header(plan).as_slice());
+    out
+}
+
+fn header(plan: &Plan<'_>) -> Vec<u32>
+    requires fits { Fits (plan_of plan.now) }
+    requires links { plan.now.links_bytes ≡ length (links_of (plan_of plan.now)) }
+    ensures { result ≡ header_words (plan_of plan.now) }
+{
+    let links = plan.links_offset();
+    let stored = plan.signature + plan.signature_size - links;
+    let text = plan.text;
+    let variables = plan.variables;
+    let zeros = plan.zeros;
+    let end = plan.end;
+
+    let mut out = Vec::with_capacity(202);
+    out.extend_from_slice(&[MAGIC, ARM64, 0, EXECUTE, 15, 776, FLAGS, 0]);
+    put_segment(&mut out, &PAGE_ZERO, 0, BASE, 0, 0, 0, 0);
+    put_segment(&mut out, &TEXT, BASE, PAGE, 0, PAGE, READ_RUN, 0);
+    put_segment(&mut out, &RATTLE_CONST, BASE + PAGE, text - PAGE, PAGE, text - PAGE, READ, 0);
+    put_segment(&mut out, &RATTLE_TEXT, BASE + text, variables - text, text, variables - text, READ_RUN, 0);
+    put_segment(&mut out, &RATTLE_DATA, BASE + variables, end - variables, variables, zeros - variables, READ_WRITE, 0);
+    put_segment(&mut out, &DATA_CONST, BASE + end, PAGE, zeros, PAGE, READ_WRITE, READ_ONLY_LATER);
+    put_segment(&mut out, &LINK_EDIT, BASE + end + PAGE, plan.links_size, links, stored, READ, 0);
+
+    // LC_DYLD_CHAINED_FIXUPS, then LC_SYMTAB and LC_DYSYMTAB. `dyld` wants these two, though there
+    // are no symbols.
+    out.extend_from_slice(&[0x8000_0034, 16, low(links), low(plan.links_bytes)]);
+    out.extend_from_slice(&[2, 24, low(links), 0, low(links), 0]);
+    out.extend_from_slice(&[0xb, 80]);
+    out.extend_from_slice(&[0; 18]);
+    // LC_LOAD_DYLINKER
+    out.extend_from_slice(&[0xe, 32, 12]);
+    out.extend_from_slice(&LOADER);
+    // LC_BUILD_VERSION, for macOS
+    out.extend_from_slice(&[0x32, 24, 1, OLDEST, OLDEST, 0]);
+    // LC_MAIN
+    out.extend_from_slice(&[0x8000_0028, 24]);
+    out.extend_from_slice(&[low(plan.entry), high(plan.entry), 0, 0]);
+    // LC_LOAD_DYLIB
+    out.extend_from_slice(&[0xc, 56, 24, 2, 1351 << 16, 1 << 16]);
+    out.extend_from_slice(&LIBRARY);
+    // LC_CODE_SIGNATURE
+    out.extend_from_slice(&[0x1d, 16, low(plan.signature), low(plan.signature_size)]);
+    out
+}
+
+fn put_segment(
+    out: &mut Vec<u32>,
+    name: &[u32; 4],
+    address: u64,
+    size: u64,
+    offset: u64,
+    stored: u64,
+    rights: u32,
+    flags: u32,
+)
+    ensures {
+        out.new ≡ out.old ++ segment_command name.now address size offset stored rights flags
+    }
+{
+    out.extend_from_slice(&[SEGMENT, SEGMENT_BYTES]);
+    out.extend_from_slice(name);
+    out.extend_from_slice(&[low(address), high(address), low(size), high(size)]);
+    out.extend_from_slice(&[low(offset), high(offset), low(stored), high(stored)]);
+    out.extend_from_slice(&[rights, rights, 0, flags]);
+}
+
+#[inline]
+fn low(number: u64) -> u32
+    ensures { result ≡ low number }
+{
+    (number % (1 << 32)) as u32
+}
+
+#[inline]
+fn high(number: u64) -> u32
+    ensures { result ≡ high number }
+{
+    (number / (1 << 32)) as u32
+}
+
+/// What `dyld` reads: a header, where the table is, and the functions with their names.
+pub fn links(end: u64, imports: &[&[u8]]) -> Vec<u8>
+    requires { AreImports (names_of imports.now) }
+    ensures { result ≡ links_from end (names_of imports.now) }
+{
+    let count = imports.len() as u32;
+    let mut words = Vec::with_capacity(22 + imports.len());
+    words.extend_from_slice(&[0, 32, 88, 88 + 4 * count, count, 1, 0, 0]);
+    // Only the sixth of the seven segments has pointers.
+    words.extend_from_slice(&[7, 0, 0, 0, 0, 0, 32, 0]);
+    words.extend_from_slice(&[24, PAGE as u32 + 65536 * POINTER_FORMAT, low(end), high(end), 0, 1]);
+    let mut names: Vec<u8> = Vec::new();
+    names.push(0);
+    for name in imports {
+        words.push(1 + NAME_UNIT * names.len() as u32);
+        names.extend_from_slice(*name);
+        names.push(0);
+    }
+
+    let mut out = Vec::with_capacity(4 * words.len() + names.len());
+    put_u32s(&mut out, words.as_slice());
+    out.extend_from_slice(names.as_slice());
+    out
+}
+
+/// One entry for each function.
+pub fn put_table(out: &mut Vec<u8>, imports: &[&[u8]])
+    requires { AreImports (names_of imports.now) }
+    ensures { out.new ≡ out.old ++ longs (table_words 0 (names_of imports.now)) }
+{
+    let count = imports.len();
+    for index in 0..count {
+        let next = if index + 1 == count { 0 } else { NEXT };
+        put_u64(out, BIND + next + index as u64);
+    }
+}
+
+fn put_u32s(out: &mut Vec<u8>, values: &[u32])
+    ensures { out.new ≡ out.old ++ flat_map (to_le_bytes w32) values.now }
+{
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+fn put_u64(out: &mut Vec<u8>, value: u64)
+    ensures { out.new ≡ out.old ++ to_le_bytes w64 value }
+{
+    out.extend_from_slice(&value.to_le_bytes());
+}
