@@ -5,6 +5,9 @@
 # It is bootstrap.sh up to stage 2, with its own functions. SEED is an older `rattle` for Linux. It compiles stage 1
 # from this checkout, and stage 1 compiles stage 2, which is the whole compiler with the prover. Stages 3 to 5 only make
 # it faster. Without a seed AnTT would have to compile stage 1, which took 4 hours on a Mac.
+#
+# With RATTLE_TARGET=aarch64-macos, stage 2 writes ARM64 code for macOS, but it runs on Linux too. Its sources are then
+# the same as those of the compiler that build-native.sh makes.
 set -euo pipefail
 [ $# = 2 ] || { echo "usage: $0 SEED OUT" >&2; exit 2; }
 seed=$(realpath "$1"); mkdir -p "$2"; out=$(realpath "$2")
@@ -35,9 +38,12 @@ say "AnTT"
 build_antt --config profile.release.lto=false --config profile.release.codegen-units=16
 generate_sources
 say "stage 1, by the seed"
+target=${RATTLE_TARGET:-x86_64-linux}
+export RATTLE_TARGET=x86_64-linux  # stage 1 has to write stage 2, which runs here
 compile "$seed" build/stage1 compiler/cli/bootstrap
 link "$seed" build/stage1 bootstrap
-say "stage 2, by stage 1"
+say "stage 2, by stage 1, for $target"
+export RATTLE_TARGET=$target
 compile_with_prover build/stage1/bootstrap build/stage2
 say "the image: AnTT as a part of the compiler"
 build_image

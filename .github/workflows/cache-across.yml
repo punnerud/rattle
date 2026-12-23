@@ -1,0 +1,76 @@
+# Can a Mac restore a cache that Linux saved? Started by hand. It isn't a part of any other check.
+# actions/cache looks a cache up by its key and by a hash of `path` as written and of the compression. So `path` is
+# relative to the workspace here, and the key doesn't name the host.
+name: cache-across
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  save:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Make a file, and an object for aarch64-macos
+        run: |
+          mkdir -p across/plain across/flag
+          echo "from $(uname -sm), run $GITHUB_RUN_ID" > across/plain/note
+          echo 'int main(void) { return 42; }' | clang -target arm64-apple-macos13.0 -O2 -x c -c - -o across/plain/answer.o
+          file across/plain/answer.o | grep 'Mach-O 64-bit.*arm64'
+          (cd across/plain && sha256sum note answer.o > SUMS && cat SUMS)
+          cp across/plain/* across/flag/
+          zstd --version; tar --version | head -1
+      - uses: actions/cache/save@v4
+        with:
+          path: across/plain
+          key: across-aarch64-macos-plain-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/cache/save@v4
+        with:
+          path: across/flag
+          key: across-aarch64-macos-flag-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+
+  restore:
+    needs: save
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: The tools that actions/cache takes
+        run: zstd --version; which gtar tar; tar --version
+      - name: Restore without enableCrossOsArchive
+        id: plain
+        uses: actions/cache/restore@v4
+        with:
+          path: across/plain
+          key: across-aarch64-macos-plain-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Restore with it
+        id: flag
+        uses: actions/cache/restore@v4
+        with:
+          path: across/flag
+          key: across-aarch64-macos-flag-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+      - name: Compare the sums, and link and run the object
+        env:
+          PLAIN: ${{ steps.plain.outputs.cache-hit }}
+          FLAG: ${{ steps.flag.outputs.cache-hit }}
+        run: |
+          failed=0
+          for way in plain flag; do
+            [ $way = plain ] && hit=$PLAIN || hit=$FLAG
+            result="not restored"
+            if [ "$hit" = true ]; then
+              result="restored, but the sums differ"
+              if (cd across/$way && shasum -a 256 -c SUMS); then
+                cc across/$way/answer.o -o answer && codesign -v answer
+                status=0; ./answer || status=$?
+                [ $status = 42 ] && result="restored with the same sums, and the program ran" || result="the program ended with $status"
+              fi
+            fi
+            [ "$result" = "restored with the same sums, and the program ran" ] || failed=1
+            echo "$way: $result" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          exit $failed
