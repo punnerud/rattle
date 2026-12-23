@@ -17,6 +17,8 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
     used = [t] * (side not in ("by", "back") or name == "imul") + [base] * (form != "scaled") + [index] * (form != "base")
     fits = max(used) < 16 and (form == "base" or -65536 < by < 65536 or -256 <= by < 256 or by > 0 and by % 65536 < 256)
     if side != "none": fits = fits and name != "adc" and (side in ("into", "back") and int(bits) > 16 or name in ("cmp", "test", "put", "imul"))
+    if name in ("swap", "fetch"): fits = fits and int(bits) > 16
+    if name == "exchange": fits = False
     if (own == ["refused"]) == fits: raise SystemExit(f"{'refused' if fits else 'accepted'}: {line}")
     if not fits:
         refused += 1
@@ -41,7 +43,7 @@ __asm__(".text\\n.p2align 2\\n_run:\\n stp x29, x30, [sp, #-32]!\\n stp x19, x20
 ''' + "\n".join(f'" .byte {",".join(code[i:i + 20])}\\n"' for i in range(0, len(code), 20)) + ''');
 extern void run(W *, const void *);
 extern const char cases[];
-enum { load_, store_, signed_, lea_, put_, cmov_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_, imul_ };
+enum { load_, store_, signed_, lea_, put_, cmov_, acquire_, release_, swap_, fetch_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_, imul_ };
 enum { none_, into_, to_, by_, back_ };
 static struct { const char *name; int op, side, sets; W number; int size, t, form, base, index, scale; int64_t by; } all[] = {
 ''' + "".join(table) + '''};
@@ -57,8 +59,8 @@ static int taken(int code, W nzcv) {
   return it ^ (code & 1);
 }
 int main(void) {
-  static unsigned char cell[64], was[64], hope[64];
-  int count = sizeof all / sizeof *all; long runs = 0, carries = 0, overflows = 0;
+  static _Alignas(64) unsigned char cell[64]; static unsigned char was[64], hope[64];
+  int count = sizeof all / sizeof *all; long skipped = 0, runs = 0, carries = 0, overflows = 0;
   srandom(1);
   for (int c = 0; c < count; c++) for (int k = 0; k < 60; k++) {
     W now[17], want[17], at = (W)&cell[16 + k % 9], value = 0;
@@ -74,6 +76,7 @@ int main(void) {
     else if (a == i) now[a] = (at - all[c].by) / (1 + s);
     else now[a] = at - all[c].by - now[i] * s;
     at = all[c].by + (all[c].form == 2 ? 0 : now[a]) + (all[c].form == 0 ? 0 : now[i] * s);
+    if (all[c].op >= acquire_ && all[c].op <= fetch_ && at % all[c].size) { skipped++; continue; }  /* `exec` gives these no result. */
     memcpy(want, now, sizeof want); memcpy(hope, cell, 64);
     if (!free && (at < (W)cell || at + 8 > (W)cell + 64)) { printf("the test is wrong: %s\\n", all[c].name); return 2; }
     int op = all[c].op, bits = 8 * all[c].size, up = 64 - bits, cf = 0, of = 0; W low = ~(W)0 >> up;
@@ -108,7 +111,13 @@ int main(void) {
     }
     else if (op == lea_) want[all[c].t] = at & low;
     else if (op == put_) memcpy(hope + (at - (W)cell), &all[c].number, all[c].size);
-    else if (op == store_) memcpy(hope + (at - (W)cell), &now[all[c].t], all[c].size);
+    else if (op == swap_ || op == fetch_) {
+      memcpy(&value, (void *)at, all[c].size);
+      W r = op == swap_ ? now[all[c].t] : value + now[all[c].t];
+      memcpy(hope + (at - (W)cell), &r, all[c].size); want[all[c].t] = value;
+      if (op == fetch_) want[16] = 1;
+    }
+    else if (op == store_ || op == release_) memcpy(hope + (at - (W)cell), &now[all[c].t], all[c].size);
     else {
       memcpy(&value, (void *)at, all[c].size); W old = now[all[c].t] & low;
       want[all[c].t] = op == signed_ ? (W)((int64_t)(value << up) >> up) : op == cmov_ ? taken(all[c].number, now[16]) ? value : old : value;
@@ -121,10 +130,10 @@ int main(void) {
     if (memcmp(now, want, sizeof want) || memcmp(cell, hope, 64)) { printf("%s differs from C\\n", all[c].name); return 1; }
     runs++;
   }
-  printf("%d cases, %ld runs agree with C in X0 to X15, the flags and the memory (%ld with a carry, %ld with an overflow)\\n", count, runs, carries, overflows);
+  printf("%d cases, %ld runs agree with C in X0 to X15, the flags and the memory, and %ld atomic ones were skipped as unaligned (%ld with a carry, %ld with an overflow)\\n", count, runs, skipped, carries, overflows);
 }
 ''')
 subprocess.run(["clang", "-arch", "arm64", "-O1", "-w", source, "-o", work / "memory"], check=True)
 code = subprocess.run([work / "memory"]).returncode
-print(f"{refused} refused, each without a form, with a register from X16 on, or with an index and an offset of more than 16 bits")
+print(f"{refused} refused, each a compare-exchange, a narrow update, without a form, with a register from X16 on, or with an index and an offset of more than 16 bits")
 sys.exit(code)

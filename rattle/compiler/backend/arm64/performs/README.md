@@ -74,6 +74,8 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   form of address. And `xorps` and `vxorps` of a register with itself, which is zero: `EOR`.
 - `punpcklqdq` and `vpunpcklqdq` of registers, and `pshufd` with 0xEE, which takes the upper half twice: `ZIP1` and `ZIP2`.
 - `movd` and `movq` between a general register and a vector register: `FMOV`.
+- Atomic loads and stores of 8 to 64 bits, `LDAR` and `STLR`, and atomic swaps and additions of 32 and 64 bits, `SWPAL` and
+  `LDADDAL`. X16 takes the address first. An addition leaves no flag. And `pause`, as `YIELD`.
 - `push` and `pop` of a register, through X16, so that X4 may be the register.
 - `ud2`, as `UDF #0`. `exec` gives it no result, so any word would do for that. `is_no_instruction` proves that the
   processor's model has no step from this one.
@@ -91,7 +93,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
 `movsx` to 32 bits, other shifts, `sarx` among them, other multiplication, `div` by memory, `idiv`, floats, other
-operations on vectors, and atomic accesses.
+operations on vectors, compare-exchange, and atomic updates of 8 and 16 bits.
 
 ## How the state is shown
 
@@ -116,8 +118,10 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
 ## Not covered
 
-- **Memory order.** The model doesn't say in which order other threads see accesses. An access that other threads see is an
-  instruction of its own, `Inst.Sync`, and has no words here, so a function with one is refused.
+- **Memory order.** The processor's model runs one thread and doesn't say in which order other threads see accesses. So what is
+  proved of an atomic instruction is that it makes the one indivisible access that `exec` makes, with the same result. That
+  `LDAR`, `STLR`, `SWPAL` and `LDADDAL` also order memory as x86-64 does is argued by hand, and a plain load in the place of
+  `LDAR` would be refused only since the theorem names the word.
 - The loop that writes a function's instructions, and finds its labels. `Relocated` says what it has to give.
   `can_be_relocated`, `can_loop`, `can_name` and `can_find` are examples, the first two in bytes that this crate wrote.
 - Finding which flags later code reads. `Flows` only checks what is claimed. A branch reads its
@@ -127,7 +131,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 142 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 158 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
