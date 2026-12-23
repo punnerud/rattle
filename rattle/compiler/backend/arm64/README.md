@@ -74,10 +74,10 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
-- the model agrees with this Mac on 6,000 random instructions, 1,500 of them for the optimizer's code,
-- this Mac disagrees with each of 6 wrong models.
+- the model agrees with this Mac on 10,500 random instructions, 6,000 of them for the optimizer's code,
+- this Mac disagrees with each of 22 wrong models. 16 of them are errors in forms that no proof here uses yet.
 
-With `--slow` it also puts those six errors in the model at once, and sees the proofs refuse each.
+With `--slow` it also puts the other six errors in the model at once, and sees the proofs refuse each.
 
 ### What is left out
 
@@ -155,6 +155,8 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 
 - **The model.** `model/` is trusted. The comparison with this Mac runs one thread, so it says
   nothing about the order of memory.
+- **SP is aligned.** A real processor faults on an access whose base is SP when SP isn't a multiple of 16. The model
+  runs that access, so a proof about code that uses SP has to show the alignment by itself.
 - **Memory order, as a part of the CPU model.** The model runs one thread, so what one thread sees of another's
   stores is assumed. Of two accesses of one thread, to any addresses, the first is ordered before the second if
   - the first is an acquire: LDAR, or the load of LDADDAL, SWPAL or CASAL, whether or not CASAL stores,
