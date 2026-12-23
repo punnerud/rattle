@@ -24,6 +24,7 @@ static inline void ldaddal(u64 *p, u64 more) { u64 old; __asm__ volatile("ldadda
 static inline void str(u64 *p, u64 n) { __asm__ volatile("str %0, [%1]" : : "r"(n), "r"(p) : "memory"); }
 static inline u64 ldr(u64 *p) { u64 n; __asm__ volatile("ldr %0, [%1]" : "=r"(n) : "r"(p) : "memory"); return n; }
 static inline u64 ldar(u64 *p) { u64 n; __asm__ volatile("ldar %0, [%1]" : "=r"(n) : "r"(p) : "memory"); return n; }
+static inline void stlr(u64 *p, u64 n) { __asm__ volatile("stlr %0, [%1]" : : "r"(n), "r"(p) : "memory"); }
 static inline void dmb(void) { __asm__ volatile("dmb ish" : : : "memory"); }
 
 typedef void Body(uint32_t i, int who);
@@ -39,6 +40,9 @@ typedef void Body(uint32_t i, int who);
 #define FENCED(p) (str(p, 1), dmb())
 #define PLAIN(p) str(p, 1)
 CROSS(cross_casal, CASAL) CROSS(cross_swpal, SWPAL) CROSS(cross_ldaddal, LDADDAL) CROSS(cross_dmb, FENCED)
+// STLR and LDAR keep their order, though STLR and LDR needn't.
+static void cross_stlr(uint32_t i, int who) {
+    if (who) { stlr(AT(Y), 1); R1[i] = ldar(AT(X)); } else { stlr(AT(X), 1); R0[i] = ldar(AT(Y)); } }
 CROSS(cross_casl, CASL) CROSS(cross_str, PLAIN)
 // One fills a word and shares it, each with a CASAL. The other finds it and loads the word. The result to look for is
 // that it's found and still empty. The two words are at different distances, so that the second may come first.
@@ -46,6 +50,9 @@ CROSS(cross_casl, CASL) CROSS(cross_str, PLAIN)
     static void name(uint32_t i, int who) { \
         if (who) { casal(AT(X), 0, 1); casal(AT(Y), 0, 1); R0[i] = 1; } \
         else { find; R2[i] = ldr(AT(X)); R1[i] = found; } }
+// The same with a plain store of the word and an STLR that shares it.
+static void share_stlr(uint32_t i, int who) {
+    if (who) { str(AT(X), 1); stlr(AT(Y), 1); R0[i] = 1; } else { u64 found = ldar(AT(Y)); R2[i] = ldr(AT(X)); R1[i] = found; } }
 SHARE(share_ldar, u64 found = ldar(AT(Y))) SHARE(share_dmb, u64 found = ldr(AT(Y)); dmb()) SHARE(share_ldr, u64 found = ldr(AT(Y)))
 
 // Each loads the other's sign and then stores its own, which is always 1. Both loads giving 1 is the result to look for:
@@ -53,7 +60,7 @@ SHARE(share_ldar, u64 found = ldar(AT(Y))) SHARE(share_dmb, u64 found = ldr(AT(Y
 // store depends on the load. Every dependency here is one that changes nothing, so that the store is the same without it.
 #define LOOP(name, code) \
     static void name(uint32_t i, int who) { \
-        u64 *from = who ? AT(Y) : AT(X), *to = who ? AT(X) : AT(Y), n, a, b, stack[2]; \
+        u64 *from = who ? AT(Y) : AT(X), *to = who ? AT(X) : AT(Y), n, a, b, stack[2] = {0}; \
         __asm__ volatile("ldr %0, [%3]\n" code : "=&r"(n), "=&r"(a), "=&r"(b) \
             : "r"(from), "r"(to), "r"(1ull), "r"(stack), "r"(&IDLE) : "cc", "memory"); \
         *(who ? &R1[i] : &R0[i]) = n; }
@@ -69,6 +76,10 @@ LOOP(loop_choice_address, "cmp %0, #1\n csel %1, %4, %4, eq\n str %5, [%1]")
 LOOP(loop_choice_between, "cmp %0, #1\n csel %1, %7, %7, eq\n ldr %2, [%1]\n str %5, [%4]")
 LOOP(loop_choice_branch, "cmp %0, #1\n csel %1, %5, %5, eq\n cbnz %1, 1f\n1: str %5, [%4]")
 LOOP(loop_stack, "str %0, [%6]\n ldr %1, [%6]\n eor %1, %1, %1\n orr %1, %1, #1\n str %1, [%4]")
+// A CASAL of a word of its own that doesn't find what it expects, between a load and a store that has nothing to do with it.
+#define FAILS "mov %1, #1\n casal %1, %5, [%6]\n cmp %1, #1\n b.eq 1f\n "
+LOOP(loop_failed, FAILS "nop\n1: str %5, [%4]")
+LOOP(loop_failed_fence, FAILS "dmb ishld\n1: str %5, [%4]")
 
 static Body *BODY;
 static void meet(int round) {
@@ -99,7 +110,9 @@ static void *run(void *arg) {
 static const struct { const char *name; Body *body; int look, may; } TESTS[] = {
     {"CASAL, then LDR", cross_casal, 0, 0}, {"SWPAL, then LDR", cross_swpal, 0, 0},
     {"LDADDAL, then LDR", cross_ldaddal, 0, 0}, {"STR, DMB ISH, then LDR", cross_dmb, 0, 0},
+    {"STLR, then LDAR", cross_stlr, 0, 0},
     {"control: CASL, then LDR", cross_casl, 0, 1}, {"control: STR, then LDR", cross_str, 0, 1},
+    {"STR, STLR, LDAR, then LDR", share_stlr, 1, 0},
     {"share, LDAR, then LDR", share_ldar, 1, 0}, {"share, LDR, DMB ISH, then LDR", share_dmb, 1, 0},
     {"control: share, LDR, then LDR", share_ldr, 1, 1},
     {"LDR, data, STR", loop_data, 2, 0}, {"LDR, address, STR", loop_address, 2, 0}, {"LDR, CBNZ, STR", loop_branch, 2, 0},
@@ -107,7 +120,9 @@ static const struct { const char *name; Body *body; int look, may; } TESTS[] = {
     {"LDR, CSEL of data, STR", loop_choice, 2, 0}, {"LDR, CSEL of address, STR", loop_choice_address, 2, 0},
     {"LDR, CSEL, address of LDR, STR", loop_choice_between, 2, 0}, {"LDR, CSEL, CBNZ, STR", loop_choice_branch, 2, 0},
     {"LDR, STR and LDR of stack, STR", loop_stack, 2, 0},
-    // Arm allows this one, but few processors do it. If it isn't seen, the ten before it say little.
+    {"LDR, failed CASAL, DMB, STR", loop_failed_fence, 2, 0},
+    // Arm allows these two, but few processors do it. If they aren't seen, the eleven before them say little.
+    {"control: LDR, failed CASAL, STR", loop_failed, 2, 2},
     {"control: LDR, STR", loop_none, 2, 2}};
 enum { COUNT = sizeof TESTS / sizeof *TESTS, TRIES = 20 };
 int main(int count, char **args) {

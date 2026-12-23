@@ -83,12 +83,12 @@ of their order. These rules are used, at the revision above:
 |---|---|---|---|
 | `Exp-obs; sca-class?` | aarch64.cat 149 | an access has one place, though it is several bytes | none yet |
 | `lmws` | hwreqs 167, deps 54 | a load isn't told of its thread's later store by an update that changes nothing | none yet |
-| `[Exp & W & L]` after all before it | hwreqs 138 | a store that others wait for comes last | `share, LDAR, then LDR`, but it shares with CASAL, where `amo` gives the same. None with STLR |
+| `[Exp & W & L]` after all before it | hwreqs 138 | a store that others wait for comes last | `STR, STLR, LDAR, then LDR` |
 | `[Exp & R & A]` before all after it | hwreqs 137 | a load that finds such a store comes first | `share, LDAR, then LDR` |
 | `amo` before all after it | hwreqs 135 | an update does both | `CASAL, then LDR`, and the same with SWPAL and LDADDAL |
-| `[Exp & W & L]; po; [Exp & R & A]` | hwreqs 136 | a thread's atomics keep their order | none yet |
-| `dmb.ld` | hwreqs 133 | loads before a CASAL that fails come before later stores | none that can show it, see below |
-| `dmb.full` | hwreqs 129 | a system call that stores a word of the system, such as an unmapping, keeps its place among the thread's accesses | none yet |
+| `[Exp & W & L]; po; [Exp & R & A]` | hwreqs 136 | a thread's atomics keep their order | `STLR, then LDAR` |
+| `dmb.ld` | hwreqs 133 | loads before a CASAL that fails come before later stores | `LDR, failed CASAL, DMB, STR`, but see below |
+| `dmb.full` | hwreqs 129 | a system call that stores a word of the system, such as an unmapping, keeps its place among the thread's accesses | `STR, DMB ISH, then LDR` |
 | `dob`, `pob` | hwreqs 94 to 97, 116 to 119 | a store never rests on a load that comes later | the table above |
 
 It isn't about nothing: all its premises hold of the small run in `Passing`, where one thread hands a value to another as a system call does,
@@ -101,7 +101,8 @@ assumption about macOS in both cases.
 
 **A CASAL that fails isn't a release.** Without a barrier, `LDR; CASAL; STR` leaves the load and the last store unordered if the CASAL stores
 nothing. `Failing` has a run with a wrong end that the rules allow, and forbid with `DMB ISHLD` on the failing path. This is a gap by Arm's
-rules, and we haven't seen it happen. A litmus run without the bad end proves nothing.
+rules, and we haven't seen it happen: `control: LDR, failed CASAL, STR` in `tests/litmus.c` never had the bad end, in 98 million tries on an
+Apple M1. That proves nothing, as plain `LDR; STR` never had it either, and Arm allows both.
 
 **Two things that Arm doesn't promise,** which an earlier version of `IsKept` said:
 - a load that finds its own thread's store isn't ordered after what that store needed, if it needed it for a branch or a choice,
@@ -146,6 +147,7 @@ only, `M7-arm-events`.
 
 `../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 85 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
-already assume. No forbidden result was seen in 49 million tries of each on an Apple M3 Pro, and in 90 million for each
+already assume. No forbidden result was seen in 98 million tries of each on an Apple M1, in use by others meanwhile. An earlier
+set, without the tests of STLR and of the failed CASAL, saw none in 49 million tries of each on an Apple M3 Pro, and in 90 million for each
 dependency. Without the rule, the result
 does show: 103 times with CASL for CASAL, and twice with LDR for LDAR. That agrees with the rules, but can't prove them.
