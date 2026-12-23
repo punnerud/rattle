@@ -63,6 +63,8 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - `cmov` of a register or memory, on 64 and 32 bits, and `set` of a register, with all 16 conditions.
 - `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
   word more than `LDRSW` would.
+- `rol` of a register by a constant, on 64 and 32 bits: `EXTR` of the register and itself. Where flags are read, `RMIF` and
+  `CFINV` give CF. By one place x86 sets OF too, and then the form is refused.
 - `shlx` and `shrx` of a register by a register, on 64 and 32 bits: `LSLV` and `LSRV`.
 - All of these leave the flags alone.
 - `lea`, on 64 and 32 bits, with every form of address that loads have. An `ADD` or `SUB` stands where the access would.
@@ -76,6 +78,8 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - `movd` and `movq` between a general register and a vector register: `FMOV`.
 - Atomic loads and stores of 8 to 64 bits, `LDAR` and `STLR`, and atomic swaps and additions of 32 and 64 bits, `SWPAL` and
   `LDADDAL`. X16 takes the address first. An addition leaves no flag. And `pause`, as `YIELD`.
+- Compare-exchange of 32 and 64 bits, in six words after the address: `CASAL` with the expected number in X17, `CMP`, `B.EQ`, and
+  where the exchange isn't made `DMB ISHLD` and a move to X0. X86-64 leaves RAX whole where it is made, so X0 isn't `CASAL`'s own.
 - `push` and `pop` of a register, through X16, so that X4 may be the register.
 - `ud2`, as `UDF #0`. `exec` gives it no result, so any word would do for that. `is_no_instruction` proves that the
   processor's model has no step from this one.
@@ -92,8 +96,8 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   addition and a jump through a register, which are above. The constants follow the code.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, other shifts, `sar` and `sarx` among them, `rol` by one place where flags are kept, other multiplication, `div` by memory, `idiv`, floats, other
-operations on vectors, compare-exchange, and atomic updates of 8 and 16 bits.
+`movsx` to 32 bits, other shifts, `sar` and `sarx` among them, `rol` by one place where flags are kept, other
+multiplication, `div` by memory, `idiv`, floats, other operations on vectors, and atomic updates of 8 and 16 bits.
 
 ## How the state is shown
 
@@ -120,8 +124,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
 - **Memory order.** The processor's model runs one thread and doesn't say in which order other threads see accesses. So what is
   proved of an atomic instruction is that it makes the one indivisible access that `exec` makes, with the same result. That
-  `LDAR`, `STLR`, `SWPAL` and `LDADDAL` also order memory as x86-64 does is argued by hand, and a plain load in the place of
-  `LDAR` would be refused only since the theorem names the word.
+  `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier also order memory as x86-64 does is argued by hand. A plain load
+  in the place of `LDAR`, or a `NOP` in the place of the barrier, would be refused only since the theorem names the word.
 - The loop that writes a function's instructions, and finds its labels. `Relocated` says what it has to give.
   `can_be_relocated`, `can_loop`, `can_name` and `can_find` are examples, the first two in bytes that this crate wrote.
 - Finding which flags later code reads. `Flows` only checks what is claimed. A branch reads its
@@ -131,7 +135,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 158 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 166 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the

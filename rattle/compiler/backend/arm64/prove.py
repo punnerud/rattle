@@ -416,6 +416,36 @@ WRONG_MODEL = [
     ("UMULH gives the low half", "with_reg d (reg s n * reg s m / 2 ^ 64) s", "with_reg d (wrap (reg s n * reg s m)) s", "More"),
 ]
 
+# The same for what no proof here uses yet, so only this Mac refuses it. The last says which of `richer.py`'s kinds has it.
+# The runs of compare.py. Those after the fourth are of what Quick writes most, and of the stack pointer.
+RUNS_HERE = [(1, []), (2, []), (3, []), (4, ["richer"]), (5, ["richer", "move"]), (6, ["richer", *"sum bitwise constant field extended extract".split()]),
+             (7, ["richer", *"lanes lanes lanes whole mix pair order few".split()]), (8, ["richer", *"copy tbz pair move order few".split()]),
+             (9, ["richer", *"rare rare sumi extended select bitwise".split()])]
+RICHER, RUNS = "model/src/Richer.antt", "model/src/RicherRuns.antt"
+WRONG_RICHER = [
+    ("an access through SP needs no alignment", "model/src/Execute.antt", "|| eqb (s.sp % 16) 0)", "|| true)", "pair"),
+    ("an access through SP needs a multiple of 8", "model/src/Execute.antt", "eqb (s.sp % 16) 0", "eqb (s.sp % 8) 0", "pair"),
+    ("every access needs an aligned SP", "model/src/Execute.antt", "(not (uses_stack i) || eqb (s.sp % 16) 0)", "eqb (s.sp % 16) 0", "at"),
+    ("TBZ jumps where the bit is set", RUNS, "(cond is_set there (not there))", "(cond is_set (not there) there)", "tbz"),
+    ("MVNI doesn't invert", RICHER, "(2 ^ 32 - 1 - (at w 16 3 * 32 + at w 5 5))", "(at w 16 3 * 32 + at w 5 5)", "few"),
+    ("SUB from SP adds", RUNS, "let other = cond subtracts (flipped 64 b) b in\n    let carry = cond subtracts 1 0 in", "let other = cond subtracts b b in\n    let carry = cond subtracts 0 0 in", "at"),
+    ("CMP writes SP", RUNS, "(with_reg d result s)) (with_base d result s)", "(with_base d result s)) (with_base d result s)", "at"),
+    ("a shifted constant isn't shifted", RICHER, "(sum_constant_at (bit w 30) (bit w 29) (at w 10 12 * cond (bit w 22) 4096 1) d n)", "(sum_constant_at (bit w 30) (bit w 29) (at w 10 12) d n)", "at"),
+    ("SXTX is SXTW", RUNS, "let count = 8 * 2 ^ (extension % 4) in", "let count = min 32 (8 * 2 ^ (extension % 4)) in", "extended"),
+    ("no extension spreads the sign", RUNS, "cond (leb 4 extension) (extended count 64 part) part * 2 ^ amount", "part * 2 ^ amount", "extended"),
+    ("LDP swaps its registers", RUNS, "pair_loaded 8 t u (address_of place s) with_reg", "pair_loaded 8 u t (address_of place s) with_reg", "pair"),
+    ("STP swaps its registers", RUNS, "(reg s u) (stored 8 (address_of place s) (reg s t) bytes)", "(reg s t) (stored 8 (address_of place s) (reg s u) bytes)", "pair"),
+    ("LDP of vectors has eight bytes each", RUNS, "pair_loaded 16 t u", "pair_loaded 8 t u", "pair"),
+    ("STP of vectors stores one", RUNS, "stored 16 ((address_of place s + 16) % 2 ^ 64) (vector s u)\n      (stored 16 (address_of place s) (vector s t) bytes)", "stored 16 (address_of place s) (vector s t) bytes", "pair"),
+    ("a pair's offset isn't scaled", RICHER, "signed 7 (at w 15 7) * size % 2 ^ 64", "signed 7 (at w 15 7) % 2 ^ 64", "pair"),
+    ("a pair's base doesn't move", RUNS, "set_richer (pair false place _ _) _ s = moves_base place s", "set_richer (pair false place _ _) _ s = s", "pair"),
+    ("AXFLAG keeps C where V is set", RUNS, "c = s.c && not s.v; v = false }", "c = s.c; v = false }", "few"),
+    ("AXFLAG leaves Z", RUNS, "z = s.z || s.v", "z = s.z", "few"),
+    ("MOVI of 0 sets a bit", RICHER, "(fill true 0 0 d)", "(fill true 0 1 d)", "few"),
+    ("DMB clears the flags", RUNS, "set_richer barrier _ s = s", "set_richer barrier _ s = record s { n = false; z = false; c = false; v = false }", "few"),
+    ("FCMEQ keeps the upper half", RUNS, "(paired_floats fcmeq f (one n) (one m)) s", "(paired_floats fcmeq f (one n) (one m) + vector s n / 2 ^ 64 * 2 ^ 64) s", "same"),
+]
+
 
 def changed(tree, file, pairs):
     """Puts a changed copy in the tree, in place of the link."""
@@ -620,7 +650,7 @@ def compare(model, seed, count, *more):
 def hardware(count=1500):
     """The model against this Mac. compare.py finds the logic from its own place in the tree, so it runs in the real one."""
     total = 0
-    for seed, more in ((1, []), (2, []), (3, []), (4, ["richer"])):
+    for seed, more in RUNS_HERE:
         agree, r = compare(HERE + "/model", seed, count, *more)
         if r.returncode or agree != count: raise Surprise(f"the model differs from this Mac:\n{r.stdout[:3000]}")
         total += agree
@@ -637,6 +667,15 @@ def wrong_model(slow):
         agree, r = compare(f"{tree}/rattle/{A}model", 1, 1500)
         if not r.returncode or agree == 1500: raise Surprise(f"this Mac didn't show: {name}")
         print(f"refused by this Mac in {1500 - agree} of 1500 cases: {name}", flush=True)
+    for name, file, old, new, kind in WRONG_RICHER:
+        lay_model(tree)
+        changed(tree, file, [(old, new)])
+        # A model that AnTT refuses by itself would show nothing.
+        r = subprocess.run([ANTT, "check", "-j", "1", f"{tree}/rattle/{A}model"], capture_output=True, text=True)
+        if r.returncode: raise Surprise(f"no model: {name}\n{(r.stdout + r.stderr)[-2000:]}")
+        agree, r = compare(f"{tree}/rattle/{A}model", 1, 300, "richer", kind)
+        if not r.returncode or agree == 300: raise Surprise(f"this Mac didn't show: {name}")
+        print(f"refused by this Mac in {300 - agree} of 300 cases: {name}", flush=True)
     shutil.rmtree(tree)
     if slow:
         lay_out(tree)
@@ -651,7 +690,7 @@ def wrong_model(slow):
         if missing: raise Surprise(f"the wrong model wasn't refused in {missing}")
         print(f"refused by the proofs: all {len(WRONG_MODEL)}, in {', '.join(sorted(refused_in(said)))}", flush=True)
         shutil.rmtree(tree); shutil.rmtree(OUT + "/wrong")
-    return len(WRONG_MODEL)
+    return len(WRONG_MODEL) + len(WRONG_RICHER)
 
 
 def lay_model(tree):
