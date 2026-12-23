@@ -30,7 +30,8 @@ from RattleLanguage.Value use
 from RattleMemory.Memory use Memory, ThreadId, pointer_into
 from RattleThreads.Buffers use Holds
 from RattleThreads.Build use
-    ArePages, Build, IsRegion, IsSlotValue, Region, kept_at, pages_under, region_in, setting_of,
+    ArePages, Build, IsRegion, IsSlotValue, Region, above, guarded, guarded_size, kept_at, pages_under,
+    region_in, setting_of,
     slot_at, slot_value, source_in
 from RattleThreads.Kernel use
     IsEnough, LentStack, Service, Transfer, advises, discards, ends_process, ends_thread,
@@ -219,7 +220,7 @@ mod _ {processor : Processor} (build : Build processor) where
   -- It unmaps what the slot held.
   abbrev pub Releases : (scratch : ℕ → Bool) (index : ℕ) → Condition → Condition
   Releases scratch index Then = Takes scratch index Then λ start.
-      Requests scratch (unmaps (kept_at build start))
+      Requests scratch (unmaps (guarded build (kept_at build start)))
         λ cpu. (result : ℤ) → OnResult scratch result Then cpu
 
   -- It stores these bytes in this many words, from the lowest up.
@@ -264,7 +265,8 @@ mod _ {processor : Processor} (build : Build processor) where
 
   abbrev pub UnmapsOwn : Region → Condition
   UnmapsOwn region =
-      Requests (stack_below region (end_of region.stack)) (unmaps (pages_under build region)) λ cpu.
+      Requests (stack_below region (end_of region.stack))
+        (unmaps (guarded build (pages_under build region))) λ cpu.
         (result : ℤ) (after : processor.Registers)
         → build.host.kernel.Resumes cpu.registers result after
         → Leaves after
@@ -461,7 +463,7 @@ mod _ {processor : Processor} (build : Build processor) (region : Region) (known
 
   abbrev pub GivesBack : (new : Range) → Condition build
   GivesBack new =
-      Requests build scratch_of (unmaps new)
+      Requests build scratch_of (unmaps (guarded build new))
         λ cpu. (result : ℤ) → OnResult build scratch_of result (MakesRoom (bool false)) cpu
 
   abbrev pub StartsThread :
@@ -484,15 +486,25 @@ mod _ {processor : Processor} (build : Build processor) (region : Region) (known
       × Stores build scratch_of words (suc n) (handed_from build (suc n) region)
           (StartsThread (suc n) words invocation new) cpu
 
+  -- It closes the pages below the region, if the system has any there. What they hold is lost, and nothing
+  -- uses them until they are unmapped.
+  abbrev pub Closes : (guard : ℕ) → Invocation → (new : Range) → Condition build
+  Closes zero invocation new = HandsOver build.host.handed invocation new
+  Closes (suc n) invocation new =
+      Requests build scratch_of (discards (range (new.start - suc n) (suc n))) λ cpu.
+        ((error : ℕ) → OnResult build scratch_of (negsuc error) (GivesBack new) cpu)
+        × ((number : ℕ)
+            → OnResult build scratch_of (pos number) (HandsOver build.host.handed invocation new) cpu)
+
   -- It maps a region and starts a thread on it, and unmaps the region if that fails.
   abbrev pub MapsRegion : Invocation → (asked : ℕ) → Condition build
-  MapsRegion invocation asked = Requests build scratch_of (maps (build.region_size asked)) λ cpu.
+  MapsRegion invocation asked =
+    Requests build scratch_of (maps (guarded_size build (build.region_size asked))) λ cpu.
       ((error : ℕ) → OnResult build scratch_of (negsuc error) (MakesRoom (bool false)) cpu)
       × ((address : ℕ)
-          → let new = range address (build.region_size asked) in
+          → let new = range (above build.host.guard address) (build.region_size asked) in
             ArePages build new
-            → OnResult build scratch_of (pos address)
-                (HandsOver build.host.handed invocation new) cpu)
+            → OnResult build scratch_of (pos address) (Closes build.host.guard invocation new) cpu)
 
   -- It clears the thread locals of a region that another thread left.
   abbrev pub Reuses : Invocation → (address : ℕ) → Condition build
