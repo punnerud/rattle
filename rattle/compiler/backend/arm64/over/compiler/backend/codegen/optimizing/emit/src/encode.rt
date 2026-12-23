@@ -17,6 +17,8 @@ use x64_assemble::places::Places;
 mod flags;
 mod reading;
 
+use flags::{Flags, NONE};
+
 /// No line is longer: `arm64_performs` writes 16 words at most.
 const LONGEST_LINE: usize = 64;
 
@@ -26,8 +28,7 @@ const SHORT_REACH: usize = 0x100000;
 /// The code takes the pool's address to be this far before its first constant.
 const POOL_HEADER: usize = 16;
 
-/// `measure` doesn't know yet which flags are read anywhere.
-const ALL_FIT: u8 = 0;
+const MAX_CODE: usize = 0x7FFFFF00;
 
 #[derive(Drop)]
 pub struct Encoded {
@@ -42,10 +43,10 @@ struct Plan {
     /// Whether branches take two words, to reach further.
     is_long: bool,
     labels: Vec<usize>,
-    /// The flags that may be read from each word on, as bits.
-    read: Vec<u8>,
+    /// The flags that may be read from each word on.
+    read: Vec<Flags>,
     /// Those that are read from any word on.
-    read_anywhere: u8,
+    read_anywhere: Flags,
     end: usize,
     /// What the code takes for the pool's address.
     pool: usize,
@@ -74,7 +75,7 @@ pub fn encode(
     Ok(Encoded { bytes: bytes[..plan.end].to_vec(), ends })
 }
 
-fn plan(lines: &[Line], labels: usize, before: &[u8], bytes: &mut [u8]) -> Option<Plan> {
+fn plan(lines: &[Line], labels: usize, before: &[Flags], bytes: &mut [u8]) -> Option<Plan> {
     let long = measure(true, lines, labels, before, bytes)?;
     if long.end >= SHORT_REACH {
         return Some(long);
@@ -86,38 +87,43 @@ fn measure(
     is_long: bool,
     lines: &[Line],
     count: usize,
-    before: &[u8],
+    before: &[Flags],
     bytes: &mut [u8],
 ) -> Option<Plan> {
     let mut labels: Vec<usize> = vec![0; count];
-    let mut read: Vec<u8> = vec![0; bytes.len() / 4 + 1];
-    let mut read_anywhere = 0;
+    let mut read: Vec<Flags> = vec![NONE; bytes.len() / 4 + 1];
+    let mut read_anywhere = NONE;
     let mut at = 0;
     for position in 0..lines.len() {
         let here = before[position];
         read[at / 4] = here;
-        read_anywhere |= here;
+        read_anywhere = read_anywhere.or(here);
         at = match lines[position] {
             Line::Item(Item::Here { label }) => {
                 labels[label.id as usize] = at;
                 at
             }
             Line::Item(Item::Inst { inst }) => {
-                instruction(&inst, here, before[position + 1], ALL_FIT, bytes, at)?
+                // `write` checks jumps by the flags that are read anywhere.
+                instruction(&inst, here, before[position + 1], NONE, bytes, at)?
             }
             Line::Item(Item::Jcc { .. }) if is_long => at + 8,
             Line::Item(_) | Line::AddressOf(_, Referent::Pool) => at + 4,
             waiting => try_naming(naming(waiting)?, bytes, at)?,
         };
     }
+    // Nothing to write, or too much for the distances.
+    if at == 0 || at >= MAX_CODE {
+        return None;
+    }
     read[at / 4] = before[lines.len()];
-    read_anywhere |= before[lines.len()];
-    let pool = ((at + 15) / 16 * 16).max(POOL_HEADER) - POOL_HEADER;
+    read_anywhere = read_anywhere.or(before[lines.len()]);
+    let pool = (at + 15) / 16 * 16 - POOL_HEADER;
     Some(Plan { is_long, labels, read, read_anywhere, end: at, pool })
 }
 
 /// Writes the lines where the plan has them, and returns where each ends.
-fn write(lines: &[Line], plan: &Plan, before: &[u8], bytes: &mut [u8]) -> Option<Vec<u32>> {
+fn write(lines: &[Line], plan: &Plan, before: &[Flags], bytes: &mut [u8]) -> Option<Vec<u32>> {
     let mut ends = Vec::with_capacity(lines.len());
     let mut at = 0;
     for position in 0..lines.len() {
@@ -130,7 +136,7 @@ fn write(lines: &[Line], plan: &Plan, before: &[u8], bytes: &mut [u8]) -> Option
     Some(ends)
 }
 
-fn write_line(line: Line, next: u8, plan: &Plan, bytes: &mut [u8], at: usize) -> Option<usize> {
+fn write_line(line: Line, next: Flags, plan: &Plan, bytes: &mut [u8], at: usize) -> Option<usize> {
     let here = plan.read[at / 4];
     let end = match line {
         Line::Item(Item::Here { label }) => {
@@ -144,26 +150,26 @@ fn write_line(line: Line, next: u8, plan: &Plan, bytes: &mut [u8], at: usize) ->
         }
         Line::Item(Item::Jmp { to }) => {
             let to = plan.labels[to.id as usize];
-            if !fits(plan.read[to / 4], here) {
+            if !plan.read[to / 4].is_in(here) {
                 return None;
             }
             try_jump(bytes, at, to)?
         }
         Line::Item(Item::Jcc { cond, to }) => {
             let to = plan.labels[to.id as usize];
-            if !fits(flags::tested(cond) | plan.read[to / 4] | next, here) {
+            if !flags::tested(cond).or(plan.read[to / 4]).or(next).is_in(here) {
                 return None;
             }
             try_branch(plan.is_long, cond, bytes, at, to)?
         }
         Line::Item(Item::AddrOf { dst, label }) => {
-            if !fits(next, here) {
+            if !next.is_in(here) {
                 return None;
             }
             try_near(dst, bytes, at, plan.labels[label.id as usize])?
         }
         Line::AddressOf(dst, Referent::Pool) => {
-            if !fits(next, here) {
+            if !next.is_in(here) {
                 return None;
             }
             try_near(dst, bytes, at, plan.pool)?
@@ -171,12 +177,12 @@ fn write_line(line: Line, next: u8, plan: &Plan, bytes: &mut [u8], at: usize) ->
         Line::Item(Item::Entry { table, to }) => {
             put_entry(bytes, at, plan.labels[table.id as usize], plan.labels[to.id as usize])
         }
-        Line::AddressOf(_, _) if !fits(next, here) => return None,
-        Line::BranchTo(cond, _) if !fits(flags::tested(cond), here) => return None,
+        Line::AddressOf(_, _) if !next.is_in(here) => return None,
+        Line::BranchTo(cond, _) if !flags::tested(cond).is_in(here) => return None,
         waiting => try_naming(naming(waiting)?, bytes, at)?,
     };
-    // The next line's address has the flags that this one was checked with.
-    if plan.read[end / 4] != next {
+    // What is read from the next word on is what this line was checked with.
+    if !plan.read[end / 4].is_in(next) {
         return None;
     }
     Some(end)
@@ -185,9 +191,9 @@ fn write_line(line: Line, next: u8, plan: &Plan, bytes: &mut [u8], at: usize) ->
 /// `None` also if the words lose a flag that is read from the next line on.
 fn instruction(
     inst: &Inst,
-    here: u8,
-    next: u8,
-    anywhere: u8,
+    here: Flags,
+    next: Flags,
+    anywhere: Flags,
     bytes: &mut [u8],
     at: usize,
 ) -> Option<usize> {
@@ -195,10 +201,10 @@ fn instruction(
     if matches!(inst, Inst::Ret | Inst::CallTo { .. }) {
         return try_encode(false, inst, bytes, at);
     }
-    if !fits(flags::read_by(inst), here) {
+    if !flags::read_by(inst).is_in(here) {
         return None;
     }
-    if matches!(inst, Inst::JmpTo { .. }) && !fits(anywhere, here) {
+    if matches!(inst, Inst::JmpTo { .. }) && !anywhere.is_in(here) {
         return None;
     }
     if passes(false, inst, here, next) {
@@ -210,14 +216,9 @@ fn instruction(
     try_encode(true, inst, bytes, at)
 }
 
-fn passes(sets: bool, inst: &Inst, here: u8, next: u8) -> bool {
+fn passes(sets: bool, inst: &Inst, here: Flags, next: Flags) -> bool {
     let after = flags::after(sets, inst);
-    fits(next, after.set | after.kept & here)
-}
-
-/// Whether each of these flags is right.
-fn fits(read: u8, right: u8) -> bool {
-    read & !right == 0
+    next.but(after.set).is_in(after.kept) && next.but(after.set).is_in(here)
 }
 
 /// `None` for a line that names no symbol.

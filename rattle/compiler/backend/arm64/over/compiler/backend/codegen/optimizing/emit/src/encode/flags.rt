@@ -6,34 +6,70 @@
 
 use x64::{AluOp, Cond, Inst, Op, ShiftOp, SyncOp, ThreeOp, UnaryOp};
 
-/// Flags as bits.
-pub const CF: u8 = 1;
-pub const PF: u8 = 2;
-pub const ZF: u8 = 4;
-pub const SF: u8 = 8;
-pub const OF: u8 = 16;
-pub const ALL: u8 = 31;
+/// Some of the flags.
+#[derive(Clone, Copy)]
+pub struct Flags {
+    pub cf: bool,
+    pub pf: bool,
+    pub zf: bool,
+    pub sf: bool,
+    pub of: bool,
+}
 
+pub const NONE: Flags = Flags { cf: false, pf: false, zf: false, sf: false, of: false };
+const ALL: Flags = Flags { cf: true, pf: true, zf: true, sf: true, of: true };
+const CARRY: Flags = Flags { cf: true, ..NONE };
 /// All that arithmetic leaves right. A64 has no parity.
-const INTEGERS: u8 = ALL - PF;
+const INTEGERS: Flags = Flags { pf: false, ..ALL };
+
+impl Flags {
+    pub fn or(self, other: Flags) -> Flags {
+        Flags {
+            cf: self.cf || other.cf,
+            pf: self.pf || other.pf,
+            zf: self.zf || other.zf,
+            sf: self.sf || other.sf,
+            of: self.of || other.of,
+        }
+    }
+
+    pub fn but(self, other: Flags) -> Flags {
+        Flags {
+            cf: self.cf && !other.cf,
+            pf: self.pf && !other.pf,
+            zf: self.zf && !other.zf,
+            sf: self.sf && !other.sf,
+            of: self.of && !other.of,
+        }
+    }
+
+    /// Whether each of these is in the other.
+    pub fn is_in(self, other: Flags) -> bool {
+        (!self.cf || other.cf)
+            && (!self.pf || other.pf)
+            && (!self.zf || other.zf)
+            && (!self.sf || other.sf)
+            && (!self.of || other.of)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct After {
     /// The words set these as x86-64 does.
-    pub set: u8,
+    pub set: Flags,
     /// These are as they were, on both. The rest are lost.
-    pub kept: u8,
+    pub kept: Flags,
 }
 
-const LOST: After = After { set: 0, kept: 0 };
-const KEPT: After = After { set: 0, kept: ALL };
+const LOST: After = After { set: NONE, kept: NONE };
+const KEPT: After = After { set: NONE, kept: ALL };
 
 /// `sets`: whether code may read the flags later.
 pub fn after(sets: bool, inst: &Inst) -> After {
     match inst {
         Inst::Op { op, .. } => after_operation(sets, op),
         Inst::Sync { op: SyncOp::Add, .. } => LOST,
-        Inst::Sync { op: SyncOp::CompareSwap, .. } => After { set: INTEGERS, kept: 0 },
+        Inst::Sync { op: SyncOp::CompareSwap, .. } => After { set: INTEGERS, kept: NONE },
         _ => KEPT,
     }
 }
@@ -52,25 +88,25 @@ fn after_operation(sets: bool, op: &Op) -> After {
             UnaryOp::Neg => set_if(sets, INTEGERS),
             UnaryOp::Not | UnaryOp::Swap => KEPT,
             // x86-64 keeps CF here, and no words of ours do.
-            UnaryOp::Inc | UnaryOp::Dec => set_if(sets, INTEGERS - CF),
+            UnaryOp::Inc | UnaryOp::Dec => set_if(sets, Flags { cf: false, ..INTEGERS }),
         },
         Op::Shift { op: ShiftOp::Rol, .. } => After {
-            set: if sets { CF + OF } else { 0 },
-            kept: ALL - CF - OF,
+            set: if sets { Flags { of: true, ..CARRY } } else { NONE },
+            kept: Flags { cf: false, of: false, ..ALL },
         },
         Op::Shift { .. } => set_if(sets, INTEGERS),
         Op::Bits { .. } => LOST,
         Op::Three { op: ThreeOp::Andn, .. } => LOST,
-        Op::Bit { .. } => set_if(true, CF),
+        Op::Bit { .. } => set_if(true, CARRY),
         _ => KEPT,
     }
 }
 
-fn set_if(sets: bool, set: u8) -> After {
-    After { set: if sets { set } else { 0 }, kept: 0 }
+fn set_if(sets: bool, set: Flags) -> After {
+    After { set: if sets { set } else { NONE }, kept: NONE }
 }
 
-pub fn read_by(inst: &Inst) -> u8 {
+pub fn read_by(inst: &Inst) -> Flags {
     match inst {
         Inst::Op { op: Op::Set { cond, .. }, .. } | Inst::Op { op: Op::Cmov { cond, .. }, .. } => {
             tested(*cond)
@@ -78,22 +114,22 @@ pub fn read_by(inst: &Inst) -> u8 {
         Inst::Op { op: Op::Alu { op, .. }, .. }
         | Inst::Op { op: Op::AluTo { op, .. }, .. }
         | Inst::Op { op: Op::AluImm { op, .. }, .. } => match op {
-            AluOp::Adc | AluOp::Sbb => CF,
-            _ => 0,
+            AluOp::Adc | AluOp::Sbb => CARRY,
+            _ => NONE,
         },
-        _ => 0,
+        _ => NONE,
     }
 }
 
-pub fn tested(cond: Cond) -> u8 {
+pub fn tested(cond: Cond) -> Flags {
     match cond {
-        Cond::O | Cond::No => OF,
-        Cond::B | Cond::Ae => CF,
-        Cond::E | Cond::Ne => ZF,
-        Cond::Be | Cond::A => CF + ZF,
-        Cond::S | Cond::Ns => SF,
-        Cond::P | Cond::Np => PF,
-        Cond::L | Cond::Ge => SF + OF,
-        Cond::Le | Cond::G => ZF + SF + OF,
+        Cond::O | Cond::No => Flags { of: true, ..NONE },
+        Cond::B | Cond::Ae => CARRY,
+        Cond::E | Cond::Ne => Flags { zf: true, ..NONE },
+        Cond::Be | Cond::A => Flags { zf: true, ..CARRY },
+        Cond::S | Cond::Ns => Flags { sf: true, ..NONE },
+        Cond::P | Cond::Np => Flags { pf: true, ..NONE },
+        Cond::L | Cond::Ge => Flags { sf: true, of: true, ..NONE },
+        Cond::Le | Cond::G => Flags { zf: true, sf: true, of: true, ..NONE },
     }
 }
