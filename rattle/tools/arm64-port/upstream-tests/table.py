@@ -21,7 +21,9 @@ IMAGE = "over 2 GiB of static data; a C program with a 2.2 GB static does not st
 IN_PLACE = "expects the executable to be patched in place, as ELF is; the darwin row leaves out that line"
 # (label, detail) patterns. The first match counts.
 REASONS = [
-    (r"tests/ffi/large_values:.*", r".*is too large.*", LINUX, "passes 2.2 GB by value, which this port refuses to compile; " + IMAGE),
+    (r"tests/ffi/large_values:.*", r".*is too large.*", GAP,
+     "an expected refusal: it passes 2.2 GB to and from C by value, and on arm64 a call's frame may have at most 1 GiB, "
+     "and upstream's x86-64 code takes the value; " + IMAGE),
     (r"tests/arrays/large:large|tests/config:large_data|tests/ffi/large:.*", r".*", LINUX, IMAGE),
     (r"tests/ffi/(callbacks|late_return|two_words):.*", r".*", LINUX, UCONTEXT),
     (r"tests/ffi/environment:.*", r".*", LINUX, "its C helper calls glibc's clearenv; the darwin row replaces the call"),

@@ -118,11 +118,12 @@ Written by `table.py` from `targets.tsv`. One row is one target in one variant:
 
 None in these rows.
 
-### Known gap in the port: 8 rows
+### Known gap in the port: 10 rows
 
+- **fail**, an expected refusal: it passes 2.2 GB to and from C by value, and on arm64 a call's frame may have at most 1 GiB, and upstream's x86-64 code takes the value; over 2 GiB of static data; a C program with a 2.2 GB static does not start on macOS either: `ffi/large_values:large_values` (baseline), `ffi/large_values:large_values` (dev)
 - **fail**, the interpreter does not know the libSystem calls of macOS's std; `interpret` uses std's Linux calls: `arrays/cloned:cloned` (interpret-darwin), `arrays/filled:filled` (interpret-darwin), `arrays/lent:lent` (interpret-darwin), `arrays/passed_back:passed_back` (interpret-darwin), `arrays/placed:results` (interpret-darwin), `arrays/placed:values` (interpret-darwin), `arrays/temporaries:temporaries` (interpret-darwin), `arrays/tiled:tiled` (interpret-darwin)
 
-### Linux-only: 128 rows
+### Linux-only: 126 rows
 
 - **fail**, calls tee and splice, which macOS lacks; its later checks did not run: `programs/linux/others:others` (baseline), `programs/linux/others:others` (dev)
 - **fail**, checks the ELF imports step; the darwin row leaves that step out: `unproved:damaged_test`
@@ -136,7 +137,6 @@ None in these rows.
 - **fail**, its C helper needs glibc's feature macros; the darwin row runs it with Darwin's: `ffi/callbacks:callbacks` (baseline), `ffi/callbacks:callbacks` (dev), `ffi/late_return:late_return` (baseline), `ffi/late_return:late_return` (dev), `ffi/two_words:two_words` (baseline), `ffi/two_words:two_words` (dev)
 - **fail**, makes a file name that is not UTF-8, which APFS refuses; the darwin row uses UTF-8: `library/paths:tree` (baseline), `library/paths:tree` (dev)
 - **fail**, over 2 GiB of static data; a C program with a 2.2 GB static does not start on macOS either: `arrays/large:large` (baseline), `arrays/large:large` (dev), `config:large_data` (baseline), `config:large_data` (dev), `ffi/large:large` (baseline), `ffi/large:large` (dev)
-- **fail**, passes 2.2 GB by value, which this port refuses to compile; over 2 GiB of static data; a C program with a 2.2 GB static does not start on macOS either: `ffi/large_values:large_values` (baseline), `ffi/large_values:large_values` (dev)
 - **fail**, sends multicast from a loopback socket, which macOS refuses without IP_MULTICAST_IF: `library/net:options` (baseline), `library/net:options` (dev)
 - **fail**, the expected message names x86_64-linux; the darwin row names this target: `language/errors:target_test`
 - **fail**, uses TCP_INFO, TCP_QUICKACK, TCP_USER_TIMEOUT and TCP_RTO_*, which macOS lacks: `programs/linux/tcp:tcp` (baseline), `programs/linux/tcp:tcp` (dev)

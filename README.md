@@ -193,9 +193,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     and so are those of the baseline code generator, the runtime and programs that call C. The object format had no open goals in a trial
     run of its theorem. [What writes Mach-O files](rattle/compiler/backend/macho/README.md) is a crate of its own,
     and **nothing in it is proved yet**. The command line's theorem is accepted too, but relies on that crate's promise never to panic. The proved ARM64 baseline still uses older versions of these files.
-    Two x86 theorems are refused since the port changed the code: that of `resolve`, whose stated format lacks the Mac
-    target, and that of `adapters`, the code between C and Rattle.
-    Both are being mended. A run of every crate's x86 theorem is under way; those not named here may not have been run.
+    The x86 theorems of `resolve` and of `adapters`, the code between C and Rattle, are accepted again after the port broke them.
+    A run of every crate's x86 theorem is under way; those not named here may not have been run.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](rattle/tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
