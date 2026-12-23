@@ -149,7 +149,7 @@ compiler's:
 | Code may hold a distance or an address | The linker refuses code that holds an address (`slides`) | It asks more |
 | Every reference reaches 2 GiB | An ARM64 branch reaches less, and the linker checks each (`each_reaches`) | It asks more |
 | `Call`, `Jump`, `PageHigh` and `PageLow` replace a whole instruction | `Branch26`, `Cond19`, `AdrpAdd` and others set some of its bits | The encoder in `over/` uses none of them |
-| Code never gets a stub, so an image over 2 GiB is refused | Every near reference can have one | **Open**: see below |
+| Code never gets a stub, so an image over 2 GiB is refused | A near reference can have one | The encoder in `over/` uses a field that can't: see below |
 
 - **Whole words.** The assembler shows that what it writes is whole words, and `Meets` rests on that. So no theorem here
   has it as a premise, and `IsLoaded` doesn't say it. Code from elsewhere, such as C, has to come with a proof about its
@@ -158,12 +158,12 @@ compiler's:
   that holds an address, which our linker refuses, and is proved to.
 - **An instruction without an encoding therefore ends in a refused link.** The user sees `` `name` is malformed in its
   object ``, with the function's name. No test with a built compiler shows this yet.
-- **Images over 2 GiB (open).** A stub for the field that the encoder in `over/` uses is x86 code, so `IsLoaded` in
-  `over/` says that no reference goes through one. `linked_implements` is about the objects as the linker lays them
-  out, and nobody can show that ARM64 code with an x86 stub meets its fragment. So nothing false is proved, but the
-  linker would write such a file, where the older one refused.
-  Before a compiler uses this encoder, its references need a field of their own that can't have a stub. Then the
-  linker's check of near references refuses such an image (`TooFar`), whichever way it got that large.
+- **Images over 2 GiB.** The linker's stub for a `Near` is x86 code. So what the encoder in `over/` writes has a field
+  of its own, `NearWord`, with the same distance. It can't have a stub (`suits_stub`), and code with one such reference
+  gets none at all. So the linker refuses an image where it might not reach (`TooFar`), whatever made the image that
+  large, and `far_word_is_refused` in `link` proves it. `IsLoaded` in `over/` also says that no reference goes through
+  a stub. If `suits_stub` allowed one, `object`'s proof that code with stubs has no near reference left would be
+  refused, and `prove.py` checks that.
 
 ## What isn't shown
 

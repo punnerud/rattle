@@ -343,6 +343,8 @@ ALONG = {"LDURSB for LDURB": (ENCODING.replace("specs/Encoding", "lemmas/Words")
 # What the assembler gives when an instruction has no encoding. A byte that nothing refuses would get into a program.
 WRITER = "over/" + B + "x86/assembler/src/assembler.rt"
 ODD_CODE = ("    Code::new(vec![0; 8], vec![address])", "    let _ = address;\n    Code::new(vec![0], Vec::new())")
+FIELDS = "../object/specs/Stubs.antt"
+WORD_WITH_STUB = ("suits_stub NearWord = false", "suits_stub NearWord = true")
 EXECUTE = "model/src/Execute.antt"
 WRONG_MODEL = [
     ("CFINV does nothing", "set_registers cfinv _ s = record s { c = not s.c }", "set_registers cfinv _ s = record s { c = s.c }", "Arithmetic"),
@@ -414,6 +416,20 @@ def odd_code(tree, proof):
     shutil.rmtree(keep)
 
 
+def word_with_stub(tree, proof):
+    """A reference from ARM64 code can't go through the linker's x86 stub."""
+    keep = OUT + "/wrong"
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    at = changed(tree, FIELDS, [WORD_WITH_STUB])
+    code, said = Proof(tree, keep).contracts("object")
+    os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{FIELDS}"), at)
+    if not code: raise Surprise("accepted, but wrong: a stub for a NearWord")
+    if not re.search(r"--> \S*object/lemmas/Stubs\.antt", said): raise Surprise(f"a stub for a NearWord: refused, but not in Stubs:\n{said[:3000]}")
+    print("refused in Stubs: a stub for a NearWord", flush=True)
+    shutil.rmtree(keep)
+
+
 def compare(model, seed, count, *more):
     r = subprocess.run([sys.executable, "-B", model + "/tests/compare.py", ANTT, str(count), *more], capture_output=True, text=True,
                        env={**os.environ, "SEED": str(seed)})
@@ -479,10 +495,11 @@ def main():
     crates = prove(proof)
     words = wrong_words(tree, proof)
     odd_code(tree, proof)
+    word_with_stub(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
     print(f"All {len(THEOREMS)} theorems are accepted, over {crates} crates, with no axiom and nothing marked unproved. "
-          f"{words} wrong encodings, code of one byte and {model} wrong models are refused, "
+          f"{words} wrong encodings, code of one byte, a stub for a NearWord and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.")
 
 
