@@ -7,7 +7,7 @@
 -- proves yet that there is such a kernel, and nothing uses it yet.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
     Returns, argument, gives_way, is_kept, symbol_of, unmaps_pages
@@ -22,7 +22,8 @@ from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use range
 from RattleLanguage.Options use only_if
 from RattleThreads.Kernel use Kernel, Service, ends_thread, starts_thread, unmaps, waits, wakes, yields
-from std.Bool use Bool, true
+from native.Bool use eqb, leb
+from std.Bool use Bool, true, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Option use none, some
 from std.Path use ◌≡◌
@@ -56,52 +57,67 @@ pub record Begins (parent child : Registers) : Type 0 where
   pub has_argument : child.x 0 ≡ argument parent 3
   pub is_aligned : child.sp % 16 ≡ 0
 
--- `may_call` says whether SP has room below it for libSystem, on whichever thread's stack it is.
+-- `may_call` says whether this function of libSystem has the room that it needs below SP, on whichever stack that is.
+-- A thread keeps this promise, since nothing but C writes SP (see `Lemmas.Promise`).
+abbrev pub HasRoom : (may_call : Name → ℕ → Bool) (sp : ℕ) → Type 0
+HasRoom may_call sp = (symbol : Name) → ComesBack symbol → may_call symbol sp ≡ true
+
+-- The same by numbers, for a stack that ends at `floor`.
+abbrev pub by_numbers : (needs : Name → ℕ) (floor : ℕ) → Name → ℕ → Bool
+by_numbers needs floor symbol sp = eqb (sp % 16) 0 && leb (floor + needs symbol) sp
+
 pub record HasThreads (abi : Running.Abi arm64_chip) (kernel : Kernel (processor_of arm64_chip abi))
-    (address_of : Name → ℕ) (may_call : Registers → Bool) : Type 0 where
+    (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) : Type 0 where
   -- The timeout is a number in X3, so the kernel reads no memory for it, which is a range of no bytes.
   pub serves_wait : (registers : Registers)
       → registers.pc ≡ address_of wait_symbol
-      → may_call registers ≡ true
+      → may_call wait_symbol registers.sp ≡ true
       → let x = argument registers in
         UlockWait.asks (x 0) (x 2) (x 4) ≡ true
         → kernel.service_at registers
           ≡ some (waits (x 1) (x 2) (only_if (UlockWait.has_timeout (x 3)) (range 0 0)))
   pub serves_wake_one : (registers : Registers)
       → registers.pc ≡ address_of wake_symbol
-      → may_call registers ≡ true
+      → may_call wake_symbol registers.sp ≡ true
       → let x = argument registers in
         UlockWake.asks UlockWake.wakes_one (x 0) (x 2) ≡ true
         → kernel.service_at registers ≡ some (wakes (x 1) (some 1))
   pub serves_wake_all : (registers : Registers)
       → registers.pc ≡ address_of wake_symbol
-      → may_call registers ≡ true
+      → may_call wake_symbol registers.sp ≡ true
       → let x = argument registers in
         UlockWake.asks UlockWake.wakes_all (x 0) (x 2) ≡ true
         → kernel.service_at registers ≡ some (wakes (x 1) none)
   pub serves_create : (registers : Registers)
       → registers.pc ≡ address_of create_symbol
-      → may_call registers ≡ true
+      → may_call create_symbol registers.sp ≡ true
       → let x = argument registers in
         PthreadCreate.asks (x 0) (x 1) (x 2) ≡ true
         → kernel.service_at registers ≡ some starts_thread
   pub serves_yield : (registers : Registers)
       → registers.pc ≡ address_of yield_symbol
-      → may_call registers ≡ true
+      → may_call yield_symbol registers.sp ≡ true
       → kernel.service_at registers ≡ some yields
   pub serves_unmap : (registers : Registers)
       → registers.pc ≡ address_of unmap_symbol
-      → may_call registers ≡ true
+      → may_call unmap_symbol registers.sp ≡ true
       → let x = argument registers in
         Munmap.asks (x 0) (x 1) ≡ true
         → kernel.service_at registers ≡ some (unmaps (range (x 0) (x 1)))
   pub returns : (before after : Registers) (service : Service) (result : ℤ) {symbol : Name}
       → ComesBack symbol
       → before.pc ≡ address_of symbol
-      → may_call before ≡ true
+      → may_call symbol before.sp ≡ true
       → kernel.service_at before ≡ some service
       → kernel.Resumes before result after
       → Returns service before result after
+  -- C gives SP back, whatever was called. This and `new_stack_has_room` are all that is said about SP.
+  pub keeps_stack : (before after : Registers) (result : ℤ)
+      → kernel.Resumes before result after
+      → after.sp ≡ before.sp
+  pub new_stack_has_room : (parent child : Registers)
+      → kernel.Forks parent child
+      → HasRoom may_call child.sp
   pub begins : (parent child : Registers)
       → parent.pc ≡ address_of create_symbol
       → kernel.Forks parent child
