@@ -18,7 +18,7 @@ import threading
 import time
 
 HERE = Path(__file__).resolve().parent
-TREE = HERE.parent.parent
+TREE = Path(os.environ.get("TRACE_BACK_TREE") or HERE.parent.parent)  # rattle/ of the compiler's release: its library and build tools
 LIBRARY = "core os access heap global alloc std".split()
 SOURCES = {".rt", ".rs", ".antt"}
 FLAGS = ["--target", "aarch64-macos", "--library-crates", "core,os,access,heap,global,alloc,std"]
@@ -90,6 +90,21 @@ def crates(manifest):
     return rows
 
 
+def find_manifest():
+    """The crates file of the folder that a command is given in."""
+    found = sorted(Path.cwd().glob("*.crates"))
+    if len(found) != 1:
+        raise Refused(f"there {'are several crates files' if found else 'is no crates file'} in this folder", "name the program's crates file")
+    return found[0]
+
+
+def run_folder(manifest):
+    """Where a program's versions, state and socket are, unless --folder says otherwise. The path of a socket has to be short."""
+    store = Path(os.environ.get("RATTLE_STORE") or Path.home() / "Library/Caches/rattle-mac")
+    manifest = Path(manifest).resolve()
+    return store.resolve() / "live" / f"{re.sub(r'[^A-Za-z0-9]', '-', manifest.parent.name)[:20]}-{digest(str(manifest).encode())[:8]}"
+
+
 def files(source):
     return sorted(p for p in Path(source).rglob("*") if p.is_file())
 
@@ -103,17 +118,28 @@ def difference(old, new):
     return "\n".join(out)
 
 
+def crate_files(folder):
+    return [p for part in ("src", "specs", "proofs", "lemmas") for p in files(folder / part) if p.suffix in SOURCES]
+
+
+def project_state(manifest):
+    """Changes when a file of the project is saved, whatever is in it."""
+    found = [Path(manifest)]
+    for _, root, _ in crates(manifest):
+        found += crate_files((Path(manifest).parent / root).resolve().parent.parent)
+    return [(str(p), s.st_mtime_ns, s.st_size) for p in found for s in [p.stat()]]
+
+
 def copy_project(manifest, to):
     """Copies each crate's folder to `to`/NAME. Its root stays in src/."""
     manifest, to, rows = Path(manifest).resolve(), Path(to), []
     for name, root, deps in crates(manifest):
         root = (manifest.parent / root).resolve()
         folder = root.parent.parent
-        for path in files(folder):
+        for path in crate_files(folder):
             relative = path.relative_to(folder)
-            if path.suffix in SOURCES and relative.parts[0] in ("src", "specs", "proofs", "lemmas"):
-                (to / name / relative).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, to / name / relative)
+            (to / name / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, to / name / relative)
         rows.append(" ".join([name, f"{name}/src/{root.name}", *deps]))
     (to / "program.crates").write_text("\n".join(rows) + "\n")
 

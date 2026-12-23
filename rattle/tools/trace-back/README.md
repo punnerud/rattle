@@ -18,9 +18,41 @@ Mark something in a running Rattle program, get the code behind it, change it, a
 
 What it writes also runs without asking you, in macOS's sandbox: no network, no file writes, no other processes, and no reading of files under `/Users`, `/Volumes` and the temporary folders, except the version's own. That limits mistakes. It isn't a wall against code that is made to break out. An agent with a shell of its own has all your rights, and none of this holds it back.
 
-## Install and run it
+## Write your own program
 
-You need an Apple Silicon Mac with macOS 13 or later, Xcode's Command Line Tools (`xcode-select --install`, which has Python 3.9) and [Homebrew](https://brew.sh). Homebrew's package has the compiler, its library and Bash. The tool itself comes from a checkout.
+The Homebrew package has two commands for this from version 2026.12.23.3. The next Python package will have them too. Both are experimental.
+
+```sh
+rattle-live new counter
+cd counter
+rattle-live
+```
+
+It prints an address. Open it and press **Add** a few times. Then change `STEP` in `app/src/main.rs` and save. The new code takes over, and the count is kept. If your change doesn't compile, the page and the terminal say why, and the old version goes on.
+
+To find the code behind something, press **Mark** on the page and click it. Then, in the same folder in another terminal:
+
+```sh
+rattle-trace                # the lines behind what you marked
+rattle-trace app::view      # the line of a function
+rattle-trace 0x1a2b         # the line of an address in the running program
+```
+
+With the Python package, write `python -m rattle_native live` and `python -m rattle_native trace` instead.
+
+- **Saving is your yes.** Each save that compiles, and is proved where there are proofs, takes over without a question. So an agent that can write your files can swap in code too. `--no-watch` turns this off, and then only the page activates.
+- **Whoever has the address can use the page,** and a yes there runs code on your Mac. The server is on 127.0.0.1 only. Keep the address to yourself.
+- **If an agent's version is kept while you have saved the same file,** both changes go in the file, unless they are on the same lines. Then yours stays, the page says so, and the agent's change to that file is gone from the running program.
+- **To go back,** undo the change in your editor and save.
+- **If you change the state's type,** `app/src/change.rs` has to say how the old state becomes the new one. If it doesn't, the swap is refused. See [The state](#the-state).
+- **What can't be undone,** such as a payment or a sent message, isn't taken back by a swap or an undo.
+- **For an editor or an agent:** `rattle-live --json` prints one JSON object for each event (`ready`, `building`, `swapped`, `refused`, `waiting`), and `rattle-trace --json` gives the whole trace. `rattle-trace help` lists the other commands, which always give JSON, and `rattle-trace mcp` is the MCP server.
+- **Where things are:** the versions and state in `~/Library/Caches/rattle-mac/live` (or `$RATTLE_STORE/live`), in a folder for each program. `--folder` chooses another. Your state is lost if you empty that cache. Nothing is written where Rattle is installed.
+- **Your copy of `traceable`** is in the new folder. If a later version of the tool has another one, it says so at the start.
+
+## Run the examples from a checkout
+
+You need an Apple Silicon Mac with macOS 13 or later, Xcode's Command Line Tools (`xcode-select --install`, which has Python 3.9) and [Homebrew](https://brew.sh). Homebrew's package has the compiler, its library and Bash. The examples come from a checkout.
 
 ```sh
 brew install punnerud/rattle/rattle-macos
@@ -57,6 +89,7 @@ An LLM gets the same commands from the MCP server `python3 tool.py --folder ~/sh
 | `host.py`, `live.py`, `worker.py` | The process that stays. It owns the page, the tool's socket, the input since each snapshot, and a process for each version |
 | `page.html` | The user's page: the program, the marking, the questions |
 | `tool.py` | The commands, as CLI and MCP |
+| `cli.py`, `template/` | The installed commands `rattle-live` and `rattle-trace`, and the program that `new` makes |
 | `trace.py`, `macho.py`, `source.py` | From stack addresses to functions, MIR items and lines |
 | `build.py` | Versions, by the compiler's own steps |
 | `sets.py`, `trial.py` | Each session's edits, compared at every `edit`, and the trial version with all of them |
@@ -131,7 +164,7 @@ With `mode=restart`, the state is dumped at a safe point and loaded in the new v
 
 ## What is safe
 
-- **Only the page activates.** The tool can ask, and has no command to answer. The page is on 127.0.0.1 with a random token for each run, and the host checks the token, `Host` and `Origin`. The tool never gets the token. This stops other pages and an LLM that has only these commands. It doesn't stop a program with all of the user's rights, such as an LLM with a free shell.
+- **Only the page activates,** or a file that you save in the project when the host runs with `--watch`, as `rattle-live` does. The tool can ask, and has no command to answer. The page is on 127.0.0.1 with a random token for each run, and the host checks the token, `Host` and `Origin`. The tool never gets the token. This stops other pages and an LLM that has only these commands. It doesn't stop a program with all of the user's rights, such as an LLM with a free shell.
 - **Actions that can't be undone** go through one queue, from the live version's requests only. The shadow's are recorded and compared. A repeat after a crash sends nothing again. What was still waiting in the queue when the host was killed is done after the next start.
 - **Private fields** (`Private<T>`) are hidden in every answer to the tool, unless the user shows them for one session, on the page. The program draws each view again with other private values, and what changes is hidden. So a name is hidden also when it's written backwards, and a price that has the same digits as a private value isn't. `places_hidden` says how many places were hidden. What gets past this: the length of a text, and code that shows something about a value that the two other values share, such as whether it's longer than five letters. In messages and traced values there is no view to draw again, so only the same letters are hidden there, and numbers of five digits or more.
 - **Text from the program is marked as data** in the answers, so that an LLM doesn't take it as instructions.
@@ -170,7 +203,7 @@ Versions that can be swapped are baseline builds, so the third row is the one to
 
 ## Tests and measurements
 
-`python3 tests/test.py` does the whole loop with no person, and the cases that have to be refused. `python3 tests/world.py` does the same for `world/`: what is proved, what a run does, and a way out that the prover refuses. `python3 tests/measure.py` gives the table below.
+`python3 tests/test.py` does the whole loop with no person, and the cases that have to be refused. `python3 tests/world.py` does the same for `world/`: what is proved, what a run does, and a way out that the prover refuses. `python3 tests/measure.py` gives the table below. `python3 tests/installed.py --formula FORMULA --folder NEW-FOLDER` tests the two installed commands with no checkout in reach.
 
 A client clicked all the while, and each swap changed the shape of the state. This was on an Apple Silicon Mac with other heavy work on it, in three runs, so the times vary a lot.
 

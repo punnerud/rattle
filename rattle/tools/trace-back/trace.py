@@ -25,8 +25,12 @@ def mir_item(data, name):
     return {"item": name, "id": data[at - 8:at].hex(), "bytes": size}
 
 
-def trace(mark, read_code, builder, sources):
-    """`read_code(address, size)` reads the running program. `sources` are (label, folder), best first."""
+def trace(mark, read_code, builder, sources, homes={}):
+    """`read_code(address, size)` reads the running program. `sources` are (label, folder), best first.
+
+    `homes` has the user's own folder of each crate in the first of them. A mark with no element is an address, or
+    where a function starts, with 4 added as for a return address.
+    """
     stack = mark["origin"]["stack"]
     for number, (label, folder) in enumerate(sources):
         try:
@@ -70,9 +74,18 @@ def trace(mark, read_code, builder, sources):
                       next="find the source and compiler that the running version was built with")
         return result
     result["certain"].append("all code of the running program has the same bytes as a new build of this source")
-    mirs = {}
+    mirs, where = {}, {} if number else homes
     place = mark["origin"]["place"]
     called = None
+
+    def between(frame, name, found, address):
+        """The nearest places in the code before and after an address."""
+        inside = [p for p in macho.places(image, name) if found["first_line"] <= p[1] <= found["last_line"]]
+        before = [p[1] for p in inside if p[0] < address]
+        after = [p[1] for p in inside if p[0] >= address]
+        frame["line_between"] = [before[-1] if before else found["first_line"], after[0] if after else found["last_line"]]
+        frame["line_from"] = "the places in the code around the " + ("call" if mark["element"] else "address")
+
     for index, address, name, start, end, running, is_same in frames:
         crate = name.split("::")[0]
         if crate not in mirs:
@@ -85,6 +98,7 @@ def trace(mark, read_code, builder, sources):
         found = text.find(folder, rows, name)
         if found:
             frame["definition"] = {k: found[k] for k in ("file", "first_line", "last_line", "header")}
+            frame["definition"]["path"] = where.get(name.split("::")[0], str(Path(folder) / name.split("::")[0])) + "/" + found["file"].split("/", 1)[1]
         else:
             frame["definition"] = None
         frame["line"], frame["line_from"] = None, "no place recorded"
@@ -92,6 +106,11 @@ def trace(mark, read_code, builder, sources):
             if place:
                 frame["line"], frame["column"] = place["line"], place["column"]
                 frame["line_from"] = "the compiler, in the running program"
+            elif found and not mark["element"]:
+                if address - 4 == start:
+                    frame["line"], frame["line_from"] = found["line"], "the function's definition, found by scanning the source"
+                else:
+                    between(frame, name, found, address - 4)
         elif found:
             lines = text.called(folder, found, called)
             # The calls are in the code in the order of the source, so the nth is the nth.
@@ -100,18 +119,15 @@ def trace(mark, read_code, builder, sources):
                 frame["line"] = lines[sites.index(address - 4)]
                 frame["line_from"] = "the call's position among the calls of that function, found by scanning the source"
             else:
-                inside = [p for p in macho.places(image, name) if found["first_line"] <= p[1] <= found["last_line"]]
-                before = [p[1] for p in inside if p[0] < address]
-                after = [p[1] for p in inside if p[0] >= address]
-                frame["line_between"] = [before[-1] if before else found["first_line"], after[0] if after else found["last_line"]]
-                frame["line_from"] = "the places in the code around the call"
+                between(frame, name, found, address)
         called = name.split("::")[-1]
         result["chain"].append(frame)
-    if not place:
+    if not place and mark["element"]:
         result["not_certain"].append("no place recorded for the element: its crate isn't unconfined, so the compiler "
                                      "gives none. The first function below made it; its definition is given, and no line.")
     result["not_certain"].append("definitions and callers' lines are found by scanning the source, not by the compiler")
-    result["not_certain"].append("this says which code made the element, and not why its value is what it is")
+    if mark["element"]:
+        result["not_certain"].append("this says which code made the element, and not why its value is what it is")
     return result
 
 

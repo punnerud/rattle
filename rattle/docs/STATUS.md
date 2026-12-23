@@ -144,10 +144,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     specifications now describe the ARM64 relocations, page sizes and reach. The linker's x86 theorem is accepted in full,
     and so are those of the baseline code generator, the runtime and programs that call C. The object format's
     theorem is accepted too. [What writes Mach-O files](../compiler/backend/macho/README.md) is a crate of its own,
-    and **nothing in it is proved yet**. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. (`rattle` and the contracts were last run on `9ea1cbb17`; the Mach-O writer and some macOS files in `std` have changed since.) The proved ARM64 baseline uses the same linker, object format and runtime. For it, [`macho_image`](../compiler/backend/macho/image/README.md) writes
+    and **nothing in it is proved yet**. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. The proved ARM64 baseline uses the same linker, object format and runtime. For it, [`macho_image`](../compiler/backend/macho/image/README.md) writes
     signed executables from the linker's layout, with a proof of what the file holds. The compiler doesn't use that writer yet.
     The x86 theorems of `resolve` and of `adapters`, the code between C and Rattle, are accepted again after the port broke them.
-    A run of every crate's x86 theorem is under way; those not named here may not have been run.
+    For the release of 2026-12-23 the 13 main x86-64 theorems, those of the 8 crates below them that the port changed, and ARM64's were checked from nothing, with the compiler's `typing` step after each. 175 more crates with a theorem, which the port hasn't changed but for the list of targets, weren't run again, nor were the 96 in test folders.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.

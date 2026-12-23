@@ -18,7 +18,9 @@ REPO = os.path.realpath(HERE + "/../../..")
 ARM64 = REPO + "/rattle/compiler/backend/arm64"
 PARTS = ("arm64", "x86", "recheck", "hardware")
 # full7: the crates whose x86-64 theorems we run before a release, beside check.sh.
-X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho macho_image link resolve cli rattle".split()
+X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_image link resolve cli rattle".split()
+# Crates below those that have no theorem, by their own README.md, and the ones in X86 whose theorems rest on what they claim.
+UNPROVED = {"macho": ["cli", "rattle"]}
 X86_TOPS = ("compiler/cli/rattle", "compiler/backend/link", "compiler/resolve")
 AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step isn't given it, so it must do without.
 GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4}
@@ -82,6 +84,11 @@ def for_x86(prove):
     prove.CRATES.clear(); prove.CRATES.update(x86_crates())
     prove.THEOREMS = {c: ["its functions meet their contracts"] for c in X86}
     prove.below.cache_clear()
+    for c in X86:
+        if not os.path.isdir(f"{REPO}/rattle/{folder_of(prove.CRATES[c][0])}/proofs"): raise SystemExit(f"{c} is in X86, and has no proofs/, so no theorem")
+    for c, above in UNPROVED.items():
+        if os.path.isdir(f"{REPO}/rattle/{folder_of(prove.CRATES[c][0])}/proofs"): raise SystemExit(f"{c} is in UNPROVED, and has proofs/ now")
+        if above != (its := [d for d in X86 if c in prove.below(d)]): raise SystemExit(f"UNPROVED: {c} is below {its}, not {above}")
     # //compiler:logic has some libraries that backend_logic lacks. Only the last layer has them.
     whole, backend = libraries_of("logic"), libraries_of("backend_logic")
     more = [(n, f) for n, f in whole.items() if n not in backend]
@@ -94,6 +101,7 @@ def for_x86(prove):
     layer_of = layers.layer_of
     layers.layer_of = lambda c, library, build, model: "base" if c == "logic_hashes" else layer_of(c, library, build.replace("/rattle/build/", "/rattle/"), model)
 
+    prove.UNMEASURED = True
     # The record and over/absent are about the ARM64 tree. Here nothing may be left out.
     left_out = prove.parts.left_out
     def none_left_out(proof, crates, wanted, proved):
@@ -254,7 +262,9 @@ class Lines(io.TextIOBase):
 
 
 def is_big(prove, crate):
-    """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get one."""
+    """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get one,
+    except for ARM64: there the largest took 2.2 GB with one, of 16."""
+    if not getattr(prove, "UNMEASURED", False): return False
     with open(f"{REPO}/rattle/{folder_of(prove.CRATES[crate][0])}/BUILD.bazel") as f: return bool(re.search(r"\n    (large = True|proof_megabytes = )", f.read()))
 
 
@@ -485,6 +495,8 @@ def verdict(parts, folder, needs):
     in_part = [f"{c} ({n - len(gone)} of {n} modules)" for l in lists for c, (n, gone) in l.items() if gone]
     full = "ACCEPTED: the full check" + (f", with crates accepted in part: {', '.join(in_part)}" if in_part else "")
     head = "FAILED" if found else full if is_full else f"ACCEPTED, BUT THIS IS NO FULL CHECK: only {' '.join(parts)}" + (f". Accepted in part: {', '.join(in_part)}" if in_part else "")
+    rests = [f"{' and '.join(above)} rest on {c}, which has no theorem" for c, above in UNPROVED.items()] if "x86" in parts else []
+    if rests and not found: head += ". " + ". ".join(rests)
     said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which this run built from that commit. "
             "**The compiler that we ship for the Mac didn't run here, so a pass says nothing about that binary.**", ""]
