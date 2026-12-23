@@ -9,16 +9,16 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Graph use
     Before, Graph, IsAllowed, IsFormed, Kind, Loads, Ob, Overwrites, Pair, ReadsFrom, Stores,
-    acquire_load, after_acquire, after_swap, initial,
+    acquire_load, after_acquire, after_swap, depended, initial,
     missed, plain_load, plain_store, release_store, seen, swap_load, swap_store, then_ob
 from Rattle.arm64_order.specs.Lemmas.Places use
     Step, accesses, acquires, all_three, apart, before, both, by_steps, either, fences, gives, holds,
-    is, kind_of, loads, negated, number_of, orders, overwrites, pairs, reads_from, releases, steps,
+    is, is_true, kind_of, loads, negated, number_of, orders, overwrites, pairs, reads_from, releases, steps,
     stores, within
 from Rattle.arm64_order.specs.Lemmas.Plain use is_handed_over
 from native.Bool use eqb
 from native.Decide use dec_le, dec_lt, ℕ_discrete
-from std.Bool use cond, true
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.Logic use inl, inr
 from std.Path use refl, subst, sym, ◌≡◌
 
@@ -38,6 +38,7 @@ shares finds filler = record {
   source = row 0 0 0 0 1 0 5 filler;
   version = row 0 0 0 1 0 1 0 0;
   value = row 0 0 0 7 0 64 0 0;
+  depends = λ _ _. false;
   started_by = λ _. 0;
   started_at = λ _. 0;
 }
@@ -291,14 +292,14 @@ mod _ (g : Graph) (rank : ℕ → ℕ) (passes : holds (test g rank) ≡ true) w
 -- ## The good run, and a bad one without LDAR
 
 pub allowed_good : IsFormed (shares acquire_load 3) × IsAllowed (shares acquire_load 3)
-unfolding implied one_more all_below both either negated number_of kind_of is all_three stores loads
+unfolding implied one_more all_below both either negated number_of kind_of is is_true all_three stores loads
     accesses acquires releases fences before apart reads_from overwrites pairs steps holds
     dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
 allowed_good = (formed _ (λ x. x) refl, allowed _ (λ x. x) refl)
 
 -- With LDR for the LDAR, and no fence after it, the plain load may come before the word is filled.
 pub stale_without_order : IsFormed (shares plain_load 0) × IsAllowed (shares plain_load 0)
-unfolding implied one_more all_below both either negated number_of kind_of is all_three stores loads
+unfolding implied one_more all_below both either negated number_of kind_of is is_true all_three stores loads
     accesses acquires releases fences before apart reads_from overwrites pairs steps holds
     dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
 stale_without_order = (formed _ early refl, allowed _ early refl)
@@ -320,6 +321,7 @@ tells gives finds = record {
   source = row 0 0 0 0 3 0 0 0;
   version = row 0 0 1 1 0 0 0 0;
   value = row 0 0 7 1 0 0 0 0;
+  depends = λ _ _. false;
   started_by = λ _. 0;
   started_at = λ _. 0;
 }
@@ -336,7 +338,7 @@ never_untold formed allowed =
 
 -- With STR for the STLR, the data may land after the sign.
 pub untold_without_release : IsFormed (tells plain_store acquire_load) × IsAllowed (tells plain_store acquire_load)
-unfolding implied one_more all_below both either negated number_of kind_of is all_three stores loads
+unfolding implied one_more all_below both either negated number_of kind_of is is_true all_three stores loads
     accesses acquires releases fences before apart reads_from overwrites pairs steps holds
     dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
 untold_without_release = (formed _ late refl, allowed _ late refl)
@@ -346,10 +348,61 @@ untold_without_release = (formed _ late refl, allowed _ late refl)
 
 -- With LDR for the LDAR, the data may be loaded before the sign.
 pub untold_without_acquire : IsFormed (tells release_store plain_load) × IsAllowed (tells release_store plain_load)
-unfolding implied one_more all_below both either negated number_of kind_of is all_three stores loads
+unfolding implied one_more all_below both either negated number_of kind_of is is_true all_three stores loads
     accesses acquires releases fences before apart reads_from overwrites pairs steps holds
     dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
 untold_without_acquire = (formed _ early refl, allowed _ early refl)
   where
     early : ℕ → ℕ
     early = row 0 1 3 4 5 2 6 7
+
+-- ## Two loads that explain each other
+
+-- 0 and 1 are what two words have first. One thread loads the first word with 2 and stores 1 to the second with 3. The other
+-- loads the second with 4 and stores 1 to the first with 5. Each load gives what the other thread stores.
+abbrev pub circle : (first second : Bool) → Graph
+circle first second = record {
+  size = 6;
+  kind = row initial initial plain_load plain_store plain_load plain_store initial initial;
+  thread = row 0 0 1 1 2 2 0 0;
+  slot = row 0 1 1 2 1 2 0 0;
+  location = row 64 128 64 128 128 64 0 0;
+  source = row 0 0 5 0 3 0 0 0;
+  version = row 0 0 0 1 0 1 0 0;
+  value = row 0 0 0 1 0 1 0 0;
+  depends = λ load store.
+      first && (eqb load 2 && eqb store 3) || second && (eqb load 4 && eqb store 5);
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+-- If each stores only because of what it loaded, that can't be.
+pub never_from_nothing : IsAllowed (circle true true) → ⊥
+never_from_nothing allowed =
+    let g = circle true true in
+    let one : Ob g 2 3 = depended (omega, inl refl) (omega, inr (inl refl)) (refl, omega) refl in
+    let gives : Ob g 3 4 =
+      seen ((omega, inr (inl refl)), (omega, inl refl), refl, refl) (λ same. omega only same) in
+    let other : Ob g 4 5 = depended (omega, inl refl) (omega, inr (inl refl)) (refl, omega) refl in
+    let back : Ob g 5 2 =
+      seen ((omega, inr (inl refl)), (omega, inl refl), refl, refl) (λ same. omega only same) in
+    allowed.external 2 (then_ob one (then_ob gives (then_ob other back)))
+
+-- If one of them stores in any case, it can: its store may land before its load.
+pub circle_with_one : IsFormed (circle true false) × IsAllowed (circle true false)
+unfolding implied one_more all_below both either negated number_of kind_of is is_true all_three stores loads
+    accesses acquires releases fences before apart reads_from overwrites pairs steps holds
+    dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
+circle_with_one = (formed _ late refl, allowed _ late refl)
+  where
+    late : ℕ → ℕ
+    late = row 0 1 3 4 5 2 6 7
+
+pub circle_with_none : IsFormed (circle false false) × IsAllowed (circle false false)
+unfolding implied one_more all_below both either negated number_of kind_of is is_true all_three stores loads
+    accesses acquires releases fences before apart reads_from overwrites pairs steps holds
+    dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
+circle_with_none = (formed _ late refl, allowed _ late refl)
+  where
+    late : ℕ → ℕ
+    late = row 0 1 4 2 5 3 6 7

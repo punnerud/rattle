@@ -69,7 +69,7 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
-- each of 13 wrong variants of `order/` is refused, and its litmus tests see no surprise on this Mac,
+- each of 32 wrong variants of `order/` is refused, and its litmus tests see no surprise on this Mac,
 - the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
 - this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
 
@@ -127,6 +127,8 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   The last two are only used in [`order/`](order/README.md). They are Arm's rules
   `[range([Exp & R & A]; amo; [Exp & W & L])]; po; [Exp & M | ...]` and `[Exp & M | ...]; po; [dmb.full]; po; [Exp & M | ...]`,
   from `bob` in [aarch64hwreqs.cat](https://github.com/herd/herdtools7/blob/8676ae7090f2faa6bf01e6900ad71d2fc31c65a4/herd/libdir/aarch64hwreqs.cat).
+  `order/` has one more, which no proof uses yet: a load comes before a later store of its thread that depends on it
+  (`dob` and `pob`, for stores). [Its README](order/README.md#stores-that-depend-on-loads) quotes the lines.
   `order/` also uses that model's rules for one thread's accesses to one word, and that no other store lands inside a swap.
   `order/tests/litmus.c` looks for a run on this Mac that breaks them, and finds none, which can't prove them.
 

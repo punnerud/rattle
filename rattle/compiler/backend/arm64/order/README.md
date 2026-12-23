@@ -23,6 +23,33 @@ allow. It holds for all code at once: no routine has a proof of its own here.
 - **It isn't about nothing.** `Example` has a run where one thread fills a word and shares it, and another finds it. The
   model allows it, and forbids the same run with the old value. With LDR for LDAR and no fence, it allows the old value.
 
+## Stores that depend on loads
+
+`depended` in `Graph` puts a load before a later store of its thread that depends on it. Nothing here uses it yet. The proof
+that an ARM64 run gives what some run of upstream's machine gives will need it. Without it, two loads can explain each
+other: `circle` in `Example` has two threads, each of which stores 1 if it loads 1, and both load 1. The model allowed
+that until `depended` came in, and now forbids it (`never_from_nothing`). If one of the stores doesn't depend on the load, it is
+allowed still.
+
+The rules are lines 94 to 97 and 116 to 119 of `aarch64hwreqs.cat`, only for the stores in them, with the definitions in
+`aarch64deps.cat`, lines 48 to 87, at the same revision. The proof needs each so that what a thread stores, where, and whether
+it does so, never rests on a load that `Ob` leaves out:
+
+| Rule | The store depends on the load by | Litmus test |
+|---|---|---|
+| `data` | what it stores | `LDR, data, STR` |
+| `addr`, to a store | its address | `LDR, address, STR` |
+| `ctrl; [Exp & W]` | a branch before it | `LDR, CBNZ, STR` and `LDR, CMP, B.EQ, STR` |
+| `addr; [Exp & M]; po; [Exp & W]` | the address of an access before it | `LDR, address of LDR, STR` |
+| the four with `pick-` | the same, through a choice such as CSEL | the four with `CSEL` |
+| `lmrs` in `dtrm`, part of all these | a value kept on the stack | `LDR, STR and LDR of stack, STR` |
+
+None of these tests saw the forbidden result, in 90 million tries of each on an Apple M3 Pro. They say little: the control without
+a dependency never showed it either, though Arm allows it there. So they agree with the rule, and that is all.
+
+`depends` is given with a run and isn't derived yet. **A dependency that isn't there makes the model too strong**, and one
+that is left out does no harm. So it has to come from what the ARM64 model says of each word.
+
 ## Data outside the tables, and words
 
 `lemmas/Plain.antt` is about data that any instruction may write. If one thread stores it and then a sign with STLR or a
@@ -55,7 +82,8 @@ only, `M7-arm-events`.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 29 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 32 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
-already assume. No forbidden result was seen in 49 million tries of each on an Apple M3 Pro. Without the rule, the result
+already assume. No forbidden result was seen in 49 million tries of each on an Apple M3 Pro, and in 90 million for each
+dependency. Without the rule, the result
 does show: 103 times with CASL for CASAL, and twice with LDR for LDAR. That agrees with the rules, but can't prove them.

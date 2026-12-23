@@ -48,13 +48,36 @@ CROSS(cross_casl, CASL) CROSS(cross_str, PLAIN)
         else { find; R2[i] = ldr(AT(X)); R1[i] = found; } }
 SHARE(share_ldar, u64 found = ldar(AT(Y))) SHARE(share_dmb, u64 found = ldr(AT(Y)); dmb()) SHARE(share_ldr, u64 found = ldr(AT(Y)))
 
+// Each loads the other's sign and then stores its own, which is always 1. Both loads giving 1 is the result to look for:
+// both stores came before the loads that they come after in their threads. A rule of `dob` or `pob` forbids it where the
+// store depends on the load. Every dependency here is one that changes nothing, so that the store is the same without it.
+#define LOOP(name, code) \
+    static void name(uint32_t i, int who) { \
+        u64 *from = who ? AT(Y) : AT(X), *to = who ? AT(X) : AT(Y), n, a, b, stack[2]; \
+        __asm__ volatile("ldr %0, [%3]\n" code : "=&r"(n), "=&r"(a), "=&r"(b) \
+            : "r"(from), "r"(to), "r"(1ull), "r"(stack), "r"(&IDLE) : "cc", "memory"); \
+        *(who ? &R1[i] : &R0[i]) = n; }
+static _Alignas(128) u64 IDLE[16];
+LOOP(loop_none, "str %5, [%4]")
+LOOP(loop_data, "eor %1, %0, %0\n orr %1, %1, #1\n str %1, [%4]")
+LOOP(loop_address, "eor %1, %0, %0\n str %5, [%4, %1]")
+LOOP(loop_branch, "cbnz %0, 1f\n1: str %5, [%4]")
+LOOP(loop_flags, "cmp %0, #1\n b.eq 1f\n1: str %5, [%4]")
+LOOP(loop_between, "eor %1, %0, %0\n ldr %2, [%7, %1]\n str %5, [%4]")
+LOOP(loop_choice, "cmp %0, #1\n csel %1, %5, %5, eq\n str %1, [%4]")
+LOOP(loop_choice_address, "cmp %0, #1\n csel %1, %4, %4, eq\n str %5, [%1]")
+LOOP(loop_choice_between, "cmp %0, #1\n csel %1, %7, %7, eq\n ldr %2, [%1]\n str %5, [%4]")
+LOOP(loop_choice_branch, "cmp %0, #1\n csel %1, %5, %5, eq\n cbnz %1, 1f\n1: str %5, [%4]")
+LOOP(loop_stack, "str %0, [%6]\n ldr %1, [%6]\n eor %1, %1, %1\n orr %1, %1, #1\n str %1, [%4]")
+
 static Body *BODY;
 static void meet(int round) {
     atomic_fetch_add(&GATE, 1);
     while (atomic_load(&GATE) < 2 * round) {}
 }
 static u64 SEEN;
-static int SHARED;
+enum { CROSSED, SHARED, LOOPED };  // what result to look for
+static int LOOK;
 static void *run(void *arg) {
     int who = (int)(intptr_t)arg, at = 0;
     for (int r = 0; r < ROUNDS; r++) {
@@ -62,22 +85,30 @@ static void *run(void *arg) {
         for (int k = 0; k < CELLS; k++) BODY(ORDER[k], who);
         meet(++at);
         if (!who) for (uint32_t i = 0; i < CELLS; i++) {
-            SEEN += SHARED ? R1[i] == 1 && R2[i] == 0 : R0[i] == 0 && R1[i] == 0;
+            SEEN += LOOK == SHARED ? R1[i] == 1 && R2[i] == 0 : LOOK == LOOPED ? R0[i] == 1 && R1[i] == 1 : R0[i] == 0 && R1[i] == 0;
             *AT(X) = *AT(Y) = 0;
         }
         meet(++at);
         // Each word goes to the thread that loads it early in the way to look for: the link to the one that shares it,
         // so that finding it takes long, and the word to the other, which can then load it at once.
-        for (uint32_t i = 0; i < CELLS; i++) str(who ? AT(Y) : AT(X), 0);
+        // In a loop each has the word that it stores to, so that its load takes long and its store doesn't.
+        for (uint32_t i = 0; i < CELLS; i++) str((LOOK == LOOPED) != who ? AT(Y) : AT(X), 0);
     }
     return 0;
 }
-static const struct { const char *name; Body *body; int shared, may; } TESTS[] = {
+static const struct { const char *name; Body *body; int look, may; } TESTS[] = {
     {"CASAL, then LDR", cross_casal, 0, 0}, {"SWPAL, then LDR", cross_swpal, 0, 0},
     {"LDADDAL, then LDR", cross_ldaddal, 0, 0}, {"STR, DMB ISH, then LDR", cross_dmb, 0, 0},
     {"control: CASL, then LDR", cross_casl, 0, 1}, {"control: STR, then LDR", cross_str, 0, 1},
     {"share, LDAR, then LDR", share_ldar, 1, 0}, {"share, LDR, DMB ISH, then LDR", share_dmb, 1, 0},
-    {"control: share, LDR, then LDR", share_ldr, 1, 1}};
+    {"control: share, LDR, then LDR", share_ldr, 1, 1},
+    {"LDR, data, STR", loop_data, 2, 0}, {"LDR, address, STR", loop_address, 2, 0}, {"LDR, CBNZ, STR", loop_branch, 2, 0},
+    {"LDR, CMP, B.EQ, STR", loop_flags, 2, 0}, {"LDR, address of LDR, STR", loop_between, 2, 0},
+    {"LDR, CSEL of data, STR", loop_choice, 2, 0}, {"LDR, CSEL of address, STR", loop_choice_address, 2, 0},
+    {"LDR, CSEL, address of LDR, STR", loop_choice_between, 2, 0}, {"LDR, CSEL, CBNZ, STR", loop_choice_branch, 2, 0},
+    {"LDR, STR and LDR of stack, STR", loop_stack, 2, 0},
+    // Arm allows this one, but few processors do it. If it isn't seen, the ten before it say little.
+    {"control: LDR, STR", loop_none, 2, 2}};
 enum { COUNT = sizeof TESTS / sizeof *TESTS, TRIES = 20 };
 int main(int count, char **args) {
     ROUNDS = count > 1 ? atoi(args[1]) : 2000;
@@ -93,17 +124,17 @@ int main(int count, char **args) {
     for (; waiting && tries < TRIES; tries++) {
         waiting = 0;
         for (int t = 0; t < COUNT; t++) {
-            BODY = TESTS[t].body; SHARED = TESTS[t].shared; SEEN = 0; atomic_store(&GATE, 0);
+            BODY = TESTS[t].body; LOOK = TESTS[t].look; SEEN = 0; atomic_store(&GATE, 0);
             pthread_t other;
             if (pthread_create(&other, 0, run, (void *)1)) return 2;
             run(0); pthread_join(other, 0);
-            seen[t] += SEEN; waiting |= TESTS[t].may && !seen[t];
+            seen[t] += SEEN; waiting |= TESTS[t].may == 1 && !seen[t];
         }
     }
     for (int t = 0; t < COUNT; t++) {
-        int may = TESTS[t].may, ok = may == (seen[t] > 0); bad |= !ok;
+        int may = TESTS[t].may, ok = may == 2 || may == (seen[t] > 0); bad |= !ok;
         printf("%-31s %9llu of %llu  %s\n", TESTS[t].name, seen[t], (u64)tries * ROUNDS * CELLS,
-               ok ? (may ? "seen, as it may be" : "never seen") : may ? "NOT SEEN: THE TEST IS TOO WEAK" : "SEEN: THE RULE IS WRONG");
+               ok ? (!may ? "never seen" : seen[t] ? "seen, as it may be" : "never seen, though Arm allows it") : may ? "NOT SEEN: THE TEST IS TOO WEAK" : "SEEN: THE RULE IS WRONG");
     }
     return bad;
 }
