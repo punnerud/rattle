@@ -59,7 +59,8 @@ is an example with flags, and `Moves` one without. To add one:
 - `lea`, on 64 and 32 bits, with every form of address that loads have. An `ADD` or `SUB` stands where the access would.
 - Stores of a constant of 8 to 64 bits. It goes in X17 first, in one or two words. Zero is stored from XZR.
 - Loads of 8 to 64 bits that clear what is above, and stores of 8 to 64 bits, with every form of address. X16 takes an
-  offset with no room in the access. With an index such an offset has at most 16 bits.
+  offset with no room in the access. With an index such an offset has at most 16 bits, or its low half fits in the
+  access, as in a table that is a field of something large.
 - Moves of 128 bits between vector registers, and from and to memory: `ORR`, `LDUR` and `STUR` of Q registers, with every
   form of address. And `xorps` and `vxorps` of a register with itself, which is zero: `EOR`.
 - `movd` and `movq` between a general register and a vector register: `FMOV`.
