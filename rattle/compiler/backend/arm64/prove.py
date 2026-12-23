@@ -417,11 +417,16 @@ WRONG_MODEL = [
 ]
 
 # The same for what no proof here uses yet, so only this Mac refuses it. The last says which of `richer.py`'s kinds has it.
-# The runs of compare.py. The last three are of what Quick writes most, with each form that it has.
+# The runs of compare.py. Those after the fourth are of what Quick writes most, and of the stack pointer.
 RUNS_HERE = [(1, []), (2, []), (3, []), (4, ["richer"]), (5, ["richer", "move"]), (6, ["richer", *"sum bitwise constant field extended extract".split()]),
-             (7, ["richer", *"lanes lanes lanes whole mix pair order few".split()])]
+             (7, ["richer", *"lanes lanes lanes whole mix pair order few".split()]), (8, ["richer", *"copy tbz pair move order few".split()])]
 RICHER, RUNS = "model/src/Richer.antt", "model/src/RicherRuns.antt"
 WRONG_RICHER = [
+    ("an access through SP needs no alignment", "model/src/Execute.antt", "|| eqb (s.sp % 16) 0)", "|| true)", "pair"),
+    ("an access through SP needs a multiple of 8", "model/src/Execute.antt", "eqb (s.sp % 16) 0", "eqb (s.sp % 8) 0", "pair"),
+    ("every access needs an aligned SP", "model/src/Execute.antt", "(not (uses_stack i) || eqb (s.sp % 16) 0)", "eqb (s.sp % 16) 0", "at"),
+    ("TBZ jumps where the bit is set", RUNS, "(cond is_set there (not there))", "(cond is_set (not there) there)", "tbz"),
+    ("MVNI doesn't invert", RICHER, "(2 ^ 32 - 1 - (at w 16 3 * 32 + at w 5 5))", "(at w 16 3 * 32 + at w 5 5)", "few"),
     ("SUB from SP adds", RUNS, "let other = cond subtracts (flipped 64 b) b in\n    let carry = cond subtracts 1 0 in", "let other = cond subtracts b b in\n    let carry = cond subtracts 0 0 in", "at"),
     ("CMP writes SP", RUNS, "(with_reg d result s)) (with_base d result s)", "(with_base d result s)) (with_base d result s)", "at"),
     ("a shifted constant isn't shifted", RICHER, "(sum_constant_at (bit w 30) (bit w 29) (at w 10 12 * cond (bit w 22) 4096 1) d n)", "(sum_constant_at (bit w 30) (bit w 29) (at w 10 12) d n)", "at"),

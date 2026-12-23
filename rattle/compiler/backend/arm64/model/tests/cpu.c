@@ -1,8 +1,11 @@
 // Runs one A64 instruction from a given state on this processor, and prints the state after it.
 // Input lines: WORD NZCV X0..X29 V0..V31 [SP] (hex), where a register given as `D+n` points n bytes into the data.
-// The instruction runs with that stack pointer, and at once after it the code goes back to our own.
+// The instruction runs with that stack pointer, and at once after it the code goes back to our own. The last number says
+// whether it faulted, as an access does through a stack pointer that is no multiple of 16; then no state follows from it.
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,11 +28,17 @@ __asm__(".globl _enter\n.globl _leave\n.p2align 2\n_enter:\n"
   "ldp x2,x3,[sp],#16\nstp x2,x3,[x0]\nadd sp,sp,#16\nldp d14,d15,[sp],#16\nldp d12,d13,[sp],#16\nldp d10,d11,[sp],#16\nldp d8,d9,[sp],#16\n"
   "ldp x19,x20,[sp],#16\nldp x21,x22,[sp],#16\nldp x23,x24,[sp],#16\nldp x25,x26,[sp],#16\nldp x27,x28,[sp],#16\nldp x29,x30,[sp],#16\nret\n");
 enum { SLOTS = 512, AT = 256 };
+static sigjmp_buf out; static volatile sig_atomic_t faulted; static uint64_t fault_pc;
+static void on_fault(int signal, siginfo_t *info, void *context) {
+  fault_pc = (uint64_t)((ucontext_t *)context)->uc_mcontext->__ss.__pc; faulted = signal; siglongjmp(out, 1);
+}
 static uint64_t place(const char *t) { return t[0] == 'D' ? (uint64_t)data + atoi(t + 2) : strtoull(t, 0, 16); }
 int main(void) {
   uint32_t *code = mmap((void *)0x300000000, 16384, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
   if (code == MAP_FAILED) { perror("mmap"); return 1; }
-  char line[4096];
+  char line[4096]; static char other_stack[65536];
+  stack_t alternate = {.ss_sp = other_stack, .ss_size = sizeof other_stack}; sigaltstack(&alternate, 0);
+  struct sigaction action = {.sa_sigaction = on_fault, .sa_flags = SA_SIGINFO | SA_ONSTACK}; sigaction(SIGBUS, &action, 0); sigaction(SIGSEGV, &action, 0);
   while (fgets(line, sizeof line, stdin)) {
     char *t = strtok(line, " \n"); uint32_t word = strtoul(t, 0, 16);
     st.nzcv = strtoull(strtok(0, " \n"), 0, 16) << 28;
@@ -57,7 +66,9 @@ int main(void) {
     pthread_jit_write_protect_np(1);
     sys_icache_invalidate(code, 16384);
     uint32_t literals[SLOTS]; memcpy(literals, code, sizeof literals);
-    enter(&st, code + AT);
+    faulted = 0;
+    if (!sigsetjmp(out, 1)) enter(&st, code + AT);
+    if (faulted && (faulted != SIGBUS || fault_pc != (uint64_t)(code + AT))) { fprintf(stderr, "signal %d at %llx for %x\n", faulted, fault_pc, word); return 1; }
     printf("%x %llx %llx %llx", word, (uint64_t)(code + AT), (uint64_t)data, st.x[30] - 4);
     printf(" %llx", st.nzcv >> 28);
     for (int i = 0; i < 30; i++) printf(" %llx", before[i]);
@@ -66,6 +77,6 @@ int main(void) {
     for (int i = 0; i < 32; i++) printf(" %016llx%016llx", (uint64_t)(st.q[i] >> 64), (uint64_t)st.q[i]);
     printf(" ");
     for (int i = 0; i < 256; i++) printf("%02x", data[i]);
-    printf(" %llx %llx\n", given, st.sp);
+    printf(" %llx %llx %d\n", given, st.sp, faulted != 0);
   }
 }

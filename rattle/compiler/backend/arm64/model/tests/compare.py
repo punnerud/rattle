@@ -24,6 +24,9 @@ def float_bits(double):
     if kind == 6: return sign | random.randrange(1, ones) << m | random.getrandbits(m)
     near = (ones >> 1) + random.randrange(-3, 70 if random.random() < .5 else 4)  # close to one, or to a whole number
     return sign | near << m | (random.getrandbits(m) >> (k := random.randrange(m)) << k)
+def unaligned(sp):
+    """A place for the stack pointer that is mostly a multiple of 16, as an access through it needs."""
+    return f"D+{int(sp[2:]) + random.choice([0, 0, 0, 8, 4, 1, 15, random.randrange(16)])}"
 def case():
     x = [f"{value():x}" for _ in range(30)]
     if random.random() < .2: x[random.choice(usable)] = x[random.choice(usable)]
@@ -43,7 +46,7 @@ def case():
         mode = random.choice([0, 0, 1, 3]); size = random.randrange(4); n = random.choice(usable); off = random.randrange(-60, 60)
         if mode and d == n: d = next(i for i in usable if i != n)
         sp = f"D+{random.randrange(5, 11) * 16}"
-        if random.random() < .15: n = 31
+        if random.random() < .15: n, sp = 31, unaligned(sp)
         else: x[n] = f"D+{random.randrange(64, 180)}"
         w = size << 30 | 0b1110000 << 23 | random.randrange(2) << 22 | (off % 512) << 12 | mode << 10 | n << 5 | d
     elif kind == "literal": w = 0x98 << 24 | (random.randrange(-200, 200) % 2**19) << 5 | d
@@ -93,9 +96,11 @@ def case():
     elif kind == "atomic":
         size = random.randrange(4); n = random.choice(usable); at = random.randrange(64, 180) >> size << size; x[n] = f"D+{at}"
         if random.random() < .6 and m != n and m != 31: x[m] = f"{int.from_bytes(bytes((i * 37 + 11) % 256 for i in range(at, at + (1 << size))), 'little') | random.getrandbits(64) >> 8 * (1 << size) << 8 * (1 << size):x}"
+        if random.random() < .15: x[n], n, sp = f"{value():x}", 31, unaligned("D+128")
         w = random.choice([0x38E08000, 0x38E00000, 0x08E0FC00]) | size << 30 | m << 16 | n << 5 | d
     elif kind == "q":
         n = random.choice(usable); x[n] = f"D+{random.randrange(64, 170)}"
+        if random.random() < .15: n, sp = 31, unaligned("D+112")
         w = random.choice([0x3CC00000, 0x3C800000]) | (random.randrange(-60, 60) % 512) << 12 | n << 5 | random.randrange(32)
     elif kind in ("cmeq", "dup", "umov", "fmov"):
         n, m, e = (random.randrange(32) for _ in range(3))
@@ -116,14 +121,14 @@ with tempfile.TemporaryDirectory() as t:
     assert len(out) == count, (len(out), count)
     # The literal loads read the code around the instruction: BL to slot 516 from each slot, and the word itself.
     text = """from Arm64.Decode use decode, decode_more
-from Arm64.Execute use Machine, execute, is_predictable, load, reversed, stored, zeros_above
+from Arm64.Execute use Machine, execute, load, reversed, runs, stored, zeros_above
 from Arm64.Richer use decode_richer, logical_constant, repeated
 from Arm64.RicherRuns use gathered, load_bytes, reversed_bits, reversed_bytes, stored as richer_stored, zeros_above as richer_zeros
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌
 from native.Bool use eqb, leb, ltb
 from native.List use get_or
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], map, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
@@ -161,19 +166,32 @@ ends : (word pc place sp last_sp : ℕ) (n z c v : Bool) (xs vs : List ℕ) (nex
 ends word pc place sp last_sp n z c v xs vs next flags after vectors bytes = elim (decode word) [
   | none ↦ false
   | some i ↦
-    let last = execute i (start pc place word sp n z c v xs vs) in
+    let first = start pc place word sp n z c v xs vs in
+    let last = execute i first in
     let r = last.registers in
-    is_predictable i && eqb r.sp last_sp && eqb r.pc next && eqb (flag r.n * 8 + flag r.z * 4 + flag r.c * 2 + flag r.v) flags
+    runs i first.registers && eqb r.sp last_sp && eqb r.pc next && eqb (flag r.n * 8 + flag r.z * 4 + flag r.c * 2 + flag r.v) flags
     && same (map r.x [ """ + ", ".join(str(i) for i in range(30) if i != 18) + """ ]) after
     && same (map r.q [ """ + ", ".join(map(str, range(32))) + """ ]) vectors && same (map last.bytes (numbers place)) bytes
 ]
 
+
+-- This Mac faulted, so the model has to have no step.
+faults : (word pc place sp : ℕ) (n z c v : Bool) (xs vs : List ℕ) → Bool
+faults word pc place sp n z c v xs vs = elim (decode word) [
+  | none ↦ false
+  | some i ↦ not (runs i (start pc place word sp n z c v xs vs).registers)
+]
+
 """
+    fault_count = 0
     for k, (given, line) in enumerate(zip(cases, out)):
-        f = line.split(); word, pc, data, after_pc, nzcv = (int(v, 16) for v in f[:5]); start = [int(v, 16) for v in f[5:35]]; end = [int(v, 16) for v in f[35:65]]; vs = [int(v, 16) for v in f[65:97]]; ve = [int(v, 16) for v in f[97:129]]; mem = bytes.fromhex(f[129]); sp, last_sp = (int(v, 16) for v in f[130:132])
+        f = line.split(); word, pc, data, after_pc, nzcv = (int(v, 16) for v in f[:5]); start = [int(v, 16) for v in f[5:35]]; end = [int(v, 16) for v in f[35:65]]; vs = [int(v, 16) for v in f[65:97]]; ve = [int(v, 16) for v in f[97:129]]; mem = bytes.fromhex(f[129]); sp, last_sp = (int(v, 16) for v in f[130:132]); faulted = f[132] == "1"
         flags = int(given.split()[1], 16); b = lambda i: "true" if flags >> i & 1 else "false"
         L = lambda xs: "[ " + ", ".join(map(str, xs)) + " ]"
-        text += f"case{k}_{word:08x} : ends {word} {pc} {data} {sp} {last_sp} {b(3)} {b(2)} {b(1)} {b(0)} {L(start)} {L(vs)} {after_pc} {nzcv} {L([v for i, v in enumerate(end) if i != 18])} {L(ve)} {L(mem)} ≡ true\nunfolding ends decode start memory numbers same flag code_word load stored decode_more zeros_above reversed decode_richer logical_constant repeated\n  reversed_bits reversed_bytes load_bytes richer_stored richer_zeros gathered\ncase{k}_{word:08x} = refl\n\n"
+        unfolds = "unfolding ends faults decode start memory numbers same flag code_word load stored decode_more zeros_above reversed decode_richer logical_constant repeated\n  reversed_bits reversed_bytes load_bytes richer_stored richer_zeros gathered\n"
+        if faulted:
+            fault_count += 1; text += f"case{k}_{word:08x} : faults {word} {pc} {data} {sp} {b(3)} {b(2)} {b(1)} {b(0)} {L(start)} {L(vs)} ≡ true\n{unfolds}case{k}_{word:08x} = refl\n\n"; continue
+        text += f"case{k}_{word:08x} : ends {word} {pc} {data} {sp} {last_sp} {b(3)} {b(2)} {b(1)} {b(0)} {L(start)} {L(vs)} {after_pc} {nzcv} {L([v for i, v in enumerate(end) if i != 18])} {L(ve)} {L(mem)} ≡ true\n{unfolds}case{k}_{word:08x} = refl\n\n"
     os.makedirs(f"{t}/src"); open(f"{t}/src/Lib.antt", "w").write(text)
     root = os.path.realpath(f"{here}/../../../../../../antt/lib")
     open(f"{t}/antt-project.json", "w").write(f'{{"name": "Compare", "mounts": {{"std": "{root}", "native": "{root}/native", "Arm64": "{here}/..", "RattleIeee": "{here}/../../../../../logic/semantics/ieee", "RattleIntegers": "{here}/../../../../../logic/semantics/integers"}}, "native-extensions": ["nat"]}}')
@@ -181,6 +199,6 @@ ends word pc place sp last_sp n z c v xs vs next flags after vectors bytes = eli
     wrong = sorted({w.rstrip("`:") for l in said if ": note:" not in l and ": warning:" not in l for w in l.replace("`", " ").split() if w.startswith("case") and "_" in w})
     if len(sys.argv) > 3 and wrong:
         kinds = [richer.seen[int(w.split("_")[1], 16)] for w in wrong]; print({k: kinds.count(k) for k in set(kinds)})
-    print(f"{count - len(wrong)} of {count} cases agree", *wrong[:40], sep="\n")
+    print(f"{count - len(wrong)} of {count} cases agree, {fault_count} of them faults", *wrong[:40], sep="\n")
     if r.returncode and (not wrong or "SHOW" in os.environ): print("\n".join(l[:500] for l in said)[:6000])
     sys.exit(r.returncode)
