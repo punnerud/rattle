@@ -54,6 +54,7 @@ WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes
 PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
 STORED = A + "performs/specs/Forms/Stored.antt"
+SHIFTS = A + "performs/specs/Forms/Shifts.antt"
 CALLS = A + "performs/specs/Forms/Calls.antt"
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
@@ -137,6 +138,13 @@ WRONG = [
     ("a constant goes in X16, and X17 is stored", STORED, "load_words_to 17 value", "load_words_to 16 value", "arm64_performs contracts"),
     ("a store of a 16-bit constant writes 32", STORED, "imm_log (Imm.I16 _) = 1", "imm_log (Imm.I16 _) = 2", "arm64_performs contracts"),
     ("the encoder stores zero from X17", A + "performs/src/stored.rt", "store(log, 31, place)", "store(log, 17, place)", "arm64_performs theorem"),
+    ("SHL takes the wrong end", SHIFTS, "d d 31 (places wide - count)", "d d 31 count", "arm64_performs contracts"),
+    ("SHR is a rotation", SHIFTS, "(extract_word wide d 31 d count)", "(extract_word wide d d d count)", "arm64_performs contracts"),
+    ("a count goes up to 64 on 32 bits", SHIFTS, "places wide = cond wide 64 32", "places wide = 64", "arm64_performs contracts"),
+    ("a shift by zero places sets the flags", SHIFTS, "is_ours d.n && not (eqb (count % places (is_long s)) 0)", "is_ours d.n", "arm64_performs contracts"),
+    ("CF is right after a shift", SHIFTS, "shifts_set _ Flag.cf = Origin.lost", "shifts_set _ Flag.cf = Origin.set", "arm64_performs contracts"),
+    ("OF is right after a shift by one", SHIFTS, "cond (eqb count 1) Origin.lost Origin.set", "Origin.set", "arm64_performs contracts"),
+    ("the encoder's shift isn't tested", A + "performs/src/shifts.rt", "if sets { two(first, zero_test(wide, d)) } else { one(first) }", "one(first)", "arm64_performs theorem"),
     ("a call returns to its last word", CALLS, "[ next_word 3, push_word", "[ next_word 2, push_word", "arm64_performs contracts"),
     ("a call jumps before it pushes", CALLS, "push_word, branch_to r.n ]", "branch_to r.n, push_word ]", "arm64_performs contracts"),
     ("a call takes its target from the moved stack pointer", CALLS, "is_ours r.n && not (eqb r.n 4)", "is_ours r.n && not (eqb r.n 5)", "arm64_performs contracts"),

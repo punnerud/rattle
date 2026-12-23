@@ -20,11 +20,12 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
         if own != ["0"] * 4: raise SystemExit(f"not UDF #0: {line}")
         continue
     narrow = bits < 32 and name not in ("cmp", "test", "sext", "mov")
+    formless = name in ("adc", "sext32", "sar", "rol") or name in ("shl", "shr") and int(value) % bits == 0
     if own == ["refused"]:
-        if name not in ("adc", "sext32") and not narrow and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
+        if not formless and not narrow and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
         refused += 1
         continue
-    if name in ("adc", "sext32") or narrow or (name, d) == ("callto", "4") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
+    if formless or narrow or (name, d) == ("callto", "4") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
         raise SystemExit(f"accepted: {line}")
     k = len(table)
     body = f" .byte {','.join(own)}\\n"
@@ -48,7 +49,7 @@ source.write_text('''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t W;
-enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_ };
+enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, shl_, shr_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_ };
 ''' + "".join(asm) + "static struct { const char *name; int op, d, n, sets, bits, by; W value; void (*run)(W *); } all[] = {\n"
     + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
@@ -94,6 +95,8 @@ int main(void) {
     case dec_: r = (a - 1) & low; of = a == (W)1 << (bits - 1); break;
     case neg_: r = -a & low; cf = a != 0; of = a == (W)1 << (bits - 1); break;
     case not_: r = ~a & low; break;
+    case shl_: r = a << b % bits & low; break;
+    case shr_: r = a >> b % bits; break;
     case mov_: r = b; break;
     case cmov_: r = taken(all[c].value, before[16]) ? b : a; break;
     case sext_: r = (W)(int64_t)sb; break;
@@ -110,6 +113,7 @@ int main(void) {
     if (has_flags) { want[16] = flags(r, bits, cf, of); carries += cf; overflows += of; }
     all[c].run(now);
     if (all[c].op == inc_ || all[c].op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; }  // Nobody may read CF then.
+    if (all[c].op == shl_ || all[c].op == shr_) { now[16] |= (W)3 << 28; want[16] |= (W)3 << 28; }  // Nor CF and OF after a shift.
     int right = 1;
     if (all[c].op == jcc_) right = now[17] == taken(all[c].d, before[16]);
     if (all[c].op == jmp_) right = now[17] == 1;
