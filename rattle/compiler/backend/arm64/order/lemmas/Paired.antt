@@ -10,7 +10,7 @@ from Rattle.arm64_order.specs.Lemmas.Kept use
     Cut, JoinsNext, Meets, NextTouches, Touches, cut_nothing, next_writes, one_more, reads_from, source_comes,
     then_written, was_written
 from Rattle.arm64_order.specs.Lemmas.Threads use
-    Allowed, Code, Done, History, SameBelow, State, and_next, at_first, atomic_at, atomic_before, begins, done_or_new,
+    Allowed, Code, Done, History, SameBelow, State, and_next, at_first, atomic_at, atomic_before, begins, covers_at, covers_before, done_or_new,
     from_before, from_here,
     gave_before, gave_here, gives_here, giving, not_new, now_after, put, put_other, put_same, reads_at, reads_before,
     run, step, then, time_before, time_here, writes_at, writes_before, writes_here
@@ -25,8 +25,43 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 pub true_isn't_false : true ≡ false → ⊥
 true_isn't_false same = subst (λ b. cond b Unit ⊥) same tt
 
+pub same_bool : (one other : Bool) → Dec (one ≡ other)
+same_bool true true = yes refl
+same_bool false false = yes refl
+same_bool true false = no true_isn't_false
+same_bool false true = no (λ same. true_isn't_false (sym same))
+
+pub search : (limit : ℕ) {P : ℕ → Type 0} → ((a : ℕ) → Dec (P a))
+    → ((a : ℕ) → a < limit → P a) ⊎ ((a : ℕ) × (a < limit) × (¬ P a))
+search zero test = inl (λ _ low. absurd (omega only low))
+search (suc limit) {P} test = elim (search limit test) [
+  | inr (a, low, wrong) ↦ inr (a, omega only low, wrong)
+  | inl below ↦ elim (test limit) [
+    | no wrong ↦ inr (limit, omega, wrong)
+    | yes here ↦ inl (λ a low. elim (ℕ_discrete a limit) [
+      | yes same ↦ subst P (sym same) here
+      | no other ↦ below a (omega only (low, other))
+    ])
+  ]
+]
+
+pub not_true : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+not_true true wrong = absurd (wrong refl)
+not_true false _ = refl
+
 mod _ (code : Code) (first : (address : ℕ) → ℕ) where
-  -- Two threads whose next accesses have a byte in common, where the first writes it and one of the two is plain.
+  -- One of the two is plain, or they are of other bytes. Atomic accesses of two sizes race too, as in MIR's `conflict`.
+  abbrev pub Loose : (s : State) (u j v i : ℕ) → Type 0
+  Loose s u j v i =
+      (atomic_at code first s u j ≡ false) ⊎ (atomic_at code first s v i ≡ false)
+      ⊎ ((b : ℕ) × (¬ (covers_at code first s u j b ≡ covers_at code first s v i b)))
+
+  turned : (s : State) (u j v i : ℕ) → Loose s u j v i → Loose s v i u j
+  turned s u j v i (inl it) = inr (inl it)
+  turned s u j v i (inr (inl it)) = inl it
+  turned s u j v i (inr (inr (b, wrong))) = inr (inr (b, λ same. wrong (sym same)))
+
+  -- Two threads whose next accesses have a byte in common, where the first writes it.
   pub record Races (s : State) : Type 0 where
     pub one : ℕ
     pub other : ℕ
@@ -35,29 +70,24 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
     pub value : ℕ
     pub writes : next_writes code first one s address ≡ some value
     pub touches : NextTouches code first other s address
-    pub plain : (atomic_at code first s one (s.slot one) ≡ false) ⊎ (atomic_at code first s other (s.slot other) ≡ false)
+    pub loose : Loose s one (s.slot one) other (s.slot other)
 
   abbrev pub NoRaces : Type 0
   NoRaces = (turns : List ℕ) → Allowed code first turns → Races (run code first turns) → ⊥
 
-  -- Atomic accesses that have a byte in common have all bytes in common.
-  abbrev pub IsWhole : Type 0
-  IsWhole = (turns : List ℕ) → Allowed code first turns → (u j v i b a : ℕ)
-      → Done code first (run code first turns) u j → Done code first (run code first turns) v i
-      → atomic_at code first (run code first turns) u j ≡ true → atomic_at code first (run code first turns) v i ≡ true
-      → Touches code first (run code first turns) u j b → Touches code first (run code first turns) v i b
-      → Touches code first (run code first turns) u j a → Touches code first (run code first turns) v i a
-
-  -- Two accesses that were done have a byte in common, the first or the second writes it, and one is plain.
+  -- Two accesses that were done have a byte in common, and the second writes it.
   pub data Clash (s : State) (u j v i : ℕ) : Type 0 where
     clash_later : (a n : ℕ) → Touches code first s u j a → writes_at code first s v i a ≡ some n
-        → (atomic_at code first s u j ≡ false) ⊎ (atomic_at code first s v i ≡ false) → Clash s u j v i
+        → Loose s u j v i → Clash s u j v i
 
   -- The access `at` of a thread, whose history `then_gave` is known, is the next one in the state `r`.
   mod _ (r : State) (p at : ℕ) (it_gave : History) (slot_is : r.slot p ≡ at) (same : SameBelow (r.gave p) it_gave at)
       (zero_else : (a : ℕ) → code.reads p at it_gave a ≡ false → it_gave at a ≡ 0) where
     next_reads : (a : ℕ) → reads_at code first r p (r.slot p) a ≡ code.reads p at it_gave a
     next_reads a = ap (λ n. code.reads p n (r.gave p) a) slot_is ∙ code.same_reads p at a _ _ same
+
+    next_covers : (a : ℕ) → covers_at code first r p (r.slot p) a ≡ code.covers p at it_gave a
+    next_covers a = ap (λ n. code.covers p n (r.gave p) a) slot_is ∙ code.same_covers p at a _ _ same
 
     next_atomic : atomic_at code first r p (r.slot p) ≡ code.is_atomic p at it_gave
     next_atomic = ap (λ n. code.is_atomic p n (r.gave p)) slot_is ∙ code.same_kind p at _ _ same
@@ -112,10 +142,25 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
 
   mod _ (limit : ℕ)
       (is_low : (t k a : ℕ) (now : (slot address : ℕ) → ℕ) → code.reads t k now a ≡ true → a < limit)
-      (no_races : NoRaces) (whole : IsWhole) where
+      (covers_low : (t k a : ℕ) (now : History) → code.covers t k now a ≡ true → a < limit)
+      (no_races : NoRaces) where
     abbrev pub Paired : State → Type 0
     Paired s = (u j v i : ℕ) → Done code first s u j → Done code first s v i → s.time u j < s.time v i
         → Clash s u j v i → Comes code first s u j v i
+
+    covered_the_same_in : (s : State) (u j v i : ℕ)
+        → ((b : ℕ) → covers_at code first s u j b ≡ covers_at code first s v i b)
+          ⊎ ((b : ℕ) × (¬ (covers_at code first s u j b ≡ covers_at code first s v i b)))
+    covered_the_same_in s u j v i =
+        elim (search limit (λ b. same_bool (covers_at code first s u j b) (covers_at code first s v i b))) [
+          | inr (b, _, wrong) ↦ inr (b, wrong)
+          | inl low ↦ inl (λ b. elim (dec_lt b limit) [
+            | yes here ↦ low b here
+            | no high ↦
+                not_true _ (λ it. absurd (omega only (high, covers_low u j b (s.gave u) it)))
+                  ∙ sym (not_true _ (λ it. absurd (omega only (high, covers_low v i b (s.gave v) it))))
+          ])
+        ]
 
     mod _ (turns : List ℕ) (allowed : Allowed code first turns)
         (cuts : (wanted : ℕ → ℕ) → Cut code first (run code first turns) wanted)
@@ -278,14 +323,20 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
           t_plain plain =
               next_atomic r t (s.slot t) (and_next code first t s) slot_t same_t zero_t ∙ t_atomic ∙ plain
 
+          t_covers : (b : ℕ) → covers_at code first r t (r.slot t) b ≡ covers_at code first s t (s.slot t) b
+          t_covers b =
+              next_covers r t (s.slot t) (and_next code first t s) slot_t same_t zero_t b
+                ∙ ap (λ h. code.covers t (s.slot t) h b) (sym (gave_here code first t s))
+                ∙ covers_before code first t s t (s.slot t) b (omega)
+
           race : (one two a n : ℕ) → ¬ (one ≡ two) → next_writes code first one r a ≡ some n
               → NextTouches code first two r a
-              → (atomic_at code first r one (r.slot one) ≡ false) ⊎ (atomic_at code first r two (r.slot two) ≡ false)
+              → Loose r one (r.slot one) two (r.slot two)
               → Goal
-          race one two a n differ writes touches plain =
+          race one two a n differ writes touches loose =
               absurd (no_races cut.turns cut.allowed (record {
                 one = one; other = two; differ = differ; address = a; value = n; writes = writes; touches = touches;
-                plain = plain;
+                loose = loose;
               }))
 
           -- What the access read is still there, or it is joined.
@@ -312,10 +363,14 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
                 go : (kind : Bool) → atomic_at code first s v i ≡ kind → Goal
                 go false plain =
                     if_after_kept v i gone low
-                      (paired u j v i done gone less (clash_later b n (inl reads) writes (inr plain)))
-                go true too =
-                    elim (whole turns allowed u j v i b a done gone atomic too (inl reads) (inr (n, writes))
-                      (inr (s.memory a, x_writes))) [
+                      (paired u j v i done gone less (clash_later b n (inl reads) writes (inr (inl plain))))
+                go true too = elim (covered_the_same_in s u j v i) [
+                  | inr uneven ↦
+                      if_after_kept v i gone low
+                        (paired u j v i done gone less (clash_later b n (inl reads) writes (inr (inr uneven))))
+                  | inl even ↦
+                    elim (code.is_whole v i a (s.gave v) too
+                      (sym (even a) ∙ code.writes_covered u j a (s.memory a) (s.gave u) x_writes)) [
                       | inr (m, writes_a) ↦ absurd (not_after_last v i m gone less writes_a)
                       | inl reads_a ↦
                           let ((w, k), is, later) = is_traced.is_newest v i u j a (s.memory a) gone done x_writes less in
@@ -329,6 +384,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
                                   ap cut.ends same.0, same.1, dropped))
                           ]
                     ]
+                ]
 
             same_memory : (b : ℕ) → (code.reads u j (s.gave u) b ≡ true → r.memory b ≡ s.gave u j b) ⊎ Goal
             same_memory b = go (reads_at code first s u j b) refl
@@ -377,6 +433,15 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
           x_atomic : atomic_at code first r u (r.slot u) ≡ atomic_at code first s u j
           x_atomic = next_atomic r u j (s.gave u) slot_u same_u zero_u
 
+          x_covers : (b : ℕ) → covers_at code first r u (r.slot u) b ≡ covers_at code first s u j b
+          x_covers = next_covers r u j (s.gave u) slot_u same_u zero_u
+
+          still_loose : Loose s u j t (s.slot t) → Loose r u (r.slot u) t (r.slot t)
+          still_loose (inl it) = inl (x_atomic ∙ it)
+          still_loose (inr (inl it)) = inr (inl (t_plain it))
+          still_loose (inr (inr (b, wrong))) =
+              inr (inr (b, λ same. wrong (sym (x_covers b) ∙ same ∙ t_covers b)))
+
           meets : ((b : ℕ) (w : ℕ × ℕ) → reads_at code first s u j b ≡ true → s.from u j b ≡ some w → source b ≡ some w)
               → Meets code first s u j t → Goal
           meets _ (then_written a n touches plain writes) =
@@ -393,21 +458,21 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
                   race u t a (s.memory a) other
                     (plain_writes r u j (s.gave u) slot_u same_u zero_u too a (s.memory a)
                       (is_traced.has_writer a (u, j) last).1)
-                    (t_touches a (inl reads)) (inr (t_plain plain))
+                    (t_touches a (inl reads)) (inr (inl (t_plain plain)))
               go true atomic = elim (still_writes has_x atomic a last) [
                 | inr goal ↦ goal
-                | inl writes ↦ race u t a (s.memory a) other writes (t_touches a (inl reads)) (inr (t_plain plain))
+                | inl writes ↦ race u t a (s.memory a) other writes (t_touches a (inl reads)) (inr (inl (t_plain plain)))
               ]
 
-          -- The thread's next access writes what a plain access read.
+          -- The thread's next access writes a byte of it.
           meets_read : ((b : ℕ) (w : ℕ × ℕ) → reads_at code first s t (s.slot t) b ≡ true → s.writer b ≡ some w
                 → source b ≡ some w)
-              → (a n : ℕ) → atomic_at code first s u j ≡ false → reads_at code first s u j a ≡ true
+              → (a n : ℕ) → Loose s u j t (s.slot t) → Touches code first s u j a
               → next_writes code first t s a ≡ some n → Goal
-          meets_read has_y a n plain reads writes =
+          meets_read has_y a n loose touches writes =
               race t u a n (λ same. other (sym same))
                 (next_writes_it r t (s.slot t) (and_next code first t s) slot_t same_t zero_t memory a ∙ writes)
-                (x_touches a (inl reads)) (inr (x_atomic ∙ plain))
+                (x_touches a touches) (turned r u (r.slot u) t (r.slot t) (still_loose loose))
             where
               there : (b : ℕ) → reads_at code first s t (s.slot t) b ≡ true → (writer : Option (ℕ × ℕ))
                   → s.writer b ≡ writer → r.memory b ≡ s.memory b
@@ -446,7 +511,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
               | inr it ↦ it
             ]
 
-        joins_read : (a n : ℕ) → atomic_at code first s u j ≡ false → reads_at code first s u j a ≡ true
+        joins_read : (a n : ℕ) → Loose s u j t (s.slot t) → Touches code first s u j a
             → next_writes code first t s a ≡ some n → Goal
         joins_read = elim (dec_lt j ((cut y_source if_y_source).ends u)) [
           | yes kept ↦ λ _ _ _ _ _. if_kept y_source if_y_source kept
@@ -490,6 +555,13 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
             → atomic_at code first s v i ≡ kind
         old_atomic v i low kind is = sym (atomic_before code first thread s v i low) ∙ is
 
+        old_loose : (u j v i : ℕ) → j ≤ s.slot u → i ≤ s.slot v → Loose after u j v i → Loose s u j v i
+        old_loose u j v i low low_too (inl it) = inl (old_atomic u j low false it)
+        old_loose u j v i low low_too (inr (inl it)) = inr (inl (old_atomic v i low_too false it))
+        old_loose u j v i low low_too (inr (inr (b, wrong))) =
+            inr (inr (b, λ same.
+              wrong (covers_before code first thread s u j b low ∙ same ∙ sym (covers_before code first thread s v i b low_too))))
+
         with_new : (u j : ℕ) → Done code first s u j → Clash after u j thread (s.slot thread)
             → Comes code first after u j thread (s.slot thread)
         with_new u j gone (clash_later a n touches writes plain) = elim (ℕ_discrete u thread) [
@@ -497,20 +569,9 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
           | no other ↦
               let writes_next : next_writes code first thread s a ≡ some n =
                 writes_here code first thread s a ∙ writes in
-              inr (meet other (old_touches u j a gone touches) writes_next plain)
+              inr (joins_read turns allowed known.cuts known.paired u j thread gone other (joins turns allowed known) a n
+                (old_loose u j thread (s.slot thread) (omega only gone) (omega) plain) (old_touches u j a gone touches) writes_next)
         ]
-          where
-            meet : ¬ (u ≡ thread) → Touches code first s u j a → next_writes code first thread s a ≡ some n
-                → (atomic_at code first after u j ≡ false) ⊎ (atomic_at code first after thread (s.slot thread) ≡ false)
-                → (e : ℕ) × Reaches code first after u j thread e × (e ≤ s.slot thread)
-            meet other touch write (inr it) =
-                joins turns allowed known u j thread gone other (then_written a n touch (old_atomic thread (s.slot thread) (omega) false it) write)
-            meet other (inr (m, wrote)) write (inl it) =
-                joins turns allowed known u j thread gone other
-                  (was_written a m (old_atomic u j (omega only gone) false it) wrote (inr (n, write)))
-            meet other (inl reads) write (inl it) =
-                joins_read turns allowed known.cuts known.paired u j thread gone other (joins turns allowed known)
-                  a n (old_atomic u j (omega only gone) false it) reads write
 
         pairs : Paired after
         pairs u j v i one two less clash =
@@ -540,10 +601,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
             old_clash gone gone_too (clash_later a n touches writes plain) =
                 clash_later a n (old_touches u j a gone touches)
                   (sym (writes_before code first thread s v i a gone_too) ∙ writes)
-                  (elim plain [
-                    | inl it ↦ inl (old_atomic u j (omega only gone) false it)
-                    | inr it ↦ inr (old_atomic v i (omega only gone_too) false it)
-                  ])
+                  (old_loose u j v i (omega only gone) (omega only gone_too) plain)
 
     pub known : (turns : List ℕ) → Allowed code first turns → Known turns
     unfolding run begins
