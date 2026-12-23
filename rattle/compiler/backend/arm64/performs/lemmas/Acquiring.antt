@@ -11,14 +11,14 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_load_acquire, log_of
 from Rattle.arm64_performs.specs.Forms.Common use is_ours
 from Rattle.arm64_performs.specs.Forms.Memory use Way, way_to, width_log
-from Rattle.arm64_performs.specs.Forms.Syncing use acquire_word, by_name, named_words
+from Rattle.arm64_performs.specs.Forms.Syncing use acquire_word, by_name, named_words, sync_words
 from Rattle.arm64_performs.specs.Lemmas.Alone use passes_all, still_shown
 from Rattle.arm64_performs.specs.Lemmas.Memory use byte_size, is_whole
-from Rattle.arm64_performs.specs.Lemmas.Naming use Named, names_place
+from Rattle.arm64_performs.specs.Lemmas.Naming use Named, named_fits, names_place
 from Rattle.arm64_performs.specs.Lemmas.Sites use Site
-from Rattle.arm64_performs.specs.Shown use AreLow, Host, Shows, permissions, shown_flag
+from Rattle.arm64_performs.specs.Shown use Accesses, AreLow, Host, Shows, permissions, shown_flag
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
-from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, goes_one_way, may_run, then
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, goes_one_way, may_run, no_words, then
 from Rattle.assembler.specs.Encoding use number
 from Rattle.assembler.specs.Follows use Allows, Quietly, settles
 from Rattle.assembler.specs.Instructions use
@@ -64,6 +64,27 @@ mod _ (host : Host) (image : Image) where
             → arm64_chip.Step image (atomic access) (record { registers = now; bytes = bytes }) later
             → ((address : ℕ) → later.bytes address ≡ after.core.mem address)
               × Quietly arm64_chip image (Ends after) later.registers)
+
+-- Its one indivisible access.
+abbrev pub IsMade : (gpr : ℕ → ℕ) → Inst → Access → Type 0
+IsMade gpr (Inst.Sync SyncOp.Load w place _) access = access ≡ reads (range (address gpr place) (bytes_in (width w)))
+IsMade gpr it access = Accesses gpr it access
+
+-- If the instruction has these words, one of their steps makes its access.
+pub record Synced (sets : Bool) (it : Inst) (own : Option (List ℕ)) : Type 0 where
+  pub does : (host : Host) (image : Image) (here next : ℕ) (code : List ℕ)
+      → own ≡ some code
+      → Site host image here next sets it code
+      → (core : Core) (registers : Registers)
+      → Shows host core here (record { registers = registers; bytes = core.mem })
+      → Quietly arm64_chip image (Ready host image core it next (IsMade core.gpr it)) registers
+  pub fits : (code : List ℕ) → own ≡ some code → AreWords code
+
+pub no_sync : {sets : Bool} {it : Inst} → Synced sets it none
+no_sync = record {
+  does = λ _ _ _ _ code never. absurd (none-ne-some code never);
+  fits = λ code never. absurd (none-ne-some code never);
+}
 
 -- ## The word
 
@@ -208,3 +229,19 @@ acquires sets w place r host image here next code same site core registers shown
               ≡ update core.gpr r.n (load_bytes bytes (bytes_in (width w)) target) n
         by_same bytes now named small word_is n is_small true same = rw same word_is
         by_same bytes now named small word_is n is_small false differs = rw differs (named.gpr n is_small)
+
+pub acquires_are_sound : (sets : Bool) (w : Width) (place : Mem) (r : Reg)
+    → Synced sets (load_of w place r) (sync_words SyncOp.Load w place r)
+acquires_are_sound sets w place r = record {
+  does = acquires sets w place r;
+  fits = λ code same.
+      let (ours, by) = guarded (is_ours r.n) _ code same in
+      named_fits (way_to place) place _ code refl by
+        (and_word (is_small w (lt_of_ltb r.n 16 ours)) no_words);
+}
+  where
+    is_small : (w : Width) → r.n < 16 → acquire_word (width_log w) r.n < 2 ^ 32
+    is_small Width.W8 small = omega only small
+    is_small Width.W16 small = omega only small
+    is_small Width.W32 small = omega only small
+    is_small Width.W64 small = omega only small
