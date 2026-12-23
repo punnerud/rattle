@@ -121,6 +121,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     our compiler uses, not roscopeco's, and Quick and O3 have to be covered. The limit of 2 GiB is a premise of
     the theorem. The compiler refuses Mac programs of that size too, but the theorem also counts 24 bytes for each pointer in a static. So smaller programs with
     very many pointers build, and nothing here covers them.
+    The theorem's own statement is still about an ELF file that Linux loads, and it has `CanLink` as a premise, which asks every
+    branch to reach across the whole image. The step from there to a loaded program needs only `IsComplete`, which doesn't.
+    M7.6 says what a statement about Mac files takes.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
     The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence of
@@ -164,6 +167,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     So far a program can only end; other calls, C's calling convention and errors are left.
+    Open: `codegen`'s theorem ends at a file for Linux. Most of what is needed for a Mac file exists. `macho_image` has a
+    proved statement about the file that it writes of any objects, `IsLinked`, and the model of `dyld` says what such a file is once it is
+    loaded. These can take the place of the ELF file, of Linux's loader and of `CanLink`. `codegen`'s proof shows on its way that the
+    objects hold the program's code and statics, which is what a theorem about a Mac process asks of the compiler. Three
+    things are missing: a contract for `with_macos_runtime`, saying that the start code, the traps and the routines are in the objects;
+    a statement of `codegen` that ends at the objects and not at the file; and a compiler that writes its programs with `macho_image`.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior. Open for Quick: that folding reads of constant statics before it
     [keeps what a build does](../compiler/backend/arm64/README.md#what-isnt-shown) on ARM64. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
