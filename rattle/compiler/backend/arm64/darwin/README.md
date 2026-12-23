@@ -51,6 +51,10 @@ returned in X0.
   a jump to `Overflow`. `write` takes them because each reaches its target in the finished layout (`each_lands`). The
   linker's rule for Linux, that a branch could cross the whole image, would refuse both programs. `far_branch_is_refused`
   in `link` says that one branch out of reach is enough for a refusal.
+  Seven wrong versions of the linker's rule were tried, among them one that looks at the first branch only and one that
+  lets a branch reach twice as far. A proof in `link` or `object` failed for each. Two more, no check at all and a check
+  whose answer isn't used, were refused only because a name was missing, so they show nothing. They were changed by
+  hand and aren't in `tests/wrong.py`.
 - The linker needs nothing new for libSystem: its table is at `LocalsEnd`, and import number k is 8 * k bytes on.
   `import_is_bound` says so for any program that `write` makes a file of.
 
