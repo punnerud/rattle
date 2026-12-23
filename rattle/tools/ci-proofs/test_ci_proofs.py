@@ -179,6 +179,8 @@ class Steps(unittest.TestCase):
             self.assertEqual(sorted(named("theorem")), sorted(ci_proofs.X86))
             self.assertEqual(len(named("contracts")), len(set(named("contracts"))))
             self.assertLessEqual(set(ci_proofs.X86), set(named("contracts")))
+            self.assertFalse(set(ci_proofs.UNPROVED) & set(named("theorem")))
+            self.assertLessEqual(set(ci_proofs.UNPROVED), set(named("contracts")))
             self.assertFalse(any(gone for r in results_of(at + "/out") for _, gone in r.get("left_out", {}).values()))
             print(f"\nx86: {len(commands)} commands, contracts of {len(named('contracts'))} crates")
             # A real run of a job with a compiler that refuses: it ends with a fault, and its result says so.
@@ -208,6 +210,24 @@ class Steps(unittest.TestCase):
             self.assertEqual(json.loads(text_of(at + "/b/used.json")), {"t.tar.zst": sum})
             put(at + "/a/arm64-theorems-1.json", '{"finished": false, "made": {}}')
             with self.assertRaises(SystemExit): ci_proofs.pack("arm64-theorems-1", at + "/a", at + "/t.tar.zst")
+
+    def test_a_list_with_an_unproved_crate(self):
+        kept = ci_proofs.X86
+        try:
+            ci_proofs.X86 = [*kept, "macho"]
+            with self.assertRaisesRegex(SystemExit, "macho is in X86"): ci_proofs.for_x86(ci_proofs.load())
+        finally: ci_proofs.X86 = kept
+
+    def test_the_verdict_says_what_is_unproved(self):
+        with tempfile.TemporaryDirectory() as at:
+            put(at + "/needs", "{}")
+            for name, is_said in ((["x86"], True), (["arm64"], False)):
+                said, faults = io.StringIO(), ci_proofs.faults
+                ci_proofs.faults = lambda *_: []
+                try:
+                    with contextlib.redirect_stdout(said), self.assertRaises(SystemExit): ci_proofs.verdict(name, at + "/none", at + "/needs")
+                finally: ci_proofs.faults = faults
+                self.assertEqual("cli and rattle rest on macho, which has no theorem" in said.getvalue().splitlines()[0], is_said)
 
     def test_ci_proofs(self):
         for bad in ("", "arm", "recheck", "all x86"):
