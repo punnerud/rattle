@@ -68,13 +68,13 @@ mod _ (enters : Invocation → Computation) (target : Target) (memory : Memory) 
 
 -- ## By a script
 
-abbrev ScriptCaller : Type 0
+abbrev pub ScriptCaller : Type 0
 ScriptCaller = Value → Script Value
 
-abbrev callers_of : List ScriptCaller → List Caller
+abbrev pub callers_of : List ScriptCaller → List Caller
 callers_of = map λ (caller : ScriptCaller) result. tree_of (caller result)
 
-at_root : (P : Thread → Type 0) (n : Node (Op ⊕ Call) Value Computation) (callers : List Caller)
+pub at_root : (P : Thread → Type 0) (n : Node (Op ⊕ Call) Value Computation) (callers : List Caller)
     → P (at_node n callers)
     → P (at_node (root (node n)) callers)
 at_root P n callers = subst⁻¹ (λ m. P (at_node m callers)) (root-node n)
@@ -140,7 +140,7 @@ mod _ (enters : Invocation → Computation)
 
 -- ## Reads don't race
 
-abbrev only_reads : List Access → Bool
+abbrev pub only_reads : List Access → Bool
 only_reads = all λ (it : Access). not it.writes
 
 still_reads : (all : List Access) (new : Access)
@@ -186,12 +186,41 @@ records (some id) address size history so_far =
 
 -- ## It is safe
 
-done-injective : {A : Type 0} {a b : A} → done a ≡ done b → a ≡ b
+pub done-injective : {A : Type 0} {a b : A} → done a ≡ done b → a ≡ b
 done-injective {A} {a} = ap elim_done
   where
     elim_done : Result A → A
     elim_done (done it) = it
     elim_done _ = a
+
+-- Memory is as it was at the start.
+mod _ (target : Target) (memory : Memory) where
+  pub record IsStill (world : World) : Type 0 where
+    pub has_memory : world.memory ≡ memory
+    pub no_sleepers : world.sleepers ≡ []
+    pub has_read : only_reads world.history.accesses ≡ true
+
+  pub finds : (id : StaticId) (answer : Pointer) (world : World)
+      → perform_memory target (find_static id) tt memory ≡ done (answer, memory)
+      → IsStill world
+      → (after : World) × (perform target 0 (plain (find_static id)) tt world
+          ≡ done (answer, after))
+        × IsStill after
+  finds id answer world found still =
+      rw (still.has_memory, found) (record world { memory = memory }, refl,
+          record { has_memory = refl; no_sleepers = still.no_sleepers; has_read = still.has_read })
+
+  pub loads : (pointer : Pointer) (size align : ℕ) (bytes : Bytes) (world : World)
+      → load_bytes memory pointer size align ≡ done bytes
+      → IsStill world
+      → (after : World) × (perform target 0 (plain (load pointer size align)) tt world
+          ≡ done (bytes, after))
+        × IsStill after
+  loads pointer size align bytes world found still =
+      let (history, noted_so, reads) =
+        records (block_id pointer) pointer.address size world.history still.has_read in
+      rw (still.has_memory, found, noted_so) (record world { memory = memory; history = history },
+          refl, record { has_memory = refl; no_sleepers = still.no_sleepers; has_read = reads })
 
 mod _ (program : Program) (memory : Memory) (code : ℕ)
     (is_shared : (id : ℕ) → bind (get_elem? memory id) (cleanup 0 id) ≡ none) where
@@ -204,39 +233,15 @@ mod _ (program : Program) (memory : Memory) (code : ℕ)
   abbrev There : (steps : ℕ) → Thread → Type 0
   There = Reads (enter program) target memory value
 
-  record IsStill (world : World) : Type 0 where
-    has_memory : world.memory ≡ memory
-    no_sleepers : world.sleepers ≡ []
-    has_read : only_reads world.history.accesses ≡ true
+  abbrev Still : World → Type 0
+  Still = IsStill target memory
 
   abbrev Invariant : State → Type 0
-  Invariant (running [ thread ] world) = IsStill world × (n : ℕ) × There n thread
+  Invariant (running [ thread ] world) = Still world × (n : ℕ) × There n thread
   Invariant (running _ _) = ⊥
   Invariant (halted (returned result) _) = value ≡ result
   Invariant (halted (aborted _) _) = Unit {0}
   Invariant (halted _ _) = ⊥
-
-  finds : (id : StaticId) (answer : Pointer) (world : World)
-      → perform_memory target (find_static id) tt memory ≡ done (answer, memory)
-      → IsStill world
-      → (after : World) × (perform target 0 (plain (find_static id)) tt world
-          ≡ done (answer, after))
-        × IsStill after
-  finds id answer world found still =
-      rw (still.has_memory, found) (record world { memory = memory }, refl,
-          record { has_memory = refl; no_sleepers = still.no_sleepers; has_read = still.has_read })
-
-  loads : (pointer : Pointer) (size align : ℕ) (bytes : Bytes) (world : World)
-      → load_bytes memory pointer size align ≡ done bytes
-      → IsStill world
-      → (after : World) × (perform target 0 (plain (load pointer size align)) tt world
-          ≡ done (bytes, after))
-        × IsStill after
-  loads pointer size align bytes world found still =
-      let (history, noted_so, reads) =
-        records (block_id pointer) pointer.address size world.history still.has_read in
-      rw (still.has_memory, found, noted_so) (record world { memory = memory; history = history },
-          refl, record { has_memory = refl; no_sleepers = still.no_sleepers; has_read = reads })
 
   after_move : (n : ℕ) {before after : Thread}
       → ThreadStep program before after
@@ -270,23 +275,24 @@ mod _ (program : Program) (memory : Memory) (code : ℕ)
       (n : ℕ) (request : Request) (next : RequestAnswer request → Computation)
       (callers : List Caller) (choice : RequestChoice request) (world : World)
       (result : Result (RequestAnswer request × World))
-      → IsStill world
+      → Still world
       → There n (at_node (op (inl (on_world request)) next) callers)
       → perform target 0 request choice world ≡ result
       → (answer : RequestAnswer request) × (after : World) × (done (answer, after) ≡ result)
-        × IsStill after
+        × Still after
         × (left : ℕ) × There left (at_node (root (next answer)) callers)
   after_request (suc n) (plain (find_static id)) next callers _ world _ still later is =
-      let (after, goes, still_now) = finds id later.0 world later.1 still in
+      let (after, goes, still_now) = finds target memory id later.0 world later.1 still in
       (later.0, after, sym goes ∙ is, still_now, n, later.2)
   after_request (suc n) (plain (load pointer size align)) next callers _ world _ still later is =
-      let (after, goes, still_now) = loads pointer size align later.0 world later.1 still in
+      let (after, goes, still_now) =
+        loads target memory pointer size align later.0 world later.1 still in
       (later.0, after, sym goes ∙ is, still_now, n, later.2)
   after_request _ _ _ _ _ _ _ _ never _ = absurd never
 
   after_own_step : (n : ℕ) (only : Thread) (world : World) {thread : Thread} {after : State}
       → StepBy program [ only ] world 0 thread after
-      → IsStill world
+      → Still world
       → There n thread
       → Invariant after
   after_own_step n _ _ (moves move) still later =
@@ -298,7 +304,7 @@ mod _ (program : Program) (memory : Memory) (code : ℕ)
       let (told, there, same, still_now, left, goes_on) =
         after_request n request next callers choice world _ still later is in
       let both = done-injective same in
-      (subst IsStill (ap (λ it. it.1) both) still_now, left,
+      (subst Still (ap (λ it. it.1) both) still_now, left,
         subst (λ it. There left (at_node (root (next it)) callers)) (ap (λ it. it.0) both) goes_on)
   after_own_step n _ world (violates request next callers choice is) still later =
       let (_, _, same, _, _, _) =

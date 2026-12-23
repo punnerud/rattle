@@ -25,6 +25,8 @@ LO1, LO2, LC1 = "lemmas/Opening.antt", "lemmas/Opened.antt", "lemmas/Correct.ant
 LU, LK, LT1, LT2 = "lemmas/Quiet.antt", "lemmas/Checked.antt", "lemmas/Table.antt", "lemmas/TableWhole.antt"
 LT3, LB2, LL2, LS2 = "lemmas/Transferring.antt", "lemmas/Library.antt", "lemmas/Leaving.antt", "lemmas/Served.antt"
 LV2, LG2 = "lemmas/Serving.antt", "lemmas/Routed.antt"
+LT4, LD, LF = "lemmas/Tabled.antt", "lemmas/Distance.antt", "lemmas/Loose.antt"
+LY1, LY2, LY3 = "lemmas/Saying.antt", "lemmas/SayingCode.antt", "lemmas/SayingWhole.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
@@ -95,7 +97,7 @@ wrong = {
     "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
     "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use"),
     "two items with one symbol": (LI, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
-    "a program without a room": (LI, "start_item ∷ item_of first ∷ callee_item", "start_item ∷ callee_item", "number_of_items"),
+    "a program without a room": (LI, "∷ item_of first\n          ∷ callee_item", "∷ callee_item", "number_of_items"),
     # The loop that fills in the pointers of constants.
     "a list read in steps of 16": (LX, "0xF840852C", "0xF841052C", "reads_target"),
     "a pointer written over the list": (LX, "0xF800016C", "0xF800012C", "adds"),
@@ -133,7 +135,18 @@ wrong |= {
     "a check of the first function only": (LU, "asks_only allows f.body && keeps_to allows rest", "asks_only allows f.body", "each_keeps_to"),
     "a table with another entry": (LT1, "(entry 21)", "(entry 22)", "starts"),
     "a status of 41": (LT1, "sum = 42", "sum = 41", "reads"),
-    "a list without the called function": (LT2, "functions = [ main, add_checked ]", "functions = [ main ]", "are_all"),
+    "a list without the called function": (LT4, "functions = [ case.main, add_checked ]", "functions = [ case.main ]", "are_all"),
+    # No word writes SP.
+    "distances of 96 MiB": (LD, "(w / 2 ^ 25 < 4)", "(w / 2 ^ 25 < 6)", "is_no_instruction"),
+    "distances back of 64 MiB": (LD, "(w / 2 ^ 25 ≡ 127)", "(w / 2 ^ 25 ≡ 126)", "is_no_instruction"),
+    "an image of 64 MiB": (LF, "→ from ≤ 2 ^ 25\n    → to ≤ 2 ^ 25\n", "→ from ≤ 2 ^ 26\n    → to ≤ 2 ^ 26\n", "is_short"),
+    "a distance that isn't at a word": (LF, "eqb (first.offset % 4) 0", "eqb (first.offset % 2) 0", "relocated"),
+    # The program that writes and exits.
+    "a write past the static": (LY1, "copy 0, constant Ty.usize 3", "copy 0, constant Ty.usize 4", "speaks"),
+    "a write whose bytes are others": (LY1, "[ [ 7, 14, 21 ] ]", "[ [ 7, 14, 22 ] ]", "speaks"),
+    "a program that doesn't exit": (LY1, '(Mir.system_call "exit_group")', '(Mir.system_call "close")', "speaks"),
+    "a program that says that it doesn't write": (LY3, "writes = true", "writes = false", "the_case"),
+    "a file that doesn't import write": (LY3, "symbol_for_call reads_file,\n      symbol_for_call writes_file", "symbol_for_call reads_file,\n      symbol_for_call reads_file", "the_case"),
 }
 # The writer itself. `image/src/` has to be refused at a goal of the function that is changed.
 C, P, I = "image/src/commands.rt", "image/src/plan.rt", "image/src/lib.rt"

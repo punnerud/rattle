@@ -53,7 +53,11 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `add_checked_implements`: the second meets every premise of `arm64_implements`. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
 | `lemmas/Reading.antt` | Safety, step by step, of a `main` that loops, calls and loads from a static | proved |
 | `lemmas/Table.antt`, `TableCode.antt` | A `main` with a loop over a static table and a call, that it's safe, and its code | proved |
+| `lemmas/Tabled.antt` | What is common to the linked programs of the next two rows, for any such `main` | proved |
 | `lemmas/TableWhole.antt` | `table_program_follows`: that program, linked, meets every premise of `program_follows`. `table_program_runs`: it has a file and a process | proved |
+| `lemmas/Speaking.antt` | Safety, step by step, of a `main` that makes system calls, whatever they answer | proved |
+| `lemmas/Saying.antt`, `SayingCode.antt` | A `main` that writes a static and exits, that it's safe, and its code | proved |
+| `lemmas/SayingWhole.antt` | `saying_program_follows` and `saying_program_runs`: the same of that program | proved |
 | `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
@@ -117,7 +121,10 @@ the process does only what the source allows: every state that its threads reach
   routine finds it so (`Promise.antt`, `Kept.antt`). `code_leaves_sp` (`Scanned.antt`) checks it, given where the linker
   put things. `loose_code_leaves_sp` (`Loose.antt`) gives it from each item's own code, before it's linked. The linker
   fills in distances, and one of less than 32 MiB is no instruction (`Distance.antt`). So this way asks for an image of at
-  most 32 MiB, which the program of `TableWhole.antt` meets.
+  most 32 MiB, which the program of `TableWhole.antt` meets. **That bound is the method's, not the example's**: past it, a
+  distance may be the word of an instruction, which nothing runs but which `NeverWrites` counts too. `program_follows`
+  itself has no such bound, and `code_leaves_sp` can still check a larger image once it's linked. Ordinary programs may
+  have more than 32 MiB of tables, so they need another way: a `NeverWrites` that leaves such words out.
 - **`gives_room` is a premise**: libSystem's functions have the room that they need where SP is a multiple of 16 with
   64 KiB of the process's stack below it. `IsLoaded` says that `dyld` leaves SP so, and `has_room_first` uses it.
 - **The start code** is another one (`Opening.antt`, 81 words). It fills in the pointers and the settings, asks to
@@ -131,14 +138,19 @@ the process does only what the source allows: every state that its threads reach
   page: the compiled code compares with a limit before it uses its stack.
 
 `Table.antt` has a third program, which shows that the premises can be met. Its `main` adds the entries of a static
-table in a loop that calls `add`, and returns 42. It makes no system call, and no program here that makes one has been
-shown to meet the premises.
+table in a loop that calls `add`, and returns 42. It makes no system call.
 
 - `table_program_follows` is about any file that `write` makes of it, any process that loads it and any kernel with
   `IsDarwin`. `suits_there` gives `Suits`, and `is_safe` gives `IsSafe` and
   `leaves_sp_alone` gives `NeverWrites`.
 - `table_program_runs` names a file, a process and a kernel, and has no premise.
 - The status 42 isn't stated of the process. `tests/programs.py` runs the file and sees it.
+
+`Saying.antt` has a fourth, which does make them: `write(1, &TABLE, 3)`, then `exit_group(42)`. `saying_program_follows` and
+`saying_program_runs` (`SayingWhole.antt`) say the same of it as the two above, and the second has no premise either. Its
+kernel may give `write` any answer that `IsDarwin` allows, a failure too, and the program is safe with each. It throws
+the answer away, so it shows nothing of what a program can read from it. **No program that calls `read` is shown to meet
+the premises.**
 
 `Checked.antt` shows what stays outside. A function that checks something, writes a message and aborts is refused
 (`panics_is_refused`), and a program with it can't have `Suits` without a routine for `write`, because of the field
@@ -277,7 +289,7 @@ functions: `hosted` (`enter-return_stack_a64`), `codegen` (`program-link_hosted_
 `program-whole_mach_object`) and `cli` (`disk-warn`). The last crate, `prover`, couldn't be checked on either side.
 A run of x86's full theorems on `main` is still to come.
 
-`tests/programs.py OUT` lets `write` make the files of the three programs from the objects that the theorems are about,
+`tests/programs.py OUT` lets `write` make the files of the four programs from the objects that the theorems are about,
 which the prover computes in about a quarter of an hour. It runs the files and asks `codesign` about the signature.
 
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
