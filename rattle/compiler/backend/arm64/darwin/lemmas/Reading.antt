@@ -1,0 +1,356 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A `main` that calls, chooses, reads what the program starts with, and returns: it is safe, wherever the
+-- linker puts its statics.
+--
+-- `Returning.antt` has this for a program without statics. Here memory stays as it was at the start, and each
+-- read is shown beside the step that makes it.
+
+from Prim.Native.Nat use Fin, suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleBehavior.Behavior use Shows, Status, exited, has_aborted, has_returned
+from RattleDenotation.Operations use
+    Call, Invocation, Op, Request, RequestAnswer, for_frame, on_world, plain, reserve
+from RattleDenotation.Platform use Event, calls_in
+from RattleDenotation.Program use Program, enter
+from RattleGuarantees.Guarantee use main_call
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes, range
+from RattleLanguage.MemoryOp use find_static, load
+from RattleLanguage.Options use all, any, bind
+from RattleLanguage.Syntax use FunctionId, StaticId, u8
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use BlockId, Pointer, Value, int
+from RattleMachine.History use Access, History, View, record_access, sees_conflicts
+from RattleMachine.Machine use
+    Outcome, State, Step, StepBy, Steps, aborted, cleans_up, ending, exhausts, first_step, halted,
+    halts, moves, no_steps, pauses, performs, returned, running, schedules, violates, wakes_up
+from RattleMachine.Thread use
+    Caller, Computation, Thread, ThreadStep, at_node, calls, chooses, new_thread, reserves, returns
+from RattleMachine.World use RequestChoice, Sleeper, World, perform
+from RattleMemory.Memory use Memory, block_id, load_bytes, perform_memory
+from RattleMemory.Result use Result, done
+from RattleMemory.ThreadLocals use cleanup
+from RattleScripts.Script use Script, Scripted, choose_script, op_script, ret_script, tree_of
+from RattleTrees.Node use Node, choose, fin, op, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use Tree, node, pure, root
+from native.Bool use eqb
+from native.Bridge use le_prop
+from native.List use get_elem?
+from std.Bool use Bool, false, false≢true, not, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (enters : Invocation → Computation) (target : Target) (memory : Memory) (value : Value) where
+  -- Within this many steps the thread returns the value. On the way it calls, returns, asks for room for a
+  -- frame, makes choices that have one way to go, and finds and loads what is in memory.
+  abbrev pub Reads : (steps : ℕ) → Thread → Type 0
+  Reads zero _ = ⊥
+  Reads (suc n) (at_node (op (inr invocation) next) callers) =
+      Reads n (at_node (root (enters invocation)) (next ∷ callers))
+  Reads (suc n) (at_node (op (inl (reserve for_frame)) next) callers) =
+      Reads n (at_node (root (next tt)) callers)
+  Reads (suc n) (at_node (op (inl (on_world (plain (find_static id)))) next) callers) =
+      (answer : Pointer) × (perform_memory target (find_static id) tt memory
+        ≡ done (answer, memory))
+      × Reads n (at_node (root (next answer)) callers)
+  Reads (suc n) (at_node (op (inl (on_world (plain (load pointer size align)))) next) callers) =
+      (bytes : Bytes) × (load_bytes memory pointer size align ≡ done bytes)
+      × Reads n (at_node (root (next bytes)) callers)
+  Reads (suc n) (at_node (choose (fin zero) next) callers) =
+      (choice : Fin 1) → Reads n (at_node (root (next choice)) callers)
+  Reads (suc n) (at_node (ret result) (caller ∷ callers)) =
+      Reads n (at_node (root (caller result)) callers)
+  Reads (suc _) (at_node (ret result) []) = value ≡ result
+  Reads (suc _) _ = ⊥
+
+-- ## By a script
+
+abbrev ScriptCaller : Type 0
+ScriptCaller = Value → Script Value
+
+abbrev callers_of : List ScriptCaller → List Caller
+callers_of = map λ (caller : ScriptCaller) result. tree_of (caller result)
+
+at_root : (P : Thread → Type 0) (n : Node (Op ⊕ Call) Value Computation) (callers : List Caller)
+    → P (at_node n callers)
+    → P (at_node (root (node n)) callers)
+at_root P n callers = subst⁻¹ (λ m. P (at_node m callers)) (root-node n)
+
+only_way : (choice : Fin 1) → ◌≡◌ {A = Fin 1} (0, omega only) choice
+only_way (zero, below) = ap (λ (it : 0 < 1). (0, it)) (le_prop {m = 1} (omega only) below)
+only_way (suc _, never) = absurd (omega only never)
+
+mod _ (enters : Invocation → Computation)
+    (scripted : (invocation : Invocation) → Scripted (enters invocation)) (target : Target)
+    (memory : Memory) (value : Value) where
+  -- The same of a script, which computes. So all that is left to show is what each read gives.
+  abbrev pub Tells : (steps : ℕ) → Script Value → List ScriptCaller → Type 0
+  Tells zero _ _ = ⊥
+  Tells (suc n) (op_script (inr invocation) next) callers =
+      Tells n (scripted invocation).script (next ∷ callers)
+  Tells (suc n) (op_script (inl (reserve for_frame)) next) callers = Tells n (next tt) callers
+  Tells (suc n) (op_script (inl (on_world (plain (find_static id)))) next) callers =
+      (answer : Pointer) × (perform_memory target (find_static id) tt memory
+        ≡ done (answer, memory))
+      × Tells n (next answer) callers
+  Tells (suc n) (op_script (inl (on_world (plain (load pointer size align)))) next) callers =
+      (bytes : Bytes) × (load_bytes memory pointer size align ≡ done bytes)
+      × Tells n (next bytes) callers
+  Tells (suc n) (choose_script (fin zero) next) callers = Tells n (next (0, omega only)) callers
+  Tells (suc n) (ret_script result) (caller ∷ callers) = Tells n (caller result) callers
+  Tells (suc _) (ret_script result) [] = value ≡ result
+  Tells (suc _) _ _ = ⊥
+
+  abbrev Reads_in : ℕ → Thread → Type 0
+  Reads_in = Reads enters target memory value
+
+  pub by_script : (steps : ℕ) (script : Script Value) (callers : List ScriptCaller)
+      → Tells steps script callers
+      → Reads_in steps (at_node (root (tree_of script)) (callers_of callers))
+  by_script (suc n) (op_script (inr invocation) next) callers is = at_root (Reads_in (suc n)) _ _ (
+      subst (λ tree. Reads_in n (at_node (root tree) (callers_of (next ∷ callers))))
+        ((scripted invocation).denotes tt)
+        (by_script n (scripted invocation).script (next ∷ callers) is))
+  by_script (suc n) (op_script (inl (reserve for_frame)) next) callers is =
+      at_root (Reads_in (suc n)) _ _ (by_script n (next tt) callers is)
+  by_script (suc n) (op_script (inl (on_world (plain (find_static _)))) next) callers is =
+      at_root (Reads_in (suc n)) _ _ (is.0, is.1, by_script n (next is.0) callers is.2)
+  by_script (suc n) (op_script (inl (on_world (plain (load _ _ _)))) next) callers is =
+      at_root (Reads_in (suc n)) _ _ (is.0, is.1, by_script n (next is.0) callers is.2)
+  by_script (suc n) (choose_script (fin zero) next) callers is =
+      at_root (Reads_in (suc n)) _ _ λ choice.
+        subst
+          (λ (one : Fin 1). Reads_in n (at_node (root (tree_of (next one))) (callers_of callers)))
+          (only_way choice) (by_script n (next (0, omega only)) callers is)
+  by_script (suc n) (ret_script result) (caller ∷ callers) is =
+      at_root (Reads_in (suc n)) _ _ (by_script n (caller result) callers is)
+  by_script (suc n) (ret_script result) [] is = at_root (Reads_in (suc n)) _ _ is
+  by_script _ _ _ never = absurd never
+
+  -- The same from a call's first step.
+  pub entered : (steps : ℕ) (invocation : Invocation) (callers : List ScriptCaller)
+      → Tells steps (scripted invocation).script callers
+      → Reads_in steps (at_node (root (enters invocation)) (callers_of callers))
+  entered steps invocation callers is =
+      subst (λ tree. Reads_in steps (at_node (root tree) (callers_of callers)))
+        ((scripted invocation).denotes tt) (by_script steps (scripted invocation).script callers is)
+
+-- ## Reads don't race
+
+abbrev only_reads : List Access → Bool
+only_reads = all λ (it : Access). not it.writes
+
+still_reads : (all : List Access) (new : Access)
+    → only_reads all ≡ true
+    → new.writes ≡ false
+    → only_reads (all ++ [ new ]) ≡ true
+still_reads [] new _ is = grind_qf only is
+still_reads (first ∷ rest) new so_far is =
+    grind_qf only (so_far, still_reads rest new (grind_qf only so_far) is)
+
+sees_all : (view : View) (new : Access) (number : ℕ) (all : List Access)
+    → only_reads all ≡ true
+    → new.writes ≡ false
+    → sees_conflicts view new number all ≡ true
+sees_all _ _ _ [] _ _ = refl
+sees_all view new number (first ∷ rest) so_far is =
+    grind_qf only (so_far, is, sees_all view new (number + 1) rest (grind_qf only so_far) is)
+
+abbrev noted : Option Access → History → Result History
+noted new history = elim new [ some it ↦ record_access 0 it history | none ↦ done history ]
+
+-- What a load of these bytes records. A pointer into no block records nothing.
+abbrev reading : Option BlockId → (address size : ℕ) → Option Access
+reading block address size = bind block λ id. some (record {
+  location = record { block = id; addresses = range address size };
+  writes = false;
+  is_atomic = false;
+})
+
+records : (block : Option BlockId) (address size : ℕ) (history : History)
+    → only_reads history.accesses ≡ true
+    → (after : History) × (noted (reading block address size) history ≡ done after)
+      × (only_reads after.accesses ≡ true)
+records none _ _ history so_far = (history, refl, so_far)
+records (some id) address size history so_far =
+    let new : Access = record {
+      location = record { block = id; addresses = range address size };
+      writes = false;
+      is_atomic = false;
+    } in
+    let sees = sees_all (history.views 0) new 0 history.accesses so_far refl in
+    rw sees (_, refl, still_reads history.accesses new so_far refl)
+
+-- ## It is safe
+
+done-injective : {A : Type 0} {a b : A} → done a ≡ done b → a ≡ b
+done-injective {A} {a} = ap elim_done
+  where
+    elim_done : Result A → A
+    elim_done (done it) = it
+    elim_done _ = a
+
+mod _ (program : Program) (memory : Memory) (code : ℕ)
+    (is_shared : (id : ℕ) → bind (get_elem? memory id) (cleanup 0 id) ≡ none) where
+  abbrev value : Value
+  value = int u8 (pos code)
+
+  abbrev target : Target
+  target = program.declarations.target
+
+  abbrev There : (steps : ℕ) → Thread → Type 0
+  There = Reads (enter program) target memory value
+
+  record IsStill (world : World) : Type 0 where
+    has_memory : world.memory ≡ memory
+    no_sleepers : world.sleepers ≡ []
+    has_read : only_reads world.history.accesses ≡ true
+
+  abbrev Invariant : State → Type 0
+  Invariant (running [ thread ] world) = IsStill world × (n : ℕ) × There n thread
+  Invariant (running _ _) = ⊥
+  Invariant (halted (returned result) _) = value ≡ result
+  Invariant (halted (aborted _) _) = Unit {0}
+  Invariant (halted _ _) = ⊥
+
+  finds : (id : StaticId) (answer : Pointer) (world : World)
+      → perform_memory target (find_static id) tt memory ≡ done (answer, memory)
+      → IsStill world
+      → (after : World) × (perform target 0 (plain (find_static id)) tt world
+          ≡ done (answer, after))
+        × IsStill after
+  finds id answer world found still =
+      rw (still.has_memory, found) (record world { memory = memory }, refl,
+          record { has_memory = refl; no_sleepers = still.no_sleepers; has_read = still.has_read })
+
+  loads : (pointer : Pointer) (size align : ℕ) (bytes : Bytes) (world : World)
+      → load_bytes memory pointer size align ≡ done bytes
+      → IsStill world
+      → (after : World) × (perform target 0 (plain (load pointer size align)) tt world
+          ≡ done (bytes, after))
+        × IsStill after
+  loads pointer size align bytes world found still =
+      let (history, noted_so, reads) =
+        records (block_id pointer) pointer.address size world.history still.has_read in
+      rw (still.has_memory, found, noted_so) (record world { memory = memory; history = history },
+          refl, record { has_memory = refl; no_sleepers = still.no_sleepers; has_read = reads })
+
+  after_move : (n : ℕ) {before after : Thread}
+      → ThreadStep program before after
+      → There n before
+      → (left : ℕ) × There left after
+  after_move (suc n) (calls _ _ _) later = (n, later)
+  after_move (suc n) (reserves for_frame _ _) later = (n, later)
+  after_move (suc n) (chooses (fin zero) _ _ choice) later = (n, later choice)
+  after_move (suc n) (returns _ _ _) later = (n, later)
+  after_move _ _ never = absurd never
+
+  at_ending : (n : ℕ) (thread : Thread) (outcome : Outcome)
+      → There n thread
+      → ending 0 thread ≡ some outcome
+      → returned value ≡ outcome
+  at_ending (suc _) (at_node (ret _) []) _ same ends = ap returned same ∙ some-injective _ _ ends
+  at_ending (suc _) (at_node (ret _) (_ ∷ _)) outcome _ never = absurd (none-ne-some outcome never)
+  at_ending (suc _) (at_node (op (inr _) _) _) outcome _ never = absurd (none-ne-some outcome never)
+  at_ending (suc _) (at_node (choose (fin zero) _) _) outcome _ never =
+      absurd (none-ne-some outcome never)
+  at_ending (suc _) (at_node (op (inl (reserve for_frame)) _) _) outcome _ never =
+      absurd (none-ne-some outcome never)
+  at_ending (suc _) (at_node (op (inl (on_world (plain (find_static _)))) _) _) outcome _ never =
+      absurd (none-ne-some outcome never)
+  at_ending (suc _) (at_node (op (inl (on_world (plain (load _ _ _)))) _) _) outcome _ never =
+      absurd (none-ne-some outcome never)
+  at_ending _ _ _ never _ = absurd never
+
+  -- Both reads do as shown, so neither faults.
+  after_request :
+      (n : ℕ) (request : Request) (next : RequestAnswer request → Computation)
+      (callers : List Caller) (choice : RequestChoice request) (world : World)
+      (result : Result (RequestAnswer request × World))
+      → IsStill world
+      → There n (at_node (op (inl (on_world request)) next) callers)
+      → perform target 0 request choice world ≡ result
+      → (answer : RequestAnswer request) × (after : World) × (done (answer, after) ≡ result)
+        × IsStill after
+        × (left : ℕ) × There left (at_node (root (next answer)) callers)
+  after_request (suc n) (plain (find_static id)) next callers _ world _ still later is =
+      let (after, goes, still_now) = finds id later.0 world later.1 still in
+      (later.0, after, sym goes ∙ is, still_now, n, later.2)
+  after_request (suc n) (plain (load pointer size align)) next callers _ world _ still later is =
+      let (after, goes, still_now) = loads pointer size align later.0 world later.1 still in
+      (later.0, after, sym goes ∙ is, still_now, n, later.2)
+  after_request _ _ _ _ _ _ _ _ never _ = absurd never
+
+  after_own_step : (n : ℕ) (only : Thread) (world : World) {thread : Thread} {after : State}
+      → StepBy program [ only ] world 0 thread after
+      → IsStill world
+      → There n thread
+      → Invariant after
+  after_own_step n _ _ (moves move) still later =
+      let next = after_move n move later in (still, next.0, next.1)
+  after_own_step n _ world (halts thread outcome ends) _ later =
+      subst (λ it. Invariant (halted it world.trace)) (at_ending n thread outcome later ends) refl
+  after_own_step _ _ _ (exhausts _ _) _ _ = tt
+  after_own_step n _ world (performs request next callers choice answer after is) still later =
+      let (told, there, same, still_now, left, goes_on) =
+        after_request n request next callers choice world _ still later is in
+      let both = done-injective same in
+      (subst IsStill (ap (λ it. it.1) both) still_now, left,
+        subst (λ it. There left (at_node (root (next it)) callers)) (ap (λ it. it.0) both) goes_on)
+  after_own_step n _ world (violates request next callers choice is) still later =
+      let (_, _, same, _, _, _) =
+        after_request n request next callers choice world _ still later is in
+      absurd (cc only same)
+  after_own_step _ _ world (cleans_up _ id o found) still _ = absurd (
+      none-ne-some o (
+        subst⁻¹ (λ (all : Memory). none ≡ bind (get_elem? all id) (cleanup 0 id)) still.has_memory
+          (sym (is_shared id))
+        ∙ found))
+  after_own_step zero _ _ _ _ never = absurd never
+  after_own_step (suc _) _ _ _ _ never = absurd never
+
+  after_step :
+      {before after : State} → Step program before after → Invariant before → Invariant after
+  after_step (schedules [ only ] world zero thread found _ move) holds =
+      after_own_step holds.1 only world move holds.0
+        (subst (There holds.1) (some-injective only thread found) holds.2)
+  after_step (schedules [ _ ] _ (suc _) thread never _ _) _ = absurd (none-ne-some thread never)
+  after_step (wakes_up [ _ ] world id asleep) holds = absurd (false≢true (
+        subst⁻¹ (λ (all : List Sleeper). false ≡ any (λ (it : Sleeper). eqb it.thread id) all)
+          holds.0.no_sleepers refl
+        ∙ asleep))
+  after_step (pauses _) holds = holds
+  after_step _ never = absurd never
+
+  after_steps :
+      {before after : State} → Steps program before after → Invariant before → Invariant after
+  after_steps (no_steps _) holds = holds
+  after_steps (first_step move rest) holds = after_steps rest (after_step move holds)
+
+  is_shown : (it : Outcome) (trace : List Event)
+      → Invariant (halted it trace)
+      → (status : Status) × (shown : List Event) × Shows (halted it trace) status shown
+  is_shown (returned _) trace same = (exited code, calls_in trace,
+      subst (λ value. Shows (halted (returned value) trace) (exited code) (calls_in trace)) same
+        has_returned)
+  is_shown (aborted _) _ _ = (_, _, has_aborted)
+  is_shown _ _ never = absurd never
+
+  -- From `main`'s first step, in the memory that it reads.
+  pub ends_well :
+      (steps : ℕ) (main : FunctionId) (history : History) (outcome : Outcome) (trace : List Event)
+      → history.accesses ≡ []
+      → There steps (new_thread (main_call main))
+      → Steps program
+          (running
+            [ new_thread (main_call main) ]
+            (record { memory = memory; history = history; sleepers = []; trace = [] }))
+          (halted outcome trace)
+      → (status : Status) × (shown : List Event) × Shows (halted outcome trace) status shown
+  ends_well steps main history outcome trace is_new reads taken = is_shown outcome trace (
+      after_steps taken
+        (record { has_memory = refl; no_sleepers = refl; has_read = ap only_reads is_new }, steps,
+          reads))

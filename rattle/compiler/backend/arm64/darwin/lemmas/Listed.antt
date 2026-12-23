@@ -1,41 +1,35 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- What the start code needs of the linker's list of pointers, and that filling them in gives the memory
--- that `Started` is about.
+-- What the start code needs of the linker's list of pointers, and what a constant holds once they are
+-- filled in. The lemmas about the list itself are the original's, in `runtime_theory`.
 
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Lemmas.Filling use Entry, IsListed, filled
-from Rattle.arm64_darwin.specs.Lemmas.Pointers use
-    PointerFits, entries_of, fills_them_all, lists_items
-from Rattle.arm64_linking.specs.Mapped use is_fixed
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Rattle.arm64_loading.specs.Image use Image, address_in
-from Rattle.arm64_loading.specs.Lemmas.Filling use all_miss, others_miss, pointers_miss
-from Rattle.arm64_loading.specs.Lemmas.Linked use
-    IsLinked, index_is_in, item_is_linked, targets_are_linked
-from Rattle.arm64_loading.specs.Lemmas.Lists use at_index
-from Rattle.arm64_loading.specs.Lemmas.Mapping use apart, item
-from Rattle.arm64_loading.specs.Started use CanStart, Started, fill_all, fill_in, fill_pointers
+from Rattle.arm64_loading.specs.Lemmas.Mapping use mapped
+from Rattle.arm64_loading.specs.Started use CanStart, Started, entries_in
 from Rattle.assembler.specs.Follows use AllPass
 from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong
 from Rattle.assembler.specs.Machine use load, stored
 from Rattle.base.specs.Text use Bytes
 from Rattle.link.specs.Link use definitions_of
-from Rattle.link.specs.Memory use pointer_entries
-from Rattle.link.specs.Placement use IsInRange, start_of_item
+from Rattle.link.specs.Memory use initial_bytes, pointer_entries
+from Rattle.link.specs.Placement use start_of_item
 from Rattle.object.specs.Contents use pointers_of, size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
-from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
-    LoadAddress, LocalsEnd, Marker, PointersEnd, PointersStart, contents-Contents as Kinds,
-    contents-Pointer as Pointer, symbol-Symbol as Symbol
+    LoadAddress, Marker, PointersEnd, PointersStart, symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, Owns, is_fixed, item_holds, item_is_inside, linked_of
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn, index_is_in
+from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use Spans, entries_at, lists_items
+from Rattle.runtime_theory.specs.Lemmas.Runs use symbol_is_low
+from Rattle.runtime_theory.specs.Lemmas.Start use IsListed, filled_in
 from RattleLanguage.Bytes use range
 from RattleLemmas.Lists use flat_map
-from RattleTables.Table use IsIn
 from native.List use get_or, length
 from std.Bool use Bool, true
 from std.List use List, [], ◌∷◌
-from std.Logic use inl, inr, ◌⊎◌
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, subst, subst⁻¹, ◌∙◌, ◌≡◌
 
 pub passes : (allows : (address : ℕ) → Bool) (from size : ℕ)
     → from + size < 2 ^ 47
@@ -50,84 +44,34 @@ passes allows from size low each = record {
 
 mod _ {objects : List Object} (image : Image objects) where
   abbrev pub list_bytes : Bytes
-  list_bytes = flat_map (pointer_entries image.offset) (definitions_of objects)
+  list_bytes = flat_map (pointer_entries image.program.offset) (definitions_of objects)
 
   abbrev pub list_at : ℕ
   list_at = address_in image (Marker PointersStart)
 
-  -- The list is in memory between its two markers and may be read, and what it names may be written.
+  -- The start code may read the list, and write what it names.
   pub record HasList (readable writable : (address : ℕ) → Bool) : Type 0 where
-    pub is_there : (i : ℕ) → i < length list_bytes → image.ram (list_at + i) ≡ get_or list_bytes i 0
-    pub ends : address_in image (Marker PointersEnd) ≡ list_at + length list_bytes
     pub can_read : (i : ℕ) → i < length list_bytes → readable (list_at + i) ≡ true
     pub can_fill : (it : Definition)
-        → IsIn it (definitions_of objects)
+        → IsIn (definitions_of objects) it
         → 0 < length (pointers_of it.contents)
         → (i : ℕ) → i < size_of it.contents
-        → writable (image.base + image.offset (symbol_of it) + i) ≡ true
+        → writable (address_in image (symbol_of it) + i) ≡ true
 
   mod _ (can : CanStart objects) where
-    abbrev all : List Definition
-    all = definitions_of objects
+    -- Nothing here is about instances.
+    abbrev there : Mapped
+    there = mapped can image λ _. []
 
     abbrev pub list_base : ℕ
     list_base = address_in image (Marker LoadAddress)
 
-    abbrev pub entries : List Entry
-    entries = flat_map (entries_of list_base image.offset) all
-
-    is_base : list_base ≡ image.base
-    is_base = omega only image.has_bounds.first
-
-    is_after_list : (contents : Contents) (start stop : ℕ)
-        → IsInRange image.offset start stop contents
-        → (image.offset (Marker PointersEnd) ≤ start) × (stop ≤ image.offset (Marker LocalsEnd))
-    is_after_list (Kinds.ThreadLocal _ _) _ _ inside =
-        omega only (inside, image.has_text.is_in_range, image.has_bounds.has_locals)
-    is_after_list (Kinds.Code _) _ _ inside = omega only (inside, image.has_bounds.has_locals)
-    is_after_list (Kinds.Constant _) _ _ inside = omega only (inside, image.has_bounds.has_locals)
-    is_after_list (Kinds.Variable _) _ _ inside = omega only (inside, image.has_bounds.has_locals)
-    is_after_list (Kinds.Zeroed _ _) _ _ inside = omega only (inside, image.has_bounds.has_locals)
-    is_after_list (Kinds.Cache _ _) _ _ inside = omega only (inside, image.has_bounds.has_locals)
-
-    keeps_all : (start at : ℕ) (pointers : List Pointer)
-        → length pointers ≡ 0
-        → (ram : ℕ → ℕ) → fill_pointers (address_in image) start pointers ram at ≡ ram at
-    keeps_all _ _ [] _ _ = refl
-    keeps_all _ _ (_ ∷ _) never _ = absurd (omega only never)
-
-    -- Every item and everything that it points to has its address as the linker counted it.
-    at_offset : (symbol : Symbol)
-        → IsLinked symbol
-        → address_in image symbol ≡ list_base + image.offset symbol
-    at_offset symbol is_linked = rw is_linked (omega only is_base)
-
-    -- What lies outside all the items keeps its bytes.
-    pub fills_keep : (at : ℕ)
-        → ((it : Definition)
-            → IsIn it all
-            → 0 < length (pointers_of it.contents)
-            → (at < address_in image (symbol_of it))
-              ⊎ (address_in image (symbol_of it) + size_of it.contents ≤ at))
-        → (ram : ℕ → ℕ) → fill_all (address_in image) all ram at ≡ ram at
-    fills_keep at outside = all_miss (address_in image) at all λ k d inside ram.
-        let it = get_or all k d in
-        let own = item can image it (at_index all k d inside) in
-        let start = address_in image (symbol_of it) in
-        let cases : (0 < length (pointers_of it.contents))
-            ⊎ (length (pointers_of it.contents) ≡ 0) =
-          omega in
-        elim cases [
-          | inl some_there ↦
-              pointers_miss (address_in image) start (size_of it.contents) at
-                (outside it (at_index all k d inside) some_there) (pointers_of it.contents)
-                (λ n e listed. (own.is_placeable.0.1 n e listed).0) ram
-          | inr none_there ↦ keeps_all start at (pointers_of it.contents) none_there ram
-        ]
+    is_base : list_base ≡ image.program.base
+    is_base = omega only image.program.has_bounds.first
 
     -- A constant that is one pointer has it once memory is started.
     pub holds_its_pointer : {ram : ℕ → ℕ} (it : Definition) (target : Symbol)
-        → IsIn it all
+        → IsIn (definitions_of objects) it
         → Started can image ram
         → is_fixed it.contents ≡ true
         → size_of it.contents ≡ 8
@@ -135,79 +79,60 @@ mod _ {objects : List Object} (image : Image objects) where
         → load 8 (address_in image (symbol_of it)) ram ≡ address_in image target
     holds_its_pointer {ram} it target is_in started fixed size is_one =
         let at = address_in image (symbol_of it) in
-        let address = address_in image in
-        let own = item can image it is_in in
-        let bounds = image.has_bounds in
-        let filled_ram = stored 8 (at + 0) (address target + 0) image.ram in
-        let its_target : IsLinked target =
-          (rw (own.at.is_at it, is_one) at
-              (targets_are_linked can.can_link (index_is_in all own.at.index it own.at.is_index)).1)
-            0 (record { offset = 0; target = target; addend = 0 }) (omega only) in
-        let low : address target < 2 ^ 64 = omega only (at_offset target its_target, is_base,
-          bounds.last target its_target, bounds.in_user_space) in
-        let same : (i : ℕ) → i < 8 → ram (at + i) ≡ filled_ram (at + i) = λ i few.
+        let base = image.program.base in
+        let offset = image.program.offset in
+        let start = start_of_item offset it in
+        let bytes = λ (address : ℕ). get_or (initial_bytes offset it) (address - at) 0 in
+        let filled = stored 8 (base + (start + 0)) (base + (offset target + 0)) bytes in
+        let low : address_in image target < 2 ^ 47 = symbol_is_low (linked_of there) target in
+        let same : (i : ℕ) → i < 8 → ram (at + i) ≡ filled (at + i) = λ i few.
+          let owns : Owns there it (at + i) = record {
+            is_item = is_in;
+            is_inside = omega only (few, size);
+          } in
           started.fills it i is_in fixed (omega only (few, size))
-          ∙ others_miss address (at + i) all own.at.index it own.at.is_index
-              (λ k d is_index differs.
-                let other = get_or all k d in
-                let placeable = (item can image other (at_index all k d is_index)).is_placeable in
-                pointers_miss address (address (symbol_of other)) (size_of other.contents) (at + i)
-                  (omega only (few, size,
-                    rw (own.at.is_at d) at
-                      (apart can image k own.at.index d is_index own.at.is_index differs)))
-                  (pointers_of other.contents) λ n e listed. (placeable.0.1 n e listed).0)
-              image.ram
-          ∙ ap (λ (one : Definition). fill_in address one image.ram (at + i)) (own.at.is_at it)
-          ∙ ap (λ pointers. fill_pointers address at pointers image.ram (at + i)) is_one in
-        load_cong 8 at at filled_ram ram (λ i few. ap (◌% 256) (same i few))
-        ∙ ap (λ from. load 8 at (stored 8 from (address target + 0) image.ram)) {x = at + 0}
-            {y = at} (omega only)
-        ∙ load-stored 8 at (address target + 0) image.ram
+          ∙ item_holds there owns
+          ∙ ap (λ pointers. filled_in base (entries_at base offset start pointers) bytes (at + i))
+              is_one in
+        load_cong 8 at at filled ram (λ i few. ap (◌% 256) (same i few))
+        ∙ ap (λ from. load 8 at (stored 8 from (base + (offset target + 0)) bytes))
+            {x = base + (start + 0)} {y = at} (omega only)
+        ∙ load-stored 8 at (base + (offset target + 0)) bytes
         ∙ omega only low
 
     pub is_listed : {readable writable : (address : ℕ) → Bool}
         → HasList readable writable
         → IsListed readable writable image.ram list_base
             (address_in image (Marker PointersEnd))
-            entries list_at
+            (entries_in image)
+            list_at
     is_listed {readable} {writable} list =
-        let bounds = image.has_bounds in
+        let base = image.program.base in
+        let offset = image.program.offset in
         let end = address_in image (Marker PointersEnd) in
-        let below : end < 2 ^ 47 =
-          omega only (bounds.last (Marker PointersEnd) refl, bounds.in_user_space) in
-        lists_items list_base image.offset readable writable image.ram list_at end
-          (passes readable list_at (end - list_at) (omega only (below, list.ends))
-            λ i few. list.can_read i (omega only (few, list.ends)))
-          all
-          (λ k d inside.
-            let is_in = at_index all k d inside in
-            let it = get_or all k d in
-            let own = item can image it is_in in
-            let place = is_after_list it.contents _ _ own.holds.is_in_range in
-            let is_at : image.base + image.offset (symbol_of it)
-                ≡ list_base + image.offset (symbol_of it) =
-              omega only is_base in
-            (λ n e listed.
-                let its = own.is_placeable.0.1 n e listed in
-                ((its.0, omega only its.1),
-                  omega only
-                    (bounds.last (get_or (pointers_of it.contents) n e).target (
-                        (targets_are_linked can.can_link (index_is_in all k d inside)).1 n e
-                          listed),
-                      is_base, bounds.in_user_space)),
-              omega only (place, is_base),
-              λ some_there.
-                passes writable (list_base + image.offset (symbol_of it)) (size_of it.contents)
-                  (omega only (place, is_base, bounds.in_user_space))
-                  λ i few.
-                    subst (λ from. writable (from + i) ≡ true) is_at
-                      (list.can_fill it is_in some_there i few)))
-          list_at (omega only list.ends) list.is_there
+        let (is_there, ends) = image.program.has_pointers in
+        let all = definitions_of objects in
+        let bytes : Spans image.ram list_at list_bytes = is_there in
+        subst⁻¹ (λ from. IsListed readable writable image.ram from end (entries_in image) list_at)
+          is_base
+          (lists_items base offset readable writable image.ram list_at end
+            (passes readable list_at (end - list_at)
+              (omega only (symbol_is_low (linked_of there) (Marker PointersEnd), ends))
+              λ i few. list.can_read i (omega only (few, ends)))
+            (symbol_is_low (linked_of there)) all
+            (λ k d inside.
+              let is_in = index_is_in all k d inside in
+              let place = item_is_inside there is_in in
+              (there.pointers_fit k d inside, omega only (place, ends),
+                λ some_there.
+                  passes writable (address_in image (symbol_of (get_or all k d)))
+                    (size_of (get_or all k d).contents)
+                    (omega only (place, image.program.has_bounds.in_user_space))
+                    (list.can_fill (get_or all k d) is_in some_there)))
+            list_at (omega only ends) bytes)
 
-    pub fills_the_same :
-        (ram : ℕ → ℕ) → filled list_base entries ram ≡ fill_all (address_in image) all ram
-    fills_the_same ram =
-        fills_them_all list_base image.offset (address_in image) all ram λ k d inside.
-          let is_in = index_is_in all k d inside in
-          (at_offset _ (item_is_linked can.can_link is_in),
-            λ n e listed. at_offset _ ((targets_are_linked can.can_link is_in).1 n e listed))
+    -- The list counts from the load address, which is where the program starts.
+    pub fills_the_same : (ram : ℕ → ℕ)
+        → filled_in list_base (entries_in image) ram
+          ≡ filled_in image.program.base (entries_in image) ram
+    fills_the_same ram = ap (λ from. filled_in from (entries_in image) ram) is_base

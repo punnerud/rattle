@@ -21,6 +21,8 @@ LS, LE = "lemmas/System.antt", "lemmas/Example.antt"
 LA, LI, LW, LX = "lemmas/Starts.antt", "lemmas/Slots.antt", "lemmas/Witness.antt", "lemmas/Words.antt"
 LH, LQ, LV, LR = "lemmas/Whole.antt", "lemmas/Sum.antt", "lemmas/SumCode.antt", "lemmas/Arriving.antt"
 LJ = "lemmas/Listed.antt"
+LO1, LO2, LC1 = "lemmas/Opening.antt", "lemmas/Opened.antt", "lemmas/Correct.antt"
+LU, LK, LT1, LT2 = "lemmas/Quiet.antt", "lemmas/Checked.antt", "lemmas/Table.antt", "lemmas/TableWhole.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
@@ -28,10 +30,12 @@ wrong = {
     "a trap that is a NOP": (S, "break_word = 0xD4200020", "break_word = 0xD503201F", "traps"),
     "the wrong trap panics": (S, "HasWord image registers.pc 0\n", "HasWord image registers.pc break_word\n", "is_darwin"),
     "a kernel that ignores the fourth byte": (LS, "\n    && byte_is image address word 3", "", "one_word"),
-    "a call that asks for anything": (S, "→ service_for call (argument registers) ≡ some service\n      → kernel.service_at",
+    "a call that asks for anything": (S, "→ service_for image call (argument registers) ≡ some service\n      → kernel.service_at",
                                       "→ kernel.service_at", "is_darwin"),
     "a return that keeps PC": (S, "after.pc ≡ before.x 30 % 2 ^ 64", "after.pc ≡ before.pc", "gets_pages"),
-    "flags of another mmap": (S, "(int (x 3)) 0x1002", "(int (x 3)) 0x1001", "asks_for_pages"),
+    "arguments of mmap in another order": (S, "(x 2) (x 3) (x 4) (x 5)", "(x 3) (x 2) (x 4) (x 5)", "asks_for_pages"),
+    "an action that is read elsewhere": (S, "Sigaction.asks image.bytes (x 0) (x 1)", "Sigaction.asks image.bytes (x 0) (x 1 + 4)", "asks_to_ignore"),
+    "a sigaction that never fails": (S, "Gives (sets_up _) _ word = Sigaction.Gives word", "Gives (sets_up _) _ word = int word ≡ 0", "has_answer"),
     "two calls with one name": (S, "115, 95, 97, 108, 108 ]", "115, 95, 97, 110, 121 ]", "found_call"),
     "libSystem in the program's code": (LE, "example_address name = 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", "are_outside"),
     "pages that aren't whole": (LE, "[ 2 ^ 42 ]", "[ 2 ^ 42 + 4096 ]", "gets_pages"),
@@ -42,7 +46,7 @@ wrong = {
     "a pointer that skips one": (W, "2 ^ 63 + 2 ^ 52 + index", "2 ^ 63 + 2 ^ 53 + index", "one"),
     "a table that isn't read-only later": (W, " 0x10\n", " 0\n", "finds_segments"),
     "code that may be written": ("image/specs/Writing.antt specs/Writing.antt", "(plan.variables - plan.text) 5 0", "(plan.variables - plan.text) 7 0", "are_all_in_order"),
-    "a stack size out of nowhere": ("specs/Writing.antt", "stack = 0;", "stack = 8;", "parses"),
+    "a stack size out of nowhere": ("specs/Writing.antt", "stack = stack_asked;", "stack = 0;", "parses"),
     "a body that starts at 0": (W, "HasAt file page body", "HasAt file 0 body", "is_written"),
     "a pointer in the first page": (D, "let at = start + place_of it in", "let at = place_of it in", "unchanged"),
     "ones after the file's bytes": (D, "(file.byte (s.offset + index)) 0", "(file.byte (s.offset + index)) 1", "byte_of"),
@@ -89,7 +93,7 @@ wrong = {
     "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
     "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use"),
     "two items with one symbol": (LI, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
-    "a program without a room": (LI, "start_item ∷ room_item ∷ callee_item", "start_item ∷ callee_item", "number_of_items"),
+    "a program without a room": (LI, "start_item ∷ item_of first ∷ callee_item", "start_item ∷ callee_item", "number_of_items"),
     # The loop that fills in the pointers of constants.
     "a list read in steps of 16": (LX, "0xF840852C", "0xF841052C", "reads_target"),
     "a pointer written over the list": (LX, "0xF800016C", "0xF800012C", "adds"),
@@ -97,7 +101,8 @@ wrong = {
     "a loop back to a word too early": (LX, "0xB5FFFF51", "0xB5FFFF71", "turns"),
     "a loop that enters before its test": (LX, "0x14000006", "0x14000001", "fills_in"),
     "a list that starts at its end": (LM, "offset = 16; field = NearWord; target = Marker PointersStart", "offset = 16; field = NearWord; target = Marker PointersEnd", "filled_in"),
-    "a list without its last entry": (LJ, "≡ list_at + length list_bytes", "≡ list_at + (length list_bytes - 24)", "linked_list"),
+    "a list without its last entry": (LJ, "i < length list_bytes → readable", "i + 24 < length list_bytes → readable", "is_listed"),
+    "thread locals with an alignment of 16 KiB": ("lemmas/Image.antt", "→ layout.sizes.widest.align ≡ 4096", "→ layout.sizes.widest.align ≡ 16384", "each_copy_fits"),
     "a constant that points elsewhere": (LW, "≡ address_in the_image callee_symbol", "≡ address_in the_image main_symbol", "is_whole_program"),
     # The program whose contract states its status.
     "a contract that says 54": (LH, "IsCorrect the_sum 0 (gives 55)", "IsCorrect the_sum 0 (gives 54)", "sum_is_correct"),
@@ -109,6 +114,24 @@ wrong = {
     "a way out into the loop": (LV, "out_label = 1", "out_label = 0", "is_compiled"),
     "a called function under another number": (LI, "callee_symbol = Symbol.Function 1", "callee_symbol = Symbol.Function 2", "may_use"),
     "an end after no moves": (LR, "(comes_home whole (n + start.steps) n", "(comes_home whole 0 n", "arrives_home"),
+}
+# Any program that asks the system for nothing: its start code, the check and the third program.
+wrong |= {
+    "a sigaction whose answer isn't looked at": (LX, "0x34000040", "0xD503201F", "goes_to_main"),
+    "a sigaction that failed taken for one that worked": (LX, "0x34000040", "0x35000040", "goes_to_main"),
+    "another signal": (LX, "0xD28001A0", "0xD28001C0", "asks"),
+    "an action a word too early": (LX, "0x10000401", "0x100003E1", "asks"),
+    "an action that doesn't ignore": (LX, "size ∷ 1 ∷ 0", "size ∷ 0 ∷ 0", "ignores"),
+    "a test of the stack the wrong way round": (LX, "0xB4000051", "0xB5000051", "compares"),
+    "a stack that libSystem's room is part of": (LX, "0xD2A00031", "0xD2800031", "compares"),
+    "a limit without its reserve": (LX, "0x8B1101EF", "0xD503201F", "gives"),
+    "a stack of more than macOS promises": (LC1, "(size ≤ 2 ^ 23)", "(size ≤ 2 ^ 24)", "stack_is_given"),
+    "an overflow that a word of zeros stands for": (LC1, "(Runtime Overflow) break_word", "(Runtime Overflow) 0", "there"),
+    "a check that lets a system call pass": (LU, "calls = λ _. false", "calls = λ _. true", "panics_is_refused"),
+    "a check of the first function only": (LU, "asks_only nothing f.body && is_quiet rest", "asks_only nothing f.body", "each_is_quiet"),
+    "a table with another entry": (LT1, "(entry 21)", "(entry 22)", "computes"),
+    "a status of 41": (LT1, "sum = 42", "sum = 41", "computes"),
+    "a list without the called function": (LT2, "functions = [ main, add_checked ]", "functions = [ main ]", "are_all"),
 }
 # The writer itself. `image/src/` has to be refused at a goal of the function that is changed.
 C, P, I = "image/src/commands.rt", "image/src/plan.rt", "image/src/lib.rt"
@@ -128,7 +151,7 @@ wrong |= {
     "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
-alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_given", "has_list"]; rings = ["finds_one"]
+alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
 proof.must = lambda *_: None  # It has checked the logic already, and only its words are needed.

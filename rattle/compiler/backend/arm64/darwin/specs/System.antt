@@ -17,12 +17,21 @@ from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from RattleBehavior.Behavior use exited, overflowed, panicked
+use RattleDarwin.Exit
+use RattleDarwin.Mmap
+use RattleDarwin.Munmap
+use RattleDarwin.Read
+use RattleDarwin.Sigaction
+use RattleDarwin.WaitOnAddress
+use RattleDarwin.WakeByAddress
+from RattleDarwin.Words use failed, failed_long, int
+use RattleDarwin.Write
 from RattleFunction.Processor use Cpu, Image, Rights
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, end_of, range
 from RattleLanguage.Options use only_if
 from RattleThreads.Kernel use
-    Kernel, Service, ends_process, maps, transfers, unmaps, waits, wakes, yields
+    Kernel, Service, ends_process, maps, sets_up, transfers, unmaps, waits, wakes, yields
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, true, ◌&&◌
 from std.List use [], ◌∷◌
@@ -30,7 +39,8 @@ from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 pub data Call : Type 0 where
-  exits maps_pages unmaps_pages reads_file writes_file waits_on wakes_one wakes_all gives_way : Call
+  exits maps_pages unmaps_pages reads_file writes_file : Call
+  waits_on wakes_one wakes_all gives_way sets_action : Call
 
 -- The names in the file have C's underscore in front.
 abbrev pub symbol_of : Call → Name
@@ -55,53 +65,40 @@ symbol_of wakes_all =  -- os_sync_wake_by_address_all
       114, 101, 115, 115, 95, 97, 108, 108 ]
 symbol_of gives_way =  -- sched_yield
     [ 95, 115, 99, 104, 101, 100, 95, 121, 105, 101, 108, 100 ]
+symbol_of sets_action =  -- sigaction
+    [ 95, 115, 105, 103, 97, 99, 116, 105, 111, 110 ]
 
-abbrev int : ℕ → ℕ
-int word = word % 2 ^ 32
-
--- The service that a call and its arguments in X0 to X5 ask for. `PROT_READ | PROT_WRITE` is 3 and
--- `MAP_PRIVATE | MAP_ANON` is 0x1002.
-abbrev pub service_for : Call → (x : ℕ → ℕ) → Option Service
-service_for exits x = some (ends_process (exited (x 0 % 256)))
-service_for maps_pages x =
-    only_if
-      (eqb (x 0) 0
-        && ltb 0 (x 1)
-        && eqb (int (x 2)) 3
-        && eqb (int (x 3)) 0x1002
-        && eqb (int (x 4)) (2 ^ 32 - 1)
-        && eqb (x 5) 0)
-      (maps (x 1))
-service_for unmaps_pages x =
-    only_if (eqb (x 0 % page) 0 && ltb 0 (x 1) && eqb (x 1 % page) 0) (unmaps (range (x 0) (x 1)))
--- More than `INT_MAX` bytes is an error.
-service_for reads_file x = only_if (ltb (x 2) (2 ^ 31)) (
+-- The service that a call and its arguments in X0 to X5 ask for, beside the bytes that never change.
+-- `logic/darwin` has what each function's arguments mean.
+abbrev pub service_for : Image → Call → (x : ℕ → ℕ) → Option Service
+service_for _ exits x = some (ends_process (exited (Exit.code_of (x 0))))
+service_for _ maps_pages x = only_if (Mmap.asks (x 0) (x 1) (x 2) (x 3) (x 4) (x 5)) (maps (x 1))
+service_for _ unmaps_pages x = only_if (Munmap.asks (x 0) (x 1)) (unmaps (Munmap.takes (x 0) (x 1)))
+service_for _ reads_file x = only_if (Read.asks (x 2)) (
     transfers (record {
       name = "read";
       arguments = [ int (x 0), x 2 ];
       sent = [];
       unshown = 0;
-      filled = [ range (x 1) (x 2) ];
+      filled = [ Read.writes (x 1) (x 2) ];
       lent = none;
     }))
-service_for writes_file x = only_if (ltb (x 2) (2 ^ 31)) (
+service_for _ writes_file x = only_if (Write.asks (x 2)) (
     transfers (record {
       name = "write";
       arguments = [ int (x 0), x 2 ];
-      sent = [ range (x 1) (x 2) ];
+      sent = [ Write.reads (x 1) (x 2) ];
       unshown = 0;
       filled = [];
       lent = none;
     }))
--- Four bytes, in this process only.
-service_for waits_on x =
-    only_if (eqb (x 0 % 4) 0 && ltb (x 1) (2 ^ 32) && eqb (x 2) 4 && eqb (int (x 3)) 0)
-      (waits (x 0) (x 1) none)
-service_for wakes_one x =
-    only_if (eqb (x 0 % 4) 0 && eqb (x 1) 4 && eqb (int (x 2)) 0) (wakes (x 0) (some 1))
-service_for wakes_all x =
-    only_if (eqb (x 0 % 4) 0 && eqb (x 1) 4 && eqb (int (x 2)) 0) (wakes (x 0) none)
-service_for gives_way _ = some yields
+service_for _ waits_on x =
+    only_if (WaitOnAddress.asks (x 0) (x 1) (x 2) (x 3)) (waits (x 0) (x 1) none)
+service_for _ wakes_one x = only_if (WakeByAddress.asks (x 0) (x 1) (x 2)) (wakes (x 0) (some 1))
+service_for _ wakes_all x = only_if (WakeByAddress.asks (x 0) (x 1) (x 2)) (wakes (x 0) none)
+service_for _ gives_way _ = some yields
+service_for image sets_action x =
+    only_if (Sigaction.asks image.bytes (x 0) (x 1) (x 2)) (sets_up (Sigaction.reads (x 1)))
 
 abbrev pub argument : Registers → (number : ℕ) → ℕ
 argument registers number = registers.x number % 2 ^ 64
@@ -121,11 +118,14 @@ can_call stack registers =
 -- isn't modelled.
 abbrev pub Gives : Service → (result : ℤ) (word : ℕ) → Type 0
 Gives (maps _) (pos start) word = (word ≡ start) × (start % page ≡ 0)
-Gives (maps _) (negsuc _) word = word ≡ 2 ^ 64 - 1
+Gives (maps _) (negsuc _) word = word ≡ failed_long
 Gives (transfers _) (pos count) word = word ≡ count
-Gives (transfers _) (negsuc _) word = word ≡ 2 ^ 64 - 1
+Gives (transfers _) (negsuc _) word = word ≡ failed_long
 Gives (unmaps _) (pos _) word = int word ≡ 0
-Gives (unmaps _) (negsuc _) word = int word ≡ 2 ^ 32 - 1
+Gives (unmaps _) (negsuc _) word = int word ≡ failed
+-- Here a result is only that there is an answer, since `sigaction` may have failed. The start code
+-- has to look, and end the process then.
+Gives (sets_up _) _ word = Sigaction.Gives word
 Gives _ _ _ = Unit
 
 -- X18 is the system's, and a function may change X0 to X17 and the high halves of V8 to V15.
@@ -159,10 +159,10 @@ pub record IsDarwin (abi : Running.Abi arm64_chip) (kernel : Kernel (processor_o
   pub serves : (registers : Registers) (call : Call) (service : Service)
       → registers.pc ≡ address_of (symbol_of call)
       → can_call stack registers ≡ true
-      → service_for call (argument registers) ≡ some service
+      → service_for image call (argument registers) ≡ some service
       → kernel.service_at registers ≡ some service
   pub resumes : (before after : Registers) (call : Call) (service : Service) (result : ℤ)
       → before.pc ≡ address_of (symbol_of call)
-      → service_for call (argument before) ≡ some service
+      → service_for image call (argument before) ≡ some service
       → kernel.Resumes before result after
       → Returns service before result after

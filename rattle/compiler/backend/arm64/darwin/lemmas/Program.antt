@@ -7,26 +7,26 @@
 -- `main` as the source's entry.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
-from Rattle.arm64_darwin.specs.Lemmas.Slots use Slotted, callee_item, have_slots
-from Rattle.arm64_linking.specs.Objects use
-    Choices, Defines, DefinesCode, FitsBackend, HoldsCode, HoldsFunction, system_call_id
+from Rattle.arm64_darwin.specs.Lemmas.Slots use callee_item, have_slots
 from Rattle.arm64_witness.specs.Lemmas.Function use
     add_checked, add_checked_code, is_compiled_at, no_needs, no_shapes
 from Rattle.arm64_witness.specs.Lemmas.Holding use
     defines_runtime, has_compare_routine, has_copy_routine, has_fill_routine, has_remainder_routine
 from Rattle.arm64_witness.specs.Lemmas.Layout use definition_in, function_slot, is_listed, items
-from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot
-from Rattle.arm64_witness.specs.Lemmas.Program use declarations
+from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot, declarations
 from Rattle.assembler.specs.Assembler use Meets
 from Rattle.object.specs.Code use Code
 from Rattle.object.specs.Object use Definition
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.x64_linking.specs.Objects use
+    Choices, Defines, DefinesCode, FitsBackend, HoldsCode, HoldsFunction, system_call_id
 from Rattle.x64_refinement.specs.Convention use not_passed
-from Rattle.x64_refinement.specs.Internal.Frame use Plan
+from Rattle.x64_refinement.specs.Internal.Frame use Plan, ShapeId, Shapes
 from Rattle.x64_refinement.specs.Internal.Planned use context_in
+from Rattle.x64_refinement.specs.Internal.Shapes use AreSound
 from Rattle.x64_refinement.specs.Internal.Statement use FunctionCode
-from Rattle.x64_refinement.specs.Internal.Uses use body_uses
+from Rattle.x64_refinement.specs.Internal.Uses use body_uses, function_constants
 use RattleBehavior.Behavior
 from RattleDenotation.Context use Context
 from RattleDenotation.Denotation use context_of
@@ -35,8 +35,9 @@ from RattleDenotation.Program use Program, no_foreign_code
 from RattleLanguage.Options use all, is_some, only_if
 from RattleLanguage.Proofs.Options use only_if_found
 from RattleLanguage.Syntax use
-    Body, Function, FunctionId, FunctionRef, Local, Ty, assign, function_pointer, int, u8
+    Body, Function, FunctionId, FunctionRef, Local, Static, Ty, assign, function_pointer, int, u8
 from RattleLanguage.Types use Concrete, Environment, scalar
+from RattleLinux.SystemCalls use linux_calls
 from RattleTables.Requests use Needs
 from RattleTables.Table use IsIn, Item, function_item
 from native.Bool use eqb
@@ -58,13 +59,13 @@ plain parameters result variables body = record {
   body = body;
 }
 
-abbrev pub plan_for : Function → Item → Plan
-plan_for f item = record {
+abbrev pub plan_with : Shapes → Function → Item → Plan
+plan_with shapes f item = record {
   f = f;
   coroutine = none;
   spare = [];
   is_elided = λ _. false;
-  shapes = no_shapes;
+  shapes = shapes;
   signatures = λ _. none;
   system_call_id = system_call_id;
   room = 0;
@@ -75,6 +76,9 @@ plan_for f item = record {
   nest = record { item = item; scopes = λ _. none };
 }
 
+abbrev pub plan_for : Function → Item → Plan
+plan_for = plan_with no_shapes
+
 -- ## The program
 
 -- `main` has number 0, and `add` 1 if the program has it.
@@ -82,12 +86,12 @@ abbrev pub functions_of : (main : Function) (has_callee : Bool) → FunctionId �
 functions_of main has_callee id =
     cond (eqb id 0) (some main) (only_if (eqb id 1 && has_callee) add_checked)
 
-abbrev pub program_of : (main : Function) (has_callee : Bool) → Program
-program_of main has_callee = record {
+abbrev pub program_of : (main : Function) (has_callee : Bool) → List Static → Program
+program_of main has_callee statics = record {
   declarations = declarations;
   functions = functions_of main has_callee;
-  statics = [];
-  system_calls = λ _. none;
+  statics = statics;
+  system_calls = linux_calls;
   foreign = no_foreign_code;
 }
 
@@ -130,16 +134,54 @@ abbrev pub Takes : Local → FunctionId → Body → Type 0
 Takes local id body =
     IsIn (assign local (function_pointer (FunctionRef.function id []))) (body_uses body)
 
+-- The shapes say what is so of the types that they name, whatever environment the code runs in.
+pub record AreTrue (shapes : Shapes) : Type 1 where
+  pub Describes : ShapeId → Concrete → Type 0
+  pub are_sound : (environment : Environment)
+      → AreSound shapes
+          (record { declarations = declarations; environment = environment })
+          Describes
+
+abbrev never_shaped : (environment : Environment)
+    → AreSound no_shapes
+        (record { declarations = declarations; environment = environment })
+        λ _ _. ⊥
+never_shaped _ = record {
+  shape = λ _ _ never. absurd (cc only never);
+  layout = λ _ _ never. absurd never;
+  scalar_kind = λ _ _ _ never. absurd never;
+  field = λ _ _ _ _ _ never _. absurd never;
+  element = λ _ _ _ never _. absurd never;
+  vector = λ _ _ never _. absurd never;
+  tags = λ _ _ never _. absurd never;
+}
+
+-- For a program without types that need a layout.
+pub none_are_true : AreTrue no_shapes
+none_are_true = record { Describes = λ _ _. ⊥; are_sound = never_shaped }
+
+-- No constant of the program's has a function's address.
+abbrev pub NamesNothing : List Static → Type 0
+NamesNothing statics =
+    (item : Static) (id : FunctionId)
+    → IsIn item statics
+    → ¬ IsIn (id, []) (function_constants item.initial)
+
 -- A `main` with its code.
-pub record Compiled : Type 0 where
+pub record Compiled : Type 1 where
   pub variables : List Ty
   pub body : Body
   pub has_callee : Bool
+  pub statics : List Static
+  pub shapes : Shapes
   pub code : Code
   pub fits : FitsSlot code
   pub meets :
-      Meets code (FunctionCode (plan_for (plain [] (int u8) variables body) (function_item 0)) 0)
+      Meets code
+        (FunctionCode (plan_with shapes (plain [] (int u8) variables body) (function_item 0)) 0)
   pub is_closed : have_slots code.relocations ≡ true
+  pub are_true : AreTrue shapes
+  pub statics_name_nothing : NamesNothing statics
   pub names_nothing : (local : Local) (id : FunctionId) → ¬ Takes local id body
 
 abbrev pub main_of : Compiled → Function
@@ -147,7 +189,7 @@ main_of it = plain [] (int u8) it.variables it.body
 
 mod _ (it : Compiled) where
   abbrev pub program : Program
-  program = program_of (main_of it) it.has_callee
+  program = program_of (main_of it) it.has_callee it.statics
 
   abbrev pub choices : Choices
   choices = choices_of it.has_callee
@@ -158,8 +200,8 @@ mod _ (it : Compiled) where
   -- Whatever else the program links beside them.
   mod _ (definitions : List Definition)
       (are_there : (item : Definition) → IsIn item defined → IsIn item definitions) where
-    mod _ (id : FunctionId) (parameters : List Ty) (result : Ty) (variables : List Ty)
-        (body : Body) where
+    mod _ (id : FunctionId) (parameters : List Ty) (result : Ty) (variables : List Ty) (body : Body)
+        (shapes : Shapes) (are_true : AreTrue shapes) where
       abbrev f : Function
       f = plain parameters result variables body
 
@@ -167,23 +209,15 @@ mod _ (it : Compiled) where
           program.functions id ≡ some f
           → choices.tables.needs (function_item id) ≡ some no_needs
           → (own : DefinesCode definitions (Symbol.Function id))
-          → Meets own.code (FunctionCode (plan_for f (function_item id)) id)
+          → Meets own.code (FunctionCode (plan_with shapes f (function_item id)) id)
           → HoldsFunction program choices definitions id
       holds_function has_function has_needs own meets = record {
-        plan = plan_for f (function_item id);
+        plan = plan_with shapes f (function_item id);
         is_planned = record {
-          Describes = λ _ _ _. ⊥;
+          Describes = λ _. are_true.Describes;
           has_function = has_function;
           has_values = λ environment may_run _. no_terms environment may_run.0 may_run.1;
-          has_shapes = λ _ _ _. record {
-            shape = λ _ _ never. absurd (cc only never);
-            layout = λ _ _ never. absurd never;
-            scalar_kind = λ _ _ _ never. absurd never;
-            field = λ _ _ _ _ _ never _. absurd never;
-            element = λ _ _ _ never _. absurd never;
-            vector = λ _ _ never _. absurd never;
-            tags = λ _ _ never _. absurd never;
-          };
+          has_shapes = λ environment _ _. are_true.are_sound environment;
           has_system_calls = refl;
           is_declared = λ never. absurd (omega only never);
           has_signatures = λ _ _ never. absurd (cc only never);
@@ -244,12 +278,12 @@ mod _ (it : Compiled) where
         → HoldsFunction program choices definitions id
     unfolding own_main own_callee
     function id exists = elim (which id exists) [
-      | inl is ↦
-          subst (HoldsFunction program choices definitions) is
-            (holds_function 0 [] (int u8) it.variables it.body refl refl own_main it.meets)
+      | inl is ↦ subst (HoldsFunction program choices definitions) is (
+          holds_function 0 [] (int u8) it.variables it.body it.shapes it.are_true refl refl own_main
+            it.meets)
       | inr (is, has) ↦ subst (HoldsFunction program choices definitions) is (
           holds_function 1 add_checked.parameters add_checked.result add_checked.variables
-            add_checked.body (rw has refl) (rw has refl) own_callee
+            add_checked.body no_shapes none_are_true (rw has refl) (rw has refl) own_callee
             (is_compiled_at (function_item 1) 1).1)
     ]
 
@@ -289,7 +323,7 @@ mod _ (it : Compiled) where
       table_runtime = (items it.code it.fits, defines_runtime it.code it.fits,
           λ one is. are_there one (inr is));
       has_named = names_nothing;
-      statics_name = λ _ _ never _. absurd never;
+      statics_name = λ item id inside named. absurd (it.statics_name_nothing item id inside named);
       thunks_have_code = λ _ never. absurd (cc only never);
     }
       where
@@ -325,4 +359,4 @@ mod _ (it : Compiled) where
             absurd (none-ne-some f (rw ((is_neither n).0, (is_neither n).1) at never))
 
   pub fits_backend : FitsBackend (source_of program)
-  fits_backend = record { is_for_x86 = refl; depth_fits = omega only }
+  fits_backend = record { is_for_x86 = refl; depth_fits = omega only; has_calls = refl }

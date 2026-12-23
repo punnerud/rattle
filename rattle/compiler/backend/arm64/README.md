@@ -39,11 +39,10 @@ Anthropic's originals, and keep their header.
 | `decoding/` | What the assembler's words decode to |
 | `processor/` | The model as a processor of the original's, and how it takes a step |
 | `theory/` | `arm64_follows`: that processor follows the small machine |
-| `linking/` | A program in memory gives the generator's theorem the host that it asks for, on a processor that follows the small machine |
-| `loading/` | A linked file, once loaded, is laid out as `linking` asks. `can_be_started` |
+| `loading/` | A linked file, once loaded, is laid out as the original's `runtime/theory` and `codegen/common/linking` ask, which are checked here as they are. `can_be_started` |
 | `darwin/` | macOS in place of Linux, and `a_whole_program`: see [its README](darwin/README.md) |
-| `witness/` | A program that meets the premises of `arm64_implements` |
-| `theorems/` | `arm64_implements`, `linked_implements` and `add_checked_implements`: all of the above, with `arm64_follows` |
+| `witness/` | The parts of a small program, which `darwin/` makes a file and a process of |
+| `theorems/` | `arm64_implements` and `linked_implements`: all of the above, with `arm64_follows` |
 | `over/` | Files that stand in for the compiler's at the same path, in a tree of links that `prove.py` makes. `over/absent` names files to leave out |
 
 Our changes:
@@ -105,14 +104,14 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - The assembler in `over/` writes exactly the words that its specification says.
 - Atomic accesses are aligned. `Allows` in [`Follows.antt`](over/compiler/backend/x86/assembler/specs/Follows.antt) asks
   it of each, and the model runs none that isn't. A program's own come from the MIR's semantics, where an unaligned
-  one faults, and the slots of tables from `is_cache_word`. The runtime's locks aren't covered, as `runtime/theory`
-  isn't here.
+  one faults, and the slots of tables from `is_cache_word`. `Locking` in
+  `runtime/theory` is checked here too, but nothing ties it to the locks of the runtime that Mac programs have.
 - `arm64_implements`: in a program in memory that has what the generator's specification asks, laid out as
-  `linking/specs` says, every function's code does what its MIR says.
+  the original's `Mapped` says, every function's code does what its MIR says.
 - `linked_implements`: the same for a file from the linker, once it is loaded and started.
 - `can_be_started`: for any loaded image, memory can be as `Started` asks.
 - `add_checked_implements`: a program meets every premise of `arm64_implements`, so that theorem isn't empty. It
-  has no foreign function.
+  is a file that `macho_image` writes, in a process, and has no foreign function.
 
 ## What is assumed
 
@@ -207,15 +206,16 @@ compiler's:
 - **What our compiler writes.** The generator is our own, but it ends at a list of instructions of the small
   machine. From there on the proofs are about the encoder in `over/`, which is
   roscopeco's. Our compiler uses `assembler/` and `encode/`, which no proof here covers.
-- **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
-  no start routine, which `CanStart` asks for.
+- **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` and to give an `Image` on x86's Linux.
+  For macOS there is one: `add_checked_implements`.
 - **The functions of the 16 crates that get only `contracts` here**, such as `core`, `std`, `mir` and `base`. That step
   doesn't read their proofs. Their theorems are the ones that the x86 build runs, on the same files. Those of `core`,
   `alloc` and `std` leave out the modules that their `BUILD.bazel` lists as `unproved`.
 - **The sources as for `aarch64-macos`.** All steps take `--target x86_64-linux`. The next section lists the differences.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
-- The original's proofs about a process of x86's Linux: 14 modules of `codegen/common/linking` are left out
-  (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
+- The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
+  `codegen/common/linking` that name Linux's or x86's crates, and those that need them (`left_out`). A theorem that
+  needed one would be refused. The rest of the two crates is checked here as the original has it.
 - **That `codegen` puts programs together rightly on ARM64.** It isn't in `prove.py`. Its theorem for x86 is about a
   process of x86's Linux.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are

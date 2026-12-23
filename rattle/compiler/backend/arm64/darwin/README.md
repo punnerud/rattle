@@ -18,20 +18,29 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Words.antt` | The words of the start code | no |
 | `lemmas/Start.antt` | `start_runs`: start code in arm64 words that writes the settings, run on the processor's model | proved |
 | `lemmas/Entering.antt` | `enters` and `leaves`: the rest of that code, up to `main` and from there to `_exit` | proved |
-| `lemmas/Filling.antt`, `Pointers.antt`, `Listed.antt` | The loop that fills in the pointers of constants, and that the linker's list is what it needs | proved |
+| `lemmas/Filling.antt`, `Listed.antt` | The loop that fills in the pointers of constants, and that the linker's list is what it needs | proved |
 | `lemmas/Calling.antt` | `is_entry` and `has_ended`: how the two meet the contract of `main` | proved |
 | `lemmas/Starts.antt` | `begins` and `ends_at_exit`: the same where the linker puts it, with memory that is `Started` | proved |
 | `lemmas/Program.antt`, `Slots.antt` | A program with a compiled `main`, the function that it may call, and the runtime's items | proved |
 | `lemmas/Witness.antt` | `is_whole_program`: such a program, from any file that `write` makes of it to the end of its process | proved |
 | `lemmas/Main.antt` | `fn main() -> u8 { 42 }`, and that its code is what the generator's specification asks for | proved |
+| `lemmas/Labelled.antt` | A function's code with labels, from the original's own way to join pieces | proved |
 | `lemmas/Sum.antt`, `SumCode.antt` | The same for a `main` with a loop and a call, and that it keeps a contract | proved |
 | `lemmas/Returning.antt` | A `main` whose steps can be computed keeps a contract that gives its status | proved |
 | `lemmas/Arriving.antt` | The code of such a `main` gets to its return after finitely many moves | proved |
-| `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
+| `lemmas/Opening.antt`, `Opened.antt` | The start code of any program, and what it does | proved |
+| `lemmas/Placed.antt`, `Hosted.antt`, `Begun.antt` | Memory as that code leaves it, the program as the original's theorems take it, and how its `main` begins | proved |
+| `lemmas/Quiet.antt` | `is_quiet`: a check that a program's MIR asks the system for nothing | proved |
+| `lemmas/Correct.antt` | `quiet_program_follows`: the process of any such program follows its source | proved |
+| `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `add_checked_implements`: the second meets every premise of `arm64_implements`. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
+| `lemmas/Reading.antt` | Safety, step by step, of a `main` that loops, calls and loads from a static | proved |
+| `lemmas/Table.antt`, `TableCode.antt` | A `main` with a loop over a static table and a call, that it's safe, and its code | proved |
+| `lemmas/TableWhole.antt` | `table_program_follows`: that program, linked, meets every premise of `quiet_program_follows`. `table_program_runs`: it has a file and a process | proved |
+| `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
 
-## The start code
+## The start code of the first two programs
 
 68 words of arm64. It fills in the pointers of constants, writes the settings, puts SP in X12 and the address of
 `_exit` in X13, gives `main` a stack, and calls it. Then it puts SP back and goes to `_exit`, with what `main`
@@ -55,6 +64,7 @@ returned in X0.
 - From there it does what MIR does, until MIR's `main` returns (`main_runs`, field `follows`).
 - If that returns the `u8` n, the code runs on to `_exit`, and the service that is due there ends the process with
   status n (field `ends`).
+- Memory then has all that MIR takes from the image: constants, with their pointers, and settings (`has_image`).
 - Such a return and such a kernel exist, so the last point isn't about nothing (`has_an_end`). That takes one thing
   more: that `dyld` gives each function of libSystem an address of its own (`AreDistinct`).
 
@@ -69,10 +79,52 @@ returned in X0.
 allows that for any call, so no proof about MIR excludes it. The theorem is also about MIR and the code side by side,
 which is what `Reaches` means: it isn't yet one run of the processor from the entry point to the end.
 
+## Any program that asks the system for nothing
+
+`quiet_program_follows` (`lemmas/Correct.antt`) isn't about one program. It takes any source and objects with
+`Suits`, any file that `write` makes of them, any process that loads it and any kernel with `IsDarwin`. If MIR allows
+no fault (`IsSafe`), the process does only what the source allows: every state that its threads reach follows a state
+of the source (`FollowsSource`), from the entry point on.
+
+- **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code and two
+  traps are linked with it, and that a yes-or-no check of the MIR passes.
+- **The check** is `is_quiet` (`Quiet.antt`). It refuses a function with a system call, a mapping, a thread, a wait or a
+  wake in it. A panic with a message is a system call in MIR, so the check refuses that too. A bare `abort`
+  passes, since the backend has a trap for it.
+- **The start code** is another one (`Opening.antt`, 81 words). It fills in the pointers and the settings, asks to
+  ignore SIGPIPE, and looks at the answer: if that failed, it stops with a trap. `main`'s stack ends 64 KiB below the
+  SP that `dyld` gives. If that isn't above the program, it stops with a trap as well. So `main` uses the main thread's own stack,
+  and libSystem has what is above and below it.
+- **`stack_is_given`**: macOS lets the process read and write that stack.
+- The source's target is still `x86_64`, and its system calls are Linux's (`linux_calls`), which such a program doesn't
+  make. The backend's theorems have no other.
+- No tables are built at the start (`no_holes`), there are no arguments (`no_inputs`), and the start code has no guard
+  page: the compiled code compares with a limit before it uses its stack.
+
+`Table.antt` has a third program, which shows that the premises can be met. Its `main` adds the entries of a static
+table in a loop that calls `add`, and returns 42.
+
+- `table_program_follows` is about any file that `write` makes of it, any process that loads it and any kernel with
+  `IsDarwin`. No premise about the program is left: `suits_there` gives `Suits`, and `is_safe` gives `IsSafe`.
+- `table_program_runs` has no premise at all. It names a file, a process and a kernel.
+- The status 42 isn't stated of the process. `tests/programs.py` runs the file and sees it.
+
+`Checked.antt` shows what stays outside. A function that checks something, writes a message and aborts is refused
+(`panics_is_refused`), and a program with it can't have `Suits`, because of the field `quiet` alone (`is_outside`).
+The same function without the message is accepted (`stops_is_taken`).
+
+What an ARM64 entry beside `x86_64` in `logic/semantics/language/src/Target.antt` would touch: the numbers of the system
+calls and `linux_calls`, the size of a page (4 KiB there, 16 KiB here), the memory order of `RattleMachine`, and
+each premise that says `is_for_x86` (`FitsBackend`). None of that matters to a program without system
+calls, mappings and threads, so it is left for the steps that need it.
+
 ## What the theorems leave open
 
 - `macho_image` writes the file, and `cli` doesn't use it yet. Its README lists what ordinary programs still need.
-- Both programs are without variables, thread locals and arguments, and neither `main` reads the constant.
+- `linked_image` has a premise: if the program has a thread local, then none is aligned to more than 4 KiB
+  (`HasSmallLocals`). The original's proofs count each thread's copy of them in Linux's pages of 4 KiB, and in a file with pages
+  of 16 KiB there may be no room for the larger alignment. `write` accepts such a program, and then nothing here is about it.
+- The first two programs are without variables, thread locals and arguments, and neither `main` reads the constant.
   `Starts.antt` is about any program with that start code and no thread locals.
 - That the first program returns 42 isn't stated by itself. Of the second, the status is stated.
 - Nothing ties this to the source language yet, as `FollowsSource` does for x86. That needs the runtime's other
@@ -95,7 +147,7 @@ processor's model, `add_stack`: `ADD` of a constant where a register is SP, so `
 last, so no other word changes its meaning, and `tests/run.py` compares it with a real processor.
 
 The model has plain loads and stores where threads need atomic ones, and gives them the memory order of x86. So
-nothing here is about memory that threads share. Both programs have one thread. Of macOS this folder assumes the
+nothing here is about memory that threads share. The three programs have one thread. Of macOS this folder assumes the
 following.
 
 **The file** (`MachO.antt`)
@@ -117,24 +169,29 @@ following.
 7. The rights are those the file asks for, and a segment with `SG_READ_ONLY` is read-only once `dyld` is done.
 8. libSystem's functions lie outside the image, at multiples of 4. Nobody interposes them.
 9. The main thread's stack is apart from the image, may be written, and is as large as the file asks. SP is in
-   it, at a multiple of 16.
+   it, at a multiple of 16, and has at least that size less 2 MiB below it: the arguments and the environment are
+   above SP, and `execve` takes at most 1 MiB of them. `write` asks for 16 MiB. `tests/run.py` fills the environment
+   and writes to every word of the 8 MiB that `main` may use.
 10. The entry point gets `argc`, `argv` and `envp` in X0 to X2. Both lists end in a null pointer, `envp` starts
     where `argv` ends, and the strings end in a zero.
 
 **libSystem** (`System.antt`)
 
-11. Nine functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `write`,
-    `sched_yield`, `os_sync_wait_on_address`, `os_sync_wake_by_address_any` and `_all`.
+11. Ten functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `write`,
+    `sched_yield`, `os_sync_wait_on_address`, `os_sync_wake_by_address_any` and `_all`, and `sigaction`. What each
+    one's arguments ask for, and what it may give, is in [`logic/darwin`](../../../../logic/darwin/README.md), which
+    numbers its own assumptions.
 12. A call returns to X30, and keeps SP, X19 to X29 and the low halves of V8 to V15.
 13. It may write below SP, in `errno`, and in libSystem's own memory. The kernel's interface can't say this, so
     it's a rule for programs: SP must have 64 KiB below it that the program doesn't use, in no stack of MIR's.
     At the entry point it has them (`has_stack`), and 64 KiB is taken to be enough.
-14. A failed call gives -1. Its number is in `errno`, which isn't modelled.
+14. A failed call gives -1. Its number is in `errno`, which isn't modelled. `sigaction` may fail too, so the code
+    before `main` has to look at what it gives, and end the process if SIGPIPE isn't ignored.
 15. A word of zeros ends the process as a panic does, and `BRK #1` as an overflow does.
 16. `os_sync_wait_on_address` needs macOS 14.4.
 
 Not described: `pthread_create` and the other thread functions, timeouts, signals, `errno`, and calls other than
-those nine.
+those ten.
 
 ## Checking
 
@@ -154,7 +211,7 @@ functions: `hosted` (`enter-return_stack_a64`), `codegen` (`program-link_hosted_
 `program-whole_mach_object`) and `cli` (`disk-warn`). The last crate, `prover`, couldn't be checked on either side.
 A run of x86's full theorems on `main` is still to come.
 
-`tests/programs.py OUT` lets `write` make the files of the two programs from the objects that the theorems are about,
+`tests/programs.py OUT` lets `write` make the files of the three programs from the objects that the theorems are about,
 which the prover computes in about a quarter of an hour. It runs the files and asks `codesign` about the signature.
 
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
@@ -168,4 +225,4 @@ pointers that the loop filled in.
 The structure of `IsDarwin` and `is_darwin` is that of upstream's `IsLinux`.
 `Image.antt`, the layout in `macho_image`'s `Writing.antt` and the signature in `run.py` follow roscopeco/rattle at da0d20e22, and the program of
 `Program.antt` is after that of its `arm64_witness`. `Word.antt` is after `runtime/theory/lemmas/Words.antt` of
-upstream. `Pointers.antt` and `Filling.antt` are after its `Memory/Pointers.antt` and `Start.antt`. Each file says so.
+upstream. `Filling.antt` is after the loop in its `Start.antt`. Each file says so.

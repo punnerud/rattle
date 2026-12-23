@@ -1,0 +1,202 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A program with the stack that macOS gave its process, as the original's lemmas take one. `main` has the
+-- `size` bytes below `floor`, and libSystem what lies above. The memory that the start code leaves is
+-- what the original calls finished.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Start use told_ram
+from Rattle.arm64_loading.specs.Image use Image, address_in
+from Rattle.arm64_loading.specs.Lemmas.Mapping use mapped, settings_are_there, space_in
+from Rattle.arm64_loading.specs.Lemmas.Starting use can_be_started, claims_nothing
+from Rattle.arm64_loading.specs.Started use CanStart, Started, filled_ram
+from Rattle.assembler.specs.Lemmas.Bytes use stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.link.specs.Memory use bytes_at, initial_bytes
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use Object, symbol_of
+from Rattle.object.types use LocalsEnd, Marker, Runtime, Settings
+from Rattle.runtime_theory.specs.Lemmas.Bounds use beside_bounds, with_words
+from Rattle.runtime_theory.specs.Lemmas.Memory.Finished use IsFinished
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, all_entries, bounds_range, has_item, in_an_item, is_from_file, is_present,
+    item_is_inside, linked_of, owns_bounds, settings_range, which_item
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use get_or-zeros, length-replicate
+from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use filling_is_pointwise
+from Rattle.runtime_theory.specs.Lemmas.Memory.Space use
+    IsSpace, bounded_ram, prepared_ram, settings_are_set
+from Rattle.runtime_theory.specs.Lemmas.Start use Space, launched_ram, with_settings
+from RattleFunction.Proofs.Blocks use by_test
+from RattleInstances.Program use Instances
+from RattleLanguage.Bytes use Range, in_range, range
+from native.List use get_or, length, replicate
+from std.Bool use false, true
+from std.List use List, []
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Zeros over zeros.
+stored_zero :
+    (count start : ℕ) (ram : ℕ → ℕ) (at : ℕ) → ram at ≡ 0 → stored count start 0 ram at ≡ 0
+unfolding stored
+stored_zero zero _ _ _ is = is
+stored_zero (suc count) start ram at is = grind_qf only (stored_zero count (start + 1) ram at is)
+
+zeros_stay : (count at : ℕ) (ram : ℕ → ℕ) (address : ℕ)
+    → ram address ≡ 0
+    → with_words (replicate count 0) at ram address ≡ 0
+unfolding replicate
+zeros_stay zero _ _ _ is = is
+zeros_stay (suc count) at ram address is =
+    zeros_stay count (at + 8) (stored 8 at 0 ram) address (stored_zero 8 at ram address is)
+
+misses_settings : (at : ℕ) (space : Space) (bytes : ℕ → ℕ) (address : ℕ)
+    → in_range (range at 112) address ≡ false
+    → with_settings at space bytes address ≡ bytes address
+misses_settings at space bytes address outside =
+    let one = stored 8 at space.start bytes in
+    let two = stored 8 (at + 8) space.table_size one in
+    (stored_writes 8 (at + 16) space.stack_size two).keeps address (grind_qf only outside)
+    ∙ (stored_writes 8 (at + 8) space.table_size one).keeps address (grind_qf only outside)
+    ∙ (stored_writes 8 at space.start bytes).keeps address (grind_qf only outside)
+
+mod _ {objects : List Object} (can : CanStart objects) (image : Image objects) (floor : ℕ) where
+  abbrev pub image_end : ℕ
+  image_end = address_in image (Marker LocalsEnd)
+
+  -- The page after the image has the addresses that `dyld` filled in, for the start code to read.
+  pub record Fits : Type 0 where
+    pub is_above : image_end ≤ floor
+    pub is_low : floor + 4097 ≤ 2 ^ 47
+    pub has_table : image_end + 8192 ≤ 2 ^ 47
+
+  abbrev settings_at : ℕ
+  settings_at = address_in image (Runtime Settings)
+
+  -- Memory with its constants and its settings filled in.
+  abbrev pub told : ℕ → ℕ
+  told = told_ram settings_at (filled_ram image)
+
+  abbrev pub space_with : (pages : Range) → Space
+  space_with pages = record (space_in can image told) { stack = pages; on_stack = told }
+
+  mod _ (fits : Fits) (has_tables : can.tables ≡ 4096) (instances : Instances) where
+    -- The last byte is the first of libSystem's part. MIR never touches it.
+    abbrev pub there : Mapped
+    there = record (mapped can image instances) {
+      first_stack = range floor 1;
+      stack_is_above = omega only fits;
+      is_beside = in_range (range image_end 4096);
+      beside_is_low =
+          λ address inside. grind_qf only (inside, fits, image.program.has_bounds.is_above_null);
+    }
+
+    pub is_started : Started can image told
+    is_started = rw has_tables at (can_be_started can image)
+
+    -- The settings say that the process claims none.
+    pub claims_none : load 8 (settings_at + 16) told ≡ 0
+    claims_none = rw has_tables at (claims_nothing can image)
+
+    ends_low :
+        (address : ℕ) → is_present (mapped can image instances) address ≡ true → address ≤ image_end
+    ends_low address present =
+        let in_item : in_an_item (mapped can image instances) (λ _. true) address ≡ true
+            → address ≤ image_end =
+          λ found.
+            let owns = (which_item (mapped can image instances) (λ _. true) address found).1 in
+            omega only (owns.is_inside, item_is_inside (mapped can image instances) owns.is_item) in
+        grind_qf only (present, in_item, image.program.has_bounds.has_locals,
+          image.program.has_pointers.1, image.program.has_cache.is_in_range)
+
+    -- The room for the bounds of inputs is zeros in the file, and stays so.
+    bounds_stay : (address : ℕ) → bounded_ram there address ≡ image.ram address
+    unfolding stored replicate
+    bounds_stay address =
+        by_test (in_range (bounds_range there) address)
+          (λ inside.
+            let owns = owns_bounds there address inside in
+            let (it, listed, (_, zeroed)) = there.input_bounds in
+            let offset = image.program.offset in
+            let start = address_in image (symbol_of it) in
+            let i = address - start in
+            let bytes : initial_bytes offset it ≡ replicate 48 0 =
+              ap (bytes_at offset (offset (symbol_of it))) zeroed in
+            let is_zero : image.ram address ≡ 0 =
+              ap image.ram (omega only owns.is_inside)
+              ∙ (has_item there listed).has_bytes i (
+                  omega only
+                    (ap length bytes, length-replicate 48 0, owns.is_inside, ap size_of zeroed))
+              ∙ ap (λ all. get_or all i 0) bytes
+              ∙ get_or-zeros 48 i in
+            zeros_stay 6 (bounds_range there).start image.ram address is_zero ∙ sym is_zero)
+          λ outside. beside_bounds (bounds_range there).start there.bounds image.ram address outside
+
+    -- A process that gives up needs no stack.
+    pub no_stack_is_space : IsSpace there (space_with (range 4096 0))
+    no_stack_is_space = record {
+      has_tables = (omega only, refl, can.has_room);
+      has_size = is_started.told.2;
+      is_inside = (omega only, omega only);
+      is_apart = λ _ never. absurd (grind_qf only never);
+      has_bytes = λ address _. is_started.are_bytes address;
+    }
+
+    -- ## With `size` bytes for `main`
+
+    mod _ (size : ℕ) (is_apart : image_end + 4096 + size ≤ floor) where
+      abbrev pub space : Space
+      space = space_with (range (floor - size) size)
+
+      stack_is_free : (address : ℕ)
+          → in_range (range (floor - size) size) address ≡ true
+          → is_present there address ≡ false
+      unfolding in_an_item
+      stack_is_free address inside =
+          let never : ¬ (is_present (mapped can image instances) address ≡ true) =
+            λ present. grind_qf only (inside, is_apart, ends_low address present) in
+          let elsewhere : is_from_file there address ≡ false =
+            let same : is_from_file (mapped can image instances) address ≡ false =
+              grind_qf only never in
+            same in
+          grind_qf only (inside, fits, is_apart, elsewhere)
+
+      pub is_space : IsSpace there space
+      is_space = record {
+        has_tables = (omega only, refl, can.has_room);
+        has_size = is_started.told.2;
+        is_inside = omega only (fits, is_apart, image.program.has_bounds.is_above_null);
+        is_apart = stack_is_free;
+        has_bytes = λ address _. is_started.are_bytes address;
+      }
+
+      -- The memory that the start code has made is what the original's start would have made.
+      pub told_is_prepared : (address : ℕ)
+          → in_range (range (floor - size) size) address ≡ false
+          → told address ≡ prepared_ram there space address
+      told_is_prepared address no_stack =
+          by_test (in_range (settings_range there) address)
+            (λ inside.
+              sym (settings_are_there can image told is_started instances address)
+              ∙ sym (settings_are_set there space is_space address inside))
+            λ outside.
+              let first = stored 8 settings_at (settings_at + 128) (filled_ram image) in
+              let kept : told address ≡ filled_ram image address =
+                (stored_writes 8 (settings_at + 8) 4096 first).keeps address (grind_qf only outside)
+                ∙ (stored_writes 8 settings_at (settings_at + 128) (filled_ram image)).keeps address
+                    (grind_qf only outside) in
+              let launched : launched_ram (linked_of there) space (bounded_ram there) address
+                  ≡ image.ram address =
+                misses_settings settings_at space _ address outside
+                ∙ grind_qf only (outside, no_stack, bounds_stay address) in
+              kept
+              ∙ sym (
+                  filling_is_pointwise image.program.base (all_entries there) _ image.ram address
+                    launched)
+
+      -- What `main` finds, but for the address that it returns to, which is on its stack.
+      pub is_finished : IsFinished there space [] told
+      is_finished = record {
+        are_bytes = is_started.are_bytes;
+        in_variables = tt;
+        keeps = λ address _ _ no_stack. told_is_prepared address no_stack;
+      }

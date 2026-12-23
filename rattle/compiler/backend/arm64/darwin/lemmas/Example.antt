@@ -11,18 +11,19 @@ from Rattle.arm64_darwin.specs.Lemmas.System use
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
     Call, IsDarwin, argument, break_word, can_call, exits, gives_way, maps_pages, reads_file,
-    service_for, symbol_of, unmaps_pages, waits_on, wakes_all, wakes_one, writes_file
+    service_for, sets_action, symbol_of, unmaps_pages, waits_on, wakes_all, wakes_one, writes_file
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
 use Rattle.assembler.specs.Lemmas.Running
 from RattleFunction.Processor use Image, plain
 from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Options use find
-from RattleThreads.Kernel use maps
+from RattleThreads.Kernel use maps, sets_up
 from native.Bool use eqb, leb, ltb
 from native.List use get_or, get_or-eq_default, length
-from std.Bool use false, true, ◌&&◌
+from std.Bool use cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
 from std.Option use none, some, some-injective
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
@@ -33,9 +34,9 @@ sum_of (c ∷ rest) = 1000 + c + sum_of rest
 abbrev pub example_address : Name → ℕ
 example_address name = 2 ^ 40 + 4 * (sum_of name % 2 ^ 20)
 
--- `UDF #0`, `BRK #1` and `NOP`.
+-- `UDF #0`, `BRK #1` and `NOP`, and then the action that ignores a signal.
 abbrev words : List ℕ
-words = [ 0, break_word, 0xD503201F ]
+words = [ 0, break_word, 0xD503201F, 1, 0, 0, 0 ]
 
 abbrev code_start : ℕ
 code_start = 2 ^ 32 + 2 ^ 14
@@ -44,7 +45,7 @@ abbrev pub example_image : Image
 example_image = record {
   bytes = λ address.
       some let at = address - code_start in get_or words (at / 4) 0 / 256 ^ (at % 4) % 256;
-  code = range code_start 12;
+  code = range code_start 28;
   entry = λ _. none;
   static_address = λ _. 0;
   thread_local_offset = λ _ _ _. none;
@@ -67,6 +68,7 @@ found_call waits_on = refl
 found_call wakes_one = refl
 found_call wakes_all = refl
 found_call gives_way = refl
+found_call sets_action = refl
 
 pub are_distinct : AreDistinct example_address
 are_distinct a b same = some-injective _ _ (
@@ -84,6 +86,7 @@ are_outside waits_on = refl
 are_outside wakes_one = refl
 are_outside wakes_all = refl
 are_outside gives_way = refl
+are_outside sets_action = refl
 
 abbrev pub example_stack : Range
 example_stack = range (2 ^ 41) (2 ^ 23)
@@ -156,7 +159,7 @@ gets = record asks { pc = 0; x = λ i. get_or [ 2 ^ 42 ] i 0 }
 
 pub asks_for_pages :
     (can_call example_stack asks ≡ true)
-    × (service_for maps_pages (argument asks) ≡ some (maps 16384))
+    × (service_for example_image maps_pages (argument asks) ≡ some (maps 16384))
 asks_for_pages = (refl, refl)
 
 pub gets_pages : (abi : Running.Abi arm64_chip)
@@ -175,3 +178,27 @@ gets_pages _ = (maps 16384, refl,
         let past = λ (values : List ℕ) (short : length values ≤ 6).
           get_or-eq_default values 0 {n = i} (grind only (is, short)) in
         past [ 2 ^ 42 ] omega ∙ sym (past [ 0, 16384, 3, 0x1002, 2 ^ 64 - 1, 0 ] omega)
+
+-- A thread that ignores SIGPIPE, and what it finds in X0 whether that has worked or not.
+abbrev ignores : Registers
+ignores = registers_at (example_address (symbol_of sets_action)) 13 (code_start + 12) 0 0 0
+
+pub asks_to_ignore :
+    (can_call example_stack ignores ≡ true)
+    × (service_for example_image sets_action (argument ignores)
+        ≡ some (sets_up (range (code_start + 12) 16)))
+asks_to_ignore = (refl, refl)
+
+pub has_answer : (abi : Running.Abi arm64_chip) (result : ℕ)
+    → (result ≡ 0) ⊎ (result ≡ 2 ^ 32 - 1)
+    → (darwin_kernel example_address example_image abi).Resumes ignores
+        (pos 0)
+        (record ignores { pc = 0; x = λ i. cond (eqb i 0) result (ignores.x i) })
+has_answer _ result which = (sets_up (range (code_start + 12) 16), refl,
+    record {
+      to_caller = refl;
+      gives = grind_qf only which;
+      keeps_stack = refl;
+      keeps = λ i is. grind_qf only is;
+      keeps_doubles = λ _ _ _. refl;
+    })

@@ -1,0 +1,540 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A program with a loop over a static table and a call, and that it is safe wherever the linker puts the
+-- table.
+--
+--     static TABLE: [u8; 3] = [7, 14, 21];
+--
+--     fn main() -> u8 {
+--         let mut sum = 0;
+--         let mut left = 3;
+--         while left != 0 {
+--             left = left - 1;
+--             sum = add(sum, TABLE[left]);
+--         }
+--         sum
+--     }
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Program use
+    AreTrue, NamesNothing, plain, program_of, source_of
+from Rattle.arm64_darwin.specs.Lemmas.Reading use Reads, Tells, ends_well, entered
+from Rattle.arm64_witness.specs.Lemmas.Function use no_needs
+from Rattle.arm64_witness.specs.Lemmas.Listing use declarations
+from Rattle.assembler.specs.Machine use stored
+from Rattle.layout.types use
+    layout-Niche as Rattle-Niche, layouts-Home as Home, layouts-Kind as IdKind
+from Rattle.mir.types use ty-IntTy as IdInt, ty-Ty as IdTy
+from Rattle.object.specs.Object use Definition
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use contents-Contents as Kinds, symbol-Symbol as Symbol
+from Rattle.x64_linking.specs.Objects use Defines
+from Rattle.x64_linking.specs.Statics use HoldsStatic, HoldsStatics
+from Rattle.x64_refinement.specs.Internal.Frame use Kind, ShapeId, Shapes, array_kind, scalar_kind
+from Rattle.x64_refinement.specs.Internal.Shapes use
+    AreSound, HasTags, IsArrayOf, count_variants, field_at, tag_bytes, tag_for, untagged_variant,
+    variant_with
+from Rattle.x64_refinement.specs.Internal.Statics use
+    CompiledStatic, IsCompiledStatic, Written, nothing_written, write_number
+from Rattle.x64_refinement.specs.Internal.Uses use function_constants
+use RattleBehavior.Behavior
+from RattleBehavior.Behavior use Source
+from RattleDenotation.Context use Context, concrete, type_layout
+from RattleDenotation.Denotation use and_then, normally, returned_value, run_body
+from RattleDenotation.Expressions use Locals, update
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program, enter
+from RattleGuarantees.Guarantee use main_call
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use
+    Bytes, from_offset, in_range, is_inside, number_bytes, overwrite, range
+from RattleLanguage.Layout use Layout, layout_of
+from RattleLanguage.Options use bind, is_some, only_if
+use RattleLanguage.Syntax as Mir
+from RattleLanguage.Syntax use
+    Body, Constant, Function, Static, Ty, constant, copy, int, local_types, next_constant,
+    no_constants, scalar_constant, skip, strict, u8, ◌⨾◌
+from RattleLanguage.Target use unsigned_word
+from RattleLanguage.Types use Concrete, Environment, array_of, scalar
+use RattleLanguage.Value
+from RattleLanguage.Value use Value, byte, no_provenance, to_values, uninit
+from RattleMachine.History use empty_history
+from RattleMachine.Machine use State, Steps, halted, running, start
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMachine.Thread use new_thread
+from RattleMemory.Memory use Block, Memory, load_bytes, new_block, pointer_into, static
+from RattleMemory.Result use done
+from RattleMemory.ThreadLocals use cleanup
+from RattleScripts.Script use
+    Script, Scripted, exactly, no_scripts, ret_script, scripted_body, scripted_enter,
+    scripted_or_fault, sequence
+from RattleTables.Table use IsIn
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+use std.Option as Maybe
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The program
+
+abbrev pub table_type : Ty
+table_type = Ty.array (int u8) 3
+
+abbrev pub entry : ℕ → Constant
+entry n = scalar_constant (int u8) n
+
+abbrev pub table : Static
+table = record {
+  id = 1;
+  terms = [];
+  type = table_type;
+  initial =
+      Mir.aggregate_constant table_type 0 (
+        next_constant (entry 7) (next_constant (entry 14) (next_constant (entry 21) no_constants)));
+  writable = false;
+}
+
+-- Local 0 is the sum, 1 is how many entries are left, 2 whether there are any, 3 the table and 4 an entry.
+abbrev pub loop_body : Body
+loop_body =
+    Mir.assign 2 (Mir.binary Mir.ne Ty.usize (copy 1) (constant Ty.usize 0))
+    ⨾ (Mir.cond (copy 2)
+          (Mir.assign 1 (Mir.binary (Mir.sub strict) Ty.usize (copy 1) (constant Ty.usize 1))
+            ⨾ (Mir.assign 4 (Mir.load (Mir.further (Mir.deref (copy 3) (int u8)) (copy 1)))
+                ⨾ (Mir.call 0 (Mir.function 1 []) [ copy 0, copy 4 ] ⨾ skip)))
+          (Mir.return (copy 0) ⨾ skip)
+        ⨾ skip)
+
+abbrev pub variables : List Ty
+variables = [ int u8, Ty.usize, Ty.bool, Ty.raw_pointer, int u8 ]
+
+abbrev pub body : Body
+body =
+    Mir.assign 0 (Mir.operand (constant (int u8) 0))
+    ⨾ (Mir.assign 1 (Mir.operand (constant Ty.usize 3))
+        ⨾ (Mir.assign 3 (Mir.static_pointer 1) ⨾ (Mir.loop loop_body ⨾ skip)))
+
+abbrev pub main : Function
+main = plain [] (int u8) variables body
+
+abbrev pub table_program : Program
+table_program = program_of main true [ table ]
+
+abbrev pub sum : ℕ
+sum = 42
+
+-- ## Its types
+
+abbrev no_niche_there : Rattle-Niche
+no_niche_there = record { offset = 0; size = 0; first = 0; count = 0; has_wrapped = false }
+
+-- As the compiler's own table numbers them: scalars first, and then the types that a program makes.
+abbrev home_at : ℕ → Home
+home_at index = record { owner = none; ty = record { index = index } }
+
+abbrev byte_id : ShapeId
+byte_id = record {
+  home = home_at 8;
+  kind = IdKind.Scalar (IdTy.Int IdInt.U8);
+  layout = record { size = 1; align = 1; niche = no_niche_there; inhabited = true };
+}
+
+abbrev pub whole_id : ShapeId
+whole_id = record {
+  home = home_at 18;
+  kind = IdKind.Array 3;
+  layout = record { size = 3; align = 1; niche = no_niche_there; inhabited = true };
+}
+
+abbrev is_whole : ShapeId → Bool
+is_whole id = elim id.kind [ IdKind.Array _ ↦ true | _ ↦ false ]
+
+abbrev pub shape_for : Ty → Option ShapeId
+shape_for (int u8) = some byte_id
+shape_for (Ty.array (int u8) (suc (suc (suc zero)))) = some whole_id
+shape_for _ = none
+
+-- The first is a byte and the other is the table.
+abbrev pub table_shapes : Shapes
+table_shapes = record {
+  terms_have_values = true;
+  shape = shape_for;
+  size = λ id. cond (is_whole id) 3 1;
+  align = λ _. 1;
+  kind = λ id. cond (is_whole id) (array_kind 3) (scalar_kind (int u8));
+  is_vector = λ _. false;
+  offset =
+      λ id variant index. cond (is_whole id && (eqb variant 0 && ltb index 3)) (some index) none;
+  field = λ _ _ _. some byte_id;
+  element = λ _. some byte_id;
+  variant_count = λ id. cond (is_whole id) 1 0;
+  tag = λ _. range 0 0;
+  tag_of_variant = λ _ _. none;
+  variant_of_tag = λ _ _. some 0;
+  untagged = λ _. some 0;
+}
+
+abbrev byte_type : Concrete
+byte_type = scalar (int u8)
+
+abbrev whole_type : Concrete
+whole_type = array_of byte_type 3
+
+abbrev pub Describes : ShapeId → Concrete → Type 0
+Describes id ty = ((id ≡ byte_id) × (ty ≡ byte_type)) ⊎ ((id ≡ whole_id) × (ty ≡ whole_type))
+
+abbrev type_in : Kind → Ty
+type_in (scalar_kind ty) = ty
+type_in _ = Ty.unit
+
+abbrev count_in : Kind → ℕ
+count_in (array_kind count) = count
+count_in _ = 0
+
+is_byte : (inner : ShapeId) → some byte_id ≡ some inner → Describes inner byte_type
+is_byte inner is = inl (sym (some-injective _ _ is), refl)
+
+at_entry : (index offset : ℕ)
+    → field_at declarations whole_type 0 index ≡ some (index, byte_type)
+    → some index ≡ some offset
+    → field_at declarations whole_type 0 index ≡ some (offset, byte_type)
+at_entry index offset is found =
+    subst (λ n. field_at declarations whole_type 0 index ≡ some (n, byte_type))
+      (some-injective index offset found) is
+
+abbrev pub context_in : Environment → Context
+context_in environment = record { declarations = declarations; environment = environment }
+
+pub are_sound : (environment : Environment)
+    → AreSound table_shapes
+        (record { declarations = declarations; environment = environment })
+        Describes
+unfolding count_variants tag_bytes untagged_variant tag_for variant_with
+are_sound environment = record {
+  shape = has_shape;
+  layout = has_layout;
+  scalar_kind = is_scalar;
+  field = has_field;
+  element = has_element;
+  vector = λ _ _ _ never. absurd (cc only never);
+  tags = has_tags;
+}
+  where
+    has_shape : (ty : Ty) (id : ShapeId)
+        → shape_for ty ≡ some id
+        → (own : Concrete) × (concrete (context_in environment) ty ≡ some own) × Describes id own
+    has_shape (int u8) _ is = (byte_type, refl, inl (sym (some-injective _ _ is), refl))
+    has_shape (Ty.array (int u8) (suc (suc (suc zero)))) _ is =
+        (whole_type, refl, inr (sym (some-injective _ _ is), refl))
+    has_shape _ _ never = absurd (none-ne-some _ never)
+
+    has_layout : (id : ShapeId) (ty : Concrete)
+        → Describes id ty
+        → (layout : Layout) × (layout_of declarations ty ≡ some layout)
+          × (layout.size ≡ table_shapes.size id)
+          × (layout.align ≡ table_shapes.align id)
+    has_layout _ _ (inl is) = rw (is.0, is.1) (_, refl, refl, refl)
+    has_layout _ _ (inr is) = rw (is.0, is.1) (_, refl, refl, refl)
+
+    is_scalar : (id : ShapeId) (ty : Concrete) (own : Ty)
+        → Describes id ty
+        → (table_shapes.kind id ≡ scalar_kind own) ↔ (ty ≡ scalar own)
+    is_scalar _ _ _ (inl is) =
+        rw (is.0, is.1) (λ same. ap (λ kind. scalar (type_in kind)) same, λ same. cc only same)
+    is_scalar _ _ _ (inr is) =
+        rw (is.0, is.1) (λ never. absurd (cc only never), λ never. absurd (cc only never))
+
+    array_field : (variant index offset : ℕ)
+        → table_shapes.offset whole_id variant index ≡ some offset
+        → field_at declarations whole_type variant index ≡ some (offset, byte_type)
+    array_field zero zero offset found = at_entry 0 offset refl found
+    array_field zero (suc zero) offset found = at_entry 1 offset refl found
+    array_field zero (suc (suc zero)) offset found = at_entry 2 offset refl found
+    array_field zero (suc (suc (suc index))) offset never =
+        let past : ltb (suc (suc (suc index))) 3 ≡ false = grind_qf only tt in
+        absurd (none-ne-some offset (rw past at never))
+    array_field (suc variant) _ offset never =
+        let past : eqb (suc variant) 0 ≡ false = grind_qf only tt in
+        absurd (none-ne-some offset (rw past at never))
+
+    has_field : (id : ShapeId) (ty : Concrete) (variant index offset : ℕ)
+        → Describes id ty
+        → table_shapes.offset id variant index ≡ some offset
+        → (own : Concrete) × (field_at declarations ty variant index ≡ some (offset, own))
+          × ((inner : ShapeId) → some byte_id ≡ some inner → Describes inner own)
+    has_field _ _ variant index offset (inl is) =
+        rw (is.0, is.1) λ never. absurd (none-ne-some offset never)
+    has_field _ _ variant index offset (inr is) =
+        rw (is.0, is.1) λ found. (byte_type, array_field variant index offset found, is_byte)
+
+    has_element : (id : ShapeId) (ty : Concrete) (count : ℕ)
+        → Describes id ty
+        → table_shapes.kind id ≡ array_kind count
+        → (own : Concrete) × IsArrayOf ty own count
+          × ((inner : ShapeId) → some byte_id ≡ some inner → Describes inner own)
+    has_element _ _ _ (inl is) = rw (is.0, is.1) λ never. absurd (cc only never)
+    has_element _ _ _ (inr is) =
+        rw (is.0, is.1)
+          λ same. (byte_type, inl (ap (λ kind. array_of byte_type (count_in kind)) same), is_byte)
+
+    numbers : (variant : ℕ) → variant < 1 → none ≡ tag_for declarations whole_type variant
+    numbers zero _ = refl
+    numbers (suc _) never = absurd (omega only never)
+
+    has_tags : (id : ShapeId) (ty : Concrete)
+        → Describes id ty
+        → 0 < count_variants declarations ty
+        → HasTags table_shapes declarations id ty
+    has_tags _ _ (inl is) = rw (is.0, is.1) λ never. absurd (omega only never)
+    has_tags _ _ (inr is) =
+        rw (is.0, is.1)
+          λ _. record {
+            count = refl;
+            bytes = refl;
+            untagged = refl;
+            number = numbers;
+            only_variant = refl;
+          }
+
+pub are_true : AreTrue table_shapes
+are_true = record { Describes = Describes; are_sound = are_sound }
+
+-- ## The table in memory
+
+abbrev byte_value : ℕ → Value.Value
+byte_value n = Value.int u8 (pos n)
+
+abbrev pub table_value : Value.Value
+table_value =
+    Value.aggregate whole_type 0 (to_values [ byte_value 7, byte_value 14, byte_value 21 ])
+
+-- What the machine writes for it.
+abbrev table_bytes : Bytes
+table_bytes =
+    Maybe.get_or
+      (bind (type_layout (context_in []) table_type) λ layout. layout.encode 0 table_value)
+      λ _. uninit
+
+abbrev read_byte : (number : ℕ) → Bytes
+read_byte number i = cond (eqb i 0) (byte number no_provenance) uninit
+
+mod _ (first : ℕ) where  -- the table's address
+  abbrev block : Block
+  block =
+      record (new_block (static 1) (range first 3)
+        (overwrite (range first 3) table_bytes λ _. uninit)) { writable = false }
+
+  abbrev memory : Memory
+  memory = [ block ]
+
+  nothing_to_clean : (id : ℕ) → bind (get_elem? memory id) (cleanup 0 id) ≡ none
+  nothing_to_clean zero = refl
+  nothing_to_clean (suc _) = refl
+
+  loads_entry : (index number : ℕ) {address : ℕ}
+      → index < 3
+      → table_bytes index ≡ byte number no_provenance
+      → address ≡ first + index
+      → load_bytes memory (pointer_into 0 address) 1 1 ≡ done (read_byte number)
+  loads_entry index number inside holds is = rw (is, aligned, is_there) (ap done λ i at. same at i)
+    where
+      aligned : eqb ((first + index) % 1) 0 ≡ true
+      aligned = let whole : (first + index) % 1 ≡ 0 = omega only in grind_qf only whole
+
+      is_there : is_inside (range (first + index) 1) (range first 3) ≡ true
+      is_there = grind_qf only inside
+
+      same : (at : ℕ)
+          → overwrite (range 0 1) (from_offset (first + index) block.contents) (λ _. uninit) at
+            ≡ read_byte number at
+      same zero =
+          let is_in : in_range (range first 3) (first + index + 0) ≡ true = grind_qf only inside in
+          let place : first + index + 0 - first ≡ index = omega only in
+          rw (is_in, place, holds) refl
+      same (suc at) =
+          let past : in_range (range 0 1) (suc at) ≡ false = grind_qf only tt in
+          let later : eqb (suc at) 0 ≡ false = grind_qf only tt in rw (past, later) refl
+
+abbrev at_first : (first : ℕ) → State
+at_first first =
+    running [ new_thread (main_call 0) ]
+      (record { memory = memory first; history = empty_history; sleepers = []; trace = [] })
+
+by_test : {Goal : Type 0} (test : Bool) → (test ≡ true → Goal) → (test ≡ false → Goal) → Goal
+by_test true if_so _ = if_so refl
+by_test false _ if_not = if_not refl
+
+-- The linker may put the table anywhere that it fits, and the program starts with nothing else in memory.
+pub starts : (placement : Placement declarations.target) (state : State)
+    → start (main_call 0) (initial_memory table_program placement) ≡ some state
+    → (placement.of_static 1 + 3 < 2 ^ 64) × (at_first (placement.of_static 1) ≡ state)
+starts placement state =
+    let first = placement.of_static 1 in
+    by_test (ltb 0 first && eqb (first % 1) 0)
+      (λ placed.
+        by_test (ltb (first + 3) (2 ^ 64))
+          (λ fits. rw (placed, fits) λ is. (grind_qf only fits, some-injective _ _ is))
+          λ never. rw (placed, never) λ is. absurd (none-ne-some state is))
+      λ never. rw never λ is. absurd (none-ne-some state is)
+
+-- ## It is safe
+
+abbrev scripts : (invocation : Invocation) → Scripted (enter table_program invocation)
+scripts = scripted_enter table_program (no_scripts table_program)
+
+abbrev found_at : (first : ℕ) → Value
+found_at first = Value.ptr (pointer_into 0 first)
+
+abbrev types : List Ty
+types = local_types main
+
+-- The locals once the table is found.
+abbrev locals_with : (first : ℕ) → Locals
+locals_with first =
+    update
+      (update (update (get_elem? []) 0 (Value.int u8 (pos 0))) 1
+        (Value.int (unsigned_word declarations.target) (pos 3)))
+      3 (found_at first)
+
+-- What is left of `main` once it has found the table, by whether that is a pointer. MIR asks this where it
+-- writes to the local, and the script can't tell of an address that isn't known.
+abbrev left_of_main : (first : ℕ) (is_pointer : Bool) → Script Value
+left_of_main first is_pointer =
+    (sequence
+      (sequence {f = and_then (run_body (context_in []) types (Mir.loop loop_body ⨾ skip))}
+        (scripted_or_fault (
+          bind
+            (only_if
+              (is_some (
+                only_if is_pointer (
+                  number_bytes declarations.target.endianness 8 first
+                    (pointer_into 0 first).provenance)))
+              (locals_with first))
+            λ changed. some (normally changed)))
+        (elim [
+          | normally middle ↦ scripted_body (context_in []) types (Mir.loop loop_body ⨾ skip) middle
+          | flow ↦ exactly (ret_script flow)
+        ]))
+      λ flow. scripted_or_fault (returned_value (context_in []) (int u8) flow)).script
+
+-- An address of the table is a word, so it is.
+is_word : (first : ℕ) → first + 3 < 2 ^ 64 → (leb 0 first && ltb first (2 ^ 64)) ≡ true
+is_word first fits = grind_qf only fits
+
+reads : (first : ℕ)
+    → first + 3 < 2 ^ 64
+    → Reads
+        (enter table_program)
+        declarations.target
+        (memory first)
+        (byte_value sum)
+        100
+        (new_thread (main_call 0))
+reads first fits =
+    entered (enter table_program) scripts declarations.target (memory first) (byte_value sum) 99
+      (main_call 0) [ ret_script ] (pointer_into 0 first, refl,
+        subst⁻¹
+          (λ (is_pointer : Bool).
+            Tells (enter table_program) scripts declarations.target (memory first) (byte_value sum)
+              97 (left_of_main first is_pointer) [ ret_script ])
+          (is_word first fits) (read_byte 21,
+            loads_entry first 2 21 (omega only) refl (omega only fits), (read_byte 14,
+            loads_entry first 1 14 (omega only) refl (omega only fits), (read_byte 7,
+            loads_entry first 0 7 (omega only) refl (omega only fits), refl))))
+
+abbrev pub source : Source
+source = source_of table_program
+
+pub is_safe : Behavior.IsSafe source
+is_safe outcome trace (state, (placement, is_start), steps) =
+    let first = placement.of_static 1 in
+    let (fits, same) = starts placement state is_start in
+    ∣ ends_well table_program (memory first) sum (nothing_to_clean first) 100 0 empty_history
+      outcome trace refl (reads first fits)
+      (subst⁻¹ (λ it. Steps table_program it (halted outcome trace)) same steps) ∣₁
+
+-- ## What the compiler makes of the table
+
+abbrev pub table_written : Written
+table_written =
+    write_number 2 1 (some 21)
+      (write_number 1 1 (some 14) (write_number 0 1 (some 7) nothing_written))
+
+abbrev pub compiled_table : CompiledStatic
+compiled_table = record {
+  shapes = table_shapes;
+  environment = [];
+  shape = whole_id;
+  written = table_written;
+  needs = no_needs;
+}
+
+abbrev pub table_contents : Contents
+table_contents = Kinds.Constant (record { bytes = [ 7, 14, 21 ]; align = 1; pointers = [] })
+
+pub is_compiled : IsCompiledStatic declarations table compiled_table
+is_compiled = record {
+  has_environment = refl;
+  has_values = refl;
+  HasShape = Describes;
+  has_shapes = are_sound [];
+  has_shape = refl;
+  wrote = (whole_id, table_written, refl, (0, write_number 0 1 (some 7) nothing_written, refl,
+        inr (byte_id, refl, refl), (1,
+        write_number 1 1 (some 14) (write_number 0 1 (some 7) nothing_written), refl,
+        inr (byte_id, refl, refl), (2, table_written, refl, inr (byte_id, refl, refl), refl))),
+      refl);
+}
+
+unfoldable pub holds_table : (definitions : List Definition)
+    → Defines definitions (Symbol.Static 1) table_contents
+    → HoldsStatics table_program definitions
+unfolding stored
+holds_table definitions is_defined = record {
+  compiled = λ _. compiled_table;
+  each = λ item inside. elim inside [
+    | inl is ↦
+        subst⁻¹ (λ (item : Static). HoldsStatic table_program definitions item compiled_table) is
+          holds
+    | inr never ↦ absurd never
+  ];
+  ids_differ = differ;
+}
+  where
+    each_byte : (i : ℕ) → i < 3 → get_or {A = ℕ} [ 7, 14, 21 ] i 0 ≡ table_written.bytes i
+    each_byte zero _ = refl
+    each_byte (suc zero) _ = refl
+    each_byte (suc (suc zero)) _ = refl
+    each_byte (suc (suc (suc _))) never = absurd (omega only never)
+
+    holds : HoldsStatic table_program definitions table compiled_table
+    holds = record {
+      is_compiled = is_compiled;
+      has_generics = refl;
+      is_typed = λ _ _. (table_value, refl, refl);
+      contents = table_contents;
+      is_defined = is_defined;
+      has_shape = (refl, refl);
+      has_bytes = (refl, each_byte);
+      has_pointers = refl;
+      is_variable = λ _ never. absurd never;
+      has_functions = λ _ _ never. absurd never;
+    }
+
+    differ : (i j : ℕ) (a b : Static)
+        → get_elem? [ table ] i ≡ some a
+        → get_elem? [ table ] j ≡ some b
+        → a.id ≡ b.id
+        → i ≡ j
+    differ zero zero _ _ _ _ _ = refl
+    differ (suc _) _ a _ never _ _ = absurd (none-ne-some a never)
+    differ zero (suc _) _ b _ never _ = absurd (none-ne-some b never)
+
+pub table_names_nothing : NamesNothing [ table ]
+table_names_nothing _ id (inl is) =
+    subst⁻¹ (λ (item : Static). ¬ IsIn (id, []) (function_constants item.initial)) is
+      λ never. absurd never
+table_names_nothing _ _ (inr never) = absurd never
