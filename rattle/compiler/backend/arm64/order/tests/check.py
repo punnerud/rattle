@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -61,6 +61,9 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a register that is written keeps what it had", NEEDS, "0xD2800001", "0xF2800001", "movz_drops_x1"),
     ("the flag Z isn't followed", NEEDS, "place_of zeroed = 67", "place_of zeroed = 68", "agree_by_spot"),
     ("an address that the store doesn't need", NEEDS, "× ((slot : ℕ) → slot ≤ store → (bytes : Bytes)", "× ((slot : ℕ) → slot ≤ suc store → (bytes : Bytes)", "acts_alike"),
+    # The threads' turns.
+    ("an LDAR may come before the STLR before it", GRAPH, "→ Before w r → Acquires r → Ob w r", "→ Before w r → Acquires r → Ob w w", "in_program_order"),
+    ("nothing passes an STLR", TURNS, "Acquires g x ⊎ (x < g.size × (g.kind x ≡ swap_store))\n      → Ob g x y", "Acquires g x ⊎ Releases g x\n      → Ob g x y", "nothing_passes"),
 ]
 
 

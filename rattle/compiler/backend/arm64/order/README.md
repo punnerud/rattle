@@ -60,6 +60,9 @@ needs comes from what the ARM64 model says of each word, with no table of regist
 `depends` in `Graph` is still given with a run. Taking it from `Needs` comes with joining the threads, as does showing that the two
 runs run the same words.
 
+`lemmas/Turns.antt` is a first step to that: a thread's atomic accesses are in the common order as they are in the program, and a store
+that comes after an acquire or a swap can't come before it there.
+
 ## Data outside the tables, and words
 
 `lemmas/Plain.antt` is about data that any instruction may write. If one thread stores it and then a sign with STLR or a
