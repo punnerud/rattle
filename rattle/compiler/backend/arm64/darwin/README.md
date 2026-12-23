@@ -8,13 +8,14 @@ libSystem. It stands where upstream has the model of Linux.
 | `specs/MachO.antt` | `parse`: segments, entry point and pointers, read from the file's bytes | yes |
 | `specs/Dyld.antt` | `IsLoaded file process`: the process at the entry point | yes |
 | `specs/System.antt` | `IsDarwin`: when a service is due, and what a call changes | yes |
+| `specs/Freed.antt` | `freed_on_darwin`: which pages of a range macOS is asked to unmap | yes |
 | `specs/Threads.antt` | `HasThreads`: waiting, waking, giving up time, unmapping, and starting a thread. No kernel is shown to have it | yes |
 | `lemmas/Library.antt`, `Stub.antt` | A routine's way from compiled code to libSystem, through the linker's code for the import, and back | proved |
 | `lemmas/Sleeping.antt` | `runs_wait`, `runs_yield`, `runs_wake`: the routines `wait` and `wake`, word by word | proved |
-| `lemmas/Answering.antt` | `does_wait` and `does_wake`: they keep what the thread model asks of them | proved |
+| `lemmas/Answering.antt` | `does_wait`, `does_wake` and `does_unmap`: they keep what the thread model asks of them | proved |
 | `lemmas/Unmapping.antt` | `runs_unmap` and `runs_unmap_nothing`: `unmap_pages`, and which pages it leaves | proved |
 | `lemmas/Lifting.antt` | `lifted`: what is proved of threads that keep a promise holds of the plain process | proved |
-| `lemmas/Promise.antt` | `does_kept_wait` and `does_kept_wake`, where room below SP is no premise, and `follows_if_kept` | proved |
+| `lemmas/Promise.antt` | `does_kept_wait`, `does_kept_wake` and `does_kept_unmap`, where room below SP is no premise, and `follows_if_kept` | proved |
 | `lemmas/Scanned.antt` | `never_writes`: a check, yes or no, that no word of a linked program's code writes SP | proved |
 | `lemmas/System.antt` | `is_darwin`: a kernel that is as `IsDarwin` says | proved |
 | `lemmas/Example.antt` | Small code beside a libSystem, where every premise of `IsDarwin` holds | proved |
@@ -176,16 +177,23 @@ them yet. What that takes for granted:
   the same need macOS 14.4, and macOS 13 is supported.
 - **C gives SP back, and a new thread's stack has room** (`keeps_stack` and `new_stack_has_room` in `HasThreads`), and
   each function needs at most a number of bytes below SP, 64 KiB or less (`has_numbers`). That SP has this room at each
-  routine is no longer taken for granted for `wait` and `wake`: threads keep it (`Promise.antt`), and the theorem about
-  threads that do is carried over to the plain process (`Lifting.antt`). `unmap_pages` still has it as a premise.
+  routine is no longer taken for granted: threads keep it (`Promise.antt`), and the theorem about
+  threads that do is carried over to the plain process (`Lifting.antt`).
 - **No word of the code writes SP** (`NeverWrites`), which a check of the linked program shows (`Scanned.antt`). It is
   for programs without C. Today's start code and `spawn` write SP, so no whole program passes the check yet.
 - **The import's address is in the image** (`slot_is_fixed`), as bytes that never change. The original's image doesn't
   have those bytes yet.
-- **`unmap_pages`:** address + size + 32768 is below 2^64. The thread model asks for the very range that the program
-  gave, which macOS can't unmap unless it is whole pages of 16 KiB. So `DoesUnmap` isn't shown. What is shown: it
-  asks for nothing outside the 4 KiB pages that it was given (`stays_inside`), and leaves no whole page of the
-  kernel's (`leaves_none`). The rest stays mapped.
+- **`munmap` of 0 bytes fails and changes nothing.** `unmap_pages` asks for that when no page of 16 KiB lies whole in
+  what the program gave. Apple's manual lists it under `EINVAL`, and `logic/darwin/tests/run.py` tries it.
+- **A page that is unmapped by one thread and mapped by another** is passed between them in the kernel's order. That
+  is assumed, and so is that the call's own work lies between the two barriers for every other thread. When `munmap`
+  fails at once there is no order of the kernel's to rely on, so `unmap_pages` has a `DMB ISH` before the call and
+  one after it. The thread model's store buffers are x86's, so what the barrier gives on ARM64 isn't joined to it yet.
+
+`unmap_pages` has no premise about the program's address or size. The thread model has what a system frees of a range as
+a parameter (`freed` in `Host`). Linux's is the whole range. macOS's (`freed_on_darwin`) is the kernel's pages that lie
+whole in it: nothing outside the range (`freed_is_inside`), and no such page is left out (`leaves_none`). The rest stays
+mapped, and nothing is promised of what it holds.
 
 ## What is assumed
 

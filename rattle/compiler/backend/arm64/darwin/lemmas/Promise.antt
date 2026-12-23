@@ -9,10 +9,12 @@
 from Arm64.Decode use Instr, decode
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Lemmas.Answering use IsAt, does_wait, does_wake
+from Rattle.arm64_darwin.specs.Lemmas.Answering use IsAt, does_unmap, does_wait, does_wake, requests_unmap
 from Rattle.arm64_darwin.specs.Lemmas.Lifting use Keeps, KeptRegisters, ViewOf, bare, kept, kept_host, lifted, viewed
 from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine, wait_words, wake_words
 from Rattle.arm64_darwin.specs.Lemmas.Stub use Reaches
+from Rattle.arm64_darwin.specs.Lemmas.Unmapping use unmap_words
+from Rattle.arm64_darwin.specs.Freed use freed_on_darwin
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use can_call, library_room
 from Rattle.arm64_darwin.specs.Threads use
@@ -35,7 +37,7 @@ from RattleThreads.Kernel use IsEnough, Service, wakes
 from RattleThreads.Machine use Host, Process, absent, ready
 from RattleThreads.Runs use FollowsSource
 from RattleThreads.Stubs use
-    DoesWait, IsCalled, Knowledge, RequestsOnly, ReturnsValue, RunsTo, RunsWithin, has_run, knows_image, runs_one
+    DoesUnmap, DoesWait, IsCalled, JustReturns, Knowledge, RequestsOnly, ReturnsValue, RunsTo, RunsWithin, has_run, knows_image, runs_one
 from native.Bool use eqb, leb
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use [], ◌∷◌
@@ -117,6 +119,11 @@ mod _ {processor : Processor} (Good : processor.Registers → Type 0) (build : B
             (is_due, λ result after resumes same.
               value_kept value after (comes_back result (bare processor Good after) resumes same)))
           start
+
+    pub returning_kept : (value : Value)
+        → JustReturns build region (plain_known known) routine arguments (bare processor Good start) value
+        → JustReturns own_build region known routine arguments start value
+    returning_kept _ = within_kept (λ _ returns later bytes. returns (plain_known later) bytes) start
 
 -- ## No word writes SP
 
@@ -260,3 +267,26 @@ mod _ {interface : Interface} (may_call : Name → ℕ → Bool)
             inr (has_one, only_kept (Good may_call) build region known Routine.wait
               [ ptr p, int u32 (pos expected), bool has_timeout, int u64 (pos nanoseconds) ] start _ _ only)
       ])
+
+  pub does_kept_unmap :
+      {base : ℕ}
+      → IsAt (build.host.image.entry Routine.unmap_pages) base
+      → HasRoutine build.host.image base unmap_words
+      → Reaches build.host.image start.bytes (base + 4 * 29) (address_of unmap_symbol)
+      → ((part : Range) → build.host.freed part ≡ freed_on_darwin part)
+      → (p : Pointer) (size : ℕ)
+      → let arguments = [ ptr p, int u64 (pos size) ] in
+        IsCalled the_build (setting_of the_build region) known Routine.unmap_pages arguments start
+        → DoesUnmap the_build region known Routine.unmap_pages arguments start p size
+  does_kept_unmap placed code reaches frees p zero called =
+      returning_kept (Good may_call) build region known Routine.unmap_pages
+        [ ptr p, int u64 (pos 0) ] start unit
+        (does_unmap {interface = interface} build region (plain_known (Good may_call) build known)
+          plain_start (plain_region (Good may_call) build is_region) is_for_x86 address_of
+          may_call has_threads start.registers.1 placed code reaches frees p 0 called)
+  does_kept_unmap placed code reaches frees p (suc fewer) called = λ _.
+      inl (only_kept (Good may_call) build region known Routine.unmap_pages
+        [ ptr p, int u64 (pos (suc fewer)) ] start _ _ (
+          requests_unmap {interface = interface} build region (plain_known (Good may_call) build known)
+            plain_start (plain_region (Good may_call) build is_region) is_for_x86 address_of
+            may_call has_threads start.registers.1 placed code reaches frees p (suc fewer) omega called))

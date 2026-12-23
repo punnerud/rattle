@@ -1,28 +1,30 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- What the program's operations `wait` and `wake` are promised (`Does`, in the thread model), from the routines' words.
+-- What the program's operations `wait`, `wake` and `unmap_pages` are promised (`Does`, in the thread model), from the routines' words.
 
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 use Rattle.arm64_darwin.specs.Lemmas.Sleeping
 from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine, runs_wait, runs_wake, runs_yield, wait_words, wake_words
 from Rattle.arm64_darwin.specs.Lemmas.Stub use HasFrame, Reaches
+from Rattle.arm64_darwin.specs.Lemmas.Unmapping use runs_unmap, runs_unmap_nothing, unmap_words
+from Rattle.arm64_darwin.specs.Freed use freed_on_darwin
 from Rattle.arm64_darwin.specs.MachO use Name
-from Rattle.arm64_darwin.specs.Threads use HasRoom, HasThreads, wait_symbol, wake_symbol, yield_symbol
+from Rattle.arm64_darwin.specs.Threads use HasRoom, HasThreads, unmap_symbol, wait_symbol, wake_symbol, yield_symbol
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.assembler.specs.Follows use core_of
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Machine use Core
 from Rattle.assembler.types use Rax, Rcx, Rdi, Rdx, Rsi, Rsp
-from Rattle.runtime_theory.specs.Lemmas.Words use read_bool, read_pointer, read_u32, read_u64
+from Rattle.runtime_theory.specs.Lemmas.Words use read_bool, read_pointer, read_u32, read_u64, write_unit
 use Rattle.x64_refinement.specs.Convention
 from Rattle.x64_refinement.specs.Convention use Signature, in_word
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleFunction.Agreement use IsPublic
 from RattleFunction.Operations use IsShared, wake_count
-from RattleFunction.Processor use Cpu, Encoding, Routine
+from RattleFunction.Processor use Cpu, Encoding, Processor, Rights, Routine
 from RattleIntegers.Integer use pos
-from RattleLanguage.Bytes use end_of, range
+from RattleLanguage.Bytes use Range, end_of, range
 from RattleLanguage.Options use is_some, only_if
 from RattleLanguage.Syntax use u32, u64
 from RattleLanguage.Target use x86_64
@@ -31,8 +33,9 @@ from RattleLanguage.Value use Callee, Pointer, Provenance, Value, bool, int, ptr
 from RattleMemory.Memory use Memory
 from RattleTables.View use View
 from RattleThreads.Build use Build, IsRegion, Region, setting_of
-from RattleThreads.Kernel use IsEnough, kernel_reads, waits, wakes
-from RattleThreads.Stubs use DoesWait, IsCalled, Knowledge, RequestsOnly
+from RattleThreads.Kernel use IsEnough, kernel_reads, unmaps, waits, wakes
+from RattleThreads.Stubs use
+    DoesUnmap, DoesWait, IsCalled, Knowledge, RequestsOnly, RunsTo, has_run, knows_image, runs_one
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
@@ -79,6 +82,17 @@ reads_nothing timeout address =
           | true ↦ λ is_read. grind_qf only is_read
           | false ↦ λ is_read. cc only is_read
         ]
+
+-- A run that ends in more than is asked for.
+widens :
+    {processor : Processor} {build : Build processor} {rights : Rights}
+    {Then Later : Cpu processor.Registers → Type 0} {now : Cpu processor.Registers}
+    → ((last : Cpu processor.Registers) → Then last → Later last)
+    → RunsTo build rights Then now
+    → RunsTo build rights Later now
+widens so (has_run there) = has_run (so _ there)
+widens so (knows_image goes) = knows_image λ has_image. widens so (goes has_image)
+widens so (runs_one may_run goes) = runs_one may_run λ after went. widens so (goes after went)
 
 -- It sleeps, for the time that it was given or for as long as it takes, or only gives up its time.
 by_flag :
@@ -185,3 +199,63 @@ mod _ {interface : Interface} (build : Build (processor_of arm64_chip (abi_for a
             runs_yield {interface = interface} build region start base placed.is_aligned placed.is_low
                 (has_frame passed refl) is_for_x86 address_of may_call has_threads has_room is_there
                 [ in_word, in_word, in_word, in_word ] code yielding has_one no_time)
+
+  -- One request, for the pages that lie whole in the range (`freed_on_darwin`). There is no premise about the
+  -- program's address or size.
+  pub requests_unmap :
+      {base : ℕ}
+      → IsAt (build.host.image.entry Routine.unmap_pages) base
+      → HasRoutine build.host.image base unmap_words
+      → Reaches build.host.image start.bytes (base + 4 * 29) (address_of unmap_symbol)
+      → ((part : Range) → build.host.freed part ≡ freed_on_darwin part)
+      → (p : Pointer) (size : ℕ)
+      → 0 < size
+      → let arguments = [ ptr p, int u64 (pos size) ] in
+        IsCalled build (setting_of build region) known Routine.unmap_pages arguments start
+        → RequestsOnly build region known Routine.unmap_pages arguments start
+            (unmaps (build.host.freed (range p.address size))) unit start
+  requests_unmap {base} placed code reaches frees p size is_some_size (is_at, passed) =
+      let (has_word, _) =
+        read_pointer Described known.memory _ is_for_x86 p (first.register Rdi) omega passed.has_arguments.0 in
+      let has_size : first.register Rsi ≡ size =
+        omega only (
+          read_u64 Described known.memory _ is_for_x86 size (first.register Rsi) passed.has_arguments.1.0) in
+      let is_there : start.registers.pc ≡ base = cc only (is_at, placed.is_entry) in
+      rw (frees (range p.address size)) (
+        rw (has_word, has_size) at (
+          runs_unmap {interface = interface} build region start base placed.is_aligned placed.is_low
+            (has_frame passed refl) is_for_x86 address_of may_call has_threads has_room is_there
+            [ in_word, in_word ] code reaches (λ is_zero. omega only (has_size, is_zero, is_some_size))))
+
+  pub does_unmap :
+      {base : ℕ}
+      → IsAt (build.host.image.entry Routine.unmap_pages) base
+      → HasRoutine build.host.image base unmap_words
+      → Reaches build.host.image start.bytes (base + 4 * 29) (address_of unmap_symbol)
+      → ((part : Range) → build.host.freed part ≡ freed_on_darwin part)
+      → (p : Pointer) (size : ℕ)
+      → let arguments = [ ptr p, int u64 (pos size) ] in
+        IsCalled build (setting_of build region) known Routine.unmap_pages arguments start
+        → DoesUnmap build region known Routine.unmap_pages arguments start p size
+  does_unmap {base} placed code _ _ p zero (is_at, passed) =
+      let has_size : first.register Rsi ≡ 0 =
+        omega only (
+          read_u64 Described known.memory _ is_for_x86 0 (first.register Rsi) passed.has_arguments.1.0) in
+      let is_there : start.registers.pc ≡ base = cc only (is_at, placed.is_entry) in
+      λ readable writable may_write may_read.
+        widens
+          (λ last (same, gives).
+            (same, λ later bytes.
+              let back = gives later tt in
+              record {
+                has_result = write_unit
+                    (((abi_for arm64_chip interface).cache build.source.program build.host.image).Describes later.tables)
+                    later.memory _ is_for_x86 _;
+                is_back = back.is_back;
+                keeps_registers = back.keeps_registers;
+              }))
+          (runs_unmap_nothing {interface = interface} build region start base placed.is_aligned placed.is_low
+            (has_frame passed refl) is_for_x86 address_of may_call has_threads has_room is_there
+            [ in_word, in_word ] code has_size readable writable may_write may_read)
+  does_unmap placed code reaches frees p (suc fewer) called = λ _.
+      inl (requests_unmap placed code reaches frees p (suc fewer) omega called)
