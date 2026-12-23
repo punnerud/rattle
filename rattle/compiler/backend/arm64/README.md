@@ -11,13 +11,16 @@ words of A64, and AnTT checks that an ARM64 processor follows them.
 the code that its specification asks for, and such code does on ARM64 what its MIR says. The
 functions of `runtime` and of the tables also write what their specifications ask for.
 
-**This doesn't cover what the compiler writes yet**, for two reasons:
+`codegen`, which puts whole programs together, is accepted too: once the file is loaded and started, each function's code does what
+its MIR says, in an image of less than 2 GiB. That says nothing about the process. It isn't in `prove.py` yet, and hasn't been checked
+without the proof store or against wrong variants.
+
+**This doesn't cover what the compiler writes yet**:
 
 - The last step, to ARM64 words, is roscopeco's encoder and not the one that the compiler uses. With its own encoder,
   the compiler's generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those.
-- `codegen`, which puts whole programs together from the generator's code, isn't proved for ARM64.
 
-Both have to be settled before the compiler can offer a proved ARM64 baseline. [What isn't shown](#what-isnt-shown) has
+This has to be settled before the compiler can offer a proved ARM64 baseline. [What isn't shown](#what-isnt-shown) has
 the rest.
 
 ## Where it is from
@@ -209,8 +212,9 @@ compiler's:
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux: 14 modules of `codegen/common/linking` are left out
   (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
-- **That `codegen` puts programs together rightly on ARM64.** It isn't in `prove.py`. Its theorem for x86 is about a
-  process of x86's Linux.
+- **Images of 2 GiB or more.** The linker may give those stubs of x86 code, so `HasCodeOf` excludes them. On a Mac the compiler refuses a
+  section of 2 GiB and an executable over 4 GiB, but not every image in between.
+- **`with_macos_runtime` and `with_hosted_macos_runtime` in `codegen`.** They add the runtime to a Mac program and have no contract.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
   those for Linux. Its macOS code passes too, but promises little about what it does. Mac programs
   ship with that one, `runtime/src/macos_arm64` and `runtime/darwin`. So today's macOS runtime doesn't use

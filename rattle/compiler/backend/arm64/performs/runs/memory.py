@@ -14,15 +14,15 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
     if words[0] == "int": _, side, sets, value, *words = words
     name, bits, t, form, base, index, scale, by, *own = words
     t, base, index, by = int(t), int(base), int(index), int(by)
-    used = [t] * (side not in ("by", "back")) + [base] * (form != "scaled") + [index] * (form != "base")
-    fits = max(used) < 16 and (form == "base" or -65536 < by < 65536 or -256 <= by < 256)
-    if side != "none": fits = fits and name != "adc" and (side in ("into", "back") and int(bits) > 16 or name in ("cmp", "test", "put"))
+    used = [t] * (side not in ("by", "back") or name == "imul") + [base] * (form != "scaled") + [index] * (form != "base")
+    fits = max(used) < 16 and (form == "base" or -65536 < by < 65536 or -256 <= by < 256 or by > 0 and by % 65536 < 256)
+    if side != "none": fits = fits and name != "adc" and (side in ("into", "back") and int(bits) > 16 or name in ("cmp", "test", "put", "imul"))
     if (own == ["refused"]) == fits: raise SystemExit(f"{'refused' if fits else 'accepted'}: {line}")
     if not fits:
         refused += 1
         continue
     k = len(table)
-    code += own + ["192", "3", "95", "214"] + ["0"] * (32 - len(own))  # with a RET after them
+    code += own + ["192", "3", "95", "214"] + ["0"] * (64 - len(own))  # with a RET after them
     forms = {"base": 0, "indexed": 1, "scaled": 2}
     table.append(f'{{"{line[:60]}", {name}_, {side}_, {sets}, {value}ull, {int(bits) // 8}, {t}, {forms[form]}, {base}, {index}, {scale}, {by}ll}},\n')
 source = work / "memory.c"
@@ -41,7 +41,7 @@ __asm__(".text\\n.p2align 2\\n_run:\\n stp x29, x30, [sp, #-32]!\\n stp x19, x20
 ''' + "\n".join(f'" .byte {",".join(code[i:i + 20])}\\n"' for i in range(0, len(code), 20)) + ''');
 extern void run(W *, const void *);
 extern const char cases[];
-enum { load_, store_, signed_, lea_, put_, cmov_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_ };
+enum { load_, store_, signed_, lea_, put_, cmov_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_, imul_ };
 enum { none_, into_, to_, by_, back_ };
 static struct { const char *name; int op, side, sets; W number; int size, t, form, base, index, scale; int64_t by; } all[] = {
 ''' + "".join(table) + '''};
@@ -92,9 +92,11 @@ int main(void) {
       case or_: r = a | b; break;
       case and_: case test_: r = a & b; break;
       case xor_: r = a ^ b; break;
+      case imul_: s = sa * sb; r = (W)s & low; cf = of = s != (int64_t)(r << up) >> up; break;
       }
       if (op != cmp_ && op != test_) want[all[c].t] = r;
-      if (all[c].sets || op == cmp_ || op == test_) { want[16] = flags(r, bits, cf, of); carries += cf; overflows += of; }
+      if (op == imul_) want[16] = (W)!cf << 29 | (W)of << 28, carries += cf, overflows += of;  /* N and Z are undefined on x86. */
+      else if (all[c].sets || op == cmp_ || op == test_) { want[16] = flags(r, bits, cf, of); carries += cf; overflows += of; }
     }
     else if (op == inc_ || op == dec_) {  /* CF isn't kept, so it is left out. */
       if (k % 5 == 0) { W edge = (op == inc_ ? (W)-1 : 1) + (k % 3 == 0 ? 0 : k % 3 == 1 ? (W)1 << (bits - 1) : 1); memcpy((void *)at, &edge, all[c].size); memcpy(hope, cell, 64); }
@@ -111,8 +113,9 @@ int main(void) {
       memcpy(&value, (void *)at, all[c].size); W old = now[all[c].t] & low;
       want[all[c].t] = op == signed_ ? (W)((int64_t)(value << up) >> up) : op == cmov_ ? taken(all[c].number, now[16]) ? value : old : value;
     }
-    if (!(op < add_ || all[c].sets || op == cmp_ || op == test_)) want[16] = 1;  /* Nobody reads them. */
-    run(now, cases + 36 * c);
+    if (!(op < add_ || all[c].sets || op == cmp_ || op == test_ || op == imul_)) want[16] = 1;  /* Nobody reads them. */
+    run(now, cases + 68 * c);
+    if (op == imul_) now[16] &= (W)3 << 28;
     if (want[16] == 1) now[16] = 1;
     if (op == inc_ || op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; if (!all[c].sets) now[16] = want[16]; }
     if (memcmp(now, want, sizeof want) || memcmp(cell, hope, 64)) { printf("%s differs from C\\n", all[c].name); return 1; }

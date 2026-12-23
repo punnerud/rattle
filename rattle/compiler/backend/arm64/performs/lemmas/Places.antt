@@ -9,7 +9,7 @@ from Arm64.State use Registers, base, reg
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_performs.specs.Forms.Common use is_ours
 from Rattle.arm64_performs.specs.Forms.Memory use
-    Way, base_way, far_words, index_way, index_word, scale_bits, sum_word, way_to
+    Way, base_way, far_words, index_way, index_word, is_table, scale_bits, sum_word, table_way, way_to
 from Rattle.arm64_performs.specs.Lemmas.Sites use are_ours, goes
 from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, aside, put
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
@@ -26,7 +26,7 @@ from RattleIntegers.Integer use ℤ, negsuc, pos
 from RattleLemmas.Processor use IsWellFormed
 from RattleLemmas.Proofs.Tests use lt_of_ltb
 from RattleLemmas.Words use displace
-from RattleLists.Cases use by_test, guarded, same_some
+from RattleLists.Cases use both_true, by_test, guarded, same_some
 from native.Bool use eqb, ltb
 from native.List use length
 from std.Bool use Bool, cond, false, true, ◌&&◌
@@ -99,6 +99,16 @@ mod _ (n m : ℕ) (small : (n < 32) × (m < 32)) where
 
 -- ## Steps before an access
 
+is_high_movz : (by : ℕ) → decode (part_word 0xD2800000 16 by 1) ≡ some (movz 16 (by / 2 ^ 16 % 2 ^ 16) 1)
+unfolding decode
+is_high_movz by = grind_qf only []
+
+-- What the test for such an offset says.
+table_fits : (by : ℕ) → is_table by ≡ true → (by < 2 ^ 32) × (by % 2 ^ 16 < 256)
+table_fits by both =
+    let (first, second) = both_true (ltb by (2 ^ 32)) _ both in
+    (lt_of_ltb by (2 ^ 32) first, lt_of_ltb (by % 2 ^ 16) _ second)
+
 -- The register's word, or zero.
 abbrev pub register_of : Core → (n : ℕ) → ℕ
 register_of core n = cond (eqb n 31) 0 (core.gpr n)
@@ -147,6 +157,21 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       → Goes image (plain readable writable) Then now
   sets_low by pc now it room word rest =
       goes (movz 16 (by % 2 ^ 16) 0) word (is_movz 16 by omega) refl refl it.is_at room.0
+        (rest _ (record {
+          is_at = omega only (it.is_at, room);
+          stands_for = aside 16 _ omega it.stands_for;
+          flags = it.flags;
+        }) omega)
+
+  -- The high half alone.
+  sets_part : (by pc : ℕ) (now : Cpu Registers)
+      → Between core start now pc
+      → Room pc
+      → HasWord image pc (part_word 0xD2800000 16 by 1)
+      → Next now (pc + 4) (by / 2 ^ 16 % 2 ^ 16 * 2 ^ 16)
+      → Goes image (plain readable writable) Then now
+  sets_part by pc now it room word rest =
+      goes (movz 16 (by / 2 ^ 16 % 2 ^ 16) 1) word (is_high_movz by) refl refl it.is_at room.0
         (rest _ (record {
           is_at = omega only (it.is_at, room);
           stands_for = aside 16 _ omega it.stands_for;
@@ -376,6 +401,22 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
                   (at_near 16 0 _ 0 three omega has_three refl ∙ omega)
                   (subst (λ at. HasWords image at last) omega others))))
 
+  -- The word has the high half of the offset, and the access has the low half.
+  index_table : (n m by : ℕ) (scale : Scale) (pc : ℕ) (now : Cpu Registers)
+      → Names n
+      → m < 16
+      → (by < 2 ^ 32) × (by % 2 ^ 16 < 256)
+      → Start (table_way n m scale by) pc now ((register_of core n + core.gpr m * factor scale + by) % 2 ^ 64)
+  index_table n m by scale pc now named is_ours fits it sizes (then first (then second (then third others))) rest =
+      sets_part well by pc now it (omega only sizes) first λ one is_one has_one. on (
+        sums well false n (by / 2 ^ 16 % 2 ^ 16 * 2 ^ 16) (pc + 4) one named omega is_one has_one (omega only sizes)
+          second λ two is_two has_two. on (
+            indexes well 16 m scale (pc + 4 + 4) (moved false (register_of core n) (by / 2 ^ 16 % 2 ^ 16 * 2 ^ 16)) two
+              (omega only is_ours) is_two (has_two, omega) (omega only sizes) third λ three is_three has_three. on (
+                rest three (record { is_at = omega only is_three.is_at; stands_for = is_three.stands_for; flags = is_three.flags })
+                  (at_near 16 (by % 2 ^ 16) _ (by % 2 ^ 16) three omega has_three (near (by % 2 ^ 16) fits.1).0 ∙ omega only fits)
+                  (subst (λ at. HasWords image at last) omega others))))
+
   index_reaches : (n m : ℕ) (scale : Scale) (by : ℤ) (way : Way) (pc : ℕ) (now : Cpu Registers)
       → Names n
       → m < 16
@@ -395,7 +436,14 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
         subst (λ way. Start way pc now (displace (register_of core n + core.gpr m * factor scale) (pos by)))
           (same_some is)
           (index_far false n m by scale pc now named is_ours (lt_of_ltb by (2 ^ 16) fits)))
-      λ never. absurd (none-ne-some way (sym (rw (is_far, never) refl) ∙ same))
+      λ is_long. by_test (is_table by)
+        (λ fits.
+          let is : some (table_way n m scale by) ≡ some way =
+            sym (rw (is_far, is_long, fits) refl) ∙ same in
+          subst (λ way. Start way pc now (displace (register_of core n + core.gpr m * factor scale) (pos by)))
+            (same_some is)
+            (index_table n m by scale pc now named is_ours (table_fits by fits)))
+        λ never. absurd (none-ne-some way (sym (rw (is_far, is_long, never) refl) ∙ same))
   index_reaches n m scale (negsuc by) way pc now named is_ours same = by_test (ltb by 256)
     (λ is_near.
       let is : some (record { before = [ index_word n m (scale_bits scale) ]; from = 16; offset = 511 - by }) ≡ some way =
@@ -499,7 +547,17 @@ index_usable n m scale (pos by) way small same = by_test (ltb by 256)
           offset = omega;
           before = and_word omega (and_word (omega only small) (and_word (index_fits 16 m scale (omega only small)) no_words));
         }))
-    λ never. absurd (none-ne-some way (sym (rw (is_far, never) refl) ∙ same))
+    λ is_long. by_test (is_table by)
+      (λ fits.
+        let is : some (table_way n m scale by) ≡ some way =
+          sym (rw (is_far, is_long, fits) refl) ∙ same in
+        subst Usable (same_some is)
+          (record {
+            from = omega;
+            offset = omega only (table_fits by fits);
+            before = and_word omega (and_word (omega only small) (and_word (index_fits 16 m scale (omega only small)) no_words));
+          }))
+      λ never. absurd (none-ne-some way (sym (rw (is_far, is_long, never) refl) ∙ same))
 index_usable n m scale (negsuc by) way small same = by_test (ltb by 256)
   (λ is_near.
     let is : some (record { before = [ index_word n m (scale_bits scale) ]; from = 16; offset = 511 - by }) ≡ some way =

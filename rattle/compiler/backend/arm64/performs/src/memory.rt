@@ -6,7 +6,7 @@
 
 ghost {
     from Rattle.arm64_performs.specs.Forms.Memory use
-        access_words, base_way, extend_words, index_way, index_word, load_words, scale_bits, store_words, way_to
+        access_words, base_way, by_way, extend_words, index_way, index_word, load_words, scale_bits, store_words, way_to
 };
 ghost { from Rattle.arm64_performs.specs.Spelled use IsFetch, IsWay, Listed };
 
@@ -61,7 +61,8 @@ fn from_base(n: u32, disp: i32) -> Way
     }
 }
 
-/// The base and the index go in one word. An offset with no room in the access goes first, if it has 16 bits.
+/// The base and the index go in one word. An offset with no room in the access goes first, if one word has it, or has
+/// all but what fits in the access.
 fn from_index(n: u32, m: u32, scale: Scale, disp: i32) -> Option<Way>
     requires { (n < 32) × (m < 16) }
     ensures { IsWay result (index_way n m scale disp) }
@@ -74,7 +75,18 @@ fn from_index(n: u32, m: u32, scale: Scale, disp: i32) -> Option<Way>
         return Some(Way { count: 1, a: index(n, m, scale), b: 0, c: 0, from: 16, offset: 512 - by });
     }
     if by >= 0x10000 {
-        return None;
+        let low = by % 0x10000;
+        if disp < 0 || low >= 256 {
+            return None;
+        }
+        return Some(Way {
+            count: 3,
+            a: part(0xD2800000, 16, by as u64, 1),
+            b: sum(false, n),
+            c: index(16, m, scale),
+            from: 16,
+            offset: low,
+        });
     }
     Some(Way {
         count: 3,
@@ -107,8 +119,16 @@ fn access(opcode: u32, log: u32, t: Reg, place: &Mem) -> Option<Words>
     if t.n >= 16 {
         return None;
     }
+    at_way(opcode, log, t.n, place)
+}
+
+/// The address, and then the access of register `t`, whichever kind it is.
+pub(crate) fn at_way(opcode: u32, log: u32, t: u32, place: &Mem) -> Option<Words>
+    requires { (opcode ≤ 0x3CC00000) × (log < 4) × (t < 16) }
+    ensures { Listed result (by_way opcode log t (way_to place.now)) }
+{
     let way = way(place)?;
-    let last = opcode + log * 0x40000000 + way.offset * 0x1000 + way.from * 32 + t.n;
+    let last = opcode + log * 0x40000000 + way.offset * 0x1000 + way.from * 32 + t;
     Some(match way.count {
         0 => Words { count: 1, a: last, b: 0, c: 0, d: 0 },
         1 => Words { count: 2, a: way.a, b: last, c: 0, d: 0 },

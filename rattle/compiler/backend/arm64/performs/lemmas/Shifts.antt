@@ -7,17 +7,21 @@ from Arm64.Execute use access_of, execute, is_predictable, wrap
 use Arm64.Richer as Richer
 from Arm64.State use Registers, reg
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers, is_ours
+from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers, flip, is_ours
 from Rattle.arm64_performs.specs.Forms.Conditional use is_long
 from Rattle.arm64_performs.specs.Forms.Operations use zero_test
 from Rattle.arm64_performs.specs.Forms.Shifts use
-    after_shift, extract_word, has_places, places, shift_word, shift_words, shifts_set, then_tested
+    after_shift, alone, but_one, digits_word, ends_words, extract_word, has_places, high_place, loud_words, places, shift_word,
+    shift_words, twice_words, up_from, zeros
 from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op, seen, zero_test_fits
 from Rattle.arm64_performs.specs.Lemmas.Operated use reads_back
-from Rattle.arm64_performs.specs.Lemmas.Operations use cut, width_of, zero_test_right
+from Rattle.arm64_performs.specs.Lemmas.Operations use
+    adds_right, after_zero_test, cut, is_result, result, width_of, zero_test_right
+from Rattle.arm64_performs.specs.Lemmas.ShiftFlags use
+    before_last, down_has_flags, down_is_half, has_no_sign, up_has_flags, up_is_twice, width
 from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, goes, refused
 from Rattle.arm64_performs.specs.Lemmas.Stepping use PassesFlags, Stands, aside, put, reads, sets as sets_register, shows, stands
-from Rattle.arm64_performs.specs.Lemmas.Steps use does_zero_test
+from Rattle.arm64_performs.specs.Lemmas.Steps use does_flip, does_loud, does_zero_test
 from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions, shown_flag, shown_under
 from Rattle.arm64_performs.specs.Words use origin
 from Rattle.arm64_theory.specs.Chip use cpu_of, machine_of
@@ -29,17 +33,16 @@ from Rattle.x64.specs.Bitwise use shift_flags, shift_val
 from Rattle.x64.specs.Exec use exec, meaning
 from Rattle.x64.specs.Flags use Flags, Is, flag
 from Rattle.x64.specs.State use Core, State
-from Rattle.x64.types use Inst, Op-Type as Op, Rm, ShiftOp
-from Rattle.x64_theory.specs.Lemmas.Alu use logical
-from Rattle.x64_theory.specs.Lemmas.Shifts use shift_sf, shift_shl, shift_shr, shift_zf
+from Rattle.x64.types use AluOp, Inst, Op-Type as Op, Rm, ShiftOp
+from Rattle.x64_theory.specs.Lemmas.Shifts use shift_shl, shift_shr
 from RattleFunction.Processor use Cpu, Image, plain
 from RattleLemmas.Instructions use perform
-from RattleLemmas.Processor use at, set_flags, set_gpr
+from RattleLemmas.Processor use IsWellFormed, at, set_flags, set_gpr
 from RattleLemmas.Proofs.Tests use lt_of_ltb
-from RattleLemmas.Widths use Width
+from RattleLemmas.Words use sign_bit
 from RattleLists.Cases use by_test, guarded, same_some
 from native.Bits use two-pow-pos
-from native.Bool use eqb, ltb
+from native.Bool use eqb, leb, ltb
 from native.Nat use div-le_self, mod-eq_of_lt, mod-lt, mul-div_cancel, mul_assoc, pow-add
 from native.List use length
 from package.X86.State.Control use Flag
@@ -149,7 +152,7 @@ seen_fits true a fits = (omega only fits, fits)
 seen_fits false a fits = (refl, omega)
 
 up_is : (wide : Bool) (a count : ℕ) → a < 2 ^ 64 → count < places wide
-    → extracted wide a 0 (places wide - count) ≡ shift_val ShiftOp.Shl (width_of wide) (seen wide a) count
+    → extracted wide a 0 (up_from wide count) ≡ shift_val ShiftOp.Shl (width_of wide) (seen wide a) count
 up_is true a count fits small =
     let (same, below) = seen_fits true a fits in
     rw same (ap (◌% 2 ^ 64) (moves_up 64 a count (omega only small))) ∙ sym (shift_shl (width_of true) a below count)
@@ -177,78 +180,165 @@ extracted_fits : (wide : Bool) (high low from : ℕ)
 extracted_fits true high low from = (omega, omega)
 extracted_fits false high low from = (omega, omega)
 
--- ## The flags
+-- ## With every flag
 
-is_integer : (count : ℕ) (f : Flag) → shifts_set count f ≡ Origin.set → after_integers f ≡ Origin.set
-is_integer _ Flag.cf _ = refl
-is_integer _ Flag.pf never = never
-is_integer _ Flag.af _ = refl
-is_integer _ Flag.zf _ = refl
-is_integer _ Flag.sf _ = refl
-is_integer _ Flag.of _ = refl
+abbrev digit_of : (turned place : ℕ) → Bool
+digit_of turned place = eqb (turned / 2 ^ place % 2) 1
 
--- A test of the result has the flags that count.
-flags_after : (op : ShiftOp) (w : Width) (a count : ℕ) (old : Flags) (b : Bool)
-    → op ≢ ShiftOp.Rol
-    → eqb count 0 ≡ false
-    → (f : Flag)
-    → shifts_set count f ≡ Origin.set
-    → Is b (flag (logical w (shift_val op w a count)) f)
-    → Is b (flag (shift_flags op w a count old) f)
-unfolding shift_flags
-flags_after _ _ _ zero _ _ _ never = absurd (cc only never)
-flags_after op w a (suc k) old b no_turn _ = by_flag
-  where
-    is_lost : eqb (suc k) 1 ≡ true → shifts_set (suc k) Flag.of ≡ Origin.set → ⊥
-    is_lost is = rw is λ never. cc only never
+abbrev turned_by : (u from : ℕ) → ℕ
+turned_by u from = u / 2 ^ from + u % 2 ^ from * 2 ^ (64 - from)
 
-    by_flag : (f : Flag) → shifts_set (suc k) f ≡ Origin.set
-        → Is b (flag (logical w (shift_val op w a (suc k))) f)
-        → Is b (flag (shift_flags op w a (suc k) old) f)
-    by_flag Flag.cf never _ = absurd (cc only never)
-    by_flag Flag.pf never _ = absurd (cc only never)
-    by_flag Flag.af _ _ = tt
-    by_flag Flag.zf _ is = subst (Is b) (sym (shift_zf op w a k old no_turn)) is
-    by_flag Flag.sf _ is = subst (Is b) (sym (shift_sf op w a k old no_turn)) is
-    by_flag Flag.of is_set _ = by_test (eqb (suc k) 1)
-      (λ is. absurd (is_lost is is_set))
-      λ is. rw is tt
+twice_not : (b : Bool) → not (not b) ≡ b
+twice_not true = refl
+twice_not false = refl
 
-is_set_by_shift : {host : Host} {sets : Bool} {it : Inst} {here next : ℕ} (count : ℕ)
-    → PassesFlags host sets it here next
-    → ((f : Flag) → origin sets it f ≡ cond sets (shifts_set count f) Origin.lost)
-    → (f : Flag) → host.is_read next f ≡ true
-    → (sets ≡ true) × (shifts_set count f ≡ Origin.set)
-is_set_by_shift {host} {sets} {it} {here} {next} count passes origins f is_read =
-    by_origin sets (shifts_set count f) (is_no_keeper count f) (subst (λ from. elim from [
-        | Origin.kept ↦ host.is_read here f ≡ true
-        | Origin.set ↦ Unit
-        | Origin.lost ↦ false ≡ true
-      ]) (origins f) (passes f is_read))
-  where
-    by_origin : (loud : Bool) (from : Origin) → from ≢ Origin.kept → elim (cond loud from Origin.lost) [
-          | Origin.kept ↦ host.is_read here f ≡ true
-          | Origin.set ↦ Unit
-          | Origin.lost ↦ false ≡ true
-        ]
-        → (loud ≡ true) × (from ≡ Origin.set)
-    by_origin false _ _ never = absurd (false≢true never)
-    by_origin true Origin.kept never _ = absurd (never refl)
-    by_origin true Origin.lost _ never = absurd (false≢true never)
-    by_origin true Origin.set _ _ = (refl, refl)
+lowest_64 : (u : ℕ) → u < 2 ^ 64 → not (not (digit_of (turned_by u 63) 1)) ≡ eqb (u % 2) 1
+lowest_64 u small = twice_not _ ∙ grind_qf only small
 
-    is_no_keeper : (count : ℕ) (f : Flag) → shifts_set count f ≢ Origin.kept
-    is_no_keeper _ Flag.cf never = cc only never
-    is_no_keeper _ Flag.pf never = cc only never
-    is_no_keeper _ Flag.af never = cc only never
-    is_no_keeper _ Flag.zf never = cc only never
-    is_no_keeper _ Flag.sf never = cc only never
-    is_no_keeper count Flag.of never = by_test (eqb count 1)
-      (λ is. one_or_other is never) λ is. one_or_other is never
-      where
-        one_or_other : {test : Bool} → eqb count 1 ≡ test → cond (eqb count 1) Origin.lost Origin.set ≡ Origin.kept → ⊥
-        one_or_other {test = true} is = rw is λ never. cc only never
-        one_or_other {test = false} is = rw is λ never. cc only never
+highest_64 : (u : ℕ) → u < 2 ^ 64 → digit_of (turned_by u 63) 0 ≡ leb (2 ^ 63) u
+highest_64 u small = grind_qf only small
+
+lowest_32 : (u : ℕ) → u < 2 ^ 32 → not (not (digit_of (turned_by u 63) 1)) ≡ eqb (u % 2) 1
+lowest_32 u small = twice_not _ ∙ grind_qf only small
+
+highest_32 : (u : ℕ) → u < 2 ^ 32 → digit_of (turned_by u 31) 0 ≡ leb (2 ^ 31) u
+highest_32 u small = grind_qf only small
+
+-- The shift is done, and its flags are right but for PF.
+record Shifted (core : Core) (d number next : ℕ) (flags : Flags) (later : Cpu Registers) : Type 0 where
+  is_at : later.registers.pc ≡ next
+  stands_for : Stands (set_gpr core d number) later.registers.x later.registers.q later.bytes
+  has_flags : (f : Flag) → f ≢ Flag.pf → Is (shown_flag later.registers f) (flag flags f)
+
+no_parity : (f : Flag) → f ≢ Flag.pf → after_integers f ≡ Origin.set
+no_parity Flag.cf _ = refl
+no_parity Flag.pf never = absurd (never refl)
+no_parity Flag.af _ = refl
+no_parity Flag.zf _ = refl
+no_parity Flag.sf _ = refl
+no_parity Flag.of _ = refl
+
+-- What is set isn't PF.
+is_other : (f : Flag) → after_integers f ≡ Origin.set → f ≢ Flag.pf
+is_other f is same = cc only (rw same at is)
+
+is_both_ends : decode (digits_word 63 3) ≡ some (richer (Richer.set_flags 63 3 16))
+unfolding decode decode_more Richer.decode_richer
+is_both_ends = refl
+
+is_high_end : decode (digits_word high_place 1) ≡ some (richer (Richer.set_flags 31 1 16))
+unfolding decode decode_more Richer.decode_richer
+is_high_end = refl
+
+is_low_end : decode (digits_word 63 2) ≡ some (richer (Richer.set_flags 63 2 16))
+unfolding decode decode_more Richer.decode_richer
+is_low_end = refl
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    (pc next : ℕ) (is_aligned : pc % 4 ≡ 0) (is_low : next < 2 ^ 47) (wide : Bool) (d a k : ℕ) (old : Flags)
+    (small : d < 16) (fits : a < 2 ^ width wide) (within : suc k < width wide) where
+  abbrev Rest : ShiftOp → Type 0
+  Rest op = (later : Cpu Registers)
+      → Shifted core d (shift_val op (width_of wide) a (suc k)) next (shift_flags op (width_of wide) a (suc k) old) later
+      → Then later
+
+  -- `n` has the number before the last place.
+  doubles : (now : Cpu Registers) → now.registers.pc ≡ pc
+      → (n : ℕ) → n < 31
+      → (reg now.registers n < 2 ^ 64) × (cut wide (reg now.registers n) ≡ before_last wide a k)
+      → Stands core now.registers.x now.registers.q now.bytes
+      → HasWords image pc (twice_words wide d n)
+      → next ≡ pc + 8
+      → Rest ShiftOp.Shl
+      → Goes image (plain readable writable) Then now
+  doubles now is_at n is_low_n number stands_for (then first (then second _)) ends_at rest =
+      does_loud now pc is_at is_aligned wide false d n n (omega only (small, is_low_n)) first (on (
+        does_flip _ (pc + 4) (omega only (is_at, ends_at, is_low)) (omega only is_aligned) second (arrives (rest _ (record {
+          is_at = omega only (is_at, ends_at, is_low);
+          stands_for = sets_register d (result wide AluOp.Add (reg now.registers n) (reg now.registers n)) _ value_is stands_for;
+          has_flags = λ f no_pf. up_has_flags wide a fits k within old _ f no_pf
+              (rw number.1 at (adds_right wide now.registers (reg now.registers n) (reg now.registers n) f (number.0, number.0) (no_parity f no_pf)));
+        })))))
+    where
+      value_is : result wide AluOp.Add (reg now.registers n) (reg now.registers n) % 2 ^ 64 ≡ shift_val ShiftOp.Shl (width_of wide) a (suc k)
+      value_is =
+          let (small, is) = is_result wide AluOp.Add (reg now.registers n) (reg now.registers n) tt (number.0, number.0) in
+          below wide _ small ∙ is ∙ rw number.1 (up_is_twice wide a fits k within old)
+        where
+          below : (wide : Bool) (r : ℕ) → r < 2 ^ cond wide 64 32 → r % 2 ^ 64 ≡ r
+          below true r small = omega only small
+          below false r small = omega only small
+
+  -- X16 has the number before the last place, and `d` has the result, whose test has been made.
+  ends_digits : (now : Cpu Registers) → now.registers.pc ≡ pc
+      → reg now.registers 16 ≡ a / 2 ^ k
+      → (now.registers.n ≡ false) × (now.registers.z ≡ eqb (a / 2 ^ k / 2) 0)
+      → Stands (set_gpr core d (shift_val ShiftOp.Shr (width_of wide) a (suc k))) now.registers.x now.registers.q now.bytes
+      → HasWords image pc (ends_words wide)
+      → next ≡ pc + 4 * length (ends_words wide)
+      → Rest ShiftOp.Shr
+      → Goes image (plain readable writable) Then now
+  ends_digits now is_at has tested stands_for words ends_at rest = by_width wide refl words ends_at
+    where
+      u : ℕ
+      u = a / 2 ^ k
+
+      finishes : (n z c v : Bool)
+          → (n ≡ false) × (z ≡ eqb (u / 2) 0) × (not c ≡ eqb (u % 2) 1) × (v ≡ leb (2 ^ (width wide - 1)) u)
+          → (f : Flag) → f ≢ Flag.pf
+          → Is (elim f [ Flag.cf ↦ not c | Flag.pf ↦ v | Flag.af ↦ false | Flag.zf ↦ z | Flag.sf ↦ n | Flag.of ↦ v ])
+            (flag (shift_flags ShiftOp.Shr (width_of wide) a (suc k) old) f)
+      finishes n z c v are = down_has_flags wide a fits k within old n z (not c) v are
+
+      as_shown : (s : Registers)
+          → ((f : Flag) → f ≢ Flag.pf
+            → Is (elim f [ Flag.cf ↦ not s.c | Flag.pf ↦ s.v | Flag.af ↦ false | Flag.zf ↦ s.z | Flag.sf ↦ s.n | Flag.of ↦ s.v ])
+              (flag (shift_flags ShiftOp.Shr (width_of wide) a (suc k) old) f))
+          → (f : Flag) → f ≢ Flag.pf
+          → Is (shown_flag s f) (flag (shift_flags ShiftOp.Shr (width_of wide) a (suc k) old) f)
+      as_shown s are Flag.cf = are Flag.cf
+      as_shown s are Flag.pf = are Flag.pf
+      as_shown s are Flag.af = are Flag.af
+      as_shown s are Flag.zf = are Flag.zf
+      as_shown s are Flag.sf = are Flag.sf
+      as_shown s are Flag.of = are Flag.of
+
+      -- The registers that are left, with what C, V, N and Z are in them.
+      leaves : (later : Cpu Registers)
+          → later.registers.pc ≡ next
+          → Stands (set_gpr core d (shift_val ShiftOp.Shr (width_of wide) a (suc k))) later.registers.x later.registers.q later.bytes
+          → (later.registers.n ≡ false) × (later.registers.z ≡ eqb (u / 2) 0)
+            × (not later.registers.c ≡ eqb (u % 2) 1) × (later.registers.v ≡ leb (2 ^ (width wide - 1)) u)
+          → Then later
+      leaves later is_at stands_for are = rest later (record {
+        is_at = is_at;
+        stands_for = stands_for;
+        has_flags = as_shown later.registers (finishes later.registers.n later.registers.z later.registers.c later.registers.v are);
+      })
+
+      u_fits : u < 2 ^ width wide
+      u_fits = omega only (fits, div-le_self a (2 ^ k))
+
+      by_width : (own : Bool) → wide ≡ own → HasWords image pc (ends_words wide) → next ≡ pc + 4 * length (ends_words wide)
+          → Goes image (plain readable writable) Then now
+      by_width true is = rw is λ words ends_at. elim words [
+        | then first (then second _) ↦
+          goes (richer (Richer.set_flags 63 3 16)) first is_both_ends refl refl is_at is_aligned (on (
+            does_flip _ (pc + 4) (omega only (is_at, ends_at, is_low)) (omega only is_aligned) second (arrives (
+              leaves _ (omega only (is_at, ends_at, is_low))
+              (record { gpr = stands_for.gpr; vec = stands_for.vec; same_bytes = stands_for.same_bytes })
+              (tested.0, tested.1, rw has (lowest_64 u (rw is at u_fits)), rw (has, is) (highest_64 u (rw is at u_fits)))))))
+      ]
+      by_width false is = rw is λ words ends_at. elim words [
+        | then first (then second (then third _)) ↦
+          goes (richer (Richer.set_flags 31 1 16)) first is_high_end refl refl is_at is_aligned (on (
+            goes (richer (Richer.set_flags 63 2 16)) second is_low_end refl refl
+              (omega only (is_at, ends_at, is_low)) (omega only is_aligned) (on (
+              does_flip _ (pc + 4 + 4) (omega only (is_at, ends_at, is_low)) (omega only is_aligned) third (arrives (
+                leaves _ (omega only (is_at, ends_at, is_low))
+                (record { gpr = stands_for.gpr; vec = stands_for.vec; same_bytes = stands_for.same_bytes })
+                (tested.0, tested.1, rw has (lowest_32 u (rw is at u_fits)), rw (has, is) (highest_32 u (rw is at u_fits)))))))))
+      ]
 
 -- ## The family
 
@@ -272,180 +362,411 @@ is_plain : (wide : Bool) (d n m from : ℕ) (s : Registers)
 is_plain true _ _ _ _ _ = (refl, refl)
 is_plain false _ _ _ _ _ = (refl, refl)
 
-mod _ (sets wide : Bool) (op : ShiftOp) (no_turn : op ≢ ShiftOp.Rol) (d : Reg) (count : ℕ)
-    (origins : (f : Flag) → origin sets (shifting wide op d count) f ≡ cond sets (shifts_set (count % places wide) f) Origin.lost)
-    (n m from : ℕ) where
-  -- The word gives the shift's number, whatever is in the register.
-  abbrev IsNumber : Type 0
-  IsNumber = (s : Registers) (a : ℕ) → reg s d.n ≡ a → a < 2 ^ 64
-      → (reg s n < 2 ^ 64) × (reg s m < 2 ^ 64)
-        × (extracted wide (reg s n) (reg s m) from ≡ shift_val op (width_of wide) (seen wide a) (count % places wide))
+-- Where code may read a flag later, the words set it, and it isn't PF.
+is_set_by_shift : {host : Host} {sets : Bool} {it : Inst} {here next : ℕ}
+    → PassesFlags host sets it here next
+    → ((f : Flag) → origin sets it f ≡ after_shift sets f)
+    → (f : Flag) → host.is_read next f ≡ true
+    → (sets ≡ true) × (f ≢ Flag.pf)
+is_set_by_shift {host} {sets} {it} {here} {next} passes origins f is_read =
+    let (loud, is) = by_origin sets (after_integers f) (is_no_keeper f) (subst (λ from. elim from [
+        | Origin.kept ↦ host.is_read here f ≡ true
+        | Origin.set ↦ Unit
+        | Origin.lost ↦ false ≡ true
+      ]) (origins f) (passes f is_read)) in
+    (loud, is_other f is)
+  where
+    by_origin : (loud : Bool) (from : Origin) → from ≢ Origin.kept → elim (cond loud from Origin.lost) [
+          | Origin.kept ↦ host.is_read here f ≡ true
+          | Origin.set ↦ Unit
+          | Origin.lost ↦ false ≡ true
+        ]
+        → (loud ≡ true) × (from ≡ Origin.set)
+    by_origin false _ _ never = absurd (false≢true never)
+    by_origin true Origin.kept never _ = absurd (never refl)
+    by_origin true Origin.lost _ never = absurd (false≢true never)
+    by_origin true Origin.set _ _ = (refl, refl)
 
-  shift_does : d.n < 16 → eqb (count % places wide) 0 ≡ false → AreFields wide d.n n m from → IsNumber
-      → (host : Host) (image : Image) (here next : ℕ) (code : List ℕ)
-      → extract_word wide d.n n m from ∷ cond sets [ zero_test wide d.n ] [] ≡ code
-      → Site host image here next sets (shifting wide op d count) code
-      → Does host image here next (shifting wide op d count)
-  shift_does small moves fields is_number host image here next code is site readable writable low core cpu after well shown ran =
-      by_flags sets refl (subst (HasWords image here) (sym is) site.has_words)
-        (site.ends_at ∙ ap (λ code. here + 4 * length code) (sym is))
-    where
-      a : ℕ
-      a = core.gpr d.n
+    is_no_keeper : (f : Flag) → after_integers f ≢ Origin.kept
+    is_no_keeper Flag.cf never = cc only never
+    is_no_keeper Flag.pf never = cc only never
+    is_no_keeper Flag.af never = cc only never
+    is_no_keeper Flag.zf never = cc only never
+    is_no_keeper Flag.sf never = cc only never
+    is_no_keeper Flag.of never = cc only never
 
-      number : ℕ
-      number = shift_val op (width_of wide) (seen wide a) (count % places wide)
+seen_width : (wide : Bool) (a : ℕ) → a < 2 ^ 64 → seen wide a < 2 ^ width wide
+seen_width true a fits = fits
+seen_width false a _ = omega
 
-      flags : Flags
-      flags = shift_flags op (width_of wide) (seen wide a) (count % places wide) core.flags
+mod _ (wide : Bool) (d : Reg) (count : ℕ) (small : d.n < 16) where
+  abbrev by : ℕ
+  by = count % places wide
 
-      facts : (reg cpu.registers n < 2 ^ 64) × (reg cpu.registers m < 2 ^ 64)
-          × (extracted wide (reg cpu.registers n) (reg cpu.registers m) from ≡ number)
-      facts = is_number cpu.registers a (reads {s = cpu.registers} d.n small (stands shown)) (well.0 d.n)
-
-      word_of : ℕ
-      word_of = extracted wide (reg cpu.registers n) (reg cpu.registers m) from
-
-      fits : (word_of < 2 ^ 64) × (cut wide word_of ≡ word_of)
-      fits = extracted_fits wide _ _ from
-
-      number_is : word_of % 2 ^ 64 ≡ number
-      number_is = mod-eq_of_lt fits.0 ∙ facts.2
-
-      moved : Stands (set_gpr core d.n number) (put d.n word_of cpu.registers.x) cpu.registers.q cpu.bytes
-      moved = sets_register d.n word_of number number_is (stands shown)
-
-      are_set : (f : Flag) → host.is_read next f ≡ true → (sets ≡ true) × (shifts_set (count % places wide) f ≡ Origin.set)
-      are_set = is_set_by_shift {host = host} {sets = sets} {it = shifting wide op d count} {here = here} {next = next}
-          (count % places wide) site.flags.passes origins
-
-      ends_as : (later : Cpu Registers)
-          → Shows host (set_flags (set_gpr (record core { perm = permissions image (plain readable writable) }) d.n number) flags) next later
-          → Shows host after.core after.pc later
-      ends_as later = subst (λ (last : State). Shows host last.core last.pc later) (same_some (sym (steps wide op d count next _) ∙ ran))
-
-      by_flags : (loud : Bool) → sets ≡ loud
-          → HasWords image here (extract_word wide d.n n m from ∷ cond sets [ zero_test wide d.n ] [])
-          → next ≡ here + 4 * length (extract_word wide d.n n m from ∷ cond sets [ zero_test wide d.n ] [])
-          → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
-      by_flags false is_quiet = rw is_quiet by_word
-        where
-          by_word : HasWords image here [ extract_word wide d.n n m from ] → next ≡ here + 4
-              → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
-          by_word (then word _) ends_at =
-              goes (extracting wide d.n n m from) word (is_extract d.n n m from wide fields)
-                (is_plain wide d.n n m from cpu.registers).0 (is_plain wide d.n n m from cpu.registers).1 shown.rip site.is_aligned
-                (rw (extract_runs wide d.n n m from cpu (facts.0, facts.1)) (arrives (ends_as _
-                  (shows (omega only (shown.rip, ends_at, site.is_low))
-                    (λ f is_read. absurd (false≢true (sym is_quiet ∙ (are_set f is_read).0)))
-                    (record { gpr = moved.gpr; vec = moved.vec; same_bytes = moved.same_bytes })))))
-      by_flags true is_loud = rw is_loud by_words
-        where
-          same : cut wide (reg (record cpu.registers { x = put d.n word_of cpu.registers.x; pc = wrap (cpu.registers.pc + 4) }) d.n) ≡ number
-          same = ap (cut wide) (reads_back cpu.registers d.n word_of (omega only small, fits.0)) ∙ fits.1 ∙ facts.2
-
-          by_words : HasWords image here [ extract_word wide d.n n m from, zero_test wide d.n ] → next ≡ here + 8
-              → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
-          by_words (then word (then second _)) ends_at =
-              goes (extracting wide d.n n m from) word (is_extract d.n n m from wide fields)
-                (is_plain wide d.n n m from cpu.registers).0 (is_plain wide d.n n m from cpu.registers).1 shown.rip site.is_aligned
-                (rw (extract_runs wide d.n n m from cpu (facts.0, facts.1)) (on (
-                  does_zero_test _ (here + 4) (omega only (shown.rip, ends_at, site.is_low)) (omega only site.is_aligned) wide d.n
-                    (omega only small) second (arrives (ends_as _
-                      (shows (omega only (shown.rip, ends_at, site.is_low))
-                        (λ f is_read.
-                          let is = (are_set f is_read).1 in
-                          flags_after op (width_of wide) (seen wide a) (count % places wide) core.flags _ no_turn moves f is
-                            (rw (← same) (zero_test_right wide cpu.registers _ f (is_integer (count % places wide) f is))))
-                        (let last = aside 31 _ omega moved in
-                          record { gpr = last.gpr; vec = last.vec; same_bytes = last.same_bytes })))))))
-
-  shift_fits : d.n < 16 → AreFields wide d.n n m from
-      → AreWords (extract_word wide d.n n m from ∷ cond sets [ zero_test wide d.n ] [])
-  shift_fits small fields = and_word (extract_fits d.n n m from wide fields) (by_sets sets)
-    where
-      by_sets : (sets : Bool) → AreWords (cond sets [ zero_test wide d.n ] [])
-      by_sets true = and_word (zero_test_fits wide d.n (omega only small)) no_words
-      by_sets false = no_words
-
-no_turn_up : ShiftOp.Shl ≢ ShiftOp.Rol
-no_turn_up never = cc only never
-
-no_turn_down : ShiftOp.Shr ≢ ShiftOp.Rol
-no_turn_down never = cc only never
-
-both_hold : (a b : Bool) → (a && not b) ≡ true → (a ≡ true) × (b ≡ false)
-both_hold true false _ = (refl, refl)
-both_hold true true never = absurd (false≢true never)
-both_hold false _ never = absurd (false≢true never)
-
-mod _ (sets wide : Bool) (d : Reg) (count : ℕ) where
-  within : count % places wide < places wide
+  within : by < places wide
   within = mod-lt count (by_width wide)
     where
       by_width : (wide : Bool) → 0 < places wide
       by_width true = omega
       by_width false = omega
 
-  abbrev Origins : ShiftOp → Type 0
-  Origins op = (f : Flag)
-      → origin sets (shifting wide op d count) f ≡ cond sets (shifts_set (count % places wide) f) Origin.lost
+  -- What is known in the state before the words.
+  mod _ (sets : Bool) (op : ShiftOp) (moves : eqb by 0 ≡ false) (host : Host) (image : Image) (here next : ℕ)
+      (readable writable : ℕ → Bool) (core : Core) (cpu : Cpu Registers) (after : State) (code : List ℕ)
+      (origins : (f : Flag) → origin sets (shifting wide op d count) f ≡ after_shift sets f)
+      (site : Site host image here next sets (shifting wide op d count) code)
+      (well : IsWellFormed core) (shown : Shows host core here cpu)
+      (ran : exec (shifting wide op d count) next (record core { perm = permissions image (plain readable writable) }) ≡ some after) where
+    abbrev a : ℕ
+    a = core.gpr d.n
 
-  abbrev its_words : ShiftOp → Option (List ℕ)
-  its_words op =
-      cond (is_ours d.n && has_places wide count)
-        (then_tested wide sets d.n (shift_word wide op d.n (count % places wide))) none
+    abbrev number : ℕ
+    number = shift_val op (width_of wide) (seen wide a) by
 
-  up_fields : d.n < 16 → eqb (count % places wide) 0 ≡ false → AreFields wide d.n d.n 31 (places wide - count % places wide)
+    abbrev flags : Flags
+    flags = shift_flags op (width_of wide) (seen wide a) by core.flags
+
+    abbrev Then : Cpu Registers → Type 0
+    Then = Shows host after.core after.pc
+
+    has : reg cpu.registers d.n ≡ a
+    has = reads {s = cpu.registers} d.n small (stands shown)
+
+    ends_as : (later : Cpu Registers)
+        → Shows host (set_flags (set_gpr (record core { perm = permissions image (plain readable writable) }) d.n number) flags) next later
+        → Then later
+    ends_as later = subst (λ (last : State). Shows host last.core last.pc later) (same_some (sym (steps wide op d count next _) ∙ ran))
+
+    are_set : (f : Flag) → host.is_read next f ≡ true → (sets ≡ true) × (f ≢ Flag.pf)
+    are_set = is_set_by_shift {host = host} {sets = sets} {it = shifting wide op d count} {here = here} {next = next}
+        site.flags.passes origins
+
+    ends_shifted : (later : Cpu Registers) → Shifted core d.n number next flags later → Then later
+    ends_shifted later it = ends_as later (shows it.is_at (λ f is_read. it.has_flags f (are_set f is_read).1)
+        (record { gpr = it.stands_for.gpr; vec = it.stands_for.vec; same_bytes = it.stands_for.same_bytes }))
+
+    -- One word, after which nothing is said of the flags.
+    quiet_does : sets ≡ false
+        → (n m from : ℕ) → AreFields wide d.n n m from
+        → (reg cpu.registers n < 2 ^ 64) × (reg cpu.registers m < 2 ^ 64)
+          × (extracted wide (reg cpu.registers n) (reg cpu.registers m) from ≡ number)
+        → [ extract_word wide d.n n m from ] ≡ code
+        → Goes image (plain readable writable) Then cpu
+    quiet_does is_quiet n m from fields facts is =
+        by_word (subst (HasWords image here) (sym is) site.has_words) (site.ends_at ∙ ap (λ code. here + 4 * length code) (sym is))
+      where
+        by_word : HasWords image here [ extract_word wide d.n n m from ] → next ≡ here + 4
+            → Goes image (plain readable writable) Then cpu
+        by_word (then word _) ends_at =
+            let moved = sets_register d.n _ number
+                  (mod-eq_of_lt (extracted_fits wide (reg cpu.registers n) (reg cpu.registers m) from).0 ∙ facts.2) (stands shown) in
+            goes (extracting wide d.n n m from) word (is_extract d.n n m from wide fields)
+              (is_plain wide d.n n m from cpu.registers).0 (is_plain wide d.n n m from cpu.registers).1 shown.rip site.is_aligned
+              (rw (extract_runs wide d.n n m from cpu (facts.0, facts.1)) (arrives (ends_as _
+                (shows (omega only (shown.rip, ends_at, site.is_low))
+                  (λ f is_read. absurd (false≢true (sym is_quiet ∙ (are_set f is_read).0)))
+                  (record { gpr = moved.gpr; vec = moved.vec; same_bytes = moved.same_bytes })))))
+
+
+  seen_same : (a : ℕ) → a < 2 ^ 64 → cut wide a ≡ seen wide a
+  seen_same a fits = (seen_fits wide a fits).0
+
+  mod _ (host : Host) (image : Image) (here next : ℕ) (readable writable : ℕ → Bool) (core : Core)
+      (cpu : Cpu Registers) (after : State) (code : List ℕ) (well : IsWellFormed core) (shown : Shows host core here cpu)
+      (k : ℕ) (is_by : by ≡ suc k) where
+    abbrev old_value : ℕ
+    old_value = core.gpr d.n
+
+    abbrev low_value : ℕ
+    low_value = seen wide old_value
+
+    old_fits : old_value < 2 ^ 64
+    old_fits = well.0 d.n
+
+    within_too : suc k < width wide
+    within_too = by_width wide (rw is_by at within)
+      where
+        by_width : (wide : Bool) → suc k < places wide → suc k < width wide
+        by_width true is = is
+        by_width false is = is
+
+    is_place : k < places wide
+    is_place = omega only (rw is_by at within)
+
+    old_is : reg cpu.registers d.n ≡ old_value
+    old_is = reads {s = cpu.registers} d.n small (stands shown)
+
+    mod _ (is_aligned : here % 4 ≡ 0) (is_low : next < 2 ^ 47) {Then : Cpu Registers → Type 0} where
+      up_does : ((later : Cpu Registers)
+            → Shifted core d.n (shift_val ShiftOp.Shl (width_of wide) low_value (suc k)) next
+              (shift_flags ShiftOp.Shl (width_of wide) low_value (suc k) core.flags) later
+            → Then later)
+          → (own : List ℕ) → loud_words wide ShiftOp.Shl d.n (suc k) ≡ some own
+          → HasWords image here own
+          → next ≡ here + 4 * length own
+          → Goes image (plain readable writable) Then cpu
+      up_does rest own is = by_place k refl own is
+        where
+          by_place : (n : ℕ) → k ≡ n → (own : List ℕ) → loud_words wide ShiftOp.Shl d.n (suc k) ≡ some own
+              → HasWords image here own → next ≡ here + 4 * length own
+              → Goes image (plain readable writable) Then cpu
+          by_place zero none_before own is has_words ends_at =
+              let is_own : twice_words wide d.n d.n ≡ own = same_some (rw none_before at is) in
+              doubles {core = core} here next is_aligned is_low wide d.n low_value k core.flags small (seen_width wide old_value old_fits) within_too
+                cpu shown.rip d.n (omega only small)
+                (rw old_is (old_fits, seen_same old_value old_fits ∙ sym (rw none_before (unmoved wide old_value old_fits))))
+                (stands shown) (rw is_own has_words) (ends_at ∙ ap (λ code. here + 4 * length code) (sym is_own)) rest
+            where
+              unmoved : (wide : Bool) (a : ℕ) → a < 2 ^ 64 → seen wide a * 2 ^ 0 % 2 ^ width wide ≡ seen wide a
+              unmoved true a fits = omega only fits
+              unmoved false a _ = omega
+          by_place (suc n) some_before own is has_words ends_at =
+              let is_more : eqb (suc (suc n)) 1 ≡ false = grind_qf only [] in
+              let one_less : but_one (suc (suc n)) ≡ suc n = omega in
+              let is_own : extract_word wide 16 d.n 31 (up_from wide k) ∷ twice_words wide d.n 16 ≡ own =
+                rw some_before (same_some (rw (some_before, is_more, one_less) at is)) in
+              by_words (rw is_own has_words) (ends_at ∙ ap (λ code. here + 4 * length code) (sym is_own))
+            where
+              fields : AreFields wide 16 d.n 31 (up_from wide k)
+              fields = (omega, omega only small, omega, omega only (some_before, is_place))
+
+              word_of : ℕ
+              word_of = extracted wide (reg cpu.registers d.n) (reg cpu.registers 31) (up_from wide k)
+
+              word_is : word_of ≡ before_last wide low_value k
+              word_is =
+                  rw old_is (up_is wide old_value k old_fits is_place)
+                  ∙ shift_shl (width_of wide) low_value (seen_width wide old_value old_fits) k
+
+              fits : (word_of < 2 ^ 64) × (cut wide word_of ≡ word_of)
+              fits = extracted_fits wide _ _ (up_from wide k)
+
+              by_words : HasWords image here (extract_word wide 16 d.n 31 (up_from wide k) ∷ twice_words wide d.n 16)
+                  → next ≡ here + 12
+                  → Goes image (plain readable writable) Then cpu
+              by_words (then first others) ends_at =
+                  goes (extracting wide 16 d.n 31 (up_from wide k)) first (is_extract 16 d.n 31 (up_from wide k) wide fields)
+                    (is_plain wide 16 d.n 31 (up_from wide k) cpu.registers).0
+                    (is_plain wide 16 d.n 31 (up_from wide k) cpu.registers).1 shown.rip is_aligned
+                    (rw (extract_runs wide 16 d.n 31 (up_from wide k) cpu (rw old_is old_fits, omega)) (on (
+                      doubles {core = core} (here + 4) next (omega only is_aligned) is_low wide d.n low_value k core.flags small
+                        (seen_width wide old_value old_fits) within_too _ (omega only (shown.rip, ends_at, is_low)) 16 omega
+                        (rw (reads_back cpu.registers 16 word_of (omega, fits.0)) (fits.0, fits.1 ∙ word_is))
+                        (aside 16 word_of omega (stands shown)) others (omega only ends_at) rest)))
+
+      down_does : ((later : Cpu Registers)
+            → Shifted core d.n (shift_val ShiftOp.Shr (width_of wide) low_value (suc k)) next
+              (shift_flags ShiftOp.Shr (width_of wide) low_value (suc k) core.flags) later
+            → Then later)
+          → HasWords image here
+            (extract_word wide 16 31 d.n k ∷ extract_word wide d.n 31 16 1 ∷ zero_test wide d.n ∷ ends_words wide)
+          → next ≡ here + 12 + 4 * length (ends_words wide)
+          → Goes image (plain readable writable) Then cpu
+      down_does rest (then first (then second (then third others))) ends_at =
+          goes (extracting wide 16 31 d.n k) first (is_extract 16 31 d.n k wide (omega, omega, omega only small, is_place))
+            (is_plain wide 16 31 d.n k cpu.registers).0 (is_plain wide 16 31 d.n k cpu.registers).1 shown.rip is_aligned
+            (rw (extract_runs wide 16 31 d.n k cpu (omega, rw old_is old_fits)) (on (
+              goes (extracting wide d.n 31 16 1) second (is_extract d.n 31 16 1 wide (omega only small, omega, omega, one_place wide))
+                (is_plain wide d.n 31 16 1 one.registers).0 (is_plain wide d.n 31 16 1 one.registers).1
+                (omega only (shown.rip, ends_at, is_low)) (omega only is_aligned)
+                (rw (extract_runs wide d.n 31 16 1 one (omega, rw has_part part_fits.0)) (on (
+                  does_zero_test two (here + 4 + 4) (omega only (shown.rip, ends_at, is_low)) (omega only is_aligned) wide d.n
+                    (omega only small) third (on (
+                      ends_digits {core = core} (here + 4 + 4 + 4) next (omega only is_aligned) is_low wide d.n low_value k core.flags small
+                        (seen_width wide old_value old_fits) within_too _ (omega only (shown.rip, ends_at, is_low))
+                        (still ∙ part_is) tested
+                        (aside 31 _ omega (sets_register d.n half _ (mod-eq_of_lt half_fits.0 ∙ half_is) (aside 16 part omega (stands shown))))
+                        others (omega only ends_at) rest))))))))
+        where
+          part : ℕ
+          part = extracted wide (reg cpu.registers 31) (reg cpu.registers d.n) k
+
+          part_is : part ≡ low_value / 2 ^ k
+          part_is =
+              rw old_is (down_is wide old_value k old_fits)
+              ∙ shift_shr (width_of wide) low_value (seen_width wide old_value old_fits) k
+
+          part_fits : (part < 2 ^ 64) × (cut wide part ≡ part)
+          part_fits = extracted_fits wide _ _ k
+
+          one : Cpu Registers
+          one = record {
+            registers = record cpu.registers { x = put 16 part cpu.registers.x; pc = wrap (cpu.registers.pc + 4) };
+            bytes = cpu.bytes;
+          }
+
+          has_part : reg one.registers 16 ≡ part
+          has_part = reads_back cpu.registers 16 part (omega, part_fits.0)
+
+          half : ℕ
+          half = extracted wide (reg one.registers 31) (reg one.registers 16) 1
+
+          half_fits : (half < 2 ^ 64) × (cut wide half ≡ half)
+          half_fits = extracted_fits wide _ _ 1
+
+          half_of : half ≡ low_value / 2 ^ k / 2
+          half_of =
+              rw has_part (down_is wide part 1 part_fits.0)
+              ∙ shift_shr (width_of wide) (seen wide part) (seen_width wide part part_fits.0) 1
+              ∙ ap (◌/ 2) (sym (seen_same part part_fits.0) ∙ part_fits.1 ∙ part_is)
+
+          half_is : half ≡ shift_val ShiftOp.Shr (width_of wide) low_value (suc k)
+          half_is = half_of ∙ down_is_half wide low_value (seen_width wide old_value old_fits) k within_too core.flags
+
+          two : Cpu Registers
+          two = record {
+            registers = record one.registers { x = put d.n half one.registers.x; pc = wrap (one.registers.pc + 4) };
+            bytes = one.bytes;
+          }
+
+          has_half : reg two.registers d.n ≡ half
+          has_half = reads_back one.registers d.n half (omega only small, half_fits.0)
+
+          still : put 31 ((cut wide (reg two.registers d.n) + (2 ^ cond wide 64 32 - 1 - 0) + 1) % 2 ^ cond wide 64 32) two.registers.x 16
+              % 2 ^ 64 ≡ part
+          still = grind_qf only (small, part_fits.0)
+
+          tested : ((after_zero_test wide (reg two.registers d.n) two.registers).n ≡ false)
+              × ((after_zero_test wide (reg two.registers d.n) two.registers).z ≡ eqb (low_value / 2 ^ k / 2) 0)
+          tested =
+              let same : cut wide (reg two.registers d.n) ≡ low_value / 2 ^ k / 2 = ap (cut wide) has_half ∙ half_fits.1 ∙ half_of in
+              (zero_test_right wide two.registers (reg two.registers d.n) Flag.sf refl ∙ ap (sign_bit (width_of wide)) same
+                  ∙ has_no_sign wide low_value k (seen_width wide old_value old_fits),
+                zero_test_right wide two.registers (reg two.registers d.n) Flag.zf refl ∙ ap (λ (it : ℕ). eqb it 0) same)
+
+          one_place : (wide : Bool) → 1 < places wide
+          one_place true = omega
+          one_place false = omega
+
+no_shift_by_none : (n : ℕ) → eqb n 0 ≡ false → n ≡ suc (but_one n)
+no_shift_by_none zero never = absurd (false≢true (sym never))
+no_shift_by_none (suc n) _ = omega
+
+both_hold : (a b : Bool) → (a && not b) ≡ true → (a ≡ true) × (b ≡ false)
+both_hold true false _ = (refl, refl)
+both_hold true true never = absurd (false≢true never)
+both_hold false _ never = absurd (false≢true never)
+
+mod _ (wide : Bool) (d : Reg) (count : ℕ) where
+  abbrev n : ℕ
+  n = count % places wide
+
+  abbrev Origins : (sets : Bool) → ShiftOp → Type 0
+  Origins sets op = (f : Flag) → origin sets (shifting wide op d count) f ≡ after_shift sets f
+
+  abbrev words_of : (sets : Bool) → ShiftOp → Option (List ℕ)
+  words_of sets op =
+      cond (is_ours d.n && has_places wide count) (cond sets (loud_words wide op d.n n) (alone (shift_word wide op d.n n))) none
+
+  known : (sets : Bool) (op : ShiftOp) (code : List ℕ) → words_of sets op ≡ some code
+      → (d.n < 16) × (eqb n 0 ≡ false)
+        × (cond sets (loud_words wide op d.n n) (alone (shift_word wide op d.n n)) ≡ some code)
+  known sets op code same =
+      let (both, is) = guarded (is_ours d.n && has_places wide count) _ code same in
+      let (ours, moves) = both_hold _ _ both in
+      (lt_of_ltb d.n 16 ours, moves, is)
+
+  twice_fits : (m : ℕ) → (d.n < 16) × (m < 32) → AreWords (twice_words wide d.n m)
+  twice_fits m small = by_width wide
+    where
+      by_width : (wide : Bool) → AreWords (twice_words wide d.n m)
+      by_width true = and_word (omega only small) (and_word omega no_words)
+      by_width false = and_word (omega only small) (and_word omega no_words)
+
+  ends_fit : (wide : Bool) → AreWords (ends_words wide)
+  ends_fit true = and_word omega (and_word omega no_words)
+  ends_fit false = and_word omega (and_word omega (and_word omega no_words))
+
+  small_place : (d.n < 16) → n < places wide
+  small_place small = within wide d count small
+
+  up_fields : d.n < 16 → eqb n 0 ≡ false → AreFields wide d.n d.n 31 (up_from wide n)
   up_fields small moves =
-      let some_place : 0 < count % places wide = grind_qf only moves in
-      (omega only small, omega only small, omega, omega only (some_place, within))
+      let some_place : 0 < n = grind_qf only moves in
+      (omega only small, omega only small, omega, omega only (some_place, small_place small))
 
-  up_is_sound : Origins ShiftOp.Shl → Sound sets (shifting wide ShiftOp.Shl d count) (its_words ShiftOp.Shl)
-  up_is_sound origins = record {
-    does = λ host image here next code same site.
-        let (both, is) = guarded (is_ours d.n && has_places wide count) _ code same in
-        let (ours, moves) = both_hold _ _ both in
-        let small = lt_of_ltb d.n 16 ours in
-        shift_does sets wide ShiftOp.Shl no_turn_up d count origins d.n 31 (places wide - count % places wide)
-          small moves (up_fields small moves)
-          (λ s a has fits. rw has (fits, omega, up_is wide a (count % places wide) fits within))
-          host image here next code (same_some is) site;
+  loud_up_fits : (code : List ℕ) → d.n < 16 → eqb n 0 ≡ false → loud_words wide ShiftOp.Shl d.n n ≡ some code → AreWords code
+  loud_up_fits code small moves is = by_test (eqb n 1)
+    (λ one. subst AreWords (same_some (rw one at is)) (twice_fits d.n (small, omega only small)))
+    λ more.
+      let several : 1 < n = grind_qf only (moves, more) in
+      subst AreWords (same_some (rw more at is)) (
+        and_word (extract_fits 16 d.n 31 (up_from wide (but_one n)) wide
+            (omega, omega only small, omega, omega only (several, small_place small)))
+          (twice_fits 16 (small, omega)))
+
+  up_is_sound : (sets : Bool) → Origins sets ShiftOp.Shl → Sound sets (shifting wide ShiftOp.Shl d count) (words_of sets ShiftOp.Shl)
+  up_is_sound false origins = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (small, moves, is) = known false ShiftOp.Shl code same in
+        let old_is = reads {s = cpu.registers} d.n small (stands shown) in
+        quiet_does wide d count small false ShiftOp.Shl moves host image here next readable writable core cpu after code origins site
+          well shown ran refl d.n 31 (up_from wide n) (up_fields small moves)
+          (rw old_is (well.0 d.n, omega, up_is wide (core.gpr d.n) n (well.0 d.n) (small_place small))) (same_some is);
     fits = λ code same.
-        let (both, is) = guarded (is_ours d.n && has_places wide count) _ code same in
-        let (ours, moves) = both_hold _ _ both in
-        let small = lt_of_ltb d.n 16 ours in
-        subst AreWords (same_some is) (shift_fits sets wide ShiftOp.Shl no_turn_up d count origins d.n 31
-          (places wide - count % places wide) small (up_fields small moves));
+        let (small, moves, is) = known false ShiftOp.Shl code same in
+        subst AreWords (same_some is) (and_word (extract_fits d.n d.n 31 (up_from wide n) wide (up_fields small moves)) no_words);
+  }
+  up_is_sound true origins = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (small, moves, is) = known true ShiftOp.Shl code same in
+        let is_by = no_shift_by_none n moves in
+        up_does wide d count small host image here next readable writable core cpu after code well shown (but_one n) is_by
+          site.is_aligned site.is_low
+          (λ later it. ends_shifted wide d count small true ShiftOp.Shl moves host image here next readable writable core cpu after
+            code origins site well shown ran later (rw is_by it))
+          code (rw (← is_by) is) site.has_words site.ends_at;
+    fits = λ code same.
+        let (small, moves, is) = known true ShiftOp.Shl code same in loud_up_fits code small moves is;
   }
 
-  down_is_sound : Origins ShiftOp.Shr → Sound sets (shifting wide ShiftOp.Shr d count) (its_words ShiftOp.Shr)
-  down_is_sound origins = record {
-    does = λ host image here next code same site.
-        let (both, is) = guarded (is_ours d.n && has_places wide count) _ code same in
-        let (ours, moves) = both_hold _ _ both in
-        let small = lt_of_ltb d.n 16 ours in
-        shift_does sets wide ShiftOp.Shr no_turn_down d count origins 31 d.n (count % places wide)
-          small moves (omega only small, omega, omega only small, within)
-          (λ s a has fits. rw has (omega, fits, down_is wide a (count % places wide) fits))
-          host image here next code (same_some is) site;
+  down_is_sound : (sets : Bool) → Origins sets ShiftOp.Shr → Sound sets (shifting wide ShiftOp.Shr d count) (words_of sets ShiftOp.Shr)
+  down_is_sound false origins = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (small, moves, is) = known false ShiftOp.Shr code same in
+        let old_is = reads {s = cpu.registers} d.n small (stands shown) in
+        quiet_does wide d count small false ShiftOp.Shr moves host image here next readable writable core cpu after code origins site
+          well shown ran refl zeros d.n n (omega only small, omega, omega only small, small_place small)
+          (rw old_is (omega, well.0 d.n, down_is wide (core.gpr d.n) n (well.0 d.n))) (same_some is);
     fits = λ code same.
-        let (both, is) = guarded (is_ours d.n && has_places wide count) _ code same in
-        let small = lt_of_ltb d.n 16 (both_hold _ _ both).0 in
-        subst AreWords (same_some is) (shift_fits sets wide ShiftOp.Shr no_turn_down d count origins 31 d.n
-          (count % places wide) small (omega only small, omega, omega only small, within));
+        let (small, moves, is) = known false ShiftOp.Shr code same in
+        subst AreWords (same_some is)
+          (and_word (extract_fits d.n zeros d.n n wide (omega only small, omega, omega only small, small_place small)) no_words);
   }
+  down_is_sound true origins = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (small, moves, is) = known true ShiftOp.Shr code same in
+        let is_by = no_shift_by_none n moves in
+        let is_own = same_some is in
+        down_does wide d count small host image here next readable writable core cpu after code well shown (but_one n) is_by
+          site.is_aligned site.is_low
+          (λ later it. ends_shifted wide d count small true ShiftOp.Shr moves host image here next readable writable core cpu after
+            code origins site well shown ran later (rw is_by it))
+          (rw is_own site.has_words) (site.ends_at ∙ sym (rw (← is_own) omega));
+    fits = λ code same.
+        let (small, moves, is) = known true ShiftOp.Shr code same in
+        let below = small_place small in
+        subst AreWords (same_some is) (
+          and_word (extract_fits 16 31 d.n (but_one n) wide (omega, omega, omega only small, omega only below)) (
+            and_word (extract_fits d.n 31 16 1 wide (omega only small, omega, omega, a_place wide)) (
+              and_word (zero_test_fits wide d.n (omega only small)) (ends_fit wide))));
+  }
+    where
+      a_place : (wide : Bool) → 1 < places wide
+      a_place true = omega
+      a_place false = omega
 
-no_words_for : (sets : Bool) (it : Inst) (test : Bool) → Sound sets it (cond test none none)
-no_words_for _ _ true = refused
+no_words_for : (sets : Bool) (it : Inst) (test : Bool) → Sound sets it (cond test (cond sets none none) none)
+no_words_for true _ true = refused
+no_words_for false _ true = refused
 no_words_for _ _ false = refused
 
 pub shifts_are_sound : (sets : Bool) (op : ShiftOp) (s : Size) (dst : Rm) (count : ℕ)
     → Sound sets (plain_op (Op.Shift op s dst count)) (shift_words sets op s dst count)
-shifts_are_sound sets ShiftOp.Shl Size.S64 (Rm.Reg d) count = up_is_sound sets true d count λ _. refl
-shifts_are_sound sets ShiftOp.Shl Size.S32 (Rm.Reg d) count = up_is_sound sets false d count λ _. refl
-shifts_are_sound sets ShiftOp.Shr Size.S64 (Rm.Reg d) count = down_is_sound sets true d count λ _. refl
-shifts_are_sound sets ShiftOp.Shr Size.S32 (Rm.Reg d) count = down_is_sound sets false d count λ _. refl
+shifts_are_sound sets ShiftOp.Shl Size.S64 (Rm.Reg d) count = up_is_sound true d count sets λ _. refl
+shifts_are_sound sets ShiftOp.Shl Size.S32 (Rm.Reg d) count = up_is_sound false d count sets λ _. refl
+shifts_are_sound sets ShiftOp.Shr Size.S64 (Rm.Reg d) count = down_is_sound true d count sets λ _. refl
+shifts_are_sound sets ShiftOp.Shr Size.S32 (Rm.Reg d) count = down_is_sound false d count sets λ _. refl
 shifts_are_sound sets ShiftOp.Rol s (Rm.Reg d) count = no_words_for sets _ _
 shifts_are_sound sets ShiftOp.Sar s (Rm.Reg d) count = no_words_for sets _ _
 shifts_are_sound _ _ _ (Rm.Mem _) _ = refused

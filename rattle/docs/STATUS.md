@@ -98,9 +98,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover what our
   baseline generator's specification asks for: such code does on ARM64 what its MIR says, with ARM64's own rules for the
   order of memory. That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. **It
-  doesn't cover what the compiler writes yet**, for two reasons. The last step, to ARM64 words, is roscopeco's encoder and not the one
-  that the compiler uses. And `codegen`, which puts whole programs together, isn't proved for ARM64.
-  Both have to be settled before the compiler can offer a proved ARM64 baseline.
+  doesn't cover what the compiler writes yet**: the last step, to ARM64 words, is roscopeco's encoder and not the one that the
+  compiler uses. `codegen`, which puts whole programs together, has an accepted theorem for ARM64 too, about each function in an
+  image of less than 2 GiB. It isn't in `prove.py` yet, and hasn't been checked without the proof store or against wrong variants.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -116,7 +116,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     preserves values, observable effects and traps when lowered to ARM64.
     `arm64_implements` proves it for the code that [our baseline generator's specification](../compiler/backend/arm64/README.md#what-is-proved)
     asks for, with an example program that meets every premise, and the generator's own functions are proved to write
-    such code. Still open for ARM64: `codegen`, which puts whole programs together. The proof uses roscopeco's encoder. The encoder that our compiler uses isn't covered, and neither are Quick and O3.
+    such code. `codegen`'s theorem carries this to whole images of less than 2 GiB: once the file is loaded and started, each function's code does
+    what its MIR says. That is the baseline's part of this box, and two parts are open: the encoder in the proof has to be the one that
+    our compiler uses, not roscopeco's, and Quick and O3 have to be covered. The limit of 2 GiB is a premise of
+    the theorem, not one of the compiler: larger Mac programs build, and nothing here covers them.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
     The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence of
@@ -135,6 +138,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [acquire/release visibility](../tools/arm64-port/M7-rmw-sync/) cover selected operations.
   - [ ] **M7.5 — Linking.** Prove that [relocations](../tools/arm64-port/M7-relocations/README.md)
     and Mach-O layout preserve code and resolve targets correctly at the loaded address.
+    Open: `with_macos_runtime` and `with_hosted_macos_runtime` in `codegen`, which add the runtime to a Mac program, have no contract.
     An [offline branch layout test](../tools/arm64-port/M6-layout/) checks
     short and long jumps against exhaustive choices on small inputs.
     [Displacement proofs](../tools/arm64-port/M7-relax/) cover simultaneous edits.
