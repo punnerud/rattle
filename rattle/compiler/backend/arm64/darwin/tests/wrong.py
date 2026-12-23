@@ -126,11 +126,11 @@ wrong |= {
     "a stack that libSystem's room is part of": (LX, "0xD2A00031", "0xD2800031", "compares"),
     "a limit without its reserve": (LX, "0x8B1101EF", "0xD503201F", "gives"),
     "a stack of more than macOS promises": (LC1, "(size ≤ 2 ^ 23)", "(size ≤ 2 ^ 24)", "stack_is_given"),
-    "an overflow that a word of zeros stands for": (LC1, "(Runtime Overflow) break_word", "(Runtime Overflow) 0", "there"),
+    "an overflow that a word of zeros stands for": (LC1, "(Runtime Overflow) break_word", "(Runtime Overflow) 0", "links"),
     "a check that lets a system call pass": (LU, "calls = λ _. false", "calls = λ _. true", "panics_is_refused"),
     "a check of the first function only": (LU, "asks_only nothing f.body && is_quiet rest", "asks_only nothing f.body", "each_is_quiet"),
-    "a table with another entry": (LT1, "(entry 21)", "(entry 22)", "computes"),
-    "a status of 41": (LT1, "sum = 42", "sum = 41", "computes"),
+    "a table with another entry": (LT1, "(entry 21)", "(entry 22)", "starts"),
+    "a status of 41": (LT1, "sum = 42", "sum = 41", "reads"),
     "a list without the called function": (LT2, "functions = [ main, add_checked ]", "functions = [ main ]", "are_all"),
 }
 # The writer itself. `image/src/` has to be refused at a goal of the function that is changed.
@@ -238,7 +238,7 @@ if not names or "alarms" in names:
     good = set(found) == set(alarms) and len(errors) == len(alarms) and all("`grind`" in e for e in errors)
     for name in alarms: print(f"{'silent' if name in found else 'ALARM'}: {name}")
     for name in rings: print(f"{'BROKEN' if name in found else 'rings'}: {name}")
-    if not good: print(said[:6000]); bad += 1
+    if not good: print(f"{len(errors)} errors", *([e for e in errors if "`grind`" not in e] or [said[:6000]]), sep="\n"); bad += 1
 restore(); proof.contracts("arm64_darwin")  # The last of them left none, or wrong ones.
 print(f"{'FAILED' if bad else 'passed'}: {bad} surprises")
 sys.exit(bad > 0)

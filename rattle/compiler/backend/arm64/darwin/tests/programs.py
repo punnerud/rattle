@@ -24,8 +24,8 @@ CODE = "encode relative_opcode code_bytes little_endian overwrite set_bits word_
 SLOT = f"""unfolding code_of draft_of copy_lines fill_lines compare_lines remainder_lines read_variant_lines
     write_tag_lines listings number_of power_of_two {CODE}"""
 MAIN = f"unfolding main_code steps prologue body code_for {CODE}"
-SUM = f"unfolding main_code steps prologue body clear compare call_add subtract leave code_for draft_for\n    {CODE}"
-
+SUM = f"""unfolding main_code front rest prologue body clear compare call_add subtract leave
+    code_for joined_for draft_for {CODE}"""
 TABLE = f"""unfolding main_code front rest prologue body clear compare find_table load_entry call_add subtract leave
     code_for joined_for draft_for {CODE}"""
 
@@ -98,7 +98,7 @@ def symbols(data):
 def definitions():
     """The files that the app reads, one for each program."""
     wanted = {"outline": ("Objects", "outline", "unfolding outline items built_in_bytes"),
-              "table outline": ("Objects", "table_outline", "unfolding table_outline items built_in_bytes compiled"),
+              "table outline": ("Objects", "table_outline", "unfolding table_outline items built_in_bytes table_compiled"),
               "opening": ("Objects", "written_code opening", "unfolding code_bytes little_endian"),
               "panic": ("Objects", "written_code panic_code", ""), "table": ("TableCode", "written_code main_code", TABLE),
               "start": ("Objects", "written_code the_start", "unfolding code_bytes little_endian"),
