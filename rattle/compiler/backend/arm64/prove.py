@@ -42,7 +42,8 @@ pool compiler/pool core goal_lemmas limits std
 object {B}object core base encoding goal_lemmas std_lemmas limits pool std
 assembler {B}x86/assembler core object base goal_lemmas limits std
 arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object assembler
-arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding
+arm64_processor {A}processor core std std_lemmas goal_lemmas limits base object assembler arm64_decoding
+arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding arm64_processor
 table_listings {B}abi/tables/listings core assembler std
 table_linking {B}abi/tables/linking core object assembler std
 recipes {B}abi/tables/recipes core layout table_linking object assembler base goal_lemmas limits mir std
@@ -50,14 +51,14 @@ tables {B}abi/tables core table_listings recipes object assembler base goal_lemm
 x64_refinement {B}codegen/baseline/refinement core layout object assembler mir std
 x64_backend {B}codegen/baseline core layout recipes x64_refinement object assembler base stack encoding goal_lemmas std_lemmas limits mir std
 wide_run {B}codegen/optimizing/run core std
-o3_interface {B}codegen/common/interface core layout recipes x64_refinement x64_backend wide_run object assembler arm64_theory mir std
+o3_interface {B}codegen/common/interface core layout recipes x64_refinement x64_backend wide_run object assembler arm64_processor mir std
 link {B}link core object base goal_lemmas std_lemmas limits pool std
 runtime {B}runtime core object assembler base goal_lemmas limits std
 x64_linking {B}codegen/common/linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface link object runtime assembler base mir std
-arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory base mir std
-arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link arm64_linking base mir std
+arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory base mir std
+arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory link arm64_linking base mir std
 arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory arm64_linking base mir std
-arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -321,7 +322,7 @@ def prove(proof, only=None):
 
 
 ENCODING = "over/" + B + "x86/assembler/specs/Encoding.antt"
-# What to change, and the module of decoding/lemmas or theory/lemmas that has to refuse it.
+# What to change, and the module in the lemmas of decoding, processor or theory that has to refuse it.
 WRONG_WORDS = [
     ("SUB for SUBS", "alu_words Sub r = [ three_registers 0xEB000000", "alu_words Sub r = [ three_registers 0xCB000000", "Arithmetic"),
     ("NOP for CFINV after ADDS", "0xAB000000 r r 17, 0xD500401F ]", "0xAB000000 r r 17, 0xD503201F ]", "Arithmetic"),
@@ -368,7 +369,7 @@ def changed(tree, file, pairs):
     return at
 
 
-def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|theory)/lemmas/(\w+)\.antt", said))
+def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory)/lemmas/(\w+)\.antt", said))
 
 
 def wrong_words(tree, proof):
@@ -379,7 +380,7 @@ def wrong_words(tree, proof):
     for name, old, new, module in [("only a comment", "-- ## Instructions\n", "-- ## The instructions\n", None), *WRONG_WORDS]:
         edits = [(ENCODING, old, new)] + ([ALONG[name]] if name in ALONG else [])
         ats = [(changed(tree, file, [(a, b)]), file) for file, a, b in edits]
-        for crate in ("assembler", "arm64_decoding", "arm64_theory"):
+        for crate in ("assembler", "arm64_decoding", "arm64_processor", "arm64_theory"):
             code, said = wrong.contracts(crate)
             if code: break
         for at, file in ats: os.remove(at); os.symlink(f"{HERE}/{file}", at)

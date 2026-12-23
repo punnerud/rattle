@@ -17,7 +17,8 @@ Anthropic's originals, and keep their header.
 | --- | --- |
 | `model/` | What A64 instructions do. `tests/compare.py` compares it with this Mac |
 | `decoding/` | What the assembler's words decode to |
-| `theory/` | The model as a processor, and `arm64_follows` |
+| `processor/` | The model as a processor of the original's, and how it takes a step |
+| `theory/` | `arm64_follows`: that processor follows the small machine |
 | `linking/` | `arm64_implements` |
 | `loading/` | `linked_implements`, and `can_be_started` |
 | `darwin/` | macOS in place of Linux, and `a_whole_program`: see [its README](darwin/README.md) |
