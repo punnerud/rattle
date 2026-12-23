@@ -67,6 +67,16 @@ THEOREMS = {
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
+    "layout": ["its functions meet their contracts"],
+    "object": ["its functions meet their contracts"],
+    "link": ["its functions meet their contracts"],
+    "table_listings": ["its functions meet their contracts"],
+    "table_linking": ["its functions meet their contracts"],
+    "recipes": ["the recipes' functions write the specified code"],
+    "tables": ["the tables' functions write the specified routines"],
+    "x64_refinement": ["its functions meet their contracts"],
+    "x64_backend": ["the baseline generator's functions write the specified code"],
+    "o3_interface": ["its functions meet their contracts"],
     "arm64_linking": ["arm64_implements"],
     "arm64_loading": ["linked_implements", "can_be_started"],
     "arm64_witness": ["a_host", "add_checked_implements"],
@@ -347,6 +357,9 @@ WRITER = "over/" + B + "x86/assembler/src/assembler.rt"
 ODD_CODE = ("    Code::new(vec![0; 8], vec![address])", "    let _ = address;\n    Code::new(vec![0], Vec::new())")
 FIELDS = "../object/specs/Stubs.antt"
 WORD_WITH_STUB = ("suits_stub NearWord = false", "suits_stub NearWord = true")
+# A word that another thread may be storing, read with LDR.
+LINES = "../abi/tables/src/line.rt"
+PLAIN_LOAD = ("asm.emit(Instruction::load_shared(to, from))", "asm.emit(Instruction::Mov(to, assembler::Source::Mem(from)))")
 EXECUTE = "model/src/Execute.antt"
 WRONG_MODEL = [
     ("CFINV does nothing", "set_registers cfinv _ s = record s { c = not s.c }", "set_registers cfinv _ s = record s { c = s.c }", "Arithmetic"),
@@ -432,6 +445,24 @@ def word_with_stub(tree, proof):
     shutil.rmtree(keep)
 
 
+def plain_load(tree, proof):
+    """What the tables' functions write is compared with their listings, and those ask for LDAR."""
+    keep = OUT + "/wrong"
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    wrong = Proof(tree, keep)
+    at = changed(tree, LINES, [PLAIN_LOAD])
+    code, said = wrong.contracts("tables")
+    if code: raise Surprise(f"the plain load was refused too early:\n{said[:3000]}")
+    try: wrong.theorem("tables")
+    except Surprise as e: said = str(e)
+    else: raise Surprise("accepted, but wrong: a plain load of a shared word")
+    os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{LINES}"), at)
+    if "line-add-returns" not in said: raise Surprise(f"a plain load of a shared word: refused, but not in `add`:\n{said[:3000]}")
+    print("refused in `add`: a plain load of a shared word", flush=True)
+    shutil.rmtree(keep)
+
+
 def compare(model, seed, count, *more):
     r = subprocess.run([sys.executable, "-B", model + "/tests/compare.py", ANTT, str(count), *more], capture_output=True, text=True,
                        env={**os.environ, "SEED": str(seed)})
@@ -498,10 +529,11 @@ def main():
     words = wrong_words(tree, proof)
     odd_code(tree, proof)
     word_with_stub(tree, proof)
+    plain_load(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
-    print(f"All {len(THEOREMS)} theorems are accepted, over {crates} crates, with no axiom and nothing marked unproved. "
-          f"{words} wrong encodings, code of one byte, a stub for a NearWord and {model} wrong models are refused, "
+    print(f"All {len(THEOREMS)} crates have their theorems accepted, over {crates} crates, with no axiom and nothing marked unproved. "
+          f"{words} wrong encodings, code of one byte, a stub for a NearWord, a plain load of a shared word and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.")
 
 

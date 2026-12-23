@@ -7,13 +7,15 @@ The original proves its baseline generator over a [small machine](../x86/assembl
 processor that [follows](../x86/assembler/specs/Follows.antt) it. Here each instruction of that machine is a few
 words of A64, and AnTT checks that an ARM64 processor follows them.
 
-**The theorems are about what the baseline generator's specification asks for: such code does on ARM64 what its MIR
-says. They don't cover what the compiler writes yet**, for two reasons:
+**The baseline generator is proved for ARM64 down to the words that the proved encoder writes**: its functions write
+the code that its specification asks for, and such code does on ARM64 what its MIR says. The
+functions of `runtime` and of the tables also write what their specifications ask for.
 
-- That the generator's own functions write such code is proved for x86, but not for ARM64. The same goes for the
-  functions of `object`, `link` and the tables: here only their specifications and lemmas are checked. The functions of
-  `runtime` are proved for ARM64 too.
-- The last step, to ARM64 words, is roscopeco's encoder and not ours.
+**This doesn't cover what the compiler writes yet**, for two reasons:
+
+- The last step, to ARM64 words, is roscopeco's encoder and not the one that the compiler uses. With its own encoder,
+  the compiler's generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those.
+- `codegen`, which puts whole programs together from the generator's code, isn't proved for ARM64.
 
 Both have to be settled before the compiler can offer a proved ARM64 baseline. [What isn't shown](#what-isnt-shown) has
 the rest.
@@ -45,7 +47,7 @@ Our changes:
   `size_scale`, which bounds on the size of code are multiplied by. It is 1 for x86, and 4 here, as an instruction takes
   at most 15 bytes there and 60 here. So a program can have 2^21 static tables here, and 2^23 on x86.
 
-  The generator's specification is our compiler's own. The encoder isn't (see [below](#what-isnt-shown)).
+  The generator is our compiler's own. The encoder isn't (see [below](#what-isnt-shown)).
 - `#![targets]` in `theory` and in `over/`'s `lib.rt` files names both targets, as in the rest of our compiler.
 - Some names in `witness/lemmas` are `pub` now, for `darwin/`.
 - `darwin/` is ours. For its start code `model/` has one more instruction, `add_stack`: `ADD` of a constant where a
@@ -60,6 +62,7 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 
 - the crates below pass `contracts` and `theorem`, with no axiom and no module marked unproved,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
+- a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
 - the model agrees with this Mac on 6,000 random instructions, 1,500 of them for the optimizer's code,
 - this Mac disagrees with each of 6 wrong models.
@@ -189,17 +192,16 @@ compiler's:
   - for each plain load of a fixed word, that the store that filled it is ordered before the store that shared the
     table, and that the load comes after an acquire, or a load and a `dmb ish`, that read the latter. `fresh` in
     M7-arm-ob then says that the load can't give an older word.
-- **What our compiler writes.** The specification is our own generator's, but it ends at a list of
-  instructions of the small machine. From there on the proofs are about the encoder in `over/`, which is
+- **What our compiler writes.** The generator is our own, but it ends at a list of instructions of the small
+  machine. From there on the proofs are about the encoder in `over/`, which is
   roscopeco's (23 files). Our compiler uses `assembler/` and `encode/`, which no proof here covers.
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
   no start routine, which `CanStart` asks for.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux: 14 modules of `codegen/common/linking` are left out
   (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
-- **That the functions of the generator, `object`, `link` and the tables do what they promise on ARM64.** They
-  pass `contracts`, which checks their specifications and lemmas, but not `theorem`, which checks their code. At least
-  one promise can't be proved as it stands: `emit_pair` in the generator says at most 30 bytes, which is x86's number.
+- **That `codegen` puts programs together rightly on ARM64.** It isn't in `prove.py`. Its theorem for x86 is about a
+  process of x86's Linux.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
   those for Linux. Its macOS code passes too, but promises little about what it does. Mac programs
   ship with that one, `runtime/src/macos_arm64` and `runtime/darwin`. So today's macOS runtime doesn't use
