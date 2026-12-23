@@ -100,7 +100,7 @@ THEOREMS = {
     "arm64_witness": ["its lemmas and proofs"],
     "arm64_theorems": ["arm64_implements", "linked_implements"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "quiet_program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "panics_is_outside", "a_host", "add_checked_implements"],
+    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "quiet_program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "panics_is_outside", "a_host", "add_checked_implements"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -488,7 +488,7 @@ def changed(tree, file, pairs):
     return at
 
 
-def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems)/lemmas/(\w+)\.antt", said))
+def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems|darwin)/lemmas/(\w+)\.antt", said))
 
 
 def wrong_words(tree, proof):
@@ -538,14 +538,32 @@ WRONG_THEOREMS = [
 ]
 
 
+# The routines that call libSystem. Where a routine's words change, so does what is said of them, if the change is about more than the words.
+WRONG_ROUTINES = [
+    ("only a comment", "Sleeping", [("-- ## The words.", "-- ## Words.")], None),
+    ("a routine that loses the limit of the stack", "Library", [("move 26 14, move 27 15 ]", "move 26 14, move 27 14 ]")], "Library"),
+    ("a `wake` that wakes one where all are asked for", "Sleeping", [("0xB4000068, 0xD2802020, 0xF2A02000,", "0xB4000068, 0xD2800020, 0xF2A02000,")], "Sleeping"),
+    ("a `wait` that sleeps for ever if its timeout is over", "Sleeping", [("move 3 1, 0xB4000103,", "move 3 1, 0xD503201F,")], "Sleeping"),
+    ("an `unmap_pages` that takes the rest of its last page", "Unmapping",
+     [("inner_end address size = (address + size + 4095)", "inner_end address size = (address + size + 16383)")], "Unmapping"),
+    ("an `unmap_pages` that takes the start of its first page", "Unmapping",
+     [("inner_start address = (address + 16383) / 16384", "inner_start address = address / 16384")], "Unmapping"),
+]
+
+
 def wrong_theorems(tree, proof):
+    return (wrong_in(tree, proof, "arm64_theorems", [(name, LINKING, edits, module) for name, edits, module in WRONG_THEOREMS])
+            + wrong_in(tree, proof, "arm64_darwin", [(name, f"darwin/lemmas/{file}.antt", edits, module) for name, file, edits, module in WRONG_ROUTINES]))
+
+
+def wrong_in(tree, proof, crate, variants):
     keep = OUT + "/wrong"
-    for name, edits, module in WRONG_THEOREMS:
+    for name, file, edits, module in variants:
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        at = changed(tree, LINKING, edits)
-        code, said = Proof(tree, keep).contracts("arm64_theorems")
-        os.remove(at); os.symlink(f"{HERE}/{LINKING}", at)
+        at = changed(tree, file, edits)
+        code, said = Proof(tree, keep).contracts(crate)
+        os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if module is None:
             if code: raise Surprise(f"the control was refused: {name}:\n{said[:3000]}")
             print(f"accepted: control, {name}", flush=True)
@@ -553,7 +571,7 @@ def wrong_theorems(tree, proof):
         elif module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
         else: print(f"refused in {module}: {name}", flush=True)
     shutil.rmtree(keep)
-    return sum(1 for *_, module in WRONG_THEOREMS if module)
+    return sum(1 for *_, module in variants if module)
 
 
 def odd_code(tree, proof):
