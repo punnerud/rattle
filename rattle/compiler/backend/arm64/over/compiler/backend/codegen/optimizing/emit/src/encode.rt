@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Assembles lines for ARM64, and says where each ends.
+//!
+//! Every word comes from `arm64_performs`, whose theorem says that the words do what the instruction does. A line
+//! without words, or one that loses a flag that is read later, refuses the whole function. Its code then comes from the
+//! baseline.
+
+use crate::Declined;
+use crate::line::{Line, Referent};
+use arm64_performs::{Naming, put_entry, try_branch, try_encode, try_jump, try_naming, try_near};
+use image::Image;
+use x64::Inst;
+use x64_asm::{Code, ITEMS, Item, LABELS};
+use x64_assemble::places::Places;
+
+mod flags;
+mod reading;
+
+/// No line is longer: `arm64_performs` writes 16 words at most.
+const LONGEST_LINE: usize = 64;
+
+/// A branch of one word reaches this far.
+const SHORT_REACH: usize = 0x100000;
+
+/// The code takes the pool's address to be this far before its first constant.
+const POOL_HEADER: usize = 16;
+
+/// `measure` doesn't know yet which flags are read anywhere.
+const ALL_FIT: u8 = 0;
+
+#[derive(Drop)]
+pub struct Encoded {
+    pub bytes: Vec<u8>,
+    /// Where each line ends.
+    pub ends: Vec<u32>,
+}
+
+/// Where everything is, as `measure` found it. `write` checks that it is so.
+#[derive(Drop)]
+struct Plan {
+    /// Whether branches take two words, to reach further.
+    is_long: bool,
+    labels: Vec<usize>,
+    /// The flags that may be read from each word on, as bits.
+    read: Vec<u8>,
+    /// Those that are read from any word on.
+    read_anywhere: u8,
+    end: usize,
+    /// What the code takes for the pool's address.
+    pool: usize,
+}
+
+pub fn encode(
+    lines: &[Line],
+    laid_out: &Code,
+    _code: &mut Code,
+    _places: &mut Places,
+    _image: &mut Image,
+) -> Result<Encoded, Declined> {
+    let labels = laid_out.nlabels;
+    if lines.len() > ITEMS || labels > LABELS || !names_exist(lines, labels) {
+        return Err(Declined::Assemble);
+    }
+
+    let before = reading::before(lines, labels);
+    let mut bytes: Vec<u8> = vec![0; (lines.len() + 1) * LONGEST_LINE];
+    let Some(plan) = plan(lines, labels, &before, &mut bytes) else {
+        return Err(Declined::Assemble);
+    };
+    let Some(ends) = write(lines, &plan, &before, &mut bytes) else {
+        return Err(Declined::Assemble);
+    };
+    Ok(Encoded { bytes: bytes[..plan.end].to_vec(), ends })
+}
+
+fn plan(lines: &[Line], labels: usize, before: &[u8], bytes: &mut [u8]) -> Option<Plan> {
+    let long = measure(true, lines, labels, before, bytes)?;
+    if long.end >= SHORT_REACH {
+        return Some(long);
+    }
+    measure(false, lines, labels, before, bytes)
+}
+
+fn measure(
+    is_long: bool,
+    lines: &[Line],
+    count: usize,
+    before: &[u8],
+    bytes: &mut [u8],
+) -> Option<Plan> {
+    let mut labels: Vec<usize> = vec![0; count];
+    let mut read: Vec<u8> = vec![0; bytes.len() / 4 + 1];
+    let mut read_anywhere = 0;
+    let mut at = 0;
+    for position in 0..lines.len() {
+        let here = before[position];
+        read[at / 4] = here;
+        read_anywhere |= here;
+        at = match lines[position] {
+            Line::Item(Item::Here { label }) => {
+                labels[label.id as usize] = at;
+                at
+            }
+            Line::Item(Item::Inst { inst }) => {
+                instruction(&inst, here, before[position + 1], ALL_FIT, bytes, at)?
+            }
+            Line::Item(Item::Jcc { .. }) if is_long => at + 8,
+            Line::Item(_) | Line::AddressOf(_, Referent::Pool) => at + 4,
+            waiting => try_naming(naming(waiting)?, bytes, at)?,
+        };
+    }
+    read[at / 4] = before[lines.len()];
+    read_anywhere |= before[lines.len()];
+    let pool = ((at + 15) / 16 * 16).max(POOL_HEADER) - POOL_HEADER;
+    Some(Plan { is_long, labels, read, read_anywhere, end: at, pool })
+}
+
+/// Writes the lines where the plan has them, and returns where each ends.
+fn write(lines: &[Line], plan: &Plan, before: &[u8], bytes: &mut [u8]) -> Option<Vec<u32>> {
+    let mut ends = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    for position in 0..lines.len() {
+        at = write_line(lines[position], before[position + 1], plan, bytes, at)?;
+        ends.push(at as u32);
+    }
+    if at != plan.end || !are_before(&plan.labels, at) {
+        return None;
+    }
+    Some(ends)
+}
+
+fn write_line(line: Line, next: u8, plan: &Plan, bytes: &mut [u8], at: usize) -> Option<usize> {
+    let here = plan.read[at / 4];
+    let end = match line {
+        Line::Item(Item::Here { label }) => {
+            if plan.labels[label.id as usize] != at {
+                return None;
+            }
+            at
+        }
+        Line::Item(Item::Inst { inst }) => {
+            instruction(&inst, here, next, plan.read_anywhere, bytes, at)?
+        }
+        Line::Item(Item::Jmp { to }) => {
+            let to = plan.labels[to.id as usize];
+            if !fits(plan.read[to / 4], here) {
+                return None;
+            }
+            try_jump(bytes, at, to)?
+        }
+        Line::Item(Item::Jcc { cond, to }) => {
+            let to = plan.labels[to.id as usize];
+            if !fits(flags::tested(cond) | plan.read[to / 4] | next, here) {
+                return None;
+            }
+            try_branch(plan.is_long, cond, bytes, at, to)?
+        }
+        Line::Item(Item::AddrOf { dst, label }) => {
+            if !fits(next, here) {
+                return None;
+            }
+            try_near(dst, bytes, at, plan.labels[label.id as usize])?
+        }
+        Line::AddressOf(dst, Referent::Pool) => {
+            if !fits(next, here) {
+                return None;
+            }
+            try_near(dst, bytes, at, plan.pool)?
+        }
+        Line::Item(Item::Entry { table, to }) => {
+            put_entry(bytes, at, plan.labels[table.id as usize], plan.labels[to.id as usize])
+        }
+        Line::AddressOf(_, _) if !fits(next, here) => return None,
+        Line::BranchTo(cond, _) if !fits(flags::tested(cond), here) => return None,
+        waiting => try_naming(naming(waiting)?, bytes, at)?,
+    };
+    // The next line's address has the flags that this one was checked with.
+    if plan.read[end / 4] != next {
+        return None;
+    }
+    Some(end)
+}
+
+/// `None` also if the words lose a flag that is read from the next line on.
+fn instruction(
+    inst: &Inst,
+    here: u8,
+    next: u8,
+    anywhere: u8,
+    bytes: &mut [u8],
+    at: usize,
+) -> Option<usize> {
+    // The next line isn't what runs next.
+    if matches!(inst, Inst::Ret | Inst::CallTo { .. }) {
+        return try_encode(false, inst, bytes, at);
+    }
+    if !fits(flags::read_by(inst), here) {
+        return None;
+    }
+    if matches!(inst, Inst::JmpTo { .. }) && !fits(anywhere, here) {
+        return None;
+    }
+    if passes(false, inst, here, next) {
+        return try_encode(false, inst, bytes, at);
+    }
+    if !passes(true, inst, here, next) {
+        return None;
+    }
+    try_encode(true, inst, bytes, at)
+}
+
+fn passes(sets: bool, inst: &Inst, here: u8, next: u8) -> bool {
+    let after = flags::after(sets, inst);
+    fits(next, after.set | after.kept & here)
+}
+
+/// Whether each of these flags is right.
+fn fits(read: u8, right: u8) -> bool {
+    read & !right == 0
+}
+
+/// `None` for a line that names no symbol.
+fn naming(line: Line) -> Option<Naming> {
+    match line {
+        Line::CallTo(Referent::Symbol(_)) => Some(Naming::Call),
+        Line::JumpTo(Referent::Symbol(_)) => Some(Naming::Jump),
+        Line::BranchTo(cond, Referent::Symbol(_)) => Some(Naming::Branch { cond }),
+        Line::AddressOf(dst, Referent::Symbol(_)) => Some(Naming::Address { dst }),
+        _ => None,
+    }
+}
+
+fn are_before(labels: &[usize], end: usize) -> bool {
+    for index in 0..labels.len() {
+        if labels[index] > end {
+            return false;
+        }
+    }
+    true
+}
+
+fn names_exist(lines: &[Line], labels: usize) -> bool {
+    for position in 0..lines.len() {
+        let exists = match lines[position] {
+            Line::Item(item) => name_exists(&item, labels),
+            _ => true,
+        };
+        if !exists {
+            return false;
+        }
+    }
+    true
+}
+
+fn name_exists(item: &Item, labels: usize) -> bool {
+    match item {
+        Item::Inst { .. } => true,
+        Item::Here { label } => (label.id as usize) < labels,
+        Item::AddrOf { label, .. } => (label.id as usize) < labels,
+        Item::Jmp { to } => (to.id as usize) < labels,
+        Item::Jcc { to, .. } => (to.id as usize) < labels,
+        Item::Entry { table, to } => (table.id as usize) < labels && (to.id as usize) < labels,
+        // Rewriting leaves none of these.
+        Item::Address { .. } | Item::Call { .. } | Item::CallVia { .. } | Item::Tail { .. } => {
+            false
+        }
+    }
+}

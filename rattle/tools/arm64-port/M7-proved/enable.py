@@ -2,10 +2,25 @@
 """enable.py WORK: gives WORK/tree, build-native's fresh archive, the proved A64 encoder.
 
 The compiler that is then built writes the code of the baseline generator that `compiler/backend/arm64/prove.py`
-proves, from the same files: `arm64/over/` goes over the compiler's own, as in `prove.py`, and the `assembler` crate is
+proves, from the same files, and `object -O3` takes the functions whose instructions `arm64/performs` has words for: `arm64/over/` goes over the compiler's own, as in `prove.py`, and the `assembler` crate is
 x86/assembler with those files. bootstrap/steps.sh takes it for RATTLE_TARGET=aarch64-macos-proved."""
 import os, shutil, sys
 from pathlib import Path
+
+
+PERFORMS = """load("//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "arm64_performs",
+    proves_on_build = False,
+    const_eval = True,
+    deps = [
+        "//compiler/backend/x86/inst:x64",
+        "//compiler/backend/x86/machine",
+        "//library/std",
+    ],
+)
+"""
 
 
 def enable(rattle):
@@ -18,6 +33,9 @@ def enable(rattle):
         to = rattle / name
         os.makedirs(to.parent, exist_ok=True)
         shutil.copyfile(at, to)
+    # The words of O3's instructions. Bazel doesn't build this crate yet, so its own BUILD.bazel names no library.
+    performs = rattle / "compiler/backend/arm64/performs/BUILD.bazel"
+    performs.write_text(PERFORMS)
     # Its linker signs with our own SHA-256, so that nothing is taken for granted about Apple's.
     digest = rattle / "compiler/backend/macho/image/src/sign/digest.rs"
     text = digest.read_text()

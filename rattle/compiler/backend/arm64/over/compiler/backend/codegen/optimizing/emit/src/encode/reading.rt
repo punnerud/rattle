@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Finds the flags that code may read from each line on.
+//!
+//! Nothing rests on it: `encode` checks each line, and refuses the function if one of them doesn't fit.
+
+use super::flags::{after, read_by, tested};
+use crate::line::Line;
+use x64::Inst;
+use x64_asm::Item;
+
+/// Loops in loops need one more round each. If these don't do, the check refuses.
+const ROUNDS: usize = 64;
+
+/// Before each line, and after the last. Each label is below `labels`.
+pub fn before(lines: &[Line], labels: usize) -> Vec<u8> {
+    let all = read_anywhere(lines);
+    let mut at_label: Vec<u8> = vec![0; labels];
+    let mut before: Vec<u8> = vec![0; lines.len() + 1];
+    for _ in 0..ROUNDS {
+        let mut changed = false;
+        for back in 0..lines.len() {
+            let position = lines.len() - 1 - back;
+            let now = before_line(lines[position], before[position + 1], all, &at_label);
+            if let Line::Item(Item::Here { label }) = lines[position] {
+                if at_label[label.id as usize] != now {
+                    at_label[label.id as usize] = now;
+                    changed = true;
+                }
+            }
+            before[position] = now;
+        }
+        if !changed {
+            break;
+        }
+    }
+    before
+}
+
+fn before_line(line: Line, next: u8, all: u8, at_label: &[u8]) -> u8 {
+    match line {
+        Line::Item(Item::Jmp { to }) => at_label[to.id as usize],
+        Line::Item(Item::Jcc { cond, to }) => tested(cond) | at_label[to.id as usize] | next,
+        Line::Item(Item::Inst { inst }) => match inst {
+            // Another function reads no flag of this one.
+            Inst::Ret | Inst::CallTo { .. } => 0,
+            // It may go to any row of a table.
+            Inst::JmpTo { .. } => all | next,
+            _ => read_by(&inst) | next & !after(true, &inst).set,
+        },
+        Line::Item(_) | Line::AddressOf(_, _) => next,
+        Line::CallTo(_) | Line::JumpTo(_) => 0,
+        Line::BranchTo(cond, _) => tested(cond),
+    }
+}
+
+fn read_anywhere(lines: &[Line]) -> u8 {
+    let mut all = 0;
+    for position in 0..lines.len() {
+        all |= match lines[position] {
+            Line::Item(Item::Jcc { cond, .. }) | Line::BranchTo(cond, _) => tested(cond),
+            Line::Item(Item::Inst { inst }) => read_by(&inst),
+            _ => 0,
+        };
+    }
+    all
+}

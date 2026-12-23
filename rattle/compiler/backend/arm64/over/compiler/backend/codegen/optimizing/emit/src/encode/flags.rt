@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The flags that an instruction reads, and those that its words leave right.
+//!
+//! x86-64 sets some flags that no words here do, and where nothing reads a flag, shorter words leave it wrong.
+
+use x64::{AluOp, Cond, Inst, Op, ShiftOp, SyncOp, ThreeOp, UnaryOp};
+
+/// Flags as bits.
+pub const CF: u8 = 1;
+pub const PF: u8 = 2;
+pub const ZF: u8 = 4;
+pub const SF: u8 = 8;
+pub const OF: u8 = 16;
+pub const ALL: u8 = 31;
+
+/// All that arithmetic leaves right. A64 has no parity.
+const INTEGERS: u8 = ALL - PF;
+
+#[derive(Clone, Copy)]
+pub struct After {
+    /// The words set these as x86-64 does.
+    pub set: u8,
+    /// These are as they were, on both. The rest are lost.
+    pub kept: u8,
+}
+
+const LOST: After = After { set: 0, kept: 0 };
+const KEPT: After = After { set: 0, kept: ALL };
+
+/// `sets`: whether code may read the flags later.
+pub fn after(sets: bool, inst: &Inst) -> After {
+    match inst {
+        Inst::Op { op, .. } => after_operation(sets, op),
+        Inst::Sync { op: SyncOp::Add, .. } => LOST,
+        Inst::Sync { op: SyncOp::CompareSwap, .. } => After { set: INTEGERS, kept: 0 },
+        _ => KEPT,
+    }
+}
+
+fn after_operation(sets: bool, op: &Op) -> After {
+    match op {
+        Op::Alu { op, .. } | Op::AluTo { op, .. } | Op::AluImm { op, .. } => {
+            set_if(sets || matches!(op, AluOp::Cmp), INTEGERS)
+        }
+        Op::Test { .. }
+        | Op::TestImm { .. }
+        | Op::Imul { .. }
+        | Op::ImulImm { .. }
+        | Op::Wide { .. } => set_if(true, INTEGERS),
+        Op::Unary { op, .. } => match op {
+            UnaryOp::Neg => set_if(sets, INTEGERS),
+            UnaryOp::Not | UnaryOp::Swap => KEPT,
+            // x86-64 keeps CF here, and no words of ours do.
+            UnaryOp::Inc | UnaryOp::Dec => set_if(sets, INTEGERS - CF),
+        },
+        Op::Shift { op: ShiftOp::Rol, .. } => After {
+            set: if sets { CF + OF } else { 0 },
+            kept: ALL - CF - OF,
+        },
+        Op::Shift { .. } => set_if(sets, INTEGERS),
+        Op::Bits { .. } => LOST,
+        Op::Three { op: ThreeOp::Andn, .. } => LOST,
+        Op::Bit { .. } => set_if(true, CF),
+        _ => KEPT,
+    }
+}
+
+fn set_if(sets: bool, set: u8) -> After {
+    After { set: if sets { set } else { 0 }, kept: 0 }
+}
+
+pub fn read_by(inst: &Inst) -> u8 {
+    match inst {
+        Inst::Op { op: Op::Set { cond, .. }, .. } | Inst::Op { op: Op::Cmov { cond, .. }, .. } => {
+            tested(*cond)
+        }
+        Inst::Op { op: Op::Alu { op, .. }, .. }
+        | Inst::Op { op: Op::AluTo { op, .. }, .. }
+        | Inst::Op { op: Op::AluImm { op, .. }, .. } => match op {
+            AluOp::Adc | AluOp::Sbb => CF,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+pub fn tested(cond: Cond) -> u8 {
+    match cond {
+        Cond::O | Cond::No => OF,
+        Cond::B | Cond::Ae => CF,
+        Cond::E | Cond::Ne => ZF,
+        Cond::Be | Cond::A => CF + ZF,
+        Cond::S | Cond::Ns => SF,
+        Cond::P | Cond::Np => PF,
+        Cond::L | Cond::Ge => SF + OF,
+        Cond::Le | Cond::G => ZF + SF + OF,
+    }
+}
