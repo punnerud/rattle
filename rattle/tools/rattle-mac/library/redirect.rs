@@ -2,7 +2,7 @@
 //! Points the panic routine of the Rattle object at C, and for `library.sh --catch-panics` a few imports too.
 //!
 //! The panic routine is one `udf`. It becomes a branch to panic.c's `_rattle_library_panic`, or to catch.c's
-//! `_rattle_catch_panic`. For catch.c five imports also get the names of their hooks. No other code changes. An
+//! `_rattle_catch_panic`. For catch.c a few imports also get the names of their hooks. No other code changes. An
 //! object of another shape is refused.
 
 const HOOKS: [(&str, &str); 5] = [
@@ -11,6 +11,13 @@ const HOOKS: [(&str, &str); 5] = [
     ("_pthread_key_create", "_rattle_catch_key_create"),
     ("_rattle_darwin_report", "_rattle_catch_report"),
     ("_rattle_darwin_wait", "_rattle_catch_wait"),
+];
+/// The same for code of the proved encoder, whose entries are in foreign.c.
+const HOOKS_BESIDE_C: [(&str, &str); 4] = [
+    ("_write", "_rattle_catch_write"),
+    ("_rattle_foreign_borrow", "_rattle_catch_borrow"),
+    ("_rattle_darwin_report", "_rattle_catch_report"),
+    ("___ulock_wait2", "_rattle_catch_ulock_wait2"),
 ];
 /// The program has these only if its crates need them.
 const OPTIONAL: [&str; 1] = ["_write"];
@@ -36,7 +43,12 @@ fn put(data: &mut [u8], at: usize, value: usize) -> Result<(), String> {
 }
 
 pub fn redirect(object: &[u8], catches: bool) -> Result<Vec<u8>, String> {
-    let hooks: &[(&str, &str)] = if catches { &HOOKS } else { &[] };
+    let borrow = b"\0_rattle_foreign_borrow\0";
+    let hooks: &[(&str, &str)] = match catches {
+        true if object.windows(borrow.len()).any(|at| at == borrow) => &HOOKS_BESIDE_C,
+        true => &HOOKS,
+        false => &[],
+    };
     let target: &[u8] = if catches { b"_rattle_catch_panic\0" } else { b"_rattle_library_panic\0" };
     let mut data = object.to_vec();
     if get(&data, 0)? != 0xFEED_FACF || get(&data, 12)? != 1 {

@@ -79,6 +79,47 @@ pub fn library_runtime(standalone: &[Object], config: RuntimeConfig, reserve: i3
     convert(standalone, start_library(config), None, reserve)
 }
 
+/// The same for the proved A64 encoder, whose code has a stack beside C's (`adapters::PUSHES`). There foreign.c
+/// keeps the threads' records, so only [`entry`] and what C does otherwise change. `reserve` is for the code alone, and C has `foreign_stack` bytes or more.
+pub fn runtime_beside_c(
+    standalone: &[Object],
+    main: Declaration,
+    reserve: u32,
+    foreign_stack: u64,
+) -> Vec<Object> {
+    let routines = runtime::macos_arm64::foreign_routines(reserve, foreign_stack, main.symbol());
+    let mut own = vec![
+        define(entry(), routines.run_main.clone()),
+        define(adapters::enter(), routines.enter.clone()),
+        define(adapters::call_c(), routines.call_c.clone()),
+    ];
+    let mut objects = Vec::new();
+    for object in standalone {
+        let mut kept = Vec::new();
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                let symbol = definition.symbol();
+                let declaration = definition.declaration().clone();
+                if symbol == Symbol::Runtime(Runtime::Spawn) {
+                    own.push(define(declaration, routines.spawn.clone()));
+                } else if symbol == system_call("exit_group") {
+                    own.push(define(declaration, routines.exit.clone()));
+                } else {
+                    kept.push(definition.clone());
+                }
+            }
+        }
+        objects.push(Object::new(kept, object.imports().to_vec()));
+    }
+
+    let mut imports = vec![enter::drop_locals(), main];
+    for name in runtime::macos_arm64::FOREIGN_NAMES {
+        imports.push(Declaration::foreign(name));
+    }
+    objects.push(Object::new(own, imports));
+    objects
+}
+
 fn convert(
     standalone: &[Object],
     entry_code: Code,
@@ -241,7 +282,7 @@ fn spawn(reserve: i32) -> Code {
 /// libc calls this with the region. It goes back to libc's own stack to free that, unless an open
 /// call still needs it.
 fn run_child(asm: &mut Assembler, reserve: i32)
-    ensures settles { SettlesWithin asm.old asm.new 16384 }
+    ensures settles { SettlesWithin asm.old asm.new 65536 }
 {
     let kept = asm.new_label();
 
@@ -282,7 +323,7 @@ fn run_child(asm: &mut Assembler, reserve: i32)
 // The rest take the region's size in `r13`.
 
 fn enter_region(asm: &mut Assembler, reserve: i32)
-    ensures settles { SettlesWithin asm.old asm.new 2048 }
+    ensures settles { SettlesWithin asm.old asm.new 8192 }
 {
     asm.emit(Mov(Rsi, Reg(R13)));
     runtime::find_stack_end(asm, Rbx);
@@ -292,7 +333,7 @@ fn enter_region(asm: &mut Assembler, reserve: i32)
 /// Maps a region and its guard, and leaves the region in `rbx`.
 pub fn map_region(asm: &mut Assembler, failed: Label)
     requires { IsMade asm.old failed }
-    ensures settles { SettlesWithin asm.old asm.new 1024 }
+    ensures settles { SettlesWithin asm.old asm.new 4096 }
 {
     load_mapping_size(asm, Rsi);
     if Instruction::WRITES_A64 {
@@ -318,7 +359,7 @@ pub fn map_region(asm: &mut Assembler, failed: Label)
 /// Unless libc has just returned 0, this frees the region in `rbx` and jumps.
 fn unmap_if_failed(asm: &mut Assembler, failed: Label)
     requires { IsMade asm.old failed }
-    ensures settles { SettlesWithin asm.old asm.new 512 }
+    ensures settles { SettlesWithin asm.old asm.new 2048 }
 {
     let succeeded = asm.new_label();
     let to_succeeded = succeeded.label();
@@ -332,7 +373,7 @@ fn unmap_if_failed(asm: &mut Assembler, failed: Label)
 }
 
 pub fn unmap_region(asm: &mut Assembler)
-    ensures settles { SettlesWithin asm.old asm.new 256 }
+    ensures settles { SettlesWithin asm.old asm.new 1024 }
 {
     asm.emit(Mov(Rdi, Reg(Rbx)));
     asm.emit(Alu(Sub, Rdi, Imm(GUARD)));
@@ -341,7 +382,7 @@ pub fn unmap_region(asm: &mut Assembler)
 }
 
 fn load_mapping_size(asm: &mut Assembler, to: Register)
-    ensures settles { SettlesWithin asm.old asm.new 16 }
+    ensures settles { SettlesWithin asm.old asm.new 64 }
 {
     asm.emit(Lea(to, at(R13, GUARD)));
 }
@@ -349,7 +390,7 @@ fn load_mapping_size(asm: &mut Assembler, to: Register)
 /// On A64 this first pushes the record of x29 and x30 (`stp x29, x30, [sp, #-16]!; mov x29, sp`),
 /// since a `Call` leaves the return address in x30, which the next call overwrites.
 pub fn open_frame(asm: &mut Assembler)
-    ensures settles { SettlesWithin asm.old asm.new 128 }
+    ensures settles { SettlesWithin asm.old asm.new 512 }
 {
     if Instruction::WRITES_A64 {
         emit_pair(asm, Instruction::open_frame());
@@ -365,7 +406,7 @@ pub fn open_frame(asm: &mut Assembler)
 /// On A64, the saved `rbp` is the record's address again, which `Instruction::close_frame` pops
 /// (`mov sp, x29; ldp x29, x30, [sp], #16`).
 pub fn close_frame(asm: &mut Assembler)
-    ensures settles { SettlesWithin asm.old asm.new 128 }
+    ensures settles { SettlesWithin asm.old asm.new 512 }
 {
     for (register, offset) in SAVED {
         asm.emit(Mov(register, Mem(at(Rsp, offset))));
@@ -379,14 +420,14 @@ pub fn close_frame(asm: &mut Assembler)
 }
 
 fn emit_pair(asm: &mut Assembler, pair: [Instruction; 2])
-    ensures settles { SettlesWithin asm.old asm.new 32 }
+    ensures settles { SettlesWithin asm.old asm.new 128 }
 {
     asm.emit(pair[0]);
     asm.emit(pair[1]);
 }
 
 fn return_from_frame(asm: &mut Assembler, value: i32)
-    ensures settles { SettlesWithin asm.old asm.new 256 }
+    ensures settles { SettlesWithin asm.old asm.new 1024 }
 {
     close_frame(asm);
     asm.emit(Mov(Rax, Imm(value)));
@@ -396,7 +437,7 @@ fn return_from_frame(asm: &mut Assembler, value: i32)
 /// The arguments go in `rdi`, `rsi`, `rdx` and `rcx`, which are C's first four on both targets. The
 /// result is in `rax`: on A64, C gives it in x0, which is `rdi`, so it is moved.
 pub fn call_libc(asm: &mut Assembler, name: &str)
-    ensures settles { SettlesWithin asm.old asm.new 128 }
+    ensures settles { SettlesWithin asm.old asm.new 512 }
 {
     asm.refer(Call, Symbol::Function(foreign_id(name)));
     if Instruction::WRITES_A64 {

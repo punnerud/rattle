@@ -7,18 +7,20 @@ use Arm64.Decode as Plain
 from Arm64.Richer use
     Alone, Bitwise, Cut, Field, FloatAlone, FloatPair, Lanewise, MoveWide, Place, Richer, Shift,
     Shuffle, Transfer, Turn, Whole, abs, add, add_long_pairs, add_pairs, after_moving, ahead,
-    alone, asr, before_moving, bfm, bitwise, bitwise_constant, branch_zero, call, call_register,
-    clz, cmeq, cmgt, cmhi, compare_constant, compare_floats_if, cut, extract, fadd, fcmeq, fcmge,
-    fcmgt, fcvtzs, fdiv, field, fill, float_alone, float_of_int, float_of_word, floats, fmul,
-    frintm, frintn, frintp, frintz, fsqrt, fsub, fused_floats, grow, high_product, indexed,
-    int_of_float, join_at, lanewise, load, load_acquire, load_signed, load_signed_32, long,
-    long_product, lsl, lsr, move_wide, moves, moves_vector, movk, movn, movz, mul, narrow_floats,
-    neg, page_address, prefetch, product, put_lane, quotient, rbit, repeat, repeat_word, return,
-    rev, reverse_words, ror, sbfm, scvtf, select, set_flags, shift_by, shift_left, shift_right,
-    shift_right_signed, shuffle, shuffle_table, smax, smin, sqadd, sqsub, sqxtn, sqxtun, sshl,
-    store, store_release, sub, sum, sum_carry, sum_constant, sum_halves, sum_of_half, take_half,
-    trn1, trn2, turn, uabd, ubfm, umax, umin, uqadd, uqsub, uqxtn, ushl, uzp1, uzp2, whole,
-    whole_not, widen_floats, xtn, zip1, zip2
+    alone, asr, barrier, before_moving, bfm, bitwise, bitwise_constant, branch_bit, branch_zero, call,
+    call_register, clz, cmeq, cmgt, cmhi, compare_constant, compare_floats_if, cut,
+    equal_floats, extract, fadd, fcmeq, fcmge, fcmgt, fcvtzs, fdiv, field, fill,
+    flags_of_floats, float_alone, float_of_int, float_of_word, floats, fmul, frintm, frintn,
+    frintp, frintz, fsqrt, fsub, fused_floats, grow, high_product, indexed, int_of_float,
+    join_at, lanewise, load, load_acquire, load_signed, load_signed_32, long, long_product, lsl,
+    lsr, move_wide, moves, moves_vector, movk, movn, movz, mul, narrow_floats, neg,
+    page_address, pair, pair_vector, prefetch, product, put_lane, quotient, rbit, repeat,
+    repeat_word, return, rev, reverse_words, ror, sbfm, scvtf, select, set_flags, shift_by,
+    shift_left, shift_right, shift_right_signed, shuffle, shuffle_table, smax, smin, sqadd,
+    sqsub, sqxtn, sqxtun, sshl, store, store_release, sub, sum, sum_carry, sum_constant,
+    sum_constant_at, sum_extended, sum_halves, sum_of_half, take_half, trn1, trn2, turn, uabd,
+    ubfm, umax, umin, uqadd, uqsub, uqxtn, ushl, uzp1, uzp2, whole, whole_not, widen_floats,
+    xtn, zip1, zip2
 from Arm64.State use
     Registers, base, reg, vector, with_base, with_pc, with_reg, with_vector
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
@@ -128,6 +130,22 @@ added wide subtracts sets d a b carry s =
     let other = cond subtracts (flipped count b) b in
     let done = with_reg d ((a + other + carry) % 2 ^ count) s in
     cond sets (flags_of count a other carry done) done
+
+-- The same on 64 bits with the stack pointer, which only a sum that sets no flags can write.
+abbrev pub added_at : (subtracts sets : Bool) (d n b : ℕ) → Registers → Registers
+added_at subtracts sets d n b s =
+    let a = base s n in
+    let other = cond subtracts (flipped 64 b) b in
+    let carry = cond subtracts 1 0 in
+    let result = (a + other + carry) % 2 ^ 64 in
+    cond sets (flags_of 64 a other carry (with_reg d result s)) (with_base d result s)
+
+-- `ExtendReg`: the low 8, 16, 32 or 64 bits, whose sign the upper four extensions spread.
+abbrev pub extended_operand : (extension amount a : ℕ) → ℕ
+extended_operand extension amount a =
+    let count = 8 * 2 ^ (extension % 4) in
+    let part = a % 2 ^ count in
+    cond (leb 4 extension) (extended count 64 part) part * 2 ^ amount % 2 ^ 64
 
 abbrev pub of_bool : Bool → ℕ
 of_bool b = cond b 1 0
@@ -348,6 +366,11 @@ mod _ (s : Registers) where
 
 -- ## Instructions
 
+-- The second register is written last. A load that names one register twice isn't settled.
+abbrev pub pair_loaded : (count t u address : ℕ) (put : (number word : ℕ) → Registers → Registers) → Bytes → Registers → Registers
+pair_loaded count t u address put bytes s =
+    put u (load_bytes count ((address + count) % 2 ^ 64) bytes) (put t (load_bytes count address bytes) s)
+
 -- The registers after it, but for the program counter.
 abbrev pub set_richer : Richer → Bytes → Registers → Registers
 set_richer (bitwise wide op flips kind amount d n m) _ s =
@@ -414,6 +437,7 @@ set_richer (call _) _ s = with_reg 30 ((s.pc + 4) % 2 ^ 64) s
 set_richer (call_register _) _ s = with_reg 30 ((s.pc + 4) % 2 ^ 64) s
 set_richer (return _) _ s = s
 set_richer (branch_zero _ _ _) _ s = s
+set_richer (branch_bit _ _ _ _) _ s = s
 set_richer prefetch _ s = s
 set_richer (moves store _ place _) _ s = moves_base place s
 set_richer (moves op log place t) bytes s =
@@ -526,11 +550,28 @@ set_richer (widen_floats d n) _ s =
     with_vector d (gathered 64 2 λ i. converted binary64 (lane_at 32 (vector s n) i)) s
 set_richer (narrow_floats d n) _ s =
     with_vector d (gathered 32 2 λ i. converted binary32 (lane_at 64 (vector s n) i)) s
+set_richer (sum_constant_at subtracts sets value d n) _ s = added_at subtracts sets d n value s
+set_richer (sum_extended subtracts sets extension amount d n m) _ s =
+    added_at subtracts sets d n (extended_operand extension amount (reg s m)) s
+set_richer (pair true place t u) bytes s = pair_loaded 8 t u (address_of place s) with_reg bytes (moves_base place s)
+set_richer (pair false place _ _) _ s = moves_base place s
+set_richer (pair_vector true place t u) bytes s =
+    pair_loaded 16 t u (address_of place s) with_vector bytes (moves_base place s)
+set_richer (pair_vector false place _ _) _ s = moves_base place s
+set_richer barrier _ s = s
+-- To what x86 has after a comparison: Z also where the operands are unordered, and C clear there.
+set_richer flags_of_floats _ s = record s { n = false; z = s.z || s.v; c = s.c && not s.v; v = false }
+set_richer (equal_floats f d n m) _ s =
+    let one = λ (number : ℕ). lane_at (width_of f) (vector s number) 0 in
+    with_vector d (paired_floats fcmeq f (one n) (one m)) s
 
 abbrev pub next_richer : Richer → Registers → ℕ
 next_richer (call imm26) s = (s.pc + extended 28 64 (4 * imm26)) % 2 ^ 64
 next_richer (call_register n) s = reg s n
 next_richer (return n) s = reg s n
+next_richer (branch_bit is_set place imm14 t) s =
+    let there = eqb (reg s t / 2 ^ place % 2) 1 in
+    cond (cond is_set there (not there)) ((s.pc + extended 16 64 (4 * imm14)) % 2 ^ 64) ((s.pc + 4) % 2 ^ 64)
 next_richer (branch_zero wide imm19 t) s =
     cond (eqb (low wide s t) 0) ((s.pc + extended 21 64 (4 * imm19)) % 2 ^ 64) ((s.pc + 4) % 2 ^ 64)
 next_richer _ s = (s.pc + 4) % 2 ^ 64
@@ -540,6 +581,11 @@ bytes_after (moves store log place t) s bytes = stored (2 ^ log) (address_of pla
 bytes_after (moves_vector false log place t) s bytes =
     stored (2 ^ log) (address_of place s) (vector s t) bytes
 bytes_after (store_release log t n) s bytes = stored (2 ^ log) (base s n) (reg s t) bytes
+bytes_after (pair false place t u) s bytes =
+    stored 8 ((address_of place s + 8) % 2 ^ 64) (reg s u) (stored 8 (address_of place s) (reg s t) bytes)
+bytes_after (pair_vector false place t u) s bytes =
+    stored 16 ((address_of place s + 16) % 2 ^ 64) (vector s u)
+      (stored 16 (address_of place s) (vector s t) bytes)
 bytes_after _ _ bytes = bytes
 
 -- The manual leaves open what a load or a store does that changes its own base.
@@ -550,4 +596,23 @@ keeps_base _ _ = true
 
 abbrev pub is_settled : Richer → Bool
 is_settled (moves _ _ place t) = keeps_base place t
+is_settled (pair is_load place t u) =
+    keeps_base place t && keeps_base place u && not (is_load && eqb t u)
+is_settled (pair_vector is_load _ t u) = not (is_load && eqb t u)
 is_settled _ = true
+
+abbrev pub base_of : Place → ℕ
+base_of (ahead n _) = n
+base_of (before_moving n _) = n
+base_of (after_moving n _) = n
+base_of (indexed n _ _) = n
+
+-- Its access has the stack pointer as its base. A prefetch isn't one.
+abbrev pub has_stack_base : Richer → Bool
+has_stack_base (moves _ _ place _) = eqb (base_of place) 31
+has_stack_base (moves_vector _ _ place _) = eqb (base_of place) 31
+has_stack_base (pair _ place _ _) = eqb (base_of place) 31
+has_stack_base (pair_vector _ place _ _) = eqb (base_of place) 31
+has_stack_base (load_acquire _ _ n) = eqb n 31
+has_stack_base (store_release _ _ n) = eqb n 31
+has_stack_base _ = false

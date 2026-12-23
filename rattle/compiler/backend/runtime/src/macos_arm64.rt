@@ -28,14 +28,14 @@
 ghost { from Rattle.runtime.specs.Routines use AreFew };
 ghost { from Rattle.runtime.specs.Words use IsWhole };
 
-mod encode;
+mod pushed;
 mod routines;
 mod spawn;
 mod start;
 mod words;
 
 use crate::{Calls, Fills, RuntimeConfig};
-use assembler::Assembler;
+use assembler::{Assembler, Instruction, RelativeOp};
 use base::ItemId;
 use object::{
     Code, Declaration, Definition, Field, Marker, Object, Relocation, Runtime, Symbol, foreign_id,
@@ -50,6 +50,19 @@ pub fn reserve_for(reserve: u32) -> u64 {
     (reserve as u64).max(FOREIGN_STACK_BYTES)
 }
 
+/// The same for code whose calls push (`pushed.rt`), where C has a stack of its own: `reserve` in whole
+/// units of 16 bytes, and at least room for what the routines save.
+fn code_reserve(reserve: u32) -> u64
+    ensures { result ≤ reserve + 240 }
+{
+    let whole = (reserve as u64 + 15) / 16 * 16;
+    if whole < pushed::ROUTINE_BYTES { pushed::ROUTINE_BYTES } else { whole }
+}
+
+/// The pthread's stack for C under a thread of such code: `FOREIGN_STACK_BYTES`, what threads.c and
+/// pthreads use themselves, and the rest of the last page.
+const BESIDE_STACK_BYTES: u64 = 176 << 10;
+
 /// An object that calls `main` and returns its result to libSystem, which exits with it. The caller
 /// checks that `main` is a function that isn't generic, takes nothing and returns a `u8`. Each stack
 /// keeps `reserve_for(reserve)` bytes below its limit.
@@ -62,7 +75,6 @@ pub fn object(
 ) -> Object
     requires { AreFew fills.now.ids fills.now.holes }
 {
-    let reserve = reserve_for(reserve);
     let tables = crate::table_bytes(defaults.table_space());
     let entry = main.symbol();
     let start = start_code(entry, fills, defaults.stack_size(), tables, reserve);
@@ -70,29 +82,34 @@ pub fn object(
     let mut definitions = Vec::new();
     definitions.push(crate::routine(Runtime::Start, "_start", start));
     definitions.push(routine(Runtime::Overflow, "_overflow", &routines::overflow(), entry));
-    definitions.push(routine(Runtime::MapPages, "_map_pages", &routines::map_pages(), entry));
-    definitions.push(routine(Runtime::UnmapPages, "_unmap_pages", &routines::unmap_pages(), entry));
-    definitions.push(routine(Runtime::Spawn, "_spawn", &spawn::spawn(reserve), entry));
-    definitions.push(routine(Runtime::Wait, "_wait", &routines::wait(), entry));
-    definitions.push(routine(Runtime::Wake, "_wake", &routines::wake(), entry));
+    definitions.push(routine(Runtime::MapPages, "_map_pages", &calling(routines::MAP_PAGES), entry));
+    definitions.push(routine(
+        Runtime::UnmapPages,
+        "_unmap_pages",
+        &unmap_pages(),
+        entry,
+    ));
+    definitions.push(routine(Runtime::Spawn, "_spawn", &spawn_code(reserve), entry));
+    definitions.push(routine(Runtime::Wait, "_wait", &wait(), entry));
+    definitions.push(routine(Runtime::Wake, "_wake", &wake(), entry));
     definitions.push(crate::routine(
         Runtime::IgnoreAction,
         "_ignore_action",
         crate::ignore_action(),
     ));
     definitions.push(routine(Runtime::Panic, "_panic", &routines::panic(), entry));
-    definitions.push(routine(Runtime::RemapPages, "_remap_pages", &routines::remap_pages(), entry));
+    definitions.push(routine(Runtime::RemapPages, "_remap_pages", &remap_pages(), entry));
     definitions.push(crate::settings(tables));
     definitions.push(crate::inputs::bounds());
 
     if calls.has(ItemId::root("report")) {
         let symbol = Runtime::SystemCall(ItemId::root("report"));
-        definitions.push(routine(symbol, "report", &routines::report(), entry));
+        definitions.push(routine(symbol, "report", &calling(routines::REPORT), entry));
     }
     for call in crate::calls::CALLS {
         if calls.has(ItemId::root(call.0)) {
             let symbol = Runtime::SystemCall(ItemId::root(call.0));
-            let code = routines::system_call(call.1, call.2);
+            let code = system_call(call.1, call.2);
             definitions.push(routine(symbol, call.0, &code, entry));
         }
     }
@@ -100,15 +117,126 @@ pub fn object(
 }
 
 /// The start's two halves, with the tables between them.
-fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u64) -> Code
+fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u32) -> Code
     requires { AreFew fills.now.ids fills.now.holes }
 {
-    let head = start::head(stack, tables, reserve, crate::slots::END as u32);
+    let slots = crate::slots::END as u32;
     let mut asm = Assembler::new();
-    asm.append(&code_of(&head, main));
-    fills.make_tables(&mut asm);
-    asm.append(&code_of(&start::tail(), main));
+    if PUSHES {
+        let reserve = code_reserve(reserve);
+        asm.append(&code_of(&pushed::head(stack, tables, reserve, slots), main));
+        fills.make_tables(&mut asm);
+        asm.refer(RelativeOp::Call, main);
+        asm.append(&code_of(&pushed::tail(), main));
+    } else {
+        let reserve = reserve_for(reserve);
+        asm.append(&code_of(&start::head(stack, tables, reserve, slots), main));
+        fills.make_tables(&mut asm);
+        asm.append(&code_of(&start::tail(), main));
+    }
     asm.finish_short()
+}
+
+/// What a program needs that calls C, or that C calls, if `PUSHES`: the routines that its adapters use
+/// (see [`ForeignRoutines`]), and those that differ. Each spawned thread has `foreign` bytes for C.
+pub fn foreign_routines(reserve: u32, foreign: u64, main: Symbol) -> ForeignRoutines {
+    let code = code_reserve(reserve);
+    let room = foreign.max(PTHREAD_STACK_BYTES).min(MOST_FOREIGN_BYTES) / 16 * 16;
+    ForeignRoutines {
+        run_main: code_of(&pushed::run_main(), main),
+        call_c: code_of(&pushed::call_c(), main),
+        enter: code_of(&pushed::enter(code), main),
+        spawn: code_of(&pushed::spawn("rattle_foreign_spawn", code, room), main),
+        exit: code_of(&pushed::calling("exit"), main),
+    }
+}
+
+/// `ret`, for a C function that does nothing.
+pub fn return_to_c() -> Code {
+    Code::new(runtime_words::RET.to_le_bytes().to_vec(), Vec::new())
+}
+
+/// The room for C on a thread that Rattle started, which is what macOS gives a thread by default.
+const PTHREAD_STACK_BYTES: u64 = 512 << 10;
+
+const MOST_FOREIGN_BYTES: u64 = 1 << 31;
+
+/// The C function that drops a thread's locals. The link defines it.
+pub fn drop_locals() -> Symbol {
+    Symbol::Function(foreign_id("main").child("_drop_locals"))
+}
+
+/// See `pushed.rt`.
+#[derive(Drop)]
+pub struct ForeignRoutines {
+    /// What the start calls instead of `main`.
+    pub run_main: Code,
+    /// Calls C with the block at `r10`.
+    pub call_c: Code,
+    /// What C's calls go through.
+    pub enter: Code,
+    /// In place of `Runtime::Spawn`'s.
+    pub spawn: Code,
+    /// C's `exit`, which flushes its streams and runs its handlers.
+    pub exit: Code,
+}
+
+/// The C functions that these call.
+pub const FOREIGN_NAMES: [&str; 5] = [
+    "rattle_foreign_main",
+    "rattle_foreign_borrow",
+    "rattle_foreign_give_back",
+    "rattle_foreign_spawn",
+    "exit",
+];
+
+/// Whether the encoder's calls push, so that `pushed.rt` has the routines.
+pub const PUSHES: bool = !Instruction::WRITES_A64;
+
+fn calling(name: &'static str) -> Words
+    ensures { IsWhole result }
+{
+    if PUSHES { pushed::calling(name) } else { routines::calling(name) }
+}
+
+fn system_call(number: u16, narrow: u8) -> Words
+    ensures { IsWhole result }
+{
+    if PUSHES { pushed::system_call(number, narrow) } else { routines::system_call(number, narrow) }
+}
+
+fn unmap_pages() -> Words
+    ensures { IsWhole result }
+{
+    if PUSHES { pushed::unmap_pages() } else { routines::unmap_pages() }
+}
+
+fn wait() -> Words
+    ensures { IsWhole result }
+{
+    if PUSHES { pushed::wait() } else { routines::wait() }
+}
+
+fn wake() -> Words
+    ensures { IsWhole result }
+{
+    if PUSHES { pushed::wake() } else { routines::wake() }
+}
+
+fn remap_pages() -> Words
+    ensures { IsWhole result }
+{
+    if PUSHES { pushed::remap_pages() } else { routines::remap_pages() }
+}
+
+fn spawn_code(reserve: u32) -> Words
+    ensures { IsWhole result }
+{
+    if PUSHES {
+        pushed::spawn(pushed::SPAWN, code_reserve(reserve), BESIDE_STACK_BYTES)
+    } else {
+        spawn::spawn(reserve_for(reserve))
+    }
 }
 
 fn routine(symbol: Runtime, name: &str, words: &Words, main: Symbol) -> Definition
@@ -123,6 +251,12 @@ fn imports(main: Declaration, fills: &Fills) -> Vec<Declaration> {
     all.push(main);
     for name in routines::FOREIGN {
         all.push(Declaration::foreign(name));
+    }
+    if PUSHES {
+        all.push(Declaration::foreign(pushed::SPAWN));
+        for name in pushed::LIBRARY {
+            all.push(Declaration::foreign(name));
+        }
     }
     all
 }
@@ -166,5 +300,6 @@ fn symbol_of(target: Target, main: Symbol) -> Symbol {
         Target::LocalsEnd => Symbol::Marker(Marker::LocalsEnd),
         Target::FirstLocal => Symbol::Marker(Marker::FirstLocal),
         Target::LocalsAlign => Symbol::Marker(Marker::LocalsAlign),
+        Target::DropLocals => drop_locals(),
     }
 }

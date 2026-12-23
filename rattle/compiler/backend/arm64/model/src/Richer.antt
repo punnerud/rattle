@@ -81,6 +81,7 @@ pub data Richer : Type 0 where
   call : (imm26 : ℕ) → Richer
   call_register return : (n : ℕ) → Richer
   branch_zero : (wide : Bool) (imm19 t : ℕ) → Richer
+  branch_bit : (is_set : Bool) (place imm14 t : ℕ) → Richer  -- `TBNZ` and `TBZ`
   prefetch : Richer
   -- Of `2 ^ log` bytes, by a general or a vector register.
   moves : Transfer → (log : ℕ) → Place → (t : ℕ) → Richer
@@ -113,6 +114,16 @@ pub data Richer : Type 0 where
   fused_floats : Format → (d n m : ℕ) → Richer
   float_alone : FloatAlone → Format → (d n : ℕ) → Richer
   widen_floats narrow_floats : (d n : ℕ) → Richer
+  -- `ADD` and `SUB` on 64 bits where register 31 is the stack pointer: always as the first operand, and as the
+  -- target unless the flags are set. The second operand is a constant, or a register with one of eight extensions.
+  sum_constant_at : (subtracts sets : Bool) (value d n : ℕ) → Richer
+  sum_extended : (subtracts sets : Bool) (extension amount d n m : ℕ) → Richer
+  -- Two registers and 16 or 32 bytes, with the first register lower.
+  pair pair_vector : (is_load : Bool) → Place → (t u : ℕ) → Richer
+  -- `DMB ISH` and `ISB`. One thread sees nothing of them, and nothing here promises more.
+  barrier : Richer
+  flags_of_floats : Richer  -- `AXFLAG`
+  equal_floats : Format → (d n m : ℕ) → Richer  -- of the lowest lane
 
 -- ## Decoding
 
@@ -373,6 +384,52 @@ mod _ (w : ℕ) where
     only (eqb (at w 10 22) 0b0100111001110001101110) (sum_halves d n)
   ]
 
+  -- What `decode_more` doesn't ask for before the stack pointer's `ADD`, whose words are `add_stack` there.
+  abbrev by_stack_pointer : List (Option Richer)
+  by_stack_pointer = [
+    only
+      (wide
+        && eqb (at w 23 6) 0b100010
+        && (eqb n 31 || (not (bit w 29) && eqb d 31))
+        && (bit w 30 || bit w 29 || bit w 22))
+      (sum_constant_at (bit w 30) (bit w 29) (at w 10 12 * cond (bit w 22) 4096 1) d n),
+    only (wide && eqb (at w 21 8) 0b01011001 && ltb (at w 10 3) 5)
+      (sum_extended (bit w 30) (bit w 29) (at w 13 3) (at w 10 3) d n m)
+  ]
+
+  -- The offset is a multiple of one register's bytes.
+  abbrev pair_place : (size : ℕ) → Option Place
+  pair_place size =
+      let offset = signed 7 (at w 15 7) * size % 2 ^ 64 in
+      let mode = at w 23 2 in
+      cond (eqb mode 2) (some (ahead n offset)) (
+        cond (eqb mode 1) (some (after_moving n offset)) (only (eqb mode 3) (before_moving n offset)))
+
+  abbrev pair_by : (size : ℕ) (make : (is_load : Bool) → Place → (t u : ℕ) → Richer) → Option Richer
+  pair_by size make = elim (pair_place size) [
+    | none ↦ none
+    | some it ↦ some (make (bit w 22) it d a)
+  ]
+
+  abbrev on_pairs : List (Option Richer)
+  on_pairs = [
+    cond (eqb (at w 25 7) 0b1010100) (pair_by 8 pair) none,
+    cond (eqb (at w 25 7) 0b1010110) (pair_by 16 pair_vector) none
+  ]
+
+  abbrev on_few : List (Option Richer)
+  on_few = [
+    only (eqb w 0xD5033BBF || eqb w 0xD5033FDF) barrier,
+    only (eqb w 0xD500405F) flags_of_floats,
+    only (eqb (at w 5 27) 0x3780720) (fill true 0 0 d),  -- `MOVI` of 0 to two lanes
+    only (eqb (at w 19 13) 0b0110111100000 && eqb (at w 10 6) 0b000001)  -- `MVNI` to four lanes
+      (fill true 2 (2 ^ 32 - 1 - (at w 16 3 * 32 + at w 5 5)) d),
+    only (eqb (at w 25 6) 0b011011)
+      (branch_bit (bit w 24) (at w 31 1 * 32 + at w 19 5) (at w 5 14) d),
+    only (eqb (at w 23 9) 0b010111100 && bit w 21 && eqb (at w 10 6) 0b111001)
+      (equal_floats format d n m)
+  ]
+
   -- The width of a lane that is written as its highest one, and what stands below that.
   abbrev marked : (n : ℕ) → ℕ
   marked n = cond (leb 64 n) 3 (cond (leb 32 n) 2 (cond (leb 16 n) 1 0))
@@ -438,5 +495,5 @@ mod _ (w : ℕ) where
   unfolding logical_constant repeated
   decode_richer = first [
     first on_registers, by_constant, first on_code, first on_memory, first on_floats, first on_lanes,
-    first on_mixes, first on_parts, first on_float_lanes
+    first on_mixes, first on_parts, first on_float_lanes, first by_stack_pointer, first on_pairs, first on_few
   ]

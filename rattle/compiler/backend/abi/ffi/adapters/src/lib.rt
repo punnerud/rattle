@@ -15,7 +15,9 @@ mod classes;
 mod code;
 mod plan;
 mod pointers;
+mod pushed;
 
+use assembler::Instruction;
 use base::{ItemId, Name};
 pub use code::{RED_ZONE_BYTES, bound_floats, bound_floats_for};
 use foreign::{Crossing, Role};
@@ -37,6 +39,15 @@ pub fn enter() -> Declaration {
     let symbol = Symbol::Function(foreign_id("main").child("enter"));
     Declaration::new(symbol, Name::new("_enter"), Vec::new())
 }
+
+/// With the proved A64 encoder, the routine that calls C with the block at `r10` (see `pushed.rt`).
+pub fn call_c() -> Declaration {
+    let symbol = Symbol::Function(foreign_id("main").child("call_c"));
+    Declaration::new(symbol, Name::new("_call_c"), Vec::new())
+}
+
+/// Whether the code is the proved A64 encoder's, whose calls push, so that `pushed.rt` has the adapters.
+pub const PUSHES: bool = Instruction::FOR_MACOS && !Instruction::WRITES_A64;
 
 /// The foreign functions that the objects declare. One may come more than once.
 pub fn imported_names(objects: &[Object]) -> Vec<Name> {
@@ -97,10 +108,16 @@ pub fn add_for(
     let mut types = Types::new(&items);
 
     let (mut adapters, mut imports) = (Vec::new(), vec![enter()]);
+    if PUSHES {
+        imports.push(call_c());
+    }
     for crossing in &all {
         adapters.push(define_for(&mut types, crossing, convention)?);
         if let Some(name) = imported_name(crossing) {
             imports.push(Declaration::foreign(name.as_str()));
+            if PUSHES {
+                adapters.push(define_stub(crossing, name));
+            }
         }
     }
 
@@ -149,6 +166,9 @@ pub fn define_for(
 fn adapter(types: &mut Types<'_>, crossing: &Crossing, convention: Convention) -> Option<Definition> {
     let plan = Plan::new_for(types, crossing, convention)?;
     let code = match crossing.role() {
+        Role::Import | Role::ShimImport if PUSHES => pushed::call(&plan, Some(stub_id(crossing)))?,
+        Role::CallOfPointer if PUSHES => pushed::call(&plan, None)?,
+        Role::Entry | Role::ThreadEnd if PUSHES => pushed::entry(&plan, crossing.function())?,
         Role::Import | Role::ShimImport => {
             code::call(&plan, Some(foreign_id(crossing.symbol()?.as_str())))?
         }
@@ -158,6 +178,18 @@ fn adapter(types: &mut Types<'_>, crossing: &Crossing, convention: Convention) -
 
     let name = foreign::adapter_name(crossing.name().as_str());
     Some(Definition::new(Declaration::foreign(name.as_str()), Contents::Code(code)))
+}
+
+/// A jump to the C function that this adapter calls.
+fn define_stub(crossing: &Crossing, name: &Name) -> Definition {
+    let code = pushed::stub(Symbol::Function(foreign_id(name.as_str())));
+    let symbol = Symbol::Function(stub_id(crossing));
+    let declaration = Declaration::new(symbol, Name::new("_import_stub"), Vec::new());
+    Definition::new(declaration, Contents::Code(code))
+}
+
+fn stub_id(crossing: &Crossing) -> ItemId {
+    adapter_id(crossing).child("stub")
 }
 
 fn adapter_id(crossing: &Crossing) -> ItemId {

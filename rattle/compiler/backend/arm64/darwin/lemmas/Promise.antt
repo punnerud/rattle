@@ -1,0 +1,200 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That SP has room for C at each routine isn't a premise about programs, but a promise that threads keep.
+--
+-- A thread begins with room below SP. No word of the image's code writes SP (`NeverWrites`, which a program's own
+-- check gives), and C gives it back. So the promise holds wherever a thread is. A routine then has it from the type of
+-- the registers that it starts with, and `follows_if_kept` takes the theorem back to the plain process.
+
+from Arm64.Decode use Instr, decode
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Answering use IsAt, does_wait, does_wake
+from Rattle.arm64_darwin.specs.Lemmas.Kept use only_kept, own_build, plain_known, plain_region
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use
+    Keeps, KeptRegisters, ViewOf, bare, kept, kept_host, lifted, viewed
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine, wait_words, wake_words
+from Rattle.arm64_darwin.specs.Lemmas.Stub use Reaches
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use can_call, library_room
+from Rattle.arm64_darwin.specs.Threads use
+    ComesBack, HasRoom, HasThreads, by_numbers, from_unmap, unmap_symbol, wait_symbol, wake_symbol,
+    yield_symbol
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, machine_of
+from Rattle.arm64_theory.specs.Lemmas.StackPointer use keeps_sp, writes_sp
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleFunction.Operations use wake_count
+from RattleFunction.Processor use Cpu, Image, Routine
+from RattleInstances.Behavior use Source
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Range, end_of
+from RattleLanguage.Syntax use u32, u64
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Pointer, bool, int, ptr, unit
+from RattleThreads.Build use Build, IsRegion, Region, setting_of
+from RattleThreads.Kernel use IsEnough, wakes
+from RattleThreads.Machine use Host, Process, absent, ready
+from RattleThreads.Runs use FollowsSource
+from RattleThreads.Stubs use DoesWait, IsCalled, Knowledge, RequestsOnly
+from native.Bool use eqb, leb
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, some
+from std.Path use ap, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## No word writes SP
+
+-- Only words in the image's code count, since the processor runs no others.
+abbrev pub NeverWrites : Image → Type 0
+NeverWrites image =
+    (address word : ℕ) (i : Instr)
+    → address % 4 ≡ 0
+    → HasWord image address word
+    → decode word ≡ some i
+    → writes_sp i ≡ false
+
+mod _ (may_call : Name → ℕ → Bool) where
+  -- What a thread promises of its registers.
+  abbrev pub Good : Registers → Type 0
+  Good registers = HasRoom may_call registers.sp
+
+  mod _ {abi : Running.Abi arm64_chip} (host : Host (processor_of arm64_chip abi)) where
+    pub keeps_promise : {address_of : Name → ℕ}
+        → NeverWrites host.image
+        → HasThreads abi host.kernel address_of may_call
+        → Keeps (processor_of arm64_chip abi) Good host
+    keeps_promise never has_threads = record {
+      steps = λ rights before after _ (i, next, same) good.
+          let is_same : after.registers.sp ≡ before.registers.sp =
+            ap (λ (cpu : Cpu Registers). cpu.registers.sp) same
+            ∙ keeps_sp i (machine_of before)
+                (never _ _ i next.is_aligned next.has_word next.means) in
+          subst⁻¹ (HasRoom may_call) is_same good;
+      comes_back = λ before after result _ resumes good.
+          subst⁻¹ (HasRoom may_call) (has_threads.keeps_stack before after result resumes) good;
+      starts = λ parent child _ forks _. has_threads.new_stack_has_room parent child forks;
+    }
+
+    mod _ {address_of : Name → ℕ} (never : NeverWrites host.image)
+        (has_threads : HasThreads abi host.kernel address_of may_call) where
+      abbrev Seen : Process (processor_of arm64_chip abi) → Type 0
+      Seen = ViewOf (processor_of arm64_chip abi) Good host (keeps_promise never has_threads)
+
+      -- A process with one thread, which has room.
+      pub first_view : (first : Process (processor_of arm64_chip abi)) (registers : Registers)
+          → first.tasks 0 ≡ ready registers
+          → ((n : ℕ) → first.tasks (suc n) ≡ absent)
+          → Good registers
+          → Seen first
+      first_view first registers is_ready no_others good = record {
+        own_tasks = λ id. elim id [ zero ↦ ready (registers, good) | suc _ ↦ absent ];
+        same_tasks = elim [ zero ↦ sym is_ready | suc n ↦ sym (no_others n) ];
+        has_asked = elim [ zero ↦ tt | suc _ ↦ tt ];
+      }
+
+      -- So the theorem about threads that keep the promise is one about macOS's plain process.
+      pub follows_if_kept :
+          {source : Source} (first : Process (processor_of arm64_chip abi)) (view : Seen first)
+          → FollowsSource (kept_host (processor_of arm64_chip abi) Good host) source (
+              viewed
+                (processor_of arm64_chip abi)
+                Good host
+                (keeps_promise never has_threads)
+                first view)
+          → FollowsSource host source first
+      follows_if_kept first view inner =
+          lifted (processor_of arm64_chip abi) Good host (keeps_promise never has_threads) first
+            view inner
+
+-- ## What a thread has when it begins
+
+-- `dyld` leaves 64 KiB below the first thread's SP, so no function may need more.
+pub has_numbers : (needs : Name → ℕ) (floor sp : ℕ)
+    → sp % 16 ≡ 0
+    → floor + 65536 ≤ sp
+    → ((symbol : Name) → ComesBack symbol → needs symbol ≤ 65536)
+    → HasRoom (by_numbers needs floor) sp
+has_numbers needs floor sp is_aligned has_room are_small symbol which =
+    grind_qf only (is_aligned, has_room, are_small symbol which)
+
+-- For a program with one stack, the promise in terms of `can_call`.
+abbrev pub on_stack : (stack : Range) → Name → ℕ → Bool
+on_stack stack _ sp =
+    eqb (sp % 16) 0 && leb (stack.start + library_room) sp && leb sp (end_of stack)
+
+pub gives_room : (stack : Range) (start registers : Registers)
+    → HasRoom (on_stack stack) start.sp
+    → registers.sp ≡ start.sp
+    → can_call stack registers ≡ true
+gives_room stack start registers has_room same = rw same (has_room unmap_symbol from_unmap)
+
+-- ## The routines, without a premise about SP
+
+mod _ {interface : Interface} (may_call : Name → ℕ → Bool)
+    (build : Build (processor_of arm64_chip (abi_for arm64_chip interface))) (region : Region)
+    (known : Knowledge (own_build (Good may_call) build))
+    (start : Cpu
+      (KeptRegisters (processor_of arm64_chip (abi_for arm64_chip interface)) (Good may_call)))
+    (is_region : IsRegion (own_build (Good may_call) build) region)
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64) (address_of : Name → ℕ)
+    (has_threads : HasThreads
+      (abi_for arm64_chip interface)
+      build.host.kernel address_of may_call) where
+  abbrev plain_start : Cpu Registers
+  plain_start = bare (processor_of arm64_chip (abi_for arm64_chip interface)) (Good may_call) start
+
+  abbrev the_build :
+      Build (kept (processor_of arm64_chip (abi_for arm64_chip interface)) (Good may_call))
+  the_build = own_build (Good may_call) build
+
+  pub does_kept_wake : {base : ℕ}
+      → IsAt (build.host.image.entry Routine.wake) base
+      → HasRoutine build.host.image base wake_words
+      → Reaches build.host.image start.bytes (base + 4 * 16) (address_of wake_symbol)
+      → (address : ℕ) (count : Option ℕ)
+      → let arguments = [ int u64 (pos address), int u32 (pos (wake_count count)) ] in
+        IsCalled the_build (setting_of the_build region) known Routine.wake arguments start
+        → (asked : Option ℕ) × IsEnough count asked
+          × RequestsOnly the_build region known Routine.wake arguments start
+              (wakes address asked)
+              unit start
+  does_kept_wake placed code reaches address count called =
+      let (asked, enough, only) =
+        does_wake {interface = interface} build region (plain_known (Good may_call) build known)
+          plain_start (plain_region (Good may_call) build is_region) is_for_x86 address_of may_call
+          has_threads start.registers.1 placed code reaches address count called in
+      (asked, enough,
+        only_kept (Good may_call) build region known Routine.wake
+          [ int u64 (pos address), int u32 (pos (wake_count count)) ] start _ _ only)
+
+  pub does_kept_wait : {base : ℕ}
+      → IsAt (build.host.image.entry Routine.wait) base
+      → HasRoutine build.host.image base wait_words
+      → Reaches build.host.image start.bytes (base + 4 * 17) (address_of wait_symbol)
+      → Reaches build.host.image start.bytes (base + 4 * 19) (address_of yield_symbol)
+      → (p : Pointer) (expected : ℕ) (has_timeout : Bool) (nanoseconds : ℕ)
+      → let arguments =
+          [ ptr p, int u32 (pos expected), bool has_timeout, int u64 (pos nanoseconds) ] in
+        IsCalled the_build (setting_of the_build region) known Routine.wait arguments start
+        → DoesWait the_build region known Routine.wait arguments start p expected has_timeout
+  does_kept_wait placed code sleeping yielding p expected has_timeout nanoseconds called =
+      let (is_shared, does) =
+        does_wait {interface = interface} build region (plain_known (Good may_call) build known)
+          plain_start (plain_region (Good may_call) build is_region) is_for_x86 address_of may_call
+          has_threads start.registers.1 placed code sleeping yielding p expected has_timeout
+          nanoseconds called in
+      (is_shared,
+        elim does [
+          | inl (timeout, is_some_time, reads_shared, only) ↦ inl (timeout, is_some_time,
+              reads_shared,
+              only_kept (Good may_call) build region known Routine.wait
+                [ ptr p, int u32 (pos expected), bool has_timeout, int u64 (pos nanoseconds) ] start
+                _ _ only)
+          | inr (has_one, only) ↦ inr (has_one,
+              only_kept (Good may_call) build region known Routine.wait
+                [ ptr p, int u32 (pos expected), bool has_timeout, int u64 (pos nanoseconds) ] start
+                _ _ only)
+        ])

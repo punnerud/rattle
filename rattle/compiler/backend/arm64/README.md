@@ -1,7 +1,14 @@
 # A proved ARM64 baseline
 
-`assembler/` and `encode/` are what the compiler uses. **Everything else here is an experiment beside
-it: no build reads it, and the compiler's output doesn't depend on it.**
+`assembler/` and `encode/` are what the compiler uses. **No released compiler uses anything else here.** A build of the
+compiler with `--proved-baseline` ([build-native.sh](../../../tools/release/build-native.sh)) takes the encoder in `over/` instead,
+so its programs have the proved generator and encoder. What nothing here covers in such a program:
+
+- what its start code and the runtime's other routines do. That their words are the intended instructions is proved
+  ([`runtime_words/`](runtime_words)),
+- the adapters for calls to and from C, and the runtime's C code: `shim.c`, `threads.c` and `foreign.c`,
+- Apple's linker and the stubs that it adds,
+- that `codegen` puts the program together rightly.
 
 The original proves its baseline generator over a [small machine](../x86/assembler/specs/Machine.antt), for any
 processor that [follows](../x86/assembler/specs/Follows.antt) it. Here each instruction of that machine is a few
@@ -11,7 +18,7 @@ words of A64, and AnTT checks that an ARM64 processor follows them.
 the code that its specification asks for, and such code does on ARM64 what its MIR says. The
 functions of `runtime` and of the tables also write what their specifications ask for.
 
-**This doesn't cover what the compiler writes yet**, for two reasons:
+**This doesn't cover what the released compiler writes**, for two reasons:
 
 - The last step, to ARM64 words, is roscopeco's encoder and not the one that the compiler uses. With its own encoder,
   the compiler's generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those.
@@ -68,10 +75,10 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
-- the model agrees with this Mac on 6,000 random instructions, 1,500 of them for the optimizer's code,
-- this Mac disagrees with each of 6 wrong models.
+- the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
+- this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
 
-With `--slow` it also puts those six errors in the model at once, and sees the proofs refuse each.
+With `--slow` it also puts the other six errors in the model at once, and sees the proofs refuse each.
 
 ### What is left out
 
@@ -129,6 +136,8 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 
 - **The model.** `model/` is trusted. The comparison with this Mac runs one thread, so it says
   nothing about the order of memory.
+  An access whose base is SP faults on a real processor when SP isn't a multiple of 16. The model has no step there
+  (`runs`), so a proof about such code has to show the alignment. The Mac's faults are among the cases compared.
 - **Memory order, as a part of the CPU model.** The model runs one thread, so what one thread sees of another's
   stores is assumed. Of two accesses of one thread, to any addresses, the first is ordered before the second if
   - the first is an acquire: LDAR, or the load of LDADDAL, SWPAL or CASAL, whether or not CASAL stores,

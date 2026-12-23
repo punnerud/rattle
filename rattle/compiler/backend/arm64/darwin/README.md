@@ -8,6 +8,14 @@ libSystem. It stands where upstream has the model of Linux.
 | `specs/MachO.antt` | `parse`: segments, entry point and pointers, read from the file's bytes | yes |
 | `specs/Dyld.antt` | `IsLoaded file process`: the process at the entry point | yes |
 | `specs/System.antt` | `IsDarwin`: when a service is due, and what a call changes | yes |
+| `specs/Threads.antt` | `HasThreads`: waiting, waking, giving up time, unmapping, and starting a thread. No kernel is shown to have it | yes |
+| `lemmas/Library.antt`, `Stub.antt` | A routine's way from compiled code to libSystem, through the linker's code for the import, and back | proved |
+| `lemmas/Sleeping.antt` | `runs_wait`, `runs_yield`, `runs_wake`: the routines `wait` and `wake`, word by word | proved |
+| `lemmas/Answering.antt` | `does_wait` and `does_wake`: they keep what the thread model asks of them | proved |
+| `lemmas/Unmapping.antt` | `runs_unmap` and `runs_unmap_nothing`: `unmap_pages`, and which pages it leaves | proved |
+| `lemmas/Lifting.antt` | `lifted`: what is proved of threads that keep a promise holds of the plain process | proved |
+| `lemmas/Promise.antt` | `does_kept_wait` and `does_kept_wake`, where room below SP is no premise, and `follows_if_kept` | proved |
+| `lemmas/Scanned.antt` | `never_writes`: a check, yes or no, that no word of a linked program's code writes SP | proved |
 | `lemmas/System.antt` | `is_darwin`: a kernel that is as `IsDarwin` says | proved |
 | `lemmas/Example.antt` | Small code beside a libSystem, where every premise of `IsDarwin` holds | proved |
 | `specs/Writing.antt` | What `parse` finds in a file for which `IsWritten plan body file` holds. That record is [`macho_image`'s](../../macho/image/README.md), which writes such files | no |
@@ -162,6 +170,27 @@ bytes, and gives back its result. **No program uses them yet**: `is_quiet` still
 - `arm64_loading`'s `linked_implements` takes `HasProgram`, which is about a process of x86's Linux. On macOS
   `linked_image` stands in its place, and `image_implements` does the rest.
 
+### The routines that call libSystem
+
+`wait`, `wake` and `unmap_pages` of the opt-in compiler are proved for each call by itself. No program's theorem uses
+them yet. What that takes for granted:
+
+- **`__ulock_wait2` and `__ulock_wake`** do as `UlockWait.antt` and `UlockWake.antt` in `logic/darwin` say. They
+  aren't public: that text is from XNU's published source, and a later macOS may change them. The public calls that do
+  the same need macOS 14.4, and macOS 13 is supported.
+- **C gives SP back, and a new thread's stack has room** (`keeps_stack` and `new_stack_has_room` in `HasThreads`), and
+  each function needs at most a number of bytes below SP, 64 KiB or less (`has_numbers`). That SP has this room at each
+  routine is no longer taken for granted for `wait` and `wake`: threads keep it (`Promise.antt`), and the theorem about
+  threads that do is carried over to the plain process (`Lifting.antt`). `unmap_pages` still has it as a premise.
+- **No word of the code writes SP** (`NeverWrites`), which a check of the linked program shows (`Scanned.antt`). It is
+  for programs without C. Today's start code and `spawn` write SP, so no whole program passes the check yet.
+- **The import's address is in the image** (`slot_is_fixed`), as bytes that never change. The original's image doesn't
+  have those bytes yet.
+- **`unmap_pages`:** address + size + 32768 is below 2^64. The thread model asks for the very range that the program
+  gave, which macOS can't unmap unless it is whole pages of 16 KiB. So `DoesUnmap` isn't shown. What is shown: it
+  asks for nothing outside the 4 KiB pages that it was given (`stays_inside`), and leaves no whole page of the
+  kernel's (`leaves_none`). The rest stays mapped.
+
 ## What is assumed
 
 The processor's model, foreign C code and AnTT are trusted elsewhere. This folder adds one instruction to the
@@ -212,7 +241,9 @@ following.
 15. A word of zeros ends the process as a panic does, and `BRK #1` as an overflow does.
 16. `os_sync_wait_on_address` needs macOS 14.4.
 
-Not described: `pthread_create` and the other thread functions, timeouts, signals, `errno`, and calls other than
+`Threads.antt` describes `pthread_create`, `__ulock_wait2` and `__ulock_wake`, and `IsDarwin` doesn't have them yet.
+
+Not described: the other thread functions, signals, `errno`, and calls other than
 those ten.
 
 ## Checking

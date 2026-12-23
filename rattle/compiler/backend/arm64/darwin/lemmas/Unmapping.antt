@@ -1,0 +1,236 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `unmap_pages` does on macOS, whose pages are 16 KiB, while a program may ask for any 4 KiB: it unmaps those
+-- pages of the kernel that lie whole in what it was given, in one request, or if there is none it just returns.
+
+from Arm64.Decode use
+    branch_if, decode, decode_more, madd, movz, richer, sub, subs, sub_immediate, sum, add, udiv
+from Arm64.Execute use holds, invert, with_flags
+from Arm64.Richer use decode_richer, sum_constant
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use either_way, given, move, saved
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use Asks, HasRoutine, begins, each, goes_back
+from Rattle.arm64_darwin.specs.Lemmas.Stub use
+    Done, Ended, HasFrame, HasGiven, Reaches, as_asked, asks_and_returns, gives_back, scratch, v
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use argument
+from Rattle.arm64_darwin.specs.Threads use
+    HasRoom, HasThreads, from_unmap, unmap_symbol
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use load
+from Rattle.x64_refinement.specs.Convention use Passing
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+use RattleDarwin.Munmap
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use is_some, only_if
+from RattleLanguage.Target use x86_64
+from RattleThreads.Build use Build, Region
+from RattleThreads.Kernel use Service, unmaps
+from RattleThreads.Stubs use OnResult, Requests, RunsWithin
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub unmap_words : List ℕ
+unmap_words = [
+  move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15,
+  0xD2880008, 0x8B0800E0, 0xD1000400, 0x9AC80800, 0x9B087C00,
+  0x8B0600E1, 0x913FFC21, 0x9AC80821, 0x9B087C21, 0xEB00003F, 0x54000069, 0xCB000021, 0,
+  move 4 19, move 3 20, move 5 23, move 12 24, move 13 25, move 14 26, move 15 27, 0xF8408490, 0xD61F0200,
+]
+
+-- Where the first whole page starts, and where the last one ends. If that is no further, there is none.
+abbrev pub inner_start : (address : ℕ) → ℕ
+inner_start address = (address + 16383) / 16384 * 16384
+
+abbrev pub inner_end : (address size : ℕ) → ℕ
+inner_end address size = (address + size + 4095) / 16384 * 16384
+
+-- What it unmaps lies in the 4 KiB pages that it was asked to unmap.
+pub stays_inside : (address size : ℕ)
+    → inner_start address < inner_end address size
+    → (address ≤ inner_start address) × (inner_end address size ≤ (address + size + 4095) / 4096 * 4096)
+stays_inside address size is_left = omega
+
+-- And it leaves out no page of 16 KiB that lies whole in them.
+pub leaves_none : (address size page : ℕ)
+    → address ≤ page * 16384
+    → page * 16384 + 16384 ≤ (address + size + 4095) / 4096 * 4096
+    → (inner_start address ≤ page * 16384) × (page * 16384 + 16384 ≤ inner_end address size)
+leaves_none address size page above below = omega
+
+isn't_above : (registers : Registers) (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → a ≤ b
+    → holds 9 (with_flags a (invert b) 1 registers) ≡ true
+isn't_above registers a b small small_too below = grind_qf only (small, small_too, below)
+
+is_above : (registers : Registers) (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → b < a
+    → holds 9 (with_flags a (invert b) 1 registers) ≡ false
+is_above registers a b small small_too above = grind_qf only (small, small_too, above)
+
+up_to : (a b : ℕ) → (a ≤ b) ⊎ (b < a)
+up_to a b = omega
+
+mod _ {interface : Interface} (build : Build (processor_of arm64_chip (abi_for arm64_chip interface)))
+    (region : Region) (start : Cpu Registers)
+    (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47)
+    (frame : HasFrame {interface = interface} build region start) (is_for_x86 : build.source.program.declarations.target ≡ x86_64)
+    (address_of : Name → ℕ) (may_call : Name → ℕ → Bool)
+    (has_threads : HasThreads (abi_for arm64_chip interface) build.host.kernel address_of may_call)
+    (has_room : HasRoom may_call start.registers.sp)
+    (is_there : start.registers.pc ≡ base) where
+  abbrev w : ℕ → ℕ
+  w = v {interface = interface} build region start
+
+  abbrev low : ℕ
+  low = inner_start (w 7)
+
+  abbrev high : ℕ
+  high = inner_end (w 7) (w 6)
+
+  fits : (number : ℕ) → w number < 2 ^ 64
+  fits _ = omega
+
+  abbrev found : List (ℕ × ℕ)
+  found = (1, high) ∷ (0, low) ∷ (8, 16384) ∷ (saved w ++ Library.without 1 (given w))
+
+  rounds :
+      {readable writable : (address : ℕ) → Bool} (Ends : Cpu Registers → Type 0)
+      → HasRoutine build.host.image base unmap_words
+      → w 7 + w 6 + 32768 < 2 ^ 64
+      → (high ≤ low
+        → (now : Cpu Registers)
+        → Knows (base + 4 * 20) start.registers.sp found start.bytes now
+        → Runs arm64_chip build.host.image (plain readable writable) Ends now)
+      → (low < high
+        → (now : Cpu Registers)
+        → Knows (base + 4 * 18) start.registers.sp found start.bytes now
+        → Runs arm64_chip build.host.image (plain readable writable) Ends now)
+      → Runs arm64_chip build.host.image (plain readable writable) Ends start
+  unfolding decode decode_more decode_richer
+  rounds {readable} {writable} Ends code doesn't_wrap for_none for_some =
+        Library.keeps {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low w fits
+          (each 7 _ (code 0 omega refl, (code 1 omega refl, (code 2 omega refl, (code 3 omega refl, (code 4 omega refl, (code 5 omega refl, (code 6 omega refl, tt))))))))
+          (begins {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of may_call has_threads has_room is_there) λ _ a.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = 16384} {i = movz 8 16384 0} 7 8 _ a omega (code 7 omega refl) refl refl refl refl
+            refl λ _ b.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = w 7 + 16384} {i = sum add 0 7 8} 8 0 _ b omega (code 8 omega refl) refl refl refl refl
+            (rw (b.has.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, b.has.0) (omega only doesn't_wrap)) λ _ c.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = w 7 + 16383} {i = sub_immediate 0 0 1} 9 0 _ c omega (code 9 omega refl) refl refl refl refl
+            (rw c.has.0 (omega only doesn't_wrap)) λ _ d.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = (w 7 + 16383) / 16384} {i = udiv 0 0 8} 10 0 _ d omega (code 10 omega refl) refl refl refl refl
+            (rw (d.has.0, d.has.1.0) (omega only doesn't_wrap)) λ _ e.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = low} {i = madd 0 0 8 31} 11 0 _ e omega (code 11 omega refl) refl refl refl refl
+            (rw (e.has.0, e.has.1.0) (omega only doesn't_wrap)) λ _ f.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = w 7 + w 6} {i = sum add 1 7 6} 12 1 _ f omega (code 12 omega refl) refl refl refl refl
+            (rw (f.has.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0, f.has.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0) (omega only doesn't_wrap)) λ _ g.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = w 7 + w 6 + 4095} {i = richer (sum_constant true false false 4095 1 1)} 13 1 _ g omega (code 13 omega refl) refl refl refl refl
+            (rw g.has.0 (omega only doesn't_wrap)) λ _ h.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = (w 7 + w 6 + 4095) / 16384} {i = udiv 1 1 8} 14 1 _ h omega (code 14 omega refl) refl refl refl refl
+            (rw (h.has.0, h.has.1.1.0) (omega only doesn't_wrap)) λ _ i.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = high} {i = madd 1 1 8 31} 15 1 _ i omega (code 15 omega refl) refl refl refl refl
+            (rw (i.has.0, i.has.1.1.0) (omega only doesn't_wrap)) λ now j.
+          let is_small : low < 2 ^ 64 = omega only doesn't_wrap in
+          let is_small_too : high < 2 ^ 64 = omega only doesn't_wrap in
+          let flags = with_flags (reg now.registers 1) (invert (reg now.registers 0)) 1 now.registers in
+          Entering.step {readable = readable} {writable = writable} Ends base start.registers.sp {i = sum subs 31 1 0}
+            j.at (omega only is_aligned) (code 16 omega refl) refl refl tt (
+            Entering.step {readable = readable} {writable = writable} Ends base start.registers.sp {pc = base + 4 * 17} {i = branch_if 9 3}
+              (rw j.at (omega only is_low)) (omega only is_aligned) (code 17 omega refl) refl refl tt (
+              either_way (up_to high low)
+                (λ is_empty.
+                  let taken : holds 9 flags ≡ true =
+                    rw (j.has.0, j.has.1.0) (isn't_above now.registers high low is_small_too is_small is_empty) in
+                  for_none is_empty _ (record {
+                  at = rw (taken, j.at) (omega only is_low);
+                  has_sp = j.has_sp;
+                  has = j.has;
+                  has_ram = j.has_ram;
+                }))
+                λ is_left.
+                  let falls : holds 9 flags ≡ false =
+                    rw (j.has.0, j.has.1.0) (is_above now.registers high low is_small_too is_small is_left) in
+                  for_some is_left _ (record {
+                  at = rw (falls, j.at) (omega only is_low);
+                  has_sp = j.has_sp;
+                  has = j.has;
+                  has_ram = j.has_ram;
+                })))
+
+  asks_for_unmap :
+      (registers : Registers)
+      → registers.pc ≡ address_of unmap_symbol
+      → may_call unmap_symbol registers.sp ≡ true
+      → low < high
+      → argument registers 0 ≡ low
+      → argument registers 1 ≡ high - low
+      → build.host.kernel.service_at registers ≡ some (unmaps (range low (high - low)))
+  asks_for_unmap registers at can some_page has_start has_size =
+      let are_whole : Munmap.asks low (high - low) ≡ true = grind_qf only some_page in
+      has_threads.serves_unmap registers at can (rw (has_start, has_size) are_whole)
+      ∙ rw (has_start, has_size) refl
+
+  -- No page of the kernel lies whole in it.
+  pub runs_unmap_nothing : (parameters : List Passing)
+      → HasRoutine build.host.image base unmap_words
+      → w 7 + w 6 + 32768 < 2 ^ 64
+      → inner_end (w 7) (w 6) ≤ inner_start (w 7)
+      → RunsWithin build (scratch {interface = interface} build region start) (λ _. false)
+          (HasGiven {interface = interface} build region start parameters) start
+  runs_unmap_nothing parameters code doesn't_wrap is_empty readable writable may_write may_read =
+      as_asked {interface = interface} build region start (
+        rounds {readable = readable} {writable = writable} (Ended {interface = interface} build region start base is_aligned is_low frame is_for_x86 parameters start.bytes) code doesn't_wrap
+          (λ _ now knows.
+            gives_back {interface = interface} build region start base is_aligned is_low frame is_for_x86 parameters {readable = readable} {writable = writable}
+              (λ address inside. may_read address (rw (may_write address inside) refl)) 20 omega
+              (each 9 _ (code 20 omega refl, (code 21 omega refl, (code 22 omega refl, (code 23 omega refl, (code 24 omega refl, (code 25 omega refl, (code 26 omega refl, (code 27 omega refl, (code 28 omega refl, tt)))))))))) refl
+              (Entering.keeping {image = build.host.image} {readable = readable} {writable = writable} (Ended {interface = interface} build region start base is_aligned is_low frame is_for_x86 parameters start.bytes) base
+                start.registers.sp
+                (λ has. (has.1.1.1.0, (has.1.1.1.1.0, (has.1.1.1.1.1.0, (has.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.0, tt)))))))) knows))
+          λ is_left _ _. absurd (omega only (is_empty, is_left)))
+
+  pub runs_unmap : (parameters : List Passing)
+      → HasRoutine build.host.image base unmap_words
+      → Reaches build.host.image start.bytes (base + 4 * 19) (address_of unmap_symbol)
+      → w 7 + w 6 + 32768 < 2 ^ 64
+      → inner_start (w 7) < inner_end (w 7) (w 6)
+      → Asks {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of may_call has_threads has_room is_there parameters
+          (unmaps (range (inner_start (w 7)) (inner_end (w 7) (w 6) - inner_start (w 7))))
+  unfolding decode decode_more decode_richer
+  runs_unmap parameters code reaches doesn't_wrap is_left readable writable may_write may_read =
+      let service = unmaps (range low (high - low)) in
+      let Ends = Done {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of may_call has_threads
+        has_room parameters service in
+      as_asked {interface = interface} build region start (
+        rounds {readable = readable} {writable = writable} Ends code doesn't_wrap (λ is_empty _ _. absurd (omega only (is_empty, is_left)))
+          λ _ now knows.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = high - low} {i = sum sub 1 1 0} 18 1 _ knows omega (code 18 omega refl) refl refl refl refl
+            (rw (knows.has.0, knows.has.1.0) (omega only (doesn't_wrap, is_left))) λ _ a.
+          asks_and_returns {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of
+            may_call has_threads has_room parameters {readable = readable} {writable = writable}
+            (λ address is_there. may_read address (grind_qf only is_there)) 19 service omega from_unmap reaches a
+            (λ registers at can has. (asks_for_unmap registers at can is_left has.1.1.0 has.1.0,
+              (has.1.1.1.1.0, (has.1.1.1.1.1.0, (has.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.1.0, tt))))))), has.0))
+            (goes_back {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of may_call has_threads has_room is_there parameters 20 omega
+              (each 9 _ (code 20 omega refl, (code 21 omega refl, (code 22 omega refl, (code 23 omega refl, (code 24 omega refl, (code 25 omega refl, (code 26 omega refl, (code 27 omega refl, (code 28 omega refl, tt))))))))))))

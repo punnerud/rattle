@@ -492,7 +492,10 @@ impl Build {
         let asked = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
         let major = asked.split('.').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
         let oldest = format!("-mmacosx-version-min={}", if major < 13 { "13.0" } else { &asked });
-        for part in ["shim", "threads"] {
+        // Code of the proved encoder has a stack beside C's, and its calls from C need foreign.c.
+        let beside: &[u8] = b"_rattle_foreign_borrow\0";
+        let parts = if object.windows(beside.len()).any(|at| at == beside) { &["shim", "threads", "foreign"][..] } else { &["shim", "threads"][..] };
+        for part in parts {
             let o = self.work.join(format!("{part}.o"));
             self.run(
                 &format!("clang-{part}"),

@@ -149,6 +149,14 @@ A coroutine may still hold a call as its thread ends, and one of C's destructors
 
 On a thread that foreign code started, those drops don't wait for a call that one of them opens. If a thread local's destructor calls C, which calls back and then suspends that call, another local may be dropped under it. Only an unproved build can do this.
 
+A compiler built with `--proved-baseline` for Apple's ARM64 has a stack for Rattle code beside C's, and [foreign.c](../../runtime/darwin/foreign.c) manages both:
+
+- Each call from C gets a new Rattle stack, even one that C makes while Rattle calls it. C goes on where it is, unless its stack is under 512 KiB or foreign.c doesn't know it, as on a coroutine. Then it gets 8 MiB.
+- C runs on the stack that macOS gave the thread. Below both stacks is a guard page, so running past either ends the process.
+- A thread that Rattle starts has as much room for C as it asked for, and at least 512 KiB, besides its own. In a program that doesn't call C, the runtime's own C code has 176 KiB there, of which pthreads take a little. If macOS refuses a stack of that size, no thread starts, and `spawn` fails as for any other refusal. C never gets a smaller one.
+- The guard page is 16 KiB. A C function with a larger frame could step over it, so Apple's clang makes such functions touch each page first. C code built without that check (`-fno-stack-check` or `-ffreestanding`), or by a compiler that has none, can write past the guard, as in any C program.
+- A C function's pointer is the address of a jump to it, so it isn't equal to the pointer that C has.
+
 ## Rattle
 
 An `extern "Rattle"` block declares functions and types that a later crate defines, as [`global`](../../../../library/global/src/lib.rt) does for the allocator. This syntax is provisional. A crate that calls such a function takes its contract as a hypothesis, and only a verdict discharges it. So the block has to be `unsafe`, and as in C's, a function is `unsafe` unless it is marked `safe`.

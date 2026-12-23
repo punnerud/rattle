@@ -12,7 +12,7 @@
 //    whose record still counts the call as open, so nothing unmaps or reuses it.
 //  - A call that entered Rattle more than once, as through a callback, isn't recovered. Frames of
 //    other code could lie between, so the process ends, as it does without this file. The same goes
-//    for a call from one of Rattle's own threads, which stays on that thread's stack.
+//    for a call from one of Rattle's own threads, since it would return to Rattle's code.
 //  - Only the runtime's panic routine comes here. An overflowed stack and a bad address end the
 //    process as before. So does a panic on one of Rattle's own threads. std::process::abort() does
 //    come here: the compiler makes the same call for it as for a `panic!` that prints nothing.
@@ -30,6 +30,9 @@
 
 #include "library.h"
 #include "threads.h"
+#ifdef RATTLE_BESIDE_C
+#include "foreign.h"
+#endif
 
 enum { NOTHING, PANICKED, REFUSED, GAVE_UP };
 enum { MESSAGE = 4096, SLICE = 50000000 };
@@ -49,7 +52,11 @@ static _Thread_local struct call call;
 // Not zero once a panic was caught. A caller may read it as an int, which is cheaper than a call.
 PUBLIC atomic_int rattle_catch_poisoned;
 static atomic_int inside;
+#ifdef RATTLE_BESIDE_C
+static void (*_Atomic end_thread)(void);
+#else
 static void (*end_thread)(void *);
+#endif
 
 HIDDEN _Noreturn void rattle_catch_resume(uint64_t *saved);
 
@@ -85,6 +92,9 @@ HIDDEN uint64_t rattle_catch_end(void) {
 // Whether this thread is in a call that it made from its own stack, with no other code in between.
 static int can_leave(void) {
   if (!call.active || call.entries != 1) return 0;
+#ifdef RATTLE_BESIDE_C
+  if (rattle_foreign_is_own_thread()) return 0;
+#endif
   pthread_t self = pthread_self();
   uint64_t top = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(self), sp = call.saved[12];
   return sp <= top && top - sp <= pthread_get_stacksize_np(self);
@@ -93,6 +103,9 @@ static int can_leave(void) {
 static _Noreturn void leave(int outcome) {
   call.outcome = outcome;
   call.active = 0;
+#ifdef RATTLE_BESIDE_C
+  rattle_foreign_abandon();
+#endif
   atomic_fetch_sub(&inside, 1);
   rattle_catch_resume(call.saved);
 }
@@ -144,6 +157,26 @@ HIDDEN ssize_t rattle_catch_write(int file, const void *bytes, size_t size) {
   return write(file, bytes, size);
 }
 
+#ifdef RATTLE_BESIDE_C
+// The proved encoder's code: foreign.c does what _enter does elsewhere.
+
+static void thread_ends(void) {
+  atomic_fetch_add(&inside, 1);
+  if (!atomic_load(&rattle_catch_poisoned)) atomic_load(&end_thread)();
+  atomic_fetch_sub(&inside, 1);
+}
+
+// _enter calls this once each time that foreign code calls Rattle.
+HIDDEN void rattle_catch_borrow(struct rattle_foreign_lease *lease,
+                                const struct rattle_foreign_needs *needs) {
+  if (call.active) call.entries++;
+  if (!needs->stack_bytes) rattle_catch_panic();
+  struct rattle_foreign_needs own = *needs;
+  atomic_store(&end_thread, own.drop_locals);
+  own.drop_locals = thread_ends;
+  rattle_foreign_borrow(lease, &own);
+}
+#else
 // _enter asks for the thread's record once each time that foreign code calls Rattle.
 HIDDEN void *rattle_catch_getspecific(pthread_key_t key) {
   if (call.active) call.entries++;
@@ -162,6 +195,7 @@ HIDDEN int rattle_catch_key_create(pthread_key_t *key, void (*end)(void *)) {
   end_thread = end;
   return pthread_key_create(key, thread_ends);
 }
+#endif
 
 // A panic may leave a lock held for good. So a call that waits looks at times whether the library is
 // poisoned, and then gives up, on the same terms as a panic.
@@ -186,4 +220,12 @@ HIDDEN int64_t rattle_catch_wait(uint64_t word, uint64_t expected, uint64_t has_
     int64_t answer = rattle_darwin_wait(word, expected, 1, slice);
     if (answer != -110) return answer;
   }
+}
+
+// The same for code of the proved encoder, whose wait calls `__ulock_wait2` itself and ignores its answer.
+HIDDEN int rattle_catch_ulock_wait2(uint32_t operation, void *address, uint64_t value, uint64_t timeout,
+                                    uint64_t value2) {
+  (void)operation;
+  (void)value2;
+  return (int)rattle_catch_wait((uint64_t)(uintptr_t)address, value, timeout != 0, timeout);
 }
