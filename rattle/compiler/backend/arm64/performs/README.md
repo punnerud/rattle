@@ -50,8 +50,9 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   a function that reads it after one is refused.
 - `cmp` and `test` on 64 and 32 bits with memory on either side, or with memory and a constant, and the other operations of
   a register with memory. The operand is loaded into X17 first.
-- `shl` and `shr` of a register by a constant, on 64 and 32 bits: `EXTR` with zero on one side, and then `CMP d, #0` where
-  flags are read. CF isn't kept, nor OF after one place, so a function that reads those is refused.
+- `shl` and `shr` of a register by a constant, on 64 and 32 bits: `EXTR` with zero on one side. Where flags are read the last
+  place is a step of its own: a sum with itself on the way up, whose flags are the shift's, and on the way down an `EXTR`
+  whose lost digit `RMIF` puts in C. By more than one place x86 leaves OF undefined.
 - `imul` of two factors, on 64 and 32 bits, the second in a register or memory, and of a register and a constant. `mul` of 64
   bits, of a register or memory. CF and OF are right after them: the words compare the upper half with what it is when the
   product has room. ZF and SF are undefined on x86, and nothing is claimed of them.

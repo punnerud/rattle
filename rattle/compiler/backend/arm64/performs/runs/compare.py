@@ -95,8 +95,8 @@ int main(void) {
     case dec_: r = (a - 1) & low; of = a == (W)1 << (bits - 1); break;
     case neg_: r = -a & low; cf = a != 0; of = a == (W)1 << (bits - 1); break;
     case not_: r = ~a & low; break;
-    case shl_: r = a << b % bits & low; break;
-    case shr_: r = a >> b % bits; break;
+    case shl_: { int by = b % bits; r = a << by & low; cf = a >> (bits - by) & 1; of = (r >> (bits - 1) & 1) ^ cf; break; }
+    case shr_: { int by = b % bits; r = a >> by; cf = a >> (by - 1) & 1; of = a >> (bits - 1) & 1; break; }
     case mov_: r = b; break;
     case imul_: case imulby_: {
       if (all[c].op == imulby_) { a = b; b = all[c].value & low; }
@@ -125,7 +125,7 @@ int main(void) {
     all[c].run(now);
     if (product) now[16] &= (W)3 << 28;  // ZF and SF are undefined after a product.
     if (all[c].op == inc_ || all[c].op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; }  // Nobody may read CF then.
-    if (all[c].op == shl_ || all[c].op == shr_) { now[16] |= (W)3 << 28; want[16] |= (W)3 << 28; }  // Nor CF and OF after a shift.
+    if ((all[c].op == shl_ || all[c].op == shr_) && b % bits > 1) { now[16] |= (W)1 << 28; want[16] |= (W)1 << 28; }  // OF is undefined then.
     int right = 1;
     if (all[c].op == jcc_) right = now[17] == taken(all[c].d, before[16]);
     if (all[c].op == jmp_) right = now[17] == 1;
