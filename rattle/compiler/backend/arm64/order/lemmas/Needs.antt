@@ -1,0 +1,363 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Which loads a store needs: those that its value, its address, the way to it or an address on that way comes from. It is
+-- built from `Feels`, so from the ARM64 model, and `acts_alike` says that it leaves out nothing: if a thread runs the same
+-- words twice, and each load that a store needs gives the same, then so does the store.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Arm64.Decode use decode, decode_more
+from Arm64.Execute use Bytes, execute
+use Arm64.Richer
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Feels use Agree, Feels, address_in, agrees, blank, by_register, place_of_q, place_of_x, stores_at
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.Option use none, some
+from std.Path use Path, ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Where a value is
+
+pub data Spot : Type 0 where
+  x q : (number : ℕ) → Spot
+  stack counter negative zeroed carry overflow : Spot
+
+abbrev pub place_of : Spot → ℕ
+place_of (x number) = place_of_x number
+place_of (q number) = place_of_q number
+place_of stack = 64
+place_of counter = 65
+place_of negative = 66
+place_of zeroed = 67
+place_of carry = 68
+place_of overflow = 69
+
+abbrev pub in_spot : Spot → Registers → ℕ
+in_spot (x number) s = s.x number
+in_spot (q number) s = s.q number
+in_spot stack s = s.sp
+in_spot counter s = s.pc
+in_spot negative s = cond s.n 1 0
+in_spot zeroed s = cond s.z 1 0
+in_spot carry s = cond s.c 1 0
+in_spot overflow s = cond s.v 1 0
+
+same_flag : (one other : Bool) → Path ℕ (cond one 1 0) (cond other 1 0) → one ≡ other
+same_flag true true _ = refl
+same_flag false false _ = refl
+same_flag true false same = absurd (omega only same)
+same_flag false true same = absurd (omega only same)
+
+agree_by_spot : (place : ℕ) (s t : Registers)
+    → ((spot : Spot) → place_of spot ≡ place → in_spot spot s ≡ in_spot spot t)
+    → Agree place s t
+agree_by_spot place s t same = record {
+  x = λ number. same (x number);
+  q = λ number. same (q number);
+  sp = same stack;
+  pc = same counter;
+  n = λ at. same_flag s.n t.n (same negative at);
+  z = λ at. same_flag s.z t.z (same zeroed at);
+  c = λ at. same_flag s.c t.c (same carry at);
+  v = λ at. same_flag s.v t.v (same overflow at);
+}
+
+-- What a word leaves there.
+abbrev pub leaves : (word : ℕ) → Bytes → Spot → Registers → ℕ
+leaves word bytes spot s = elim (decode word) [
+  | none ↦ 0
+  | some i ↦ in_spot spot (execute i (record { registers = s; bytes = bytes })).registers
+]
+
+-- Something of what it loads goes there.
+pub record LoadsInto (word : ℕ) (spot : Spot) : Type 0 where
+  pub registers : Registers
+  pub one : Bytes
+  pub other : Bytes
+  pub differs : ¬ (leaves word one spot registers ≡ leaves word other spot registers)
+
+-- ## From a load to a store
+
+-- A thread runs `word slot` at each slot. `keeps store load` says that the load reads what the store of the same thread left.
+mod _ (word : ℕ → ℕ) (keeps : (store load : ℕ) → Type 0) where
+  -- What is in the spot before the slot comes from the load.
+  pub data Reaches (load : ℕ) : (slot : ℕ) → Spot → Type 0 where
+    loaded : {spot : Spot} → LoadsInto (word load) spot → Reaches load (suc load) spot
+    felt : {slot : ℕ} {from to : Spot} (bytes : Bytes)
+        → Reaches load slot from
+        → Feels (leaves (word slot) bytes to) (place_of from)
+        → Reaches load (suc slot) to
+    -- Through memory, such as the stack.
+    kept : {store later : ℕ} {from to : Spot} (bytes : Bytes) (address : ℕ)
+        → Reaches load store from
+        → Feels (stores_at (word store) bytes address) (place_of from)
+        → keeps store later
+        → store < later
+        → LoadsInto (word later) to
+        → Reaches load (suc later) to
+
+  pub data Needs (load store : ℕ) : Type 0 where
+    -- `data`: what it stores.
+    by_value : {from : Spot} (bytes : Bytes) (address : ℕ)
+        → Reaches load store from
+        → Feels (stores_at (word store) bytes address) (place_of from)
+        → Needs load store
+    -- `addr`, and `addr; [Exp & M]; po; [Exp & W]`: its address, or that of an access before it.
+    by_address : {slot : ℕ} {from : Spot} (bytes : Bytes)
+        → slot ≤ store
+        → Reaches load slot from
+        → Feels (address_in (word slot) bytes) (place_of from)
+        → Needs load store
+    -- `ctrl; [Exp & W]`: the way to it.
+    by_branch : {slot : ℕ} → slot ≤ store → Reaches load slot counter → Needs load store
+
+  -- ## It leaves out nothing
+
+  -- Two runs of these words, each with the memory that it saw at each slot.
+  pub record Run : Type 0 where
+    pub state : (slot : ℕ) → Registers
+    pub sees : (slot : ℕ) → Bytes
+    pub steps : (slot : ℕ) (spot : Spot)
+        → in_spot spot (state (suc slot)) ≡ leaves (word slot) (sees slot) spot (state slot)
+
+  mod _ (one other : Run) (start : (spot : Spot) → in_spot spot (one.state 0) ≡ in_spot spot (other.state 0)) where
+    -- With the second run's registers, both memories give the same.
+    abbrev pub IsRight : (slot : ℕ) → Type 0
+    IsRight slot =
+        (spot : Spot)
+        → leaves (word slot) (one.sees slot) spot (other.state slot)
+          ≡ leaves (word slot) (other.sees slot) spot (other.state slot)
+
+    pub same_in : (slot : ℕ) (spot : Spot)
+        → ((load : ℕ) → load < slot → Reaches load slot spot → IsRight load)
+        → in_spot spot (one.state slot) ≡ in_spot spot (other.state slot)
+    same_in zero spot _ = start spot
+    same_in (suc slot) spot right =
+        one.steps slot spot ∙ same_registers (same_in slot) ∙ same_memory (ℕ_discrete first second) ∙ sym (other.steps slot spot)
+      where
+        first : ℕ
+        first = leaves (word slot) (one.sees slot) spot (other.state slot)
+
+        second : ℕ
+        second = leaves (word slot) (other.sees slot) spot (other.state slot)
+
+        same_registers : ((from : Spot)
+              → ((load : ℕ) → load < slot → Reaches load slot from → IsRight load)
+              → in_spot from (one.state slot) ≡ in_spot from (other.state slot))
+            → leaves (word slot) (one.sees slot) spot (one.state slot) ≡ first
+        same_registers before_it =
+            agrees (leaves (word slot) (one.sees slot) spot) (one.state slot) (other.state slot)
+              λ place _ feels.
+                agree_by_spot place (one.state slot) (other.state slot) λ from at.
+                  before_it from λ load before reaches.
+                    right load (omega only before)
+                      (felt (one.sees slot) reaches
+                        (subst⁻¹ (Feels (leaves (word slot) (one.sees slot) spot)) at feels))
+
+        same_memory : Dec (first ≡ second) → first ≡ second
+        same_memory (yes it) = it
+        same_memory (no differs) =
+            right slot (omega) (loaded (record {
+              registers = other.state slot;
+              one = one.sees slot;
+              other = other.sees slot;
+              differs = differs;
+            })) spot
+
+    -- The store goes to the same address, leaves the same there, and is reached the same way.
+    pub acts_alike : (store : ℕ)
+        → ((load : ℕ) → load < store → Needs load store → IsRight load)
+        → ((bytes : Bytes) (address : ℕ)
+            → stores_at (word store) bytes address (one.state store) ≡ stores_at (word store) bytes address (other.state store))
+          × ((slot : ℕ) → slot ≤ store → (bytes : Bytes)
+            → address_in (word slot) bytes (one.state slot) ≡ address_in (word slot) bytes (other.state slot))
+          × ((slot : ℕ) → slot ≤ store → (one.state slot).pc ≡ (other.state slot).pc)
+    acts_alike store right =
+        ((λ bytes address.
+            same_result store (stores_at (word store) bytes address)
+              λ load from before reaches feels. right load before (by_value bytes address reaches feels)),
+          (λ slot before_store bytes.
+            same_result slot (address_in (word slot) bytes)
+              λ load from before reaches feels.
+                right load (omega only (before, before_store)) (by_address bytes before_store reaches feels)),
+          (λ slot before_store.
+            same_in slot counter λ load before reaches.
+              right load (omega only (before, before_store)) (by_branch before_store reaches)))
+      where
+        same_result : (slot : ℕ) (result : Registers → ℕ)
+            → ((load : ℕ) (from : Spot) → load < slot → Reaches load slot from → Feels result (place_of from)
+              → IsRight load)
+            → result (one.state slot) ≡ result (other.state slot)
+        same_result slot result gives =
+            agrees result (one.state slot) (other.state slot) λ place _ feels.
+              agree_by_spot place (one.state slot) (other.state slot) λ from at.
+                same_in slot from λ load before reaches.
+                  gives load from before reaches (subst⁻¹ (Feels result) at feels)
+
+-- ## A test for each way
+
+four : (first second third fourth : ℕ) → (slot : ℕ) → ℕ
+four first _ _ _ zero = first
+four _ second _ _ (suc zero) = second
+four _ _ third _ (suc (suc zero)) = third
+four _ _ _ fourth _ = fourth
+
+abbrev NoneKept : (store load : ℕ) → Type 0
+NoneKept _ _ = ⊥
+
+abbrev zeros : Bytes
+zeros _ = 0
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer
+
+  -- `ldr x1, [x0]`
+  first_loads : LoadsInto 0xF8400001 (x 1)
+  unfolding Arm64.Execute.load
+  first_loads = record { registers = blank; one = zeros; other = λ _. 1; differs = λ same. grind only same }
+
+  mod _ (second third fourth : ℕ) (keeps : (store load : ℕ) → Type 0) where
+    unfolding four
+
+    in_x1 : Reaches (four 0xF8400001 second third fourth) keeps 0 1 (x 1)
+    in_x1 = loaded first_loads
+
+  -- `str x1, [x2]`
+  by_data : (third fourth : ℕ) → Needs (four 0xF8400001 0xF8000041 third fourth) NoneKept 0 1
+  unfolding four Arm64.Execute.stored
+  by_data third fourth =
+      by_value zeros 0 (in_x1 _ _ _ _) (by_register (stores_at 0xF8000041 zeros 0) 1 omega (λ same. grind only same))
+
+  -- `ldr x3, [x1]`, `str x4, [x5]`
+  by_address_between : (fourth : ℕ) → Needs (four 0xF8400001 0xF8400023 0xF80000A4 fourth) NoneKept 0 2
+  unfolding four
+  by_address_between fourth =
+      by_address {slot = 1} zeros omega (in_x1 _ _ _ _)
+        (by_register (address_in 0xF8400023 zeros) 1 omega (λ same. grind only same))
+
+  -- `cbnz x1, .+8`, `str x4, [x5]`
+  by_way : (fourth : ℕ) → Needs (four 0xF8400001 0xB5000041 0xF80000A4 fourth) NoneKept 0 2
+  unfolding four
+  by_way fourth =
+      by_branch {slot = 2} omega
+        (felt zeros (in_x1 _ _ _ _) (by_register (leaves 0xB5000041 zeros counter) 1 omega (λ same. grind only same)))
+
+  -- `csel x0, x2, x1, eq`, `str x0, [x2]`
+  by_choice : (fourth : ℕ) → Needs (four 0xF8400001 0x9A810040 0xF8000040 fourth) NoneKept 0 2
+  unfolding four Arm64.Execute.stored
+  by_choice fourth =
+      by_value {from = x 0} zeros 0
+        (felt zeros (in_x1 _ _ _ _) (by_register (leaves 0x9A810040 zeros (x 0)) 1 omega (λ same. grind only same)))
+        (by_register (stores_at 0xF8000040 zeros 0) 0 omega (λ same. grind only same))
+
+  -- `str x1, [sp]`, `ldr x2, [sp]`, `str x2, [x3]`, where the second load reads the first store.
+  by_stack : Needs (four 0xF8400001 0xF80003E1 0xF84003E2 0xF8000062)
+      (λ store load. (store ≡ 1) × (load ≡ 2)) 0 3
+  unfolding four Arm64.Execute.load Arm64.Execute.stored
+  by_stack =
+      by_value {from = x 2} zeros 0
+        (kept zeros 0 (in_x1 _ _ _ _) (by_register (stores_at 0xF80003E1 zeros 0) 1 omega (λ same. grind only same))
+          (refl, refl) omega
+          (record { registers = blank; one = zeros; other = λ _. 1; differs = λ same. grind only same }))
+        (by_register (stores_at 0xF8000062 zeros 0) 2 omega (λ same. grind only same))
+
+-- ## The unsound direction
+
+-- `ldr x1, [x0]`, `movz x1, #0`, `str x1, [x2]`: the store gives 0 whatever the load gave, so it doesn't need the load, though
+-- the load writes X1 and the store reads it.
+is_other : (number : ℕ) → ¬ (number ≡ 1) → eqb number 1 ≡ false
+is_other number other = grind_qf only other
+
+not_x1 : (number : ℕ) → ¬ (number ≡ 1) → ¬ (place_of_x number ≡ 1)
+not_x1 number other at = go (ltb number 32) at
+  where
+    go : (low : Bool) → Path ℕ (cond low number 70) 1 → ⊥
+    go true same = other same
+    go false same = absurd (omega only same)
+
+not_q : (number : ℕ) → ¬ (place_of_q number ≡ 1)
+not_q number at = go (ltb number 32) at
+  where
+    go : (low : Bool) → Path ℕ (cond low (32 + number) 70) 1 → ⊥
+    go true same = absurd (omega only same)
+    go false same = absurd (omega only same)
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer four
+
+  abbrev overwriting : ℕ → ℕ
+  overwriting = four 0xF8400001 0xD2800001 0xF8000041 0
+
+  abbrev Gets : (slot : ℕ) → Spot → Type 0
+  Gets = Reaches overwriting NoneKept 0
+
+  loads_x1_only : (spot : Spot) → LoadsInto 0xF8400001 spot → spot ≡ x 1
+  loads_x1_only (x number) it = go (ℕ_discrete number 1)
+    where
+      go : Dec (number ≡ 1) → x number ≡ x 1
+      go (yes same) = ap x same
+      go (no other) = absurd (it.differs (rw (is_other number other) refl))
+  loads_x1_only (q _) it = absurd (it.differs refl)
+  loads_x1_only stack it = absurd (it.differs refl)
+  loads_x1_only counter it = absurd (it.differs refl)
+  loads_x1_only negative it = absurd (it.differs refl)
+  loads_x1_only zeroed it = absurd (it.differs refl)
+  loads_x1_only carry it = absurd (it.differs refl)
+  loads_x1_only overflow it = absurd (it.differs refl)
+
+  never_at_start : (slot : ℕ) (spot : Spot) → slot ≡ 0 → Gets slot spot → ⊥
+  never_at_start _ _ at (loaded _) = absurd (omega only at)
+  never_at_start _ _ at (felt _ _ _) = absurd (omega only at)
+  never_at_start _ _ at (kept _ _ _ _ _ _ _) = absurd (omega only at)
+
+  only_x1 : (slot : ℕ) (spot : Spot) → slot ≡ 1 → Gets slot spot → spot ≡ x 1
+  only_x1 _ spot at (loaded it) = loads_x1_only spot it
+  only_x1 _ _ at (felt {slot = slot} {from = from} _ before _) = absurd (never_at_start slot from (omega only at) before)
+  only_x1 _ _ at (kept _ _ _ _ never _ _) = absurd never
+
+  -- What MOVZ leaves doesn't feel X1, in any spot.
+  movz_drops_x1 : (bytes : Bytes) (to : Spot) → ¬ Feels (leaves 0xD2800001 bytes to) 1
+  movz_drops_x1 bytes (x number) it = go (ℕ_discrete number 1)
+    where
+      go : Dec (number ≡ 1) → ⊥
+      go (yes same) = it.differs (rw same refl)
+      go (no other) =
+          it.differs (rw (is_other number other) ((it.same (place_of_x number) (not_x1 number other)).x number refl))
+  movz_drops_x1 _ (q number) it =
+      it.differs ((it.same (place_of_q number) (not_q number)).q number refl)
+  movz_drops_x1 _ stack it = it.differs ((it.same 64 omega).sp refl)
+  movz_drops_x1 _ counter it = it.differs (rw ((it.same 65 omega).pc refl) refl)
+  movz_drops_x1 _ negative it = it.differs (rw ((it.same 66 omega).n refl) refl)
+  movz_drops_x1 _ zeroed it = it.differs (rw ((it.same 67 omega).z refl) refl)
+  movz_drops_x1 _ carry it = it.differs (rw ((it.same 68 omega).c refl) refl)
+  movz_drops_x1 _ overflow it = it.differs (rw ((it.same 69 omega).v refl) refl)
+
+  gone : (slot : ℕ) (spot : Spot) → slot ≡ 2 → Gets slot spot → ⊥
+  gone _ _ at (loaded _) = absurd (omega only at)
+  gone _ to at (felt {slot = slot} {from = from} bytes before feels) =
+      let is_one : slot ≡ 1 = omega only at in
+      let is_x1 = only_x1 slot from is_one before in
+      movz_drops_x1 bytes to
+        (subst (λ word. Feels (leaves word bytes to) 1) (ap overwriting is_one)
+          (subst (λ spot. Feels (leaves (overwriting slot) bytes to) (place_of spot)) is_x1 feels))
+  gone _ _ at (kept _ _ _ _ never _ _) = absurd never
+
+  overwritten_isn't_needed : ¬ Needs overwriting NoneKept 0 2
+  overwritten_isn't_needed (by_value {from = from} _ _ reaches _) = gone 2 from refl reaches
+  overwritten_isn't_needed (by_address {slot = slot} {from = from} bytes low reaches feels) = go slot low reaches feels
+    where
+      go : (at : ℕ) → at ≤ 2 → Gets at from → Feels (address_in (overwriting at) bytes) (place_of from) → ⊥
+      go zero _ it _ = never_at_start 0 from refl it
+      go (suc zero) _ _ felt_it = felt_it.differs refl
+      go (suc (suc zero)) _ it _ = gone 2 from refl it
+      go (suc (suc (suc _))) high _ _ = absurd (omega only high)
+  overwritten_isn't_needed (by_branch {slot = slot} low reaches) = go slot low reaches
+    where
+      is_no_register : counter ≡ x 1 → ⊥
+      is_no_register same = subst (λ it. elim it [ | counter ↦ Unit | _ ↦ ⊥ ]) same tt
+
+      go : (at : ℕ) → at ≤ 2 → Gets at counter → ⊥
+      go zero _ it = never_at_start 0 counter refl it
+      go (suc zero) _ it = is_no_register (only_x1 1 counter refl it)
+      go (suc (suc zero)) _ it = gone 2 counter refl it
+      go (suc (suc (suc _))) high _ = absurd (omega only high)

@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -52,6 +52,15 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a flag that two states needn't agree in", FEELS, "  pub z : 67 ≡ place → s.z ≡ t.z\n", "  pub z : 71 ≡ place → s.z ≡ t.z\n", "goes_on"),
     ("MOVK ends what was in its register", FEELS, "0xD2800001 bytes 1) 0 place", "0xF2800001 bytes 1) 0 place", "write_ends_it"),
     ("X2 for XZR", FEELS, "¬ Feels (gives 0x8B0203E0 bytes 0) 31", "¬ Feels (gives 0x8B0203E0 bytes 0) 2", "zero_isn't_felt"),
+    # Which loads a store needs. The first four say too much, the last two too little.
+    ("a load goes into every register", NEEDS, "  pub differs : ¬ (leaves word one spot registers ≡ leaves word other spot registers)\n",
+     "  pub differs : leaves word one spot registers ≡ leaves word one spot registers\n", "loads_x1_only"),
+    ("a branch after the store counts", NEEDS, "by_branch : {slot : ℕ} → slot ≤ store", "by_branch : {slot : ℕ} → slot ≤ suc store", "overwritten_isn't_needed"),
+    ("an address after the store counts", NEEDS, "        → slot ≤ store\n        → Reaches load slot from\n",
+     "        → slot ≤ suc store\n        → Reaches load slot from\n", "overwritten_isn't_needed"),
+    ("a register that is written keeps what it had", NEEDS, "0xD2800001", "0xF2800001", "movz_drops_x1"),
+    ("the flag Z isn't followed", NEEDS, "place_of zeroed = 67", "place_of zeroed = 68", "agree_by_spot"),
+    ("an address that the store doesn't need", NEEDS, "× ((slot : ℕ) → slot ≤ store → (bytes : Bytes)", "× ((slot : ℕ) → slot ≤ suc store → (bytes : Bytes)", "acts_alike"),
 ]
 
 

@@ -47,8 +47,18 @@ it does so, never rests on a load that `Ob` leaves out:
 None of these tests saw the forbidden result, in 90 million tries of each on an Apple M3 Pro. They say little: the control without
 a dependency never showed it either, though Arm allows it there. So they agree with the rule, and that is all.
 
-`depends` is given with a run and isn't derived yet. **A dependency that isn't there makes the model too strong**, and one
-that is left out does no harm. So it has to come from what the ARM64 model says of each word.
+**A dependency that isn't there makes the model too strong**, and one that is left out does no harm to it. So what a store
+needs comes from what the ARM64 model says of each word, with no table of registers:
+
+- **`lemmas/Feels.antt`:** a word's result feels a register or a flag if there are two states that differ only there and give two
+  results. The word can't do that without reading it, so Arm counts it as a dependency too. XZR is never felt. What a word
+  overwrites doesn't go on.
+- **`lemmas/Needs.antt`:** `Needs` follows this from a load to a store, by the ways in the table. `acts_alike` shows that nothing is
+  left out: if a thread runs the same words twice, and each load that a store needs gives the same, then the store does
+  the same. There is a test for each way, and one where the store must not need the load (`overwritten_isn't_needed`).
+
+`depends` in `Graph` is still given with a run. Taking it from `Needs` comes with joining the threads, as does showing that the two
+runs run the same words.
 
 ## Data outside the tables, and words
 
