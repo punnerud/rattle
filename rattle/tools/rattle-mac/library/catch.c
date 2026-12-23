@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // library.sh --catch-panics: a panic in a call from outside goes back to that call's caller.
-// No proof covers this file, catch.s or redirect.rs.
+// No proof covers this file or catch.s.
 //
 // Each export NAME gets a stub, rattle_catch_call_NAME, which takes the same arguments. If the export
 // panics, the stub returns zeros. After every call, ask rattle_catch_outcome whether it did.

@@ -3,7 +3,8 @@
 # beside-c.sh PROGRAM: runs what run.sh built from beside-c.crates while another thread sends it signals, whose
 # handler calls Rattle. Upstream allows no such call (compiler/backend/abi/ffi/README.md, "Calls from foreign
 # code"). This checks that it breaks nothing in _call_c and _enter, and says how many of their instructions a
-# signal came before. A coroutine whose stack lies within ours is ruled out there too, and has to panic. Only for a compiler with --proved-baseline: others have no _call_c.
+# signal came before. Then it aims a signal at each of them in turn. A coroutine whose stack lies within ours is
+# ruled out there too, and has to panic. Only for a compiler with --proved-baseline: others have no _call_c.
 set -euo pipefail
 program=$1
 watch=$(nm -n "$program" | python3 -I -c '
@@ -16,8 +17,8 @@ for (start, name), (end, _) in zip(rows, rows[1:]):
 within=0
 (ulimit -c 0; WITHIN=1 exec "$program") > /dev/null 2>&1 || within=$?
 [ $within = 132 ] || { echo "beside-c: a call left suspended within C's stack gave $within, not a panic" >&2; exit 1; }
-output=$(WATCH=$watch perl -e 'alarm 300; exec @ARGV or die $!' "$program") || { echo "beside-c: exit $?" >&2; exit 1; }
-echo "$output" | python3 -I -c '
+report() {
+  python3 -I -c '
 import collections, sys
 lines = [l.split() for l in sys.stdin]
 print("beside-c passed:", *lines[0])
@@ -27,3 +28,8 @@ for which, at, count in lines[1:]:
 for which, all in ranges.items():
     missed = [at for at, count in all if not count]
     print(f"range {which}: {len(all) - len(missed)} of {len(all)} instructions had a signal; none at {missed}")'
+}
+for aim in "" 1; do
+  output=$(WATCH=$watch ${aim:+env AIM=1} perl -e 'alarm 300; exec @ARGV or die $!' "$program") || { echo "beside-c: exit $?" >&2; exit 1; }
+  echo "${aim:+aimed }$output" | report
+done

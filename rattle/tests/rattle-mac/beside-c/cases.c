@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -164,10 +165,8 @@ static void *send(void *unused) {
   return unused;
 }
 
-// Gives 0, and does nothing, without WATCH: upstream allows no call from a signal's handler.
-uint64_t start_signals(Callback handler) {
-  const char *watch = getenv("WATCH");
-  if (!watch) return 0;
+static void read_watch(const char *watch) {
+  range_count = 0;
   uint64_t slide = (uint64_t)_dyld_get_image_vmaddr_slide(0);
   unsigned long long start, end;
   for (int used; range_count < RANGES && sscanf(watch, "%llx-%llx%n", &start, &end, &used) == 2; watch += used) {
@@ -176,6 +175,13 @@ uint64_t start_signals(Callback handler) {
     if (end - start > 4 * WORDS) abort();
     range_count++;
   }
+}
+
+// Gives 0, and does nothing, without WATCH: upstream allows no call from a signal's handler.
+uint64_t start_signals(Callback handler) {
+  const char *watch = getenv("WATCH");
+  if (!watch || getenv("AIM")) return 0;
+  read_watch(watch);
   on_signal = handler;
   receiver = pthread_self();
   struct sigaction action = {.sa_sigaction = handle, .sa_flags = SA_SIGINFO | SA_RESTART};
@@ -183,15 +189,75 @@ uint64_t start_signals(Callback handler) {
   return 1;
 }
 
-uint64_t stop_signals(void) {
-  atomic_store(&stopping, 1);
-  pthread_join(sender, NULL);
-  signal(SIGUSR1, SIG_IGN);
+static void print_hits(void) {
   printf("signals %llu\n", (unsigned long long)signals);
   for (int i = 0; i < range_count; i++)
     for (uint64_t at = starts[i]; at < ends[i]; at += 4)
       printf("%d %llu %llu\n", i, (unsigned long long)(at - starts[i]),
              (unsigned long long)hits[i][(at - starts[i]) / 4]);
   fflush(stdout);
+}
+
+uint64_t stop_signals(void) {
+  atomic_store(&stopping, 1);
+  pthread_join(sender, NULL);
+  signal(SIGUSR1, SIG_IGN);
+  print_hits();
   return wrong;
+}
+
+// The same with AIM, but a signal comes right before each instruction in turn: SIGTRAP, from a breakpoint in the
+// processor's debug registers. A thread may set its own.
+
+static uint64_t aimed_at;
+static int aimed_range;
+
+static void set_breakpoint(uint64_t address) {
+  arm_debug_state64_t state = {0};
+  state.__bvr[0] = address;
+  state.__bcr[0] = address ? 0x1e5 : 0;  // all four bytes, in user mode, on
+  mach_port_t self = mach_thread_self();
+  if (thread_set_state(self, ARM_DEBUG_STATE64, (thread_state_t)&state, ARM_DEBUG_STATE64_COUNT)) abort();
+  mach_port_deallocate(mach_task_self(), self);
+}
+
+static void handle_aimed(int number, siginfo_t *info, void *context) {
+  if (((ucontext_t *)context)->uc_mcontext->__ss.__pc != aimed_at) {
+    signal(SIGTRAP, SIG_DFL);  // not ours, so it ends the process as it returns
+    return;
+  }
+  set_breakpoint(0);
+  handle(number, info, context);
+}
+
+// Aims at the next instruction. Gives 0 if there is none, or without AIM.
+uint64_t aim_at_next(Callback handler) {
+  const char *watch = getenv("WATCH");
+  if (!watch || !getenv("AIM")) return 0;
+  if (!on_signal) {
+    read_watch(watch);
+    on_signal = handler;
+    struct sigaction action = {.sa_sigaction = handle_aimed, .sa_flags = SA_SIGINFO};
+    if (sigaction(SIGTRAP, &action, NULL)) abort();
+    aimed_at = starts[0] - 4;
+  }
+  aimed_at += 4;
+  if (aimed_at >= ends[aimed_range]) {
+    if (++aimed_range >= range_count) {
+      set_breakpoint(0);
+      print_hits();
+      return 0;
+    }
+    aimed_at = starts[aimed_range];
+  }
+  set_breakpoint(aimed_at);
+  return 1;
+}
+
+uint64_t wrong_signals(void) { return wrong; }
+
+// The last two arguments go on the stack.
+uint64_t weigh(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h, uint64_t i,
+               uint64_t j) {
+  return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j;
 }
