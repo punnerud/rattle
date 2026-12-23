@@ -32,7 +32,8 @@ def dependencies(folder, name):
         yield package or folder, crate or package.rsplit("/", 1)[-1]
 
 
-def build_driver(work):
+def build_driver(work, main=ROOT / "tools/arm64-port/P5.1/app/main.rt", uses=None):
+    uses = uses or {"compiler/backend/macho": "macho", "compiler/pool": "pool"}
     crates = {}
 
     def add(folder, name):
@@ -45,11 +46,10 @@ def build_driver(work):
 
     for name in LIBRARY:
         add("library/" + name, name)
-    add("compiler/backend/macho", "macho")
-    add("compiler/pool", "pool")
-    main = ROOT / "tools/arm64-port/P5.1/app/main.rt"
+    for folder, name in uses.items():
+        add(folder, name)
     result = run([RATTLE, "build", "--unproved", "--baseline", "--threads", "1", "--target", "aarch64-macos", "--crate-name", "app",
-                  "--library-crates", ",".join(LIBRARY), "--output", work / "driver.o", *crates.values(), f"app={main},core,std,macho,pool"])
+                  "--library-crates", ",".join(LIBRARY), "--output", work / "driver.o", *crates.values(), f"app={main},core,std," + ",".join(uses.values())])
     if result.returncode:
         sys.exit(result.stderr)
     darwin = ROOT / "compiler/backend/runtime/darwin"
@@ -339,15 +339,16 @@ def check_damaged(work):
         faults.append("no damaged object is refused")
 
 
-if len(sys.argv) > 1:
-    Path(sys.argv[1]).mkdir(parents=True, exist_ok=True)
-work = Path(tempfile.mkdtemp(prefix="macho-link.", dir=sys.argv[1] if len(sys.argv) > 1 else None))
-build_driver(work)
-check_valid(work)
-check_warnings(work)
-check_bad(work)
-check_damaged(work)
-for it in faults:
-    print("FAULT", it)
-print(f"macho_link: {2 * len(VALID)} valid links, {len(WARNED)} for warnings and {len(BAD)} bad objects, {len(faults)} faults")
-sys.exit(bool(faults))
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        Path(sys.argv[1]).mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="macho-link.", dir=sys.argv[1] if len(sys.argv) > 1 else None))
+    build_driver(work)
+    check_valid(work)
+    check_warnings(work)
+    check_bad(work)
+    check_damaged(work)
+    for it in faults:
+        print("FAULT", it)
+    print(f"macho_link: {2 * len(VALID)} valid links, {len(WARNED)} for warnings and {len(BAD)} bad objects, {len(faults)} faults")
+    sys.exit(bool(faults))

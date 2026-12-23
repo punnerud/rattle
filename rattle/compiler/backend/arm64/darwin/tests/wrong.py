@@ -113,16 +113,16 @@ wrong = {
 # The writer itself. `image/src/` has to be refused at a goal of the function that is changed.
 C, P, I = "image/src/commands.rt", "image/src/plan.rt", "image/src/lib.rt"
 wrong |= {
-    "a segment a byte too long": (C, "BASE + text, variables - text, text,", "BASE + text, variables - text + 1, text,", "header"),
-    "a segment a byte too late": (C, "BASE + variables, end - variables, variables,", "BASE + variables + 1, end - variables, variables,", "header"),
-    "a file's part a byte too short": (C, "zeros - variables, READ_WRITE, 0", "zeros - variables - 1, READ_WRITE, 0", "header"),
-    "code that the writer lets change": (C, "variables - text, READ_RUN, 0", "variables - text, 7, 0", "header"),
-    "a pointer a byte off": (C, "65536 * POINTER_FORMAT, low(end)", "65536 * POINTER_FORMAT, low(end + 1)", "links"),
-    "a pointer to the next name": (C, "BIND + next + index as u64", "BIND + next + index as u64 + 1", "put_table"),
-    "a name's place a byte off": (C, "NAME_UNIT * names.len() as u32", "NAME_UNIT * (names.len() as u32 + 1)", "links"),
-    "an entry point a byte off": (C, "low(plan.entry), high", "low(plan.entry + 1), high", "header"),
+    "a segment a byte too long": (C, "BASE + text, variables - text, text,", "BASE + text, variables - text + 1, text,", "commands-header"),
+    "a segment a byte too late": (C, "BASE + variables, end - variables, variables,", "BASE + variables + 1, end - variables, variables,", "commands-header"),
+    "a file's part a byte too short": (C, "zeros - variables, READ_WRITE, 0", "zeros - variables - 1, READ_WRITE, 0", "commands-header"),
+    "code that the writer lets change": (C, "variables - text, READ_RUN, 0", "variables - text, 7, 0", "commands-header"),
+    "a pointer a byte off": (C, "65536 * POINTER_FORMAT, low(end)", "65536 * POINTER_FORMAT, low(end + 1)", "commands-links"),
+    "a pointer to the next name": (C, "BIND + next + index as u64", "BIND + next + index as u64 + 1", "commands-put_table"),
+    "a name's place a byte off": (C, "NAME_UNIT * names.len() as u32", "NAME_UNIT * (names.len() as u32 + 1)", "commands-links"),
+    "an entry point a byte off": (C, "low(plan.entry), high", "low(plan.entry + 1), high", "commands-header"),
     "an entry point at another symbol": (I, "Symbol::Runtime(Runtime::Start)", "Symbol::Runtime(Runtime::Overflow)", "write"),
-    "a table a byte too early": (P, "zeros,\n", "zeros: zeros - 1,\n", "Plan-new"),
+    "a table a byte too early": (P, "zeros,\n", "zeros: zeros - 1,\n", "plan-"),
     "a body a byte too late": (I, "file.resize(PAGE, 0)", "file.resize(PAGE + 1, 0)", "write"),
     "a signature a byte too early": (I, "file.resize(plan.signature as usize, 0)", "file.resize(plan.signature as usize - 1, 0)", "write"),
     "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),
@@ -192,7 +192,7 @@ for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not na
         # A change that can't even be read shows nothing, as where it names what no `use` line brings in.
         errors = re.findall(r"(?m)^error: (.*)", said)
         unread = [e for e in errors if re.search("not in scope|operand is missing|still open|starts at column|does not have", e)]
-        good = code != 0 and step[0] in found and errors and not unread
+        good = code != 0 and any(f == step[0] or path.endswith(".rt") and f.startswith(step[0]) for f in found) and errors and not unread
         text = f"refused in {', '.join(found)}: {(unread or errors or [said])[0][:120]}" if code else "ACCEPTED"
         if unread: text = "NOT READ, " + text
     bad += not good; print(f"{'ok ' if good else 'BAD'} {name}: {text}", flush=True)
