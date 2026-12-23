@@ -32,16 +32,6 @@ compile() {
   for job in "${jobs[@]}"; do wait "$job"; done
 }
 
-# steps.sh's `lay_out_image`, but the image is built as the first AnTT is, without the optimization over all crates at once.
-# The last crate, which has it, took 13 of the image's 16 minutes. The sources and the checks for overflow stay the same.
-eval "upstream_$(declare -f lay_out_image)"
-lay_out_image() {
-  upstream_lay_out_image
-  sed -i 's/^lto = "fat"$/lto = false/; s/^codegen-units = 1$/codegen-units = 16/' $workspace/Cargo.toml
-  [ "$(grep -cxE 'lto = false|codegen-units = 16|overflow-checks = true' $workspace/Cargo.toml)" = 3 ] ||
-    { echo "error: the image's Cargo.toml has another profile than expected" >&2; exit 1; }
-}
-
 say() { echo "$(date -u +%T) $*"; }
 mkdir -p build/stage1 build/stage2
 say "AnTT"

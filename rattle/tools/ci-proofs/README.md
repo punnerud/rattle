@@ -133,11 +133,6 @@ The slowest steps:
 2 minutes went to removing programs from the machine to make room. That is gone, since 101 GB were free afterwards and a job's
 outputs are a few GB. How much is free without it isn't known until the next run prints it. Neither change is measured yet.
 
-`build` compiles AnTT twice: as a program, and as the image inside the compiler. The two have different sources around them, so
-Cargo can't share them. 13 of the image's 16 minutes went to its last crate, with the optimization over all crates. `build.sh`
-now leaves that out for the image too. The checks for overflow stay. The prover may get slower, and neither that nor the time saved
-is measured. **No run has used such an image yet.**
-
 ## What may go wrong
 
 - **Memory.** The machines have 16 GB. A job runs one step at a time, with 4 threads. In the `x86` part, the theorem of a crate
