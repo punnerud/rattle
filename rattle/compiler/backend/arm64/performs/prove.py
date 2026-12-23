@@ -70,7 +70,7 @@ THEOREM = O + "emission/theory/lemmas/Theorem.antt"
 WRONG = [
     ("only a comment", COMMON, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
     ("the carry isn't inverted after ADDS", OPERATIONS, "0xAB000000) d d m, flip", "0xAB000000) d d m, 0xD503201F", "arm64_performs contracts"),
-    ("the carry is inverted after CMP", OPERATIONS, "0xEB000000) 31 d m ]", "0xEB000000) 31 d m, flip ]", "arm64_performs contracts"),
+    ("CMP is CMN", OPERATIONS, "0xEB000000) 31 d m ]", "0xAB000000) 31 d m ]", "arm64_performs contracts"),
     ("CFINV is taken to change nothing", RESULTS, "c = not s.c", "c = s.c", "arm64_performs contracts"),
     ("ADC gets ADD's words", OPERATIONS, "operation_words _ _ _ _ _ = none", "operation_words wide _ _ d m = some [ three_registers (at_width wide 0x8B000000) d d m ]", "arm64_performs contracts"),
     ("RET X17", RETURNS, "[ pop_word, 0xD65F0200 ]", "[ pop_word, 0xD65F0220 ]", "arm64_performs contracts"),
