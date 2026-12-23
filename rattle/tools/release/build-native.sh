@@ -53,6 +53,8 @@
 #   --compact           experimental ARM64 function bodies with one wide retry on LargeCode
 #   --proved-baseline   experimental proved generator and encoder: the baseline generator with the A64 encoder that
 #                       compiler/backend/arm64/prove.py proves. It has no bundle
+#   --proved-quick      experimental: Quick with its proved encoder too (implies --proved-baseline). A function with a form
+#                       that has no proved words gets the baseline's code
 #   --no-bundle         don't build the library bundle
 # The caller is expected to run it under nice -n 10.
 set -euo pipefail
@@ -60,7 +62,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 usage() { sed -n '5,/^# The caller/p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 repo= commit=HEAD work= compiler= cache=${RATTLE_RELEASE_CACHE:-$HOME/Library/Caches/rattle-release}
-antt= seed_cargo= seed_commit= jobs=4 cargo_jobs=4 slot= cargo_slot= bundle=1 compact=0 quick_arm64=0 m6_arm64=0 m6_mir=0 m6_native=0 proved=0
+antt= seed_cargo= seed_commit= jobs=4 cargo_jobs=4 slot= cargo_slot= bundle=1 compact=0 quick_arm64=0 m6_arm64=0 m6_mir=0 m6_native=0 proved=0 proved_quick=0
 while [ $# -gt 0 ]; do
   case $1 in
     --work) work=$2; shift 2 ;;
@@ -81,6 +83,7 @@ while [ $# -gt 0 ]; do
     --quick-arm64) quick_arm64=1; shift ;;
     --compact) compact=1; shift ;;
     --proved-baseline) proved=1; bundle=0; shift ;;
+    --proved-quick) proved=1; proved_quick=1; bundle=0; shift ;;
     --no-bundle) bundle=0; shift ;;
     -h | --help) usage ;;
     *) echo "error: unknown argument $1" >&2; usage ;;
@@ -134,6 +137,8 @@ fi
 if [ "$quick_arm64" = 1 ]; then
   say "experimental ARM64 Quick emission"
   python3 "$R/tools/arm64-port/M5-quick/enable.py" "$work"
+elif [ "$proved_quick" = 1 ]; then
+  say "Quick with its proved encoder"
 elif [ -f "$R/tools/arm64-port/M5-quick/baseline.py" ]; then
   say "ARM64 dev builds use baseline emission"
   python3 "$R/tools/arm64-port/M5-quick/baseline.py" "$work"
@@ -379,6 +384,7 @@ fi
   echo "compiler_source $source_hash"
   echo "compact_baseline $compact"
   echo "proved_generator_and_encoder $proved"
+  echo "proved_quick $proved_quick"
   echo "quick_arm64 $quick_arm64"
   echo "m6_arm64 $m6_arm64"
   echo "m6_mir_arm64 $m6_mir"

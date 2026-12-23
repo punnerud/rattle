@@ -3,9 +3,25 @@
 
 The compiler that is then built writes the code of the baseline generator that `compiler/backend/arm64/prove.py`
 proves, from the same files: `arm64/over/` goes over the compiler's own, as in `prove.py`, and the `assembler` crate is
-x86/assembler with those files. bootstrap/steps.sh takes it for RATTLE_TARGET=aarch64-macos-proved."""
+x86/assembler with those files. bootstrap/steps.sh takes it for RATTLE_TARGET=aarch64-macos-proved.
+Quick's encoder is among those files. It takes its words from arm64/performs, which has no build of its own in Bazel yet. A
+function with a form that has no words there is refused, and gets the baseline's code."""
 import os, shutil, sys
 from pathlib import Path
+
+
+PERFORMS = """rattle_library(
+    name = "arm64_performs",
+    deps = [
+        "//compiler/backend/object",
+        "//compiler/backend/x86/assembler",
+        "//compiler/backend/x86/inst:x64",
+        "//compiler/backend/x86/machine",
+        "//compiler/lemmas/goals:goal_lemmas",
+        "//library/std",
+    ],
+)
+"""
 
 
 def enable(rattle):
@@ -18,6 +34,13 @@ def enable(rattle):
         to = rattle / name
         os.makedirs(to.parent, exist_ok=True)
         shutil.copyfile(at, to)
+    # Quick's encoder calls this crate.
+    performs = "//compiler/backend/arm64/performs:arm64_performs"
+    (rattle / "compiler/backend/arm64/performs/BUILD.bazel").write_text(PERFORMS)
+    build = rattle / "compiler/backend/codegen/quick/BUILD.bazel"
+    text, first = build.read_text(), '    deps = [\n        "//compiler/backend/abi/layout",\n'
+    if text.count(first) != 1: sys.exit("quick/BUILD.bazel isn't as expected")
+    build.write_text(text.replace(first, first + f'        "{performs}",\n'))
     # Its linker signs with our own SHA-256, so that nothing is taken for granted about Apple's.
     digest = rattle / "compiler/backend/macho/image/src/sign/digest.rs"
     text = digest.read_text()
