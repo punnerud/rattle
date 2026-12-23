@@ -1,0 +1,215 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `wait` and `wake` of `runtime/src/macos_arm64/pushed.rt` do, as the theorem about threads asks for it:
+-- `does_wait` and `does_wake`.
+--
+-- SP isn't in the calling convention. So that it has room for libSystem is a premise here, `has_room`.
+
+from Arm64.Decode use
+    Instr, branch, bitwise, bitwise_constant, branch_zero, call, decode, decode_more, movk, movz,
+    richer, sub_immediate
+use Arm64.Decode
+from Arm64.Execute use execute
+from Arm64.Richer use decode_richer, logical_constant, repeated
+from Arm64.RicherRuns use extended
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use IsBack, given, move, saved, without
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use Returns, argument, is_kept
+from Rattle.arm64_darwin.specs.Threads use HasThreads, wait_symbol, wake_symbol
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.assembler.specs.Follows use AllPass, Runs, advances, arrives, core_of
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use Core, load
+from Rattle.assembler.types use Rsp
+from Rattle.runtime_theory.specs.Lemmas.Requests use same_word
+from Rattle.runtime_theory.specs.Lemmas.Words use write_unit
+from Rattle.x64_refinement.specs.Convention use HasReturned, Passing, in_word
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleFunction.Processor use Cpu, plain
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use end_of, in_range, range
+from RattleLanguage.Options use is_some
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use unit
+from RattleThreads.Build use Build, Region, setting_of
+from RattleThreads.Kernel use Service
+from RattleThreads.Stubs use
+    IsPublicIn, Knowledge, OnResult, Requests, RunsTo, RunsWithin, encoding_in, has_run, runs_one, stack_below
+from native.Bool use eqb, ltb
+from native.List use get_or
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The word at `address` is `BL`, to code that goes on to `destination` and changes only X16 and X17, as the
+-- linker's code for an import does. It may read what never changes.
+pub record Reaches (image : _) (address destination : ℕ) : Type 0 where
+  pub word : ℕ
+  pub imm26 : ℕ
+  pub has_word : HasWord image address word
+  pub means : decode word ≡ some (richer (call imm26))
+  pub goes_on :
+      (readable writable : (address : ℕ) → Bool)
+      → ((address : ℕ) → is_some (image.bytes address) ≡ true → readable address ≡ true)
+      → (Goal : Cpu Registers → Type 0) (sp : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) (now : Cpu Registers)
+      → Knows ((address + extended 28 64 (4 * imm26)) % 2 ^ 64) sp known ram now
+      → ((after : Cpu Registers)
+          → Knows destination sp (without 17 (without 16 known)) ram after
+          → Runs arm64_chip image (plain readable writable) Goal after)
+      → Runs arm64_chip image (plain readable writable) Goal now
+
+mod _ {interface : Interface} (build : Build (processor_of arm64_chip (abi_for arm64_chip interface)))
+    (region : Region) (start : Cpu Registers) where
+  abbrev pub first : Core
+  first = core_of arm64_chip start
+
+  abbrev pub v : ℕ → ℕ
+  v number = start.registers.x number % 2 ^ 64
+
+  abbrev pub scratch : ℕ → Bool
+  scratch = stack_below build region (first.register Rsp + 8 + 8 * 0)
+
+  as_asked : {rights : _} {Then : Cpu Registers → Type 0} {now : Cpu Registers}
+      → Runs arm64_chip build.host.image rights Then now
+      → RunsTo build rights Then now
+  as_asked (arrives there) = has_run there
+  as_asked (advances may_run goes) = runs_one may_run λ after went. as_asked (goes after went)
+
+  -- The place of the return address, which nobody else may write.
+  pub record HasFrame : Type 0 where
+    pub is_inside : (region.stack.start ≤ v 4) × (v 4 + 8 ≤ end_of region.stack)
+    pub is_low : v 4 + 8 < 2 ^ 47
+    pub can_return : load 8 (v 4) start.bytes < 2 ^ 47
+
+  can_pop : HasFrame → AllPass scratch (range (v 4) 8)
+  can_pop frame = record {
+    each = λ _ above below. grind_qf only (above, below, frame.is_inside);
+    is_low = omega only frame.is_low;
+  }
+
+  abbrev pub HasGiven : List Passing → Cpu Registers → Type 0
+  HasGiven parameters last =
+      (after : Knowledge build)
+      → IsPublicIn build after RattleLanguage.Value.no_provenance
+      → HasReturned (setting_of build region) (record { parameters = parameters; result = in_word }) first
+          (encoding_in build after) unit last.registers.pc (core_of arm64_chip last)
+
+  mod _ (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47)
+      (frame : HasFrame) (is_for_x86 : build.source.program.declarations.target ≡ x86_64) where
+    -- From `back_words`, which start at word `k`.
+    pub gives_back : (parameters : List Passing) {now : Cpu Registers} (k : ℕ)
+        → k < 900
+        → ((j : ℕ) → j < 9
+            → HasWord build.host.image (base + 4 * (k + j)) (get_or Library.back_words j 0))
+        → load 8 (v 4) now.bytes ≡ load 8 (v 4) start.bytes
+        → Knows (base + 4 * k) start.registers.sp (saved v) now.bytes now
+        → RunsWithin build scratch (λ _. false) (HasGiven parameters) now
+    gives_back parameters {now} k is_near word same knows readable writable may_write may_read =
+        let Ends = λ (last : Cpu Registers).
+          ((address : ℕ) → scratch address ≡ false → last.bytes address ≡ now.bytes address)
+          × HasGiven parameters last in
+        as_asked (
+          Library.returns {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned
+            is_low v k is_near word (omega only frame.is_low) (rw same (omega only frame.can_return))
+            (record {
+              each = λ address above below.
+                  may_read address (rw (may_write address ((can_pop frame).each address above below)));
+              is_low = omega only frame.is_low;
+            })
+            knows
+            λ last back. arrives (
+              (λ address _. rw back.has_ram),
+              λ after _. record {
+                has_result = write_unit _ after.memory _ is_for_x86 _;
+                is_back = (back.is_there ∙ same, back.has_popped);
+                keeps_registers =
+                    rw (back.has_kept.0, back.has_kept.1.0, back.has_kept.1.1.0, back.has_kept.1.1.1.0,
+                      back.has_kept.1.1.1.1.0, back.has_kept.1.1.1.1.1.0);
+              }))
+
+    -- What libSystem has to be here.
+    mod _ (address_of : Name → ℕ) (may_call : Registers → Bool)
+        (has_threads : HasThreads (abi_for arm64_chip interface) build.host.kernel address_of may_call)
+        (has_room : (registers : Registers) → registers.sp ≡ start.registers.sp → may_call registers ≡ true) where
+      abbrev Done : List Passing → Service → Cpu Registers → Type 0
+      Done parameters service cpu =
+          ((address : ℕ) → scratch address ≡ false → cpu.bytes address ≡ start.bytes address)
+          × (build.host.kernel.service_at cpu.registers ≡ some service)
+          × ((result : ℤ)
+              → OnResult build scratch result
+                  (RunsWithin build scratch (λ _. false) (HasGiven parameters)) cpu)
+
+      -- From `BL` at word `k`, with the arguments in place, to the request. After it, word `next` is reached, from
+      -- which `back` returns.
+      pub asks_and_returns :
+          (parameters : List Passing) {readable writable : (address : ℕ) → Bool}
+          (image_is_read : (address : ℕ) → is_some (build.host.image.bytes address) ≡ true → readable address ≡ true)
+          {known : List (ℕ × ℕ)} {now : Cpu Registers} (k : ℕ) (symbol : Name) (service : Service)
+          → k < 900
+          → (symbol ≡ wait_symbol) ⊎ (symbol ≡ wake_symbol)
+          → (reaches : Reaches build.host.image (base + 4 * k) (address_of symbol))
+          → Knows (base + 4 * k) start.registers.sp known start.bytes now
+          → ((registers : Registers)
+              → registers.pc ≡ address_of symbol
+              → registers.sp ≡ start.registers.sp
+              → AllOf (without 17 (without 16 ((30, base + 4 * suc k) ∷ without 30 known))) registers.x
+              → (build.host.kernel.service_at registers ≡ some service)
+                × AllOf (saved v) registers.x
+                × (registers.x 30 % 2 ^ 64 ≡ base + 4 * suc k))
+          → ((after : Cpu Registers)
+              → load 8 (v 4) after.bytes ≡ load 8 (v 4) start.bytes
+              → Knows (base + 4 * suc k) start.registers.sp (saved v) after.bytes after
+              → RunsWithin build scratch (λ _. false) (HasGiven parameters) after)
+          → Runs arm64_chip build.host.image (plain readable writable) (Done parameters service) now
+      asks_and_returns parameters {readable} {writable} image_is_read {known} {now} k symbol service is_near which
+            reaches knows is_due comes_back =
+          let Ends = Done parameters service in
+          let word = reaches.has_word in
+          Entering.step {readable = readable} {writable = writable} Ends base start.registers.sp
+            {i = richer (call reaches.imm26)} knows.at (omega only is_aligned) word reaches.means refl tt (
+            reaches.goes_on readable writable image_is_read Ends start.registers.sp
+              ((30, base + 4 * suc k) ∷ without 30 known) start.bytes _
+              (record {
+                at = rw knows.at;
+                has_sp = knows.has_sp;
+                has =
+                    (rw knows.at (omega only (is_low, is_near)),
+                      Library.still_without 30 _ known now.registers.x knows.has);
+                has_ram = knows.has_ram;
+              })
+              λ asking at_symbol.
+                let (due, has_saved, has_link) =
+                  is_due asking.registers at_symbol.at at_symbol.has_sp at_symbol.has in
+                arrives (
+                  (λ address _. rw at_symbol.has_ram),
+                  due,
+                  λ result after resumes same.
+                    let back : Returns service asking.registers result after.registers =
+                      has_threads.returns asking.registers after.registers service result
+                        (elim which [
+                          | inl is_wait ↦ inl (at_symbol.at ∙ rw is_wait)
+                          | inr is_wake ↦ inr (at_symbol.at ∙ rw is_wake)
+                        ])
+                        (has_room asking.registers at_symbol.has_sp) due resumes in
+                    comes_back after
+                      (same_word start.bytes after.bytes
+                        (λ address inside. same address inside ∙ rw at_symbol.has_ram) (can_pop frame))
+                      (record {
+                        at = back.to_caller ∙ has_link;
+                        has_sp = back.keeps_stack ∙ at_symbol.has_sp;
+                        has = (rw (back.keeps 27 refl) has_saved.0,
+                          rw (back.keeps 26 refl) has_saved.1.0,
+                          rw (back.keeps 25 refl) has_saved.1.1.0,
+                          rw (back.keeps 24 refl) has_saved.1.1.1.0,
+                          rw (back.keeps 23 refl) has_saved.1.1.1.1.0,
+                          rw (back.keeps 20 refl) has_saved.1.1.1.1.1.0,
+                          rw (back.keeps 19 refl) has_saved.1.1.1.1.1.1.0, tt);
+                        has_ram = refl;
+                      })))

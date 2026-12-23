@@ -1,0 +1,223 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A routine that calls libSystem and returns: from the word it starts with to the request, and from the answer to
+-- the code that called the routine. The routines are in `runtime/src/macos_arm64/pushed.rt`.
+--
+-- What a call must keep, and C may change, waits in X19, X20 and X23 to X27, which C keeps. So nothing is stored.
+
+from Arm64.Decode use
+    Instr, bits64, decode, decode_more, ldr, logic, orr, post, br, richer
+use Arm64.Execute
+from Arm64.Execute use access_of, execute, is_predictable
+from Arm64.Richer use decode_richer, logical_constant, repeated
+from Arm64.State use Registers, with_pc, with_reg
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows, is_free, word_of
+from Rattle.arm64_darwin.specs.System use argument, is_kept
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
+from Rattle.arm64_theory.specs.Lemmas.Operands use same_load
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
+from Rattle.assembler.specs.Follows use Allows, Runs
+from Rattle.assembler.specs.Machine use load
+from RattleFunction.Processor use Cpu, Image, plain
+from native.Bits use zero-bit_or
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The words
+
+-- `MOV`, which is `ORR` with the zero register.
+abbrev pub move : (d m : ℕ) → ℕ
+move d m = 0xAA0003E0 + 65536 * m + d
+
+abbrev pub keep_words : List ℕ
+keep_words = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15 ]
+
+-- The last two are the encoder's own return.
+abbrev pub back_words : List ℕ
+back_words =
+    [ move 4 19, move 3 20, move 5 23, move 12 24, move 13 25, move 14 26, move 15 27, 0xF8408490, 0xD61F0200 ]
+
+-- ## What is known of the registers
+
+-- All but this one.
+abbrev pub without : (number : ℕ) → List (ℕ × ℕ) → List (ℕ × ℕ)
+without _ [] = []
+without number ((other, word) ∷ rest) =
+    cond (eqb other number) (without number rest) ((other, word) ∷ without number rest)
+
+abbrev pub find : (number : ℕ) → List (ℕ × ℕ) → Option ℕ
+find _ [] = none
+find number ((other, word) ∷ rest) = cond (eqb other number) (some word) (find number rest)
+
+is_without : (number : ℕ) (known : List (ℕ × ℕ)) → is_free number (without number known) ≡ true
+is_without _ [] = refl
+is_without number ((other, word) ∷ rest) =
+    (elim (eqb other number)
+        as (λ b. eqb other number ≡ b
+          → is_free number (cond b (without number rest) ((other, word) ∷ without number rest)) ≡ true) [
+            | true ↦ λ _. is_without number rest
+            | false ↦ λ differ. rw (differ, is_without number rest)
+          ])
+      refl
+
+fewer : (number : ℕ) (known : List (ℕ × ℕ)) (x : ℕ → ℕ)
+    → AllOf known x
+    → AllOf (without number known) x
+fewer _ [] _ _ = tt
+fewer number ((other, word) ∷ rest) x (first, others) =
+    (elim (eqb other number)
+        as (λ b. AllOf (cond b (without number rest) ((other, word) ∷ without number rest)) x) [
+          | true ↦ fewer number rest x others
+          | false ↦ (first, fewer number rest x others)
+        ])
+
+-- After that one was set.
+pub still_without : (number word : ℕ) (known : List (ℕ × ℕ)) (x : ℕ → ℕ)
+    → AllOf known x
+    → AllOf (without number known) λ other. cond (eqb other number) word (x other)
+still_without number word known x has =
+    Entering.still number word (without number known) x (is_without number known) (fewer number known x has)
+
+pub found : (number : ℕ) {word : ℕ} (known : List (ℕ × ℕ)) (x : ℕ → ℕ)
+    → find number known ≡ some word
+    → AllOf known x
+    → x number % 2 ^ 64 ≡ word
+found _ [] _ is_there _ = cc only is_there
+found number {word} ((other, own) ∷ rest) x is_there (first, others) =
+    (elim (eqb other number)
+        as (λ b. eqb other number ≡ b
+          → cond b (some own) (find number rest) ≡ some word
+          → x number % 2 ^ 64 ≡ word) [
+            | true ↦ λ same is_own. grind_qf only (same, is_own, first)
+            | false ↦ λ _ is_later. found number rest x is_later others
+          ])
+      refl is_there
+
+-- ## Runs
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47) where
+  abbrev Goes : Cpu Registers → Type 0
+  Goes = Runs arm64_chip image (plain readable writable) Goal
+
+  -- At the word with this number.
+  abbrev pub At : (k : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  At k = Knows (base + 4 * k) sp
+
+  -- An instruction that sets one register, whatever was known of that one.
+  pub gives :
+      {word value : ℕ} {i : Instr} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k d result : ℕ)
+      → At k known ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some i
+      → is_predictable i ≡ true
+      → access_of i now.registers ≡ none
+      → cpu_of (execute i (machine_of now)) ≡ record {
+        registers = with_pc ((now.registers.pc + 4) % 2 ^ 64) (with_reg d result now.registers);
+        bytes = now.bytes;
+      }
+      → result % 2 ^ 64 ≡ value
+      → ((after : Cpu Registers) → At (suc k) ((d, value) ∷ without d known) ram after → Goes after)
+      → Goes now
+  gives {i} {known} {now} k d result knows is_near word means settled quiet does is rest =
+      Entering.sets {readable = readable} {writable = writable} Goal base sp {i = i} {known = without d known}
+        (4 * k) (4 * suc k) d result
+        (Entering.keeping {readable = readable} {writable = writable} Goal base sp (fewer d known now.registers.x)
+          knows)
+        (is_aligned, omega only, omega only (is_low, is_near), omega only)
+        word means settled
+        (subst⁻¹ (λ access. Allows (plain readable writable) (wanted access)) quiet tt)
+        does is (is_without d known) rest
+
+  pub moves : {value : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers} (k d m : ℕ)
+      → At k known ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) (move d m)
+      → decode (move d m) ≡ some (logic orr d 31 m)
+      → eqb m 31 ≡ false
+      → find m known ≡ some value
+      → ((after : Cpu Registers) → At (suc k) ((d, value) ∷ without d known) ram after → Goes after)
+      → Goes now
+  moves {value} {known} {now} k d m knows is_near word means is_plain is_there rest =
+      gives {i = logic orr d 31 m} k d _ knows is_near word means refl refl refl
+        (rw (is_plain, zero-bit_or (now.registers.x m % 2 ^ 64), found m known now.registers.x is_there knows.has))
+        rest
+
+  -- ### Before the call and after it
+
+  mod _ (v : ℕ → ℕ) where
+    abbrev pub saved : List (ℕ × ℕ)
+    saved = [ (27, v 15), (26, v 14), (25, v 13), (24, v 12), (23, v 5), (20, v 3), (19, v 4) ]
+
+    abbrev pub given : List (ℕ × ℕ)
+    given = [
+      (4, v 4), (3, v 3), (5, v 5), (12, v 12), (13, v 13), (14, v 14), (15, v 15), (7, v 7), (6, v 6),
+      (2, v 2), (1, v 1),
+    ]
+
+    -- `given` stays known, since these moves read it only.
+    pub keeps : {ram : ℕ → ℕ} {now : Cpu Registers}
+        → ((k : ℕ) → k < 7 → HasWord image (base + 4 * k) (get_or keep_words k 0))
+        → At 0 given ram now
+        → ((after : Cpu Registers) → At 7 (saved ++ given) ram after → Goes after)
+        → Goes now
+    unfolding decode
+    keeps word knows rest =
+        moves 0 19 4 knows omega (word 0 omega) refl refl refl λ _ a.
+          moves 1 20 3 a omega (word 1 omega) refl refl refl λ _ b.
+            moves 2 23 5 b omega (word 2 omega) refl refl refl λ _ c.
+              moves 3 24 12 c omega (word 3 omega) refl refl refl λ _ d.
+                moves 4 25 13 d omega (word 4 omega) refl refl refl λ _ e.
+                  moves 5 26 14 e omega (word 5 omega) refl refl refl λ _ f.
+                    moves 6 27 15 f omega (word 6 omega) refl refl refl rest
+
+    -- What a routine has to give back, beside its result.
+    pub record IsBack (ram : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+      pub is_there : last.registers.pc ≡ load 8 (v 4) ram
+      pub has_popped : last.registers.x 4 % 2 ^ 64 ≡ v 4 + 8
+      pub has_sp : last.registers.sp ≡ sp
+      pub has_kept : AllOf [ (15, v 15), (14, v 14), (13, v 13), (12, v 12), (5, v 5), (3, v 3) ] last.registers.x
+      pub has_ram : last.bytes ≡ ram
+
+    -- From the first of `back_words`, which is word `k`.
+    pub returns : {ram : ℕ → ℕ} {now : Cpu Registers} (k : ℕ)
+        → k < 900
+        → ((j : ℕ) → j < 9 → HasWord image (base + 4 * (k + j)) (get_or back_words j 0))
+        → v 4 + 8 < 2 ^ 64
+        → load 8 (v 4) ram < 2 ^ 64
+        → Allows (plain readable writable) (wanted (some (Execute.reads (v 4) 8)))
+        → At k saved ram now
+        → ((last : Cpu Registers) → IsBack ram last → Goes last)
+        → Goes now
+    unfolding decode
+    returns {ram} k is_near word is_low fits can_read knows rest =
+        moves k 4 19 knows (omega only is_near) (word 0 omega) refl refl refl λ _ a.
+          moves (k + 1) 3 20 a (omega only is_near) (word 1 omega) refl refl refl λ _ b.
+            moves (k + 2) 5 23 b (omega only is_near) (word 2 omega) refl refl refl λ _ c.
+              moves (k + 3) 12 24 c (omega only is_near) (word 3 omega) refl refl refl λ _ d.
+                moves (k + 4) 13 25 d (omega only is_near) (word 4 omega) refl refl refl λ _ e.
+                  moves (k + 5) 14 26 e (omega only is_near) (word 5 omega) refl refl refl λ _ f.
+                    moves (k + 6) 15 27 f (omega only is_near) (word 6 omega) refl refl refl λ now g.
+                      let has_top : now.registers.x 4 % 2 ^ 64 ≡ v 4 = found 4 _ now.registers.x refl g.has in
+                      Entering.step {readable = readable} {writable = writable} Goal base sp
+                        {i = ldr bits64 post 16 4 8} g.at (omega only is_aligned) (word 7 omega) refl refl
+                        (rw has_top can_read)
+                        (Entering.step {readable = readable} {writable = writable} Goal base sp
+                          {pc = base + 4 * (k + 8)} {i = br 16} (rw g.at (omega only (is_low, is_near)))
+                          (omega only is_aligned) (word 8 omega) refl refl tt
+                          (rest _ (record {
+                            is_there = rw (has_top, g.has_ram, same_load 8 (v 4) ram) (omega only fits);
+                            has_popped = rw has_top (omega only is_low);
+                            has_sp = g.has_sp;
+                            has_kept = (g.has.0, g.has.1.0, g.has.1.1.0, g.has.1.1.1.0, g.has.1.1.1.1.0,
+                              g.has.1.1.1.1.1.0, tt);
+                            has_ram = g.has_ram;
+                          })))
