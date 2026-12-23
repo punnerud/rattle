@@ -33,6 +33,10 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Library.antt`, `Stub.antt` | What any routine that calls libSystem does before and after the call, and how a call reaches it through the linker's stub | proved |
 | `lemmas/Transferring.antt`, `Leaving.antt` | The words of `read` and `write` in 19 instructions, and of `exit_group` in two, run on the processor's model | proved |
 | `lemmas/Served.antt` | `does_read`, `does_write` and `does_leave`: these words do what the original asks of a routine for the system call | proved |
+| `lemmas/Near.antt` | The stub that a routine has at its end, which finds the import table by a distance of 32 bits | proved |
+| `lemmas/Routed.antt` | `has_transfer` and `has_exit`: a linked program with the code of these routines has what `Transferring` and `Leaving` ask for | proved |
+| `lemmas/Lifting.antt` | A processor whose registers keep a promise, and what a run of it says of the plain one | proved |
+| `lemmas/Kept.antt` | `follows_with_promise`: the original's theorem about threads, where every routine may count on such a promise | proved |
 | `lemmas/Quiet.antt` | `is_quiet`: a check that a program's MIR asks the system for nothing | proved |
 | `lemmas/Correct.antt` | `quiet_program_follows`: the process of any such program follows its source | proved |
 | `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `add_checked_implements`: the second meets every premise of `arm64_implements`. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
@@ -131,8 +135,8 @@ bytes, and gives back its result. **No program uses them yet**: `is_quiet` still
   (`as_told` in `specs/Told.antt`). So a theorem about a program with these routines won't tell one error from another.
 - **`has_room` is a premise**: SP is a multiple of 16 when the routine calls, with 64 KiB below it on `dyld`'s stack.
   The calling convention of the generated code doesn't mention SP, so nothing here shows yet that it leaves SP alone.
-- **That the words are in the program** is a premise too (`HasTransfer`, `Reaches`), and no linked program is shown to
-  have them yet. That is the next step.
+- **That the words are in the program** follows from the linker's result (`Routed.antt`), given that the program is linked
+  with the code and that the table has the address. No program is shown to be so yet. That is the next step.
 - The runtime that ships makes these calls through its own C code and gives Linux's error numbers. These routines
   don't replace it before they read `errno` too.
 

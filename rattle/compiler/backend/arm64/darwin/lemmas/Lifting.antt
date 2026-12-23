@@ -1,0 +1,636 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What is proved of a process whose registers always pass a test holds of the plain process, if none of its steps
+-- leaves the test. The original has the like for pages that count as the executable's (`Rehost.antt`).
+--
+-- `kept` is the processor that only goes where the test holds, so what is proved of it alone says nothing about the
+-- plain one. `Keeps` is what says it: of each instruction in the image, of the kernel's answers and of new threads.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from RattleBehavior.Behavior use Behavior, HangingCalls, Snapshot, Status, deadlocked, running
+from RattleFunction.Processor use
+    Cpu, Image, Processor, Rights, atomic, plain, reads, updates, writes
+from RattleInstances.Behavior use Source
+from RattleLanguage.Options use any, is_some
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use
+    Action, Buffered, CanAct, Holds, Log, Permits, Replays, assigned, lets_read, loads, locks, read_by,
+    replayed, seen_by, stores
+from RattleThreads.Kernel use Service, changes_pages, found_in
+from RattleThreads.Machine use
+    Host, KernelStep, Label, MayBeAlone, MayRetire, Phase, Process, ProcessStep, Task, UserStep,
+    abandons, absent, acts, answered, begins, by_kernel, by_user, clobbers, clobbers_early,
+    copies, ends, entered, enters, executing, flushes, flushes_early, gathers, grants_pages,
+    grants_stack, grants_thread, has_advised, has_copied, has_discarded, has_set_up, has_told,
+    has_yielded, in_kernel, is_new, keeps_pages, leaves, moves_pages, ready, refuses_move,
+    refuses_pages, refuses_stack, refuses_thread, removes_pages, replies, reserves_pages, resumes,
+    retires, retries, sends, set_up, settles, skips_sleep, sleeps, sleeps_at, starts_discard,
+    stops_sleeping, takes_advice, tells_size, uses_stack, wakes_some, with_task, withdraws, woken_up
+from RattleThreads.Runs use
+    AsksOnly, FairRun, FollowsSource, HasStatus, IsDelivered, IsSound, LooksLike, MayRead, MayRemap, MayWrite,
+    ProcessSteps, is_being_filled, is_advance_of, is_leaving, is_pinned, is_stuck, is_unmapping, is_waiting_on, may_stay,
+    service_of, stays, then_steps
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (processor : Processor) (Good : processor.Registers → Type 0) where
+  abbrev pub KeptRegisters : Type 0
+  KeptRegisters = (registers : processor.Registers) × Good registers
+
+  abbrev pub bare : Cpu KeptRegisters → Cpu processor.Registers
+  bare cpu = record { registers = cpu.registers.0; bytes = cpu.bytes }
+
+  abbrev pub kept : Processor
+  kept = record {
+    Registers = KeptRegisters;
+    program_counter = λ registers. processor.program_counter registers.0;
+    MayRun = λ image rights cpu. processor.MayRun image rights (bare cpu);
+    Step = λ image rights before after. processor.Step image rights (bare before) (bare after);
+    Tables = processor.Tables;
+    cache = processor.cache;
+    Passes = λ setting tables Stands is_private routine arguments start.
+        processor.Passes setting tables Stands is_private routine arguments (bare start);
+    Returns = λ setting Stands routine arguments start result last.
+        processor.Returns setting Stands routine arguments (bare start) result (bare last);
+    frame_top = λ setting routine arguments start. processor.frame_top setting routine arguments (bare start);
+    is_lent = λ setting routine arguments start. processor.is_lent setting routine arguments (bare start);
+  }
+
+  abbrev pub kept_host : Host processor → Host kept
+  kept_host host = record {
+    kernel = record {
+      service_at = λ registers. host.kernel.service_at registers.0;
+      Resumes = λ before result after. host.kernel.Resumes before.0 result after.0;
+      Forks = λ parent child. host.kernel.Forks parent.0 child.0;
+    };
+    image = host.image;
+    system_calls = host.system_calls;
+    is_loaded = host.is_loaded;
+    is_loaded_writable = host.is_loaded_writable;
+    stack_limit = host.stack_limit;
+    stack_room = host.stack_room;
+  }
+
+  -- No step leaves the test.
+  pub record Keeps (host : Host processor) : Type 0 where
+    pub steps : (rights : Rights) (before after : Cpu processor.Registers)
+        → processor.MayRun host.image rights before
+        → processor.Step host.image rights before after
+        → Good before.registers
+        → Good after.registers
+    pub comes_back : (before after : processor.Registers) (result : _)
+        → is_some (host.kernel.service_at before) ≡ true
+        → host.kernel.Resumes before result after
+        → Good before
+        → Good after
+    pub starts : (parent child : processor.Registers)
+        → is_some (host.kernel.service_at parent) ≡ true
+        → host.kernel.Forks parent child
+        → Good parent
+        → Good child
+
+  -- ## Tasks
+
+  abbrev pub bare_task : Task kept → Task processor
+  bare_task (ready registers) = ready registers.0
+  bare_task (executing start log) = executing start.0 log
+  bare_task (in_kernel registers service phase) = in_kernel registers.0 service phase
+  bare_task absent = absent
+
+  record Alike (task : Task processor) (own : Task kept) : Type 1 where
+    sleeping : (address : ℕ) → sleeps_at address task ≡ sleeps_at address own
+    waking : bare_task (woken_up own) ≡ woken_up task
+    service : service_of own ≡ service_of task
+    unmapping : is_unmapping own ≡ is_unmapping task
+    getting : is_new own ≡ is_new task
+    missing : own ≡ absent → task ≡ absent
+    pinning : is_pinned own ≡ is_pinned task
+    filling : is_being_filled own ≡ is_being_filled task
+    waiting : is_waiting_on own ≡ is_waiting_on task
+    leaving : is_leaving task ≡ is_leaving own
+    stuck : is_stuck own ≡ is_stuck task
+    staying : (may_hang : HangingCalls) → may_stay may_hang own ≡ may_stay may_hang task
+    asking : (Allowed : Service → Type 0) → AsksOnly Allowed own → AsksOnly Allowed task
+
+  is_alike : (own : Task kept) → Alike (bare_task own) own
+  is_alike absent = record {
+    sleeping = λ _. refl;
+    waking = refl;
+    service = refl;
+    unmapping = refl;
+    getting = refl;
+    missing = λ _. refl;
+    pinning = refl;
+    filling = refl;
+    waiting = refl;
+    leaving = refl;
+    stuck = refl;
+    staying = λ _. refl;
+    asking = λ _ it. it;
+  }
+  is_alike _ = record {
+    sleeping = λ _. refl;
+    waking = refl;
+    service = refl;
+    unmapping = refl;
+    getting = refl;
+    missing = λ never. absurd (cc only never);
+    pinning = refl;
+    filling = refl;
+    waiting = refl;
+    leaving = refl;
+    stuck = refl;
+    staying = λ _. refl;
+    asking = λ _ it. it;
+  }
+
+  -- ## The kept task behind a plain one
+
+  find_ready : (own : Task kept) {registers : processor.Registers}
+      → bare_task own ≡ ready registers
+      → (good : Good registers) × own ≡ ready (registers, good)
+  find_ready (ready found) {registers} same =
+      let same_registers : found.0 ≡ registers = cc only same in
+      subst (λ it. (good : Good it) × ready found ≡ ready (it, good))
+        same_registers (found.1, refl)
+  find_ready (executing _ _) never = absurd (cc only never)
+  find_ready (in_kernel _ _ _) never = absurd (cc only never)
+  find_ready absent never = absurd (cc only never)
+
+  find_executing : (own : Task kept) {start : processor.Registers} {log : Log}
+      → bare_task own ≡ executing start log
+      → (good : Good start) × own ≡ executing (start, good) log
+  find_executing (executing found own_log) {start} {log} same =
+      let same_start : found.0 ≡ start = cc only same in
+      let same_log : own_log ≡ log = cc only same in
+      subst (λ it. (good : Good it) × executing found own_log ≡ executing (it, good) log)
+        same_start (found.1, ap (executing found) same_log)
+  find_executing (ready _) never = absurd (cc only never)
+  find_executing (in_kernel _ _ _) never = absurd (cc only never)
+  find_executing absent never = absurd (cc only never)
+
+  find_in_kernel : (own : Task kept) {registers : processor.Registers} {service : Service}
+      {phase : Phase}
+      → bare_task own ≡ in_kernel registers service phase
+      → (good : Good registers) × own ≡ in_kernel (registers, good) service phase
+  find_in_kernel (in_kernel found own_service own_phase) {registers} {service} {phase} same =
+      let same_registers : found.0 ≡ registers = cc only same in
+      let same_service : own_service ≡ service = cc only same in
+      let same_phase : own_phase ≡ phase = cc only same in
+      subst
+        (λ it. (good : Good it)
+          × in_kernel found own_service own_phase ≡ in_kernel (it, good) service phase)
+        same_registers
+        (found.1, λ i. in_kernel found (same_service i) (same_phase i))
+  find_in_kernel (ready _) never = absurd (cc only never)
+  find_in_kernel (executing _ _) never = absurd (cc only never)
+  find_in_kernel absent never = absurd (cc only never)
+
+  mod _ (host : Host processor) (keeps : Keeps host) where
+    abbrev own_host : Host kept
+    own_host = kept_host host
+
+    -- A task in the kernel got there by asking.
+    abbrev HasAsked : Task kept → Type 0
+    HasAsked (in_kernel registers _ _) = is_some (host.kernel.service_at registers.0) ≡ true
+    HasAsked _ = Unit
+
+    asked_woken : (task : Task kept) → HasAsked task → HasAsked (woken_up task)
+    asked_woken (in_kernel _ _ _) has = has
+    asked_woken (ready _) _ = tt
+    asked_woken (executing _ _) _ = tt
+    asked_woken absent _ = tt
+
+    -- ## An instruction
+
+    mod _ {stable : ℕ → Bool} {start : KeptRegisters} {log : Log} where
+      alone_outside : (rights : Rights) (bytes : ℕ → ℕ)
+          → MayBeAlone own_host stable start log rights bytes
+          → MayBeAlone host stable start.0 log rights bytes
+      alone_outside _ _ alone = record {
+        may_run = alone.may_run;
+        can_read = alone.can_read;
+        can_write = alone.can_write;
+        reads_enough = alone.reads_enough;
+        has_bytes = alone.has_bytes;
+        has_image = alone.has_image;
+        replays = alone.replays;
+      }
+
+      retires_inside : (last : Action) (registers : KeptRegisters)
+          → MayRetire host stable start.0 log last registers.0
+          → MayRetire own_host stable start log last registers
+      retires_inside _ _ may rights bytes alone = may rights bytes (alone_outside rights bytes alone)
+
+    reads_only : (rights : Rights) (action : Action)
+        → Permits rights action
+        → (address : ℕ) → is_some (read_by action address) ≡ true → lets_read rights address ≡ true
+    reads_only (plain _ _) _ permits address does = permits.0 address does
+    reads_only (atomic (reads _)) (loads _) covers address does = sym (covers address) ∙ does
+    reads_only (atomic (updates _)) (locks _ _) covers address does = sym (covers.0 address) ∙ does
+    reads_only (atomic (writes _)) (stores _) _ _ never = absurd (cc only never)
+    reads_only (atomic (reads _)) (stores _) never _ _ = absurd never
+    reads_only (atomic (reads _)) (locks _ _) never _ _ = absurd never
+    reads_only (atomic (writes _)) (loads _) never _ _ = absurd never
+    reads_only (atomic (writes _)) (locks _ _) never _ _ = absurd never
+    reads_only (atomic (updates _)) (loads _) never _ _ = absurd never
+    reads_only (atomic (updates _)) (stores _) never _ _ = absurd never
+
+    -- The kept thread can make the instruction alone, so the plain one ends where the test holds.
+    ends_good : (now : Process kept) (id : ThreadId) (start : KeptRegisters) (log : Log) (last : Action)
+        (registers : processor.Registers)
+        → IsSound own_host now id
+        → now.tasks id ≡ executing start log
+        → CanAct now.memory id last
+        → MayRetire host (now.stable id) start.0 log last registers
+        → Good registers
+    ends_good now id start log last registers sound is_task can may =
+        let (rights, bytes, alone, _, _, sees, _) = sound.instruction start log is_task in
+        let it = may rights bytes (alone_outside rights bytes alone) in
+        let finds : Holds (replayed log bytes) (read_by last) =
+          λ address n is_read.
+            sees address (reads_only rights last it.0 address (ap is_some is_read)) ∙ can.finds address n is_read in
+        keeps.steps rights _ _ alone.may_run (it.1 (finds, alone.replays)) start.1
+
+    -- ## A process
+
+    -- The same tasks, with what is known of their registers.
+    pub record View (tasks : ThreadId → Task processor) : Type 0 where
+      pub own_tasks : ThreadId → Task kept
+      pub same_tasks : (id : ThreadId) → bare_task (own_tasks id) ≡ tasks id
+      pub has_asked : (id : ThreadId) → HasAsked (own_tasks id)
+
+    abbrev pub ViewOf : Process processor → Type 0
+    ViewOf now = View now.tasks
+
+    abbrev pub viewed : (now : Process processor) → ViewOf now → Process kept
+    viewed now view = record {
+      tasks = view.own_tasks;
+      task_count = now.task_count;
+      memory = now.memory;
+      mapped = now.mapped;
+      leaving = now.leaving;
+      stable = now.stable;
+      trace = now.trace;
+      ledger = now.ledger;
+      is_set_up = now.is_set_up;
+      has_stack = now.has_stack;
+      main_stack = now.main_stack;
+      ended = now.ended;
+    }
+
+    mod _ {tasks : ThreadId → Task processor} (view : View tasks) (id : ThreadId) where
+      alike_at : Alike (tasks id) (view.own_tasks id)
+      alike_at =
+          subst (λ task. Alike task (view.own_tasks id)) (view.same_tasks id)
+            (is_alike (view.own_tasks id))
+
+      abbrev retasked : (own : Task kept) → HasAsked own → View (assigned tasks id (bare_task own))
+      retasked own asked = record {
+        own_tasks = assigned view.own_tasks id own;
+        same_tasks = λ other.
+            elim (eqb other id)
+              as (λ test.
+                bare_task (cond test own (view.own_tasks other))
+                ≡ cond test (bare_task own) (tasks other)) [
+                  | true ↦ refl
+                  | false ↦ view.same_tasks other
+                ];
+        has_asked = λ other.
+            elim (eqb other id) as (λ test. HasAsked (cond test own (view.own_tasks other))) [
+              | true ↦ asked
+              | false ↦ view.has_asked other
+            ];
+      }
+
+    mod _ (now : Process processor) (view : ViewOf now) (id : ThreadId) where
+      abbrev seen : Process kept
+      seen = viewed now view
+
+      user_step : {task : Task processor} {label : Label} {after : Process processor}
+          → UserStep host now id task label after
+          → now.tasks id ≡ task
+          → IsSound own_host seen id
+          → (own : Task kept) × (view.own_tasks id ≡ own) × (next : ViewOf after)
+            × UserStep own_host seen id own label (viewed after next)
+      user_step (begins {start} no_service) is_task _ =
+          let (good, is) = find_ready _ (view.same_tasks id ∙ is_task) in
+          (ready (start, good), is, retasked view id (executing (start, good) []) tt,
+            begins no_service)
+      user_step (acts {start} {log} action can explained) is_task _ =
+          let (good, is) = find_executing _ (view.same_tasks id ∙ is_task) in
+          (executing (start, good) log, is,
+            retasked view id (executing (start, good) (action ∷ log)) tt,
+            acts action can λ rights bytes alone. explained rights bytes (alone_outside rights bytes alone))
+      user_step (retires {start} {log} last registers can may) is_task sound =
+          let (good, is) = find_executing _ (view.same_tasks id ∙ is_task) in
+          let still = ends_good seen id (start, good) log last registers sound is can may in
+          (executing (start, good) log, is, retasked view id (ready (registers, still)) tt,
+            retires last (registers, still) can (retires_inside last (registers, still) may))
+      user_step (enters {registers} {service} is_service) is_task _ =
+          let (good, is) = find_ready _ (view.same_tasks id ∙ is_task) in
+          (ready (registers, good), is,
+            retasked view id
+              (in_kernel (registers, good) (found_in (seen_by now.memory id) service) entered)
+              (ap is_some is_service),
+            enters is_service)
+      user_step (resumes {before} {after = registers} {service} {result} is_resumed) is_task _ =
+          let (good, is) = find_in_kernel _ (view.same_tasks id ∙ is_task) in
+          let asked = subst HasAsked is (view.has_asked id) in
+          let still = keeps.comes_back before registers result asked is_resumed good in
+          (in_kernel (before, good) service (answered result), is,
+            retasked view id (ready (registers, still)) tt, resumes is_resumed)
+      user_step (leaves {registers}) is_task _ =
+          let (good, is) = find_in_kernel _ (view.same_tasks id ∙ is_task) in
+          (in_kernel (registers, good) _ entered, is, retasked view id absent tt, leaves)
+
+      kernel_step :
+          {registers : processor.Registers} {service : Service} {phase next : Phase}
+          {after : Process processor}
+          → KernelStep host now id registers service phase next after
+          → (good : Good registers)
+          → is_some (host.kernel.service_at registers) ≡ true
+          → (later : ViewOf after) × KernelStep own_host seen id (registers, good) service phase next
+              (viewed after later)
+      kernel_step (grants_thread child number drained forks) good asked =
+          let new = keeps.starts _ child asked forks good in
+          (retasked view now.task_count (ready (child, new)) tt,
+            grants_thread (child, new) number drained forks)
+      kernel_step (wakes_some {address} is_woken result drained asleep enough) _ _ =
+          let same = λ (other : ThreadId). (alike_at view other).sleeping address in
+          (record {
+            own_tasks = λ other.
+                cond (is_woken other) (woken_up (view.own_tasks other)) (view.own_tasks other);
+            same_tasks = λ other.
+                elim (is_woken other)
+                  as (λ test.
+                    bare_task (cond test (woken_up (view.own_tasks other)) (view.own_tasks other))
+                    ≡ cond test (woken_up (now.tasks other)) (now.tasks other)) [
+                      | true ↦ (alike_at view other).waking
+                      | false ↦ view.same_tasks other
+                    ];
+            has_asked = λ other.
+                elim (is_woken other)
+                  as (λ test.
+                    HasAsked (cond test (woken_up (view.own_tasks other)) (view.own_tasks other))) [
+                      | true ↦ asked_woken (view.own_tasks other) (view.has_asked other)
+                      | false ↦ view.has_asked other
+                    ];
+          },
+            wakes_some is_woken result drained (λ other woke. sym (same other) ∙ asleep other woke)
+              (elim enough [
+                | inl many ↦ inl many
+                | inr every ↦ inr λ other. every other ∙ same other
+              ]))
+      kernel_step (grants_pages start aligned low high free) _ _ =
+          (view, grants_pages start aligned low high free)
+      kernel_step (removes_pages result drained) _ _ = (view, removes_pages result drained)
+      kernel_step (starts_discard drained) _ _ = (view, starts_discard drained)
+      kernel_step (has_discarded result) _ _ = (view, has_discarded result)
+      kernel_step (moves_pages start aligned low high free) _ _ =
+          (view, moves_pages start aligned low high free)
+      kernel_step (grants_stack bytes free) _ _ = (view, grants_stack bytes free)
+      kernel_step reserves_pages _ _ = (view, reserves_pages)
+      kernel_step takes_advice _ _ = (view, takes_advice)
+      kernel_step (has_advised result) _ _ = (view, has_advised result)
+      kernel_step (refuses_pages error) _ _ = (view, refuses_pages error)
+      kernel_step (keeps_pages result drained) _ _ = (view, keeps_pages result drained)
+      kernel_step (refuses_move error) _ _ = (view, refuses_move error)
+      kernel_step (refuses_thread error) _ _ = (view, refuses_thread error)
+      kernel_step set_up _ _ = (view, set_up)
+      kernel_step (has_set_up drained) _ _ = (view, has_set_up drained)
+      kernel_step (tells_size wanted is_answer) _ _ = (view, tells_size wanted is_answer)
+      kernel_step (has_told is_answer) _ _ = (view, has_told is_answer)
+      kernel_step refuses_stack _ _ = (view, refuses_stack)
+      kernel_step ends _ _ = (view, ends)
+      kernel_step (sleeps drained expected) _ _ = (view, sleeps drained expected)
+      kernel_step retries _ _ = (view, retries)
+      kernel_step settles _ _ = (view, settles)
+      kernel_step (skips_sleep result) _ _ = (view, skips_sleep result)
+      kernel_step (stops_sleeping result) _ _ = (view, stops_sleeping result)
+      kernel_step (has_yielded result) _ _ = (view, has_yielded result)
+      kernel_step gathers _ _ = (view, gathers)
+      kernel_step (uses_stack piece can inside) _ _ = (view, uses_stack piece can inside)
+      kernel_step sends _ _ = (view, sends)
+      kernel_step (replies row received result event same has_row allowed small fits) _ _ =
+          (view, replies row received result event same has_row allowed small fits)
+      kernel_step (copies piece can inside) _ _ = (view, copies piece can inside)
+      kernel_step (has_copied copied) _ _ = (view, has_copied copied)
+      kernel_step abandons _ _ = (view, abandons)
+      kernel_step (clobbers piece can inside) _ _ = (view, clobbers piece can inside)
+      kernel_step withdraws _ _ = (view, withdraws)
+      kernel_step (clobbers_early piece can inside) _ _ = (view, clobbers_early piece can inside)
+
+      process_step : {label : Label} {after : Process processor}
+          → ProcessStep host now id label after
+          → IsSound own_host seen id
+          → (next : ViewOf after) × ProcessStep own_host seen id label (viewed after next)
+      process_step (by_user is_task move) sound =
+          let (_, is, next, step) = user_step move is_task sound in (next, by_user is step)
+      process_step (by_kernel {registers} {service} {next} is_task move) _ =
+          let (good, is) = find_in_kernel _ (view.same_tasks id ∙ is_task) in
+          let asked = subst HasAsked is (view.has_asked id) in
+          let (later, step) = kernel_step move good asked in
+          (retasked later id (in_kernel (registers, good) service next) asked, by_kernel is step)
+      process_step (flushes oldest rest is_buffer) _ = (view, flushes oldest rest is_buffer)
+      process_step (flushes_early older patch newer remains is_buffer apart) _ =
+          (view, flushes_early older patch newer remains is_buffer apart)
+
+      -- ## What is asked of a process
+
+      reads_outside :
+          (address : ℕ) → MayRead own_host seen id address → MayRead host now id address
+      reads_outside address may = record {
+        is_mapped = may.is_mapped;
+        no_race = λ other fills.
+            may.no_race other ((λ i. (alike_at view other).filling i address) ∙ fills);
+      }
+
+      writes_outside :
+          (address : ℕ) → MayWrite own_host seen id address → MayWrite host now id address
+      writes_outside address may = record {
+        is_mapped = may.is_mapped;
+        no_race = λ other pins.
+            may.no_race other ((λ i. (alike_at view other).pinning i address) ∙ pins);
+      }
+
+      delivered_outside :
+          (address : ℕ) → IsDelivered own_host seen id address → IsDelivered host now id address
+      delivered_outside address it other new =
+          it other ((λ i. (alike_at view other).getting i address) ∙ new)
+
+      sound_outside : IsSound own_host seen id → IsSound host now id
+      sound_outside sound =
+          let alike = alike_at view id in
+          record {
+            instruction = λ start log is_task.
+                let (good, is) = find_executing _ (view.same_tasks id ∙ is_task) in
+                let (rights, bytes, alone, may_read, may_write, sees, delivered) =
+                  sound.instruction (start, good) log is in
+                (rights, bytes, alone_outside rights bytes alone,
+                  λ address may. reads_outside address (may_read address may),
+                  λ address may is_plain. writes_outside address (may_write address may is_plain), sees,
+                  λ address may. delivered_outside address (delivered address may));
+            update = λ start registers log old new is_task can may other address pins.
+                let (good, is) = find_executing _ (view.same_tasks id ∙ is_task) in
+                let still =
+                  ends_good seen id (start, good) log (locks old new) registers sound is can may in
+                sound.update (start, good) (registers, still) log old new is can
+                  (retires_inside (locks old new) (registers, still) may) other address
+                  ((λ i. is_some (new address) && (alike_at view other).pinning i address) ∙ pins);
+            is_set_up = λ it is_service. sound.is_set_up it (alike.service ∙ is_service);
+            has_stack = λ changes. sound.has_stack (ap changes_pages alike.service ∙ changes);
+            claims_once = λ registers probe is_task.
+                let (good, is) = find_in_kernel _ (view.same_tasks id ∙ is_task) in
+                sound.claims_once (registers, good) probe is;
+            main_stays = λ is_main. alike.leaving ∙ sound.main_stays is_main;
+            buffer = λ address is_in. writes_outside address (sound.buffer address is_in);
+            pins = λ address does.
+                reads_outside address (sound.pins address ((λ i. alike.pinning i address) ∙ does));
+            fills = λ address does.
+                writes_outside address (sound.fills address ((λ i. alike.filling i address) ∙ does));
+            is_found = λ registers it find is_task.
+                let (good, is) = find_in_kernel _ (view.same_tasks id ∙ is_task) in
+                sound.is_found (registers, good) it find is;
+            lends = λ registers it is_task.
+                let (good, is) = find_in_kernel _ (view.same_tasks id ∙ is_task) in
+                sound.lends (registers, good) it is;
+            gathered = λ registers it sent is_task.
+                let (good, is) = find_in_kernel _ (view.same_tasks id ∙ is_task) in
+                sound.gathered (registers, good) it sent is;
+            futex = λ address does.
+                reads_outside address (sound.futex address ((λ i. alike.waiting i address) ∙ does));
+            unmapping = λ address does.
+                sound.unmapping address ((λ i. alike.unmapping i address) ∙ does);
+            discarding = λ registers part address is_task inside.
+                let (good, is) = find_in_kernel _ (view.same_tasks id ∙ is_task) in
+                sound.discarding (registers, good) part address is inside;
+            still_leaving = λ registers part address is_task inside.
+                let (good, is) = find_in_kernel _ (view.same_tasks id ∙ is_task) in
+                sound.still_leaving (registers, good) part address is inside;
+            remapping = λ registers part size is_task.
+                let (good, is) = find_in_kernel _ (view.same_tasks id ∙ is_task) in
+                let may = sound.remapping (registers, good) part size is in
+                record { is_mapped = may.is_mapped; stays_low = may.stays_low };
+            uses_delivered = λ address does. delivered_outside address (
+                sound.uses_delivered address
+                  ((λ i. alike.pinning i address || alike.waiting i address) ∙ does));
+            claims_alone = λ probe other is_claim.
+                elim (sound.claims_alone probe other (alike.service ∙ is_claim)) [
+                  | inl same ↦ inl same
+                  | inr gone ↦ inr ((alike_at view other).missing gone)
+                ];
+          }
+
+    mod _ (now : Process processor) (view : ViewOf now) where
+      looks_inside : (shown : Snapshot) → LooksLike now shown → LooksLike (viewed now view) shown
+      looks_inside shown looks = record {
+        status =
+            elim shown.status
+              as (λ status. HasStatus now status → HasStatus (viewed now view) status) [
+                | running ↦ λ has. has
+                | deadlocked ↦ λ has. (has.0, λ id. (alike_at view id).stuck ∙ has.1 id)
+                | _ ↦ λ has. has
+              ]
+              looks.status;
+        trace = looks.trace;
+        asked = looks.asked;
+        refused_maps = looks.refused_maps;
+        refused_threads = looks.refused_threads;
+      }
+
+    -- ## Runs
+
+    then_step :
+        {now next last : Process kept} {labels : List Label} {label : Label} (id : ThreadId)
+        → ProcessSteps own_host now labels next
+        → next.ended ≡ none
+        → ProcessStep own_host next id label last
+        → (more : List Label) × ProcessSteps own_host now more last
+    then_step id stays is_alive step = (_, then_steps id is_alive step stays)
+    then_step id (then_steps other was_alive first rest) is_alive step =
+        let (more, steps) = then_step id rest is_alive step in
+        (_, then_steps other was_alive first steps)
+
+    mod _ {source : Source} (first : Process processor) (first_view : ViewOf first)
+        (inner : FollowsSource own_host source (viewed first first_view)) where
+      -- How the kept process gets there.
+      abbrev Reached : (now : Process processor) → ViewOf now → Type 0
+      Reached now view =
+          (labels : List Label)
+          × ProcessSteps own_host (viewed first first_view) labels (viewed now view)
+
+      along : {now last : Process processor} {labels : List Label}
+          → ProcessSteps host now labels last
+          → (view : ViewOf now)
+          → Reached now view
+          → (next : ViewOf last)
+            × ProcessSteps own_host (viewed now view) labels (viewed last next)
+            × Reached last next
+      along stays view reached = (view, stays, reached)
+      along {now} (then_steps {next} id is_alive step rest) view reached =
+          let sound = inner.is_sound reached.0 _ reached.1 is_alive id in
+          let (after, own_step) = process_step now view id step sound in
+          let (last_view, steps, there) =
+            along rest after (then_step id reached.1 is_alive own_step) in
+          (last_view, then_steps id is_alive own_step steps, there)
+
+      from_first : {now : Process processor} {labels : List Label}
+          → ProcessSteps host first labels now
+          → (view : ViewOf now) × Reached now view
+      from_first steps =
+          let (view, _, reached) = along steps first_view ([], stays) in (view, reached)
+
+      abbrev at_each : {may_hang : HangingCalls} (run : FairRun host may_hang)
+          → ((view : ViewOf (run.state 0)) × Reached (run.state 0) view)
+          → (time : ℕ) → (view : ViewOf (run.state time)) × Reached (run.state time) view
+      at_each run start zero = start
+      at_each run start (suc time) =
+          let before = at_each run start time in
+          let it = along (run.steps time) before.0 before.1 in (it.0, it.2)
+
+      -- If the kept process does as its source says, so does the plain one.
+      pub lifted : FollowsSource host source first
+      lifted = record {
+        is_sound = λ labels now steps is_alive id.
+            let (view, (own_labels, own_steps)) = from_first steps in
+            sound_outside now view id (inner.is_sound own_labels _ own_steps is_alive id);
+        is_needed = λ labels now steps is_alive id.
+            let (view, (own_labels, own_steps)) = from_first steps in
+            (alike_at view id).asking _ (inner.is_needed own_labels _ own_steps is_alive id);
+        is_explained = λ labels now steps shown looks.
+            let (view, (own_labels, own_steps)) = from_first steps in
+            inner.is_explained own_labels _ own_steps shown (looks_inside now view shown looks);
+        is_allowed = λ may_hang run behavior is_first looks.
+            let start =
+              subst
+                (λ (now : Process processor).
+                  (view : ViewOf now) × (viewed now view ≡ viewed first first_view))
+                (sym is_first) (first_view, refl) in
+            let reached : Reached (run.state 0) start.0 =
+              ([],
+                subst (λ now. ProcessSteps own_host (viewed first first_view) [] now) (sym start.1)
+                  stays) in
+            let at_time = at_each run (start.0, reached) in
+            inner.is_allowed may_hang
+              (record {
+                state = λ time. viewed (run.state time) (at_time time).0;
+                labels = run.labels;
+                steps = λ time. (along (run.steps time) (at_time time).0 (at_time time).1).1;
+                to_threads = λ id now.
+                    let (later, is_later, does) = run.to_threads id now in
+                    (later, is_later,
+                      (λ i.
+                        is_some (run.state later).ended
+                        || any (is_advance_of id) (run.labels later)
+                        || (alike_at (at_time later).0 id).staying may_hang i)
+                      ∙ does);
+                to_stores = run.to_stores;
+              })
+              behavior start.1
+              λ time. looks_inside (run.state time) (at_time time).0 (behavior time) (looks time);
+      }

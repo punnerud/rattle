@@ -1,0 +1,385 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `read`, `write` and `exit_group` as code that a program is linked with, and that a linked program has them: from
+-- the linker's placement of the file to what `Transferring.antt` and `Leaving.antt` ask of the image.
+--
+-- Each ends with its own stub, so the linker needs nothing for an import but the place of the table.
+
+from Arm64.Decode use bits64, decode, decode_more, ldr, richer, unscaled
+from Arm64.Richer use call, decode_richer
+from Arm64.RicherRuns use extended
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Entering use word_of
+from Rattle.arm64_darwin.specs.Lemmas.Hosted use code_is_seen
+from Rattle.arm64_darwin.specs.Lemmas.Library use back_words, move
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets, near_words
+from Rattle.arm64_darwin.specs.Lemmas.Start use words_there
+from Rattle.arm64_darwin.specs.Lemmas.Transferring use HasTransfer, front_words
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Steps use
+    AreWords, HasWords, and_word, ends, no_words, then, word_at
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Lemmas.Bytes use load_cong
+from Rattle.assembler.specs.Machine use load
+from Rattle.link.specs.Link use is_code
+from Rattle.link.specs.Memory use bytes_at, initial_bytes
+from Rattle.object.specs.Code use Code, distance, little_endian, overwrite, relocate
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.types use
+    LocalsEnd, Marker, NearWord, contents-Contents as Kinds, symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, Owns, address_of, final_ram, has_item, has_no_pointer, image_end, image_of,
+    item_is_inside, items, place_of
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from RattleFunction.Processor use Image, Routine
+from RattleLanguage.Bytes use in_range
+from RattleLanguage.Options use is_some
+from RattleThreads.Buffers use Holds
+from native.Bool use ltb
+from native.List use get_or, length
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The code
+
+-- `BL` goes to the stub, ten words on. `load_word` says which import it is.
+abbrev pub moving_words : (gap load_word : ℕ) → List ℕ
+moving_words gap load_word = front_words ++ (0x9400000A ∷ (back_words ++ near_words gap load_word))
+
+-- `MOV X0, X7` and `BL`, to the word after it.
+abbrev pub leaving_words : (gap load_word : ℕ) → List ℕ
+leaving_words gap load_word = move 0 7 ∷ 0x94000001 ∷ near_words gap load_word
+
+abbrev pub moving_code : (load_word : ℕ) → Code
+moving_code load_word = record {
+  bytes = code_bytes (moving_words 0 load_word);
+  relocations = [ record { offset = 92; field = NearWord; target = Marker LocalsEnd } ];
+}
+
+abbrev pub leaving_code : (load_word : ℕ) → Code
+leaving_code load_word = record {
+  bytes = code_bytes (leaving_words 0 load_word);
+  relocations = [ record { offset = 24; field = NearWord; target = Marker LocalsEnd } ];
+}
+
+-- `LDUR X16, [X16, #slot]`, for the imports in the order that the start code has them in.
+abbrev pub loads_exit : ℕ
+loads_exit = 0xF8400210
+
+abbrev pub loads_read : ℕ
+loads_read = 0xF8410210
+
+abbrev pub loads_write : ℕ
+loads_write = 0xF8418210
+
+moving_filled_in : (offset : Symbol → ℕ) (load_word at : ℕ)
+    → relocate offset at (moving_code load_word).relocations (moving_code load_word).bytes
+      ≡ code_bytes (moving_words (distance (at + 96) (offset (Marker LocalsEnd))) load_word)
+unfolding code_bytes little_endian overwrite
+moving_filled_in offset load_word at =
+    let place : at + 92 + 4 ≡ at + 96 = omega only in
+    λ i. code_bytes (moving_words (distance (place i) (offset (Marker LocalsEnd))) load_word)
+
+leaving_filled_in : (offset : Symbol → ℕ) (load_word at : ℕ)
+    → relocate offset at (leaving_code load_word).relocations (leaving_code load_word).bytes
+      ≡ code_bytes (leaving_words (distance (at + 28) (offset (Marker LocalsEnd))) load_word)
+unfolding code_bytes little_endian overwrite
+leaving_filled_in offset load_word at =
+    let place : at + 24 + 4 ≡ at + 28 = omega only in
+    λ i. code_bytes (leaving_words (distance (place i) (offset (Marker LocalsEnd))) load_word)
+
+moves_along : (base a b n : ℕ) → distance (a + n) b ≡ distance (base + a + n) (base + b)
+moves_along base a b n = grind_qf only tt
+
+fits_a_word : (from to : ℕ) → distance from to < 2 ^ 32
+fits_a_word _ _ = omega
+
+-- ## Words in parts
+
+both_fit : (first rest : List ℕ) → AreWords first → AreWords rest → AreWords (first ++ rest)
+both_fit [] _ _ all = all
+both_fit (_ ∷ first) rest (and_word fits others) all =
+    and_word fits (both_fit first rest others all)
+
+abbrev fits : (words : List ℕ) → Bool
+fits [] = true
+fits (word ∷ rest) = ltb word (2 ^ 32) && fits rest
+
+all_fit : (words : List ℕ) → fits words ≡ true → AreWords words
+all_fit [] _ = no_words
+all_fit (_ ∷ rest) all = and_word (grind_qf only all) (all_fit rest (grind_qf only all))
+
+near_fits :
+    (gap load_word : ℕ) → gap < 2 ^ 32 → load_word < 2 ^ 32 → AreWords (near_words gap load_word)
+near_fits gap load_word is_gap is_load =
+    both_fit [ 0x100000B0, 0x98000071, 0x8B110210, 0x14000002 ] [ gap, load_word, 0xD61F0200 ]
+      (all_fit [ 0x100000B0, 0x98000071, 0x8B110210, 0x14000002 ] refl)
+      (and_word is_gap (and_word is_load (and_word (omega only) no_words)))
+
+moving_fit :
+    (gap load_word : ℕ) → gap < 2 ^ 32 → load_word < 2 ^ 32 → AreWords (moving_words gap load_word)
+moving_fit gap load_word is_gap is_load =
+    both_fit front_words (0x9400000A ∷ (back_words ++ near_words gap load_word))
+      (all_fit front_words refl)
+      (and_word (omega only) (
+        both_fit back_words (near_words gap load_word) (all_fit back_words refl)
+          (near_fits gap load_word is_gap is_load)))
+
+leaving_fit :
+    (gap load_word : ℕ) → gap < 2 ^ 32 → load_word < 2 ^ 32 → AreWords (leaving_words gap load_word)
+leaving_fit gap load_word is_gap is_load =
+    both_fit [ move 0 7, 0x94000001 ] (near_words gap load_word)
+      (all_fit [ move 0 7, 0x94000001 ] refl) (near_fits gap load_word is_gap is_load)
+
+moving_length : (gap load_word : ℕ) → length (code_bytes (moving_words gap load_word)) ≡ 104
+unfolding code_bytes little_endian
+moving_length _ _ = refl
+
+leaving_length : (gap load_word : ℕ) → length (code_bytes (leaving_words gap load_word)) ≡ 36
+unfolding code_bytes little_endian
+leaving_length _ _ = refl
+
+front_of : {image : Image} {at : ℕ} (first rest : List ℕ)
+    → HasWords image at (first ++ rest)
+    → HasWords image at first
+front_of [] _ _ = ends
+front_of {at = at} (_ ∷ first) rest (then has others) =
+    then has (front_of {at = at + 4} first rest others)
+
+rest_of : {image : Image} {at : ℕ} (first rest : List ℕ)
+    → HasWords image at (first ++ rest)
+    → HasWords image (at + 4 * length first) rest
+rest_of {image} [] rest it = subst (λ place. HasWords image place rest) (omega only) it
+rest_of {image} {at} (_ ∷ first) rest (then _ others) =
+    subst (λ place. HasWords image place rest) {x = at + 4 + 4 * length first} (omega only)
+      (rest_of {at = at + 4} first rest others)
+
+-- The same stub, with its place and its distance written in another way.
+moved : {image : Image} {at to gap same : ℕ} (load_word : ℕ)
+    → at ≡ to
+    → gap ≡ same
+    → HasWords image at (near_words gap load_word)
+    → HasWords image to (near_words same load_word)
+moved {image} {to = to} {gap = gap} load_word place is it =
+    subst (λ own. HasWords image to (near_words own load_word)) is
+      (subst (λ place. HasWords image place (near_words gap load_word)) place it)
+
+-- A word of the code, as a process reads it.
+read_word : {image : Image} {address word : ℕ} (ram : ℕ → ℕ)
+    → HasWord image address word
+    → Holds ram image.bytes
+    → load 4 address ram ≡ word
+unfolding load
+read_word {address} {word} ram has holds =
+    let byte = λ (i place : ℕ) (few : i < 4) (is : place ≡ address + i).
+      ap ram is ∙ holds (address + i) _ (has.byte i few) in
+    omega only (has.is_word, byte 0 address (omega only) (omega only),
+      byte 1 (address + 1) (omega only) (omega only),
+      byte 2 (address + 1 + 1) (omega only) (omega only),
+      byte 3 (address + 1 + 1 + 1) (omega only) (omega only))
+
+-- ## In a linked program
+
+mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol) where
+  abbrev the_image : Image
+  the_image = image_of mapped space symbol_for
+
+  abbrev table : ℕ
+  table = image_end mapped
+
+  -- The program has this code under this name.
+  abbrev pub HasRoutine : Symbol → Code → Type 0
+  HasRoutine symbol code =
+      (it : Definition) × IsIn (items mapped) it
+      × (symbol_of it ≡ symbol)
+      × (it.contents ≡ Kinds.Code code)
+
+  -- The loader wrote this address into the table, where it stays.
+  pub record IsImported (slot destination : ℕ) : Type 0 where
+    pub is_small : slot < 256
+    pub is_constant : (i : ℕ) → i < 8 → in_range mapped.constants (table + slot + i) ≡ true
+    pub has_address : load 8 (table + slot) mapped.ram ≡ destination
+    pub is_address : destination < 2 ^ 64
+
+  pub words_are : {symbol : Symbol} (code : Code) (words : List ℕ)
+      → HasRoutine symbol code
+      → let at = mapped.program.offset symbol in
+        relocate mapped.program.offset at code.relocations code.bytes ≡ code_bytes words
+        → AreWords words
+        → length (code_bytes words) ≡ 4 * length words
+        → HasWords the_image (address_of mapped symbol) words
+  words_are {symbol} code words (it, is_listed, named, is) filled fit same_length =
+      let offset = mapped.program.offset in
+      let start = address_of mapped symbol in
+      let first : (place_of mapped it).start ≡ start = ap (address_of mapped) named in
+      let held = has_item mapped is_listed in
+      let bytes : initial_bytes offset it ≡ code_bytes words =
+        ap (bytes_at offset (offset (symbol_of it))) is
+        ∙ ap (λ name. relocate offset (offset name) code.relocations code.bytes) named
+        ∙ filled in
+      words_there the_image start words fit λ i few.
+        let owns : Owns mapped it (start + i) = record {
+          is_item = is_listed;
+          is_inside = omega only (first, few, held.has_size, ap length bytes, same_length);
+        } in
+        let (seen, in_code) = code_is_seen mapped space symbol_for owns (ap is_code is) in
+        let byte : mapped.ram (start + i) ≡ get_or (code_bytes words) i 0 =
+          ap (λ place. mapped.ram (place + i)) (sym first)
+          ∙ held.has_bytes i (omega only (few, ap length bytes, same_length))
+          ∙ ap (λ all. get_or all i 0) bytes in
+        (seen ∙ ap some byte, in_code)
+
+  -- An import's address, in the image.
+  slot_is_seen : {slot destination : ℕ} (imported : IsImported slot destination) (i : ℕ)
+      → i < 8
+      → the_image.bytes (table + slot + i) ≡ some (mapped.ram (table + slot + i))
+  slot_is_seen {slot} imported i few =
+      let address = table + slot + i in
+      let kept : final_ram mapped address ≡ mapped.ram address =
+        has_no_pointer mapped address
+          (λ it owns. absurd (omega only (owns.is_inside, (item_is_inside mapped owns.is_item).1)))
+          mapped.ram in
+      rw (imported.is_constant i few, kept) grind_qf
+
+  slot_is_held : {slot destination : ℕ} (ram : ℕ → ℕ)
+      → IsImported slot destination
+      → Holds ram the_image.bytes
+      → load 8 (table + slot) ram ≡ destination
+  slot_is_held {slot} ram imported holds =
+      load_cong 8 (table + slot) (table + slot) mapped.ram ram
+        (λ i few. ap (◌% 256) (holds (table + slot + i) _ (slot_is_seen imported i few)))
+      ∙ imported.has_address
+
+  -- Where a routine is.
+  pub record IsPlaced (symbol : Symbol) (size : ℕ) : Type 0 where
+    pub is_aligned : address_of mapped symbol % 4 ≡ 0
+    pub is_below : address_of mapped symbol + size ≤ table
+    pub is_near : table < address_of mapped symbol + 2 ^ 31
+    pub is_low : table + 4096 ≤ 2 ^ 47
+
+  -- A `BL` over `ahead` bytes to the stub.
+  gets_near :
+      {address slot load_word destination imm26 : ℕ} (ahead word : ℕ) (ram : ℕ → ℕ)
+      (is_there : address % 4 ≡ 0) (is_below : address + ahead + 28 ≤ table)
+      (is_near : table < address + 2 ^ 31) (is_low : table + 4096 ≤ 2 ^ 47)
+      → HasWord the_image address word
+      → decode word ≡ some (richer (call imm26))
+      → extended 28 64 (4 * imm26) ≡ ahead
+      → ahead % 4 ≡ 0
+      → decode load_word ≡ some (ldr bits64 unscaled 16 16 slot)
+      → HasWords the_image
+          (address + ahead)
+          (near_words (distance (address + ahead + 20) table) load_word)
+      → IsImported slot destination
+      → Holds ram the_image.bytes
+      → Gets the_image ram address destination
+  gets_near {address} {slot} {load_word} {destination} {imm26} ahead word ram is_there is_below
+        is_near is_low has_word means goes whole loads words imported holds =
+      let gap = word_of words 4 (omega only) in
+      inr (record {
+        word = word;
+        imm26 = imm26;
+        has_word = has_word;
+        means = means;
+        is_aligned = is_there;
+        stub = address + ahead;
+        leads = rw goes (omega only (is_below, is_low));
+        stub_is_aligned = omega only (is_there, whole);
+        stub_is_low = omega only (is_below, is_low);
+        table = table;
+        is_close = omega only (is_below, is_near);
+        load_word = load_word;
+        slot = slot;
+        load_means = loads;
+        slot_is_small = imported.is_small;
+        has_words = words;
+        has_distance = read_word ram gap holds;
+        slot_is_low = omega only (is_low, imported.is_small);
+        slot_is_fixed = λ i few. ap is_some (slot_is_seen imported i few);
+        distance_is_fixed = λ i few. ap is_some (gap.byte i few);
+        holds = slot_is_held ram imported holds;
+        destination_is_low = imported.is_address;
+      })
+
+  pub has_transfer : {symbol : Symbol} {slot destination : ℕ} (load_word : ℕ) (ram : ℕ → ℕ)
+      → HasRoutine symbol (moving_code load_word)
+      → load_word < 2 ^ 32
+      → decode load_word ≡ some (ldr bits64 unscaled 16 16 slot)
+      → IsPlaced symbol 104
+      → IsImported slot destination
+      → Holds ram the_image.bytes
+      → HasTransfer the_image ram (address_of mapped symbol) destination
+  unfolding decode decode_more decode_richer
+  has_transfer {symbol} load_word ram has is_word loads placed imported holds =
+      let base = address_of mapped symbol in
+      let offset = mapped.program.offset in
+      let gap = distance (base + 96) table in
+      let words : HasWords the_image base (moving_words gap load_word) =
+        words_are (moving_code load_word) (moving_words gap load_word) has
+          (moving_filled_in offset load_word (offset symbol)
+            ∙ ap (λ gap. code_bytes (moving_words gap load_word))
+                (moves_along mapped.program.base (offset symbol) (offset (Marker LocalsEnd)) 96))
+          (moving_fit gap load_word (fits_a_word (base + 96) table) is_word)
+          (moving_length gap load_word) in
+      let later : HasWords the_image (base + 36)
+          (0x9400000A ∷ (back_words ++ near_words gap load_word)) =
+        rest_of front_words (0x9400000A ∷ (back_words ++ near_words gap load_word)) words in
+      let after_call : HasWords the_image (base + 36 + 4) (back_words ++ near_words gap load_word) =
+        rest_of [ 0x9400000A ] (back_words ++ near_words gap load_word) later in
+      let stub : HasWords the_image (base + 36 + 4 + 36) (near_words gap load_word) =
+        rest_of back_words (near_words gap load_word) after_call in
+      record {
+        before = λ k few.
+            word_of
+              (front_of front_words (0x9400000A ∷ (back_words ++ near_words gap load_word)) words) k
+              few;
+        reaches =
+            gets_near {address = base + 36} {imm26 = 10} 40 0x9400000A ram
+              (omega only placed.is_aligned) (omega only placed.is_below)
+              (omega only placed.is_near) placed.is_low
+              (word_at (omega only) (word_of later 0 (omega only))) refl refl refl loads
+              (moved {at = base + 36 + 4 + 36} {to = base + 36 + 40} load_word (omega only)
+                (ap (λ n. distance n table) {x = base + 96} {y = base + 36 + 40 + 20} (omega only))
+                stub)
+              imported holds;
+        after = λ j few.
+            word_at (omega only)
+              (word_of (front_of back_words (near_words gap load_word) after_call) j few);
+      }
+
+  -- What `Leaving.antt` asks for.
+  pub has_exit : {symbol : Symbol} {slot destination : ℕ} (load_word : ℕ) (ram : ℕ → ℕ)
+      → HasRoutine symbol (leaving_code load_word)
+      → load_word < 2 ^ 32
+      → decode load_word ≡ some (ldr bits64 unscaled 16 16 slot)
+      → IsPlaced symbol 36
+      → IsImported slot destination
+      → Holds ram the_image.bytes
+      → HasWord the_image (address_of mapped symbol + 4 * 0) (move 0 7)
+        × Gets the_image ram (address_of mapped symbol + 4) destination
+  unfolding decode decode_more decode_richer
+  has_exit {symbol} load_word ram has is_word loads placed imported holds =
+      let base = address_of mapped symbol in
+      let offset = mapped.program.offset in
+      let gap = distance (base + 28) table in
+      let words : HasWords the_image base (leaving_words gap load_word) =
+        words_are (leaving_code load_word) (leaving_words gap load_word) has
+          (leaving_filled_in offset load_word (offset symbol)
+            ∙ ap (λ gap. code_bytes (leaving_words gap load_word))
+                (moves_along mapped.program.base (offset symbol) (offset (Marker LocalsEnd)) 28))
+          (leaving_fit gap load_word (fits_a_word (base + 28) table) is_word)
+          (leaving_length gap load_word) in
+      let stub : HasWords the_image (base + 8) (near_words gap load_word) =
+        rest_of [ move 0 7, 0x94000001 ] (near_words gap load_word) words in
+      (word_of words 0 (omega only),
+        gets_near {address = base + 4} {imm26 = 1} 4 0x94000001 ram (omega only placed.is_aligned)
+          (omega only placed.is_below) (omega only placed.is_near) placed.is_low
+          (word_at (omega only) (word_of words 1 (omega only))) refl refl refl loads
+          (moved {at = base + 8} {to = base + 4 + 4} load_word (omega only)
+            (ap (λ n. distance n table) {x = base + 28} {y = base + 4 + 4 + 20} (omega only)) stub)
+          imported holds)
