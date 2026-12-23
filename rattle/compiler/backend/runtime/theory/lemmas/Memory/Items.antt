@@ -3,12 +3,13 @@
 
 -- The image of a loaded executable, and what is true of each item in it.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.assembler.specs.Lemmas.Detours use all_direct, one_is_near
 use Rattle.assembler.specs.Loaded as Assembled
 from Rattle.assembler.specs.Loaded use Linked
 from Rattle.assembler.specs.Machine use test
-from Rattle.link.specs.Link use definitions_of, is_cache, is_from_linux
+from Rattle.link.specs.Link use
+    IsPlaceable, definitions_of, is_cache, is_code as is_code_in, is_from_linux, is_thread_local
 from Rattle.link.specs.Memory use initial_bytes, rights_of
 from Rattle.link.specs.Placement use IsInRange, start_of_item
 use Rattle.object.specs.Code as Machine
@@ -27,6 +28,7 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use
     IsIn, get_or-zeros, holds_of_one, index_is_in, length-replicate, one_passes, which_passes
 from Rattle.runtime_theory.specs.Lemmas.Memory.Mapped use HoldsItem
 pub from Rattle.runtime_theory.specs.Lemmas.Memory.Mapped use Mapped
+from Rattle.runtime_theory.specs.Lemmas.Memory.Placed use loaded_as
 from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use
     Misses, all_miss, entries_of, filling_is_pointwise, lists_items, others_miss, pointers_miss
 from Rattle.runtime_theory.specs.Lemmas.Runs use passes, symbol_is_low
@@ -43,7 +45,7 @@ from native.List use get_or, length
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, []
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, bind, none, some
+from std.Option use Option, bind, some
 from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- The program never writes these.
@@ -51,6 +53,11 @@ abbrev pub is_fixed : Contents → Bool
 is_fixed (Kinds.Code _) = true
 is_fixed (Kinds.Constant _) = true
 is_fixed _ = false
+
+holds_no_local :
+    (contents : Contents) → is_code_in contents ≡ true → is_thread_local contents ≡ false
+holds_no_local (Kinds.ThreadLocal _ _) never = absurd (cc only never)
+holds_no_local _ _ = refl
 
 abbrev pub is_per_thread : Contents → Bool
 is_per_thread (Kinds.ThreadLocal _ _) = true
@@ -518,6 +525,18 @@ mod _ (mapped : Mapped) where
             same _ (grind_qf only (inside, mapped.program.has_pointers.1))
             ∙ mapped.program.has_pointers.0 i inside)
 
+  code_starts_a_slot : {it : Definition}
+      → IsIn items it
+      → is_code_in it.contents ≡ true
+      → start_of_item mapped.program.offset it % 16 ≡ 0
+  code_starts_a_slot {it} is_item is = elim (has_item is_item).starts_a_slot [
+    | inr whole ↦ whole
+    | inl (_, same) ↦
+        let is_suited =
+          (holds_of_one IsPlaceable mapped.can_link.can_lay_out.are_placeable is_item).0.0 in
+        absurd (cc only (rw same at is_suited, holds_no_local it.contents is))
+  ]
+
   pub code_is_loaded : {it : Definition} (code : Machine.Code)
       → IsIn items it
       → it.contents ≡ Kinds.Code code
@@ -556,17 +575,16 @@ mod _ (mapped : Mapped) where
                 rw (is_text, is_in_item is_fixed owns (ap is_fixed is_code), item_holds owns,
                   is_code, is_index);
           }) in
-      record {
-        detours = λ _. none;
-        is_inside = omega only (is_low, mapped.top_is_above);
-        has_text = subst⁻¹ HasText (all_direct base code.relocations) has_text;
-        reaches = λ k default is_index near _.
-            let is_small =
-              (rw is_code at (has_item is_item).reaches)
-                (one_is_near code.relocations k default is_index near) in
-            let is_linked = (targets k default is_index).1 in
-            omega only (is_small, is_low,
-              near_field_is_inside offset start code.relocations code.bytes (omega only relocated) k
-                default is_index near,
-              mapped.program.has_bounds.last (get_or code.relocations k default).target is_linked);
-      }
+      loaded_as (omega only (is_low, mapped.top_is_above))
+        (subst⁻¹ HasText (all_direct base code.relocations) has_text) slide
+        (λ k default is_index near _.
+          let is_small =
+            (rw is_code at (has_item is_item).reaches)
+              (one_is_near code.relocations k default is_index near) in
+          let is_linked = (targets k default is_index).1 in
+          omega only (is_small, is_low,
+            near_field_is_inside offset start code.relocations code.bytes (omega only relocated) k
+              default is_index near,
+            mapped.program.has_bounds.last (get_or code.relocations k default).target is_linked))
+        (omega only (code_starts_a_slot is_item (ap is_code_in is_code),
+          mapped.program.has_bounds.is_aligned.0))

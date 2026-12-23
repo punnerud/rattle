@@ -197,8 +197,9 @@ compiler's:
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
   no start routine, which `CanStart` asks for.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
-- The original's proofs about a process of x86's Linux: 14 modules of `codegen/common/linking` are left out
-  (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
+- The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
+  `codegen/common/linking` that name Linux's or x86's crates, and those that need them (`left_out`). A theorem that
+  needed one would be refused. The rest of the two crates is checked here as the original has it.
 - **That the functions of the generator, `object`, `link` and the tables do what they promise on ARM64.** They
   pass `contracts`, which checks their specifications and lemmas, but not `theorem`, which checks their code. At least
   one promise can't be proved as it stands: `emit_pair` in the generator says at most 30 bytes, which is x86's number.

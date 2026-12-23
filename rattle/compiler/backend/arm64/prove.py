@@ -54,13 +54,14 @@ wide_run {B}codegen/optimizing/run core std
 o3_interface {B}codegen/common/interface core layout recipes x64_refinement x64_backend wide_run object assembler arm64_processor mir std
 link {B}link core object base goal_lemmas std_lemmas limits pool std
 runtime {B}runtime core object assembler base goal_lemmas limits std
-x64_linking {B}codegen/common/linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface link object runtime assembler base mir std
-arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor base mir std
-arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor link arm64_linking base mir std
-arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_linking base mir std
-arm64_theorems {A}theorems core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
+runtime_theory {B}runtime/theory core x64_refinement link object runtime assembler base std
+x64_linking {B}codegen/common/linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface link object runtime runtime_theory assembler base mir std
+arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime_theory object assembler arm64_processor base mir std
+arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime_theory object assembler arm64_processor link arm64_linking base mir std
+arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime_theory object assembler arm64_processor arm64_linking base mir std
+arm64_theorems {A}theorems core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime_theory object assembler arm64_processor arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
 macho_image {B}macho/image core link object base goal_lemmas pool std
-arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory link macho_image arm64_linking arm64_loading arm64_witness arm64_theorems base mir std
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime_theory object assembler arm64_processor arm64_theory link macho_image arm64_linking arm64_loading arm64_witness arm64_theorems base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -75,9 +76,11 @@ THEOREMS = {
     "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55"],
 }
 
-# The original's proofs about a whole process of x86's Linux. They don't hold here yet, so they and the lines
-# that name them are left out. Nothing that is proved here uses them.
-WAITS = "Compiled Functions Holes Loads Locals Recipes Runtime Serving Statics Stubs Tables Theorem Values Words".split()
+# Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
+# them and the lines that name them. A theorem that needed one would be refused: the module isn't there.
+# The modules named here are left out too. `Bridge` runs the small machine on a chip, which over/'s `Follows` says in
+# another way. `Stubs` is about the linker's x86 code for a far call, and over/absent has the lemma that it needs.
+PARTLY = {"runtime_theory": {"Lemmas.Bridge"}, "x64_linking": {"Lemmas.Stubs"}}
 
 # The logic's libraries: the folders of //bazel's own lists, and then the backend's.
 LOGIC_SETS = ("compiler_logic", "stated_logic", "logic", "linux_logic")
@@ -103,6 +106,22 @@ def files(folder, end=""):
     for at, folders, names in os.walk(folder, followlinks=True):
         for name in names:
             if name.endswith(end): yield os.path.relpath(os.path.join(at, name), folder)
+
+
+def left_out(tree, crate):
+    """The modules of a crate in PARTLY that name a crate which isn't in CRATES, and those that need them."""
+    if crate not in PARTLY: return set()
+    names, needs = {}, {}
+    for part, prefix in (("specs", ""), ("lemmas", "Lemmas/")):
+        at = f"{tree}/rattle/{CRATES[crate][0]}/{part}"
+        for f in files(at, ".antt"):
+            module = (prefix + f).removesuffix(".antt").replace("/", ".")
+            used = re.findall(r"^\s*(?:pub )?(?:from|use) Rattle\.(\w+)(?:\.specs\.([\w.]+))?", open(f"{at}/{f}").read(), re.M)
+            names[module] = {c for c, _ in used}
+            needs[module] = {m for c, m in used if c == crate}
+    out = PARTLY[crate] | {m for m in names if names[m] - set(CRATES)}
+    while more := {m for m in names if m not in out and needs[m] & out}: out |= more
+    return out
 
 
 def lay_out(tree):
@@ -178,10 +197,12 @@ def fits_together(tree):
         return sources[crate]
     for crate, (folder, *_) in CRATES.items():
         if crate in LIBRARY or crate in ("std_lemmas", "goal_lemmas"): continue
+        without = left_out(tree, crate)
         for part in ("specs", "lemmas", "proofs"):
             at = f"{tree}/rattle/{folder}/{part}"
             for f in files(at, ".antt"):
-                if crate == "x64_linking" and set(re.findall(r"\w+", f)) & set(WAITS): continue
+                if ("Lemmas." * (part == "lemmas") + f.removesuffix(".antt").replace("/", ".")) in without: continue
+                if part == "proofs" and without: continue
                 text = re.sub(r"--.*", "", open(f"{at}/{f}").read())
                 for other, block in re.findall(r"^(?:pub )?from Rattle\.(\w+)\.types(?: \{[^}]*\})? use\s+((?:[^\n]+,\s+)*[^\n]+)", text, re.M):
                     if other not in CRATES or other in LIBRARY: continue
@@ -268,16 +289,25 @@ class Proof:
 
     def antt(self, crate, folder, prefix, only=""):
         at = f"{CRATES[crate][0]}/{folder}"
-        words = []
+        words, without = [], left_out(self.tree, crate)
+        every = {("Lemmas/" * (part == "lemmas") + f).removesuffix(".antt").replace("/", ".")
+                 for part in ("specs", "lemmas") for f in files(f"{self.src}/{CRATES[crate][0]}/{part}", ".antt")}
+        def stays(module): return module not in without or any(m.startswith(module + ".") and m not in without for m in every)
         for f in sorted(files(f"{self.src}/{at}", ".antt")):
             if only and f != only + ".antt" and not f.startswith(only + "/"): continue
-            module = f.removeprefix("Lemmas/").split("/")[0].removesuffix(".antt")
-            if crate == "x64_linking" and module in WAITS and (folder == "lemmas" or f.startswith("Lemmas/")): continue
+            module = ("Lemmas/" * (folder == "lemmas") + f).removesuffix(".antt").replace("/", ".")
             path = f"{at}/{f}"
-            if crate == "x64_linking" and folder == "specs" and f == "Lemmas.antt":
-                path = self.out + "/x64_linking.Lemmas.antt"
-                kept = [l for l in open(f"{self.src}/{at}/{f}") if not (l.startswith("pub mod ") and l.split()[2] in WAITS)]
-                open(path, "w").write("".join(kept))
+            text = open(f"{self.src}/{path}").read()
+            # A module that is left out keeps the lines that name those of its own which stay.
+            inside = "" if module == "Lib" else module + "."
+            stay = [m for m in re.findall(r"^pub mod (\w+)\n", text, re.M) if stays(inside + m)]
+            if folder == "proofs": kept = text
+            elif module in without: kept = "".join(f"pub mod {m}\n" for m in stay)
+            else: kept = re.sub(r"^pub mod (\w+)\n", lambda m: m[0] if m[1] in stay else "", text, flags=re.M)
+            if folder != "proofs" and module in without and not stay: continue
+            if kept != text:
+                path = f"{self.out}/{crate}.{module}.antt"
+                open(path, "w").write(kept)
             words += ["--antt", f"{prefix}{f}={path}"]
         return words
 
