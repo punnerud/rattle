@@ -12,13 +12,15 @@ Rattle is a Rust-like language that lets you state what a function should do and
 On a Mac, you can build a program, check its proofs and run it natively. The [full compiler rebuilds itself byte for byte](rattle/tools/release/CHECK-FIXPOINT.md#local-result),
 including all 210 crates and the signed executable.
 
+**[Watch the introduction](https://youtu.be/7-bFxudJDDI)** (17 minutes): the language, changing programs while they run, and what isn't proved yet.
+
 ## Try it on your Mac
 
 You’ll need macOS 13 or later and Xcode Command Line Tools.
 Install the compiler, standard library and build command with [Homebrew](https://github.com/punnerud/homebrew-rattle).
 
 ```sh
-brew install punnerud/rattle/rattle-macos
+brew install punnerud/rattle/rattle-mpe
 echo 'fn main() -> u8 { println!("Hello from Rattle"); 0 }' > hello.rt
 rattle-mac hello.rt -o hello
 ./hello
@@ -35,10 +37,14 @@ programs. Both are experimental on macOS. Quick is in the prebuilt compiler, and
 
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
+The finished theorems about ARM64 can be [checked again on a Mac](rattle/compiler/backend/arm64/README.md#checking-it) by AnTT's kernel that is itself proved.
 
 **[Try live code updates](hotswap/README.md#try-a-live-upgrade)** · Build a new Rattle handler while
 the old one serves requests, migrate sessions one at a time and roll back. This experimental
 demo runs in a separate host. AnTT checks the [migration model](hotswap/README.md#the-theorems).
+
+**[Trace a running program back to its code](rattle/tools/trace-back/README.md)** · Mark something on a program's page, get the
+code behind it, change it and swap it in. An experimental development tool, for programs written with its `traceable` crate.
 
 **[Call Rattle from Python](rattle/tools/python/README.md)** · Build a Rattle file and call it with typed
 arguments. A panic becomes a Python exception. Risky calls can run in a separate process, or twice with

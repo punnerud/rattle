@@ -42,6 +42,7 @@ if [ "$target" = macos-arm64 ]; then
     mkdir -p "$(dirname "$cache")"; mv "$tmp" "$cache" 2>/dev/null || rm -rf "$tmp"
   fi
   clang -arch arm64 -mmacosx-version-min=13.0 -O2 -c "$out.sys.c" -o "$out.wrap.o"
-  clang -arch arm64 -mmacosx-version-min=13.0 "$out.o" "$cache/rt.o" "$cache/sys.o" "$out.wrap.o" "$cache/shim.o" \
+  large=$(CC=clang "$here/../rattle-mac/large-link.sh" "$out.o" ${LINK_OBJECTS:-})
+  clang -arch arm64 -mmacosx-version-min=13.0 ${large:+"$large"} "$out.o" "$cache/rt.o" "$cache/sys.o" "$out.wrap.o" "$cache/shim.o" \
     ${LINK_OBJECTS:-} -o "$out"
 fi

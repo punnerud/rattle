@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""recheck.py OUT [--wrong] [--write]: AnTT's checker with no elaborator checks the final theorems again.
+
+It is a second check for a release, after `prove.py OUT` has run from nothing. It reads the terms that the compiler left
+in OUT/proved, and $ANTT_CORE checks all of them, from the logic up: by both kernels, or by the one that $KERNEL names
+(proved, new or both). Then each theorem in statements.tsv must be there, rest on no axiom, and have the statement whose
+hash is listed. The hash is of the statement's own words. What those words mean is in OUT/recheck.txt, by hashes too:
+compare it with the last release's.
+
+It does not say that the terms are of today's sources. That is why prove.py has to run first, with no store.
+
+--wrong also sees wrong ones refused: a changed statement, another theorem's term, and damaged files.
+--write writes statements.tsv anew. Read what changed."""
+import os, re, struct, subprocess, sys, tempfile, time
+if len(sys.argv) < 2 or sys.argv[1].startswith("-") or set(sys.argv[2:]) - {"--wrong", "--write"}:
+    sys.exit("usage: ANTT_CORE=... recheck.py OUT [--wrong] [--write]")
+OPTIONS, sys.argv[2:] = sys.argv[2:], []
+for name in ("RATTLE", "ANTT"): os.environ.setdefault(name, "/none")  # prove.py asks for them, and nothing here runs them
+sys.dont_write_bytecode = True
+import layers, prove
+
+PROVED = prove.OUT + "/proved"
+LIST = prove.HERE + "/statements.tsv"
+KERNEL = os.environ.get("KERNEL", "both")
+AXIOMS = "Prim.Axiom.ac,Prim.Axiom.lem"  # AnTT's library declares them. No theorem of ours may rest on one.
+
+
+def inputs(crates):
+    """The folders of terms for these crates, each after those that it uses."""
+    below = {d for c in crates for d in prove.below(c) + [c]}
+    its = [layers.folder(PROVED, "whole")] + [f"{PROVED}/{c}.contracts.cache" for c in prove.CRATES if c in below]
+    its += [f"{PROVED}/{c}.theorem.cache" for c in prove.CRATES if c in crates]
+    gone = [i for i in its if not os.path.isdir(i)]
+    if gone: sys.exit(f"there is no {gone[0]}: run prove.py first")
+    return its
+
+
+def core(its, names, *options, kernel=KERNEL):
+    """The exit status, and what was printed."""
+    words = [os.environ["ANTT_CORE"], "--kernel", kernel, "-j", os.environ.get("JOBS", "2"), "--allow-native-ext", "nat,char,string",
+             "--allow-axioms", AXIOMS, *options, *(w for n in names for w in ("--show", n)), *its]
+    r = subprocess.run(words, capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def statements(said):
+    """The hash of each shown statement, and the axioms that its proof rests on."""
+    found = re.findall(r'^-- content hash of the statement of "(.*)": ([0-9a-f]{64});.*\n-- it rests on .*; axioms: (.*)$', said, re.M)
+    return {name: (hash, axioms) for name, hash, axioms in found}
+
+
+def faults(listed, code, said):
+    """What is wrong with a run that should show the listed statements."""
+    if code or said.rstrip("\n").split("\n")[-1] != "passed": return [f"exit status {code}: {said[-1500:]}"]
+    found = statements(said)
+    wrong = [f"{n} was not shown" for n in listed if n not in found]
+    wrong += [f"{n} rests on {found[n][1]}" for n in found if found[n][1] != "none"]
+    return wrong + [f"{n} has another statement" for n in listed if n in found and listed[n] != found[n][0]]
+
+
+def left_out(names):
+    """The theorems of prove.py that the list lacks: each one that has a name, and each crate's own."""
+    wanted = [(c, n) for c, all in prove.THEOREMS.items() for n in ["theorem", *(n for n in all if " " not in n)]]
+    return [f"{c}: {n}" for c, n in wanted
+            if not any(m.startswith(f"Rattle-{c}-{'crate-link.' * (n == 'theorem')}") and m.endswith("." + n) for m in names)]
+
+
+def crate_of(name): return name.split("-")[1]
+
+
+def xxh64(data):
+    """The sum in a checked file, as in antt/crates/antt-bytes/src/checksum.rs."""
+    p1, p2, p3, p4, p5 = 0x9E3779B185EBCA87, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9, 0x85EBCA77C2B2AE63, 0x27D4EB2F165667C5
+    m = (1 << 64) - 1
+    turn = lambda x, n: (x << n | x >> 64 - n) & m
+    round = lambda lane, x: turn((lane + x * p2) & m, 31) * p1 & m
+    lanes, whole = [(p1 + p2) & m, p2, 0, -p1 & m], len(data) // 32 * 32
+    for four in struct.iter_unpack("<4Q", data[:whole]): lanes = [round(l, x) for l, x in zip(lanes, four)]
+    h = p5
+    if whole:
+        h = sum(turn(l, n) for l, n in zip(lanes, (1, 7, 12, 18))) & m
+        for l in lanes: h = ((h ^ round(0, l)) * p1 + p4) & m
+    h, rest = (h + len(data)) & m, data[whole:]
+    while len(rest) >= 8: h, rest = (turn(h ^ round(0, struct.unpack("<Q", rest[:8])[0]), 27) * p1 + p4) & m, rest[8:]
+    if len(rest) >= 4: h, rest = (turn(h ^ struct.unpack("<I", rest[:4])[0] * p1 & m, 23) * p2 + p3) & m, rest[4:]
+    for b in rest: h = turn(h ^ b * p5 & m, 11) * p1 & m
+    h = (h ^ h >> 33) * p2 & m
+    h = (h ^ h >> 29) * p3 & m
+    return h ^ h >> 32
+
+
+def parts(file):
+    """A checked file: its head without the sum, the sum, and in the body where the items end and what the sum leaves out."""
+    start = file.index(b"\n--@ body ") + 1
+    start = file.index(b"\n", start) + 1
+    head, body = file[:start], file[start:]
+    number = lambda key: int(re.search(rb"^--@ %s (?:complete \d+ )?(\d+)$" % key, head, re.M)[1])
+    line = re.search(rb"^--@ digest xxh64:([0-9a-f]{16})\n", head, re.M)
+    reads, shows, directory = number(b"reads"), number(b"shows"), number(b"directory")
+    end = len(body) - reads - shows
+    return head[:line.start()], head[line.end():], line[1].decode(), body, end - directory, (end, end + shows)
+
+
+def sum_of(file):
+    before, after, _, body, _, (a, b) = parts(file)
+    return f"{xxh64(before + after + body[:a] + body[b:]):016x}"
+
+
+def damaged(file, place):
+    """The file with one bit changed at that place (0 to 1) in its items, and a sum that fits, so only the kernel can tell."""
+    before, after, _, body, items, _ = parts(file)
+    at = int(place * items)
+    body = body[:at] + bytes([body[at] ^ 1]) + body[at + 1:]
+    made = before + b"--@ digest xxh64:%016d\n" % 0 + after + body
+    return made.replace(b"xxh64:%016d\n" % 0, b"xxh64:" + sum_of(made).encode() + b"\n", 1)
+
+
+# The theorem, and what to change in its statement.
+WRONG_STATEMENTS = [("sum_ends_with_55", r"\nat 55", r"\nat 56")]
+DAMAGED = "arm64_follows"
+PLACES = [(33 + 8 * k) / 100 for k in range(9)]  # past the names, which come first
+
+
+def wrong(listed):
+    """Sees wrong ones refused, by the proved kernel unless $KERNEL is `new`."""
+    kernel = "new" if KERNEL == "new" else "proved"
+    find = lambda name: next(n for n in listed if n.endswith("." + name))
+    with tempfile.TemporaryDirectory(dir=prove.OUT) as at:
+        def ends(name, its, status, words=""):
+            start = time.time()
+            code, said = core(its, [], kernel=kernel)
+            if code != status or words not in said: raise prove.Surprise(f"{name}: exit status {code}\n{said[-1500:]}")
+            print(f"  {'passed' if not code else 'refused'}: {name} ({time.time() - start:.0f} s)", flush=True)
+            return said
+        def text(statement, term):
+            open(at + "/t.core.antt", "w").write(f'"Recheck.t" : {statement}\n"Recheck.t" = "{term}"\n')
+            return at + "/t.core.antt"
+        for name, old, new in WRONG_STATEMENTS:
+            full = find(name)
+            its = inputs([crate_of(full)])
+            code, said = core(its, [full], kernel=kernel)
+            statement = re.search(rf'^"{re.escape(full)}" : (.*)$', said, re.M)
+            # Status 3 is right if all was accepted and something that the statement mentions is too large to print.
+            if code and "antt-core: all was accepted" not in said: raise prove.Surprise(f"exit status {code}: {said[-1500:]}")
+            if not statement or old not in statement[1]: raise prove.Surprise(f"the statement of {name} has no {old}")
+            ends(f"{name} as it is", [*its, text(statement[1], full)], 0)
+            ends(f"{name} with {new} for {old}", [*its, text(statement[1].replace(old, new), full)], 1, "Recheck.t")
+            ends(f"{name} by the term of {DAMAGED}", [*its, text(statement[1], find(DAMAGED))], 1, "Recheck.t")
+        full = find(DAMAGED)
+        its, module = inputs([crate_of(full)]), full.rsplit(".", 1)[0]
+        folder = next(i for i in its if os.path.exists(f"{i}/{module}.oantt"))
+        copy = at + "/copy"
+        os.mkdir(copy)
+        for f in os.listdir(folder): os.symlink(f"{folder}/{f}", f"{copy}/{f}")
+        os.remove(f"{copy}/{module}.oantt")
+        its[its.index(folder)] = copy
+        good = open(f"{folder}/{module}.oantt", "rb").read()
+        assert sum_of(good) == parts(good)[2], "the sum of a good file"
+        def put(file): open(f"{copy}/{module}.oantt", "wb").write(file)
+        put(good[:-1] + bytes([good[-1] ^ 1]))
+        ends(f"{module} with a changed bit", its, 1, "is damaged")
+        # A bit can also be part of a name, and then the proof is as good as before. So one that passes must have the listed statement.
+        by_kernel = 0
+        for place in PLACES:
+            put(damaged(good, place))
+            code, said = core(its, [full], "--hashes", kernel=kernel)
+            name = f"{module} with a changed bit at {place:.0%}, and a sum that fits"
+            if code == 1:
+                read = "Parse:" not in said
+                by_kernel += read
+                print(f"  refused {'by the kernel' if read else 'as it is read'}: {name}", flush=True)
+            elif its_faults := faults({full: listed[full]}, code, said): raise prove.Surprise(f"{name}: {its_faults}")
+            else: print(f"  passed, with the same statement: {name}", flush=True)
+        if by_kernel < 2: raise prove.Surprise("the kernel refused too few of the damaged files: change PLACES")
+
+
+def main():
+    listed = dict(l.split("\t") for l in open(LIST).read().splitlines() if not l.startswith("#"))
+    if gone := left_out(listed): raise prove.Surprise(f"statements.tsv lacks {', '.join(gone)}")
+    start = time.time()
+    code, said = core(inputs(list(prove.THEOREMS)), list(listed), "--hashes")
+    open(prove.OUT + "/recheck.txt", "w").write(said)
+    if "--write" in OPTIONS and not code:
+        head = "".join(l for l in open(LIST) if l.startswith("#"))
+        listed = {n: statements(said)[n][0] for n in listed}
+        open(LIST, "w").write(head + "".join(f"{n}\t{h}\n" for n, h in listed.items()))
+    if its := faults(listed, code, said): raise prove.Surprise("\n".join(its))
+    print(f"accepted by the kernel ({KERNEL}): {len(listed)} statements, {re.search(r'^checked: (.*)$', said, re.M)[1]}, {time.time() - start:.0f} s", flush=True)
+    if "--wrong" in OPTIONS: wrong(listed)
+
+
+if __name__ == "__main__":
+    try: main()
+    except prove.Surprise as error: sys.exit(f"recheck.py: {error}")

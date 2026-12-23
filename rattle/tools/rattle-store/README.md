@@ -57,4 +57,10 @@ With `RATTLE_STORE_COMPARE=1` every step runs, and one that is in the store is c
 better than the key: if a step read something that isn't in it, an old result could hide a proof that no longer holds.
 Anyone who can write in the folder can also put results there, so it isn't for sharing with others.
 
+## After a process was ended in the middle
+
+A result is written in a folder of its own and renamed into place when it's whole, and each file is compared with its
+hash before it's used. So an ended process leaves at most a folder `new-*` or `old-*`, which nothing reads.
+`python3 check.py`, with nothing else running, reads every result again; `--remove` drops what is damaged or left over.
+
 `python3 test.py` checks, with a stand-in for the compiler, that a change to each kind of input runs the step again.

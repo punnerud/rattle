@@ -7,7 +7,7 @@
 //   test_threads            all tests; the ones that must crash or exit run in child processes
 //   test_threads --dump     prints each twin's words, for compare_words.py
 //   test_threads --child X  one child test (used by the tests themselves)
-//   test_threads --only G   one group: pages, wait_alone, wake_all_and_one, races, routines,
+//   test_threads --only G   one group: pages, unmap_parts, wait_alone, wake_all_and_one, races, routines,
 //                           spawn or children
 //
 // Every wait has a timeout and every child a deadline, so a lost wakeup fails instead of hanging.
@@ -91,6 +91,8 @@ static void test_pages(void) {
   uint64_t p = rattle_darwin_map_pages(0);
   CHECK(p && p % RATTLE_DARWIN_PAGE == 0, "map_pages(0) = %#llx", (unsigned long long)p);
   CHECK(rattle_darwin_unmap_pages(p, 1) == 0, "unmap of one byte of a page");
+  CHECK(is_mapped((void *)p), "a page that is only partly in the range stays");
+  CHECK(rattle_darwin_unmap_pages(p, RATTLE_DARWIN_PAGE) == 0, "unmap of a page");
   CHECK(!is_mapped((void *)p), "the page is gone");
 
   uint64_t size = 3 * RATTLE_DARWIN_PAGE + 5;
@@ -101,7 +103,9 @@ static void test_pages(void) {
   CHECK(zero, "fresh pages are zeros");
   memset((void *)p, 0x5a, size);
   CHECK(rattle_darwin_unmap_pages(p, size) == 0, "unmap");
-  CHECK(!is_mapped((void *)(p + 3 * RATTLE_DARWIN_PAGE)), "the last page is gone too");
+  CHECK(!is_mapped((void *)(p + 2 * RATTLE_DARWIN_PAGE)), "the last whole page is gone");
+  CHECK(is_mapped((void *)(p + 3 * RATTLE_DARWIN_PAGE)), "the page with 5 bytes of it stays");
+  munmap((void *)(p + 3 * RATTLE_DARWIN_PAGE), RATTLE_DARWIN_PAGE);
   CHECK(rattle_darwin_unmap_pages(p, 0) == 0, "a size of 0 does nothing");
   CHECK(rattle_darwin_unmap_pages(p + 8, 100) == -22, "an unaligned start is EINVAL (-22)");
 
@@ -114,6 +118,51 @@ static void test_pages(void) {
 }
 
 // ---- Wait and wake, from C
+
+// Rattle's pages are 4 KiB and macOS's are 16 KiB: nothing outside the range may go.
+static void test_unmap_parts(void) {
+  const uint64_t part = 4096, page = RATTLE_DARWIN_PAGE;
+  // Within one page, in either order. The page stays, with what is in it.
+  for (int order = 0; order < 2; order++) {
+    uint64_t p = rattle_darwin_map_pages(3 * part);
+    *(char *)(p + part) = 42;
+    CHECK(rattle_darwin_unmap_pages(p + (order ? 2 * part : 0), part) == 0, "one outer part");
+    CHECK(is_mapped((void *)p) && *(char *)(p + part) == 42, "the middle is still there");
+    CHECK(rattle_darwin_unmap_pages(p + (order ? 0 : 2 * part), part) == 0, "the other outer part");
+    CHECK(is_mapped((void *)p) && *(char *)(p + part) == 42, "the middle is there after both");
+    munmap((void *)p, page);
+  }
+  // Both ends off the grid: only the whole pages between them go.
+  uint64_t p = rattle_darwin_map_pages(4 * page);
+  memset((void *)p, 7, 4 * page);
+  CHECK(rattle_darwin_unmap_pages(p + part, 3 * page) == 0, "from 4 KiB to 52 KiB");
+  CHECK(is_mapped((void *)p) && *(char *)p == 7, "the first page is there");
+  CHECK(!is_mapped((void *)(p + page)) && !is_mapped((void *)(p + 2 * page)), "the two whole pages are gone");
+  CHECK(is_mapped((void *)(p + 3 * page)) && *(char *)(p + 4 * page - 1) == 7, "the last page is there");
+  munmap((void *)p, page);
+  munmap((void *)(p + 3 * page), page);
+  // A neighbour that starts where the range ends, and one that ends where it starts.
+  p = rattle_darwin_map_pages(3 * page);
+  memset((void *)p, 9, 3 * page);
+  CHECK(rattle_darwin_unmap_pages(p + page, page) == 0, "a page between two others");
+  CHECK(!is_mapped((void *)(p + page)), "it is gone");
+  CHECK(is_mapped((void *)p) && *(char *)(p + page - 1) == 9, "the page below is there");
+  CHECK(is_mapped((void *)(p + 2 * page)) && *(char *)(p + 2 * page) == 9, "the page above is there");
+  munmap((void *)p, page);
+  munmap((void *)(p + 2 * page), page);
+  // A heap's segment is 16 bytes short of 2 MiB, and goes whole.
+  p = rattle_darwin_map_pages((2 << 20) - 16);
+  CHECK(rattle_darwin_unmap_pages(p, (2 << 20) - 16) == 0, "a segment");
+  CHECK(!is_mapped((void *)(p + (2 << 20) - page)), "its last page is gone too");
+  // Ends that wrap around, or that would when they are rounded.
+  p = rattle_darwin_map_pages(page);
+  CHECK(rattle_darwin_unmap_pages(p, UINT64_MAX) == -22, "2^64 - 1 bytes is EINVAL");
+  CHECK(rattle_darwin_unmap_pages(p, 0 - p) == -22, "a range that ends at 2^64 is EINVAL");
+  CHECK(rattle_darwin_unmap_pages(p, 0 - p + page) == -22, "a range that wraps around is EINVAL");
+  CHECK(rattle_darwin_unmap_pages(0 - part, 1) == -22, "a start that wraps when rounded is EINVAL");
+  CHECK(is_mapped((void *)p), "nothing went");
+  munmap((void *)p, page);
+}
 
 static void test_wait_alone(void) {
   uint32_t word = 7;
@@ -689,6 +738,7 @@ int main(int argc, char **argv) {
   const char *only = argc >= 3 && !strcmp(argv[1], "--only") ? argv[2] : NULL;
 #define GROUP(name) if (!only || !strcmp(only, #name)) test_##name()
   GROUP(pages);
+  GROUP(unmap_parts);
   GROUP(wait_alone);
   GROUP(wake_all_and_one);
   GROUP(races);
