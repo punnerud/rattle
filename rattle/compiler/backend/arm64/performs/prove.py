@@ -56,6 +56,7 @@ ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
 STORED = A + "performs/specs/Forms/Stored.antt"
 SHIFTS = A + "performs/specs/Forms/Shifts.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
+KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kinds.rt"
 CALLS = A + "performs/specs/Forms/Calls.antt"
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
@@ -155,6 +156,9 @@ WRONG = [
     ("zero comes from an OR", VECTORS, "0x6E201C00", "0x4EA01C00", "arm64_performs contracts"),
     ("the encoder stores 128 bits of another register", VECTOR_CODE, "0x3C800000, 0, src.n", "0x3C800000, 0, 0", "arm64_performs theorem"),
     ("the encoder clears a register without comparing", VECTOR_CODE, "first.n != xmm.n || ", "", "arm64_performs theorem"),
+    ("MOVD takes 64 bits", KINDS, "to_vector_opcode Size.S32 = 0x1E270000", "to_vector_opcode Size.S32 = 0x9E670000", "arm64_performs contracts"),
+    ("MOVD to a general register takes 64 bits", KINDS, "from_vector_opcode Size.S32 = 0x1E260000", "from_vector_opcode Size.S32 = 0x9E660000", "arm64_performs contracts"),
+    ("the encoder moves the wrong way", KIND_CODE, "Size::S64 => crossing(0x9E660000", "Size::S64 => crossing(0x9E670000", "arm64_performs theorem"),
     ("the encoder writes JB for JAE", BRANCH_CODE, "Cond::Ae => 2,", "Cond::Ae => 3,", "arm64_performs theorem"),
     ("the encoder jumps a word too far", BRANCH_CODE, "(to + 0x10000000 - at) / 4", "(to + 0x10000004 - at) / 4", "arm64_performs theorem"),
     ("the loop's branch isn't told that ZF is read", LOOPING, "flags at Flag.zf = leb 4 at", "flags at Flag.zf = leb 5 at", "o3_bytes contracts"),
