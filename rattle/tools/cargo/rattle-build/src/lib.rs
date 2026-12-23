@@ -43,9 +43,13 @@ use std::time::Instant;
 
 const LIBRARY: [&str; 7] = ["core", "os", "access", "heap", "global", "alloc", "std"];
 const HOST: &str = "rattle_build_host";
+/// The names that Rust and the Rattle object know each other by. Each package adds its own name to them, so that a
+/// program can have several, each with a runtime of its own.
 const START: &str = "rattle_build_start";
+const PARK: &str = "rattle_build_park";
 const ARCHIVE: &str = "rattle_build_objects";
 const RUNTIME: &str = include_str!("runtime.rs");
+const LIBRARY_RUNTIME: &str = include_str!("library_runtime.rs");
 
 /// The host crate: a `main` that hands the thread to Rust, and one import, which also makes the link
 /// hosted. (A program that imports nothing is linked standalone, and drops an export that only C calls:
@@ -72,14 +76,15 @@ pub struct Built {
     pub library: PathBuf,
 }
 
-/// The Rattle crates of one Rust package. A process holds one Rattle runtime, so a program links one
-/// `Config`'s crates: give them all to one `Config`.
+/// The Rattle crates of one Rust package. They share a Rattle runtime, so give them all to one `Config`. Another
+/// package's have a runtime of their own: don't free or use a handle of one through the other.
 pub struct Config {
     crates: Vec<CrateSpec>,
     prove: bool,
     jobs: Option<usize>,
     stack_size: Option<u64>,
     out_dir: Option<PathBuf>,
+    fixed_names: bool,
 }
 
 impl Default for Config {
@@ -90,7 +95,7 @@ impl Default for Config {
 
 impl Config {
     pub fn new() -> Config {
-        Config { crates: Vec::new(), prove: false, jobs: None, stack_size: None, out_dir: None }
+        Config { crates: Vec::new(), prove: false, jobs: None, stack_size: None, out_dir: None, fixed_names: false }
     }
 
     /// A Rattle crate: its name and its root (`src/lib.rt`), relative to the package. It depends on
@@ -140,6 +145,23 @@ impl Config {
     pub fn out_dir(mut self, dir: impl AsRef<Path>) -> Config {
         self.out_dir = Some(dir.as_ref().to_path_buf());
         self
+    }
+
+    /// For `library.sh`: its C code calls the start by its plain name, and the bindings start through that code.
+    #[doc(hidden)]
+    pub fn fixed_names(mut self) -> Config {
+        self.fixed_names = true;
+        self
+    }
+
+    /// What this package adds to the names of the start.
+    fn own_names(&self) -> String {
+        if self.fixed_names {
+            return String::new();
+        }
+        let part = |name| env::var(name).map(|v| format!("_{v}")).unwrap_or_default();
+        let own = part("CARGO_PKG_NAME") + &part("CARGO_PKG_VERSION");
+        own.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
     }
 
     /// Builds, links and binds, as [`Config::try_compile`], and ends the build script with the error.
@@ -456,7 +478,9 @@ impl Build {
         self.run("link", &mut link)?;
         let object = fs::read(&linked).or_else(|e| fail(format!("{}: {e}", linked.display())))?;
         let symbols = macho::symbols(&object).map_err(|e| format!("error: rattle-build: {}: {e}", linked.display()))?;
-        let renamed = macho::rename(&object, &[("_main", &format!("_{START}"))])
+        let own = self.config.own_names();
+        let (start, park) = (format!("_{START}{own}"), format!("_{PARK}{own}"));
+        let renamed = macho::rename(&object, &[("_main", &start), (&format!("_{PARK}"), &park)])
             .map_err(|e| format!("error: rattle-build: {}: {e}", linked.display()))?;
         let rattle_o = self.work.join("rattle.o");
         write_if_changed(&rattle_o, &renamed)?;
@@ -495,7 +519,11 @@ impl Build {
             rust.push_str(&bindings::generate(name, krate, self.config.prove && s.proved).map_err(|e| format!("error: rattle-build: crate {name}: {e}"))?);
             rust.push('\n');
         }
-        rust.push_str(RUNTIME);
+        if self.config.fixed_names {
+            rust.push_str(LIBRARY_RUNTIME);
+        } else {
+            rust.push_str(&RUNTIME.replace(START, &format!("{START}{own}")).replace(PARK, &format!("{PARK}{own}")));
+        }
         let bindings_path = self.out.join("rattle_bindings.rs");
         write_if_changed(&bindings_path, rust.as_bytes())?;
 

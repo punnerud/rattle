@@ -51,6 +51,9 @@
 #   --m6-arm64          experimental ARM64 scaled products (implies --quick-arm64)
 #   --quick-arm64       experimental ARM64 Quick with baseline fallback
 #   --compact           experimental ARM64 function bodies with one wide retry on LargeCode
+#   --proved-baseline   experimental proved generator and encoder: the baseline generator with the A64 encoder that
+#                       compiler/backend/arm64/prove.py proves. Such a compiler can't call C or build std's
+#                       libSystem layer: give std the feature `linux-calls`. It has no bundle
 #   --no-bundle         don't build the library bundle
 # The caller is expected to run it under nice -n 10.
 set -euo pipefail
@@ -58,7 +61,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 usage() { sed -n '5,/^# The caller/p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 repo= commit=HEAD work= compiler= cache=${RATTLE_RELEASE_CACHE:-$HOME/Library/Caches/rattle-release}
-antt= seed_cargo= seed_commit= jobs=4 cargo_jobs=4 slot= cargo_slot= bundle=1 compact=0 quick_arm64=0 m6_arm64=0 m6_mir=0 m6_native=0
+antt= seed_cargo= seed_commit= jobs=4 cargo_jobs=4 slot= cargo_slot= bundle=1 compact=0 quick_arm64=0 m6_arm64=0 m6_mir=0 m6_native=0 proved=0
 while [ $# -gt 0 ]; do
   case $1 in
     --work) work=$2; shift 2 ;;
@@ -78,12 +81,16 @@ while [ $# -gt 0 ]; do
     --m6-arm64) m6_arm64=1; quick_arm64=1; shift ;;
     --quick-arm64) quick_arm64=1; shift ;;
     --compact) compact=1; shift ;;
+    --proved-baseline) proved=1; bundle=0; shift ;;
     --no-bundle) bundle=0; shift ;;
     -h | --help) usage ;;
     *) echo "error: unknown argument $1" >&2; usage ;;
   esac
 done
 [ -n "$work" ] && [ -n "$compiler" ] || usage
+[ "$proved" = 0 ] || [ "$compact$quick_arm64$m6_mir" = 000 ] || { echo "error: --proved-baseline takes no other experimental option" >&2; exit 2; }
+encoder=aarch64-macos; [ "$proved" = 0 ] || encoder=aarch64-macos-proved
+export RATTLE_TARGET=$encoder  # what gen-crates.sh and generate.sh take the assembler for
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || { echo "error: build-native.sh runs on arm64 macOS only" >&2; exit 2; }
 repo=${repo:-$(git -C "$here" rev-parse --show-toplevel)}
 mkdir -p "$work" "$cache" && work=$(cd "$work" && pwd -P) && cache=$(cd "$cache" && pwd -P)
@@ -120,6 +127,10 @@ csha=$(sha "$cc1")
 say "commit $full; compiler $compiler (sha256 $csha)"
 M42=$R/tools/arm64-port/M4.2
 [ -x "$M42/gen-crates.sh" ] || die "the commit has no tools/arm64-port/M4.2/gen-crates.sh"
+if [ "$proved" = 1 ]; then
+  say "experimental proved generator and encoder"
+  python3 "$R/tools/arm64-port/M7-proved/enable.py" "$work"
+fi
 "$M42/gen-crates.sh" "$R" > "$work/tree.crates"
 if [ "$quick_arm64" = 1 ]; then
   say "experimental ARM64 Quick emission"
@@ -178,7 +189,7 @@ if [ -z "$antt" ]; then
 fi
 mkdir -p "$R/build/cargo-mac/release"
 install -m 755 "$antt" "$R/build/cargo-mac/release/antt"
-(cd "$R" && RATTLE_TARGET=aarch64-macos ANTT="$R/build/cargo-mac/release/antt" \
+(cd "$R" && RATTLE_TARGET=$encoder ANTT="$R/build/cargo-mac/release/antt" \
   bash tools/arm64-port/W8.4/generate.sh .) >> "$work/generate.log" 2>&1 || die "generate.sh failed ($work/generate.log)"
 "$M42/gen-crates.sh" "$R" > "$work/tree.crates"
 source_hash=$(grep -o '"[0-9a-f]\{16\}"' "$R/build/compiler/cli/source-hash/src/lib.rt" | tr -d '"' | head -1)
@@ -366,6 +377,7 @@ fi
 { echo "commit $full"
   echo "compiler_source $source_hash"
   echo "compact_baseline $compact"
+  echo "proved_generator_and_encoder $proved"
   echo "quick_arm64 $quick_arm64"
   echo "m6_arm64 $m6_arm64"
   echo "m6_mir_arm64 $m6_mir"

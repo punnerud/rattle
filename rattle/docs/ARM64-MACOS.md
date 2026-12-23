@@ -61,6 +61,13 @@ The [x86-64 prover workflow](../../.github/workflows/stage2-x86.yml) separately 
 built on a Mac for Linux. It exercises proof steps, verdicts and counterexamples for invalid
 contracts. The Apple Silicon proof boundary is described above.
 
+### Known limits
+
+- **Values of over 1 GiB to or from C.** On arm64, a call to or from C is refused at link time if its arguments and
+  result need a frame of over 1 GiB: "a value that `NAME` passes to or from foreign code is too large". Upstream's
+  x86-64 code takes values of over 2 GiB. Its test `tests/ffi/large_values` is kept and
+  [listed as an expected refusal](../tools/arm64-port/upstream-tests/COUNTS.md).
+
 ### Design notes
 
 - [Live migration](HOTSWAP.md) explores moving state gradually between running versions

@@ -125,6 +125,8 @@ def rows(targets):
                 yield suite, label, kind, "darwin-dev"
         if kind != "program_test":
             yield suite, label, kind, "-"
+            if kind == "sh_test" and has_o3_program(t):
+                yield suite, label, kind, "without-o3"
             continue
         yield suite, label, kind, "baseline"
         if not t.get("o3") and not t.get("baseline"):
@@ -135,6 +137,10 @@ def rows(targets):
         if t.get("optimize_too"):
             yield suite, label, kind, "o3"
             yield suite, label, kind, "o3_crates"
+
+
+def has_o3_program(t):
+    return any(".o3" in d for d in t.get("args", []))
 
 
 def excluded(t, variant):
@@ -151,8 +157,17 @@ def excluded(t, variant):
         return "skip", "reads Bazel's action graph"
     if variant.startswith("o3") or t.get("o3"):
         return "unrun", "the O3 backend is experimental and has its own checks"
-    if t["kind"] in ("theorem_test", "logic_test", "sh_test"):
+    if t["kind"] == "logic_test":
         return "unrun", "see scripts.py"
+    if t["kind"] == "theorem_test":
+        return "unrun", "only builds a theorem, which this script does not"
+    if t["kind"] == "sh_test":
+        if t["package"] == "tests/ffi/images":
+            return "skip", "joins an ELF image; tests/rattle-mac/library covers the Mach-O library"
+        if any(d.startswith("//bazel:") or d.endswith(".dev") for d in t["data"]):
+            return "skip", "tests a script of Bazel's rules"
+        if variant == "-" and has_o3_program(t):
+            return "unrun", "one of its programs is built at -O3; the without-o3 row leaves that one out"
     return None
 
 
@@ -199,7 +214,7 @@ class Runner:
     def root(self, t):
         if "root" in t:
             return t["folder"] / t["root"]
-        stem = "src/main" if t["kind"] == "program_test" else "src/lib"
+        stem = "src/main" if t["kind"] in ("program_test", "rattle_binary") else "src/lib"
         for ending in (".rs", ".rt"):
             if (t["folder"] / (stem + ending)).exists():
                 return t["folder"] / (stem + ending)
@@ -265,7 +280,12 @@ class Runner:
                 words += ["--codegen-interface", where / f"{dep}.codegen-interface"]
         step = ["object", "--baseline"] if want == "object" else [want]
         try:
-            self.step(folder / "build.log", *step, *words, "--output", output, self.root(t))
+            root = self.root(t)
+            base = self.top if root.is_relative_to(self.top) else ROOT  # The library is the port's.
+            if root.is_relative_to(base):  # Bazel names it so, and panics print it.
+                self.step(folder / "build.log", *step, *words, "--output", output, root.relative_to(base), cwd=base)
+            else:
+                self.step(folder / "build.log", *step, *words, "--output", output, root)
         except Failed:
             output.unlink(missing_ok=True)
             raise
@@ -401,6 +421,28 @@ class Runner:
         if (work / "stdout").read_bytes() != expected:
             raise Failed("stdout differs")
 
+    def shell(self, t, work):
+        """A script over built programs, in place of rules_shell's sh_test."""
+        scratch = work / "scratch"
+        scratch.mkdir()
+        programs = []
+        for word in t["args"]:
+            label = absolute(re.fullmatch(r"\$\(rootpath (.+)\)", word)[1], t["package"])
+            if ".o3" in label:
+                continue
+            program = self.targets[label]
+            folder = work / program["name"]
+            folder.mkdir()
+            programs.append(self.program(program, "baseline" if program.get("baseline") else "dev", folder))
+        gnu = "/opt/homebrew/opt/coreutils/libexec/gnubin:"
+        with (work / "log").open("wb") as log:
+            done = subprocess.run([BASH, t["folder"] / t["srcs"][0], *programs], cwd=self.top, stdin=subprocess.DEVNULL,
+                                  env=dict(os.environ, TEST_TMPDIR=str(scratch), PATH=gnu + os.environ["PATH"]),
+                                  stdout=log, stderr=subprocess.STDOUT, timeout=300)
+        if done.returncode:
+            raise Failed(f"the script exited {done.returncode}")
+        return f"{len(programs)} programs, exit 0"
+
     def interpret(self, t, work):
         name = t["name"].split(".")[0]
         below = self.below(t)
@@ -436,7 +478,7 @@ class Runner:
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=1200)
         (work / "errors").write_bytes(done.stderr)
         if done.returncode != 1:
-            raise Failed(f"exited with {done.returncode}, expected 1")
+            raise Failed(f"the compiler exited {done.returncode}: expected 1")
         expected = (t["folder"] / t["expected"]).read_text().replace(*t.get("expected_text", ("", "")))
         if done.stderr != expected.encode():
             raise Failed("errors differ")
@@ -499,6 +541,8 @@ class Runner:
                 return "pass", self.errors(t, work)
             if kind == "imports_test":
                 return "pass", self.imports(t, work)
+            if kind == "sh_test":
+                return "pass", self.shell(t, work)
             if kind == "rattle_test":
                 return "pass", self.crate_tests(t, work)
             if variant.startswith("interpret"):
@@ -517,7 +561,8 @@ class Runner:
         except Unsupported as e:
             return "skip", str(e)
         except Failed as e:
-            return "fail", str(e)
+            # Something outside the test ended a step of the compiler.
+            return "unrun" if re.search(r" exited -(9|15|2):", str(e)) else "fail", str(e)
         except subprocess.TimeoutExpired as e:
             return "fail", f"timeout after {e.timeout} s in `{Path(e.cmd[0]).name} {e.cmd[1]}`"
 
@@ -592,7 +637,7 @@ def main():
             for future in concurrent.futures.as_completed(futures):
                 row = futures[future]
                 known[row] = future.result()
-                if known[row][0] != "unrun":
+                if known[row][0] != "unrun" or " exited -" in known[row][1]:
                     print(*row[1:], *known[row], flush=True)
                 if time.monotonic() - saved > 30:
                     save()

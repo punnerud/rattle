@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // library.sh --catch-panics: a panic in a call from outside goes back to that call's caller.
-// No proof covers this file, catch.s or catch.rs.
+// No proof covers this file, catch.s or redirect.rs.
 //
 // Each export NAME gets a stub, rattle_catch_call_NAME, which takes the same arguments. If the export
 // panics, the stub returns zeros. After every call, ask rattle_catch_outcome whether it did.
@@ -28,12 +28,12 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "library.h"
 #include "threads.h"
 
 enum { NOTHING, PANICKED, REFUSED, GAVE_UP };
 enum { MESSAGE = 4096, SLICE = 50000000 };
 
-#define HIDDEN __attribute__((visibility("hidden")))
 #define PUBLIC __attribute__((visibility("default")))
 
 struct call {
@@ -99,6 +99,7 @@ static _Noreturn void leave(int outcome) {
 
 // The runtime's panic routine jumps here.
 HIDDEN _Noreturn void rattle_catch_panic(void) {
+  rattle_library_explain();
   if (!can_leave()) {
     for (;;) __asm__ volatile("udf #0");
   }

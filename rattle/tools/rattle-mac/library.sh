@@ -36,12 +36,18 @@ rustc=${RUSTC:-rustc}
 # An archive can contain duplicate strong symbols. If the linker takes
 # the user's export instead of startup, the runtime is never initialized.
 nm -gUj "$tmp/librattle_build_objects.a" >"$tmp/exports"
-if grep -Ex '_rattle_(library_init|build_park)' "$tmp/exports" >&2; then
+if grep -Ex '_rattle_(library_.*|build_park)' "$tmp/exports" >&2; then
   echo "library.sh: reserved runtime symbol exported by the crate" >&2
   exit 1
 fi
-clang -arch arm64 -Wall -Werror -O2 -c "$here/library/start.c" -o "$tmp/start.o"
-ar rcs "$tmp/librattle_build_objects.a" "$tmp/start.o"
+for source in start panic; do
+  clang -arch arm64 -Wall -Werror -O2 -c "$here/library/$source.c" -o "$tmp/$source.o"
+done
+# A panic goes through panic.c, which says so if the library hasn't started.
+mkdir "$tmp/plain"
+(cd "$tmp/plain" && ar x ../librattle_build_objects.a rattle.o)
+"$tmp/driver" --panic "$tmp/plain/rattle.o" "$tmp/rattle.o"
+ar rcs "$tmp/librattle_build_objects.a" "$tmp/rattle.o" "$tmp/start.o" "$tmp/panic.o"
 if [[ $dynamic ]]; then
   name=$1
   # The last crate of a manifest names the library.
@@ -54,8 +60,8 @@ if [[ $dynamic ]]; then
     # Only the dylib gets this. The archive beside it stays an ordinary one.
     mkdir "$tmp/catch"
     cp "$tmp/librattle_build_objects.a" "$tmp/catch/all.a"
-    (cd "$tmp/catch" && ar x all.a rattle.o && ar d all.a rattle.o && ranlib all.a)
-    "$tmp/driver" --redirect "$tmp/catch/rattle.o" "$tmp/catch/redirected.o"
+    (cd "$tmp/catch" && ar d all.a rattle.o && ranlib all.a)
+    "$tmp/driver" --catch "$tmp/plain/rattle.o" "$tmp/catch/redirected.o"
     awk '$0 != "_rattle_library_init" {
       name = "\"_rattle_catch_call_" substr($0, 2) "\""
       printf ".globl %s\n.p2align 2\n%s:\n  adrp x16, \"%s\"@PAGE\n", name, name, $0
