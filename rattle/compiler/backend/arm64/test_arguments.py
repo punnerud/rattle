@@ -40,10 +40,12 @@ def main():
         assert crates == every and wrong, f"{which}: --wrong is ignored"
         crates, wrong = runs(which, ["--wrong", "--from", start])
         assert crates[0] == start and len(crates) < len(every) and wrong, f"{which}: --from or --wrong is ignored"
-        for words in (["--worng"], ["--from"], ["--from", "nothing"]):
+        for words in (["--worng"], ["--from"], ["--from", "nothing"], ["--wrong", "--about"], ["--wrong", "--about", "nothing"]):
             try: runs(which, words)
             except SystemExit as end: assert end.code not in (0, None), f"{which}: {words} ends with 0"
             else: raise AssertionError(f"{which}: {words} is ignored")
+    crates, wrong = runs("performs", ["--wrong", "--about", "Shifts"])
+    assert crates and wrong, "performs: --about is ignored"
     print("accepted: the arguments of performs/prove.py and quick/prove.py")
 
 
