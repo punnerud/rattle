@@ -17,6 +17,7 @@ PLAIN = {"--target", "--max-type-depth", "--library-crates", "--crate-name", "--
 ALONE = {"--untracked", "--trial", "--no-callees", "--sliced"}
 IGNORED = {"--threads"}  # changes the time only
 OUTPUTS = {"--output", "--codegen-output"}
+WAIT = float(os.environ.get("RATTLE_STORE_WAIT", "30"))  # seconds, for another run that has a lock, as it may be paused
 LIMIT = float(os.environ.get("RATTLE_STORE_GB", "80")) * 1e9
 
 
@@ -24,17 +25,26 @@ class Unknown(Exception):
     """Something whose inputs we can't name, so the step runs without the store."""
 
 
+class Held(Exception):
+    """Another run has had the lock for too long."""
+
+
 class Hashes:
     """Contents of files, remembered by what changes whenever a file does."""
     def __init__(self, store):
         # SQLite doesn't wait when several runs make the file at once, so they take turns.
         with open(store + "/lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            self.db = sqlite3.connect(store + "/files.db", timeout=60, isolation_level=None, check_same_thread=False)
+            end = time.monotonic() + WAIT
+            while True:
+                try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+                except BlockingIOError:
+                    if time.monotonic() > end: raise Held(f"another run has had {store}/lock for {WAIT:g} s")
+                    time.sleep(0.05)
+            self.db = sqlite3.connect(store + "/files.db", timeout=WAIT, isolation_level=None, check_same_thread=False)
             self.db.execute("pragma journal_mode = wal")
             self.db.execute("pragma synchronous = normal")
             self.db.execute("create table if not exists files (path text primary key, stamp text, hash text)")
-        self.new = {}
+        self.new, self.is_held = {}, False
 
     @staticmethod
     def stamp(path):
@@ -42,12 +52,15 @@ class Hashes:
         return s, f"{s.st_dev} {s.st_ino} {s.st_size} {s.st_mtime_ns} {s.st_ctime_ns}"
 
     def write(self):
-        """In one short transaction, as other runs may be waiting. If it fails, the files are only read again."""
+        """In one short transaction, as other runs may be waiting. If it fails, the files are only read again, and it isn't
+        tried again: a run that is paused in its own transaction would make each try wait."""
+        if self.is_held: return
         try:
             self.db.execute("begin immediate")
             self.db.executemany("insert or replace into files values (?, ?, ?)", [(p, *it) for p, it in self.new.items()])
             self.db.execute("commit")
         except sqlite3.OperationalError:
+            self.is_held = True
             if self.db.in_transaction: self.db.execute("rollback")
         self.new = {}
 
@@ -174,7 +187,7 @@ def key_of(real, words, hashes, started=None):
     inputs, outputs, root = read(words)
     lines = [f"rattle-store {VERSION}", f"compiler {hashes.file(real)}", f"step {words[0]}"]
     lines += [f"env {k}={v}" for k, v in sorted(os.environ.items())
-              if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB", "RATTLE_STORE_COMPARE")]
+              if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB", "RATTLE_STORE_WAIT", "RATTLE_STORE_COMPARE")]
     lines += [f"output {flag} {os.path.basename(to)}" for flag, to in sorted(outputs.items())]
     lines.append(started or started_from(words, outputs, hashes))
     exact = []
@@ -332,12 +345,13 @@ def main():
     if not store or not words or words[0] not in STEPS or os.path.realpath(__file__) == real: leave(through(real, words)[0])
     os.makedirs(store + "/entries", exist_ok=True)
     start = time.time()
-    try: hashes = Hashes(store)
-    except (OSError, sqlite3.Error): leave(through(real, words)[0])
     def note(what, key="", more=""):
         name = words[words.index("--crate-name") + 1] if "--crate-name" in words[:-1] else ""
         with open(store + "/log.tsv", "a") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{what}\t{name}\t{words[0]}\t{time.time() - start:.1f}\t{key[:16]}\t{more}\t{os.getcwd()}\n")
+    try: hashes = Hashes(store)
+    except (Held, OSError, sqlite3.Error) as e:
+        note("no-lock" if isinstance(e, Held) else "no-store", more=f"{e}; ran without the store"); leave(through(real, words)[0])
     try: key, lines, outputs = key_of(real, words, hashes)
     except (Unknown, OSError, sqlite3.Error) as e:
         note("no-key", more=str(e)); leave(through(real, words)[0])
