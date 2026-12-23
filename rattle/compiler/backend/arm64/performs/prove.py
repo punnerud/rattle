@@ -127,9 +127,20 @@ def wrong(tree, proof):
     shutil.rmtree(keep)
 
 
+def asked():
+    """The crate to start from, or none, and whether to try the wrong variants. An unknown word ends it."""
+    words, start = WORDS[2:], None
+    if "--from" in words:
+        at = words.index("--from")
+        start = (words[at + 1:] or [""])[0]
+        if start not in CRATES: sys.exit(f"--from takes a crate, and {start or 'nothing'} is none")
+        del words[at:at + 2]
+    if words not in ([], ["--wrong"]): sys.exit("usage: prove.py OUT [--wrong] [--from CRATE]")
+    return start, bool(words)
+
+
 def main():
-    words = WORDS[2:]
-    start = words[words.index("--from") + 1] if "--from" in words else None
+    start, tries_wrong = asked()
     tree = OUT + "/tree"
     os.makedirs(OUT, exist_ok=True)
     if not start: shutil.rmtree(OUT + "/proved", ignore_errors=True)
@@ -145,7 +156,7 @@ def main():
         said = check(proof, crate, "theorem")
         if said: raise Surprise(said)
     print(f"accepted: contracts of {len(crates)} crates and theorems of {', '.join(c for c in GOALS if c in crates)}", flush=True)
-    if "--wrong" in words: wrong(tree, proof)
+    if tries_wrong: wrong(tree, proof)
 
 
 if __name__ == "__main__":

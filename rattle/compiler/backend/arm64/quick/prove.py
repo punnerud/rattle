@@ -79,8 +79,7 @@ def wrong(tree, proof):
 
 
 def main():
-    words = performs.WORDS[2:]  # it has cut sys.argv
-    start = words[words.index("--from") + 1] if "--from" in words else None
+    start, tries_wrong = performs.asked()
     tree = OUT + "/tree"
     os.makedirs(OUT, exist_ok=True)
     if not start: shutil.rmtree(OUT + "/proved", ignore_errors=True)
@@ -92,7 +91,7 @@ def main():
         said = performs.check(proof, crate, "contracts")
         if said: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
     print(f"accepted: contracts of {', '.join(crates)}", flush=True)
-    if "--wrong" in words: wrong(tree, proof)
+    if tries_wrong: wrong(tree, proof)
 
 
 if __name__ == "__main__":
