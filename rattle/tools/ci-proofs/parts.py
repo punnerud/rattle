@@ -242,6 +242,12 @@ class Lines(io.TextIOBase):
     def flush(self): self.to.flush()
 
 
+def is_big(prove, crate):
+    """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get one."""
+    folder = prove.CRATES[crate][0].removeprefix("build/").replace("/src/main.rt", "")
+    with open(f"{REPO}/rattle/{folder}/BUILD.bazel") as f: return bool(re.search(r"\n    (large = True|proof_megabytes = )", f.read()))
+
+
 def given(Proof, prove):
     """A Proof whose interfaces and contracts come from the ground job of this run."""
     class Given(Proof):
@@ -250,6 +256,11 @@ def given(Proof, prove):
             if gone: raise prove.Surprise(f"the ground job left no {crate}.{gone[0]}")
         def interface(self, crate): self.have(crate, "interface", "codegen-interface")
         def contracts(self, crate): self.have(crate, "contracts"); return 0, ""
+        def theorem(self, crate):
+            threads = prove.THREADS
+            if is_big(prove, crate): prove.THREADS = "1"
+            try: super().theorem(crate)
+            finally: prove.THREADS = threads
     return Given
 
 

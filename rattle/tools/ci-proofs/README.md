@@ -76,8 +76,13 @@ The summary also has a table with the time and the peak memory of every command.
 
 ## What may go wrong
 
-- **Memory.** The machines have 16 GB. Upstream reserves 21.5 GB for the proof of the crate `rattle`, with 8 threads. The jobs
-  use 4 and add 12 GB of swap. If that isn't enough, the step is ended, and the verdict fails.
+- **Memory.** The machines have 16 GB. A job runs one step at a time, with 4 threads. The theorem of a crate that upstream's
+  `BUILD.bazel` calls `large`, or gives `proof_megabytes`, gets one thread, since a large theorem takes more memory with each. If
+  a step still takes too much, it is ended, and the verdict fails. What the theorems of `rattle` and `cli` take isn't
+  measured yet. `rattle`'s `proof_megabytes` says little about it: `proofs.bzl` has one figure for all steps of a crate that isn't
+  `large`, and says that it is there for the verdict step, which no job here runs.
+- **A theorem isn't split.** `--only` proves some of a crate's functions, but no step joins such results into the
+  crate's theorem.
 - **No Mac is free.** Then `hardware` fails. Run the failed jobs again.
 
 ## What is tested
