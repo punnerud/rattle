@@ -145,6 +145,15 @@ static void test_errno_map(void) {
     EQ(L(close, 12345), -9);
 }
 
+struct appender { int file; long offset; _Atomic int bad; };
+
+static void *append_lines(void *argument) {
+    struct appender *it = argument;
+    struct iovec line[2] = {{"abc", 3}, {"\n", 1}};
+    for (int i = 0; i < 5000; i++) it->bad += L(pwritev2, it->file, A(line), 2, it->offset, 0, 16) != 4;
+    return NULL;
+}
+
 static void test_files(void) {
     const char *file = path_of("file.txt");
     long fd = L(openat, AT_FDCWD_, A(file), O_WRONLY_ | O_CREAT_ | O_TRUNC_ | O_CLOEXEC_, 0644);
@@ -227,6 +236,27 @@ static void test_files(void) {
     EQ(L(fsync, fd), 0);
     EQ(L(fdatasync, fd), 0);
     EQ(L(close, fd), 0);
+
+    // RWF_APPEND to files that aren't opened to append: two threads lose no line, and the position follows only at -1.
+    for (int at_offset = 0; at_offset < 2; at_offset++) {
+        fd = L(openat, AT_FDCWD_, A(path_of("append.txt")), O_RDWR_ | O_CREAT_, 0644);
+        EQ(L(ftruncate, fd, 0), 0);
+        struct appender it = {fd, at_offset ? 0 : -1, 0};
+        pthread_t other;
+        REQUIRE_EQ(pthread_create(&other, NULL, append_lines, &it), 0);
+        append_lines(&it);
+        pthread_join(other, NULL);
+        EQ(it.bad, 0);
+        EQ(L(lseek, fd, 0, SEEK_CUR) == 0, at_offset);
+        EQ(L(lseek, fd, 0, SEEK_END), 2 * 5000 * 4);
+        int reader = open(path_of("append.txt"), O_RDONLY);
+        EQ(L(pwritev2, reader, A(parts), 2, 0, 0, 16), -9);
+        close(reader);
+        unlink(path_of("append.txt"));
+        EQ(L(pwritev2, fd, A(parts), 2, 0, 0, 16), -95);
+        EQ(L(lseek, fd, 0, SEEK_END), 2 * 5000 * 4);
+        close(fd);
+    }
 
     // A pipe: a write, then pread64 on it is ESPIPE.
     int fds[2];
