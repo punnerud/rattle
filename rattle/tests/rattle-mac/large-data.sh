@@ -91,7 +91,7 @@ cp -R "$here/../../tools/cargo/tests/boundary" "$work/$name"
 sed -i '' "s#path = \"../../rattle-build\"#path = \"$here/../../tools/cargo/rattle-build\"#" "$work/$name/Cargo.toml"
 sed '/^\/\/!/d' "$here/large-data/library.rt" >> "$work/$name/rattle/kit/src/lib.rt"
 cp "$here/large-data/cargo.rs" "$work/$name/tests/large.rs"
-(cd "$work/$name" && "${CARGO:-cargo}" test --offline -j "${JOBS:-2}" --test large) > "$work/log" 2>&1 ||
+(cd "$work/$name" && "${CARGO:-$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo}" test --offline -j "${JOBS:-2}" --test large) > "$work/log" 2>&1 ||
   fail 'its test failed'
 grep -q '^test large_data ... ok' "$work/log" || fail 'its test did not run'
 echo "large-data: $name: ok"
