@@ -1,0 +1,195 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- No word of a linked program's code writes SP, if none does before it's linked and the linker only fills in distances.
+--
+-- `Scanned` checks the linked code, which takes its addresses. This looks at each item by itself, so a program's
+-- own proof can compute it. It asks for an image of at most 32 MiB: past that a distance may be an instruction.
+-- A larger program can still be checked by `Scanned`, once it's linked.
+
+use Arm64.Decode
+from Arm64.Decode use decode
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Distance use is_no_instruction
+from Rattle.arm64_darwin.specs.Lemmas.Scanned use
+    all_leave_sp, code_leaves_sp, item_leaves_sp, leaves_sp, word_of
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Link use is_from_linux
+from Rattle.link.specs.Placement use start_of_item
+from Rattle.object.specs.Code use Code, distance, fill, little_endian, overwrite, relocate
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Lemmas.Overwrite use length-overwrite, overwrite-after
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use
+    LocalsEnd, Marker, NearWord, contents-Contents as Kinds, relocation-Field as Field,
+    relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, address_of, has_item, items
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn, index_is_in
+from RattleLemmas.Quantifiers use All
+from native.Bool use eqb, leb
+from native.List use get_or, length
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- ## What to compute
+
+-- A field that is a whole word, which holds a distance.
+abbrev pub is_word : Field → Bool
+is_word NearWord = true
+is_word _ = false
+
+abbrev pub words_only : (size : ℕ) → List (Relocation Symbol) → Bool
+words_only _ [] = true
+words_only size (first ∷ rest) =
+    (is_word first.field && eqb (first.offset % 4) 0)
+    && (leb (first.offset + 4) size && not (is_from_linux first.target))
+    && words_only size rest
+
+abbrev pub code_is_loose : Code → Bool
+code_is_loose code = words_only (length code.bytes) code.relocations && all_leave_sp code.bytes
+
+abbrev pub is_local : Symbol → Bool
+is_local (Symbol.ThreadLocal _) = true
+is_local _ = false
+
+abbrev pub contents_are_loose : Symbol → Contents → Bool
+contents_are_loose symbol (Kinds.Code code) = not (is_local symbol) && code_is_loose code
+contents_are_loose _ _ = true
+
+abbrev pub IsLoose : Definition → Type 0
+IsLoose it = contents_are_loose (symbol_of it) it.contents ≡ true
+
+-- ## A word among others
+
+put_first : (word a b c d : ℕ) (rest : List ℕ)
+    → all_leave_sp rest ≡ true
+    → leaves_sp word ≡ true
+    → word < 2 ^ 32
+    → all_leave_sp (overwrite 0 word (a ∷ b ∷ c ∷ d ∷ rest)) ≡ true
+unfolding overwrite little_endian
+put_first word _ _ _ _ rest later leaves is_word =
+    let same : word_of (word % 256) (word / 256 % 256) (word / 256 / 256 % 256)
+          (word / 256 / 256 / 256 % 256)
+        ≡ word =
+      omega only is_word in
+    grind_qf only (ap leaves_sp same ∙ leaves, later)
+
+put : (k word : ℕ) (bytes : List ℕ)
+    → all_leave_sp bytes ≡ true
+    → leaves_sp word ≡ true
+    → word < 2 ^ 32
+    → 4 * k + 4 ≤ length bytes
+    → all_leave_sp (overwrite (4 * k) word bytes) ≡ true
+put _ _ [] _ _ _ never = absurd (omega only never)
+put _ _ [ _ ] _ _ _ never = absurd (omega only never)
+put _ _ [ _, _ ] _ _ _ never = absurd (omega only never)
+put _ _ [ _, _, _ ] _ _ _ never = absurd (omega only never)
+put zero word (a ∷ b ∷ c ∷ d ∷ rest) all leaves is_word _ =
+    put_first word a b c d rest (grind_qf only all) leaves is_word
+put (suc k) word (a ∷ b ∷ c ∷ d ∷ rest) all leaves is_word inside =
+    let later = put k word rest (grind_qf only all) leaves is_word (omega only inside) in
+    let next : 4 * suc k ≡ length [ a, b, c, d ] + 4 * k = omega only in
+    let moved : overwrite (4 * suc k) word (a ∷ b ∷ c ∷ d ∷ rest)
+        ≡ a ∷ b ∷ c ∷ d ∷ overwrite (4 * k) word rest =
+      ap (λ at. overwrite at word (a ∷ b ∷ c ∷ d ∷ rest)) next
+      ∙ overwrite-after [ a, b, c, d ] rest (4 * k) word in
+    ap all_leave_sp moved ∙ grind_qf only (all, later)
+
+is_short : (from to : ℕ)
+    → from ≤ 2 ^ 25
+    → to ≤ 2 ^ 25
+    → (distance from to / 2 ^ 25 < 4) ⊎ (distance from to / 2 ^ 25 ≡ 127)
+is_short from to near close =
+    let cases : (from ≤ to) ⊎ (to < from) = omega only in
+    elim cases [
+      | inl ahead ↦ inl (omega only (near, close, ahead))
+      | inr behind ↦ inr (omega only (near, close, behind))
+    ]
+
+distance_leaves_sp :
+    (from to : ℕ) → from ≤ 2 ^ 25 → to ≤ 2 ^ 25 → leaves_sp (distance from to) ≡ true
+distance_leaves_sp from to near close =
+    rw (is_no_instruction (distance from to) (is_short from to near close)) refl
+
+-- ## What the linker leaves
+
+fill_leaves : (field : Field) (offset place target : ℕ) (bytes : List ℕ)
+    → is_word field ≡ true
+    → offset % 4 ≡ 0
+    → offset + 4 ≤ length bytes
+    → place + 4 ≤ 2 ^ 25
+    → target ≤ 2 ^ 25
+    → all_leave_sp bytes ≡ true
+    → (all_leave_sp (fill field offset place target bytes) ≡ true)
+      × (length (fill field offset place target bytes) ≡ length bytes)
+fill_leaves NearWord offset place target bytes _ is_aligned inside near close all =
+    let word = distance (place + 4) target in
+    let same : offset ≡ 4 * (offset / 4) = omega only is_aligned in
+    (ap (λ at. all_leave_sp (overwrite at word bytes)) same
+        ∙ put (offset / 4) word bytes all (distance_leaves_sp (place + 4) target near close)
+            (omega only) (omega only (same, inside)),
+      length-overwrite offset word bytes inside)
+fill_leaves _ _ _ _ _ never _ _ _ _ _ = absurd (cc only never)
+
+mod _ (address : Symbol → ℕ) (base : ℕ)
+    (are_close : (symbol : Symbol) → is_from_linux symbol ≡ false → address symbol ≤ 2 ^ 25) where
+  relocated : (relocations : List (Relocation Symbol)) (bytes : List ℕ)
+      → words_only (length bytes) relocations ≡ true
+      → all_leave_sp bytes ≡ true
+      → base + length bytes ≤ 2 ^ 25
+      → all_leave_sp (relocate address base relocations bytes) ≡ true
+  relocated [] _ _ all _ = all
+  relocated (first ∷ rest) bytes only_words all fits =
+      let inside : first.offset + 4 ≤ length bytes = grind_qf only only_words in
+      let (now, same) =
+        fill_leaves first.field first.offset (base + first.offset) (address first.target) bytes
+          (grind_qf only only_words) (grind_qf only only_words) inside (omega only (inside, fits))
+          (are_close first.target (grind_qf only only_words)) all in
+      relocated rest _ (ap (λ size. words_only size rest) same ∙ grind_qf only only_words) now
+        (omega only (same, fits))
+
+mod _ (mapped : Mapped) (is_small : mapped.program.offset (Marker LocalsEnd) ≤ 2 ^ 25) where
+  contents_leave : (it : Definition) (contents : Contents)
+      → IsIn (items mapped) it
+      → it.contents ≡ contents
+      → contents_are_loose (symbol_of it) contents ≡ true
+      → item_leaves_sp mapped it ≡ true
+  contents_leave it (Kinds.Code code) is_item is_code loose =
+      let offset = mapped.program.offset in
+      let start = start_of_item offset it in
+      let bounds = mapped.program.has_bounds in
+      let held = has_item mapped is_item in
+      let in_range = rw is_code at held.is_in_range in
+      let size = ap size_of is_code in
+      let starts_a_word : address_of mapped (symbol_of it) % 4 ≡ 0 = elim held.starts_a_slot [
+        | inl (id, is_one) ↦ absurd (grind_qf only (ap is_local is_one, loose))
+        | inr slot ↦ omega only (slot, bounds.is_aligned)
+      ] in
+      let words : all_leave_sp (relocate offset start code.relocations code.bytes) ≡ true =
+        relocated offset start (λ symbol is. omega only (bounds.last symbol is, is_small))
+          code.relocations code.bytes (grind_qf only loose) (grind_qf only loose)
+          (omega only (in_range, size, bounds.has_locals, is_small)) in
+      rw is_code (grind_qf only (starts_a_word, words))
+  contents_leave _ (Kinds.Constant _) _ is _ = rw is refl
+  contents_leave _ (Kinds.Variable _) _ is _ = rw is refl
+  contents_leave _ (Kinds.Zeroed _ _) _ is _ = rw is refl
+  contents_leave _ (Kinds.ThreadLocal _ _) _ is _ = rw is refl
+  contents_leave _ (Kinds.Cache _ _) _ is _ = rw is refl
+
+  each_leaves : (among : List Definition)
+      → ((k : ℕ) (default : Definition)
+          → k < length among
+          → item_leaves_sp mapped (get_or among k default) ≡ true)
+      → code_leaves_sp mapped among ≡ true
+  each_leaves [] _ = refl
+  each_leaves (first ∷ rest) each = grind_qf only (each 0 first (omega only),
+      each_leaves rest λ k default inside. each (suc k) default (omega only inside))
+
+  pub loose_code_leaves_sp :
+      All IsLoose (items mapped) → code_leaves_sp mapped (items mapped) ≡ true
+  loose_code_leaves_sp loose = each_leaves (items mapped) λ k default inside.
+      let it = get_or (items mapped) k default in
+      contents_leave it it.contents (index_is_in (items mapped) k default inside) refl
+        (loose k default inside)

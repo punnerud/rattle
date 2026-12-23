@@ -16,6 +16,8 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Lifting.antt` | `lifted`: what is proved of threads that keep a promise holds of the plain process | proved |
 | `lemmas/Promise.antt` | `does_kept_wait` and `does_kept_wake`, where room below SP is no premise, and `follows_if_kept` | proved |
 | `lemmas/Scanned.antt` | `never_writes`: a check, yes or no, that no word of a linked program's code writes SP | proved |
+| `lemmas/Distance.antt`, `lemmas/Loose.antt` | the same, shown of each item before it's linked, for an image of at most 32 MiB | proved |
+| `lemmas/Routines.antt` | the runtime's routines leave SP alone | proved |
 | `lemmas/System.antt` | `is_darwin`: a kernel that is as `IsDarwin` says | proved |
 | `lemmas/Example.antt` | Small code beside a libSystem, where every premise of `IsDarwin` holds | proved |
 | `specs/Writing.antt` | What `parse` finds in a file for which `IsWritten plan body file` holds. That record is [`macho_image`'s](../../macho/image/README.md), which writes such files | no |
@@ -51,7 +53,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `add_checked_implements`: the second meets every premise of `arm64_implements`. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
 | `lemmas/Reading.antt` | Safety, step by step, of a `main` that loops, calls and loads from a static | proved |
 | `lemmas/Table.antt`, `TableCode.antt` | A `main` with a loop over a static table and a call, that it's safe, and its code | proved |
-| `lemmas/TableWhole.antt` | `table_program_follows`: that program, linked, meets every premise of `program_follows` but one. `table_program_runs`: it has a file and a process | proved |
+| `lemmas/TableWhole.antt` | `table_program_follows`: that program, linked, meets every premise of `program_follows`. `table_program_runs`: it has a file and a process | proved |
 | `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
@@ -113,7 +115,9 @@ the process does only what the source allows: every state that its threads reach
   (`as_told` in `specs/Told.antt`). So the theorem doesn't tell one error from another.
 - **`NeverWrites` is a premise**: no word of the linked code writes SP. Then SP stays where `dyld` put it, and every
   routine finds it so (`Promise.antt`, `Kept.antt`). `code_leaves_sp` (`Scanned.antt`) checks it, given where the linker
-  put things. Nothing has run that check on a program yet, so **no program is shown to meet this premise**.
+  put things. `loose_code_leaves_sp` (`Loose.antt`) gives it from each item's own code, before it's linked. The linker
+  fills in distances, and one of less than 32 MiB is no instruction (`Distance.antt`). So this way asks for an image of at
+  most 32 MiB, which the program of `TableWhole.antt` meets.
 - **`gives_room` is a premise**: libSystem's functions have the room that they need where SP is a multiple of 16 with
   64 KiB of the process's stack below it. `IsLoaded` says that `dyld` leaves SP so, and `has_room_first` uses it.
 - **The start code** is another one (`Opening.antt`, 81 words). It fills in the pointers and the settings, asks to
@@ -131,8 +135,9 @@ table in a loop that calls `add`, and returns 42. It makes no system call, and n
 shown to meet the premises.
 
 - `table_program_follows` is about any file that `write` makes of it, any process that loads it and any kernel with
-  `IsDarwin`. `suits_there` gives `Suits`, and `is_safe` gives `IsSafe`. What is left of the program is `NeverWrites`.
-- `table_program_runs` names a file, a process and a kernel. `NeverWrites` is its only premise.
+  `IsDarwin`. `suits_there` gives `Suits`, and `is_safe` gives `IsSafe` and
+  `leaves_sp_alone` gives `NeverWrites`.
+- `table_program_runs` names a file, a process and a kernel, and has no premise.
 - The status 42 isn't stated of the process. `tests/programs.py` runs the file and sees it.
 
 `Checked.antt` shows what stays outside. A function that checks something, writes a message and aborts is refused
