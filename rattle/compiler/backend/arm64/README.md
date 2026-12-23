@@ -264,8 +264,9 @@ compiler's:
   that Mac programs don't have. So with the default table space, about 450 MiB of
   statics that are nearly all pointers are too much for the theorem, though the compiler takes them.
 - **Branches of our own encoder and of the macOS runtime.** `CanLink` asks that a branch with no stub reaches across the whole image, the
-  table space of 256 MiB included, and a `Branch26` reaches 128 MiB. The encoder in `over/` writes none. Before the theorem can be about the
-  compiler's own words, this has to be about each branch's real distance.
+  table space of 256 MiB included, and a `Branch26` reaches 128 MiB. The encoder in `over/` writes none. For a Mac file the linker
+  checks each branch's own distance (`each_lands`), and what follows from there asks only for `IsComplete`. But `codegen`'s statement
+  still has `CanLink`, as it is about a file for Linux: see M7.6 in [STATUS](../../../docs/STATUS.md).
 - **That folding reads of constant statics keeps what a build does.** `passes/statics/executable` runs before Quick, and the original proves that
   a build of the folded crates is a build of the crates as they were. Its `lemmas/Crates` and `lemmas/Theorem` say so of a process of x86's
   Linux, through `linux`, `beside` and `recurred`. For ARM64 it needs a theorem about the whole process of any program, from its start to its
