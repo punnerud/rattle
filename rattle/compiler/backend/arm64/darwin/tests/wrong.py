@@ -96,7 +96,7 @@ wrong = {
     "a pointer without the load address": (LX, "0x8B10018C", "0xD503201F", "adds"),
     "a loop back to a word too early": (LX, "0xB5FFFF51", "0xB5FFFF71", "turns"),
     "a loop that enters before its test": (LX, "0x14000006", "0x14000001", "fills_in"),
-    "a list that starts at its end": (LM, "offset = 16; field = Near; target = Marker PointersStart", "offset = 16; field = Near; target = Marker PointersEnd", "filled_in"),
+    "a list that starts at its end": (LM, "offset = 16; field = NearWord; target = Marker PointersStart", "offset = 16; field = NearWord; target = Marker PointersEnd", "filled_in"),
     "a list without its last entry": (LJ, "≡ list_at + length list_bytes", "≡ list_at + (length list_bytes - 24)", "linked_list"),
     "a constant that points elsewhere": (LW, "≡ address_in the_image callee_symbol", "≡ address_in the_image main_symbol", "is_whole_program"),
     # The program whose contract states its status.
