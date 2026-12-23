@@ -29,7 +29,7 @@ For everyday builds, use the default baseline compiler. Quick targets shorter
 build times. [Native ARM64 O3](rattle/tools/arm64-port/M6-native/) targets faster
 programs. Both are experimental on macOS. Quick is in the prebuilt compiler, and O3 needs a source build.
 
-**[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-22b) · [How the port works](rattle/docs/ARM64-MACOS.md)
+**[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-23) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
 **What’s verified?** Rattle checks proofs against its intermediate representation
 (MIR). For a supported function, you can also check the instructions in the
@@ -147,10 +147,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   connects that byte to the Mac exit status under explicit loader, stack and Darwin assumptions.
   Stack exhaustion remains possible.
   A [proved ARM64 baseline](rattle/compiler/backend/arm64/README.md), adapted from
-  [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover our own
-  baseline generator, for every function that it accepts, with ARM64's own rules for the order of memory. **They don't
-  cover what the compiler writes yet**: the last step, from the generator's instructions to ARM64 words, is
-  roscopeco's encoder and not ours. The work now is to let the compiler use the proved encoder, as an option at first.
+  [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover what our
+  baseline generator's specification asks for: such code does on ARM64 what its MIR says, with ARM64's own rules for the
+  order of memory. **They don't cover what the compiler writes yet**, for two reasons. That the generator's functions
+  meet their specification is proved for x86 but not for ARM64. And the last step, to ARM64 words, is
+  roscopeco's encoder and not ours. Both have to be settled before the compiler can offer a proved ARM64 baseline.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -161,12 +162,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [Encoder inventory](rattle/tools/arm64-port/M7-inventory/) and [instruction proofs](rattle/tools/arm64-port/M7-steps/README.md)
   - [ ] **M7.2 — MIR lowering.** Prove that each MIR operation and control-flow edge
     preserves values, observable effects and traps when lowered to ARM64.
-    `arm64_implements` proves it for [our own baseline generator](rattle/compiler/backend/arm64/README.md#what-is-proved),
-    with an example program that meets every premise. The proof uses roscopeco's encoder. The encoder that our
-    compiler uses isn't covered, and neither are Quick and O3.
+    `arm64_implements` proves it for the code that [our baseline generator's specification](rattle/compiler/backend/arm64/README.md#what-is-proved)
+    asks for, with an example program that meets every premise. Still open for ARM64: that the generator's own functions write
+    such code. The proof uses roscopeco's encoder. The encoder that our compiler uses isn't covered, and neither are Quick and O3.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
-    The theorem for our baseline generator includes calls, the stack and its fixed registers, with the call sequence of
+    The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence of
     roscopeco's encoder. Our compiler writes calls another way, which isn't covered. Nor is O3's register allocation.
     [Two linked calls](rattle/tools/arm64-port/M7-arguments/) exercise integer
     and mixed arguments across registers and the stack.
@@ -188,9 +189,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [Object layout](rattle/tools/arm64-port/M7-rto-layout/) covers two text batches,
     including the function addresses after rebasing and binding.
     The [object format](rattle/compiler/backend/object/)'s and the [linker](rattle/compiler/backend/link/)'s own
-    specifications now describe the ARM64 relocations, page sizes and reach. In trial runs of their x86 theorems,
-    the object format has no open goals, and the linker has 72, all in its Mach-O code (`link/src/macho`),
-    which hasn't been proved yet. The proved ARM64 baseline still uses older versions of these files.
+    specifications now describe the ARM64 relocations, page sizes and reach. The linker's x86 theorem is accepted in full,
+    and so are those of the baseline code generator, the runtime and programs that call C. The object format's
+    theorem is accepted too. [What writes Mach-O files](rattle/compiler/backend/macho/README.md) is a crate of its own,
+    and **nothing in it is proved yet**. The command line's theorem is accepted too, but relies on that crate's promise never to panic. The proved ARM64 baseline uses these same files, and the same runtime.
+    Two x86 theorems are refused since the port changed the code: that of `resolve`, whose stated format lacks the Mac
+    target, and that of `adapters`, the code between C and Rattle.
+    Both are being mended. A run of every crate's x86 theorem is under way; those not named here may not have been run.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](rattle/tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
