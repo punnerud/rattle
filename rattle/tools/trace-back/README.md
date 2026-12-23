@@ -203,7 +203,7 @@ Versions that can be swapped are baseline builds, so the third row is the one to
 
 ## Tests and measurements
 
-`python3 tests/test.py` does the whole loop with no person, and the cases that have to be refused. `python3 tests/world.py` does the same for `world/`: what is proved, what a run does, and a way out that the prover refuses. `python3 tests/measure.py` gives the table below. `python3 tests/installed.py --formula FORMULA --folder NEW-FOLDER` tests the two installed commands with no checkout in reach.
+`python3 tests/save.py` saves a file while an agent's version is being kept, and both changes must survive. `python3 tests/test.py` does the whole loop with no person, and the cases that have to be refused. `python3 tests/world.py` does the same for `world/`: what is proved, what a run does, and a way out that the prover refuses. `python3 tests/measure.py` gives the table below. `python3 tests/installed.py --formula FORMULA --folder NEW-FOLDER` tests the two installed commands with no checkout in reach.
 
 A client clicked all the while, and each swap changed the shape of the state. This was on an Apple Silicon Mac with other heavy work on it, in three runs, so the times vary a lot.
 
