@@ -282,7 +282,7 @@ class Proof:
 
     def must(self, *step):
         code, said = self.step(*step)
-        if code: raise Surprise(f"{step[0]} {step[1]} was refused:\n{said[:6000]}")
+        if code: raise Surprise(f"{step[0]} {step[1]} was refused:\n{said[:60000]}")
 
     def logic(self, check=None):
         check = check or (lambda layer, words, end: self.must(layer, "logic", ["--threads", THREADS, *words], end))
@@ -360,7 +360,7 @@ def prove(proof, only=None):
         if re.search(r"\bFollows\b(?! use arm64_follows$)", open(f"{HERE}/theorems/{f}").read(), re.M): raise Surprise(f"theorems/{f} names Follows")
     def contracts(crate):
         code, said = proof.contracts(crate)
-        if code: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
+        if code: raise Surprise(f"{crate} contracts was refused:\n{said[:60000]}")
     def theorem(crate):
         proof.theorem(crate)
         print(f"accepted: {', '.join(THEOREMS[crate])}", flush=True)
