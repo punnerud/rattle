@@ -152,9 +152,11 @@ def main():
     proof = Quick(tree, prove.OUT + "/quick", os.path.realpath(os.environ.get("RATTLE_STORE") or prove.OUT + "/store"))
     try:
         proof.logic(proof.layer)
-        prove.prove(proof, crates)
+        found = prove.prove(proof, crates)
     finally:
         print(f"{len(proof.ran)} steps run, {proof.found} taken from the store, {time.time() - start:.1f} s", flush=True)
+    in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
+    if in_part: print(f"ACCEPTED IN PART: {', '.join(in_part)}. The modules left out are listed above.")
     print(f"ACCEPTED, BUT THIS IS NO FULL CHECK: {', '.join(crates or prove.THEOREMS)}. Results came from a store, and no wrong "
           "variant was tried. Run check.sh in a new folder before a push to main or a release.")
     sys.exit(ACCEPTED)
