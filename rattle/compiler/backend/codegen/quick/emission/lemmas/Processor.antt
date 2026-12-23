@@ -6,7 +6,7 @@
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Loaded use Linked
 from Rattle.assembler.specs.Machine use flip_sign, load, register_number, xmm_number
-from Rattle.assembler_theory.specs.Lemmas.Encodes use number-lt, xmm_number-lt
+from Rattle.assembler_theory.specs.Lemmas.Numbers use number-lt, xmm_number-lt
 from Rattle.assembler_theory.specs.Lemmas.Words use load-eq
 from Rattle.machine.types use Reg, Width
 from Rattle.o3_bytes.specs.Behaves use Comes, From, IsShown, arrived, under
@@ -34,9 +34,10 @@ from Rattle.x64_layout_theory.specs.Lemmas.Items use Writes
 use Rattle.x64_refinement.specs.Convention
 from Rattle.x64_refinement.specs.Instructions use Register, Rsp, Xmm
 from Rattle.x64_theory.specs.Lemmas.Alu use alu_val-lt
-from Rattle.x86_processor.specs.Instruction use Registers, is_code
-from Rattle.x86_processor.specs.Lemmas.Attempt use permission_allows
-from Rattle.x86_processor.specs.Lemmas.Execute use core_of, shows_its_core
+from Rattle.o3_bytes.specs.Processor use
+    Assumes, Host, Reads, Registers, allows_reading, allows_writing, chip_may_run, core_of,
+    has_stepped, host_with, is_code, shown_low, shows_its_core
+use Rattle.o3_bytes.specs.Processor as Shown
 from RattleFunction.Processor use Cpu, plain
 from RattleIntegers.Integer use ℤ
 from RattleLemmas.Instructions use perform
@@ -47,9 +48,8 @@ from RattleLemmas.Proofs.Processor use IsWellFormed-set_gpr
 from RattleLemmas.Proofs.Tests use true_of_Passes
 from RattleLemmas.Tests use Passes
 from RattleLemmas.Widths use w64
-from package.X86.Init use if◌then◌else◌
 from native.Bool use ltb
-from std.Bool use Bool, false, true, ◌||◌
+from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], map, ◌∷◌
 from std.Option use Option, some
 from std.Path use ap, ap₂, fun_ext, refl, sym, ◌∙◌, ◌≡◌
@@ -62,21 +62,25 @@ pub record Processor : Type 1 where
   pub floats : Floats
   pub entry : ℕ
   pub constants : ℕ
+  pub reads : Reads
   pub function : Fun
 
 mod _ (it : Processor) where
+  abbrev pub machine : Host
+  machine = host_with it.x86 it.reads
+
   abbrev pub scene : Scene
   scene = scene_of (host_of it.x86) it.names it.floats it.entry it.constants it.function
 
   abbrev pub ShownAt : (address : ℕ) → Core → Cpu Registers → Type 0
-  ShownAt address core = IsShown it.x86.machine it.x86.setting.image (at address core)
+  ShownAt address core = IsShown machine it.x86.setting.image (at address core)
 
   abbrev pub HasEffect : (address : ℕ) (effect : Core → Option State) → Type 0
-  HasEffect = From it.x86.machine it.x86.setting.image
+  HasEffect = From machine it.x86.setting.image
 
   -- The core with the permissions that an ordinary instruction has.
   abbrev pub granted : (readable writable : ℕ → Bool) → Core → Core
-  granted readable writable = under it.x86.machine it.x86.setting.image (plain readable writable)
+  granted readable writable = under machine it.x86.setting.image (plain readable writable)
 
 -- ## Running
 
@@ -96,35 +100,43 @@ pub run_from :
 run_from it {readable} {writable} {Goal} {count = count} effect core cpu after from fits shown ran
       rest =
     let (may, next) = from readable writable core cpu after fits shown ran in
-    Runs.executes may λ later step. onward _ later omega (next later step)
+    Runs.assumes λ sane are_mapped. Runs.reads_image λ reads.
+      let mapped : Assumes it.x86.setting.image (plain readable writable) cpu.bytes =
+        (are_mapped, reads, sane.has_image) in
+      Runs.executes
+        (chip_may_run (machine it) it.x86.setting.image (plain readable writable) cpu mapped may)
+        λ later step.
+          onward _ later omega (
+            next later
+              (has_stepped (machine it) it.x86.setting.image (plain readable writable) cpu mapped
+                later step))
   where
     onward : (more : ℕ) (later : Cpu Registers)
         → count < more
-        → Comes it.x86.machine it.x86.setting.image
+        → Comes (machine it) it.x86.setting.image
             (plain readable writable)
             (ShownAt it after.pc after.core)
             later
         → Runs (scene it) readable writable Goal more later
     onward more later moved (Comes.has_come done) = rest more later moved done
-    onward more _ moved (Comes.goes_on may next) =
-        Runs.executes may λ last step. onward (suc more) last omega (next last step)
+    onward more now moved (Comes.goes_on may next) =
+        Runs.assumes λ sane are_mapped. Runs.reads_image λ reads.
+          let mapped : Assumes it.x86.setting.image (plain readable writable) now.bytes =
+            (are_mapped, reads, sane.has_image) in
+          Runs.executes
+            (chip_may_run (machine it) it.x86.setting.image (plain readable writable) now mapped
+              may)
+            λ last step.
+              onward (suc more) last omega (
+                next last
+                  (has_stepped (machine it) it.x86.setting.image (plain readable writable) now
+                    mapped last step))
 
 -- The processor shows no permissions.
 pub shown_under : (it : Processor) {address : ℕ} {core : Core} {cpu : Cpu Registers} (rights : Held)
     → ShownAt it address core cpu
     → ShownAt it address (widened rights core) cpu
-shown_under _ _ shown = record {
-  rip = shown.rip;
-  gpr = shown.gpr;
-  flags = shown.flags;
-  vec = shown.vec;
-  mask = shown.mask;
-  bytes = shown.bytes;
-}
-
-or_true : (first : Bool) → Passes (first || true)
-or_true true = tt
-or_true false = tt
+shown_under _ rights shown = Shown.shown_under shown rights
 
 mod _ (it : Processor) (readable writable : ℕ → Bool) where
   -- After at least one instruction, the processor shows this core.
@@ -140,16 +152,18 @@ mod _ (it : Processor) (readable writable : ℕ → Bool) where
     may_read each = true_of_Passes _ (
         allowed_of_each can_read _ size _ λ k small.
           let own = address + k in
-          rw
-            ((permission_allows (writable own) (is_code it.x86.setting.image own) (readable own)).0,
-              each k small)
-            (or_true _))
+          allows_reading (writable own) (is_code it.x86.setting.image own) (readable own)
+            (each k small))
 
     pub may_write :
-        ((k : ℕ) → k < size → writable (address + k) ≡ true)
+        ((k : ℕ) → k < size → readable (address + k) && writable (address + k) ≡ true)
         → allowed can_write (granted it readable writable core).perm size address ≡ true
     may_write each =
-        true_of_Passes _ (allowed_of_each can_write _ size _ λ k small. rw (each k small) tt)
+        true_of_Passes _ (
+          allowed_of_each can_write _ size _ λ k small.
+            let own = address + k in
+            allows_writing (writable own) (is_code it.x86.setting.image own) (readable own)
+              (each k small))
 
   pub runs_effect :
       (here next count : ℕ) (core : Core) (cpu : Cpu Registers) (effect : Core → Option State)
@@ -244,7 +258,9 @@ mod _ (it : Processor) (readable writable : ℕ → Bool) (core : Core) where
   pub pushes_word : (word : ℕ)
       → IsWellFormed core
       → 8 ≤ core.gpr rsp
-      → ((k : ℕ) → k < 8 → writable (core.gpr rsp - 8 + k) ≡ true)
+      → ((k : ℕ)
+          → k < 8
+          → readable (core.gpr rsp - 8 + k) && writable (core.gpr rsp - 8 + k) ≡ true)
       → push (granted it readable writable core) word
         ≡ some (granted it readable writable (pushed word core))
   pushes_word _ fits deep may =
@@ -279,16 +295,9 @@ compares_exactly _ _ _ low small near = grind_qf
 
 -- ## Showing
 
-low_half : (is_wide : Bool) (whole low high : ℕ)
-    → whole % 2 ^ (if is_wide then 512 else 256)
-      ≡ (low + 2 ^ 128 * high) % 2 ^ (if is_wide then 512 else 256)
-    → whole % 2 ^ 128 % 2 ^ 64 ≡ low % 2 ^ 64
-low_half true _ _ _ same = omega
-low_half false _ _ _ same = omega
-
 mod _ (it : Processor) where
   pub shows_own_core : (cpu : Cpu Registers) → ShownAt it (pc (scene it) cpu) (core_of cpu) cpu
-  shows_own_core = shows_its_core it.x86.machine
+  shows_own_core = shows_its_core (machine it)
 
   mod _ {address : ℕ} {core : Core} {cpu : Cpu Registers}
       (shown : ShownAt it address core cpu) where
@@ -298,8 +307,7 @@ mod _ (it : Processor) where
 
     pub shown_xmm : (x : Xmm) → (core_in (scene it) cpu).xmm x ≡ core.vec (xmm_number x) % 2 ^ 64
     shown_xmm x =
-        low_half it.x86.machine.config.xcr0.zmmHi256 _ _ _
-          (shown.vec (xmm_number x) (omega (xmm_number-lt x))).0
+        omega (shown_low shown (xmm_number x) (omega (xmm_number-lt x)))
 
     pub shown_saved :
         map (core_in (scene it) cpu).register Convention.callee_saved ≡ map core.gpr callee_saved
@@ -337,11 +345,4 @@ mod _ (it : Processor) where
     pub shown_with_bytes : (later : Cpu Registers)
         → later.registers ≡ cpu.registers
         → ShownAt it address (set_mem core later.bytes) later
-    shown_with_bytes later same = record {
-      rip = rw same shown.rip;
-      gpr = rw same shown.gpr;
-      flags = rw same shown.flags;
-      vec = rw same shown.vec;
-      mask = rw same shown.mask;
-      bytes = λ _. refl;
-    }
+    shown_with_bytes = Shown.shown_with_bytes shown

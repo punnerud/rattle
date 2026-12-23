@@ -16,7 +16,6 @@ from Rattle.x64.specs.Operand use sz
 from Rattle.x64.specs.State use Core, address
 from Rattle.x64.types use Coding, Inst, Mem-Type as Mem, Op-Type as Op, SyncOp
 from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain, reads, updates, writes
-from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLemmas.Memory use Permission, can_read, can_write
 from RattleLemmas.Processor use set_mem
@@ -44,20 +43,29 @@ AreLow (plain readable writable) =
 AreLow (atomic access) =
     ((range_of access).start % (range_of access).size ≡ 0) × IsUserAddress (end_of (range_of access))
 
+-- What the scene gives an instruction beside its rights: that, and that plain code may read the image, which memory
+-- holds. Code that has a distance or a constant among its instructions needs it.
+abbrev pub Assumes : Image → Rights → (bytes : ℕ → ℕ) → Type 0
+Assumes image (plain readable writable) bytes =
+    AreLow (plain readable writable)
+    × ((address n : ℕ) → image.bytes address ≡ some n → readable address ≡ true)
+    × ((address n : ℕ) → image.bytes address ≡ some n → bytes address ≡ n)
+Assumes _ (atomic access) _ = AreLow (atomic access)
+
 -- The chip makes an access only below 2^47, so an instruction is shown to run only where the rights are to such bytes.
 abbrev pub MayRun : Host → Image → Rights → Cpu Registers → Type 0
-MayRun _ image rights cpu = AreLow rights → arm64_chip.MayRun image rights cpu
+MayRun _ image rights cpu = Assumes image rights cpu.bytes → arm64_chip.MayRun image rights cpu
 
 abbrev pub Step : Host → Image → Rights → (before after : Cpu Registers) → Type 0
-Step _ image rights before after = AreLow rights × arm64_chip.Step image rights before after
+Step _ image rights before after = Assumes image rights before.bytes × arm64_chip.Step image rights before after
 
-mod _ (host : Host) (image : Image) (rights : Rights) (cpu : Cpu Registers) (are_low : AreLow rights) where
+mod _ (host : Host) (image : Image) (rights : Rights) (cpu : Cpu Registers) (given : Assumes image rights cpu.bytes) where
   pub chip_may_run : MayRun host image rights cpu → arm64_chip.MayRun image rights cpu
-  chip_may_run may = may are_low
+  chip_may_run may = may given
 
   pub has_stepped :
       (later : Cpu Registers) → arm64_chip.Step image rights cpu later → Step host image rights cpu later
-  has_stepped _ step = (are_low, step)
+  has_stepped _ step = (given, step)
 
 -- C is the opposite of CF, and V is OF, or PF after floats are compared.
 abbrev pub shown_flag : Registers → Flag → Bool
@@ -149,15 +157,12 @@ mod _ (gpr : ℕ → ℕ) where
   abbrev pub word_at : Mem → Size → Range
   word_at operand size = range (address gpr operand) (Size-bytes size)
 
-  -- The instructions that make one indivisible access. A longer address takes words of its own, so a store with one
-  -- isn't here. A plain store never is, since its words give no order: the chip says nothing of the order of memory, so
-  -- no proof would notice.
+  -- The instructions that make one indivisible access. Words before it may put the address in a register. A plain store
+  -- isn't here, since its words give no order: the chip says nothing of the order of memory, so no proof would notice.
   pub data Accesses : Inst → Access → Type 0 where
-    by_release : {w : Width} {r base : Reg}
-        → address gpr (Mem.Base base (pos 0)) % Size-bytes (sz w) ≡ 0
-        → Accesses
-            (Inst.Sync SyncOp.Store w (Mem.Base base (pos 0)) r)
-            (writes (word_at (Mem.Base base (pos 0)) (sz w)))
+    by_release : {w : Width} {r : Reg} {m : Mem}
+        → address gpr m % Size-bytes (sz w) ≡ 0
+        → Accesses (Inst.Sync SyncOp.Store w m r) (writes (word_at m (sz w)))
     by_update : {o : SyncOp} {w : Width} {r : Reg} {m : Mem}
         → IsUpdate o
         → address gpr m % Size-bytes (sz w) ≡ 0

@@ -1,0 +1,306 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Instructions on `xmm` registers.
+
+ghost { from Rattle.flat.specs.Internal.Writing.Effects use operand_for };
+ghost {
+  from Rattle.flat.specs.Internal.Writing.Forms use
+    IsMemory, IsOperand, IsSize, IsXmm, float_arithmetic, float_of, float_operation, instruction,
+    mem_of, mix_of, rm_of, size_of, vexed, xm_of, xmm
+};
+ghost { from Rattle.flat.specs.Written use Adds };
+ghost { from Rattle.flat.types use emit-Place as Place };
+ghost { from Rattle.flat_machine.specs.Internal.Selected use register };
+ghost { from Rattle.machine.types use Size };
+ghost {
+  from Rattle.x64.types use Op-Type as Op, Xm, vector-PackedOp as PackedOp, vector-Whole as Whole
+};
+ghost { from RattleTables.Table use IsIn };
+
+use super::forms::{self, float, mem, mix, reg, rm, size, vreg, xm};
+use super::{Encoder, Rm, direct};
+use machine::Size;
+use x64::{Op, PackedOp, Whole, Xm};
+
+#[inline(always)]
+pub fn load_float<level l>(out: &mut Encoder, width: u8, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × IsXmm to × IsMemory from
+        → Adds out.old out.new
+            [ instruction (Op.FloatLoad (float_of width) (xmm to) (mem_of from)) ]
+    }
+{
+    out.plain(Op::FloatLoad {
+        f: float(width),
+        dst: vreg(to),
+        src: mem(from),
+    });
+}
+
+#[inline(always)]
+pub fn store_float<level l>(out: &mut Encoder, width: u8, to: Rm, from: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × IsMemory to × IsXmm from
+        → Adds out.old out.new
+            [ instruction (Op.FloatStore (float_of width) (mem_of to) (xmm from)) ]
+    }
+{
+    out.plain(Op::FloatStore {
+        f: float(width),
+        dst: mem(to),
+        src: vreg(from),
+    });
+}
+
+#[inline(always)]
+pub fn move_float<level l>(out: &mut Encoder, to: u8, from: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsXmm to × IsXmm from → Adds out.old out.new [ instruction (Op.Movaps (xmm to) (xmm from)) ]
+    }
+{
+    out.plain(Op::Movaps {
+        dst: vreg(to),
+        src: vreg(from),
+    });
+}
+
+#[inline(always)]
+pub fn load_vector<level l>(out: &mut Encoder, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsXmm to × IsMemory from
+        → Adds out.old out.new [ instruction (Op.VecLoad (xmm to) (mem_of from)) ]
+    }
+{
+    out.plain(Op::VecLoad {
+        dst: vreg(to),
+        src: mem(from),
+    });
+}
+
+#[inline(always)]
+pub fn store_vector<level l>(out: &mut Encoder, to: Rm, from: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsMemory to × IsXmm from
+        → Adds out.old out.new [ instruction (Op.VecStore (mem_of to) (xmm from)) ]
+    }
+{
+    out.plain(Op::VecStore {
+        dst: mem(to),
+        src: vreg(from),
+    });
+}
+
+#[inline(always)]
+pub fn to_xmm<level l>(out: &mut Encoder, width: u8, to: u8, from: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × IsXmm to × (from < 16)
+        → Adds out.old out.new [ instruction (Op.ToXmm (size_of width) (xmm to) (register from)) ]
+    }
+{
+    out.plain(Op::ToXmm {
+        s: size(width),
+        dst: vreg(to),
+        src: reg(from),
+    });
+}
+
+#[inline(always)]
+pub fn from_xmm<level l>(out: &mut Encoder, width: u8, to: u8, from: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × (to < 16) × IsXmm from
+        → Adds out.old out.new [ instruction (Op.FromXmm (size_of width) (register to) (xmm from)) ]
+    }
+{
+    out.plain(Op::FromXmm {
+        s: size(width),
+        dst: reg(to),
+        src: vreg(from),
+    });
+}
+
+#[inline(always)]
+pub fn on_floats<level l>(out: &mut Encoder, opcode: u8, width: u8, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsIn opcode [ 0x51, 0x58, 0x59, 0x5A, 0x5C, 0x5E ]
+          × IsSize width
+          × IsXmm to
+          × IsOperand from
+        → Adds out.old out.new [ instruction (float_operation opcode width to from) ]
+    }
+{
+    out.plain(forms::on_floats(opcode, width, to, from));
+}
+
+/// Leaves both operands as they are.
+pub fn of_floats<level l>(out: &mut Encoder, opcode: u8, width: u8, to: u8, left: u8, right: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsIn opcode [ 0x58, 0x59, 0x5C, 0x5E ]
+          × IsSize width
+          × (IsXmm to × IsXmm left)
+          × IsOperand right
+          × (right.index ≡ 4)
+        → Adds out.old out.new [ vexed (float_arithmetic opcode width to left right) ]
+    }
+{
+    out.vexed(forms::of_floats(opcode, width, to, left, right));
+}
+
+/// To a whole number, in place.
+#[inline(always)]
+pub fn round<level l>(out: &mut Encoder, way: u8, width: u8, own: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsIn way [ 8, 9, 10, 11 ] × IsSize width × IsXmm own
+        → Adds out.old out.new
+            [ instruction (float_operation way width own (operand_for (Place.Register own))) ]
+    }
+{
+    out.plain(forms::on_floats(way, width, own, direct(own)));
+}
+
+/// Adds the product of the other two, rounded once.
+pub fn add_product<level l>(out: &mut Encoder, width: u8, to: u8, left: u8, right: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × IsXmm to × IsXmm left × IsOperand right × (right.index ≡ 4)
+        → Adds out.old out.new [ vexed (Op.Fma (float_of width) (xmm to) (xmm left) (xm_of right)) ]
+    }
+{
+    out.vexed(Op::Fma {
+        f: float(width),
+        dst: vreg(to),
+        first: vreg(left),
+        src: xm(right),
+    });
+}
+
+/// The same in each lane.
+pub fn add_products<level l>(out: &mut Encoder, width: u8, to: u8, left: u8, right: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × IsXmm to × IsXmm left × IsOperand right × (right.index ≡ 4)
+        → Adds out.old out.new
+            [ vexed (Op.MixLanes (mix_of width) (xmm to) (xmm left) (xm_of right)) ]
+    }
+{
+    out.vexed(Op::MixLanes {
+        f: mix(width),
+        dst: vreg(to),
+        first: vreg(left),
+        src: xm(right),
+    });
+}
+
+#[inline(always)]
+pub fn compare_floats<level l>(out: &mut Encoder, width: u8, left: u8, right: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × IsXmm left × IsOperand right
+        → Adds out.old out.new [ instruction (Op.Ucomis (float_of width) (xmm left) (xm_of right)) ]
+    }
+{
+    out.plain(Op::Ucomis {
+        f: float(width),
+        a: vreg(left),
+        b: xm(right),
+    });
+}
+
+#[inline(always)]
+pub fn clear_float<level l>(out: &mut Encoder, to: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsXmm to
+        → Adds out.old out.new
+            [ instruction
+                (Op.Vector (Whole.Packed PackedOp.Xorps) (xmm to) (xmm to) (Xm.Xmm (xmm to))) ]
+    }
+{
+    let own = vreg(to);
+    out.plain(Op::Vector {
+        by: Whole::Packed {
+            op: PackedOp::Xorps,
+        },
+        dst: own,
+        first: own,
+        src: Xm::Xmm { xmm: own },
+    });
+}
+
+#[inline(always)]
+pub fn to_float<level l>(out: &mut Encoder, width: u8, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × IsXmm to × IsOperand from
+        → Adds out.old out.new
+            [ instruction (Op.IntToFloat (float_of width) Size.S64 (xmm to) (xmm to) (rm_of from)) ]
+    }
+{
+    let own = vreg(to);
+    out.plain(Op::IntToFloat {
+        f: float(width),
+        s: Size::S64,
+        dst: own,
+        first: own,
+        src: rm(from),
+    });
+}
+
+#[inline(always)]
+pub fn to_integer<level l>(out: &mut Encoder, width: u8, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × (to < 16) × IsOperand from
+        → Adds out.old out.new
+            [ instruction (Op.FloatToInt (float_of width) Size.S64 (register to) (xm_of from)) ]
+    }
+{
+    out.plain(Op::FloatToInt {
+        f: float(width),
+        s: Size::S64,
+        dst: reg(to),
+        src: xm(from),
+    });
+}

@@ -4,6 +4,7 @@
 -- The instruction at the boundary makes the access, and the last lines take its result.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.assembler.specs.Loaded use IsUserAddress
 from Rattle.flat_emission.specs.Internal use
     Call, Holds, IsOpen, Midway, Never, frame, function, line_of, scene
 from Rattle.flat_emission.specs.Lemmas.Accesses.Indivisible use
@@ -32,7 +33,8 @@ from Rattle.wide_run.specs.Run use Bytes, Junk, Mem, call, stuck
 from Rattle.x64.specs.Exec use exec
 from Rattle.x64.specs.State use Core
 from Rattle.x64_theory.specs.Lemmas.Keeps use exec-Kept
-from Rattle.x86_processor.specs.Instruction use MayRun, Registers, Step
+from Rattle.o3_bytes.specs.Processor use
+    AreLow, MayRun, Registers, Step, chip_may_run, has_stepped, host_with
 use RattleFunction.Processor
 from RattleFunction.Processor use Access, Cpu, Rights
 from RattleLanguage.Bytes use range
@@ -52,6 +54,14 @@ has_range : (size : ℕ) (words : List ℕ) (operation : Atomic)
 has_range _ _ atomic_load = refl
 has_range _ _ release_store = refl
 has_range _ _ _ = refl
+
+access_is_low : (operation : Atomic) (size : ℕ) (words : List ℕ)
+    → get_or words 0 0 % size ≡ 0
+    → IsUserAddress (get_or words 0 0 + size)
+    → AreLow (Processor.atomic (access_of size words operation))
+access_is_low atomic_load _ _ aligned is_low = (aligned, is_low)
+access_is_low release_store _ _ aligned is_low = (aligned, is_low)
+access_is_low _ _ _ aligned is_low = (aligned, is_low)
 
 mod _ (it : Call) (now : State) where
   abbrev op : Op
@@ -95,7 +105,7 @@ mod _ (it : Call) (now : State) where
     rights = Processor.atomic access
 
     abbrev allowed : Core
-    allowed = under it.x86.machine it.x86.setting.image rights core
+    allowed = under (host_with it.x86 it.behaves.reads) it.x86.setting.image rights core
 
     listed : AreAt it line (plain syncs.instruction ∷ syncs.last)
     listed = back_is_at it _ syncs.first _ (
@@ -112,9 +122,9 @@ mod _ (it : Call) (now : State) where
       record Steps (found : Bytes) : Type 0 where
         after : Core
         ran : exec syncs.instruction 0 (set_mem allowed found) ≡ some (at 0 after)
-        may_run : MayRun it.x86.machine it.x86.setting.image rights (record cpu { bytes = found })
+        may_run : MayRun (host_with it.x86 it.behaves.reads) it.x86.setting.image rights (record cpu { bytes = found })
         is_shown : (later : Cpu Registers)
-            → Step it.x86.machine it.x86.setting.image rights (record cpu { bytes = found }) later
+            → Step (host_with it.x86 it.behaves.reads) it.x86.setting.image rights (record cpu { bytes = found }) later
             → ShownAt (processor it) (it.behaves.address (suc line)) after later
 
       steps : (found : Bytes) → get_or words 0 0 % op.width ≡ 0 → Steps found
@@ -137,8 +147,14 @@ mod _ (it : Call) (now : State) where
           let done =
             syncs.finishes it.linked.address state allowed words found found core.perm
               (at 0 stepping.after) (are_bytes, are_bytes) (ready _) refl stepping.ran in
-          (stepping.may_run,
-            λ later step address. (stepping.is_shown later step).bytes address ∙ done.0 address)
+          let low = access_is_low (atomic_of op.x) op.width words can_access.is_aligned can_access.is_low in
+          let now = record cpu { bytes = found } in
+          let host = host_with it.x86 it.behaves.reads in
+          (chip_may_run host it.x86.setting.image rights now low stepping.may_run,
+            λ later step address.
+              (stepping.is_shown later
+                (has_stepped host it.x86.setting.image rights now low later step)).bytes address
+              ∙ done.0 address)
 
       resumes : (rank count : ℕ) (results : List ℕ) (later : Cpu Registers)
           → 2 * (length it.setup.program.ops - now.position) + 40 ≤ rank + 1
@@ -159,7 +175,13 @@ mod _ (it : Call) (now : State) where
       resumes rank count results later ranked accessed readable writable grants =
           Runs.assumes λ sane _.
             let stepping = steps accessed.seen accessed.can_access.is_aligned in
-            let stepped = stepping.is_shown accessed.stepped accessed.step in
+            let low =
+              access_is_low (atomic_of op.x) op.width words accessed.can_access.is_aligned
+                accessed.can_access.is_low in
+            let stepped =
+              stepping.is_shown accessed.stepped
+                (has_stepped (host_with it.x86 it.behaves.reads) it.x86.setting.image rights
+                  (record cpu { bytes = accessed.seen }) low accessed.stepped accessed.step) in
             let before : Core = set_mem core later.bytes in
             let perm = (granted (processor it) readable writable core).perm in
             let (written, rest) =

@@ -5,9 +5,11 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.assembler.specs.Loaded use IsLoaded, Linked
+from Rattle.flat_machine.specs.Target use Spreads, entry_size
 from Rattle.machine.specs.Sizes use width
 from Rattle.machine.types use Width
 from Rattle.o3_bytes.specs.Behaves use From, HasConstant, Syncs, branching, calling, jumping
+from Rattle.o3_bytes.specs.Processor use Host, Reads, host_with
 from Rattle.o3_interface.specs.Compiled use X86 as Processor
 from Rattle.object.specs.Code use Code
 from Rattle.object.types use symbol-Symbol as Symbol
@@ -16,7 +18,6 @@ from Rattle.x64.specs.Flags use holds
 from Rattle.x64.specs.Shuffles use broadcast_val
 from Rattle.x64.specs.State use Core, State
 from Rattle.x64.types use Cond, Inst
-from Rattle.x86_processor.specs.Instruction use Host
 from RattleFunction.Processor use Image
 from RattleLanguage.Options use only_if, ◌>>=◌
 from RattleLemmas.Processor use at, load, set_gpr, set_vec
@@ -39,7 +40,7 @@ pub data Line : Type 0 where
   -- A constant goes in `rax`, and from that instruction's bytes in each lane of a vector.
   spreads : Width → (register bits : ℕ) → Line
   here jump : (label : ℕ) → Line
-  entry : (label : ℕ) → Line  -- a jump of five bytes
+  entry : (label : ℕ) → Line  -- a jump of `entry_size` bytes
   measured : Inst → (size : ℕ) → Line
   branch : Cond → (label : ℕ) → Line
   call_to jump_to : Symbol → Line
@@ -105,14 +106,16 @@ mod _ (label : ℕ → ℕ) (place : Symbol → ℕ) where
     LineBehaves (jump to) = RunsOrIsEmpty IsAhead host image start start (jump to) to
     LineBehaves (branch condition to) =
         RunsOrIsEmpty IsAhead host image start next (branch condition to) to
-    LineBehaves (entry to) = From host image start (effect (entry to) next) × (next ≡ start + 5)
+    LineBehaves (entry to) = From host image start (effect (entry to) next) × (next ≡ start + entry_size)
     LineBehaves (measured it size) = From host image start (exec it next) × (next ≡ start + size)
     LineBehaves (call_to it) =
         (by_stub : Bool) × From host image start (calling by_stub (place it) next)
     LineBehaves (jump_to it) = (by_stub : Bool) × From host image start (jumping by_stub (place it))
     LineBehaves (branch_to condition it) =
         (by_stub : Bool) × From host image start (branching by_stub (place it) condition next)
-    LineBehaves (spreads lane r bits) = SpreadsFromCode lane r bits host image start next
+    LineBehaves (spreads lane r bits) =
+        Spreads (SpreadsFromCode lane r bits host image start next)
+          (From host image start (effect (spreads lane r bits) next))
     LineBehaves trap = Unit
     LineBehaves line = From host image start (effect line next)
 
@@ -128,6 +131,7 @@ HasTarget _ _ = Unit
 
 pub record Behaves {linked : Linked} (x86 : Processor linked) (entry : ℕ) (lines : List Line)
     : Type 0 where
+  pub reads : Reads  -- what later lines read of the state
   pub address : ℕ → ℕ  -- of each line
   pub label : ℕ → ℕ
   pub starts : address 0 ≡ entry
@@ -137,7 +141,7 @@ pub record Behaves {linked : Linked} (x86 : Processor linked) (entry : ℕ) (lin
       → HasTarget lines line
       → LineBehaves label linked.address
           (λ to. (later : ℕ) × (i < later) × (get_elem? lines later ≡ some (here to)))
-          x86.machine x86.setting.image
+          (host_with x86 reads) x86.setting.image
           (address i)
           (address (suc i))
           line

@@ -1,0 +1,203 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Bytes that are put one after another, and the lines that they spell, for ARM64.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_performs.specs.Words use words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Lemmas.Appends use code_bytes-append
+from Rattle.assembler.specs.Lemmas.Words use length-words
+from Rattle.flat.specs.Internal.Writing.Bytes use Puts, Refers
+from Rattle.flat.specs.Internal.Writing.Formed use IsFormed
+from Rattle.flat.specs.Written use
+    Adds, Wrote, a_branch, a_jump, a_line, a_reference, an_entry, is_used, jump_at, line_for
+from Rattle.flat.types use
+    encode-Encoder as Encoder, encode-Jump as Jump, encode-Point as Point,
+    encode-Reference as Reference
+from Rattle.flat_emission.specs.Lemmas.Encoding.Covered use
+    AreFlagsRight, IsForm, form_is_spelled, has_bytes, in_words, is_refused, measured_is_spelled
+from Rattle.flat_machine.specs.Internal.Spelling use
+    IsSpelling, field_of, prefix_of, referent_of, refusal, stands_alone
+from Rattle.flat_machine.specs.Lines use Line, entry, measured, plain
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.x64.types use Inst
+from RattleLists.Members use in_parts
+from native.Bool use eqb
+from native.Decide use dec_lt
+from native.List use get_elem?-eq-none, get_or-append, get_or-append_right, length, length-append
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- ## Bytes
+
+pub puts_nothing : (it : Encoder) → Puts it it []
+puts_nothing it = record {
+  items = sym (append-nil it.bytes);
+  are_bytes = λ _. omega only;
+  labels = refl;
+  jumps = refl;
+  references = refl;
+}
+
+pub puts_then : {first second third : Encoder} {early late : List ℕ}
+    → Puts first second early
+    → Puts second third late
+    → Puts first third (early ++ late)
+puts_then {first} {early} {late} one other = record {
+  items = rw (other.items, one.items) (append_assoc first.bytes early late);
+  are_bytes = λ i. elim (dec_lt i (length early)) [
+    | yes inside ↦ rw (get_or-append early late 0 i inside) (one.are_bytes i)
+    | no beyond ↦ rw (get_or-append_right early late 0 i (omega only beyond)) (other.are_bytes _)
+  ];
+  labels = other.labels ∙ one.labels;
+  jumps = other.jumps ∙ one.jumps;
+  references = other.references ∙ one.references;
+}
+
+-- ## Lines
+
+mod _ {old new : Encoder} where
+  pub adds_line : {bytes : List ℕ} (line : Line)
+      → Puts old new bytes
+      → 0 < length bytes
+      → IsSpelling line bytes
+      → Adds old new [ line ]
+  adds_line {bytes} line puts has_bytes spelling = record {
+    labels = puts.labels;
+    jumps = puts.jumps;
+    grows = rw (puts.items, length-append) (omega only has_bytes);
+    enters_none = λ label found.
+        let same : line ≡ entry label = grind_qf only found in
+        cc only (rw same at spelling.is_alone);
+    wrote = λ _ _ earlier.
+        rw (puts.items, puts.jumps, puts.references) (a_line line bytes earlier has_bytes spelling);
+  }
+
+  pub adds_reference : {middle : Encoder} (line : Line) (symbol : Symbol)
+      → referent_of line ≡ some symbol
+      → Puts old middle (prefix_of line)
+      → Refers middle new (field_of line) symbol
+      → Adds old new [ line ]
+  adds_reference line symbol names puts refers = record {
+    labels = refers.labels ∙ puts.labels;
+    jumps = refers.jumps ∙ puts.jumps;
+    grows = rw (refers.items, puts.items) (simp length-append (omega only));
+    enters_none = λ label found.
+        let same : line ≡ entry label = grind_qf only found in cc only (rw same at names);
+    wrote = λ _ _ earlier.
+        rw (refers.items, refers.references, refers.jumps, puts.items, puts.jumps, puts.references)
+          (a_reference line symbol earlier names);
+  }
+
+  pub adds_then : {middle : Encoder} {early late : List Line}
+      → Adds old middle early
+      → Adds middle new late
+      → Adds old new (early ++ late)
+  adds_then {early} {late} one other = record {
+    labels = other.labels ∙ one.labels;
+    jumps = other.jumps ∙ one.jumps;
+    grows = omega only (one.grows, other.grows, length-append early late);
+    enters_none = λ label found. elim (in_parts early late _ found) [
+      | inl first ↦ one.enters_none label first
+      | inr second ↦ other.enters_none label second
+    ];
+    wrote = λ labels before earlier.
+        rw (← append_assoc before early late)
+          (other.wrote labels _ (one.wrote labels before earlier));
+  }
+
+pub adds_formed : {old new : Encoder} {it : Inst}
+    → IsFormed old new it
+    → AreFlagsRight it
+    → Adds old new [ plain it ]
+adds_formed {it} made right =
+    adds_line (plain it) made.puts (has_bytes made.form)
+      (form_is_spelled it made.bytes made.form right made.puts.are_bytes)
+
+-- With `is_one`, all the words it could have are one.
+pub adds_one_word : {old new : Encoder} {it : Inst}
+    → IsFormed old new it
+    → AreFlagsRight it
+    → ((code : List ℕ) → words true it ≡ some code → length code ≡ 1)
+    → Adds old new [ measured it 4 ]
+adds_one_word {it} made right is_one =
+    adds_line (measured it 4) made.puts (has_bytes made.form)
+      (measured_is_spelled it made.bytes 4
+        (form_is_spelled it made.bytes made.form right made.puts.are_bytes) (size made.bytes made.form))
+  where
+    size : (bytes : List ℕ) → IsForm it bytes → length bytes ≡ 4
+    size _ (in_words code same _ is_code) = rw is_code (omega only (length-words code, is_one code same))
+    size _ (is_refused same) = rw same refl
+
+-- A line without words leaves the marker.
+pub adds_refused : {old new : Encoder} (line : Line)
+    → stands_alone line ≡ true
+    → Puts old new refusal
+    → Adds old new [ line ]
+adds_refused line is_alone puts = adds_line line puts (omega only) (record {
+  is_alone = is_alone;
+  are_bytes = puts.are_bytes;
+  are_words = refl;
+  behaves = λ _ _ _ _ never _. absurd (never refl);
+})
+
+-- With `is_size`, all the words it could have take so many bytes.
+pub adds_measured : {old new : Encoder} {it : Inst} (size : ℕ)
+    → IsFormed old new it
+    → AreFlagsRight it
+    → ((code : List ℕ) → words true it ≡ some code → 4 * length code ≡ size)
+    → Adds old new [ measured it size ]
+adds_measured {old} {new} {it} size made right is_size = by_form made.bytes made.form made.puts
+  where
+    by_form : (bytes : List ℕ) → IsForm it bytes → Puts old new bytes → Adds old new [ measured it size ]
+    by_form bytes (in_words code same some_words is_code) puts =
+        let form : IsForm it bytes = in_words code same some_words is_code in
+        adds_line (measured it size) puts (has_bytes form)
+          (measured_is_spelled it bytes size (form_is_spelled it bytes form right puts.are_bytes)
+            (rw is_code (omega only (length-words code, is_size code same))))
+    by_form _ (is_refused same) puts = adds_refused (measured it size) refl (rw same at puts)
+
+-- Words, one after another.
+pub puts_words : {first second third : Encoder} (early late : List ℕ)
+    → Puts first second (code_bytes early)
+    → Puts second third (code_bytes late)
+    → Puts first third (code_bytes (early ++ late))
+puts_words early late one other = rw (code_bytes-append early late) (puts_then one other)
+
+pub as_word : {old new : Encoder} (word other : ℕ)
+    → word ≡ other
+    → Puts old new (code_bytes [ word ])
+    → Puts old new (code_bytes [ other ])
+as_word _ _ same puts = rw same at puts
+
+pub used_is_inside :
+    (out : Encoder) (label : ℕ) → is_used out label ≡ true → label < length out.labels
+used_is_inside out label used = elim (dec_lt label (length out.labels)) [
+  | yes inside ↦ inside
+  | no beyond ↦ absurd (cc only (rw (get_elem?-eq-none out.labels (omega only beyond)) at used))
+]
+
+pub wrote_jump :
+    {labels : List Point} {lines : List Line} {bytes : List ℕ} {jumps : List Jump}
+    {references : List Reference} (label condition : ℕ)
+    → condition ≤ 17
+    → Wrote labels lines bytes jumps references
+    → Wrote labels
+        (lines ++ [ line_for condition label ])
+        bytes
+        (jumps ++ [ jump_at (length bytes) label condition ])
+        references
+wrote_jump label condition small earlier =
+    let cases : (condition < 16) ⊎ (condition ≡ 16) ⊎ (condition ≡ 17) = omega only small in
+    elim cases [
+      | inl below ↦
+          let differs : (eqb condition 16 ≡ false) × (eqb condition 17 ≡ false) =
+            grind_qf only below in
+          rw (differs.0, differs.1) (a_branch label condition earlier below)
+      | inr (inl same) ↦ rw same (a_jump label earlier)
+      | inr (inr same) ↦ rw same (an_entry label earlier)
+    ]

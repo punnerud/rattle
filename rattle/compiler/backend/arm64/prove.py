@@ -109,7 +109,8 @@ def lay_out(tree):
     links |= {f"rattle/{name}": f"{REPO}/rattle/{name}" for name in ("antt", "bazel", "library", "logic")}
     folders = layers.outermost(f for f in [c[0] for c in CRATES.values()] + [f for _, f in LOGIC + X86_LOGIC] + [A + "model"] if f.startswith("compiler/"))
     ours = {f"{folder}/{f}" for folder in folders for f in files(f"{REPO}/rattle/{folder}")}
-    assert absent <= ours, absent - ours
+    unknown = {f for f in absent if not os.path.exists(f"{REPO}/rattle/{f}")}
+    assert not unknown, unknown
     links |= {f"rattle/{f}": f"{HERE}/over/{f}" if f in over else f"{REPO}/rattle/{f}" for f in (ours | over) - absent}
     layers.link(tree, links)
     call_table(tree)

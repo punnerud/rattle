@@ -132,7 +132,7 @@ WRONG = [
     ("UD2 is NOP", A + "performs/specs/Forms/Traps.antt", "trap_word = 0", "trap_word = 0xD503201F", "arm64_performs contracts"),
     ("the encoder's UD2 is NOP", CODE, "Inst::Ud2 => one(0)", "Inst::Ud2 => one(0xD503201F)", "arm64_performs theorem"),
     ("LEA adds an offset that it should subtract", ADDRESSES, "(not (is_up offset)) false d n", "false false d n", "arm64_performs contracts"),
-    ("LEA of 32 bits gives 64", ADDRESSES, "(address_by (is_long s) d.n", "(address_by true d.n", "arm64_performs contracts"),
+    ("LEA of 32 bits gives 64, and of 64 bits 32", ADDRESSES, "short_word wide (not", "short_word (not wide) (not", "arm64_performs contracts"),
     ("the encoder's LEA forgets the sign", A + "performs/src/addresses.rt", "short(wide, !is_up,", "short(wide, false,", "arm64_performs theorem"),
     ("a stored constant is in the address's register", STORED, "31 17", "31 16", "arm64_performs contracts"),
     ("a constant goes in X16, and X17 is stored", STORED, "load_words_to 17 value", "load_words_to 16 value", "arm64_performs contracts"),
@@ -141,7 +141,7 @@ WRONG = [
     ("SHL takes the wrong end", SHIFTS, "d d 31 (places wide - count)", "d d 31 count", "arm64_performs contracts"),
     ("SHR is a rotation", SHIFTS, "(extract_word wide d 31 d count)", "(extract_word wide d d d count)", "arm64_performs contracts"),
     ("a count goes up to 64 on 32 bits", SHIFTS, "places wide = cond wide 64 32", "places wide = 64", "arm64_performs contracts"),
-    ("a shift by zero places sets the flags", SHIFTS, "is_ours d.n && not (eqb (count % places (is_long s)) 0)", "is_ours d.n", "arm64_performs contracts"),
+    ("a shift by zero places sets the flags", SHIFTS, "not (eqb (count % places wide) 0)", "not (eqb (count % places wide) 64)", "arm64_performs contracts"),
     ("CF is right after a shift", SHIFTS, "shifts_set _ Flag.cf = Origin.lost", "shifts_set _ Flag.cf = Origin.set", "arm64_performs contracts"),
     ("OF is right after a shift by one", SHIFTS, "cond (eqb count 1) Origin.lost Origin.set", "Origin.set", "arm64_performs contracts"),
     ("the encoder's shift isn't tested", A + "performs/src/shifts.rt", "if sets { two(first, zero_test(wide, d)) } else { one(first) }", "one(first)", "arm64_performs theorem"),
@@ -164,10 +164,21 @@ def check(proof, crate, step):
     except Surprise as e: return str(e)
 
 
-def wrong(tree, proof, about):
+def refusal(said, file):
+    """Where the first error is, what it says, and whether it can be about the claim that the change made false. A warning
+    isn't what refuses. An error in the changed file itself, or about names or syntax, shows nothing of the claim. The
+    others still have to be read: it may be only a text that no longer fits another."""
+    first = re.search(r"^.*?error: (.*)\n(?:(?!.*error: ).*\n)*?\s*--> (\S+?):(\d+)", said, re.M)
+    if not first: return None, said.strip()[:300], False
+    reason, at, line = first[1], first[2], first[3]
+    about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
+    return f"{at}:{line}", reason[:300], not about_text and not file.endswith(at) and not at.endswith(file)
+
+
+def wrong(tree, proof):
     keep = OUT + "/wrong"
     for name, file, old, new, where in WRONG:
-        if about and not any(word in file for word in about): continue
+        if ABOUT and not any(word in file for word in ABOUT): continue
         shutil.rmtree(keep, ignore_errors=True)
         prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         other = Proof(tree, keep)
@@ -183,14 +194,34 @@ def wrong(tree, proof, about):
         os.remove(at)
         os.symlink(source, at)
         if found != where: raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
-        place = re.search(r"--> \S*?([\w/]+\.(?:antt|rt):\d+)", said or "")
-        print(f"refused by {found}, at {place and place[1]}: {name}" if where else f"accepted: {name}", flush=True)
+        if not where: print(f"accepted: {name}", flush=True); continue
+        place, reason, shown = refusal(said, file)
+        print(f"{'refused' if shown else 'NOT SHOWN'} by {found}, at {place}: {name}\n    {reason}", flush=True)
     shutil.rmtree(keep)
 
 
+ABOUT = []  # parts of files' names: only these files' wrong variants are tried
+
+
+def asked(may_choose=False):
+    """The crate to start from, or none, whether to try the wrong variants. An unknown word ends it."""
+    words, start = WORDS[2:], None
+    if "--from" in words:
+        at = words.index("--from")
+        start = (words[at + 1:] or [""])[0]
+        if start not in CRATES: sys.exit(f"--from takes a crate, and {start or 'nothing'} is none")
+        del words[at:at + 2]
+    if may_choose and words[:2] == ["--wrong", "--about"] and words[2:]:
+        ABOUT[:] = words[2:]
+        del words[1:]
+    for word in ABOUT:
+        if not any(word in v[1] for v in WRONG): sys.exit(f"--about takes parts of files' names, and no variant's file has {word}")
+    if words not in ([], ["--wrong"]): sys.exit("usage: prove.py OUT [--from CRATE] [--wrong" + (" [--about FILE...]]" if may_choose else "]"))
+    return start, bool(words)
+
+
 def main():
-    words = WORDS[2:]
-    start = words[words.index("--from") + 1] if "--from" in words else None
+    start, tries_wrong = asked(True)
     tree = OUT + "/tree"
     os.makedirs(OUT, exist_ok=True)
     if not start: shutil.rmtree(OUT + "/proved", ignore_errors=True)
@@ -206,7 +237,7 @@ def main():
         said = check(proof, crate, "theorem")
         if said: raise Surprise(said)
     print(f"accepted: contracts of {len(crates)} crates and theorems of {', '.join(c for c in GOALS if c in crates)}", flush=True)
-    if "--wrong" in words: wrong(tree, proof, words[words.index("--about") + 1:] if "--about" in words else [])
+    if tries_wrong: wrong(tree, proof)
 
 
 if __name__ == "__main__":
