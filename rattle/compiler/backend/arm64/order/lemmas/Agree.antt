@@ -1,0 +1,524 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The run by place gives what ARM64 gave. By the place of an access, all at once:
+-- - a load in that place gave the same, in every state near the run,
+-- - an atomic load that is next does so too,
+-- - and all atomic accesses that a write in that place comes after were done.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Joined use Syncs
+from Rattle.arm64_order.specs.Lemmas.Kept use JoinsNext, next_writes, was_written
+from Rattle.arm64_order.specs.Lemmas.Near use
+    Alike, Extends, Near, Right, SyncsRight, clash_place, extends_none, extends_step, extends_twice, joined_place, near_step,
+    newer, reaches_place, syncs_right, writes_back, writes_too
+from Rattle.arm64_order.specs.Lemmas.Paired use
+    IsWhole, NoRaces, clash_later, next_is_joined, sources_are_joined, true_isn't_false
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Code, Done, History, SameBelow, State, and_next, reads_at, atomic_before, done_or_new, from_before, gave_before, gave_below, gave_here,
+    gives_here, giving, not_new, reads_before, run, slot_here, slot_there, stays_done, step, time_here, writes_at
+from Rattle.arm64_order.specs.Lemmas.Tower use
+    Base, SameWay, SameWrites, Stop, Stopped, atomic_there, higher, next_alike, not_true, other_before, other_value, other_way,
+    other_writes, outcome_there, same_bool, search, tower, tower_base
+from Rattle.arm64_order.specs.Lemmas.Traced use IsTraced, not_none, some_same, traced
+from Rattle.arm64_order.specs.Lemmas.Weak use
+    Is, IsKept, Laws, Older, Reads, Weak, Writes, atomic, reads_byte, single, writes_byte, writes_it
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.List use List, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (kept : IsKept weak)
+    (limit : ℕ) (laws : Laws code limit) where
+  abbrev place : (t j : ℕ) → ℕ
+  place = weak.place
+
+  reads_or_not : (t c : ℕ) → ((a : ℕ) → reads_byte weak t c a ≡ false) ⊎ Reads weak t c
+  reads_or_not t c = elim (search limit (λ a. same_bool (reads_byte weak t c a) false)) [
+    | inr (a, _, wrong) ↦ inr (a, sym (sym (not_false _ wrong)))
+    | inl low ↦ inl (λ a. elim (dec_lt a limit) [
+      | yes here ↦ low a here
+      | no high ↦ not_true _ (λ it. absurd (omega only (high, laws.reads_low t c a (weak.gave t) it)))
+    ])
+  ]
+    where
+      not_false : (b : Bool) → ¬ (b ≡ false) → b ≡ true
+      not_false true _ = refl
+      not_false false wrong = absurd (wrong refl)
+
+  -- A plain access that reads writes nothing.
+  no_write : (t c : ℕ) (h : History) → code.is_atomic t c h ≡ false → (a : ℕ) → code.reads t c h a ≡ true
+      → (b : ℕ) → writes_it (code.writes t c h b) ≡ false
+  no_write t c h plain a reads b = go (code.writes t c h b) refl
+    where
+      go : (it : Option ℕ) → code.writes t c h b ≡ it → writes_it it ≡ false
+      go none _ = refl
+      go (some n) is = elim (code.shape t c h) [
+        | inl nothing ↦ absurd (true_isn't_false (sym reads ∙ nothing a))
+        | inr all ↦ absurd (true_isn't_false (sym (all b n is).1 ∙ plain))
+      ]
+
+  -- ## What a write needs settles the way to it
+
+  mix : (t c : ℕ) → History → History
+  mix t c h i a = elim (dec_lt i c) [ | yes _ ↦ h i a | no _ ↦ weak.gave t i a ]
+
+  mod _ (t c : ℕ) (h : History) where
+    unfolding mix
+
+    mix_below : SameBelow (mix t c h) h c
+    mix_below i a low = go (dec_lt i c)
+      where
+        go : (it : Dec (i < c)) → elim it [ | yes _ ↦ h i a | no _ ↦ weak.gave t i a ] ≡ h i a
+        go (yes _) = refl
+        go (no high) = absurd (high low)
+
+    mix_right : (i a : ℕ) → (i < c → h i a ≡ weak.gave t i a) → mix t c h i a ≡ weak.gave t i a
+    mix_right i a right = go (dec_lt i c)
+      where
+        go : (it : Dec (i < c)) → elim it [ | yes _ ↦ h i a | no _ ↦ weak.gave t i a ] ≡ weak.gave t i a
+        go (yes low) = right low
+        go (no _) = refl
+
+  mod _ (t i : ℕ) (is : Is weak t i) (writes : Writes weak t i) where
+    NeedsRight : (c : ℕ) → History → Type 0
+    NeedsRight c h = (k a : ℕ) → weak.needs t k i → k < c → h k a ≡ weak.gave t k a
+
+    mod _ (c : ℕ) (h : History) where
+      unfolding NeedsRight
+
+      settle_way : c ≤ i → NeedsRight c h → SameWay code first weak kept limit laws t c h
+      settle_way low right =
+          let it = (kept.settled t i is writes (mix t c h) (λ k a need. mix_right t c h k a (right k a need))).0 c low in
+          record {
+            kind = sym (code.same_kind t c _ _ (mix_below t c h)) ∙ it.0;
+            single_too = sym (code.same_only t c _ _ (mix_below t c h)) ∙ it.1;
+            reads = λ a. sym (code.same_reads t c a _ _ (mix_below t c h)) ∙ it.2 a;
+          }
+
+      settle_silent : c ≤ i → NeedsRight (suc c) h → ((a : ℕ) → reads_byte weak t c a ≡ false)
+          → SameWrites code first weak kept limit laws t c h
+      settle_silent low right nothing a =
+          let it =
+            (kept.settled t i is writes (mix t (suc c) h) (λ k b need. mix_right t (suc c) h k b (right k b need))).0 c low in
+          ap writes_it (sym (code.same_writes t c a _ _ (mix_below t (suc c) h))) ∙ it.3 nothing a
+
+    settle_value : (h : History) → NeedsRight (suc i) h → (a : ℕ) → code.writes t i h a ≡ writes_byte weak t i a
+    unfolding NeedsRight
+    settle_value h right a =
+        sym (code.same_writes t i a _ _ (mix_below t (suc i) h))
+          ∙ (kept.settled t i is writes (mix t (suc i) h) (λ k b need. mix_right t (suc i) h k b (right k b need))).1 a
+
+  -- What the next access finds is what was, and nothing where it reads nothing.
+  mod _ (t : ℕ) (turns : List ℕ) where
+    abbrev s : State
+    s = run code first turns
+
+    abbrev at : ℕ
+    at = s.slot t
+
+    next_history : SameBelow (and_next code first t s) (s.gave t) at
+    next_history i a low =
+        ap (λ h. h i a) (sym (gave_here code first t s)) ∙ gave_below code first t s t at (omega) i a low
+
+    next_value : (a : ℕ) → and_next code first t s at a ≡ giving code first t s a
+    next_value a = ap (λ h. h at a) (sym (gave_here code first t s)) ∙ gives_here code first t s a
+
+    gives_none : (a : ℕ) → code.reads t at (s.gave t) a ≡ false → giving code first t s a ≡ 0
+    unfolding giving
+    gives_none a nothing = ap (λ b. cond b (s.memory a) 0) nothing
+
+    gives_memory : (a : ℕ) → code.reads t at (s.gave t) a ≡ true → giving code first t s a ≡ s.memory a
+    unfolding giving
+    gives_memory a reads = ap (λ b. cond b (s.memory a) 0) reads
+
+    -- The next access of a thread on its way to a write is ARM64's, unless it is an atomic load.
+    mod _ (i : ℕ) (is : Is weak t i) (writes : Writes weak t i) (low : at ≤ i)
+        (right : (k a : ℕ) → weak.needs t k i → k < at → s.gave t k a ≡ weak.gave t k a) where
+      unfolding NeedsRight
+
+      way : SameWay code first weak kept limit laws t at (s.gave t)
+      way = settle_way t i is writes at (s.gave t) low right
+
+      quiet_writes : ((a : ℕ) → reads_byte weak t at a ≡ false)
+          → SameWrites code first weak kept limit laws t at (and_next code first t s)
+      quiet_writes nothing =
+          settle_silent t i is writes at (and_next code first t s) low
+            (λ k a need less. elim (ℕ_discrete k at) [
+              | no other ↦ next_history k a (omega only (less, other)) ∙ right k a need (omega only (less, other))
+              | yes same ↦
+                  ap (λ n. and_next code first t s n a) same ∙ next_value a ∙ gives_none a (way.reads a ∙ nothing a)
+                    ∙ sym (kept.gives_nothing t at a (omega only (low, is)) (nothing a))
+                    ∙ ap (λ n. weak.gave t n a) (sym same)
+            ])
+            nothing
+
+      plain_writes : atomic weak t at ≡ false → SameWrites code first weak kept limit laws t at (and_next code first t s)
+      plain_writes plain = elim (reads_or_not t at) [
+        | inl nothing ↦ quiet_writes nothing
+        | inr (a, reads) ↦ λ b.
+            no_write t at (and_next code first t s) (code.same_kind t at _ _ next_history ∙ way.kind ∙ plain) a
+                (code.same_reads t at a _ _ next_history ∙ way.reads a ∙ reads) b
+              ∙ sym (no_write t at (weak.gave t) plain a reads b)
+      ]
+
+  -- ## What is claimed for a place
+
+  abbrev the_tower : (n : ℕ) → List ℕ
+  the_tower = tower code first weak kept limit laws
+
+  abbrev Above : (n : ℕ) → List ℕ → Type 0
+  Above n base = Extends code first (run code first (the_tower n)) (run code first base)
+
+  LoadsRight : (m : ℕ) → Type 0
+  LoadsRight m =
+      (n : ℕ) (base turns : List ℕ) → Above n base → Near code first weak kept base turns → m ≤ n
+      → (t j : ℕ) → Done code first (run code first turns) t j → place t j ≡ m
+      → Right code first weak kept (run code first turns) t j
+
+  NextRight : (m : ℕ) → Type 0
+  NextRight m =
+      (base : List ℕ) → Above m base → Base code first weak kept limit laws m base
+      → (t : ℕ) → Is weak t ((run code first base).slot t) → place t ((run code first base).slot t) ≡ m
+      → SameWay code first weak kept limit laws t ((run code first base).slot t) ((run code first base).gave t)
+      → atomic weak t ((run code first base).slot t) ≡ true
+      → (a : ℕ) → giving code first t (run code first base) a ≡ weak.gave t ((run code first base).slot t) a
+
+  AllDone : (m : ℕ) → Type 0
+  AllDone m =
+      (t i : ℕ) → Is weak t i → Writes weak t i → place t i ≡ m
+      → (k : ℕ) → k ≤ i → atomic weak t k ≡ true → place t k ≤ m
+      → (n : ℕ) → place t k < n → Done code first (run code first (the_tower n)) t k
+
+  record Below (m : ℕ) : Type 0 where
+    loads : (p : ℕ) → p < m → LoadsRight p
+    nexts : (p : ℕ) → p < m → NextRight p
+    dones : (p : ℕ) → p < m → AllDone p
+
+  mod _ (no_races : NoRaces code first) (whole : IsWhole code first) where
+    -- ## A plain write can be made next
+
+    record Ready (base turns : List ℕ) (u i : ℕ) : Type 0 where
+      more : List ℕ
+      near : Near code first weak kept base more
+      extends : Extends code first (run code first turns) (run code first more)
+      there : (run code first more).slot u ≡ i
+      others : (v : ℕ) → ¬ (v ≡ u) → (run code first more).slot v ≡ (run code first turns).slot v
+      way : SameWay code first weak kept limit laws u i ((run code first more).gave u)
+      writes : SameWrites code first weak kept limit laws u i (and_next code first u (run code first more))
+
+    mod _ (m : ℕ) (below : Below m) (n : ℕ) (base : List ℕ) (above : Above n base) (u i : ℕ) (is : Is weak u i)
+        (writes : Writes weak u i) (plain : atomic weak u i ≡ false) (low : place u i < m) (enough : m ≤ n) where
+      unfolding LoadsRight AllDone
+
+      needs_right : (turns : List ℕ) → Near code first weak kept base turns → (run code first turns).slot u ≤ i
+          → (k a : ℕ) → weak.needs u k i → k < (run code first turns).slot u
+          → (run code first turns).gave u k a ≡ weak.gave u k a
+      needs_right turns near before k a need less =
+          let lower = kept.needed u k i is need (omega only (less, before)) in
+          below.loads (place u k) (omega only (lower, low)) n base turns above near (omega only (lower, low, enough)) u k less
+            refl a
+
+      one_nearer : (turns : List ℕ) → Near code first weak kept base turns
+          → (run code first turns).slot u ≤ i
+          → ((run code first turns).slot u < i
+            → (next : List ℕ) → Near code first weak kept base next
+            → (run code first next).slot u ≡ suc ((run code first turns).slot u)
+            → Ready base next u i)
+          → Ready base turns u i
+      unfolding run
+      one_nearer turns near before again = go (ℕ_discrete at_u i)
+        where
+          at_u : ℕ
+          at_u = (run code first turns).slot u
+
+          right : (k a : ℕ) → weak.needs u k i → k < at_u → (run code first turns).gave u k a ≡ weak.gave u k a
+          right = needs_right turns near before
+
+          the_way : SameWay code first weak kept limit laws u at_u ((run code first turns).gave u)
+          the_way = way u turns i is writes before right
+
+          here : at_u ≡ i → Ready base turns u i
+          here same = record {
+            more = turns;
+            near = near;
+            extends = extends_none code first (run code first turns);
+            there = same;
+            others = λ _ _. refl;
+            way = subst (λ c. SameWay code first weak kept limit laws u c ((run code first turns).gave u)) same the_way;
+            writes = subst (λ c. SameWrites code first weak kept limit laws u c (and_next code first u (run code first turns)))
+                same (plain_writes u turns i is writes before right (ap (atomic weak u) same ∙ plain));
+          }
+
+          onward : at_u < i
+              → SameWrites code first weak kept limit laws u at_u (and_next code first u (run code first turns))
+              → (atomic weak u at_u ≡ false) ⊎ ((a : ℕ) → reads_byte weak u at_u a ≡ false)
+              → Ready base turns u i
+          onward less same no_reader =
+              let alike =
+                next_alike code first weak kept limit laws u turns (omega only (less, is)) the_way same in
+              let next = near_step code first weak kept base turns near u alike no_reader (limit, laws) in
+              let slot = slot_here code first u (run code first turns) in
+              let rest = again less (u ∷ turns) next slot in
+              record {
+                more = rest.more;
+                near = rest.near;
+                extends = extends_twice code first (run code first turns) (step code first u (run code first turns))
+                    (run code first rest.more) (extends_step code first turns u) rest.extends;
+                there = rest.there;
+                others = λ v other. rest.others v other ∙ slot_there code first u (run code first turns) v other;
+                way = rest.way;
+                writes = rest.writes;
+              }
+
+          go : Dec (at_u ≡ i) → Ready base turns u i
+          go (yes same) = here same
+          go (no other) = by_kind (atomic weak u at_u) refl
+            where
+              less : at_u < i
+              less = omega only (before, other)
+
+              by_kind : (kind : Bool) → atomic weak u at_u ≡ kind → Ready base turns u i
+              by_kind false it = onward less (plain_writes u turns i is writes before right it) (inl it)
+              by_kind true it = elim (reads_or_not u at_u) [
+                | inl nothing ↦ onward less (quiet_writes u turns i is writes before right nothing) (inr nothing)
+                | inr reads ↦
+                    let lower = kept.after_acquire u at_u i is less it reads in
+                    absurd (omega only (near.extends.done u at_u (above.done u at_u
+                      (below.dones (place u i) low u i is writes refl at_u (omega only less) it (omega only lower) n
+                        (omega only (lower, low, enough))))))
+              ]
+
+      get_ready : (left : ℕ) (turns : List ℕ) → Near code first weak kept base turns
+          → (run code first turns).slot u ≤ i → i ≤ (run code first turns).slot u + left
+          → Ready base turns u i
+      get_ready zero turns near before far = one_nearer turns near before (λ less. absurd (omega only (less, far)))
+      get_ready (suc left) turns near before far =
+          one_nearer turns near before (λ less next near_next slot.
+            get_ready left next near_next (omega only (slot, less)) (omega only (slot, far)))
+
+    -- ## A load gives the same
+
+    abbrev Rank : (a : ℕ) → (ℕ × ℕ) → ℕ
+    Rank a w = weak.rank a w.0 w.1
+
+    mod _ (m : ℕ) (below : Below m) (n : ℕ) (base turns : List ℕ) (above : Above n base)
+        (near : Near code first weak kept base turns) (enough : m ≤ n) where
+      unfolding LoadsRight AllDone NeedsRight
+
+      abbrev now : State
+      now = run code first turns
+
+      is_traced : IsTraced code first now
+      is_traced = traced code first turns
+
+      -- An atomic write in a lower place isn't left out.
+      there_by_now : (u i : ℕ) → Is weak u i → Writes weak u i → atomic weak u i ≡ true → place u i < m
+          → Done code first (run code first base) u i
+      there_by_now u i is writes kind low =
+          above.done u i (below.dones (place u i) low u i is writes refl i (omega) kind (omega) n (omega only (low, enough)))
+
+      -- A write that the load at `t j` has its byte from wrote the same in both.
+      wrote_right : (t j a u i : ℕ) → Is weak t j → reads_byte weak t j a ≡ true → place t j ≡ m → weak.from t j a ≡ some (u, i)
+          → Done code first now u i
+          → writes_at code first now u i a ≡ some (weak.gave t j a)
+      wrote_right t j a u i is reads here from done =
+          let (is_u, writes) = kept.from_write t j a (u, i) is reads from in
+          settle_value u i is_u (a, weak.gave t j a, writes) (now.gave u) (right is_u) a ∙ writes
+        where
+          right : Is weak u i → (k b : ℕ) → weak.needs u k i → k < suc i → now.gave u k b ≡ weak.gave u k b
+          right is_u k b need low =
+              let lower : place u k < m = elim (ℕ_discrete u t) [
+                | yes same ↦
+                    let inside = kept.needed_inside t k i j a is reads
+                      (from ∙ ap (λ w. some (w, i)) same) (subst (λ w. weak.needs w k i) same need) in
+                    omega only (inside, here, ap (λ w. place w k) same)
+                | no other ↦
+                    let seen = kept.seen t j a u i is reads from other in
+                    elim (ℕ_discrete k i) [
+                      | yes last ↦ omega only (seen, here, ap (place u) last)
+                      | no earlier ↦ omega only (kept.needed u k i is_u need (omega only (low, earlier)), seen, here)
+                    ]
+              ] in
+              below.loads (place u k) lower n base turns above near (omega only (lower, enough)) u k (omega only (low, done)) refl b
+
+      mod _ (t j a : ℕ) (is : Is weak t j) (reads : reads_byte weak t j a ≡ true) (here : place t j ≡ m) where
+        -- A plain access that has read a byte.
+        mod _ (done : Done code first now t j) (plain : atomic weak t j ≡ false) where
+          reads_now : reads_at code first now t j a ≡ true
+          reads_now = (near.alike t j done).reads a ∙ reads
+
+          -- It didn't read what is newer than ARM64's.
+          not_newer : (v l : ℕ) → now.from t j a ≡ some (v, l) → Older weak a (weak.from t j a) v l → ⊥
+          not_newer v l from older = elim (ℕ_discrete v t) [
+            | yes same ↦
+                let low : l < j = elim (dec_lt l j) [
+                  | yes it ↦ it
+                  | no high ↦ elim (ℕ_discrete l j) [
+                    | yes at ↦ absurd (omega only (source.1, ap (λ w. now.time w l) same, ap (now.time t) at))
+                    | no other ↦
+                        absurd (omega only (
+                          source.1, ap (λ w. now.time w l) same,
+                          is_traced.in_order t j l (subst (λ w. l < now.slot w) same source.0) (omega only (high, other))))
+                  ]
+                ] in
+                kept.not_missed t l j a wrote.0 is low (ap (λ w. writes_byte weak w l a) (sym same) ∙ wrote.1) reads
+                  (subst (λ w. Older weak a (weak.from t j a) w l) same older)
+            | no other ↦
+                absurd (omega only (
+                  kept.missed t j a v l wrote.0 is (near.alike v l source.0).is reads wrote.1 other older,
+                  joined_place code first weak kept now (syncs_right code first weak kept base turns near) v l t j is other
+                    (sources_are_joined code first limit laws.reads_low no_races whole turns near.allowed t j a v l done reads_now
+                      from)))
+          ]
+            where
+              source : Done code first now v l × (now.time v l < now.time t j)
+                  × (writes_at code first now v l a ≡ some (now.gave t j a))
+              source = is_traced.has_source t j a (v, l) done reads_now from
+
+              wrote : (k : ℕ) × (writes_byte weak v l a ≡ some k)
+              wrote = writes_too code first weak kept base turns near v l a (now.gave t j a) source.0 source.2
+
+          -- It didn't read what is older.
+          not_older : (u i : ℕ) → weak.from t j a ≡ some (u, i)
+              → ((w : ℕ × ℕ) → now.from t j a ≡ some w → Rank a w < weak.rank a u i) → ⊥
+          unfolding run
+          not_older u i from older = go (dec_lt i (now.slot u)) (ℕ_discrete u t)
+            where
+              wrote : Is weak u i × (writes_byte weak u i a ≡ some (weak.gave t j a))
+              wrote = kept.from_write t j a (u, i) is reads from
+
+              lower : ¬ (u ≡ t) → place u i < m
+              lower other = omega only (kept.seen t j a u i is reads from other, here)
+
+              earlier : Done code first now u i → now.time u i < now.time t j → ⊥
+              earlier gone less =
+                  let (k, writes) = writes_back code first weak kept base turns near u i a (weak.gave t j a) gone wrote.1 in
+                  let (w, is_from, low) = is_traced.is_newest t j u i a k done gone writes less in
+                  let source = is_traced.has_source t j a w done reads_now is_from in
+                  let (x, writes_w) = writes_too code first weak kept base turns near w.0 w.1 a (now.gave t j a) source.0 source.2 in
+                  elim (ℕ_discrete (now.time u i) (now.time w.0 w.1)) [
+                    | yes same ↦
+                        let it = is_traced.one_at_a_time u i w.0 w.1 gone source.0 same in
+                        omega only (older w is_from, ap (λ v. weak.rank a v i) it.0, ap (weak.rank a w.0) it.1)
+                    | no differs ↦
+                        elim (newer code first weak kept base turns near limit laws no_races whole a u i w.0 w.1
+                          (weak.gave t j a) x gone source.0 wrote.1 writes_w (omega only (low, differs))) [
+                          | inl it ↦ omega only (it, older w is_from)
+                          | inr (other, kind, less_place, left_out) ↦
+                              left_out (there_by_now w.0 w.1 (near.alike w.0 w.1 source.0).is (a, x, writes_w) kind
+                                (elim (ℕ_discrete u t) [
+                                  | no not_own ↦ omega only (less_place, lower not_own)
+                                  | yes own ↦
+                                      omega only (here, joined_place code first weak kept now
+                                        (syncs_right code first weak kept base turns near) w.0 w.1 t j is
+                                        (λ same. other (own ∙ sym same))
+                                        (sources_are_joined code first limit laws.reads_low no_races whole turns near.allowed t j a
+                                          w.0 w.1 done reads_now is_from))
+                                ]))
+                        ]
+                  ]
+
+              later : ¬ (u ≡ t) → (more : List ℕ) → Near code first weak kept base more → Done code first (run code first more) u i
+                  → Done code first (run code first more) t j → (run code first more).time t j < (run code first more).time u i → ⊥
+              later other more near_more gone still less =
+                  let (k, writes) =
+                    writes_back code first weak kept base more near_more u i a (weak.gave t j a) gone wrote.1 in
+                  omega only (
+                    kept.seen t j a u i is reads from other,
+                    clash_place code first weak kept base more near_more limit laws no_races whole t j u i still gone less
+                      (λ same. other (sym same))
+                      (clash_later a k (inl ((near_more.alike t j still).reads a ∙ reads)) writes
+                        (inl ((near_more.alike t j still).kind ∙ plain))))
+
+              go : Dec (Done code first now u i) → Dec (u ≡ t) → ⊥
+              go (yes gone) (yes same) =
+                  let low = kept.not_later t i j a is reads (from ∙ ap (λ w. some (w, i)) same) in
+                  earlier gone (omega only (is_traced.in_order t i j done low, ap (λ w. now.time w i) same))
+              go (no not_gone) (yes same) =
+                  let low = kept.not_later t i j a is reads (from ∙ ap (λ w. some (w, i)) same) in
+                  not_gone (omega only (low, done, ap now.slot same))
+              go (yes gone) (no other) = elim (dec_lt (now.time u i) (now.time t j)) [
+                | yes less ↦ earlier gone less
+                | no not_less ↦ elim (ℕ_discrete (now.time u i) (now.time t j)) [
+                  | yes same ↦ other (is_traced.one_at_a_time u i t j gone done same).0
+                  | no differs ↦ later other turns near gone done (omega only (not_less, differs))
+                ]
+              ]
+              go (no not_gone) (no other) = by_kind (atomic weak u i) refl
+                where
+                  by_kind : (kind : Bool) → atomic weak u i ≡ kind → ⊥
+                  by_kind true kind =
+                      not_gone (near.extends.done u i
+                        (there_by_now u i wrote.0 (a, weak.gave t j a, wrote.1) kind (lower other)))
+                  by_kind false plain_u = with_next
+                      (get_ready m below n base above u i wrote.0 (a, weak.gave t j a, wrote.1) plain_u (lower other) enough i turns
+                        near (omega only not_gone) (omega))
+                    where
+                      with_next : Ready base turns u i → ⊥
+                      with_next it =
+                          let there = it.there in
+                          let alike = next_alike code first weak kept limit laws u it.more
+                            (subst (Is weak u) (sym there) wrote.0)
+                            (subst (λ c. SameWay code first weak kept limit laws u c ((run code first it.more).gave u)) (sym there)
+                              it.way)
+                            (subst (λ c. SameWrites code first weak kept limit laws u c
+                              (and_next code first u (run code first it.more))) (sym there) it.writes) in
+                          let near_more = near_step code first weak kept base it.more it.near u alike
+                            (inl (ap (atomic weak u) there ∙ plain_u)) (limit, laws) in
+                          let all = extends_twice code first now (run code first it.more)
+                            (step code first u (run code first it.more)) it.extends (extends_step code first it.more u) in
+                          let gone : Done code first (step code first u (run code first it.more)) u i =
+                            omega only (slot_here code first u (run code first it.more), there) in
+                          later other (u ∷ it.more) near_more gone (all.done t j done) (all.later t j u i done gone not_gone)
+
+          load_right : now.gave t j a ≡ weak.gave t j a
+          load_right = go (now.from t j a) refl (weak.from t j a) refl
+            where
+              go : (one : Option (ℕ × ℕ)) → now.from t j a ≡ one → (other : Option (ℕ × ℕ)) → weak.from t j a ≡ other
+                  → now.gave t j a ≡ weak.gave t j a
+              go none is_none none none_too =
+                  is_traced.from_first t j a done reads_now is_none ∙ sym (kept.from_first t j a is reads none_too)
+              go none is_none (some (u, i)) from =
+                  absurd (not_older u i from (λ w it. absurd (not_none (sym it ∙ is_none))))
+              go (some (v, l)) from none is_none =
+                  absurd (not_newer v l from (subst (λ it. Older weak a it v l) (sym is_none) tt))
+              go (some (v, l)) from (some (u, i)) from_u = elim (dec_lt (weak.rank a v l) (weak.rank a u i)) [
+                | yes less ↦
+                    absurd (not_older u i from_u (λ w it.
+                      subst (λ z. Rank a z < weak.rank a u i) (some_same (sym from ∙ it)) less))
+                | no not_less ↦ elim (ℕ_discrete (weak.rank a v l) (weak.rank a u i)) [
+                  | no differs ↦
+                      absurd (not_newer v l from
+                        (subst (λ it. Older weak a it v l) (sym from_u) (omega only (not_less, differs))))
+                  | yes same ↦
+                      let source = is_traced.has_source t j a (v, l) done reads_now from in
+                      let (k, writes) =
+                        writes_too code first weak kept base turns near v l a (now.gave t j a) source.0 source.2 in
+                      let wrote = kept.from_write t j a (u, i) is reads from_u in
+                      let it = kept.ranks_differ a v l u i k (weak.gave t j a) (near.alike v l source.0).is wrote.0 writes wrote.1
+                        same in
+                      let gone : Done code first now u i =
+                        subst (λ z. z < now.slot u) it.1 (subst (λ w. l < now.slot w) it.0 source.0) in
+                      some_same (sym source.2
+                        ∙ ap (λ w. writes_at code first now w l a) it.0 ∙ ap (λ z. writes_at code first now u z a) it.1
+                        ∙ wrote_right t j a u i is reads here from_u gone)
+                ]
+              ]
+
+    loads_right : (m : ℕ) → Below m → LoadsRight m
+    unfolding LoadsRight
+    loads_right m below n base turns above near enough t j done here a =
+        go (reads_byte weak t j a) refl (atomic weak t j) refl
+      where
+        is : Is weak t j
+        is = (near.alike t j done).is
+
+        go : (b : Bool) → reads_byte weak t j a ≡ b → (kind : Bool) → atomic weak t j ≡ kind
+            → (run code first turns).gave t j a ≡ weak.gave t j a
+        go false nothing _ _ =
+            (traced code first turns).gives_nothing t j a done ((near.alike t j done).reads a ∙ nothing)
+              ∙ sym (kept.gives_nothing t j a is nothing)
+        go true reads true kind = near.readers t j done kind (a, reads) a
+        go true reads false plain = load_right m below n base turns above near enough t j a is reads here done plain
