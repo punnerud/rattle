@@ -95,13 +95,14 @@ def definitions():
     wanted = {"outline": ("Objects", "outline", "unfolding outline items built_in_bytes"),
               "start": ("Objects", "written_code the_start", "unfolding code_bytes little_endian"),
               "callee": ("Objects", "written_code callee", "unfolding code_bytes little_endian"),
+              "branching": ("Objects", "written_code branching_code", "unfolding code_bytes little_endian"),
               "main": ("Main", "written_code main_code", MAIN), "sum": ("SumCode", "written_code main_code", SUM)}
     slots = [n for n in range(1, SETTINGS) if n not in (FUNCTION, CONSTANTS)]
     wanted |= {f"slot {n}": ("Objects", f"in_slot {n}", SLOT) for n in slots}
     parts = values(wanted)
     function = lambda n: bytes([0]) + struct.pack("<Q", n)
     # The symbols of the runtime's items, in the order of their slots, and the others.
-    code = {bytes([3, 0]): "start", function(1): "callee", bytes([3, 7]): "slot 1", bytes([3, 13]): "slot 2", bytes([3, 14]): "slot 3",
+    code = {bytes([3, 0]): "start", function(1): "callee", function(3): "branching", bytes([3, 7]): "slot 1", bytes([3, 13]): "slot 2", bytes([3, 14]): "slot 3",
             bytes([3, 16]): "slot 4", bytes([3, 1]): f"slot {TRAP}", **{bytes([3, 10, n]): f"slot {n + 5}" for n in range(256)}}
     items = list(symbols(parts["outline"]))
     for program in ("main", "sum"):
