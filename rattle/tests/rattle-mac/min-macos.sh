@@ -105,7 +105,7 @@ is "$work/library14/libkit.dylib" 14.0 'a dylib for 14.0'
 # rustup's, as in tools/cargo/tests/run.sh: Homebrew's standard library may be for a newer macOS.
 rustup=$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin
 CARGO=${CARGO:-$rustup/cargo}
-export RUSTC=${RUSTC:-$rustup/rustc}
+export RUSTC=${RUSTC:-$rustup/rustc} RATTLE_SRC=$here/../..
 # Cargo and rustc choose for their programs, and rattle-build changes nothing.
 cp -R "$tools/cargo/tests/boundary" "$work/cargo"
 sed -i '' "s#path = \"../../rattle-build\"#path = \"$tools/cargo/rattle-build\"#" "$work/cargo/Cargo.toml"
