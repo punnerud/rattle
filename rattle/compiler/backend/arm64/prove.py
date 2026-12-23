@@ -6,7 +6,7 @@ It is written after roscopeco/rattle's prove.py and layer.py (see README.md). It
 and $ANTT, and writes only in OUT, whose disk needs 5 GB. It lays out the tree in OUT/tree as links, with `over/` in front of the
 compiler's own files, so that nothing in the repository changes."""
 import importlib.util, functools, hashlib, os, re, shutil, struct, subprocess, sys, time
-import layers
+import layers, parts
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../../..")
@@ -94,7 +94,7 @@ THEOREMS = {
     "x64_backend": ["the baseline generator's functions write the specified code"],
     "o3_interface": ["its functions meet their contracts"],
     "arm64_processor": ["its lemmas and proofs"],
-    "x64_linking": ["its proofs, without the modules in WAITS"],
+    "x64_linking": ["its proofs, without the modules in left_out.tsv"],
     "arm64_linking": ["its lemmas and proofs"],
     "arm64_loading": ["can_be_started"],
     "arm64_witness": ["its lemmas and proofs"],
@@ -358,12 +358,16 @@ def prove(proof, only=None):
     # A theorem that asks for the proof about the processor isn't the result.
     for f in files(HERE + "/theorems", ".antt"):
         if re.search(r"\bFollows\b(?! use arm64_follows$)", open(f"{HERE}/theorems/{f}").read(), re.M): raise Surprise(f"theorems/{f} names Follows")
+    wanted = [c for c in CRATES if not only or any(c in below(d) + [d] for d in only)]
+    found = parts.left_out(proof, CRATES, wanted, THEOREMS)
+    if said := parts.differs(found, OUT, not only): raise Surprise(said)
+    if said := parts.told(found): print(said, flush=True)
     def contracts(crate):
         code, said = proof.contracts(crate)
         if code: raise Surprise(f"{crate} contracts was refused:\n{said[:60000]}")
     def theorem(crate):
         proof.theorem(crate)
-        print(f"accepted: {', '.join(THEOREMS[crate])}", flush=True)
+        print(f"{parts.verdict(crate, found)}: {', '.join(THEOREMS[crate])}", flush=True)
     tasks, done = [], []
     for crate in only or THEOREMS:
         for d in below(crate) + [crate]:
@@ -373,7 +377,7 @@ def prove(proof, only=None):
             done.append(d)
         if crate in THEOREMS: tasks.append((crate + " theorem", [crate + " contracts"], lambda crate=crate: theorem(crate)))
     layers.together(tasks, JOBS)
-    return len(done)
+    return found
 
 
 ENCODING = "over/" + B + "x86/assembler/specs/Encoding.antt"
@@ -654,7 +658,7 @@ def main():
     fits_together(tree)
     proof = Proof(tree, OUT + "/proved")
     proof.logic()
-    crates = prove(proof)
+    found = prove(proof)
     words = wrong_words(tree, proof)
     theorems = wrong_theorems(tree, proof)
     odd_code(tree, proof)
@@ -662,7 +666,9 @@ def main():
     plain_load(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
-    print(f"{len(THEOREMS)} of {crates} crates have their theorems accepted here, with no axiom and nothing marked unproved in them. "
+    in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
+    print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, with no axiom and nothing marked unproved in them. "
+          f"Accepted in part: {', '.join(in_part) or 'none'}. "
           f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "

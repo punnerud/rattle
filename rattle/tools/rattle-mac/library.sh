@@ -83,8 +83,10 @@ if [[ $dynamic ]]; then
       -c "$here/library/catch.c" -o "$tmp/catch/catch.o"
     objects=("$tmp/catch/redirected.o" "$tmp/catch/all.a" "$tmp/catch/catch.o" "$tmp/catch/"*-asm.o "$tmp/pin.o")
   fi
+  large=$(CC=clang "$here/large-link.sh" "$tmp/librattle_build_objects.a") || {
+    echo "library.sh: a dylib needs ld, so this one can't be linked" >&2; exit 1; }
   # The code finds its own start by the header, whose symbol has another name in a dylib.
-  clang -arch arm64 -dynamiclib -Wl,-all_load "${objects[@]}" \
+  clang -arch arm64 -dynamiclib ${large:+"$large"} -Wl,-all_load "${objects[@]}" \
     -Wl,-alias,__mh_dylib_header,__mh_execute_header -Wl,-exported_symbols_list,"$tmp/public" \
     -install_name "@rpath/lib$name.dylib" -o "$tmp/lib$name.dylib"
 fi
