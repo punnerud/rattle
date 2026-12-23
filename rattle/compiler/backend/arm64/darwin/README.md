@@ -10,10 +10,10 @@ libSystem. It stands where upstream has the model of Linux.
 | `specs/System.antt` | `IsDarwin`: when a service is due, and what a call changes | yes |
 | `lemmas/System.antt` | `is_darwin`: a kernel that is as `IsDarwin` says | proved |
 | `lemmas/Example.antt` | Small code beside a libSystem, where every premise of `IsDarwin` holds | proved |
-| `specs/Writing.antt` | `IsWritten plan body file`: the bytes of an executable, for a plan of its parts | no |
+| `specs/Writing.antt` | What `parse` finds in a file for which `IsWritten plan body file` holds. That record is [`macho_image`'s](../../macho/image/README.md), which writes such files | no |
 | `lemmas/Parsing.antt` | `parses`: `parse` finds the plan in those bytes | proved |
-| `lemmas/Linked.antt` | `linked_image`: what the linker laid out is an `Image` once such a file is loaded | proved |
-| `lemmas/Complete.antt` | Any plain program has such a file, a process that loads it, and an image | proved |
+| `lemmas/Linked.antt` | `linked_image`: a program is an `Image` once macOS has loaded a file with `IsLinked objects names file`, which `macho_image`'s `write` ensures | proved |
+| `lemmas/Complete.antt` | Any plain program has such a file and a process that loads it | proved |
 | `lemmas/Binding.antt` | `is_bound`: the table holds the addresses of the imports, in their order | proved |
 | `lemmas/Words.antt` | The words of the start code | no |
 | `lemmas/Start.antt` | `start_runs`: start code in arm64 words that writes the settings, run on the processor's model | proved |
@@ -22,12 +22,12 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Calling.antt` | `is_entry` and `has_ended`: how the two meet the contract of `main` | proved |
 | `lemmas/Starts.antt` | `begins` and `ends_at_exit`: the same where the linker puts it, with memory that is `Started` | proved |
 | `lemmas/Program.antt`, `Slots.antt` | A program with a compiled `main`, the function that it may call, and the runtime's items | proved |
-| `lemmas/Witness.antt` | `is_whole_program`: such a program, from its file to the end of its process | proved |
+| `lemmas/Witness.antt` | `is_whole_program`: such a program, from any file that `write` makes of it to the end of its process | proved |
 | `lemmas/Main.antt` | `fn main() -> u8 { 42 }`, and that its code is what the generator's specification asks for | proved |
 | `lemmas/Sum.antt`, `SumCode.antt` | The same for a `main` with a loop and a call, and that it keeps a contract | proved |
 | `lemmas/Returning.antt` | A `main` whose steps can be computed keeps a contract that gives its status | proved |
 | `lemmas/Arriving.antt` | The code of such a `main` gets to its return after finitely many moves | proved |
-| `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs, with no premise left | proved |
+| `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
 
@@ -47,15 +47,16 @@ returned in X0.
   zeroed memory, with a page for thread locals after it, and libSystem has all of `dyld`'s stack below SP.
 - `main` has to keep X12 and X13, so nothing is read from memory after it.
 - The linker needs nothing new for libSystem: its table is at `LocalsEnd`, and import number k is 8 * k bytes on.
-  `import_there` says so for any plain program.
+  `import_is_bound` says so for any program that `write` makes a file of.
 
-`a_whole_program` says of a file and a process that loads it:
+`a_whole_program` says of every file that `write` makes of the program, and every process that loads it:
 
 - From the entry point the code runs to `main`, under the rights that macOS gave (`runs`).
 - From there it does what MIR does, until MIR's `main` returns (`main_runs`, field `follows`).
 - If that returns the `u8` n, the code runs on to `_exit`, and the service that is due there ends the process with
   status n (field `ends`).
-- Such a return and such a kernel exist, so the last point isn't about nothing (`has_an_end`).
+- Such a return and such a kernel exist, so the last point isn't about nothing (`has_an_end`). That takes one thing
+  more: that `dyld` gives each function of libSystem an address of its own (`AreDistinct`).
 
 `Sum.antt` has a second program. Its `main` adds the numbers from 10 down to 1 in a loop that calls `add`.
 
@@ -70,7 +71,7 @@ which is what `Reaches` means: it isn't yet one run of the processor from the en
 
 ## What the theorems leave open
 
-- `Writing.antt` describes the bytes. No Rattle code writes them yet; `tests/run.py` does so in Python.
+- `macho_image` writes the file, and `cli` doesn't use it yet. Its README lists what ordinary programs still need.
 - Both programs are without variables, thread locals and arguments, and neither `main` reads the constant.
   `Starts.antt` is about any program with that start code and no thread locals.
 - That the first program returns 42 isn't stated by itself. Of the second, the status is stated.
@@ -78,13 +79,12 @@ which is what `Reaches` means: it isn't yet one run of the processor from the en
   calls of libSystem: memory, threads and waiting.
 - A plan holds one table of 1 to 2048 imports, names below 1 KiB, a file below 4 GiB and no alignment past
   16 KiB. `Complete.antt` also wants no thread locals.
-- An alignment above 16 KiB can't be promised, since `dyld` slides by whole pages. So `IsPlanOf` asks for at most a
-  page (`is_aligned`). `parse` doesn't read a section's alignment, and `IsLoaded` promises none beyond a page.
+- An alignment above 16 KiB can't be promised, since `dyld` slides by whole pages. So `write` refuses a
+  program that asks for one (`IsLinked`'s `is_aligned`). `parse` doesn't read a section's alignment, and `IsLoaded` promises none beyond a page.
 - A written file is an executable, with no relocations left. The linker's own have no addend, only a place, a kind and
   a target. A pointer in a constant does have one.
-- `Call` and `Jump` hold 26 bits, so 128 MiB each way, but the linker's specification only asks that they be within
-  2 GiB, and it takes the distance modulo what fits. No code here has them.
-- The signature's bytes are free in `IsWritten`, so nothing is proved about them.
+- The signature's bytes are free in `IsWritten`, so nothing is proved about them. A wrong signature makes macOS refuse
+  to start the program. It can't make it do something else.
 - `arm64_loading`'s `linked_implements` takes `HasProgram`, which is about a process of x86's Linux. On macOS
   `linked_image` stands in its place, and `image_implements` does the rest.
 
@@ -140,10 +140,23 @@ those nine.
 
 `../check.sh OUT` checks this crate last, after the crates that it rests on, and `prove.py` there names its theorems.
 
-`tests/wrong.py OUT` makes 78 wrong changes, once `check.sh OUT` has passed. Each has to be refused at its own step.
+`tests/wrong.py OUT` makes wrong changes here and in `macho_image`, once `check.sh OUT` has passed. Each has to be
+refused at its own step.
+A change that can't even be read counts as a surprise, and each line ends with the checker's first error.
 It also lets `grind` look for a contradiction in the premises, and in one case where there is one.
 `tests/threads.py OUT` does the same for a change to `refinement/threads`: a process may now start with a stack, as on
 macOS, while Linux's claims one (`IsStartWith`, `threads_are_correct_with`). No process here is shown to start so yet.
+
+The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. On x86 they
+have only had a trial: 46 of 47 crates checked with `--trial`, with these changes and without them, on a tree that was
+a mix of branches and not `main`. 43 were accepted on both sides. The other three failed on both, at the same
+functions: `hosted` (`enter-return_stack_a64`), `codegen` (`program-link_hosted_mach_object` and
+`program-whole_mach_object`) and `cli` (`disk-warn`). The last crate, `prover`, couldn't be checked on either side.
+A run of x86's full theorems on `main` is still to come.
+
+`tests/programs.py OUT` lets `write` make the files of the two programs from the objects that the theorems are about,
+which the prover computes in about a quarter of an hour. It runs the files and asks `codesign` about the signature.
+
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
 says, and runs them. Five of them have the start code of `Words.antt` before a `main` written by hand, which looks at what
 it was given, fills the registers that it needn't keep, uses its stack down to the limit, or follows two
@@ -153,6 +166,6 @@ pointers that the loop filled in.
 
 `MachO.antt`, `Dyld.antt` and `System.antt` are based on `refinement/darwin` of eugenebokhan/rattle at ddc716f99.
 The structure of `IsDarwin` and `is_darwin` is that of upstream's `IsLinux`.
-`Image.antt`, `Writing.antt` and the signature in `run.py` follow roscopeco/rattle at da0d20e22, and the program of
+`Image.antt`, the layout in `macho_image`'s `Writing.antt` and the signature in `run.py` follow roscopeco/rattle at da0d20e22, and the program of
 `Program.antt` is after that of its `arm64_witness`. `Word.antt` is after `runtime/theory/lemmas/Words.antt` of
 upstream. `Pointers.antt` and `Filling.antt` are after its `Memory/Pointers.antt` and `Start.antt`. Each file says so.

@@ -1,0 +1,95 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Where each part of the file goes.
+
+ghost { from Rattle.link.specs.Internal.Sections use locals_end, start_of };
+ghost { from Rattle.link.specs.Types.SectionSizes use Sizes as SizesValue };
+ghost { from Rattle.macho_image.specs.Image use HasSizes, names_of, plan_of };
+ghost { from Rattle.macho_image.specs.Writing use Fits, AreImports, links_from, links_offset };
+ghost { from RattleLemmas.Results use IfOk };
+
+use crate::{Error, sign};
+use link::{MACOS_PAGE_BYTES, Section, Sizes};
+
+const PAGE: u64 = MACOS_PAGE_BYTES;
+
+/// The commands hold offsets in 32 bits.
+const MAX_FILE_BYTES: u64 = (1 << 32) - 1;
+
+/// A function's entry has 23 bits for where its name is. This leaves one of them.
+const MAX_LINKS_BYTES: u64 = 1 << 22;
+
+/// The signature starts at a multiple of this.
+const SIGNATURE_ALIGN: u64 = 16;
+
+/// The names are those of `specs/Writing.antt`'s `Plan`.
+#[derive(Drop)]
+pub struct Plan<'a> {
+    pub text: u64,
+    pub variables: u64,
+    pub zeros: u64,
+    pub end: u64,
+    pub entry: u64,
+    pub imports: &'a [&'a [u8]],
+    /// The size of what `commands::links` makes.
+    pub links_bytes: u64,
+    pub signature: u64,
+    pub signature_size: u64,
+    pub links_size: u64,
+}
+
+impl<'a> Plan<'a> {
+    pub fn new(
+        sizes: &Sizes,
+        entry: u64,
+        imports: &'a [&'a [u8]],
+        links_bytes: usize,
+        identifier: &[u8],
+    ) -> Result<Self, Error>
+        requires page { sizes.now.page ≡ 16384 }
+        requires entry { (entry % 4 ≡ 0) × (entry < locals_end sizes.now) }
+        requires imports { AreImports (names_of imports.now) }
+        requires links { links_bytes ≡ length (links_from (locals_end sizes.now) (names_of imports.now)) }
+        requires identifier { length identifier.now ≤ 65536 }
+        ensures {
+            IfOk result λ it.
+              HasSizes sizes.now entry (plan_of it)
+              × (it.imports.now ≡ imports.now)
+              × (it.links_bytes ≡ links_bytes)
+              × Fits (plan_of it)
+        }
+    {
+        let links_bytes = links_bytes as u64;
+        let zeros = sizes.start(Section::Bss);
+        let links = zeros + PAGE;
+        if links_bytes > MAX_LINKS_BYTES || links > MAX_FILE_BYTES - 2 * MAX_LINKS_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let signature = (links + links_bytes).div_ceil(SIGNATURE_ALIGN) * SIGNATURE_ALIGN;
+        let signature_size = sign::size(identifier, signature);
+        if signature_size > MAX_FILE_BYTES - signature {
+            return Err(Error::TooLarge);
+        }
+        Ok(Plan {
+            text: sizes.start(Section::Text),
+            variables: sizes.start(Section::Data),
+            zeros,
+            end: sizes.locals_end(),
+            entry,
+            imports,
+            links_bytes,
+            signature,
+            signature_size,
+            links_size: (signature + signature_size - links).div_ceil(PAGE) * PAGE,
+        })
+    }
+
+    /// Where the file has what `commands::links` makes, after the table of functions.
+    pub fn links_offset(&self) -> u64
+        requires { Fits (plan_of self.now) }
+        ensures { result ≡ links_offset (plan_of self.now) }
+    {
+        self.zeros + PAGE
+    }
+}

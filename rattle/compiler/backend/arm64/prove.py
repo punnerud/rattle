@@ -5,7 +5,7 @@
 It is written after roscopeco/rattle's prove.py and layer.py (see README.md). It takes $RATTLE, the compiler,
 and $ANTT, and writes only in OUT, whose disk needs 5 GB. It lays out the tree in OUT/tree as links, with `over/` in front of the
 compiler's own files, so that nothing in the repository changes."""
-import hashlib, os, re, shutil, struct, subprocess, sys, time
+import functools, hashlib, os, re, shutil, struct, subprocess, sys, time
 import layers
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -41,7 +41,8 @@ layout {B}abi/layout core base stack goal_lemmas std_lemmas limits mir std
 pool compiler/pool core goal_lemmas limits std
 object {B}object core base encoding goal_lemmas std_lemmas limits pool std
 assembler {B}x86/assembler core object base goal_lemmas limits std
-arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler
+arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object assembler
+arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding
 table_listings {B}abi/tables/listings core assembler std
 table_linking {B}abi/tables/linking core object assembler std
 recipes {B}abi/tables/recipes core layout table_linking object assembler base goal_lemmas limits mir std
@@ -56,7 +57,8 @@ x64_linking {B}codegen/common/linking core layout tables table_linking table_lis
 arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory base mir std
 arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link arm64_linking base mir std
 arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory arm64_linking base mir std
-arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
+macho_image {B}macho/image core link object base goal_lemmas pool std
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link macho_image arm64_linking arm64_loading arm64_witness base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -67,6 +69,7 @@ THEOREMS = {
     "arm64_linking": ["arm64_implements"],
     "arm64_loading": ["linked_implements", "can_be_started"],
     "arm64_witness": ["a_host", "add_checked_implements"],
+    "macho_image": ["the writer makes a file that is linked"],
     "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55"],
 }
 
@@ -81,7 +84,7 @@ LOGIC = [("RattleScripts", "build/scripts"), ("RattleBehavior", B + "refinement/
          ("RattleUsable", B + "abi/layout/usable"), ("RattleTables", B + "abi/tables/model"),
          ("RattleTableRuntime", B + "abi/tables/runtime"), ("RattleTableAssembly", B + "abi/tables/assembly"),
          ("RattleTableCache", B + "abi/tables/cache"), ("RattleLists", "compiler/base/lists"),
-         ("RattleLemmas", "compiler/lemmas"), ("Arm64", A + "model")]
+         ("RattleLemmas", "compiler/lemmas")]
 X86_LOGIC = [("RattleX86" + n.capitalize(), f"{B}refinement/model/{n}")
           for n in "words arithmetic floats decoding execution instructions process".split()]
 
@@ -102,18 +105,15 @@ def files(folder, end=""):
 
 def lay_out(tree):
     """Writes the tree of links, and the sources that the build computes from others."""
-    shutil.rmtree(tree, ignore_errors=True)
-    os.makedirs(tree + "/rattle")
-    for name in ("antt", "x86-model"): os.symlink(f"{REPO}/{name}", f"{tree}/{name}")
+    links = {name: f"{REPO}/{name}" for name in ("antt", "x86-model")}
     absent = set(open(HERE + "/over/absent").read().split())
     over = set(files(HERE + "/over")) - {"absent", "README.md"}
-    for name in ("antt", "bazel", "library", "logic"): os.symlink(f"{REPO}/rattle/{name}", f"{tree}/rattle/{name}")
-    ours = {"compiler/" + f for f in files(REPO + "/rattle/compiler") if not f.startswith("backend/arm64/over/")}
+    links |= {f"rattle/{name}": f"{REPO}/rattle/{name}" for name in ("antt", "bazel", "library", "logic")}
+    folders = layers.outermost(f for f in [c[0] for c in CRATES.values()] + [f for _, f in LOGIC + X86_LOGIC] + [A + "model"] if f.startswith("compiler/"))
+    ours = {f"{folder}/{f}" for folder in folders for f in files(f"{REPO}/rattle/{folder}")}
     assert absent <= ours, absent - ours
-    for f in (ours | over) - absent:
-        to = f"{tree}/rattle/{f}"
-        os.makedirs(os.path.dirname(to), exist_ok=True)
-        os.symlink(f"{HERE}/over/{f}" if f in over else f"{REPO}/rattle/{f}", to)
+    links |= {f"rattle/{f}": f"{HERE}/over/{f}" if f in over else f"{REPO}/rattle/{f}" for f in (ours | over) - absent}
+    layers.link(tree, links)
     call_table(tree)
     # What computes a run of MIR is among the tests of the machine, and the rest of those isn't needed.
     scripts = f"{tree}/rattle/build/scripts/src"
@@ -210,16 +210,23 @@ def libraries():
             if label.startswith("antt:"): folder = "antt/" + known[label[5:]]
             found.append((library, folder))
     model = [("X86", "../x86-model/x86/antt/X86"), ("X86User", "../x86-model/x86-user/antt/X86User")]
-    all = [(n, f + "/src") for n, f in found + LOGIC] + model + [(n, f + "/src") for n, f in X86_LOGIC]
+    # Ours is last, so that an edit to it changes only the last layer.
+    all = [(n, f + "/src") for n, f in found + LOGIC] + model + [(n, f + "/src") for n, f in X86_LOGIC + [(layers.MODEL, A + "model")]]
     return all, layers.split(all, len(found))
 
 
+@functools.cache
 def below(crate):
     order = []
     for d in CRATES[crate][1:]:
         for e in below(d) + [d]:
             if e not in order: order.append(e)
     return order
+
+
+def words_of(out, crate, step, words, end):
+    target = [] if step == "logic" else ["--target", "x86_64-linux"]
+    return [step, *target, "--library-crates", ",".join(LIBRARY), "--crate-name", crate, "--output", f"{out}/{end}", *words]
 
 
 class Proof:
@@ -230,9 +237,7 @@ class Proof:
 
     def step(self, crate, step, words, end):
         start = time.time()
-        target = [] if step == "logic" else ["--target", "x86_64-linux"]
-        code, said = run([RATTLE, step, *target, "--library-crates", ",".join(LIBRARY), "--crate-name", crate,
-                          "--output", f"{self.out}/{end}", *words], self.src)
+        code, said = run([RATTLE, *words_of(self.out, crate, step, words, end)], self.src)
         if not code: print(f"  {crate} {step}: {time.time() - start:.0f} s", flush=True)
         return code, said
 
@@ -240,14 +245,14 @@ class Proof:
         code, said = self.step(*step)
         if code: raise Surprise(f"{step[0]} {step[1]} was refused:\n{said[:6000]}")
 
-    def logic(self):
+    def logic(self, check=None):
+        check = check or (lambda layer, words, end: self.must(layer, "logic", ["--threads", THREADS, *words], end))
         lines = []
         for name, folder in libraries()[0]:
             its = sorted(files(f"{self.src}/{folder}", ".antt"), key=str.encode)
             text = b"".join(open(f"{self.src}/{folder}/{f}", "rb").read() + b"\0" for f in its)
             lines.append(f"{name} {hashlib.sha256(struct.pack('<Q', len(text)) + text).hexdigest()} {' '.join(its)}\n")
-        layers.check(self.out, *libraries(), lines,
-                     lambda layer, words, end: self.must(layer, "logic", ["--threads", THREADS, *words], end))
+        layers.check(self.out, *libraries(), lines, check)
 
     def interfaces(self, crate):
         return [w for d in CRATES[crate][1:] for w in ("--interface", f"{self.out}/{d}.interface",
@@ -275,7 +280,8 @@ class Proof:
         return words
 
     def words(self, crate):
-        layer = layers.layer_of(crate, LIBRARY, f"{self.src}/{CRATES[crate][0]}/BUILD.bazel")
+        about_arm64 = any(CRATES[c][0].startswith(A) for c in below(crate) + [crate])
+        layer = layers.layer_of(crate, LIBRARY, f"{self.src}/{CRATES[crate][0]}/BUILD.bazel", about_arm64)
         logic = ["--checked-logic", layers.folder(self.out, layer), *layers.words(self.out, layer, *libraries())]
         return ["--threads", THREADS, *logic, *self.interfaces(crate),
                 *(w for d in below(crate) for w in ("--contracts", f"{self.out}/{d}.contracts"))]
@@ -292,7 +298,8 @@ class Proof:
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
 
 
-def prove(proof):
+def prove(proof, only=None):
+    """`only` names the crates to prove, in place of all in THEOREMS. Then it's no full check."""
     names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "linking", "loading", "witness", "darwin") for f in
                      (f"{d}/{g}" for g in files(f"{HERE}/{d}", ".antt")))
     for name in (n for all in THEOREMS.values() for n in all if " " not in n):
@@ -304,19 +311,19 @@ def prove(proof):
         proof.theorem(crate)
         print(f"accepted: {', '.join(THEOREMS[crate])}", flush=True)
     tasks, done = [], []
-    for crate in THEOREMS:
+    for crate in only or THEOREMS:
         for d in below(crate) + [crate]:
             if d in done: continue
             tasks.append((d + " interface", [e + " interface" for e in below(d)], lambda d=d: proof.interface(d)))
             tasks.append((d + " contracts", [d + " interface", *(e + " contracts" for e in below(d))], lambda d=d: contracts(d)))
             done.append(d)
-        tasks.append((crate + " theorem", [crate + " contracts"], lambda crate=crate: theorem(crate)))
+        if crate in THEOREMS: tasks.append((crate + " theorem", [crate + " contracts"], lambda crate=crate: theorem(crate)))
     layers.together(tasks, JOBS)
     return len(done)
 
 
 ENCODING = "over/" + B + "x86/assembler/specs/Encoding.antt"
-# What to change, and the module of theory/lemmas that has to refuse it.
+# What to change, and the module of decoding/lemmas or theory/lemmas that has to refuse it.
 WRONG_WORDS = [
     ("SUB for SUBS", "alu_words Sub r = [ three_registers 0xEB000000", "alu_words Sub r = [ three_registers 0xCB000000", "Arithmetic"),
     ("NOP for CFINV after ADDS", "0xAB000000 r r 17, 0xD500401F ]", "0xAB000000 r r 17, 0xD503201F ]", "Arithmetic"),
@@ -365,7 +372,7 @@ def changed(tree, file, pairs):
     return at
 
 
-def refused_in(said): return set(re.findall(r"--> \S*arm64/theory/lemmas/(\w+)\.antt", said))
+def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|theory)/lemmas/(\w+)\.antt", said))
 
 
 def wrong_words(tree, proof):
@@ -376,8 +383,9 @@ def wrong_words(tree, proof):
     for name, old, new, module in [("only a comment", "-- ## Instructions\n", "-- ## The instructions\n", None), *WRONG_WORDS]:
         edits = [(ENCODING, old, new)] + ([ALONG[name]] if name in ALONG else [])
         ats = [(changed(tree, file, [(a, b)]), file) for file, a, b in edits]
-        code, said = wrong.contracts("assembler")
-        if not code: code, said = wrong.contracts("arm64_theory")
+        for crate in ("assembler", "arm64_decoding", "arm64_theory"):
+            code, said = wrong.contracts(crate)
+            if code: break
         for at, file in ats: os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if module is None:
             if code: raise Surprise(f"the control was refused:\n{said[:3000]}")

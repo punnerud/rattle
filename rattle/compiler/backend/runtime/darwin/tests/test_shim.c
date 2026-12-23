@@ -676,6 +676,41 @@ static void test_signals(void) {
     EQ(L(signalfd4, -1, A(&set), 8, 0x80000), -38);
 }
 
+// Linux moves the first 0x7ffff000 bytes of a larger request. /dev/null takes them all and gives none.
+static void test_large_requests(void) {
+    size_t size = 1ul << 31, most = 0x7ffff000;
+    char *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    int fd = open("/dev/null", O_RDWR);
+    struct iovec whole[2] = {{NULL, 0}, {data, size}}, halves[3] = {{data, size / 2}, {data, size / 2}, {data, 1}};
+    EQ(L(write, fd, A(data), size), most);
+    EQ(L(pwrite64, fd, A(data), size, 0), most);
+    EQ(L(writev, fd, A(whole), 2), most);
+    EQ(L(writev, fd, A(halves), 3), size / 2);
+    EQ(L(write, fd, A(data), size - 1), most);
+    static struct iovec small[1024];
+    for (int i = 0; i < 1024; i++) small[i] = (struct iovec){data, size / 1024};
+    EQ(L(writev, fd, A(small), 1024), size - size / 1024);
+    EQ(L(writev, fd, A(small), 1023), size - size / 1024);
+    EQ(L(readv, fd, A(small), 1024), 0);
+    EQ(L(pwritev, fd, A(whole), 2, 0), most);
+    EQ(L(pwritev2, fd, A(whole), 2, -1, 0, 0), most);
+    EQ(L(read, fd, A(data), size), 0);
+    EQ(L(pread64, fd, A(data), size, 0), 0);
+    EQ(L(readv, fd, A(whole), 2), 0);
+    EQ(L(preadv, fd, A(halves), 3, 0), 0);
+    EQ(L(preadv2, fd, A(whole), 2, -1, 0, 0), 0);
+    close(fd);
+
+    int pair[2];
+    REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    fcntl(pair[0], F_SETFL, O_NONBLOCK);
+    EQ(L(recvfrom, pair[0], A(data), size, 0, 0, 0), -11);
+    CHECK(L(sendto, pair[0], A(data), size, 0, 0, 0) > 0, "sendto of 2 GiB");
+    close(pair[0]);
+    close(pair[1]);
+    munmap(data, size);
+}
+
 static void test_control(void) {
     int fds[2];
     EQ(L(pipe2, A(fds), O_CLOEXEC_ | O_NONBLOCK_), 0);
@@ -1227,6 +1262,7 @@ int main(int argc, char **argv) {
     test_signals();
     printf("# control\n");
     test_control();
+    test_large_requests();
     printf("# sockets\n");
     test_sockets();
     printf("# coverage\n");

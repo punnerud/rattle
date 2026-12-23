@@ -16,6 +16,7 @@ Anthropic's originals, and keep their header.
 | Folder | What it has |
 | --- | --- |
 | `model/` | What A64 instructions do. `tests/compare.py` compares it with this Mac |
+| `decoding/` | What the assembler's words decode to |
 | `theory/` | The model as a processor, and `arm64_follows` |
 | `linking/` | `arm64_implements` |
 | `loading/` | `linked_implements`, and `can_be_started` |
@@ -54,7 +55,7 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 
 With `--slow` it also puts those six errors in the model at once, and sees the proofs refuse each.
 
-The logic is checked in three layers, as upstream has them, and a crate gets the lowest that its own `BUILD.bazel` allows (`layers.py`).
+The logic is checked in upstream's three layers and a fourth with our ARM64 model, and a crate gets the lowest that its `BUILD.bazel` and the crates it uses allow (`layers.py`).
 So an edit to `model/` doesn't change what the library's steps read. This matters only with a store of results, such as
 [rattle-store](../../../tools/rattle-store/README.md).
 
@@ -62,6 +63,11 @@ So an edit to `model/` doesn't change what the library's steps read. This matter
 - `COPY_LAYERS=1` starts each layer from a copy of the checked one below, as upstream's build does. The trust in it rests on
   the lower layer being accepted by the same compiler from the same files, which the compiler checks by its list of hashes, and on
   AnTT's rules for reading checked files again.
+
+`python3 quick.py OUT [CRATE or THEOREM...]` is for daily work. It takes the same settings and a store in `RATTLE_STORE`
+(`OUT/store` unless set), and runs only the steps for which the store has no result. It tries no wrong variant and trusts
+the store, so it is no full check: it ends with 10 when all that was asked for is accepted, never with 0. A refusal gives 1,
+and a fault of the store 2.
 
 **Before a push to `main` or a release, run it in a new OUT, without a store and without `COPY_LAYERS`.** Then each layer is
 checked from nothing, and no result is reused.
@@ -187,8 +193,8 @@ compiler's:
   `clear_locals`, whose stores are STLR here: it gives each thread fresh, zeroed pages. A macOS runtime made from the
   original's routines would run it when a thread takes over an ended one's region. What STLR costs there isn't
   measured yet.
-- **The file that macOS runs.** The linker's Mach-O writer (`link/src/macho`) has no contract, whatever size of page
-  a layout is proved for.
+- **The file of a Mac program that `cli` builds.** `macho` links those, and it has no contract. `macho_image` is proved,
+  and writes programs without native objects: see [what it still lacks](../macho/image/README.md).
 - **Branches between our code and other code in a Mac executable.** The linker's limits on size count only our own
   objects. The executable also has the runtime's C code and any native objects. The Mach-O linker checks how far
   each branch to them, or across them, has to reach, but nothing is proved about that.
