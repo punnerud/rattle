@@ -1,0 +1,205 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `wait` and `wake` do on macOS: each makes the one request that it promises, and returns.
+
+from Arm64.Decode use branch, decode, decode_more, movk, movz, richer, sub_immediate
+from Arm64.Execute use execute
+from Arm64.Richer use Bitwise, bitwise, bitwise_constant, decode_richer, lsl
+from Arm64.State use Registers
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use back_words, given, keep_words, move, saved
+from Rattle.arm64_darwin.specs.Lemmas.Stub use
+    Done, HasFrame, HasGiven, Reaches, as_asked, asks_and_returns, gives_back, scratch, v
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use argument
+from Rattle.arm64_darwin.specs.Threads use
+    HasThreads, from_wait, from_wake, from_yield, wait_symbol, wake_symbol, yield_symbol
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use load
+from Rattle.x64_refinement.specs.Convention use Passing
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+use RattleDarwin.UlockWait
+use RattleDarwin.UlockWake
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use only_if
+from RattleLanguage.Target use x86_64
+from RattleThreads.Build use Build, Region
+from RattleThreads.Kernel use Service, waits, wakes, yields
+from RattleThreads.Stubs use OnResult, Requests, RunsWithin
+from native.Bits use bit_and-two-pow-sub-one, zero-bit_or
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## The words. Those that call have 0 here.
+
+abbrev pub wake_words : List ℕ
+wake_words = [
+  move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15,
+  0x2A0603E8, 0xD1000508, 0xD2800020, 0xF2A02000, 0xB4000068, 0xD2802020, 0xF2A02000, move 1 7, 0xD2800002, 0,
+  move 4 19, move 3 20, move 5 23, move 12 24, move 13 25, move 14 26, move 15 27, 0xF8408490, 0xD61F0200,
+]
+
+abbrev pub wait_words : List ℕ
+wait_words = [
+  move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15,
+  0x12001C48, 0xD2800003, 0xB4000068, move 3 1, 0xB4000103,
+  0xD2800020, 0xF2A02000, move 1 7, 0x2A0603E2, 0xD2800004, 0, 0x14000002, 0,
+  move 4 19, move 3 20, move 5 23, move 12 24, move 13 25, move 14 26, move 15 27, 0xF8408490, 0xD61F0200,
+]
+
+abbrev pub HasRoutine : (image : Image) (base : ℕ) (words : List ℕ) → Type 0
+HasRoutine image base words =
+    (k : ℕ) → k < length words → eqb (get_or words k 0) 0 ≡ false → HasWord image (base + 4 * k) (get_or words k 0)
+
+-- For one of the first `n` numbers, which are checked one by one.
+abbrev pub Each : (n : ℕ) (P : ℕ → Type 0) → Type 0
+Each zero _ = Unit
+Each (suc n) P = P zero × Each n (λ k. P (suc k))
+
+each : (n : ℕ) (P : ℕ → Type 0) → Each n P → (k : ℕ) → k < n → P k
+each zero _ _ _ below = absurd (omega only below)
+each (suc _) _ (first, _) zero _ = first
+each (suc n) P (_, rest) (suc k) below = each n (λ i. P (suc i)) rest k (omega only below)
+
+-- The low half of a register, by `MOV W, W`.
+word_moved : (n word : ℕ) → n % 2 ^ 64 ≡ word → bit_or 0 (n % 2 ^ 64 % 2 ^ 32 * 2 ^ 0 % 2 ^ 32) % 2 ^ 64 ≡ word % 2 ^ 32
+word_moved n _ has = rw (zero-bit_or (n % 2 ^ 64 % 2 ^ 32 * 2 ^ 0 % 2 ^ 32)) (omega only has)
+
+low_byte : (n word : ℕ) → n % 2 ^ 64 ≡ word → bit_and (n % 2 ^ 64 % 2 ^ 32) 255 % 2 ^ 64 ≡ word % 256
+low_byte n _ has = rw (bit_and-two-pow-sub-one 8 (n % 2 ^ 64 % 2 ^ 32)) (omega only has)
+
+is_one : (n : ℕ) → (n % 2 ^ 32 + (2 ^ 64 - 1 - 1) + 1) % 2 ^ 64 ≡ 0 → eqb (n % 2 ^ 32) 1 ≡ true
+is_one n is_zero = let one : n % 2 ^ 32 ≡ 1 = omega only is_zero in rw one refl
+
+isn't_one : (n : ℕ) → ¬ ((n % 2 ^ 32 + (2 ^ 64 - 1 - 1) + 1) % 2 ^ 64 ≡ 0) → eqb (n % 2 ^ 32) 1 ≡ false
+isn't_one n is_other = grind_qf only is_other
+
+mod _ {interface : Interface} (build : Build (processor_of arm64_chip (abi_for arm64_chip interface)))
+    (region : Region) (start : Cpu Registers)
+    (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47)
+    (frame : HasFrame {interface = interface} build region start) (is_for_x86 : build.source.program.declarations.target ≡ x86_64)
+    (address_of : Name → ℕ) (may_call : Registers → Bool)
+    (has_threads : HasThreads (abi_for arm64_chip interface) build.host.kernel address_of may_call)
+    (has_room : (registers : Registers) → registers.sp ≡ start.registers.sp → may_call registers ≡ true)
+    (is_there : start.registers.pc ≡ base) where
+  abbrev w : ℕ → ℕ
+  w = v {interface = interface} build region start
+
+  fits : (number : ℕ) → w number < 2 ^ 64
+  fits _ = omega
+
+  begins : Knows (base + 4 * 0) start.registers.sp (given w) start.bytes start
+  begins = record {
+    at = omega only is_there;
+    has_sp = refl;
+    has = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt)))))))))));
+    has_ram = refl;
+  }
+
+  abbrev pub Asks : List Passing → Service → Type 0
+  Asks parameters service = Requests build (scratch {interface = interface} build region start) service
+      (λ cpu. (result : ℤ)
+        → OnResult build (scratch {interface = interface} build region start) result
+            (RunsWithin build (scratch {interface = interface} build region start) (λ _. false) (HasGiven {interface = interface} build region start parameters))
+            cpu)
+      start
+
+  asks_for_wake :
+      (operation : ℕ) (registers : Registers)
+      → registers.pc ≡ address_of wake_symbol
+      → may_call registers ≡ true
+      → cond (eqb (w 6 % 2 ^ 32) 1) UlockWake.wakes_one UlockWake.wakes_all ≡ operation
+      → argument registers 0 ≡ operation
+      → argument registers 1 ≡ w 7
+      → argument registers 2 ≡ 0
+      → build.host.kernel.service_at registers ≡ some (wakes (w 7) (cond (eqb (w 6 % 2 ^ 32) 1) (some 1) none))
+  asks_for_wake operation registers at can is_operation has_operation has_address has_value =
+      (elim (eqb (w 6 % 2 ^ 32) 1)
+          as (λ b. cond b UlockWake.wakes_one UlockWake.wakes_all ≡ operation
+            → build.host.kernel.service_at registers ≡ some (wakes (w 7) (cond b (some 1) none))) [
+              | true ↦ λ same.
+                has_threads.serves_wake_one registers at can (rw (has_operation, sym same, has_value) refl)
+                ∙ ap (λ address. some (wakes address (some 1))) has_address
+              | false ↦ λ same.
+                has_threads.serves_wake_all registers at can (rw (has_operation, sym same, has_value) refl)
+                ∙ ap (λ address. some (wakes address none)) has_address
+            ])
+        is_operation
+
+  -- From `back_words` at word `k`, for whatever may be read and written there.
+  goes_back :
+      (parameters : List Passing) (k : ℕ)
+      → k < 900
+      → ((j : ℕ) → j < 9 → HasWord build.host.image (base + 4 * (j + k)) (get_or back_words j 0))
+      → (after : Cpu Registers)
+      → load 8 (w 4) after.bytes ≡ load 8 (w 4) start.bytes
+      → Knows (base + 4 * k) start.registers.sp (saved w) after.bytes after
+      → RunsWithin build (scratch {interface = interface} build region start) (λ _. false) (HasGiven {interface = interface} build region start parameters) after
+  goes_back parameters k is_near code after same knows readable writable may_write may_read =
+      as_asked {interface = interface} build region start (
+        gives_back {interface = interface} build region start base is_aligned is_low frame is_for_x86 parameters {readable = readable}
+          {writable = writable} (λ address inside. may_read address (rw (may_write address inside) refl)) k is_near
+          code same knows)
+
+  pub runs_wake : (parameters : List Passing)
+      → HasRoutine build.host.image base wake_words
+      → Reaches build.host.image start.bytes (base + 4 * 16) (address_of wake_symbol)
+      → Asks parameters (wakes (w 7) (cond (eqb (w 6 % 2 ^ 32) 1) (some 1) none))
+  unfolding decode decode_more decode_richer
+  runs_wake parameters code reaches readable writable may_write may_read =
+      let service = wakes (w 7) (cond (eqb (w 6 % 2 ^ 32) 1) (some 1) none) in
+      let Ends = Done {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of may_call has_threads
+            has_room parameters service in
+      let count = w 6 % 2 ^ 32 in
+      let less : ℕ = (count + (2 ^ 64 - 1 - 1) + 1) % 2 ^ 64 in
+      let last : (operation : ℕ) (now : Cpu Registers)
+          → (cond (eqb count 1) UlockWake.wakes_one UlockWake.wakes_all ≡ operation)
+          → Knows (base + 4 * 14) start.registers.sp ((0, operation) ∷ (8, less) ∷ (saved w ++ given w))
+              start.bytes now
+          → Runs arm64_chip build.host.image (plain readable writable) Ends now =
+        λ operation now is_operation knows.
+          Library.moves {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low 14 1 7 knows
+            omega (code 14 omega refl) refl refl refl (fits 7) λ _ a.
+            Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+              {value = 0} {i = movz 2 0 0} 15 2 _ a omega (code 15 omega refl) refl refl refl refl refl λ _ b.
+              asks_and_returns {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of
+                may_call has_threads has_room parameters {readable = readable} {writable = writable}
+                (λ address is_there. may_read address (grind_qf only is_there)) 16 service omega from_wake reaches b
+                (λ registers at can has. (asks_for_wake operation registers at can is_operation has.1.1.1.0 has.1.1.0 has.1.0,
+                  (has.1.1.1.1.1.0, (has.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.1.1.0, tt))))))), has.0))
+                (goes_back parameters 17 omega (each 9 _ (code 17 omega refl, (code 18 omega refl, (code 19 omega refl, (code 20 omega refl, (code 21 omega refl, (code 22 omega refl, (code 23 omega refl, (code 24 omega refl, (code 25 omega refl, tt))))))))))) in
+      as_asked {interface = interface} build region start (
+        Library.keeps {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low w fits
+          (each 7 _ (code 0 omega refl, (code 1 omega refl, (code 2 omega refl, (code 3 omega refl, (code 4 omega refl, (code 5 omega refl, (code 6 omega refl, tt)))))))) begins λ _ a.
+        Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+          {value = count} {i = richer (bitwise false Bitwise.orr false lsl 0 8 31 6)} 7 8 _ a omega
+          (code 7 omega refl) refl refl refl refl (word_moved _ _ a.has.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0) λ _ b.
+        Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+          {value = less} {i = sub_immediate 8 8 1} 8 8 _ b omega (code 8 omega refl) refl refl refl refl
+          (rw b.has.0 omega) λ _ c.
+        Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+          {value = 1} {i = movz 0 1 0} 9 0 _ c omega (code 9 omega refl) refl refl refl refl refl λ _ d.
+        Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+          {value = UlockWake.wakes_one} {i = movk 0 256 1} 10 0 _ d omega (code 10 omega refl) refl refl refl refl
+          (rw d.has.0 refl) λ _ e.
+        Library.branches {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low 11 8 3 14 e omega
+          (code 11 omega refl) refl refl refl (omega only is_low)
+          (λ is_zero now f. last UlockWake.wakes_one now (rw (is_one (w 6) is_zero) refl) f)
+          λ is_other _ f.
+        Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+          {value = 257} {i = movz 0 257 0} 12 0 _ f omega (code 12 omega refl) refl refl refl refl refl λ _ g.
+        Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+          {value = UlockWake.wakes_all} {i = movk 0 256 1} 13 0 _ g omega (code 13 omega refl) refl refl refl refl
+          (rw g.has.0 refl) λ now h.
+        last UlockWake.wakes_all now (rw (isn't_one (w 6) is_other) refl) h)
