@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Each frame here holds a pattern while others run, so a call that takes a stack in use is noticed.
+//! The exit status says which case failed.
+
+use std::thread;
+
+type Callback = extern "C" fn(u64) -> u64;
+
+unsafe extern "C" {
+    safe fn twice(value: u64) -> u64;
+    safe fn llabs(value: i64) -> i64;
+    safe fn is_twice(function: Callback) -> u64;
+    safe fn is_llabs(function: extern "C" fn(i64) -> i64) -> u64;
+
+    safe fn give_minus_128() -> i8;
+    safe fn call_with_noise(callback: extern "C" fn(i8, u16, bool, i32) -> u64) -> u64;
+    safe fn keeps_registers(callback: Callback) -> u64;
+
+    safe fn call_here(callback: Callback, argument: u64) -> u64;
+    safe fn call_on_small_thread(callback: Callback, argument: u64) -> u64;
+    safe fn call_on_two_coroutines(callback: Callback) -> u64;
+    safe fn suspend(coroutine: u64);
+
+    safe fn start_signals(handler: Callback) -> u64;
+    safe fn stop_signals() -> u64;
+}
+
+fn fill(seed: u64) -> [u64; 32] {
+    let mut pattern = [seed; 32];
+    for index in 0..32 {
+        pattern[index] = seed.wrapping_mul(31).wrapping_add(index as u64);
+    }
+    pattern
+}
+
+fn is_filled(pattern: &[u64; 32], seed: u64) -> bool {
+    for index in 0..32 {
+        if pattern[index] != seed.wrapping_mul(31).wrapping_add(index as u64) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Gives the depth if no frame below changed this one's.
+extern "C" fn descend(depth: u64) -> u64 {
+    let pattern = fill(depth);
+    let below = if depth == 0 { 0 } else { call_here(descend, depth - 1) + 1 };
+    if is_filled(&pattern, depth) && twice(depth) == 2 * depth { below } else { 1_000_000 }
+}
+
+/// Two of these overlap. Between its halves, the other goes deep on stacks that this one had.
+extern "C" fn take_turns(coroutine: u64) -> u64 {
+    let pattern = fill(coroutine + 77);
+    let before = descend(300);
+    suspend(coroutine);
+    let after = descend(300);
+    if is_filled(&pattern, coroutine + 77) { before + after } else { 1_000_000 }
+}
+
+extern "C" fn mix(_: u64) -> u64 {
+    (descend(200) == 200 && call_on_two_coroutines(take_turns) == 1200 && descend(200) == 200) as u64
+}
+
+/// A signal's handler calls this.
+extern "C" fn on_signal(number: u64) -> u64 {
+    let pattern = fill(number);
+    let value = twice(number);
+    if is_filled(&pattern, number) { value } else { 0 }
+}
+
+extern "C" fn take_small(a: i8, b: u16, c: bool, d: i32) -> u64 {
+    (a as i64 == -128 && b as u64 == 65535 && c && d as i64 == -7) as u64
+}
+
+fn main() -> u8 {
+    if is_twice(twice) != 1 || is_llabs(llabs) != 1 {
+        return 1;
+    }
+    if give_minus_128() as i64 != -128 || call_with_noise(take_small) != 1 {
+        return 7;
+    }
+    if keeps_registers(descend) != 1 {
+        return 8;
+    }
+    if descend(3000) != 3000 {
+        return 2;
+    }
+    if call_on_small_thread(descend, 1000) != 1000 {
+        return 3;
+    }
+    if mix(0) + thread::spawn(|| mix(0)).join() + call_on_small_thread(mix, 0) != 3 {
+        return 4;
+    }
+    if start_signals(on_signal) == 1 {
+        for round in 0..3_000_000u64 {
+            let depth = round % 3;
+            if descend(depth) != depth {
+                return 5;
+            }
+        }
+        if stop_signals() != 0 {
+            return 6;
+        }
+    }
+    0
+}
