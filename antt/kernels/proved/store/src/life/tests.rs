@@ -217,8 +217,30 @@ fn fill(h: &mut Heap) -> usize {
     used(h)
 }
 
+/// Its pages past the first 16 MiB went back to the system.
 #[test]
-#[cfg_attr(miri, ignore = "it starts a process")]
+#[cfg_attr(miri, ignore = "it takes too long")]
+fn a_heap_that_gave_memory_back_holds_new_trees() {
+    // SAFETY: no tree is read after a reset.
+    let (mut h, mut memo) = unsafe { new(false, !0, 1 << 37) };
+    for round in 0..4 {
+        let top = (0..1 << 20).fold(none(), |t, k| mk(&mut h, 20, k ^ round, &[t, t]));
+        assert!(used(&h) > 1 << 25);
+        let end = (0..1 << 20).rev().fold(top, |t, k| {
+            assert!(aux(t) == k ^ round && same(kid(t, 0), kid(t, 1)));
+            kid(t, 0)
+        });
+        assert!(same(end, none()));
+        reset(&mut h, &mut memo, usize::MAX);
+        assert!(used(&h) == 0);
+    }
+}
+
+#[test]
+#[cfg_attr(
+    any(miri, not(target_os = "linux")),
+    ignore = "it starts a process under a limit that only Linux sets"
+)]
 fn heaps_take_what_they_need_and_give_it_back() {
     if is_limited("life::tests::heaps_take_what_they_need_and_give_it_back") {
         // SAFETY: no tree outlives `fill`.

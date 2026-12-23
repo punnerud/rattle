@@ -67,7 +67,9 @@ Our changes:
 It first sees, in seconds, whether `over/` still fits the rest of the compiler, and names the files that don't.
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
-- the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved,
+- the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved. Two of them
+  pass [without some of their modules](#what-is-left-out),
+- the modules left out are those in `left_out.tsv`,
 - those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
@@ -76,6 +78,20 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 - this Mac disagrees with each of 6 wrong models.
 
 With `--slow` it also puts those six errors in the model at once, and sees the proofs refuse each.
+
+### What is left out
+
+`accepted` says nothing about a module that the compiler isn't given. `prove.py` and `quick.py` therefore name each one, with
+the crates that it needs and that aren't here, and say `accepted in part: N of M modules of` its crate. They read this from
+what they give the compiler (`parts.py`), so it doesn't matter why a module is missing. A run fails if the list isn't
+`left_out.tsv`'s.
+
+| Crate | Checked | Left out | Why |
+| --- | --- | --- | --- |
+| `codegen/common/linking` (`x64_linking`) | 14 of 28 modules | `lemmas/`: `Compiled`, `Functions`, `Holes`, `Loads`, `Locals`, `Recipes`, `Runtime`, `Serving`, `Statics`, `Stubs`, `Tables`, `Theorem`, `Values`, `Words` | All need `runtime_theory`. Five also need `assembler_theory` and `x86_processor`, and `Theorem` needs `linux` too |
+| `x86/assembler` (`assembler`) | 31 of 32 modules | `lemmas/Stubs`, about the linker's x86 code for a far call | It is in `over/absent`, because it is about x86's bytes |
+
+All modules of the other crates in `THEOREMS` are checked. Of the crates that only pass `contracts`, the modules in `proofs/` aren't read, except `Impls`.
 
 The logic is checked in upstream's three layers and a fourth with our ARM64 model, and a crate gets the lowest that its `BUILD.bazel` and the crates it uses allow (`layers.py`).
 So an edit to `model/` doesn't change what the library's steps read. This matters only with a store of results, such as
@@ -91,8 +107,31 @@ So an edit to `model/` doesn't change what the library's steps read. This matter
 the store, so it is no full check: it ends with 10 when all that was asked for is accepted, never with 0. A refusal gives 1,
 and a fault of the store 2.
 
+`RATTLE` may also be `rattle-store.py`, with the compiler in `RATTLE_REAL`: the key has that compiler.
+
 **Before a push to `main` or a release, run it in a new OUT, without a store and without `COPY_LAYERS`.** Then each layer is
 checked from nothing, and no result is reused.
+
+**For a release, then let AnTT's checker with no elaborator check the terms again**, from the logic up:
+
+    (cd ../../../../antt && cargo build --release -p antt-core)
+    ANTT_CORE=.../antt-core python3 recheck.py OUT --wrong
+
+A pass has these limits:
+
+- **Definitions.** Only a statement's own words are held to `statements.tsv`. What they mean can change without a
+  refusal. The definitions' hashes are in `OUT/recheck.txt`: compare them with the last release's.
+- **Sealing.** The proof of AnTT's proved kernel says nothing of it, and our theorems use it.
+- **Native numbers and texts.** Native code computes with `nat`, `char` and `string`, and is trusted.
+
+Nor does it say that the terms are of today's sources: that rests on `check.sh` having run from nothing just before.
+See [the kernel's page](../../../../antt/docs/kernel/proved.md) for the rest. Its authors have tested AnTT mostly on
+x86-64 Linux.
+
+It runs AnTT's main kernel and its proved one (`KERNEL=proved` for that alone) on what `check.sh OUT` left. Each
+theorem in `statements.tsv` has to be there, rest on no axiom, and have the statement whose hash is listed. If you change
+a statement on purpose, `--write` lists the new hash. `--wrong` sees the proved kernel refuse a changed statement, another
+theorem's term and files with one bit changed. A bit that changes only a name may pass, with the same statement.
 
 A refusal shows that the proof depends on what was changed. It doesn't prove that the changed encoding is wrong.
 
@@ -210,8 +249,8 @@ compiler's:
   `alloc` and `std` leave out the modules that their `BUILD.bazel` lists as `unproved`.
 - **The sources as for `aarch64-macos`.** All steps take `--target x86_64-linux`. The next section lists the differences.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
-- The original's proofs about a process of x86's Linux: 14 modules of `codegen/common/linking` are left out
-  (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
+- The original's proofs about a process of x86's Linux: 14 of the 28 modules of `codegen/common/linking` are
+  [left out](#what-is-left-out), and nothing here uses them. `runtime/theory` isn't here at all.
 - **Images of 2 GiB or more.** The linker may give those stubs of x86 code, so `HasCodeOf` excludes them. On a Mac the compiler refuses a
   section of 2 GiB and an executable over 4 GiB, but not every image in between.
 - **`with_macos_runtime` and `with_hosted_macos_runtime` in `codegen`.** They add the runtime to a Mac program and have no contract.

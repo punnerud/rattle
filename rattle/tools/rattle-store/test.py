@@ -11,6 +11,14 @@ a = sys.argv[1:]
 out = a[a.index("--output") + 1]
 if os.environ.get("SLOW"):
     import time; open(os.environ["SLOW"], "a").write(" "); 
+if os.environ.get("CHANGE"):
+    how, path = os.environ["CHANGE"].split(" ", 1); was = os.stat(path)
+    if how == "in-place": f = open(path, "r+"); f.write("Z"); f.close()
+    if how == "another-file": open(path + ".new", "w").write("Z" * was.st_size); os.rename(path + ".new", path)
+    if how == "another-link": os.symlink(os.path.realpath(path) + ".b", path + ".new"); os.rename(path + ".new", path)
+    if how == "one-more": open(os.path.dirname(path) + "/more.antt", "w").write("more")
+    if how == "gone": os.remove(path)
+    if how in ("in-place", "another-file"): os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
 if not os.environ.get("QUIET"): print("said", a[0]); print("warned", file=sys.stderr)
 if os.environ.get("REFUSE"): sys.exit(3)
 if a[0] == "logic": os.makedirs(out, exist_ok=True); open(out + "/made", "a").write("made"); sys.exit(0)
@@ -110,6 +118,22 @@ def main():
     for i in range(2):
         expect(f"nor a result whose input changed as it ran ({i})", runs(two, {"SLOW": two + "/lib/a/src/m.rt"}, name="d")[0], 1)
     write(two + "/lib/a/src/m.rt", "fn f() {}\n")
+
+    # Each kind of input, changed as the step runs. The time and the size stay what they were.
+    three = work + "/three"
+    def changes(how, path, count=1):
+        shutil.rmtree(three, ignore_errors=True); lay(three)
+        os.remove(three + "/logic/X/src/B.antt"); write(work + "/B.b", "b\n"); write(work + "/B", "a\n"); os.symlink(work + "/B", three + "/logic/X/src/B.antt")
+        n = runs(three, {"CHANGE": f"{how} {path}"}, name="z")[0]
+        kind = open(store + "/log.tsv").read().split("\n")[-2].split("\t")[1]
+        expect(f"{how}: {os.path.relpath(path, work)}", (n, kind), (1, "changed"))
+    changed = ["lib/a/src/m.rt", "lib/a/specs/Lib.antt", "logic/X/src/A.antt", "out/hashes", "out/logic/A.oantt", "out/core.interface", "out/core.contracts",
+               "out/core.contracts.below"]
+    for f in changed:
+        for how in ("in-place", "another-file"): changes(how, f"{three}/{f}")
+    for f in ("lib/a/src/m.rt", "logic/X/src/A.antt", "out/logic/A.oantt"): changes("one-more", f"{three}/{f}"); changes("gone", f"{three}/{f}")
+    changes("in-place", work + "/B"); changes("another-link", three + "/logic/X/src/B.antt")
+    shutil.rmtree(three); lay(three); os.remove(three + "/logic/X/src/B.antt"); os.symlink(work + "/B", three + "/logic/X/src/B.antt")
 
     # What was there before a step.
     def logic(before):

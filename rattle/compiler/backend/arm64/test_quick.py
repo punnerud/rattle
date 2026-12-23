@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests quick.py with a stand-in for the compiler, whose outputs tell all that it read. After each edit, what quick.py
 says and makes has to be what prove.py's steps give from nothing."""
-import contextlib, glob, io, os, random, shutil, sys, tempfile
+import contextlib, glob, io, os, random, shutil, subprocess, sys, tempfile
 sys.dont_write_bytecode = True
 work = os.path.realpath(tempfile.mkdtemp())
 FAKE = '''#!/usr/bin/env python3
@@ -38,6 +38,7 @@ for line in ("core library/core", "low compiler/low core", "front compiler/front
              f"top {A}top core front model_user"): prove.CRATES[line.split()[0]] = line.split()[1:]
 prove.THEOREMS.clear(); prove.THEOREMS.update({"front": ["the front one"], "top": ["the top one"]})
 LOGIC = [("std", "logic/std/src"), ("Front", "logic/front/src"), ("X86", "logic/x86/src"), ("Arm64", "logic/arm64/src")]
+prove.parts.RECORD = work + "/left_out.tsv"  # nothing is left out of these
 prove.libraries = lambda: (LOGIC, quick.layers.split(LOGIC, 1))
 prove.below.cache_clear()
 tree = work + "/tree"
@@ -86,10 +87,26 @@ def same(what):
         path = f"{proof.out}/{name}"
         # A refused run leaves out what comes after, and a layer has other files where it was a copy.
         if wanted == "accepted": assert open(path).read() == text, (what, name)
+    for name in glob.glob(work + "/fresh/hashes-*"):  # the lists of the logic's hashes
+        if wanted == "accepted": assert open(name).read() == open(proof.out + "/" + os.path.basename(name)).read(), (what, name)
     return proof.ran
 
 
+def another_compiler():
+    """With rattle-store.py in RATTLE, a key has to have the compiler that RATTLE_REAL names."""
+    code = "import sys; sys.argv = ['quick.py', sys.argv[1]]; import quick; print(quick.store.key_of(quick.prove.RATTLE, ['logic', '--output', 'x'], quick.Known(sys.argv[1]))[0])"
+    def key(rattle, real):
+        r = subprocess.run([sys.executable, "-B", "-c", code, work + "/keys"], capture_output=True, text=True, check=True, cwd=prove.HERE,
+                           env={**os.environ, "RATTLE": rattle, "RATTLE_REAL": real})
+        return r.stdout
+    os.makedirs(work + "/keys")
+    open(work + "/other", "w").write(FAKE + "# another\n"); os.chmod(work + "/other", 0o755)
+    wrapper, a, b = prove.REPO + "/rattle/tools/rattle-store/rattle-store.py", work + "/rattle", work + "/other"
+    assert key(wrapper, a) == key(a, a) == key(a, b) != key(wrapper, b) == key(b, b)
+
+
 try:
+    another_compiler()
     assert len(same("the first")) == 4 + 5 * 3 + 2
     assert same("unchanged") == []
     for f in files:
@@ -99,11 +116,41 @@ try:
     put("logic/arm64/src/A.antt", "another"); ran = same("the model")
     assert not [r for r in ran if r.split()[0] in ("base", "front", "backend", "core", "low")], ran
     put("logic/arm64/src/A.antt", "first logic/arm64/src/A.antt")
+    for f, text in (("logic/std/src/B.antt", "first"), ("logic/std/src/B.antt", "fir"), ("logic/std/src/C.antt", "st")):
+        put(f, text); assert same(f"{f} is {text}")  # texts that join to the same, too
+    os.rename(f"{tree}/rattle/logic/std/src/C.antt", f"{tree}/rattle/logic/std/src/D.antt"); assert same("another name for it")
+    for n in "BD": os.remove(f"{tree}/rattle/logic/std/src/{n}.antt")
+    assert same("the library as before") == []
     put("compiler/low/src/new.rt", "a new file"); assert same("a new file")
     os.remove(f"{tree}/rattle/compiler/low/src/new.rt"); assert same("the new file is gone") == []
     for f in [f for f in files if f not in unread]:
         put(f, "WRONG"); answer, _ = quickly(); assert answer != "accepted", f
         same(f"{f} is wrong"); put(f, "first " + f); assert same(f + " is right again") == []
+    # A file that changes as a step runs, with the size and the time that it had. The result isn't kept.
+    run = prove.run
+    def changing(crate, step, path, how):
+        done = []
+        def runs(words, cwd):
+            answer = run(words, cwd)
+            if words[1] == step and words[words.index("--crate-name") + 1] == crate and not done:
+                done.append(1); was = os.stat(path); size = was.st_size
+                if how == "in place": os.chmod(path, 0o644); f = open(path, "r+"); f.write("Z" * size); f.close()
+                else: open(path + ".new", "w").write("Z" * size); os.rename(path + ".new", path)
+                os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
+            return answer
+        prove.run = runs
+        try: answer, proof = quickly()
+        finally: prove.run = run
+        assert done and f"a file changed while {crate} {step} ran" in answer, (path, how, answer)
+    out = work + "/out/quick"
+    for i, how in enumerate(("in place", "another file")):
+        for j, (step, f) in enumerate((s, f) for s in ("contracts", "theorem") for f in (
+                *(f"{folder}/A.antt" for _, folder in LOGIC), f"{A}top/src/lib.rt", f"{A}top/{'specs' if s == 'contracts' else 'proofs'}/Lib.antt")):  # a theorem reads no specs
+            put(f"{A}top/lemmas/Of.antt", f"edit {i} {j}"); path = f"{tree}/rattle/{f}"
+            os.utime(path, (1e9, 1e9)); changing("top", step, path, how); put(f, "first " + f); same(f"after {f} changed")
+        for j, name in enumerate(("low.contracts", "low.contracts.below", "front.interface", "logic-whole/made")):
+            put(f"{A}top/lemmas/Of.antt", f"edit {i} placed {j}"); changing("top", "contracts", f"{out}/{name}", how); same(f"after the placed {name} changed")
+    put(f"{A}top/lemmas/Of.antt", f"first {A}top/lemmas/Of.antt")
     # A damaged result is not used, and the next run makes it again.
     for p in glob.glob(work + "/store/entries/*/*/--output"):
         if os.path.isfile(p): os.chmod(p, 0o644); open(p, "a").write("damage")
