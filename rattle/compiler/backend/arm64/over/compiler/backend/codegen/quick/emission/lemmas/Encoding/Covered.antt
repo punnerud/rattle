@@ -1,0 +1,109 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Bytes for an instruction: its words, or the refusal.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Lemmas.Encodes use words_are_sound, words_fit
+from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, LeavesFlags, PassesFlags, consults
+from Rattle.arm64_performs.specs.Lemmas.Sites use Site
+from Rattle.arm64_performs.specs.Words use Origin, origin, words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Lemmas.Appends use length-code_bytes
+from Rattle.assembler.specs.Lemmas.Words use length-words
+from Rattle.flat_emission.specs.Lemmas.Encoding.Words use has_words
+from Rattle.flat_emission.specs.Lemmas.Executing use executes
+from Rattle.flat_machine.specs.Internal.Spelling use IsSpelling, claiming, refusal
+from Rattle.flat_machine.specs.Lines use measured, plain
+from Rattle.o3_bytes.specs.Lemmas.Atomic use syncs_by_words
+from Rattle.o3_bytes.specs.Lemmas.Single use from_words
+from Rattle.x64.types use Inst
+from native.List use get_or, length
+from package.X86.State.Control use Flag
+from std.Bool use false, true
+from std.List use List
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+-- The words leave the flags as the instruction does, and it reads none that A64 lacks.
+pub record AreFlagsRight (it : Inst) : Type 0 where
+  pub none_lost : (f : Flag) → claiming.is_read 0 f ≡ true → ¬ (origin true it f ≡ Origin.lost)
+  pub are_read : AreRead claiming 0 (consults it)
+
+pub data IsForm (it : Inst) (bytes : List ℕ) : Type 0 where
+  in_words : (code : List ℕ)
+      → words true it ≡ some code
+      → 0 < length code
+      → bytes ≡ code_bytes code
+      → IsForm it bytes
+  is_refused : bytes ≡ refusal → IsForm it bytes
+
+pub has_bytes : {it : Inst} {bytes : List ℕ} → IsForm it bytes → 0 < length bytes
+has_bytes (in_words code _ some_words same) = rw same (omega only (length-words code, some_words))
+has_bytes (is_refused same) = rw same (omega only)
+
+pub are_whole : {it : Inst} {bytes : List ℕ} → IsForm it bytes → length bytes % 4 ≡ 0
+are_whole (in_words code _ _ same) = rw same (length-code_bytes code)
+are_whole (is_refused same) = rw same refl
+
+leaves : (it : Inst) (here : ℕ) → LeavesFlags claiming it here
+leaves Inst.Ret _ = λ _ _ is_read. is_read
+leaves (Inst.JmpTo _) _ = λ _ _ is_read. is_read
+leaves (Inst.CallTo _) _ = λ _ _ is_read. is_read
+leaves _ _ = tt
+
+passes : (it : Inst) (here next : ℕ) → AreFlagsRight it → PassesFlags claiming true it here next
+passes it here next right f is_read = by_origin (origin true it f) (right.none_lost f is_read) where
+  by_origin : (own : Origin) → ¬ (own ≡ Origin.lost) → elim own [
+    | Origin.kept ↦ claiming.is_read here f ≡ true
+    | Origin.set ↦ Unit
+    | Origin.lost ↦ false ≡ true
+  ]
+  by_origin Origin.kept _ = is_read
+  by_origin Origin.set _ = tt
+  by_origin Origin.lost never = absurd (never refl)
+
+pub form_is_spelled : (it : Inst) (bytes : List ℕ)
+    → IsForm it bytes
+    → AreFlagsRight it
+    → ((i : ℕ) → get_or bytes i 0 < 256)
+    → IsSpelling (plain it) bytes
+form_is_spelled it _ (is_refused same) _ are_bytes = record {
+  is_alone = refl;
+  are_bytes = are_bytes;
+  are_words = rw same refl;
+  behaves = λ _ _ _ _ never _. absurd (never same);
+}
+form_is_spelled it bytes (in_words code same some_words is_code) right are_bytes = record {
+  is_alone = refl;
+  are_bytes = are_bytes;
+  are_words = rw is_code (length-code_bytes code);
+  behaves = λ image start aligned low _ has.
+      let next = start + length bytes in
+      let size : length bytes ≡ 4 * length code = rw is_code (length-words code) in
+      let site : Site claiming image start next true it code = record {
+        has_words = has_words image code start (words_fit true it code same) (rw is_code at has);
+        is_aligned = aligned;
+        ends_at = omega only size;
+        is_low = low;
+        flags = record {
+          passes = passes it start next right;
+          leaves = leaves it start;
+          reads = right.are_read;
+        };
+      } in
+      (executes claiming image start next it (λ ordinary. from_words claiming image start next it (
+          (words_are_sound true it ordinary).does claiming image start next code same site)),
+        syncs_by_words claiming image true start next it code same (λ _. site));
+}
+
+pub measured_is_spelled : (it : Inst) (bytes : List ℕ) (size : ℕ)
+    → IsSpelling (plain it) bytes
+    → length bytes ≡ size
+    → IsSpelling (measured it size) bytes
+measured_is_spelled it bytes size spelled is_size = record {
+  is_alone = refl;
+  are_bytes = spelled.are_bytes;
+  are_words = spelled.are_words;
+  behaves = λ image start aligned low given has.
+      ((spelled.behaves image start aligned low given has).0, omega only is_size);
+}

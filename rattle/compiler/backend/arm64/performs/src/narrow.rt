@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Comparisons and tests on 8 and 16 bits.
+//!
+//! The operands go to the top of a register of 32 bits, whose flags are then those of their own width.
+
+ghost {
+    from Rattle.arm64_performs.specs.Forms.Narrow use
+        above, judge_word, narrow_alu, narrow_alu_constant, narrow_alu_to, narrow_compare, narrow_constant,
+        narrow_constant_tests, narrow_log, narrow_test, narrow_tests, if_ours, raise_word
+};
+ghost { from Rattle.arm64_performs.specs.Forms.Integers use with_constant };
+ghost { from Rattle.arm64_performs.specs.Spelled use AreListed, IsShort, IsThree, Listed };
+
+use crate::integers::zero_test;
+use crate::operands::after;
+use crate::spell::{Long, Words, alone, part, registers, three, two};
+use machine::Reg;
+use x64::{AluOp, Rm};
+
+pub(crate) fn into(byte: bool, op: AluOp, d: Reg, src: &Rm) -> Option<Long>
+    ensures { AreListed result (narrow_alu byte op d src.now) }
+{
+    let AluOp::Cmp = op else {
+        return None;
+    };
+    match src {
+        Rm::Reg { reg } => alone(between(byte, d, *reg)),
+        Rm::Mem { mem } => after(log(byte), mem, if d.n < 16 { compare(byte, 16, d.n, 17) } else { None }),
+    }
+}
+
+pub(crate) fn to(byte: bool, op: AluOp, dst: &Rm, n: Reg) -> Option<Long>
+    ensures { AreListed result (narrow_alu_to byte op dst.now n) }
+{
+    let AluOp::Cmp = op else {
+        return None;
+    };
+    match dst {
+        Rm::Reg { reg } => alone(between(byte, *reg, n)),
+        Rm::Mem { mem } => after(log(byte), mem, if n.n < 16 { compare(byte, 17, 17, n.n) } else { None }),
+    }
+}
+
+pub(crate) fn constant(byte: bool, op: AluOp, dst: &Rm, value: u32) -> Option<Long>
+    requires { value < 2 ^ 16 }
+    ensures { AreListed result (narrow_alu_constant byte op dst.now value) }
+{
+    let AluOp::Cmp = op else {
+        return None;
+    };
+    match dst {
+        Rm::Reg { reg } => alone(if reg.n < 16 { with(byte, reg.n, value) } else { None }),
+        Rm::Mem { mem } => after(log(byte), mem, with(byte, 17, value)),
+    }
+}
+
+pub(crate) fn test(byte: bool, a: &Rm, n: Reg) -> Option<Long>
+    ensures { AreListed result (narrow_tests byte a.now n) }
+{
+    match a {
+        Rm::Reg { reg } => alone(if reg.n < 16 && n.n < 16 { tested(byte, reg.n, n.n) } else { None }),
+        Rm::Mem { mem } => after(log(byte), mem, if n.n < 16 { tested(byte, 17, n.n) } else { None }),
+    }
+}
+
+pub(crate) fn test_constant(byte: bool, a: &Rm, value: u32) -> Option<Long>
+    requires { value < 2 ^ 16 }
+    ensures { AreListed result (narrow_constant_tests byte a.now value) }
+{
+    match a {
+        Rm::Reg { reg } => alone(if reg.n < 16 { after_constant(value, tested(byte, reg.n, 16)) } else { None }),
+        Rm::Mem { mem } => after(log(byte), mem, after_constant(value, tested(byte, 17, 16))),
+    }
+}
+
+fn log(byte: bool) -> u32
+    ensures { result ≡ narrow_log byte }
+{
+    if byte { 0 } else { 1 }
+}
+
+fn between(byte: bool, d: Reg, n: Reg) -> Option<Words>
+    ensures { Listed result (if_ours d.n (if_ours n.n (Option.some (narrow_compare byte 17 d.n n.n)))) }
+{
+    if d.n < 16 && n.n < 16 { compare(byte, 17, d.n, n.n) } else { None }
+}
+
+/// The left operand moves up, into `d`.
+fn raise(byte: bool, d: u32, a: u32) -> u32
+    requires { (d < 32) × (a < 32) }
+    ensures { result ≡ raise_word byte d a }
+{
+    registers(0x0B000000, d, 31, a) + if byte { 0x6000 } else { 0x4000 }
+}
+
+fn compare(byte: bool, free: u32, a: u32, m: u32) -> Option<Words>
+    requires { (free < 32) × (a < 32) × (m < 32) }
+    ensures short { IsShort result }
+    ensures { Listed result (Option.some (narrow_compare byte free a m)) }
+{
+    let judge = registers(0x6B000000, 31, free, m) + if byte { 0x6000 } else { 0x4000 };
+    two(raise(byte, free, a), judge)
+}
+
+/// Register 31 is zero here.
+fn with(byte: bool, a: u32, value: u32) -> Option<Words>
+    requires { (a < 32) × (value < 2 ^ 16) }
+    ensures { Listed result (narrow_constant byte a value) }
+{
+    if value == 0 {
+        return compare(byte, 17, a, 31);
+    }
+    after_constant(value, compare(byte, 17, a, 16))
+}
+
+fn tested(byte: bool, a: u32, m: u32) -> Option<Words>
+    requires { (a < 31) × (m < 31) }
+    ensures short { IsThree result }
+    ensures { Listed result (Option.some (narrow_test byte a m)) }
+{
+    if a == m {
+        return two(raise(byte, 17, a), zero_test(false, 17));
+    }
+    three(registers(0x0A000000, 17, a, m), raise(byte, 17, 17), zero_test(false, 17))
+}
+
+/// `own` after the word that puts the constant in X16.
+fn after_constant(value: u32, own: Option<Words>) -> Option<Words>
+    requires { (value < 2 ^ 16) × IsThree own }
+    ensures { (words : Option (List ℕ)) → Listed own words → Listed result (with_constant value words) }
+{
+    let own = own?;
+    Some(Words { count: 1 + own.count, a: part(0xD2800000, 16, value as u64, 0), b: own.a, c: own.b, d: own.c })
+}

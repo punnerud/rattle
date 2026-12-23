@@ -1,0 +1,247 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `LDAR`, with the address in X16. That it is also ordered isn't said here, since the chip's model runs one thread.
+
+from Arm64.Decode use decode, richer
+use Arm64.Richer as Richer
+use Arm64.RicherRuns as RicherRuns
+from Arm64.Execute use wrap
+from Arm64.State use Registers, with_pc, with_reg
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_load_acquire, log_of
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Memory use Way, way_to, width_log
+from Rattle.arm64_performs.specs.Forms.Syncing use acquire_word, by_name, named_words, sync_words
+from Rattle.arm64_performs.specs.Lemmas.Alone use passes_all, still_shown
+from Rattle.arm64_performs.specs.Lemmas.Memory use byte_size, is_whole
+from Rattle.arm64_performs.specs.Lemmas.Naming use Named, named_fits, names_place
+from Rattle.arm64_performs.specs.Lemmas.Sites use Site
+from Rattle.arm64_performs.specs.Shown use Accesses, AreLow, Host, Shows, permissions, shown_flag
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, goes_one_way, may_run, no_words, then
+from Rattle.assembler.specs.Encoding use number
+from Rattle.assembler.specs.Follows use Allows, Quietly, settles
+from Rattle.assembler.specs.Instructions use
+    Bits16, Bits32, Bits64, Bits8, R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, Rsi, Rsp
+from Rattle.machine.specs.Sizes use width
+from Rattle.machine.types use Reg, Width
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.types use Inst, Mem-Type as Mem, SyncOp
+from RattleFunction.Processor use Access, Cpu, Image, atomic, reads
+from RattleLanguage.Bytes use range
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use allowed, can_read, load_bytes, update
+from RattleLemmas.Processor use at, set_gpr, set_mem
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Widths use bytes as bytes_in
+from RattleLists.Cases use by_test, guarded, same_some
+from native.Bool use eqb
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What an atomic instruction has to do
+
+mod _ (host : Host) (image : Image) where
+  -- Other threads may have written after the access.
+  abbrev pub Ends : State → Registers → Type 0
+  Ends after last =
+      (bytes : ℕ → ℕ) → Shows host (set_mem after.core bytes) after.pc (record { registers = last; bytes = bytes })
+
+  -- The next step makes this access, whatever bytes other threads have written.
+  abbrev pub Ready : Core → Inst → (next : ℕ) → (IsMade : Access → Type 0) → Registers → Type 0
+  Ready core it next IsMade now =
+      (access : Access) (bytes : ℕ → ℕ) (after : State)
+      → ((address : ℕ) → bytes address < 256)
+      → IsMade access
+      → exec it next (record (set_mem core bytes) { perm = permissions image (atomic access) }) ≡ some after
+      → AreLow (atomic access)
+      → arm64_chip.MayRun image (atomic access) (record { registers = now; bytes = bytes })
+        × ((later : Cpu Registers)
+            → arm64_chip.Step image (atomic access) (record { registers = now; bytes = bytes }) later
+            → ((address : ℕ) → later.bytes address ≡ after.core.mem address)
+              × Quietly arm64_chip image (Ends after) later.registers)
+
+-- Its one indivisible access.
+abbrev pub IsMade : (gpr : ℕ → ℕ) → Inst → Access → Type 0
+IsMade gpr (Inst.Sync SyncOp.Load w place _) access = access ≡ reads (range (address gpr place) (bytes_in (width w)))
+IsMade gpr it access = Accesses gpr it access
+
+-- If the instruction has these words, one of their steps makes its access.
+pub record Synced (sets : Bool) (it : Inst) (own : Option (List ℕ)) : Type 0 where
+  pub does : (host : Host) (image : Image) (here next : ℕ) (code : List ℕ)
+      → own ≡ some code
+      → Site host image here next sets it code
+      → (core : Core) (registers : Registers)
+      → Shows host core here (record { registers = registers; bytes = core.mem })
+      → Quietly arm64_chip image (Ready host image core it next (IsMade core.gpr it)) registers
+  pub fits : (code : List ℕ) → own ≡ some code → AreWords code
+
+pub no_sync : {sets : Bool} {it : Inst} → Synced sets it none
+no_sync = record {
+  does = λ _ _ _ _ code never. absurd (none-ne-some code never);
+  fits = λ code never. absurd (none-ne-some code never);
+}
+
+-- ## The word
+
+pub register_of_number : (t : ℕ) → t < 16 → (r : Register) × (number r ≡ t)
+register_of_number zero _ = (Rax, refl)
+register_of_number (suc zero) _ = (Rcx, refl)
+register_of_number (suc (suc zero)) _ = (Rdx, refl)
+register_of_number (suc (suc (suc zero))) _ = (Rbx, refl)
+register_of_number (suc (suc (suc (suc zero)))) _ = (Rsp, refl)
+register_of_number (suc (suc (suc (suc (suc zero))))) _ = (Rbp, refl)
+register_of_number (suc (suc (suc (suc (suc (suc zero)))))) _ = (Rsi, refl)
+register_of_number (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = (Rdi, refl)
+register_of_number (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = (R8, refl)
+register_of_number (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = (R9, refl)
+register_of_number (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = (R10, refl)
+register_of_number (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = (R11, refl)
+register_of_number (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = (R12, refl)
+register_of_number (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = (R13, refl)
+register_of_number (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = (R14, refl)
+register_of_number (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = (R15, refl)
+register_of_number (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))))))) never =
+    absurd (omega only never)
+
+is_acquire : (w : Width) (t : ℕ) → t < 16
+    → decode (acquire_word (width_log w) t) ≡ some (richer (Richer.load_acquire (width_log w) t 16))
+is_acquire w t small =
+    let (r, is) = register_of_number t small in
+    subst (λ t. decode (acquire_word (width_log w) t) ≡ some (richer (Richer.load_acquire (width_log w) t 16))) is
+      (by_width w r)
+  where
+    by_width : (w : Width) (r : Register)
+        → decode (acquire_word (width_log w) (number r))
+          ≡ some (richer (Richer.load_acquire (width_log w) (number r) 16))
+    by_width Width.W8 r = is_load_acquire Bits8 r
+    by_width Width.W16 r = is_load_acquire Bits16 r
+    by_width Width.W32 r = is_load_acquire Bits32 r
+    by_width Width.W64 r = is_load_acquire Bits64 r
+
+pub loads_alike : (bytes : ℕ → ℕ) → ((address : ℕ) → bytes address < 256) → (count address : ℕ)
+    → RicherRuns.load_bytes count address bytes ≡ load_bytes bytes count address
+unfolding RicherRuns.load_bytes load_bytes
+loads_alike bytes are_bytes zero address = refl
+loads_alike bytes are_bytes (suc count) address =
+    let next : address + 1 ≡ suc address = omega in
+    rw next (omega only (are_bytes address, loads_alike bytes are_bytes count (suc address)))
+
+pub spans : (w : Width) → bytes_in (width w) ≡ byte_size w
+spans Width.W8 = refl
+spans Width.W16 = refl
+spans Width.W32 = refl
+spans Width.W64 = refl
+
+-- ## The instruction
+
+abbrev pub load_of : Width → Mem → Reg → Inst
+load_of w place r = Inst.Sync SyncOp.Load w place r
+
+loaded : (w : Width) (place : Mem) (r : Reg) (next : ℕ) (core : Core) (after : State)
+    → exec (load_of w place r) next core ≡ some after
+    → after ≡ at next (set_gpr core r.n (load_bytes core.mem (bytes_in (width w)) (address core.gpr place)))
+unfolding exec perform
+loaded w place r next core after ran =
+    let count = bytes_in (width w) in
+    let target = address core.gpr place in
+    by_test (eqb (target % count) 0)
+      (λ aligned. by_test (allowed can_read core.perm count target)
+        (λ may. sym (same_some (sym (rw (aligned, may) refl) ∙ ran)))
+        λ never. absurd (none-ne-some after (sym (rw (aligned, never) refl) ∙ ran)))
+      λ never. absurd (none-ne-some after (sym (rw never refl) ∙ ran))
+
+pub acquires : (sets : Bool) (w : Width) (place : Mem) (r : Reg) (host : Host) (image : Image) (here next : ℕ)
+    (code : List ℕ)
+    → cond (is_ours r.n) (by_name (way_to place) [ acquire_word (width_log w) r.n ]) none ≡ some code
+    → Site host image here next sets (load_of w place r) code
+    → (core : Core) (registers : Registers)
+    → Shows host core here (record { registers = registers; bytes = core.mem })
+    → Quietly arm64_chip image
+        (Ready host image core (load_of w place r) next
+          (λ access. access ≡ reads (range (address core.gpr place) (bytes_in (width w)))))
+        registers
+unfolding update
+acquires sets w place r host image here next code same site core registers shown =
+    let (ours, by) = guarded (is_ours r.n) _ code same in
+    by_way (way_to place) refl (lt_of_ltb r.n 16 ours) by
+  where
+    target : ℕ
+    target = address core.gpr place
+
+    by_way : (found : Option Way) → way_to place ≡ found → r.n < 16
+        → by_name found [ acquire_word (width_log w) r.n ] ≡ some code
+        → Quietly arm64_chip image
+            (Ready host image core (load_of w place r) next
+              (λ access. access ≡ reads (range (address core.gpr place) (bytes_in (width w)))))
+            registers
+    by_way none _ _ never = absurd (none-ne-some code never)
+    by_way (some way) is_way small is =
+        let code_is = same_some is in
+        let count : length code ≡ length way.before + 2 =
+          sym (ap length code_is) ∙ length-append way.before _ in
+        let end : next ≡ here + 4 * length way.before + 4 + 4 = omega only (site.ends_at, count) in
+        names_place registers here place way [ acquire_word (width_log w) r.n ] is_way shown
+          (omega only (site.is_aligned, site.is_low, end)) (subst (HasWords image here) (sym code_is) site.has_words)
+          λ now named left. elim left [
+            | then word _ ↦ settles λ access bytes after are_bytes made ran low.
+              let i = richer (Richer.load_acquire (width_log w) r.n 16) in
+              let cpu : Cpu Registers = record { registers = now; bytes = bytes } in
+              let here_word = subst (λ at. HasWord image at (acquire_word (width_log w) r.n)) (sym named.is_at) word in
+              let is_aligned : now.pc % 4 ≡ 0 = omega only (named.is_at, site.is_aligned) in
+              let means = is_acquire w r.n small in
+              let is_range : reads (range (now.x 16 % 2 ^ 64) (2 ^ width_log w)) ≡ access =
+                rw (named.names, sym (spans w)) (sym made) in
+              let is_low = subst (λ it. AreLow (atomic it)) (sym is_range) low in
+              let last = with_pc (wrap (now.pc + 4)) (with_reg r.n (RicherRuns.load_bytes (2 ^ width_log w) (now.x 16 % 2 ^ 64) bytes) now) in
+              let is_after = loaded w place r next (record (set_mem core bytes) { perm = permissions image (atomic access) }) after ran in
+              (may_run {rights = atomic access} {now = cpu} here_word is_aligned means refl
+                  (is_range, is_low.0, is_low.1),
+                λ later went.
+                  let there = goes_one_way {rights = atomic access} {now = cpu} here_word is_aligned means refl later went in
+                  let word_is : RicherRuns.load_bytes (2 ^ width_log w) (now.x 16 % 2 ^ 64) bytes % 2 ^ 64
+                      ≡ load_bytes bytes (bytes_in (width w)) target =
+                    rw (named.names, spans w)
+                      (ap (◌% 2 ^ 64) (loads_alike bytes are_bytes (byte_size w) target) ∙ is_whole bytes are_bytes w target) in
+                  rw (there, is_after) (λ _. refl, settles λ others. record {
+                    rip = omega only (named.is_at, end, site.is_low);
+                    gpr = λ n is_small. by_same bytes now named small word_is n is_small (eqb n r.n) refl;
+                    flags = λ f is_read.
+                        still_shown registers last named.flags core.flags f (shown.flags f
+                          (passes_all {host = host} {sets = sets} {it = load_of w place r} {here = here} {next = next}
+                            (λ _. refl) site.flags.passes f is_read));
+                    vec = named.vec;
+                    bytes = λ _. refl;
+                  }))
+          ]
+      where
+        by_same : (bytes : ℕ → ℕ) (now : Registers)
+            → Named core registers now target (here + 4 * length way.before + 4)
+            → r.n < 16
+            → RicherRuns.load_bytes (2 ^ width_log w) (now.x 16 % 2 ^ 64) bytes % 2 ^ 64
+              ≡ load_bytes bytes (bytes_in (width w)) target
+            → (n : ℕ) → n < 16 → (same : Bool) → eqb n r.n ≡ same
+            → cond (eqb n r.n) (RicherRuns.load_bytes (2 ^ width_log w) (now.x 16 % 2 ^ 64) bytes) (now.x n) % 2 ^ 64
+              ≡ update core.gpr r.n (load_bytes bytes (bytes_in (width w)) target) n
+        by_same bytes now named small word_is n is_small true same = rw same word_is
+        by_same bytes now named small word_is n is_small false differs = rw differs (named.gpr n is_small)
+
+pub acquires_are_sound : (sets : Bool) (w : Width) (place : Mem) (r : Reg)
+    → Synced sets (load_of w place r) (sync_words SyncOp.Load w place r)
+acquires_are_sound sets w place r = record {
+  does = acquires sets w place r;
+  fits = λ code same.
+      let (ours, by) = guarded (is_ours r.n) _ code same in
+      named_fits (way_to place) place _ code refl by
+        (and_word (is_small w (lt_of_ltb r.n 16 ours)) no_words);
+}
+  where
+    is_small : (w : Width) → r.n < 16 → acquire_word (width_log w) r.n < 2 ^ 32
+    is_small Width.W8 small = omega only small
+    is_small Width.W16 small = omega only small
+    is_small Width.W32 small = omega only small
+    is_small Width.W64 small = omega only small

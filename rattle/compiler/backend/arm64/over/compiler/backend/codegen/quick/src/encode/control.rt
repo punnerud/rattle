@@ -1,0 +1,271 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Instructions on the stack, and those that name a symbol or leave.
+
+ghost { from Rattle.flat.specs.Internal.Writing.Forms use instruction };
+ghost { from Rattle.assembler.specs.Encoding use code_bytes, relative_words };
+ghost { from Rattle.assembler.specs.Instructions use Call, Jump };
+ghost { from Rattle.flat.specs.Internal.Writing.Bytes use Puts };
+ghost { from Rattle.flat.specs.Internal.Writing.Formed use IsFormed };
+ghost { from Rattle.flat.specs.Written use Adds };
+ghost { from Rattle.arm64_performs.specs.Symbols use address_words, branch_to_words };
+ghost { from Rattle.flat_machine.specs.Internal.Selected use adding_base, entering, register };
+ghost { use Rattle.flat_machine.specs.Lines };
+ghost { from Rattle.machine.types use Width };
+ghost { from Rattle.object.types use symbol-Runtime as Runtimes, symbol-Symbol as Symbols };
+ghost { from Rattle.x64.types use AluOp, Coding, Cond, Inst, Op-Type as Op, Rm as Operands_Rm_ };
+
+use super::Encoder;
+use super::forms::reg;
+use super::words::{MOVE, SECOND, SPARE};
+use flat_ir::{R10, R11, RAX};
+use machine::Width;
+use object::{Field, Runtime, Symbol};
+use x64::{AluOp, Inst, Op, Rm};
+
+/// It holds the stack's limit.
+const R15: u8 = 15;
+
+/// `STR X16, [X4, #-8]!` and `LDR X16, [X4], #8`.
+const PUSH: u32 = 0xF81F_8C90;
+const POP: u32 = 0xF840_8490;
+
+/// `LDUR X17, [X10, #-8]`: the code of a descriptor.
+const BELOW: u32 = 0xF85F_8151;
+
+/// `ADR X16, #12`.
+const NEXT: u32 = 0x1000_0070;
+
+/// `BR X17` and `BR X16`.
+const TO_X17: u32 = 0xD61F_0220;
+const TO_X16: u32 = 0xD61F_0200;
+
+/// `ADR X11, #16`: a table starts after the sum, which takes two words, and the jump.
+const TABLE: u32 = 0x1000_008B;
+
+/// `UDF #0`.
+const TRAP: u32 = 0;
+
+#[inline(always)]
+pub fn push<level l>(out: &mut Encoder, own: u8)
+where
+    l >= 1,
+    logic l
+    ensures { (own < 16) × ¬ (own ≡ 4) → Adds out.old out.new [ Lines.pushes own ] }
+{
+    out.word(MOVE + SPARE + (own % 16) as u32 * SECOND);
+    out.word(PUSH);
+}
+
+#[inline(always)]
+pub fn pop<level l>(out: &mut Encoder, own: u8)
+where
+    l >= 1,
+    logic l
+    ensures { (own < 16) × ¬ (own ≡ 4) → Adds out.old out.new [ Lines.pops own ] }
+{
+    out.word(POP);
+    out.word(MOVE + (own % 16) as u32 + SPARE * SECOND);
+}
+
+#[inline(always)]
+pub fn ret<level l>(out: &mut Encoder)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new [ Lines.plain Inst.Ret ] }
+{
+    out.general(&Inst::Ret);
+}
+
+#[inline(always)]
+pub fn pause<level l>(out: &mut Encoder)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new [ Lines.plain Inst.Pause ] }
+{
+    out.general(&Inst::Pause);
+}
+
+#[inline(always)]
+pub fn trap<level l>(out: &mut Encoder)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new [ Lines.trap ] }
+{
+    out.word(TRAP);
+}
+
+#[inline(always)]
+pub fn call_pointer<level l>(out: &mut Encoder)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new [ Lines.plain (Inst.CallTo (register 10)) ] }
+{
+    out.general(&Inst::CallTo { target: reg(R10) });
+}
+
+/// Jumps as far into what follows as `rax` says.
+pub fn enter_table<level l>(out: &mut Encoder)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new entering }
+{
+    find_table(out);
+    add_table(out);
+    jump_to_entry(out);
+}
+
+fn find_table<level l>(out: &mut Encoder)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new [ Lines.plain (Inst.LeaRip (register 11) (pos 12)) ] }
+{
+    out.word(TABLE);
+}
+
+fn add_table<level l>(out: &mut Encoder)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new [ Lines.measured adding_base 8 ] }
+{
+    out.plain(Op::Alu {
+        op: AluOp::Add,
+        w: Width::W64,
+        dst: reg(RAX),
+        src: Rm::Reg { reg: reg(R11) },
+    });
+}
+
+fn jump_to_entry<level l>(out: &mut Encoder)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new [ Lines.measured (Inst.JmpTo (register 0)) 4 ] }
+{
+    out.general(&Inst::JmpTo { target: reg(RAX) });
+}
+
+#[inline(always)]
+pub fn call_descriptor<level l>(out: &mut Encoder)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new [ Lines.calls_through 10 ] }
+{
+    out.word(BELOW);
+    out.word(NEXT);
+    out.word(PUSH);
+    out.word(TO_X17);
+}
+
+#[inline(always)]
+pub fn call_symbol<level l>(out: &mut Encoder, symbol: Symbol)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new [ Lines.call_to symbol ] }
+{
+    for_call(out);
+    out.refer(Field::Near, symbol);
+}
+
+#[inline(always)]
+pub fn jump_to_symbol<level l>(out: &mut Encoder, symbol: Symbol)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new [ Lines.jump_to symbol ] }
+{
+    for_jump(out);
+    out.refer(Field::Near, symbol);
+}
+
+/// Aborts if the register is below the stack's limit.
+#[inline(always)]
+pub fn check_stack<level l>(out: &mut Encoder, own: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        own < 16
+        → Adds out.old out.new
+            [ instruction
+                (Op.AluTo AluOp.Cmp Width.W64 (Operands_Rm_.Reg (register own)) (register 15)),
+              Lines.branch_to Cond.L (Symbols.Runtime Runtimes.Overflow) ]
+    }
+{
+    compare_stack(out, own);
+    for_overflow(out);
+    out.refer(Field::Near, Symbol::Runtime(Runtime::Overflow));
+}
+
+#[inline(always)]
+pub fn address_of<level l>(out: &mut Encoder, to: u8, symbol: Symbol)
+where
+    l >= 1,
+    logic l
+    ensures { to < 16 → Adds out.old out.new [ Lines.address_of to symbol ] }
+{
+    for_address(out, to);
+    out.refer(Field::Near, symbol);
+}
+
+/// The words before a distance load it as a word of the code, and add it to where the line ends.
+fn for_call(out: &mut Encoder)
+    ensures { Puts out.old out.new (code_bytes (relative_words Call)) }
+{
+    out.word(0x1000_00D0);
+    out.word(0x9800_0091);
+    out.word(0x8B11_0211);
+    out.word(PUSH);
+    out.word(TO_X17);
+}
+
+fn for_jump(out: &mut Encoder)
+    ensures { Puts out.old out.new (code_bytes (relative_words Jump)) }
+{
+    out.word(0x1000_00B0);
+    out.word(0x9800_0071);
+    out.word(0x8B11_0210);
+    out.word(TO_X16);
+}
+
+fn for_address(out: &mut Encoder, to: u8)
+    ensures { to < 16 → Puts out.old out.new (code_bytes (address_words to)) }
+{
+    out.word(0x1000_00B0);
+    out.word(0x9800_0071);
+    out.word(0x8B11_0200 + (to % 16) as u32);
+    out.word(0x1400_0002);
+}
+
+fn compare_stack(out: &mut Encoder, own: u8)
+    ensures {
+        IsFormed out.old out.new
+          (Inst.Op Coding.Plain
+            (Op.AluTo AluOp.Cmp Width.W64 (Operands_Rm_.Reg (register own)) (register 15)))
+    }
+{
+    out.plain(Op::AluTo {
+        op: AluOp::Cmp,
+        w: Width::W64,
+        dst: Rm::Reg { reg: reg(own) },
+        src: reg(R15),
+    });
+}
+
+/// `B.GE` skips the jump.
+fn for_overflow(out: &mut Encoder)
+    ensures { Puts out.old out.new (code_bytes (branch_to_words Cond.L)) }
+{
+    out.word(0x5400_00CA);
+    for_jump(out);
+}

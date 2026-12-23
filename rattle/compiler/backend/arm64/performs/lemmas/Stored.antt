@@ -1,0 +1,337 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A constant stored in memory.
+
+from Arm64.Decode use movk, movz, richer, str, unscaled
+use Arm64.Richer as Richer
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Constants use load_words_to
+from Rattle.arm64_performs.specs.Forms.Memory use Way, access_word, way_to, width_log
+from Rattle.arm64_performs.specs.Forms.Stored use held, holder, imm_log, put_by, put_words
+from Rattle.arm64_performs.specs.Lemmas.Constants use is_movn
+from Rattle.arm64_performs.specs.Lemmas.Integers use both_words, plain_op
+from Rattle.arm64_performs.specs.Lemmas.Memory use
+    access_fits, all_words, byte_size, counts, is_store, last_length, size_for, stores_alike, writes_at
+from Rattle.arm64_performs.specs.Lemmas.Places use Between, is_no_stack, reaches, way_usable
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, aside, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions, shown_flag, shown_under
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_movk, is_movz
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, first_step, no_words, on, then, word_at
+from Rattle.assembler.specs.Encoding use part_word
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.machine.types use Width
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Flags use Is, flag
+from Rattle.x64.specs.Places use imm_val
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.types use Imm, Mem-Type as Mem, Op-Type as Op
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use allowed, can_write, store_bytes
+from RattleLemmas.Processor use at, set_mem
+from RattleLemmas.Proofs.Tests use le_of_leb, lt_of_ltb
+from RattleLists.Cases use by_test, same_some
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+lt_of_leb_false : (a b : ℕ) → leb a b ≡ false → b < a
+lt_of_leb_false a b is = grind_qf only is
+
+-- ## The constant in X17
+
+-- Some words of an instruction have run. They touched X16 and X17 at most.
+record Steady (core : Core) (start now : Cpu Registers) (pc : ℕ) : Type 0 where
+  is_at : now.registers.pc ≡ pc
+  stands_for : Stands core now.registers.x now.registers.q now.bytes
+  flags : (now.registers.n ≡ start.registers.n) × (now.registers.z ≡ start.registers.z)
+      × (now.registers.c ≡ start.registers.c) × (now.registers.v ≡ start.registers.v)
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core} {start : Cpu Registers} where
+  abbrev Going : Cpu Registers → Type 0
+  Going = Goes image (plain readable writable) Then
+
+  abbrev Next : (pc value : ℕ) → Type 0
+  Next pc value =
+      (later : Cpu Registers) → Steady core start later pc → later.registers.x 17 % 2 ^ 64 ≡ value
+      → Runs arm64_chip image (plain readable writable) Then later
+
+  abbrev Room : (pc : ℕ) → Type 0
+  Room pc = (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+
+  low : (value pc : ℕ) (now : Cpu Registers) → Steady core start now pc → Room pc
+      → HasWord image pc (part_word 0xD2800000 17 value 0) → Next (pc + 4) (value % 2 ^ 16) → Going now
+  low value pc now it room word rest =
+      goes (movz 17 (value % 2 ^ 16) 0) word (is_movz 17 value omega) refl refl it.is_at room.0
+        (rest _ (record { is_at = omega only (it.is_at, room); stands_for = aside 17 _ omega it.stands_for; flags = it.flags }) omega)
+
+  ones : (by pc : ℕ) (now : Cpu Registers) → Steady core start now pc → Room pc
+      → HasWord image pc (part_word 0x92800000 17 by 0) → Next (pc + 4) (2 ^ 64 - 1 - by % 2 ^ 16) → Going now
+  ones by pc now it room word rest =
+      goes (richer (Richer.move_wide true Richer.movn (by % 2 ^ 16) 0 17)) word (is_movn by 17 omega) refl refl it.is_at room.0
+        (rest _ (record { is_at = omega only (it.is_at, room); stands_for = aside 17 _ omega it.stands_for; flags = it.flags }) omega)
+
+  second : (value before pc : ℕ) (now : Cpu Registers)
+      → (before ≡ value % 2 ^ 16) × (value < 2 ^ 32)
+        ⊎ (before ≡ 2 ^ 64 - 1 - (2 ^ 64 - 1 - value) % 2 ^ 16) × (2 ^ 64 - 2 ^ 32 ≤ value) × (value < 2 ^ 64)
+      → Steady core start now pc → now.registers.x 17 % 2 ^ 64 ≡ before → Room pc
+      → HasWord image pc (part_word 0xF2800000 17 value 1) → Next (pc + 4) value → Going now
+  second value before pc now fits it has room word rest =
+      goes (movk 17 (value / 2 ^ 16 % 2 ^ 16) 1) word (is_movk 17 value 1 omega omega) refl refl it.is_at room.0
+        (rest _ (record { is_at = omega only (it.is_at, room); stands_for = aside 17 _ omega it.stands_for; flags = it.flags })
+          (elim fits [
+            | inl low ↦ grind_qf only (low, has)
+            | inr high ↦ grind_qf only (high, has)
+          ]))
+
+  mod _ (last : List ℕ) (value pc : ℕ) (now : Cpu Registers) (it : Steady core start now pc) where
+    abbrev Rest : List ℕ → Type 0
+    Rest first =
+        (later : Cpu Registers) → Steady core start later (pc + 4 * length first)
+        → later.registers.x 17 % 2 ^ 64 ≡ value
+        → HasWords image (pc + 4 * length first) last
+        → Going later
+
+    abbrev Load : List ℕ → Type 0
+    Load first =
+        (pc % 4 ≡ 0) × (pc + 4 * length first < 2 ^ 47) → HasWords image pc (first ++ last) → Rest first → Going now
+
+    one : (word : ℕ) → (HasWord image pc word → Room pc → Next (pc + 4) value → Going now) → Load [ word ]
+    one word does sizes (then first others) rest = does first (omega only sizes) λ later is has. on (rest later is has others)
+
+    two : (a b middle : ℕ)
+        → (HasWord image pc a → Room pc → Next (pc + 4) middle → Going now)
+        → ((later : Cpu Registers) → Steady core start later (pc + 4) → later.registers.x 17 % 2 ^ 64 ≡ middle
+            → HasWord image (pc + 4) b → Room (pc + 4) → Next (pc + 4 + 4) value → Going later)
+        → Load [ a, b ]
+    two a b middle does does_next sizes (then first (then second others)) rest =
+        does first (omega only sizes) λ one is_one has_one. on (
+          does_next one is_one has_one second (omega only sizes) λ later is has. on (
+            rest later (record { is_at = omega only is.is_at; stands_for = is.stands_for; flags = is.flags }) has
+              (subst (λ at. HasWords image at last) omega others)))
+
+    fills : (first : List ℕ) → load_words_to 17 value ≡ some first → Load first
+    fills first same = by_test (ltb value (2 ^ 16))
+      (λ is.
+        let small = lt_of_ltb value (2 ^ 16) is in
+        reach {own = [ part_word 0xD2800000 17 value 0 ]} (sym (rw is refl) ∙ same)
+          (one _ λ word room next. low value pc now it room word (rw (small_is small) next)))
+      λ no_16. by_test (ltb value (2 ^ 32))
+        (λ is.
+          reach {own = [ part_word 0xD2800000 17 value 0, part_word 0xF2800000 17 value 1 ]} (sym (rw (no_16, is) refl) ∙ same)
+            (two _ _ (value % 2 ^ 16) (λ word room next. low value pc now it room word next)
+              λ later is_later has word room next.
+                second value _ (pc + 4) later (inl (refl, lt_of_ltb value (2 ^ 32) is)) is_later has room word next))
+        λ no_32. by_test (leb (2 ^ 64) value)
+          (λ is. absurd (none-ne-some first (sym (rw (no_16, no_32, is) refl) ∙ same)))
+          λ is_word.
+            let below = lt_of_leb_false (2 ^ 64) value is_word in
+            by_test (leb (2 ^ 64 - 2 ^ 16) value)
+              (λ is.
+                reach {own = [ part_word 0x92800000 17 (2 ^ 64 - 1 - value) 0 ]} (sym (rw (no_16, no_32, is_word, is) refl) ∙ same)
+                  (one _ λ word room next. ones (2 ^ 64 - 1 - value) pc now it room word
+                    (rw (ones_are (le_of_leb (2 ^ 64 - 2 ^ 16) value is, below)) next)))
+              λ no_48. by_test (leb (2 ^ 64 - 2 ^ 32) value)
+                (λ is.
+                  reach {own = [ part_word 0x92800000 17 (2 ^ 64 - 1 - value) 0, part_word 0xF2800000 17 value 1 ]}
+                    (sym (rw (no_16, no_32, is_word, no_48, is) refl) ∙ same)
+                    (two _ _ _ (λ word room next. ones (2 ^ 64 - 1 - value) pc now it room word next)
+                      λ later is_later has word room next.
+                        second value _ (pc + 4) later (inr (refl, le_of_leb (2 ^ 64 - 2 ^ 32) value is, below)) is_later has room word next))
+                λ never. absurd (none-ne-some first (sym (rw (no_16, no_32, is_word, no_48, never) refl) ∙ same))
+      where
+        reach : {own : List ℕ} → some own ≡ some first → Load own → Load first
+        reach is load = subst Load (same_some is) load
+
+        small_is : value < 2 ^ 16 → value % 2 ^ 16 ≡ value
+        small_is small = omega only small
+
+        ones_are : (2 ^ 64 - 2 ^ 16 ≤ value) × (value < 2 ^ 64) → 2 ^ 64 - 1 - (2 ^ 64 - 1 - value) % 2 ^ 16 ≡ value
+        ones_are fits = omega only fits
+
+    -- And zero, which needs no words.
+    holds : (first : List ℕ) → held value ≡ some first
+        → (pc % 4 ≡ 0) × (pc + 4 * length first < 2 ^ 47)
+        → HasWords image pc (first ++ last)
+        → ((later : Cpu Registers) → Steady core start later (pc + 4 * length first)
+            → reg later.registers (holder value) ≡ value
+            → HasWords image (pc + 4 * length first) last
+            → Going later)
+        → Going now
+    holds first same sizes words rest = by_test (eqb value 0)
+      (λ is.
+        let is_none : [] ≡ first = same_some (sym (rw is refl) ∙ same) in
+        let nothing : value ≡ 0 = grind_qf only is in
+        let count : length first ≡ 0 = rw (← is_none) refl in
+        rest now (record { is_at = omega only (it.is_at, count); stands_for = it.stands_for; flags = it.flags })
+          (rw is (sym nothing))
+          (subst (λ at. HasWords image at last) (omega only count) (subst (λ first. HasWords image pc (first ++ last)) (sym is_none) words)))
+      λ is_no. fills first (sym (rw is_no refl) ∙ same) sizes words
+        λ later is has words. rest later is (rw is_no has) words
+
+-- ## What the words are
+
+record Put (log t : ℕ) (value : ℕ) (place : Mem) (code : List ℕ) : Type 0 where
+  first : List ℕ
+  way : Way
+  is_first : held value ≡ some first
+  is_way : way_to place ≡ some way
+  is_code : code ≡ first ++ (way.before ++ [ access_word 0x38000000 log t way.from way.offset ])
+
+put : (log t value : ℕ) (place : Mem) (code : List ℕ) → put_by log t (held value) (way_to place) ≡ some code
+    → Put log t value place code
+put log t value place code = by_found (held value) (way_to place) refl refl
+  where
+    by_found : (loaded : Option (List ℕ)) (found : Option Way) → held value ≡ loaded → way_to place ≡ found
+        → put_by log t loaded found ≡ some code → Put log t value place code
+    by_found (some first) (some way) is_first is_way same =
+        record { first = first; way = way; is_first = is_first; is_way = is_way; is_code = sym (same_some same) }
+    by_found (some _) none _ _ never = absurd (none-ne-some code never)
+    by_found none _ _ _ never = absurd (none-ne-some code never)
+
+abbrev width_for : Imm → Width
+width_for (Imm.I8 _) = Width.W8
+width_for (Imm.I16 _) = Width.W16
+width_for (Imm.I32 _) = Width.W32
+width_for (Imm.I64 _) = Width.W64
+
+log_is : (value : Imm) → imm_log value ≡ width_log (width_for value)
+log_is (Imm.I8 _) = refl
+log_is (Imm.I16 _) = refl
+log_is (Imm.I32 _) = refl
+log_is (Imm.I64 _) = refl
+
+mod _ where
+  unfolding exec perform meaning
+
+  puts : (place : Mem) (value : Imm) (next : ℕ) (core : Core) (after : State)
+      → exec (plain_op (Op.StoreImm place value)) next core ≡ some after
+      → let n = byte_size (width_for value) in
+        (allowed can_write core.perm n (address core.gpr place) ≡ true)
+        × (at next (set_mem core (store_bytes core.mem n (address core.gpr place) (imm_val value))) ≡ after)
+  puts place (Imm.I8 value) next core after = by_test (allowed can_write core.perm 1 (address core.gpr place))
+    (λ may. rw may λ ran. (refl, same_some ran)) λ may_not. rw may_not λ never. absurd (cc only never)
+  puts place (Imm.I16 value) next core after = by_test (allowed can_write core.perm 2 (address core.gpr place))
+    (λ may. rw may λ ran. (refl, same_some ran)) λ may_not. rw may_not λ never. absurd (cc only never)
+  puts place (Imm.I32 value) next core after = by_test (allowed can_write core.perm 4 (address core.gpr place))
+    (λ may. rw may λ ran. (refl, same_some ran)) λ may_not. rw may_not λ never. absurd (cc only never)
+  puts place (Imm.I64 value) next core after = by_test (allowed can_write core.perm 8 (address core.gpr place))
+    (λ may. rw may λ ran. (refl, same_some ran)) λ may_not. rw may_not λ never. absurd (cc only never)
+
+holder_is : (value : ℕ) → holder value < 32
+holder_is value = by_test (eqb value 0) (λ is. rw is omega) λ is. rw is omega
+
+fill_fits : (value : ℕ) (first : List ℕ) → held value ≡ some first → AreWords first
+fill_fits value first same = by_test (eqb value 0)
+  (λ is. subst AreWords (same_some (sym (rw is refl) ∙ same)) no_words)
+  λ is_no. by_words (sym (rw is_no refl) ∙ same)
+  where
+    single : {a : ℕ} → some [ a ] ≡ some first → a < 2 ^ 32 → AreWords first
+    single is small = subst AreWords (same_some is) (and_word small no_words)
+
+    double : {a b : ℕ} → some [ a, b ] ≡ some first → a < 2 ^ 32 → b < 2 ^ 32 → AreWords first
+    double is small small_too = subst AreWords (same_some is) (and_word small (and_word small_too no_words))
+
+    by_words : load_words_to 17 value ≡ some first → AreWords first
+    by_words same = by_test (ltb value (2 ^ 16))
+      (λ is. single {a = part_word 0xD2800000 17 value 0} (sym (rw is refl) ∙ same) omega)
+      λ a. by_test (ltb value (2 ^ 32))
+        (λ is. double {a = part_word 0xD2800000 17 value 0} {b = part_word 0xF2800000 17 value 1} (sym (rw (a, is) refl) ∙ same) omega omega)
+        λ b. by_test (leb (2 ^ 64) value)
+          (λ is. absurd (none-ne-some first (sym (rw (a, b, is) refl) ∙ same)))
+          λ c. by_test (leb (2 ^ 64 - 2 ^ 16) value)
+            (λ is. single {a = part_word 0x92800000 17 (2 ^ 64 - 1 - value) 0} (sym (rw (a, b, c, is) refl) ∙ same) omega)
+            λ d. by_test (leb (2 ^ 64 - 2 ^ 32) value)
+              (λ is. double {a = part_word 0x92800000 17 (2 ^ 64 - 1 - value) 0} {b = part_word 0xF2800000 17 value 1} (sym (rw (a, b, c, d, is) refl) ∙ same) omega omega)
+              λ is. absurd (none-ne-some first (sym (rw (a, b, c, d, is) refl) ∙ same))
+
+length_joined : (first last : List ℕ) → length (first ++ last) ≡ length first + length last
+length_joined [] _ = omega
+length_joined (_ ∷ rest) last = omega only (length_joined rest last)
+
+pub stored_constants_are_sound : (sets : Bool) (place : Mem) (value : Imm)
+    → Sound sets (plain_op (Op.StoreImm place value)) (put_words place value)
+stored_constants_are_sound sets place value = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let own = parts code same in
+      let usable = way_usable place own.way own.is_way in
+      let access = access_word 0x38000000 (width_log w) t own.way.from own.way.offset in
+      let count = ap length own.is_code ∙ length_joined own.first _ in
+      let count_last = last_length own.way.before access in
+      let between = here + 4 * length own.first in
+      let end : next ≡ between + 4 * length own.way.before + 4 = omega only (site.ends_at, count, count_last) in
+      let (may, is_after) = puts place value next (record core { perm = permissions image (plain readable writable) }) after ran in
+      let size = counts w in
+      let target = address core.gpr place in
+      holds {core = core} {start = cpu} (own.way.before ++ [ access ]) v here cpu
+        (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl) })
+        own.first own.is_first (omega only (site.is_aligned, site.is_low, end))
+        (subst (HasWords image here) own.is_code site.has_words)
+        λ later is has words.
+          reaches {core = core} {start = later} well _ place own.way between later own.is_way
+            (record { is_at = is.is_at; stands_for = is.stands_for; flags = (refl, refl, refl, refl, refl) })
+            (omega only (site.is_aligned, site.is_low, end)) words
+            λ now is_now is_place left. elim left [
+              | then word _ ↦
+                let is_value : reg now.registers t ≡ v = keeps later.registers now.registers is_now.flags.4 has in
+                first_step (word_at is_now.is_at word) (omega only (is_now.is_at, site.is_aligned, site.is_low, end))
+                  (is_store t own.way.from own.way.offset (omega only (holder_is v, usable.from, usable.offset)) w)
+                  (is_no_stack own.way.from usable.from)
+                  (rw (size.0, is_place) (writes_at image readable writable low (byte_size w) target size.1 may)) (arrives (
+                    subst (λ (last : State). Shows host last.core last.pc _) is_after
+                      (shows (omega only (is_now.is_at, end, site.is_low))
+                        (λ f is_read. by_flag cpu later now is.flags is_now.flags core f (shown.flags f (site.flags.passes f is_read)))
+                        (record {
+                          gpr = is_now.stands_for.gpr;
+                          vec = is_now.stands_for.vec;
+                          same_bytes = λ a. rw (size.0, is_place, is_value)
+                              (stores_alike (byte_size w) target v now.bytes core.mem is_now.stands_for.same_bytes a);
+                        }))))
+            ];
+  fits = λ code same.
+      let own = parts code same in
+      let usable = way_usable place own.way own.is_way in
+      rw own.is_code (both_words own.first _ (fill_fits v own.first own.is_first)
+        (all_words own.way.before _ usable.before
+          (access_fits 0x38000000 t own.way.from own.way.offset w (omega only (holder_is v, usable.from, usable.offset)))));
+}
+  where
+    w : Width
+    w = width_for value
+
+    v : ℕ
+    v = imm_val value
+
+    t : ℕ
+    t = holder v
+
+    parts : (code : List ℕ) → put_words place value ≡ some code → Put (width_log w) t v place code
+    parts code same =
+        put (width_log w) t v place code (subst (λ log. put_by log t (held v) (way_to place) ≡ some code) (log_is value) same)
+
+    keeps : (later now : Registers) → now.x 17 ≡ later.x 17 → reg later (holder v) ≡ v → reg now (holder v) ≡ v
+    keeps later now same = by_test (eqb v 0) (λ is. rw is λ has. has) λ is_no. rw (is_no, same) λ has. has
+
+    by_flag : (start later now : Cpu Registers)
+        → (later.registers.n ≡ start.registers.n) × (later.registers.z ≡ start.registers.z)
+          × (later.registers.c ≡ start.registers.c) × (later.registers.v ≡ start.registers.v)
+        → (now.registers.n ≡ later.registers.n) × (now.registers.z ≡ later.registers.z)
+          × (now.registers.c ≡ later.registers.c) × (now.registers.v ≡ later.registers.v)
+          × (now.registers.x 17 ≡ later.registers.x 17)
+        → (core : Core) (f : Flag)
+        → Is (shown_flag start.registers f) (flag core.flags f)
+        → Is (shown_flag now.registers f) (flag core.flags f)
+    by_flag _ _ _ one two _ Flag.cf = rw (two.2, one.2) λ is. is
+    by_flag _ _ _ one two _ Flag.pf = rw (two.3, one.3) λ is. is
+    by_flag _ _ _ one two _ Flag.af = λ is. is
+    by_flag _ _ _ one two _ Flag.zf = rw (two.1, one.1) λ is. is
+    by_flag _ _ _ one two _ Flag.sf = rw (two.0, one.0) λ is. is
+    by_flag _ _ _ one two _ Flag.of = rw (two.3, one.3) λ is. is

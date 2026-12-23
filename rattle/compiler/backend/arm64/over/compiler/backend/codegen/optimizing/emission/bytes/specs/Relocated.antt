@@ -1,0 +1,162 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A function's object code on ARM64: its assembled lines.
+--
+-- An instruction without words here has no spelling, so a function that has one is no function of `Relocated`. Its code
+-- must come from elsewhere: from the proved baseline, never from an encoder without a proof.
+--
+-- A line that names a symbol ends in a word that the linker fills in: how far the symbol is from the line's end. There
+-- is a relocation for each such word, and for nothing else.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Branches use
+    BranchFlows, Carries, IsWithin, branch_words, jump_word, long_reach, reach_of
+from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, Flows
+from Rattle.arm64_performs.specs.Shown use Host
+from Rattle.arm64_performs.specs.Symbols use IsNear, address_words, branch_to_words, entry_word, near_address
+from Rattle.arm64_performs.specs.Words use words
+from Rattle.assembler.specs.Encoding use code_bytes, relative_words
+from Rattle.assembler.specs.Instructions use Call, Jump
+from Rattle.image_theory.specs.Image use Assembled
+use Rattle.image_theory.specs.Image as Any
+from Rattle.machine.types use Reg
+from Rattle.o3_bytes.specs.Behaves use leaves
+from Rattle.o3_bytes.specs.Lines use
+    Line, address_of, branch_to, call_to, item, jump_to, pool, pool_byte, pool_header, referent_of, symbol
+from Rattle.o3_bytes.specs.Processor use Reads
+from Rattle.object.specs.Code use Code
+from Rattle.object.types use Near, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.x64.specs.Flags use tested
+from Rattle.x64_asm.types use Item
+from native.Bool use leb
+from native.List use get_elem?, get_or, length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+-- The bytes lie in the code from `at` on.
+abbrev pub Lie : List ℕ → (at : ℕ) → List ℕ → Type 0
+Lie code at bytes = (i : ℕ) → i < length bytes → get_or code (at + i) 0 ≡ get_or bytes i 0
+
+-- The words of a line that waits for a symbol, but for the last.
+abbrev pub words_before : Line → List ℕ
+words_before (call_to _) = relative_words Call
+words_before (jump_to _) = relative_words Jump
+words_before (branch_to condition _) = branch_to_words condition
+words_before (address_of register _) = address_words register.n
+words_before (item _) = []
+
+-- No flag is known in another function, so a call or a jump to one needs none: see `outside`.
+abbrev pub WaitFlows : Host → (at end : ℕ) → Line → Type 0
+WaitFlows _ _ _ (call_to (symbol _)) = Unit
+WaitFlows _ _ _ (jump_to (symbol _)) = Unit
+WaitFlows host at _ (branch_to condition (symbol _)) = AreRead host at (tested condition)
+WaitFlows host at end (address_of register (symbol _)) = (register.n < 16) × Carries host at end
+-- Only an address can be the pool's, and that needs no linker.
+WaitFlows _ _ _ _ = ⊥
+
+-- A place in the function itself.
+abbrev pub FindsNear : Host → List ℕ → (at end r to : ℕ) → Type 0
+FindsNear host code at end r to =
+    (r < 16) × IsNear at to × Carries host at end × Lie code at (code_bytes [ near_address r at to ]) × (end ≡ at + 4)
+
+-- `flags at` are those that code may read from `at` in the code on. Whoever writes the code claims them, and each line shows
+-- that the claim follows from the next line's. A line that can't supply a flag that is read has no `Flows`, so its
+-- function isn't `Relocated` either. `base` is where the code takes the constants to begin.
+abbrev pub Written : (ℕ → Flag → Bool) → (base : ℕ) → List ℕ → (ℕ → ℕ) → (at end : ℕ) → Line → Type 0
+Written flags _ code _ at end (item (Item.Inst it)) =
+    (sets : Bool) × (own : List ℕ) × (words sets it ≡ some own)
+    × (leaves it ≡ false → Flows (record { is_read = flags }) sets it at end)
+    × Lie code at (code_bytes own)
+    × (end ≡ at + 4 * length own)
+Written _ _ _ label at end (item (Item.Here it)) = (label it.id ≡ at) × (end ≡ at)
+Written flags _ code label at end (item (Item.Jmp to)) =
+    IsWithin long_reach at (label to.id)
+    × Carries (record { is_read = flags }) at (label to.id)
+    × Lie code at (code_bytes [ jump_word at (label to.id) ])
+    × (end ≡ at + 4)
+Written flags _ code label at end (item (Item.Jcc condition to)) =
+    (is_long : Bool) × IsWithin (reach_of is_long) at (label to.id)
+    × BranchFlows (record { is_read = flags }) condition at end (label to.id)
+    × Lie code at (code_bytes (branch_words is_long condition at (label to.id)))
+    × (end ≡ at + 4 * length (branch_words is_long condition at (label to.id)))
+Written flags _ code label at end (item (Item.AddrOf register to)) =
+    FindsNear (record { is_read = flags }) code at end register.n (label to.id)
+Written flags base code _ at end (address_of register pool) =
+    FindsNear (record { is_read = flags }) code at end register.n base
+Written _ _ code label at end (item (Item.Entry table to)) =
+    Lie code at (code_bytes [ entry_word (label table.id) (label to.id) ]) × (end ≡ at + 4)
+Written _ _ _ _ _ _ (item _) = ⊥
+Written flags _ code _ at end line =
+    WaitFlows (record { is_read = flags }) at end line
+    × Lie code at (code_bytes (words_before line))
+    × (end ≡ at + 4 * length (words_before line) + 4)
+
+abbrev pub spelling : (ℕ → Flag → Bool) → (base : ℕ) → Any.Spelling
+spelling flags base = record {
+  Item = Line;
+  callee = λ _. none;
+  Written = Written flags base;
+  wrote_via = Unit;
+  via = 0;
+  hop = 0;
+  call = 0;
+}
+
+abbrev pub Piece : (ℕ → Flag → Bool) → (base : ℕ) → Type 0
+Piece flags base = Any.Piece (spelling flags base)
+
+-- The line that ends here waits for this symbol. `end` counts from the function's start.
+abbrev pub Waits : {flags : ℕ → Flag → Bool} {base : ℕ} → List Line → Piece flags base → Symbol → (end : ℕ) → Type 0
+Waits lines piece target end =
+    (i : ℕ) × (line : Line) × (get_elem? lines i ≡ some line)
+    × (referent_of line ≡ some (symbol target))
+    × (end ≡ piece.offset (suc i))
+
+-- The last word of a line that ends here.
+abbrev pub reference : Symbol → (end : ℕ) → Relocation Symbol
+reference target end = record { offset = end - 4; target = target; field = Near; }
+
+pub record Relocated (lines : List Line) (constants : List ℕ) (code : Code) : Type 0 where
+  pub flags : ℕ → Flag → Bool
+  -- The constants follow the code.
+  pub pool_start : ℕ
+  pub piece : Piece flags (pool_start - pool_header)
+  pub has_items : piece.items ≡ lines
+  pub is_assembled : Assembled piece code.bytes
+  pub starts : piece.at ≡ 0
+  pub is_small : length code.bytes < 2 ^ 31
+  pub pool_follows : piece.end ≤ pool_start
+  pub pool_fits : pool_start + 8 * length constants ≤ length code.bytes
+  -- Its address is counted from before its header, which has to be in the code if something asks for it.
+  pub has_header : pool_header ≤ pool_start
+      ⊎ ((constants ≡ [])
+        × ((i : ℕ) (register : Reg) → ¬ (get_elem? lines i ≡ some (address_of register pool))))
+  pub has_pool : (i : ℕ)
+      → i < 8 * length constants
+      → get_or code.bytes (pool_start + i) 0 ≡ pool_byte constants i
+  -- The linker fills in exactly the distances to symbols.
+  pub lists_each : (target : Symbol) (end : ℕ)
+      → Waits lines piece target end
+      → (i : ℕ) × (get_elem? code.relocations i ≡ some (reference target end))
+  pub lists_only : (i : ℕ) (it : Relocation Symbol)
+      → get_elem? code.relocations i ≡ some it
+      → (end : ℕ) × Waits lines piece it.target end × (it ≡ reference it.target end)
+
+mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)
+    (entry : ℕ) where
+  abbrev pub line_address : (index : ℕ) → ℕ
+  line_address index = entry + it.piece.offset index - it.piece.at
+
+  abbrev pub label_address : (label : ℕ) → ℕ
+  label_address label = entry + it.piece.label label - it.piece.at
+
+  -- What the code takes for the pool's address.
+  abbrev pub pool_address : ℕ
+  pool_address = entry + it.pool_start - pool_header
+
+  abbrev pub reads_of : Reads
+  reads_of address f = leb entry address && it.flags (address - entry) f

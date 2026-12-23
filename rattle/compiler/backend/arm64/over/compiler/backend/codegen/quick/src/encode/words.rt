@@ -1,0 +1,463 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Instructions on words.
+
+ghost {
+  from Rattle.flat.specs.Internal.Writing.Forms use
+    IsMemory, IsOperand, IsSize, IsSmall, IsWidth, alu_of, bits_of, extension, imm_of, instruction,
+    mem_of, rm_of, shift_by_of, shift_of, signed, size_of, sync_of, wide_of, width_of
+};
+ghost { from Rattle.flat.specs.Written use Adds };
+ghost { from Rattle.flat_machine.specs.Internal.Selected use condition_of, register };
+ghost { from Rattle.flat_machine.specs.Internal.Spelling use IsOnParity };
+ghost { use Rattle.flat_machine.specs.Lines };
+ghost { from std.Bool use true };
+ghost { from Rattle.machine.types use Size };
+ghost { from Rattle.x64.types use Inst, Narrow, Op-Type as Op, Rm as Operands_Rm_, SyncOp, UnaryOp };
+ghost { from RattleTables.Table use IsIn };
+
+use super::forms::{self, extending, mem, reg, rm, size};
+use super::{Encoder, Rm};
+use flat_ir::low;
+use machine::Size;
+use x64::{Cond, Inst, Op, Rm as Operand, SyncOp, UnaryOp};
+
+/// `MOV`, from the zero register's sum with the second one, which starts at the bit `SECOND`.
+pub(super) const MOVE: u32 = 0xAA00_03E0;
+pub(super) const SECOND: u32 = 0x1_0000;
+
+/// X16, which no code of ours keeps a value in.
+pub(super) const SPARE: u32 = 16;
+
+/// The two conditions on PF, which A64 doesn't have.
+fn on_parity(condition: u8) -> bool
+    ensures { (result ≡ true) ↔ IsOnParity condition }
+{
+    condition == 10 || condition == 11
+}
+
+#[inline(always)]
+pub fn mov<level l>(out: &mut Encoder, width: u8, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × (to < 16) × IsOperand from
+        → Adds out.old out.new [ instruction (Op.Mov (size_of width) (register to) (rm_of from)) ]
+    }
+{
+    out.plain(Op::Mov {
+        s: size(width),
+        dst: reg(to),
+        src: rm(from),
+    });
+}
+
+#[inline(always)]
+pub fn constant<level l>(out: &mut Encoder, to: u8, word: u64)
+where
+    l >= 1,
+    logic l
+    ensures { to < 16 → Adds out.old out.new [ instruction (Op.Const (register to) word) ] }
+{
+    out.plain(Op::Const {
+        dst: reg(to),
+        value: word,
+    });
+}
+
+#[inline(always)]
+pub fn store<level l>(out: &mut Encoder, width: u8, to: Rm, from: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsWidth width × IsMemory to × (from < 16)
+        → Adds out.old out.new
+            [ instruction (Op.Store (width_of width) (mem_of to) (register from)) ]
+    }
+{
+    out.plain(Op::Store {
+        w: forms::width(width),
+        dst: mem(to),
+        src: reg(from),
+    });
+}
+
+#[inline(always)]
+pub fn store_constant<level l>(out: &mut Encoder, width: u8, to: Rm, word: u64)
+where
+    l >= 1,
+    logic l
+    ensures {
+        ((width ≡ 1) ⊎ IsSize width) × IsMemory to
+        → Adds out.old out.new [ instruction (Op.StoreImm (mem_of to) (imm_of width word)) ]
+    }
+{
+    out.plain(Op::StoreImm {
+        dst: mem(to),
+        imm: forms::constant(width, word),
+    });
+}
+
+pub fn extend<level l>(out: &mut Encoder, to: u8, from: Rm, width: u8, is_signed: bool)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsWidth width × (to < 16) × IsOperand from
+        → Adds out.old out.new [ instruction (extension to from width is_signed) ]
+    }
+{
+    out.plain(extending(to, from, width, is_signed));
+}
+
+#[inline(always)]
+pub fn lea<level l>(out: &mut Encoder, width: u8, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × (to < 16) × IsMemory from
+        → Adds out.old out.new [ instruction (Op.Lea (size_of width) (register to) (mem_of from)) ]
+    }
+{
+    out.plain(Op::Lea {
+        s: size(width),
+        dst: reg(to),
+        src: mem(from),
+    });
+}
+
+#[inline(always)]
+pub fn alu<level l>(out: &mut Encoder, operator: u8, width: u8, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        (operator < 8) × IsSize width × (to < 16) × IsOperand from
+        → Adds out.old out.new
+            [ instruction (Op.Alu (alu_of operator) (width_of width) (register to) (rm_of from)) ]
+    }
+{
+    out.plain(Op::Alu {
+        op: forms::alu(operator),
+        w: forms::width(width),
+        dst: reg(to),
+        src: rm(from),
+    });
+}
+
+pub fn immediate<level l>(out: &mut Encoder, operator: u8, width: u8, to: Rm, word: u64)
+where
+    l >= 1,
+    logic l
+    ensures {
+        (operator < 8) × ((width ≡ 1) ⊎ IsSize width × IsSmall word) × IsOperand to
+        → Adds out.old out.new
+            [ instruction (Op.AluImm (alu_of operator) (rm_of to) (imm_of width word)) ]
+    }
+{
+    out.plain(Op::AluImm {
+        op: forms::alu(operator),
+        dst: rm(to),
+        imm: forms::constant(width, word),
+    });
+}
+
+#[inline(always)]
+pub fn test<level l>(out: &mut Encoder, width: u8, own: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        ((width ≡ 1) ⊎ IsSize width) × (own < 16)
+        → Adds out.old out.new
+            [ instruction
+                (Op.Test (width_of width) (Operands_Rm_.Reg (register own)) (register own)) ]
+    }
+{
+    out.plain(Op::Test {
+        w: forms::width(width),
+        a: Operand::Reg { reg: reg(own) },
+        b: reg(own),
+    });
+}
+
+#[inline(always)]
+pub fn shift<level l>(out: &mut Encoder, operator: u8, width: u8, own: u8, count: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsIn operator [ 0, 4, 5, 7 ] × IsSize width × (own < 16) × (count < 8 * width)
+        → Adds out.old out.new
+            [ instruction (
+                Op.Shift
+                  (shift_of operator)
+                  (size_of width)
+                  (Operands_Rm_.Reg (register own))
+                  count) ]
+    }
+{
+    out.plain(Op::Shift {
+        op: forms::shift(operator),
+        s: size(width),
+        dst: Operand::Reg { reg: reg(own) },
+        count,
+    });
+}
+
+/// `from` has no index.
+#[inline(always)]
+pub fn shift_by<level l>(out: &mut Encoder, operator: u8, width: u8, to: u8, from: Rm, count: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsIn operator [ 4, 5, 7 ]
+          × IsSize width
+          × (to < 16)
+          × (count < 16)
+          × IsOperand from
+          × (from.index ≡ 4)
+        → Adds out.old out.new
+            [ instruction (
+                Op.Three
+                  (shift_by_of operator)
+                  (size_of width)
+                  (register to)
+                  (rm_of from)
+                  (register count)) ]
+    }
+{
+    out.plain(Op::Three {
+        op: forms::shift_by(operator),
+        s: size(width),
+        dst: reg(to),
+        src: rm(from),
+        by: reg(count),
+    });
+}
+
+#[inline(always)]
+pub fn multiply<level l>(out: &mut Encoder, width: u8, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × (to < 16) × IsOperand from
+        → Adds out.old out.new [ instruction (Op.Imul (size_of width) (register to) (rm_of from)) ]
+    }
+{
+    out.plain(Op::Imul {
+        s: size(width),
+        dst: reg(to),
+        src: rm(from),
+    });
+}
+
+#[inline(always)]
+pub fn multiply_by<level l>(out: &mut Encoder, width: u8, to: u8, from: Rm, word: u64)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × (to < 16) × IsOperand from × IsSmall word
+        → Adds out.old out.new
+            [ instruction (Op.ImulImm (size_of width) (register to) (rm_of from) (signed word)) ]
+    }
+{
+    out.plain(Op::ImulImm {
+        s: size(width),
+        dst: reg(to),
+        src: rm(from),
+        imm: forms::whole(low(word)),
+    });
+}
+
+#[inline(always)]
+pub fn count<level l>(out: &mut Encoder, which: u8, width: u8, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsIn which [ 0xB8, 0xBC, 0xBD ] × IsSize width × (to < 16) × IsOperand from
+        → Adds out.old out.new
+            [ instruction (Op.Bits (bits_of which) (size_of width) (register to) (rm_of from)) ]
+    }
+{
+    out.plain(Op::Bits {
+        op: forms::bits(which),
+        s: size(width),
+        dst: reg(to),
+        src: rm(from),
+    });
+}
+
+#[inline(always)]
+pub fn swap_bytes<level l>(out: &mut Encoder, width: u8, own: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsSize width × (own < 16)
+        → Adds out.old out.new
+            [ instruction
+                (Op.Unary UnaryOp.Swap (width_of width) (Operands_Rm_.Reg (register own))) ]
+    }
+{
+    out.plain(Op::Unary {
+        op: UnaryOp::Swap,
+        w: forms::width(width),
+        dst: Operand::Reg { reg: reg(own) },
+    });
+}
+
+/// A multiplication or a division on `rdx` and `rax`.
+#[inline(always)]
+pub fn wide<level l>(out: &mut Encoder, operator: u8, width: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsIn operator [ 4, 5, 6, 7 ] × IsSize width × IsOperand from
+        → Adds out.old out.new
+            [ instruction (Op.Wide (wide_of operator) (size_of width) (rm_of from)) ]
+    }
+{
+    out.plain(Op::Wide {
+        op: forms::wide(operator),
+        s: size(width),
+        src: rm(from),
+    });
+}
+
+#[inline(always)]
+pub fn spread_sign<level l>(out: &mut Encoder)
+where
+    l >= 1,
+    logic l
+    ensures { Adds out.old out.new [ instruction (Op.Cdq Size.S64) ] }
+{
+    out.plain(Op::Cdq { s: Size::S64 });
+}
+
+pub fn move_if<level l>(out: &mut Encoder, condition: u8, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        (condition < 16) × (to < 16) × IsOperand from
+        → Adds out.old out.new
+            [ instruction
+                (Op.Cmov (condition_of condition) (size_of 8) (register to) (rm_of from)) ]
+    }
+{
+    let is_refused = on_parity(condition);
+    if is_refused {
+        out.refuse();
+    } else {
+        out.plain(Op::Cmov {
+            cond: forms::condition(condition),
+            s: Size::S64,
+            dst: reg(to),
+            src: rm(from),
+        });
+    }
+}
+
+pub fn move_unless_below<level l>(out: &mut Encoder, to: u8, from: Rm)
+where
+    l >= 1,
+    logic l
+    ensures {
+        (to < 16) × IsOperand from
+        → Adds out.old out.new
+            [ instruction (Op.Cmov (condition_of 3) (size_of 8) (register to) (rm_of from)) ]
+    }
+{
+    out.plain(Op::Cmov {
+        cond: Cond::Ae,
+        s: Size::S64,
+        dst: reg(to),
+        src: rm(from),
+    });
+}
+
+#[inline(always)]
+pub fn set_byte<level l>(out: &mut Encoder, condition: u8, to: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        (condition < 16) × (to < 16)
+        → Adds out.old out.new
+            [ instruction (Op.Set (condition_of condition) (Operands_Rm_.Reg (register to))) ]
+    }
+{
+    let is_refused = on_parity(condition);
+    if is_refused {
+        out.refuse();
+    } else {
+        out.plain(Op::Set {
+            cond: forms::condition(condition),
+            dst: Operand::Reg { reg: reg(to) },
+        });
+    }
+}
+
+/// A store that other threads see after all that comes before it. `STLR` does.
+#[inline(always)]
+pub fn release<level l>(out: &mut Encoder, width: u8, to: Rm, from: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsWidth width × IsMemory to × (from < 16)
+        → Adds out.old out.new
+            [ Lines.plain
+                (Inst.Sync SyncOp.Store (width_of width) (mem_of to) (register from)) ]
+    }
+{
+    out.general(&Inst::Sync {
+        op: SyncOp::Store,
+        w: forms::width(width),
+        mem: mem(to),
+        reg: reg(from),
+    });
+}
+
+/// Any atomic operation but a store.
+#[inline(always)]
+pub fn sync<level l>(out: &mut Encoder, which: u8, width: u8, word: Rm, own: u8)
+where
+    l >= 1,
+    logic l
+    ensures {
+        IsIn which [ 0, 2, 3, 4 ] × IsWidth width × IsMemory word × (own < 16)
+        → Adds out.old out.new
+            [ Lines.plain
+                (Inst.Sync (sync_of which) (width_of width) (mem_of word) (register own)) ]
+    }
+{
+    out.general(&Inst::Sync {
+        op: forms::atomic(which),
+        w: forms::width(width),
+        mem: mem(word),
+        reg: reg(own),
+    });
+}
+
+#[inline(always)]
+pub fn exchange<level l>(out: &mut Encoder, first: u8, second: u8)
+where
+    l >= 1,
+    logic l
+    ensures { (first < 16) × (second < 16) → Adds out.old out.new [ Lines.exchanges first second ] }
+{
+    out.word(MOVE + SPARE + (first % 16) as u32 * SECOND);
+    out.word(MOVE + (first % 16) as u32 + (second % 16) as u32 * SECOND);
+    out.word(MOVE + (second % 16) as u32 + SPARE * SECOND);
+}

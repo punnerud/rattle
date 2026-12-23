@@ -5,26 +5,27 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.flat_emission.specs.Internal use Call, function, line_of, scene
+from Rattle.flat_emission.specs.Lemmas.Executing use executed
 from Rattle.flat_emission.specs.Lemmas.Processor use
-    HasEffect, Leads, Processor, ShownAt, granted, leads_by, leads_by_bump, leads_sooner, run_from
+    HasEffect, Leads, Processor, ShownAt, granted, machine, leads_by, leads_by_bump, leads_sooner, run_from
 from Rattle.flat_ir.specs.Operators use x86_floats
 from Rattle.flat_machine.specs.Internal.Selected use joined, moving_rsp, prologue
 from Rattle.flat_machine.specs.Lines use
-    Line, branch, branch_to, call_to, effect, entry, here, jump, jump_to, measured,
+    Line, SpreadsFromCode, branch, branch_to, call_to, effect, entry, here, jump, jump_to, measured,
     plain as instruction, spread, spread_if_at, spreads, trap
+from Rattle.flat_machine.specs.Target use by_spread, fetches
 from Rattle.machine.specs.Sizes use width
 from Rattle.machine.types use Width
 from Rattle.o3_bytes.specs.Lemmas.Lists use get_elem?-append_back
 from Rattle.o3_emission.specs.Lemmas.Single.Bumping use Bumped
 from Rattle.o3_interface.specs.Emitted use Runs
 from Rattle.object.types use symbol-Symbol as Symbol
-from Rattle.x64.specs.Exec use imm_val
+from Rattle.x64.specs.Exec use imm_val, is_sync
 from Rattle.x64.specs.State use Core, State, rsp
 from Rattle.x64.specs.Values use alu_val
 from Rattle.x64.types use AluOp, Imm
 from Rattle.x64_layout_theory.specs.Lemmas.Items use Writes
-from Rattle.x86_processor.specs.Instruction use Registers, is_code
-from Rattle.x86_processor.specs.Lemmas.Attempt use permission_allows
+from Rattle.o3_bytes.specs.Processor use Registers
 from RattleFunction.Processor use Cpu
 from RattleIntegers.Integer use pos
 from RattleLemmas.Memory use allowed, can_read, load_bytes
@@ -35,7 +36,7 @@ from RattleLemmas.Widths use bytes, w64
 from native.Bool use eqb
 from native.List use get_elem?, length, length-append
 from native.Nat use div-div-eq-div-mul, pow-succ'
-from std.Bool use Bool, false, true
+from std.Bool use Bool, false, not, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use some
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -44,6 +45,7 @@ abbrev pub processor : Call → Processor
 processor it = record {
   linked = it.linked;
   x86 = it.x86;
+  reads = it.behaves.reads;
   names = (scene it).names;
   floats = x86_floats;
   entry = it.entry;
@@ -137,6 +139,8 @@ mod _ (it : Call) where
 
 -- These always run, with one effect.
 abbrev pub always_runs : Line → Bool
+always_runs (instruction it) = not (is_sync it)
+always_runs (measured it _) = not (is_sync it)
 always_runs (here _) = false
 always_runs (jump _) = false
 always_runs (branch _ _) = false
@@ -155,8 +159,10 @@ has_effect : (it : Call) (i : ℕ) (line : Line)
         (processor it)
         (it.behaves.address i)
         (effect it.behaves.label it.linked.address line (it.behaves.address (suc i)))
-has_effect it i (instruction own) _ found = (it.behaves.each i (instruction own) found tt).0
-has_effect it i (measured own size) _ found = (it.behaves.each i (measured own size) found tt).0
+has_effect it i (instruction own) runs found =
+    executed _ _ _ _ own (grind_qf only runs) (it.behaves.each i (instruction own) found tt).0
+has_effect it i (measured own size) runs found =
+    executed _ _ _ _ own (grind_qf only runs) (it.behaves.each i (measured own size) found tt).0
 has_effect _ _ (here _) never _ = cc
 has_effect _ _ (entry _) never _ = cc
 has_effect _ _ (jump _) never _ = cc
@@ -223,25 +229,31 @@ pub runs_spread :
         → Runs (scene it) readable writable Goal more later)
     → Runs (scene it) readable writable Goal count cpu
 runs_spread it {readable} {writable} i lane register bits core cpu found fits shown rest =
-    let (kept, small, in_code, from) = it.behaves.each i (spreads lane register bits) found tt in
-    let given = granted (processor it) readable writable core in
-    let size = bytes (width lane) in
+    let start = it.behaves.address i in
     let next = it.behaves.address (suc i) in
-    Runs.assumes λ sane _.
-      let may : allowed can_read given.perm size kept ≡ true = true_of_Passes _ (
-        allowed_of_each can_read _ size kept λ k inside.
-          let (has, is_inside) = in_code k inside in
-          let code : is_code it.x86.setting.image (kept + k) ≡ true = rw (has, is_inside) in
-          rw ((permission_allows (writable (kept + k)) (is_code it.x86.setting.image (kept + k))
-                (readable (kept + k))).0,
-              code)
-            (grind_qf only)) in
-      let has : load_bytes core.mem size kept ≡ bits =
-        loads_digits core.mem size kept bits small λ k inside.
-          sym (shown.bytes (kept + k)) ∙ sane.has_image (kept + k) _ (in_code k inside).0 in
-      let same : eqb bits bits ≡ true = grind_qf only in
-      run_from (processor it) (spread_if_at lane register bits kept next) core cpu
-        (at next (spread lane register bits given)) from fits shown (rw (may, has, same)) rest
+    let given = granted (processor it) readable writable core in
+    let after = at next (spread lane register bits given) in
+    let by_effect =
+      effect it.behaves.label it.linked.address (spreads lane register bits) next in
+    by_spread
+      (SpreadsFromCode lane register bits (machine (processor it)) it.x86.setting.image start next)
+      (HasEffect (processor it) start by_effect)
+      (it.behaves.each i (spreads lane register bits) found tt)
+      (λ from_code (kept, small, in_code, from).
+        let size = bytes (width lane) in
+        Runs.assumes λ sane _.
+          let may : allowed can_read given.perm size kept ≡ true = true_of_Passes _ (
+            allowed_of_each can_read _ size kept λ k inside.
+              let (has, is_inside) = in_code k inside in
+              fetches it.x86.setting.image (writable (kept + k)) (readable (kept + k)) from_code has
+                is_inside) in
+          let has : load_bytes core.mem size kept ≡ bits =
+            loads_digits core.mem size kept bits small λ k inside.
+              sym (shown.bytes (kept + k)) ∙ sane.has_image (kept + k) _ (in_code k inside).0 in
+          let same : eqb bits bits ≡ true = grind_qf only in
+          run_from (processor it) (spread_if_at lane register bits kept next) core cpu after from
+            fits shown (rw (may, has, same)) rest)
+      λ from. run_from (processor it) by_effect core cpu after from fits shown refl rest
 
 mod _ (it : Call) {readable writable : ℕ → Bool} {Goal : ℕ → Cpu Registers → Type 0} {count i : ℕ}
     {core : Core} where

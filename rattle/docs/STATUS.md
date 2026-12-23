@@ -108,7 +108,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [ ] **Baseline generator.** [One theorem](../tools/arm64-port/M7-follows/README.md) shows that ARM64 words for the
       integer, float, vector, memory and call forms keep the original's processor contract. Their encoder is roscopeco's.
       The compiler's own encoder isn't covered, and writes other words for some forms.
-    - [ ] **Quick.** Its own encoder isn't proved for ARM64 yet.
+    - [ ] **Quick.** Its own encoder isn't proved for ARM64 yet. In a count over 28,652 functions, 22,607 (79 %) used only
+      forms that have ARM64 words. This counts the x86 forms that Quick writes for them. It doesn't count functions whose
+      ARM64 code has been run: none has. What the others lack is mostly atomic accesses and shifts.
     - [ ] **O3.** Its own forms aren't proved for ARM64 yet.
 
     [Encoder inventory](../tools/arm64-port/M7-inventory/) and [instruction proofs](../tools/arm64-port/M7-steps/README.md)

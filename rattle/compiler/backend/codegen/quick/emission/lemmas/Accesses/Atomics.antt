@@ -4,6 +4,7 @@
 -- The instruction at the boundary makes the access, and the last lines take its result.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.assembler.specs.Loaded use IsUserAddress
 from Rattle.flat_emission.specs.Internal use
     Call, Holds, IsOpen, Midway, Never, frame, function, line_of, scene
 from Rattle.flat_emission.specs.Lemmas.Accesses.Indivisible use
@@ -11,7 +12,8 @@ from Rattle.flat_emission.specs.Lemmas.Accesses.Indivisible use
 from Rattle.flat_emission.specs.Lemmas.Lines use
     AreAt, back_is_at, head_is_at, next_line_is, own_are_at, processor, tail_is_at
 from Rattle.flat_emission.specs.Lemmas.Onward use moves_on
-from Rattle.flat_emission.specs.Lemmas.Processor use ShownAt, granted, shown_with_bytes
+from Rattle.flat_emission.specs.Lemmas.Processor use
+    ShownAt, granted, machine, runs_quietly, shown_with_bytes
 from Rattle.flat_emission.specs.Lemmas.Seeing use
     blind, blindly_matches, blindly_open, open_again, own_is_spill, seen, sees_spills
 from Rattle.flat_emission.specs.Lemmas.Straight use leads_straight
@@ -22,17 +24,19 @@ from Rattle.flat_ir.types use Op
 from Rattle.flat_machine.specs.Internal.Selected use Syncs
 from Rattle.flat_machine.specs.Internal.Shows use settled
 from Rattle.flat_machine.specs.Lines use plain
-from Rattle.o3_bytes.specs.Behaves use under
+use Rattle.o3_bytes.specs.Behaves as AtLine
+from Rattle.o3_bytes.specs.Behaves use IsDone, IsReady, Quietly, under
 from Rattle.o3_interface.specs.Boundary use HasAccessed, IsAtAtomic
 from Rattle.o3_interface.specs.Emitted use HoldsNext, Runs, RunsInFrame
 from Rattle.o3_interface.specs.Frame use is_spill
 from Rattle.o3_interface.specs.Names use
     Atomic, Callee, access_of, atomic, atomic_load, release_store
-from Rattle.wide_run.specs.Run use Bytes, Junk, Mem, call, stuck
+from Rattle.wide_run.specs.Run use AreBytes, Bytes, Junk, Mem, call, stuck
 from Rattle.x64.specs.Exec use exec
 from Rattle.x64.specs.State use Core
 from Rattle.x64_theory.specs.Lemmas.Keeps use exec-Kept
-from Rattle.x86_processor.specs.Instruction use MayRun, Registers, Step
+from Rattle.o3_bytes.specs.Processor use
+    AreLow, MayRun, Registers, Step, chip_may_run, has_stepped, host_with
 use RattleFunction.Processor
 from RattleFunction.Processor use Access, Cpu, Rights
 from RattleLanguage.Bytes use range
@@ -52,6 +56,14 @@ has_range : (size : ℕ) (words : List ℕ) (operation : Atomic)
 has_range _ _ atomic_load = refl
 has_range _ _ release_store = refl
 has_range _ _ _ = refl
+
+access_is_low : (operation : Atomic) (size : ℕ) (words : List ℕ)
+    → get_or words 0 0 % size ≡ 0
+    → IsUserAddress (get_or words 0 0 + size)
+    → AreLow (Processor.atomic (access_of size words operation))
+access_is_low atomic_load _ _ aligned is_low = (aligned, is_low)
+access_is_low release_store _ _ aligned is_low = (aligned, is_low)
+access_is_low _ _ _ aligned is_low = (aligned, is_low)
 
 mod _ (it : Call) (now : State) where
   abbrev op : Op
@@ -75,7 +87,7 @@ mod _ (it : Call) (now : State) where
       (inside : now.position < length it.setup.program.ops)
       (reached : (it.selected.is_reached (suc now.position) ≡ true)
         × (it.selected.waiting (suc now.position) ≡ settled))
-      (junk : Junk) (words : List ℕ) (core : Core) (cpu : Cpu Registers) where
+      (junk : Junk) (words : List ℕ) (core : Core) where
     abbrev state : State
     state = about_to_send it.setup.program it.setup.placement now junk words
 
@@ -95,7 +107,7 @@ mod _ (it : Call) (now : State) where
     rights = Processor.atomic access
 
     abbrev allowed : Core
-    allowed = under it.x86.machine it.x86.setting.image rights core
+    allowed = under (host_with it.x86 it.behaves.reads) it.x86.setting.image rights core
 
     listed : AreAt it line (plain syncs.instruction ∷ syncs.last)
     listed = back_is_at it _ syncs.first _ (
@@ -106,39 +118,52 @@ mod _ (it : Call) (now : State) where
     ends = omega only (next_line_is it now.position, ap length syncs.has_lines,
         length-append syncs.first (plain syncs.instruction ∷ syncs.last))
 
-    mod _ (fits : IsWellFormed core) (opened : IsOpen it core)
+    syncs_line : AtLine.Syncs (machine (processor it)) it.x86.setting.image (it.behaves.address line)
+        syncs.instruction (it.behaves.address (suc line))
+    syncs_line = (it.behaves.each line _ (head_is_at it line _ syncs.last listed) tt).1
+
+    mod _ (cpu : Cpu Registers) (fits : IsWellFormed core) (opened : IsOpen it core)
         (ready : (perm : ℕ → Permission) → syncs.Ready state (record core { perm = perm }))
-        (shown : ShownAt (processor it) (it.behaves.address line) core cpu) where
+        (same_bytes : (address : ℕ) → cpu.bytes address ≡ core.mem address)
+        (is_ready : IsReady (machine (processor it)) it.x86.setting.image core syncs.instruction
+          (it.behaves.address (suc line)) cpu.registers) where
       record Steps (found : Bytes) : Type 0 where
         after : Core
         ran : exec syncs.instruction 0 (set_mem allowed found) ≡ some (at 0 after)
-        may_run : MayRun it.x86.machine it.x86.setting.image rights (record cpu { bytes = found })
-        is_shown : (later : Cpu Registers)
-            → Step it.x86.machine it.x86.setting.image rights (record cpu { bytes = found }) later
-            → ShownAt (processor it) (it.behaves.address (suc line)) after later
+        may_run : MayRun (machine (processor it)) it.x86.setting.image rights (record cpu { bytes = found })
+        goes_on : (later : Cpu Registers)
+            → Step (machine (processor it)) it.x86.setting.image rights (record cpu { bytes = found }) later
+            → ((address : ℕ) → later.bytes address ≡ after.mem address)
+              × Quietly (machine (processor it)) it.x86.setting.image
+                  (IsDone (machine (processor it)) it.x86.setting.image
+                    (at (it.behaves.address (suc line)) after))
+                  later.registers
 
-      steps : (found : Bytes) → get_or words 0 0 % op.width ≡ 0 → Steps found
-      steps found aligned =
+      steps : (found : Bytes) → AreBytes found → get_or words 0 0 % op.width ≡ 0 → Steps found
+      steps found are_bytes aligned =
           let makes =
             makes_with_bytes core found syncs.instruction access
               (syncs.accesses state core words (ready core.perm) refl aligned) in
           let (after, ran) =
             makes_run it.x86.setting.image (set_mem core found) syncs.instruction access makes
               (rw (has_range op.width words (atomic_of op.x)) aligned) in
-          let behaves = it.behaves.each line _ (head_is_at it line _ syncs.last listed) tt in
-          let (may_run, is_shown) =
-            behaves.1 access (set_mem core found) (record cpu { bytes = found }) _ makes
-              (shown_with_bytes (processor it) shown (record cpu { bytes = found }) refl) (ran _) in
-          record { after = after; ran = ran 0; may_run = may_run; is_shown = is_shown }
+          let (may_run, goes_on) = is_ready access found _ are_bytes makes (ran _) in
+          record { after = after; ran = ran 0; may_run = may_run; goes_on = goes_on }
 
       is_at_atomic : IsAtAtomic (frame it) callee words (atomic_of op.x) op.width cpu
       is_at_atomic found _ are_bytes can_access =
-          let stepping = steps found can_access.is_aligned in
+          let stepping = steps found are_bytes can_access.is_aligned in
           let done =
             syncs.finishes it.linked.address state allowed words found found core.perm
               (at 0 stepping.after) (are_bytes, are_bytes) (ready _) refl stepping.ran in
-          (stepping.may_run,
-            λ later step address. (stepping.is_shown later step).bytes address ∙ done.0 address)
+          let low = access_is_low (atomic_of op.x) op.width words can_access.is_aligned can_access.is_low in
+          let now = record cpu { bytes = found } in
+          let host = machine (processor it) in
+          (chip_may_run host it.x86.setting.image rights now low stepping.may_run,
+            λ later step address.
+              (stepping.goes_on later (has_stepped host it.x86.setting.image rights now low later step)).0
+                address
+              ∙ done.0 address)
 
       resumes : (rank count : ℕ) (results : List ℕ) (later : Cpu Registers)
           → 2 * (length it.setup.program.ops - now.position) + 40 ≤ rank + 1
@@ -158,8 +183,19 @@ mod _ (it : Call) (now : State) where
               later
       resumes rank count results later ranked accessed readable writable grants =
           Runs.assumes λ sane _.
-            let stepping = steps accessed.seen accessed.can_access.is_aligned in
-            let stepped = stepping.is_shown accessed.stepped accessed.step in
+            let stepping = steps accessed.seen accessed.are_bytes accessed.can_access.is_aligned in
+            let low =
+              access_is_low (atomic_of op.x) op.width words accessed.can_access.is_aligned
+                accessed.can_access.is_low in
+            let (stepped, settling) =
+              stepping.goes_on accessed.stepped
+                (has_stepped (machine (processor it)) it.x86.setting.image rights
+                  (record cpu { bytes = accessed.seen }) low accessed.stepped accessed.step) in
+            let settles : Quietly (machine (processor it)) it.x86.setting.image
+                (IsDone (machine (processor it)) it.x86.setting.image
+                  (at (it.behaves.address (suc line)) stepping.after))
+                later.registers =
+              rw accessed.same_registers settling in
             let before : Core = set_mem core later.bytes in
             let perm = (granted (processor it) readable writable core).perm in
             let (written, rest) =
@@ -172,12 +208,12 @@ mod _ (it : Call) (now : State) where
               λ address spill.
                 let apart = accessed.can_access.has_no_spill address in
                 accessed.kept_after address omega spill
-                ∙ stepped.bytes address
+                ∙ stepped address
                 ∙ written address
                 ∙ store_bytes_outside accessed.seen op.width _ _ address
                     (grind_qf only (apart, spill))
                 ∙ accessed.kept_before address omega spill
-                ∙ shown.bytes address in
+                ∙ same_bytes address in
             let still = open_again it before opened (λ _ _. refl) λ address _. kept address in
             let (new, ran, keeps, shows) =
               rest (blind it later.bytes)
@@ -186,21 +222,23 @@ mod _ (it : Call) (now : State) where
             let after_fits =
               (exec-Kept syncs.instruction 0 (set_mem allowed accessed.seen) _
                 (fits.0, fits.1, accessed.are_bytes) stepping.ran).1 in
-            (leads_straight it {count = 0} {core = set_mem stepping.after later.bytes} syncs.last
-                new syncs.last_is_straight (tail_is_at it line _ syncs.last listed)
-                (after_fits.0, after_fits.1, sane.has_bytes) ran
-                record {
-                  out = λ more last _ there. Runs.arrives (
-                      moves_on it now.position inside (Never it) rank (count + more)
-                        (λ _. answered results) (λ _. 0) later.bytes new last ranked (refl, refl)
-                        reached (blindly_open it still later.bytes perm new keeps,
-                          blindly_matches it still later.bytes perm new keeps λ _ _. refl)
-                        (rw accessed.has_results shows) (rw (← ends) there));
-                }).out
-              0 later omega (shown_with_bytes (processor it) stepped later accessed.same_registers)
+            runs_quietly (processor it) later.bytes settles λ most last done.
+              (leads_straight it {count = 0} {core = set_mem stepping.after later.bytes} syncs.last
+                  new syncs.last_is_straight (tail_is_at it line _ syncs.last listed)
+                  (after_fits.0, after_fits.1, sane.has_bytes) ran
+                  record {
+                    out = λ more last _ there. Runs.arrives (
+                        moves_on it now.position inside (Never it) rank (count + more)
+                          (λ _. answered results) (λ _. 0) later.bytes new last ranked (refl, refl)
+                          reached (blindly_open it still later.bytes perm new keeps,
+                            blindly_matches it still later.bytes perm new keeps λ _ _. refl)
+                          (rw accessed.has_results shows) (rw (← ends) there));
+                  }).out
+                most (record { registers = last; bytes = later.bytes }) omega (done later.bytes)
 
-    pub is_midway :
-        op.x ≤ 4
+    -- The access is some quiet steps ahead.
+    pub is_midway : (cpu : Cpu Registers)
+        → op.x ≤ 4
         → ((memory : Mem)
             → (act it.setup.program it.setup.placement state memory ≡ stuck)
               ⊎ (act it.setup.program it.setup.placement state memory
@@ -210,12 +248,21 @@ mod _ (it : Call) (now : State) where
         → ((perm : ℕ → Permission) → syncs.Ready state (record core { perm = perm }))
         → ShownAt (processor it) (it.behaves.address line) core cpu
         → Midway it state cpu
-    is_midway small acts fits opened ready shown rank held bytes _ has_bytes ranked =
+    is_midway cpu small acts fits opened ready shown rank held bytes _ has_bytes ranked =
         elim (acts (seen it held bytes)) [
           | inl halts ↦ rw halts tt
           | inr calls ↦
               rw (calls, is_callee small)
-                λ _ _ _ _. Runs.arrives (
-                  inr ((has_bytes, is_at_atomic fits opened ready shown), λ never. cc,
-                    λ results later _. resumes fits opened ready shown rank 0 results later ranked))
+                λ _ _ _ _.
+                  runs_quietly (processor it) cpu.bytes
+                    (syncs_line core cpu.registers
+                      (shown_with_bytes (processor it) shown
+                        (record { registers = cpu.registers; bytes = core.mem }) refl))
+                    λ _ last is_ready.
+                      let now : Cpu Registers = record { registers = last; bytes = cpu.bytes } in
+                      Runs.arrives (
+                        inr ((has_bytes, is_at_atomic now fits opened ready shown.bytes is_ready),
+                          λ never. cc,
+                          λ results later _.
+                            resumes now fits opened ready shown.bytes is_ready rank _ results later ranked))
         ]

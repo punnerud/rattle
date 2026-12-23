@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Comparisons and tests on 8 and 16 bits. The words move an operand to the top of a register of 32 bits, where the flags of
+-- 32 bits are those of the operands' own width.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Integers use with_constant
+from Rattle.arm64_performs.specs.Forms.Operations use zero_test
+from Rattle.arm64_performs.specs.Forms.Operands use fetched, if_compares
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.machine.types use Reg, Width
+from Rattle.x64.types use AluOp, Imm, Rm
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- Whether it is on 8 bits rather than 16.
+abbrev pub is_byte : Width → Option Bool
+is_byte Width.W8 = some true
+is_byte Width.W16 = some false
+is_byte _ = none
+
+abbrev pub is_byte_constant : Imm → Option Bool
+is_byte_constant (Imm.I8 _) = some true
+is_byte_constant (Imm.I16 _) = some false
+is_byte_constant _ = none
+
+abbrev pub narrow_log : (byte : Bool) → ℕ
+narrow_log byte = cond byte 0 1
+
+-- The bits above the operand, among 32.
+abbrev pub above : (byte : Bool) → ℕ
+above byte = cond byte 24 16
+
+-- `ADD d, WZR, a, LSL #above`.
+abbrev pub raise_word : (byte : Bool) (d a : ℕ) → ℕ
+raise_word byte d a = three_registers 0x0B000000 d 31 a + above byte * 2 ^ 10
+
+-- `CMP n, m, LSL #above`, where `n` is raised already.
+abbrev pub judge_word : (byte : Bool) (n m : ℕ) → ℕ
+judge_word byte n m = three_registers 0x6B000000 31 n m + above byte * 2 ^ 10
+
+-- `a` with `m`. `free` isn't `m`.
+abbrev pub narrow_compare : (byte : Bool) (free a m : ℕ) → List ℕ
+narrow_compare byte free a m = [ raise_word byte free a, judge_word byte free m ]
+
+-- Register 31 is zero here.
+abbrev pub narrow_constant : (byte : Bool) (a value : ℕ) → Option (List ℕ)
+narrow_constant byte a value =
+    cond (eqb value 0) (some (narrow_compare byte 17 a 31)) (with_constant value (some (narrow_compare byte 17 a 16)))
+
+abbrev pub narrow_test : (byte : Bool) (a m : ℕ) → List ℕ
+narrow_test byte a m =
+    cond (eqb a m) [ raise_word byte 17 a, zero_test false 17 ]
+      [ three_registers 0x0A000000 17 a m, raise_word byte 17 17, zero_test false 17 ]
+
+abbrev pub if_ours : ℕ → Option (List ℕ) → Option (List ℕ)
+if_ours n own = cond (is_ours n) own none
+
+-- ## The instructions
+
+-- With memory on the right X17 has it, and the register's operand goes to the top of X16.
+abbrev pub narrow_alu : (byte : Bool) → AluOp → Reg → Rm → Option (List ℕ)
+narrow_alu byte op d (Rm.Reg n) = if_compares op (if_ours d.n (if_ours n.n (some (narrow_compare byte 17 d.n n.n))))
+narrow_alu byte op d (Rm.Mem place) =
+    if_compares op (fetched (narrow_log byte) place (if_ours d.n (some (narrow_compare byte 16 d.n 17))))
+
+abbrev pub narrow_alu_to : (byte : Bool) → AluOp → Rm → Reg → Option (List ℕ)
+narrow_alu_to byte op (Rm.Reg d) n = if_compares op (if_ours d.n (if_ours n.n (some (narrow_compare byte 17 d.n n.n))))
+narrow_alu_to byte op (Rm.Mem place) n =
+    if_compares op (fetched (narrow_log byte) place (if_ours n.n (some (narrow_compare byte 17 17 n.n))))
+
+abbrev pub narrow_alu_constant : (byte : Bool) → AluOp → Rm → (value : ℕ) → Option (List ℕ)
+narrow_alu_constant byte op (Rm.Reg d) value = if_compares op (if_ours d.n (narrow_constant byte d.n value))
+narrow_alu_constant byte op (Rm.Mem place) value =
+    if_compares op (fetched (narrow_log byte) place (narrow_constant byte 17 value))
+
+abbrev pub narrow_tests : (byte : Bool) → Rm → Reg → Option (List ℕ)
+narrow_tests byte (Rm.Reg a) b = if_ours a.n (if_ours b.n (some (narrow_test byte a.n b.n)))
+narrow_tests byte (Rm.Mem place) b = fetched (narrow_log byte) place (if_ours b.n (some (narrow_test byte 17 b.n)))
+
+abbrev pub narrow_constant_tests : (byte : Bool) → Rm → (value : ℕ) → Option (List ℕ)
+narrow_constant_tests byte (Rm.Reg a) value = if_ours a.n (with_constant value (some (narrow_test byte a.n 16)))
+narrow_constant_tests byte (Rm.Mem place) value =
+    fetched (narrow_log byte) place (with_constant value (some (narrow_test byte 17 16)))

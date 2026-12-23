@@ -1,0 +1,127 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the proofs about lines need of the processor. A target has its own file in this one's place.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.assembler.specs.Follows use range_of
+from Rattle.assembler.specs.Loaded use IsUserAddress, Linked
+from Rattle.o3_interface.specs.Compiled use X86
+pub from Rattle.o3_interface.specs.Compiled use IsVersion3
+from Rattle.o3_interface.specs.Scene use AreMapped
+from Rattle.x64.specs.State use Core
+from Rattle.x64_performs.specs.Lemmas.Performs use view
+pub from Rattle.x86_processor.specs.Instruction use Host, MayRun, Registers, Step, is_code
+pub from Rattle.x86_processor.specs.Internal use core_of
+pub from Rattle.x86_processor.specs.Internal.Atomics use Accesses, IsUpdate, by_release, by_update
+pub from Rattle.x86_processor.specs.Internal.Permissions use permission_for, permissions
+use Rattle.x86_processor.specs.Internal.Showing
+from Rattle.x86_processor.specs.Lemmas.Attempt use permission_allows
+use Rattle.x86_processor.specs.Lemmas.Execute
+from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
+from RattleLanguage.Bytes use end_of
+from RattleLemmas.Memory use Permission, can_read, can_write
+from RattleLemmas.Processor use set_mem
+from RattleLemmas.Tests use Passes
+from package.X86.Base.Bits use toNat
+from package.X86.Init use if◌then◌else◌
+from package.X86.Std.BitVec use toNat_lt
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+-- What of the state later lines read, where a processor can't show all of it. This one can.
+abbrev pub Reads : Type 0
+Reads = Unit
+
+abbrev pub host_with : {linked : Linked} → X86 linked → Reads → Host
+host_with it _ = it.machine
+
+-- What code outside the function may count on of a core. No calling convention passes a flag, so a processor that can't
+-- show each flag may leave them all out. This one shows them.
+abbrev pub outside : Core → Core
+outside core = core
+
+-- The registers and memory stand for this core, about to run the instruction at `pc`.
+abbrev pub Shows : (host : Host) (core : Core) (pc : ℕ) → Cpu Registers → Type 0
+Shows host = Showing.Shows host view
+
+-- What the scene and an atomic access's premises say of the addresses.
+abbrev pub AreLow : Rights → Type 0
+AreLow (plain readable writable) = AreMapped readable writable
+AreLow (atomic access) =
+    ((range_of access).start % (range_of access).size ≡ 0)
+    × IsUserAddress (end_of (range_of access))
+
+-- What the scene gives an instruction beside its rights: that, and that plain code may read the image, which memory
+-- holds. Code that has a distance or a constant among its instructions needs it.
+abbrev pub Assumes : Image → Rights → (bytes : ℕ → ℕ) → Type 0
+Assumes image (plain readable writable) bytes =
+    AreLow (plain readable writable)
+    × ((address n : ℕ) → image.bytes address ≡ some n → readable address ≡ true)
+    × ((address n : ℕ) → image.bytes address ≡ some n → bytes address ≡ n)
+Assumes _ (atomic access) _ = AreLow (atomic access)
+
+-- The chip's own steps are these, whatever is known of the addresses.
+mod _ (host : Host) (image : Image) (rights : Rights) (cpu : Cpu Registers)
+    (given : Assumes image rights cpu.bytes) where
+  pub chip_may_run : MayRun host image rights cpu → MayRun host image rights cpu
+  chip_may_run may = may
+
+  pub has_stepped : (later : Cpu Registers)
+      → Step host image rights cpu later
+      → Step host image rights cpu later
+  has_stepped _ step = step
+
+pub shows_its_core : (host : Host) (cpu : Cpu Registers)
+    → Shows host (core_of cpu) (toNat cpu.registers.rip) cpu
+shows_its_core = Execute.shows_its_core
+
+-- A right to write need not be one to read, so a store needs both.
+mod _ (may_write may_fetch may_read : Bool) where
+  pub allows_reading :
+      may_read ≡ true → Passes (can_read (permission_for may_write may_fetch may_read))
+  allows_reading reads = grind_qf only ((permission_allows may_write may_fetch may_read).0, reads)
+
+  pub allows_writing : may_read && may_write ≡ true
+      → Passes (can_write (permission_for may_write may_fetch may_read))
+  allows_writing both = grind_qf only ((permission_allows may_write may_fetch may_read).1, both)
+
+pub register_fits : (cpu : Cpu Registers) (n : ℕ) → (core_of cpu).gpr n < 2 ^ 64
+register_fits _ _ = toNat_lt _
+
+low_half : (is_wide : Bool) (whole low high : ℕ)
+    → whole % 2 ^ (if is_wide then 512 else 256)
+      ≡ (low + 2 ^ 128 * high) % 2 ^ (if is_wide then 512 else 256)
+    → whole % 2 ^ 128 % 2 ^ 64 ≡ low % 2 ^ 64
+low_half true _ _ _ same = omega
+low_half false _ _ _ same = omega
+
+mod _ {host : Host} {core : Core} {pc : ℕ} {cpu : Cpu Registers} (shown : Shows host core pc cpu)
+    where
+  pub shown_low : (n : ℕ) → n < 16 → (core_of cpu).vec n % 2 ^ 64 ≡ core.vec n % 2 ^ 64
+  shown_low n is_ours = low_half host.config.xcr0.zmmHi256 _ _ _ (shown.vec n omega).0
+
+  -- The processor shows no permissions.
+  pub shown_under : (rights : ℕ → Permission) → Shows host (record core { perm = rights }) pc cpu
+  shown_under _ = record {
+    rip = shown.rip;
+    gpr = shown.gpr;
+    flags = shown.flags;
+    vec = shown.vec;
+    mask = shown.mask;
+    bytes = shown.bytes;
+  }
+
+  -- Other threads change bytes and no register.
+  pub shown_with_bytes : (later : Cpu Registers)
+      → later.registers ≡ cpu.registers
+      → Shows host (set_mem core later.bytes) pc later
+  shown_with_bytes later same = record {
+    rip = rw same shown.rip;
+    gpr = rw same shown.gpr;
+    flags = rw same shown.flags;
+    vec = rw same shown.vec;
+    mask = rw same shown.mask;
+    bytes = λ _. refl;
+  }

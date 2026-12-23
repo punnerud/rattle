@@ -1,0 +1,253 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the words of an operation leave, whatever is in its two registers.
+
+from Arm64.Execute use wrap
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers, flip
+from Rattle.arm64_performs.specs.Forms.Operations use at_width, operation_words, test_words, zero_test
+from Rattle.arm64_performs.specs.Lemmas.Operations use
+    IsRight, Writes, adds_right, cut, is_result, logic_flags, quiet_code, result, subtracts_right, width_of, zero_test_right
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, aside, put, sets as sets_register
+from Rattle.arm64_performs.specs.Lemmas.Steps use does_flip, does_loud, does_quiet, does_zero_test
+from Rattle.arm64_theory.specs.Lemmas.Steps use Goes, HasWords, ends, on, then
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use AluOp
+from Rattle.x64_theory.specs.Lemmas.Alu use alu_number, flags_number
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Processor use set_gpr
+from RattleLemmas.Proofs.Tests use eq_of_eqb
+from RattleLists.Cases use by_test, same_some
+from native.Bits use bit_and_self
+from native.Bool use eqb
+from native.List use length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The operation is done, and its result is in `d`.
+pub record Did (wide sets : Bool) (op : AluOp) (core : Core) (d a b next : ℕ) (now later : Cpu Registers) : Type 0 where
+  pub is_at : later.registers.pc ≡ next
+  pub stands_for :
+      Stands (set_gpr core d (alu_number op 0 (width_of wide) (cut wide a) (cut wide b)))
+        later.registers.x later.registers.q later.bytes
+  pub flags : sets ≡ true → (f : Flag) → after_integers f ≡ Origin.set
+      → IsRight later.registers (flags_number op 0 (width_of wide) (cut wide a) (cut wide b)) f
+
+  -- Also where `d` is no register of the program's.
+  pub result : later.registers.x d % 2 ^ 64 ≡ alu_number op 0 (width_of wide) (cut wide a) (cut wide b)
+  pub others : (n : ℕ) → n < 31 → eqb n d ≡ false → later.registers.x n ≡ now.registers.x n
+
+-- Only the flags have changed, which are those of `op`.
+pub record Compared (wide : Bool) (op : AluOp) (core : Core) (a b next : ℕ) (later : Cpu Registers) : Type 0 where
+  pub is_at : later.registers.pc ≡ next
+  pub stands_for : Stands core later.registers.x later.registers.q later.bytes
+  pub flags : (f : Flag) → after_integers f ≡ Origin.set
+      → IsRight later.registers (flags_number op 0 (width_of wide) (cut wide a) (cut wide b)) f
+
+pub put_here : (d word value : ℕ) (x : ℕ → ℕ) → word % 2 ^ 64 ≡ value → put d word x d % 2 ^ 64 ≡ value
+put_here d word value x is = let here : eqb d d ≡ true = grind_qf only [] in rw here is
+
+pub put_apart : (d word : ℕ) (x : ℕ → ℕ) (n : ℕ) → n < 31 → eqb n d ≡ false → put d word x n ≡ x n
+put_apart d word x n _ apart = rw apart refl
+
+no_zero : (n : ℕ) → n < 31 → eqb n 31 ≡ false
+no_zero n small = grind_qf only small
+
+pub reads_back : (s : Registers) (d word : ℕ) → (d < 31) × (word < 2 ^ 64)
+    → reg (record s { x = put d word s.x }) d ≡ word
+reads_back s d word small = grind_qf only small
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    (now : Cpu Registers) (pc next : ℕ) (is_at : now.registers.pc ≡ pc) (is_aligned : pc % 4 ≡ 0) (is_low : next < 2 ^ 47)
+    (stands_for : Stands core now.registers.x now.registers.q now.bytes)
+    (wide : Bool) (d m a b : ℕ) (small : (d < 31) × (m < 31))
+    (left : reg now.registers d ≡ a) (right : reg now.registers m ≡ b) (fits : (a < 2 ^ 64) × (b < 2 ^ 64)) where
+  abbrev Now : Type 0
+  Now = Goes image (plain readable writable) Then now
+
+  is_value : (op : AluOp) → Writes op
+      → (result wide op a b < 2 ^ 64)
+        × (cut wide (result wide op a b) ≡ result wide op a b)
+        × (result wide op a b % 2 ^ 64 ≡ alu_number op 0 (width_of wide) (cut wide a) (cut wide b))
+  is_value op writes = by_width wide (is_result wide op a b writes fits)
+    where
+      by_width : (wide : Bool) {r n : ℕ} → (r < 2 ^ cond wide 64 32) × (r ≡ n)
+          → (r < 2 ^ 64) × (cut wide r ≡ r) × (r % 2 ^ 64 ≡ n)
+      by_width true known = (known.0, omega only known, omega only known)
+      by_width false known = (omega only known, omega only known, omega only known)
+
+  mod _ (sets : Bool) (op : AluOp) (writes : Writes op)
+      (rest : (later : Cpu Registers) → Did wide sets op core d a b next now later → Then later) where
+    has_value : result wide op (reg now.registers d) (reg now.registers m) % 2 ^ 64
+        ≡ alu_number op 0 (width_of wide) (cut wide a) (cut wide b)
+    has_value = rw (left, right) (is_value op writes).2
+
+    has_result : Stands (set_gpr core d (alu_number op 0 (width_of wide) (cut wide a) (cut wide b)))
+        (put d (result wide op (reg now.registers d) (reg now.registers m)) now.registers.x) now.registers.q now.bytes
+    has_result = sets_register d _ _ has_value stands_for
+
+    -- One word, after which nothing is said of the flags.
+    alone : sets ≡ false
+        → HasWords image pc [ three_registers (at_width wide (quiet_code op)) d d m ]
+        → next ≡ pc + 4
+        → Now
+    alone is_quiet (then word ends) ends_at =
+        does_quiet now pc is_at is_aligned wide op d d m writes (omega only small) word (arrives (rest _ (record {
+          is_at = omega only (is_at, ends_at, is_low);
+          stands_for = has_result;
+          flags = λ loud. absurd (false≢true (sym is_quiet ∙ loud));
+          result = put_here d _ _ now.registers.x has_value;
+          others = put_apart d _ now.registers.x;
+        })))
+
+    -- `CMP d, #0` follows, which has the flags of logic.
+    tested : elim op [ AluOp.And ↦ Unit | AluOp.Or ↦ Unit | AluOp.Xor ↦ Unit | _ ↦ false ≡ true ]
+        → HasWords image pc [ three_registers (at_width wide (quiet_code op)) d d m, zero_test wide d ]
+        → next ≡ pc + 8
+        → Now
+    tested is_logic (then first (then second ends)) ends_at =
+        does_quiet now pc is_at is_aligned wide op d d m writes (omega only small) first (on (
+          does_zero_test _ (pc + 4) (omega only (is_at, ends_at, is_low)) (omega only is_aligned) wide d (omega only small)
+            second (arrives (rest _ (record {
+              is_at = omega only (is_at, ends_at, is_low);
+              stands_for = aside 31 _ omega has_result;
+              flags = λ _ f is. rw (logic_flags wide op (cut wide a) (cut wide b) is_logic, ← same)
+                (zero_test_right wide now.registers _ f is);
+              result =
+                  ap (◌% 2 ^ 64) (put_apart 31 _ (put d word_of now.registers.x) d (omega only small) (no_zero d (omega only small)))
+                  ∙ put_here d _ _ now.registers.x has_value;
+              others = λ n is_low apart.
+                  put_apart 31 _ (put d word_of now.registers.x) n is_low (no_zero n is_low)
+                  ∙ put_apart d _ now.registers.x n is_low apart;
+            })))))
+      where
+        word_of : ℕ
+        word_of = result wide op (reg now.registers d) (reg now.registers m)
+
+        is_word : word_of ≡ result wide op a b
+        is_word = rw (left, right) refl
+
+        same : cut wide (reg (record now.registers { x = put d word_of now.registers.x; pc = wrap (now.registers.pc + 4) }) d)
+            ≡ alu_number op 0 (width_of wide) (cut wide a) (cut wide b)
+        same =
+            let (fits, stays, is) = is_value op writes in
+            ap (cut wide) (reads_back now.registers d word_of (omega only small, rw is_word fits) ∙ is_word)
+            ∙ stays ∙ omega only (fits, is)
+
+  mod _ (rest : (later : Cpu Registers) → Did wide true AluOp.Sub core d a b next now later → Then later) where
+    subtracts : HasWords image pc [ three_registers (at_width wide 0xEB000000) d d m ] → next ≡ pc + 4 → Now
+    subtracts (then word ends) ends_at =
+        does_loud now pc is_at is_aligned wide true d d m (omega only small) word (arrives (rest _ (record {
+          is_at = omega only (is_at, ends_at, is_low);
+          stands_for = has_result true AluOp.Sub tt rest;
+          flags = λ _ f is. rw (left, right) (subtracts_right wide now.registers a b f fits is);
+          result = put_here d _ _ now.registers.x (has_value true AluOp.Sub tt rest);
+          others = put_apart d _ now.registers.x;
+        })))
+
+  mod _ (rest : (later : Cpu Registers) → Did wide true AluOp.Add core d a b next now later → Then later) where
+    adds : HasWords image pc [ three_registers (at_width wide 0xAB000000) d d m, flip ] → next ≡ pc + 8 → Now
+    adds (then first (then second ends)) ends_at =
+        does_loud now pc is_at is_aligned wide false d d m (omega only small) first (on (
+          does_flip _ (pc + 4) (omega only (is_at, ends_at, is_low)) (omega only is_aligned) second (arrives (rest _ (record {
+            is_at = omega only (is_at, ends_at, is_low);
+            stands_for = has_result true AluOp.Add tt rest;
+            flags = λ _ f is. rw (left, right) (adds_right wide now.registers a b f fits is);
+            result = put_here d _ _ now.registers.x (has_value true AluOp.Add tt rest);
+            others = put_apart d _ now.registers.x;
+          })))))
+
+  pub operates : (sets : Bool) (op : AluOp) (code : List ℕ) (writes : Writes op)
+      → operation_words wide sets op d m ≡ some code
+      → HasWords image pc code
+      → next ≡ pc + 4 * length code
+      → ((later : Cpu Registers) → Did wide sets op core d a b next now later → Then later)
+      → Now
+  operates false AluOp.Add code w same words ends_at rest =
+      let is = same_some same in alone false AluOp.Add w rest refl (rw is words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym is))
+  operates false AluOp.Sub code w same words ends_at rest =
+      let is = same_some same in alone false AluOp.Sub w rest refl (rw is words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym is))
+  operates false AluOp.And code w same words ends_at rest =
+      let is = same_some same in alone false AluOp.And w rest refl (rw is words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym is))
+  operates false AluOp.Or code w same words ends_at rest =
+      let is = same_some same in alone false AluOp.Or w rest refl (rw is words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym is))
+  operates false AluOp.Xor code w same words ends_at rest =
+      let is = same_some same in alone false AluOp.Xor w rest refl (rw is words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym is))
+  operates true AluOp.Add code w same words ends_at rest =
+      let is = same_some same in adds rest (rw is words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym is))
+  operates true AluOp.Sub code w same words ends_at rest =
+      let is = same_some same in subtracts rest (rw is words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym is))
+  operates true AluOp.And code w same words ends_at rest =
+      let is = same_some same in tested true AluOp.And w rest tt (rw is words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym is))
+  operates true AluOp.Or code w same words ends_at rest =
+      let is = same_some same in tested true AluOp.Or w rest tt (rw is words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym is))
+  operates true AluOp.Xor code w same words ends_at rest =
+      let is = same_some same in tested true AluOp.Xor w rest tt (rw is words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym is))
+  operates _ AluOp.Cmp _ never _ _ _ _ = absurd (cc only never)
+  operates _ AluOp.Adc _ never _ _ _ _ = absurd (cc only never)
+  operates _ AluOp.Sbb _ never _ _ _ _ = absurd (cc only never)
+
+  pub compares : HasWords image pc [ three_registers (at_width wide 0xEB000000) 31 d m ]
+      → next ≡ pc + 4
+      → ((later : Cpu Registers) → Compared wide AluOp.Cmp core a b next later → Then later)
+      → Now
+  compares (then word ends) ends_at rest =
+      does_loud now pc is_at is_aligned wide true 31 d m (omega only small) word (arrives (rest _ (record {
+        is_at = omega only (is_at, ends_at, is_low);
+        stands_for = aside 31 _ omega stands_for;
+        flags = λ f is. rw (left, right) (subtracts_right wide now.registers a b f fits is);
+      })))
+
+  pub tests : (code : List ℕ)
+      → test_words wide d m ≡ code
+      → HasWords image pc code
+      → next ≡ pc + 4 * length code
+      → ((later : Cpu Registers) → Compared wide AluOp.And core a b next later → Then later)
+      → Now
+  tests code same words ends_at rest = by_test (eqb d m)
+    (λ is.
+      let own : [ zero_test wide d ] ≡ code = sym (rw is refl) ∙ same in
+      itself (rw own words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym own))
+        (sym left ∙ ap (reg now.registers) (eq_of_eqb d m is) ∙ right))
+    λ differs.
+      let own : [ three_registers (at_width wide 0x8A000000) 17 d m, zero_test wide 17 ] ≡ code = sym (rw differs refl) ∙ same in
+      another (rw own words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym own))
+    where
+      itself : HasWords image pc [ zero_test wide d ] → next ≡ pc + 4 → a ≡ b → Now
+      itself (then word ends) ends_at is_same =
+          does_zero_test now pc is_at is_aligned wide d (omega only small) word (arrives (rest _ (record {
+            is_at = omega only (is_at, ends_at, is_low);
+            stands_for = aside 31 _ omega stands_for;
+            flags = λ f is. rw (← is_same, bit_and_self (cut wide a), ← left) (zero_test_right wide now.registers _ f is);
+          })))
+
+      another : HasWords image pc [ three_registers (at_width wide 0x8A000000) 17 d m, zero_test wide 17 ]
+          → next ≡ pc + 8 → Now
+      another (then first (then second ends)) ends_at =
+          does_quiet now pc is_at is_aligned wide AluOp.And 17 d m tt (omega only small) first (on (
+            does_zero_test _ (pc + 4) (omega only (is_at, ends_at, is_low)) (omega only is_aligned) wide 17 omega second
+              (arrives (rest _ (record {
+                is_at = omega only (is_at, ends_at, is_low);
+                stands_for = aside 31 _ omega (aside 17 _ omega stands_for);
+                flags = λ f is. rw (← result_is) (zero_test_right wide now.registers _ f is);
+              })))))
+        where
+          word_of : ℕ
+          word_of = result wide AluOp.And (reg now.registers d) (reg now.registers m)
+
+          is_word : word_of ≡ result wide AluOp.And a b
+          is_word = rw (left, right) refl
+
+          result_is :
+              cut wide (reg (record now.registers { x = put 17 word_of now.registers.x; pc = wrap (now.registers.pc + 4) }) 17)
+              ≡ bit_and (cut wide a) (cut wide b)
+          result_is =
+              let (fits, stays, is) = is_value AluOp.And tt in
+              ap (cut wide) (reads_back now.registers 17 word_of (omega, rw is_word fits) ∙ is_word)
+              ∙ stays ∙ omega only (fits, is)

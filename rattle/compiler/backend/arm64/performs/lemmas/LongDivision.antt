@@ -1,0 +1,210 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Division of 128 bits by 64, by the words of the proved baseline and their proof.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Division use all_wide_words, long_divide_words
+from Rattle.arm64_performs.specs.Lemmas.Division use divide_gives, half_registers, parted, unknown
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Products use wide_products_are_sound
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, shows, stands
+from Rattle.arm64_performs.specs.Shown use Registers, Shows
+from Rattle.arm64_theory.specs.Lemmas.Division use divided_core, divides_long
+use Rattle.arm64_theory.specs.Lemmas.Steps
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, and_word, is_no_hole, no_hole, no_words
+from Rattle.assembler.specs.Encoding use number, xmm_number
+from Rattle.assembler.specs.Instructions use
+    Div, R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, Rsi, Rsp
+use Rattle.assembler.specs.Machine as Small
+from Rattle.machine.types use Reg, Size
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.specs.Wide use divided
+from Rattle.x64.types use Op-Type as Op, Rm, WideOp
+from Rattle.x64_theory.specs.Lemmas.Quotient use divided_unsigned
+from RattleFunction.Processor use Cpu
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use update
+from RattleLemmas.Processor use at, set_gpr
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Widths use w64
+from RattleLemmas.Words use divide
+from RattleLists.Cases use guarded, same_some
+from X86.Syntax.General use Sign
+from native.Bool use eqb
+from native.Nat use div-lt_iff_lt-mul
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The numbers
+
+abbrev long_whole : Core → ℕ
+long_whole core = core.gpr 2 * 2 ^ 64 + core.gpr 0
+
+long_runs : (m : Reg) (next : ℕ) (core : Core) (after : State)
+    → (core.gpr 0 < 2 ^ 64) × (core.gpr 2 < 2 ^ 64) × (core.gpr m.n < 2 ^ 64)
+    → exec (plain_op (Op.Wide WideOp.Div Size.S64 (Rm.Reg m))) next core ≡ some after
+    → (0 < core.gpr m.n) × (long_whole core / core.gpr m.n < 2 ^ 64)
+      × (after ≡ at next (parted (long_whole core / core.gpr m.n) (long_whole core % core.gpr m.n) core))
+unfolding exec perform meaning
+long_runs m next core after small ran = by_result (divided Sign.unsigned 64 (core.gpr 2) (core.gpr 0) (core.gpr m.n)) refl
+  where
+    by_result : (found : Option (ℕ × ℕ))
+        → divided Sign.unsigned 64 (core.gpr 2) (core.gpr 0) (core.gpr m.n) ≡ found
+        → (0 < core.gpr m.n) × (long_whole core / core.gpr m.n < 2 ^ 64)
+          × (after ≡ at next (parted (long_whole core / core.gpr m.n) (long_whole core % core.gpr m.n) core))
+    by_result none is = absurd (none-ne-some after (sym found_none ∙ ran))
+      where
+        found_none : exec (plain_op (Op.Wide WideOp.Div Size.S64 (Rm.Reg m))) next core ≡ none
+        found_none = rw is refl
+    by_result (some r) is =
+        let same : divide w64 (long_whole core) (core.gpr m.n) ≡ some r =
+          ap₂ (divide w64) {x = long_whole core} (omega only small) (omega only small)
+          ∙ sym (divided_unsigned w64 (core.gpr 2) (core.gpr 0) (core.gpr m.n)) ∙ is in
+        let (positive, fits, parts) = divide_gives w64 (long_whole core) (core.gpr m.n) r same in
+        (positive, fits, sym (same_some (sym found_some ∙ ran)) ∙ ap (λ (r : ℕ × ℕ). at next (parted r.0 r.1 core)) parts)
+      where
+        found_some : exec (plain_op (Op.Wide WideOp.Div Size.S64 (Rm.Reg m))) next core ≡ some (at next (parted r.0 r.1 core))
+        found_some = rw is refl
+
+high_less : (high low b : ℕ) → 0 < b → (high * 2 ^ 64 + low) / b < 2 ^ 64 → high < b
+high_less high low b positive fits =
+    omega only ((div-lt_iff_lt-mul {k = b} {x = high * 2 ^ 64 + low} {y = 2 ^ 64} positive).0 fits)
+
+-- ## The registers, by name and by number
+
+named : (n : ℕ) → n < 16 → (r : Register) × (number r ≡ n)
+named zero _ = (Rax, refl)
+named (suc zero) _ = (Rcx, refl)
+named (suc (suc zero)) _ = (Rdx, refl)
+named (suc (suc (suc zero))) _ = (Rbx, refl)
+named (suc (suc (suc (suc zero)))) _ = (Rsp, refl)
+named (suc (suc (suc (suc (suc zero))))) _ = (Rbp, refl)
+named (suc (suc (suc (suc (suc (suc zero)))))) _ = (Rsi, refl)
+named (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = (Rdi, refl)
+named (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = (R8, refl)
+named (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = (R9, refl)
+named (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = (R10, refl)
+named (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = (R11, refl)
+named (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = (R12, refl)
+named (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = (R13, refl)
+named (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = (R14, refl)
+named (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = (R15, refl)
+named (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))))))) never = absurd (omega only never)
+
+-- What the processor has, as the baseline's small machine sees it.
+abbrev small_of : Cpu Registers → Small.Core
+small_of cpu = record {
+  register = λ r. cpu.registers.x (number r) % 2 ^ 64;
+  xmm = λ x. cpu.registers.q (xmm_number x) % 2 ^ 64;
+  wide = cpu.registers.q 16 % 2 ^ 128 + 2 ^ 128 * (cpu.registers.q 17 % 2 ^ 128);
+  flags = Small.Flags.unknown_flags;
+  bytes = cpu.bytes;
+}
+
+small_stands : (cpu : Cpu Registers) (pc : ℕ) → cpu.registers.pc ≡ pc → Steps.Stands no_hole (small_of cpu) pc cpu
+small_stands cpu pc is_at = record {
+  is_at = is_at;
+  register = λ _ _. refl;
+  xmm = λ _. refl;
+  wide = refl;
+  flags = λ _ never. absurd (cc only never);
+  bytes = refl;
+}
+
+mod _ (r : Register) (core : Core) (cpu later : Cpu Registers)
+    (before : Stands core cpu.registers.x cpu.registers.q cpu.bytes) where
+  abbrev b : ℕ
+  b = core.gpr (number r)
+
+  low_is : cpu.registers.x 0 % 2 ^ 64 ≡ core.gpr 0
+  low_is = before.gpr 0 omega
+
+  high_is : cpu.registers.x 2 % 2 ^ 64 ≡ core.gpr 2
+  high_is = before.gpr 2 omega
+
+  back_again : (to : ℕ)
+      → number r < 16
+      → later.registers.q ≡ cpu.registers.q
+      → Steps.Stands no_hole (divided_core r (small_of cpu)) to later
+      → Stands (set_gpr (set_gpr core 0 (long_whole core / b)) 2 (long_whole core % b)) later.registers.x later.registers.q
+          later.bytes
+  unfolding update
+  back_again to is_small vectors after = record {
+    gpr = each;
+    vec = λ n is_ours. ap (λ (q : ℕ → ℕ). q n % 2 ^ 128) vectors ∙ before.vec n is_ours;
+    same_bytes = λ address. ap (λ (bytes : ℕ → ℕ). bytes address) after.bytes ∙ before.same_bytes address;
+  }
+    where
+      divisor_is : cpu.registers.x (number r) % 2 ^ 64 ≡ b
+      divisor_is = before.gpr (number r) is_small
+
+      chosen : (n : ℕ) (is_rest : Bool) → eqb n 2 ≡ is_rest
+          → cond (eqb n 0) (long_whole core / b) (cond (eqb n 2) (long_whole core % b) (core.gpr n))
+            ≡ (set_gpr (set_gpr core 0 (long_whole core / b)) 2 (long_whole core % b)).gpr n
+      chosen n true is = let not_low : eqb n 0 ≡ false = grind_qf only is in rw (not_low, is) refl
+      chosen n false is = rw is refl
+
+      each : (n : ℕ) → n < 16
+          → later.registers.x n % 2 ^ 64
+            ≡ (set_gpr (set_gpr core 0 (long_whole core / b)) 2 (long_whole core % b)).gpr n
+      each n is_ours = by_name (named n is_ours)
+        where
+          by_name : (r' : Register) × (number r' ≡ n)
+              → later.registers.x n % 2 ^ 64
+                ≡ (set_gpr (set_gpr core 0 (long_whole core / b)) 2 (long_whole core % b)).gpr n
+          by_name (r', same) =
+              let found : later.registers.x n % 2 ^ 64
+                  ≡ cond (eqb n 0) (long_whole core / b) (cond (eqb n 2) (long_whole core % b) (core.gpr n)) =
+                (λ i. later.registers.x (sym same i) % 2 ^ 64) ∙ after.register r' (is_no_hole r')
+                ∙ rw (same, low_is, high_is, divisor_is, before.gpr n is_ours) refl in
+              found ∙ chosen n (eqb n 2) refl
+
+long_fit : (m : ℕ) → m < 16 → AreWords (long_divide_words m)
+long_fit m small =
+    and_word omega (and_word (omega only small) (and_word (omega only small) (and_word omega (and_word omega (
+    and_word (omega only small) (and_word omega (and_word omega (and_word omega (and_word omega (and_word omega (
+    and_word omega (and_word omega (and_word omega (and_word omega no_words))))))))))))))
+
+pub long_is_sound : (sets : Bool) (m : Reg)
+    → Sound sets (plain_op (Op.Wide WideOp.Div Size.S64 (Rm.Reg m))) (cond (is_ours m.n) (some (long_divide_words m.n)) none)
+long_is_sound sets m = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (is_ours, is) = guarded (is_ours m.n) _ code same in
+      let small = lt_of_ltb m.n 16 is_ours in
+      let (r, is_r) = named m.n small in
+      let (positive, fits, is_after) = long_runs m next _ after (well.0 0, well.0 2, well.0 m.n) ran in
+      let less : cpu.registers.x 2 % 2 ^ 64 < cpu.registers.x (number r) % 2 ^ 64 =
+        rw (is_r, shown.gpr 2 omega, shown.gpr m.n small) (high_less (core.gpr 2) (core.gpr 0) (core.gpr m.n) positive fits) in
+      divides_long {Then = Shows host after.core after.pc} r here next (small_of cpu) cpu
+        (rw (is_r, same_some is) site.has_words)
+        (site.ends_at ∙ rw (← same_some is) refl, site.is_aligned, site.is_low)
+        less (small_stands cpu here shown.rip)
+        λ later vectors divided.
+          let back = back_again r core cpu later (stands shown) next (rw is_r small) vectors divided in
+          subst (λ (last : State). Shows host last.core last.pc later) (sym is_after)
+            (shows divided.is_at (λ f _. unknown later f) (record {
+              gpr = subst (λ (n : ℕ). (k : ℕ) → k < 16
+                → later.registers.x k % 2 ^ 64
+                  ≡ (set_gpr (set_gpr core 0 (long_whole core / core.gpr n)) 2 (long_whole core % core.gpr n)).gpr k) is_r back.gpr;
+              vec = back.vec;
+              same_bytes = back.same_bytes;
+            }));
+  fits = λ code same.
+      let (is_ours, is) = guarded (is_ours m.n) _ code same in
+      subst AreWords (same_some is) (long_fit m.n (lt_of_ltb m.n 16 is_ours));
+}
+
+pub all_wide_are_sound : (sets : Bool) (op : WideOp) (s : Size) (src : Rm)
+    → Sound sets (plain_op (Op.Wide op s src)) (all_wide_words op s src)
+all_wide_are_sound sets WideOp.Div Size.S32 (Rm.Reg m) = half_registers sets m
+all_wide_are_sound sets WideOp.Div Size.S32 (Rm.Mem place) = wide_products_are_sound sets WideOp.Div Size.S32 (Rm.Mem place)
+all_wide_are_sound sets WideOp.Div Size.S64 (Rm.Reg m) = long_is_sound sets m
+all_wide_are_sound sets WideOp.Div Size.S64 (Rm.Mem place) = wide_products_are_sound sets WideOp.Div Size.S64 (Rm.Mem place)
+all_wide_are_sound sets WideOp.Mul s src = wide_products_are_sound sets WideOp.Mul s src
+all_wide_are_sound sets WideOp.Imul s src = wide_products_are_sound sets WideOp.Imul s src
+all_wide_are_sound sets WideOp.Idiv s src = wide_products_are_sound sets WideOp.Idiv s src

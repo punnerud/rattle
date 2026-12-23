@@ -1,0 +1,288 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Lines that name a symbol, in the words of the baseline's. The last word is how far the symbol is from the words'
+-- end. The code loads it, so these lines take more from the scene than its rights: that the image may be read, and
+-- that memory holds it.
+
+from Arm64.Decode use add, adr, br, branch, branch_if, decode, ldrsw_literal, sum
+from Arm64.Execute use holds as chip_holds, signed, wrap
+from Arm64.State use Registers as Registers', with_pc
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use
+    is_add, is_br, is_call_load, is_distance_load, is_next_word, is_skip
+from Rattle.arm64_performs.specs.Forms.Common use code_of, opposite_code
+from Rattle.arm64_performs.specs.Lemmas.Branches use AreAlike, is_branch, is_opposite, opposite-lt, tests_alike
+from Rattle.arm64_performs.specs.Lemmas.Sites use goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, Stands, aside, put, sets, stands
+from Rattle.arm64_performs.specs.Shown use Assumes, Host, Shows, permissions, shown_flag
+from Rattle.arm64_performs.specs.Symbols use address_words, branch_to_words
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Control use may_read_word, reads_word
+from Rattle.arm64_theory.specs.Lemmas.Steps use Goes, HasWords, ends, first_step, on, then, word_at
+from Rattle.assembler.specs.Encoding use next_word, relative_words, three_registers
+from Rattle.assembler.specs.Follows use Allows, arrives
+use Rattle.assembler.specs.Follows
+from Rattle.assembler.specs.Instructions use Call, Jump
+from Rattle.o3_bytes.specs.Behaves use From, branching, calling, jumping
+from Rattle.o3_bytes.specs.Lemmas.Pushing use Keeps, lands, push_effect, puts, settles
+from Rattle.o3_bytes.specs.Lemmas.Single use comes, hushed, quiet, unflagged
+from Rattle.o3_bytes.specs.Processor use outside
+from Rattle.x64.specs.Flags use holds, tested
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Cond
+from Rattle.object.specs.Code use distance
+from RattleFunction.Processor use Cpu, Image, Rights, plain, reads as reads_range
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Processor use IsWellFormed, at, set_gpr
+from RattleLists.Cases use same_some
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, false≢true, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+is_far_word : decode (next_word 6) ≡ some (adr 16 24)
+unfolding decode
+is_far_word = refl
+
+-- Within 2 GiB, the distance leads to the symbol.
+pub lands_at : (next to : ℕ)
+    → (next < 2 ^ 47) × (to < 2 ^ 47)
+    → (next < to + 2 ^ 31) × (to < next + 2 ^ 31)
+    → wrap (next + signed 32 (distance next to)) ≡ to
+lands_at next to low near = grind_qf only (low, near)
+
+reads_none : (here next : ℕ) → Keeps quiet here next
+reads_none _ _ _ never = absurd (false≢true never)
+
+-- What some words do, with all that the scene gives.
+abbrev pub ActsIn : Host → Image → (here : ℕ) → (Core → Option State) → Type 0
+ActsIn host image here effect =
+    (readable writable : ℕ → Bool) (core : Core) (cpu : Cpu Registers') (after : State)
+    → Assumes image (plain readable writable) cpu.bytes
+    → IsWellFormed core
+    → Shows host core here cpu
+    → effect (record core { perm = permissions image (plain readable writable) }) ≡ some after
+    → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+
+pub from_acts_in : (host : Host) (image : Image) (here : ℕ) (effect : Core → Option State)
+    → ActsIn host image here effect
+    → From host image here effect
+from_acts_in host image here effect does readable writable core cpu after well shown ran =
+    ((λ given. (does readable writable core cpu after given well shown ran).0),
+      λ later (given, step). comes ((does readable writable core cpu after given well shown ran).1 later step))
+
+mod _ (image : Image) (readable writable : ℕ → Bool) where
+  abbrev rights : Rights
+  rights = plain readable writable
+
+  -- The three words that find how far away something is, and put where it is in a register. The first says where the
+  -- line ends, and the distance is this many words after the second.
+  pub finds : (now : Cpu Registers') (pc size gap d distance target first load : ℕ) {Then : Cpu Registers' → Type 0}
+      → Assumes image rights now.bytes
+      → decode first ≡ some (adr 16 size)
+      → decode load ≡ some (ldrsw_literal 17 gap)
+      → (d < 31) × (size < 100) × (gap < 25)
+      → now.registers.pc ≡ pc
+      → (pc % 4 ≡ 0) × (pc + 12 < 2 ^ 47) × (pc + size < 2 ^ 47) × (pc + 8 + 4 * gap < 2 ^ 47)
+      → HasWord image pc first
+      → HasWord image (pc + 4) load
+      → HasWord image (pc + 4 + 4) (three_registers 0x8B000000 d 16 17)
+      → HasWord image (pc + 4 + 4 * gap) distance
+      → wrap (pc + size + signed 32 distance) ≡ target
+      → ((later : Cpu Registers') (word : ℕ)
+          → word % 2 ^ 64 ≡ target
+          → later.registers.pc ≡ pc + 12
+          → later.registers.x ≡ put d word (put 17 (signed 32 distance) (put 16 (pc + size) now.registers.x))
+          → (later.registers.q ≡ now.registers.q) × (later.bytes ≡ now.bytes)
+          → (later.registers.n ≡ now.registers.n) × (later.registers.z ≡ now.registers.z)
+            × (later.registers.c ≡ now.registers.c) × (later.registers.v ≡ now.registers.v)
+          → Follows.Runs arm64_chip image rights Then later)
+      → Goes image rights Then now
+  finds now pc size gap d distance target first load (_, reads_image, has_image) is_adr is_load small is_at sizes one two three
+        last lands_there rest =
+      let base : wrap (now.registers.pc + signed 21 size) ≡ pc + size = grind_qf only (is_at, small, sizes) in
+      let at_load : wrap (now.registers.pc + 4) ≡ pc + 4 = omega only (is_at, sizes) in
+      let from : wrap (wrap (now.registers.pc + 4) + signed 21 (4 * gap)) ≡ pc + 4 + 4 * gap =
+        grind_qf only (at_load, small, sizes) in
+      let found : Arm64.Execute.load 4 (wrap (wrap (now.registers.pc + 4) + signed 21 (4 * gap))) now.bytes ≡ distance =
+        rw from (reads_word now.bytes has_image last) in
+      goes (adr 16 size) one is_adr refl refl is_at sizes.0 (on (
+        first_step (word_at at_load two) (omega only (at_load, sizes)) is_load refl
+          (subst⁻¹ (λ a. Allows rights (some (reads_range (range a 4)))) from
+            (may_read_word readable writable reads_image (omega only sizes) last)) (on (
+          goes (sum add d 16 17) three (is_add d 16 17 (omega only small)) refl refl
+            (omega only (at_load, sizes)) (omega only sizes)
+            (rest _ (wrap ((pc + size) % 2 ^ 64 + signed 32 distance % 2 ^ 64 + 0)) (omega only lands_there)
+              (omega only (at_load, sizes)) (rw (base, found) refl) (refl, refl) (refl, refl, refl, refl))))))
+
+mod _ (host : Host) (image : Image) (here : ℕ) (is_aligned : here % 4 ≡ 0) (is_low : here + 20 < 2 ^ 47) where
+  -- From any place of a line: `start` is what the line began with.
+  pub jump_goes : (target distance pc : ℕ) (readable writable : ℕ → Bool) (core : Core)
+      (cpu : Cpu Registers') (Then : Cpu Registers' → Type 0)
+      → Assumes image (plain readable writable) cpu.bytes
+      → (pc % 4 ≡ 0) × (pc + 20 < 2 ^ 47)
+      → HasWords image pc (relative_words Jump ++ [ distance ])
+      → wrap (pc + 20 + signed 32 distance) ≡ target
+      → cpu.registers.pc ≡ pc
+      → Stands core cpu.registers.x cpu.registers.q cpu.bytes
+      → ((later : Cpu Registers')
+          → later.registers.pc ≡ target
+          → Stands core later.registers.x later.registers.q later.bytes
+          → (later.registers.n ≡ cpu.registers.n) × (later.registers.z ≡ cpu.registers.z)
+            × (later.registers.c ≡ cpu.registers.c) × (later.registers.v ≡ cpu.registers.v)
+          → Then later)
+      → Goes image (plain readable writable) Then cpu
+  jump_goes target distance pc readable writable core cpu Then given sizes
+      (then first (then second (then third (then fourth (then fifth ends))))) lands_there is_at old rest =
+      finds image readable writable cpu pc 20 3 16 distance target (next_word 5) 0x98000071 given is_next_word.1
+        is_distance_load (omega, omega, omega) is_at (omega only sizes) first second third (word_at omega fifth) lands_there
+        λ later word is_target is_there x same flags. on (
+          goes (br 16) fourth (is_br 16 omega) refl refl (omega only is_there) (omega only sizes) (arrives (
+            rest _ (rw x is_target)
+              (rw (x, same.0, same.1) (aside 16 word omega (aside 17 _ omega (aside 16 _ omega old))))
+              flags)))
+
+  pub jump_to_acts : (target distance : ℕ)
+      → HasWords image here (relative_words Jump ++ [ distance ])
+      → wrap (here + 20 + signed 32 distance) ≡ target
+      → From host image here (jumping false target)
+  jump_to_acts target distance words lands_there =
+      from_acts_in host image here (jumping false target) λ readable writable core cpu after given well shown ran.
+        jump_goes target distance here readable writable core cpu (Shows host after.core after.pc) given
+          (omega only (is_aligned, is_low)) words lands_there shown.rip (stands shown)
+          λ later is_there stands_for flags.
+            rw (← same_some ran) (unflagged host {cpu = later} refl (
+              settles quiet image here is_aligned readable writable given.0 (outside core) cpu later target
+                (hushed shown) (reads_none here target) is_there _ refl
+                (record { gpr = stands_for.gpr; vec = stands_for.vec; same_bytes = stands_for.same_bytes }) flags))
+
+  pub call_to_acts : (target distance next : ℕ)
+      → HasWords image here (relative_words Call ++ [ distance ])
+      → next ≡ here + 24
+      → next < 2 ^ 47
+      → wrap (next + signed 32 distance) ≡ target
+      → From host image here (calling false target next)
+  call_to_acts target distance next (then first (then second (then third (then fourth (then fifth (then sixth ends))))))
+      is_next ends_low lands_there =
+      from_acts_in host image here (calling false target next) λ readable writable core cpu after given well shown ran.
+        let (may, is_after) =
+          push_effect (outside (record core { perm = permissions image (plain readable writable) })) target next after ran in
+        finds image readable writable cpu here 24 4 17 distance target (next_word 6) 0x98000091 given is_far_word
+          is_call_load (omega, omega, omega) shown.rip (omega only (is_aligned, is_next, ends_low)) first second third
+          (word_at omega sixth) (rw is_next at lands_there)
+          λ later word is_target is_there x same flags. on (
+            puts host image here is_aligned readable writable given.0 core later next (here + 12) is_there
+              (omega only (is_aligned, is_low))
+              (rw (x, same.0, same.1) (aside 17 word omega (aside 17 _ omega (aside 16 _ omega (stands shown)))))
+              (rw x (omega only (is_next, ends_low))) may (word_at omega fourth) λ last is_last stands_for kept more. on (
+                goes (br 17) fifth (is_br 17 omega) refl refl (omega only is_last) (omega only is_aligned) (arrives (
+                  rw is_after (unflagged host refl (
+                    lands quiet image here is_aligned readable writable given.0 (outside core) cpu _ target
+                      (hushed shown) (reads_none here target) (rw (kept, x) is_target) _ refl
+                      (record { gpr = stands_for.gpr; vec = stands_for.vec; same_bytes = stands_for.same_bytes })
+                      λ f. more f ∙ same_flag f later.registers cpu.registers flags))))))
+    where
+      same_flag : (f : Flag) (a b : Registers')
+          → (a.n ≡ b.n) × (a.z ≡ b.z) × (a.c ≡ b.c) × (a.v ≡ b.v)
+          → shown_flag a f ≡ shown_flag b f
+      same_flag Flag.cf a b same = ap not same.2
+      same_flag Flag.pf a b same = same.3
+      same_flag Flag.af a b same = refl
+      same_flag Flag.zf a b same = same.1
+      same_flag Flag.sf a b same = same.0
+      same_flag Flag.of a b same = same.3
+
+  pub address_of_acts : (r target distance next : ℕ) → r < 16
+      → HasWords image here (address_words r ++ [ distance ])
+      → next ≡ here + 20
+      → wrap (next + signed 32 distance) ≡ target
+      → Keeps host here next
+      → From host image here (λ core. some (at next (set_gpr core r target)))
+  address_of_acts r target distance next small (then first (then second (then third (then fourth (then fifth ends)))))
+      is_next lands_there keeps =
+      from_acts_in host image here (λ core. some (at next (set_gpr core r target)))
+        λ readable writable core cpu after given well shown ran.
+        finds image readable writable cpu here 20 3 r distance target (next_word 5) 0x98000071 given is_next_word.1
+          is_distance_load (omega only small, omega, omega) shown.rip (omega only (is_aligned, is_low)) first second third
+          (word_at omega fifth) (rw is_next at lands_there)
+          λ later word is_target is_there x same flags. on (
+            goes (branch 2) fourth is_skip refl refl (omega only is_there) (omega only is_aligned) (arrives (
+              rw (← same_some ran) (settles host image here is_aligned readable writable given.0 core cpu _ next shown
+                keeps (rw is_there (omega only (is_next, is_low))) _ refl
+                (rw (x, same.0, same.1) (record {
+                  gpr = (sets r word target is_target (aside 17 _ omega (aside 16 _ omega (stands shown)))).gpr;
+                  vec = shown.vec;
+                  same_bytes = shown.bytes;
+                }))
+                flags))))
+
+  -- The opposite branch skips the jump.
+  pub branch_to_acts : (c : Cond) (target distance next : ℕ)
+      → HasWords image here (branch_to_words c ++ [ distance ])
+      → next ≡ here + 24
+      → next < 2 ^ 47
+      → wrap (next + signed 32 distance) ≡ target
+      → AreRead host here (tested c)
+      → From host image here (branching false target c next)
+  branch_to_acts c target distance next (then first words) is_next ends_low lands_there are_read =
+      from_acts_in host image here (branching false target c next) λ readable writable core cpu after given well shown ran.
+        by_answer readable writable core cpu after given shown (holds c core.flags) refl ran
+          λ taken known. tests_alike c cpu.registers core.flags taken (alike shown (tested c) are_read) known
+    where
+      alike : {core : Core} {cpu : Cpu Registers'} → Shows host core here cpu
+          → (list : List Flag) → AreRead host here list → AreAlike cpu.registers core.flags list
+      alike _ [] _ = tt
+      alike shown (f ∷ rest) (is_read, others) = (shown.flags f is_read, alike shown rest others)
+
+      Ends : State → Cpu Registers' → Type 0
+      Ends after = Shows host after.core after.pc
+
+      by_taken : (readable writable : ℕ → Bool) (core : Core) (cpu : Cpu Registers') (after : State)
+          → Assumes image (plain readable writable) cpu.bytes
+          → Shows host core here cpu
+          → (taken : Bool)
+          → chip_holds (code_of c) cpu.registers ≡ taken
+          → at (cond taken target next) (outside (record core { perm = permissions image (plain readable writable) })) ≡ after
+          → (later : ℕ)
+          → later ≡ cond (not taken) next (here + 4)
+          → Follows.Runs arm64_chip image (plain readable writable) (Ends after)
+              (record { registers = with_pc later cpu.registers; bytes = cpu.bytes })
+      by_taken readable writable core cpu after given shown true _ is_after later is_there = on (
+          jump_goes target distance (here + 4) readable writable core _ (Ends after) given
+            (omega only (is_aligned, is_next, ends_low)) words (omega only (lands_there, is_next)) is_there (stands shown)
+            λ last is_last stands_for flags.
+              rw (← is_after) (unflagged host {cpu = last} refl (
+                settles quiet image here is_aligned readable writable given.0 (outside core) cpu last target
+                  (hushed shown) (reads_none here target) is_last _ refl
+                  (record { gpr = stands_for.gpr; vec = stands_for.vec; same_bytes = stands_for.same_bytes }) flags)))
+      by_taken readable writable core cpu after given shown false _ is_after later is_there = arrives (
+          rw (← is_after) (unflagged host refl (
+            settles quiet image here is_aligned readable writable given.0 (outside core) cpu _ next (hushed shown)
+              (reads_none here next) is_there _ refl
+              (record { gpr = shown.gpr; vec = shown.vec; same_bytes = shown.bytes }) (refl, refl, refl, refl))))
+
+      by_answer : (readable writable : ℕ → Bool) (core : Core) (cpu : Cpu Registers') (after : State)
+          → Assumes image (plain readable writable) cpu.bytes
+          → Shows host core here cpu
+          → (answer : Option Bool)
+          → holds c core.flags ≡ answer
+          → (holds c core.flags >>= λ taken.
+              some (at (cond taken target next) (outside (record core { perm = permissions image (plain readable writable) }))))
+            ≡ some after
+          → ((taken : Bool) → holds c core.flags ≡ some taken → chip_holds (code_of c) cpu.registers ≡ taken)
+          → Goes image (plain readable writable) (Ends after) cpu
+      by_answer readable writable core cpu after given shown none unknown ran _ =
+          absurd (none-ne-some after (rw unknown at ran))
+      by_answer readable writable core cpu after given shown (some taken) known ran tests =
+          let test = tests taken known in
+          goes (branch_if (opposite_code c) 6) first (is_branch 6 _ omega (opposite-lt c)) refl refl shown.rip is_aligned
+            (by_taken readable writable core cpu after given shown taken test (same_some (rw known at ran)) _
+              (rw (is_opposite c cpu.registers, test) (lands_at taken)))
+        where
+          lands_at : (taken : Bool)
+              → cond (not taken) (wrap (cpu.registers.pc + signed 21 (4 * 6))) (wrap (cpu.registers.pc + 4))
+                ≡ cond (not taken) next (here + 4)
+          lands_at true = omega only (shown.rip, is_low)
+          lands_at false = omega only (shown.rip, is_low, is_next)

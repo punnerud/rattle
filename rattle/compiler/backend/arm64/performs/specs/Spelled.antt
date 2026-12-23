@@ -1,0 +1,124 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Words in bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Memory use Way, access_word
+from Rattle.arm64_performs.specs.Forms.Syncing use named_words
+from Rattle.arm64_performs.types use memory-Way as Found, spell-Long as Long, spell-Twice as Twice, spell-Words as Words
+from Rattle.x64.types use Coding, Inst, Op-Type as Op
+from native.List use get_or, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The bytes lie in the code from `at` on.
+abbrev pub Lie : List ℕ → (at : ℕ) → List ℕ → Type 0
+Lie code at bytes = (i : ℕ) → i < length bytes → get_or code (at + i) 0 ≡ get_or bytes i 0
+
+-- Only the bytes from `from` up to `to` may differ.
+abbrev pub Agrees : (old new : List ℕ) → (from to : ℕ) → Type 0
+Agrees old new from to =
+    (length new ≡ length old) × ((i : ℕ) → (i < from) ⊎ (to ≤ i) → get_or new i 0 ≡ get_or old i 0)
+
+abbrev pub first : (count a b c d : ℕ) → List ℕ
+first zero _ _ _ _ = []
+first (suc zero) a _ _ _ = [ a ]
+first (suc (suc zero)) a b _ _ = [ a, b ]
+first (suc (suc (suc zero))) a b c _ = [ a, b, c ]
+first _ a b c d = [ a, b, c, d ]
+
+abbrev pub Listed : Option Words → Option (List ℕ) → Type 0
+Listed (some it) (some own) = (own ≡ first it.count it.a it.b it.c it.d) × (1 ≤ it.count) × (it.count ≤ 4)
+Listed none none = Unit
+Listed _ _ = ⊥
+
+-- The words of both, of which the second may have none.
+abbrev pub both : Words → Words → List ℕ
+both a b = elim b.count [
+  | zero ↦ first a.count a.a a.b a.c a.d
+  | suc _ ↦ first a.count a.a a.b a.c a.d ++ first b.count b.a b.b b.c b.d
+]
+
+abbrev pub AreListed : Option Long → Option (List ℕ) → Type 0
+AreListed (some it) (some own) =
+    (own ≡ both it.head it.tail) × (1 ≤ it.head.count) × (it.head.count ≤ 4) × (it.tail.count ≤ 4)
+AreListed none none = Unit
+AreListed _ _ = ⊥
+
+-- The same for sixteen.
+abbrev pub all : Long → Long → List ℕ
+all a b = elim b.head.count [
+  | zero ↦ both a.head a.tail
+  | suc _ ↦ both a.head a.tail ++ both b.head b.tail
+]
+
+abbrev pub AreAll : Option Twice → Option (List ℕ) → Type 0
+AreAll (some it) (some own) =
+    (own ≡ all it.low it.high) × ((1 ≤ it.low.head.count) × (it.low.head.count ≤ 4) × (it.low.tail.count ≤ 4))
+    × ((it.high.head.count ≤ 4) × (it.high.tail.count ≤ 4))
+AreAll none none = Unit
+AreAll _ _ = ⊥
+
+abbrev pub IsNoOp : Inst → Type 0
+IsNoOp (Inst.Op Coding.Plain _) = ⊥
+IsNoOp (Inst.Op Coding.Vex (Op.Vector _ _ _ _)) = ⊥
+IsNoOp (Inst.Sync _ _ _ _) = ⊥
+IsNoOp _ = Unit
+
+-- It is none that may take more than eight words.
+abbrev pub IsNotWide : Op → Type 0
+IsNotWide (Op.Wide _ _ _) = ⊥
+IsNotWide (Op.ImulImm _ _ _ _) = ⊥
+IsNotWide _ = Unit
+
+-- It is none that may take more than four words.
+abbrev pub IsOutside : Op → Type 0
+IsOutside (Op.Alu _ _ _ _) = ⊥
+IsOutside (Op.AluTo _ _ _ _) = ⊥
+IsOutside (Op.AluImm _ _ _) = ⊥
+IsOutside (Op.Test _ _ _) = ⊥
+IsOutside (Op.TestImm _ _) = ⊥
+IsOutside (Op.Cmov _ _ _ _) = ⊥
+IsOutside (Op.Movsx _ _ _ _) = ⊥
+IsOutside (Op.Movsxd _ _) = ⊥
+IsOutside (Op.Unary _ _ _) = ⊥
+IsOutside (Op.Imul _ _ _) = ⊥
+IsOutside (Op.ImulImm _ _ _ _) = ⊥
+IsOutside (Op.Wide _ _ _) = ⊥
+IsOutside (Op.StoreImm _ _) = ⊥
+IsOutside (Op.Shift _ _ _ _) = ⊥
+IsOutside _ = Unit
+
+-- The words before an access, and the load into X17.
+abbrev pub IsFetch : Option Words → (log : ℕ) → Option Way → Type 0
+IsFetch (some it) log (some way) =
+    Listed (some it) (some (way.before ++ [ access_word 0x38400000 log 17 way.from way.offset ]))
+IsFetch none _ none = Unit
+IsFetch _ _ _ = ⊥
+
+-- They put an address in X16, and what follows is after them.
+abbrev pub IsAddress : Option Words → Option Way → Type 0
+IsAddress (some it) (some way) =
+    ((last : List ℕ) → named_words way last ≡ first it.count it.a it.b it.c it.d ++ last)
+    × (1 ≤ it.count) × (it.count ≤ 4)
+IsAddress none none = Unit
+IsAddress _ _ = ⊥
+
+-- There is room for a constant's words before them.
+abbrev pub IsShort : Option Words → Type 0
+IsShort (some it) = it.count ≤ 2
+IsShort none = Unit
+
+abbrev pub IsThree : Option Words → Type 0
+IsThree (some it) = it.count ≤ 3
+IsThree none = Unit
+
+-- The words before an access, its base and its offset.
+abbrev pub IsWay : Option Found → Option Way → Type 0
+IsWay (some it) (some own) =
+    (own.before ≡ first it.count it.a it.b it.c 0) × (it.count ≤ 3) × (own.from ≡ it.from) × (it.from < 32)
+    × (own.offset ≡ it.offset) × (it.offset < 512)
+IsWay none none = Unit
+IsWay _ _ = ⊥
