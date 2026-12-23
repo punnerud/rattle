@@ -17,26 +17,39 @@ import a64, covers
 ROUTINES = "_"  # the runtime's names begin so in our objects
 
 
-def macho(path):
-    """The code of a file, where it is, and its symbols there."""
+def load(path):
+    """The sections of a file with their addresses, sizes and places, and its symbols."""
     b = open(path, "rb").read()
-    assert b[:4] == b"\xcf\xfa\xed\xfe", f"{path} is no 64-bit Mach-O file"
+    assert b[:4] == b"\xcf\xfa\xed\xfe" and b[4:8] == b"\x0c\0\0\x01", f"{path} is no Mach-O file for arm64"
     at, sections, symbols = 32, [], []
     for _ in range(struct.unpack_from("<I", b, 16)[0]):
         kind, size = struct.unpack_from("<2I", b, at)
         if kind == 0x19:
             for i in range(struct.unpack_from("<I", b, at + 64)[0]):
                 q = at + 72 + 80 * i
-                sections.append((b[q:q + 16].rstrip(b"\0"), *struct.unpack_from("<2QI", b, q + 32)))
+                sections.append((b[q:q + 16].rstrip(b"\0"), *struct.unpack_from("<2QI", b, q + 32), struct.unpack_from("<I", b, q + 64)[0]))
         elif kind == 2:
             first, count, names, _ = struct.unpack_from("<4I", b, at + 8)
             for i in range(count):
                 name, t, section, _, value = struct.unpack_from("<IBBHQ", b, first + 16 * i)
                 if t & 0xEE == 0xE: symbols.append((section, value, b[names + name:b.index(b"\0", names + name)].decode(errors="replace")))
         at += size
+    return b, sections, symbols
+
+
+def other_code(path):
+    """The words and the address of each section but __text that has instructions, by the flags that say so."""
+    b, sections, _ = load(path)
+    return {s[0].decode(): (array.array("I", b[s[3]:s[3] + s[2] // 4 * 4]), s[1]) for s in sections if s[4] & 0x80000400 and s[0] != b"__text"}
+
+
+def macho(path):
+    """The code of a file, where it is, and its symbols there. A name for the start of the whole file isn't one of them."""
+    b, sections, symbols = load(path)
     k = next(i for i, s in enumerate(sections) if s[0] == b"__text")
-    _, address, size, offset = sections[k]
-    return array.array("I", b[offset:offset + size // 4 * 4]), address, sorted({v: n for s, v, n in symbols if s == k + 1}.items())
+    _, address, size, offset, _ = sections[k]
+    inside = {v: n for s, v, n in symbols if s == k + 1 and address <= v < address + size}
+    return array.array("I", b[offset:offset + size // 4 * 4]), address, sorted(inside.items())
 
 
 def functions(path):

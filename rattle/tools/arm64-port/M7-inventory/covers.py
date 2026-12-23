@@ -104,7 +104,8 @@ def richer(w):
     if at(w, 25, 7) == 0b1010110 and at(w, 23, 2): return "pair_vector"
     if w in (0xD5033BBF, 0xD5033FDF): return "barrier"
     if w == 0xD500405F: return "flags_of_floats"
-    if w >> 5 == 0x6F00E400 >> 5: return "fill"
+    if w >> 5 == 0x6F00E400 >> 5 or at(w, 19, 13) == 0b0110111100000 and at(w, 10, 6) == 1: return "fill"
+    if at(w, 25, 6) == 0b011011: return "branch_bit"
     if at(w, 23, 9) == 0b010111100 and bit(21) and at(w, 10, 6) == 0b111001: return "equal_floats"
     return None
 
@@ -247,9 +248,9 @@ def _given():
         for x in X:
             yield from (three(0x9E670000, x, r, 0), three(0x1E260000, r, x, 0), three(0x9E660000, r, x, 0)); yield from (three(op + k, x, r, 0) for op in (0x9E220000,) for k in (0, 1 << 22)); yield from (three(0x9E380000 + k, r, x, 0) for k in (0, 1 << 22))
         yield from (three(0x9A802000, r, 16, r),)
-    yield from (0x38400000 + s * 2 ** 30 + 512 + 17 for s in W)
+    yield 0xF8400211
     yield from (three(0x9A800400, 17, 31, 31) + c * 4096 for c in (0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13)); yield from (0xD3400011 + b * 1024 for b in (7, 15, 31, 63)); yield from (three(0xEB000000, 31, 0, 17),)
-    yield from (op + a * 4096 + 512 + t for op in (0x3CC00000, 0x3C800000) for a in (0, 16) for t in range(16, 20)); yield from (three(0x6EE08C00, 16, 16, 18), three(0x6EE08C00, 17, 17, 19))
+    yield from (0x3CC00200 + a * 4096 + t for a, t in ((0, 16), (16, 17), (0, 18), (16, 19))); yield from (0x3C800210, 0x3C810211); yield from (three(0x6EE08C00, 16, 16, 18), three(0x6EE08C00, 17, 17, 19))
     yield from (three(op, 16, n, 0) for op in (0x4E183C00, 0x4E083C00) for n in (16, 17)); yield from (three(0x4E080400, t, x, 0) for t in (16, 17) for x in X)
     for x in X:
         for k in (0, 1 << 22):
@@ -270,5 +271,7 @@ def given(w):
     d, n = at(w, 0, 5), at(w, 5, 5)
     if w >> 21 in (0xD2800000 >> 21, *(0xF2800000 + (p << 21) >> 21 for p in range(1, 4))): return d < 18
     if w & 0x3FE00C00 in (0x38400000, 0x38000000): return n < 16 and (d < 16 or d == 17 and w >> 21 == 0xF8400000 >> 21)
-    if w & 0xFFE00C00 in (0x3CC00000, 0x3C800000): return n < 16 and 16 <= d < (20 if w >> 22 & 1 else 18)
+    # The first of two has offsets below 240, and the second has 16 more.
+    if w & 0xFFE00C00 in (0x3CC00000, 0x3C800000):
+        return n < 16 and 16 <= d < (20 if w >> 22 & 1 else 18) and at(w, 12, 9) not in (range(256, 272) if d % 2 else range(240, 256))
     return False

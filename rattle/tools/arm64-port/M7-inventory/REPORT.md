@@ -88,44 +88,52 @@ Commit 418aa2005 adds, decoded after all that was there, so that older words kee
 - `ADD`, `SUB` and `CMP` of a constant with SP, also shifted by 12, and of an extended register,
 - `DMB ISH`, `ISB`, `AXFLAG`, `FCMEQ` of one lane and `MOVI` of zero to two lanes.
 
-**Against this Mac:** 10,500 of 10,500 random cases agree: 4,500 for the first instructions, 1,500 over all the later ones, and 4,500
-aimed at memory, sums, bits, lanes and pairs. SP is now an input and is read back.
+A later commit adds `MVNI` to four lanes and `TBZ` and `TBNZ` of W and X, and the rule for SP below.
 
-**Wrong variants:** this Mac refuses each of these 16: SUB from SP adds; CMP writes SP; a shifted constant isn't shifted; SXTX is SXTW; no
+**Against this Mac:** 12,000 of 12,000 random cases agree: 4,500 for the first instructions, 1,500 over all the later ones, and 6,000
+aimed at memory, sums, bits, lanes, pairs, copies and SP. SP is an input and is read back.
+
+**Wrong variants:** this Mac refuses each of these 21: an access through SP needs no
+alignment; it needs a multiple of 8; every access needs an aligned SP; TBZ jumps where the bit is set; MVNI doesn't invert; SUB from SP adds; CMP writes SP; a shifted constant isn't shifted; SXTX is SXTW; no
 extension spreads the sign; LDP swaps its registers; STP swaps its registers; LDP of vectors has eight bytes each; STP of vectors stores
 one; a pair's offset isn't scaled; a pair's base doesn't move; AXFLAG keeps C where V is set; AXFLAG leaves Z; MOVI of 0 sets a bit; DMB
 clears the flags; FCMEQ keeps the upper half.
 
-**Proofs:** `quick.py` accepts all theorems of `arm64/prove.py` on this model: 21 steps run and 119 from a store. The full check wasn't run.
+**Proofs:** `quick.py` accepts all theorems of `arm64/prove.py` on this model: 19 steps run and 121 from a store. The full check wasn't run.
 
-**The limit on SP:** a real processor faults on an access through SP when SP isn't a multiple of 16. The model runs it. A proof about
-code that uses SP has to show the alignment itself.
+**SP:** this Mac faults on an access through SP when SP isn't a multiple of 16, and on no other access that was drawn. The model has no
+step there: `IsNext` asks for `runs i registers`, which holds of every other access whatever SP is. A step whose base register is only
+known as a number asks for `n < 31`. The proofs of `Mov`, `Load` and `Store`, of an operand in memory and of 32 bytes needed that, and
+have it since the encoder's bases are X0 to X16. No theorem got a new premise. The start code never reaches memory through SP.
 
 **No order of memory:** the comparison runs one thread, so for `DMB` and `ISB` it shows only that registers and memory stay.
-
-Two forms still have no meaning: `MVNI 4S` and `TBZ W`. Quick's and O3's sources can write them, and no output had them.
 
 ## Errors in this classification
 
 - By hand, 44 of 44 forms drawn at random were right against the theorems' statements: 22 covered and 22 not.
 - Found on the way and corrected: atomics of W and X weren't decoded; a last `UDF` was taken for padding; `ADD X16, X16, X17` and
   `ADD X17, X16, X17` were missing from the list of the proved encoder's words, which made its share 95.9 % at first.
+- `encoding.py` works out the proved encoder's words from `Encoding.antt` and compares them with the list in `covers.py`: both are now the same
+  5,831,380 words. The list had missed none, but took 1,549 that the encoder never writes, as an offset that a pair of 16-byte loads
+  can't have. The opt-in compiler's
+  output had none of them, and the shares of Quick stay. The shipped baseline's share of such words falls from 11.36 to 11.25 %, and the
+  tables below still have the old number. AnTT works out the same words as `encoding.py` for 13,236 instructions: all that have no
+  constant and no offset, and 3,000 others.
 - The first report called `BLR X28` a gap in generated code. It never occurs there.
 - `llvm-mc` agrees with `a64.py` on every distinct word. AnTT agrees with `covers.py` on 8,000 words, about the kind of instruction only.
 
 ## Uncertain, or not checked
 
-- The proved encoder's words are listed by hand in `covers.py`, from `Encoding.antt`. Nothing compares the two by machine.
 - The opt-in corpus is one program. Of the test programs only one was built, and it isn't in the tables.
 - C code, the linker's stubs, and crates that call C, which the opt-in compiler refuses.
 - `arm64/performs` and `arm64/quick` haven't been checked with the changed model.
-- `ORR X, XZR, X` and `ORR W, WZR, W` weren't drawn in the comparison. `ORR` with other registers was.
+- The tables' last column but one counts the cases of the first seven runs. An eighth has been added since, with `ORR` from the zero
+  register among others.
 
 ## What could be taken next
 
-1. The condition that SP is aligned, in the model, with cases on this Mac.
-2. Decoding theorems and steps for `LDP`, `STP`, sums with SP and `BL`, if a routine of the runtime keeps them.
-3. Multiplication, then division, as families of `arm64/performs`. Both Quick and O3 need them. This needs its owner's word first.
+1. Decoding theorems and steps for `LDP`, `STP`, sums with SP and `BL`, if a routine of the runtime keeps them.
+2. Multiplication, then division, as families of `arm64/performs`. Both Quick and O3 need them. This needs its owner's word first.
 
 ## Every form
 
