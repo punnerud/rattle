@@ -1,0 +1,256 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Threads that take turns on one memory. A thread is a function from what its loads gave to its next access, so a list of
+-- turns, the latest first, says all of a run. Addresses are those of bytes. Words of the system, such as whether a page is
+-- mapped, are bytes here too.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What each access of one thread gave, byte by byte, and 0 where it read nothing.
+abbrev pub History : Type 0
+History = (slot address : ℕ) → ℕ
+
+abbrev pub SameBelow : (one other : History) → (limit : ℕ) → Type 0
+SameBelow one other limit = (slot address : ℕ) → slot < limit → one slot address ≡ other slot address
+
+pub record Code : Type 1 where
+  pub reads : (thread slot : ℕ) → History → (address : ℕ) → Bool
+  pub is_atomic : (thread slot : ℕ) → History → Bool
+  -- What it writes to a byte, which may depend on what it reads itself. An update that leaves the byte as it was gives `none`.
+  pub writes : (thread slot : ℕ) → History → (address : ℕ) → Option ℕ
+  -- What the system asks of a call.
+  pub can : (thread slot : ℕ) → History → Type 0
+  pub same_reads : (thread slot address : ℕ) (one other : History)
+      → SameBelow one other slot → reads thread slot one address ≡ reads thread slot other address
+  pub same_kind : (thread slot : ℕ) (one other : History)
+      → SameBelow one other slot → is_atomic thread slot one ≡ is_atomic thread slot other
+  pub same_writes : (thread slot address : ℕ) (one other : History)
+      → SameBelow one other (suc slot) → writes thread slot one address ≡ writes thread slot other address
+  pub same_can : (thread slot : ℕ) (one other : History)
+      → SameBelow one other (suc slot) → can thread slot one → can thread slot other
+  -- What writes a byte reads nothing at all, or reads that byte. Then it is atomic.
+  pub shape : (thread slot : ℕ) (now : History)
+      → ((address : ℕ) → reads thread slot now address ≡ false)
+        ⊎ ((address n : ℕ) → writes thread slot now address ≡ some n
+          → (reads thread slot now address ≡ true) × (is_atomic thread slot now ≡ true))
+
+-- ## Tables
+
+pub put : {A : Type 0} → (ℕ → A) → (at : ℕ) → A → ℕ → A
+put table at new other = elim (ℕ_discrete other at) [ | yes _ ↦ new | no _ ↦ table other ]
+
+mod _ {A : Type 0} (table : ℕ → A) (at : ℕ) (new : A) where
+  unfolding put
+
+  pub put_same : put table at new at ≡ new
+  put_same = go (ℕ_discrete at at)
+    where
+      go : (it : Dec (at ≡ at)) → elim it [ | yes _ ↦ new | no _ ↦ table at ] ≡ new
+      go (yes _) = refl
+      go (no wrong) = absurd (wrong refl)
+
+  pub put_other : (other : ℕ) → ¬ (other ≡ at) → put table at new other ≡ table other
+  put_other other differs = go (ℕ_discrete other at)
+    where
+      go : (it : Dec (other ≡ at)) → elim it [ | yes _ ↦ new | no _ ↦ table other ] ≡ table other
+      go (yes wrong) = absurd (differs wrong)
+      go (no _) = refl
+
+pub put2 : {A : Type 0} → (ℕ → ℕ → A) → (one two : ℕ) → A → ℕ → ℕ → A
+put2 table one two new = put table one (put (table one) two new)
+
+mod _ {A : Type 0} (table : ℕ → ℕ → A) (one two : ℕ) (new : A) where
+  unfolding put2
+
+  pub put2_same : put2 table one two new one two ≡ new
+  put2_same = ap (λ it. it two) (put_same table one _) ∙ put_same (table one) two new
+
+  pub put2_other : (u j : ℕ) → ¬ ((u ≡ one) × (j ≡ two)) → put2 table one two new u j ≡ table u j
+  put2_other u j differs = go (ℕ_discrete u one)
+    where
+      go : Dec (u ≡ one) → put2 table one two new u j ≡ table u j
+      go (no other) = ap (λ it. it j) (put_other table one _ u other)
+      go (yes same) =
+          subst (λ it. put2 table one two new it j ≡ table it j) (sym same)
+            (ap (λ it. it j) (put_same table one _)
+              ∙ put_other (table one) two new j (λ at. differs (same, at)))
+
+-- ## A run
+
+pub record State : Type 0 where
+  pub slot : (thread : ℕ) → ℕ  -- of its next access
+  pub gave : (thread : ℕ) → History
+  pub memory : (address : ℕ) → ℕ
+  pub writer : (address : ℕ) → Option (ℕ × ℕ)  -- the thread and slot that wrote it last
+  pub from : (thread slot address : ℕ) → Option (ℕ × ℕ)  -- who had written it last when this access read it
+  pub time : (thread slot : ℕ) → ℕ
+  pub now : ℕ
+
+abbrev pub or_else : {A : Type 0} → Option A → (other : A) → A
+or_else none other = other
+or_else (some it) _ = it
+
+abbrev pub replaced : {A : Type 0} → (by : Option ℕ) → (new old : A) → A
+replaced none _ old = old
+replaced (some _) new _ = new
+
+mod _ (code : Code) (first : (address : ℕ) → ℕ) where
+  unfoldable pub begins : State
+  begins = record {
+    slot = λ _. 0;
+    gave = λ _ _ _. 0;
+    memory = first;
+    writer = λ _. none;
+    from = λ _ _ _. none;
+    time = λ _ _. 0;
+    now = 0;
+  }
+
+  -- What the thread's next access gives, and the history with it.
+  unfoldable pub giving : (thread : ℕ) → State → (address : ℕ) → ℕ
+  giving thread s address = cond (code.reads thread (s.slot thread) (s.gave thread) address) (s.memory address) 0
+
+  unfoldable pub and_next : (thread : ℕ) → State → History
+  and_next thread s = put (s.gave thread) (s.slot thread) (giving thread s)
+
+  unfoldable pub step : (thread : ℕ) → State → State
+  step thread s = record {
+    slot = put s.slot thread (suc (s.slot thread));
+    gave = put s.gave thread (and_next thread s);
+    memory = λ address. or_else (code.writes thread (s.slot thread) (and_next thread s) address) (s.memory address);
+    writer = λ address.
+        replaced (code.writes thread (s.slot thread) (and_next thread s) address) (some (thread, s.slot thread))
+          (s.writer address);
+    from = put2 s.from thread (s.slot thread) s.writer;
+    time = put2 s.time thread (s.slot thread) s.now;
+    now = suc s.now;
+  }
+
+  unfoldable pub run : List ℕ → State
+  run [] = begins
+  run (thread ∷ turns) = step thread (run turns)
+
+  pub data Allowed : (turns : List ℕ) → Type 0 where
+    at_first : Allowed []
+    then : {turns : List ℕ} {thread : ℕ}
+        → Allowed turns
+        → code.can thread ((run turns).slot thread) (and_next thread (run turns))
+        → Allowed (thread ∷ turns)
+
+  -- ## What was done
+
+  abbrev pub Done : State → (thread slot : ℕ) → Type 0
+  Done s u j = j < s.slot u
+
+  abbrev pub reads_at : State → (thread slot address : ℕ) → Bool
+  reads_at s u j a = code.reads u j (s.gave u) a
+
+  abbrev pub atomic_at : State → (thread slot : ℕ) → Bool
+  atomic_at s u j = code.is_atomic u j (s.gave u)
+
+  abbrev pub writes_at : State → (thread slot address : ℕ) → Option ℕ
+  writes_at s u j a = code.writes u j (s.gave u) a
+
+  -- ### One step
+
+  mod _ (thread : ℕ) (s : State) where
+    unfolding step and_next giving
+
+    abbrev at : ℕ
+    at = s.slot thread
+
+    pub slot_here : (step thread s).slot thread ≡ suc at
+    slot_here = put_same s.slot thread (suc at)
+
+    pub slot_there : (u : ℕ) → ¬ (u ≡ thread) → (step thread s).slot u ≡ s.slot u
+    slot_there u other = put_other s.slot thread (suc at) u other
+
+    pub done_or_new : (u j : ℕ) → Done (step thread s) u j → Done s u j ⊎ ((u ≡ thread) × (j ≡ at))
+    done_or_new u j done = go (ℕ_discrete u thread)
+      where
+        go : Dec (u ≡ thread) → Done s u j ⊎ ((u ≡ thread) × (j ≡ at))
+        go (no other) = inl (omega only (done, slot_there u other))
+        go (yes same) = elim (ℕ_discrete j at) [
+          | yes last ↦ inr (same, last)
+          | no earlier ↦
+              let here : (step thread s).slot u ≡ suc at = ap (step thread s).slot same ∙ slot_here in
+              let there : s.slot u ≡ at = ap s.slot same in
+              inl (omega only (done, here, there, earlier))
+        ]
+
+    pub stays_done : (u j : ℕ) → Done s u j → Done (step thread s) u j
+    stays_done u j done = go (ℕ_discrete u thread)
+      where
+        go : Dec (u ≡ thread) → Done (step thread s) u j
+        go (no other) = omega only (done, slot_there u other)
+        go (yes same) =
+            let here : (step thread s).slot u ≡ suc at = ap (step thread s).slot same ∙ slot_here in
+            let there : s.slot u ≡ at = ap s.slot same in
+            omega only (done, here, there)
+
+    -- What was done isn't done again.
+    pub not_new : (u j : ℕ) → Done s u j → ¬ ((u ≡ thread) × (j ≡ at))
+    not_new u j done new =
+        let there : s.slot u ≡ at = ap s.slot new.0 in
+        omega only (done, there, new.1)
+
+    pub gave_before : (u j a : ℕ) → ¬ ((u ≡ thread) × (j ≡ at)) → (step thread s).gave u j a ≡ s.gave u j a
+    gave_before u j a old = go (ℕ_discrete u thread)
+      where
+        go : Dec (u ≡ thread) → (step thread s).gave u j a ≡ s.gave u j a
+        go (no other) = ap (λ it. it j a) (put_other s.gave thread (and_next thread s) u other)
+        go (yes same) =
+            subst (λ it. (step thread s).gave it j a ≡ s.gave it j a) (sym same)
+              (ap (λ it. it j a) (put_same s.gave thread (and_next thread s))
+                ∙ ap (λ it. it a) (put_other (s.gave thread) at (giving thread s) j (λ last. old (same, last))))
+
+    pub gave_here : (step thread s).gave thread ≡ and_next thread s
+    gave_here = put_same s.gave thread (and_next thread s)
+
+    pub gives_here : (a : ℕ) → (step thread s).gave thread at a ≡ giving thread s a
+    gives_here a =
+        ap (λ it. it at a) gave_here ∙ ap (λ it. it a) (put_same (s.gave thread) at (giving thread s))
+
+    pub gave_below : (u limit : ℕ) → limit ≤ s.slot u → SameBelow ((step thread s).gave u) (s.gave u) limit
+    gave_below u limit low j a below =
+        gave_before u j a (not_new u j (omega only (low, below)))
+
+    pub reads_before : (u j a : ℕ) → j ≤ s.slot u → reads_at (step thread s) u j a ≡ reads_at s u j a
+    reads_before u j a low = code.same_reads u j a _ _ (gave_below u j low)
+
+    pub atomic_before : (u j : ℕ) → j ≤ s.slot u → atomic_at (step thread s) u j ≡ atomic_at s u j
+    atomic_before u j low = code.same_kind u j _ _ (gave_below u j low)
+
+    pub writes_before : (u j a : ℕ) → j < s.slot u → writes_at (step thread s) u j a ≡ writes_at s u j a
+    writes_before u j a low = code.same_writes u j a _ _ (gave_below u (suc j) low)
+
+    pub writes_here : (a : ℕ) → code.writes thread at (and_next thread s) a ≡ writes_at (step thread s) thread at a
+    writes_here a = ap (λ it. code.writes thread at it a) (sym gave_here)
+
+    pub from_before : (u j : ℕ) → ¬ ((u ≡ thread) × (j ≡ at)) → (step thread s).from u j ≡ s.from u j
+    from_before u j old = put2_other s.from thread at s.writer u j old
+
+    pub from_here : (step thread s).from thread at ≡ s.writer
+    from_here = put2_same s.from thread at s.writer
+
+    pub time_before : (u j : ℕ) → ¬ ((u ≡ thread) × (j ≡ at)) → (step thread s).time u j ≡ s.time u j
+    time_before u j old = put2_other s.time thread at s.now u j old
+
+    pub time_here : (step thread s).time thread at ≡ s.now
+    time_here = put2_same s.time thread at s.now
+
+    pub now_after : (step thread s).now ≡ suc s.now
+    now_after = refl
+
+    pub writer_after : (a : ℕ) → (step thread s).writer a
+        ≡ replaced (writes_at (step thread s) thread at a) (some (thread, at)) (s.writer a)
+    writer_after a = ap (λ it. replaced it (some (thread, at)) (s.writer a)) (writes_here a)
+
+    pub memory_after : (a : ℕ) → (step thread s).memory a ≡ or_else (writes_at (step thread s) thread at a) (s.memory a)
+    memory_after a = ap (λ it. or_else it (s.memory a)) (writes_here a)
