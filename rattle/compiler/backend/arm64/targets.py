@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""targets.py [--write | --prove OUT [TARGET]...]: which crates with a theorem depend on the target, and for which targets check.sh proves them.
+"""targets.py [--write | --library | --prove OUT [TARGET]...]: which crates with a theorem depend on the target, and for which targets check.sh proves them.
 
 `cfg(target_os)` and its like give a crate other code on macOS than on Linux, and the logic knows the target's
 name too. So a theorem that was accepted for one target says nothing about the other. Without a word, this compares the crates with
 targets.tsv: a crate that begins to depend on the target, or a new one, has to be written there. `--write` writes it.
 
 `--prove OUT` proves the library for both targets, or for those named, as a user's `rattle-prove` does: with its words, its
-features and an empty cache, in OUT. Then it sees that no crate in library/ was left out. $RATTLE is the compiler."""
+features and an empty cache, in OUT. Then it sees that no crate in library/ was left out. $RATTLE is the compiler. `--library`
+prints those crates with commas between them, for others that prove them, such as tools/ci-proofs/mac-library.sh."""
 import ast, glob, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -94,11 +95,16 @@ def left_out(cache, wanted):
     return [c for c in wanted if not glob.glob(f"{glob.escape(cache)}/crates/{c}-*/{c}.done")]
 
 
+def library(root=ROOT):
+    """Every crate that a program can name without giving it, whether it has a theorem or depends on the target or not."""
+    return sorted(d for d in os.listdir(root + "/library") if d != "third_party" and os.path.exists(f"{root}/library/{d}/src/lib.rt"))
+
+
 def prove(out, target):
     out = os.path.realpath(out)
     shutil.rmtree(out, ignore_errors=True); os.makedirs(out + "/program/src")
     open(out + "/program/src/main.rt", "w").write("fn main() -> u8 { 42 }\n")
-    wanted = sorted(d for d in os.listdir(ROOT + "/library") if d != "third_party" and os.path.exists(f"{ROOT}/library/{d}/src/lib.rt"))
+    wanted = library()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RATTLE_PROVE", "RATTLE_STORE", "RATTLE_SOURCE"))}
     words = ["bash", ROOT + "/tools/prove/rattle-prove", "--rattle", os.path.realpath(os.environ["RATTLE"]), "--source", ROOT, "--target", target,
              "--cache", out + "/cache", "--work", out + "/work", "--threads", os.environ.get("THREADS", "1"), "--prove-only",
@@ -111,7 +117,8 @@ def prove(out, target):
 
 if __name__ == "__main__":
     if sys.argv[1:] == []: compare()
+    elif sys.argv[1:] == ["--library"]: print(",".join(library()))
     elif sys.argv[1:] == ["--write"]: open(RECORD, "w").write(table(rows()))
     elif sys.argv[1:2] == ["--prove"] and len(sys.argv) > 2 and set(sys.argv[3:]) <= set(BOTH):
         for target in sys.argv[3:] or BOTH: prove(f"{sys.argv[2]}/{target}", target)
-    else: sys.exit("usage: targets.py [--write | --prove OUT [TARGET]...]")
+    else: sys.exit("usage: targets.py [--write | --library | --prove OUT [TARGET]...]")

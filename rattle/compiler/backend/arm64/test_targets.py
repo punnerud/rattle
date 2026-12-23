@@ -23,6 +23,9 @@ try:
     assert "library/heap" not in record and "library/plain" not in record and "compiler/one" in record
     assert said() == ""
 
+    put("library/third_party/other/src/lib.rt", ""); put("library/README.md", "")
+    assert targets.library(work) == ["heap", "plain"]
+
     # As host.rs came into heap.
     put("library/heap/src/host.rs", "// cfg(target_os) in a comment is nothing.\n"); assert said() == ""
     for line in ('#[cfg(target_os = "macos")]', '#[cfg(all(\n    feature = "x",\n    target_arch = "aarch64"))]', "#[cfg(not(unix))]",
