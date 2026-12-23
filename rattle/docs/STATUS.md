@@ -1,0 +1,206 @@
+# Status of the Apple Silicon port
+
+What works, what is proved and what is left, in detail. [The README](../../README.md#status) has the short version.
+A box is ticked only when all of it is done.
+
+Work in this order. Add a baseline comparison for each new Quick operation.
+
+- [x] Build and run the native compiler and MIR proof driver on Apple Silicon.
+- [x] Emit Quick integer leaf functions and fixed-offset loads and stores for
+  8-, 16-, 32- and 64-bit values. Keep C callbacks reachable during specialization.
+- [x] Compare Quick and baseline on small programs and a 17-crate assembler build.
+- [x] Emit scaled indexed loads and stores, integer comparisons, conditional
+  branches and loop back edges for supported Quick leaf functions.
+- [x] Test Quick frames, recursion, direct and indirect calls, constant shifts,
+  scalar floating point and a first subset of integer NEON operations.
+- [x] Compare variable register shifts and signed and unsigned comparisons
+  of byte and halfword values against baseline.
+- [x] Check signed and unsigned 64-bit register products, overflow,
+  division and remainder. Keep the separate high word in long division.
+- [x] Test atomic loads, stores, swap, fetch-add and compare-exchange against
+  baseline, including concurrent increments and release/acquire publication.
+- [x] Check population counts, leading and trailing zeros, byte reversal and spin hints.
+- [x] **M5**. Implement the [Quick ARM64 development backend](../tools/arm64-port/M5-quick/README.md#m5-checkpoint)
+  and pass the local baseline comparisons without reported fallback.
+  - [x] Test scaled stores, spill slots, conditional moves and long division.
+  - [x] Emit jump tables, terminal symbol transfers and traps.
+  - [x] Implement integer/float conversions, fused arithmetic and packed SIMD.
+  - [x] Compare generated programs with baseline and inspect ARM64 instructions.
+- [x] **Regression tests**. The [Quick matrix](https://github.com/punnerud/rattle-mpe/actions/runs/50853168833)
+  passed on macOS 15 and 26. The workflow runs on relevant changes to main or by manual dispatch.
+  Prioritize functional coverage. Keep clean and incremental build times,
+  peak memory and executable size as secondary checks.
+- [x] **Darwin**. [Compare proved and unproved builds](../tests/rattle-mac/darwin/check.sh)
+  for files, processes, threads and sockets, including errors. Check
+  [native call fragments](../tools/arm64-port/M7-darwin/README.md#native-mach-o-and-darwin-behavior)
+  with AnTT and test register preservation and stack alignment.
+- [x] **Libraries and FFI**. Build an [ARM64 static library](../tools/rattle-mac/README.md#standalone-arm64-static-library-for-c-and-rust)
+  with `library.sh`, test external C and Rust consumers and document foreign-call assumptions.
+  The wrapper supports [multiple Rattle crates](../tests/rattle-mac/library/multi/library.crates)
+  in one archive. Direct library output from `rattle link` remains open.
+- [x] **M6**. Extend optimized ARM64 code generation and compare results with
+  baseline before enabling it by default. The [native regression suite](../tools/arm64-port/M6-native/#regression-checkpoint)
+  passed on 22 December. Baseline remains the default.
+  - [x] Test [660 wrapping products](../tools/arm64-port/M6-boundary/README.md) and
+    [prove the arithmetic](../tools/arm64-port/M6-proof/README.md) of the opt-in optimization.
+  - [x] Reject unsupported native `-O3` output for `build`, `object` and `verdict`
+    on macOS in [both flag orders and fallback modes](../tools/arm64-port/M5-quick/target.sh).
+  - [x] Check [223 CLI routes](../tools/arm64-port/M6-native/modes.py) across
+    the experimental native, MIR-only and guarded compilers, including
+    rejected modes and fallback flags.
+  - [x] Implement [native ARM64 O3](../tools/arm64-port/M6/OPTIMIZING.md) through
+    Mach-O linking in the opt-in, unproved compiler. Unsupported
+    functions retain baseline code.
+    - [x] Build the unmodified 17-crate assembler as a [signed executable](../tools/arm64-port/M6-native/#direct-signed-mach-o-output).
+      Rattle and Apple linking matched baseline. The selector replaced
+      3 of 127 functions and [optimized parts of 84 more](../tools/arm64-port/M6-forward/).
+    - [x] Link [per-crate O3 objects](../tools/arm64-port/M6-native/#separate-objects)
+      and test [C callers and callbacks](../tools/arm64-port/M6-object-ffi/).
+    - [x] Merge multiple crates into [one O3 object](../tools/arm64-port/M6-native/#separate-objects)
+      and run it through both linkers. Reject duplicate crates.
+    - [x] Run [direct O3 builds with C callbacks](../tools/arm64-port/M6-object-ffi/)
+      and reject missing definitions with `--check-imports`.
+    - [x] Remove [multiplication by one](../tools/arm64-port/M6-stride/)
+      in byte indexing and [check address results and flags](../tools/arm64-port/M7-stride/).
+    - [x] Use [shifts for strides of 2 to 128 bytes](../tools/arm64-port/M6-stride-power/)
+      when the stride is a power of two. Check [the arithmetic and NZCV flags](../tools/arm64-port/M7-stride-power/).
+    - [x] Select [integer leaves with one to six register arguments](../tools/arm64-port/M7-arguments/#mid-integer-argument-registers).
+      Check 241 results against Rust and retain baseline for a seventh argument.
+    - [x] Check [field packing with BFI](../tools/arm64-port/M7-field-pack/).
+      Three extracted assembler functions shrank from 27 to 17 instructions.
+  - [x] Extend native selection beyond integer and stack patterns with
+    [scalar floating-point arithmetic](../tools/arm64-port/M6-scalar/).
+    Eight leaves and two fallbacks matched baseline in 1,440 calls.
+    See [coverage and limits](../tools/arm64-port/M6-native/#selection-coverage).
+  - [x] Check [transitive callbacks and unused C imports](../tools/arm64-port/M6-object-ffi/#transitive-callbacks) with standard library dependencies.
+  - [x] Check [zlib](../tools/arm64-port/M6-zlib/) at all eleven compression levels.
+    Compare 88 streams byte for byte and decode each independently.
+  - [x] Compare [execution time and code size](../tools/arm64-port/M6/OPTIMIZING.md#execution-and-size-comparison)
+    on the assembler and two zlib programs. O3 stays opt-in. Assembler text roughly doubled.
+- [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
+  The [baseline validator](../tools/arm64-port/M7-validate/) checked all 78 linked
+  functions from six test libraries in one signed image. They cover arithmetic, bitwise operations,
+  comparisons and [min/max branches](../tools/arm64-port/M7-validate/Select.antt)
+  at four unsigned widths. In the [two-call example](../tools/arm64-port/M7-two-calls/),
+  the first call turns 40 into 41 and the second returns 42. The validator checks
+  both [return addresses and the intermediate value on the stack](../tools/arm64-port/M7-validate-two/).
+  The [typed check](../tools/arm64-port/M7-validate/#native-mir-check) matches the
+  [retained proof files](../tools/arm64-port/M7-replay/), checks
+  [branch relocations](../tools/arm64-port/M7-rto-call/) and reproduces the signed file.
+  A [fresh verdict replay](../tools/arm64-port/M7-verdict-replay/) reproduced
+  the exact MIR and all 76 generated proof modules in the six-library build.
+  For supported direct calls, the validator exhibits a return and proves that
+  [every successful MIR run](../tools/arm64-port/M7-unique-return/) returns
+  the same byte without emitting events. The [startup proof](../tools/arm64-port/M7-validate/Final.antt)
+  connects that byte to the Mac exit status under explicit loader, stack and Darwin assumptions.
+  Stack exhaustion remains possible.
+  A [proved ARM64 baseline](../compiler/backend/arm64/README.md), adapted from
+  [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover what our
+  baseline generator's specification asks for: such code does on ARM64 what its MIR says, with ARM64's own rules for the
+  order of memory. That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. **It
+  doesn't cover what the compiler writes yet**, for two reasons. The last step, to ARM64 words, is roscopeco's encoder and not the one
+  that the compiler uses. And `codegen`, which puts whole programs together, isn't proved for ARM64.
+  Both have to be settled before the compiler can offer a proved ARM64 baseline.
+  All eight areas have partial results. The general proof remains open.
+  See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
+  - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
+    backend emits and prove that its encoding implements those semantics. It's done when all three are:
+    - [ ] **Baseline generator.** [One theorem](../tools/arm64-port/M7-follows/README.md) shows that ARM64 words for the
+      integer, float, vector, memory and call forms keep the original's processor contract. Their encoder is roscopeco's.
+      The compiler's own encoder isn't covered, and writes other words for some forms.
+    - [ ] **Quick.** Its own encoder isn't proved for ARM64 yet.
+    - [ ] **O3.** Its own forms aren't proved for ARM64 yet.
+
+    [Encoder inventory](../tools/arm64-port/M7-inventory/) and [instruction proofs](../tools/arm64-port/M7-steps/README.md)
+  - [ ] **M7.2 — MIR lowering.** Prove that each MIR operation and control-flow edge
+    preserves values, observable effects and traps when lowered to ARM64.
+    `arm64_implements` proves it for the code that [our baseline generator's specification](../compiler/backend/arm64/README.md#what-is-proved)
+    asks for, with an example program that meets every premise, and the generator's own functions are proved to write
+    such code. Still open for ARM64: `codegen`, which puts whole programs together. The proof uses roscopeco's encoder. The encoder that our compiler uses isn't covered, and neither are Quick and O3.
+  - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
+    argument passing, register preservation and return behavior.
+    The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence of
+    roscopeco's encoder. Our compiler writes calls another way, which isn't covered. Nor is O3's register allocation.
+    [Two linked calls](../tools/arm64-port/M7-arguments/) exercise integer
+    and mixed arguments across registers and the stack.
+  - [ ] **M7.4 — Memory and concurrency.** Prove loads, stores and bounds checks.
+    Relate atomic operations and thread synchronization to the ARM64 memory model.
+    In [the proved baseline](../compiler/backend/arm64/README.md#what-is-assumed), each access that the proofs count
+    as atomic is an instruction that ARM64 orders, such as LDAR or STLR. The order that those give is assumed as a part
+    of the CPU model, which itself runs one thread. Still open: that a thread sees the fixed words of a shared table
+    in order, and the runtime's locks.
+    [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
+    [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.
+    [Atomic increments](../tools/arm64-port/M7-fetch-add/) and
+    [acquire/release visibility](../tools/arm64-port/M7-rmw-sync/) cover selected operations.
+  - [ ] **M7.5 — Linking.** Prove that [relocations](../tools/arm64-port/M7-relocations/README.md)
+    and Mach-O layout preserve code and resolve targets correctly at the loaded address.
+    An [offline branch layout test](../tools/arm64-port/M6-layout/) checks
+    short and long jumps against exhaustive choices on small inputs.
+    [Displacement proofs](../tools/arm64-port/M7-relax/) cover simultaneous edits.
+    [Object layout](../tools/arm64-port/M7-rto-layout/) covers two text batches,
+    including the function addresses after rebasing and binding.
+    The [object format](../compiler/backend/object/)'s and the [linker](../compiler/backend/link/)'s own
+    specifications now describe the ARM64 relocations, page sizes and reach. The linker's x86 theorem is accepted in full,
+    and so are those of the baseline code generator, the runtime and programs that call C. The object format's
+    theorem is accepted too. [What writes Mach-O files](../compiler/backend/macho/README.md) is a crate of its own,
+    and **nothing in it is proved yet**. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. (`rattle` and the contracts were last run on `9ea1cbb17`; the Mach-O writer and some macOS files in `std` have changed since.) The proved ARM64 baseline uses the same linker, object format and runtime. For it, [`macho_image`](../compiler/backend/macho/image/README.md) writes
+    signed executables from the linker's layout, with a proof of what the file holds. The compiler doesn't use that writer yet.
+    The x86 theorems of `resolve` and of `adapters`, the code between C and Rattle, are accepted again after the port broke them.
+    A run of every crate's x86 theorem is under way; those not named here may not have been run.
+  - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
+    error paths and foreign-call contracts. Prove the wrappers against those contracts
+    and list the assumptions about external code and the OS.
+    [Linked adapter proofs](../tools/arm64-port/M7-hosted/) cover nine
+    integer arguments and mixed-width stack slots. [Import pruning](../tools/arm64-port/M7-crossings/)
+    covers shared symbols and thread cleanup dependencies.
+    [Startup calls](../tools/arm64-port/M7-startup-stubs/) follow 27 call sites
+    through library stubs to the named imports. The system supplies the addresses.
+    A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
+    assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
+    So far a program can only end; other calls, C's calling convention and errors are left.
+  - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
+    and fallback paths preserve behavior. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
+    for the original's O3 passes reuses their proofs unchanged, up to the checked register
+    allocation, for integer sums, comparisons and branches. Two small functions are [proved down to their
+    ARM64 words](../tools/arm64-port/M7-o3-target/). Nothing proves the emitter yet.
+    Extend the [arithmetic proofs](../tools/arm64-port/M6-proof/README.md)
+    to the emitted instructions. [Assembler examples](../tools/arm64-port/M6-lookup/#finding-field-insertion-in-the-original-assembler)
+    show how to find a candidate in Clang output and check the corresponding
+    [bit insertion](../tools/arm64-port/M7-insert/) or [bit clear](../tools/arm64-port/M7-bic/) rule in AnTT.
+  - [ ] **M7.8 — End-to-end proof.** Compose these results from the exact MIR accepted
+    by the verifier to the linked bytes and their execution. State the trusted assumptions
+    and identify which backends the theorem covers.
+    [Two small programs](../compiler/backend/arm64/darwin/README.md) are proved whole, with our baseline generator
+    and roscopeco's encoder:
+    from the bytes of the Mach-O file, through loading and start, to the exit status that their MIR gives.
+    The proof is about every file that our linker and `macho_image` make of them. The encoder that the compiler uses isn't in it,
+    and neither are programs that call the system for anything but their end.
+
+### Before calling the Apple Silicon port complete
+
+- [ ] **Upstream tests**. Run the [original suites](../tests) on Apple Silicon.
+  Publish pass, fail and skip counts by suite. Explain each Linux-only exclusion.
+  Over all variants, 3,361 rows pass, 418 fail, 102 are skipped and 165 haven't run, each with a
+  [count and reason](../tools/arm64-port/upstream-tests/COUNTS.md).
+  Of the 953 native program and crate tests, 902 pass with the baseline compiler and 902 with the dev compiler.
+  19 fail and 28 are skipped with each, nearly all because they need Linux or more than 2 GiB of memory.
+  Most of the other failures are one gap: the interpreter doesn't know macOS's system calls yet (365 rows).
+  Native `-O3` hasn't been run.
+- [x] **Everyday development**. [60 local checks](../tests/rattle-mac/development/)
+  covered clean, incremental and watch builds, dependency and contract edits,
+  compiler changes, diagnostics and rejected proofs.
+  A [live session](../tools/arm64-port/M6-incremental/) reran one four-function
+  MIR batch after an edit in a 1,024-function fixture. A separate
+  [single-body experiment](../tools/arm64-port/M6-patch/) reproduced
+  clean MIR byte for byte after an edit and rollback.
+  [Contract edits](../tools/arm64-port/M7-proof-edit/) test proof reuse by crate.
+- [ ] **Darwin and FFI**. Run the proved and unproved comparisons in CI. Cover process
+  exit, socket data transfer and thread cleanup. Check both consumers of a multi-crate archive in CI.
+- [ ] **Compatibility**. Check the oldest supported macOS and M1 hardware, plus current
+  SDKs. Verify architecture, deployment target, linked libraries and code signatures.
+- [ ] **Releases**. Reproduce the compiler from a clean bootstrap. Test the exact release
+  and [Homebrew package](https://github.com/punnerud/homebrew-rattle) on a clean Mac,
+  then upgrade from the previous version and rebuild a project with an existing cache.
+
+[Mac release plan and completion criteria](ARM64-MACOS.md#when-is-the-mac-port-complete)
