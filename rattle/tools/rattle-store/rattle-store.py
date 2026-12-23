@@ -210,7 +210,10 @@ def key_of(real, words, hashes, started=None):
         if flag == "--antt" and name.startswith("Lemmas/") and ("--untracked", "", None) in inputs: exact.append(hashes.file(path)); lines.append(f"{flag} {name} {shown} {hashes.proof(path)}"); continue
         lines.append(f"{flag} {name} {shown} {hashes.any(path)}")
         if flag == "--contracts": lines += [f"  beside {n} {hashes.any(os.path.dirname(os.path.abspath(path)) + '/' + n)}" for n in hashes.beside(path)]
-    if root:
+    if words[0] == "typing":  # it reads a theorem in place of a source, and what lies beside it
+        lines.append(f"theorem {os.path.basename(root)} {hashes.any(root)}")
+        lines += [f"  beside {n} {hashes.any(os.path.dirname(os.path.abspath(root)) + '/' + n)}" for n in hashes.beside(root)]
+    elif root:
         source = os.path.dirname(root)
         if os.path.isabs(root) or os.path.basename(source) != "src": raise Unknown(f"the root {root}")
         for at, _, names in os.walk(source, followlinks=True):

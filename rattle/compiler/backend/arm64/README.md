@@ -12,8 +12,7 @@ the code that its specification asks for, and such code does on ARM64 what its M
 functions of `runtime` and of the tables also write what their specifications ask for.
 
 `codegen`, which puts whole programs together, is accepted too: once the file is loaded and started, each function's code does what
-its MIR says, in an image of less than 2 GiB. That says nothing about the process. It isn't in `prove.py` yet, and hasn't been checked
-without the proof store or against wrong variants.
+its MIR says, in an image of less than 2 GiB. That says nothing about the process.
 
 **This doesn't cover what the compiler writes yet**:
 
@@ -67,11 +66,12 @@ Our changes:
 It first sees, in seconds, whether `over/` still fits the rest of the compiler, and names the files that don't.
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
-- the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved. Two of them
+- the crates that `prove.py` lists pass `contracts`, `theorem` and `typing`, with no axiom and no module marked unproved. Three of them
   pass [without some of their modules](#what-is-left-out),
 - the modules left out are those in `left_out.tsv`,
 - those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
+- each of 2 false claims about whole programs, and of 3 wrong functions of `codegen`, is refused at the claim or contract that it breaks,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
 - the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
@@ -90,6 +90,7 @@ what they give the compiler (`parts.py`), so it doesn't matter why a module is m
 | --- | --- | --- | --- |
 | `codegen/common/linking` (`x64_linking`) | 14 of 28 modules | `lemmas/`: `Compiled`, `Functions`, `Holes`, `Loads`, `Locals`, `Recipes`, `Runtime`, `Serving`, `Statics`, `Stubs`, `Tables`, `Theorem`, `Values`, `Words` | All need `runtime_theory`. Five also need `assembler_theory` and `x86_processor`, and `Theorem` needs `linux` too |
 | `x86/assembler` (`assembler`) | 31 of 32 modules | `lemmas/Stubs`, about the linker's x86 code for a far call | It is in `over/absent`, because it is about x86's bytes |
+| `codegen` | 138 of 139 modules | `specs/Lemmas/AnyClaim`: a claim that is verified of a program's MIR also holds of the built file | It is in `over/absent`, because it is about a process of x86's Linux. So it is not shown for ARM64 |
 
 All modules of the other crates in `THEOREMS` are checked. Of the crates that only pass `contracts`, the modules in `proofs/` aren't read, except `Impls`.
 
@@ -254,7 +255,16 @@ compiler's:
 - The original's proofs about a process of x86's Linux: 14 of the 28 modules of `codegen/common/linking` are
   [left out](#what-is-left-out), and nothing here uses them. `runtime/theory` isn't here at all.
 - **Images of 2 GiB or more.** The linker may give those stubs of x86 code, so `HasCodeOf` excludes them. On a Mac the compiler refuses a
-  section of 2 GiB and an executable over 4 GiB, but not every image in between.
+  program that takes 2 GiB of memory or more. `HasCodeOf` counts 24 bytes more for each pointer in a static, for a list
+  that Mac programs don't have. So with the default table space, about 450 MiB of
+  statics that are nearly all pointers are too much for the theorem, though the compiler takes them.
+- **Branches of our own encoder and of the macOS runtime.** `CanLink` asks that a branch with no stub reaches across the whole image, the
+  table space of 256 MiB included, and a `Branch26` reaches 128 MiB. The encoder in `over/` writes none. Before the theorem can be about the
+  compiler's own words, this has to be about each branch's real distance.
+- **That folding reads of constant statics keeps what a build does.** `passes/statics/executable` runs before Quick, and the original proves that
+  a build of the folded crates is a build of the crates as they were. Its `lemmas/Crates` and `lemmas/Theorem` say so of a process of x86's
+  Linux, through `linux`, `beside` and `recurred`. For ARM64 it needs a theorem about the whole process of any program, from its start to its
+  exit. `darwin/` has one for its own small programs only.
 - **`with_macos_runtime` and `with_hosted_macos_runtime` in `codegen`.** They add the runtime to a Mac program and have no contract.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
   those for Linux. Its macOS code passes too, but promises little about what it does. Mac programs

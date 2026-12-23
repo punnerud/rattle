@@ -246,23 +246,13 @@ WRONG = [
 ]
 
 
-def typed(proof, crate):
-    """The step after a theorem, which checks its code's types and how its statics start. The compiler's help says that a
-    library isn't proved without it."""
-    words, kept = iter(proof.words(crate)), []
-    for option in words:
-        value = next(words)  # each has one
-        if option not in ("--interface", "--codegen-interface"): kept += [option, value]
-    proof.must(crate, "typing", [*kept, f"{proof.out}/{crate}.theorem"], crate + ".typing")
-
-
 def check(proof, crate, step):
     """What refuses it, or none."""
     if step == "contracts":
         proof.interface(crate)
         code, said = proof.contracts(crate)
         return said if code else None
-    try: proof.theorem(crate); typed(proof, crate)
+    try: proof.theorem(crate)  # with `typing` after it
     except Surprise as e: return str(e)
 
 

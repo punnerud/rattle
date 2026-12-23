@@ -332,6 +332,13 @@ class Proof:
         self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
 
+    def typing(self, crate):
+        """The step after a theorem: it checks the types of the crate's code and how its statics start. A library isn't
+        proved without it, and only a program's verdict does it too."""
+        words = self.words(crate)
+        kept = [w for flag, value in zip(words[::2], words[1::2]) if flag not in ("--interface", "--codegen-interface") for w in (flag, value)]
+        self.must(crate, "typing", [*kept, f"{self.out}/{crate}.theorem"], crate + ".typing")
+
 
 def only_contracts():
     """The crates below that get no `theorem` here. `contracts` doesn't read their proofs, so it accepts no function.
@@ -363,6 +370,7 @@ def prove(proof, only=None):
         if code: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
     def theorem(crate):
         proof.theorem(crate)
+        proof.typing(crate)
         print(f"{parts.verdict(crate, found)}: {', '.join(THEOREMS[crate])}", flush=True)
     tasks, done = [], []
     for crate in only or THEOREMS:
@@ -587,13 +595,14 @@ WRONG_PROGRAMS = [
     ("a program that isn't closed, as only the empty one is asked about", PROGRAM,
      [("Closed.IsClosed (program_of limits crates)", "Closed.IsClosed (program_of limits [])")], "Theorem"),
 ]
-# What its functions must not do, and a part of the name of the claim that has to refuse it. No two are about the same function.
+# What its functions must not do, the function, and where its contract is refused: at its answer in proofs/, or at the goal
+# itself where the original needs no answer. No two are about the same function or answer.
 WRONG_CODE = [
     ("a body with its thunk's symbol", "../codegen/src/output.rt", "Some(_) => define(declared, Symbol::Function(id),",
-     "Some(_) => define(declared, Symbol::Thunk(id),", "define_body"),
-    ("pieces that use one copy are said to use none", "../codegen/src/copies/used.rt", "if used.len() > 0 {", "if used.len() > 1 {", "check_none"),
+     "Some(_) => define(declared, Symbol::Thunk(id),", "define_body", "codegen/proofs/Answers/Output.antt"),
+    ("pieces that use one copy are said to use none", "../codegen/src/copies/used.rt", "if used.len() > 0 {", "if used.len() > 1 {", "check_none", "codegen/proofs/Answers/Copies/Used.antt"),
     ("a program that starts at main's thunk", "../codegen/src/linked.rt", "Ok(declared.with_symbol(Symbol::Function(main)))",
-     "Ok(declared.with_symbol(Symbol::Thunk(main)))", "entry_point"),
+     "Ok(declared.with_symbol(Symbol::Thunk(main)))", "entry_point", "`linked-entry_point` has goals"),
 ]
 
 
@@ -621,18 +630,19 @@ def wrong_programs(tree, proof):
             print(f"accepted: control, {name}", flush=True)
         elif not code: raise Surprise(f"accepted, but wrong: {name}")
         elif not re.search(rf"--> \S*codegen/lemmas/{module}\.antt", said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
-        else: print(f"refused in {module}: {name}", flush=True)
+        else: print(f"refused in {module}: {name}\n    {said.strip().splitlines()[0][:300]}", flush=True)
     wrong = fresh()
-    ats = [(changed(tree, file, [(old, new)]), file) for _, file, old, new, _ in WRONG_CODE]
+    ats = [(changed(tree, file, [(old, new)]), file) for _, file, old, new, *_ in WRONG_CODE]
     code, said = wrong.contracts("codegen")
     if code: raise Surprise(f"the wrong code was refused too early:\n{said[:3000]}")
     try: wrong.theorem("codegen")
     except Surprise as e: said = str(e)
     else: raise Surprise("accepted, but wrong: " + ", ".join(name for name, *_ in WRONG_CODE))
     for at, file in ats: back(at, file)
-    for name, *_, claim in WRONG_CODE:
+    if said.count("\nerror: ") != len(WRONG_CODE): raise Surprise(f"the wrong code has another number of errors:\n{said[:6000]}")
+    for name, *_, function, claim in WRONG_CODE:
         if claim not in said: raise Surprise(f"{name}: not refused in {claim}:\n{said[:6000]}")
-        print(f"refused in {claim}: {name}", flush=True)
+        print(f"refused in the contract of {function}: {name}", flush=True)
     shutil.rmtree(keep)
     return sum(1 for *_, module in WRONG_PROGRAMS if module) + len(WRONG_CODE)
 

@@ -100,7 +100,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   order of memory. That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. **It
   doesn't cover what the compiler writes yet**: the last step, to ARM64 words, is roscopeco's encoder and not the one that the
   compiler uses. `codegen`, which puts whole programs together, has an accepted theorem for ARM64 too, about each function in an
-  image of less than 2 GiB. It isn't in `prove.py` yet, and hasn't been checked without the proof store or against wrong variants.
+  image of less than 2 GiB.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -119,7 +119,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     such code. `codegen`'s theorem carries this to whole images of less than 2 GiB: once the file is loaded and started, each function's code does
     what its MIR says. That is the baseline's part of this box, and two parts are open: the encoder in the proof has to be the one that
     our compiler uses, not roscopeco's, and Quick and O3 have to be covered. The limit of 2 GiB is a premise of
-    the theorem, not one of the compiler: larger Mac programs build, and nothing here covers them.
+    the theorem. The compiler refuses Mac programs of that size too, but the theorem also counts 24 bytes for each pointer in a static. So smaller programs with
+    very many pointers build, and nothing here covers them.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
     The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence of
@@ -164,7 +165,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     So far a program can only end; other calls, C's calling convention and errors are left.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
-    and fallback paths preserve behavior. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
+    and fallback paths preserve behavior. Open for Quick: that folding reads of constant statics before it
+    [keeps what a build does](../compiler/backend/arm64/README.md#what-isnt-shown) on ARM64. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
     for the original's O3 passes reuses their proofs unchanged, up to the checked register
     allocation, for integer sums, comparisons and branches. Two small functions are [proved down to their
     ARM64 words](../tools/arm64-port/M7-o3-target/). Nothing proves the emitter yet.
