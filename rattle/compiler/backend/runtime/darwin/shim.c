@@ -639,6 +639,12 @@ HANDLER(preadv2) {
     return answer(a3 == -1 ? readv(INT(a0), list, n) : preadv(INT(a0), list, n, a3));
 }
 
+// Linux's fsync and fdatasync ask the drive to write its cache too. Darwin's don't, and F_FULLFSYNC does. A file system
+// that refuses it gets fsync. std does the same in library/std/src/sys/macos/files.rt.
+static long full_sync(int file) {
+    return fcntl(file, F_FULLFSYNC, 0) == 0 ? 0 : answer(fsync(file));
+}
+
 // Writes at the end of a regular file in one step, and moves the position there only if `moves`. Finding the end and
 // then writing there would lose what another writer adds in between. O_APPEND belongs to the open file, which others may
 // share, so this opens the file again. If that can't be done it refuses, as a Linux without the flag does. `pwritev`
@@ -673,11 +679,14 @@ HANDLER(pwritev2) {
     struct iovec part;
     const struct iovec *list = shorten(PTR(a1), &n, &part);
     struct stat st = {0};
-    if (flags & RWF_APPEND && fstat(INT(a0), &st) < 0) return fail();
-    long result = S_ISREG(st.st_mode) ? append(INT(a0), list, n, offset == -1)
+    if (flags & (RWF_APPEND | RWF_SYNC | RWF_DSYNC) && fstat(INT(a0), &st) < 0) return fail();
+    long result = flags & RWF_APPEND && S_ISREG(st.st_mode) ? append(INT(a0), list, n, offset == -1)
         : answer(offset == -1 ? writev(INT(a0), list, n) : pwritev(INT(a0), list, n, offset));
-    if (result >= 0 && flags & RWF_SYNC) fsync(INT(a0));
-    else if (result >= 0 && flags & RWF_DSYNC) fdatasync(INT(a0));
+    // A sync that fails is the answer, as on Linux, which syncs no pipe or socket.
+    if (result >= 0 && flags & (RWF_SYNC | RWF_DSYNC) && (S_ISREG(st.st_mode) || S_ISBLK(st.st_mode))) {
+        long synced = full_sync(INT(a0));
+        if (synced < 0) return synced;
+    }
     return result;
 }
 
@@ -1213,8 +1222,8 @@ HANDLER(getdents) { return enosys("std uses getdents64"); }
 // ---------------------------------------------------------------------------------------------
 // Syncing and advice.
 
-HANDLER(fsync) { return answer(fsync(INT(a0))); }
-HANDLER(fdatasync) { return answer(fdatasync(INT(a0))); }
+HANDLER(fsync) { return full_sync(INT(a0)); }
+HANDLER(fdatasync) { return full_sync(INT(a0)); }
 
 HANDLER(sync) {
     sync();

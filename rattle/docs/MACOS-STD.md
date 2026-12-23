@@ -60,7 +60,9 @@ All of std's modules, with the differences listed below:
 - **Number of CPUs.** `available_parallelism` is `hw.activecpu`. macOS has no CPU affinity.
 - **Random bytes** come from `getentropy`, 256 bytes a call; it never blocks.
 - **`File::sync_all` and `sync_data`** use `F_FULLFSYNC`, which asks the drive to write its cache, as Rust's
-  std does; they are slower than a plain `fsync` and survive a power cut.
+  std does; they are slower than a plain `fsync` and survive a power cut. So does the shim, for programs built with
+  `--prove`. A file system that refuses it gets a plain `fsync`. With `RWF_SYNC` or `RWF_DSYNC`, a write whose sync
+  fails answers with that error.
 - **No `copy_file_range`.** `fs::copy` and `io::copy` read and write instead.
 - **`O_PATH` and `O_TMPFILE`.** Darwin has neither. An `O_PATH` open becomes a read-only open (of the link
   itself, where Linux would open the link); `O_TMPFILE` fails with `Unsupported`.

@@ -15,6 +15,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,6 +146,28 @@ static void test_errno_map(void) {
     EQ(L(close, 12345), -9);
 }
 
+// These stand in for libSystem's, in the shim too: they count the syncs, and can make them fail.
+int __fcntl(int file, int command, long argument);
+static int full_syncs, plain_syncs, no_full_sync, sync_fails;
+
+int fcntl(int file, int command, ...) {
+    va_list rest;
+    va_start(rest, command);
+    long argument = va_arg(rest, long);
+    va_end(rest);
+    if (command == F_FULLFSYNC) {
+        full_syncs++;
+        if (no_full_sync || sync_fails) return errno = ENOTSUP, -1;
+    }
+    return __fcntl(file, command, argument);
+}
+
+int fsync(int file) {
+    plain_syncs++;
+    if (sync_fails) return errno = EIO, -1;
+    return __fcntl(file, F_FULLFSYNC, 0);
+}
+
 struct appender { int file; long offset; _Atomic int bad; };
 
 static void *append_lines(void *argument) {
@@ -257,6 +280,41 @@ static void test_files(void) {
         EQ(L(lseek, fd, 0, SEEK_END), 2 * 5000 * 4);
         close(fd);
     }
+
+    // A write that can't be synced fails, but for a pipe, which Linux doesn't sync.
+    fd = L(openat, AT_FDCWD_, A(path_of("sync.txt")), O_RDWR_ | O_CREAT_, 0644);
+    int unsynced[2];
+    REQUIRE_EQ(pipe(unsynced), 0);
+    for (int flag = 2; flag <= 4; flag += 2) {
+        EQ(L(pwritev2, fd, A(parts), 2, -1, 0, flag), 4);
+        sync_fails = 1;
+        EQ(L(pwritev2, fd, A(parts), 2, -1, 0, flag), -5);
+        EQ(L(pwritev2, fd, A(parts), 2, 0, 0, flag | 16), -5);
+        EQ(L(pwritev2, fd, A(parts), 2, -1, 0, 0), 4);
+        EQ(L(pwritev2, unsynced[1], A(parts), 2, -1, 0, flag), 4);
+        sync_fails = 0;
+    }
+    // Each sync asks for the drive's cache too, and falls back on fsync where the file system refuses.
+    full_syncs = plain_syncs = 0;
+    EQ(L(fsync, fd), 0);
+    EQ(L(fdatasync, fd), 0);
+    EQ(L(pwritev2, fd, A(parts), 2, -1, 0, 2), 4);
+    EQ(L(pwritev2, fd, A(parts), 2, -1, 0, 4), 4);
+    EQ(full_syncs, 4);
+    EQ(plain_syncs, 0);
+    no_full_sync = 1;
+    EQ(L(fsync, fd), 0);
+    EQ(L(fdatasync, fd), 0);
+    EQ(plain_syncs, 2);
+    no_full_sync = 0;
+    sync_fails = 1;
+    EQ(L(fsync, fd), -5);
+    EQ(L(fdatasync, fd), -5);
+    sync_fails = 0;
+    EQ(L(fsync, 999), -9);
+    close(unsynced[0]);
+    close(unsynced[1]);
+    close(fd);
 
     // A pipe: a write, then pread64 on it is ESPIPE.
     int fds[2];
