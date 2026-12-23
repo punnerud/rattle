@@ -67,7 +67,13 @@ Only `verdict` says so. It makes the list of steps again from the commit, and it
 
 - a step is missing, was refused, or comes from another job than it should,
 - a job failed, was cancelled or was skipped, or left no result or an unfinished one,
-- a result is of another commit, run or compiler.
+- a result is of another commit, run or compiler,
+- a crate with modules left out is only called `accepted`, or one without is called accepted in part.
+
+`prove.py` leaves modules out of some crates, and a module that the compiler isn't given is neither checked nor missed. So
+`arm64-ground` lists them before it proves anything, and fails if the list isn't that of `arm64/left_out.tsv`. The steps of such a
+crate say `accepted in part: N of M modules`, and the verdict names the crates in its first line and the modules below. For
+x86-64 nothing may be left out.
 
 With fewer parts than all, it ends with exit code 10 even if all that was asked for was accepted, as `quick.py` does.
 So such a run is red, and its summary says that it was no full check.
@@ -78,8 +84,8 @@ The summary also has a table with the time and the peak memory of every command.
 
 - **Memory.** The machines have 16 GB. A job runs one step at a time, with 4 threads. The theorem of a crate that upstream's
   `BUILD.bazel` calls `large`, or gives `proof_megabytes`, gets one thread, since a large theorem takes more memory with each. If
-  a step still takes too much, it is ended, and the verdict fails. What the theorems of `rattle` and `cli` take isn't
-  measured yet. `rattle`'s `proof_megabytes` says little about it: `proofs.bzl` has one figure for all steps of a crate that isn't
+  a step still takes too much, it is ended, and the verdict fails. `cli`'s theorem took at least 2.0 GB
+  on a Mac with one thread, and its contracts 2.2 GB, sampled every ten seconds. What `rattle`'s theorem takes isn't measured yet. Its `proof_megabytes` says little about it: `proofs.bzl` has one figure for all steps of a crate that isn't
   `large`, and says that it is there for the verdict step, which no job here runs.
 - **A theorem isn't split.** `--only` proves some of a crate's functions, but no step joins such results into the
   crate's theorem.
@@ -87,11 +93,12 @@ The summary also has a table with the time and the peak memory of every command.
 
 ## What is tested
 
-`python3 test_parts.py` takes seconds and needs no compiler. A stand-in answers in the compiler's place, so it checks no
+`python3 test_ci_proofs.py` takes about a minute and needs no compiler. A stand-in answers in the compiler's place, so it checks no
 proof. It sees that
 
 - `prove.py OUT --slow` and the jobs run the same commands, word for word. Only the control with a changed comment runs
   more often, once for each group,
 - the verdict refuses a missing, a refused and an unfinished step, a job that failed, was skipped or was cancelled, and results
   of another commit, run or compiler,
+- it refuses `accepted` for a crate with modules left out, and `arm64-ground` stops if the list differs from the recorded one,
 - an archive with another sum is refused.

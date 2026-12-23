@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""parts.py: the full check of the proofs in parts, for jobs on different machines. See README.md.
+"""ci_proofs.py: the full check of the proofs in parts, for jobs on different machines. See README.md.
 
-    parts.py plan PARTS                     the jobs for these parts, for $GITHUB_OUTPUT
-    parts.py expected PARTS                 every step that has to have a result
-    parts.py run JOB OUT                    runs a job's steps. Its result is OUT/JOB.json, also if it fails
-    parts.py pack JOB OUT ARCHIVE           packs what later jobs need from a job, and notes the archive's sum
-    parts.py unpack ARCHIVE OUT [SUM]       unpacks it, if it has that sum
-    parts.py verdict PARTS RESULTS NEEDS    fails unless every expected step was accepted. NEEDS is GitHub's `needs`, as a file
+    ci_proofs.py plan PARTS                     the jobs for these parts, for $GITHUB_OUTPUT
+    ci_proofs.py expected PARTS                 every step that has to have a result
+    ci_proofs.py run JOB OUT                    runs a job's steps. Its result is OUT/JOB.json, also if it fails
+    ci_proofs.py pack JOB OUT ARCHIVE           packs what later jobs need from a job, and notes the archive's sum
+    ci_proofs.py unpack ARCHIVE OUT [SUM]       unpacks it, if it has that sum
+    ci_proofs.py verdict PARTS RESULTS NEEDS    fails unless every expected step was accepted. NEEDS is GitHub's `needs`, as a file
 
 PARTS is `all`, or some of: arm64 x86 recheck hardware. The steps are prove.py's own functions, so an edit to that
 script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run."""
@@ -47,6 +47,9 @@ def rule_of(folder, name):
     for m in re.finditer(r"^\w+\(\n(.*?)^\)", open(f"{REPO}/rattle/{folder}/BUILD.bazel").read(), re.M | re.S):
         if f'\n    name = "{name}"' in "\n" + m[1]: return m[1]
     raise SystemExit(f"no rule {folder}:{name}")
+
+
+def folder_of(path): return path.removeprefix("build/").removesuffix("/src/main.rt")
 
 
 def x86_crates():
@@ -91,19 +94,26 @@ def for_x86(prove):
     layer_of = layers.layer_of
     layers.layer_of = lambda c, library, build, model: "base" if c == "logic_hashes" else layer_of(c, library, build.replace("/rattle/build/", "/rattle/"), model)
 
+    # The record and over/absent are about the ARM64 tree. Here nothing may be left out.
+    left_out = prove.parts.left_out
+    def none_left_out(proof, crates, wanted, proved):
+        folders = {c: [folder_of(it[0]), *it[1:]] for c, it in crates.items()}
+        return left_out(proof, folders, wanted, proved)
+    prove.parts.left_out, prove.parts.absent_from = none_left_out, lambda folder: set()
+    prove.parts.differs = lambda found, out, whole: "\n".join(["modules are left out:"] * any(g for _, g in found.values()) + prove.parts.lines(found))
+
     class Proof(prove.Proof):
         def source(self, crate):
             path = prove.CRATES[crate][0]
             return path if path.endswith(".rt") else path + "/src/lib.rt"
 
         def antt(self, crate, folder, prefix, only=""):
-            at = f"{prove.CRATES[crate][0].replace('/src/main.rt', '').removeprefix('build/')}/{folder}"
+            at = f"{folder_of(prove.CRATES[crate][0])}/{folder}"
             return [w for f in sorted(prove.files(f"{self.src}/{at}", ".antt")) if not only or f == only + ".antt" or f.startswith(only + "/")
                     for w in ("--antt", f"{prefix}{f}={at}/{f}")]
 
         def theorem(self, crate):
-            folder = prove.CRATES[crate][0].replace("/src/main.rt", "")
-            rule = "\n" + rule_of(folder, crate)
+            rule = "\n" + rule_of(folder_of(prove.CRATES[crate][0]), crate)
             axioms = re.search(r"\n    axioms = \[(.*?)\]", rule, re.S)
             asks = re.findall(r'"([^"]+)"', axioms[1]) if axioms else []
             if "\n    unproved = " in rule or asks != AXIOMS.get(crate, []): raise prove.Surprise(f"{crate} asks for something unproved")
@@ -168,7 +178,7 @@ def steps_of(job):
     ground = list(dict.fromkeys(d for c in prove.THEOREMS for d in [*prove.below(c), c]))
     if job.endswith("-ground"):
         import layers
-        return [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
+        return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
     if "-theorems-" in job: return [f"{side} {c} theorem" for c in group(prove, job)]
     if "-wrong-" in job:
         controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
@@ -244,8 +254,7 @@ class Lines(io.TextIOBase):
 
 def is_big(prove, crate):
     """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get one."""
-    folder = prove.CRATES[crate][0].removeprefix("build/").replace("/src/main.rt", "")
-    with open(f"{REPO}/rattle/{folder}/BUILD.bazel") as f: return bool(re.search(r"\n    (large = True|proof_megabytes = )", f.read()))
+    with open(f"{REPO}/rattle/{folder_of(prove.CRATES[crate][0])}/BUILD.bazel") as f: return bool(re.search(r"\n    (large = True|proof_megabytes = )", f.read()))
 
 
 def given(Proof, prove):
@@ -264,12 +273,24 @@ def given(Proof, prove):
     return Given
 
 
+def outcome(prove, crate, step, found):
+    """`accepted`, or how many of the crate's modules that is about, as prove.py says it."""
+    return prove.parts.verdict(crate, found) if step in ("contracts", "theorem") else "accepted"
+
+
 def ground(prove, Proof, tree, result):
     """Everything below the theorems: the logic, and each crate's interfaces and contracts, in prove.py's order."""
     if os.path.exists(prove.OUT + "/proved"): raise prove.Surprise("there are results here already")
     proof = Proof(tree, prove.OUT + "/proved")
     side = result.has["job"].split("-")[0]
-    prove.run = measured(result, lambda crate, step, code: code or step == "logic" or result.step(f"{side} {crate} {step}"))
+    found = prove.parts.left_out(proof, prove.CRATES, list(prove.CRATES), prove.THEOREMS)
+    if said := prove.parts.differs(found, prove.OUT, True): raise prove.Surprise(said)
+    result.has["left_out"] = found
+    result.step(f"{side} modules left out are the recorded ones")
+    prove.parts.left_out = lambda *_: found  # `prove` asks again, below, when it has no THEOREMS
+    def note(crate, step, code):
+        if not code and step != "logic": result.step(f"{side} {crate} {step}", outcome(prove, crate, step, found))
+    prove.run = measured(result, note)
     logic = proof.must
     def must(layer, step, *more):
         logic(layer, step, *more)
@@ -363,9 +384,12 @@ def run(job, out):
             if job == "x86-ground": ground(prove, Proof, tree, result)
             else:
                 side = job.split("-")[0]
-                prove.run = measured(result, lambda crate, step, code: result.step(f"{side} {crate} {step}", "refused" if code else "accepted"))
+                found, left_out = {}, prove.parts.left_out
+                def kept(*words): found.update(left_out(*words)); return found
+                prove.parts.left_out = kept
+                prove.run = measured(result, lambda crate, step, code: result.step(f"{side} {crate} {step}", "refused" if code else outcome(prove, crate, step, found)))
                 prove.prove(given(Proof, prove)(tree, prove.OUT + "/proved"), group(prove, job))
-        missing = [s for s in fresh("steps", job).splitlines() if result.has["steps"].get(s) != "accepted"]
+        missing = [s for s in fresh("steps", job).splitlines() if not result.has["steps"].get(s, "").startswith("accepted")]
         if missing: raise prove.Surprise(f"no result for {', '.join(missing)}")
     except prove.Surprise as e:
         result.has["fault"] = str(e)[:20000]; result.write()
@@ -406,6 +430,12 @@ def unpack(archive, out, sum=None):
 
 # ---------------------------------------------------------------------------------------------------- the verdict
 
+def parts_of(results):
+    """What the steps of a crate with modules left out have to say, from the lists of the ground jobs."""
+    return {f"{r['job'].split('-')[0]} {crate} {step}": load().parts.verdict(crate, r["left_out"])
+            for r in results if "left_out" in r for crate, (_, gone) in r["left_out"].items() if gone for step in ("contracts", "theorem")}
+
+
 def faults(want, results, needs, commit, run, tools):
     """Everything that keeps this from being a pass. `want` has each job with its steps."""
     ids = {"plan"} | {re.sub(r"-\d+$", "", job) for job in want}  # GitHub's jobs, each with all of its groups
@@ -424,11 +454,13 @@ def faults(want, results, needs, commit, run, tools):
             if name == "antt" and r["job"] == "hardware": continue  # that job is on a Mac, and builds its own
             if sum != (tools | made).get(name): found.append(f"{r['job']}: used {name} with the sum {sum}, which no job of this run made")
         if r["job"] != "hardware" and not {"rattle", "antt"} <= set(r["used"]): found.append(f"{r['job']}: doesn't say which compiler it used")
+    in_part = parts_of(results)
     for job, steps in want.items():
         if job not in by_job: found.append(f"{job}: no result at all")
         for step in steps:
             got = by_job.get(job, {"steps": {}})["steps"].get(step, "missing")
-            if got != "accepted": found.append(f"{step} ({job}): {got}")
+            should = in_part.get(step, "accepted")
+            if got != should: found.append(f"{step} ({job}): {got}" + (f", and not `{should}`" if got.startswith("accepted") else ""))
     for r in results:
         found += [f"{step} ({r['job']}): a step that isn't in the list" for step in r["steps"] if step not in want.get(r["job"], [])]
     return found
@@ -448,11 +480,15 @@ def verdict(parts, folder, needs):
     want = expected(parts)
     found = faults(want, results, json.load(open(needs)), commit, run, tools)
     is_full = set(parts) == set(PARTS)
-    head = "FAILED" if found else "ACCEPTED: the full check" if is_full else f"ACCEPTED, BUT THIS IS NO FULL CHECK: only {' '.join(parts)}"
+    lists = [r["left_out"] for r in results if "left_out" in r]
+    in_part = [f"{c} ({n - len(gone)} of {n} modules)" for l in lists for c, (n, gone) in l.items() if gone]
+    full = "ACCEPTED: the full check" + (f", with crates accepted in part: {', '.join(in_part)}" if in_part else "")
+    head = "FAILED" if found else full if is_full else f"ACCEPTED, BUT THIS IS NO FULL CHECK: only {' '.join(parts)}" + (f". Accepted in part: {', '.join(in_part)}" if in_part else "")
     said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which this run built from that commit. "
             "**The compiler that we ship for the Mac didn't run here, so a pass says nothing about that binary.**", ""]
     said += ["```", *found[:200], "```", ""] if found else []
+    if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
     print("\n".join(said))
     if to := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(to, "a") as f: f.write("\n".join(said) + "\n" + table(results)[:900_000] + "\n")
