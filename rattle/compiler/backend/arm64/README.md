@@ -7,6 +7,16 @@ The original proves its baseline generator over a [small machine](../x86/assembl
 processor that [follows](../x86/assembler/specs/Follows.antt) it. Here each instruction of that machine is a few
 words of A64, and AnTT checks that an ARM64 processor follows them.
 
+**The theorems are about what the baseline generator's specification asks for: such code does on ARM64 what its MIR
+says. They don't cover what the compiler writes yet**, for two reasons:
+
+- That the generator's own functions write such code is proved for x86, but not for ARM64. The same goes for the
+  functions of `runtime`, `object`, `link` and the tables: here only their specifications and lemmas are checked.
+- The last step, to ARM64 words, is roscopeco's encoder and not ours.
+
+Both have to be settled before the compiler can offer a proved ARM64 baseline. [What isn't shown](#what-isnt-shown) has
+the rest.
+
 ## Where it is from
 
 Copied from [roscopeco/rattle](https://github.com/roscopeco/rattle), `rattle/compiler/backend/arm64`, commit
@@ -34,7 +44,7 @@ Our changes:
   `specs/Lemmas.antt`, `proofs/Answers.antt` and `proofs/Invariants.antt` of `runtime`, without our macOS runtime's
   proofs, and `absent` leaves those out.
 
-  The generator is our compiler's own. The encoder isn't (see [below](#what-isnt-shown)).
+  The generator's specification is our compiler's own. The encoder isn't (see [below](#what-isnt-shown)).
 - `#![targets]` in `theory` and in `over/`'s `lib.rt` files names both targets, as in the rest of our compiler.
 - Some names in `witness/lemmas` are `pub` now, for `darwin/`.
 - `darwin/` is ours. For its start code `model/` has one more instruction, `add_stack`: `ADD` of a constant where a
@@ -178,7 +188,7 @@ compiler's:
   - for each plain load of a fixed word, that the store that filled it is ordered before the store that shared the
     table, and that the load comes after an acquire, or a load and a `dmb ish`, that read the latter. `fresh` in
     M7-arm-ob then says that the load can't give an older word.
-- **What our compiler writes.** The generator that is proved is our compiler's own, but only down to its list of
+- **What our compiler writes.** The specification is our own generator's, but it ends at a list of
   instructions of the small machine. From there on the proofs are about the encoder in `over/`, which is
   roscopeco's (22 files). Our compiler uses `assembler/` and `encode/`, which no proof here covers.
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
@@ -186,8 +196,9 @@ compiler's:
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux: 14 modules of `codegen/common/linking` are left out
   (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
-- That other crates in `over/` pass `theorem`. `object`, `link`, `runtime`, the tables and the generator pass
-  `contracts`, which checks their specifications and lemmas. Their code isn't proved here.
+- **That the functions of the generator, `runtime`, `object`, `link` and the tables do what they promise on ARM64.** They
+  pass `contracts`, which checks their specifications and lemmas, but not `theorem`, which checks their code. At least
+  one promise can't be proved as it stands: `emit_pair` in the generator says at most 30 bytes, which is x86's number.
 - **The runtime that Mac programs have today.** The runtime in these proofs is the original's, for Linux. Mac programs
   ship with another one, `runtime/src/macos_arm64` and `runtime/darwin`. So today's macOS runtime doesn't use
   `clear_locals`, whose stores are STLR here: it gives each thread fresh, zeroed pages. A macOS runtime made from the
