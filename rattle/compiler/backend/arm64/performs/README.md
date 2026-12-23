@@ -51,6 +51,8 @@ is an example with flags, and `Moves` one without. To add one:
 - `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
   word more than `LDRSW` would.
 - All of these leave the flags alone.
+- `lea`, on 64 and 32 bits, with every form of address that loads have. An `ADD` or `SUB` stands where the access would.
+- Stores of a constant of 8 to 64 bits. It goes in X17 first, in one or two words. Zero is stored from XZR.
 - Loads of 8 to 64 bits that clear what is above, and stores of 8 to 64 bits, with every form of address. X16 takes an
   offset with no room in the access. With an index such an offset has at most 16 bits.
 - `push` and `pop` of a register, through X16, so that X4 may be the register.
@@ -61,7 +63,7 @@ is an example with flags, and `Moves` one without. To add one:
   and reaches 1 MB, or two and reaches as far as a jump, 128 MB. A longer way is refused.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, addresses alone, shifts, multiplication, division, calls to a symbol, jumps by a table, floats, and atomic accesses.
+`movsx` to 32 bits, addresses that name a symbol, shifts, multiplication, division, calls to a symbol, jumps by a table, floats, and atomic accesses.
 
 ## How the state is shown
 
@@ -93,12 +95,12 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
 ## Checking it
 
-    RATTLE=... ANTT=... performs/prove.py OUT --wrong
+    RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and sees 76 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and sees 83 wrong variants refused and a changed comment
 accepted. `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
-`runs/memory.py` do the same for loads, stores and arithmetic with memory.
+`runs/memory.py` do the same for loads, stores, addresses and arithmetic with memory.
 
 `lemmas/Stepping.antt` is after `performs/lemmas/Stepping.antt` of
 [roscopeco/rattle](https://github.com/roscopeco/rattle), commit `da0d20e225849c26dda5ea91d905639adae91786`, Apache-2.0. The

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A constant stored in memory. It goes in X17, before the address takes X16. Zero is in register 31 already.
+
+ghost { from Rattle.arm64_performs.specs.Forms.Constants use load_words_to };
+ghost { from Rattle.arm64_performs.specs.Forms.Stored use put_words };
+ghost { from Rattle.arm64_performs.specs.Forms.Memory use access_word, by_way, way_to };
+ghost { from Rattle.arm64_performs.specs.Spelled use AreListed, Listed };
+
+use crate::integers::pattern;
+use crate::memory;
+use crate::spell::{Long, Words, alone, part};
+use x64::{Imm, Mem};
+
+pub(crate) fn words(place: &Mem, imm: &Imm) -> Option<Long>
+    ensures { AreListed result (put_words place.now imm.now) }
+{
+    let (log, value) = match imm {
+        Imm::I8 { bits } => (0, *bits as u64),
+        Imm::I16 { bits } => (1, *bits as u64),
+        Imm::I32 { bits } => (2, *bits as u64),
+        Imm::I64 { value } => (3, pattern(*value)),
+    };
+    if value == 0 {
+        return alone(store(log, 31, place));
+    }
+    Some(Long { head: held(value)?, tail: store(log, 17, place)? })
+}
+
+/// The address, and the store of register `t`.
+fn store(log: u32, t: u32, place: &Mem) -> Option<Words>
+    requires { (log < 4) × (t < 32) }
+    ensures { Listed result (by_way 0x38000000 log t (way_to place.now)) }
+{
+    let way = memory::way(place)?;
+    let last = 0x38000000 + log * 0x40000000 + way.offset * 0x1000 + way.from * 32 + t;
+    Some(match way.count {
+        0 => Words { count: 1, a: last, b: 0, c: 0, d: 0 },
+        1 => Words { count: 2, a: way.a, b: last, c: 0, d: 0 },
+        2 => Words { count: 3, a: way.a, b: way.b, c: last, d: 0 },
+        _ => Words { count: 4, a: way.a, b: way.b, c: way.c, d: last },
+    })
+}
+
+/// The constant in X17, in one or two words.
+fn held(value: u64) -> Option<Words>
+    ensures { Listed result (load_words_to 17 value) }
+{
+    let is_negative = value >= 0x100000000;
+    if is_negative && value < 0xFFFFFFFF00000000 {
+        return None;
+    }
+    let a = if is_negative { part(0x92800000, 17, !value, 0) } else { part(0xD2800000, 17, value, 0) };
+    if value < 0x10000 || value >= 0xFFFFFFFFFFFF0000 {
+        return Some(Words { count: 1, a, b: 0, c: 0, d: 0 });
+    }
+    Some(Words { count: 2, a, b: part(0xF2800000, 17, value, 1), c: 0, d: 0 })
+}

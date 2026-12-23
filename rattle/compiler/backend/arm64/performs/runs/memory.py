@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Runs the loads, stores and arithmetic with memory that the encoder gives on this processor, and compares registers, flags and memory with C.
+"""Runs the loads, stores, addresses and arithmetic with memory that the encoder gives on this processor, and compares registers, flags and memory with C.
 
     memory.py PROGRAM WORK
 """
@@ -16,7 +16,7 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
     t, base, index, by = int(t), int(base), int(index), int(by)
     used = [t] * (side not in ("by", "back")) + [base] * (form != "scaled") + [index] * (form != "base")
     fits = max(used) < 16 and (form == "base" or -65536 < by < 65536 or -256 <= by < 256)
-    if side != "none": fits = fits and name != "adc" and (side in ("into", "back") and int(bits) > 16 or name in ("cmp", "test"))
+    if side != "none": fits = fits and name != "adc" and (side in ("into", "back") and int(bits) > 16 or name in ("cmp", "test", "put"))
     if (own == ["refused"]) == fits: raise SystemExit(f"{'refused' if fits else 'accepted'}: {line}")
     if not fits:
         refused += 1
@@ -41,7 +41,7 @@ __asm__(".text\\n.p2align 2\\n_run:\\n stp x29, x30, [sp, #-32]!\\n stp x19, x20
 ''' + "\n".join(f'" .byte {",".join(code[i:i + 20])}\\n"' for i in range(0, len(code), 20)) + ''');
 extern void run(W *, const void *);
 extern const char cases[];
-enum { load_, store_, signed_, cmov_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_ };
+enum { load_, store_, signed_, lea_, put_, cmov_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_ };
 enum { none_, into_, to_, by_, back_ };
 static struct { const char *name; int op, side, sets; W number; int size, t, form, base, index, scale; int64_t by; } all[] = {
 ''' + "".join(table) + '''};
@@ -67,13 +67,15 @@ int main(void) {
     for (int j = 0; j < 64; j++) cell[j] = random();
     now[16] = (W)(k & 15) << 28;
     /* The registers get what makes the address land in the cell. One register for both only comes near. */
-    if (all[c].form == 0) now[a] = at - all[c].by;
+    int free = all[c].op == lea_ && k % 2;  /* An address alone may be any. */
+    if (free) ;
+    else if (all[c].form == 0) now[a] = at - all[c].by;
     else if (all[c].form == 2) now[i] = (at - all[c].by) / s;
     else if (a == i) now[a] = (at - all[c].by) / (1 + s);
     else now[a] = at - all[c].by - now[i] * s;
     at = all[c].by + (all[c].form == 2 ? 0 : now[a]) + (all[c].form == 0 ? 0 : now[i] * s);
     memcpy(want, now, sizeof want); memcpy(hope, cell, 64);
-    if (at < (W)cell || at + 8 > (W)cell + 64) { printf("the test is wrong: %s\\n", all[c].name); return 2; }
+    if (!free && (at < (W)cell || at + 8 > (W)cell + 64)) { printf("the test is wrong: %s\\n", all[c].name); return 2; }
     int op = all[c].op, bits = 8 * all[c].size, up = 64 - bits, cf = 0, of = 0; W low = ~(W)0 >> up;
     if (op >= add_ && k % 5 == 0) {  /* The two are equal, or one apart. */
       W same = (all[c].side == by_ ? all[c].number : now[all[c].t]) + k % 3 - 1;
@@ -102,6 +104,8 @@ int main(void) {
       memcpy(hope + (at - (W)cell), &r, all[c].size);
       if (all[c].sets) want[16] = flags(r, bits, 0, of);
     }
+    else if (op == lea_) want[all[c].t] = at & low;
+    else if (op == put_) memcpy(hope + (at - (W)cell), &all[c].number, all[c].size);
     else if (op == store_) memcpy(hope + (at - (W)cell), &now[all[c].t], all[c].size);
     else {
       memcpy(&value, (void *)at, all[c].size); W old = now[all[c].t] & low;

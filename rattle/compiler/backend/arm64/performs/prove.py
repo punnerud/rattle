@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""prove.py OUT [--wrong] [--from CRATE]: proves the optimizer's leaf forms on ARM64, up to a whole function.
+"""prove.py OUT [--from CRATE] [--wrong [--about FILE...]]: proves the optimizer's leaf forms on ARM64, up to a whole function.
 
 It takes $RATTLE and $ANTT, and writes only in OUT, which needs 5 GB. It lays out ../prove.py's tree. Nothing comes from a
 cache, but for --from, which keeps what an earlier run proved before that crate. --wrong also sees each wrong variant
-refused, in the crate that it names, and a changed comment accepted."""
+refused, in the crate that it names, and a changed comment accepted. With --about it sees only those in
+files whose names have one of these words."""
 import os, re, shutil, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -51,6 +52,8 @@ INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/spe
 STEPPING = A + "performs/lemmas/Stepping.antt"
 WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
 PUSHES = A + "performs/specs/Forms/Pushes.antt"
+ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
+STORED = A + "performs/specs/Forms/Stored.antt"
 CALLS = A + "performs/specs/Forms/Calls.antt"
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
@@ -69,9 +72,9 @@ WRONG = [
     ("OR's flags aren't tested", OPERATIONS, "0xAA000000) d d m, zero_test wide d", "0xAA000000) d d m, 0xD503201F", "arm64_performs contracts"),
     ("a comparison writes its register", OPERATIONS, "0xEB000000) 31 d m ]", "0xEB000000) d d m ]", "arm64_performs contracts"),
     ("TEST of two registers tests the first", OPERATIONS, "17 a m, zero_test wide 17", "17 a m, zero_test wide a", "arm64_performs contracts"),
-    ("the second part of a constant goes where the first did", CONSTANTS, "part_word 0xF2800000 16 value 1 ]) (\n        cond", "part_word 0xF2800000 16 value 0 ]) (\n        cond", "arm64_performs contracts"),
-    ("a negative constant isn't inverted", CONSTANTS, "part_word 0x92800000 16 (2 ^ 64 - 1 - value) 0 ]", "part_word 0x92800000 16 value 0 ]", "arm64_performs contracts"),
-    ("a constant goes in a register of the program's", CONSTANTS, "part_word 0xD2800000 16 value 0 ])", "part_word 0xD2800000 15 value 0 ])", "arm64_performs contracts"),
+    ("the second part of a constant goes where the first did", CONSTANTS, "part_word 0xF2800000 t value 1 ]) (\n        cond", "part_word 0xF2800000 t value 0 ]) (\n        cond", "arm64_performs contracts"),
+    ("a negative constant isn't inverted", CONSTANTS, "part_word 0x92800000 t (2 ^ 64 - 1 - value) 0 ]", "part_word 0x92800000 t value 0 ]", "arm64_performs contracts"),
+    ("a constant goes in a register of the program's", CONSTANTS, "part_word 0xD2800000 t value 0 ])", "part_word 0xD2800000 15 value 0 ])", "arm64_performs contracts"),
     ("TEST is said to leave the flags", WORDS_FOR, "origin _ (Inst.Op _ (Op.Test _ _ _)) f = after_integers f", "origin _ (Inst.Op _ (Op.Test _ _ _)) f = Origin.kept", "arm64_performs contracts"),
     ("the encoder takes MOVN for one more constant", INTEGER_CODE, "value >= 0xFFFFFFFFFFFF0000", "value >= 0xFFFFFFFFFFFEFFFF", "arm64_performs theorem"),
     ("CF is said to be kept over INC", UNARY, "after_one Flag.cf = Origin.lost", "after_one Flag.cf = Origin.kept", "arm64_performs contracts"),
@@ -127,6 +130,13 @@ WRONG = [
     ("the encoder's POP pushes", CODE, "two(0xF8408490, 0xAA1003E0", "two(0xF81F8C90, 0xAA1003E0", "arm64_performs theorem"),
     ("UD2 is NOP", A + "performs/specs/Forms/Traps.antt", "trap_word = 0", "trap_word = 0xD503201F", "arm64_performs contracts"),
     ("the encoder's UD2 is NOP", CODE, "Inst::Ud2 => one(0)", "Inst::Ud2 => one(0xD503201F)", "arm64_performs theorem"),
+    ("LEA adds an offset that it should subtract", ADDRESSES, "(not (is_up offset)) false d n", "false false d n", "arm64_performs contracts"),
+    ("LEA of 32 bits gives 64", ADDRESSES, "(address_by (is_long s) d.n", "(address_by true d.n", "arm64_performs contracts"),
+    ("the encoder's LEA forgets the sign", A + "performs/src/addresses.rt", "short(wide, !is_up,", "short(wide, false,", "arm64_performs theorem"),
+    ("a stored constant is in the address's register", STORED, "31 17", "31 16", "arm64_performs contracts"),
+    ("a constant goes in X16, and X17 is stored", STORED, "load_words_to 17 value", "load_words_to 16 value", "arm64_performs contracts"),
+    ("a store of a 16-bit constant writes 32", STORED, "imm_log (Imm.I16 _) = 1", "imm_log (Imm.I16 _) = 2", "arm64_performs contracts"),
+    ("the encoder stores zero from X17", A + "performs/src/stored.rt", "store(log, 31, place)", "store(log, 17, place)", "arm64_performs theorem"),
     ("a call returns to its last word", CALLS, "[ next_word 3, push_word", "[ next_word 2, push_word", "arm64_performs contracts"),
     ("a call jumps before it pushes", CALLS, "push_word, branch_to r.n ]", "branch_to r.n, push_word ]", "arm64_performs contracts"),
     ("a call takes its target from the moved stack pointer", CALLS, "is_ours r.n && not (eqb r.n 4)", "is_ours r.n && not (eqb r.n 5)", "arm64_performs contracts"),
@@ -146,9 +156,10 @@ def check(proof, crate, step):
     except Surprise as e: return str(e)
 
 
-def wrong(tree, proof):
+def wrong(tree, proof, about):
     keep = OUT + "/wrong"
     for name, file, old, new, where in WRONG:
+        if about and not any(word in file for word in about): continue
         shutil.rmtree(keep, ignore_errors=True)
         prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         other = Proof(tree, keep)
@@ -170,19 +181,24 @@ def wrong(tree, proof):
 
 
 def asked():
-    """The crate to start from, or none, and whether to try the wrong variants. An unknown word ends it."""
-    words, start = WORDS[2:], None
+    """The crate to start from, or none, whether to try the wrong variants, and the files that those have to be about.
+    An unknown word ends it."""
+    words, start, about = WORDS[2:], None, []
+    if "--about" in words:
+        at = words.index("--about")
+        words, about = words[:at], words[at + 1:]
+        if not about or "--wrong" not in words: sys.exit("--about takes names of files, and comes after --wrong")
     if "--from" in words:
         at = words.index("--from")
         start = (words[at + 1:] or [""])[0]
         if start not in CRATES: sys.exit(f"--from takes a crate, and {start or 'nothing'} is none")
         del words[at:at + 2]
-    if words not in ([], ["--wrong"]): sys.exit("usage: prove.py OUT [--wrong] [--from CRATE]")
-    return start, bool(words)
+    if words not in ([], ["--wrong"]): sys.exit("usage: prove.py OUT [--wrong] [--from CRATE] [--about FILE...]")
+    return start, bool(words), about
 
 
 def main():
-    start, tries_wrong = asked()
+    start, tries_wrong, about = asked()
     tree = OUT + "/tree"
     os.makedirs(OUT, exist_ok=True)
     if not start: shutil.rmtree(OUT + "/proved", ignore_errors=True)
@@ -198,7 +214,7 @@ def main():
         said = check(proof, crate, "theorem")
         if said: raise Surprise(said)
     print(f"accepted: contracts of {len(crates)} crates and theorems of {', '.join(c for c in GOALS if c in crates)}", flush=True)
-    if tries_wrong: wrong(tree, proof)
+    if tries_wrong: wrong(tree, proof, about)
 
 
 if __name__ == "__main__":
