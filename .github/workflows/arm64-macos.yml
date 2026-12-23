@@ -7,6 +7,8 @@ on:
   push:
     # main always gets the same commit, whose status is shared.
     branches: [arm64-macos]
+  schedule:
+    - cron: "37 2 * * *"
   workflow_dispatch:
     inputs:
       c_only:
@@ -15,15 +17,37 @@ on:
         default: false
 
 concurrency:
-  group: arm64-macos-${{ github.ref }}
+  group: arm64-macos-${{ github.event_name == 'schedule' && 'night' || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # Which Macs to use, since GitHub has few: one for a push, and both at night and by hand. The night's run is
+  # skipped if its last pass was of the same commit.
+  macs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      os: ${{ steps.macs.outputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: rattle/tools/release
+      - id: macs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash rattle/tools/release/ci-macs.sh arm64-macos.yml | tee -a "$GITHUB_OUTPUT"
+
   c-tests:
+    needs: macs
+    if: needs.macs.outputs.os != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: ${{ fromJSON(needs.macs.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -62,8 +86,68 @@ jobs:
       - name: Thread runtime tests
         run: bash rattle/compiler/backend/runtime/darwin/tests/run_threads.sh "$RUNNER_TEMP/threads"
 
+  # stage0 is AnTT that evaluates the compiler's reference, which took 24 minutes on a Mac. What it writes doesn't
+  # depend on the machine, so Linux does it, and the Mac links the images and runs them.
+  ladder-images:
+    needs: macs
+    if: needs.macs.outputs.os != '[]' && (github.event_name != 'workflow_dispatch' || !inputs.c_only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Name the images by what they are made from
+        id: name
+        run: |
+          key=$( (git ls-tree HEAD antt x86-model; git ls-tree HEAD:rattle bootstrap reference library compiler
+            git ls-tree HEAD:rattle/tools a64-harness) | sha256sum | cut -c 1-24)
+          echo "key=ladder-images-$key" | tee -a "$GITHUB_OUTPUT"
+      - name: Restore them
+        id: restored
+        if: github.event_name != 'schedule'
+        uses: actions/cache/restore@v4
+        with:
+          path: images
+          key: ${{ steps.name.outputs.key }}
+      - name: Build AnTT, and evaluate the programs with it
+        if: steps.restored.outputs.cache-hit != 'true'
+        env:
+          JOBS: '3'
+          SKIP_BACKEND_PROOF: '1'
+          IMAGE_ONLY: '1'
+          LOCK: none
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y gawk
+          (cd antt && rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+           rustup target add x86_64-unknown-linux-musl)
+          cd rattle
+          (source bootstrap/steps.sh; build_antt --config profile.release.lto=false --config profile.release.codegen-units=16)
+          export ANTT="$PWD/build/cargo/release/antt" ANTT_CACHE_DIR="$RUNNER_TEMP/antt-cache-a64"
+          bash bootstrap/mounts/generate.sh
+          if ! bash tools/a64-harness/m1/run.sh "$RUNNER_TEMP/base-core" "$RUNNER_TEMP/m1"; then
+            tail -n 30 "$RUNNER_TEMP"/m1/*/build.err; exit 1
+          fi
+          for t in t1 t2 t3; do install -D "$RUNNER_TEMP/m1/$t/image" "../images/$t/image"; done
+      # Only main and arm64-macos write it, never a pull request.
+      - name: Save them
+        if: steps.restored.outputs.cache-hit != 'true' && github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: images
+          key: ${{ steps.name.outputs.key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ladder-images
+          path: images
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
   antt-and-ladder:
-    if: github.event_name != 'workflow_dispatch' || !inputs.c_only
+    needs: [macs, ladder-images]
+    if: needs.macs.outputs.os != '[]' && (github.event_name != 'workflow_dispatch' || !inputs.c_only)
     runs-on: macos-15
     timeout-minutes: 300
     env:
@@ -120,12 +204,16 @@ jobs:
           export ANTT_CACHE_DIR="$RUNNER_TEMP/antt-cache"
           bash tools/a64-harness/run-cases.sh "$RUNNER_TEMP/cases"
           bash tools/a64-harness/floats/run.sh "$RUNNER_TEMP/floats"
-      - name: M1 ladder (stage0 with backend-a64, run natively)
+      - name: Fetch the ladder's images, which stage0 with backend-a64 wrote on Linux
+        uses: actions/download-artifact@v4
+        with:
+          name: ladder-images
+          path: ${{ runner.temp }}/images
+      - name: M1 ladder (link them, run natively)
         run: |
           cd rattle
           source bootstrap/mac-env.sh
-          export ANTT_CACHE_DIR="$RUNNER_TEMP/antt-cache-a64"
-          bash tools/a64-harness/m1/run.sh "$RUNNER_TEMP/base-core" "$RUNNER_TEMP/m1"
+          IMAGES="$RUNNER_TEMP/images" bash tools/a64-harness/m1/run.sh none "$RUNNER_TEMP/m1"
       - name: Diagnostics
         if: failure()
         run: |

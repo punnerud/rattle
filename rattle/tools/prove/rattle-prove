@@ -34,6 +34,12 @@ options:
   --key-source DIR          compute the keys as if the source's rattle/ folder were at DIR (default:
                             $RATTLE_PROVE_KEY_SOURCE, else the source itself), so that a cache made with
                             another checkout of the same library hits; the steps still read the source given
+  --key-rattle TEXT         compute the keys with TEXT in place of the compiler's sha256 (default:
+                            $RATTLE_PROVE_KEY_RATTLE, else the sha256), so that a cache made by a compiler for another
+                            host hits. TEXT has to name the sources that both were built from. A compiler refuses
+                            the outputs of one with other sources, but it can't tell another AnTT inside it
+  --library-cached          stop if the logic or a crate of the library isn't in the cache (default:
+                            $RATTLE_PROVE_LIBRARY_CACHED = 1)
   --threads COUNT           threads for each step (default: one per processor)
   --target NAME             x86_64-linux or aarch64-macos, for every step (default: the host's)
   --max-type-depth COUNT    the build's limit; a crate's needs_type_depth still holds for its proofs
@@ -113,6 +119,8 @@ source_dir=${RATTLE_SOURCE:-}
 cache=${RATTLE_PROVE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/rattle-prove}
 key_cache=${RATTLE_PROVE_KEY_CACHE:-}
 key_source=${RATTLE_PROVE_KEY_SOURCE:-}
+key_rattle=${RATTLE_PROVE_KEY_RATTLE:-}
+library_cached=${RATTLE_PROVE_LIBRARY_CACHED:-0}
 output='' work='' threads='' target='' max_type_depth='' library_override='' untracked=0
 prove_only=0 verbose=0 objects_list='' validation_inputs='' no_link=0
 verdict_options=() processor=() crates=() explicit_files=()
@@ -120,7 +128,7 @@ verdict_options=() processor=() crates=() explicit_files=()
 while [ $# -gt 0 ]; do
   case $1 in
     --help | -h) usage; exit 0 ;;
-    --output | --rattle | --source | --cache | --key-cache | --key-source | --work | --threads | --target | --max-type-depth | \
+    --output | --rattle | --source | --cache | --key-cache | --key-source | --key-rattle | --work | --threads | --target | --max-type-depth | \
       --library-crates | --proof | --spec | --fuel | --stack-size | --table-space | --processor | --objects | --validation-inputs)
       [ $# -ge 2 ] || usage_error "$1 needs a value"
       case $1 in
@@ -130,6 +138,7 @@ while [ $# -gt 0 ]; do
         --cache) cache=$2 ;;
         --key-cache) key_cache=$2 ;;
         --key-source) key_source=$2 ;;
+        --key-rattle) key_rattle=$2 ;;
         --work) work=$2 ;;
         --threads) threads=$2 ;;
         --target) target=$2 ;;
@@ -145,6 +154,7 @@ while [ $# -gt 0 ]; do
       ;;
     --untracked) untracked=1; shift ;;
     --prove-only) prove_only=1; shift ;;
+    --library-cached) library_cached=1; shift ;;
     --no-link) no_link=1; shift ;;
     --verbose) verbose=1; shift ;;
     -O3 | --baseline | --no-fallback | --mir) verdict_options+=("$1"); shift ;;
@@ -173,6 +183,7 @@ mkdir -p "$work" "$cache" || die "can't create $work or $cache"
 work=$(cd "$work" && pwd)
 cache=$(cd "$cache" && pwd)
 rattle_sum=$(sha256_of "$rattle") || die "can't read $rattle"
+key_rattle=${key_rattle:-$rattle_sum}
 if [ -z "$target" ]; then
   case $(uname -s)-$(uname -m) in
     Darwin-arm64) target=aarch64-macos ;;
@@ -297,7 +308,7 @@ prepare_logic() {
     # shellcheck disable=SC2046
     hash_library "$name" "$abs/src" $(antt_files "$abs/src") >> "$fresh/logic.hashes" || die "can't hash $name"
   done < "$fresh/sets"
-  key=$({ echo "rattle-prove logic 1"; echo "$rattle_sum"; echo "${key_source:-$source_dir}"; cat "$fresh/logic.hashes"; } | sha256_stdin)
+  key=$({ echo "rattle-prove logic 1"; echo "$key_rattle"; echo "${key_source:-$source_dir}"; cat "$fresh/logic.hashes"; } | sha256_stdin)
   logic_dir=$cache/logic-${key:0:20}
   if [ -f "$logic_dir/done" ]; then
     rm -rf "$fresh"
@@ -313,6 +324,7 @@ prepare_logic() {
     esac
   done < "$logic_dir/sets"
   if [ ! -f "$logic_dir/done" ]; then
+    [ "$library_cached" != 1 ] || die "the logic isn't checked in $cache"
     rm -rf "$logic_dir/checked"
     run logic logic --crate-name core --library-crates core --threads "$threads" --output "$logic_dir/checked" \
       "${logic_words[@]}"
@@ -489,7 +501,7 @@ crate_key() {
   folder=$(get "$name" folder) root=$(get "$name" root)
   {
     echo "rattle-prove crate 1"
-    echo "rattle $rattle_sum"
+    echo "rattle $key_rattle"
     # The thread counts don't change what a step writes.
     # The cache's own path is in the words (the checked logic, the library's outputs); --key-cache names
     # the path to hash in its place.
@@ -604,6 +616,7 @@ $(get "$name" proofs)"
     say "$name: proved already ($dir)"
     return 0
   fi
+  [ "$library_cached" != 1 ] || [ "$(get "$name" library)" = 0 ] || die "$name isn't proved in $cache"
   mkdir -p "$dir" || die "can't create $dir"
   rm -f "$dir/$name.done"
   rm -rf "$dir/$name.interface" "$dir/$name.rtc" "$dir/$name.contracts" "$dir/$name.contracts".* "$dir/$name.theorem" \

@@ -91,6 +91,16 @@ The summary also has a table with the time and the peak memory of every command.
   crate's theorem.
 - **No Mac is free.** Then `hardware` fails. Run the failed jobs again.
 
+## The library's proofs for macOS
+
+`mac-library.sh` is for another workflow, `arm64-darwin.yml`. On Linux it builds a compiler that writes ARM64 code for macOS, and
+proves the standard library with `--target aarch64-macos`, as a Mac would. The Mac job takes over the proofs as a cache for
+`rattle-prove`. It first checks the archive's sha256, and that its own compiler has the same sources and the same AnTT. If a
+crate of the library isn't in the cache, the job stops, so the Mac never proves the library again unnoticed.
+
+The Mac still proves the test program itself, makes its verdict, and builds and runs it. **No run of this has finished yet.**
+The keys are tested with a stand-in for the compiler.
+
 ## What is tested
 
 `python3 test_ci_proofs.py` takes about a minute and needs no compiler. A stand-in answers in the compiler's place, so it checks no

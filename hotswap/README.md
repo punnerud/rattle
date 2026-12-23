@@ -5,6 +5,19 @@ v1 to v2 a unit at a time while requests keep coming in, and it can be rolled ba
 It is a design prototype for later Rattle programs. There is no database: everything is in memory.
 AnTT checks the model in `src/`. The separate [live demo](live/) runs native Rattle code on macOS.
 
+## Use it in your own program
+
+The next Homebrew release after 2026-12-23 has `rattle-live`, and the next Python package has
+`python -m rattle_native live`. It runs a program and swaps in each change that you save, with the state kept:
+
+```sh
+rattle-live new counter && cd counter && rattle-live
+```
+
+It's an experimental development tool. The program has to use the crate `traceable`, and actions that can't be
+undone, such as payments, aren't taken back. AnTT checks only the migration model on this page, and not that tool.
+[How to use it](../rattle/tools/trace-back/README.md#write-your-own-program).
+
 ## Try a live upgrade
 
 Install the [native Mac compiler](../rattle/tools/release/GETTING-STARTED.md) and put `rattle`
