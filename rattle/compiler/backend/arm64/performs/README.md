@@ -38,15 +38,19 @@ is an example with flags, and `Moves` one without. To add one:
 
 - Moves between registers, 64 bits.
 - Constants.
-- `add`, `or`, `and`, `sub`, `xor` and `cmp` of two registers, 64 bits, with x86's flags but PF, or without flags.
+- `add`, `or`, `and`, `sub`, `xor`, `cmp` and `test` on 64 and 32 bits, of a register and a register or a constant, with
+  x86's flags but PF, or without flags. `ADD`, `SUB` and `CMP` have room for a constant below 4096. Any other goes in X16
+  first, in one or two words.
+- `inc`, `dec`, `neg` and `not` of a register, on 64 and 32 bits. x86 keeps CF over `inc` and `dec` and these words don't, so
+  a function that reads it after one is refused.
 - Loads of 8 to 64 bits that clear what is above, and stores of 8 to 64 bits, with every form of address. X16 takes an
   offset with no room in the access. With an index such an offset has at most 16 bits.
 - `ret`, and jumps and calls to an address in a register. A call pushes the return address, as `exec` has it, so it isn't `BLR`.
 - Jumps and branches to a label of the same function, with all 16 conditions: `specs/Branches.antt`. A branch takes one word
   and reaches 1 MB, or two and reaches as far as a jump, 128 MB. A longer way is refused.
 
-Everything else is refused: other widths, loads with a sign, addresses alone, shifts, division, calls to a symbol, jumps by a
-table, floats, and atomic accesses.
+Everything else is refused: arithmetic on 8 and 16 bits or with memory, loads with a sign, addresses alone, shifts,
+multiplication, division, calls to a symbol, jumps by a table, floats, and atomic accesses.
 
 ## How the state is shown
 
@@ -80,7 +84,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong
 
-This proves everything that these theorems need, with no axiom, and sees 27 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and sees 41 wrong variants refused and a changed comment
 accepted. `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
 `runs/memory.py` do the same for loads and stores, with the memory.

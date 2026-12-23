@@ -35,6 +35,9 @@ o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission")
+OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
+RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
+UNARY = A + "performs/specs/Forms/Unary.antt"
 FORMS, RETURNS = A + "performs/specs/Forms/Integers.antt", A + "performs/lemmas/Returns.antt"
 COMMON, SHOWN = A + "performs/specs/Forms/Common.antt", A + "performs/specs/Shown.antt"
 CODE, INTEGER_CODE = A + "performs/src/lib.rt", A + "performs/src/integers.rt"
@@ -47,14 +50,28 @@ THEOREM = O + "emission/theory/lemmas/Theorem.antt"
 # What, the file, its text, the replacement, and the crate and step that refuse it. The first is a control.
 WRONG = [
     ("only a comment", COMMON, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
-    ("the carry isn't inverted after ADDS", FORMS, "0xAB000000 d d n, flip", "0xAB000000 d d n, 0xD503201F", "arm64_performs contracts"),
-    ("the carry is inverted after CMP", FORMS, "0xEB000000 31 d n ]", "0xEB000000 31 d n, flip ]", "arm64_performs contracts"),
-    ("CFINV is taken to change nothing", INTEGERS, "c = not s.c", "c = s.c", "arm64_performs contracts"),
-    ("ADC gets ADD's words", FORMS, "alu_words _ _ _ _ = none", "alu_words _ _ d n = some [ three_registers 0x8B000000 d d n ]", "arm64_performs contracts"),
+    ("the carry isn't inverted after ADDS", OPERATIONS, "0xAB000000) d d m, flip", "0xAB000000) d d m, 0xD503201F", "arm64_performs contracts"),
+    ("the carry is inverted after CMP", OPERATIONS, "0xEB000000) 31 d m ]", "0xEB000000) 31 d m, flip ]", "arm64_performs contracts"),
+    ("CFINV is taken to change nothing", RESULTS, "c = not s.c", "c = s.c", "arm64_performs contracts"),
+    ("ADC gets ADD's words", OPERATIONS, "operation_words _ _ _ _ _ = none", "operation_words wide _ _ d m = some [ three_registers (at_width wide 0x8B000000) d d m ]", "arm64_performs contracts"),
     ("RET X17", RETURNS, "[ pop_word, 0xD65F0200 ]", "[ pop_word, 0xD65F0220 ]", "arm64_performs contracts"),
     ("what is only writable may be read", SHOWN, "permission_for true _ true = Permission.writable", "permission_for true _ _ = Permission.writable", "arm64_performs contracts"),
     ("the last register isn't shown", SHOWN, "pub gpr : (n : ℕ) → n < 16", "pub gpr : (n : ℕ) → n < 15", "arm64_performs contracts"),
-    ("the encoder writes SUB for ADD", INTEGER_CODE, "one(registers(0x8B000000, d, d, n))", "one(registers(0xCB000000, d, d, n))", "arm64_performs theorem"),
+    ("the encoder writes SUB for ADD", INTEGER_CODE, "one(onto(wide, 0x8B000000, d, m))", "one(onto(wide, 0xCB000000, d, m))", "arm64_performs theorem"),
+    ("an operation on 32 bits has the word for 64", OPERATIONS, "at_width wide opcode = cond wide opcode (opcode - 2 ^ 31)", "at_width wide opcode = opcode", "arm64_performs contracts"),
+    ("OR's flags aren't tested", OPERATIONS, "0xAA000000) d d m, zero_test wide d", "0xAA000000) d d m, 0xD503201F", "arm64_performs contracts"),
+    ("a comparison writes its register", OPERATIONS, "0xEB000000) 31 d m ]", "0xEB000000) d d m ]", "arm64_performs contracts"),
+    ("TEST of two registers tests the first", OPERATIONS, "17 a m, zero_test wide 17", "17 a m, zero_test wide a", "arm64_performs contracts"),
+    ("the second part of a constant goes where the first did", CONSTANTS, "part_word 0xF2800000 16 value 1 ]) (\n        cond", "part_word 0xF2800000 16 value 0 ]) (\n        cond", "arm64_performs contracts"),
+    ("a negative constant isn't inverted", CONSTANTS, "part_word 0x92800000 16 (2 ^ 64 - 1 - value) 0 ]", "part_word 0x92800000 16 value 0 ]", "arm64_performs contracts"),
+    ("a constant goes in a register of the program's", CONSTANTS, "part_word 0xD2800000 16 value 0 ])", "part_word 0xD2800000 15 value 0 ])", "arm64_performs contracts"),
+    ("TEST is said to leave the flags", WORDS_FOR, "origin _ (Inst.Op _ (Op.Test _ _ _)) f = after_integers f", "origin _ (Inst.Op _ (Op.Test _ _ _)) f = Origin.kept", "arm64_performs contracts"),
+    ("the encoder takes MOVN for one more constant", INTEGER_CODE, "value >= 0xFFFFFFFFFFFF0000", "value >= 0xFFFFFFFFFFFEFFFF", "arm64_performs theorem"),
+    ("CF is said to be kept over INC", UNARY, "after_one Flag.cf = Origin.lost", "after_one Flag.cf = Origin.kept", "arm64_performs contracts"),
+    ("a constant of thirteen bits goes in twelve", OPERATIONS, "is_short AluOp.Add value = ltb value 4096", "is_short AluOp.Add value = ltb value 8192", "arm64_performs contracts"),
+    ("NEG takes zero from the register", UNARY, "0xCB000000)) d 31 d ]", "0xCB000000)) d d 31 ]", "arm64_performs contracts"),
+    ("NOT is MOV", UNARY, "0xAA200000", "0xAA000000", "arm64_performs contracts"),
+    ("the encoder forgets a constant's width", INTEGER_CODE, "Imm::I32 { bits } => (false,", "Imm::I32 { bits } => (true,", "arm64_performs theorem"),
     ("the encoder answers where it has no words", CODE, "        return None;\n    };\n    store::put_all", "        return Some(at);\n    };\n    store::put_all", "arm64_performs theorem"),
     ("a jump lands 4 bytes off", BEHAVES, "some (at (label to.id) core)", "some (at (label to.id + 4) core)", "o3_bytes contracts"),
     ("labels stand where lines do", THEOREM, "label = label_address it.relocated entry", "label = line_address it.relocated entry", "o3_emission contracts"),

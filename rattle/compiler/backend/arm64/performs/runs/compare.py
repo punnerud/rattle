@@ -10,13 +10,17 @@ program, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
 rows, refused, asm, table = [], 0, [], []
 for line in subprocess.run([program], check=True, text=True, capture_output=True).stdout.splitlines():
     words = line.split()
-    value = words.pop(0) if words[1] == "const" else "0"
+    value, bits, by = "0", 64, 0
+    if words[0] == "int":
+        _, form, bits, value, *words = words
+        bits, by = int(bits), int(form == "by")
+    elif words[1] == "const": value = words.pop(0)
     name, d, n, sets, *own = words
     if own == ["refused"]:
-        if name not in ("adc", "ud2") and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
+        if name not in ("adc", "ud2") and bits > 16 and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
         refused += 1
         continue
-    if name in ("adc", "ud2") or (name, d) == ("callto", "4") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
+    if name in ("adc", "ud2") or bits < 32 or (name, d) == ("callto", "4") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
         raise SystemExit(f"accepted: {line}")
     k = len(table)
     body = f" .byte {','.join(own)}\\n"
@@ -33,18 +37,18 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
 " mrs x16, nzcv\\n str x16, [x19, #128]\\n ldr x19, [sp, #16]\\n ldp x29, x30, [sp], #32\\n ret\\n");
 extern void case{k}(W *);
 ''')
-    table.append(f'{{"{name}", {name}_, {d}, {n}, {sets}, {value}ull, case{k}}},\n')
+    table.append(f'{{"{name}", {name}_, {d}, {n}, {sets}, {bits}, {by}, {value}ull, case{k}}},\n')
 source = work / "check.c"
 source.write_text('''#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t W;
-enum { add_, or_, and_, sub_, xor_, cmp_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_ };
-''' + "".join(asm) + "static struct { const char *name; int op, d, n, sets; W value; void (*run)(W *); } all[] = {\n"
+enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_ };
+''' + "".join(asm) + "static struct { const char *name; int op, d, n, sets, bits, by; W value; void (*run)(W *); } all[] = {\n"
     + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
-static W flags(W r, int cf, int of) { return (W)(r >> 63) << 31 | (W)(r == 0) << 30 | (W)!cf << 29 | (W)of << 28; }
+static W flags(W r, int bits, int cf, int of) { return (W)(r >> (bits - 1)) << 31 | (W)(r == 0) << 30 | (W)!cf << 29 | (W)of << 28; }
 /* What x86-64 says of its condition, by its number. PF is V, as after floats are compared. */
 static int taken(int code, W nzcv) {
   int sf = nzcv >> 31 & 1, zf = nzcv >> 30 & 1, cf = !(nzcv >> 29 & 1), of = nzcv >> 28 & 1, pf = of, it = 0;
@@ -68,14 +72,22 @@ int main(void) {
     if (all[c].op == callto_) before[4] = (W)(&cell + 1);
     if (all[c].op == ret_) { before[4] = (W)&cell; before[17] = (W)&cell; }
     memcpy(want, before, sizeof want); memcpy(now, before, sizeof now);
-    W a = before[all[c].d], b = before[all[c].n], r = 0; __int128 s; int cf = 0, of = 0, writes = 1;
+    int bits = all[c].bits, up = 64 - bits; W low = ~(W)0 >> up;
+    W a = before[all[c].d] & low, b = (all[c].by ? all[c].value : before[all[c].n]) & low, r = 0;
+    __int128 s; int cf = 0, of = 0, writes = 1;
+    __int128 sa = (int64_t)(a << up) >> up, sb = (int64_t)(b << up) >> up;
     switch (all[c].op) {
-    case add_: r = a + b; cf = r < a; s = (__int128)(int64_t)a + (int64_t)b; of = s != (int64_t)r; break;
-    case sub_: case cmp_: r = a - b; cf = a < b; s = (__int128)(int64_t)a - (int64_t)b; of = s != (int64_t)r;
+    case add_: r = (a + b) & low; cf = r < a; s = sa + sb; of = s != (int64_t)(r << up) >> up; break;
+    case sub_: case cmp_: r = (a - b) & low; cf = a < b; s = sa - sb; of = s != (int64_t)(r << up) >> up;
       writes = all[c].op == sub_; break;
     case or_: r = a | b; break;
     case and_: r = a & b; break;
+    case test_: r = a & b; writes = 0; break;
     case xor_: r = a ^ b; break;
+    case inc_: r = (a + 1) & low; of = r == (W)1 << (bits - 1); break;
+    case dec_: r = (a - 1) & low; of = a == (W)1 << (bits - 1); break;
+    case neg_: r = -a & low; cf = a != 0; of = a == (W)1 << (bits - 1); break;
+    case not_: r = ~a & low; break;
     case mov_: r = b; break;
     case const_: r = all[c].value; break;
     case jcc_: case jmp_: case jmpto_: writes = 0; break;
@@ -83,9 +95,10 @@ int main(void) {
     case ret_: writes = 0; want[4] += 8; break;
     }
     if (writes) want[all[c].d] = r;
-    int has_flags = all[c].op <= cmp_ && (all[c].sets || all[c].op == cmp_);
-    if (has_flags) { want[16] = flags(r, cf, of); carries += cf; overflows += of; }
+    int has_flags = all[c].op <= neg_ && (all[c].sets || all[c].op == cmp_ || all[c].op == test_);
+    if (has_flags) { want[16] = flags(r, bits, cf, of); carries += cf; overflows += of; }
     all[c].run(now);
+    if (all[c].op == inc_ || all[c].op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; }  // Nobody may read CF then.
     int right = 1;
     if (all[c].op == jcc_) right = now[17] == taken(all[c].d, before[16]);
     if (all[c].op == jmp_) right = now[17] == 1;
@@ -93,7 +106,8 @@ int main(void) {
     // The target is right after the call, so it is also the return address.
     if (all[c].op == callto_) { right = cell && cell == now[all[c].d]; want[all[c].d] = cell; }
     if (!right || memcmp(now, want, sizeof want)) {
-      printf("%s X%d, X%d (flags read: %d) differs from C\\n", all[c].name, all[c].d, all[c].n, all[c].sets);
+      printf("%s X%d, X%d, %d bits, constant %d %llx (flags read: %d) differs from C\\n", all[c].name, all[c].d, all[c].n, all[c].bits,
+          all[c].by, all[c].value, all[c].sets);
       return 1;
     }
     runs++;

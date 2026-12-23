@@ -1,469 +1,592 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- Moves, sums, comparisons and logic on 64 bits.
+-- Arithmetic on integer registers and constants, and tests, on 64 and 32 bits.
+--
+-- An instruction is one of these on a register and an operand, which is another register or a constant in X16.
 
-from Arm64.Decode use Instr, add, adds, and, ands, cfinv, decode, eor, logic, orr, sub, subs, sum
-from Arm64.Execute use access_of, execute, invert, is_predictable, with_flags, with_logic_flags, wrap
 from Arm64.State use Registers, reg
-from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers, flip, is_ours, test_word
-from Rattle.arm64_performs.specs.Forms.Integers use alu_words, integer_words
-from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, are_ours, goes, refused
-from Rattle.arm64_performs.specs.Lemmas.Stepping use
-    PassesFlags, Stands, aside, put, reads, sets, shows, stands
-from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions, shown_flag
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers, flip, is_ours
+from Rattle.arm64_performs.specs.Forms.Constants use load_words
+from Rattle.arm64_performs.specs.Forms.Integers use
+    constant_words, integer_words, operation_with, test_constant_words, test_register_words, to_integer_words, with_constant
+from Rattle.arm64_performs.specs.Forms.Operations use
+    at_width, is_short, operation_words, short_operation, short_word, short_words, test_words, zero_test
+from Rattle.arm64_performs.specs.Lemmas.Constants use loads
+from Rattle.arm64_performs.specs.Lemmas.Operated use Compared, Did, compares, operates, tests
+from Rattle.arm64_performs.specs.Lemmas.Operations use Writes, as_op, cut, width_of
+from Rattle.arm64_performs.specs.Lemmas.Short use short_compares, short_operates
+from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, are_ours, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use PassesFlags, Stands, reads, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions
 from Rattle.arm64_performs.specs.Words use origin
-from Rattle.arm64_theory.specs.Chip use cpu_of, machine_of
-from Rattle.arm64_theory.specs.Lemmas.Decoding use is_add, is_adds, is_ands, is_cfinv, is_eor, is_orr, is_subs
-from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, and_word, ends, no_words, on, then
-from Rattle.assembler.specs.Encoding use three_registers
-from Rattle.assembler.specs.Follows use arrives
-from Rattle.machine.types use Reg, Size, Width
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words
+from Rattle.assembler.specs.Encoding use part_word, three_registers
+from Rattle.machine.types use Reg, Width
 from Rattle.x64.specs.Exec use exec, meaning
-from Rattle.x64.specs.Flags use Flags, Is, flag
+from Rattle.x64.specs.Places use imm_val
 from Rattle.x64.specs.State use Core, State
 from Rattle.x64.specs.Values use alu_flags, alu_val
-from Rattle.x64.types use AluOp, Coding, Inst, Op-Type as Op, Rm
-from Rattle.x64_theory.specs.Lemmas.Alu use
-    alu_flags_is, alu_number, alu_val_is, flags_number, logical
+from Rattle.x64.types use AluOp, Coding, Imm, Inst, Op-Type as Op, Rm
+from Rattle.x64_theory.specs.Lemmas.Alu use alu_flags_cut, alu_number, alu_val_cut, flags_number
+from RattleIntegers.Integer use ℤ
 from RattleFunction.Processor use Cpu, Image, plain
 from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use Permission
 from RattleLemmas.Processor use IsWellFormed, at, set_flags, set_gpr
-from RattleLemmas.Widths use w64
-from RattleLists.Cases use guarded, same_some
-from native.Bits use bit_and-le_left, bit_and_self, bit_or-lt-two-pow, bit_xor-lt-two-pow, zero-bit_or
-from native.Bool use eqb
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Words use truncate
+from RattleLists.Cases use by_test, guarded, same_some
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append
 from package.X86.State.Control use Flag
-from std.Bool use Bool, false, false≢true, not, true, ◌&&◌
-from std.List use List, [], ◌∷◌
-from std.Option use none, none-ne-some, some
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
-mod _ (d n m : ℕ) (are_numbers : (d < 32) × (n < 32) × (m < 32)) where
-  unfolding decode
+-- ## What the instructions do
 
-  is_sub : decode (three_registers 0xCB000000 d n m) ≡ some (sum sub d n m)
-  is_sub = grind_qf only are_numbers
+-- What an operation sees of a register.
+abbrev pub seen : (wide : Bool) → ℕ → ℕ
+seen wide a = cond wide a (a % 2 ^ 32)
 
-  is_and : decode (three_registers 0x8A000000 d n m) ≡ some (logic and d n m)
-  is_and = grind_qf only are_numbers
+seen_is : (wide : Bool) (a : ℕ) → truncate (width_of wide) (seen wide a) ≡ cut wide a
+seen_is true _ = refl
+seen_is false a = omega only
 
-abbrev pub on_registers : AluOp → (d n : Reg) → Inst
-on_registers op d n = Inst.Op Coding.Plain (Op.Alu op Width.W64 d (Rm.Reg n))
+value_is : (wide : Bool) (op : AluOp) (a b : ℕ)
+    → alu_val op 0 (width_of wide) (seen wide a) (seen wide b) ≡ alu_number op 0 (width_of wide) (cut wide a) (cut wide b)
+value_is wide op a b =
+    alu_val_cut op false (width_of wide) _ _ ∙ ap₂ (alu_number op 0 (width_of wide)) (seen_is wide a) (seen_is wide b)
 
--- ## Flags
+flags_are : (wide : Bool) (op : AluOp) (a b : ℕ)
+    → alu_flags op 0 (width_of wide) (seen wide a) (seen wide b) ≡ flags_number op 0 (width_of wide) (cut wide a) (cut wide b)
+flags_are wide op a b =
+    alu_flags_cut op false (width_of wide) _ _ ∙ ap₂ (flags_number op 0 (width_of wide)) (seen_is wide a) (seen_is wide b)
 
-abbrev IsRight : Registers → Flags → Flag → Type 0
-IsRight s flags f = Is (shown_flag s f) (flag flags f)
+-- The operand is a function of the registers, to be a register or a constant.
+pub record Changing (it : Inst) (wide : Bool) (op : AluOp) (d : ℕ) (right : (ℕ → ℕ) → ℕ) : Type 0 where
+  pub runs : (next : ℕ) (core : Core)
+      → exec it next core ≡ some (at next (
+        set_flags (set_gpr core d (alu_val op 0 (width_of wide) (seen wide (core.gpr d)) (seen wide (right core.gpr))))
+          (alu_flags op 0 (width_of wide) (seen wide (core.gpr d)) (seen wide (right core.gpr)))))
+  pub origins : (sets : Bool) (f : Flag) → origin sets it f ≡ cond sets (after_integers f) Origin.lost
 
--- C is CF's opposite after a subtraction, but CF itself after a sum, so `CFINV` follows that.
-subtracts : (s : Registers) (a b : ℕ) (f : Flag)
-    → (a < 2 ^ 64) × (b < 2 ^ 64)
-    → after_integers f ≡ Origin.set
-    → IsRight (with_flags a (invert b) 1 s) (flags_number AluOp.Cmp 0 w64 a b) f
-subtracts s a b Flag.cf fits _ = grind_qf only fits
-subtracts s a b Flag.pf fits never = absurd (cc only never)
-subtracts s a b Flag.af fits _ = tt
-subtracts s a b Flag.zf fits _ = grind_qf only fits
-subtracts s a b Flag.sf fits _ = grind_qf only fits
-subtracts s a b Flag.of fits _ = grind_qf only fits
+pub record Comparing (it : Inst) (wide : Bool) (op : AluOp) (d : ℕ) (right : (ℕ → ℕ) → ℕ) : Type 0 where
+  pub runs : (next : ℕ) (core : Core)
+      → exec it next core ≡ some (at next (
+        set_flags core (alu_flags op 0 (width_of wide) (seen wide (core.gpr d)) (seen wide (right core.gpr)))))
+  pub origins : (sets : Bool) (f : Flag) → origin sets it f ≡ after_integers f
 
-abbrev flipped : Registers → Registers
-flipped s = record s { c = not s.c }
+abbrev pub own_width : Bool → Width
+own_width wide = cond wide Width.W64 Width.W32
 
-adds_up : (s : Registers) (a b : ℕ) (f : Flag)
-    → (a < 2 ^ 64) × (b < 2 ^ 64)
-    → after_integers f ≡ Origin.set
-    → IsRight (flipped (with_flags a b 0 s)) (flags_number AluOp.Add 0 w64 a b) f
-adds_up s a b Flag.cf fits _ = grind_qf only fits
-adds_up s a b Flag.pf fits never = absurd (cc only never)
-adds_up s a b Flag.af fits _ = tt
-adds_up s a b Flag.zf fits _ = grind_qf only fits
-adds_up s a b Flag.sf fits _ = grind_qf only fits
-adds_up s a b Flag.of fits _ = grind_qf only fits
+abbrev pub plain_op : Op → Inst
+plain_op = Inst.Op Coding.Plain
 
-by_logic : (s : Registers) (r : ℕ) (f : Flag)
-    → r < 2 ^ 64
-    → after_integers f ≡ Origin.set
-    → IsRight (flipped (with_logic_flags r s)) (logical w64 r) f
-by_logic s r Flag.cf fits _ = refl
-by_logic s r Flag.pf fits never = absurd (cc only never)
-by_logic s r Flag.af fits _ = tt
-by_logic s r Flag.zf fits _ = grind_qf only fits
-by_logic s r Flag.sf fits _ = grind_qf only fits
-by_logic s r Flag.of fits _ = refl
-
--- ## Operations
-
-abbrev pub Writes : AluOp → Type 0
-Writes op = elim op [
-  | AluOp.Cmp ↦ false ≡ true
-  | AluOp.Adc ↦ false ≡ true
-  | AluOp.Sbb ↦ false ≡ true
-  | _ ↦ Unit
-]
-
-mod _ (d n : Reg) (next : ℕ) (core : Core) where
-  abbrev left : ℕ
-  left = core.gpr d.n
-
-  abbrev right : ℕ
-  right = core.gpr n.n
-
-  exec_alu : (op : AluOp) → Writes op
-      → exec (on_registers op d n) next core
-        ≡ some (at next (set_flags (set_gpr core d.n (alu_val op 0 w64 left right)) (alu_flags op 0 w64 left right)))
+mod _ where
   unfolding exec perform meaning
-  exec_alu AluOp.Add _ = refl
-  exec_alu AluOp.Or _ = refl
-  exec_alu AluOp.And _ = refl
-  exec_alu AluOp.Sub _ = refl
-  exec_alu AluOp.Xor _ = refl
-  exec_alu AluOp.Cmp never = absurd (cc only never)
-  exec_alu AluOp.Adc never = absurd (cc only never)
-  exec_alu AluOp.Sbb never = absurd (cc only never)
 
-  exec_compare : exec (on_registers AluOp.Cmp d n) next core
-      ≡ some (at next (set_flags core (alu_flags AluOp.Cmp 0 w64 left right)))
-  unfolding exec perform meaning
-  exec_compare = refl
+  mod _ (d n : Reg) where
+    into : (wide : Bool) (op : AluOp) → Writes op
+        → Changing (plain_op (Op.Alu op (own_width wide) d (Rm.Reg n))) wide op d.n (λ gpr. gpr n.n)
+    into _ AluOp.Cmp never = absurd (cc only never)
+    into _ AluOp.Adc never = absurd (cc only never)
+    into _ AluOp.Sbb never = absurd (cc only never)
+    into true _ _ = record { runs = λ _ _. refl; origins = λ _ _. refl }
+    into false _ _ = record { runs = λ _ _. refl; origins = λ _ _. refl }
 
-mod _ (host : Host) (image : Image) (here next : ℕ) (d n : Reg) (both_ours : (d.n < 16) × (n.n < 16)) where
-  mod _ {core : Core} {cpu : Cpu Registers} {readable writable : ℕ → Bool} {after : State} (op : AluOp)
-      (writes : Writes op) (well : IsWellFormed core) (shown : Shows host core here cpu)
-      (ran : exec (on_registers op d n) next
-          (record core { perm = permissions image (plain readable writable) })
-        ≡ some after) where
-    left_is : reg cpu.registers d.n ≡ core.gpr d.n
-    left_is = reads {s = cpu.registers} d.n both_ours.0 (stands shown)
+    into_compares : (wide : Bool)
+        → Comparing (plain_op (Op.Alu AluOp.Cmp (own_width wide) d (Rm.Reg n))) wide AluOp.Cmp d.n (λ gpr. gpr n.n)
+    into_compares true = record { runs = λ _ _. refl; origins = λ _ _. refl }
+    into_compares false = record { runs = λ _ _. refl; origins = λ _ _. refl }
 
-    right_is : reg cpu.registers n.n ≡ core.gpr n.n
-    right_is = reads {s = cpu.registers} n.n both_ours.1 (stands shown)
+    to : (wide : Bool) (op : AluOp) → Writes op
+        → Changing (plain_op (Op.AluTo op (own_width wide) (Rm.Reg d) n)) wide op d.n (λ gpr. gpr n.n)
+    to _ AluOp.Cmp never = absurd (cc only never)
+    to _ AluOp.Adc never = absurd (cc only never)
+    to _ AluOp.Sbb never = absurd (cc only never)
+    to true _ _ = record { runs = λ _ _. refl; origins = λ _ _. refl }
+    to false _ _ = record { runs = λ _ _. refl; origins = λ _ _. refl }
 
-    -- The last state, if this is what the destination and the flags have.
-    finishes : (pc word : ℕ) (has_n has_z has_c has_v : Bool)
-        → pc ≡ next
-        → word % 2 ^ 64 ≡ alu_number op 0 w64 (core.gpr d.n) (core.gpr n.n)
-        → ((f : Flag)
-            → host.is_read next f ≡ true
-            → IsRight (record cpu.registers { n = has_n; z = has_z; c = has_c; v = has_v })
-                (flags_number op 0 w64 (core.gpr d.n) (core.gpr n.n)) f)
-        → Shows host after.core after.pc (record {
-          registers = record cpu.registers {
-            x = put d.n word cpu.registers.x; pc = pc; n = has_n; z = has_z; c = has_c; v = has_v;
-          };
-          bytes = cpu.bytes;
-        })
-    finishes pc word has_n has_z has_c has_v is_next is_value flags =
-        subst (λ (last : State). Shows host last.core last.pc _)
-          (same_some (sym (exec_alu d n next _ op writes) ∙ ran))
-          (shows is_next
-            (λ f is_read. rw (alu_flags_is op false w64 _ _ (well.0 d.n) (well.0 n.n)) (flags f is_read))
+    to_compares : (wide : Bool)
+        → Comparing (plain_op (Op.AluTo AluOp.Cmp (own_width wide) (Rm.Reg d) n)) wide AluOp.Cmp d.n (λ gpr. gpr n.n)
+    to_compares true = record { runs = λ _ _. refl; origins = λ _ _. refl }
+    to_compares false = record { runs = λ _ _. refl; origins = λ _ _. refl }
+
+    test_compares : (wide : Bool)
+        → Comparing (plain_op (Op.Test (own_width wide) (Rm.Reg d) n)) wide AluOp.And d.n (λ gpr. gpr n.n)
+    test_compares true = record { runs = λ _ _. refl; origins = λ _ _. refl }
+    test_compares false = record { runs = λ _ _. refl; origins = λ _ _. refl }
+
+  abbrev Constant : (wide : Bool) → Type 0
+  Constant wide = elim wide [ true ↦ ℤ | false ↦ ℕ ]
+
+  abbrev constant : (wide : Bool) → Constant wide → Imm
+  constant true value = Imm.I64 value
+  constant false value = Imm.I32 value
+
+  mod _ (d : Reg) where
+    by : (wide : Bool) (value : Constant wide) (op : AluOp) → Writes op
+        → Changing (plain_op (Op.AluImm op (Rm.Reg d) (constant wide value))) wide op d.n (λ _. imm_val (constant wide value))
+    by _ _ AluOp.Cmp never = absurd (cc only never)
+    by _ _ AluOp.Adc never = absurd (cc only never)
+    by _ _ AluOp.Sbb never = absurd (cc only never)
+    by true _ _ _ = record { runs = λ _ _. refl; origins = λ _ _. refl }
+    by false _ _ _ = record { runs = λ _ _. refl; origins = λ _ _. refl }
+
+    by_compares : (wide : Bool) (value : Constant wide)
+        → Comparing (plain_op (Op.AluImm AluOp.Cmp (Rm.Reg d) (constant wide value))) wide AluOp.Cmp d.n
+          (λ _. imm_val (constant wide value))
+    by_compares true _ = record { runs = λ _ _. refl; origins = λ _ _. refl }
+    by_compares false _ = record { runs = λ _ _. refl; origins = λ _ _. refl }
+
+    test_by : (wide : Bool) (value : Constant wide)
+        → Comparing (plain_op (Op.TestImm (Rm.Reg d) (constant wide value))) wide AluOp.And d.n
+          (λ _. imm_val (constant wide value))
+    test_by true _ = record { runs = λ _ _. refl; origins = λ _ _. refl }
+    test_by false _ = record { runs = λ _ _. refl; origins = λ _ _. refl }
+
+-- ## Their words
+
+-- A flag that is read later is one that the instruction sets.
+pub is_set : {host : Host} {sets loud : Bool} {it : Inst} {here next : ℕ}
+    → PassesFlags host sets it here next
+    → ((f : Flag) → origin sets it f ≡ cond loud (after_integers f) Origin.lost)
+    → (f : Flag) → host.is_read next f ≡ true
+    → (loud ≡ true) × (after_integers f ≡ Origin.set)
+is_set {host} {sets} {loud} {it} {here} {next} passes origins f is_read =
+    by_origin loud f (subst (λ from. elim from [
+        | Origin.kept ↦ host.is_read here f ≡ true
+        | Origin.set ↦ Unit
+        | Origin.lost ↦ false ≡ true
+      ]) (origins f) (passes f is_read))
+  where
+    by_origin : (loud : Bool) (f : Flag) → elim (cond loud (after_integers f) Origin.lost) [
+          | Origin.kept ↦ host.is_read here f ≡ true
+          | Origin.set ↦ Unit
+          | Origin.lost ↦ false ≡ true
+        ]
+        → (loud ≡ true) × (after_integers f ≡ Origin.set)
+    by_origin false _ never = absurd (false≢true never)
+    by_origin true Flag.pf never = absurd (false≢true never)
+    by_origin true Flag.cf _ = (refl, refl)
+    by_origin true Flag.af _ = (refl, refl)
+    by_origin true Flag.zf _ = (refl, refl)
+    by_origin true Flag.sf _ = (refl, refl)
+    by_origin true Flag.of _ = (refl, refl)
+
+pub reg_fits : (s : Registers) (n : ℕ) → reg s n < 2 ^ 64
+reg_fits s n = by_test (eqb n 31) (λ is. rw is omega) λ no. rw no omega
+
+-- What stands for the core once an operation is done.
+pub did_shows : {host : Host} {wide sets : Bool} {op : AluOp} {core : Core} {perm : ℕ → Permission}
+    {d a b next : ℕ} {later : Cpu Registers}
+    → Did wide sets op core d a b next later
+    → ((f : Flag) → host.is_read next f ≡ true → (sets ≡ true) × (after_integers f ≡ Origin.set))
+    → Shows host
+        (set_flags (set_gpr (record core { perm = perm }) d (alu_val op 0 (width_of wide) (seen wide a) (seen wide b)))
+          (alu_flags op 0 (width_of wide) (seen wide a) (seen wide b)))
+        next later
+did_shows {wide} {op = op} {core} {d = d} {a} {b} {later = later} did are_set =
+    shows did.is_at
+      (λ f is_read.
+        let (loud, is) = are_set f is_read in
+        rw (flags_are wide op a b) (did.flags loud f is))
+      (record {
+        gpr = subst (λ value. (n : ℕ) → n < 16 → later.registers.x n % 2 ^ 64 ≡ (set_gpr core d value).gpr n)
+          (sym (value_is wide op a b)) did.stands_for.gpr;
+        vec = did.stands_for.vec;
+        same_bytes = did.stands_for.same_bytes;
+      })
+
+mod _ {host : Host} {image : Image} {here next : ℕ} {sets : Bool} {it : Inst} {code : List ℕ}
+    (site : Site host image here next sets it code) {readable writable : ℕ → Bool} {core : Core} {cpu : Cpu Registers}
+    {after : State} (well : IsWellFormed core) (shown : Shows host core here cpu)
+    (ran : exec it next (record core { perm = permissions image (plain readable writable) }) ≡ some after) where
+  -- What the words of an operation do, wherever they lie, once the operand is in `m`.
+  abbrev Own : (own : List ℕ) (m operand : ℕ) → Type 0
+  Own own m operand =
+      (now : Cpu Registers) (pc : ℕ)
+      → now.registers.pc ≡ pc
+      → pc % 4 ≡ 0
+      → Stands core now.registers.x now.registers.q now.bytes
+      → reg now.registers m ≡ operand
+      → HasWords image pc own
+      → next ≡ pc + 4 * length own
+      → Goes image (plain readable writable) (Shows host after.core after.pc) now
+
+  directly : (n : ℕ) → n < 16 → Own code n (core.gpr n)
+      → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+  directly n small does =
+      does cpu here shown.rip site.is_aligned (stands shown) (reads {s = cpu.registers} n small (stands shown))
+        site.has_words site.ends_at
+
+  by_constant : (value : ℕ) (before own : List ℕ)
+      → load_words value ≡ some before
+      → before ++ own ≡ code
+      → Own own 16 value
+      → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+  by_constant value before own is_before is_code does =
+      let ends : next ≡ here + 4 * length before + 4 * length own =
+        omega only (site.ends_at, ap length is_code, length-append before own) in
+      loads {core = core} {start = cpu} well own value here cpu
+        (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl) })
+        before is_before (site.is_aligned, omega only (ends, site.is_low))
+        (subst (HasWords image here) (sym is_code) site.has_words)
+        λ later is has words.
+          does later (here + 4 * length before) is.is_at (omega only site.is_aligned) is.stands_for has words ends
+
+  -- With a constant that has room in the word.
+  pub short_goes : {wide : Bool} {d : ℕ} → d < 16 → (value : ℕ) → value < 4096 → (subtracts : Bool)
+      → short_words wide sets subtracts d value ≡ code
+      → ((later : Cpu Registers) → Did wide sets (as_op subtracts) core d (core.gpr d) value next later
+          → Shows host after.core after.pc later)
+      → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+  short_goes {wide} {d} small value few subtracts is finish =
+      short_operates {core = core} cpu here next shown.rip site.is_aligned site.is_low (stands shown) wide d (core.gpr d) value
+        (small, few) (reads {s = cpu.registers} d small (stands shown)) (well.0 d) sets subtracts
+        (rw is site.has_words) (site.ends_at ∙ ap (λ code. here + 4 * length code) (sym is)) finish
+
+  mod _ {wide : Bool} {op : AluOp} {d : ℕ} {right : (ℕ → ℕ) → ℕ} (is_ours : d < 16) (m : ℕ) (small : m < 31) where
+    finishes_change : Changing it wide op d right → (later : Cpu Registers)
+        → Did wide sets op core d (core.gpr d) (right core.gpr) next later
+        → Shows host after.core after.pc later
+    finishes_change form later did =
+        subst (λ (last : State). Shows host last.core last.pc later) (same_some (sym (form.runs next _) ∙ ran))
+          (did_shows did λ f is_read. is_set {host = host} {sets = sets} {loud = sets} {it = it} {here = here} {next = next}
+            site.flags.passes (form.origins sets) f is_read)
+
+    changes : Changing it wide op d right → (writes : Writes op) (own : List ℕ)
+        → operation_words wide sets op d m ≡ some own
+        → Own own m (right core.gpr)
+    changes form writes own same now pc is_at is_aligned stands_for has words ends =
+        operates {core = core} now pc next is_at is_aligned site.is_low stands_for wide d m (core.gpr d) (right core.gpr)
+          (is_ours, small) (reads {s = now.registers} d is_ours stands_for) has
+          (well.0 d, subst (λ b. b < 2 ^ 64) has (reg_fits now.registers m)) sets op own writes same words ends (finishes_change form)
+
+    finishes_flags : Comparing it wide op d right → (later : Cpu Registers)
+        → Compared wide op core (core.gpr d) (right core.gpr) next later
+        → Shows host after.core after.pc later
+    finishes_flags form later compared =
+        subst (λ (last : State). Shows host last.core last.pc later) (same_some (sym (form.runs next _) ∙ ran))
+          (shows compared.is_at
+            (λ f is_read.
+              let (_, is) = is_set {host = host} {sets = sets} {loud = true} {it = it} {here = here} {next = next} site.flags.passes (form.origins sets) f is_read in
+              rw (flags_are wide op (core.gpr d) (right core.gpr)) (compared.flags f is))
             (record {
-              gpr = (sets d.n word _ (is_value ∙ sym (alu_val_is op false w64 _ _ (well.0 d.n) (well.0 n.n))) (stands shown)).gpr;
-              vec = shown.vec;
-              same_bytes = shown.bytes;
+              gpr = compared.stands_for.gpr;
+              vec = compared.stands_for.vec;
+              same_bytes = compared.stands_for.same_bytes;
             }))
 
-  numbers : (d.n < 32) × (d.n < 32) × (n.n < 32)
-  numbers = omega only both_ours
+  mod _ {wide : Bool} {d : ℕ} {right : (ℕ → ℕ) → ℕ} (is_ours : d < 16) (m : ℕ) (small : m < 31) where
+    compares_them : Comparing it wide AluOp.Cmp d right
+        → Own [ three_registers (at_width wide 0xEB000000) 31 d m ] m (right core.gpr)
+    compares_them form now pc is_at is_aligned stands_for has words ends =
+        compares {core = core} now pc next is_at is_aligned site.is_low stands_for wide d m (core.gpr d) (right core.gpr)
+          (is_ours, small) (reads {s = now.registers} d is_ours stands_for) has
+          (well.0 d, subst (λ b. b < 2 ^ 64) has (reg_fits now.registers m)) words ends
+          (finishes_flags {op = AluOp.Cmp} is_ours m small form)
 
-  mod _ (sets : Bool) (op : AluOp) (writes : Writes op) where
-    abbrev it : Inst
-    it = on_registers op d n
+    tests_them : Comparing it wide AluOp.And d right → Own (test_words wide d m) m (right core.gpr)
+    tests_them form now pc is_at is_aligned stands_for has words ends =
+        tests {core = core} now pc next is_at is_aligned site.is_low stands_for wide d m (core.gpr d) (right core.gpr)
+          (is_ours, small) (reads {s = now.registers} d is_ours stands_for) has
+          (well.0 d, subst (λ b. b < 2 ^ 64) has (reg_fits now.registers m)) _ refl words ends
+          (finishes_flags {op = AluOp.And} is_ours m small form)
 
-    -- One word, after which no code reads a flag that it changed.
-    one_word : (code : ℕ) (i : Instr) (result : ℕ → ℕ → ℕ)
-        → decode code ≡ some i
-        → is_predictable i ≡ true
-        → ((cpu : Cpu Registers) → access_of i cpu.registers ≡ none)
-        → ((cpu : Cpu Registers)
-            → cpu_of (execute i (machine_of cpu)) ≡ record {
-              registers = record cpu.registers {
-                x = put d.n (result (reg cpu.registers d.n) (reg cpu.registers n.n)) cpu.registers.x;
-                pc = wrap (cpu.registers.pc + 4);
-              };
-              bytes = cpu.bytes;
-            })
-        → ((a b : ℕ) → (a < 2 ^ 64) × (b < 2 ^ 64) → result a b % 2 ^ 64 ≡ alu_number op 0 w64 a b)
-        → ((f : Flag) → origin sets it f ≡ Origin.lost)
-        → Site host image here next sets it [ code ]
-        → Does host image here next it
-    one_word code i result means can_predict touches_none runs is_result all_lost site readable writable low core cpu
-          after well shown ran = elim site.has_words [
-      | then word ends ↦
-          goes i word means can_predict (touches_none cpu) shown.rip site.is_aligned
-            (rw (runs cpu) (arrives (
-              finishes op writes well shown ran _ _ _ _ _ _
-                (omega only (shown.rip, site.ends_at, site.is_low))
-                (rw (left_is op writes well shown ran, right_is op writes well shown ran)
-                  (is_result _ _ (well.0 d.n, well.0 n.n)))
-                λ f is_read. absurd (false≢true (never_read f is_read)))))
-    ]
+-- ## Each has room in a word
+
+pub at_width_fits : (wide : Bool) (opcode d n m : ℕ)
+    → (2 ^ 31 ≤ opcode) × (opcode ≤ 0xF1000000)
+    → (d < 32) × (n < 32) × (m < 32)
+    → three_registers (at_width wide opcode) d n m < 2 ^ 32
+at_width_fits true _ _ _ _ opcode small = omega only (opcode, small)
+at_width_fits false _ _ _ _ opcode small = omega only (opcode, small)
+
+zero_test_fits : (wide : Bool) (n : ℕ) → n < 32 → zero_test wide n < 2 ^ 32
+zero_test_fits wide n small = at_width_fits wide 0xF1000000 31 n 0 omega (omega only small)
+
+short_word_fits : (wide subtracts sets : Bool) (d n value : ℕ) → (d < 32) × (n < 32) × (value < 4096)
+    → short_word wide subtracts sets d n value < 2 ^ 32
+short_word_fits true true true d n value small = omega only small
+short_word_fits true true false d n value small = omega only small
+short_word_fits true false true d n value small = omega only small
+short_word_fits true false false d n value small = omega only small
+short_word_fits false true true d n value small = omega only small
+short_word_fits false true false d n value small = omega only small
+short_word_fits false false true d n value small = omega only small
+short_word_fits false false false d n value small = omega only small
+
+pub short_words_fit : (wide sets subtracts : Bool) (d value : ℕ) → (d < 16) × (value < 4096)
+    → AreWords (short_words wide sets subtracts d value)
+short_words_fit wide true false d value small =
+    and_word (short_word_fits wide false true d d value (omega only small)) (and_word omega no_words)
+short_words_fit wide true true d value small = and_word (short_word_fits wide true true d d value (omega only small)) no_words
+short_words_fit wide false subtracts d value small =
+    and_word (short_word_fits wide subtracts false d d value (omega only small)) no_words
+
+short_fits : (wide sets : Bool) (op : AluOp) (d value : ℕ) → d < 16 → is_short op value ≡ true
+    → AreWords (short_operation wide sets op d value)
+short_fits wide sets AluOp.Add d value small is = short_words_fit wide sets false d value (small, lt_of_ltb value 4096 is)
+short_fits wide sets AluOp.Sub d value small is = short_words_fit wide sets true d value (small, lt_of_ltb value 4096 is)
+short_fits wide sets AluOp.Cmp d value small is =
+    let few = lt_of_ltb value 4096 is in
+    and_word (short_word_fits wide true true 31 d value (omega only (small, few))) no_words
+short_fits _ _ AluOp.Or _ _ _ never = absurd (false≢true never)
+short_fits _ _ AluOp.And _ _ _ never = absurd (false≢true never)
+short_fits _ _ AluOp.Xor _ _ _ never = absurd (false≢true never)
+short_fits _ _ AluOp.Adc _ _ _ never = absurd (false≢true never)
+short_fits _ _ AluOp.Sbb _ _ _ never = absurd (false≢true never)
+
+mod _ (wide : Bool) (d m : ℕ) (small : (d < 16) × (m < 31)) where
+  operation_fits : (sets : Bool) (op : AluOp) (code : List ℕ) → operation_words wide sets op d m ≡ some code → AreWords code
+  operation_fits false AluOp.Cmp _ is = rw (← same_some is) (and_word (at_width_fits wide _ _ _ _ omega (omega only small)) no_words)
+  operation_fits true AluOp.Cmp _ is = rw (← same_some is) (and_word (at_width_fits wide _ _ _ _ omega (omega only small)) no_words)
+  operation_fits true AluOp.Sub _ is = rw (← same_some is) (and_word (at_width_fits wide _ _ _ _ omega (omega only small)) no_words)
+  operation_fits true AluOp.Add _ is =
+      rw (← same_some is) (and_word (at_width_fits wide _ _ _ _ omega (omega only small)) (and_word omega no_words))
+  operation_fits _ AluOp.Adc code never = absurd (none-ne-some code never)
+  operation_fits _ AluOp.Sbb code never = absurd (none-ne-some code never)
+  operation_fits false _ _ is = rw (← same_some is) (and_word (at_width_fits wide _ _ _ _ omega (omega only small)) no_words)
+  operation_fits true _ _ is =
+      rw (← same_some is) (and_word (at_width_fits wide _ _ _ _ omega (omega only small))
+        (and_word (zero_test_fits wide d (omega only small)) no_words))
+
+  test_fits : AreWords (test_words wide d m)
+  test_fits = by_test (eqb d m)
+    (λ is. rw is (and_word (zero_test_fits wide d (omega only small)) no_words))
+    λ no. rw no (and_word (at_width_fits wide _ _ _ _ omega (omega only small))
+      (and_word (zero_test_fits wide 17 omega) no_words))
+
+load_fits : (value : ℕ) (code : List ℕ) → load_words value ≡ some code → AreWords code
+load_fits value code same = by_test (ltb value (2 ^ 16))
+  (λ is. one {a = part_word 0xD2800000 16 value 0} (sym (rw is refl) ∙ same) omega)
+  λ a. by_test (ltb value (2 ^ 32))
+    (λ is. two {a = part_word 0xD2800000 16 value 0} {b = part_word 0xF2800000 16 value 1} (sym (rw (a, is) refl) ∙ same) omega omega)
+    λ b. by_test (leb (2 ^ 64) value)
+      (λ is. absurd (none-ne-some code (sym (rw (a, b, is) refl) ∙ same)))
+      λ c. by_test (leb (2 ^ 64 - 2 ^ 16) value)
+        (λ is. one {a = part_word 0x92800000 16 (2 ^ 64 - 1 - value) 0} (sym (rw (a, b, c, is) refl) ∙ same) omega)
+        λ d. by_test (leb (2 ^ 64 - 2 ^ 32) value)
+          (λ is. two {a = part_word 0x92800000 16 (2 ^ 64 - 1 - value) 0} {b = part_word 0xF2800000 16 value 1}
+            (sym (rw (a, b, c, d, is) refl) ∙ same) omega omega)
+          λ never. absurd (none-ne-some code (sym (rw (a, b, c, d, never) refl) ∙ same))
+  where
+    one : {a : ℕ} → some [ a ] ≡ some code → a < 2 ^ 32 → AreWords code
+    one is fits = subst AreWords (same_some is) (and_word fits no_words)
+
+    two : {a b : ℕ} → some [ a, b ] ≡ some code → a < 2 ^ 32 → b < 2 ^ 32 → AreWords code
+    two is fits second = subst AreWords (same_some is) (and_word fits (and_word second no_words))
+
+both_words : (first last : List ℕ) → AreWords first → AreWords last → AreWords (first ++ last)
+both_words [] _ _ are = are
+both_words (_ ∷ rest) last (and_word fits others) are = and_word fits (both_words rest last others are)
+
+-- What `with_constant` has if it has any.
+pub record Joined (value : ℕ) (own : Option (List ℕ)) (code : List ℕ) : Type 0 where
+  pub before : List ℕ
+  pub words : List ℕ
+  pub is_before : load_words value ≡ some before
+  pub is_own : own ≡ some words
+  pub is_code : before ++ words ≡ code
+
+joined : (value : ℕ) (own : Option (List ℕ)) (code : List ℕ) → with_constant value own ≡ some code → Joined value own code
+joined value own code same = by_found (load_words value) own refl refl same
+  where
+    by_found : (loaded found : Option (List ℕ)) → load_words value ≡ loaded → own ≡ found
+        → elim loaded [
+          | none ↦ none
+          | some before ↦ elim found [ none ↦ none | some words ↦ some (before ++ words) ]
+        ] ≡ some code
+        → Joined value own code
+    by_found none _ _ _ never = absurd (none-ne-some code never)
+    by_found (some _) none _ _ never = absurd (none-ne-some code never)
+    by_found (some before) (some words) is_before is_own is =
+        record { before = before; words = words; is_before = is_before; is_own = is_own; is_code = same_some is }
+
+-- ## The families
+
+-- An operation that reads CF has no words.
+no_carry : (wide sets : Bool) (op : AluOp) (d m : ℕ) (code : List ℕ)
+    → elim op [ AluOp.Adc ↦ Unit | AluOp.Sbb ↦ Unit | _ ↦ false ≡ true ]
+    → operation_words wide sets op d m ≡ some code
+    → ⊥
+no_carry _ true AluOp.Adc _ _ code _ never = none-ne-some code never
+no_carry _ false AluOp.Adc _ _ code _ never = none-ne-some code never
+no_carry _ true AluOp.Sbb _ _ code _ never = none-ne-some code never
+no_carry _ false AluOp.Sbb _ _ code _ never = none-ne-some code never
+no_carry _ _ _ _ _ _ never _ = false≢true never
+
+mod _ (sets wide : Bool) (d : Reg) where
+  -- An operation whose operand is in a register or is a constant.
+  mod _ (it : AluOp → Inst) (right : (ℕ → ℕ) → ℕ)
+      (changing : (op : AluOp) → Writes op → Changing (it op) wide op d.n right)
+      (comparing : Comparing (it AluOp.Cmp) wide AluOp.Cmp d.n right) where
+    acts : {host : Host} {image : Image} {here next : ℕ} (op : AluOp) {code : List ℕ}
+        (site : Site host image here next sets (it op) code) {readable writable : ℕ → Bool} {core : Core}
+        {cpu : Cpu Registers} {after : State} (well : IsWellFormed core) (shown : Shows host core here cpu)
+        (ran : exec (it op) next (record core { perm = permissions image (plain readable writable) }) ≡ some after)
+        → d.n < 16 → (m : ℕ) → m < 31 → (own : List ℕ)
+        → operation_words wide sets op d.n m ≡ some own
+        → Own site well shown ran own m (right core.gpr)
+    acts AluOp.Cmp site well shown ran is_ours m small own same =
+        subst (λ own. Own site well shown ran own m _) (by_loud sets same) (compares_them site well shown ran is_ours m small comparing)
       where
-        never_read : (f : Flag) → host.is_read next f ≡ true → false ≡ true
-        never_read f is_read =
-            subst (λ from. elim from [
-                | Origin.kept ↦ host.is_read here f ≡ true
-                | Origin.set ↦ Unit
-                | Origin.lost ↦ false ≡ true
-              ]) (all_lost f) (site.flags.passes f is_read)
+        by_loud : (sets : Bool) → operation_words wide sets AluOp.Cmp d.n m ≡ some own
+            → [ three_registers (at_width wide 0xEB000000) 31 d.n m ] ≡ own
+        by_loud true same = same_some same
+        by_loud false same = same_some same
+    acts AluOp.Adc _ _ _ _ _ m _ own never = absurd (no_carry wide sets AluOp.Adc d.n m own tt never)
+    acts AluOp.Sbb _ _ _ _ _ m _ own never = absurd (no_carry wide sets AluOp.Sbb d.n m own tt never)
+    acts AluOp.Add site well shown ran is_ours m small own same =
+        changes site well shown ran is_ours m small (changing AluOp.Add tt) tt own same
+    acts AluOp.Sub site well shown ran is_ours m small own same =
+        changes site well shown ran is_ours m small (changing AluOp.Sub tt) tt own same
+    acts AluOp.And site well shown ran is_ours m small own same =
+        changes site well shown ran is_ours m small (changing AluOp.And tt) tt own same
+    acts AluOp.Or site well shown ran is_ours m small own same =
+        changes site well shown ran is_ours m small (changing AluOp.Or tt) tt own same
+    acts AluOp.Xor site well shown ran is_ours m small own same =
+        changes site well shown ran is_ours m small (changing AluOp.Xor tt) tt own same
 
-  does_quietly : (op : AluOp) (code : List ℕ)
-      → Writes op
-      → alu_words false op d.n n.n ≡ some code
-      → Site host image here next false (on_registers op d n) code
-      → Does host image here next (on_registers op d n)
-  does_quietly AluOp.Add _ writes same site =
-      one_word false AluOp.Add tt _ (sum add d.n d.n n.n) (λ a b. wrap (a + b + 0)) (is_add _ _ _ numbers) refl (λ _. refl)
-        (λ _. refl) (λ _ _ fits. omega only fits) (λ _. refl) (rw (same_some same) site)
-  does_quietly AluOp.Sub _ writes same site =
-      one_word false AluOp.Sub tt _ (sum sub d.n d.n n.n) (λ a b. wrap (a + invert b + 1)) (is_sub _ _ _ numbers) refl (λ _. refl)
-        (λ _. refl) (λ _ _ fits. omega only fits) (λ _. refl) (rw (same_some same) site)
-  does_quietly AluOp.And _ writes same site =
-      one_word false AluOp.And tt _ (logic and d.n d.n n.n) bit_and (is_and _ _ _ numbers) refl (λ _. refl)
-        (λ _. refl) (λ a b fits. omega only (bit_and-le_left a b, fits)) (λ _. refl) (rw (same_some same) site)
-  does_quietly AluOp.Or _ writes same site =
-      one_word false AluOp.Or tt _ (logic orr d.n d.n n.n) bit_or (is_orr _ _ _ numbers) refl (λ _. refl)
-        (λ _. refl) (λ a b fits. omega only (bit_or-lt-two-pow 64 a b fits.0 fits.1)) (λ _. refl) (rw (same_some same) site)
-  does_quietly AluOp.Xor _ writes same site =
-      one_word false AluOp.Xor tt _ (logic eor d.n d.n n.n) bit_xor (is_eor _ _ _ numbers) refl (λ _. refl)
-        (λ _. refl) (λ a b fits. omega only (bit_xor-lt-two-pow 64 a b fits.0 fits.1)) (λ _. refl) (rw (same_some same) site)
-  does_quietly AluOp.Cmp _ never _ _ = absurd (cc only never)
-  does_quietly AluOp.Adc _ never _ _ = absurd (cc only never)
-  does_quietly AluOp.Sbb _ never _ _ = absurd (cc only never)
+  registers_are_sound : (n : Reg) (it : AluOp → Inst)
+      → ((op : AluOp) → Writes op → Changing (it op) wide op d.n (λ gpr. gpr n.n))
+      → Comparing (it AluOp.Cmp) wide AluOp.Cmp d.n (λ gpr. gpr n.n)
+      → (op : AluOp)
+      → Sound sets (it op) (cond (is_ours d.n && is_ours n.n) (operation_words wide sets op d.n n.n) none)
+  registers_are_sound n it changing comparing op = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (both, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+        let small = are_ours d.n n.n both in
+        directly site well shown ran n.n small.1
+          (acts it _ changing comparing op site well shown ran small.0 n.n (omega only small) code is);
+    fits = λ code same.
+        let (both, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+        operation_fits wide d.n n.n (omega only (are_ours d.n n.n both)) sets op code is;
+  }
 
-  -- A flag that is read later is one that the instruction sets.
-  mod _ {it : Inst} {sets : Bool} (changes : (f : Flag) → origin sets it f ≡ after_integers f)
-      (passes : PassesFlags host sets it here next) where
-    is_set : (f : Flag) → host.is_read next f ≡ true → after_integers f ≡ Origin.set
-    is_set Flag.pf is_read =
-        absurd (false≢true (subst (λ from. elim from [
-            | Origin.kept ↦ host.is_read here Flag.pf ≡ true
-            | Origin.set ↦ Unit
-            | Origin.lost ↦ false ≡ true
-          ]) (changes Flag.pf) (passes Flag.pf is_read)))
-    is_set Flag.cf _ = refl
-    is_set Flag.af _ = refl
-    is_set Flag.zf _ = refl
-    is_set Flag.sf _ = refl
-    is_set Flag.of _ = refl
-
-  subtracts_loudly : Site host image here next true (on_registers AluOp.Sub d n)
-        [ three_registers 0xEB000000 d.n d.n n.n ]
-      → Does host image here next (on_registers AluOp.Sub d n)
-  subtracts_loudly site readable writable low core cpu after well shown ran = elim site.has_words [
-    | then word ends ↦
-        goes (sum subs d.n d.n n.n) word (is_subs _ _ _ numbers) refl refl shown.rip site.is_aligned
-          (rw (left_is AluOp.Sub tt well shown ran, right_is AluOp.Sub tt well shown ran) (arrives (
-            finishes AluOp.Sub tt well shown ran _ _ _ _ _ _ (omega only (shown.rip, site.ends_at, site.is_low))
-              (omega only (well.0 d.n, well.0 n.n))
-              λ f is_read. subtracts cpu.registers _ _ f (well.0 d.n, well.0 n.n)
-                (is_set {it = on_registers AluOp.Sub d n} {sets = true} (λ _. refl) site.flags.passes f is_read))))
-  ]
-
-  compares : (sets : Bool) → Site host image here next sets (on_registers AluOp.Cmp d n)
-        [ three_registers 0xEB000000 31 d.n n.n ]
-      → Does host image here next (on_registers AluOp.Cmp d n)
-  compares sets site readable writable low core cpu after well shown ran = elim site.has_words [
-    | then word ends ↦
-        goes (sum subs 31 d.n n.n) word (is_subs _ _ _ (omega only both_ours)) refl refl shown.rip site.is_aligned
-          (rw (reads {s = cpu.registers} d.n both_ours.0 (stands shown), reads {s = cpu.registers} n.n both_ours.1 (stands shown))
-            (arrives (
-              subst (λ (last : State). Shows host last.core last.pc _)
-                (same_some (sym (exec_compare d n next _) ∙ ran))
-                (shows (omega only (shown.rip, site.ends_at, site.is_low))
-                  (λ f is_read. rw (alu_flags_is AluOp.Cmp false w64 _ _ (well.0 d.n) (well.0 n.n))
-                    (subtracts cpu.registers _ _ f (well.0 d.n, well.0 n.n)
-                      (is_set {it = on_registers AluOp.Cmp d n} {sets = sets} (cases sets) site.flags.passes f is_read)))
-                  (record {
-                    gpr = (aside 31 _ omega (stands shown)).gpr;
-                    vec = shown.vec;
-                    same_bytes = shown.bytes;
-                  })))))
-  ]
+  constants_are_sound : (value : ℕ) (it : AluOp → Inst)
+      → ((op : AluOp) → Writes op → Changing (it op) wide op d.n (λ _. value))
+      → Comparing (it AluOp.Cmp) wide AluOp.Cmp d.n (λ _. value)
+      → (op : AluOp)
+      → Sound sets (it op) (cond (is_ours d.n) (operation_with wide sets op d.n value) none)
+  constants_are_sound value it changing comparing op = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        let small = lt_of_ltb d.n 16 ours in
+        by_test (is_short op value)
+          (λ is_so.
+            shortly op site well shown ran small is_so (same_some (sym (rw is_so refl) ∙ is)))
+          λ is_long.
+            let parts = joined value _ code (sym (rw is_long refl) ∙ is) in
+            by_constant site well shown ran value parts.before parts.words parts.is_before parts.is_code
+              (acts it _ changing comparing op site well shown ran small 16 omega parts.words parts.is_own);
+    fits = λ code same.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        let small = lt_of_ltb d.n 16 ours in
+        by_test (is_short op value)
+          (λ is_so.
+            subst AreWords (same_some (sym (rw is_so refl) ∙ is)) (short_fits wide sets op d.n value small is_so))
+          λ is_long.
+            let parts = joined value _ code (sym (rw is_long refl) ∙ is) in
+            subst AreWords parts.is_code (both_words parts.before parts.words (load_fits value parts.before parts.is_before)
+              (operation_fits wide d.n 16 (small, omega) sets op parts.words parts.is_own));
+  }
     where
-      cases : (sets : Bool) (f : Flag) → origin sets (on_registers AluOp.Cmp d n) f ≡ after_integers f
-      cases true _ = refl
-      cases false _ = refl
+      shortly : {host : Host} {image : Image} {here next : ℕ} (op : AluOp) {code : List ℕ}
+          (site : Site host image here next sets (it op) code) {readable writable : ℕ → Bool} {core : Core}
+          {cpu : Cpu Registers} {after : State} (well : IsWellFormed core) (shown : Shows host core here cpu)
+          (ran : exec (it op) next (record core { perm = permissions image (plain readable writable) }) ≡ some after)
+          → d.n < 16 → is_short op value ≡ true → short_operation wide sets op d.n value ≡ code
+          → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+      shortly AluOp.Add site well shown ran small is_so is =
+          short_goes site well shown ran small value (lt_of_ltb value 4096 is_so) false is
+            (finishes_change site well shown ran small 16 omega (changing AluOp.Add tt))
+      shortly AluOp.Sub site well shown ran small is_so is =
+          short_goes site well shown ran small value (lt_of_ltb value 4096 is_so) true is
+            (finishes_change site well shown ran small 16 omega (changing AluOp.Sub tt))
+      shortly AluOp.Cmp {code} site {core = core} {cpu = cpu} well shown ran small is_so is =
+          short_compares {core = core} cpu _ _ shown.rip site.is_aligned site.is_low (stands shown) wide d.n (core.gpr d.n) value
+            (small, lt_of_ltb value 4096 is_so) (reads {s = cpu.registers} d.n small (stands shown)) (well.0 d.n)
+            (rw is site.has_words) (site.ends_at ∙ ap (λ code. _ + 4 * length code) (sym is))
+            (finishes_flags site well shown ran small 16 omega comparing)
+      shortly AluOp.Or _ _ _ _ _ never _ = absurd (false≢true never)
+      shortly AluOp.And _ _ _ _ _ never _ = absurd (false≢true never)
+      shortly AluOp.Xor _ _ _ _ _ never _ = absurd (false≢true never)
+      shortly AluOp.Adc _ _ _ _ _ never _ = absurd (false≢true never)
+      shortly AluOp.Sbb _ _ _ _ _ never _ = absurd (false≢true never)
 
-  adds_loudly : Site host image here next true (on_registers AluOp.Add d n)
-        [ three_registers 0xAB000000 d.n d.n n.n, flip ]
-      → Does host image here next (on_registers AluOp.Add d n)
-  adds_loudly site readable writable low core cpu after well shown ran = elim site.has_words [
-    | then word (then second ends) ↦
-        goes (sum adds d.n d.n n.n) word (is_adds _ _ _ numbers) refl refl shown.rip site.is_aligned
-          (on (goes cfinv second is_cfinv refl refl (omega only (shown.rip, site.ends_at, site.is_low))
-              (omega only site.is_aligned)
-              (rw (left_is AluOp.Add tt well shown ran, right_is AluOp.Add tt well shown ran) (arrives (
-                finishes AluOp.Add tt well shown ran _ _ _ _ _ _ (omega only (shown.rip, site.ends_at, site.is_low))
-                  (omega only (well.0 d.n, well.0 n.n))
-                  λ f is_read. adds_up cpu.registers _ _ f (well.0 d.n, well.0 n.n)
-                    (is_set {it = on_registers AluOp.Add d n} {sets = true} (λ _. refl) site.flags.passes f is_read))))))
-  ]
+  tests_are_sound : (n : Reg) (it : Inst)
+      → Comparing it wide AluOp.And d.n (λ gpr. gpr n.n)
+      → Sound sets it (cond (is_ours d.n && is_ours n.n) (some (test_words wide d.n n.n)) none)
+  tests_are_sound n it comparing = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (both, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+        let small = are_ours d.n n.n both in
+        directly site well shown ran n.n small.1
+          (subst (λ own. Own site well shown ran own n.n (core.gpr n.n)) (same_some is)
+            (tests_them site well shown ran small.0 n.n (omega only small) comparing));
+    fits = λ code same.
+        let (both, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+        subst AreWords (same_some is) (test_fits wide d.n n.n (omega only (are_ours d.n n.n both)));
+  }
 
-  ands_loudly : Site host image here next true (on_registers AluOp.And d n)
-        [ three_registers 0xEA000000 d.n d.n n.n, flip ]
-      → Does host image here next (on_registers AluOp.And d n)
-  ands_loudly site readable writable low core cpu after well shown ran = elim site.has_words [
-    | then word (then second ends) ↦
-        goes (logic ands d.n d.n n.n) word (is_ands _ _ _ numbers) refl refl shown.rip site.is_aligned
-          (on (goes cfinv second is_cfinv refl refl (omega only (shown.rip, site.ends_at, site.is_low))
-              (omega only site.is_aligned)
-              (rw (left_is AluOp.And tt well shown ran, right_is AluOp.And tt well shown ran) (arrives (
-                finishes AluOp.And tt well shown ran _ _ _ _ _ _ (omega only (shown.rip, site.ends_at, site.is_low))
-                  (omega only (fits, well.0 d.n))
-                  λ f is_read. by_logic cpu.registers _ f (omega only (fits, well.0 d.n))
-                    (is_set {it = on_registers AluOp.And d n} {sets = true} (λ _. refl) site.flags.passes f is_read))))))
-  ]
-    where
-      fits : bit_and (core.gpr d.n) (core.gpr n.n) ≤ core.gpr d.n
-      fits = bit_and-le_left _ _
-
-  changes : (op : AluOp) → Writes op → (f : Flag) → origin true (on_registers op d n) f ≡ after_integers f
-  changes AluOp.Cmp never _ = absurd (cc only never)
-  changes _ _ _ = refl
-
-  -- `ORR` and `EOR` set no flags, so the result is tested.
-  tests_after : (op : AluOp) (writes : Writes op) (i : Instr) (code : ℕ) (result : ℕ → ℕ → ℕ)
-      → decode code ≡ some i
-      → is_predictable i ≡ true
-      → ((cpu : Cpu Registers) → access_of i cpu.registers ≡ none)
-      → ((cpu : Cpu Registers)
-          → cpu_of (execute i (machine_of cpu)) ≡ record {
-            registers = record cpu.registers {
-              x = put d.n (result (reg cpu.registers d.n) (reg cpu.registers n.n)) cpu.registers.x;
-              pc = wrap (cpu.registers.pc + 4);
-            };
-            bytes = cpu.bytes;
-          })
-      → ((a b : ℕ) → (a < 2 ^ 64) × (b < 2 ^ 64)
-          → (result a b < 2 ^ 64) × (result a b ≡ alu_number op 0 w64 a b)
-            × (flags_number op 0 w64 a b ≡ logical w64 (result a b)))
-      → Site host image here next true (on_registers op d n) [ code, test_word d.n, flip ]
-      → Does host image here next (on_registers op d n)
-  tests_after op writes i code result means can_predict touches_none runs is_result site readable writable low core cpu
-        after well shown ran = elim site.has_words [
-    | then word (then second (then third ends)) ↦
-        goes i word means can_predict (touches_none cpu) shown.rip site.is_aligned
-          (rw (runs cpu) (on (
-            goes (logic ands 31 d.n d.n) second (is_ands _ _ _ (omega only both_ours)) refl refl
-              (omega only (shown.rip, site.ends_at, site.is_low)) (omega only site.is_aligned)
-              (on (goes cfinv third is_cfinv refl refl (omega only (shown.rip, site.ends_at, site.is_low))
-                (omega only site.is_aligned)
-                (arrives (
-                  subst (λ (last : State). Shows host last.core last.pc _)
-                    (same_some (sym (exec_alu d n next _ op writes) ∙ ran))
-                    (shows (omega only (shown.rip, site.ends_at, site.is_low)) flags
-                      (record {
-                        gpr = (aside 31 _ omega (sets d.n word_of _ is_value (stands shown))).gpr;
-                        vec = shown.vec;
-                        same_bytes = shown.bytes;
-                      })))))))))
-  ]
-    where
-      a : ℕ
-      a = core.gpr d.n
-
-      b : ℕ
-      b = core.gpr n.n
-
-      word_of : ℕ
-      word_of = result (reg cpu.registers d.n) (reg cpu.registers n.n)
-
-      known : (result a b < 2 ^ 64) × (result a b ≡ alu_number op 0 w64 a b)
-          × (flags_number op 0 w64 a b ≡ logical w64 (result a b))
-      known = is_result a b (well.0 d.n, well.0 n.n)
-
-      same_word : word_of ≡ result a b
-      same_word = rw (left_is op writes well shown ran, right_is op writes well shown ran) refl
-
-      is_value : word_of % 2 ^ 64 ≡ alu_val op 0 w64 a b
-      is_value = omega only (same_word, known.0) ∙ known.1
-        ∙ sym (alu_val_is op false w64 _ _ (well.0 d.n) (well.0 n.n))
-
-      -- What the test reads back.
-      reads_back : bit_and (reg (record cpu.registers { x = put d.n word_of cpu.registers.x }) d.n)
-            (reg (record cpu.registers { x = put d.n word_of cpu.registers.x }) d.n)
-          ≡ result a b
-      reads_back =
-          bit_and_self _ ∙ grind_qf only (both_ours, same_word, known.0)
-
-      flags : (f : Flag)
-          → host.is_read next f ≡ true
-          → IsRight (flipped (with_logic_flags
-              (bit_and (reg (record cpu.registers { x = put d.n word_of cpu.registers.x }) d.n)
-                (reg (record cpu.registers { x = put d.n word_of cpu.registers.x }) d.n)) cpu.registers))
-              (alu_flags op 0 w64 a b) f
-      flags f is_read =
-          rw (reads_back, alu_flags_is op false w64 a b (well.0 d.n) (well.0 n.n), known.2)
-            (by_logic cpu.registers (result a b) f known.0
-              (is_set {it = on_registers op d n} {sets = true} (changes op writes) site.flags.passes f is_read))
-
-  does_loudly : (op : AluOp) (code : List ℕ)
-      → alu_words true op d.n n.n ≡ some code
-      → Site host image here next true (on_registers op d n) code
-      → Does host image here next (on_registers op d n)
-  does_loudly AluOp.Add _ same site = adds_loudly (rw (same_some same) site)
-  does_loudly AluOp.Sub _ same site = subtracts_loudly (rw (same_some same) site)
-  does_loudly AluOp.Cmp _ same site = compares true (rw (same_some same) site)
-  does_loudly AluOp.And _ same site = ands_loudly (rw (same_some same) site)
-  does_loudly AluOp.Or _ same site =
-      tests_after AluOp.Or tt (logic orr d.n d.n n.n) _ bit_or (is_orr _ _ _ numbers) refl (λ _. refl) (λ _. refl)
-        (λ a b fits. (bit_or-lt-two-pow 64 a b fits.0 fits.1, refl, refl)) (rw (same_some same) site)
-  does_loudly AluOp.Xor _ same site =
-      tests_after AluOp.Xor tt (logic eor d.n d.n n.n) _ bit_xor (is_eor _ _ _ numbers) refl (λ _. refl) (λ _. refl)
-        (λ a b fits. (bit_xor-lt-two-pow 64 a b fits.0 fits.1, refl, refl)) (rw (same_some same) site)
-  does_loudly AluOp.Adc _ never _ = absurd (cc only never)
-  does_loudly AluOp.Sbb _ never _ = absurd (cc only never)
-
-  -- Whether or not code reads the flags later.
-  pub does_alu : (sets : Bool) (op : AluOp) (code : List ℕ)
-      → alu_words sets op d.n n.n ≡ some code
-      → Site host image here next sets (on_registers op d n) code
-      → Does host image here next (on_registers op d n)
-  does_alu true op code same site = does_loudly op code same site
-  does_alu false AluOp.Cmp code same site = compares false (rw (same_some same) site)
-  does_alu false AluOp.Add code same site = does_quietly AluOp.Add code tt same site
-  does_alu false AluOp.Sub code same site = does_quietly AluOp.Sub code tt same site
-  does_alu false AluOp.And code same site = does_quietly AluOp.And code tt same site
-  does_alu false AluOp.Or code same site = does_quietly AluOp.Or code tt same site
-  does_alu false AluOp.Xor code same site = does_quietly AluOp.Xor code tt same site
-  does_alu false AluOp.Adc _ never _ = absurd (cc only never)
-  does_alu false AluOp.Sbb _ never _ = absurd (cc only never)
-
-of_alu : (sets : Bool) (op : AluOp) (d n : ℕ) (code : List ℕ)
-    → (d < 16) × (n < 16)
-    → alu_words sets op d n ≡ some code → AreWords code
-of_alu false AluOp.Add _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
-of_alu true AluOp.Add _ _ _ small is =
-    rw (← same_some is) (and_word (omega only small) (and_word omega no_words))
-of_alu false AluOp.Sub _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
-of_alu true AluOp.Sub _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
-of_alu false AluOp.Cmp _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
-of_alu true AluOp.Cmp _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
-of_alu false AluOp.And _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
-of_alu true AluOp.And _ _ _ small is =
-    rw (← same_some is) (and_word (omega only small) (and_word omega no_words))
-of_alu false AluOp.Or _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
-of_alu true AluOp.Or _ _ _ small is =
-    rw (← same_some is) (and_word (omega only small) (and_word (omega only small) (and_word omega no_words)))
-of_alu false AluOp.Xor _ _ _ small is = rw (← same_some is) (and_word (omega only small) no_words)
-of_alu true AluOp.Xor _ _ _ small is =
-    rw (← same_some is) (and_word (omega only small) (and_word (omega only small) (and_word omega no_words)))
-of_alu false AluOp.Adc _ _ code _ never = absurd (none-ne-some code never)
-of_alu true AluOp.Adc _ _ code _ never = absurd (none-ne-some code never)
-of_alu false AluOp.Sbb _ _ code _ never = absurd (none-ne-some code never)
-of_alu true AluOp.Sbb _ _ code _ never = absurd (none-ne-some code never)
+  constant_tests_are_sound : (value : ℕ) (it : Inst)
+      → Comparing it wide AluOp.And d.n (λ _. value)
+      → Sound sets it (cond (is_ours d.n) (with_constant value (some (test_words wide d.n 16))) none)
+  constant_tests_are_sound value it comparing = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        let parts = joined value _ code is in
+        by_constant site well shown ran value parts.before parts.words parts.is_before parts.is_code
+          (subst (λ own. Own site well shown ran own 16 value) (same_some parts.is_own)
+            (tests_them site well shown ran (lt_of_ltb d.n 16 ours) 16 omega comparing));
+    fits = λ code same.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        let parts = joined value _ code is in
+        subst AreWords parts.is_code (both_words parts.before parts.words (load_fits value parts.before parts.is_before)
+          (subst AreWords (same_some parts.is_own) (test_fits wide d.n 16 (lt_of_ltb d.n 16 ours, omega))));
+  }
 
 pub integers_are_sound : (sets : Bool) (op : AluOp) (w : Width) (d : Reg) (src : Rm)
-    → Sound sets (Inst.Op Coding.Plain (Op.Alu op w d src)) (integer_words sets op w d src)
-integers_are_sound sets op Width.W64 d (Rm.Reg n) = record {
-  does = λ host image here next code same site.
-      let (fits, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
-      does_alu host image here next d n (are_ours d.n n.n fits) sets op code is site;
-  fits = λ code same.
-      let (fits, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
-      of_alu sets op d.n n.n code (are_ours d.n n.n fits) is;
-}
-integers_are_sound _ _ _ _ _ = refused
+    → Sound sets (plain_op (Op.Alu op w d src)) (integer_words sets op w d src)
+integers_are_sound sets op Width.W64 d (Rm.Reg n) = registers_are_sound sets true d n _ (into d n true) (into_compares d n true) op
+integers_are_sound sets op Width.W32 d (Rm.Reg n) = registers_are_sound sets false d n _ (into d n false) (into_compares d n false) op
+integers_are_sound _ _ _ _ (Rm.Mem _) = refused
+integers_are_sound _ _ Width.W8 _ (Rm.Reg _) = refused
+integers_are_sound _ _ Width.W16 _ (Rm.Reg _) = refused
+
+pub to_integers_are_sound : (sets : Bool) (op : AluOp) (w : Width) (dst : Rm) (n : Reg)
+    → Sound sets (plain_op (Op.AluTo op w dst n)) (to_integer_words sets op w dst n)
+to_integers_are_sound sets op Width.W64 (Rm.Reg d) n = registers_are_sound sets true d n _ (to d n true) (to_compares d n true) op
+to_integers_are_sound sets op Width.W32 (Rm.Reg d) n = registers_are_sound sets false d n _ (to d n false) (to_compares d n false) op
+to_integers_are_sound _ _ _ (Rm.Mem _) _ = refused
+to_integers_are_sound _ _ Width.W8 (Rm.Reg _) _ = refused
+to_integers_are_sound _ _ Width.W16 (Rm.Reg _) _ = refused
+
+pub constants_do : (sets : Bool) (op : AluOp) (dst : Rm) (value : Imm)
+    → Sound sets (plain_op (Op.AluImm op dst value)) (constant_words sets op dst value)
+constants_do sets op (Rm.Reg d) (Imm.I64 value) = constants_are_sound sets true d _ _ (by d true value) (by_compares d true value) op
+constants_do sets op (Rm.Reg d) (Imm.I32 value) = constants_are_sound sets false d _ _ (by d false value) (by_compares d false value) op
+constants_do _ _ (Rm.Mem _) _ = refused
+constants_do _ _ (Rm.Reg _) (Imm.I8 _) = refused
+constants_do _ _ (Rm.Reg _) (Imm.I16 _) = refused
+
+pub tests_do : (sets : Bool) (w : Width) (a : Rm) (b : Reg)
+    → Sound sets (plain_op (Op.Test w a b)) (test_register_words w a b)
+tests_do sets Width.W64 (Rm.Reg a) b = tests_are_sound sets true a b _ (test_compares a b true)
+tests_do sets Width.W32 (Rm.Reg a) b = tests_are_sound sets false a b _ (test_compares a b false)
+tests_do _ _ (Rm.Mem _) _ = refused
+tests_do _ Width.W8 (Rm.Reg _) _ = refused
+tests_do _ Width.W16 (Rm.Reg _) _ = refused
+
+pub constant_tests_do : (sets : Bool) (a : Rm) (value : Imm)
+    → Sound sets (plain_op (Op.TestImm a value)) (test_constant_words a value)
+constant_tests_do sets (Rm.Reg a) (Imm.I64 value) = constant_tests_are_sound sets true a _ _ (test_by a true value)
+constant_tests_do sets (Rm.Reg a) (Imm.I32 value) = constant_tests_are_sound sets false a _ _ (test_by a false value)
+constant_tests_do _ (Rm.Mem _) _ = refused
+constant_tests_do _ (Rm.Reg _) (Imm.I8 _) = refused
+constant_tests_do _ (Rm.Reg _) (Imm.I16 _) = refused

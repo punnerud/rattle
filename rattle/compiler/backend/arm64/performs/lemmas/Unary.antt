@@ -1,0 +1,357 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `INC`, `DEC`, `NEG` and `NOT` of a register, on 64 and 32 bits.
+
+from Arm64.Decode use Instr, decode, decode_more, richer
+from Arm64.Execute use access_of, execute, is_predictable, wrap
+use Arm64.Richer as Richer
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers, is_ours
+from Rattle.arm64_performs.specs.Forms.Operations use at_width, short_words
+from Rattle.arm64_performs.specs.Forms.Unary use after_one, unary_code, unary_words
+from Rattle.arm64_performs.specs.Lemmas.Integers use
+    at_width_fits, did_shows, is_set, own_width, plain_op, seen, short_goes, short_words_fit
+from Rattle.arm64_performs.specs.Lemmas.Operated use Did
+from Rattle.arm64_performs.specs.Lemmas.Operations use as_op, cut, is_result, result, subtracts_right, width_of
+from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, goes, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use PassesFlags, Stands, put, reads, sets as sets_register, shows, stands
+from Rattle.arm64_performs.specs.Lemmas.Steps use does_loud, does_quiet
+from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions, shown_flag
+from Rattle.arm64_performs.specs.Words use origin
+from Rattle.arm64_theory.specs.Chip use HasWord, cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words, then
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.machine.types use Reg, Width
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Flags use Flags, Is, flag
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.specs.Values use alu_flags, alu_val, keeping_carry, not_val
+from Rattle.x64.types use AluOp, Inst, Op-Type as Op, Rm, UnaryOp
+from Rattle.x64_theory.specs.Lemmas.Alu use alu_number
+from Rattle.x64_theory.specs.Lemmas.Unary use not_is
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Processor use at, set_flags, set_gpr
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLists.Cases use guarded, same_some
+from native.Bits use zero-bit_or
+from native.List use length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What they do
+
+abbrev on : (wide : Bool) → UnaryOp → Reg → Inst
+on wide op d = plain_op (Op.Unary op (own_width wide) (Rm.Reg d))
+
+mod _ (d : Reg) (next : ℕ) (core : Core) where
+  unfolding exec perform meaning
+
+  steps : (wide subtracts : Bool)
+      → exec (on wide (cond subtracts UnaryOp.Dec UnaryOp.Inc) d) next core
+        ≡ some (at next (
+          set_flags (set_gpr core d.n (alu_val (as_op subtracts) 0 (width_of wide) (seen wide (core.gpr d.n)) (seen wide 1)))
+            (keeping_carry core.flags (alu_flags (as_op subtracts) 0 (width_of wide) (seen wide (core.gpr d.n)) (seen wide 1)))))
+  steps true true = refl
+  steps true false = refl
+  steps false true = refl
+  steps false false = refl
+
+  negates : (wide : Bool)
+      → exec (on wide UnaryOp.Neg d) next core
+        ≡ some (at next (
+          set_flags (set_gpr core d.n (alu_val AluOp.Sub 0 (width_of wide) (seen wide 0) (seen wide (core.gpr d.n))))
+            (alu_flags AluOp.Sub 0 (width_of wide) (seen wide 0) (seen wide (core.gpr d.n)))))
+  negates true = refl
+  negates false = refl
+
+  inverts : (wide : Bool)
+      → exec (on wide UnaryOp.Not d) next core
+        ≡ some (at next (set_gpr core d.n (not_val (width_of wide) (seen wide (core.gpr d.n)))))
+  inverts true = refl
+  inverts false = refl
+
+-- ## By one
+
+-- Every flag that is read later is set, and none is CF.
+is_set_by_one : {host : Host} {sets : Bool} {it : Inst} {here next : ℕ}
+    → PassesFlags host sets it here next
+    → ((f : Flag) → origin sets it f ≡ cond sets (after_one f) Origin.lost)
+    → (f : Flag) → host.is_read next f ≡ true
+    → (sets ≡ true) × (after_one f ≡ Origin.set)
+is_set_by_one {host} {sets} {it} {here} {next} passes origins f is_read =
+    by_origin sets f (subst (λ from. elim from [
+        | Origin.kept ↦ host.is_read here f ≡ true
+        | Origin.set ↦ Unit
+        | Origin.lost ↦ false ≡ true
+      ]) (origins f) (passes f is_read))
+  where
+    by_origin : (loud : Bool) (f : Flag) → elim (cond loud (after_one f) Origin.lost) [
+          | Origin.kept ↦ host.is_read here f ≡ true
+          | Origin.set ↦ Unit
+          | Origin.lost ↦ false ≡ true
+        ]
+        → (loud ≡ true) × (after_one f ≡ Origin.set)
+    by_origin false _ never = absurd (false≢true never)
+    by_origin true Flag.pf never = absurd (false≢true never)
+    by_origin true Flag.cf never = absurd (false≢true never)
+    by_origin true Flag.af _ = (refl, refl)
+    by_origin true Flag.zf _ = (refl, refl)
+    by_origin true Flag.sf _ = (refl, refl)
+    by_origin true Flag.of _ = (refl, refl)
+
+set_by_one : (f : Flag) → after_one f ≡ Origin.set → after_integers f ≡ Origin.set
+set_by_one Flag.cf _ = refl
+set_by_one Flag.pf is = is
+set_by_one Flag.af is = is
+set_by_one Flag.zf is = is
+set_by_one Flag.sf is = is
+set_by_one Flag.of is = is
+
+-- What it says of CF doesn't matter then.
+whatever_carry : {host : Host} {core : Core} {old flags : Flags} {next : ℕ} {later : Cpu Registers}
+    → Shows host (set_flags core flags) next later
+    → ((f : Flag) → host.is_read next f ≡ true → after_one f ≡ Origin.set)
+    → Shows host (set_flags core (keeping_carry old flags)) next later
+whatever_carry {host} {old = old} {flags = flags} {next = next} {later = later} shown are_set = record {
+  rip = shown.rip;
+  gpr = shown.gpr;
+  flags = λ f is_read. by_flag f is_read (are_set f is_read);
+  vec = shown.vec;
+  bytes = shown.bytes;
+}
+  where
+    by_flag : (f : Flag) → host.is_read next f ≡ true → after_one f ≡ Origin.set
+        → Is (shown_flag later.registers f) (flag (keeping_carry old flags) f)
+    by_flag Flag.cf _ never = absurd (cc only never)
+    by_flag Flag.pf is_read _ = shown.flags Flag.pf is_read
+    by_flag Flag.af is_read _ = shown.flags Flag.af is_read
+    by_flag Flag.zf is_read _ = shown.flags Flag.zf is_read
+    by_flag Flag.sf is_read _ = shown.flags Flag.sf is_read
+    by_flag Flag.of is_read _ = shown.flags Flag.of is_read
+
+-- ## NOT
+
+abbrev inverted : (wide : Bool) → (d : ℕ) → Instr
+inverted wide d = richer (Richer.bitwise wide Richer.Bitwise.orr true Richer.lsl 0 d 31 d)
+
+mod _ (d : ℕ) (small : d < 16) where
+  mod _ where
+    unfolding decode
+
+    not_passes : (wide : Bool) → let w = three_registers (at_width wide 0xAA200000) d 31 d in decode w ≡ decode_more w
+    not_passes true = grind_qf only small
+    not_passes false = grind_qf only small
+
+  mod _ where
+    unfolding Richer.decode_richer
+
+    is_not_by : (w : ℕ) (wide : Bool)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b01010) × (w / 2 ^ 22 % 2 ^ 2 ≡ 0) × (w / 2 ^ 21 % 2 ^ 1 ≡ 1)
+        → (w / 2 ^ 31 % 2 ^ 1 ≡ cond wide 1 0) × (w / 2 ^ 29 % 2 ^ 2 ≡ 1)
+        → w / 2 ^ 10 % 2 ^ 6 ≡ 0
+        → (w / 2 ^ 0 % 2 ^ 5 ≡ d) × (w / 2 ^ 5 % 2 ^ 5 ≡ 31) × (w / 2 ^ 16 % 2 ^ 5 ≡ d)
+        → Richer.decode_richer w ≡ some (Richer.bitwise wide Richer.Bitwise.orr true Richer.lsl 0 d 31 d)
+    is_not_by w true kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, by, registers.0, registers.1, registers.2) refl
+    is_not_by w false kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, by, registers.0, registers.1, registers.2) refl
+
+  mod _ where
+    unfolding decode_more
+
+    not_follows : (wide : Bool) (it : Richer.Richer)
+        → let w = three_registers (at_width wide 0xAA200000) d 31 d in
+          Richer.decode_richer w ≡ some it → decode_more w ≡ some (richer it)
+    not_follows true it is = grind_qf only (small, is)
+    not_follows false it is = grind_qf only (small, is)
+
+  is_not : (wide : Bool) → decode (three_registers (at_width wide 0xAA200000) d 31 d) ≡ some (inverted wide d)
+  is_not true =
+      not_passes true ∙ not_follows true _ (
+        is_not_by _ true (omega only small, omega only small, omega only small) (omega only small, omega only small)
+          (omega only small) (omega only small, omega only small, omega only small))
+  is_not false =
+      not_passes false ∙ not_follows false _ (
+        is_not_by _ false (omega only small, omega only small, omega only small) (omega only small, omega only small)
+          (omega only small) (omega only small, omega only small, omega only small))
+
+abbrev inverse : (wide : Bool) → ℕ → ℕ
+inverse wide a = bit_or 0 (2 ^ cond wide 64 32 - 1 - cut wide a * 2 ^ 0 % 2 ^ cond wide 64 32)
+
+not_runs : (wide : Bool) (d : ℕ) (cpu : Cpu Registers)
+    → cpu_of (execute (inverted wide d) (machine_of cpu)) ≡ record {
+      registers = record cpu.registers {
+        x = put d (inverse wide (reg cpu.registers d)) cpu.registers.x;
+        pc = wrap (cpu.registers.pc + 4);
+      };
+      bytes = cpu.bytes;
+    }
+not_runs true _ _ = refl
+not_runs false _ _ = refl
+
+inverse_is : (wide : Bool) (a : ℕ) → a < 2 ^ 64
+    → inverse wide a % 2 ^ 64 ≡ not_val (width_of wide) (seen wide a)
+inverse_is true a fits = ap (◌% 2 ^ 64) (zero-bit_or _) ∙ omega only fits ∙ sym (not_is (width_of true) a fits)
+inverse_is false a fits =
+    ap (◌% 2 ^ 64) (zero-bit_or _) ∙ omega ∙ sym (not_is (width_of false) (a % 2 ^ 32) omega)
+
+-- ## The family
+
+mod _ (sets wide : Bool) (d : Reg) where
+  by_one_is_sound : (subtracts : Bool)
+      → ((f : Flag) → origin sets (on wide (cond subtracts UnaryOp.Dec UnaryOp.Inc) d) f ≡ cond sets (after_one f) Origin.lost)
+      → (host : Host) (image : Image) (here next : ℕ) (code : List ℕ)
+      → d.n < 16
+      → short_words wide sets subtracts d.n 1 ≡ code
+      → Site host image here next sets (on wide (cond subtracts UnaryOp.Dec UnaryOp.Inc) d) code
+      → Does host image here next (on wide (cond subtracts UnaryOp.Dec UnaryOp.Inc) d)
+  by_one_is_sound subtracts origins host image here next code small is site readable writable low core cpu after well shown ran =
+      short_goes site well shown ran small 1 omega subtracts is λ later did.
+        let are_set = is_set_by_one {host = host} {sets = sets} {it = on wide (cond subtracts UnaryOp.Dec UnaryOp.Inc) d} {here = here} {next = next}
+          site.flags.passes origins in
+        subst (λ (last : State). Shows host last.core last.pc later) (same_some (sym (steps d next _ wide subtracts) ∙ ran))
+          (whatever_carry
+            {core = set_gpr (record core { perm = permissions image (plain readable writable) }) d.n
+              (alu_val (as_op subtracts) 0 (width_of wide) (seen wide (core.gpr d.n)) (seen wide 1))}
+            {old = core.flags}
+            (did_shows did λ f is_read. let (loud, is) = are_set f is_read in (loud, set_by_one f is))
+            λ f is_read. (are_set f is_read).1)
+
+  mod _ (host : Host) (image : Image) (here next : ℕ) (code : List ℕ) (small : d.n < 16) where
+    numbers : (d.n < 32) × (31 < 32) × (d.n < 32)
+    numbers = omega only small
+
+    negates_right : ((f : Flag) → origin sets (on wide UnaryOp.Neg d) f ≡ cond sets (after_integers f) Origin.lost)
+        → [ three_registers (at_width wide (cond sets 0xEB000000 0xCB000000)) d.n 31 d.n ] ≡ code
+        → Site host image here next sets (on wide UnaryOp.Neg d) code
+        → Does host image here next (on wide UnaryOp.Neg d)
+    negates_right origins is site readable writable low core cpu after well shown ran =
+        elim (subst (HasWords image here) (sym is) site.has_words) [
+          | then word _ ↦ by_flags sets refl word
+        ]
+      where
+        a : ℕ
+        a = core.gpr d.n
+
+        left : reg cpu.registers d.n ≡ a
+        left = reads {s = cpu.registers} d.n small (stands shown)
+
+        ends_at : next ≡ here + 4
+        ends_at = site.ends_at ∙ ap (λ code. here + 4 * length code) (sym is)
+
+        is_value : result wide AluOp.Sub 0 (reg cpu.registers d.n) % 2 ^ 64
+            ≡ alu_number AluOp.Sub 0 (width_of wide) (cut wide 0) (cut wide a)
+        is_value = rw left (by_width wide (is_result wide AluOp.Sub 0 a tt (omega, well.0 d.n)))
+          where
+            by_width : (wide : Bool) {r n : ℕ} → (r < 2 ^ cond wide 64 32) × (r ≡ n) → r % 2 ^ 64 ≡ n
+            by_width true known = omega only known
+            by_width false known = omega only known
+
+        finishes : (later : Cpu Registers) → Did wide sets AluOp.Sub core d.n 0 a next later
+            → Shows host after.core after.pc later
+        finishes later did =
+            subst (λ (last : State). Shows host last.core last.pc later) (same_some (sym (negates d next _ wide) ∙ ran))
+              (did_shows did (is_set {host = host} {sets = sets} {loud = sets} {it = on wide UnaryOp.Neg d} {here = here} {next = next} site.flags.passes origins))
+
+        by_flags : (loud : Bool) → sets ≡ loud
+            → HasWord image here (three_registers (at_width wide (cond sets 0xEB000000 0xCB000000)) d.n 31 d.n)
+            → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+        by_flags true is_loud = rw is_loud λ word.
+            does_loud cpu here shown.rip site.is_aligned wide true d.n 31 d.n numbers word (arrives (finishes _ (record {
+              is_at = omega only (shown.rip, ends_at, site.is_low);
+              stands_for = sets_register d.n _ _ is_value (stands shown);
+              flags = λ _ f is. rw left (subtracts_right wide cpu.registers 0 a f (omega, well.0 d.n) is);
+            })))
+        by_flags false is_quiet = rw is_quiet λ word.
+            does_quiet cpu here shown.rip site.is_aligned wide AluOp.Sub d.n 31 d.n tt numbers word (arrives (finishes _ (record {
+              is_at = omega only (shown.rip, ends_at, site.is_low);
+              stands_for = sets_register d.n _ _ is_value (stands shown);
+              flags = λ never. absurd (false≢true (sym is_quiet ∙ never));
+            })))
+
+    inverts_right : [ three_registers (at_width wide 0xAA200000) d.n 31 d.n ] ≡ code
+        → Site host image here next sets (on wide UnaryOp.Not d) code
+        → Does host image here next (on wide UnaryOp.Not d)
+    inverts_right is site readable writable low core cpu after well shown ran =
+        elim (subst (HasWords image here) (sym is) site.has_words) [
+          | then word _ ↦
+            goes (inverted wide d.n) word (is_not d.n small wide) (is_plain wide).0 (is_plain wide).1 shown.rip site.is_aligned
+              (rw (not_runs wide d.n cpu) (arrives (
+                subst (λ (last : State). Shows host last.core last.pc _) (same_some (sym (inverts d next _ wide) ∙ ran))
+                  (shows (omega only (shown.rip, ends_at, site.is_low))
+                    (λ f is_read. shown.flags f (site.flags.passes f is_read))
+                    (record { gpr = register.gpr; vec = register.vec; same_bytes = register.same_bytes })))))
+        ]
+      where
+        ends_at : next ≡ here + 4
+        ends_at = site.ends_at ∙ ap (λ code. here + 4 * length code) (sym is)
+
+        is_plain : (wide : Bool)
+            → (is_predictable (inverted wide d.n) ≡ true) × (access_of (inverted wide d.n) cpu.registers ≡ none)
+        is_plain true = (refl, refl)
+        is_plain false = (refl, refl)
+
+        register : Stands (set_gpr core d.n (not_val (width_of wide) (seen wide (core.gpr d.n))))
+            (put d.n (inverse wide (reg cpu.registers d.n)) cpu.registers.x) cpu.registers.q cpu.bytes
+        register =
+            sets_register d.n _ _
+              (rw (reads {s = cpu.registers} d.n small (stands shown)) (inverse_is wide (core.gpr d.n) (well.0 d.n)))
+              (stands shown)
+
+  unary_does : (op : UnaryOp) → Sound sets (on wide op d) (cond (is_ours d.n) (unary_code wide sets op d.n) none)
+  unary_does UnaryOp.Inc = record {
+    does = λ host image here next code same site.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        by_one_is_sound false (λ _. refl) host image here next code (lt_of_ltb d.n 16 ours) (same_some is) site;
+    fits = λ code same.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        subst AreWords (same_some is) (short_words_fit wide sets false d.n 1 (lt_of_ltb d.n 16 ours, omega));
+  }
+  unary_does UnaryOp.Dec = record {
+    does = λ host image here next code same site.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        by_one_is_sound true (λ _. refl) host image here next code (lt_of_ltb d.n 16 ours) (same_some is) site;
+    fits = λ code same.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        subst AreWords (same_some is) (short_words_fit wide sets true d.n 1 (lt_of_ltb d.n 16 ours, omega));
+  }
+  unary_does UnaryOp.Neg = record {
+    does = λ host image here next code same site.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        negates_right host image here next code (lt_of_ltb d.n 16 ours) (λ _. refl) (same_some is) site;
+    fits = λ code same.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        subst AreWords (same_some is) (and_word (neg_fits sets (lt_of_ltb d.n 16 ours)) no_words);
+  }
+    where
+      neg_fits : (sets : Bool) → d.n < 16
+          → three_registers (at_width wide (cond sets 0xEB000000 0xCB000000)) d.n 31 d.n < 2 ^ 32
+      neg_fits true small = at_width_fits wide 0xEB000000 d.n 31 d.n omega (omega only small)
+      neg_fits false small = at_width_fits wide 0xCB000000 d.n 31 d.n omega (omega only small)
+  unary_does UnaryOp.Not = record {
+    does = λ host image here next code same site.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        inverts_right host image here next code (lt_of_ltb d.n 16 ours) (same_some is) site;
+    fits = λ code same.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        subst AreWords (same_some is)
+          (and_word (at_width_fits wide 0xAA200000 d.n 31 d.n omega (omega only (lt_of_ltb d.n 16 ours))) no_words);
+  }
+  unary_does UnaryOp.Swap = record {
+    does = λ _ _ _ _ code same _. absurd (none-ne-some code (guarded (is_ours d.n) none code same).1);
+    fits = λ code same. absurd (none-ne-some code (guarded (is_ours d.n) none code same).1);
+  }
+
+pub unary_is_sound : (sets : Bool) (op : UnaryOp) (w : Width) (dst : Rm)
+    → Sound sets (plain_op (Op.Unary op w dst)) (unary_words sets op w dst)
+unary_is_sound sets op Width.W64 (Rm.Reg d) = unary_does sets true d op
+unary_is_sound sets op Width.W32 (Rm.Reg d) = unary_does sets false d op
+unary_is_sound _ _ _ (Rm.Mem _) = refused
+unary_is_sound _ _ Width.W8 (Rm.Reg _) = refused
+unary_is_sound _ _ Width.W16 (Rm.Reg _) = refused
