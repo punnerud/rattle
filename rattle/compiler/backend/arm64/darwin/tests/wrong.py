@@ -82,7 +82,7 @@ wrong = {
     "the rights of another item": (LW, "may_set 1 room_item", "may_set 0 room_item", "is_whole_program"),
     "less room for the tables": (LW, "tables = space;", "tables = 4095;", "can_start"),
     "settings from another slot": (LW, "settings = definition_in it.code it.fits settings_slot;", "settings = definition_in it.code it.fits 262;", "can_start"),
-    "a name that isn't one": (LW, "95, 95, 101", "0, 95, 101", "is_linked"),
+    "a name that isn't one": (LW, "95, 95, 101", "0, 95, 101", "a_file"),
     "a slide of half a page": (LH, "a_process it 0 refl", "a_process it 8192 refl", "exists"),
     "room for Linux's smaller pages only": ("lemmas/Placing.antt", "footprint_in_pages 16384", "footprint_in_pages 4096", "sizes_there"),
     "a reference that doesn't reach": (LI, "(leb (2 ^ 27 - 2 ^ 16) (reach first.field)", "(leb (2 ^ 20 - 2 ^ 16) (reach first.field)", "they_reach"),
@@ -102,7 +102,7 @@ wrong = {
     # The program whose contract states its status.
     "a contract that says 54": (LH, "IsCorrect the_sum 0 (gives 55)", "IsCorrect the_sum 0 (gives 54)", "sum_is_correct"),
     "a process that ends with 56": (LH, "→ EndsWith SumCode.compiled 55", "→ EndsWith SumCode.compiled 56", "sum_ends_with_55"),
-    "a status after MIR's": (LH, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited (code % 55))))", "ends_with"),
+    "a status after MIR's": (LH, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited 56)))", "ends_with"),
     "a loop from 9": (LQ, "(constant (int u8) 10)", "(constant (int u8) 9)", "computes"),
     "a loop that is cut short": (LQ, "value 200 (main_call 0) []", "value 100 (main_call 0) []", "computes"),
     "a call of a function that isn't there": (LV, "has_callee = true", "has_callee = false", "is_of_the_sum"),
