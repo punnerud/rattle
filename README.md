@@ -147,9 +147,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   connects that byte to the Mac exit status under explicit loader, stack and Darwin assumptions.
   Stack exhaustion remains possible.
   A [proved ARM64 baseline](rattle/compiler/backend/arm64/README.md), adapted from
-  [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover every
-  function that generator accepts, but **it isn't the generator that the compiler uses**, and they assume
-  that threads see memory as on x86. The work now is to make the two one.
+  [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover our own
+  baseline generator, for every function that it accepts, with ARM64's own rules for the order of memory. **They don't
+  cover what the compiler writes yet**: the last step, from the generator's instructions to ARM64 words, is
+  roscopeco's encoder and not ours. The work now is to let the compiler use the proved encoder, as an option at first.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -160,15 +161,21 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [Encoder inventory](rattle/tools/arm64-port/M7-inventory/) and [instruction proofs](rattle/tools/arm64-port/M7-steps/README.md)
   - [ ] **M7.2 — MIR lowering.** Prove that each MIR operation and control-flow edge
     preserves values, observable effects and traps when lowered to ARM64.
-    `arm64_implements` proves it for [the adapted baseline](rattle/compiler/backend/arm64/README.md#what-is-proved),
-    with an example program that meets every premise. Our own generator isn't covered yet.
+    `arm64_implements` proves it for [our own baseline generator](rattle/compiler/backend/arm64/README.md#what-is-proved),
+    with an example program that meets every premise. The proof uses roscopeco's encoder. The encoder that our
+    compiler uses isn't covered, and neither are Quick and O3.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
-    The adapted baseline's theorem includes calls and its fixed registers. O3's register allocation isn't covered.
+    The theorem for our baseline generator includes calls, the stack and its fixed registers, with the call sequence of
+    roscopeco's encoder. Our compiler writes calls another way, which isn't covered. Nor is O3's register allocation.
     [Two linked calls](rattle/tools/arm64-port/M7-arguments/) exercise integer
     and mixed arguments across registers and the stack.
   - [ ] **M7.4 — Memory and concurrency.** Prove loads, stores and bounds checks.
     Relate atomic operations and thread synchronization to the ARM64 memory model.
+    In [the proved baseline](rattle/compiler/backend/arm64/README.md#what-is-assumed), each access that the proofs count
+    as atomic is an instruction that ARM64 orders, such as LDAR or STLR. The order that those give is assumed as a part
+    of the CPU model, which itself runs one thread. Still open: that a thread sees the fixed words of a shared table
+    in order, and the runtime's locks.
     [Indexed loads and stores](rattle/tools/arm64-port/M7-addressing/) cover four addressing modes.
     [Exclusive access](rattle/tools/arm64-port/M7-exclusive/) models one address and width.
     [Atomic increments](rattle/tools/arm64-port/M7-fetch-add/) and
@@ -207,9 +214,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.8 — End-to-end proof.** Compose these results from the exact MIR accepted
     by the verifier to the linked bytes and their execution. State the trusted assumptions
     and identify which backends the theorem covers.
-    [Two small programs](rattle/compiler/backend/arm64/darwin/README.md) are proved whole, with the adapted baseline:
+    [Two small programs](rattle/compiler/backend/arm64/darwin/README.md) are proved whole, with our baseline generator
+    and roscopeco's encoder:
     from the bytes of the Mach-O file, through loading and start, to the exit status that their MIR gives.
-    A script writes those files. Our own linker and generator aren't in that proof yet.
+    A script writes those files. Our own linker and encoder aren't in that proof yet.
 
 ### Before calling the Apple Silicon port complete
 

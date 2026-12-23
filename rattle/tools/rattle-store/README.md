@@ -16,10 +16,13 @@ bash rattle/compiler/backend/arm64/check.sh OUT
 `$RATTLE_STORE/log.tsv` says of each step whether it was a `hit`, was `stored`, or why it couldn't be. The store drops
 what was used longest ago once it's over `RATTLE_STORE_GB` (80). To empty it, delete the folder.
 
+`rattle-store.py why CRATE STEP` prints the lines that differ between the keys of the newest two results for that step, and
+`why KEY KEY` those of any two, named as in the log. They tell why a step got no hit: another compiler, option, file or interface.
+
 ## What a key covers
 
-SHA-256 of everything that a step can read: the compiler's own bytes, the step and its options, the whole folder of
-the crate, each `--antt` file, the interfaces and contracts of the crates below with the files beside them, the logic's
+SHA-256 of everything that a step can read: the compiler's own bytes, the step and its options, the crate's `src`
+folder, each `--antt` file, the interfaces and contracts of the crates below with the files beside them, the logic's
 sources and the checked logic. So a change far down gives new keys to all that rests on it, but only if it changes
 what the crates above read.
 
@@ -35,6 +38,11 @@ what the crates above read.
 - A result is used only if its files still have the hashes that they were stored with.
 - The logic libraries that a step is given are in its key, as they are in the compiler's own outputs. `prove.py` gives a crate only
   the layer that it needs, so a change to the ARM64 model leaves `core` as it was.
+
+## Comparing
+
+With `RATTLE_STORE_COMPARE=1` every step runs, and one that is in the store is compared with it, byte for byte. The log then says
+`compared`, and `same` or `DIFFERS`. [compared.tsv](compared.tsv) lists what has been compared so far.
 
 ## When not to use it
 

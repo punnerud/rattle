@@ -28,9 +28,9 @@ wide_x64_low {O}x86/low core wide_low wide_run x64 goal_lemmas std
 parts {B}x86/encode/parts core x64 machine x64_support goal_lemmas std_lemmas std
 x64_layout_theory {O}x86/theory/layout core ids wide_low wide_run cells_theory x64_asm wide_x64_low parts x64 machine x64_support x64_theory std
 assembler_theory {B}x86/assembler/theory core object assembler parts x64 machine x64_theory std
-arm64_performs {A}performs core goal_lemmas object assembler arm64_theory x64 machine x64_theory std
-o3_bytes {O}emission/bytes core image_theory arm64_performs o3_interface wide_run x64_asm object assembler arm64_theory x64 machine x64_theory std
-o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o3_interface o3_bytes ids wide_low wide_run x64_asm wide_x64_low x64_layout_theory object assembler assembler_theory arm64_theory x64 machine x64_theory std
+arm64_performs {A}performs core goal_lemmas object assembler arm64_decoding arm64_theory x64 machine x64_theory std
+o3_bytes {O}emission/bytes core image_theory arm64_performs o3_interface wide_run x64_asm object assembler arm64_decoding arm64_theory x64 machine x64_theory std
+o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o3_interface o3_bytes ids wide_low wide_run x64_asm wide_x64_low x64_layout_theory object assembler assembler_theory arm64_decoding arm64_theory x64 machine x64_theory std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 

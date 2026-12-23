@@ -1,0 +1,129 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `LDAR` and `STLR`, once the address is in X16. What they do to one thread is what a plain load or store does. That
+-- they are also ordered isn't said here: the model runs one thread.
+
+use Arm64.RicherRuns
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_load_acquire, is_store_release, log_of
+from Rattle.arm64_theory.specs.Lemmas.Memory use DoesAtOnce, at_once, finished, fitting
+from Rattle.arm64_theory.specs.Lemmas.Operands use run_address
+from Rattle.arm64_theory.specs.Lemmas.Registers use DoesIn, Site, sets
+from Rattle.arm64_theory.specs.Lemmas.Steps use
+    HasWords, Stands, ends, is_no_hole, no_hole, on, reads_register, then, word_at
+from Rattle.assembler.specs.Encoding use IsI32, address_words, number, place_word, words_of
+from Rattle.assembler.specs.Follows use Allows, HasExecuted, Runs
+from Rattle.assembler.specs.Instructions use
+    Address, Bits16, Bits32, Bits64, Bits8, Instruction, LoadAcquire, Register, StoreRelease, Width
+use Rattle.assembler.specs.Machine as Small
+from Rattle.assembler.specs.Machine use Core, effective
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from Arm64.State use Registers
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from native.List use length
+from std.Path use ap, fun_ext, refl, subst, ◌∙◌, ◌≡◌
+
+pub same_bytes : (w : Width) → 2 ^ log_of w ≡ Small.byte_count w
+same_bytes Bits8 = refl
+same_bytes Bits16 = refl
+same_bytes Bits32 = refl
+same_bytes Bits64 = refl
+
+same_load : (count address : ℕ) (bytes : ℕ → ℕ)
+    → RicherRuns.load_bytes count address bytes ≡ Small.load count address bytes
+unfolding RicherRuns.load_bytes Small.load
+same_load zero _ _ = refl
+same_load (suc count) address bytes =
+    ap (λ rest. bytes address % 256 + 256 * rest) (same_load count (address + 1) bytes)
+
+stored_at : (count address word : ℕ) (bytes : ℕ → ℕ) (a : ℕ)
+    → RicherRuns.stored count address word bytes a ≡ Small.stored count address word bytes a
+unfolding RicherRuns.stored Small.stored
+stored_at zero _ _ _ _ = refl
+stored_at (suc count) address word bytes a = grind_qf only (stored_at count (address + 1) (word / 256) bytes a)
+
+same_store : (count address word : ℕ) (bytes : ℕ → ℕ)
+    → RicherRuns.stored count address word bytes ≡ Small.stored count address word bytes
+same_store count address word bytes = fun_ext (stored_at count address word bytes)
+
+pub data IsOrdered : Instruction → Address → Type 0 where
+  by_acquire : (r : Register) (w : Width) (a : Address) → IsOrdered (LoadAcquire r w a) a
+  by_release : (w : Width) (a : Address) (r : Register) → IsOrdered (StoreRelease w a r) a
+
+abbrev pub ordered_code : Instruction → ℕ
+ordered_code (LoadAcquire r w _) = place_word 0x08DFFC00 w (number r)
+ordered_code (StoreRelease w _ r) = place_word 0x089FFC00 w (number r)
+ordered_code _ = 0
+
+pub ordered_words_are : {i : Instruction} {a : Address}
+    → IsOrdered i a
+    → words_of i ≡ address_words a ++ [ ordered_code i ]
+ordered_words_are (by_acquire _ _ _) = refl
+ordered_words_are (by_release _ _ _) = refl
+
+-- The access itself is one step.
+pub does_ordered : {image : Image} {rights : Rights} {i : Instruction} {a : Address} (pc to : ℕ) (s : Core)
+    (now : Cpu Registers)
+    → IsOrdered i a
+    → HasWord image pc (ordered_code i)
+    → (to ≡ pc + 4) × (pc % 4 ≡ 0) × (to < 2 ^ 47)
+    → Allows rights (Small.access_of i s)
+    → Stands no_hole s pc now
+    → now.registers.x 16 % 2 ^ 64 ≡ effective a s
+    → DoesAtOnce image rights i to s now
+does_ordered pc to s now (by_acquire r w a) word sizes allowed stands address =
+    at_once {i = LoadAcquire r w a} {to = to} {s = s} (word_at stands.is_at word) (omega only (stands.is_at, sizes))
+      (is_load_acquire w r) refl
+      (rw (same_bytes w, address) allowed)
+      (finished (LoadAcquire r w a) to s _ tt refl
+        (sets {now = now} r value _ sizes.0 sizes.2 (ap (◌% 2 ^ 64) loaded ∙ fitting w (effective a s) s.bytes) stands))
+  where
+    value : ℕ
+    value = Small.load (Small.byte_count w) (effective a s) s.bytes
+
+    loaded : RicherRuns.load_bytes (2 ^ log_of w) (now.registers.x 16 % 2 ^ 64) now.bytes ≡ value
+    loaded =
+        rw (same_bytes w, address) (
+          same_load (Small.byte_count w) (effective a s) now.bytes
+          ∙ ap (Small.load (Small.byte_count w) (effective a s)) stands.bytes)
+does_ordered pc to s now (by_release w a r) word sizes allowed stands address =
+    at_once {i = StoreRelease w a r} {to = to} {s = s} (word_at stands.is_at word) (omega only (stands.is_at, sizes))
+      (is_store_release w r) refl
+      (rw (same_bytes w, address) allowed)
+      (finished (StoreRelease w a r) to s _ tt refl (record {
+        is_at = omega only (stands.is_at, sizes);
+        register = stands.register;
+        xmm = stands.xmm;
+        wide = stands.wide;
+        flags = stands.flags;
+        bytes =
+            rw (same_bytes w, address, reads_register r (is_no_hole r) stands, stands.bytes)
+              (same_store (Small.byte_count w) (effective a s) (s.register r) s.bytes);
+      }))
+
+pub does_ordered_access : {image : Image} {readable writable : (address : ℕ) → Bool} (i : Instruction) (a : Address)
+    (pc to : ℕ) (s : Core) (now : Cpu Registers)
+    → IsOrdered i a
+    → IsI32 a.offset
+    → Site image readable writable i pc to s now
+    → DoesIn image readable writable i to s now
+does_ordered_access {image} {readable} {writable} i a pc to s now ordered fits site =
+    let is_end : to ≡ pc + 24 = site.ends ∙ ap (λ words. pc + 4 * length words) (ordered_words_are ordered) in
+    run_address a pc fits (omega only (is_end, site.sizes))
+      (subst (HasWords image pc) (ordered_words_are ordered) site.words) site.stands
+      λ after last is_last stands address words. lands is_end after last is_last stands address words
+  where
+    lands : to ≡ pc + 24
+        → (after : Cpu Registers) (last : ℕ)
+        → last ≡ pc + 20
+        → Stands no_hole s last after
+        → after.registers.x 16 % 2 ^ 64 ≡ effective a s
+        → HasWords image last [ ordered_code i ]
+        → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip i to s) after
+    lands is_end after last is_last stands address (then word _) =
+        let (may, goes) =
+          does_ordered {rights = plain readable writable} last to s after ordered word
+            (omega only (is_end, is_last, site.sizes)) site.allowed stands address in
+        on (may, λ after went. Runs.arrives (goes after went))

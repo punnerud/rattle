@@ -16,6 +16,7 @@ Anthropic's originals, and keep their header.
 | Folder | What it has |
 | --- | --- |
 | `model/` | What A64 instructions do. `tests/compare.py` compares it with this Mac |
+| `decoding/` | What the assembler's words decode to |
 | `theory/` | The model as a processor, and `arm64_follows` |
 | `linking/` | `arm64_implements` |
 | `loading/` | `linked_implements`, and `can_be_started` |
@@ -27,22 +28,19 @@ Anthropic's originals, and keep their header.
 Our changes:
 
 - `prove.py` and `check.sh` are ours, written after its `prove.py` and `layer.py`.
-- `over/` has 117 files, and is meant to shrink. 30 of them are the older versions of link and object files that the compiler has newer ones of. Its optimizing generator, runtime gate, launcher and Mach-O
-  writer aren't here.
-- Our compiler has changed the linker, the object format, the baseline generator and the runtime for macOS. Those changes don't fit
-  these proofs, so `over/` has the original's files in their place, and `absent` leaves out some of ours:
+- `over/` has 105 files, and is meant to shrink. 29 of them are only older versions of link and object files (and of what
+  reads them), which wait until these proofs fit the compiler's newer ones. The original port's optimizing generator,
+  runtime gate, launcher and Mach-O writer aren't here.
+- Our compiler has changed the linker, the object format and the runtime for macOS. Those changes don't fit these
+  proofs, so `over/` has older files in their place, and `absent` leaves out some of ours:
   - in `link`: `src/lib.rt`, `src/layout.rt`, `src/reach.rt`, `src/references.rt`, `lemmas/Owners.antt`,
     `lemmas/References.antt` and the `References.antt` of `proofs/Answers` and `proofs/Invariants`,
   - in `object`: `lemmas/Stubs.antt`, `specs/Lemmas.antt`, `proofs/Invariants.antt` and the `Stubs.antt` of
     `proofs/Answers` and `proofs/Invariants`,
-  - in `codegen/baseline`: `proofs/Answers/Memory/Routines.antt` and `specs/Lib.antt`,
-  - in `codegen/baseline/src`: `lib.rt`, `generic.rt`, `intrinsic.rt`, `prologue.rt`, `thunks.rt`,
-    `call/results.rt`, `long/division.rt` and `statics/main_thunk.rt`,
   - in `runtime`: the lists `specs/Lib.antt`, `specs/Lemmas.antt`, `proofs/Answers.antt` and
     `proofs/Invariants.antt`, without our macOS runtime's proofs.
 
-  So what is proved is the original's generator with roscopeco's changes, not the one our compiler uses.
-  `division.rt` is adapted from compiler-builtins, whose license is in `third_party/compiler-builtins`.
+  The generator is our compiler's own. The encoder isn't (see [below](#what-isnt-shown)).
 - `#![targets]` in `theory` and in `over/`'s `lib.rt` files names both targets, as in the rest of our compiler.
 - Some names in `witness/lemmas` are `pub` now, for `darwin/`.
 - `darwin/` is ours. For its start code `model/` has one more instruction, `add_stack`: `ADD` of a constant where a
@@ -57,13 +55,13 @@ It first sees, in seconds, whether `over/` still fits the rest of the compiler, 
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
 - the six crates below pass `contracts` and `theorem`, with no axiom and no module marked unproved,
-- each of 8 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
+- each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - the model agrees with this Mac on 6,000 random instructions, 1,500 of them for the optimizer's code,
 - this Mac disagrees with each of 6 wrong models.
 
 With `--slow` it also puts those six errors in the model at once, and sees the proofs refuse each.
 
-The logic is checked in three layers, as upstream has them, and a crate gets the lowest that its own `BUILD.bazel` allows (`layers.py`).
+The logic is checked in upstream's three layers and a fourth with our ARM64 model, and a crate gets the lowest that its `BUILD.bazel` and the crates it uses allow (`layers.py`).
 So an edit to `model/` doesn't change what the library's steps read. This matters only with a store of results, such as
 [rattle-store](../../../tools/rattle-store/README.md).
 
@@ -72,6 +70,11 @@ So an edit to `model/` doesn't change what the library's steps read. This matter
   the lower layer being accepted by the same compiler from the same files, which the compiler checks by its list of hashes, and on
   AnTT's rules for reading checked files again.
 
+`python3 quick.py OUT [CRATE or THEOREM...]` is for daily work. It takes the same settings and a store in `RATTLE_STORE`
+(`OUT/store` unless set), and runs only the steps for which the store has no result. It tries no wrong variant and trusts
+the store, so it is no full check: it ends with 10 when all that was asked for is accepted, never with 0. A refusal gives 1,
+and a fault of the store 2.
+
 **Before a push to `main` or a release, run it in a new OUT, without a store and without `COPY_LAYERS`.** Then each layer is
 checked from nothing, and no result is reused.
 
@@ -79,11 +82,13 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 
 ## What is proved
 
-- `arm64_follows`: the model follows every instruction of the small machine but `Syscall`, which the machine itself doesn't run.
+- `arm64_follows`: the model follows every instruction of the small machine but `Syscall`, which the machine itself
+  doesn't run.
 - The assembler in `over/` writes exactly the words that its specification says.
 - Atomic accesses are aligned. `Allows` in [`Follows.antt`](over/compiler/backend/x86/assembler/specs/Follows.antt) asks
   it of each, and the model runs none that isn't. A program's own come from the MIR's semantics, where an unaligned
-  one faults, and the slots of tables from `is_cache_word`. The runtime's locks aren't covered, as `runtime/theory` isn't here.
+  one faults, and the slots of tables from `is_cache_word`. The runtime's locks aren't covered, as `runtime/theory`
+  isn't here.
 - `arm64_implements`: in a program in memory that has what the generator's specification asks, laid out as
   `linking/specs` says, every function's code does what its MIR says.
 - `linked_implements`: the same for a file from the linker, once it is loaded and started.
@@ -95,16 +100,65 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 
 - **The model.** `model/` is trusted. The comparison with this Mac runs one thread, so it says
   nothing about the order of memory.
-- **Memory order.** Plain LDUR and STUR stand for atomic accesses, and threads see each other's writes as on x86.
-  ARM64 doesn't give that. Until LDAR and STLR take their place, nothing here holds for memory that threads share.
+- **Memory order, as a part of the CPU model.** The model runs one thread, so what one thread sees of another's
+  stores is assumed. Of two accesses of one thread, to any addresses, the first is ordered before the second if
+  - the first is an acquire: LDAR, or the load of LDADDAL, SWPAL or CASAL, whether or not CASAL stores,
+  - the second is a release: STLR, or the store of LDADDAL, SWPAL or CASAL, or
+  - the first is a STLR and the second a LDAR.
+
+  An acquire that reads what a release stored comes after it, and so after all that is ordered before it. An
+  LDADDAL, SWPAL or CASAL loads and stores with no other thread's store to that address in between. Nothing is
+  assumed about two plain accesses. `Suits` in `Follows.antt` lets only these instructions stand for an access that
+  the proofs count as atomic, and `arm64_follows` covers the words of each.
 - **The loader** is the original's model of Linux on x86, with an ELF file.
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.
+- **How far code can refer.** In code from the encoder in `over/`, every jump, call and address holds a signed 32-bit
+  distance, so 2 GiB is the real limit, and an image with such code can't be larger. In our compiler's code, BL and B
+  reach 128 MiB and a conditional branch 1 MiB. ADRP reaches 4 GiB.
 - Foreign functions have to come with a proof.
 - The target in the MIR is still `x86_64`, as its layouts and rules for pointers are.
 
+## What the ordered load of a table's part costs
+
+A part of a table is read with LDAR (`TablePart` in the generator's `Internal/Generic.antt`), where a plain LDR was
+before. Code reads one when it calls a supertrait's method on a `dyn`, or drops a `Box<dyn>`. Cycles for each turn,
+as the median and, in brackets, the middle half of the runs:
+
+| Program | LDR | LDAR | LDAPR |
+| --- | --- | --- | --- |
+| Trees of boxed `dyn` nodes: build, evaluate twice, drop; per node | 573.2 (571.1–573.9) | 574.7 (572.9–576.1), +0.26 % | 574.5 (572.9–575.8), +0.23 % |
+| A supertrait's method in a tight loop | 25.97 (25.95–25.98) | 25.95 (25.94–25.96), −0.07 % | 25.95 (25.95–25.96), −0.06 % |
+| Make and drop a boxed `dyn` in a tight loop | 425.4 (420.2–453.2) | 438.4 (424.2–461.9), +3.0 % | 423.4 (418.2–436.6), −0.5 % |
+
+- **Method.** Apple M3 Pro, one thread, 30 rounds with the three in random order. The numbers are cycles on the fast
+  cores, from `proc_pid_rusage`, as the Mac was too busy for times. Only runs with over 99 % of their instructions
+  on those cores count, which left 27 to 30 of each.
+- **Spread.** The last row's differences are smaller than its spread, so they say little.
+- **Bias.** The three differ only in those loads. LDAR and LDAPR take no offset, so they need an ADD first, and the LDR
+  program has a NOP in its place. Real LDR code is one instruction shorter at each load, which isn't in the numbers.
+
+The limit was 2 % for the trees, so LDAR stays. The alternative that we didn't take is a plain LDR and one more
+assumption in the CPU model: that a load comes before the accesses whose address is computed from what it read
+(an address dependency).
+
 ## What isn't shown
 
+- **That a thread sees a table's fixed words in order (M7.4, open).** A word of a table that is filled before the table
+  is shared never changes again, and the runtime's routines read it with a plain load. The proofs take for granted
+  that such a load gives the filled word. That is a claim about our code, not about the CPU, and nothing here
+  proves it. Our compiler relies on the acquire that found the table and on the `dmb ish` after each load off the
+  stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers have to stay. A proof would need
+  - in [M7-arm-ob](../../../tools/arm64-port/M7-arm-ob/)'s `Ob`, which has LDAR and STLR but no barrier, an event for
+    `dmb ish`, with all accesses before it ordered before all those after it,
+  - for each routine, the events of its words in program order, as
+    [M7-arm-events](../../../tools/arm64-port/M7-arm-events/) reads them from a linked program for one path,
+  - for each plain load of a fixed word, that the store that filled it is ordered before the store that shared the
+    table, and that the load comes after an acquire, or a load and a `dmb ish`, that read the latter. `fresh` in
+    M7-arm-ob then says that the load can't give an older word.
+- **What our compiler writes.** The generator that is proved is our compiler's own, but only down to its list of
+  instructions of the small machine. From there on the proofs are about the encoder in `over/`, which is
+  roscopeco's (22 files). Our compiler uses `assembler/` and `encode/`, which no proof here covers.
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
   no start routine, which `CanStart` asks for.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
@@ -112,4 +166,14 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
 - That other crates in `over/` pass `theorem`. `object`, `link`, `runtime`, the tables and the generator pass
   `contracts`, which checks their specifications and lemmas. Their code isn't proved here.
-- The optimizing generator, and macOS's files and calls.
+- **The runtime that Mac programs have today.** The runtime in these proofs is the original's, for Linux. Mac programs
+  ship with another one, `runtime/src/macos_arm64` and `runtime/darwin`. So today's macOS runtime doesn't use
+  `clear_locals`, whose stores are STLR here: it gives each thread fresh, zeroed pages. A macOS runtime made from the
+  original's routines would run it when a thread takes over an ended one's region. What STLR costs there isn't
+  measured yet.
+- **The file that macOS runs.** The linker's Mach-O writer (`link/src/macho`) has no contract, whatever size of page
+  a layout is proved for.
+- **Branches between our code and other code in a Mac executable.** The linker's limits on size count only our own
+  objects. The executable also has the runtime's C code and any native objects. The Mach-O linker checks how far
+  each branch to them, or across them, has to reach, but nothing is proved about that.
+- The optimizing generator, and macOS's calls.
