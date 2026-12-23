@@ -67,7 +67,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("an address that the store doesn't need", NEEDS, "× ((slot : ℕ) → slot ≤ store → (bytes : Bytes)", "× ((slot : ℕ) → slot ≤ suc store → (bytes : Bytes)", "acts_alike"),
     # The threads' turns.
     ("an LDAR may come before the STLR before it", GRAPH, "→ Before w r → Acquires r → Ob w r", "→ Before w r → Acquires r → Ob w w", "in_program_order"),
-    ("nothing passes an STLR", TURNS, "Acquires g x ⊎ (x < g.size × (g.kind x ≡ swap_store))\n      → Ob g x y", "Acquires g x ⊎ Releases g x\n      → Ob g x y", "nothing_passes"),
+    ("nothing passes an STLR", TURNS, "Acquires g x ⊎ (In x g.size × (g.kind x ≡ swap_store))\n      → Ob g x y", "Acquires g x ⊎ Releases g x\n      → Ob g x y", "nothing_passes"),
     # Threads that take turns.
     ("nothing orders what is before a failed compare-exchange, as without the barrier", WEAK,
      "→ single t k ≡ false → Writes t j\n        → weak.place t i < weak.place t j",
