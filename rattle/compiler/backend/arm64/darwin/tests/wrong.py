@@ -39,15 +39,15 @@ wrong = {
     "no room for libSystem": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 21", "asks_for_pages"),
     "one command too few": (W, "0, 2, 15, 776", "0, 2, 14, 776", "parses"),
     "a name one byte off": (W, "(1 + 512 * at) ∷", "(1 + 512 * (at + 1)) ∷", "finds_chain"),
-    "a pointer that skips one": (W, "2 ^ 63 + 2 ^ 52 + index", "2 ^ 63 + 2 ^ 53 + index", "finds_chain"),
+    "a pointer that skips one": (W, "2 ^ 63 + 2 ^ 52 + index", "2 ^ 63 + 2 ^ 53 + index", "one"),
     "a table that isn't read-only later": (W, " 0x10\n", " 0\n", "finds_segments"),
     "code that may be written": ("image/specs/Writing.antt specs/Writing.antt", "(plan.variables - plan.text) 5 0", "(plan.variables - plan.text) 7 0", "are_all_in_order"),
     "a stack size out of nowhere": ("specs/Writing.antt", "stack = 0;", "stack = 8;", "parses"),
-    "a body that starts at 0": (W, "HasAt file page body", "HasAt file 0 body", "file_byte"),
+    "a body that starts at 0": (W, "HasAt file page body", "HasAt file 0 body", "is_written"),
     "a pointer in the first page": (D, "let at = start + place_of it in", "let at = place_of it in", "unchanged"),
     "ones after the file's bytes": (D, "(file.byte (s.offset + index)) 0", "(file.byte (s.offset + index)) 1", "byte_of"),
-    "alignment past a page": (IM, "layout.sizes.align ≤ page", "layout.sizes.align ≤ page + page", "holds_body"),
-    "an entry point elsewhere": (IM, "plan.entry ≡ start\n", "plan.entry ≡ start + 4\n", "starts_at_start"),
+    "alignment past a page": (IM, "layout.sizes.align ≤ page", "layout.sizes.align ≤ 32768", "holds_body"),
+    "an entry point elsewhere": (IM, "plan.entry ≡ start\n", "plan.entry ≡ start_of sizes Text\n", "starts_at_start"),
     "start code that counts from a word too early": (LX, "0x100000B0", "0x10000090", "by_words"),  # inside `start_runs`
     "start code that stores the wrong register": (LX + " " + LT, "0xF8000211", "0xF8000210", "stores_start"),
     "start code with half the tables": (LX + " " + LT, "0xD2820011", "0xD2810011", "takes_size"),
@@ -82,7 +82,7 @@ wrong = {
     "the rights of another item": (LW, "may_set 1 room_item", "may_set 0 room_item", "is_whole_program"),
     "less room for the tables": (LW, "tables = space;", "tables = 4095;", "can_start"),
     "settings from another slot": (LW, "settings = definition_in it.code it.fits settings_slot;", "settings = definition_in it.code it.fits 262;", "can_start"),
-    "a name that isn't one": (LW, "95, 95, 101", "0, 95, 101", "is_linked"),
+    "a name that isn't one": (LW, "95, 95, 101", "0, 95, 101", "a_file"),
     "a slide of half a page": (LH, "a_process it 0 refl", "a_process it 8192 refl", "exists"),
     "room for Linux's smaller pages only": ("lemmas/Placing.antt", "footprint_in_pages 16384", "footprint_in_pages 4096", "sizes_there"),
     "a reference that doesn't reach": (LI, "(leb (2 ^ 27 - 2 ^ 16) (reach first.field)", "(leb (2 ^ 20 - 2 ^ 16) (reach first.field)", "they_reach"),
@@ -102,7 +102,7 @@ wrong = {
     # The program whose contract states its status.
     "a contract that says 54": (LH, "IsCorrect the_sum 0 (gives 55)", "IsCorrect the_sum 0 (gives 54)", "sum_is_correct"),
     "a process that ends with 56": (LH, "→ EndsWith SumCode.compiled 55", "→ EndsWith SumCode.compiled 56", "sum_ends_with_55"),
-    "a status after MIR's": (LH, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited (code % 55))))", "ends_with"),
+    "a status after MIR's": (LH, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited 56)))", "ends_with"),
     "a loop from 9": (LQ, "(constant (int u8) 10)", "(constant (int u8) 9)", "computes"),
     "a loop that is cut short": (LQ, "value 200 (main_call 0) []", "value 100 (main_call 0) []", "computes"),
     "a call of a function that isn't there": (LV, "has_callee = true", "has_callee = false", "is_of_the_sum"),
@@ -138,10 +138,22 @@ def source(file): return os.path.realpath(f"{crate}/../../macho/{file}") if file
 
 def place(file): return f"{proof.src}/{prove.B}macho/{file}" if file.startswith("image/") else f"{proof.src}/{prove.A}darwin/{file}"
 
+stale = False  # Whether the last change to the writer left its proof missing, or wrong.
+
+def restore():
+    for step in ("interface", "codegen-interface"):
+        proof.step("macho_image", step, [*proof.interfaces("macho_image"), proof.source("macho_image")], f"macho_image.{step}")
+    code, said = proof.contracts("macho_image")
+    if code: sys.exit("the writer's own proof is refused:\n" + said[:6000])
+
 def image(texts):
     """The writer's own proof, if a file of its crate is changed: all of it for its source, or else up to its lemmas."""
+    global stale
     of = [f for f in texts if f.startswith("image/")]
-    if not of: return 0, ""
+    if not of:
+        if stale: restore(); stale = False
+        return 0, ""
+    stale = True
     if any(f.endswith(".rt") for f in of):
         for step in ("interface", "codegen-interface"):
             code, said = proof.step("macho_image", step, [*proof.interfaces("macho_image"), proof.source("macho_image")], f"macho_image.{step}")
@@ -204,7 +216,6 @@ if not names or "alarms" in names:
     for name in alarms: print(f"{'silent' if name in found else 'ALARM'}: {name}")
     for name in rings: print(f"{'BROKEN' if name in found else 'rings'}: {name}")
     if not good: print(said[:6000]); bad += 1
-for step in ("interface", "codegen-interface"): proof.step("macho_image", step, [*proof.interfaces("macho_image"), proof.source("macho_image")], f"macho_image.{step}")
-proof.contracts("macho_image"); proof.contracts("arm64_darwin")  # The last of them left none, or wrong ones.
+restore(); proof.contracts("arm64_darwin")  # The last of them left none, or wrong ones.
 print(f"{'FAILED' if bad else 'passed'}: {bad} surprises")
 sys.exit(bad > 0)
