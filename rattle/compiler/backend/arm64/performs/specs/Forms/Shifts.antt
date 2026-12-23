@@ -3,14 +3,15 @@
 -- `SHL` and `SHR` of a register by a constant, on 64 and 32 bits.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
-from Rattle.arm64_performs.specs.Forms.Common use Origin, is_ours
+from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers, flip, is_ours
 from Rattle.arm64_performs.specs.Forms.Conditional use is_long
-from Rattle.arm64_performs.specs.Forms.Operations use zero_test
+from Rattle.arm64_performs.specs.Forms.Operations use at_width, zero_test
+from Rattle.assembler.specs.Encoding use three_registers
 from Rattle.machine.types use Size
 from Rattle.x64.types use Rm, ShiftOp
 from package.X86.State.Control use Flag
 from native.Bool use eqb
-from std.Bool use Bool, cond, not, ◌&&◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 
@@ -21,36 +22,67 @@ places wide = cond wide 64 32
 abbrev pub extract_word : (wide : Bool) → (d n m from : ℕ) → ℕ
 extract_word wide d n m from = cond wide 0x93C00000 0x13800000 + m * 2 ^ 16 + from * 2 ^ 10 + n * 2 ^ 5 + d
 
+-- Where a register's worth starts that has `count` zeros at its end.
+abbrev pub up_from : (wide : Bool) → (count : ℕ) → ℕ
+up_from wide count = places wide - count
+
+-- The register that reads as zero.
+abbrev pub zeros : ℕ
+zeros = 31
+
 -- With zero before or after the register.
 abbrev pub shift_word : (wide : Bool) → ShiftOp → (d count : ℕ) → Option ℕ
-shift_word wide ShiftOp.Shl d count = some (extract_word wide d d 31 (places wide - count))
-shift_word wide ShiftOp.Shr d count = some (extract_word wide d 31 d count)
+shift_word wide ShiftOp.Shl d count = some (extract_word wide d d 31 (up_from wide count))
+shift_word wide ShiftOp.Shr d count = some (extract_word wide d zeros d count)
 shift_word _ _ _ _ = none
 
-abbrev pub then_tested : (wide sets : Bool) → (d : ℕ) → Option ℕ → Option (List ℕ)
-then_tested _ _ _ none = none
-then_tested wide sets d (some word) = some (word ∷ cond sets [ zero_test wide d ] [])
+abbrev pub alone : Option ℕ → Option (List ℕ)
+alone none = none
+alone (some word) = some [ word ]
 
+-- ## With every flag
+
+-- `ADDS d, n, n` and `CFINV`.
+abbrev pub twice_words : (wide : Bool) → (d n : ℕ) → List ℕ
+twice_words wide d n = [ three_registers (at_width wide 0xAB000000) d n n, flip ]
+
+-- `RMIF X16, #from, #mask`: the flags of the mask are the lowest digits of X16 after a turn.
+abbrev pub digits_word : (from mask : ℕ) → ℕ
+digits_word from mask = 0xBA000600 + from * 2 ^ 15 + mask
+
+-- Where X16's highest digit is, with 32 bits.
+abbrev pub high_place : ℕ
+high_place = 31
+
+-- C is the lowest digit of X16, and V the highest. x86 has the opposite of C.
+abbrev pub ends_words : (wide : Bool) → List ℕ
+ends_words true = [ digits_word 63 3, flip ]
+ends_words false = [ digits_word high_place 1, digits_word 63 2, flip ]
+
+-- All places but the last.
+abbrev pub but_one : (count : ℕ) → ℕ
+but_one count = count - 1
+
+-- In two steps, so that what goes out last goes out alone. Up, the last step is a sum, which has the shift's flags.
+-- Down, X16 keeps what the last step starts from.
+abbrev pub loud_words : (wide : Bool) → ShiftOp → (d count : ℕ) → Option (List ℕ)
+loud_words wide ShiftOp.Shl d count = some (
+    cond (eqb count 1) (twice_words wide d d)
+      (extract_word wide 16 d 31 (up_from wide (but_one count)) ∷ twice_words wide d 16))
+loud_words wide ShiftOp.Shr d count = some (
+    extract_word wide 16 31 d (but_one count) ∷ extract_word wide d 31 16 1 ∷ zero_test wide d ∷ ends_words wide)
+loud_words _ _ _ _ = none
+
+-- By zero places x86 leaves the flags alone. No generator writes that, so it has no words.
 abbrev pub has_places : (wide : Bool) → (count : ℕ) → Bool
 has_places wide count = not (eqb (count % places wide) 0)
 
--- By zero places x86 leaves the flags alone. No generator writes that, so it has no words.
 abbrev pub shift_words : (sets : Bool) → ShiftOp → Size → Rm → (count : ℕ) → Option (List ℕ)
 shift_words sets op s (Rm.Reg d) count =
-    cond (is_ours d.n && has_places (is_long s) count)
-      (then_tested (is_long s) sets d.n (shift_word (is_long s) op d.n (count % places (is_long s))))
-      none
+    let wide = is_long s in
+    let by = count % places wide in
+    cond (is_ours d.n && has_places wide count) (cond sets (loud_words wide op d.n by) (alone (shift_word wide op d.n by))) none
 shift_words _ _ _ _ _ = none
 
--- CF is the last bit that moved out, which the words don't keep. By more than one place x86 leaves OF undefined, so no code
--- can count on it.
-abbrev pub shifts_set : (count : ℕ) → Flag → Origin
-shifts_set _ Flag.cf = Origin.lost
-shifts_set _ Flag.pf = Origin.lost
-shifts_set _ Flag.af = Origin.set
-shifts_set _ Flag.zf = Origin.set
-shifts_set _ Flag.sf = Origin.set
-shifts_set count Flag.of = cond (eqb count 1) Origin.lost Origin.set
-
-abbrev pub after_shift : (sets : Bool) → Size → (count : ℕ) → Flag → Origin
-after_shift sets s count f = cond sets (shifts_set (count % places (is_long s)) f) Origin.lost
+abbrev pub after_shift : (sets : Bool) → Flag → Origin
+after_shift sets f = cond sets (after_integers f) Origin.lost

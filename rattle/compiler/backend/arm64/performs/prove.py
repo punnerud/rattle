@@ -29,9 +29,9 @@ wide_x64_low {O}x86/low core wide_low wide_run x64 goal_lemmas std
 parts {B}x86/encode/parts core x64 machine x64_support goal_lemmas std_lemmas std
 x64_layout_theory {O}x86/theory/layout core ids wide_low wide_run cells_theory x64_asm wide_x64_low parts x64 machine x64_support x64_theory std
 assembler_theory {B}x86/assembler/theory core object assembler parts x64 machine x64_theory std
-arm64_performs {A}performs core goal_lemmas object assembler arm64_decoding arm64_theory x64 machine x64_theory std
-o3_bytes {O}emission/bytes core image_theory arm64_performs o3_interface wide_run x64_asm object assembler arm64_decoding arm64_theory x64 machine x64_theory std
-o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o3_interface o3_bytes ids wide_low wide_run x64_asm wide_x64_low x64_layout_theory object assembler assembler_theory arm64_decoding arm64_theory x64 machine x64_theory std
+arm64_performs {A}performs core goal_lemmas object assembler arm64_decoding arm64_processor arm64_theory x64 machine x64_theory std
+o3_bytes {O}emission/bytes core image_theory arm64_performs o3_interface wide_run x64_asm object assembler arm64_decoding arm64_processor arm64_theory x64 machine x64_theory std
+o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o3_interface o3_bytes ids wide_low wide_run x64_asm wide_x64_low x64_layout_theory object assembler assembler_theory arm64_decoding arm64_processor arm64_theory x64 machine x64_theory std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -58,6 +58,10 @@ PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
 STORED = A + "performs/specs/Forms/Stored.antt"
 SHIFTS = A + "performs/specs/Forms/Shifts.antt"
+VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
+KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kinds.rt"
+PRODUCTS, PRODUCT_CODE = A + "performs/specs/Forms/Products.antt", A + "performs/src/products.rt"
+DIVISION, DIVISION_CODE = A + "performs/specs/Forms/Division.antt", A + "performs/src/division.rt"
 CALLS = A + "performs/specs/Forms/Calls.antt"
 SYMBOLS, SYMBOL_CODE = A + "performs/specs/Symbols.antt", A + "performs/src/symbols.rt"
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
@@ -142,16 +146,45 @@ WRONG = [
     ("a constant goes in X16, and X17 is stored", STORED, "load_words_to 17 value", "load_words_to 16 value", "arm64_performs contracts"),
     ("a store of a 16-bit constant writes 32", STORED, "imm_log (Imm.I16 _) = 1", "imm_log (Imm.I16 _) = 2", "arm64_performs contracts"),
     ("the encoder stores zero from X17", A + "performs/src/stored.rt", "store(log, 31, place)", "store(log, 17, place)", "arm64_performs theorem"),
-    ("SHL takes the wrong end", SHIFTS, "d d 31 (places wide - count)", "d d 31 count", "arm64_performs contracts"),
-    ("SHR is a rotation", SHIFTS, "(extract_word wide d 31 d count)", "(extract_word wide d d d count)", "arm64_performs contracts"),
+    ("SHL takes the wrong end", SHIFTS, "= places wide - count", "= count", "arm64_performs contracts"),
+    ("SHR takes in digits of X30", SHIFTS, "zeros = 31", "zeros = 30", "arm64_performs contracts"),
     ("a count goes up to 64 on 32 bits", SHIFTS, "places wide = cond wide 64 32", "places wide = 64", "arm64_performs contracts"),
     ("a shift by zero places sets the flags", SHIFTS, "not (eqb (count % places wide) 0)", "not (eqb (count % places wide) 64)", "arm64_performs contracts"),
-    ("CF is right after a shift", SHIFTS, "shifts_set _ Flag.cf = Origin.lost", "shifts_set _ Flag.cf = Origin.set", "arm64_performs contracts"),
-    ("OF is right after a shift by one", SHIFTS, "cond (eqb count 1) Origin.lost Origin.set", "Origin.set", "arm64_performs contracts"),
-    ("the encoder's shift isn't tested", A + "performs/src/shifts.rt", "if sets { two(first, zero_test(wide, d)) } else { one(first) }", "one(first)", "arm64_performs theorem"),
+    ("CF after a shift is the digit beside the last one out", SHIFTS, "but_one count = count - 1", "but_one count = count", "arm64_performs contracts"),
+    ("OF after a shift down is the highest of 64 digits, also with 32", SHIFTS, "high_place = 31", "high_place = 63", "arm64_performs contracts"),
+    ("the encoder's shift isn't tested", A + "performs/src/shifts.rt", "if sets { loud(wide, op, d, by) } else { spell::alone(quiet(wide, op, d, by)) }", "spell::alone(quiet(wide, op, d, by))", "arm64_performs theorem"),
     ("a call returns to its last word", CALLS, "[ next_word 3, push_word", "[ next_word 2, push_word", "arm64_performs contracts"),
     ("a call jumps before it pushes", CALLS, "push_word, branch_to r.n ]", "branch_to r.n, push_word ]", "arm64_performs contracts"),
     ("a call takes its target from the moved stack pointer", CALLS, "is_ours r.n && not (eqb r.n 4)", "is_ours r.n && not (eqb r.n 5)", "arm64_performs contracts"),
+    ("128 bits move from the wrong register", VECTORS, "d.n n.n n.n ]) none\n\n-- `LDUR", "d.n n.n d.n ]) none\n\n-- `LDUR", "arm64_performs contracts"),
+    ("a load of 128 bits is a store", VECTORS, "load_quad = 0x3CC00000", "load_quad = 0x3C800000", "arm64_performs contracts"),
+    ("the exclusive or of two registers is zero", VECTORS, "= eqb first.n second.n", "= eqb second.n second.n", "arm64_performs contracts"),
+    ("zero comes from an OR", VECTORS, "0x6E201C00", "0x4EA01C00", "arm64_performs contracts"),
+    ("the encoder stores 128 bits of another register", VECTOR_CODE, "0x3C800000, 0, src.n", "0x3C800000, 0, 0", "arm64_performs theorem"),
+    ("the encoder clears a register without comparing", VECTOR_CODE, "first.n != xmm.n || ", "", "arm64_performs theorem"),
+    ("a table's offset loses its low half", A + "performs/specs/Forms/Memory.antt", "offset = by % 2 ^ 16;", "offset = 0;", "arm64_performs contracts"),
+    ("a table's offset has a low half without room", A + "performs/specs/Forms/Memory.antt", "ltb (by % 2 ^ 16) 256", "ltb (by % 2 ^ 16) 4096", "arm64_performs contracts"),
+    ("the encoder's table is somewhere else", A + "performs/src/memory.rt", "by as u64, 1)", "by as u64, 0)", "arm64_performs theorem"),
+    ("MOVD takes 64 bits", KINDS, "to_vector_opcode Size.S32 = 0x1E270000", "to_vector_opcode Size.S32 = 0x9E670000", "arm64_performs contracts"),
+    ("MOVD to a general register takes 64 bits", KINDS, "from_vector_opcode Size.S32 = 0x1E260000", "from_vector_opcode Size.S32 = 0x9E660000", "arm64_performs contracts"),
+    ("the encoder moves the wrong way", KIND_CODE, "Size::S64 => crossing(0x9E660000", "Size::S64 => crossing(0x9E670000", "arm64_performs theorem"),
+    ("a product has room when it has none", PRODUCTS, "room_word = 0xFA5F03E1", "room_word = 0xFA5F13E1", "arm64_performs contracts"),
+    ("the upper half has no sign", PRODUCTS, "0x9B407C00 d n m", "0x9BC07C00 d n m", "arm64_performs contracts"),
+    ("the lower half's sign isn't looked at", PRODUCTS, "0xEB80FC00 31 h d", "0xEB000000 31 h 31", "arm64_performs contracts"),
+    ("a product of 32 bits keeps 64", PRODUCTS, "three_registers 0xD3407C00 d h 0", "three_registers 0xAA0003E0 d 31 h", "arm64_performs contracts"),
+    ("MUL writes RDX before RAX is read", PRODUCTS, "other_factor = 0", "other_factor = 16", "arm64_performs contracts"),
+    ("a divisor of 32 bits keeps 64", DIVISION, "three_registers 0xD3407C00 17 m 0", "three_registers 0xAA000000 17 31 m", "arm64_performs contracts"),
+    ("the dividend's lower half is RDX", DIVISION, "0x93DF8010", "0x93DF8050", "arm64_performs contracts"),
+    ("a division has signs", DIVISION, "0x9AD10A00", "0x9AD10E00", "arm64_performs contracts"),
+    ("the product is added to what is left", DIVISION, "0x9B11C002", "0x9B114002", "arm64_performs contracts"),
+    ("a long division looks at RAX for a short way", DIVISION, "0xB50000A2", "0xB50000A0", "arm64_performs contracts"),
+    ("a long division takes 63 steps", DIVISION, "0xD2800810", "0xD28007F0", "arm64_performs contracts"),
+    ("a step takes the divisor where it doesn't fit", DIVISION, "0x54000043", "0x54000042", "arm64_performs contracts"),
+    ("the bit that came out is forgotten", DIVISION, "0xFA513042", "0xEB11005F", "arm64_performs contracts"),
+    ("the encoder's loop starts a word late", DIVISION_CODE, "0xB5FFFF50", "0xB5FFFF70", "arm64_performs theorem"),
+    ("the encoder divides by the dividend", DIVISION_CODE, "0x9AD10A00", "0x9AD00A20", "arm64_performs theorem"),
+    ("the operand and the constant share X16", PRODUCTS, "held_words Size.S64 d =\n    [ three_registers 0x9B007C00 d 17 16", "held_words Size.S64 d =\n    [ three_registers 0x9B007C00 d 16 16", "arm64_performs contracts"),
+    ("the encoder multiplies the wrong register", PRODUCT_CODE, "registers(0x9B007C00, d, n, m)", "registers(0x9B007C00, d, n, n)", "arm64_performs theorem"),
     ("the encoder writes JB for JAE", BRANCH_CODE, "Cond::Ae => 2,", "Cond::Ae => 3,", "arm64_performs theorem"),
     ("the encoder jumps a word too far", BRANCH_CODE, "(to + 0x10000000 - at) / 4", "(to + 0x10000004 - at) / 4", "arm64_performs theorem"),
     ("an address counts from the word after its line", SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6", "o3_bytes contracts"),

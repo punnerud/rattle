@@ -3,9 +3,9 @@
 //! Prints what the encoder writes: a case's name and registers, then its bytes.
 
 use arm64_performs::{try_branch, try_encode, try_jump};
-use machine::{Reg, Size, Width};
+use machine::{Reg, Size, Vreg, Width};
 use std::{print, println};
-use x64::{AluOp, Coding, Cond, Imm, Inst, Narrow, Op, Rm, ShiftOp, UnaryOp};
+use x64::{AluOp, Coding, Cond, Imm, Inst, Narrow, Op, Rm, ShiftOp, UnaryOp, WideOp};
 
 fn show(name: &str, d: u32, n: u32, sets: bool, op: Op) {
     encode(name, d, n, sets, &Inst::Op { coding: Coding::Plain, op });
@@ -84,6 +84,23 @@ fn both(d: u32, n: u32) {
     }
 }
 
+/// Products and quotients. No division by RDX has a result, since it is the dividend's upper half too. The constant's own number is the second factor's register, so `mulby` has it in the place of a constant.
+fn products(d: u32, n: u32) {
+    let (dst, src) = (Reg { n: d }, Rm::Reg { reg: Reg { n } });
+    for (bits, s) in [(64, Size::S64), (32, Size::S32)] {
+        integer("imul", "into", bits, d, n, 0, Op::Imul { s, dst, src });
+        for imm in [0, 1, -1, 3, 24, 0xFFFF, 0x10000, 0x7FFFFFFF, -65536, -65537, -2147483648] {
+            let value = if bits == 64 { imm as i64 as u64 } else { imm as u32 as u64 };
+            integer("imulby", "into", bits, d, n, value, Op::ImulImm { s, dst, src, imm });
+        }
+    }
+    if n != 2 {
+        integer("mul", "into", 64, 0, n, 0, Op::Wide { op: WideOp::Mul, s: Size::S64, src });
+        integer("div", "into", 64, 0, n, 0, Op::Wide { op: WideOp::Div, s: Size::S64, src });
+        integer("div", "into", 32, 0, n, 0, Op::Wide { op: WideOp::Div, s: Size::S32, src });
+    }
+}
+
 /// Extensions, and what a condition decides. The condition's number goes where a constant does.
 fn conditional(d: u32, n: u32) {
     let (dst, src) = (Reg { n: d }, Rm::Reg { reg: Reg { n } });
@@ -101,6 +118,31 @@ fn conditional(d: u32, n: u32) {
         integer("cmov", "into", 64, d, n, code, Op::Cmov { cond, s: Size::S64, dst, src });
         integer("cmov", "into", 32, d, n, code, Op::Cmov { cond, s: Size::S32, dst, src });
         integer("setcc", "into", 64, d, d, code, Op::Set { cond, dst: Rm::Reg { reg: dst } });
+    }
+}
+
+/// `movd` or `movq` to a vector register, on to another one, and back.
+fn through_vectors(d: u32, n: u32) {
+    let (a, b) = (Vreg { n: 1 }, Vreg { n: 6 });
+    for (bits, s) in [(64, Size::S64), (32, Size::S32)] {
+        let ops = [
+            Op::ToXmm { s, dst: a, src: Reg { n } },
+            Op::Movaps { dst: b, src: a },
+            Op::FromXmm { s, dst: Reg { n: d }, src: b },
+        ];
+        print!("int into {} 0 mov {} {} 0", bits, d, n);
+        for op in ops {
+            let mut out = [0xEEu8; 36];
+            match try_encode(false, &Inst::Op { coding: Coding::Plain, op }, &mut out, 0) {
+                Some(end) => {
+                    for i in 0..end {
+                        print!(" {}", out[i]);
+                    }
+                }
+                None => print!(" refused"),
+            }
+        }
+        println!("");
     }
 }
 
@@ -131,6 +173,10 @@ fn main() {
     for (d, n) in [(0, 7), (7, 0), (3, 3), (15, 12), (4, 1), (12, 4), (16, 0), (0, 16)] {
         both(d, n);
         conditional(d, n);
+        products(d, n);
+        if d < 16 && n < 16 {
+            through_vectors(d, n);
+        }
         show("mov", d, n, false, Op::Mov { s: Size::S64, dst: Reg { n: d }, src: Rm::Reg { reg: Reg { n } } });
         encode("push", d, d, false, &Inst::Push { src: Reg { n: d } });
         encode("pop", d, d, false, &Inst::Pop { dst: Reg { n: d } });
