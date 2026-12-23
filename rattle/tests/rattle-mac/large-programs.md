@@ -2,7 +2,8 @@
 
 macOS starts no program that takes 2 GiB or more of memory, so the link refuses one with its size and the limit.
 From 2.04 GB it warns, since starting then depends on where macOS happens to load the program.
-[large-memory.sh](large-memory.sh) tests both. Upstream's `config:large_code` (a 6 GB object) and
+[large-memory.sh](large-memory.sh) tests both. A Rattle program's memory includes its `--table-space`, which is 256 MiB
+unless it is set, so its statics have to stay below about 1.88 GB. Upstream's `config:large_code` (a 6 GB object) and
 `config:large_data` (over 8 GB of statics) are left out on macOS for this reason.
 
 ## What was measured
@@ -10,22 +11,22 @@ From 2.04 GB it warns, since starting then depends on where macOS happens to loa
 On an M3 Pro with macOS 26.7.2 and Apple's `ld` 27106.1, in December 2026. The programs are C, so none of this is
 specific to Rattle. [start.sh](large-programs/start.sh) and [link.sh](large-programs/link.sh) measure it again.
 
-A program with one array of zeros, at the usual load address:
+A program with one array of zeros, at the usual load address, started 40 times in each of two runs:
 
-| Bytes | Started |
-|---|---|
-| 1.95, 2.00 and 2.04 GB | 40 of 40 each |
-| 2.06 GB | 39 of 40 |
-| 2.08 GB | 21 of 40 |
-| 2.10 GB | 27 of 40 |
-| 2.13 GB | 6 of 40 |
-| 2.14 GB (10 MB below 2 GiB) and 2.2 GB | 0 of 3 each |
+| Bytes | First run | Second run |
+|---|---|---|
+| 1.95, 2.00 and 2.04 GB | 40 each | 40 each |
+| 2.06 GB | 39 | 40 |
+| 2.08 GB | 21 | 24 |
+| 2.10 GB | 27 | 25 |
+| 2.13 GB | 6 | 13 |
+| 2.2 GB | 0 of 3 | 0 |
 
 The program loads at 4 GiB plus a random distance of up to about 80 MB. The system's shared libraries are at 6 GiB in
 every process. A program that covers that place ends in `dyld` with "syscall to map cache into shared region failed".
 
-- **A higher load address helps.** With the segments moved to 16 GiB, programs of 3, 3.9 and 6 GiB started 3 of 3
-  times. At 64 GiB they were killed. Apple's `ld` ignores `-image_base` for such a program and caps `-pagezero_size` at
+- **A higher load address helps.** With the segments moved to 16 GiB, programs of 3, 3.9 and 6 GiB started 40 of
+  40 times. At 64 GiB none started, not even a small one. Apple's `ld` ignores `-image_base` for such a program and caps `-pagezero_size` at
   4 GiB, so only our own linker could do it.
 - **Splitting the output into smaller objects isn't enough,** since the program's total is what counts.
 - A dylib with 3 GiB of zeros loads, and `calloc` of 8 GiB works.
@@ -34,9 +35,13 @@ Apple's `ld` with objects of data that is in the file:
 
 | Input | Result |
 |---|---|
-| Objects below 2 GiB, 3 or 3.9 GiB together | `ld` crashes (a trap) |
-| Objects below 2 GiB, 4.5 GiB together | refused: a section's file end goes past its segment's |
+| 1,073,000,000 bytes of data in one object, or 1,071,000,000 in three | links and runs |
+| 1,074,000,000 bytes in one or in three, and up to 3.9 GiB in three | `ld` crashes (a trap) |
+| 4.5 GiB in three | refused: a section's file end goes past its segment's |
 | One object with a relocation above 2 GiB | refused: it reads `r_address`, 32 bits with a sign, as another kind |
+
+So this `ld` stops at about 1 GiB of data in the file, and nothing checks for that yet: `rattle link` writes the object,
+and `cc` then fails. Whether `--self-link` takes more hasn't been tried.
 
 The format has limits of its own. A relocation's place in its section has to be below 2 GiB, and the offsets of
 sections, symbols and the signature in the file have to be below 4 GiB. An `adrp` reaches 4 GiB each way.

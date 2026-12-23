@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# link.sh WORK: what Apple's `ld` does with objects of data that take over 2 GiB together, or alone. It prints what
+# link.sh WORK: what Apple's `ld` does with large objects of data, together or alone. It prints what
 # happens and has no pass or fail. It needs about 10 GB of disk. See ../large-programs.md.
 set -euo pipefail
 [ $# = 1 ] || { echo "usage: $0 WORK" >&2; exit 2; }
@@ -38,7 +38,10 @@ try() { # NAME BYTES BYTES BYTES
   if [ "$status" = 0 ]; then ./linked 2>&1 | head -1 || true; fi
   rm -f linked p?.o
 }
-try 'three objects, 1.5 GiB' 536870912 536870912 536870912
+try 'one object, just below 1 GiB' 1073000000 1000 1000
+try 'one object, just above 1 GiB' 1074000000 1000 1000
+try 'three objects, just below 1 GiB' 357000000 357000000 357000000
+try 'three objects, just above 1 GiB' 358000000 358000000 358000000
 try 'three objects, 3 GiB' 1073741824 1073741824 1073741824
 try 'three objects, 3.9 GiB' 1610612736 1610612736 966367641
 try 'three objects, 4.5 GiB' 1610612736 1610612736 1610612736
