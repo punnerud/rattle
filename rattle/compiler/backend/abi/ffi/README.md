@@ -153,7 +153,7 @@ A compiler built with `--proved-baseline` for Apple's ARM64 has a stack for Ratt
 
 - Each call from C gets a new Rattle stack, even one that C makes while Rattle calls it. C goes on where it is, unless its stack is under 512 KiB or foreign.c doesn't know it, as on a coroutine. Then it gets 8 MiB.
 - A thread that Rattle starts has as much room for C as it asked for, besides its own.
-- A C function's pointer is the address of a jump to it, so it isn't equal to the pointer that C has.
+- An import's pointer is the one that C has, as with the other compiler for arm64 macOS.
 
 ## Rattle
 
