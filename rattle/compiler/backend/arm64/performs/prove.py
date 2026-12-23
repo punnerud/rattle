@@ -37,6 +37,7 @@ o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission")
 OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
+CONDITIONAL = A + "performs/specs/Forms/Conditional.antt"
 NARROW = A + "performs/specs/Forms/Narrow.antt"
 OPERANDS = A + "performs/specs/Forms/Operands.antt"
 UNARY = A + "performs/specs/Forms/Unary.antt"
@@ -78,6 +79,11 @@ WRONG = [
     ("the operand is loaded without its address", OPERANDS, "some (way.before ++ access_word", "some (access_word", "arm64_performs contracts"),
     ("an addition to memory has the words of a comparison", OPERANDS, "[ AluOp.Cmp ↦ own | _ ↦ none ]", "[ _ ↦ own ]", "arm64_performs contracts"),
     ("the encoder loads 64 bits for 32", A + "performs/src/operands.rt", "if wide { 3 } else { 2 }", "if wide { 3 } else { 3 }", "arm64_performs theorem"),
+    ("CMOV takes the other register", CONDITIONAL, "0x1A800000) d n d", "0x1A800000) d d n", "arm64_performs contracts"),
+    ("CMOV on 32 bits has the word for 64", CONDITIONAL, "0x9A800000 0x1A800000", "0x9A800000 0x9A800000", "arm64_performs contracts"),
+    ("SET answers the opposite", CONDITIONAL, "answer_word (opposite_code c)", "answer_word (code_of c)", "arm64_performs contracts"),
+    ("SET clears what is above the byte", CONDITIONAL, "0xB3401E20 + d", "0xD3401E20 + d", "arm64_performs contracts"),
+    ("the encoder's SET answers the opposite", A + "performs/src/conditional.rt", "opposite(cond) * 0x1000", "code_of(cond) * 0x1000", "arm64_performs theorem"),
     ("8 bits move up as far as 16", NARROW, "above byte = cond byte 24 16", "above byte = cond byte 16 16", "arm64_performs contracts"),
     ("the right side doesn't move up", NARROW, "0x6B000000 31 n m + above byte * 2 ^ 10", "0x6B000000 31 n m", "arm64_performs contracts"),
     ("the left side goes over the right", NARROW, "(narrow_compare byte 16 d.n 17)", "(narrow_compare byte 17 d.n 17)", "arm64_performs contracts"),
@@ -91,8 +97,8 @@ WRONG = [
     ("RET takes no account of the flags", STEPPING, "LeavesFlags host Inst.Ret here = LeavesAll host here", "LeavesFlags host Inst.Ret here = Unit", "arm64_performs contracts"),
     ("a sum's parity is read later", WITNESS, "flags at Flag.cf = leb 8 at", "flags at Flag.pf = leb 8 at", "o3_bytes contracts"),
     ("a line reads on a flag that it wasn't given", WITNESS, "flags at Flag.cf = leb 8 at", "flags at Flag.cf = leb 9 at", "o3_bytes contracts"),
-    ("JA goes where JBE does", BRANCHES, "code_of Cond.A = 8", "code_of Cond.A = 9", "arm64_performs contracts"),
-    ("JP tests the sign", BRANCHES, "code_of Cond.P = 6", "code_of Cond.P = 4", "arm64_performs contracts"),
+    ("JA goes where JBE does", COMMON, "code_of Cond.A = 8", "code_of Cond.A = 9", "arm64_performs contracts"),
+    ("JP tests the sign", COMMON, "code_of Cond.P = 6", "code_of Cond.P = 4", "arm64_performs contracts"),
     ("a long branch skips no jump", BRANCHES, "(opposite_code c) at (at + 8)", "(opposite_code c) at (at + 4)", "arm64_performs contracts"),
     ("a branch reaches twice as far", BRANCHES, "short_reach = 2 ^ 20", "short_reach = 2 ^ 21", "arm64_performs contracts"),
     ("a jump may go to half a word", BRANCHES, "pub is_aligned : to % 4 ≡ 0", "pub is_aligned : to % 2 ≡ 0", "arm64_performs contracts"),

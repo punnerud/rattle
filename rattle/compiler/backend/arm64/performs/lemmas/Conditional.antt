@@ -1,0 +1,328 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `CMOV` between registers and `SET` of a register.
+
+from Arm64.Decode use Instr, bfm, csel, csinc, decode, decode_more, richer
+from Arm64.Execute use access_of, differ, execute, holds as chip_holds, is_predictable, test as chip_test, wrap
+use Arm64.Richer as Richer
+from Arm64.RicherRuns use holds as rich_holds, test as rich_test
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Common use code_of, is_ours, opposite_code
+from Rattle.arm64_performs.specs.Forms.Conditional use
+    answer_word, byte_word, cmov_words, is_long, select_word, set_words
+from Rattle.arm64_performs.specs.Lemmas.Branches use AreAlike, code-lt, is_opposite, opposite-lt, tests_alike
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Sites use Site, Sound, Does, are_ours, goes, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, Stands, aside, put, reads, sets as sets_register, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows
+from Rattle.arm64_theory.specs.Chip use cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words, on, then
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.machine.types use Reg, Size
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Flags use Flags, holds, tested
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Cond, Inst, Op-Type as Op, Rm
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Processor use at, set_gpr
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Widths use of_bool, w8
+from RattleLemmas.Words use replace_low
+from RattleLists.Cases use guarded, same_some
+from native.Bool use eqb
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Decoding
+
+abbrev selects : (wide : Bool) (code d n : ℕ) → Instr
+selects wide code d n = cond wide (csel d n d code) (richer (Richer.select false false false code d n d))
+
+mod _ where
+  unfolding decode
+
+  is_wide_select : (code d n : ℕ) → (code < 16) × (d < 32) × (n < 32)
+      → decode (select_word true code d n) ≡ some (csel d n d code)
+  is_wide_select code d n small = grind_qf only small
+
+  select_passes : (code d n : ℕ) → (code < 16) × (d < 32) × (n < 32)
+      → decode (select_word false code d n) ≡ decode_more (select_word false code d n)
+  select_passes code d n small = grind_qf only small
+
+  answer_passes : (code : ℕ) → code < 16 → decode (answer_word code) ≡ decode_more (answer_word code)
+  answer_passes code small = grind_qf only small
+
+  byte_passes : (d : ℕ) → d < 32 → decode (byte_word d) ≡ decode_more (byte_word d)
+  byte_passes d small = grind_qf only small
+
+mod _ where
+  unfolding Richer.decode_richer
+
+  select_fields : (w code d n m : ℕ)
+      → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b11010) × (w / 2 ^ 21 % 2 ^ 8 ≡ 0b11010100) × (w / 2 ^ 23 % 2 ^ 6 ≡ 0b110101)
+      → (w / 2 ^ 23 % 2 ^ 8 ≡ 0b00110101) × (w / 2 ^ 21 % 2 ^ 10 ≡ 0b0011010100) × (w / 2 ^ 21 % 2 ^ 11 ≡ 0b00011010100)
+      → (eqb (w / 2 ^ 12 % 2 ^ 19) 0b1011010110000000000 ≡ false)
+          × (eqb (w / 2 ^ 10 % 2 ^ 21) 0b101101011000000000010 ≡ false)
+          × (eqb (w / 2 ^ 10 % 2 ^ 21) 0b101101011000000000100 ≡ false)
+      → (w / 2 ^ 31 % 2 ^ 1 ≡ 0) × (w / 2 ^ 30 % 2 ^ 1 ≡ 0) × (w / 2 ^ 29 % 2 ^ 1 ≡ 0) × (w / 2 ^ 11 % 2 ^ 1 ≡ 0)
+          × (w / 2 ^ 10 % 2 ^ 1 ≡ 0)
+      → (w / 2 ^ 12 % 2 ^ 4 ≡ code) × (w / 2 ^ 0 % 2 ^ 5 ≡ d) × (w / 2 ^ 5 % 2 ^ 5 ≡ n) × (w / 2 ^ 16 % 2 ^ 5 ≡ m)
+      → Richer.decode_richer w ≡ some (Richer.select false false false code d n m)
+  select_fields w code d n m a b c e f =
+      rw (e.0, e.1, e.2, e.3, e.4, a.0, a.1, a.2, b.0, b.1, b.2, c.0, c.1, c.2, f.0, f.1, f.2, f.3) refl
+
+is_rich_select : (code d n : ℕ) → (code < 16) × (d < 32) × (n < 32)
+    → Richer.decode_richer (select_word false code d n) ≡ some (Richer.select false false false code d n d)
+is_rich_select code d n small =
+    select_fields (select_word false code d n) code d n d
+      (omega only small, omega only small, omega only small) (omega only small, omega only small, omega only small)
+      (grind_qf only small, grind_qf only small, grind_qf only small)
+      (omega only small, omega only small, omega only small, omega only small, omega only small)
+      (omega only small, omega only small, omega only small, omega only small)
+
+mod _ where
+  unfolding decode_more
+
+  select_follows : (code d n : ℕ) → (code < 16) × (d < 32) × (n < 32)
+      → decode_more (select_word false code d n) ≡ some (selects false code d n)
+  select_follows code d n small = grind_qf only (small, is_rich_select code d n small)
+
+  answer_follows : (code : ℕ) → code < 16 → decode_more (answer_word code) ≡ some (csinc 17 31 31 code)
+  answer_follows code small = grind_qf only small
+
+  byte_follows : (d : ℕ) → d < 32 → decode_more (byte_word d) ≡ some (bfm d 17 7)
+  byte_follows d small = grind_qf only small
+
+is_select : (wide : Bool) (code d n : ℕ) → (code < 16) × (d < 32) × (n < 32)
+    → decode (select_word wide code d n) ≡ some (selects wide code d n)
+is_select true code d n small = is_wide_select code d n small
+is_select false code d n small = select_passes code d n small ∙ select_follows code d n small
+
+-- ## What the words do
+
+-- 32 bits clear what is above.
+abbrev pub cut : (wide : Bool) → ℕ → ℕ
+cut wide a = cond wide a (a % 2 ^ 32)
+
+abbrev chosen : (wide taken : Bool) (a b : ℕ) → ℕ
+chosen true taken a b = cond taken a b
+chosen false taken a b = cond taken (a % 2 ^ 32) ((b % 2 ^ 32 + 0) % 2 ^ 32)
+
+same_tests : (kind : ℕ) (s : Registers) → rich_test kind s ≡ chip_test kind s
+same_tests kind s = grind_qf only []
+
+tests_agree : (code : ℕ) (s : Registers) → rich_holds code s ≡ chip_holds code s
+tests_agree code s = ap (differ (eqb (code % 2) 1 && not (eqb code 15))) (same_tests (code / 2) s)
+
+select_runs : (wide : Bool) (code d n : ℕ) (cpu : Cpu Registers) (taken : Bool)
+    → chip_holds code cpu.registers ≡ taken
+    → cpu_of (execute (selects wide code d n) (machine_of cpu)) ≡ record {
+      registers = record cpu.registers {
+        x = put d (chosen wide taken (reg cpu.registers n) (reg cpu.registers d)) cpu.registers.x;
+        pc = wrap (cpu.registers.pc + 4);
+      };
+      bytes = cpu.bytes;
+    }
+select_runs true code d n cpu taken test = rw test refl
+select_runs false code d n cpu taken test = rw (tests_agree code cpu.registers ∙ test) refl
+
+is_chosen : (wide taken : Bool) (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → chosen wide taken a b % 2 ^ 64 ≡ cut wide (cond taken a b)
+is_chosen true true a b a_fits b_fits = omega only a_fits
+is_chosen true false a b a_fits b_fits = omega only b_fits
+is_chosen false true a b a_fits b_fits = omega
+is_chosen false false a b a_fits b_fits = omega
+
+answer_runs : (code : ℕ) (cpu : Cpu Registers) (taken : Bool)
+    → chip_holds code cpu.registers ≡ not taken
+    → cpu_of (execute (csinc 17 31 31 code) (machine_of cpu)) ≡ record {
+      registers = record cpu.registers { x = put 17 (of_bool taken) cpu.registers.x; pc = wrap (cpu.registers.pc + 4) };
+      bytes = cpu.bytes;
+    }
+answer_runs code cpu true test = rw test refl
+answer_runs code cpu false test = rw test refl
+
+is_replaced : (taken : Bool) (a : ℕ) → a < 2 ^ 64
+    → (a / 2 ^ 8 * 2 ^ 8 + of_bool taken % 2 ^ 64 % 2 ^ 8) % 2 ^ 64 ≡ replace_low w8 a (of_bool taken)
+is_replaced true a fits = omega only fits
+is_replaced false a fits = omega only fits
+
+-- ## What x86's do
+
+abbrev size_of : (wide : Bool) → Size
+size_of wide = cond wide Size.S64 Size.S32
+
+mod _ (c : Cond) (d : Reg) (next : ℕ) (core : Core) where
+  unfolding exec perform meaning
+
+  moves : (wide : Bool) (n : Reg) (taken : Bool) → holds c core.flags ≡ some taken
+      → exec (plain_op (Op.Cmov c (size_of wide) d (Rm.Reg n))) next core
+        ≡ some (at next (set_gpr core d.n (cut wide (cond taken (core.gpr n.n) (core.gpr d.n)))))
+  moves true n taken is = rw is refl
+  moves false n taken is = rw is refl
+
+  moves_none : (wide : Bool) (n : Reg) → holds c core.flags ≡ none
+      → exec (plain_op (Op.Cmov c (size_of wide) d (Rm.Reg n))) next core ≡ none
+  moves_none true n is = rw is refl
+  moves_none false n is = rw is refl
+
+  answers : (taken : Bool) → holds c core.flags ≡ some taken
+      → exec (plain_op (Op.Set c (Rm.Reg d))) next core
+        ≡ some (at next (set_gpr core d.n (replace_low w8 (core.gpr d.n) (of_bool taken))))
+  answers taken is = rw is refl
+
+  answers_none : holds c core.flags ≡ none → exec (plain_op (Op.Set c (Rm.Reg d))) next core ≡ none
+  answers_none is = rw is refl
+
+-- ## The families
+
+are_alike : {host : Host} {core : Core} {here : ℕ} {cpu : Cpu Registers} → Shows host core here cpu
+    → (list : List Flag) → AreRead host here list → AreAlike cpu.registers core.flags list
+are_alike shown [] _ = tt
+are_alike shown (f ∷ rest) (is_read, others) = (shown.flags f is_read, are_alike shown rest others)
+
+select_fits : (wide : Bool) (code d n : ℕ) → (code < 16) × (d < 32) × (n < 32) → select_word wide code d n < 2 ^ 32
+select_fits true code d n small = omega only small
+select_fits false code d n small = omega only small
+
+mod _ (sets wide : Bool) (c : Cond) (d n : Reg) where
+  abbrev moving : Inst
+  moving = plain_op (Op.Cmov c (size_of wide) d (Rm.Reg n))
+
+  select_does : (d.n < 16) × (n.n < 16) → (host : Host) (image : Image) (here next : ℕ)
+      → Site host image here next sets moving [ select_word wide (code_of c) d.n n.n ]
+      → Does host image here next moving
+  select_does small host image here next site readable writable low core cpu after well shown ran =
+      by_flags (holds c core.flags) refl
+    where
+      by_flags : (known : Option Bool) → holds c core.flags ≡ known
+          → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+      by_flags none is = absurd (none-ne-some after (sym (moves_none c d next _ wide n is) ∙ ran))
+      by_flags (some taken) is =
+          elim site.has_words [
+            | then word _ ↦
+              goes (selects wide (code_of c) d.n n.n) word (is_select wide (code_of c) d.n n.n numbers) (is_plain wide).0
+                (is_plain wide).1 shown.rip site.is_aligned
+                (rw (select_runs wide (code_of c) d.n n.n cpu taken test) (arrives (
+                  subst (λ (last : State). Shows host last.core last.pc _) (same_some (sym (moves c d next _ wide n taken is) ∙ ran))
+                    (shows (omega only (shown.rip, site.ends_at, site.is_low))
+                      (λ f is_read. shown.flags f (site.flags.passes f is_read))
+                      (record { gpr = register.gpr; vec = register.vec; same_bytes = register.same_bytes })))))
+          ]
+        where
+          numbers : (code_of c < 16) × (d.n < 32) × (n.n < 32)
+          numbers = (omega only (code-lt c), omega only small, omega only small)
+
+          test : chip_holds (code_of c) cpu.registers ≡ taken
+          test = tests_alike c cpu.registers core.flags taken (are_alike shown (tested c) site.flags.reads) is
+
+          is_plain : (wide : Bool)
+              → (is_predictable (selects wide (code_of c) d.n n.n) ≡ true)
+                × (access_of (selects wide (code_of c) d.n n.n) cpu.registers ≡ none)
+          is_plain true = (refl, refl)
+          is_plain false = (refl, refl)
+
+          register : Stands (set_gpr core d.n (cut wide (cond taken (core.gpr n.n) (core.gpr d.n))))
+              (put d.n (chosen wide taken (reg cpu.registers n.n) (reg cpu.registers d.n)) cpu.registers.x)
+              cpu.registers.q cpu.bytes
+          register =
+              sets_register d.n _ _
+                (rw (reads {s = cpu.registers} d.n small.0 (stands shown), reads {s = cpu.registers} n.n small.1 (stands shown))
+                  (is_chosen wide taken (core.gpr n.n) (core.gpr d.n) (well.0 n.n) (well.0 d.n)))
+                (stands shown)
+
+  select_is_sound :
+      Sound sets moving (cond (is_ours d.n && is_ours n.n) (some [ select_word wide (code_of c) d.n n.n ]) none)
+  select_is_sound = record {
+    does = λ host image here next code same.
+        let (ours, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+        subst (λ code. Site host image here next sets moving code → Does host image here next moving) (same_some is)
+          (select_does (are_ours d.n n.n ours) host image here next);
+    fits = λ code same.
+        let (ours, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+        let small = are_ours d.n n.n ours in
+        subst AreWords (same_some is)
+          (and_word (select_fits wide (code_of c) d.n n.n (omega only (code-lt c), omega only small, omega only small)) no_words);
+  }
+
+mod _ (sets : Bool) (c : Cond) (d : Reg) where
+  abbrev answering : Inst
+  answering = plain_op (Op.Set c (Rm.Reg d))
+
+  answer_does : d.n < 16 → (host : Host) (image : Image) (here next : ℕ)
+      → Site host image here next sets answering [ answer_word (opposite_code c), byte_word d.n ]
+      → Does host image here next answering
+  answer_does small host image here next site readable writable low core cpu after well shown ran =
+      by_flags (holds c core.flags) refl
+    where
+      by_flags : (known : Option Bool) → holds c core.flags ≡ known
+          → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+      by_flags none is = absurd (none-ne-some after (sym (answers_none c d next _ is) ∙ ran))
+      by_flags (some taken) is =
+          elim site.has_words [
+            | then first (then second _) ↦
+              goes (csinc 17 31 31 (opposite_code c)) first
+                (answer_passes (opposite_code c) code_fits ∙ answer_follows (opposite_code c) code_fits) refl refl shown.rip
+                site.is_aligned
+                (rw (answer_runs (opposite_code c) cpu taken test) (on (
+                  goes {now = middle} (bfm d.n 17 7) second
+                    (byte_passes d.n (omega only small) ∙ byte_follows d.n (omega only small)) refl refl
+                    (omega only (shown.rip, site.ends_at, site.is_low)) (omega only site.is_aligned)
+                    (arrives (
+                      subst (λ (last : State). Shows host last.core last.pc _) (same_some (sym (answers c d next _ taken is) ∙ ran))
+                        (shows (omega only (shown.rip, site.ends_at, site.is_low))
+                          (λ f is_read. shown.flags f (site.flags.passes f is_read))
+                          (record { gpr = register.gpr; vec = register.vec; same_bytes = register.same_bytes })))))))
+          ]
+        where
+          code_fits : opposite_code c < 16
+          code_fits = omega only (opposite-lt c)
+
+          test : chip_holds (opposite_code c) cpu.registers ≡ not taken
+          test =
+              is_opposite c cpu.registers
+              ∙ ap not (tests_alike c cpu.registers core.flags taken (are_alike shown (tested c) site.flags.reads) is)
+
+          middle : Cpu Registers
+          middle = record {
+            registers = record cpu.registers { x = put 17 (of_bool taken) cpu.registers.x; pc = wrap (cpu.registers.pc + 4) };
+            bytes = cpu.bytes;
+          }
+
+          answered : Stands core middle.registers.x cpu.registers.q cpu.bytes
+          answered = aside 17 (of_bool taken) omega (stands shown)
+
+          register : Stands (set_gpr core d.n (replace_low w8 (core.gpr d.n) (of_bool taken)))
+              (put d.n (reg middle.registers d.n / 2 ^ 8 * 2 ^ 8 + of_bool taken % 2 ^ 64 % 2 ^ 8) middle.registers.x)
+              cpu.registers.q cpu.bytes
+          register =
+              sets_register d.n _ _
+                (rw (reads {s = middle.registers} d.n small answered) (is_replaced taken (core.gpr d.n) (well.0 d.n)))
+                answered
+
+  answer_is_sound : Sound sets answering (set_words c (Rm.Reg d))
+  answer_is_sound = record {
+    does = λ host image here next code same.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        subst (λ code. Site host image here next sets answering code → Does host image here next answering) (same_some is)
+          (answer_does (lt_of_ltb d.n 16 ours) host image here next);
+    fits = λ code same.
+        let (ours, is) = guarded (is_ours d.n) _ code same in
+        subst AreWords (same_some is)
+          (and_word (omega only (opposite-lt c)) (and_word (omega only (lt_of_ltb d.n 16 ours)) no_words));
+  }
+
+pub cmov_is_sound : (sets : Bool) (c : Cond) (s : Size) (d : Reg) (src : Rm)
+    → Sound sets (plain_op (Op.Cmov c s d src)) (cmov_words c s d src)
+cmov_is_sound sets c Size.S64 d (Rm.Reg n) = select_is_sound sets true c d n
+cmov_is_sound sets c Size.S32 d (Rm.Reg n) = select_is_sound sets false c d n
+cmov_is_sound _ _ _ _ (Rm.Mem _) = refused
+
+pub set_is_sound : (sets : Bool) (c : Cond) (dst : Rm) → Sound sets (plain_op (Op.Set c dst)) (set_words c dst)
+set_is_sound sets c (Rm.Reg d) = answer_is_sound sets c d
+set_is_sound _ _ (Rm.Mem _) = refused
