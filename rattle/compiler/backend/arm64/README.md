@@ -74,7 +74,7 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
-- the model agrees with this Mac on 12,000 random instructions, 7,500 of them for the optimizer's code,
+- the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
 - this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
 
 With `--slow` it also puts the other six errors in the model at once, and sees the proofs refuse each.

@@ -41,7 +41,14 @@ def cases(value, usable, float_bits, only=None):
             if load and t2 == t: t2 = 0 if t else 1
             if not simd and t2 == n: t2 = next(r for r in range(8) if r not in (n, t))
             w = (0xAC000000 if simd else 0xA8000000) | mode << 23 | load << 22 | (random.randrange(-4, 4) % 128) << 15 | t2 << 10 | n << 5 | t
-        elif k == "few": w = pick([0xD5033BBF, 0xD5033FDF, 0xD500405F, 0xD500405F, 0x6F00E400 | V(), 0x6F000400 | f(3) << 16 | f(5) << 5 | V()])
+        elif k == "few": w = pick([0xD5033BBF, 0xD50339BF, 0xD5033FDF, 0xD500405F, 0xD500405F, 0x6F00E400 | V(), 0x6F000400 | f(3) << 16 | f(5) << 5 | V()])
+        elif k == "rare":  # what generators write, but the kinds above seldom draw
+            if f(2) == 0: w = R(0x8B20E000 | f(1) << 30 | f(1) << 29, d, u(), m)
+            elif f(1): w = R(0x1B007C00 | S, d, n, m)
+            else:
+                n, sp, log = 31, tilted("D+96"), random.randrange(4)
+                if f(1): i = u(); x[i] = f"{random.randrange(0, 40) >> log << log:x}"; w = 0x38206800 | log << 30 | f(1) << 22 | i << 16 | 31 << 5 | g()
+                else: w = 0x38000000 | log << 30 | f(1) << 22 | random.randrange(-60, 60) % 512 << 12 | 31 << 5 | g()
         elif k == "copy": w = 0x2A0003E0 | S | m << 16 | d
         elif k == "tbz":
             if n < 30 and f(1): x[n] = f"{f(64) & f(64) & f(64):x}"
@@ -128,6 +135,6 @@ def cases(value, usable, float_bits, only=None):
         return f"{w:x} {f(4):x} " + " ".join(x + v + [sp])
     return case
 seen = {}
-KINDS = """copy tbz at at extended extended extended pair pair pair few same same bitwise bitwise constant constant sum sum half sumi sumi carry movw field field field extract shift div madd long high turn turn
+KINDS = """rare copy tbz at at extended extended extended pair pair pair few same same bitwise bitwise constant constant sum sum half sumi sumi carry movw field field field extract shift div madd long high turn turn
     select ccmpi rmif adrp call jump cbz move move move move move order prfm fccmp i2f f2i fmovw lanes lanes lanes lanes lanes shl shl mix mix
     addp tbl ext whole whole alone alone pairs cut cut longs grow shifti shifti dup ins movi flanes flanes fmla flane1 f2ilane i2flane fcvtl fcvtn""".split()
