@@ -488,7 +488,10 @@ impl Build {
         // 4. The runtime's C half, and the archive.
         let darwin = self.tree.join("compiler/backend/runtime/darwin");
         let mut members = vec![rattle_o];
-        for part in ["shim", "threads"] {
+        // Code of the proved encoder has a stack beside C's, and its calls from C need foreign.c.
+        let beside: &[u8] = b"_rattle_foreign_borrow\0";
+        let parts = if object.windows(beside.len()).any(|at| at == beside) { &["shim", "threads", "foreign"][..] } else { &["shim", "threads"][..] };
+        for part in parts {
             let o = self.work.join(format!("{part}.o"));
             self.run(
                 &format!("clang-{part}"),

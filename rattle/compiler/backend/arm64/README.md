@@ -1,7 +1,14 @@
 # A proved ARM64 baseline
 
-`assembler/` and `encode/` are what the compiler uses. **Everything else here is an experiment beside
-it: no build reads it, and the compiler's output doesn't depend on it.**
+`assembler/` and `encode/` are what the compiler uses. **No released compiler uses anything else here.** A build of the
+compiler with `--proved-baseline` ([build-native.sh](../../../tools/release/build-native.sh)) takes the encoder in `over/` instead,
+so its programs have the proved generator and encoder. What nothing here covers in such a program:
+
+- what its start code and the runtime's other routines do. That their words are the intended instructions is proved
+  ([`runtime_words/`](runtime_words)),
+- the adapters for calls to and from C, and the runtime's C code: `shim.c`, `threads.c` and `foreign.c`,
+- Apple's linker and the stubs that it adds,
+- that `codegen` puts the program together rightly.
 
 The original proves its baseline generator over a [small machine](../x86/assembler/specs/Machine.antt), for any
 processor that [follows](../x86/assembler/specs/Follows.antt) it. Here each instruction of that machine is a few
@@ -11,7 +18,7 @@ words of A64, and AnTT checks that an ARM64 processor follows them.
 the code that its specification asks for, and such code does on ARM64 what its MIR says. The
 functions of `runtime` and of the tables also write what their specifications ask for.
 
-**This doesn't cover what the compiler writes yet**, for two reasons:
+**This doesn't cover what the released compiler writes**, for two reasons:
 
 - The last step, to ARM64 words, is roscopeco's encoder and not the one that the compiler uses. With its own encoder,
   the compiler's generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those.

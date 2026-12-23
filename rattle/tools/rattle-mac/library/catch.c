@@ -30,6 +30,9 @@
 
 #include "library.h"
 #include "threads.h"
+#ifdef RATTLE_BESIDE_C
+#include "foreign.h"
+#endif
 
 enum { NOTHING, PANICKED, REFUSED, GAVE_UP };
 enum { MESSAGE = 4096, SLICE = 50000000 };
@@ -49,7 +52,11 @@ static _Thread_local struct call call;
 // Not zero once a panic was caught. A caller may read it as an int, which is cheaper than a call.
 PUBLIC atomic_int rattle_catch_poisoned;
 static atomic_int inside;
+#ifdef RATTLE_BESIDE_C
+static void (*_Atomic end_thread)(void);
+#else
 static void (*end_thread)(void *);
+#endif
 
 HIDDEN _Noreturn void rattle_catch_resume(uint64_t *saved);
 
@@ -93,6 +100,9 @@ static int can_leave(void) {
 static _Noreturn void leave(int outcome) {
   call.outcome = outcome;
   call.active = 0;
+#ifdef RATTLE_BESIDE_C
+  rattle_foreign_abandon();
+#endif
   atomic_fetch_sub(&inside, 1);
   rattle_catch_resume(call.saved);
 }
@@ -144,6 +154,26 @@ HIDDEN ssize_t rattle_catch_write(int file, const void *bytes, size_t size) {
   return write(file, bytes, size);
 }
 
+#ifdef RATTLE_BESIDE_C
+// The proved encoder's code: foreign.c does what _enter does elsewhere.
+
+static void thread_ends(void) {
+  atomic_fetch_add(&inside, 1);
+  if (!atomic_load(&rattle_catch_poisoned)) atomic_load(&end_thread)();
+  atomic_fetch_sub(&inside, 1);
+}
+
+// _enter calls this once each time that foreign code calls Rattle.
+HIDDEN void rattle_catch_borrow(struct rattle_foreign_lease *lease,
+                                const struct rattle_foreign_needs *needs) {
+  if (call.active) call.entries++;
+  if (!needs->stack_bytes) rattle_catch_panic();
+  struct rattle_foreign_needs own = *needs;
+  atomic_store(&end_thread, own.drop_locals);
+  own.drop_locals = thread_ends;
+  rattle_foreign_borrow(lease, &own);
+}
+#else
 // _enter asks for the thread's record once each time that foreign code calls Rattle.
 HIDDEN void *rattle_catch_getspecific(pthread_key_t key) {
   if (call.active) call.entries++;
@@ -162,6 +192,7 @@ HIDDEN int rattle_catch_key_create(pthread_key_t *key, void (*end)(void *)) {
   end_thread = end;
   return pthread_key_create(key, thread_ends);
 }
+#endif
 
 // A panic may leave a lock held for good. So a call that waits looks at times whether the library is
 // poisoned, and then gives up, on the same terms as a panic.

@@ -56,6 +56,13 @@ wide_run {B}codegen/optimizing/run core std
 o3_interface {B}codegen/common/interface core layout recipes x64_refinement x64_backend wide_run object assembler arm64_processor mir std
 link {B}link core object base goal_lemmas std_lemmas limits pool std
 runtime {B}runtime core object assembler runtime_words base goal_lemmas limits std
+memo compiler/base/memo core goal_lemmas std
+walk compiler/base/walk core base goal_lemmas limits std
+parallel compiler/pool/parallel core base goal_lemmas std_lemmas limits pool std
+types compiler/types core base memo walk encoding goal_lemmas std_lemmas limits pool parallel std
+foreign {B}abi/ffi/foreign core base encoding goal_lemmas limits mir types std
+adapters {B}abi/ffi/adapters core foreign layout object runtime_words assembler base encoding goal_lemmas limits mir std
+hosted {B}abi/ffi/hosted core adapters object runtime assembler base goal_lemmas limits std
 x64_linking {B}codegen/common/linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface link object runtime assembler base mir std
 arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor base mir std
 arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor link arm64_linking base mir std
@@ -74,6 +81,8 @@ THEOREMS = {
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
+    "adapters": ["its functions meet their contracts"],
+    "hosted": ["its functions meet their contracts"],
     "layout": ["its functions meet their contracts"],
     "object": ["its functions meet their contracts"],
     "link": ["its functions meet their contracts"],

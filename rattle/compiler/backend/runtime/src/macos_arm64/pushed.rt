@@ -16,12 +16,12 @@
 //! x86 one does, and x30, which that code never uses.
 
 ghost { use Rattle.runtime.specs.Darwin as parts };
-ghost { from Rattle.runtime.specs.Words use IsWhole, view };
+ghost { from Rattle.runtime.specs.Words use IsWhole, puts, view };
 
 use super::routines::LINUX_CALL;
-use super::spawn::SPAWN;
 use super::start::{self, STACK_SIZE};
-use super::words::{SP, Jump, Target, Words};
+use super::words::{FP, LR, SP, Jump, Label, Target, Words};
+use runtime_words::block;
 
 /// x2 to x9 and x12 to x15 from sp, then q0 to q7 at 96. A multiple of 16, as sp must stay.
 const FRAME_BYTES: u32 = 224;
@@ -171,8 +171,9 @@ pub fn tail() -> Words
     w
 }
 
-/// As `spawn::spawn`. `code_reserve`, a multiple of 16, is the part of `reserve` that isn't C's.
-pub fn spawn(reserve: u64, code_reserve: u64) -> Words
+/// As `spawn::spawn`, by this C function. `code_reserve`, a multiple of 16, is the part of `reserve` that
+/// isn't C's.
+pub fn spawn(by: &'static str, reserve: u64, code_reserve: u64) -> Words
     ensures { IsWhole result }
 {
     let mut w = Words::new();
@@ -186,7 +187,7 @@ pub fn spawn(reserve: u64, code_reserve: u64) -> Words
     w.put(runtime_words::sub_reg(5, 9, 10));
     w.address(9, Target::Settings);
     w.put(runtime_words::ldr_x(6, 9, STACK_SIZE));
-    w.call(Target::Foreign(SPAWN));
+    w.call(Target::Foreign(by));
     close_frame(&mut w);
 
     w.bind(enter);
@@ -231,4 +232,200 @@ fn enter_code(w: &mut Words, code_reserve: u64)
     w.put(runtime_words::br(17));
     w.bind(back);
     start::close_c_frame(w);
+}
+
+// ---- Calls between C and Rattle. The adapters (compiler/backend/abi/ffi/adapters) work on a block, whose
+// ---- layout `runtime_words::block` has, and these move it to and from C's registers.
+
+/// Tells foreign.c that this thread has the image's locals, and goes on to `main`: that is where the call's
+/// own return goes.
+pub fn run_main() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    w.address(9, Target::Main);
+    w.put(runtime_words::str_pre(9, STACK, -8));
+    open_frame(&mut w);
+    w.call(Target::Foreign("rattle_foreign_main"));
+    close_frame(&mut w);
+    w.finish();
+    w
+}
+
+/// `_call_c`: calls C with the block at x10, whose stack arguments follow it, and writes x0, x1 and q0 to q3
+/// back there. C may change x3, x5 and x12 to x15, which this keeps, as it does x19 and x4.
+pub fn call_c() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    write_call(&mut w);
+    w.finish();
+    w
+}
+
+fn write_call(w: &mut Words)
+    ensures { view w.new ≡ parts.write_call (view w.old) }
+{
+    let next = w.label();
+    let done = w.label();
+    w.put(runtime_words::sub_imm(SP, SP, 96));
+    w.put(runtime_words::stp(FP, LR, SP, 0));
+    w.put(runtime_words::stp(3, 5, SP, 16));
+    w.put(runtime_words::stp(12, 13, SP, 32));
+    w.put(runtime_words::stp(14, 15, SP, 48));
+    w.put(runtime_words::stp(STACK, 19, SP, 64));
+    w.put(runtime_words::mov_sp(FP, SP));
+    copy_stack_arguments(w, next, done);
+    load_and_call(w);
+
+    let floats = i64::from(block::FLOATS);
+    w.put(runtime_words::stp(0, 1, 19, 0));
+    w.put(runtime_words::stp_q(0, 1, 19, floats));
+    w.put(runtime_words::stp_q(2, 3, 19, floats + 32));
+    w.put(runtime_words::mov_sp(SP, FP));
+    w.put(runtime_words::ldp(3, 5, SP, 16));
+    w.put(runtime_words::ldp(12, 13, SP, 32));
+    w.put(runtime_words::ldp(14, 15, SP, 48));
+    w.put(runtime_words::ldp(STACK, 19, SP, 64));
+    w.put(runtime_words::ldp(FP, LR, SP, 0));
+    w.put(runtime_words::add_imm(SP, SP, 96));
+    put_return(w);
+}
+
+fn copy_stack_arguments(w: &mut Words, next: Label, done: Label)
+    ensures { view w.new ≡ parts.copy_stack_arguments next.index done.index (view w.old) }
+{
+    // C's stack arguments, 16 bytes at a time.
+    w.put(runtime_words::mov_reg(19, 10));
+    w.put(runtime_words::ldr_x(9, 19, block::STACK));
+    w.put(runtime_words::add_imm(12, 19, block::BYTES));
+    w.put(runtime_words::mov_sp(11, SP));
+    w.put(runtime_words::sub_reg(11, 11, 9));
+    w.put(runtime_words::mov_sp(SP, 11));
+    w.bind(next);
+    w.jump(Jump::Cbz(9), done);
+    w.put(runtime_words::ldp_post(16, 17, 12, 16));
+    w.put(runtime_words::stp(16, 17, 11, 0));
+    w.put(runtime_words::add_imm(11, 11, 16));
+    w.put(runtime_words::sub_imm(9, 9, 16));
+    w.jump(Jump::B, next);
+    w.bind(done);
+}
+
+/// Leaves the block at x19, which C keeps.
+fn load_and_call(w: &mut Words)
+    ensures { view w.new ≡ puts 11 (view w.old) }
+{
+    let floats = i64::from(block::FLOATS);
+    w.put(runtime_words::ldp_q(0, 1, 19, floats));
+    w.put(runtime_words::ldp_q(2, 3, 19, floats + 32));
+    w.put(runtime_words::ldp_q(4, 5, 19, floats + 64));
+    w.put(runtime_words::ldp_q(6, 7, 19, floats + 96));
+    w.put(runtime_words::ldr_x(8, 19, block::RESULT_ADDRESS));
+    w.put(runtime_words::ldr_x(16, 19, block::CALLEE));
+    w.put(runtime_words::ldp(0, 1, 19, 0));
+    w.put(runtime_words::ldp(2, 3, 19, 16));
+    w.put(runtime_words::ldp(4, 5, 19, 32));
+    w.put(runtime_words::ldp(6, 7, 19, 48));
+    w.put(runtime_words::blr(16));
+}
+
+/// Above the block in `_enter`'s frame: foreign.c's `rattle_foreign_lease` and `rattle_foreign_needs`.
+const LEASE: u32 = block::BYTES;
+const NEEDS: u32 = LEASE + 96;
+const ENTER_BYTES: u32 = NEEDS + 48;
+
+const BORROW: &str = "rattle_foreign_borrow";
+
+const GIVE_BACK: &str = "rattle_foreign_give_back";
+
+/// `_enter`: C has called an entry, which left x16 at what follows and everything else as it was. This calls
+/// that on a stack from foreign.c, as code of ours whose block is at x10, and returns to C.
+pub fn enter(reserve: u64) -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    write_enter(&mut w, reserve, Target::Foreign(BORROW), Target::Foreign(GIVE_BACK));
+    w.finish();
+    w
+}
+
+fn write_enter(w: &mut Words, reserve: u64, borrow: Target, give_back: Target)
+    ensures { view w.new ≡ parts.write_enter borrow give_back (view w.old) }
+{
+    let back = w.label();
+    start::open_c_frame(w);
+    make_block(w);
+    needs(w, reserve);
+    // C goes on from here unless `borrow` changes this.
+    w.put(runtime_words::mov_sp(21, SP));
+    w.put(runtime_words::str_x(21, SP, LEASE + 24));
+    w.put(runtime_words::add_imm(0, SP, LEASE));
+    w.put(runtime_words::add_imm(1, SP, NEEDS));
+    w.call(borrow);
+    w.put(runtime_words::ldr_x(STACK, SP, LEASE));
+    w.put(runtime_words::ldr_x(LIMIT, SP, LEASE + 8));
+    w.put(runtime_words::ldr_x(LOCALS, SP, LEASE + 16));
+    w.put(runtime_words::movz(5, 0, 0));
+    w.put(runtime_words::ldr_x(9, SP, LEASE + 24));
+    w.put(runtime_words::mov_sp(10, SP));
+    w.put(runtime_words::mov_sp(SP, 9));
+    w.jump(Jump::Adr(16), back);
+    w.put(runtime_words::str_pre(16, STACK, -8));
+    w.put(runtime_words::br(20));
+    w.bind(back);
+    w.put(runtime_words::mov_sp(SP, 21));
+
+    let floats = i64::from(block::FLOATS);
+    w.put(runtime_words::add_imm(0, SP, LEASE));
+    w.call(give_back);
+    w.put(runtime_words::ldp(0, 1, SP, 0));
+    w.put(runtime_words::ldp_q(0, 1, SP, floats));
+    w.put(runtime_words::ldp_q(2, 3, SP, floats + 32));
+    start::close_c_frame(w);
+}
+
+/// Leaves C's sp less the saved registers in x22, and what follows in x20.
+fn make_block(w: &mut Words)
+    ensures { view w.new ≡ puts 14 (view w.old) }
+{
+    w.put(runtime_words::mov_sp(22, SP));
+    w.put(runtime_words::sub_imm(SP, SP, ENTER_BYTES));
+    w.put(runtime_words::mov_reg(20, 16));
+
+    let floats = i64::from(block::FLOATS);
+    w.put(runtime_words::stp(0, 1, SP, 0));
+    w.put(runtime_words::stp(2, 3, SP, 16));
+    w.put(runtime_words::stp(4, 5, SP, 32));
+    w.put(runtime_words::stp(6, 7, SP, 48));
+    w.put(runtime_words::str_x(8, SP, block::RESULT_ADDRESS));
+    w.put(runtime_words::add_imm(9, 22, start::SAVED_BYTES as u32));
+    w.put(runtime_words::str_x(9, SP, block::STACK));
+    w.put(runtime_words::stp_q(0, 1, SP, floats));
+    w.put(runtime_words::stp_q(2, 3, SP, floats + 32));
+    w.put(runtime_words::stp_q(4, 5, SP, floats + 64));
+    w.put(runtime_words::stp_q(6, 7, SP, floats + 96));
+}
+
+/// Fills in `rattle_foreign_needs`.
+fn needs(w: &mut Words, reserve: u64)
+    ensures { view w.new ≡ parts.needs (view w.old) }
+{
+    w.constant(9, reserve);
+    w.put(runtime_words::str_x(9, SP, NEEDS));
+    w.address(9, Target::LocalsEnd);
+    w.address(10, Target::LocalsStart);
+    w.put(runtime_words::sub_reg(9, 9, 10));
+    w.put(runtime_words::str_x(9, SP, NEEDS + 8));
+    w.address(9, Target::LocalsAlign);
+    w.address(10, Target::LoadAddress);
+    w.put(runtime_words::sub_reg(9, 9, 10));
+    w.put(runtime_words::str_x(9, SP, NEEDS + 16));
+    w.address(9, Target::FirstLocal);
+    w.put(runtime_words::str_x(9, SP, NEEDS + 24));
+    w.address(9, Target::Settings);
+    w.put(runtime_words::ldr_x(9, 9, STACK_SIZE));
+    w.put(runtime_words::str_x(9, SP, NEEDS + 32));
+    w.address(9, Target::DropLocals);
+    w.put(runtime_words::str_x(9, SP, NEEDS + 40));
 }

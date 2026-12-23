@@ -53,8 +53,15 @@ pub fn reserve_for(reserve: u32) -> u64 {
 /// The same for code whose calls push (`pushed.rt`), where C has room of its own below the code's: that
 /// room and the code's.
 fn reserves_for(reserve: u32) -> (u64, u64) {
-    let code = (reserve as u64 + 15) / 16 * 16;
+    let code = code_reserve(reserve);
     (code + FOREIGN_STACK_BYTES, code)
+}
+
+/// `reserve` in whole units of 16 bytes.
+fn code_reserve(reserve: u32) -> u64
+    ensures { result ≤ reserve + 15 }
+{
+    (reserve as u64 + 15) / 16 * 16
 }
 
 /// An object that calls `main` and returns its result to libSystem, which exits with it. The caller
@@ -131,8 +138,61 @@ fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u32
     asm.finish_short()
 }
 
+/// What a program needs that calls C, or that C calls, if `PUSHES`: the routines that its adapters use
+/// (see [`ForeignRoutines`]), and those that differ. Each spawned thread has `foreign` bytes for C.
+pub fn foreign_routines(reserve: u32, foreign: u64, main: Symbol) -> ForeignRoutines {
+    let code = code_reserve(reserve);
+    let room = foreign.max(PTHREAD_STACK_BYTES).min(MOST_FOREIGN_BYTES) / 16 * 16;
+    ForeignRoutines {
+        run_main: code_of(&pushed::run_main(), main),
+        call_c: code_of(&pushed::call_c(), main),
+        enter: code_of(&pushed::enter(code), main),
+        spawn: code_of(&pushed::spawn("rattle_foreign_spawn", code + room, code), main),
+        exit: code_of(&pushed::calling("exit"), main),
+    }
+}
+
+/// `ret`, for a C function that does nothing.
+pub fn return_to_c() -> Code {
+    Code::new(runtime_words::RET.to_le_bytes().to_vec(), Vec::new())
+}
+
+/// The room for C on a thread that Rattle started, which is what macOS gives a thread by default.
+const PTHREAD_STACK_BYTES: u64 = 512 << 10;
+
+const MOST_FOREIGN_BYTES: u64 = 1 << 31;
+
+/// The C function that drops a thread's locals. The link defines it.
+pub fn drop_locals() -> Symbol {
+    Symbol::Function(foreign_id("main").child("_drop_locals"))
+}
+
+/// See `pushed.rt`.
+#[derive(Drop)]
+pub struct ForeignRoutines {
+    /// What the start calls instead of `main`.
+    pub run_main: Code,
+    /// Calls C with the block at `r10`.
+    pub call_c: Code,
+    /// What C's calls go through.
+    pub enter: Code,
+    /// In place of `Runtime::Spawn`'s.
+    pub spawn: Code,
+    /// C's `exit`, which flushes its streams and runs its handlers.
+    pub exit: Code,
+}
+
+/// The C functions that these call.
+pub const FOREIGN_NAMES: [&str; 5] = [
+    "rattle_foreign_main",
+    "rattle_foreign_borrow",
+    "rattle_foreign_give_back",
+    "rattle_foreign_spawn",
+    "exit",
+];
+
 /// Whether the encoder's calls push, so that `pushed.rt` has the routines.
-const PUSHES: bool = !Instruction::WRITES_A64;
+pub const PUSHES: bool = !Instruction::WRITES_A64;
 
 fn calling(name: &'static str) -> Words
     ensures { IsWhole result }
@@ -157,7 +217,7 @@ fn spawn_code(reserve: u32) -> Words
 {
     if PUSHES {
         let (reserve, code) = reserves_for(reserve);
-        pushed::spawn(reserve, code)
+        pushed::spawn(spawn::SPAWN, reserve, code)
     } else {
         spawn::spawn(reserve_for(reserve))
     }
@@ -218,5 +278,6 @@ fn symbol_of(target: Target, main: Symbol) -> Symbol {
         Target::LocalsEnd => Symbol::Marker(Marker::LocalsEnd),
         Target::FirstLocal => Symbol::Marker(Marker::FirstLocal),
         Target::LocalsAlign => Symbol::Marker(Marker::LocalsAlign),
+        Target::DropLocals => drop_locals(),
     }
 }
