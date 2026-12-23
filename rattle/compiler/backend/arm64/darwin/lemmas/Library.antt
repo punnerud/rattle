@@ -18,7 +18,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows, is_free, word_o
 from Rattle.arm64_darwin.specs.System use argument, is_kept
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
 from Rattle.arm64_theory.specs.Lemmas.Operands use same_load
-from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, word_at
 from Rattle.assembler.specs.Follows use Allows, Runs
 from Rattle.assembler.specs.Machine use load
 from RattleFunction.Processor use Cpu, Image, plain
@@ -28,7 +28,7 @@ from native.List use get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Logic use inl, inr, ¬◌, ◌⊎◌
+from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## The words
@@ -57,7 +57,7 @@ abbrev pub find : (number : ℕ) → List (ℕ × ℕ) → Option ℕ
 find _ [] = none
 find number ((other, word) ∷ rest) = cond (eqb other number) (some word) (find number rest)
 
-is_without : (number : ℕ) (known : List (ℕ × ℕ)) → is_free number (without number known) ≡ true
+pub is_without : (number : ℕ) (known : List (ℕ × ℕ)) → is_free number (without number known) ≡ true
 is_without _ [] = refl
 is_without number ((other, word) ∷ rest) =
     (elim (eqb other number)
@@ -68,7 +68,7 @@ is_without number ((other, word) ∷ rest) =
           ])
       refl
 
-fewer : (number : ℕ) (known : List (ℕ × ℕ)) (x : ℕ → ℕ)
+pub fewer : (number : ℕ) (known : List (ℕ × ℕ)) (x : ℕ → ℕ)
     → AllOf known x
     → AllOf (without number known) x
 fewer _ [] _ _ = tt
@@ -108,6 +108,24 @@ found number {word} ((other, own) ∷ rest) x is_there (first, others) =
             | false ↦ λ _ is_later. found number rest x is_later others
           ])
       refl is_there
+
+-- What waits in the registers that C keeps, where `v` is what the routine got.
+abbrev pub saved : (v : ℕ → ℕ) → List (ℕ × ℕ)
+saved v = [ (27, v 15), (26, v 14), (25, v 13), (24, v 12), (23, v 5), (20, v 3), (19, v 4) ]
+
+abbrev pub given : (v : ℕ → ℕ) → List (ℕ × ℕ)
+given v = [
+  (4, v 4), (3, v 3), (5, v 5), (12, v 12), (13, v 13), (14, v 14), (15, v 15), (7, v 7), (6, v 6), (2, v 2),
+  (1, v 1),
+]
+
+-- What a routine has to give back, beside its result.
+pub record IsBack (v : ℕ → ℕ) (sp : ℕ) (ram : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+  pub is_there : last.registers.pc ≡ load 8 (v 4) ram
+  pub has_popped : last.registers.x 4 % 2 ^ 64 ≡ v 4 + 8
+  pub has_sp : last.registers.sp ≡ sp
+  pub has_kept : AllOf [ (15, v 15), (14, v 14), (13, v 13), (12, v 12), (5, v 5), (3, v 3) ] last.registers.x
+  pub has_ram : last.bytes ≡ ram
 
 -- ## Runs
 
@@ -154,11 +172,13 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       → decode (move d m) ≡ some (logic orr d 31 m)
       → eqb m 31 ≡ false
       → find m known ≡ some value
+      → value < 2 ^ 64
       → ((after : Cpu Registers) → At (suc k) ((d, value) ∷ without d known) ram after → Goes after)
       → Goes now
-  moves {value} {known} {now} k d m knows is_near word means is_plain is_there rest =
+  moves {value} {known} {now} k d m knows is_near word means is_plain is_there fits rest =
       gives {i = logic orr d 31 m} k d _ knows is_near word means refl refl refl
-        (rw (is_plain, zero-bit_or (now.registers.x m % 2 ^ 64), found m known now.registers.x is_there knows.has))
+        (rw (is_plain, zero-bit_or (now.registers.x m % 2 ^ 64), found m known now.registers.x is_there knows.has)
+          (omega only fits))
         rest
 
   -- `CBZ` on 64 bits, to word `target`.
@@ -195,71 +215,54 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
 
   -- ### Before the call and after it
 
-  mod _ (v : ℕ → ℕ) where
-    abbrev pub saved : List (ℕ × ℕ)
-    saved = [ (27, v 15), (26, v 14), (25, v 13), (24, v 12), (23, v 5), (20, v 3), (19, v 4) ]
-
-    abbrev pub given : List (ℕ × ℕ)
-    given = [
-      (4, v 4), (3, v 3), (5, v 5), (12, v 12), (13, v 13), (14, v 14), (15, v 15), (7, v 7), (6, v 6),
-      (2, v 2), (1, v 1),
-    ]
-
+  mod _ (v : ℕ → ℕ) (fits_all : (number : ℕ) → v number < 2 ^ 64) where
     -- `given` stays known, since these moves read it only.
     pub keeps : {ram : ℕ → ℕ} {now : Cpu Registers}
         → ((k : ℕ) → k < 7 → HasWord image (base + 4 * k) (get_or keep_words k 0))
-        → At 0 given ram now
-        → ((after : Cpu Registers) → At 7 (saved ++ given) ram after → Goes after)
+        → At 0 (given v) ram now
+        → ((after : Cpu Registers) → At 7 (saved v ++ given v) ram after → Goes after)
         → Goes now
     unfolding decode
     keeps word knows rest =
-        moves 0 19 4 knows omega (word 0 omega) refl refl refl λ _ a.
-          moves 1 20 3 a omega (word 1 omega) refl refl refl λ _ b.
-            moves 2 23 5 b omega (word 2 omega) refl refl refl λ _ c.
-              moves 3 24 12 c omega (word 3 omega) refl refl refl λ _ d.
-                moves 4 25 13 d omega (word 4 omega) refl refl refl λ _ e.
-                  moves 5 26 14 e omega (word 5 omega) refl refl refl λ _ f.
-                    moves 6 27 15 f omega (word 6 omega) refl refl refl rest
-
-    -- What a routine has to give back, beside its result.
-    pub record IsBack (ram : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
-      pub is_there : last.registers.pc ≡ load 8 (v 4) ram
-      pub has_popped : last.registers.x 4 % 2 ^ 64 ≡ v 4 + 8
-      pub has_sp : last.registers.sp ≡ sp
-      pub has_kept : AllOf [ (15, v 15), (14, v 14), (13, v 13), (12, v 12), (5, v 5), (3, v 3) ] last.registers.x
-      pub has_ram : last.bytes ≡ ram
+        moves 0 19 4 knows omega (word 0 omega) refl refl refl (fits_all 4) λ _ a.
+          moves 1 20 3 a omega (word 1 omega) refl refl refl (fits_all 3) λ _ b.
+            moves 2 23 5 b omega (word 2 omega) refl refl refl (fits_all 5) λ _ c.
+              moves 3 24 12 c omega (word 3 omega) refl refl refl (fits_all 12) λ _ d.
+                moves 4 25 13 d omega (word 4 omega) refl refl refl (fits_all 13) λ _ e.
+                  moves 5 26 14 e omega (word 5 omega) refl refl refl (fits_all 14) λ _ f.
+                    moves 6 27 15 f omega (word 6 omega) refl refl refl (fits_all 15) rest
 
     -- From the first of `back_words`, which is word `k`.
     pub returns : {ram : ℕ → ℕ} {now : Cpu Registers} (k : ℕ)
         → k < 900
-        → ((j : ℕ) → j < 9 → HasWord image (base + 4 * (k + j)) (get_or back_words j 0))
+        → ((j : ℕ) → j < 9 → HasWord image (base + 4 * (j + k)) (get_or back_words j 0))
         → v 4 + 8 < 2 ^ 64
         → load 8 (v 4) ram < 2 ^ 64
         → Allows (plain readable writable) (wanted (some (Execute.reads (v 4) 8)))
-        → At k saved ram now
-        → ((last : Cpu Registers) → IsBack ram last → Goes last)
+        → At k (saved v) ram now
+        → ((last : Cpu Registers) → IsBack v sp ram last → Goes last)
         → Goes now
     unfolding decode
-    returns {ram} k is_near word is_low fits can_read knows rest =
-        moves k 4 19 knows (omega only is_near) (word 0 omega) refl refl refl λ _ a.
-          moves (k + 1) 3 20 a (omega only is_near) (word 1 omega) refl refl refl λ _ b.
-            moves (k + 2) 5 23 b (omega only is_near) (word 2 omega) refl refl refl λ _ c.
-              moves (k + 3) 12 24 c (omega only is_near) (word 3 omega) refl refl refl λ _ d.
-                moves (k + 4) 13 25 d (omega only is_near) (word 4 omega) refl refl refl λ _ e.
-                  moves (k + 5) 14 26 e (omega only is_near) (word 5 omega) refl refl refl λ _ f.
-                    moves (k + 6) 15 27 f (omega only is_near) (word 6 omega) refl refl refl λ now g.
-                      let has_top : now.registers.x 4 % 2 ^ 64 ≡ v 4 = found 4 _ now.registers.x refl g.has in
+    returns {ram} k is_near word top_is_low fits can_read knows rest =
+        moves k 4 19 knows (omega only is_near) (word_at (omega only) (word 0 omega)) refl refl refl (fits_all 4) λ _ a.
+          moves (suc k) 3 20 a (omega only is_near) (word_at (omega only) (word 1 omega)) refl refl refl (fits_all 3) λ _ b.
+            moves (suc (suc k)) 5 23 b (omega only is_near) (word_at (omega only) (word 2 omega)) refl refl refl (fits_all 5) λ _ c.
+              moves (suc (suc (suc k))) 12 24 c (omega only is_near) (word_at (omega only) (word 3 omega)) refl refl refl (fits_all 12) λ _ d.
+                moves (suc (suc (suc (suc k)))) 13 25 d (omega only is_near) (word_at (omega only) (word 4 omega)) refl refl refl (fits_all 13) λ _ e.
+                  moves (suc (suc (suc (suc (suc k))))) 14 26 e (omega only is_near) (word_at (omega only) (word 5 omega)) refl refl refl (fits_all 14) λ _ f.
+                    moves (suc (suc (suc (suc (suc (suc k)))))) 15 27 f (omega only is_near) (word_at (omega only) (word 6 omega)) refl refl refl (fits_all 15) λ now g.
+                      let has_top : now.registers.x 4 % 2 ^ 64 ≡ v 4 = g.has.1.1.1.1.1.1.0 in
                       Entering.step {readable = readable} {writable = writable} Goal base sp
-                        {i = ldr bits64 post 16 4 8} g.at (omega only is_aligned) (word 7 omega) refl refl
+                        {i = ldr bits64 post 16 4 8} g.at (omega only is_aligned) (word_at (omega only) (word 7 omega)) refl refl
                         (rw has_top can_read)
                         (Entering.step {readable = readable} {writable = writable} Goal base sp
-                          {pc = base + 4 * (k + 8)} {i = br 16} (rw g.at (omega only (is_low, is_near)))
-                          (omega only is_aligned) (word 8 omega) refl refl tt
+                          {pc = base + 4 * (suc (suc (suc (suc (suc (suc (suc (suc k))))))))} {i = br 16} (rw g.at (omega only (is_low, is_near)))
+                          (omega only is_aligned) (word_at (omega only) (word 8 omega)) refl refl tt
                           (rest _ (record {
                             is_there = rw (has_top, g.has_ram, same_load 8 (v 4) ram) (omega only fits);
-                            has_popped = rw has_top (omega only is_low);
+                            has_popped = rw has_top (omega only top_is_low);
                             has_sp = g.has_sp;
-                            has_kept = (g.has.0, g.has.1.0, g.has.1.1.0, g.has.1.1.1.0, g.has.1.1.1.1.0,
-                              g.has.1.1.1.1.1.0, tt);
+                            has_kept = (g.has.0, (g.has.1.0, (g.has.1.1.0, (g.has.1.1.1.0,
+                              (g.has.1.1.1.1.0, (g.has.1.1.1.1.1.0, tt))))));
                             has_ram = g.has_ram;
                           })))
