@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Prints the words that arm64/assembler writes for each kind of instruction, over all registers, conditions and
+//! operations, and over offsets and constants at the edges of what an A64 word can hold.
+
+#![targets("aarch64-macos")]
+
+use assembler::Instruction::*;
+use assembler::{
+    Address, AluOp, Assembler, BitsOp, Condition, FloatOp, Instruction, LockedOp, Precision, Register, Rounding, ShiftOp,
+    Source, Width, Xmm,
+};
+
+const GENERAL: [Register; 16] = [
+    Register::Rax, Register::Rcx, Register::Rdx, Register::Rbx, Register::Rsp, Register::Rbp, Register::Rsi, Register::Rdi,
+    Register::R8, Register::R9, Register::R10, Register::R11, Register::R12, Register::R13, Register::R14, Register::R15,
+];
+const FEW: [Register; 4] = [Register::Rax, Register::Rcx, Register::Rsp, Register::R12];
+const FLOATS: [Xmm; 3] = [Xmm::Xmm0, Xmm::Xmm1, Xmm::Xmm7];
+const WIDTHS: [Width; 4] = [Width::Bits8, Width::Bits16, Width::Bits32, Width::Bits64];
+const OFFSETS: [i32; 32] = [
+    0, 1, 2, 4, 8, 16, 255, 256, 257, 264, 504, 1008, 1024, 4095, 4096, 4104, 16380, 32760, 32768, 65520, 65536, 0xFFF000, 0x1000008,
+    0x7FFFFFFF, -1, -8, -256, -257, -264, -4096, -4104, -0x7FFFFFFF - 1,
+];
+const NUMBERS: [i32; 34] = [
+    0, 1, 2, 3, 5, 8, 15, 16, 255, 256, 4095, 4096, 4097, 8192, 65535, 65536, 0x10001, 0x12345678, 0xFFF000, 0xFFFFFF, 0x1000000, 0x55555555,
+    0x7FFFFFFF, -1, -2, -8, -16, -255, -4095, -4096, -65536, -65537, -0x12345678, -0x7FFFFFFF - 1,
+];
+
+fn show(name: &str, before: Option<Instruction>, it: Instruction) {
+    let mut asm = Assembler::new();
+    if let Some(first) = before {
+        asm.emit(first);
+    }
+    let start = match asm.finish() {
+        Ok(code) => code.bytes().len(),
+        Err(_) => 0,
+    };
+    asm.emit(it);
+    if let Ok(code) = asm.finish() {
+        let bytes = code.bytes();
+        let mut line = String::new();
+        line.push_str(name);
+        let mut at = start;
+        while at + 4 <= bytes.len() {
+            let word = bytes[at] as u32 | (bytes[at + 1] as u32) << 8 | (bytes[at + 2] as u32) << 16 | (bytes[at + 3] as u32) << 24;
+            line.push_str(&format!(" {:08x}", word));
+            at += 4;
+        }
+        println!("{}", line);
+    }
+}
+
+fn sources(name: &str, make: fn(Register, Source) -> Instruction) {
+    for r in GENERAL {
+        for from in GENERAL {
+            show(name, None, make(r, Source::Reg(from)));
+        }
+        for number in NUMBERS {
+            show(name, None, make(r, Source::Imm(number)));
+        }
+    }
+    for r in FEW {
+        for base in FEW {
+            for offset in OFFSETS {
+                show(name, None, make(r, Source::Mem(Address { base, offset })));
+            }
+        }
+    }
+}
+
+fn alu(name: &str, op: AluOp) {
+    // ADC and SBB read the carry, so something must have set it.
+    let compare = Alu(AluOp::Cmp, Register::Rcx, Source::Reg(Register::Rdx));
+    let sum = Alu(AluOp::Add, Register::Rcx, Source::Reg(Register::Rdx));
+    for before in [compare, sum] {
+        for r in GENERAL {
+            for from in GENERAL {
+                show(name, Some(before), Alu(op, r, Source::Reg(from)));
+            }
+            for number in NUMBERS {
+                show(name, Some(before), Alu(op, r, Source::Imm(number)));
+            }
+        }
+        for r in FEW {
+            for base in FEW {
+                for offset in OFFSETS {
+                    show(name, Some(before), Alu(op, r, Source::Mem(Address { base, offset })));
+                }
+            }
+        }
+    }
+}
+
+fn places(name: &str, make: fn(Address) -> Instruction) {
+    for base in GENERAL {
+        for offset in OFFSETS {
+            show(name, None, make(Address { base, offset }));
+        }
+    }
+}
+
+fn conditions(name: &str, make: fn(Condition, Register, Register) -> Instruction) {
+    let compare = Alu(AluOp::Cmp, Register::Rcx, Source::Reg(Register::Rdx));
+    let sum = Alu(AluOp::Add, Register::Rcx, Source::Reg(Register::Rdx));
+    let logic = Alu(AluOp::And, Register::Rcx, Source::Reg(Register::Rdx));
+    let floats = Ucomis(Precision::Double, Xmm::Xmm0, Xmm::Xmm1);
+    let plain = [
+        Condition::Below, Condition::AboveOrEqual, Condition::Equal, Condition::NotEqual, Condition::BelowOrEqual, Condition::Above,
+        Condition::Less, Condition::GreaterOrEqual, Condition::LessOrEqual, Condition::Greater,
+    ];
+    for c in plain {
+        for before in [compare, sum, logic, floats] {
+            for r in FEW {
+                for from in FEW {
+                    show(name, Some(before), make(c, r, from));
+                }
+            }
+        }
+    }
+    for c in [Condition::Parity, Condition::NoParity] {
+        show(name, Some(floats), make(c, Register::Rax, Register::Rcx));
+    }
+}
+
+fn main() {
+    sources("Mov", |r, from| Mov(r, from));
+    sources("Imul", |r, from| Imul(r, from));
+    alu("Add", AluOp::Add);
+    alu("Or", AluOp::Or);
+    alu("Adc", AluOp::Adc);
+    alu("Sbb", AluOp::Sbb);
+    alu("And", AluOp::And);
+    alu("Sub", AluOp::Sub);
+    alu("Xor", AluOp::Xor);
+    alu("Cmp", AluOp::Cmp);
+    for r in GENERAL {
+        for number in NUMBERS {
+            show("LeaWide", None, LeaWide(r, number as u32));
+            show("MovAbs", None, MovAbs(r, number as i64 as u64));
+            show("MovAbs", None, MovAbs(r, (number as i64 as u64) << 17));
+            show("MovAbs", None, MovAbs(r, 0x0123_4567_89AB_CDEF ^ number as u32 as u64));
+        }
+        for width in WIDTHS {
+            show("ZeroExtend", None, ZeroExtend(r, width));
+            show("SignExtend", None, SignExtend(r, width));
+            for base in FEW {
+                for offset in OFFSETS {
+                    let at = Address { base, offset };
+                    show("Load", None, Load(r, width, at));
+                    show("Store", None, Store(width, at, r));
+                    show("LoadAcquire", None, LoadAcquire(r, width, at));
+                    show("StoreRelease", None, StoreRelease(width, at, r));
+                    show("Locked", None, Locked(LockedOp::Swap, width, at, r));
+                    show("Locked", None, Locked(LockedOp::Add, width, at, r));
+                    show("Locked", None, Locked(LockedOp::CompareSwap, width, at, r));
+                }
+            }
+        }
+        for base in GENERAL {
+            for offset in OFFSETS {
+                show("Lea", None, Lea(r, Address { base, offset }));
+            }
+        }
+        show("Mul", None, Mul(r));
+        show("Div", None, Div(r));
+        show("Idiv", None, Idiv(r));
+        for op in [ShiftOp::Shl, ShiftOp::Shr, ShiftOp::Sar] {
+            show("Shift", None, Shift(op, r));
+            for count in 0..64 {
+                show("ShiftImm", None, ShiftImm(op, r, count as u8));
+            }
+        }
+        for count in 0..64 {
+            show("Rorx", None, Rorx(r, count as u8));
+        }
+        for from in GENERAL {
+            for op in [BitsOp::Popcnt, BitsOp::Lzcnt, BitsOp::Tzcnt] {
+                show("Bits", None, Bits(op, r, from));
+            }
+        }
+        show("CallIndirect", None, CallIndirect(r));
+        show("JumpIndirect", None, JumpIndirect(r));
+        show("SignsWide", None, SignsWide(r));
+        for x in FLOATS {
+            show("ToXmm", None, ToXmm(x, r));
+            for p in [Precision::Single, Precision::Double] {
+                show("FromXmm", None, FromXmm(p, r, x));
+                show("IntToFloat", None, IntToFloat(p, x, r));
+                show("FloatToInt", None, FloatToInt(p, r, x));
+            }
+        }
+    }
+    show("Cqo", None, Cqo);
+    conditions("Set", |c, r, _| Set(c, r));
+    conditions("Cmov", |c, r, from| Cmov(c, r, from));
+    let rounds = [
+        FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div, FloatOp::Sqrt, FloatOp::Round(Rounding::TiesEven),
+        FloatOp::Round(Rounding::TowardNegative), FloatOp::Round(Rounding::TowardPositive), FloatOp::Round(Rounding::TowardZero),
+    ];
+    for p in [Precision::Single, Precision::Double] {
+        for a in FLOATS {
+            for b in FLOATS {
+                for op in rounds {
+                    show("Float", None, Float(op, p, a, b));
+                }
+                show("Ucomis", None, Ucomis(p, a, b));
+                show("FloatToFloat", None, FloatToFloat(p, a, b));
+                for c in FLOATS {
+                    show("MulAdd", None, MulAdd(p, a, b, c));
+                }
+            }
+        }
+    }
+    places("LoadWide", |a| LoadWide(a));
+    places("StoreWide", |a| StoreWide(a));
+    places("EqualWide", |a| EqualWide(a));
+    places("Fence", |a| Fence(a));
+    for x in FLOATS {
+        show("SpreadWide", None, SpreadWide(x));
+    }
+    show("ClearHighHalves", None, ClearHighHalves);
+    show("Ret", None, Ret);
+    show("Ud2", None, Ud2);
+    show("Pause", None, Pause);
+    show("PushFrame", None, PushFrame);
+    show("PopFrame", None, PopFrame);
+}

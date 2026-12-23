@@ -3,6 +3,8 @@ import random
 
 def cases(value, usable, float_bits, only=None):
     f = random.getrandbits; pick = random.choice
+    # Mostly a multiple of 16, which an access through the stack pointer needs.
+    tilted = lambda sp: f"D+{int(sp[2:]) + pick([0, 0, 0, 8, 4, 1, 15, random.randrange(16)])}"
     def case():
         x = [f"{value():x}" for _ in range(30)]; v = [f"{value():016x}{value():016x}" for _ in range(32)]
         sp = f"D+{random.randrange(5, 11) * 16}"
@@ -33,12 +35,17 @@ def cases(value, usable, float_bits, only=None):
         elif k == "pair":
             simd = f(1); load = f(1); mode = pick([1, 2, 3]); size = 16 if simd else 8; n = pick([31, 31, u()])
             if n != 31: x[n] = f"D+{random.randrange(80, 144)}"
+            else: sp = tilted(sp)
             other = lambda *no: pick([r for r in range(32) if (simd or r not in (18, 30)) and (r == 31 and not simd or r not in no)])
             t = other(*[] if simd else [n]); t2 = other(*([t] if load else []), *[] if simd else [n])
             if load and t2 == t: t2 = 0 if t else 1
             if not simd and t2 == n: t2 = next(r for r in range(8) if r not in (n, t))
             w = (0xAC000000 if simd else 0xA8000000) | mode << 23 | load << 22 | (random.randrange(-4, 4) % 128) << 15 | t2 << 10 | n << 5 | t
-        elif k == "few": w = pick([0xD5033BBF, 0xD5033FDF, 0xD500405F, 0xD500405F, 0x6F00E400 | V()])
+        elif k == "few": w = pick([0xD5033BBF, 0xD5033FDF, 0xD500405F, 0xD500405F, 0x6F00E400 | V(), 0x6F000400 | f(3) << 16 | f(5) << 5 | V()])
+        elif k == "copy": w = 0x2A0003E0 | S | m << 16 | d
+        elif k == "tbz":
+            if n < 30 and f(1): x[n] = f"{f(64) & f(64) & f(64):x}"
+            w = 0x36000000 | S | f(1) << 24 | f(5) << 19 | (off() % 2**14) << 5 | n
         elif k == "carry": w = R(0x1A000000 | S | f(2) << 29, d, n, m)
         elif k == "movw": w = 0x12800000 | S | pick([0, 2, 3]) << 29 | random.randrange(4 if s else 2) << 21 | f(16) << 5 | d
         elif k == "field": w = 0x13000000 | S | random.randrange(3) << 29 | s << 22 | small(bits) << 16 | small(bits) << 10 | n << 5 | d
@@ -61,7 +68,7 @@ def cases(value, usable, float_bits, only=None):
         elif k == "move":
             simd = f(1); n = u(); log = random.randrange(5 if simd else 4); at = random.randrange(80, 150)
             if f(3): x[n] = f"D+{at}"
-            else: n, sp = 31, f"D+{at // 16 * 16}"
+            else: n, sp = 31, tilted(f"D+{at // 16 * 16}")
             t = V() if simd else g()
             if simd: base = 0x3C000000 | (log % 4) << 30 | (f(1) | (2 if log == 4 else 0)) << 22
             else:
@@ -75,7 +82,7 @@ def cases(value, usable, float_bits, only=None):
                 mode = pick([0, 1, 3])
                 if mode and t == n and not simd: t = pick([r for r in usable if r != n])
                 w = base | (random.randrange(-70, 90) % 512) << 12 | mode << 10 | n << 5 | t
-        elif k == "order": log = f(2); n = u(); x[n] = f"D+{random.randrange(64, 180) >> log << log}"; w = pick([0x08DFFC00, 0x089FFC00]) | log << 30 | n << 5 | g()
+        elif k == "order": log = f(2); n = u(); x[n] = f"D+{random.randrange(64, 180) >> log << log}"; w = pick([0x08DFFC00, 0x089FFC00]) | log << 30 | (31 if f(3) == 0 else n) << 5 | g(); sp = tilted("D+128")
         elif k == "prfm": w = 0xF9800000 | u() << 5
         else:
             d, n, m, D = V(), V(), V(), f(1); T = D << 22; sz = f(2); size = 2 << sz
@@ -121,6 +128,6 @@ def cases(value, usable, float_bits, only=None):
         return f"{w:x} {f(4):x} " + " ".join(x + v + [sp])
     return case
 seen = {}
-KINDS = """at at extended extended extended pair pair pair few same same bitwise bitwise constant constant sum sum half sumi sumi carry movw field field field extract shift div madd long high turn turn
+KINDS = """copy tbz at at extended extended extended pair pair pair few same same bitwise bitwise constant constant sum sum half sumi sumi carry movw field field field extract shift div madd long high turn turn
     select ccmpi rmif adrp call jump cbz move move move move move order prfm fccmp i2f f2i fmovw lanes lanes lanes lanes lanes shl shl mix mix
     addp tbl ext whole whole alone alone pairs cut cut longs grow shifti shifti dup ins movi flanes flanes fmla flane1 f2ilane i2flane fcvtl fcvtn""".split()
