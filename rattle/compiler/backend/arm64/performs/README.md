@@ -77,9 +77,11 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   offset with no room in the access. With an index such an offset has at most 16 bits, or its low half fits in the
   access, as in a table that is a field of something large.
 - Moves of 128 bits between vector registers, and from and to memory: `ORR`, `LDUR` and `STUR` of Q registers, with every
-  form of address. And `xorps` and `vxorps` of a register with itself, which is zero: `EOR`.
-- `punpcklqdq` and `vpunpcklqdq` of registers, and `pshufd` with 0xEE, which takes the upper half twice: `ZIP1` and `ZIP2`.
+  form of address. And `xorps` of a register with itself, which is zero: `EOR`.
+- `punpcklqdq` of registers, and `pshufd` with 0xEE, which takes the upper half twice: `ZIP1` and `ZIP2`.
 - `movd` and `movq` between a general register and a vector register: `FMOV`.
+- Each of these operations with VEX too, in the same words. VEX differs above bit 128 only, and there no register of A64 stands
+  for anything (`lemmas/Coded.antt`).
 - Atomic loads and stores of 8 to 64 bits, `LDAR` and `STLR`, and atomic swaps and additions of 32 and 64 bits, `SWPAL` and
   `LDADDAL`. X16 takes the address first. An addition leaves no flag. And `pause`, as `YIELD`.
 - Compare-exchange of 32 and 64 bits, in six words after the address: `CASAL` with the expected number in X17, `CMP`, `B.EQ`, and
@@ -143,7 +145,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 207 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 209 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
