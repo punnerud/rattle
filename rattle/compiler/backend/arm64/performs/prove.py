@@ -139,6 +139,8 @@ WRONG = [
     ("the encoder's POP pushes", CODE, "two(0xF8408490, 0xAA1003E0", "two(0xF81F8C90, 0xAA1003E0", "arm64_performs theorem"),
     ("UD2 is NOP", A + "performs/specs/Forms/Traps.antt", "trap_word = 0", "trap_word = 0xD503201F", "arm64_performs contracts"),
     ("the encoder's UD2 is NOP", CODE, "Inst::Ud2 => one(0)", "Inst::Ud2 => one(0xD503201F)", "arm64_performs theorem"),
+    ("PAUSE changes a register", A + "performs/specs/Forms/Syncing.antt", "0xD503203F", "0xAA0103E0", "arm64_performs contracts"),
+    ("the encoder's PAUSE is NOP", CODE, "Inst::Pause => one(0xD503203F)", "Inst::Pause => one(0xD503201F)", "arm64_performs theorem"),
     ("LEA adds an offset that it should subtract", ADDRESSES, "(not (is_up offset)) false d n", "false false d n", "arm64_performs contracts"),
     ("LEA of 32 bits gives 64, and of 64 bits 32", ADDRESSES, "short_word wide (not", "short_word (not wide) (not", "arm64_performs contracts"),
     ("the encoder's LEA forgets the sign", A + "performs/src/addresses.rt", "short(wide, !is_up,", "short(wide, false,", "arm64_performs theorem"),
