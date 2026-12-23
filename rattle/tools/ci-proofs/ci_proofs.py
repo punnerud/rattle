@@ -30,7 +30,7 @@ SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "a
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "codegen": 210}
 # The changes that prove.py tries one at a time, each in a function of its own.
 SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord",
-          "plain_load": "a plain load of a shared word"}
+          "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
 
 
 def load(out="/none"):
@@ -187,12 +187,7 @@ def for_x86(prove, every=False):
                 if attribute(rule, name): raise prove.Surprise(f"{crate} is proved with {name}, which this step doesn't pass on")
             self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
                                          *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
-            # Upstream's theorem_test waits for this too: a library isn't proved without it, by the compiler's own help.
-            words, kept = iter(self.words(crate)), []
-            for w in words:
-                its = next(words)  # each has a value
-                if w not in ("--interface", "--codegen-interface"): kept += [w, its]
-            self.must(crate, "typing", [*kept, f"{self.out}/{crate}.theorem"], crate + ".typing")
+            self.typing(crate)
     return Proof
 
 
@@ -267,12 +262,12 @@ def steps_of(job):
     if job.endswith("-ground"):
         import layers
         return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
-    if side == "x86": return [f"x86 {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
-    if "-theorems-" in job: return [f"{side} {c} theorem" for c in group(prove, job)]
+    if re.search(r"-(theorems|all)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
     if "-wrong-" in job:
         controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
         its = group(prove, job)
         found = [f"arm64 control accepted: {n}" if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for _, n in its]
+        if ("single", "first_value") in its: found.append(f"arm64 control accepted: {SINGLE['first_value']}")
         return ["arm64 control accepted: only a comment"] * any(k == "word" for k, _ in its) + found
     if job == "arm64-model": return [f"arm64 wrong model refused by the proofs: {n}" for n, *_ in prove.WRONG_MODEL]
     if job == "hardware": return ["hardware model agrees"] + [f"hardware wrong model refused: {n}" for n, *_ in prove.WRONG_MODEL]
@@ -394,7 +389,7 @@ def x86_all(prove, Proof, tree, crates, result):
 
 def outcome(prove, crate, step, found):
     """`accepted`, or how many of the crate's modules that is about, as prove.py says it."""
-    return prove.parts.verdict(crate, found) if step in ("contracts", "theorem") else "accepted"
+    return prove.parts.verdict(crate, found) if step in ("contracts", "theorem", "typing") else "accepted"
 
 
 def ground(prove, Proof, tree, result):
@@ -553,7 +548,7 @@ def unpack(archive, out, sum=None):
 def parts_of(results):
     """What the steps of a crate with modules left out have to say, from the lists of the ground jobs."""
     return {f"{r['job'].split('-')[0]} {crate} {step}": load().parts.verdict(crate, r["left_out"])
-            for r in results if "left_out" in r for crate, (_, gone) in r["left_out"].items() if gone for step in ("contracts", "theorem")}
+            for r in results if "left_out" in r for crate, (_, gone) in r["left_out"].items() if gone for step in ("contracts", "theorem", "typing")}
 
 
 def faults(want, results, needs, commit, run, tools):

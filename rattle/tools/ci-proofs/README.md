@@ -63,9 +63,8 @@ with exit code 10 even if all is accepted, since it is no full check.
 - The split into 12 is a guess from the sizes of the files. `flat` and `simplify` have a job each. Upstream reserves 16 GB for
   `simplify` and 19 GB for `proof_terms`, and the machines have 16. So those may be ended.
 
-**`typing` comes after each x86-64 theorem**, in `x86` and `x86-all`. It checks the types of the theorem's MIR and how its statics start,
-and a library isn't proved without it. Upstream's `theorem_test` waits for it, and `rattle-prove` runs it. **`prove.py` doesn't yet,
-so the `arm64` part doesn't either.**
+**`typing` comes after each theorem**, in all parts. It checks the types of the theorem's MIR and how its statics and thread locals
+start, and a library isn't proved without it. Upstream's `theorem_test` waits for it too. A run from before 469960107 didn't have it.
 
 ## Nothing is reused from before
 
