@@ -23,6 +23,7 @@ LH, LQ, LV, LR = "lemmas/Whole.antt", "lemmas/Sum.antt", "lemmas/SumCode.antt", 
 LJ = "lemmas/Listed.antt"
 LO1, LO2, LC1 = "lemmas/Opening.antt", "lemmas/Opened.antt", "lemmas/Correct.antt"
 LU, LK, LT1, LT2 = "lemmas/Quiet.antt", "lemmas/Checked.antt", "lemmas/Table.antt", "lemmas/TableWhole.antt"
+LT3, LB2, LL2, LS2 = "lemmas/Transferring.antt", "lemmas/Library.antt", "lemmas/Leaving.antt", "lemmas/Served.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
@@ -126,11 +127,11 @@ wrong |= {
     "a stack that libSystem's room is part of": (LX, "0xD2A00031", "0xD2800031", "compares"),
     "a limit without its reserve": (LX, "0x8B1101EF", "0xD503201F", "gives"),
     "a stack of more than macOS promises": (LC1, "(size ≤ 2 ^ 23)", "(size ≤ 2 ^ 24)", "stack_is_given"),
-    "an overflow that a word of zeros stands for": (LC1, "(Runtime Overflow) break_word", "(Runtime Overflow) 0", "there"),
+    "an overflow that a word of zeros stands for": (LC1, "(Runtime Overflow) break_word", "(Runtime Overflow) 0", "links"),
     "a check that lets a system call pass": (LU, "calls = λ _. false", "calls = λ _. true", "panics_is_refused"),
     "a check of the first function only": (LU, "asks_only nothing f.body && is_quiet rest", "asks_only nothing f.body", "each_is_quiet"),
-    "a table with another entry": (LT1, "(entry 21)", "(entry 22)", "computes"),
-    "a status of 41": (LT1, "sum = 42", "sum = 41", "computes"),
+    "a table with another entry": (LT1, "(entry 21)", "(entry 22)", "starts"),
+    "a status of 41": (LT1, "sum = 42", "sum = 41", "reads"),
     "a list without the called function": (LT2, "functions = [ main, add_checked ]", "functions = [ main ]", "are_all"),
 }
 # The writer itself. `image/src/` has to be refused at a goal of the function that is changed.
@@ -147,6 +148,15 @@ wrong |= {
     "an entry point at another symbol": (I, "Symbol::Runtime(Runtime::Start)", "Symbol::Runtime(Runtime::Overflow)", "write"),
     "a table a byte too early": (P, "zeros,\n", "zeros: zeros - 1,\n", "plan-"),
     "a body a byte too late": (I, "file.resize(PAGE, 0)", "file.resize(PAGE + 1, 0)", "write"),
+    "a callee that changes X27": (S, "leb 19 number && ltb number 30", "leb 19 number && ltb number 27", "runs_transfer"),
+    "a callee that changes SP": (S, "after.sp ≡ before.sp", "after.sp ≡ after.sp", "runs_transfer"),
+    "a failure that gives 0": (S, "moves_bytes (negsuc _) word = word ≡ failed_long", "moves_bytes (negsuc _) word = word ≡ 0", "stands_for"),
+    "a failure told as error 2": ("specs/Told.antt", "told (negsuc _) = negsuc 0", "told (negsuc _) = negsuc 1", "stands_for"),
+    "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "runs_transfer"),
+    "a routine that doesn't save X15": (LB2 + " " + LT3, "move 27 15", "move 27 14", "keeps"),
+    "a routine that asks for no room": (LT3, "can_call stack registers ≡ true", "can_call stack registers ≡ can_call stack registers", "runs_transfer"),
+    "an exit with the buffer as code": (LL2 + " " + LS2, "(move 0 7)", "(move 0 6)", "runs_exit"),
+    "write's row for read": (LS2, "does_move write_row writes_file", "does_move read_row writes_file", "does_write"),
     "a signature a byte too early": (I, "file.resize(plan.signature as usize, 0)", "file.resize(plan.signature as usize - 1, 0)", "write"),
     "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),
 }
@@ -238,7 +248,7 @@ if not names or "alarms" in names:
     good = set(found) == set(alarms) and len(errors) == len(alarms) and all("`grind`" in e for e in errors)
     for name in alarms: print(f"{'silent' if name in found else 'ALARM'}: {name}")
     for name in rings: print(f"{'BROKEN' if name in found else 'rings'}: {name}")
-    if not good: print(said[:6000]); bad += 1
+    if not good: print(f"{len(errors)} errors", *([e for e in errors if "`grind`" not in e] or [said[:6000]]), sep="\n"); bad += 1
 restore(); proof.contracts("arm64_darwin")  # The last of them left none, or wrong ones.
 print(f"{'FAILED' if bad else 'passed'}: {bad} surprises")
 sys.exit(bad > 0)

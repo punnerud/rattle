@@ -38,6 +38,9 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Arriving.antt` | The code of such a `main` gets to its return after finitely many moves | proved |
 | `lemmas/Opening.antt`, `Opened.antt` | The start code of any program, and what it does | proved |
 | `lemmas/Placed.antt`, `Hosted.antt`, `Begun.antt` | Memory as that code leaves it, the program as the original's theorems take it, and how its `main` begins | proved |
+| `lemmas/Library.antt`, `Stub.antt` | What any routine that calls libSystem does before and after the call, and how a call reaches it through the linker's stub | proved |
+| `lemmas/Transferring.antt`, `Leaving.antt` | The words of `read` and `write` in 19 instructions, and of `exit_group` in two, run on the processor's model | proved |
+| `lemmas/Served.antt` | `does_read`, `does_write` and `does_leave`: these words do what the original asks of a routine for the system call | proved |
 | `lemmas/Quiet.antt` | `is_quiet`: a check that a program's MIR asks the system for nothing | proved |
 | `lemmas/Correct.antt` | `quiet_program_follows`: the process of any such program follows its source | proved |
 | `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `add_checked_implements`: the second meets every premise of `arm64_implements`. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
@@ -125,6 +128,21 @@ What an ARM64 entry beside `x86_64` in `logic/semantics/language/src/Target.antt
 calls and `linux_calls`, the size of a page (4 KiB there, 16 KiB here), the memory order of `RattleMachine`, and
 each premise that says `is_for_x86` (`FitsBackend`). None of that matters to a program without system
 calls, mappings and threads, so it is left for the steps that need it.
+
+## `read`, `write` and `exit_group`
+
+`Served.antt` proves a routine for each, of any program: it makes the one request that MIR's call asks for, with the same
+bytes, and gives back its result. **No program uses them yet**: `is_quiet` still refuses every system call.
+
+- **Every failure is told as error 1.** libSystem gives -1 and puts the number in `errno`, which the routines don't
+  read. macOS may fail with any number in the model, as it does. What changes is only how the result shows in MIR's trace
+  (`as_told` in `specs/Told.antt`). So a theorem about a program with these routines won't tell one error from another.
+- **`has_room` is a premise**: SP is a multiple of 16 when the routine calls, with 64 KiB below it on `dyld`'s stack.
+  The calling convention of the generated code doesn't mention SP, so nothing here shows yet that it leaves SP alone.
+- **That the words are in the program** is a premise too (`HasTransfer`, `Reaches`), and no linked program is shown to
+  have them yet. That is the next step.
+- The runtime that ships makes these calls through its own C code and gives Linux's error numbers. These routines
+  don't replace it before they read `errno` too.
 
 ## What the theorems leave open
 

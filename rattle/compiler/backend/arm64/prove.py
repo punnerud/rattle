@@ -6,7 +6,7 @@ It is written after roscopeco/rattle's prove.py and layer.py (see README.md). It
 and $ANTT, and writes only in OUT, whose disk needs 5 GB. It lays out the tree in OUT/tree as links, with `over/` in front of the
 compiler's own files, so that nothing in the repository changes."""
 import importlib.util, functools, hashlib, os, re, shutil, struct, subprocess, sys, time
-import layers
+import layers, parts
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../../..")
@@ -63,13 +63,14 @@ types compiler/types core base memo walk encoding goal_lemmas std_lemmas limits 
 foreign {B}abi/ffi/foreign core base encoding goal_lemmas limits mir types std
 adapters {B}abi/ffi/adapters core foreign layout object runtime_words assembler base encoding goal_lemmas limits mir std
 hosted {B}abi/ffi/hosted core adapters object runtime assembler base goal_lemmas limits std
-runtime_theory {B}runtime/theory core x64_refinement link object runtime assembler base std
+linux {B}refinement/linux core std
+runtime_theory {B}runtime/theory core linux x64_refinement link object runtime assembler base std
 x64_linking {B}codegen/common/linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface link object runtime runtime_theory assembler base mir std
 arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_theory object assembler arm64_processor link base mir std
 arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_theory object assembler arm64_processor link base mir std
 arm64_theorems {A}theorems core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_theory object assembler arm64_processor arm64_theory link arm64_loading base mir std
 macho_image {B}macho/image core link object base goal_lemmas pool std
-arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_theory object assembler arm64_processor arm64_theory link macho_image arm64_loading arm64_witness arm64_theorems base mir std
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime linux runtime_theory object assembler arm64_processor arm64_theory link macho_image arm64_loading arm64_witness arm64_theorems base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -94,8 +95,8 @@ THEOREMS = {
     "x64_backend": ["the baseline generator's functions write the specified code"],
     "o3_interface": ["its functions meet their contracts"],
     "arm64_processor": ["its lemmas and proofs"],
-    "x64_linking": ["its proofs, without the modules in PARTLY"],
-    "runtime_theory": ["its proofs, without the modules in PARTLY"],
+    "x64_linking": ["its proofs, without the modules in left_out.tsv"],
+    "runtime_theory": ["its proofs, without the modules in left_out.tsv"],
     "arm64_loading": ["can_be_started"],
     "arm64_witness": ["its lemmas and proofs"],
     "arm64_theorems": ["arm64_implements", "linked_implements"],
@@ -107,7 +108,8 @@ THEOREMS = {
 # them and the lines that name them. A theorem that needed one would be refused: the module isn't there.
 # The modules named here are left out too. `Bridge` runs the small machine on a chip, which over/'s `Follows` says in
 # another way. `Stubs` is about the linker's x86 code for a far call, and over/absent has the lemma that it needs.
-PARTLY = {"runtime_theory": {"Lemmas.Bridge"}, "x64_linking": {"Lemmas.Stubs"}}
+# `linux` keeps what is about the table of calls, and not what is about an x86 process.
+PARTLY = {"linux": set(), "runtime_theory": {"Lemmas.Bridge"}, "x64_linking": {"Lemmas.Stubs"}}
 
 # The logic's libraries: the folders of //bazel's own lists, and then the backend's.
 LOGIC_SETS = ("compiler_logic", "stated_logic", "logic", "linux_logic")
@@ -144,9 +146,10 @@ def fields_are_fresh():
 
 
 def left_out(tree, crate):
-    """The modules of a crate in PARTLY that name a crate which isn't in CRATES, and those that need them."""
+    """The modules of a crate in PARTLY that name a crate which isn't in CRATES or a module that is left out, and those
+    that need them."""
     if crate not in PARTLY: return set()
-    names, needs = {}, {}
+    names, needs, elsewhere = {}, {}, {}
     for part, prefix in (("specs", ""), ("lemmas", "Lemmas/")):
         at = f"{tree}/rattle/{CRATES[crate][0]}/{part}"
         for f in files(at, ".antt"):
@@ -154,7 +157,11 @@ def left_out(tree, crate):
             used = re.findall(r"^\s*(?:pub )?(?:from|use) Rattle\.(\w+)(?:\.specs\.([\w.]+))?", open(f"{at}/{f}").read(), re.M)
             names[module] = {c for c, _ in used}
             needs[module] = {m for c, m in used if c == crate}
+            elsewhere[module] = set(used)
     out = PARTLY[crate] | {m for m in names if names[m] - set(CRATES)}
+    for other in PARTLY.keys() & below(crate):
+        gone = left_out(tree, other)
+        out |= {m for m in names if elsewhere[m] & {(other, g) for g in gone}}
     while more := {m for m in names if m not in out and needs[m] & out}: out |= more
     return out
 
@@ -387,12 +394,16 @@ def prove(proof, only=None):
     # A theorem that asks for the proof about the processor isn't the result.
     for f in files(HERE + "/theorems", ".antt"):
         if re.search(r"\bFollows\b(?! use arm64_follows$)", open(f"{HERE}/theorems/{f}").read(), re.M): raise Surprise(f"theorems/{f} names Follows")
+    wanted = [c for c in CRATES if not only or any(c in below(d) + [d] for d in only)]
+    found = parts.left_out(proof, CRATES, wanted, THEOREMS)
+    if said := parts.differs(found, OUT, not only): raise Surprise(said)
+    if said := parts.told(found): print(said, flush=True)
     def contracts(crate):
         code, said = proof.contracts(crate)
         if code: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
     def theorem(crate):
         proof.theorem(crate)
-        print(f"accepted: {', '.join(THEOREMS[crate])}", flush=True)
+        print(f"{parts.verdict(crate, found)}: {', '.join(THEOREMS[crate])}", flush=True)
     tasks, done = [], []
     for crate in only or THEOREMS:
         for d in below(crate) + [crate]:
@@ -402,7 +413,7 @@ def prove(proof, only=None):
             done.append(d)
         if crate in THEOREMS: tasks.append((crate + " theorem", [crate + " contracts"], lambda crate=crate: theorem(crate)))
     layers.together(tasks, JOBS)
-    return len(done)
+    return found
 
 
 ENCODING = "over/" + B + "x86/assembler/specs/Encoding.antt"
@@ -488,7 +499,7 @@ def changed(tree, file, pairs):
     return at
 
 
-def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems|darwin)/lemmas/(\w+)\.antt", said))
+def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems|darwin)/(?:lemmas|specs)/(\w+)\.antt", said))
 
 
 def wrong_words(tree, proof):
@@ -703,7 +714,7 @@ def main():
     fits_together(tree)
     proof = Proof(tree, OUT + "/proved")
     proof.logic()
-    crates = prove(proof)
+    found = prove(proof)
     words = wrong_words(tree, proof)
     theorems = wrong_theorems(tree, proof)
     odd_code(tree, proof)
@@ -711,7 +722,9 @@ def main():
     plain_load(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
-    print(f"{len(THEOREMS)} of {crates} crates have their theorems accepted here, with no axiom and nothing marked unproved in them. "
+    in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
+    print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, with no axiom and nothing marked unproved in them. "
+          f"Accepted in part: {', '.join(in_part) or 'none'}. "
           f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "

@@ -39,7 +39,7 @@ Anthropic's originals, and keep their header.
 | `decoding/` | What the assembler's words decode to |
 | `processor/` | The model as a processor of the original's, and how it takes a step |
 | `theory/` | `arm64_follows`: that processor follows the small machine |
-| `loading/` | A linked file, once loaded, is laid out as the original's `runtime/theory` and `codegen/common/linking` ask, which are checked here as they are. `can_be_started` |
+| `loading/` | A linked file, once loaded, is laid out as the original's `runtime/theory` and `codegen/common/linking` ask, of which [a part](#what-is-left-out) is checked here. `can_be_started` |
 | `darwin/` | macOS in place of Linux, and `a_whole_program`: see [its README](darwin/README.md) |
 | `witness/` | The parts of a small program, which `darwin/` makes a file and a process of |
 | `theorems/` | `arm64_implements` and `linked_implements`: all of the above, with `arm64_follows` |
@@ -68,7 +68,9 @@ Our changes:
 It first sees, in seconds, whether `over/` still fits the rest of the compiler, and names the files that don't.
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
-- the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved,
+- the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved. Three of them
+  pass [without some of their modules](#what-is-left-out),
+- the modules left out are those in `left_out.tsv`,
 - those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
@@ -77,6 +79,23 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 - this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
 
 With `--slow` it also puts the other six errors in the model at once, and sees the proofs refuse each.
+
+### What is left out
+
+`accepted` says nothing about a module that the compiler isn't given. `prove.py` and `quick.py` therefore name each one, with
+the crates that it needs and that aren't here, and say `accepted in part: N of M modules of` its crate. They read this from
+what they give the compiler (`parts.py`), so it doesn't matter why a module is missing. A run fails if the list isn't
+`left_out.tsv`'s, which has every module.
+
+| Crate | Checked | Left out | Why |
+| --- | --- | --- | --- |
+| `refinement/linux` (`linux`) | 36 of 149 modules, and only `contracts` | All about an x86 process: 97 of the 113 are in `lemmas/Follows/` | They need `x86_processor` |
+| `runtime/theory` (`runtime_theory`) | 41 of 71 modules | What Linux's routines and start do on x86: `Built`, `Linux`, `Asking`, `Claiming`, `Locking`, `Memory/`, `Messages`, `Prepare`, `Report`, `Routines` with `Calling` and `Regions`, `Simple`, `Slots`, `Spawn`, `Startup`, `Theorem`, `Threads`, `Vdso/` | They need `x86_processor` or `assembler_theory`, or `lemmas/Bridge`, which `over/`'s `Follows` doesn't fit |
+| `codegen/common/linking` (`x64_linking`) | 27 of 29 modules | `lemmas/Theorem` and `lemmas/Stubs` | The theorem about x86's Linux, and an x86 stub |
+| `x86/assembler` (`assembler`) | 31 of 32 modules | `lemmas/Stubs`, about the linker's x86 code for a far call | It is in `over/absent`, because it is about x86's bytes |
+
+Only the x86 build checks these. So after an edit to one of them, an ARM64 run that ends well says nothing of it. All
+modules of the other crates in `THEOREMS` are checked. Of the crates that only pass `contracts`, the modules in `proofs/` aren't read, except `Impls`.
 
 The logic is checked in upstream's three layers and a fourth with our ARM64 model, and a crate gets the lowest that its `BUILD.bazel` and the crates it uses allow (`layers.py`).
 So an edit to `model/` doesn't change what the library's steps read. This matters only with a store of results, such as
@@ -214,8 +233,8 @@ compiler's:
 - **The sources as for `aarch64-macos`.** All steps take `--target x86_64-linux`. The next section lists the differences.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
-  `codegen/common/linking` that name Linux's or x86's crates, and those that need them (`left_out`). A theorem that
-  needed one would be refused. The rest of the two crates is checked here as the original has it.
+  `codegen/common/linking` that name x86's crates, and those that need them: [30 of 71 and 2 of 29](#what-is-left-out). A
+  theorem that needed one would be refused. The rest of the two crates is checked here as the original has it.
 - **That `codegen` puts programs together rightly on ARM64.** It isn't in `prove.py`. Its theorem for x86 is about a
   process of x86's Linux.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
