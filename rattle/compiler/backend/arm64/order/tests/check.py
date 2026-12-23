@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -182,6 +182,15 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a load may find a store after it", NEEDED, "(store < later) × (parts.number", "(later < store) × (parts.number", "no_later"),
     ("an update between needn't write", NEEDED, "finds t later store → Writes t store\n", "finds t later store → Reads t store\n", "join"),
     ("an update that a need goes by may come after the store", DRAWN, "    pub not_after : between ≤ j\n", "    pub not_after : between ≤ suc j\n", "drawn_is_kept"),
+    # A run of the machine.
+    ("a step may find another byte's value", OF_RUN, "(g.value (g.source (r.load t n a))) 0\n\n    pub record IsRun", "(g.value (g.source (r.load t n 0))) 0\n\n    pub record IsRun", "state_is"),
+    ("a thread may go on from anywhere", OF_RUN, "r.before t (suc n) ≡ steps.next (r.before t n) (got t n)", "r.before t (suc n) ≡ r.before t (suc n)", "state_is"),
+    ("two accesses of a step may have the same byte", OF_RUN, "          → slot ≡ r.piece_of t n a\n", "          → slot ≡ slot\n", "is_its"),
+    ("an update may be torn", OF_RUN, "≡ true → parts.first t (suc n) ≡ suc (parts.first t n)", "≡ true → parts.first t n ≤ parts.first t (suc n)", "own_is"),
+    ("a store may leave another value", OF_RUN, "            × (g.value (r.store t n a) ≡ steps.leaves (r.before t n) (got t n) a)", "            × (g.value (r.store t n a) ≡ g.value (r.store t n a))", "its_value"),
+    ("a load may be said to store", OF_RUN, "may_store (loads _ _ _) it = it ≡ false", "may_store (loads _ _ _) it = Unit", "left_is"),
+    ("an update that stores nothing may leave something else", OF_RUN, "in_all parts.limit (does_here t n) a ≡ true → steps.leaves (r.before t n) (got t n) a ≡ got t n a", "in_all parts.limit (does_here t n) a ≡ true → got t n a ≡ got t n a", "wrote_it"),
+    ("the barrier after a CASAL that fails may be missing", OF_RUN, "× LoadFences g f ×", "× (f ≡ f) ×", "is_drawn"),
 ]
 
 
