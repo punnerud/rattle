@@ -6,7 +6,7 @@
 **Nothing here is proved.** The crate has no theorem, no contracts and no `theorem_test`:
 
 - Neither the object nor the executable is proved to hold the program that `link` lays out.
-- The two public functions and `MachImport::text` are marked `#[never_panics]`, since `cli` calls them and makes that claim
+- The public functions and `MachImport::text` are marked `#[never_panics]`, since `cli` calls them and makes that claim
   for all of its functions. Until that is proved, a theorem of `cli` rests on it. The other functions
   here make no claim.
 - `link` and `codegen` don't depend on this crate, so their theorems don't rest on it.

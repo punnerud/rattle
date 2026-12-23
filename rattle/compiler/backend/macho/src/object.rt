@@ -40,8 +40,16 @@ struct Bytes {
     data_relocations: Relocator,
 }
 
+/// A program's Mach-O object.
+#[derive(Drop)]
+pub struct MachObject {
+    pub file: Rope,
+    /// How many bytes of memory its sections take.
+    pub memory: u64,
+}
+
 /// Writes the objects, laid out in `layout`, as one Mach-O object.
-pub fn write(objects: &[Object], layout: &Layout<'_>) -> Result<Rope, Error> {
+pub fn write(objects: &[Object], layout: &Layout<'_>) -> Result<MachObject, Error> {
     let sizes = layout.sizes();
     let page = sizes.page();
     check_alignment(layout.items(), page)?;
@@ -63,10 +71,8 @@ pub fn write(objects: &[Object], layout: &Layout<'_>) -> Result<Rope, Error> {
         rooms[place] = room_of(sizes, *section);
         end = start + rooms[place];
     }
-    for place in 0..IN_FILE {
-        if rooms[place] >= MAX_RELOCATED_SECTION_BYTES {
-            return Err(Error::TooLarge);
-        }
+    if end >= MEMORY_LIMIT {
+        return Err(Error::MachMemory(end));
     }
 
     let addresses = Addresses {
@@ -80,7 +86,8 @@ pub fn write(objects: &[Object], layout: &Layout<'_>) -> Result<Rope, Error> {
         addresses,
     };
     let bytes = section_bytes(objects, layout, &resolver, &starts, &rooms)?;
-    write_file(bytes, table, &starts, &rooms, end, page)
+    let file = write_file(bytes, table, &starts, &rooms, end, page)?;
+    Ok(MachObject { file, memory: end })
 }
 
 /// Every item's alignment has to hold wherever `ld` puts its section, at a multiple of a page.
@@ -208,8 +215,8 @@ fn write_file(
     let symbols_offset = aligned(data_relocations_offset + data_relocations.entries.len() as u64, 8);
     let names_offset = symbols_offset + table.entries.len() as u64;
     let names_size = aligned(table.names.len() as u64, 8);
-    if names_offset + names_size > u32::MAX as u64 {
-        return Err(Error::TooLarge);
+    if names_offset + names_size >= 1 << 32 {
+        return Err(Error::MachFile(names_offset + names_size));
     }
 
     let offsets = [text_offset, rodata_offset, data_offset];
