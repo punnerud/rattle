@@ -19,10 +19,11 @@ Anthropic's originals, and keep their header.
 | `decoding/` | What the assembler's words decode to |
 | `processor/` | The model as a processor of the original's, and how it takes a step |
 | `theory/` | `arm64_follows`: that processor follows the small machine |
-| `linking/` | `arm64_implements` |
-| `loading/` | `linked_implements`, and `can_be_started` |
+| `linking/` | A program in memory gives the generator's theorem the host that it asks for, on a processor that follows the small machine |
+| `loading/` | A linked file, once loaded, is laid out as `linking` asks. `can_be_started` |
 | `darwin/` | macOS in place of Linux, and `a_whole_program`: see [its README](darwin/README.md) |
 | `witness/` | A program that meets the premises of `arm64_implements` |
+| `theorems/` | `arm64_implements`, `linked_implements` and `add_checked_implements`: all of the above, with `arm64_follows` |
 | `over/` | Files that stand in for the compiler's at the same path, in a tree of links that `prove.py` makes. `over/absent` names files to leave out |
 
 Our changes:

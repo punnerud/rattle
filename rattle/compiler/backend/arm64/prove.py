@@ -55,10 +55,11 @@ o3_interface {B}codegen/common/interface core layout recipes x64_refinement x64_
 link {B}link core object base goal_lemmas std_lemmas limits pool std
 runtime {B}runtime core object assembler base goal_lemmas limits std
 x64_linking {B}codegen/common/linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface link object runtime assembler base mir std
-arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory base mir std
-arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory link arm64_linking base mir std
-arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory arm64_linking base mir std
-arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
+arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor base mir std
+arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor link arm64_linking base mir std
+arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_linking base mir std
+arm64_theorems {A}theorems core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory link arm64_linking arm64_loading arm64_witness arm64_theorems base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -66,9 +67,8 @@ arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refin
 THEOREMS = {
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
-    "arm64_linking": ["arm64_implements"],
-    "arm64_loading": ["linked_implements", "can_be_started"],
-    "arm64_witness": ["a_host", "add_checked_implements"],
+    "arm64_loading": ["can_be_started"],
+    "arm64_theorems": ["arm64_implements", "linked_implements", "a_host", "add_checked_implements"],
     "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55"],
 }
 
@@ -299,10 +299,13 @@ class Proof:
 
 def prove(proof, only=None):
     """`only` names the crates to prove, in place of all in THEOREMS. Then it's no full check."""
-    names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "linking", "loading", "witness", "darwin") for f in
+    names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "linking", "loading", "witness", "theorems", "darwin") for f in
                      (f"{d}/{g}" for g in files(f"{HERE}/{d}", ".antt")))
     for name in (n for all in THEOREMS.values() for n in all if " " not in n):
         if not re.search(rf"^ *pub {name} :", names, re.M): raise Surprise(f"no {name} in the sources")
+    # A theorem that asks for the proof about the processor isn't the result.
+    for f in files(HERE + "/theorems", ".antt"):
+        if re.search(r"\bFollows\b(?! use arm64_follows$)", open(f"{HERE}/theorems/{f}").read(), re.M): raise Surprise(f"theorems/{f} names Follows")
     def contracts(crate):
         code, said = proof.contracts(crate)
         if code: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
@@ -371,7 +374,7 @@ def changed(tree, file, pairs):
     return at
 
 
-def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory)/lemmas/(\w+)\.antt", said))
+def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems)/lemmas/(\w+)\.antt", said))
 
 
 def wrong_words(tree, proof):
@@ -394,6 +397,49 @@ def wrong_words(tree, proof):
         else: print(f"refused in {module}: {name}", flush=True)
     shutil.rmtree(keep)
     return len(WRONG_WORDS)
+
+
+LINKING = "theorems/lemmas/Linking.antt"
+OTHER_CHIP = ("\nmod _ (source", """
+from Rattle.assembler.specs.Follows use Chip, Follows
+from Prim.Native.Nat use ◌%◌, ◌^◌
+
+abbrev other_chip : Chip
+other_chip = record arm64_chip { link = λ registers. registers.x 29 % 2 ^ 64 }
+
+mod _ (source""")
+OTHER_FOLLOWS = ("\nmod _ (source", """
+other_follows : Follows other_chip
+other_follows = arm64_follows
+
+mod _ (source""")
+PREMISE = "(region : Region) where"
+# What the last crate must not take, each with an edit that only prepares it and has to be accepted.
+WRONG_THEOREMS = [
+    ("another processor, only named", [OTHER_CHIP], None),
+    ("the proof for another processor", [OTHER_CHIP, OTHER_FOLLOWS], "Linking"),
+    ("a theorem about another processor", [OTHER_CHIP, ("(processor_of arm64_chip (abi", "(processor_of other_chip (abi")], "Linking"),
+    ("a theorem that asks for the proof", [("\nmod _ (source", "\nfrom Rattle.assembler.specs.Follows use Follows\n\nmod _ (source"),
+                                           (PREMISE, "(region : Region)\n    (follows : Follows arm64_chip) where")], "Witness"),
+]
+
+
+def wrong_theorems(tree, proof):
+    keep = OUT + "/wrong"
+    for name, edits, module in WRONG_THEOREMS:
+        shutil.rmtree(keep, ignore_errors=True)
+        subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+        at = changed(tree, LINKING, edits)
+        code, said = Proof(tree, keep).contracts("arm64_theorems")
+        os.remove(at); os.symlink(f"{HERE}/{LINKING}", at)
+        if module is None:
+            if code: raise Surprise(f"the control was refused: {name}:\n{said[:3000]}")
+            print(f"accepted: control, {name}", flush=True)
+        elif not code: raise Surprise(f"accepted, but wrong: {name}")
+        elif module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
+        else: print(f"refused in {module}: {name}", flush=True)
+    shutil.rmtree(keep)
+    return sum(1 for *_, module in WRONG_THEOREMS if module)
 
 
 def odd_code(tree, proof):
@@ -494,12 +540,13 @@ def main():
     proof.logic()
     crates = prove(proof)
     words = wrong_words(tree, proof)
+    theorems = wrong_theorems(tree, proof)
     odd_code(tree, proof)
     word_with_stub(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
     print(f"All {len(THEOREMS)} theorems are accepted, over {crates} crates, with no axiom and nothing marked unproved. "
-          f"{words} wrong encodings, code of one byte, a stub for a NearWord and {model} wrong models are refused, "
+          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.")
 
 
