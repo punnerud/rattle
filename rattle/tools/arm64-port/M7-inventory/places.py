@@ -6,7 +6,7 @@ import words
 
 class Places:
     def __init__(self, path):
-        b, self.sections, _ = words.load(path); self.at, self.names, table, reloc = {}, {}, [], None; self.bytes = b
+        b, self.sections, _ = words.load(path); self.at, self.names, table, reloc = {}, {}, [], (0, 0); self.bytes = b
         at = 32
         for _ in range(struct.unpack_from("<I", b, 16)[0]):
             kind, size = struct.unpack_from("<2I", b, at)

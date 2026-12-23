@@ -16,13 +16,14 @@ for o in objects:
     for name, those in program.c_functions(o).items(): of_c[name] += those
 whole = open(path, "rb").read()
 _, sections, _ = words.load(path)
-survey = lambda p, ld=True: program.Survey(p, sources, of_c, ld)
+survey = lambda p, only_words=True: program.Survey(p, sources, of_c, only_words)
 base = survey(path)
 if set(base.rest) - {"runtime"}: sys.exit(f"already without a source: {', '.join(set(base.rest) - {'runtime'})}")
 everything = list(words.functions(path))
 generated = [f for f in everything if words.origin(f[0]) != "runtime"]
 tables = [f for f in generated if f[3] == "table"]
 code = [f for f in generated if f[3] != "table"]
+routines = [f for f in everything if words.origin(f[0]) == "runtime" and f[3] != "table" and words.distances(f[2])]
 large = [f for f in tables if len(f[2]) > 8]
 
 
@@ -33,10 +34,10 @@ def left(address, word):
         return survey(t.name).left() - base.left()
 
 
-def distance():
+def distance(those=code):
     """A word of a function that is a distance, and its address."""
     while True:
-        name, start, own, _ = random.choice(code); apart = sorted(words.distances(own))
+        name, start, own, _ = random.choice(those); apart = sorted(words.distances(own))
         if apart: i = random.choice(apart); return start + 4 * i, own[i]
 
 
@@ -49,12 +50,17 @@ stubs = words.other_code(path).get("__stubs")
 SVC, SMADDL, LDR = 0xD4000001, 0x9B207C00, 0xF9400001
 cases = [("a system call in the middle of a recipe", lambda: (middle()[0], SVC)), ("a load in the middle of a recipe", lambda: (middle()[0], LDR)),
          ("a recipe's first word", lambda: (random.choice(large)[1], 5)),
-         ("a distance in code, 4 bytes further into nothing", lambda: (lambda a, w: (a, w + (1 << 28) & 0xFFFFFFFF))(*distance())),
+         ("a distance in code, 256 MiB further", lambda: (lambda a, w: (a, w + (1 << 28) & 0xFFFFFFFF))(*distance())),
          ("a distance in code to half an instruction", lambda: (lambda a, w: (a, w + 2 & 0xFFFFFFFF))(*distance())),
+         ("a distance in the runtime, 256 MiB further", lambda: (lambda a, w: (a, w + (1 << 28) & 0xFFFFFFFF))(*distance(routines))),
+         ("a distance in the runtime to half an instruction", lambda: (lambda a, w: (a, w + 2 & 0xFFFFFFFF))(*distance(routines))),
          ("SMADDL in a function", lambda: (random.choice([f for f in code if len(f[2]) > 4])[1] + 4, SMADDL))]
 if of_shim: cases.append(("a system call in a C function", lambda: (lambda f: (f[1] + 4 * random.randrange(4), SVC))(random.choice(of_shim))))
 if stubs: cases.append(("a load in a stub", lambda: (stubs[1] + 4 * random.randrange(len(stubs[0])), LDR)))
 bad = 0
+if stubs:
+    refused = survey(path, False).left() - base.left(); bad += refused != len(stubs[0])
+    print(f"{'found' if refused == len(stubs[0]) else 'NOT FOUND'}: {refused} of the {len(stubs[0])} words of stubs, without --words")
 for what, make in cases:
     found = sum(left(*make()) > 0 for _ in range(12))
     # Some units of a recipe are numbers that may have any value.

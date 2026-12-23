@@ -15,19 +15,25 @@ here = os.path.dirname(os.path.realpath(__file__)); sys.path.insert(0, here)
 import a64, covers
 
 ROUTINES = "_"  # the runtime's names begin so in our objects
+WHOLE = b"__RATTLE_TEXT"  # the segment of all code in a file by `macho_image`, which has no symbols
 
 
 def load(path):
-    """The sections of a file with their addresses, sizes and places, and its symbols."""
+    """The sections of a file with their addresses, sizes and places, and its symbols. A segment that isn't divided counts as a
+    section, as in the files that `macho_image` writes."""
     b = open(path, "rb").read()
     assert b[:4] == b"\xcf\xfa\xed\xfe" and b[4:8] == b"\x0c\0\0\x01", f"{path} is no Mach-O file for arm64"
     at, sections, symbols = 32, [], []
     for _ in range(struct.unpack_from("<I", b, 16)[0]):
         kind, size = struct.unpack_from("<2I", b, at)
         if kind == 0x19:
-            for i in range(struct.unpack_from("<I", b, at + 64)[0]):
+            count, runs = struct.unpack_from("<I", b, at + 64)[0], b[at + 60] & 4
+            for i in range(count):
                 q = at + 72 + 80 * i
                 sections.append((b[q:q + 16].rstrip(b"\0"), *struct.unpack_from("<2QI", b, q + 32), struct.unpack_from("<I", b, q + 64)[0]))
+            if not count and b[at + 8:at + 24].rstrip(b"\0") not in (b"__PAGEZERO", b"__LINKEDIT"):
+                start, room, offset, _ = struct.unpack_from("<4Q", b, at + 24)
+                sections.append((b[at + 8:at + 24].rstrip(b"\0"), start, room, offset, 0x80000400 if runs and offset else 0))
         elif kind == 2:
             first, count, names, _ = struct.unpack_from("<4I", b, at + 8)
             for i in range(count):
@@ -40,13 +46,13 @@ def load(path):
 def other_code(path):
     """The words and the address of each section but __text that has instructions, by the flags that say so."""
     b, sections, _ = load(path)
-    return {s[0].decode(): (array.array("I", b[s[3]:s[3] + s[2] // 4 * 4]), s[1]) for s in sections if s[4] & 0x80000400 and s[0] != b"__text"}
+    return {s[0].decode(): (array.array("I", b[s[3]:s[3] + s[2] // 4 * 4]), s[1]) for s in sections if s[4] & 0x80000400 and s[0] not in (b"__text", WHOLE)}
 
 
 def macho(path):
     """The code of a file, where it is, and its symbols there. A name for the start of the whole file isn't one of them."""
     b, sections, symbols = load(path)
-    k = next(i for i, s in enumerate(sections) if s[0] == b"__text")
+    k = next(i for i, s in enumerate(sections) if s[0] in (b"__text", WHOLE))
     _, address, size, offset, _ = sections[k]
     inside = {v: n for s, v, n in symbols if s == k + 1 and address <= v < address + size}
     return array.array("I", b[offset:offset + size // 4 * 4]), address, sorted(inside.items())

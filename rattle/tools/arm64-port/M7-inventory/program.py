@@ -2,20 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 """Where every word of a finished program comes from.
 
-    program.py [--c OBJECT]... [--assume-stubs] [--compiler RATTLE] [--tree RATTLE] PROGRAM...
+    program.py [--words] [--c OBJECT]... [--compiler RATTLE] [--tree RATTLE] PROGRAM...
 
 PROGRAM is Mach-O for arm64, an executable or an object. The exit code is 0 only when each word of its code is one of these:
 
 - data that is read to its end: a recipe (recipe.py) or the runtime's `sigaction`; the padding after a function; or a distance that
-  the proved encoder keeps among its words. Each distance has to lead to an instruction of its own function or to a symbol.
+  an encoder keeps among its words. Each distance has to lead to an instruction of its own function or to a symbol.
 - C's: a function of an OBJECT given with --c, with the same words there but for what the linker fills in
 - from a proved source, listed in SOURCES. Each is a theorem that says which words an encoder writes, and `decode` gives a
   meaning to all of them. A source counts only while the tree has the theorem.
-- with --assume-stubs, one of a linker's stubs that jumps through __got. That is an assumption, and it is printed as one, with
-  the linker whose it is. `rattle link --executable` writes such stubs too, and no theorem is about those either.
+- the start code of a file by `macho_image`, word for word as the theorems about it say
+
+With --words it only asks what M7.1 is about: that every word has a proved decoding and a writer with a name. A linker's stub
+through __got passes then, by the theorems STUB about its three words. Where it leads is linking, which is M7.5, so the
+check without --words refuses every stub. `rattle link --executable` writes stubs too, and no theorem is about it.
 
 Everything else is listed by function and form, and the exit code is 1. So a new form can't slip in, and neither can code
-from another encoder.
+from another encoder. A file without symbols doesn't say whose its code is, so that code has no writer.
 
 The words can't show which encoder wrote one that two of them write. --compiler looks at the compiler that built the program: it
 prints its hash and what its build recorded, and fails if that compiler has ANOTHER_ENCODER among its symbols."""
@@ -24,7 +27,7 @@ sys.dont_write_bytecode = True
 here = os.path.dirname(os.path.realpath(__file__)); sys.path.insert(0, here)
 import a64, covers, places, recipe, words
 
-BACKEND = "compiler/backend"
+BACKEND, TREE = "compiler/backend", os.path.normpath(here + "/../../..")
 
 # What it is, whose functions it speaks of, which words it gives, and the file and the names of what is proved there.
 SOURCES = [
@@ -32,6 +35,11 @@ SOURCES = [
         (f"{BACKEND}/arm64/theory/lemmas/Follows.antt", "arm64_follows"),
         (f"{BACKEND}/arm64/over/{BACKEND}/x86/assembler/specs/Encoding.antt", "words_of")]),
 ]
+DARWIN = f"{BACKEND}/arm64/darwin/lemmas"
+START = ("the start code, as its theorems have it", (), None, [
+    (f"{DARWIN}/Words.antt", "fill_words"), (f"{DARWIN}/Start.antt", "start_runs"), (f"{DARWIN}/Starts.antt", "begins"), (f"{DARWIN}/Entering.antt", "enters")])
+STUB = ("the words of stubs", (), None, [(f"{BACKEND}/arm64/runtime_words/lemmas/Others.antt", name) for name in ("is_page", "is_load_ahead", "is_jump_to")])
+FILLER = 0xCCCCCCCC  # `link` puts these between functions. `is_filler` says that the processor has no step there.
 ANOTHER_ENCODER = "arm64_encode"  # the crate in arm64/encode, which no theorem is about
 IGNORE_ACTION = [1] + [0] * 7  # `struct sigaction` with SIG_IGN, as `ignore_action` in runtime/src/lib.rt writes it
 
@@ -39,7 +47,7 @@ IGNORE_ACTION = [1] + [0] * 7  # `struct sigaction` with SIG_IGN, as `ignore_act
 def proved(tree):
     """The sources whose theorems are in the tree."""
     found = []
-    for source in SOURCES:
+    for source in SOURCES + [START, STUB]:
         missing = [f"{name} in {path}" for path, name in source[3]
                    if not os.path.exists(f"{tree}/{path}") or not re.search(rf"\b{name}\b", open(f"{tree}/{path}").read())]
         if missing: print(f"{source[0]} doesn't count: the tree lacks {', '.join(missing)}")
@@ -73,33 +81,44 @@ def is_c(own, those):
     return False
 
 
-def stub(own, at, sections):
-    """ADRP X16, LDR X16 and BR X16 through an entry of __got?"""
-    a, b, c = own
-    page = (a >> 29 & 3 | (a >> 5 & 0x7FFFF) << 2) << 12
-    if a & 0x9F00001F != 0x90000010 or b & 0xFFC003FF != 0xF9400210 or c != 0xD61F0200: return False
-    if page >> 32: page -= 1 << 33
-    entry = (at & ~0xFFF) + page + (b >> 10 & 0xFFF) * 8
-    return any(s[0] in (b"__got", b"__la_symbol_ptr") and s[1] <= entry < s[1] + s[2] for s in sections)
+def is_stub(own):
+    """ADRP X16, LDR X16, [X16, #n] and BR X16: the words that the theorems in STUB are about."""
+    return len(own) == 3 and own[0] & 0x9F00001F == 0x90000010 and own[1] & 0xFFC003FF == 0xF9400210 and own[2] == 0xD61F0200
+
+
+def start_code(tree):
+    """The words of the start code, read from the lists that the theorems are about, with None for each distance."""
+    lists = {}
+    for name, body in re.findall(r"^(\w+_words)\b[^:\n]*=(.*?)(?=^\S|\Z)", open(f"{tree}/{DARWIN}/Words.antt").read(), re.M | re.S):
+        lists[name] = re.findall(r"\b0x[0-9A-F]{8}\b|\bgap\b|\b\w+_words\b", re.sub(r"--.*", "", body))
+    def spell(name):
+        for it in lists[name]:
+            if it == "gap": yield None
+            elif it in lists: yield from spell(it)
+            else: yield int(it, 16)
+    return [w for name in ("fill_words", "start_words", "enter_words") for w in spell(name)]
 
 
 class Survey:
     """How many words each source has, and what has none."""
 
-    def __init__(self, path, sources, of_c, assume_stubs=False):
+    def __init__(self, path, sources, of_c, only_words=False, tree=TREE):
         self.count, self.rest, self.why = collections.Counter(), collections.defaultdict(list), collections.Counter()
-        self.place, self.sources = places.Places(path), sources
+        self.place, self.sources = places.Places(path), [s for s in sources if s[2]]
+        has = {s[0] for s in sources}
         all_ = list(words.functions(path))
         self.tables = {start for _, start, _, kind in all_ if kind == "table"}
         self.code = {start for _, start, _, kind in all_ if kind != "table"}
         for name, start, own, kind in all_:
-            if name in of_c and is_c(own, of_c[name]): self.count["C's"] += len(own)
+            if not self.place.names: self.unnamed(start, own, start_code(tree) if START[0] in has else [])
+            elif name in of_c and is_c(own, of_c[name]): self.count["C's"] += len(own)
             elif kind == "table": self.table(name, start, own)
             else: self.function(name, start, own)
         for name, (own, start) in words.other_code(path).items():
+            linker = self.place.linker()
             for i in range(0, len(own), 3):
-                if assume_stubs and len(own[i:i + 3]) == 3 and stub(own[i:i + 3], start + 4 * i, self.place.sections): self.count[f"ASSUMED, not proved: stubs that {self.place.linker()} wrote"] += 3
-                else: self.rest[f"{self.place.linker()}'s {name}"] += [(name, start + 4 * i + 4 * k, w) for k, w in enumerate(own[i:i + 3])]
+                if only_words and STUB[0] in has and is_stub(own[i:i + 3]): self.count[f"linking, M7.5: stubs of {linker}. Each word has its decoding theorem"] += 3
+                else: self.rest[f"{linker}'s {name}{', which is linking, M7.5:' if is_stub(own[i:i + 3]) else ''}"] += [(name, start + 4 * i + 4 * k, w) for k, w in enumerate(own[i:i + 3])]
 
     def fail(self, whose, name, start, own, why):
         self.why[f"{name[-70:]} at {start:#x}: {why}"] += 1
@@ -124,13 +143,32 @@ class Survey:
         if to in (self.code if jumps else self.place.names): return None
         return f"it leads to {to:#x}, where no {'function' if jumps else 'symbol'} starts"
 
+    def unnamed(self, start, own, begins):
+        """Code of a file without symbols: `macho_image`'s start code, then functions that nothing tells apart."""
+        n, apart = len(begins), words.distances(own)
+        if n and len(own) >= n and all(was is None and i in apart or w == was for i, (w, was) in enumerate(zip(own, begins))): self.count[START[0]] += n
+        else: n = 0
+        for i, w in enumerate(own):
+            at = start + 4 * i
+            if i in apart:
+                to = self.place.lead(at, w, 32, at + 4)
+                inside = start <= to < start + 4 * len(own)
+                if inside and (to % 4 or (to - start) // 4 in apart or own[(to - start) // 4] == FILLER) or not inside and not self.place.section(to):
+                    self.fail("a distance that leads nowhere in", "code without a name", at, [w], f"it leads to {to:#x}")
+                elif i >= n: self.count["data: distances"] += 1
+            elif i < n: continue
+            elif w == FILLER and i and (own[i - 1] == FILLER or words.ends(own[i - 1]) or i - 1 in apart or not own[i - 1]): self.count["data: padding"] += 1
+            else:
+                known = next((s[0] for s in self.sources if s[2](w) and (covers.meaning(w) or covers.stops(w))), None)
+                self.rest[f"in a form of {known}, but the file doesn't say whose it is:" if known else "unnamed"].append(("code without a name", at, w))
+
     def function(self, name, start, own):
         end = len(own)
         while end and own[end - 1] == 0: end -= 1
         if end < len(own) and not (end and words.ends(own[end - 1])): end += 1
         self.count["data: padding"] += len(own) - end
         whose = words.origin(name)
-        apart = words.distances(own) if whose != "runtime" else ()
+        apart = words.distances(own)
         for i, w in enumerate(own[:end]):
             if i in apart:
                 wrong = self.distance(own, start, i, apart)
@@ -180,14 +218,14 @@ def compiler(path, tree):
 
 
 def main():
-    args, of_c, paths, tree, by, ld = sys.argv[1:], collections.defaultdict(list), [], os.path.normpath(here + "/../../.."), None, False
+    args, of_c, paths, tree, by, only_words = sys.argv[1:], collections.defaultdict(list), [], TREE, None, False
     while args:
         a = args.pop(0)
         if a == "--c":
             for name, those in c_functions(args.pop(0)).items(): of_c[name] += those
         elif a == "--tree": tree = args.pop(0)
         elif a == "--compiler": by = args.pop(0)
-        elif a == "--assume-stubs": ld = True
+        elif a == "--words": only_words = True
         elif a.startswith("-"): sys.exit(f"no option {a}\n{__doc__}")
         else: paths.append(a)
     if not paths: sys.exit(__doc__)
@@ -195,8 +233,9 @@ def main():
     if by: good = compiler(by, tree)
     else: print("which encoder wrote these words isn't shown: give --compiler")
     for path in paths:
-        it = Survey(path, sources, of_c, ld); it.show(path); good &= not it.left() and bool(it.count)
-    print("every word has a source" if good else "NOT every word has a proved source")
+        it = Survey(path, sources, of_c, only_words, tree); it.show(path); good &= not it.left() and bool(it.count)
+    what = "a proved decoding and a writer with a name" if only_words else "a proved source"
+    print(f"every word has {what}" if good else f"NOT every word has {what}")
     sys.exit(not good)
 
 
