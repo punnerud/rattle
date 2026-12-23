@@ -38,7 +38,8 @@ An LLM gets the same commands from the MCP server `python3 tool.py --folder /tmp
 | `tool.py` | The commands, as CLI and MCP |
 | `trace.py`, `macho.py`, `source.py` | From stack addresses to functions, MIR items and lines |
 | `build.py` | Versions, by the compiler's own steps |
-| `sets.py` | Each session's edits, compared at every `edit` |
+| `sets.py`, `trial.py` | Each session's edits, compared at every `edit`, and the trial version with all of them |
+| `mapped.py`, `journal.py` | What a killed host goes on from |
 | `shadow.py`, `probe.py`, `traceable/probe.c` | The comparison, and the first function that differs |
 | `traceable/` | What a program links: the elements, and the walk of its state |
 | `shop/` | The example |
@@ -64,9 +65,23 @@ Each session has its own copy of the source. For a session with a name of its ow
 
 Nothing is blocked. The other session gets a notice with its next answer, or at once from `watch`. `claim` tells the others what you mean to change, and `diff` shows what your copy changes in the running version. When another version takes over, each copy gets it under its own edits.
 
-The rule is `merge_check.py`'s, and `sets.py` only runs it in memory. It isn't in this tree yet: set `RATTLE_MERGE_CHECK` to the folder that has it. Without it, edits work and aren't compared. `tests/sets_test.py` compares the two on all 272 ordered pairs of 17 edits, and they gave the same answers: 18 collisions, 34 to prove or check again, and 220 free. It took 4 to 5 ms for each pair in memory, and 416 to 752 ms with git, in two runs.
+The rule is `merge_check.py`'s, and `sets.py` only runs it in memory. It isn't in this tree yet: set `RATTLE_MERGE_CHECK` to the folder that has it. Without it, edits work and aren't compared. `tests/sets_test.py` compares the two on all 272 ordered pairs of 17 edits, and they gave the same answers: 18 collisions, 34 to prove or check again, and 220 free. It took 4 to 5 ms for each pair in memory, and 416 to 752 ms with git, in two runs. The check reads the source only. It doesn't say that two edits are right together.
 
 A whole `edit`, from the call to the answer, took a median of 6 ms with two sessions, 8 ms with four and 12 ms with eight, and 21 ms at most, in 180 edits on a Mac with a load average of 30. The other session had its notice after 13 ms (median of 20). The answer doesn't wait until the file is written. The next command that reads the copy, such as `source` or `build`, does.
+
+### The trial version
+
+Nobody has to call `build`. After each edit, the host puts together the edits of all sessions that compile, and runs the result beside the live program, on the same input and with nothing sent outside. The page shows both.
+
+- **An edit comes in when it compiles,** marked "not proved yet". An error is told only to its author. If it compiles alone but not with the others' edits, both sides are told.
+- **When a newer version comes,** the trial goes over to it with the data that it has. If the shape of the data is another one, it begins again from the live program's data.
+- **Contracts are proved meanwhile.** A proof that no longer matters is ended. If one fails, its author's edits are taken out, all are told, and the author's copy keeps them. `trial mend=true` keeps them in, marked as failed. If the trial stops or takes too long, the edits that came last are taken out.
+- **`swap trial=true`** asks the user to activate it. That is refused until everything in that version is proved.
+- **A session can still `compare` its own copy,** at most four at once. The page lets the user choose which one to see.
+
+On a Mac with a load average of 15 to 30, it took 3 to 40 s from an edit until it was in the trial, nearly all of it compiling, and 88 and 165 s until a failed proof took an edit out.
+
+The trial takes no clicks of its own. What is taken out is all of a session's edits since its copy began, not a single edit. `--no-trial` turns it off.
 
 ## The state
 
@@ -98,7 +113,7 @@ The host can't be swapped. The next start goes on with the same version and stat
 - **What was answered isn't lost** when the host is killed: before the answer, a line goes to `journal.new`, a file mapped in memory. macOS keeps what is there when a process is killed. One thread then writes it to `journal-N`, so no answer waits for the disk. If that fails, such as when the disk is full, nothing new is taken until it works again. A question with no answer may have happened or not. If the Mac loses power, the last second may be lost, since the journal is flushed once a second. It is always written and flushed before something is done outside.
 - **Actions outside** are done by the command in `--outside COMMAND`, which gets a number and the text. The action is written to `outside.jsonl` before it starts and after it has ended. If the host is killed between those, the page asks the user whether it happened, and it is never done again without that answer. It then has the same number, so that a payment service can refuse the second one.
 
-- **The developers' copies** stay too, with each edit that was answered. A session goes on for 15 minutes after the start, and then ends if nobody uses it. It may not see private data until the user allows it again.
+- **The developers' copies** stay too, with each edit that was answered. A session from a shell lasts for a day after its last command if it has edits, and else for 15 minutes. An MCP session ends when its tool disconnects, or 15 minutes after the host's start if the tool doesn't come back. It may not see private data until the user allows it again.
 
 `tests/kill.py` kills the host at random moments while clients click, pay, and make and remove orders, a developer edits, and versions are swapped. In 30 kills, 10 hit a dump, 20 a swap or an undo, and 20 a payment. In 20 more, one in ten of the host's writes, flushes and renames took up to 1 s. All 14,182 clicks, 1,892 payments and 3,193 edits that were answered were there afterwards, each once. The longest answer with the slow writes was 526 ms to a click and 145 ms to an edit.
 

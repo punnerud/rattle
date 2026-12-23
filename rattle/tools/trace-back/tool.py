@@ -36,6 +36,10 @@ TOOLS = {
              {"file": "string", "old_text": "string", "new_text": "string", "start_over": "boolean",
               "replacements": "array"}, []),
     "diff": ("What your copy changes in the version that runs.", {}, []),
+    "trial": ("The version with every session's edits that compile, beside the running one, on the same input. It's made by itself after "
+              "each edit. Says whether yours are in it, whether it's proved, and what differs. `wait`: seconds, until your last edit was tried. "
+              "`mend`: keep yours in it, marked as failed, while you mend a proof.",
+              {"wait": "integer", "mend": "boolean", "unit": "string"}, []),
     "claim": ("Says which functions you mean to change (`shop::total,prices::member_price`), before the first edit. Others see it. "
               "It's advice and stops nobody. Empty takes it back.", {"functions": "string"}, ["functions"]),
     "watch": ("Waits until something happens that concerns you: another session's edit meets yours, or the running version changes. "
@@ -45,8 +49,9 @@ TOOLS = {
                 "user, and gives the differences and the first function that differs. Does nothing outside. "
                 "`counts` has every difference by unit and element, and `examples` the last ones. `unit`: only that one.", {"unit": "string"}, []),
     "plain_change": ("Puts the plain change.rs back in the copy, for when the data's shape doesn't change.", {}, []),
-    "swap": ("Asks the user to activate the built version. `mode`: `live` (default) or `restart`. `note`: why, for the user.",
-             {"mode": "string", "note": "string", "wait": "integer"}, []),
+    "swap": ("Asks the user to activate the built version. `mode`: `live` (default) or `restart`. `note`: why, for the user. "
+             "`trial`: the trial version with everybody's edits instead, once it's proved.",
+             {"mode": "string", "note": "string", "wait": "integer", "trial": "boolean"}, []),
     "finish": ("Asks the user to `keep` the last swap for good, or `undo` it with the data's edits kept.",
                {"action": "string", "note": "string", "wait": "integer"}, ["action"]),
     "end": ("Leaves. An unfinished edit or comparison is dropped, and the program goes on.", {}, []),
@@ -285,6 +290,12 @@ class Tool:
         """What this copy changes in the version that runs."""
         return {"diff": build.difference(self.running() / "source", self.work)}
 
+    def trial(self, wait=0, mend=False, unit=None):
+        """The version with everybody's edits that compile."""
+        out = self.ask("trial", trial=True, wait=wait, mend=mend, unit=unit)
+        out["next"] = "`swap trial=true`" if out["is_proved"] else "`watch` tells when it's proved"
+        return out
+
     def claim(self, functions):
         return self.ask("claim", functions=functions)
 
@@ -323,10 +334,18 @@ class Tool:
         out["next"] = "`swap` if these are the differences that you meant, or `edit` again"
         return out
 
-    def swap(self, mode="live", note="", wait=50):
+    def swap(self, mode="live", note="", wait=50, trial=False):
         if mode not in ("live", "restart"):
             raise Refused("no such mode", "use live or restart")
-        return self.question("swap", wait, version=str(self.built()), mode=mode, note=note)
+        if trial:
+            now = self.ask("trial", trial=True)
+            if not now["version"]:
+                raise Refused("the trial has no version now", "`trial` says why")
+            version = self.folder / "versions" / now["version"]
+            note = f"the edits of {', '.join(now['has_edits_of'])}. {note}"
+        else:
+            version = self.built()
+        return self.question("swap", wait, version=str(version), mode=mode, note=note)
 
     def finish(self, action, note="", wait=50):
         return self.question(action, wait, note=note)

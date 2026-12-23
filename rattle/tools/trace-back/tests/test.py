@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -144,6 +145,8 @@ class Host:
 
 
 class Loop(unittest.TestCase):
+    options = ("--no-trial",)  # trial_test.py has it
+
     @classmethod
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory(prefix="tb")
@@ -162,7 +165,7 @@ class Loop(unittest.TestCase):
         for name in ("library", "proved"):  # from an earlier run, if there is one
             if os.environ.get("TRACE_BACK_CACHE") and (Path(os.environ["TRACE_BACK_CACHE"]) / name).exists():
                 shutil.copytree(Path(os.environ["TRACE_BACK_CACHE"]) / name, folder / name)
-        cls.host = Host(cls.project, folder)
+        cls.host = Host(cls.project, folder, *cls.options)
 
     @classmethod
     def tearDownClass(cls):
@@ -622,13 +625,12 @@ class Loop(unittest.TestCase):
         self.assertFalse(call(tool, "compare")[1])
         before = self.host.view("ada")
         self.assertEqual(self.host.last["shadow"]["status"], "running")
-        sessions = len(self.host.last["sessions"])
+        sessions, beside = len(self.host.last["sessions"]), len(self.host.last["beside"])  # the shell's own may be there too
         tool.kill()  # in the middle of an edit
         tool.communicate()
         time.sleep(0.5)
         self.assertEqual(self.host.view("ada"), before)
-        self.assertIsNone(self.host.last["shadow"])
-        self.assertEqual(len(self.host.last["sessions"]), sessions - 1)
+        self.assertEqual((len(self.host.last["sessions"]), len(self.host.last["beside"])), (sessions - 1, beside - 1))
 
     def test_15_many_swaps(self):
         """Swaps and undos in one run, with requests all the while."""
@@ -759,6 +761,14 @@ class Loop(unittest.TestCase):
         again.append(["input", 502])
         again.close()
         self.assertEqual([r[2] for r in journal.Journal(folder).read()[2]], list(range(503)))
+
+    def test_11_lease(self):
+        """A developer who waits for a long proof keeps the copy."""
+        import host
+        one = types.SimpleNamespace(connected={"mcp"}, edits=types.SimpleNamespace(base="b", copies={"mcp": "e", "gone": "e", "shell": "e", "idle": "b"}))
+        over = lambda name, is_bound, silence: bool(host.Host.is_over(one, name, {"base": "v", "is_bound": is_bound}, silence))
+        self.assertEqual([over("mcp", True, 10**6), over("gone", True, 1000), over("shell", False, 1000), over("shell", False, 10**5), over("idle", False, 1000)],
+                         [False, True, False, True, True])
 
     def test_11_mapped(self):
         """What was done is never taken for something that wasn't, also when the halves have been filled many times."""

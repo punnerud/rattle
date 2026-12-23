@@ -11,8 +11,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -30,13 +32,45 @@ class Refused(Exception):
         self.next = next
 
 
-def run(command, cwd, timeout=300):
-    try:
-        done = subprocess.run(["nice", "-n", "10", *map(str, command)], cwd=cwd, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise Refused(f"{Path(command[0]).name} took more than {timeout} s", "make the change smaller, or try again")
-    return done.returncode, done.stdout.decode(errors="replace")
+class Unwanted(Refused):
+    pass
+
+
+STOPPED = threading.Event()  # this process ends, so nobody wants any result
+
+
+def end_group(process):
+    """The command and what it started. It gets time to clean up, since rattle-prove holds a lock on its cache."""
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, number)
+        except (ProcessLookupError, PermissionError):  # it has ended
+            return
+        try:
+            process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def run(command, cwd, timeout=300, is_wanted=lambda: True):
+    """Ends the command, and what it started, after `timeout` seconds or when nobody wants its result any more."""
+    end = time.monotonic() + timeout
+    with subprocess.Popen(["nice", "-n", "10", *map(str, command)], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, start_new_session=True) as process:
+        while True:
+            try:
+                text, _ = process.communicate(timeout=0.5)
+                return process.returncode, text.decode(errors="replace")
+            except subprocess.TimeoutExpired:
+                is_late = time.monotonic() > end
+                if is_late or STOPPED.is_set() or not is_wanted():
+                    end_group(process)
+                    if is_late:
+                        raise Refused(f"{Path(command[0]).name} took more than {timeout} s", "make the change smaller, or try again")
+                    raise Unwanted("nobody wants it any more")
+            except BaseException:
+                end_group(process)
+                raise
 
 
 def digest(*parts):
@@ -86,9 +120,12 @@ def copy_project(manifest, to):
     (to / "program.crates").write_text("\n".join(rows) + "\n")
 
 
+OBJECTS = 200  # compiled crates that are kept
+
+
 class Builder:
-    def __init__(self, folder):
-        self.folder = Path(folder)
+    def __init__(self, folder, threads=2):
+        self.folder, self.threads, self.is_wanted = Path(folder), threads, lambda crate: True
         self.rattle = Path(os.environ.get("RATTLE_BIN") or shutil.which("rattle") or "rattle").resolve()
         if not self.rattle.is_file():
             raise Refused("no compiler", "set RATTLE_BIN to the native rattle")
@@ -142,13 +179,33 @@ class Builder:
         self.prepare()
         source, out = Path(source).resolve(), Path(out).resolve()
         rows, feature = crates(source / "program.crates"), ["--feature", "traceable/dev"] if is_dev else []
+        keys = {}
         for name, root, deps in rows:
+            parts = [p for f in files(source / name) for p in (str(f.relative_to(source)).encode(), f.read_bytes())]
+            keys[name] = digest(self.compiler.encode(), " ".join([name, root, *FLAGS, *feature, *deps]).encode(),
+                                *(keys[d].encode() for d in deps if d in keys), *parts)[:32]
+            kept = self.folder / "objects" / keys[name]
+            if kept.is_dir():  # the same crate, on the same ones
+                for path in kept.iterdir():
+                    shutil.copyfile(path, out / path.name)
+                os.utime(kept)
+                continue
             common = ["--crate-name", name, *FLAGS, *feature, *self.options(name, deps, out)]
             for step in (["interface", "--codegen-output", out / f"{name}.rtc", "--output", out / f"{name}.rti"],
                          ["object", "--baseline", "--output", out / f"{name}.rto"]):
                 status, text = run([self.rattle, *step, *common, root], source)
                 if status:
                     raise Refused(text.strip()[:6000], "fix the error with `edit`, then `build` again")
+            kept.parent.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=kept.parent) as work:
+                new = Path(work) / "new"
+                new.mkdir()
+                for suffix in ("rti", "rtc", "rto"):
+                    shutil.copyfile(out / f"{name}.{suffix}", new / f"{name}.{suffix}")
+                if not kept.exists():
+                    new.rename(kept)
+        for old in sorted((p for p in (self.folder / "objects").iterdir() if len(p.name) == 32), key=lambda p: -p.stat().st_mtime)[OBJECTS:]:
+            shutil.rmtree(old, ignore_errors=True)
         objects = [self.library / f"{n}.rto" for n in LIBRARY] + [out / f"{n}.rto" for n, _, _ in rows]
         status, text = run([self.rattle, "link", "--unproved", *FLAGS, "--crate-name", rows[-1][0],
                             "--output", out / "program.o", *objects], source)
@@ -174,36 +231,62 @@ class Builder:
                      f"{work}/{name}.rti", *common, root], source)
         return False
 
+    def proofs(self, source):
+        """The name of each proof that a source needs, by crate. It changes when the crate does."""
+        out = {}
+        for name, _, _ in crates(Path(source) / "program.crates"):
+            if (Path(source) / name / "proofs").is_dir():
+                parts = [p for f in files(Path(source) / name) for p in (str(f.relative_to(source)).encode(), f.read_bytes())]
+                out[name] = digest(self.compiler.encode(), *parts)
+        return out
+
     def prove(self, source):
         """Proves each crate that has a proofs/ folder. Gives those names."""
-        proved, given = [], []
+        proved, given, names = [], [], self.proofs(source)
         for name, root, deps in crates(Path(source) / "program.crates"):
-            if not (Path(source) / name / "proofs").is_dir():
+            if name not in names:
                 continue
-            parts = [p for f in files(Path(source) / name) for p in (str(f.relative_to(source)).encode(), f.read_bytes())]
-            done = self.folder / "proved" / digest(self.compiler.encode(), *parts)
+            done = self.folder / "proved" / names[name]
             given.append(f"{name}={Path(source).resolve() / name}" + "".join("," + d for d in deps if d != "core"))
             if not done.exists():
                 cache = os.environ.get("RATTLE_PROVE_CACHE") or self.folder / "prove-cache"
                 with tempfile.TemporaryDirectory(dir=self.folder) as work:
                     status, text = run(["bash", TREE / "tools/prove/rattle-prove", "--rattle", self.rattle, "--source", TREE,
-                                        "--threads", "2", "--cache", cache, "--work", f"{work}/proofs",
-                                        "--target", "aarch64-macos", "--prove-only", *given], work, 1800)
+                                        "--threads", str(self.threads), "--cache", cache, "--work", f"{work}/proofs",
+                                        "--target", "aarch64-macos", "--prove-only", *given], work, 1800, lambda: self.is_wanted(done.name))
                 if status:
                     text = "\n".join(l for l in text.splitlines() if not l.startswith("rattle-prove: rattle "))
-                    raise Refused("a contract isn't proved:\n" + text.replace(str(Path(source).resolve()) + "/", "")[:5000],
+                    fault = Refused("a contract isn't proved:\n" + text.replace(str(Path(source).resolve()) + "/", "")[:5000],
                                   "fix the code so that its contract holds, or its proof, then `build` again")
+                    fault.crate = name
+                    raise fault
                 done.parent.mkdir(exist_ok=True)
                 done.touch()
             proved.append(name)
         return proved
 
-    def version(self, source):
-        """The version of these sources: a folder with source/, program and version.json. Built once."""
+    def finish(self, version):
+        """Proves what a compiled version still waits for. If that fails, it stays as it is."""
+        path = version / "version.json"
+        facts = json.loads(path.read_text())
+        if facts.pop("to_prove", None):
+            began = time.monotonic()
+            facts["proved"] = self.prove(version / "source")
+            self.seconds["prove"] = round(time.monotonic() - began, 1)
+            new = path.with_suffix(".new")
+            new.write_text(json.dumps(facts))
+            new.replace(path)
+        return version
+
+    def version(self, source, is_proved=True):
+        """The version of these sources: a folder with source/, program and version.json. Built once.
+
+        With `is_proved` false it's only compiled, and `to_prove` names the crates with contracts that nobody has checked.
+        """
         key = self.key(source)
         final = self.folder / "versions" / key
         if (final / "version.json").exists():
-            return final
+            return self.finish(final) if is_proved else final
         final.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=final.parent) as work:
             new = Path(work) / "new"
@@ -211,9 +294,10 @@ class Builder:
             began = time.monotonic()
             self.compile(new / "source", new)
             compiled = time.monotonic()
-            proved = self.prove(new / "source")
+            proved = self.prove(new / "source") if is_proved else []
             self.seconds = {"compile": round(compiled - began, 1), "prove": round(time.monotonic() - compiled, 1)}
-            facts = {"version": key, "compiler": self.compiler, "proved": proved,
+            waits = [n for n, _, _ in crates(new / "source/program.crates") if (new / "source" / n / "proofs").is_dir()]
+            facts = {"version": key, "compiler": self.compiler, "proved": proved, **({} if is_proved or not waits else {"to_prove": waits}),
                      "program": hashlib.sha256((new / "program").read_bytes()).hexdigest()}
             (new / "version.json").write_text(json.dumps(facts))
             if not final.exists():

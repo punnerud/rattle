@@ -13,6 +13,7 @@ import threading
 import time
 
 from journal import Journal, Outside
+from shadow import Shadow
 from worker import Died, Pair, Refused, Side, quoted
 
 INPUTS = 64  # for one unit, before its snapshot is taken again
@@ -29,6 +30,10 @@ class Unit:
         self.lock, self.side, self.rest = threading.Lock(), side, None
         self.saved, self.inputs, self.size = None, [], 0
         self.n, self.is_gone = 0, False  # `n` is its last record in the journal
+
+
+class Busy(Exception):
+    """Not now, and it will be later."""
 
 
 class Gate:
@@ -111,7 +116,7 @@ class Live:
         self.gate, self.control = Gate(), threading.RLock()
         self.making = threading.Lock()  # a unit is made wholly before another version takes over, or wholly after
         self.pair = None  # the step that can still be undone
-        self.stuck, self.shadow, self.clock = {}, None, 0
+        self.stuck, self.shadows, self.clock = {}, {}, 0
         self.input_bytes, self.count = 0, threading.Lock()
         self.changes, self.is_closed, self.trouble = 0, False, None
         self.longest, self.recent = None, deque(maxlen=1000)
@@ -308,8 +313,7 @@ class Live:
         self.check_input(key, action, argument)
         with self.unit(key) as unit:
             clock = self.tick()
-            shadow = self.shadow
-            if shadow:
+            for shadow in list(self.shadows.values()):
                 shadow.feed(key, unit, (clock, action, argument))
             try:
                 answer = unit.side.worker.ask("event", key, str(clock), action, quoted(argument))
@@ -347,8 +351,8 @@ class Live:
             self.write_down("create", key, unit, clock, "create", argument, [])
             self.units[key] = unit
             self.changes += 1
-            if self.shadow:
-                self.shadow.feed_life("create", key, clock, argument)
+            for shadow in list(self.shadows.values()):
+                shadow.feed_life("create", key, clock, argument)
 
     def remove(self, key, argument=""):
         self.check_input(key, "remove", argument)
@@ -358,8 +362,8 @@ class Live:
             self.write_down("remove", key, unit, clock, "remove", argument, answer["outside"])
             self.forget(key, unit)
             self.changes += 1
-            if self.shadow:
-                self.shadow.feed_life("close", key, clock, argument)
+            for shadow in list(self.shadows.values()):
+                shadow.feed_life("close", key, clock, argument)
 
     @contextmanager
     def healing(self, what):
@@ -448,10 +452,20 @@ class Live:
             new.stop()
             raise
 
-    def end_shadow(self, why):
-        if self.shadow:
-            self.shadow.drop(why)
-            self.shadow = None
+    def end_shadow(self, why, name=None):
+        """The comparison of that name, or all of them."""
+        for one in [name] if name else list(self.shadows):
+            shadow = self.shadows.pop(one, None)
+            if shadow:
+                shadow.drop(why)
+
+    def begin_shadow(self, name, version, when_dropped=lambda: None):
+        """A comparison with the running version. An earlier swap may still be open, but all units have to have gone over."""
+        with self.control:
+            if any(unit.side is not self.active for unit in list(self.units.values())):
+                raise Busy("units are still going over to the running version")
+            self.shadows[name] = Shadow(self, version, name, when_dropped)
+            return self.shadows[name]
 
     def swap(self, version, facts=None):
         """Takes a new version into use while requests go on. `facts` go with it into the journal."""

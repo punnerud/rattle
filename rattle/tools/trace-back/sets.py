@@ -149,6 +149,7 @@ class Edits:
 
     def __init__(self):
         self.memory, self.base, self.copies = Memory(), None, {}
+        self.held = lambda: ()  # other trees that are still needed
         self.wrote = {}  # {(session, path, item): when its text last changed}
 
     def read(self, folder):
@@ -178,6 +179,19 @@ class Edits:
                 path.unlink()
         return left
 
+    def lay_out(self, tree, folder):
+        """Writes a whole tree to an empty folder."""
+        for name, (_, text) in self.memory.files(tree).items():
+            if not name.endswith("/BUILD.bazel"):
+                path = Path(folder) / name.removeprefix("rattle/")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(self.memory.text(text))
+
+    def touches(self, tree, crate):
+        """Whether a tree changes a file of a crate."""
+        old, new = self.memory.files(self.base), self.memory.files(tree)
+        return any(old.get(n) != new.get(n) for n in {**old, **new} if n.startswith(f"rattle/{crate}/"))
+
     def start_from(self, folder):
         self.base = self.read(folder)
 
@@ -203,7 +217,7 @@ class Edits:
                 if not merge_check.same(a.get(key, []), b.get(key, [])):
                     self.wrote[(session, path, key)] = time.time()
         if len(self.memory.texts) > 2000:
-            self.memory.forget({self.base, *self.copies.values()})
+            self.memory.forget({self.base, *self.copies.values(), *self.held()})
         return None
 
     def written(self, session):

@@ -16,6 +16,7 @@ import source
 
 WAITING = 1000  # inputs that may wait before it is dropped
 MEMORY = 512 << 20
+OTHER_SHAPE = "the data's shape is another one, so it begins again from the running program's data"
 STEP = 2.0  # seconds for one answer
 
 
@@ -40,10 +41,11 @@ def differences(old, new, path=""):
 
 
 class Shadow:
-    def __init__(self, live, version, session, first_units=100):
-        self.session, self.version = session, Path(version).name
+    def __init__(self, live, version, session, when_dropped=lambda: None, first_units=100):
+        self.session, self.version, self.when_dropped = session, Path(version).name, when_dropped
         self.pair = Pair(Side(live.active.folder).start(), Side(version).start())
         self.queue, self.known, self.status = queue.Queue(WAITING), set(), "running"
+        self.arrived = set()  # of the known ones, those that aren't still in the queue
         self.inputs = self.different = 0
         self.found, self.first, self.words = deque(maxlen=500), None, set()
         self.trail, self.counts = {}, {}
@@ -83,6 +85,42 @@ class Shadow:
             self.caught_up.set()
             self.pair.old.stop()
             self.pair.new.stop()
+            self.when_dropped()
+
+    def replace(self, version):
+        """Goes over to another new version, with the data that the new side has. Gives why it can't, or None.
+
+        It's done in its turn between two inputs, and the live program isn't asked. Later inputs wait meanwhile.
+        """
+        done, answer = threading.Event(), []
+        try:
+            self.queue.put_nowait(("replace", version, answer, done))
+        except queue.Full:
+            self.drop("it fell behind the live program")
+        while not done.wait(0.1):
+            if self.status != "running":
+                return self.status
+        return answer[0]
+
+    def go_over(self, version):
+        new, before = Side(version), self.pair.new
+        try:
+            pair = Pair(self.pair.old, new.start())
+            if new.shape != before.shape or pair.is_identity != self.pair.is_identity:
+                new.stop()
+                return OTHER_SHAPE
+            states = {key: before.worker.ask_raw("get", key, timeout=STEP) for key in self.arrived}
+            for key, state in states.items():
+                new.worker.ask("put", key, state, timeout=STEP)
+                new.worker.ask("view", key, timeout=STEP)
+        except (Died, Refused) as why:
+            new.stop()
+            return str(why)
+        before.stop()
+        self.pair, self.version, self.first, self.trail = pair, new.version, None, {}
+        for key, state in states.items():
+            self.trail[key] = (self.pair.old.worker.ask_raw("get", key, timeout=STEP), [], state)
+        return None
 
     def _run(self):
         try:
@@ -91,11 +129,18 @@ class Shadow:
                 if kind == "caught up":
                     self.caught_up.set()
                     continue
+                if kind == "replace":
+                    version, answer, done = rest
+                    with self.lock:
+                        answer.append(self.go_over(version))
+                    done.set()
+                    continue
                 with self.lock:
                     if kind == "unit":
                         key, saved, inputs = rest
                         self.pair.old.worker.ask("put", key, saved, timeout=STEP)
                         self.pair.new.worker.ask("put", key, self.pair.forward(saved)[0], timeout=STEP)
+                        self.arrived.add(key)
                         self.remember(key, saved, [])
                         self.compare(key, None)
                         for made in inputs:
@@ -116,7 +161,7 @@ class Shadow:
     def remember(self, key, saved, inputs):
         """Enough to repeat the first difference with the calls recorded."""
         if self.first is None:
-            self.trail[key] = (saved, inputs)
+            self.trail[key] = (saved, inputs, None)
 
     def step(self, key, made):
         self.inputs += 1
@@ -124,7 +169,7 @@ class Shadow:
             self.trail[key][1].append(made)
             if len(self.trail[key][1]) > 1000:
                 state = self.pair.old.worker.ask_raw("get", key, timeout=STEP)
-                self.trail[key] = (state, [])
+                self.trail[key] = (state, [], self.pair.new.worker.ask_raw("get", key, timeout=STEP))
         clock, action, argument = made
         answers = []
         for side in (self.pair.old, self.pair.new):
@@ -144,6 +189,7 @@ class Shadow:
                 answers.append({"refused": str(why)})
         made = (clock, kind, argument)
         if kind == "create" and all("refused" not in a for a in answers):
+            self.arrived.add(key)
             self.remember(key, self.pair.old.worker.ask_raw("get", key, timeout=STEP), [])
             return self.compare(key, made, *answers)
         if answers[0] != answers[1]:
@@ -151,6 +197,7 @@ class Shadow:
             self.found.append({"unit": key, "after": {"clock": clock, "action": kind, "argument": argument},
                                "differences": [{"in": "answer", "old": answers[0], "new": answers[1]}]})
         self.trail.pop(key, None)
+        self.arrived.discard(key)
         self.known.discard(key)  # if only one has it, it comes back from the live program at its next input
         for side in sides:
             try:
@@ -188,13 +235,13 @@ class Shadow:
                     d["hidden"] = [h.get(d["element"]) for h in hidden]
             self.found.append({**at, "differences": out[:30]})
             if self.first is None and not (made and made[1] == "create"):
-                saved, inputs = self.trail[key]
-                self.first = {"unit": key, "saved": saved, "inputs": list(inputs), "in_view": old == new}
+                saved, inputs, new = self.trail[key]
+                self.first = {"unit": key, "saved": saved, "new": new, "inputs": list(inputs), "in_view": old == new}
                 self.trail = {}
 
     def view(self, key):
         with self.lock:
-            if self.status != "running" or key not in self.known:
+            if self.status != "running" or key not in self.arrived:
                 return None
             try:
                 return self.pair.new.worker.ask("view", key, timeout=STEP)
@@ -248,7 +295,9 @@ def first_function(shadow, old, new):
     """
     import build
     first = shadow.first
-    state = shadow.pair.new.start().worker.ask("forward", first["saved"])["state"] if not shadow.pair.is_identity else first["saved"]
+    state = first["new"]  # after the new side went over to another version, or else from the same state as the old one
+    if state is None:
+        state = first["saved"] if shadow.pair.is_identity else shadow.pair.new.start().worker.ask("forward", first["saved"])["state"]
     question = "view" if first["in_view"] else "event"
     runs, kinds = [], []
     for (program, names, folder), text in ((old, first["saved"]), (new, state)):

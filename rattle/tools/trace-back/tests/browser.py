@@ -123,6 +123,7 @@ def shadow(name):
 
 
 class User(unittest.TestCase):
+    options = ()
     setUpClass = classmethod(lambda cls: loop.Loop.setUpClass.__func__(cls))
     tearDownClass = classmethod(lambda cls: loop.Loop.tearDownClass.__func__(cls))
 

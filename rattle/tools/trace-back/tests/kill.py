@@ -226,7 +226,7 @@ def main():
         shop.chmod(0o755)
         log = Path(f"{shop}.log")
         log.touch()
-        host.options = ("--outside", str(shop), "--dump-every", "0.2")
+        host.options = ("--no-trial", "--outside", str(shop), "--dump-every", "0.2")
         if is_slow:
             host.python = ("-c", SLOW)
         host.start()
