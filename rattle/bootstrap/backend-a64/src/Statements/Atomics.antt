@@ -9,15 +9,16 @@
 -- `ldar` and these are RCsc on A64, so together they keep the order that x86's plain load and
 -- locked instructions keep. A store is a `swpal` whose old value nothing keeps.
 
-from Prim.Native.Nat use ◌/◌
-from Rattle.assembler.specs.Instructions use LockedOp, Width
+from Prim.Native.Nat use ℕ, ◌-◌, ◌/◌
+from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, LockedOp, Width
 from RattleDenotation.Context use Context, concrete
+from RattleIntegers.Integer use pos
 from RattleLanguage.Options use bind, ◌>>=◌
 from RattleLanguage.Syntax use BinaryOp, Operand, Ty, add, bit_and, bit_or, bit_xor, sub, wrapping
 from RattleLanguage.Value use width
 from RattleMiniA64.A64.Instructions use
-    Atomic, AtomicOp, CompareSwap, Dmb, Instruction, Ish, Ldadd, Ldclr, Ldeor, Ldset, LoadAcquire,
-    Size64, Swp, X2, X3, X6, mvn, neg
+    Atomic, AtomicOp, BCond, Bitfield, CompareSwap, Dmb, Eq, Instruction, Ish, IshLd, Ldadd, Ldclr,
+    Ldeor, Ldset, LoadAcquire, Size64, Swp, Ubfm, X2, X3, X6, X9, cmp, mvn, neg
 from RattleMiniA64.Code use Code, access_of, emit, nothing, ◌++◌
 from RattleMiniA64.Frames use Home, Plan
 from RattleMiniA64.Objects use as_integer, width_for
@@ -28,6 +29,12 @@ from std.Option use Option, none, some
 -- A full barrier, as x86's locked add is.
 unfoldable pub fence_code : Code
 fence_code = emit (Dmb Ish)
+
+abbrev width_bits : Width → ℕ
+width_bits Bits8 = 8
+width_bits Bits16 = 16
+width_bits Bits32 = 32
+width_bits Bits64 = 64
 
 -- `op` of the value at `[x3]` with `x2`; `x6` gets the old value.
 abbrev pub atomic : AtomicOp → Width → Instruction
@@ -64,7 +71,9 @@ mod _ (context : Context) (plan : Plan) (ty : Ty) (result : Home) where
   unfoldable pub update_code : LockedOp → (pointer new : Operand) → Option Code
   update_code op pointer new = bind (atomic_op op) λ it. with_operand nothing it pointer new
 
-  -- `casal x6, x2, [x3]`: it compares the low bytes of `x6` only, and `x6` gets the old value.
+  -- `casal x6, x2, [x3]`: it compares the low bytes of `x6` only, and `x6` gets the old value. It is a
+  -- release only where it stores, so one that finds another value has `dmb ishld` after it. For that `x9`
+  -- keeps the expected value, zero-extended as `x6` is then.
   unfoldable pub exchange_code : (pointer expected new : Operand) → Option Code
   exchange_code pointer expected new = at_pointer pointer λ w. do
     old ← as_word context plan expected
@@ -72,7 +81,11 @@ mod _ (context : Context) (plan : Plan) (ty : Ty) (result : Home) where
     some (
         put X6 old
         ++ put X2 it
+        ++ emit (Bitfield Ubfm Size64 X9 X6 0 (width_bits w - 1))
         ++ emit (CompareSwap (access_of w) true true X6 X2 X3)
+        ++ emit (cmp Size64 X6 X9)
+        ++ emit (BCond Eq (pos 8))
+        ++ emit (Dmb IshLd)
         ++ keep_result result)
 
   -- Subtraction adds the negated operand; `and` clears the bits of the inverted one.
