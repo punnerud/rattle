@@ -66,9 +66,16 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - `ret`, and jumps and calls to an address in a register. A call pushes the return address, as `exec` has it, so it isn't `BLR`.
 - Jumps and branches to a label of the same function, with all 16 conditions: `specs/Branches.antt`. A branch takes one word
   and reaches 1 MB, or two and reaches as far as a jump, 128 MB. A longer way is refused.
+- Calls, jumps and branches to a symbol, and its address in a register: `specs/Symbols.antt`. They take the baseline's
+  words, 5 or 6. The last holds how far the symbol is from the line's end, and the code loads it, so it relies on code
+  that may be read. The linker fills it in. `Relocated` asks for a relocation there and nowhere else, and
+  `lemmas/Linking.antt` of `o3_bytes` proves that linking changes only these words, each to the right distance. It
+  reaches 2 GB, with no stub. Before a call, jump or branch to a symbol, each flag that is read anywhere in the function
+  has to be right, as at `ret`.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, addresses that name a symbol, other shifts, multiplication, division, calls to a symbol, jumps by a table, floats, and atomic accesses.
+`movsx` to 32 bits, addresses of the function's own constants and tables, other shifts, multiplication, division, jumps by a
+table, floats, and atomic accesses.
 
 ## How the state is shown
 
@@ -93,8 +100,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
 - **Memory order.** The model doesn't say in which order other threads see accesses. An access that other threads see is an
   instruction of its own, `Inst.Sync`, and has no words here, so a function with one is refused.
 - The loop that writes a function's instructions, and finds its labels. `Relocated` says what it has to give.
-  `can_be_relocated` and `can_loop` are examples, in bytes that this crate wrote.
-- Constants in memory, and references to other functions.
+  `can_be_relocated`, `can_loop` and `can_name` are examples, the first two in bytes that this crate wrote.
+- Constants in memory.
 - Finding which flags later code reads. `Flows` only checks what is claimed. A branch reads its
   condition's flags, so a function with one has to claim them.
 
@@ -102,12 +109,13 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 90 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 101 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
-contracts and theorem, with each new family. The 90 run in full when lines that name a symbol have words.
+contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
-`runs/memory.py` do the same for loads, stores, addresses and arithmetic with memory.
+`runs/memory.py` do the same for loads, stores, addresses and arithmetic with memory, and `runs/symbols.rt` and
+`runs/symbols.py` for lines that name a symbol, with the distance filled in by the assembler.
 
 `lemmas/Stepping.antt` is after `performs/lemmas/Stepping.antt` of
 [roscopeco/rattle](https://github.com/roscopeco/rattle), commit `da0d20e225849c26dda5ea91d905639adae91786`, Apache-2.0. The

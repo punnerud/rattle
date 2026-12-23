@@ -50,12 +50,14 @@ COMMON, SHOWN = A + "performs/specs/Forms/Common.antt", A + "performs/specs/Show
 CODE, INTEGER_CODE = A + "performs/src/lib.rt", A + "performs/src/integers.rt"
 INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/specs/Behaves.antt"
 STEPPING = A + "performs/lemmas/Stepping.antt"
+RELOCATED = O + "emission/bytes/specs/Relocated.antt"
 WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
 PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
 STORED = A + "performs/specs/Forms/Stored.antt"
 SHIFTS = A + "performs/specs/Forms/Shifts.antt"
 CALLS = A + "performs/specs/Forms/Calls.antt"
+SYMBOLS, SYMBOL_CODE = A + "performs/specs/Symbols.antt", A + "performs/src/symbols.rt"
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
 # What, the file, its text, the replacement, and the crate and step that refuse it. The first is a control.
@@ -150,6 +152,17 @@ WRONG = [
     ("a call takes its target from the moved stack pointer", CALLS, "is_ours r.n && not (eqb r.n 4)", "is_ours r.n && not (eqb r.n 5)", "arm64_performs contracts"),
     ("the encoder writes JB for JAE", BRANCH_CODE, "Cond::Ae => 2,", "Cond::Ae => 3,", "arm64_performs theorem"),
     ("the encoder jumps a word too far", BRANCH_CODE, "(to + 0x10000000 - at) / 4", "(to + 0x10000004 - at) / 4", "arm64_performs theorem"),
+    ("an address counts from the word after its line", SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6", "o3_bytes contracts"),
+    ("a branch to a symbol skips one word less", SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5", "o3_bytes contracts"),
+    ("the linker fills in the word before the last", RELOCATED, "offset = end - 4; target", "offset = end - 8; target", "o3_bytes contracts"),
+    ("a line without a symbol may have a relocation", RELOCATED, "× (it ≡ reference it.target end)", "× (it ≡ it)", "o3_bytes contracts"),
+    ("a relocation to an address, and not a distance", RELOCATED, "field = Near;", "field = Rattle.object.types.Abs64;", "o3_bytes contracts"),
+    ("a flag may be lost before a call of a symbol", RELOCATED, "(call_to (symbol _)) = LeavesAll host at", "(call_to (symbol _)) = LeavesAll host 0", "o3_bytes contracts"),
+    ("a branch to a symbol reads a flag that isn't right", RELOCATED, "AreRead host at (tested condition) × LeavesAll", "AreRead host at [] × LeavesAll", "o3_bytes contracts"),
+    ("an address goes into X31", RELOCATED, "(register.n < 16) × Carries", "(register.n < 32) × Carries", "o3_bytes contracts"),
+    ("a line may name the pool, which nothing finds", RELOCATED, "WaitFlows _ _ _ _ = ⊥", "WaitFlows _ _ _ _ = Unit", "o3_bytes contracts"),
+    ("the encoder loads a call's distance a word early", SYMBOL_CODE, "b: 0x98000091", "b: 0x98000071", "arm64_performs theorem"),
+    ("the encoder's branch to a symbol isn't the opposite one", SYMBOL_CODE, "0x540000C0 + opposite(cond)", "0x540000C0 + code_of(cond)", "arm64_performs theorem"),
     ("the loop's branch isn't told that ZF is read", LOOPING, "flags at Flag.zf = leb 4 at", "flags at Flag.zf = leb 5 at", "o3_bytes contracts"),
 ]
 
