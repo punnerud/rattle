@@ -32,6 +32,7 @@ WRONG = [
     ("is_part", "part * 2 ^ 21", "(3 - part) * 2 ^ 21", "another part of the register"),
     ("is_load_ahead", "0xF9400000", "0xB9400000", "LDR of 32 bits"),
     ("is_store_ahead", "0xF9000000", "0xF9400000", "LDR"),
+    ("is_load_sum", "0xF8606800", "0xF8607800", "LDR of the sum with a register times 8"),
     ("is_load_after", "0xF8400400", "0xF8400C00", "LDR that moves the base first"),
     ("is_store_before", "0xF8000C00", "0xF8000400", "STR that moves the base afterwards"),
     ("is_load_near", "0xF8400000", "0xF8400C00", "LDR that moves the base"),
