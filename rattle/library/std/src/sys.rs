@@ -10,6 +10,7 @@
 //!   (`darwin` declares them, with Darwin's own constants, errno values and layouts). On macOS raw
 //!   system calls are no stable ABI; Apple supports only libSystem. A call that isn't here yet still
 //!   goes through `os::linux`'s `#[system_call]` and the runtime's Linux-over-libSystem shim.
+//!   `interpreted` has what `rattle interpret` runs in place of a few of libSystem's functions.
 //!
 //! Each answer is Linux's: the result, or minus a Linux errno, which `io::decode` reads.
 //!
@@ -25,6 +26,8 @@ pub(crate) use linux::*;
 
 #[cfg(all(target_os = "macos", not(feature = "linux-calls")))]
 pub(crate) mod darwin;
+#[cfg(all(target_os = "macos", not(feature = "linux-calls")))]
+mod interpreted;
 #[cfg(all(target_os = "macos", not(feature = "linux-calls")))]
 mod macos;
 #[cfg(all(target_os = "macos", not(feature = "linux-calls")))]
