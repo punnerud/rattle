@@ -131,7 +131,7 @@ WRONG = [
     ("a long branch skips no jump", BRANCHES, "(opposite_code c) at (at + 8)", "(opposite_code c) at (at + 4)", "arm64_performs contracts"),
     ("a branch reaches twice as far", BRANCHES, "short_reach = 2 ^ 20", "short_reach = 2 ^ 21", "arm64_performs contracts"),
     ("a jump may go to half a word", BRANCHES, "pub is_aligned : to % 4 ≡ 0", "pub is_aligned : to % 2 ≡ 0", "arm64_performs contracts"),
-    ("a branch reads a flag that nobody promised", BRANCHES, "pub reads : AreRead host here (tested c)", "pub reads : Unit", "arm64_performs contracts"),
+    ("a branch reads a flag that nobody promised", BRANCHES, "pub reads : AreRead host here (tested c)", "pub reads : Unit {0}", "arm64_performs contracts"),
     ("BR takes no account of the flags", STEPPING, "LeavesFlags host (Inst.JmpTo _) here = LeavesAll host here", "LeavesFlags host (Inst.JmpTo _) here = Unit", "arm64_performs contracts"),
     ("PUSH stores another register", PUSHES, "[ copy_word 16 r.n, push_word ]", "[ copy_word 17 r.n, push_word ]", "arm64_performs contracts"),
     ("PUSH moves X4 before it reads it", PUSHES, "[ copy_word 16 r.n, push_word ]", "[ push_word, copy_word 16 r.n ]", "arm64_performs contracts"),
@@ -155,6 +155,14 @@ WRONG = [
     ("an atomic addition keeps its flags", A + "performs/specs/Words.antt", "origin _ (Inst.Sync SyncOp.Add _ _ _) _ = Origin.lost", "origin _ (Inst.Sync SyncOp.Add _ _ _) _ = Origin.kept", "arm64_performs contracts"),
     ("the encoder swaps 16 bits", A + "performs/src/syncing.rt", "SyncOp::Swap if log >= 2", "SyncOp::Swap if log >= 1", "arm64_performs theorem"),
     ("the encoder's atomic addition is SWPAL", A + "performs/src/syncing.rt", "0x38E00200", "0x38E08200", "arm64_performs theorem"),
+    ("a compare-exchange compares with X16", A + "performs/specs/Forms/Syncing.antt", "cond wide 3 2 * 2 ^ 30 + 17 * 2 ^ 16", "cond wide 3 2 * 2 ^ 30 + 16 * 2 ^ 16", "arm64_performs contracts"),
+    ("a compare-exchange of 32 bits has 64", A + "performs/specs/Forms/Syncing.antt", "cond wide 3 2 * 2 ^ 30", "3 * 2 ^ 30", "arm64_performs contracts"),
+    ("a compare-exchange has no barrier", A + "performs/specs/Forms/Syncing.antt", "  0xD50339BF,", "  0xAA1103F1,", "arm64_performs contracts"),
+    ("a compare-exchange that fails skips its barrier", A + "performs/specs/Forms/Syncing.antt", "  0x54000060,", "  0x54000061,", "arm64_performs contracts"),
+    ("a compare-exchange always writes X0", A + "performs/specs/Forms/Syncing.antt", "  0x54000060,", "  0x54000040,", "arm64_performs contracts"),
+    ("a compare-exchange never writes X0", A + "performs/specs/Forms/Syncing.antt", "  0xAA1103E0,", "  0xAA1103F1,", "arm64_performs contracts"),
+    ("a compare-exchange compares 64 bits of 32", A + "performs/specs/Forms/Syncing.antt", "three_registers (at_width wide 0xEB000000) 31 0 17", "three_registers 0xEB000000 31 0 17", "arm64_performs contracts"),
+    ("the encoder's compare-exchange orders nothing where it fails", A + "performs/src/syncing.rt", "0xD50339BF", "0xD503201F", "arm64_performs theorem"),
     ("LEA adds an offset that it should subtract", ADDRESSES, "(not (is_up offset)) false d n", "false false d n", "arm64_performs contracts"),
     ("LEA of 32 bits gives 64, and of 64 bits 32", ADDRESSES, "short_word wide (not", "short_word (not wide) (not", "arm64_performs contracts"),
     ("the encoder's LEA forgets the sign", A + "performs/src/addresses.rt", "short(wide, !is_up,", "short(wide, false,", "arm64_performs theorem"),
@@ -253,7 +261,7 @@ def refusal(said, file):
     place, reason = f"{at}:{line}", reason[:300]
     if file.endswith(at) or at.endswith(file):
         if file.endswith(".rt"): return place, reason, "has goals that its tactic doesn't prove" in reason
-        return place, reason, "/lemmas/" in file and "expected type" in reason
+        return place, reason, "/lemmas/" in file and re.search("expected type|the two types", reason) is not None
     about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
     return place, reason, not about_text
 
