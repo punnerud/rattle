@@ -46,6 +46,11 @@ returned in X0.
 - Compiled code has its stack pointer in X4 and never touches SP. So `main`'s stack is 60 KiB of the program's own
   zeroed memory, with a page for thread locals after it, and libSystem has all of `dyld`'s stack below SP.
 - `main` has to keep X12 and X13, so nothing is read from memory after it.
+- Both programs have 256 MiB of tables, as every Mac program that `rattle` builds unless it is told otherwise. No arm64
+  branch reaches across that. So each program also has code with two `Branch26` that have no stub: a call of `main` and
+  a jump to `Overflow`. `write` takes them because each reaches its target in the finished layout (`each_lands`). The
+  linker's rule for Linux, that a branch could cross the whole image, would refuse both programs. `far_branch_is_refused`
+  in `link` says that one branch out of reach is enough for a refusal.
 - The linker needs nothing new for libSystem: its table is at `LocalsEnd`, and import number k is 8 * k bytes on.
   `import_is_bound` says so for any program that `write` makes a file of.
 
