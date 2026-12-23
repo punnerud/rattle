@@ -308,15 +308,22 @@ files and threads stay as they were.
 `RATTLE_SRC` names another tree to take `library/`, the runtime and the build
 scripts from, such as the one that Homebrew installs beside the compiler.
 
-Each dylib has its own runtime and its own parked thread. Two of them work in
-one process, but don't free a handle through the other one. `dlclose` leaves
+Each dylib has its own runtime and its own parked thread. Several work in one
+process, linked or loaded, also beside one archive that is linked into the
+program. The linker binds a program's `rattle_library_init` to one of them, so
+that call starts every Rattle library in the process, says on standard error
+which one failed, and returns the first error. After `dlopen`, call the new
+library's own. Dylibs from before 2026-12-24 start only themselves, so build
+those again. An export that is called before its library was started ends the
+process with a message that names `rattle_library_init`. Don't free a handle
+through another library. `dlclose` leaves
 the code in memory, because the runtime's threads never end. The linker signs
 the file ad hoc, so sign it again before you distribute it. The assumptions
 below apply here too.
 
 #### Foreign-call assumptions
 
-- Use one archive and one startup implementation per executable or dylib. For C, include
+- Use one archive per executable or dylib: a second one is a link error. For C, include
   `rattle.h` and require zero from `rattle_library_init()` before calling any
   export. Startup is shared across threads. Do not cancel threads during
   initialization or change argv or the environment concurrently. For Rust,

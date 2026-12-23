@@ -69,8 +69,9 @@ Rattle processes and prover threads.
 | `.jobs(n)`, `.stack_size(bytes)`, `.out_dir(dir)` | processes and threads; `rattle link --stack-size`; where to write |
 | `.compile()` | build, or end the build script with the error; `.try_compile()` returns it |
 
-One program links one `Config`: the process can hold one Rattle runtime, so give all the crates to one
-call. Two packages that each link Rattle crates can't go into one binary.
+One package has one `Config`: its crates share a Rattle runtime, so give all of them to one call. Packages that each
+link Rattle crates can go into one binary. Each has a runtime of its own, so don't free or use a handle of one through
+the other, and give their exports different C names: `cargo` may only warn of two with one name.
 
 ## What a build does
 
@@ -81,7 +82,7 @@ call. Two packages that each link Rattle crates can't go into one binary.
    `codegen-interface` and `object --baseline` of every crate, for `aarch64-macos`, in the store.
 3. `rattle link --unproved` of every crate and a generated host crate whose `main` hands its thread to
    Rust. The result is a Mach-O object with the exports and the runtime. Its `_main` is renamed
-   `_rattle_build_start`, so that Rust's `main` stays the program's.
+   `_rattle_build_start` and the package's name and version, so that Rust's `main` stays the program's.
 4. clang of `compiler/backend/runtime/darwin/{shim,threads}.c`, and one archive,
    `librattle_build_objects.a`, that cargo links (`cargo:rustc-link-lib=static=...`).
 5. The bindings: `OUT_DIR/rattle_bindings.rs`.

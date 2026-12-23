@@ -350,7 +350,10 @@ class Module:
         self.inline_spans = []
 
 
-CLAUSES = {"ensures", "requires", "decreases", "invariant", "ghost", "reads", "writes", "panics", "terminates", "where"}
+CLAUSES = {"ensures", "requires", "decreases", "invariant", "ghost", "reads", "writes", "panics", "terminates", "where",
+           "total_if", "panics_only_if", "canceled", "always", "spec"}
+# A clause that has a name, or a `*`: `ensures sum {`, `requires io {`, `ensures* {`, `ghost limit: {`
+NAMED_CLAUSE = re.compile(r"\b(?:ensures|requires|always|ghost|canceled)\s*\*?\s*\w*\s*[:=]?\s*$")
 KEYWORDS = {"if", "while", "match", "for", "return", "fn", "loop", "in", "as", "let", "mut", "ref", "move", "else",
             "Some", "None", "Ok", "Err", "Box", "Vec", "self", "Self", "super", "crate", "impl", "dyn", "where",
             "unsafe", "await", "break", "continue", "type", "struct", "enum", "use", "mod", "pub", "const", "static",
@@ -562,7 +565,7 @@ def parse_functions(out, m, crate):
                 before = re.findall(r"[A-Za-z_]\w*", blank[max(0, k - 40):k])
                 word = before[-1] if before else ""
                 e = match_brace(blank, k)
-                if word in CLAUSES and not blank[k - 1:k].isalnum():
+                if (word in CLAUSES or NAMED_CLAUSE.search(blank[max(0, k - 80):k])) and not blank[k - 1:k].isalnum():
                     k = e
                     continue
                 body = (k, e)
