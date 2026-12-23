@@ -79,7 +79,7 @@ def wrong(tree, proof):
 
 
 def main():
-    words = sys.argv[2:]
+    words = performs.WORDS[2:]  # it has cut sys.argv
     start = words[words.index("--from") + 1] if "--from" in words else None
     tree = OUT + "/tree"
     os.makedirs(OUT, exist_ok=True)
