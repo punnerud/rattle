@@ -47,6 +47,8 @@ is an example with flags, and `Moves` one without. To add one:
   a function that reads it after one is refused.
 - `cmp` and `test` on 64 and 32 bits with memory on either side, or with memory and a constant, and the other operations of
   a register with memory. The operand is loaded into X17 first.
+- `shl` and `shr` of a register by a constant, on 64 and 32 bits: `EXTR` with zero on one side, and then `CMP d, #0` where
+  flags are read. CF isn't kept, nor OF after one place, so a function that reads those is refused.
 - `cmov` of a register or memory, on 64 and 32 bits, and `set` of a register, with all 16 conditions.
 - `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
   word more than `LDRSW` would.
@@ -63,7 +65,7 @@ is an example with flags, and `Moves` one without. To add one:
   and reaches 1 MB, or two and reaches as far as a jump, 128 MB. A longer way is refused.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, addresses that name a symbol, shifts, multiplication, division, calls to a symbol, jumps by a table, floats, and atomic accesses.
+`movsx` to 32 bits, addresses that name a symbol, other shifts, multiplication, division, calls to a symbol, jumps by a table, floats, and atomic accesses.
 
 ## How the state is shown
 
@@ -97,7 +99,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and sees 83 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and sees 90 wrong variants refused and a changed comment
 accepted. `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
 `runs/memory.py` do the same for loads, stores, addresses and arithmetic with memory.

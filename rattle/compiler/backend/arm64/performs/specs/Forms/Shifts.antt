@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `SHL` and `SHR` of a register by a constant, on 64 and 32 bits.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use Origin, is_ours
+from Rattle.arm64_performs.specs.Forms.Conditional use is_long
+from Rattle.arm64_performs.specs.Forms.Operations use zero_test
+from Rattle.machine.types use Size
+from Rattle.x64.types use Rm, ShiftOp
+from package.X86.State.Control use Flag
+from native.Bool use eqb
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub places : (wide : Bool) → ℕ
+places wide = cond wide 64 32
+
+-- `EXTR d, n, m, #from`: a register's worth of `n` and then `m`, from place `from` on.
+abbrev pub extract_word : (wide : Bool) → (d n m from : ℕ) → ℕ
+extract_word wide d n m from = cond wide 0x93C00000 0x13800000 + m * 2 ^ 16 + from * 2 ^ 10 + n * 2 ^ 5 + d
+
+-- With zero before or after the register.
+abbrev pub shift_word : (wide : Bool) → ShiftOp → (d count : ℕ) → Option ℕ
+shift_word wide ShiftOp.Shl d count = some (extract_word wide d d 31 (places wide - count))
+shift_word wide ShiftOp.Shr d count = some (extract_word wide d 31 d count)
+shift_word _ _ _ _ = none
+
+abbrev pub then_tested : (wide sets : Bool) → (d : ℕ) → Option ℕ → Option (List ℕ)
+then_tested _ _ _ none = none
+then_tested wide sets d (some word) = some (word ∷ cond sets [ zero_test wide d ] [])
+
+-- By zero places x86 leaves the flags alone. No generator writes that, so it has no words.
+abbrev pub shift_words : (sets : Bool) → ShiftOp → Size → Rm → (count : ℕ) → Option (List ℕ)
+shift_words sets op s (Rm.Reg d) count =
+    cond (is_ours d.n && not (eqb (count % places (is_long s)) 0))
+      (then_tested (is_long s) sets d.n (shift_word (is_long s) op d.n (count % places (is_long s))))
+      none
+shift_words _ _ _ _ _ = none
+
+-- CF is the last bit that moved out, which the words don't keep. By more than one place x86 leaves OF undefined, so no code
+-- can count on it.
+abbrev pub shifts_set : (count : ℕ) → Flag → Origin
+shifts_set _ Flag.cf = Origin.lost
+shifts_set _ Flag.pf = Origin.lost
+shifts_set _ Flag.af = Origin.set
+shifts_set _ Flag.zf = Origin.set
+shifts_set _ Flag.sf = Origin.set
+shifts_set count Flag.of = cond (eqb count 1) Origin.lost Origin.set
+
+abbrev pub after_shift : (sets : Bool) → Size → (count : ℕ) → Flag → Origin
+after_shift sets s count f = cond sets (shifts_set (count % places (is_long s)) f) Origin.lost
