@@ -75,9 +75,9 @@ def extract(obj, linked=None):
     s1, first_path = body("std::thread::try_start", 0x130, 17, at=start)
     s2, retry_path = body("std::thread::try_start", 0x180, 17, at=start)
     _, keep = body("_spawn", 0x24, 2)
-    request_pc, request = body("_spawn", 0xd0, 8)
-    callback, entry = body("_spawn", 0x174, 10)
-    _, invoke = body("_spawn", 0x298, 4)
+    request_pc, request = body("_spawn", 0xe0, 8)
+    callback, entry = body("_spawn", 0x18c, 10)
+    _, invoke = body("_spawn", 0x2b0, 4)
     call = request_pc + 32
     # Only this particular BL is expected to carry a text relocation.
     overlap = [a for a, width in reloc if call - width < a < call + 4]
@@ -165,7 +165,7 @@ Lreturn:
     add sp, sp, #64
     ldp x29, x30, [sp], #16
     ret
-    .space 144 - (. - Ladr)
+    .space 152 - (. - Ladr)
 Lcallback:
     {words(entry)}
     {words(invoke)}
@@ -271,7 +271,7 @@ def main():
              "restore saved work 0xF9401FF3) 0xF94017F4", "preserved"),
             ("src dest 0xF94007E8 0xF9000268", "src dest 0xF9400BE8 0xF9000268", "handoff"),
             ("mov temp 0xAA1303E1 1", "mov temp 0xAA1403E1 1", "spawned"),
-            ("(target ≡ pc + 144)", "(target ≡ pc + 140)", "callback_args"),
+            ("(target ≡ pc + 152)", "(target ≡ pc + 140)", "callback_args"),
             ("(capture 1 ≡ reader 2)", "(capture 1 ≡ reader 3)", "callback_job"),
             ("copy_slots 16 0 work final_area", "copy_slots 8 0 work final_area", "worker_arguments"),
             ("actual (12 / 4)", "actual (8 / 4)", "resolve_method"),
@@ -321,7 +321,7 @@ def main():
                  str(0xF90017F4) + ", " + str(0xF90003E0), "started"),
                 (str(0xF9400401), str(0xF9400001), "captured"),
                 (str(0xF9400660), str(0xF9400260), "runtime"),
-                (str(0x10000482), str(0x10000462), "runtime"),
+                (str(0x100004C2), str(0x10000462), "runtime"),
                 (str(0xD2800223), str(0xD2800203), "preludes"),
             ])
             for name, old, new in [
@@ -418,7 +418,7 @@ def main():
                     ("reuse_code", 0xF85E8063, 0xF85F0063),
                     ("reuse_code", 0xC8F0FE20, 0xC8F07E20),
                     ("runtime_barrier", 0xD5033BBF, 0xD503201F),
-                    ("linked_bootstrap", 0x10000482, 0x100004A2),
+                    ("linked_bootstrap", 0x100004C2, 0x100004A2),
                     ("linked_ready", 0xC8DFFE21, 0xF85F00C1),
                     ("linked_fresh_job", 0xC8DFFE21, 0xF85F00C1),
                     ("linked_fresh_job", 0xC8DFFE21, 0xC85F7E21),
