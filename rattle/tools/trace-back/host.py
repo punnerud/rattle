@@ -645,7 +645,9 @@ class Host:
                 self.follow(self.author, is_undo=True)
             else:
                 n = live.keep(facts)
-                result = {"kept": before, "project": self.write_back(before)}
+                # What was saved came from the project. Writing it there could only undo a newer change.
+                written = {"written": [], "changed_by_someone_else_and_left": []} if r.get("is_saved") else self.write_back(before)
+                result = {"kept": before, "project": written}
                 self.write("keep", n=n, **facts)
         return result
 
@@ -669,11 +671,13 @@ class Host:
         with self.live.control:
             if self.live.pair or self.pending():
                 raise live.Busy(waits)
+            if not is_wanted():  # a kept version was written to the project meanwhile, or it was saved again: this copy is old
+                raise build.Unwanted("the project has changed since this copy of it was made")
             before = self.live.active.version
             request = {"action": "swap", "version": version.name, "mode": "live", "note": "", "session": None,
                        "facts": {"compared": None}, "approved_by": "the user, who saved it in the project"}
             self.act(request)
-            self.act({**request, "action": "keep"})  # the way back is to change the file back
+            self.act({**request, "action": "keep", "is_saved": True})  # the way back is to change the file back
             tried.write_text(key)
         self.saved = {"is_running": True, "version": version.name}
         say("swapped", f"version {version.name} is running, with the data as it was", version=version.name, before=before)
