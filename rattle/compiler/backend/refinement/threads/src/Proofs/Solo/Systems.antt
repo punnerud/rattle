@@ -10,10 +10,11 @@ from RattleDenotation.Intrinsics use null
 from RattleDenotation.Operations use Builtin, BuiltinAnswer, system_call
 from RattleDenotation.Platform use Buffer, Footprint, SystemCall, SystemRequest, requested
 from RattleFunction.Operations use
-    IsRoutine, IsShared, calls_system, calls_system_with_six, maps, remaps, resumed, routine_result,
-    spawns, unmaps, waits, wakes
+    IsRoutine, IsShared, at_builtin, calls_system, calls_system_with_six, maps, remaps, resumed,
+    routine_result, spawns, unmaps, waits, wakes
 from RattleFunction.Processor use Processor, Routine
 from RattleFunction.Simulation use IsCall, State, the_cache
+from RattleInstances.Behavior use MayReach
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use Bytes
 from RattleLanguage.Syntax use i64
@@ -23,16 +24,16 @@ from RattleMachine.Thread use Caller, Computation
 from RattleMachine.World use World, start_call
 from RattleMemory.Memory use Memory, ThreadId, load_bytes
 from RattleMemory.Result use Result, done
-from RattleThreads.Build use Build, Region, setting_of
+from RattleThreads.Build use Build, Region, setting_of, source_in
 from RattleThreads.Kernel use
     Service, ends_process, finds_transfer, maps, remaps, unmaps, waits, wakes
 from RattleThreads.Proofs.Lending use MayLend
 from RattleThreads.Proofs.Protocol use
-    AreShared, HasFootprint, HasList, HasNoFootprint, for_exit, for_transfer, may_transfer,
-    miscalls, mispasses, same_sent, transfer_with
+    AreShared, HasFootprint, HasList, HasNoFootprint, for_exit, for_transfer, isnt_reached,
+    may_transfer, miscalls, mispasses, same_sent, transfer_with
 from RattleThreads.Proofs.Sharing.Recorded use done_injective
 from RattleThreads.Proofs.Solo.Inside use
-    InStub, after_lending, at_the_call, giving, top, until_request
+    CallerGoesOn, InStub, after_lending, at_the_call, giving, top, until_request
 from RattleThreads.Proofs.Solo.Lists use built_or_loaded, is_still_sent, is_stored, still_stored
 from RattleThreads.Proofs.Solo.Plans use Given, at_last, is_undefined, known_in
 from RattleThreads.Proofs.Solo.Routines use
@@ -40,10 +41,10 @@ from RattleThreads.Proofs.Solo.Routines use
     wake_plan
 from RattleThreads.Proofs.Solo.Stretches use free_is_private
 from RattleThreads.Stubs use
-    AllShared, DoesNamed, DoesRow, IsStored, Loads, encoding_in, loads_of, transfer_of
+    AllShared, Does, DoesRow, IsStored, Loads, encoding_in, loads_of, transfer_of
 from std.Bool use Bool, true
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -196,12 +197,11 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
                           ∙ accepted))
                   results.1)
 
-      linked_plan :
-          DoesNamed build region (known_in build start) routine arguments start.cpu name operands
-          → Goal
-      linked_plan does_named =
+      system_plan : Goal
+      system_plan =
+          let does_named = it.1 in
           by_option (build.source.program.system_calls name)
-            (λ missing. is_undefined λ _. miscalls name operands next callers it.0 λ _. missing)
+            (λ missing. is_undefined λ _. miscalls name operands next callers it.0 missing)
             λ row has_row.
               let first = row.header operands in
               let (is_shared, with_header) = does_named row has_row in
@@ -245,15 +245,7 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
                                 listed also_shared has_list)
                               found)
 
-      system_plan : Goal
-      system_plan = elim it.1 [
-        | inl does ↦ linked_plan does
-        | inr never ↦
-            is_undefined
-              λ _. miscalls name operands next callers it.0 λ reached. absurd (never reached)
-      ]
-
-    pub routine_plan : {o : Builtin} {named : Routine} {values : List Value}
+    reached_plan : {o : Builtin} {named : Routine} {values : List Value}
         → IsRoutine o named values
         → (next : BuiltinAnswer o → Computation)
         → IsCallOf given id region routine arguments start is_call mir code m n callers o next
@@ -262,23 +254,42 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
                 (resumed (next answer) callers)
                 (routine_result o answer))
         → Goal
-    routine_plan (maps {size}) next it _ =
+    reached_plan (maps {size}) next it _ =
         map_plan given id region routine arguments start is_call mir code m n callers size next it
-    routine_plan (unmaps {pointer} {size}) next it at_once =
+    reached_plan (unmaps {pointer} {size}) next it at_once =
         unmap_plan given id region routine arguments start is_call mir code m n callers pointer size
           next it (at_once tt)
-    routine_plan (remaps {pointer} {size} {new_size}) next it at_once =
+    reached_plan (remaps {pointer} {size} {new_size}) next it at_once =
         remap_plan given id region routine arguments start is_call mir code m n callers pointer size
           new_size next it (at_once none)
-    routine_plan (spawns {asked}) next it _ =
+    reached_plan (spawns {asked}) next it _ =
         spawn_plan given id region routine arguments start is_call mir code m n callers _ asked next
           it
-    routine_plan (waits {pointer} {expected} {has_timeout}) next it _ =
+    reached_plan (waits {pointer} {expected} {has_timeout}) next it _ =
         wait_plan given id region routine arguments start is_call mir code m n callers pointer
           expected has_timeout next it
-    routine_plan (wakes {address} {count}) next it _ =
+    reached_plan (wakes {address} {count}) next it _ =
         wake_plan given id region routine arguments start is_call mir code m n callers address count
           next it
-    routine_plan (calls_system {name} {operands}) next it _ = system_plan name operands next it
-    routine_plan (calls_system_with_six {name} {operands}) next it _ =
+    reached_plan (calls_system {name} {operands}) next it _ = system_plan name operands next it
+    reached_plan (calls_system_with_six {name} {operands}) next it _ =
         system_plan name operands next it
+
+    pub routine_plan : {o : Builtin} {named : Routine} {values : List Value}
+        → IsRoutine o named values
+        → (next : BuiltinAnswer o → Computation) → start.thread ≡ at_builtin o next callers
+        → (Does build region (known_in build start) routine arguments start.cpu o
+            ⊎ ¬ MayReach (source_in build) o)
+        → ((answer : BuiltinAnswer o)
+            → CallerGoesOn given id region routine arguments start is_call
+                (resumed (next answer) callers)
+                (routine_result o answer))
+        → ((answer : BuiltinAnswer o)
+            → GoesOnAtOnce given id region routine arguments start is_call mir code m n callers
+                (resumed (next answer) callers)
+                (routine_result o answer))
+        → Goal
+    routine_plan is_routine next is_at does goes_on at_once = elim does [
+      | inl it ↦ reached_plan is_routine next (is_at, it, goes_on) at_once
+      | inr never ↦ is_undefined λ _. isnt_reached _ next callers is_at never
+    ]
