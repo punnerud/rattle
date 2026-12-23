@@ -72,7 +72,7 @@ THEOREMS = {
     "arm64_loading": ["can_be_started"],
     "arm64_theorems": ["arm64_implements", "linked_implements"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "quiet_program_follows", "stack_is_given", "a_host", "add_checked_implements"],
+    "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "quiet_program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "panics_is_outside", "a_host", "add_checked_implements"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of

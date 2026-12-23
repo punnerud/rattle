@@ -21,6 +21,8 @@ LS, LE = "lemmas/System.antt", "lemmas/Example.antt"
 LA, LI, LW, LX = "lemmas/Starts.antt", "lemmas/Slots.antt", "lemmas/Witness.antt", "lemmas/Words.antt"
 LH, LQ, LV, LR = "lemmas/Whole.antt", "lemmas/Sum.antt", "lemmas/SumCode.antt", "lemmas/Arriving.antt"
 LJ = "lemmas/Listed.antt"
+LO1, LO2, LC1 = "lemmas/Opening.antt", "lemmas/Opened.antt", "lemmas/Correct.antt"
+LU, LK, LT1, LT2 = "lemmas/Quiet.antt", "lemmas/Checked.antt", "lemmas/Table.antt", "lemmas/TableWhole.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
@@ -91,7 +93,7 @@ wrong = {
     "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
     "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use"),
     "two items with one symbol": (LI, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
-    "a program without a room": (LI, "start_item ∷ room_item ∷ callee_item", "start_item ∷ callee_item", "number_of_items"),
+    "a program without a room": (LI, "start_item ∷ item_of first ∷ callee_item", "start_item ∷ callee_item", "number_of_items"),
     # The loop that fills in the pointers of constants.
     "a list read in steps of 16": (LX, "0xF840852C", "0xF841052C", "reads_target"),
     "a pointer written over the list": (LX, "0xF800016C", "0xF800012C", "adds"),
@@ -113,6 +115,24 @@ wrong = {
     "a called function under another number": (LI, "callee_symbol = Symbol.Function 1", "callee_symbol = Symbol.Function 2", "may_use"),
     "an end after no moves": (LR, "(comes_home whole (n + start.steps) n", "(comes_home whole 0 n", "arrives_home"),
 }
+# Any program that asks the system for nothing: its start code, the check and the third program.
+wrong |= {
+    "a sigaction whose answer isn't looked at": (LX, "0x34000040", "0xD503201F", "goes_to_main"),
+    "a sigaction that failed taken for one that worked": (LX, "0x34000040", "0x35000040", "goes_to_main"),
+    "another signal": (LX, "0xD28001A0", "0xD28001C0", "asks"),
+    "an action a word too early": (LX, "0x10000401", "0x100003E1", "asks"),
+    "an action that doesn't ignore": (LX, "size ∷ 1 ∷ 0", "size ∷ 0 ∷ 0", "ignores"),
+    "a test of the stack the wrong way round": (LX, "0xB4000051", "0xB5000051", "compares"),
+    "a stack that libSystem's room is part of": (LX, "0xD2A00031", "0xD2800031", "compares"),
+    "a limit without its reserve": (LX, "0x8B1101EF", "0xD503201F", "gives"),
+    "a stack of more than macOS promises": (LC1, "(size ≤ 2 ^ 23)", "(size ≤ 2 ^ 24)", "stack_is_given"),
+    "an overflow that a word of zeros stands for": (LC1, "(Runtime Overflow) break_word", "(Runtime Overflow) 0", "there"),
+    "a check that lets a system call pass": (LU, "calls = λ _. false", "calls = λ _. true", "panics_is_refused"),
+    "a check of the first function only": (LU, "asks_only nothing f.body && is_quiet rest", "asks_only nothing f.body", "each_is_quiet"),
+    "a table with another entry": (LT1, "(entry 21)", "(entry 22)", "computes"),
+    "a status of 41": (LT1, "sum = 42", "sum = 41", "computes"),
+    "a list without the called function": (LT2, "functions = [ main, add_checked ]", "functions = [ main ]", "are_all"),
+}
 # The writer itself. `image/src/` has to be refused at a goal of the function that is changed.
 C, P, I = "image/src/commands.rt", "image/src/plan.rt", "image/src/lib.rt"
 wrong |= {
@@ -131,7 +151,7 @@ wrong |= {
     "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
-alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list"]; rings = ["finds_one"]
+alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
 proof.must = lambda *_: None  # It has checked the logic already, and only its words are needed.

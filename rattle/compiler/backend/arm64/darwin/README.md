@@ -24,6 +24,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Program.antt`, `Slots.antt` | A program with a compiled `main`, the function that it may call, and the runtime's items | proved |
 | `lemmas/Witness.antt` | `is_whole_program`: such a program, from any file that `write` makes of it to the end of its process | proved |
 | `lemmas/Main.antt` | `fn main() -> u8 { 42 }`, and that its code is what the generator's specification asks for | proved |
+| `lemmas/Labelled.antt` | A function's code with labels, from the original's own way to join pieces | proved |
 | `lemmas/Sum.antt`, `SumCode.antt` | The same for a `main` with a loop and a call, and that it keeps a contract | proved |
 | `lemmas/Returning.antt` | A `main` whose steps can be computed keeps a contract that gives its status | proved |
 | `lemmas/Arriving.antt` | The code of such a `main` gets to its return after finitely many moves | proved |
@@ -32,10 +33,14 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Quiet.antt` | `is_quiet`: a check that a program's MIR asks the system for nothing | proved |
 | `lemmas/Correct.antt` | `quiet_program_follows`: the process of any such program follows its source | proved |
 | `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `add_checked_implements`: the second meets every premise of `arm64_implements`. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
+| `lemmas/Reading.antt` | Safety, step by step, of a `main` that loops, calls and loads from a static | proved |
+| `lemmas/Table.antt`, `TableCode.antt` | A `main` with a loop over a static table and a call, that it's safe, and its code | proved |
+| `lemmas/TableWhole.antt` | `table_program_follows`: that program, linked, meets every premise of `quiet_program_follows`. `table_program_runs`: it has a file and a process | proved |
+| `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
 
-## The start code
+## The start code of the first two programs
 
 68 words of arm64. It fills in the pointers of constants, writes the settings, puts SP in X12 and the address of
 `_exit` in X13, gives `main` a stack, and calls it. Then it puts SP back and goes to `_exit`, with what `main`
@@ -96,13 +101,30 @@ of the source (`FollowsSource`), from the entry point on.
 - No tables are built at the start (`no_holes`), there are no arguments (`no_inputs`), and the start code has no guard
   page: the compiled code compares with a limit before it uses its stack.
 
+`Table.antt` has a third program, which shows that the premises can be met. Its `main` adds the entries of a static
+table in a loop that calls `add`, and returns 42.
+
+- `table_program_follows` is about any file that `write` makes of it, any process that loads it and any kernel with
+  `IsDarwin`. No premise about the program is left: `suits_there` gives `Suits`, and `is_safe` gives `IsSafe`.
+- `table_program_runs` has no premise at all. It names a file, a process and a kernel.
+- The status 42 isn't stated of the process. `tests/programs.py` runs the file and sees it.
+
+`Checked.antt` shows what stays outside. A function that checks something, writes a message and aborts is refused
+(`panics_is_refused`), and a program with it can't have `Suits`, because of the field `quiet` alone (`is_outside`).
+The same function without the message is accepted (`stops_is_taken`).
+
+What an ARM64 entry beside `x86_64` in `logic/semantics/language/src/Target.antt` would touch: the numbers of the system
+calls and `linux_calls`, the size of a page (4 KiB there, 16 KiB here), the memory order of `RattleMachine`, and
+each premise that says `is_for_x86` (`FitsBackend`). None of that matters to a program without system
+calls, mappings and threads, so it is left for the steps that need it.
+
 ## What the theorems leave open
 
 - `macho_image` writes the file, and `cli` doesn't use it yet. Its README lists what ordinary programs still need.
 - `linked_image` has a premise: if the program has a thread local, then none is aligned to more than 4 KiB
   (`HasSmallLocals`). The original's proofs count each thread's copy of them in Linux's pages of 4 KiB, and in a file with pages
   of 16 KiB there may be no room for the larger alignment. `write` accepts such a program, and then nothing here is about it.
-- Both programs are without variables, thread locals and arguments, and neither `main` reads the constant.
+- The first two programs are without variables, thread locals and arguments, and neither `main` reads the constant.
   `Starts.antt` is about any program with that start code and no thread locals.
 - That the first program returns 42 isn't stated by itself. Of the second, the status is stated.
 - Nothing ties this to the source language yet, as `FollowsSource` does for x86. That needs the runtime's other
@@ -125,7 +147,7 @@ processor's model, `add_stack`: `ADD` of a constant where a register is SP, so `
 last, so no other word changes its meaning, and `tests/run.py` compares it with a real processor.
 
 The model has plain loads and stores where threads need atomic ones, and gives them the memory order of x86. So
-nothing here is about memory that threads share. Both programs have one thread. Of macOS this folder assumes the
+nothing here is about memory that threads share. The three programs have one thread. Of macOS this folder assumes the
 following.
 
 **The file** (`MachO.antt`)
@@ -189,7 +211,7 @@ functions: `hosted` (`enter-return_stack_a64`), `codegen` (`program-link_hosted_
 `program-whole_mach_object`) and `cli` (`disk-warn`). The last crate, `prover`, couldn't be checked on either side.
 A run of x86's full theorems on `main` is still to come.
 
-`tests/programs.py OUT` lets `write` make the files of the two programs from the objects that the theorems are about,
+`tests/programs.py OUT` lets `write` make the files of the three programs from the objects that the theorems are about,
 which the prover computes in about a quarter of an hour. It runs the files and asks `codesign` about the signature.
 
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`

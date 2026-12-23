@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""programs.py: lets `macho_image::write` make the two programs of ../lemmas/Whole.antt, and runs them.
+"""programs.py: lets `macho_image::write` make the programs of ../lemmas/Whole.antt and TableWhole.antt,
+and runs them.
 
     RATTLE=... ANTT=... programs.py OUT [FOLDER]
 
@@ -25,6 +26,9 @@ SLOT = f"""unfolding code_of draft_of copy_lines fill_lines compare_lines remain
 MAIN = f"unfolding main_code steps prologue body code_for {CODE}"
 SUM = f"unfolding main_code steps prologue body clear compare call_add subtract leave code_for draft_for\n    {CODE}"
 
+TABLE = f"""unfolding main_code front rest prologue body clear compare find_table load_entry call_add subtract leave
+    code_for joined_for draft_for {CODE}"""
+
 def ask(questions):
     """What each of these computes to. The prover shows 100 errors at a time."""
     return [it for at in range(0, len(questions), 100) for it in ask_some(questions[at:at + 100])]
@@ -32,8 +36,9 @@ def ask(questions):
 def ask_some(questions):
     """What each of these computes to: (module, expression, `unfolding` line)."""
     texts = {f"lemmas/{m}.antt": (crate / f"lemmas/{m}.antt").read_text().replace("\nfrom ", "\nfrom Rattle.arm64_darwin.specs.Lemmas.Encoded use piece, size, written_code\nfrom ", 1)
+                                 .replace("Code use Code, little_endian, overwrite\n", "Code use Code, little_endian\n")
                                  .replace("Code use Code, little_endian\n", "Code use Code, little_endian, overwrite, set_bits, word_at\n")
-             for m in ("Main", "SumCode")}
+             for m in ("Main", "SumCode", "TableCode")}
     for m in ("Encoded", "Objects"): texts[f"lemmas/{m}.antt"] = (crate / f"tests/{m}.antt").read_text()
     texts["specs/Lemmas.antt"] = (crate / "specs/Lemmas.antt").read_text() + "pub mod Encoded\npub mod Objects\n"
     where = {}
@@ -93,6 +98,9 @@ def symbols(data):
 def definitions():
     """The files that the app reads, one for each program."""
     wanted = {"outline": ("Objects", "outline", "unfolding outline items built_in_bytes"),
+              "table outline": ("Objects", "table_outline", "unfolding table_outline items built_in_bytes compiled"),
+              "opening": ("Objects", "written_code opening", "unfolding code_bytes little_endian"),
+              "panic": ("Objects", "written_code panic_code", ""), "table": ("TableCode", "written_code main_code", TABLE),
               "start": ("Objects", "written_code the_start", "unfolding code_bytes little_endian"),
               "callee": ("Objects", "written_code callee", "unfolding code_bytes little_endian"),
               "main": ("Main", "written_code main_code", MAIN), "sum": ("SumCode", "written_code main_code", SUM)}
@@ -103,8 +111,9 @@ def definitions():
     # The symbols of the runtime's items, in the order of their slots, and the others.
     code = {bytes([3, 0]): "start", function(1): "callee", bytes([3, 7]): "slot 1", bytes([3, 13]): "slot 2", bytes([3, 14]): "slot 3",
             bytes([3, 16]): "slot 4", bytes([3, 1]): f"slot {TRAP}", **{bytes([3, 10, n]): f"slot {n + 5}" for n in range(256)}}
-    items = list(symbols(parts["outline"]))
-    for program in ("main", "sum"):
+    for program in ("main", "sum", "table"):
+        items = list(symbols(parts["table outline" if program == "table" else "outline"]))
+        if program == "table": code |= {bytes([3, 0]): "opening", bytes([3, 12]): "panic"}
         out = struct.pack("<I", len(items))
         for symbol, rest in items:
             out += symbol + bytes(5) + (rest or bytes([0]) + parts[{**code, function(0): program}[symbol]])
@@ -125,9 +134,9 @@ def tell(good, text):
 
 with tempfile.TemporaryDirectory() as at:
     work = Path(at); driver = app(work)
-    for (name, data), status in zip(definitions(), (42, 55)):
+    for (name, data), status in zip(definitions(), (42, 55, 42)):
         (work / f"{name}.definitions").write_bytes(data); file = work / name
-        r = subprocess.run([driver, file, work / f"{name}.definitions"], capture_output=True, text=True)
+        r = subprocess.run([driver, file, work / f"{name}.definitions", "__exit", *(["_sigaction"] if name == "table" else [])], capture_output=True, text=True)
         if r.returncode: tell(False, f"{name}: {r.stderr}"); continue
         file.chmod(0o755)
         signed = subprocess.run(["codesign", "-v", "--strict", file], capture_output=True, text=True)
