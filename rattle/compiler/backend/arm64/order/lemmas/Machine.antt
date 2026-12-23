@@ -1,0 +1,233 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A run of the machine, as `OfRun` states it by steps and bytes, gives all that `Drawn` asks of accesses. So the theorem of `Whole` is
+-- about what the ARM64 model does, and only what a store needs is left to say, which `Needed` does.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Acquires, Graph, Kind, Releases, Stores, acquire_load, initial, plain_load, plain_store, release_store, swap_load, swap_store
+from Rattle.arm64_order.specs.Lemmas.Drawn use ByUpdate, Drawing, IsDrawn, Walled
+from Rattle.arm64_order.specs.Lemmas.OfRun use
+    HasEvents, IsRun, Run, does_here, gave, got, in_all, in_the_step, is_update, load_kind, may_store, state_is, store_kind
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, Steps, at_slot, both_true, code, covered, does_load, does_order, found_value, is_acquire_load, loads, not_both, own, puts,
+    quiet, stores, touches, updates, written
+from Rattle.arm64_order.specs.Lemmas.Threads use Code
+from native.Bool use eqb
+from native.Decide use dec_le, ℕ_discrete
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## By what a step does
+
+put_is : (d : Does) (new old value : ℕ) (stores_too : Bool) → may_store d stores_too
+    → (stores_too ≡ false → does_load d ≡ true → new ≡ old)
+    → puts d true new old ≡ some value → (stores_too ≡ true) × (new ≡ value)
+put_is quiet _ _ _ _ _ _ wrong = grind only wrong
+put_is (loads _ _ _) _ _ _ _ _ _ wrong = grind only wrong
+put_is (stores _ _ _) _ _ _ _ may _ it = (may, grind only it)
+put_is (updates _ _) new old value true _ _ it = (refl, go (eqb new old) it)
+  where
+    go : (same : Bool) → cond same none (some new) ≡ some value → new ≡ value
+    go true wrong = grind only wrong
+    go false it_is = grind only it_is
+put_is (updates _ _) new old value false _ left it = absurd (go (eqb new old) refl it)
+  where
+    go : (same : Bool) → eqb new old ≡ same → cond same none (some new) ≡ some value → ⊥
+    go true _ wrong = grind only wrong
+    go false differs _ = grind_qf only (differs, left refl refl)
+
+left_is : (d : Does) (new old : ℕ) (stores_too : Bool) → may_store d stores_too → stores_too ≡ true
+    → puts d true new old ≡ none → (does_load d ≡ true) × (new ≡ old)
+left_is quiet _ _ _ isnt yes_it _ = absurd (not_both yes_it isnt)
+left_is (loads _ _ _) _ _ _ isnt yes_it _ = absurd (not_both yes_it isnt)
+left_is (stores _ _ _) _ _ _ _ _ wrong = grind only wrong
+left_is (updates _ _) new old _ _ _ nothing = (refl, go (eqb new old) refl nothing)
+  where
+    go : (same : Bool) → eqb new old ≡ same → cond same none (some new) ≡ none → new ≡ old
+    go true it _ = grind_qf only it
+    go false _ wrong = grind only wrong
+
+can_write : (d : Does) (new old value : ℕ) → puts d true new old ≡ some value → (does_load d ≡ false) ⊎ (does_order d ≡ true)
+can_write quiet _ _ _ _ = inl refl
+can_write (loads _ _ _) _ _ _ wrong = grind only wrong
+can_write (stores _ _ _) _ _ _ _ = inl refl
+can_write (updates _ _) _ _ _ _ = inr refl
+
+can_store : (d : Does) (stores_too : Bool) → may_store d stores_too → stores_too ≡ true → (does_load d ≡ false) ⊎ (does_order d ≡ true)
+can_store quiet _ _ _ = inl refl
+can_store (loads _ _ _) _ isnt yes_it = absurd (not_both yes_it isnt)
+can_store (stores _ _ _) _ _ _ = inl refl
+can_store (updates _ _) _ _ _ = inr refl
+
+loads_all_of : (d : Does) (stores_too : Bool) → may_store d stores_too → stores_too ≡ false
+    → (limit offset part a : ℕ) → touches limit d offset part a ≡ true → does_load d ≡ true
+loads_all_of quiet _ _ _ _ _ _ _ wrong = grind only wrong
+loads_all_of (loads _ _ _) _ _ _ _ _ _ _ _ = refl
+loads_all_of (stores _ _ _) _ yes_it isnt _ _ _ _ _ = absurd (not_both yes_it isnt)
+loads_all_of (updates _ _) _ _ _ _ _ _ _ _ = refl
+
+acquire_kind : (d : Does) → does_order d ≡ true → does_load d ≡ true → (load_kind d ≡ acquire_load) ⊎ (load_kind d ≡ swap_load)
+acquire_kind quiet wrong _ = grind only wrong
+acquire_kind (loads true _ _) _ _ = inl refl
+acquire_kind (loads false _ _) wrong _ = grind only wrong
+acquire_kind (stores _ _ _) _ wrong = grind only wrong
+acquire_kind (updates _ _) _ _ = inr refl
+
+release_kind : (d : Does) (stores_too : Bool) → may_store d stores_too → does_order d ≡ true → stores_too ≡ true
+    → (store_kind d ≡ release_store) ⊎ (store_kind d ≡ swap_store)
+release_kind quiet _ _ wrong _ = grind only wrong
+release_kind (loads _ _ _) _ isnt _ yes_it = absurd (not_both yes_it isnt)
+release_kind (stores true _ _) _ _ _ _ = inl refl
+release_kind (stores false _ _) _ _ wrong _ = grind only wrong
+release_kind (updates _ _) _ _ _ _ = inr refl
+
+update_kind : (d : Does) (stores_too : Bool) → may_store d stores_too → stores_too ≡ true → does_load d ≡ true
+    → (load_kind d ≡ swap_load) × (store_kind d ≡ swap_store)
+update_kind quiet _ _ _ wrong = grind only wrong
+update_kind (loads _ _ _) _ isnt yes_it _ = absurd (not_both yes_it isnt)
+update_kind (stores _ _ _) _ _ _ wrong = grind only wrong
+update_kind (updates _ _) _ _ _ _ = (refl, refl)
+
+update_it_is : (d : Does) → does_order d ≡ true → is_acquire_load d ≡ false → does_load d ≡ true → is_update d ≡ true
+update_it_is quiet wrong _ _ = grind only wrong
+update_it_is (loads _ _ _) orders isnt _ = absurd (not_both orders isnt)
+update_it_is (stores _ _ _) _ _ wrong = grind only wrong
+update_it_is (updates _ _) _ _ _ = refl
+
+both : {one other : Bool} → one ≡ true → other ≡ true → one && other ≡ true
+both first second = rw (first, second) refl
+
+-- ## The drawing
+
+mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) (parts : Parts) (g : Graph)
+    (r : Run steps start parts g) (is_run : IsRun steps start parts g r) (first : (address : ℕ) → ℕ)
+    (has : HasEvents steps start parts g r first) where
+  abbrev pub step_of : (t j : ℕ) → ℕ
+  step_of t j = parts.number t j
+
+  abbrev D : (t j : ℕ) → Does
+  D t j = does_here steps start parts g r t (step_of t j)
+
+  abbrev pub There : (t j : ℕ) → Type 0
+  There t j = (j < parts.first t (suc (step_of t j))) × r.ran t (step_of t j)
+
+  -- The steps have all the accesses below, one after the other.
+  has_step : (t j n : ℕ) → j < parts.first t n → (m : ℕ) × (m < n) × (parts.first t m ≤ j) × (j < parts.first t (suc m))
+  has_step t j zero low = absurd (omega only (low, parts.is_first t))
+  has_step t j (suc n) low =
+      elim (dec_le (parts.first t n) j) [
+        | yes from ↦ (n, omega, from, low)
+        | no under ↦
+            let it = has_step t j n (omega only under) in
+            (it.0, omega only it.1, it.2, it.3)
+      ]
+
+  pub from_the_start : (t j low : ℕ) → There t j → low ≤ j → There t low
+  from_the_start t j low is_there under =
+      let it = has_step t low (suc (step_of t j)) (omega only (is_there.0, under)) in
+      let is_step = parts.is_in t it.0 low it.2 it.3 in
+      (subst⁻¹ (λ n. low < parts.first t (suc n)) is_step it.3,
+        is_run.from_the_start t (step_of t j) (step_of t low) is_there.1 (omega only (is_step, it.1)))
+
+  mod _ (is_known : (t j : ℕ) → Dec (There t j)) (needs : (thread load store : ℕ) → Type 0) where
+    abbrev pub drawing : Drawing g (code steps start parts)
+    drawing = record {
+      there = There;
+      is_known = is_known;
+      from_the_start = from_the_start;
+      gave = gave steps start parts g r;
+      needs = needs;
+      load = λ t j a. r.load t (step_of t j) a;
+      store = λ t j a. r.store t (step_of t j) a;
+      stores_too = λ t j. r.stores_too t (step_of t j);
+      number = parts.number;
+      owner = λ x. (g.thread x - 1, r.piece_of (g.thread x - 1) (g.slot x) (g.location x));
+    }
+
+    mod _ (t j : ℕ) (is_there : There t j) where
+      abbrev n : ℕ
+      n = step_of t j
+
+      here : at_slot steps start parts t j (gave steps start parts g r t) ≡ r.before t n
+      here =
+          state_is steps start parts g r is_run t n
+            (λ m less. is_run.from_the_start t n m is_there.1 (omega only less))
+
+      Cov : (a : ℕ) → Bool
+      Cov a = covered steps start parts t j (D t j) a
+
+      Got : (a : ℕ) → ℕ
+      Got = got steps start parts g r t n
+
+      Mine : (a : ℕ) → ℕ
+      Mine = own steps start parts t j (D t j) (gave steps start parts g r t)
+
+      mod _ where
+        unfolding Cov
+
+        cov_of : (a : ℕ) → (code steps start parts).covers t j (gave steps start parts g r t) a ≡ true → Cov a ≡ true
+        cov_of a it = subst (λ s. covered steps start parts t j (steps.does s) a ≡ true) here it
+
+        to_cov : (a : ℕ) → Cov a ≡ true → (code steps start parts).covers t j (gave steps start parts g r t) a ≡ true
+        to_cov a it = subst⁻¹ (λ s. covered steps start parts t j (steps.does s) a ≡ true) here it
+
+        reads_of : (a : ℕ) → (code steps start parts).reads t j (gave steps start parts g r t) a ≡ true
+            → (does_load (D t j) ≡ true) × (Cov a ≡ true)
+        reads_of a it =
+            both_true (does_load (D t j)) (Cov a)
+              (subst (λ s. does_load (steps.does s) && covered steps start parts t j (steps.does s) a ≡ true) here it)
+
+        to_reads : (a : ℕ) → does_load (D t j) ≡ true → Cov a ≡ true
+            → (code steps start parts).reads t j (gave steps start parts g r t) a ≡ true
+        to_reads a one other =
+            subst⁻¹ (λ s. does_load (steps.does s) && covered steps start parts t j (steps.does s) a ≡ true) here (both one other)
+
+        orders_of : (code steps start parts).is_atomic t j (gave steps start parts g r t) ≡ true → does_order (D t j) ≡ true
+        orders_of it = subst (λ s. does_order (steps.does s) ≡ true) here it
+
+        in_it : (a : ℕ) → Cov a ≡ true → in_all parts.limit (D t j) a ≡ true
+        in_it a it = in_the_step parts.limit (D t j) (parts.offset t j) (parts.size t j) a it
+
+        is_its : (a : ℕ) → Cov a ≡ true → j ≡ r.piece_of t n a
+        is_its a it = is_run.has_once t n j a is_there.1 (parts.is_begun t j) is_there.0 it
+
+      gave_value : (a : ℕ) → does_load (D t j) ≡ true → Cov a ≡ true → gave steps start parts g r t j a ≡ g.value (g.source (r.load t n a))
+      unfolding Cov
+      gave_value a one other = ap (λ c. cond c (g.value (g.source (r.load t n a))) 0) (both one other)
+
+      -- What an access that stores loads itself is all that its step finds.
+      own_is : (does_load (D t j) ≡ false) ⊎ (does_order (D t j) ≡ true) → (b : ℕ) → Mine b ≡ Got b
+      unfolding Mine Got Cov
+      own_is (inl nothing) b =
+          found_value steps start parts t j 1 (D t j) (gave steps start parts g r t) b (Got b)
+            (λ piece _ _ touched. absurd (not_both (both_true (does_load (D t j))
+              (touches parts.limit (D t j) (parts.offset t piece) (parts.size t piece) b) touched).0 nothing))
+            (inr (ap (λ c. cond (c && in_all parts.limit (D t j) b) (g.value (g.source (r.load t n b))) 0) nothing))
+      own_is (inr orders) b = go (does_load (D t j) && in_all parts.limit (D t j) b) refl
+        where
+          alone : (slot : ℕ) → parts.first t n ≤ slot → slot < parts.first t (suc n) → slot ≡ j
+          alone slot low high = omega only (low, high, is_there.0, parts.is_begun t j, is_run.orders_alone t n is_there.1 orders)
+
+          go : (all_of_it : Bool) → does_load (D t j) && in_all parts.limit (D t j) b ≡ all_of_it → Mine b ≡ Got b
+          go false nothing =
+              found_value steps start parts t j 1 (D t j) (gave steps start parts g r t) b (Got b)
+                (λ piece _ _ touched.
+                  let two = both_true (does_load (D t j)) (touches parts.limit (D t j) (parts.offset t piece) (parts.size t piece) b) touched in
+                  absurd (not_both (both two.0 (in_the_step parts.limit (D t j) (parts.offset t piece) (parts.size t piece) b two.1)) nothing))
+                (inr (ap (λ c. cond c (g.value (g.source (r.load t n b))) 0) nothing))
+          go true it =
+              let two = both_true (does_load (D t j)) (in_all parts.limit (D t j) b) it in
+              let has_it = is_run.has_all t n b is_there.1 two.1 in
+              let is_mine : Cov b ≡ true =
+                  subst (λ slot. touches parts.limit (D t j) (parts.offset t slot) (parts.size t slot) b ≡ true)
+                    (alone (r.piece_of t n b) has_it.0 has_it.1) has_it.2 in
+              let same = gave_value b two.0 is_mine ∙ sym (ap (λ c. cond c (g.value (g.source (r.load t n b))) 0) it) in
+              found_value steps start parts t j 1 (D t j) (gave steps start parts g r t) b (Got b)
+                (λ piece low high _. subst⁻¹ (λ p. gave steps start parts g r t p b ≡ Got b) (at_j piece low high) same)
+                (inl (j, omega, omega, both two.0 is_mine))
+            where
+              at_j : (piece : ℕ) → j ≤ piece → piece < j + 1 → piece ≡ j
+              at_j piece low high = omega only (low, high)

@@ -6,9 +6,9 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Graph use
-    Graph, Loads, Stores, acquire_load, plain_load, plain_store, release_store, swap_load, swap_store, Kind, initial
+    Graph, LoadFences, Loads, Stores, acquire_load, plain_load, plain_store, release_store, swap_load, swap_store, Kind, initial
 from Rattle.arm64_order.specs.Lemmas.Stepped use
-    Does, Parts, Steps, both_true, covered, does_load, finds, found_value, loads, not_both, puts, quiet, state, state_first, state_next, stores, touches, updates, within
+    Does, Parts, Steps, both_true, covered, does_load, does_order, finds, found_value, loads, not_both, puts, quiet, state, state_first, state_next, stores, touches, updates, within
 from Rattle.arm64_order.specs.Lemmas.Threads use History
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -39,7 +39,17 @@ in_piece : (limit address size offset part a : ℕ)
     → within limit address size offset part a ≡ true → within limit address size 0 size a ≡ true
 in_piece limit address size offset part a it = grind_qf only it
 
-in_the_step : (limit : ℕ) (d : Does) (offset part a : ℕ) → touches limit d offset part a ≡ true → in_all limit d a ≡ true
+abbrev pub is_update : Does → Bool
+is_update (updates _ _) = true
+is_update _ = false
+
+abbrev pub may_store : Does → Bool → Type 0
+may_store quiet it = it ≡ false
+may_store (loads _ _ _) it = it ≡ false
+may_store (stores _ _ _) it = it ≡ true
+may_store (updates _ _) _ = Unit
+
+pub in_the_step : (limit : ℕ) (d : Does) (offset part a : ℕ) → touches limit d offset part a ≡ true → in_all limit d a ≡ true
 in_the_step _ quiet _ _ _ it = it
 in_the_step limit (loads _ address size) offset part a it = in_piece limit address size offset part a it
 in_the_step limit (stores _ address size) offset part a it = in_piece limit address size offset part a it
@@ -52,6 +62,8 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
     pub before : (thread step : ℕ) → State
     pub load : (thread step address : ℕ) → ℕ
     pub store : (thread step address : ℕ) → ℕ
+    pub piece_of : (thread step address : ℕ) → ℕ  -- the access that has the byte
+    pub stores_too : (thread step : ℕ) → Bool  -- A CASAL that fails doesn't.
 
   mod _ (r : Run) where
     abbrev pub does_here : (thread step : ℕ) → Does
@@ -65,10 +77,47 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
       pub begins : (t : ℕ) → r.before t 0 ≡ start t
       pub goes_on : (t n : ℕ) → r.ran t n → r.before t (suc n) ≡ steps.next (r.before t n) (got t n)
       pub from_the_start : (t n low : ℕ) → r.ran t n → low ≤ n → r.ran t low
-      -- The pieces of a step have all its bytes.
+      -- The pieces of a step have all its bytes, each byte once, and none is without any.
       pub has_all : (t n a : ℕ) → r.ran t n → in_all parts.limit (does_here t n) a ≡ true
-          → (slot : ℕ) × (parts.first t n ≤ slot) × (slot < parts.first t (suc n))
-            × (touches parts.limit (does_here t n) (parts.offset t slot) (parts.size t slot) a ≡ true)
+          → (parts.first t n ≤ r.piece_of t n a) × (r.piece_of t n a < parts.first t (suc n))
+            × (touches parts.limit (does_here t n) (parts.offset t (r.piece_of t n a)) (parts.size t (r.piece_of t n a)) a ≡ true)
+      pub has_once : (t n slot a : ℕ) → r.ran t n → parts.first t n ≤ slot → slot < parts.first t (suc n)
+          → touches parts.limit (does_here t n) (parts.offset t slot) (parts.size t slot) a ≡ true
+          → slot ≡ r.piece_of t n a
+      pub not_empty : (t n slot : ℕ) → r.ran t n → parts.first t n ≤ slot → slot < parts.first t (suc n)
+          → (a : ℕ) × (touches parts.limit (does_here t n) (parts.offset t slot) (parts.size t slot) a ≡ true)
+      -- LDAR, STLR and the updates are of an aligned word, and the processor faults or tears otherwise.
+      pub orders_alone : (t n : ℕ) → r.ran t n → does_order (does_here t n) ≡ true → parts.first t (suc n) ≡ suc (parts.first t n)
+
+    abbrev pub IsAt : (t n a event : ℕ) → Type 0
+    IsAt t n a x = (g.thread x ≡ suc t) × (g.slot x ≡ n) × (g.location x ≡ a)
+
+    -- The graph has the steps' accesses.
+    pub record HasEvents (first : (address : ℕ) → ℕ) : Type 0 where
+      pub loads_it : (t n a : ℕ) → r.ran t n → does_load (does_here t n) ≡ true → in_all parts.limit (does_here t n) a ≡ true
+          → Loads g (r.load t n a) × (g.kind (r.load t n a) ≡ load_kind (does_here t n)) × IsAt t n a (r.load t n a)
+      pub stores_it : (t n a : ℕ) → r.ran t n → r.stores_too t n ≡ true → in_all parts.limit (does_here t n) a ≡ true
+          → Stores g (r.store t n a) × (g.kind (r.store t n a) ≡ store_kind (does_here t n)) × IsAt t n a (r.store t n a)
+            × (g.value (r.store t n a) ≡ steps.leaves (r.before t n) (got t n) a)
+      pub which_store : (t n : ℕ) → r.ran t n → may_store (does_here t n) (r.stores_too t n)
+      -- An update that stores nothing leaves all as it was.
+      pub leaves_it : (t n a : ℕ) → r.ran t n → r.stores_too t n ≡ false → does_load (does_here t n) ≡ true
+          → in_all parts.limit (does_here t n) a ≡ true → steps.leaves (r.before t n) (got t n) a ≡ got t n a
+      pub belongs : (x : ℕ) → Stores g x → ¬ (g.kind x ≡ initial)
+          → (t n : ℕ) × r.ran t n × (r.stores_too t n ≡ true) × (in_all parts.limit (does_here t n) (g.location x) ≡ true)
+            × (r.store t n (g.location x) ≡ x)
+      pub starts_with : (x : ℕ) → Stores g x → g.kind x ≡ initial → g.value x ≡ first (g.location x)
+      -- What one access has is single-copy atomic.
+      pub one_load : (t n a b : ℕ) → r.ran t n → does_load (does_here t n) ≡ true
+          → in_all parts.limit (does_here t n) a ≡ true → in_all parts.limit (does_here t n) b ≡ true
+          → r.piece_of t n a ≡ r.piece_of t n b → g.is_one (r.load t n a) (r.load t n b) ≡ true
+      pub one_store : (t n a b : ℕ) → r.ran t n → r.stores_too t n ≡ true
+          → in_all parts.limit (does_here t n) a ≡ true → in_all parts.limit (does_here t n) b ≡ true
+          → r.piece_of t n a ≡ r.piece_of t n b → g.is_one (r.store t n a) (r.store t n b) ≡ true
+      -- The compiler's `DMB ISHLD` after each CASAL that fails.
+      pub is_fenced : (t n later a : ℕ) → r.ran t later → n < later → in_all parts.limit (does_here t later) a ≡ true
+          → is_update (does_here t n) ≡ true → r.stores_too t n ≡ false
+          → (f : ℕ) × LoadFences g f × (g.thread f ≡ suc t) × (n < g.slot f) × (g.slot f < later)
 
     -- What each access gave.
     abbrev pub gave : (thread : ℕ) → History
@@ -110,7 +159,7 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
                 let has = is_run.has_all t n a (all n omega) two.1 in
                 found_value steps start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) (does_here t n) (gave t) a (value a)
                   (λ piece low high touched. gave_value piece (here piece low high) touched)
-                  (inl (has.0, has.1, omega only (has.1, has.2), rw (two.0, has.3) refl))
+                  (inl (r.piece_of t n a, has.0, omega only (has.0, has.1), rw (two.0, has.2) refl))
             go false nothing =
                 found_value steps start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) (does_here t n) (gave t) a 0
                   (λ piece low high touched.
