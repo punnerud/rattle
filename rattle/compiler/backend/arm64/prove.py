@@ -830,7 +830,7 @@ def main():
           f"{words} wrong encodings, {theorems} wrong last theorems, {threads} wrong thread models, code of one byte, a stub for a NearWord, a plain load of a shared word, a thread local's wrong first value and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
-          "Their theorems are those of the x86 build, run by its own `theorem` steps and not by this script. "
+          "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "
           "Those of core, alloc and std leave out the modules that their BUILD.bazel lists as unproved.\n"
           "All of it is about the sources as for x86_64-linux.")
 
