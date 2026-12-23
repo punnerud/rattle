@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -117,6 +117,45 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("an access gives what is in memory without its place", IN_TURNS,
      "    pub gave : (n t j a : ℕ) → Done code first (run code first (turns n)) t j\n",
      "    pub gave : (n t j a : ℕ) → Is weak t j\n", "runs_in_turns"),
+    ("another thread's store needn't come before all parts of the load that sees it", GRAPH,
+     "g.is_one y z ≡ true → Ob x z",
+     "g.is_one y z ≡ true → Ob x y", "root_seen"),
+    ("a thread's load may come after its own later store to the place", GRAPH,
+     "g.location x ≡ g.location w → Ob x w",
+     "g.location x ≡ g.location w → Ob w x", "root_not_later"),
+    ("an STLR orders what is before it with what is after it", WEAK,
+     "atomic t k ≡ true → HasNeeds t k → Writes t j",
+     "atomic t k ≡ true → single t k ≡ false → Writes t j", "drawn_is_kept"),
+    ("the barrier may come after the store", DRAWN,
+     "(g.slot f < d.number t j)",
+     "(g.slot f < suc (d.number t j))", "drawn_is_kept"),
+    ("a store depends on a load for one byte only", DRAWN,
+     "g.depends (d.load t i a) (d.store t j b) ≡ true)\n\n",
+     "g.depends (d.load t i a) (d.store t j a) ≡ true)\n\n", "drawn_is_kept"),
+    ("an atomic access may share its instruction with a plain one", DRAWN,
+     "i < j → IsAtomic t i ⊎ IsAtomic t j →",
+     "i < j → IsAtomic t i × IsAtomic t j →", "drawn_is_kept"),
+    ("one instruction may store a byte twice", DRAWN,
+     "Covering t j a → d.number t i < d.number t j",
+     "Covering t j a → d.number t i ≤ d.number t j", "not_missed_here"),
+    ("the bytes of a store may land at different times", DRAWN,
+     "        → g.is_one (d.store t j a) (d.store t j b) ≡ true",
+     "        → g.is_one (d.store t j a) (d.store t j a) ≡ true", "missed_first"),
+    ("the bytes of a load may be loaded at different times", DRAWN,
+     "→ g.is_one (d.load t j a) (d.load t j b) ≡ true",
+     "→ g.is_one (d.load t j a) (d.load t j a) ≡ true", "seen_after"),
+    ("an update may store a byte that it doesn't load", DRAWN,
+     "Reading t j a → Covering t j b → Reading t j b",
+     "Reading t j a → Covering t j b → Reading t j a", "goes_first"),
+    ("an update that changes nothing may leave another value", DRAWN,
+     "        → Reading t j a × (g.value (d.store t j a) ≡ d.gave t j a)",
+     "        → Reading t j a × (g.value (d.store t j a) ≡ g.value (d.store t j a))", "is_silent"),
+    ("an atomic store may be plain", DRAWN,
+     "Covering t j a → Releases g (d.store t j a)",
+     "Covering t j a → Stores g (d.store t j a)", "goes_before"),
+    ("an atomic load may be plain", DRAWN,
+     "Reading t j a → Acquires g (d.load t j a)",
+     "Reading t j a → Loads g (d.load t j a)", "goes_first"),
 ]
 
 

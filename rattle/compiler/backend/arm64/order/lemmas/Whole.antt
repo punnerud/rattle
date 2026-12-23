@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **From Arm's rules to turns.** A program that has no race when its threads take turns does on ARM64 what it can do in turns.
+--
+-- If the run ends, its events have an order that keeps to Arm's rules, as those rules have no circle. For one that goes on
+-- for ever we assume it, and with it that finitely many accesses come before each: a store is seen after some time.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.arm64_order.specs.Graph use Graph, In, IsAllowed, IsFormed, up_to
+from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, Follows, IsDrawn, drawn_is_kept, drawn_weak
+from Rattle.arm64_order.specs.Lemmas.InTurns use InTurns, runs_in_turns
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from Rattle.arm64_order.specs.Lemmas.Paired use NoRaces
+from Rattle.arm64_order.specs.Lemmas.Places use placed
+from Rattle.arm64_order.specs.Lemmas.Threads use Code
+from Rattle.arm64_order.specs.Lemmas.Weak use Laws, Weak
+from native.Decide use ℕ_discrete
+from std.Path use ap, subst, subst⁻¹, sym, ◌≡◌
+
+-- An order of all events, and which event is in each place.
+pub record Ordered (g : Graph) : Type 0 where
+  pub at : Placed g
+  pub event_at : (place : ℕ) → ℕ
+  pub is_at : (x : ℕ) → In x g.size → event_at (at.place x) ≡ x
+
+mod _ (g : Graph) (at : Placed g) where
+  -- The event below `most` that is in the place, if there is one.
+  in_place : (place most : ℕ) → ℕ
+  in_place _ zero = 0
+  in_place place (suc most) = elim (ℕ_discrete (at.place most) place) [ | yes _ ↦ most | no _ ↦ in_place place most ]
+
+  finds : (x most : ℕ) → In x g.size → ((y : ℕ) → y < most → In y g.size) → x < most → in_place (at.place x) most ≡ x
+  unfolding in_place
+  finds x zero _ _ less = absurd (omega only less)
+  finds x (suc most) low all less =
+      go (finds x most low (λ y under. all y (omega only under))) (ℕ_discrete (at.place most) (at.place x))
+    where
+      go : (x < most → in_place (at.place x) most ≡ x) → (it : Dec (at.place most ≡ at.place x)) → elim it [ | yes _ ↦ most | no _ ↦ in_place (at.place x) most ] ≡ x
+      go _ (yes same) = at.are_apart most x (all most (omega)) low same
+      go below (no differs) = below (elim (ℕ_discrete x most) [
+        | yes same ↦ absurd (differs (ap at.place (sym same)))
+        | no other ↦ omega only (less, other)
+      ])
+
+-- A run that ends has one.
+pub ends_ordered : (g : Graph) → IsFormed g → IsAllowed g → (n : ℕ) → g.size ≡ up_to n → Ordered g
+ends_ordered g formed allowed n is_n =
+    let at = placed g formed allowed n is_n in
+    record {
+      at = at;
+      event_at = λ p. in_place g at p n;
+      is_at = λ x low. finds g at x n low (λ y less. subst⁻¹ (In y) is_n less) (subst (In x) is_n low);
+    }
+
+mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) → ℕ) (drawn : IsDrawn d first)
+    (formed : IsFormed g) (allowed : IsAllowed g) (limit : ℕ) (laws : Laws code limit) (no_races : NoRaces code first) where
+  mod _ (ordered : Ordered g) where
+    -- The run in the words of the threads.
+    abbrev pub on_arm64 : Weak code first
+    on_arm64 = drawn_weak d first drawn formed allowed ordered.at ordered.event_at ordered.is_at limit laws.covers_low
+
+    abbrev pub KeepsTo : Type 0
+    KeepsTo = Follows d first drawn formed allowed ordered.at ordered.event_at ordered.is_at limit laws.covers_low
+
+    pub does_as_in_turns : KeepsTo → InTurns on_arm64
+    does_as_in_turns follows =
+        runs_in_turns code first on_arm64
+          (drawn_is_kept d first drawn formed allowed ordered.at ordered.event_at ordered.is_at limit laws.covers_low follows)
+          limit laws no_races
+
+  -- Nothing about an order is left to assume if the run ends.
+  pub does_as_in_turns_if_it_ends : (n : ℕ) (is_n : g.size ≡ up_to n)
+      → KeepsTo (ends_ordered g formed allowed n is_n) → InTurns (on_arm64 (ends_ordered g formed allowed n is_n))
+  does_as_in_turns_if_it_ends n is_n = does_as_in_turns (ends_ordered g formed allowed n is_n)
