@@ -20,7 +20,7 @@ For the examples that use a checkout, follow the instructions below.
 
 ### Change a program while it runs
 
-This is experimental, and comes with the first Homebrew release after 2026-12-23.
+This is experimental. It comes with the Homebrew package from version 2026.12.23.3: `brew upgrade rattle-macos` updates an older one.
 
 ```sh
 rattle-live new counter

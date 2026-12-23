@@ -20,7 +20,7 @@ What it writes also runs without asking you, in macOS's sandbox: no network, no 
 
 ## Write your own program
 
-The next Homebrew release after 2026-12-23 has two more commands, and so does the next Python package. Both are experimental.
+The Homebrew package has two commands for this from version 2026.12.23.3. The next Python package will have them too. Both are experimental.
 
 ```sh
 rattle-live new counter
