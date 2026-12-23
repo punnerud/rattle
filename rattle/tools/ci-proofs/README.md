@@ -123,13 +123,14 @@ outputs are a few GB. How much is free without it isn't known until the next run
 
 ## The library's proofs for macOS
 
-`mac-library.sh` is for another workflow, `arm64-darwin.yml`. On Linux it builds a compiler that writes ARM64 code for macOS, and
-proves the standard library with `--target aarch64-macos`, as a Mac would. The Mac job takes over the proofs as a cache for
-`rattle-prove`. It first checks the archive's sha256, and that its own compiler has the same sources and the same AnTT. If a
-crate of the library isn't in the cache, the job stops, so the Mac never proves the library again unnoticed.
+`mac-library.sh` builds a compiler on Linux that writes ARM64 code for macOS, and proves the standard library with
+`--target aarch64-macos`. That is a check of its own. It passed once, in
+[run 51431138686](https://github.com/punnerud/rattle-mpe/actions/runs/51431138686): 65 minutes with the build, and a peak of 8.4 GB.
+No workflow runs it now.
 
-The Mac still proves the test program itself, makes its verdict, and builds and runs it. **No run of this has finished yet.**
-The keys are tested with a stand-in for the compiler.
+**A Mac can't go on from those proofs.** The idea was that `arm64-darwin.yml` would take them over as a cache. In that run the Mac's
+compiler had the same sources, and every crate was found, but the next step ended with `another build of antt wrote it`. AnTT puts
+the linker's id of its own program in what it writes, and refuses another's. So `arm64-darwin.yml` proves the library on the Mac again.
 
 ## What is tested
 

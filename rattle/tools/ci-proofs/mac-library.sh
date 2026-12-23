@@ -1,11 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# mac-library.sh SEED WORK OUT: proves the standard library for aarch64-macos on x86-64 Linux, for a Mac to go on from.
+# mac-library.sh SEED WORK OUT: proves the standard library for aarch64-macos on x86-64 Linux.
 #
-# OUT/cache is a cache for rattle-prove, and OUT/key names the compiler's sources and AnTT's. A Mac uses the cache with
-#   RATTLE_PROVE_CACHE=OUT/cache RATTLE_PROVE_KEY_RATTLE="$(cat OUT/key)" RATTLE_PROVE_KEY_CACHE=/cache
-#   RATTLE_PROVE_KEY_SOURCE=/source RATTLE_PROVE_LIBRARY_CACHED=1
-# if its own compiler has the same sources (`mac-library.sh key COMPILER_SOURCE` prints the key that it should have).
+# OUT/cache has the proofs, and OUT/key names the compiler's sources and AnTT's. Only the compiler that made them can go on from
+# them: AnTT refuses what another build of it wrote, so a Mac can't.
 #
 # The compiler is built here from the checked-out commit, with the changes that build-native.sh makes to the sources of
 # a baseline compiler. Every step has --target aarch64-macos, so it checks what a Mac would.
