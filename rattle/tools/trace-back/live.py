@@ -131,7 +131,7 @@ class Live:
         self.stuck, self.shadow, self.clock = {}, None, 0
         self.input_bytes, self.count = 0, threading.Lock()
         self.changes = 0
-        self.longest, self.recent = 0.0, deque(maxlen=1000)
+        self.longest, self.recent = None, deque(maxlen=1000)
         self.outside, self.done_outside = queue.Queue(), 0
         self.units = {}
         for key in self.active.worker.ask("units", timeout=60):
@@ -178,7 +178,7 @@ class Live:
                 yield unit
         spent = time.perf_counter() - began
         self.recent.append(spent)
-        self.longest = max(self.longest, spent)
+        self.longest = max(self.longest or 0, spent)
 
     def event(self, key, action, argument):
         with self.healing("that action, and was started again without it"):
@@ -310,7 +310,7 @@ class Live:
                 pair.new.stop()
                 raise
             self.end_shadow("another version took over")
-            self.stuck, self.longest = {}, 0.0
+            self.stuck, self.longest = {}, None
             self.pair, self.active = pair, pair.new
             self.migrate()
             return {"longest_request_s": self.longest, "stuck": dict(self.stuck), "pair": pair.describe()}
@@ -322,7 +322,7 @@ class Live:
             old = self.pair.old.start()
             self.try_all(lambda unit, text: self.pair.inverse(text, unit.rest) if unit.side is self.pair.new else None)
             self.end_shadow("the old version was taken back")
-            self.stuck, self.longest = {}, 0.0
+            self.stuck, self.longest = {}, None
             self.active = old
             self.migrate()
             if not self.stuck:

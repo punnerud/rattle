@@ -164,7 +164,7 @@ class Host:
                     "some_units": list(live.units)[:20], "swap_open": live.pair is not None, "stuck": live.stuck,
                     "may_see_private": self.sessions[session]["may_see_private"], "waiting_for_the_user": self.pending(),
                     "comparison": shadow.status if shadow else None, "outside_actions_done": live.done_outside,
-                    "longest_request_s": round(live.longest, 6)}
+                    "longest_request_s": live.longest}
         if op == "look":
             version, view = live.view(q["unit"])
             words = self.words(q["unit"])

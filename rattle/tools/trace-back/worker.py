@@ -203,7 +203,7 @@ def mask(value, words):
     if isinstance(value, dict):
         if len(value) == 1 and "private" in value:
             return HIDDEN
-        return {k: mask(v, words) for k, v in value.items()}
+        return {k: v if k == "unit" else mask(v, words) for k, v in value.items()}  # a key has to stay usable
     if isinstance(value, (list, tuple)):
         return [mask(v, words) for v in value]
     if isinstance(value, str):
