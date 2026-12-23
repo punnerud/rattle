@@ -12,7 +12,7 @@ from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use contents-Contents as Kinds, symbol-Symbol as Symbols
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
     Mapped, address_of, final_bytes, has_item, item_is_inside, items, place_of, same_or_apart
-from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn, first_is_in, later_is_in
 from Rattle.runtime_theory.specs.Lemmas.Start use Entry, filled_in
 from RattleDenotation.Context use Context, type_layout
 from RattleDenotation.Program use Program
@@ -47,6 +47,13 @@ mod _ {X : Type 0} where
   each_weaken _ _ _ [] _ = tt
   each_weaken P Q implies (first ∷ rest) each =
       (implies first each.0, each_weaken P Q implies rest each.1)
+
+  -- Each of a list's members is in it.
+  pub each_is_in : (xs : List X) → Each (IsIn xs) xs
+  each_is_in [] = tt
+  each_is_in (first ∷ rest) = (first_is_in first rest,
+      each_weaken (IsIn rest) (IsIn (first ∷ rest)) (λ _ inside. later_is_in first inside) rest
+        (each_is_in rest))
 
   pub each_with_last :
       (P : X → Type 0) (xs : List X) (last : X) → Each P xs → P last → Each P (xs ++ [ last ])
@@ -144,6 +151,7 @@ mod _ (mapped : Mapped) (program : Program) (placement : Placement program.decla
   -- The block is a static's, which comes before the rest.
   pub record IsStatic (fill : Bytes → Bytes) (rest : List Static) (block : Block) : Type 0 where
     pub item : Static
+    pub is_listed : IsIn program.statics item
     pub emitted : IsEmitted item
     pub is_block : block ≡ block_of item emitted (fill emitted.bytes)
     pub differs : Each (λ (other : Static). ¬ (item.id ≡ other.id)) rest
@@ -219,27 +227,35 @@ mod _ (mapped : Mapped) (program : Program) (placement : Placement program.decla
                       allocates)))
 
       pub adds_statics : (rest : List Static)
+          → Each (IsIn program.statics) rest
           → Each IsEmitted rest
           → AreDistinct rest
           → (memory : Memory) → Each (IsStatic fill rest) memory
           → (larger : Memory) × (add_statics program placement contents rest memory ≡ done larger)
             × Each (IsStatic fill []) larger
             × (length larger ≡ length memory + length rest)
-      adds_statics [] _ _ memory earlier = (memory, refl, earlier, omega)
-      adds_statics (item ∷ rest) (emitted, others) (differs, distinct) memory earlier =
+      adds_statics [] _ _ _ memory earlier = (memory, refl, earlier, omega)
+      adds_statics (item ∷ rest) (is_listed, are_listed) (emitted, others) (differs, distinct)
+            memory earlier =
           let block = block_of item emitted (fill emitted.bytes) in
           let still =
             each_weaken (IsStatic fill (item ∷ rest)) (IsStatic fill rest)
               (λ _ old. record {
                 item = old.item;
+                is_listed = old.is_listed;
                 emitted = old.emitted;
                 is_block = old.is_block;
                 differs = old.differs.1;
               })
               memory earlier in
           let (larger, is_done, are_statics, has_count) =
-            adds_statics rest others distinct (memory ++ [ block ]) (
-              each_with_last (IsStatic fill rest) memory block still
-                (record { item = item; emitted = emitted; is_block = refl; differs = differs })) in
+            adds_statics rest are_listed others distinct (memory ++ [ block ]) (
+              each_with_last (IsStatic fill rest) memory block still (record {
+                item = item;
+                is_listed = is_listed;
+                emitted = emitted;
+                is_block = refl;
+                differs = differs;
+              })) in
           (larger, rw (adds_static item emitted rest memory earlier) is_done, are_statics,
             omega only (has_count, length-append memory [ block ]))
