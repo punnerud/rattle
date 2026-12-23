@@ -1,10 +1,11 @@
 <p align="center">
-  <img src="rattle/docs/assets/rattle-macos.webp" width="390" alt="Rattle macOS ARM64">
+  <img src="rattle/docs/assets/rattle-mpe.webp" width="390" alt="Rattle MPE">
 </p>
 
-# Rattle for macOS
+# Rattle MPE
 
-This is the **macOS port of [Anthropic’s Rattle](https://github.com/anthropics/rattle)** for Apple Silicon (M1 and newer).
+**Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
+with Apple Silicon (M1 and newer). macOS and Linux from the same compiler are planned next, and Windows later.
 
 Rattle is a Rust-like language that lets you state what a function should do and prove that it does it.
 On a Mac, you can build a program, check its proofs and run it natively. The [full compiler rebuilds itself byte for byte](rattle/tools/release/CHECK-FIXPOINT.md#local-result),
@@ -29,7 +30,7 @@ For everyday builds, use the default baseline compiler. Quick targets shorter
 build times. [Native ARM64 O3](rattle/tools/arm64-port/M6-native/) targets faster
 programs. Both are experimental on macOS. Quick is in the prebuilt compiler, and O3 needs a source build.
 
-**[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-23) · [How the port works](rattle/docs/ARM64-MACOS.md)
+**[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/rattle-native-aarch64-macos-2026-12-23) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
 **What’s verified?** Rattle checks proofs against its intermediate representation
 (MIR). For a supported function, you can also check the instructions in the
@@ -78,7 +79,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [x] Emit jump tables, terminal symbol transfers and traps.
   - [x] Implement integer/float conversions, fused arithmetic and packed SIMD.
   - [x] Compare generated programs with baseline and inspect ARM64 instructions.
-- [x] **Regression tests**. The [Quick matrix](https://github.com/punnerud/rattle-macos/actions/runs/50853168833)
+- [x] **Regression tests**. The [Quick matrix](https://github.com/punnerud/rattle-mpe/actions/runs/50853168833)
   passed on macOS 15 and 26. The workflow runs on relevant changes to main or by manual dispatch.
   Prioritize functional coverage. Keep clean and incremental build times,
   peak memory and executable size as secondary checks.
@@ -155,10 +156,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
-    backend emits and prove that its encoding implements those semantics.
-    [One theorem](rattle/tools/arm64-port/M7-follows/README.md) shows that ARM64 words for the
-    integer, float, vector, memory and call forms keep the original's processor contract.
-    Locked operations and fences are still missing, and the compiler emits other words for some forms.
+    backend emits and prove that its encoding implements those semantics. It's done when all three are:
+    - [ ] **Baseline generator.** [One theorem](rattle/tools/arm64-port/M7-follows/README.md) shows that ARM64 words for the
+      integer, float, vector, memory and call forms keep the original's processor contract. Their encoder is roscopeco's.
+      The compiler's own encoder isn't covered, and writes other words for some forms.
+    - [ ] **Quick.** Its own encoder isn't proved for ARM64 yet.
+    - [ ] **O3.** Its own forms aren't proved for ARM64 yet.
+
     [Encoder inventory](rattle/tools/arm64-port/M7-inventory/) and [instruction proofs](rattle/tools/arm64-port/M7-steps/README.md)
   - [ ] **M7.2 — MIR lowering.** Prove that each MIR operation and control-flow edge
     preserves values, observable effects and traps when lowered to ARM64.
@@ -227,11 +231,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 
 - [ ] **Upstream tests**. Run the [original suites](rattle/tests) on Apple Silicon.
   Publish pass, fail and skip counts by suite. Explain each Linux-only exclusion.
-  So far 2,247 rows pass, 52 fail and 99 are skipped, each with a
-  [count and reason by suite](rattle/tools/arm64-port/upstream-tests/COUNTS.md).
-  Of the failures, 40 expect Linux, 8 need macOS calls that the interpreter
-  lacks, and 4 stop at native O3. Another 1,641 rows have not run,
-  mostly in the interpreter and native O3.
+  Over all variants, 3,361 rows pass, 418 fail, 102 are skipped and 165 haven't run, each with a
+  [count and reason](rattle/tools/arm64-port/upstream-tests/COUNTS.md).
+  Of the 953 native program and crate tests, 902 pass with the baseline compiler and 902 with the dev compiler.
+  19 fail and 28 are skipped with each, nearly all because they need Linux or more than 2 GiB of memory.
+  Most of the other failures are one gap: the interpreter doesn't know macOS's system calls yet (365 rows).
+  Native `-O3` hasn't been run.
 - [x] **Everyday development**. [60 local checks](rattle/tests/rattle-mac/development/)
   covered clean, incremental and watch builds, dependency and contract edits,
   compiler changes, diagnostics and rejected proofs.
@@ -371,3 +376,7 @@ See [Rattle's related work](rattle/RELATED_WORK.md), [AnTT's sources](antt/docs/
 Copyright 2026 Anthropic PBC
 
 The code is under the [Apache License 2.0](LICENSE), except where a folder's `NOTICE` or license file says otherwise. [`NOTICE`](NOTICE) lists the notices for the work of others.
+
+## The name
+
+MPE stands for Morten Punnerud-Engelstad, who started this project and maintains it.

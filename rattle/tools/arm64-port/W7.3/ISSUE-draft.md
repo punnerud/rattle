@@ -219,7 +219,7 @@ index b7d2fd81d..fe922612e 100644
 
 ## How it was found
 
-While porting Rattle to arm64 macOS (fork: https://github.com/punnerud/rattle-macos/tree/arm64-macos), the
+While porting Rattle to arm64 macOS (fork: https://github.com/punnerud/rattle-mpe/tree/arm64-macos), the
 test ladder built `tests/language/tags/discriminants/proved` with stage0 and an arm64 backend, and it
 exited 132. The MIR that stage0's front end makes, which the backends share, already calls core's
 `abort()` body at each `discriminant(..)`, so the fault is not in the backend. The runs above check the

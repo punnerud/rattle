@@ -17,7 +17,7 @@ STATUSES = ("pass", "fail", "skip", "unrun")
 LINUX, O3, BUILD, BUG = "Linux-only", "native -O3 missing", "build infrastructure", "real bug"
 GAP, SLOW = "known gap in the port", "timeout"
 UCONTEXT = "its C helper needs glibc's feature macros; the darwin row runs it with Darwin's"
-IMAGE = "over 2 GiB of static data; a C program with a 2.2 GB static does not start on macOS either"
+IMAGE = "over 2 GiB of static data; macOS starts no program of 2 GiB or more of memory, in C either"
 IN_PLACE = "expects the executable to be patched in place, as ELF is; the darwin row leaves out that line"
 # (label, detail) patterns. The first match counts.
 REASONS = [
@@ -39,6 +39,19 @@ REASONS = [
     (r"tests/programs/linux/tcp:.*", r".*", LINUX, "uses TCP_INFO, TCP_QUICKACK, TCP_USER_TIMEOUT and TCP_RTO_*, which macOS lacks"),
     (r"tests/unproved:incremental(\.baseline)?_test", r".*app .* differ.*", LINUX, IN_PLACE),
     (r"tests/unproved:damaged_test", r".*`imports` makes an ELF.*", LINUX, "checks the ELF imports step; the darwin row leaves that step out"),
+    (r"tests/config:large_code", r".*can't (read|write) .*os error 22.*", BUG,
+     "macOS refuses to read or write 2 GiB or more at once, and std asked for that; std now does a part, as on Linux, but the "
+     "compiler of this run was built before that; one built after it writes the 6 GB object, and stops at the link, which "
+     "can't take 2 GiB or more"),
+    (r"tests/prover:large_test", r".*ulimit: .*", LINUX, "sets an address limit that macOS refuses"),
+    (r"tests/prover/files:stale_test", r".*`--image` is for x86_64-linux.*", LINUX, "makes a verdict with an ELF image"),
+    (r"tests/prover/files:inputs_test", r".*cannot execute binar.*", GAP,
+     "runs a verdict's program, and a verdict only writes x86-64 Linux code, since no ARM64 backend is proved yet"),
+    (r"tests/programs:variants_test", r".*found 86 errors.*", GAP,
+     "proves std with its libSystem calls, which have no contracts; a proved build on macOS takes std's Linux calls"),
+    (r"tests/programs:variants_test", r"exit timeout after 14400 s: ", GAP,
+     "43 of its 45 programs passed, some of them after the limit, since the script went on; `cp` runs a verdict's program, which "
+     "is x86-64 Linux code, and `assuming` makes one with an ELF image"),
     (r"tests/unproved:stale_test", r".*-O3 is unavailable.*", O3, "stops at its first `build -O3`; its later checks did not run"),
     (r".*", r"outcome `faulted: UnknownItem.*", GAP,
      "the interpreter does not know the libSystem calls of macOS's std; `interpret` uses std's Linux calls"),
@@ -49,6 +62,7 @@ REASONS = [
     (r".*", r"rewrites x86_64-linux.*|its generator targets.*", LINUX, "its tool targets x86_64-linux"),
     (r".*", r"joins an ELF image.*", LINUX, "joins an ELF image; tests/rattle-mac/library covers Mach-O libraries"),
     (r".*", r"macOS refuses `ulimit.*", LINUX, "sets a stack or address limit that macOS refuses"),
+    (r".*", r"tests a script of Bazel's rules", BUILD, "tests a script of Bazel's rules, and the port does not use Bazel"),
     (r".*", r"reads Bazel's action graph", BUILD, "reads Bazel's action graph, and the port does not use Bazel"),
 ]
 
@@ -79,8 +93,11 @@ def main():
     text = ["# Upstream test counts on Apple Silicon", "", "Written by `table.py` from `targets.tsv`. One row is one target in one variant:",
             "`-` is a test without variants, `baseline`, `dev`, `o3` and `o3_crates` are native code generators,",
             "`interpret` runs the MIR with std's Linux calls and `interpret-darwin` with macOS's,",
-            "`without-o3` is a script without its -O3 steps, and `darwin` and `darwin-dev` repeat a Linux-only test with macOS's value or C.", "",
+            "`without-o3` is a script without its -O3 steps, `linux-calls` is one that proves std with its Linux calls, and `darwin` and `darwin-dev` repeat a Linux-only test with macOS's value or C.", "",
             "`Unrun` rows have no verdict yet. No `o3` row ran, since native -O3 is experimental and falls back to baseline code.", "",
+            "Every row is from one compiler, native arm64 (sha256 `0b512b27...`), and from the library, both of the sources of `33a097cb9`, "
+            "and from the upstream tests of `3237c1496`. The runner compiles the small C runtime again each time it starts, so rows that "
+            "ran later have a later one. Other fixes since then aren't in these numbers.", "",
             "| Suite | Variant | Pass | Fail | Skip | Unrun |", "| --- | --- | ---: | ---: | ---: | ---: |"]
     counts = defaultdict(Counter)
     for r in data:

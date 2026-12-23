@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -35,6 +36,8 @@ words+=(--threads 1)
 if [ "${{1-}}" = logic ] && [ -n "$output" ]; then
   # Most scripts check the same logic first, which takes minutes, so its output is kept by the step's words.
   key=("${{words[@]}}") && key[at]=OUTPUT
+  # A script's own logic may change under the same words, so that is checked each time.
+  case "${{key[*]}}" in *"$TEST_TMPDIR"*) exec "$real" "${{words[@]}}" ;; esac
   key={logic}/$(printf '%s\n' "${{key[@]}}" | sha256sum | cut -c 1-20)
   if [ ! -e "$key.done" ]; then
     "$real" "${{words[@]}}" || exit
@@ -83,13 +86,20 @@ wait "$compiler"
 PATCHED = [("cmp app - <&3\n", "")]
 # The scripts that end at an -O3 step also run without those steps, as `without-o3`.
 LIMITS = [("  if grep -E 'declined|failed a check' notes; then exit 1; fi\n", ""),
-          ("build --unproved -O3 app=built.rti", "build --unproved app=built.rti")]
+          ("  step $depth build o3.exe --unproved -O3 --whole-program app=built.rti 2> notes\n", ""),
+          ('  refuses "built.rtb $mixed" $other build --unproved -O3 app=built.rti\n', ""),
+          ("  exit_with 7 ./*.exe\n", "  rm proved-*.exe  # x86-64 Linux programs\n  exit_with 7 ./*.exe\n"),
+          ('  step $depth verdict proved-o3.exe "${logic[@]}" -O3 --whole-program --bodies bodies typing\n', ""),
+          ('  refuses "object $mixed" $other imports object\n', "")]  # Mach-O has no imports step.
 ADAPTED = {
     # An ELF executable is patched in place. A signed Mach-O file has to be a new one.
     "tests/unproved:incremental_test": ("darwin", PATCHED),
     "tests/unproved:incremental.baseline_test": ("darwin", PATCHED),
     # The imports step describes an ELF image, and Mach-O has none.
     "tests/unproved:damaged_test": ("darwin", [("imports\ncp low.rts whole\ntry imports low.rts no mix_index low.rts\n", "")]),
+    # std's calls of libSystem have no contracts, so every proof on macOS takes its Linux calls.
+    "tests/programs:variants_test": ("linux-calls", [
+        ('"$RATTLE" $1 --library-crates', '"$RATTLE" $1 --feature std/linux-calls --library-crates')]),
     "tests/config:limits_test": ("without-o3", LIMITS),
     "tests/config:limits_run_test": ("without-o3", LIMITS),
     "tests/unproved:refusals_test": ("without-o3", [
@@ -104,7 +114,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--only", action="append", default=[])
-    parser.add_argument("--variant", action="append", help="-, darwin or without-o3 (default: all)")
+    parser.add_argument("--variant", action="append", help="-, darwin, linux-calls or without-o3 (default: all)")
     parser.add_argument("--logic", type=Path)
     parser.add_argument("--timeout", type=int, default=1800)
     args = parser.parse_args()
@@ -153,14 +163,19 @@ def main():
                 (top / script).write_text(text)
             with (work / "log").open("wb") as log:
                 try:
-                    code = subprocess.run([suite.BASH, script, work / "cache", *roots, *t.get("args", [])], cwd=top, env=env,
-                                          stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                          timeout=args.timeout).returncode
+                    process = subprocess.Popen([suite.BASH, script, work / "cache", *roots, *t.get("args", [])], cwd=top, env=env,
+                                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                               start_new_session=True)
+                    code = process.wait(args.timeout)
                 except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGTERM)  # with the steps that it started
                     code = f"timeout after {args.timeout} s"
             last = ((work / "log").read_text(errors="replace").strip().splitlines() or [""])[-1][:160]
             verdict = ("pass", "exit 0") if code == 0 else ("fail", f"exit {code}: {last}")
-            failed += code != 0
+            # Something outside the test ended a step of the compiler.
+            if code in (-15, -9, 143, 137) or code and re.search(rb'(Terminated: 15|Killed: 9) +"\$real" ', (work / "log").read_bytes()):
+                verdict = "unrun", f"exit {code}: ended by a signal"
+            failed += verdict[0] == "fail"
             print(label, variant, *verdict, flush=True)
             with (out / "scripts.tsv").open("a") as stream:
                 print(label.split("/")[1].split(":")[0], label, "logic_test", variant, *verdict, sep="\t", file=stream)

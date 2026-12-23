@@ -18,7 +18,7 @@ Mac into a native arm64 compiler, and that compiler reproduces itself exactly.**
 | Against the reference route | stage0, the reference route, needed about 4 h and 8.7 GB to build the 76-crate stage 1 | `W6.1`, M2 |
 | The full toolchain | all 209 crates of the full `rattle` (prover, O3 and quick generators) build on the Mac; 210 against the arm64 assembler | `W9.1` |
 | Programs | `std` programs run natively (`hello std`); a ladder test program builds in 7-9 s | `W8.5`, `W8.2` |
-| Prebuilt | release [`stage1b-arm64-macos-2026-12-19`](https://github.com/punnerud/rattle-macos/releases/tag/stage1b-arm64-macos-2026-12-19), sha256-checked | |
+| Prebuilt | release [`stage1b-arm64-macos-2026-12-19`](https://github.com/punnerud/rattle-mpe/releases/tag/stage1b-arm64-macos-2026-12-19), sha256-checked | |
 
 ## Current scope (2026-12-22)
 
@@ -36,7 +36,7 @@ Unproved programs can use [Darwin std](MACOS-STD.md) directly.
 ## Using the macOS port
 
 Development happens on `arm64-macos`, the default branch. Tested changes also land on `main`.
-The [native release](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-22b)
+The [native release](https://github.com/punnerud/rattle-mpe/releases/tag/rattle-native-aarch64-macos-2026-12-22b)
 includes an installer and a prebuilt standard library. The executable uses only libSystem and libiconv.
 The bootstrap compiler and the full CLI produce the same bytes for `library/core`.
 
@@ -159,7 +159,7 @@ The rules:
 
 ## Quick regression results
 
-[Run 50776368138](https://github.com/punnerud/rattle-macos/actions/runs/50776368138)
+[Run 50776368138](https://github.com/punnerud/rattle-mpe/actions/runs/50776368138)
 at `4ddea005f` passed nine small programs, the 17-crate assembler and the
 eight-crate atomic comparison on both systems. Neither runner reported a fallback.
 The installed Quick C consumer and direct O3 rejection tests were added later.

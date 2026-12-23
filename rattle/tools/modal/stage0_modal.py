@@ -30,7 +30,7 @@ import time
 import modal
 
 COMMIT = os.environ.get("RATTLE_COMMIT", "d95e3d8c85f329f3e1ea20bc1c4153a04cf19b67")
-REPO_URL = "https://github.com/punnerud/rattle-macos.git"
+REPO_URL = "https://github.com/punnerud/rattle-mpe.git"
 REPO = "/opt/rattle"  # the clone; the Rattle tree is REPO/rattle
 CORE_RATE = 0.0473 / 3600  # $ per physical core per second (modal billing rates, Functions)
 GIB_RATE = 0.008 / 3600  # $ per GiB per second

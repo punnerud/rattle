@@ -14,7 +14,7 @@ cp "$elf" "$dir/$asset"
 echo "$sha  $dir/$asset" | shasum -a 256 --check
 
 gh release create "$tag" "$dir/$asset" \
-  --repo punnerud/rattle-macos \
+  --repo punnerud/rattle-mpe \
   --target 9b80a34b649aa14e64b82b2c9500079e2be75c67 \
   --prerelease \
   --title "Stage 2 rattle (full CLI with the prover), x86-64 Linux, built on arm64 macOS, 2026-12-19" \

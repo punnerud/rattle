@@ -3,12 +3,13 @@
 
 //! The object's symbols, and what each reference goes to.
 //!
-//! Each item has a local symbol, which relocations name, so that no relocation needs an addend. Five
-//! markers are local symbols in `__rattle_tls`. Then come the defined external symbols: `_main`, which
-//! is the runtime's start, and `_NAME` for each foreign function that the object defines under a C
-//! name, which is how `ld` finds a hosted program's exports (`hosted::mach_exports`). Last come the
-//! undefined symbols: `__mh_execute_header`, which `ld` defines at the image's header, and one for each
-//! foreign function that the object uses and doesn't define, with a leading `_`.
+//! Each item has a local symbol, which relocations name, so that no relocation needs an addend. It is
+//! the item's name, after what `symbol_prefix` gives. Five markers are local symbols in
+//! `__rattle_tls`. Then come the defined external symbols: `_main`, which is the runtime's start, and
+//! `_NAME` for each foreign function that the object defines under a C name, which is how `ld` finds a
+//! hosted program's exports (`hosted::mach_exports`). Last come the undefined symbols:
+//! `__mh_execute_header`, which `ld` defines at the image's header, and one for each foreign function
+//! that the object uses and doesn't define, with a leading `_`.
 //!
 //! The load address is that header. `Marker::LocalsAlign` is an addend to it, since its distance from
 //! the load address is a number that the runtime reads. dyld fills in the pointers in statics, so
@@ -140,6 +141,9 @@ impl SymbolTable {
             let section = Section::of(item.definition.contents());
             let address = addresses.of(section, layout.site(item).address);
             let name = table.names.len() as u32;
+            let declaration = item.definition.declaration();
+            let prefix = symbol_prefix(declaration.name().as_str(), declaration.is_foreign());
+            table.names.extend_from_slice(prefix.as_bytes());
             write_name(&mut table.names, item.definition);
             write_symbol(&mut table.entries, name, N_SECT, number_of(section), address);
         }
@@ -260,6 +264,31 @@ fn marker_address(layout: &Layout<'_>, marker: Marker) -> u64 {
             layout.sizes().start(Section::ThreadLocals)
         }
         _ => layout.address(Symbol::Marker(marker)),
+    }
+}
+
+/// What an item's symbol has before the item's name: nothing, unless `ld` would take the name for its own. Those start with
+/// `l` or `L`, and `ld` leaves them out of what it writes.
+///
+/// A path gets a `_`, which debuggers don't show. So does one that has some already, so that no two paths get one symbol.
+/// A runtime routine such as `lseek` can't have it, since that is the symbol of the C function that it calls. A foreign
+/// function that the program exports has its C symbol too, which `ld` keeps.
+///
+/// `tools/rattle-mac/symbol_names.py` gives the item's name back.
+pub fn symbol_prefix(name: &str, is_foreign: bool) -> &'static str {
+    let bytes = name.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() && bytes[start] == b'_' {
+        start += 1;
+    }
+    if start == bytes.len() || !(bytes[start] == b'l' || bytes[start] == b'L') {
+        ""
+    } else if name.contains("::") {
+        "_"
+    } else if start > 0 || is_foreign {
+        ""
+    } else {
+        "runtime."
     }
 }
 

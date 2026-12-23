@@ -116,7 +116,7 @@ download every `iface-*` into the store, so the keys and the built-against check
 generates the two generated crates with antt.
 
 The stage-1 binary is a release asset: by default `stage1-bootstrap-arm64-macos` of release
-`stage1-arm64-macos-2026-12-19` on `punnerud/rattle-macos`, fetched with `gh release download` together with the
+`stage1-arm64-macos-2026-12-19` on `punnerud/rattle-mpe`, fetched with `gh release download` together with the
 release's `SHA256SUMS`. The `stage1` job checks it against the `SHA256SUMS` line for the asset and against
 the pinned sha256 input (default `6678f0ef...3829`), so a swapped asset with a rewritten `SHA256SUMS` is
 still refused, then checks that it is an arm64 Mach-O. Another stage 1 (W6.1's) is the same workflow with

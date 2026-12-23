@@ -8,14 +8,14 @@
 # environment) and that C2 is an x86-64 ELF. With --create it then makes the GitHub release (the integrator's
 # step; W8.4 itself never runs it):
 #
-#   gh release create "$TAG" --repo punnerud/rattle-macos --target arm64-macos --prerelease \
+#   gh release create "$TAG" --repo punnerud/rattle-mpe --target arm64-macos --prerelease \
 #     --title "W8.4: C2 and the DDC tree" --notes-file OUTDIR/NOTES OUTDIR/c2-arm64-emitting-x86_64-linux \
 #     OUTDIR/w8.4-tree.tar.gz OUTDIR/SHA256SUMS
 set -euo pipefail
 [ $# -ge 3 ] || { echo "usage: make-release.sh C2 TREE_TGZ OUTDIR [--create]" >&2; exit 2; }
 c2=$1 tree=$2 out=$3 create=${4:-}
 TAG=${TAG:-w8.4-c2-2026-12-19}
-REPO=${REPO:-punnerud/rattle-macos}
+REPO=${REPO:-punnerud/rattle-mpe}
 C2_SHA256=${C2_SHA256:-2cb13735a80bdacaafec96daece928e2bc38e4881c73c9984b32b16042bbc235}
 TREE_SHA256=${TREE_SHA256:-a406880d8837ea2368b78c4c84642883f711ee8a972eeb8f51fadf7ce6dd15f4}
 sum() { shasum -a 256 "$1" | cut -d' ' -f1; }

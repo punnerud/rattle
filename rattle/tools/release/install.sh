@@ -12,7 +12,7 @@
 #
 # Options:
 #   --tag TAG        the release (default: the latest release)
-#   --repo O/N       the GitHub repository (default punnerud/rattle-macos)
+#   --repo O/N       the GitHub repository (default punnerud/rattle-mpe)
 #   --prefix DIR     where to install (default ~/.local)
 #   --from DIR       take the assets from DIR (a downloaded release, or build-native.sh's dist/), no download
 #   --sha256 HEX     also require this sha256 of rattle-aarch64-macos (pin it from the release notes)
@@ -21,7 +21,7 @@
 # Downloads use `gh release download` when gh is installed and logged in, else curl.
 set -euo pipefail
 usage() { sed -n '5,/^# Downloads/p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-tag= repo=punnerud/rattle-macos prefix=$HOME/.local from= pin= lib=1 quick=0
+tag= repo=punnerud/rattle-mpe prefix=$HOME/.local from= pin= lib=1 quick=0
 while [ $# -gt 0 ]; do
   case $1 in
     --tag) tag=$2; shift 2 ;;
