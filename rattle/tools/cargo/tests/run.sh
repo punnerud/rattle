@@ -3,22 +3,23 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # run.sh WORK [TEST...]: rattle-build's tests, each in a copy under WORK (nothing is written beside the
-# sources). TESTs: a b c d e (default: all).
+# sources). TESTs: a b c d e f (default: all).
 #
 #   a  the example (examples/cli-parser) builds with .prove(true), runs, and passes `cargo test`
 #   b  a wrong contract in the example's parser makes `cargo build` fail with the prover's message
 #   c  a Rattle panic called from Rust aborts visibly (tests/boundary: SIGILL and a message on stderr)
 #   d  8 Rust threads call Rattle at once (the example's parse test and the boundary test)
 #   e  the rebuild is incremental: a Rust-only edit runs no Rattle step and no proof
+#   f  two packages with Rattle crates in one program (tests/packages), called from 8 threads
 #
 # Environment: as rattle-build's (RATTLE_BIN, RATTLE_SRC, RATTLE_STORE, RATTLE_PROVE_CACHE, ...), and
 # CARGO (default: rustup's stable cargo), RUSTC (default Homebrew's rustc), JOBS (cargo -j, default 2).
 set -uo pipefail
-[ $# -ge 1 ] || { sed -n '5,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || { sed -n '5,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 cargo_dir=$(cd "$here/.." && pwd)
 work=$1; shift
-tests=${*:-a b c d e}
+tests=${*:-a b c d e f}
 mkdir -p "$work" && work=$(cd "$work" && pwd)
 CARGO=${CARGO:-$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo}
 export RUSTC=${RUSTC:-/opt/homebrew/bin/rustc} RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER=
@@ -124,6 +125,16 @@ for t in $tests; do
       else
         fail "e: a Rattle edit ($log)"
       fi
+      ;;
+    f)
+      rm -rf "$work/f" && mkdir -p "$work/f" && cp -R "$cargo_dir/tests/packages" "$work/f/packages"
+      sed -i '' "s#path = \"../../../rattle-build\"#path = \"$cargo_dir/rattle-build\"#" "$work"/f/packages/{one,other}/Cargo.toml
+      (cd "$work/f/packages/app" && nice -n 10 "$CARGO" build --offline -j "$jobs" --target-dir "$work/f/target") > "$work/f/build.log" 2>&1 ||
+        { fail "f: cargo build ($work/f/build.log)"; continue; }
+      # cargo only warns of a duplicate symbol, and the program then waits for ever.
+      ! grep -q 'duplicate symbol' "$work/f/build.log" || fail "f: duplicate symbols ($work/f/build.log)"
+      out=$(perl -e 'alarm 20; exec @ARGV' "$work/f/target/debug/app" 2>&1)
+      [ "$out" = '[101, 103, 105, 107, 109, 111, 113, 115]' ] && pass "f: two packages in one program" || fail "f: output '$out'"
       ;;
     *) echo "error: no test $t" >&2; exit 2 ;;
   esac

@@ -11,6 +11,6 @@ mod host;
 pub(crate) use host::missing;
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn missing(_imports: &[link::MachImport]) -> Result<Option<Vec<usize>>, String> {
+pub(crate) fn missing(_imports: &[macho::MachImport]) -> Result<Option<Vec<usize>>, String> {
     Ok(None)
 }

@@ -31,6 +31,7 @@ It uses only the Python 3 standard library (3.9 or later).
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -345,35 +346,65 @@ def store_keys(crates, names, own, legacy, store, ignored):
 # Running steps.
 
 class Slot:
-    """The build slot: a directory that exists while we have processes running."""
+    """The build slot: a folder that exists while we have processes running.
+
+    It's the lock of tools/prove/lock.sh, with the same files and the same rule. The compilers that we start have it too,
+    so the slot of a run that was killed is free when they have ended."""
 
     def __init__(self, path, poll):
-        self.path, self.poll, self.held, self.since = path, poll, False, 0
+        self.path, self.poll, self.held, self.since, self.file = path, poll, False, 0, None
+
+    def files(self):
+        """For pass_fds."""
+        return (self.file.fileno(),) if self.file else ()
+
+    def owner(self):
+        try:
+            with open(self.path + "/owner") as f:
+                return f.read().strip()
+        except OSError:
+            return ""
 
     def take(self):
         if not self.path or self.held:
             return
-        waited = next_note = 0
+        start, next_note = time.time(), 2
+        self.file = open(self.path + ".owner", "a")
+        has_file = False
         while True:
             try:
+                if not has_file:
+                    fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    has_file = True
                 os.mkdir(self.path)
                 break
+            except BlockingIOError:
+                why = (self.owner() or "another run") + " has it"
             except FileExistsError:
-                if waited >= next_note:
-                    log("waiting for slot %s" % self.path)
-                    next_note += 300
-                time.sleep(self.poll)
-                waited += self.poll
+                if self.owner():
+                    log("%s left the slot %s behind, and has ended. This run takes it over" % (self.owner(), self.path))
+                    break
+                why = "it does not say whose it is, so an older version may be using it. Remove the folder if none runs"
+            if time.time() - start >= next_note:
+                log("waiting for slot %s: %s" % (self.path, why))
+                next_note += 300
+            time.sleep(min(self.poll, 1))
+        with open(self.path + "/owner.new", "w") as f:
+            f.write("selfbuild, process %d, since %s\n" % (os.getpid(), time.strftime("%Y-%m-%d %H:%M:%S")))
+        os.replace(self.path + "/owner.new", self.path + "/owner")
         self.held, self.since = True, time.time()
         log("slot taken")
 
     def give(self):
         if self.path and self.held:
+            gone = "%s.gone.%d" % (self.path, os.getpid())
             try:
-                os.rmdir(self.path)
+                os.rename(self.path, gone)
+                shutil.rmtree(gone, ignore_errors=True)
             except FileNotFoundError:
                 log("warning: slot %s was already gone" % self.path)
-            self.held = False
+            self.file.close()
+            self.file, self.held = None, False
             log("slot released")
 
 
@@ -551,7 +582,7 @@ class Build:
         out = open(os.path.join(tmp, "stdout"), "wb")
         err = open(os.path.join(tmp, "stderr"), "wb")
         p = subprocess.Popen(cmd, cwd=tmp, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
-                             start_new_session=True)
+                             start_new_session=True, pass_fds=self.slot.files())
         out.close()
         err.close()
         self.running[p.pid] = (name, job, outs, time.time(), tmp, p, inputs)
@@ -720,7 +751,7 @@ class Build:
         try:
             start = time.time()
             with open(out + ".log", "wb") as logf:
-                p = subprocess.Popen(cmd, cwd=os.path.dirname(out), stdout=logf, stderr=subprocess.STDOUT)
+                p = subprocess.Popen(cmd, cwd=os.path.dirname(out), stdout=logf, stderr=subprocess.STDOUT, pass_fds=self.slot.files())
                 _, status, ru = os.wait4(p.pid, 0)
             with open(out + ".log", "rb") as logf:
                 text = logf.read().decode("utf-8", "replace")

@@ -487,6 +487,8 @@ mod apple {
     use base::ItemId;
     use limits::MAX_TYPE_BYTES;
     use object::{Code, Runtime, Symbol};
+    ghost { from Rattle.adapters.specs.Frame use FrameFits, PieceFits, SlotFits };
+    ghost { from RattleLemmas.Options use IfSome };
 
     /// C's eight word registers, in order.
     const WORDS: [Register; 8] = [Rdi, Rsi, Rdx, Rcx, R8, R9, Rax, R10];
@@ -528,8 +530,26 @@ mod apple {
     #[derive(Drop)]
     struct Adapter<'a> {
         steps: Vec<Step>,
+        frame: Frame<'a>,
+    }
+
+    /// What the frame is made from, and where its parts are, from `rsp` up.
+    #[derive(Clone, Copy)]
+    struct Frame<'a> {
         plan: &'a Plan,
         direction: Direction,
+        /// Past the callee's stack arguments.
+        copies_at: u64,
+    }
+
+    impl Frame<'_> {
+        /// Past the copies.
+        fn result_at(&self) -> u64
+            requires fits { FrameFits self.now }
+            ensures { result ≡ self.now.copies_at + self.now.plan.now.copies }
+        {
+            self.copies_at + self.plan.copies
+        }
     }
 
     /// Rattle calls this, and it calls a C function, or else its own first argument, from `rbx`.
@@ -537,7 +557,7 @@ mod apple {
         let mut adapter = Adapter::new(plan, Direction::ToC);
         adapter.save_arguments();
         adapter.open_frame()?;
-        adapter.pass_arguments(callee.is_none());
+        adapter.pass_arguments(callee.is_none())?;
         match callee {
             Some(id) => adapter.refer(Call, Symbol::Function(id)),
             None => adapter.emit(CallIndirect(Rbx)),
@@ -552,36 +572,52 @@ mod apple {
         adapter.emit(Relative(LoadAddress(R11), JUMP_BYTES));
         adapter.refer(Jump, crate::enter().symbol());
         adapter.open_frame()?;
-        adapter.pass_arguments(false);
+        adapter.pass_arguments(false)?;
         adapter.refer(Call, Symbol::Function(function));
         adapter.finish()
     }
 
     impl<'a> Adapter<'a> {
         fn new(plan: &'a Plan, direction: Direction) -> Self {
+            let (ours, theirs) = plan.arguments.stack_bytes();
+            let copies_at = match direction {
+                Direction::ToC => aligned(theirs),
+                Direction::FromC => aligned(ours),
+            };
             Adapter {
                 steps: Vec::new(),
-                plan,
-                direction,
+                frame: Frame {
+                    plan,
+                    direction,
+                    copies_at,
+                },
             }
         }
 
-        fn emit(&mut self, instruction: Instruction) {
+        fn emit(&mut self, instruction: Instruction)
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
             self.steps.push(Step::Emit(instruction));
         }
 
-        fn refer(&mut self, op: RelativeOp, symbol: Symbol) {
+        fn refer(&mut self, op: RelativeOp, symbol: Symbol)
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
             self.steps.push(Step::Refer(op, symbol));
         }
 
-        fn emit_pair(&mut self, pair: [Instruction; 2]) {
+        fn emit_pair(&mut self, pair: [Instruction; 2])
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
             self.emit(pair[0]);
             self.emit(pair[1]);
         }
 
         /// Every argument register, since either side may use any, and x8 and `rbx`. `rax` is saved
         /// before it carries the floats.
-        fn save_arguments(&mut self) {
+        fn save_arguments(&mut self)
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
             self.emit(Lea(Rsp, at(Rsp, -SAVE_BYTES)));
             'words: for index in 0..WORDS.len() {
                 self.emit(Store(Bits64, at(Rsp, SAVED_WORDS + 8 * index as i32), WORDS[index]));
@@ -596,15 +632,23 @@ mod apple {
         }
 
         /// The frame record, then the frame, which is checked against the stack's limit in `r15`. On A64,
-        /// `open_frame` leaves `rsp` at `rbp`.
-        fn open_frame(&mut self) -> Option<()> {
-            let kept = if self.direction == Direction::FromC { KEPT_BYTES } else { 0 };
+        /// `open_frame` leaves `rsp` at `rbp`. It refuses a frame that is too large, and all that points
+        /// into the frame rests on that.
+        fn open_frame(&mut self) -> Option<()>
+            ensures keeps { self.new.frame ≡ self.old.frame }
+            ensures fits { IfSome result λ _. FrameFits self.new.frame }
+        {
+            let kept = if self.frame.direction == Direction::FromC { KEPT_BYTES } else { 0 };
+            let returned = self.frame.plan.returned.size;
             let size = self
-                .result_offset()
-                .saturating_add(aligned(self.plan.returned.size))
+                .frame
+                .copies_at
+                .saturating_add(self.frame.plan.copies)
+                .saturating_add(aligned(returned))
                 .saturating_add(kept);
-            let (ours, theirs) = self.plan.arguments.stack_bytes();
-            if size > MAX_TYPE_BYTES.min(MAX_FRAME_BYTES) || ours.max(theirs) > MAX_FRAME_BYTES {
+            let (ours, theirs) = self.frame.plan.arguments.stack_bytes();
+            let most = MAX_TYPE_BYTES.min(MAX_FRAME_BYTES);
+            if size > most || returned > most || ours.max(theirs) > MAX_FRAME_BYTES {
                 return None;
             }
             self.emit_pair(Instruction::open_frame());
@@ -616,28 +660,34 @@ mod apple {
             self.emit(Alu(Cmp, Rax, Reg(R15)));
             self.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
             self.emit(Mov(Rsp, Reg(Rax)));
-            if self.direction == Direction::FromC {
+            if self.frame.direction == Direction::FromC {
                 self.emit(Store(Bits64, at(Rbp, KEPT_C_STACK), R10));
             }
             Some(())
         }
 
-        /// Past the callee's stack arguments.
-        fn copies_offset(&self) -> u64 {
-            let (ours, theirs) = self.plan.arguments.stack_bytes();
-            match self.direction {
-                Direction::ToC => aligned(theirs),
-                Direction::FromC => aligned(ours),
-            }
-        }
-
-        fn result_offset(&self) -> u64 {
-            self.copies_offset().saturating_add(self.plan.copies)
+        /// Refuses a piece with an offset that an instruction's 32 bits can't hold. `Plan::apple` makes
+        /// none in a frame that `open_frame` took, but that isn't proved, so this checks it.
+        fn check(&self, piece: Piece) -> Option<()>
+            ensures { IfSome result λ _. PieceFits self.now.frame piece }
+        {
+            let copies = self.frame.plan.copies;
+            let is_within = piece.offset < MAX_FRAME_BYTES
+                && piece.bytes <= MAX_FRAME_BYTES
+                && is_near(piece.ours)
+                && is_near(piece.theirs)
+                && piece.copy.unwrap_or(0) <= copies
+                && piece.staged.unwrap_or(0) <= copies;
+            if is_within { Some(()) } else { None }
         }
 
         /// The caller's slot, and the callee's.
-        fn slots(&self, piece: Piece) -> (Slot, Slot) {
-            match self.direction {
+        fn slots(&self, piece: Piece) -> (Slot, Slot)
+            ensures near {
+                SlotFits piece.ours → SlotFits piece.theirs → SlotFits result.0 × SlotFits result.1
+            }
+        {
+            match self.frame.direction {
                 Direction::ToC => (piece.ours, piece.theirs),
                 Direction::FromC => (piece.theirs, piece.ours),
             }
@@ -645,7 +695,7 @@ mod apple {
 
         /// The callee's register for a word slot.
         fn register(&self, slot: Slot) -> Option<Register> {
-            match (self.direction, slot) {
+            match (self.frame.direction, slot) {
                 (Direction::ToC, Slot::Word(index)) => WORDS.get(index as usize).copied(),
                 (Direction::FromC, Slot::Word(index)) => OURS.get(index as usize).copied(),
                 _ => None,
@@ -654,14 +704,19 @@ mod apple {
 
         /// Copies first, since they call. Then whatever `rax` carries, since to C it is x6, and then the
         /// word registers, with `r10` last, since it has the address of the stack arguments.
-        fn pass_arguments(&mut self, callee_in_rbx: bool) {
-            let plan = self.plan;
+        fn pass_arguments(&mut self, callee_in_rbx: bool) -> Option<()>
+            requires fits { FrameFits self.old.frame }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
+            let plan = self.frame.plan;
             'copy: for &piece in plan.arguments.as_slice() {
+                self.check(piece)?;
                 self.copy_if_needed(piece);
             }
             'carried: for &piece in plan.arguments.as_slice() {
                 let (_, to) = self.slots(piece);
                 if self.register(to).is_none() {
+                    self.check(piece)?;
                     self.pass(piece, Rax);
                 }
             }
@@ -670,6 +725,7 @@ mod apple {
                 let (_, to) = self.slots(piece);
                 if let Some(register) = self.register(to) {
                     if !matches!(register, R10) {
+                        self.check(piece)?;
                         self.pass(piece, register);
                     }
                 }
@@ -680,22 +736,28 @@ mod apple {
             'last: for &piece in plan.arguments.as_slice() {
                 let (_, to) = self.slots(piece);
                 if let Some(R10) = self.register(to) {
+                    self.check(piece)?;
                     self.pass(piece, R10);
                 }
             }
-            if self.plan.returned.is_large() {
-                self.point(R11, Rsp, self.result_offset());
+            if self.frame.plan.returned.is_large() {
+                self.point(R11, Rsp, self.frame.result_at());
             }
+            Some(())
         }
 
         /// To C, a large argument that C takes by address gets a copy, and one that it takes on the
         /// stack is copied there.
-        fn copy_if_needed(&mut self, piece: Piece) {
-            if self.direction != Direction::ToC || !piece.value.is_large() {
+        fn copy_if_needed(&mut self, piece: Piece)
+            requires fits { FrameFits self.old.frame }
+            requires piece { PieceFits self.old.frame piece }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
+            if self.frame.direction != Direction::ToC || !piece.value.is_large() {
                 return;
             }
             let to = match (piece.copy, piece.theirs) {
-                (Some(offset), _) => self.copies_offset().saturating_add(offset),
+                (Some(offset), _) => self.frame.copies_at.saturating_add(offset),
                 (None, Slot::Stack(offset)) => offset,
                 _ => return,
             };
@@ -710,15 +772,19 @@ mod apple {
         }
 
         /// Puts the piece's bytes in the callee's slot, by way of `carrier`.
-        fn pass(&mut self, piece: Piece, carrier: Register) {
+        fn pass(&mut self, piece: Piece, carrier: Register)
+            requires fits { FrameFits self.old.frame }
+            requires piece { PieceFits self.old.frame piece }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
             let (from, to) = self.slots(piece);
-            match (self.direction, piece.copy, piece.staged) {
+            match (self.frame.direction, piece.copy, piece.staged) {
                 (Direction::ToC, Some(offset), _) => {
                     // C takes the address of the copy.
-                    self.point(carrier, Rsp, self.copies_offset().saturating_add(offset));
+                    self.point(carrier, Rsp, self.frame.copies_at.saturating_add(offset));
                 }
                 (Direction::FromC, _, Some(offset)) => return self.gather(piece, carrier, offset),
-                _ if piece.value.is_large() && self.direction == Direction::ToC => {
+                _ if piece.value.is_large() && self.frame.direction == Direction::ToC => {
                     if let Slot::Stack(_) = to {
                         return;
                     }
@@ -729,7 +795,7 @@ mod apple {
                 // From C, the address of C's copy is the address that Rattle takes.
                 _ => self.load(carrier, from, piece),
             }
-            if piece.value.starts_slice && self.direction == Direction::FromC {
+            if piece.value.starts_slice && self.frame.direction == Direction::FromC {
                 self.emit(Mov(R11, Imm(DANGLING)));
                 self.emit(Alu(Cmp, carrier, Imm(0)));
                 self.emit(Cmov(Condition::Equal, carrier, R11));
@@ -740,14 +806,19 @@ mod apple {
         /// From C, the floats of an aggregate that a word of Rattle's, or the address of a large value,
         /// is to hold together: each goes to its place in the frame, and the last gives Rattle the word
         /// or the address. `rax` isn't one of Rattle's arguments.
-        fn gather(&mut self, piece: Piece, carrier: Register, offset: u64) {
+        fn gather(&mut self, piece: Piece, carrier: Register, offset: u64)
+            requires fits { FrameFits self.old.frame }
+            requires piece { PieceFits self.old.frame piece }
+            requires staged { piece.staged ≡ Some offset }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
             let (from, to) = self.slots(piece);
             if let (true, Slot::Stack(at_c)) = (piece.value.is_large(), from) {
                 // All of it is on C's stack already, and Rattle takes its address there.
                 self.point(carrier, R10, at_c);
                 return self.deliver(to, carrier, piece);
             }
-            let start = self.copies_offset().saturating_add(offset);
+            let start = self.frame.copies_at.saturating_add(offset);
             let place = at(Rsp, start.saturating_add(piece.offset) as i32);
             let home = self.home(from);
             self.emit(Load(Rax, width(piece.bytes), home));
@@ -768,7 +839,10 @@ mod apple {
 
         /// A piece's bytes. A small number is extended to 64 bits: C wants at least 32 bits extended,
         /// and Rattle all 64. A bool from C is masked.
-        fn load(&mut self, to: Register, slot: Slot, piece: Piece) {
+        fn load(&mut self, to: Register, slot: Slot, piece: Piece)
+            requires near { SlotFits slot }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
             let home = self.home(slot);
             let address = at(home.base, home.offset.saturating_add((piece.offset % 8) as i32));
             let value = piece.value;
@@ -785,7 +859,10 @@ mod apple {
             }
         }
 
-        fn deliver(&mut self, slot: Slot, carrier: Register, piece: Piece) {
+        fn deliver(&mut self, slot: Slot, carrier: Register, piece: Piece)
+            requires near { SlotFits slot }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
             match slot {
                 Slot::Word(_) => {}
                 Slot::Float(index) => self.emit(ToXmm(xmm(index), carrier)),
@@ -803,7 +880,9 @@ mod apple {
         }
 
         /// Where a word that the adapter was given lies, once it is saved.
-        fn home(&self, slot: Slot) -> Address {
+        fn home(&self, slot: Slot) -> Address
+            requires near { SlotFits slot }
+        {
             match slot {
                 Slot::Word(index) => saved_word(index),
                 Slot::Float(index) => saved_float(index),
@@ -811,33 +890,41 @@ mod apple {
             }
         }
 
-        fn read(&mut self, to: Register, slot: Slot) {
+        fn read(&mut self, to: Register, slot: Slot)
+            requires near { SlotFits slot }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
             let word = self.home(slot);
             self.emit(Mov(to, Mem(word)));
         }
 
-        fn point(&mut self, to: Register, base: Register, offset: u64) {
+        fn point(&mut self, to: Register, base: Register, offset: u64)
+            requires near { offset < 2 ^ 31 }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
             self.emit(Lea(to, at(base, offset as i32)));
         }
 
-        fn finish(mut self) -> Option<Code> {
-            match self.direction {
+        fn finish(mut self) -> Option<Code>
+            requires fits { FrameFits self.frame }
+        {
+            match self.frame.direction {
                 Direction::ToC => self.emit(Lea(R10, at(Rbp, RECORD_BYTES + SAVE_BYTES))),
                 Direction::FromC => self.emit(Mov(R10, Mem(at(Rbp, KEPT_C_STACK)))),
             }
-            if self.plan.float_result > 0 && self.direction == Direction::ToC {
+            if self.frame.plan.float_result > 0 && self.frame.direction == Direction::ToC {
                 self.store_float_result();
             }
-            if self.plan.returned.is_large() {
+            if self.frame.plan.returned.is_large() {
                 self.return_in_memory();
             } else {
-                self.return_in_registers();
+                self.return_in_registers()?;
             }
-            self.emit(Mov(Rbx, Mem(saved(SAVED_RBX))));
+            self.emit(Mov(Rbx, Mem(at(R10, SAVED_RBX - SAVE_BYTES))));
             // On A64 this leaves `rsp` above the record: where `save_arguments` left it for Rattle, which
             // gets it back as it was, and where `_enter` called for C, whose `rsp` `_enter` sets.
             self.emit_pair(Instruction::close_frame());
-            if self.direction == Direction::ToC {
+            if self.frame.direction == Direction::ToC {
                 self.emit(Lea(Rsp, at(Rsp, SAVE_BYTES)));
             }
             self.emit(Ret);
@@ -846,13 +933,16 @@ mod apple {
 
         /// C gave back in v registers an aggregate of floats that Rattle has as a large value: it goes
         /// to the frame's result first.
-        fn store_float_result(&mut self) {
-            let Some(bytes) = float_bytes(self.plan) else {
+        fn store_float_result(&mut self)
+            requires fits { FrameFits self.old.frame }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
+            let Some(bytes) = float_bytes(self.frame.plan) else {
                 return;
             };
-            let base = self.result_offset();
-            'floats: for index in 0..self.plan.float_result {
-                let place = at(Rsp, base.saturating_add(index as u64 * bytes) as i32);
+            let base = self.frame.result_at();
+            'floats: for index in 0..self.frame.plan.float_result {
+                let place = at(Rsp, base.saturating_add(float_offset(bytes, index)) as i32);
                 let precision = if bytes == 4 { Precision::Single } else { Precision::Double };
                 self.emit(FromXmm(precision, Rax, xmm(index)));
                 self.emit(Store(width(bytes), place, Rax));
@@ -860,13 +950,16 @@ mod apple {
         }
 
         /// The other way: from the frame's result to C's v registers.
-        fn load_float_result(&mut self) {
-            let Some(bytes) = float_bytes(self.plan) else {
+        fn load_float_result(&mut self)
+            requires fits { FrameFits self.old.frame }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
+            let Some(bytes) = float_bytes(self.frame.plan) else {
                 return;
             };
-            let base = self.result_offset();
-            'floats: for index in 0..self.plan.float_result {
-                let place = at(Rsp, base.saturating_add(index as u64 * bytes) as i32);
+            let base = self.frame.result_at();
+            'floats: for index in 0..self.frame.plan.float_result {
+                let place = at(Rsp, base.saturating_add(float_offset(bytes, index)) as i32);
                 self.emit(Load(Rax, width(bytes), place));
                 self.emit(ToXmm(xmm(index), Rax));
             }
@@ -874,40 +967,47 @@ mod apple {
 
         /// A large result is in the frame, or in `WIDE_RESULT` on Rattle's side. C's goes where x8
         /// pointed, or in v registers.
-        fn return_in_memory(&mut self) {
-            let size = self.plan.returned.size;
-            let base = self.result_offset();
+        fn return_in_memory(&mut self)
+            requires fits { FrameFits self.old.frame }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
+            let size = self.frame.plan.returned.size;
+            let base = self.frame.result_at();
             if size <= MAX_RETURNED {
                 self.point(R11, Rsp, base);
                 'wide: for index in 0..WIDE_RESULT.len() {
                     let word = at(R11, 8 * index as i32);
-                    match self.direction {
+                    match self.frame.direction {
                         _ if size <= 8 * index as u64 => {}
                         Direction::ToC => self.emit(Mov(WIDE_RESULT[index], Mem(word))),
                         Direction::FromC => self.emit(Store(Bits64, word, WIDE_RESULT[index])),
                     }
                 }
-                if let Direction::ToC = self.direction {
+                if let Direction::ToC = self.frame.direction {
                     return;
                 }
             }
-            if self.plan.float_result > 0 {
+            if self.frame.plan.float_result > 0 {
                 return self.load_float_result();
             }
             self.point(Rsi, Rsp, base);
-            self.emit(Mov(Rdi, Mem(saved(SAVED_RESULT_ADDRESS))));
+            self.emit(Mov(Rdi, Mem(at(R10, SAVED_RESULT_ADDRESS - SAVE_BYTES))));
             self.emit(Mov(Rdx, Imm(size as i32)));
             self.refer(Call, Symbol::Runtime(Runtime::Copy));
         }
 
         /// C's are x0, x1 and v0 to v3, and Rattle's `rax`, `rdx`, xmm0 and xmm1. The pieces go through
         /// the frame's result, since one word of Rattle's can hold two floats of C's.
-        fn return_in_registers(&mut self) {
-            let plan = self.plan;
-            let base = self.result_offset();
-            'out: for &piece in plan.results.as_slice() {
+        fn return_in_registers(&mut self) -> Option<()>
+            requires fits { FrameFits self.old.frame }
+            ensures keeps { self.new.frame ≡ self.old.frame }
+        {
+            let plan = self.frame.plan;
+            let base = self.frame.result_at();
+            'save: for &piece in plan.results.as_slice() {
+                self.check(piece)?;
                 let (_, from) = self.slots(piece);
-                let is_c = self.direction == Direction::ToC;
+                let is_c = self.frame.direction == Direction::ToC;
                 let carrier = result_register(from, is_c);
                 if let Slot::Float(index) = from {
                     let precision = if piece.bytes == 4 { Precision::Single } else { Precision::Double };
@@ -921,9 +1021,10 @@ mod apple {
                 };
                 self.emit(Store(width(bytes), at(Rsp, base.saturating_add(offset) as i32), carrier));
             }
-            'in: for &piece in plan.results.as_slice() {
+            'give: for &piece in plan.results.as_slice() {
+                self.check(piece)?;
                 let (to, _) = self.slots(piece);
-                let is_c = self.direction == Direction::FromC;
+                let is_c = self.frame.direction == Direction::FromC;
                 let carrier = result_register(to, is_c);
                 let place = at(Rsp, base.saturating_add(piece.offset) as i32);
                 let value = piece.value;
@@ -953,6 +1054,16 @@ mod apple {
                     _ => self.emit(Load(carrier, width(piece.bytes), place)),
                 }
             }
+            Some(())
+        }
+    }
+
+    fn is_near(slot: Slot) -> bool
+        ensures { result ≡ true → SlotFits slot }
+    {
+        match slot {
+            Slot::Stack(offset) => offset <= MAX_FRAME_BYTES,
+            Slot::Word(_) | Slot::Float(_) => true,
         }
     }
 
@@ -974,6 +1085,13 @@ mod apple {
         }
     }
 
+    /// Where a float of an aggregate starts, if each has 4 or 8 bytes.
+    fn float_offset(bytes: u64, index: u8) -> u64
+        ensures { result ≤ 8 * index }
+    {
+        if bytes == 4 { 4 * index as u64 } else { 8 * index as u64 }
+    }
+
     /// The narrowest load or store that covers this many bytes, which is never more than the place
     /// has: a struct's place on the stack is a multiple of 8 bytes.
     fn width(bytes: u64) -> Width {
@@ -985,16 +1103,12 @@ mod apple {
         }
     }
 
-    /// The save area, below `r10`.
-    fn saved(offset: i32) -> Address {
-        at(R10, offset - SAVE_BYTES)
-    }
-
+    /// The save area is below `r10`.
     fn saved_word(index: u8) -> Address {
-        saved(SAVED_WORDS + 8 * index as i32)
+        at(R10, SAVED_WORDS - SAVE_BYTES + 8 * index as i32)
     }
 
     fn saved_float(index: u8) -> Address {
-        saved(SAVED_FLOATS + 8 * index as i32)
+        at(R10, SAVED_FLOATS - SAVE_BYTES + 8 * index as i32)
     }
 }

@@ -18,6 +18,14 @@ if [[ $# != 3 || ( $catch && ! $dynamic ) ]]; then
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
+# The oldest macOS that runs what is built. clang, cc, rustc and cargo all read this. The runtime calls functions that
+# came with 13.0. A program with an older one in its header would fail at its start there.
+case ${MACOSX_DEPLOYMENT_TARGET:=13.0} in
+  [0-9] | [0-9].* | 1[0-2] | 1[0-2].*)
+    echo "library.sh: MACOSX_DEPLOYMENT_TARGET is $MACOSX_DEPLOYMENT_TARGET, but Rattle needs macOS 13.0, so that is used" >&2
+    MACOSX_DEPLOYMENT_TARGET=13.0 ;;
+esac
+export MACOSX_DEPLOYMENT_TARGET
 # The tree with library/ and the runtime. An installed compiler has its own.
 RATTLE_SRC=${RATTLE_SRC:-$(cd "$here/../.." && pwd)}
 export RATTLE_SRC
@@ -36,26 +44,32 @@ rustc=${RUSTC:-rustc}
 # An archive can contain duplicate strong symbols. If the linker takes
 # the user's export instead of startup, the runtime is never initialized.
 nm -gUj "$tmp/librattle_build_objects.a" >"$tmp/exports"
-if grep -Ex '_rattle_(library_init|build_park)' "$tmp/exports" >&2; then
+if grep -Ex '_rattle_(library_.*|build_park)' "$tmp/exports" >&2; then
   echo "library.sh: reserved runtime symbol exported by the crate" >&2
   exit 1
 fi
-clang -arch arm64 -Wall -Werror -O2 -c "$here/library/start.c" -o "$tmp/start.o"
-ar rcs "$tmp/librattle_build_objects.a" "$tmp/start.o"
+for source in start panic; do
+  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$here/library/$source.c" -o "$tmp/$source.o"
+done
+# A panic goes through panic.c, which says so if the library hasn't started.
+mkdir "$tmp/plain"
+(cd "$tmp/plain" && ar x ../librattle_build_objects.a rattle.o)
+"$tmp/driver" --panic "$tmp/plain/rattle.o" "$tmp/rattle.o"
+ar rcs "$tmp/librattle_build_objects.a" "$tmp/rattle.o" "$tmp/start.o" "$tmp/panic.o"
 if [[ $dynamic ]]; then
   name=$1
   # The last crate of a manifest names the library.
   if [[ $1 = --crates ]]; then name=$(awk '{ sub(/#.*/, "") } NF { n = $1 } END { print n }' "$2"); fi
   { nm -gUj "$tmp/librattle_build_objects.a" | awk '/:$/ { own = $0 ~ /rattle\.o\)?:$/; next } own && NF' |
       grep -v '^_rattle_build_'; echo _rattle_library_init; } >"$tmp/public"
-  clang -arch arm64 -Wall -Werror -O2 -c "$here/library/pin.c" -o "$tmp/pin.o"
+  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$here/library/pin.c" -o "$tmp/pin.o"
   objects=("$tmp/librattle_build_objects.a" "$tmp/pin.o")
   if [[ $catch ]]; then
     # Only the dylib gets this. The archive beside it stays an ordinary one.
     mkdir "$tmp/catch"
     cp "$tmp/librattle_build_objects.a" "$tmp/catch/all.a"
-    (cd "$tmp/catch" && ar x all.a rattle.o && ar d all.a rattle.o && ranlib all.a)
-    "$tmp/driver" --redirect "$tmp/catch/rattle.o" "$tmp/catch/redirected.o"
+    (cd "$tmp/catch" && ar d all.a rattle.o && ranlib all.a)
+    "$tmp/driver" --catch "$tmp/plain/rattle.o" "$tmp/catch/redirected.o"
     awk '$0 != "_rattle_library_init" {
       name = "\"_rattle_catch_call_" substr($0, 2) "\""
       printf ".globl %s\n.p2align 2\n%s:\n  adrp x16, \"%s\"@PAGE\n", name, name, $0
@@ -67,7 +81,7 @@ if [[ $dynamic ]]; then
     for source in "$here/library/catch.s" "$tmp/catch/stubs.s"; do
       clang -arch arm64 -c "$source" -o "$tmp/catch/$(basename "$source" .s)-asm.o"
     done
-    clang -arch arm64 -Wall -Werror -O2 -I"$RATTLE_SRC/compiler/backend/runtime/darwin" \
+    clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -I"$RATTLE_SRC/compiler/backend/runtime/darwin" \
       -c "$here/library/catch.c" -o "$tmp/catch/catch.o"
     objects=("$tmp/catch/redirected.o" "$tmp/catch/all.a" "$tmp/catch/catch.o" "$tmp/catch/"*-asm.o "$tmp/pin.o")
   fi

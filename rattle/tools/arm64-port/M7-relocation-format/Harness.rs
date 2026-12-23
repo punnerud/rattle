@@ -46,12 +46,12 @@ fn check<T: Encode + Eq + std::fmt::Debug>(value: T, bytes: &[u8]) {
 }
 fn main() {
     // CASES
-    for tag in 16..=255 {
+    for tag in 17..=255 {
         assert_eq!(Field::decode(&mut Decoder(&[tag, 1, 2, 3, 4])), Err(DecodeErrorKind::InvalidValue));
     }
     check(Relocation::new(20, Field::Branch26, Symbol::Runtime(Runtime::Overflow)),
           &[20, 0, 0, 0, 8, 3, 1]);
     check(Relocation::new(32, Field::Branch26, Symbol::Function(ItemId(0x68a62f71cc98fb21))),
           &[32, 0, 0, 0, 8, 0, 33, 251, 152, 204, 113, 47, 166, 104]);
-    println!("Field codec passed 16 tags, truncated prefixes, 240 unknown tags and two relocations");
+    println!("Field codec passed 17 tags, truncated prefixes, 239 unknown tags and two relocations");
 }
