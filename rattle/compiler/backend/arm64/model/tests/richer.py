@@ -41,7 +41,7 @@ def cases(value, usable, float_bits, only=None):
             if load and t2 == t: t2 = 0 if t else 1
             if not simd and t2 == n: t2 = next(r for r in range(8) if r not in (n, t))
             w = (0xAC000000 if simd else 0xA8000000) | mode << 23 | load << 22 | (random.randrange(-4, 4) % 128) << 15 | t2 << 10 | n << 5 | t
-        elif k == "few": w = pick([0xD5033BBF, 0xD5033FDF, 0xD500405F, 0xD500405F, 0x6F00E400 | V(), 0x6F000400 | f(3) << 16 | f(5) << 5 | V()])
+        elif k == "few": w = pick([0xD5033BBF, 0xD50339BF, 0xD5033FDF, 0xD500405F, 0xD500405F, 0x6F00E400 | V(), 0x6F000400 | f(3) << 16 | f(5) << 5 | V()])
         elif k == "rare":  # what generators write, but the kinds above seldom draw
             if f(2) == 0: w = R(0x8B20E000 | f(1) << 30 | f(1) << 29, d, u(), m)
             elif f(1): w = R(0x1B007C00 | S, d, n, m)
