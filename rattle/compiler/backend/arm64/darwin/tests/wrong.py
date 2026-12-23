@@ -163,7 +163,7 @@ wrong |= {
     "a promise about the first thread only": (LC1, "is_good = has_room_first;", "is_good = λ _. refl;", "starts"),
     "no look at which words write SP": (LC1, "(never_writes : NeverWrites image)", "(never_writes : Unit {0})", "keeps_good"),
     "libSystem without the room that dyld leaves": (LC1, "→ on_stack process.stack name stack_pointer ≡ true\n            →", "→ on_stack process.stack name (stack_pointer + 8) ≡ true\n            →", "has_room_first"),
-    "read's import for write": (LC1, "has_address = has_import 3 24", "has_address = has_import 2 16", "imports"),
+    "read's import for write": (LC1, "has_import 3 24", "has_import 2 16", "imports"),
     "write without a routine": (LV2, "→ HasRoutine among (Runtime (named \"write\")) (moving_code loads_write)", "→ Unit {0}", "by_writing"),
     "read's stub in write's place": (LV2, "(Runtime (named \"write\")) (moving_code loads_write)", "(Runtime (named \"write\")) (moving_code loads_read)", "by_writing"),
     "a check that lets writev pass": (LU, "same_name name \"write\"", "same_name name \"writev\"", "by_name"),
