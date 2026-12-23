@@ -55,14 +55,24 @@
 #                          crates with it. No verdict covers the program, and LLVM isn't told of any proof's facts.
 #                          Only numbers and pointers, and structs around one, may cross extern "C"; Rust crates
 #                          are refused
-# Environment: RATTLE_BIN (default: `rattle` on PATH), RUSTC (default Homebrew's rustc), CARGO, CC, OBJCOPY,
+# Environment: RATTLE_BIN (default: `rattle` on PATH), RUSTC (default Homebrew's rustc, or
+#   rustup's stable one if Homebrew's standard library is for a newer macOS than OUT), CARGO, CC, OBJCOPY,
 #   MACHO_EXEC (the writer's driver, for --self-link with a `rattle` that has no `link --executable`),
-#   RATTLE_STORE and RATTLE_LIB (above),
+#   RATTLE_STORE and RATTLE_LIB (above), MACOSX_DEPLOYMENT_TARGET (the oldest macOS for OUT, 13.0 or later, default 13.0),
 #   RATTLE_PROVE. Exit status: 0 built (and the rustc check agreed), 1 build failed, 2 usage,
 #   3 --check-with-rustc found a difference, 4 rustc refused the dialect crate, 5 --prove failed.
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../.." && pwd)
+source "$tree/tools/prove/lock.sh"
+# The oldest macOS that runs what is built. clang, cc, rustc and cargo all read this. The runtime calls functions that
+# came with 13.0. A program with an older one in its header would fail at its start there.
+case ${MACOSX_DEPLOYMENT_TARGET:=13.0} in
+  [0-9] | [0-9].* | 1[0-2] | 1[0-2].*)
+    echo "rattle-mac: MACOSX_DEPLOYMENT_TARGET is $MACOSX_DEPLOYMENT_TARGET, but Rattle needs macOS 13.0, so that is used" >&2
+    MACOSX_DEPLOYMENT_TARGET=13.0 ;;
+esac
+export MACOSX_DEPLOYMENT_TARGET
 LIBS=core,os,access,heap,global,alloc,std
 
 usage() { sed -n '5,/^#   RATTLE_PROVE\./p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
@@ -197,8 +207,25 @@ if [ "$quick" = 1 ]; then
 fi
 
 if [ $check = 1 ] || [ "$n_rust" -gt 0 ] || grep -rlqs 'extern "Rust"' $(q 'print(" ".join(__import__("os").path.dirname(r["root"]) for r in p["rattle"] if not r["library"]))'); then
-  RUSTC=${RUSTC:-$( [ -x /opt/homebrew/bin/rustc ] && echo /opt/homebrew/bin/rustc || command -v rustc)}
-  [ -n "$RUSTC" ] || die "no rustc: brew install rust, or set RUSTC"
+  # The oldest macOS that a rustc's standard library is built for: rustup's says 11.0, Homebrew's the system it's on.
+  rust_oldest() {
+    otool -l "$("$1" --print sysroot)"/lib/rustlib/aarch64-apple-darwin/lib/libcore-*.rlib 2>/dev/null |
+      awk '$1 == "minos" { print $2 }' | sort -V | tail -1
+  }
+  newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+  if [ -z "${RUSTC:-}" ]; then
+    for c in /opt/homebrew/bin/rustc "$(command -v rustc)" "$HOME"/.rustup/toolchains/stable-*/bin/rustc; do
+      [ -x "$c" ] && "$c" --version > /dev/null 2>&1 || continue
+      RUSTC=${RUSTC:-$c}
+      newer "$(rust_oldest "$c")" "$MACOSX_DEPLOYMENT_TARGET" || { RUSTC=$c; break; }
+    done
+  fi
+  [ -n "${RUSTC:-}" ] || die "no rustc: brew install rust, or set RUSTC"
+  rust_min=$(rust_oldest "$RUSTC")
+  if newer "$rust_min" "$MACOSX_DEPLOYMENT_TARGET"; then
+    say "warning: $RUSTC has a standard library for macOS $rust_min, so $out needs that too; rustup's stable Rust has one for 11.0"
+    export MACOSX_DEPLOYMENT_TARGET=$rust_min
+  fi
   say "$("$RUSTC" --version) ($("$RUSTC" -vV | grep '^LLVM'))"
 fi
 
@@ -375,8 +402,8 @@ proved_dir() { awk -F '\t' -v n="$1" '$1 == "crate" && $2 == n { print $3; found
 if [ $prove = 0 ]; then
 t=$(now)
 lock=$store.lock
-until mkdir "$lock" 2>/dev/null; do sleep 1; done
-trap 'rmdir "$lock" 2>/dev/null' EXIT
+take_lock "$lock" rattle-mac || die "can't take $lock"
+trap 'give_lock "$lock"' EXIT
 trap 'exit 130' INT TERM
 rm -f "$store/last-build.json"
 # The library bundle: its entries are selfbuild's own, keyed by the rattle's sha256 and the library's sources,
@@ -435,7 +462,7 @@ python3 "$tree/tools/arm64-port/W6.3/selfbuild.py" build --rattle "$tree" --crat
   > "$work/selfbuild.out" 2> "$work/selfbuild.err"
 st=$?
 cp "$store/last-build.json" "$work/last-build.json" 2>/dev/null
-rmdir "$lock"; trap - EXIT
+give_lock "$lock"; trap - EXIT INT TERM
 grep -hE '^(ok |PROBLEM)' "$work/selfbuild.out" >&2
 say "phase rattle $(since "$t") s (selfbuild exit $st)"
 if [ $st != 0 ]; then
@@ -625,15 +652,16 @@ fi
 
 # --- the runtime's C half, once per content (P5.2 changes shim.c); under --prove, the driver's -----------
 rt=$tree/compiler/backend/runtime/darwin
-chash=$(cat "$rt/shim.c" "$rt/shim.h" "$rt/threads.c" "$rt/threads.h" 2>/dev/null | shasum -a 256 | cut -c 1-12)
+chash=$({ echo "$MACOSX_DEPLOYMENT_TARGET"; cat "$rt/shim.c" "$rt/shim.h" "$rt/threads.c" "$rt/threads.h" 2>/dev/null; } | shasum -a 256 | cut -c 1-12)
 mac=$store/mac-$chash
 [ $prove = 0 ] || mac=$(awk -F '\t' '$1 == "runtime" { print $2 }' "$proved_objects")
 [ $prove = 0 ] || [ -f "$mac/threads.o" ] || die "the driver's list $proved_objects names no runtime with shim.o and threads.o"
 if [ ! -f "$mac/threads.o" ]; then
   mkdir -p "$mac.tmp.$$" &&
-    clang -arch arm64 -Wall -Werror -O2 -c "$rt/shim.c" -o "$mac.tmp.$$/shim.o" &&
-    clang -arch arm64 -Wall -Werror -O2 -c "$rt/threads.c" -o "$mac.tmp.$$/threads.o" &&
-    { mv "$mac.tmp.$$" "$mac" 2>/dev/null || rm -rf "$mac.tmp.$$"; } || die "the runtime's C half did not compile"
+    clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$rt/shim.c" -o "$mac.tmp.$$/shim.o" &&
+    clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$rt/threads.c" -o "$mac.tmp.$$/threads.o" &&
+    mkdir -p "$mac" && mv "$mac.tmp.$$/shim.o" "$mac/shim.o" && mv "$mac.tmp.$$/threads.o" "$mac/threads.o" &&
+    rmdir "$mac.tmp.$$" || die "the runtime's C half did not compile"  # threads.o last: it's what a build looks for
 fi
 
 # --- 6. rattle link ---------------------------------------------------------------------------------------
@@ -650,11 +678,15 @@ fi
 printf '%s\n' "${objs[@]}" > "$work/link.objects"
 linked=$work/$program.linked.o
 rm -f "$linked"
-[ "$slot" = none ] || until mkdir "$slot" 2>/dev/null; do sleep 2; done
+if [ "$slot" != none ]; then
+  take_lock "$slot" rattle-mac || die "can't take $slot"
+  trap 'give_lock "$slot"' EXIT
+  trap 'exit 130' INT TERM
+fi
 "$RATTLE_BIN" link ${libs[@]+"${libs[@]}"} --crate-name "$program" --output "$linked" --unproved --target aarch64-macos \
   ${axioms[@]+"${axioms[@]}"} ${link_options[@]+"${link_options[@]}"} "${objs[@]}" > "$work/link.log" 2>&1
 st=$?
-[ "$slot" = none ] || rmdir "$slot"
+[ "$slot" = none ] || { give_lock "$slot"; trap - EXIT INT TERM; }
 [ $st = 0 ] && [ -f "$linked" ] || { cat "$work/link.log" >&2; die "rattle link failed (exit $st)"; }
 say "phase link $(since "$t") s"
 
@@ -664,14 +696,14 @@ rm -f "$out"
 # Foreign constructors may change the environment before main, which only this entry point passes on.
 entry=
 if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then
-  clang -arch arm64 -Wall -Werror -O2 -c "$rt/entry.c" -o "$work/entry.o" || die "the entry point did not compile"
+  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$rt/entry.c" -o "$work/entry.o" || die "the entry point did not compile"
   entry=$work/entry.o
 fi
 # Code of the proved encoder has a stack beside C's, and its calls from C need foreign.c.
 beside=
 case "$(nm -u "$linked")" in *_rattle_foreign_borrow*)
   beside=$work/foreign.o
-  clang -arch arm64 -Wall -Werror -O2 -c "$rt/foreign.c" -o "$beside" || die "foreign.c did not compile" ;;
+  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$rt/foreign.c" -o "$beside" || die "foreign.c did not compile" ;;
 esac
 if [ $self_link = 0 ]; then
   ccline=(${CC:-cc} -arch arm64 "$linked" "$mac/shim.o" "$mac/threads.o" ${beside:+"$beside"} ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}

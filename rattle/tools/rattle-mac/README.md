@@ -10,7 +10,7 @@ can't do something yet, a crate may be Rust instead: the Rattle code calls it th
    `rattle-native-aarch64-macos-2026-12-19`:
 
    ```sh
-   gh release download rattle-native-aarch64-macos-2026-12-19 --repo punnerud/rattle-macos
+   gh release download rattle-native-aarch64-macos-2026-12-19 --repo punnerud/rattle-mpe
    shasum -a 256 -c SHA256SUMS && chmod +x rattle-aarch64-macos
    mkdir -p ~/bin && mv rattle-aarch64-macos ~/bin/rattle     # or set RATTLE_BIN=/path/to/it
    ```
@@ -25,6 +25,11 @@ can't do something yet, a crate may be Rust instead: the Rattle code calls it th
 
 3. **This source tree** (for `library/`, the runtime's C half and `selfbuild.py`), and Xcode's command
    line tools (`xcode-select --install`: clang, cc, codesign).
+
+What it builds runs on macOS 13.0 and later. Set `MACOSX_DEPLOYMENT_TARGET` for a later one.
+Rust crates need a Rust whose standard library is built for that macOS. Homebrew's is built for the macOS that it is
+installed on, and rustup's for 11.0, so build.sh takes rustup's stable one if Homebrew's is too new. With only
+Homebrew's, the program needs the newer macOS, and build.sh says so.
 
 ## A crates file
 
@@ -91,6 +96,12 @@ tests/rattle-mac/run.sh /tmp/rattle-mac-tests                  # the examples, w
 Other options: `--store DIR` (the Rattle step cache, default `~/Library/Caches/rattle-mac/store-<rattle>`),
 `--work DIR` (default `OUT.build`), `--library DIR`, `--axiom PATH`, `--link-option "--stack-size N"`,
 `--slot DIR` (a lock folder to hold while Rattle steps run). `build.sh --help` lists them.
+
+Several builds can run at once. They take turns in the step cache and in the prover's cache, and one that waits says after 2 s
+which lock it waits for and who has it. If a build is killed, the next one takes its lock over as soon as nothing that it
+started runs. A lock from an older version doesn't say whose it is, so it's only named: remove that folder yourself if nothing
+runs. `tools/prove/lock.sh` has the rule, and `tests/rattle-mac/locks.py` tests it. Two complete `--prove` builds at once are
+not tested: only their lock and the step where both compile the runtime's C half are.
 
 What runs, in order: selfbuild.py (`tools/arm64-port/W6.3`) runs the Rattle steps with your `rattle` into
 the store, content-keyed, so the library is built once (about 10 to 20 minutes the first time) and each
@@ -171,6 +182,7 @@ not given to the driver.
   `extern "C"` and of constants with the baseline.
 - `RATTLE_BIN=... tests/rattle-mac/verdict-target.sh` checks that a verdict for aarch64-macos needs `--mir`.
 - `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
+- `RATTLE_BIN=... tests/rattle-mac/min-macos.sh WORK` checks the oldest macOS in the header of each kind of output, and that macOS 13.0 has the calls.
 - `tests/rattle-mac/redundant.sh WORK` tests [`library/redundant`](../../library/redundant/README.md), and that quick
   and LLVM `-O3` don't merge its runs.
 - `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program and a large
