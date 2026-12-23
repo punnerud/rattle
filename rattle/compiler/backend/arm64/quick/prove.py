@@ -39,7 +39,7 @@ TRIED = ("o3_interface", "arm64_performs", "o3_bytes", "flat_machine", "o3_refin
 OVER = "over/" + Q
 SCENE, SHOWN = C + "interface/specs/Scene.antt", A + "performs/specs/Shown.antt"
 LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "Internal/Selected", "Allocated"))
-SPELLING = Q + "machine/specs/Internal/Spelling.antt"
+SPELLING, SYMBOLS = Q + "machine/specs/Internal/Spelling.antt", A + "performs/specs/Symbols.antt"
 TARGET, OWN, WITNESS, ENTRIES = (Q + f for f in (
     "machine/specs/Target.antt", "emission/lemmas/Own.antt", "emission/lemmas/Witness.antt", "emission/lemmas/Entries.antt"))
 # What, the file, its text, the replacement, and the crate and module that refuse it. The first is a control.
@@ -60,8 +60,8 @@ WRONG = [
     ("a distance is loaded with no right to read the image", SHOWN, "image.bytes address ≡ some n → readable address ≡ true", "image.bytes address ≡ some n → true ≡ true", "Naming"),
     ("a distance is loaded though memory may not hold it", SHOWN, "image.bytes address ≡ some n → bytes address ≡ n", "image.bytes address ≡ some n → n ≡ n", "Naming"),
     ("a table that starts one word late", OWN, "table_word = 0x1000008B", "table_word = 0x1000006B", "Own"),
-    ("an address counted from the word after the line", SPELLING, "address_words r = next_word 5", "address_words r = next_word 6", "Naming"),
-    ("a stack check that skips one word less", SPELLING, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5", "Naming"),
+    ("an address counted from the word after the line", SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6", "Naming"),
+    ("a stack check that skips one word less", SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5", "Naming"),
     ("a far jump by one word", SPELLING, "(eqb size 8)", "(eqb size 9)", "Leaping"),
     ("later code may read PF", SPELLING, "claims _ Flag.pf = false", "claims _ Flag.pf = true", "Rights"),
     ("the marker counts as words", SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])", "Covered"),
