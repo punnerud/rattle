@@ -3,36 +3,64 @@
 -- Entries of five bytes, as the original's tables have them, can't be on ARM64: two in a row are absurd.
 
 from Arm64.State use Registers as Registers'
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.o3_bytes.specs.Behaves use From
 from Rattle.o3_bytes.specs.Processor use Host, Registers, core_of, register_fits, shows_its_core
 from RattleFunction.Processor use Cpu, Image
+from RattleLanguage.Options use is_some
 from RattleLemmas.Processor use at
-from std.Bool use false
-from std.Option use some
+from std.Bool use false, true, ◌||◌
+from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
-cpu_at : (pc : ℕ) → Cpu Registers
-cpu_at pc = record {
+-- As any image is: bytes, at addresses that a program can have.
+abbrev pub IsLoadable : Image → Type 0
+IsLoadable image =
+    (address n : ℕ) → image.bytes address ≡ some n → (4096 ≤ address) × (address + 4096 < 2 ^ 47) × (n < 256)
+
+abbrev or_zero : Option ℕ → ℕ
+or_zero none = 0
+or_zero (some n) = n
+
+is_byte : (own : Option ℕ) → ((n : ℕ) → own ≡ some n → n < 256) → or_zero own < 256
+is_byte none _ = omega
+is_byte (some n) small = small n refl
+
+is_there : (own : Option ℕ) → is_some own ≡ true → (n : ℕ) × (own ≡ some n)
+is_there none never = absurd (cc only never)
+is_there (some n) _ = (n, refl)
+
+-- Memory holds the image and is zero elsewhere.
+cpu_at : Image → (pc : ℕ) → Cpu Registers
+cpu_at image pc = record {
   registers = record {
     x = λ _. 0; sp = 0; pc = pc; n = false; z = false; c = false; v = false; q = λ _. 0;
   };
-  bytes = λ _. 0;
+  bytes = λ address. or_zero (image.bytes address);
 }
 
 pub is_aligned : (host : Host) (image : Image) (here target : ℕ)
+    → IsLoadable image
     → From host image here (λ core. some (at target core))
     → here % 4 ≡ 0
 unfolding cpu_at
-is_aligned host image here target from =
-    let cpu = cpu_at here in
+is_aligned host image here target loadable from =
+    let cpu = cpu_at image here in
     let (may, _) =
-      from (λ _. false) (λ _. false) (core_of cpu) cpu _
-        (register_fits cpu, λ _. omega, λ _. omega) (shows_its_core host cpu) refl in
-    (may (λ _ never. cc)).1.is_aligned
+      from (λ address. is_some (image.bytes address)) (λ _. false) (core_of cpu) cpu _
+        (register_fits cpu, λ _. omega, λ address. is_byte (image.bytes address) λ n own. (loadable address n own).2)
+        (shows_its_core host cpu) refl in
+    (may (
+        (λ address may_use.
+          let (n, own) = is_there (image.bytes address) (grind_qf only may_use) in
+          let (above, below, _) = loadable address n own in (above, below)),
+        (λ address n own. rw own refl),
+        (λ address n own. rw own refl))).1.is_aligned
 
 pub never_five : (host : Host) (image : Image) (here first second : ℕ)
+    → IsLoadable image
     → From host image here (λ core. some (at first core))
     → ¬ (From host image (here + 5) (λ core. some (at second core)))
-never_five host image here first second one two =
-    omega only (is_aligned host image here first one, is_aligned host image (here + 5) second two)
+never_five host image here first second loadable one two =
+    omega only (is_aligned host image here first loadable one,
+      is_aligned host image (here + 5) second loadable two)

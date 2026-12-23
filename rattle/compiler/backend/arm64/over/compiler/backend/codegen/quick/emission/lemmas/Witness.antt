@@ -4,7 +4,7 @@
 
 from Arm64.State use Registers as Registers'
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_performs.specs.Shown use Host, Shows, core_of, permissions, shows_its_core
+from Rattle.arm64_performs.specs.Shown use Assumes, Host, Shows, core_of, permissions, shows_its_core
 from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, ends, then
 from Rattle.assembler.specs.Encoding use code_bytes, next_word, pop_word, push_word
@@ -18,22 +18,28 @@ from Rattle.object.types use symbol-Symbol as Symbol
 from Rattle.x64.specs.State use Core, State
 from RattleFunction.Processor use Cpu, Image, plain
 from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
 use RattleLemmas.Memory
 from RattleLemmas.Processor use at
+from RattleLists.Cases use by_test
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
-from std.Path use refl, ◌≡◌
+from std.Path use ap, refl, ◌≡◌
 
 -- Every flag may be read everywhere, so these lines keep all of them.
 abbrev pub host : Host
 host = record { is_read = λ _ _. true }
 
+abbrev byte_in : Option ℕ → Option ℕ
+byte_in none = none
+byte_in (some n) = some (n % 256)
+
 pub image : Image
 image = record {
-  bytes = λ address. get_elem? (code_bytes [
+  bytes = λ address. cond (in_range (range 65536 52) address) (byte_in (get_elem? (code_bytes [
     move 16 3,
     push_word,
     pop_word,
@@ -47,7 +53,7 @@ image = record {
     0xD61F0000 + 17 * 2 ^ 5,
     branch_word 2,
     branch_word (2 ^ 26 - 1)
-  ]) (address - 65536);
+  ]) (address - 65536))) none;
   code = range 65536 52;
   entry = λ _. none;
   static_address = λ _. 0;
@@ -273,33 +279,75 @@ can_enter_next = entry_acts host image label place 65584 65588 omega omega 1 (2 
 pub is_free : ℕ → Bool
 is_free address = leb 131072 address && ltb address 262144
 
+-- Beside what is free, the image may be read.
+pub can_see : ℕ → Bool
+can_see address = is_free address || is_some (image.bytes address)
+
+abbrev or_zero : Option ℕ → ℕ
+or_zero none = 0
+or_zero (some n) = n
+
+pub seen : (address : ℕ) → ℕ
+seen address = or_zero (image.bytes address)
+
+seen_is_byte : (address : ℕ) → seen address < 256
+unfolding seen image
+seen_is_byte address = by_case (in_range (range 65536 52) address) _
+  where
+    by_own : (own : Option ℕ) → or_zero (byte_in own) < 256
+    by_own none = omega
+    by_own (some n) = omega
+
+    by_case : (inside : Bool) (own : Option ℕ) → or_zero (cond inside (byte_in own) none) < 256
+    by_case true own = by_own own
+    by_case false _ = omega
+
+image_is_low : (address : ℕ) → is_some (image.bytes address) ≡ true → (65536 ≤ address) × (address < 65588)
+unfolding image
+image_is_low address =
+    by_test (in_range (range 65536 52) address)
+      (λ inside _. grind_qf only inside)
+      λ outside. rw outside λ never. absurd (cc only never)
+
+-- So the premise of every step is met.
+pub is_assumed : Assumes image (plain can_see is_free) seen
+unfolding can_see is_free seen
+is_assumed =
+    ((λ address may_use.
+        by_test (leb 131072 address && ltb address 262144)
+          (λ free. grind_qf only free)
+          λ not_free. omega only (image_is_low address (grind_qf only (may_use, not_free)))),
+      (λ address n own. grind_qf only (ap is_some own)),
+      (λ address n own. rw own refl))
+
 pub cpu_at : (pc : ℕ) → Cpu Registers'
 cpu_at pc = record {
   registers = record {
     x = λ n. cond (eqb n 4) 196608 (cond (eqb n 3) 204800 0);
     sp = 0; pc = pc; n = false; z = false; c = false; v = false; q = λ _. 0;
   };
-  bytes = λ _. 0;
+  bytes = seen;
 }
 
 abbrev RunsIt : (here next : ℕ) → Line → Type 0
 RunsIt here next line =
     (after : State)
-    × (effect label place line next (record (core_of (cpu_at here)) { perm = permissions image (plain is_free is_free) }) ≡ some after)
-    × Runs host image (plain is_free is_free) (λ later. Shows host after.core after.pc later) (cpu_at here)
+    × (effect label place line next (record (core_of (cpu_at here)) { perm = permissions image (plain can_see is_free) }) ≡ some after)
+    × Assumes image (plain can_see is_free) (cpu_at here).bytes
+    × Runs host image (plain can_see is_free) (λ later. Shows host after.core after.pc later) (cpu_at here)
 
 runs_it : (here next : ℕ) (line : Line) (after : State)
     → From host image here (effect label place line next)
-    → effect label place line next (record (core_of (cpu_at here)) { perm = permissions image (plain is_free is_free) }) ≡ some after
+    → effect label place line next (record (core_of (cpu_at here)) { perm = permissions image (plain can_see is_free) }) ≡ some after
     → RunsIt here next line
 unfolding cpu_at
 runs_it here next line after from ran =
-    (after, ran,
-      from is_free is_free (core_of (cpu_at here)) (cpu_at here) after
-        (λ _. omega, λ _. omega, λ _. omega) (shows_its_core host (cpu_at here)) ran)
+    (after, ran, is_assumed,
+      from can_see is_free (core_of (cpu_at here)) (cpu_at here) after
+        (λ _. omega, λ _. omega, seen_is_byte) (shows_its_core host (cpu_at here)) ran)
 
 mod _ where
-  unfolding cpu_at is_free RattleLemmas.Memory.allowed RattleLemmas.Memory.load_bytes
+  unfolding cpu_at can_see is_free seen image code_bytes little_endian RattleLemmas.Memory.allowed RattleLemmas.Memory.load_bytes
 
   pub push_runs : RunsIt 65536 65544 (pushes 3)
   push_runs = runs_it 65536 65544 (pushes 3) _ can_push refl

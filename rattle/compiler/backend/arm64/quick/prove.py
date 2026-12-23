@@ -32,8 +32,9 @@ flat_emission {Q}emission core x64_refinement o3_interface o3_bytes o3_emission 
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("flat_sweeping", "flat_emission")
-TRIED = ("flat_machine", "flat_emission")
+TRIED = ("o3_interface", "arm64_performs", "o3_bytes", "flat_machine", "o3_refinement", "o3_emission", "flat_emission")
 OVER = "over/" + Q
+SCENE = C + "interface/specs/Scene.antt"
 LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "Internal/Selected", "Allocated"))
 TARGET, OWN, WITNESS, ENTRIES = (Q + f for f in (
     "machine/specs/Target.antt", "emission/lemmas/Own.antt", "emission/lemmas/Witness.antt", "emission/lemmas/Entries.antt"))
@@ -51,6 +52,7 @@ WRONG = [
     ("an exchange that loses a register", OWN, "move a b, move b 16 ]", "move a b, move b a ]", "Own"),
     ("a call that returns to its last word", OWN, "[ below_word r, next_word 3,", "[ below_word r, next_word 2,", "Own"),
     ("a call that loads the word above", OWN, "below_word r = 0xF85F8011", "below_word r = 0xF8400011", "Own"),
+    ("plain code may load any address, and not only the image's", SCENE, "scene.host.setting.image.bytes address ≡ some n → readable", "some n ≡ some n → readable", "Running"),
     ("an entry that lands one word late", WITNESS, "branch_word 2", "branch_word 3", "Witness"),
 ]
 
