@@ -78,6 +78,10 @@ Only `verdict` says so. It makes the list of steps again from the commit, and it
 crate say `accepted in part: N of M modules`, and the verdict names the crates in its first line and the modules below. For
 x86-64 nothing may be left out.
 
+**`macho` has no theorem**, and `cli` and `rattle` call it. It claims that its public functions never panic, and the theorems of those
+two rest on that claim. The verdict says so in its first line. Only `macho`'s contracts step runs here. `plan` fails if a crate in `X86` has no
+`proofs/`, or if `macho` gets one.
+
 With fewer parts than all, it ends with exit code 10 even if all that was asked for was accepted, as `quick.py` does.
 So such a run is red, and its summary says that it was no full check.
 
