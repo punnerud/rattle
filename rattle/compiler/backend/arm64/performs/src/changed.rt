@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Operations that write to the memory on their left: a load into X17, the words for a register, and a store to the
+//! same address.
+
+ghost {
+    from Rattle.arm64_performs.specs.Forms.Changed use all_shift_words, changed, changed_shift, changed_to, changed_with
+};
+ghost { from Rattle.arm64_performs.specs.Forms.Narrow use if_ours };
+ghost { from Rattle.arm64_performs.specs.Forms.Operations use operation_words };
+ghost { from Rattle.arm64_performs.specs.Forms.Shifts use alone, shift_word };
+ghost { from Rattle.arm64_performs.specs.Spelled use AreAll, Listed };
+
+use crate::integers::{operation, operation_with, pattern};
+use crate::memory::{fetch, way};
+use crate::shifts::{quiet, words};
+use crate::spell::{Long, NONE, Twice, Words, once};
+use machine::{Reg, Size, Width};
+use x64::{AluOp, Imm, Mem, Rm, ShiftOp};
+
+/// `own` between a load and a store of 2^log bytes. With `again` it has a constant in X16, so the address is put there
+/// once more.
+fn around(again: bool, log: u32, place: &Mem, own: Option<Words>) -> Option<Twice>
+    requires { log < 4 }
+    ensures { (words : Option (List ℕ)) → Listed own words → AreAll result (changed again log place.now words) }
+{
+    let own = own?;
+    let head = fetch(log, place)?;
+    let way = way(place)?;
+    let store = 0x38000000 + log * 0x40000000 + way.offset * 0x1000 + way.from * 32 + 17;
+    let last = match (again, way.count) {
+        (false, _) | (_, 0) => Words { count: 1, a: store, b: 0, c: 0, d: 0 },
+        (_, 1) => Words { count: 2, a: way.a, b: store, c: 0, d: 0 },
+        (_, 2) => Words { count: 3, a: way.a, b: way.b, c: store, d: 0 },
+        _ => Words { count: 4, a: way.a, b: way.b, c: way.c, d: store },
+    };
+    Some(Twice { low: Long { head, tail: own }, high: Long { head: last, tail: NONE } })
+}
+
+pub(crate) fn to(sets: bool, op: AluOp, w: Width, place: &Mem, n: Reg) -> Option<Twice>
+    ensures { AreAll result (changed_to sets op w place.now n) }
+{
+    match w {
+        Width::W64 => around(false, 3, place, by_register(true, sets, op, n)),
+        Width::W32 => around(false, 2, place, by_register(false, sets, op, n)),
+        Width::W16 if !sets => around(false, 1, place, by_register(false, false, op, n)),
+        Width::W8 if !sets => around(false, 0, place, by_register(false, false, op, n)),
+        _ => None,
+    }
+}
+
+fn by_register(wide: bool, sets: bool, op: AluOp, n: Reg) -> Option<Words>
+    ensures { Listed result (if_ours n.n (operation_words wide sets op 17 n.n)) }
+{
+    if n.n < 16 { operation(wide, sets, op, 17, n.n) } else { None }
+}
+
+pub(crate) fn constant(sets: bool, op: AluOp, place: &Mem, imm: &Imm) -> Option<Twice>
+    ensures { AreAll result (changed_with sets op place.now imm.now) }
+{
+    let (log, wide, value) = match imm {
+        Imm::I64 { value } => (3, true, pattern(*value)),
+        Imm::I32 { bits } => (2, false, *bits as u64),
+        Imm::I16 { bits } => (1, false, *bits as u64),
+        Imm::I8 { bits } => (0, false, *bits as u64),
+    };
+    if log < 2 && sets {
+        return None;
+    }
+    let is_short = value < 4096 && matches!(op, AluOp::Add | AluOp::Sub | AluOp::Cmp);
+    around(!is_short, log, place, operation_with(wide, sets, op, 17, value))
+}
+
+pub(crate) fn shift(sets: bool, op: ShiftOp, s: Size, place: &Mem, count: u8) -> Option<Twice>
+    ensures { AreAll result (changed_shift sets op s place.now count) }
+{
+    let (log, wide, places) = match s {
+        Size::S64 => (3, true, 64),
+        Size::S32 => (2, false, 32),
+    };
+    let by = count as u32 % places;
+    if sets || by == 0 || matches!(op, ShiftOp::Rol) {
+        return None;
+    }
+    around(false, log, place, quiet(wide, op, 17, by))
+}
+
+pub(crate) fn any_shift(sets: bool, op: ShiftOp, s: Size, dst: &Rm, count: u8) -> Option<Twice>
+    ensures { AreAll result (all_shift_words sets op s dst.now count) }
+{
+    match dst {
+        Rm::Reg { .. } => once(words(sets, op, s, dst, count)),
+        Rm::Mem { mem } => shift(sets, op, s, mem, count),
+    }
+}

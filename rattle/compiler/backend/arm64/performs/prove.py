@@ -42,6 +42,8 @@ RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/
 CONDITIONAL = A + "performs/specs/Forms/Conditional.antt"
 SIGNS = A + "performs/specs/Forms/Signs.antt"
 ZEROS = A + "performs/specs/Forms/Zeros.antt"
+CHANGED = A + "performs/specs/Forms/Changed.antt"
+CHANGED_CODE = A + "performs/src/changed.rt"
 WRITTEN = A + "performs/specs/Forms/Written.antt"
 NARROW = A + "performs/specs/Forms/Narrow.antt"
 OPERANDS = A + "performs/specs/Forms/Operands.antt"
@@ -216,6 +218,13 @@ WRONG = [
     ("ANDN leaves out the wrong register", BITS, "0x8A200000) d n m", "0x8A200000) d m n", "arm64_performs contracts"),
     ("ANDN is AND", BITS, "0x8A200000) d n m", "0x8A000000) d n m", "arm64_performs contracts"),
     ("ANDN keeps the flags", BITS, "after_three ThreeOp.Andn _ = Origin.lost", "after_three ThreeOp.Andn _ = Origin.kept", "arm64_performs contracts"),
+    ("a change of memory stores to the constant's address", CHANGED, "(words ++ (cond again way.before [] ++ [", "(words ++ ([] ++ [", "arm64_performs contracts"),
+    ("a change of memory stores X16", CHANGED, "access_word 0x38000000 log 17", "access_word 0x38000000 log 16", "arm64_performs contracts"),
+    ("a change of 8 bits has the flags of 32", CHANGED, "if_unread sets own = cond sets none own", "if_unread sets own = own", "arm64_performs contracts"),
+    ("a change of 8 bits stores 16", CHANGED, "(changed false (width_log w) place", "(changed false 1 place", "arm64_performs contracts"),
+    ("a shift of memory shifts X16", CHANGED, "(shift_word wide op 17 (count", "(shift_word wide op 16 (count", "arm64_performs contracts"),
+    ("the encoder stores to the constant's address", CHANGED_CODE, "(false, _) | (_, 0) =>", "(false, _) | (_, 0) | (_, 1) =>", "arm64_performs theorem"),
+    ("the encoder shifts memory where a flag is read later", CHANGED_CODE, "if sets || by == 0 ||", "if by == 0 ||", "arm64_performs theorem"),
     ("with VEX a comparison keeps the flags", WORDS_FOR, "origin sets (Inst.Op _ op) f = operation_origin sets op f", "origin sets (Inst.Op _ op) f = Origin.kept", "arm64_performs contracts"),
     ("with VEX the general registers may hold anything", A + "performs/lemmas/Coded.antt", "Shows host (set_high core high) pc cpu", "Shows host (record core { gpr = high }) pc cpu", "arm64_performs contracts"),
     ("a count keeps the flags", A + "performs/specs/Words.antt", "(Op.Bits _ _ _ _) _ = Origin.lost", "(Op.Bits _ _ _ _) _ = Origin.kept", "arm64_performs contracts"),
