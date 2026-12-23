@@ -44,6 +44,8 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - `add`, `or`, `and`, `sub`, `xor`, `cmp` and `test` on 64 and 32 bits, of a register and a register or a constant, with
   x86's flags but PF, or without flags. `ADD`, `SUB` and `CMP` have room for a constant below 4096. Any other goes in X16
   first, in one or two words.
+- `adc` and `sbb` of a register and a register or a constant, on 64 and 32 bits. `sbb` is `SBCS`, as C has CF's opposite. `adc` is
+  `ADCS` after a `CFINV`, with another after it where a flag is read later. A line with one has to claim that CF is right before it.
 - `cmp` and `test` on 8 and 16 bits, of registers, memory and constants. The operands go to the top of a register of 32
   bits, whose flags are then those of their own width.
 - `inc`, `dec`, `neg` and `not` of a register, and `inc` and `dec` of memory, on 64 and 32 bits. x86 keeps CF over `inc` and `dec` and these words don't, so
@@ -91,7 +93,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   An entry of a jump table is how far its label is from the table, in 4 bytes, as on x86-64. The jump itself is a load, an
   addition and a jump through a register, which are above. The constants follow the code.
 
-Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
+Everything else is refused: other arithmetic on 8 and 16 bits, `adc` and `sbb` with memory, other arithmetic that writes memory, `set` of memory,
 `movsx` to 32 bits, other shifts, other multiplication, `div` by memory, `idiv`, floats, other
 operations on vectors, and atomic updates of 8 and 16 bits.
 
@@ -127,11 +129,15 @@ The processor may read a byte only where it has the right to read. So a byte tha
 - Finding which flags later code reads. `Flows` only checks what is claimed. A branch reads its
   condition's flags, so a function with one has to claim them.
 
+- 14 modules that these crates have on x86-64: [`left_out.tsv`](left_out.tsv) names them. They are about x86's own bytes, such as its patches of
+  distances, and files in `over/` stand in for those that O3's emission needs. `prove.py` says `accepted in part` of such a crate, and
+  fails if the list differs.
+
 ## Checking it
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 166 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 172 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the

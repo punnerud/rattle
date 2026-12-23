@@ -20,7 +20,7 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
         if own != ["0"] * 4: raise SystemExit(f"not UDF #0: {line}")
         continue
     narrow = bits < 32 and name not in ("cmp", "test", "sext", "mov")
-    formless = name in ("adc", "sext32", "sar", "rol") or name in ("shl", "shr") and int(value) % bits == 0
+    formless = name in ("sext32", "sar", "rol") or name in ("shl", "shr") and int(value) % bits == 0
     if own == ["refused"]:
         if not formless and not narrow and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
         refused += 1
@@ -49,7 +49,7 @@ source.write_text('''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t W;
-enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, shl_, shr_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_, imul_, imulby_, mul_, div_ };
+enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, adc_, sbb_, shl_, shr_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_, imul_, imulby_, mul_, div_ };
 ''' + "".join(asm) + "static struct { const char *name; int op, d, n, sets, bits, by; W value; void (*run)(W *); } all[] = {\n"
     + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
@@ -65,7 +65,7 @@ static int taken(int code, W nzcv) {
 }
 int main(void) {
   W edge[] = {0, 1, 2, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF, 0x100000000};
-  int cases = sizeof all / sizeof *all; long runs = 0, carries = 0, overflows = 0, quotients = 0, long_ones = 0;
+  int cases = sizeof all / sizeof *all; long runs = 0, carries = 0, overflows = 0, quotients = 0, long_ones = 0, carried_in = 0;
   srandom(1);
   for (int c = 0; c < cases; c++) for (int k = 0; k < 2000; k++) {
     W before[18], now[18], want[17], cell = 0;
@@ -93,6 +93,12 @@ int main(void) {
     case add_: r = (a + b) & low; cf = r < a; s = sa + sb; of = s != (int64_t)(r << up) >> up; break;
     case sub_: case cmp_: r = (a - b) & low; cf = a < b; s = sa - sb; of = s != (int64_t)(r << up) >> up;
       writes = all[c].op == sub_; break;
+    case adc_: case sbb_: {
+      int in = !(before[16] >> 29 & 1); unsigned __int128 all_of_it;
+      if (all[c].op == adc_) { all_of_it = (unsigned __int128)a + b + in; s = sa + sb + in; }
+      else { all_of_it = (unsigned __int128)a - b - in; s = sa - sb - in; }
+      r = (W)all_of_it & low; cf = all_of_it >> bits & 1; of = s != (int64_t)(r << up) >> up; carried_in += in; break;
+    }
     case or_: r = a | b; break;
     case and_: r = a & b; break;
     case test_: r = a & b; writes = 0; break;
@@ -134,6 +140,7 @@ int main(void) {
     if (product) { want[16] = (W)!cf << 29 | (W)of << 28; carries += cf; overflows += of; }
     all[c].run(now);
     if (all[c].op == div_) now[16] = want[16];  // No flag is defined after it.
+    if ((all[c].op == adc_ || all[c].op == sbb_) && !all[c].sets) now[16] = want[16];  // Its words use C, and nobody reads the flags later.
     if (product) now[16] &= (W)3 << 28;  // ZF and SF are undefined after a product.
     if (all[c].op == inc_ || all[c].op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; }  // Nobody may read CF then.
     if ((all[c].op == shl_ || all[c].op == shr_) && b % bits > 1) { now[16] |= (W)1 << 28; want[16] |= (W)1 << 28; }  // OF is undefined then.
@@ -151,8 +158,8 @@ int main(void) {
     }
     runs++;
   }
-  printf("%d cases, %ld runs agree with C in X0 to X15 and the flags (%ld with a carry, %ld with an overflow, %ld divisions, %ld of 128 bits)\\n",
-      cases, runs, carries, overflows, quotients, long_ones);
+  printf("%d cases, %ld runs agree with C in X0 to X15 and the flags (%ld with a carry, %ld with an overflow, %ld with one carried in, %ld divisions, %ld of 128 bits)\\n",
+      cases, runs, carries, overflows, carried_in, quotients, long_ones);
 }
 ''')
 subprocess.run(["clang", "-arch", "arm64", "-O1", "-w", source, "-o", work / "check"], check=True)
