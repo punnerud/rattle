@@ -1,0 +1,544 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Comparisons and tests on 8 and 16 bits do what `exec` says, with registers, memory and constants.
+
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers, is_ours
+from Rattle.arm64_performs.specs.Forms.Integers use with_constant
+from Rattle.arm64_performs.specs.Forms.Memory use width_log
+from Rattle.arm64_performs.specs.Forms.Narrow use
+    if_ours, judge_word, narrow_alu, narrow_alu_constant, narrow_alu_to, narrow_compare, narrow_constant,
+    narrow_constant_tests, narrow_test, narrow_tests, raise_word
+from Rattle.arm64_performs.specs.Forms.Operands use fetched
+from Rattle.arm64_performs.specs.Lemmas.Constants use loads
+from Rattle.arm64_performs.specs.Lemmas.Integers use both_words, is_set, joined, load_fits, plain_op, reg_fits
+from Rattle.arm64_performs.specs.Lemmas.Narrow use LowCompared, low, low_compares, low_tests, low_width
+from Rattle.arm64_performs.specs.Lemmas.Operands use Acts, Fetching, fetched_is_sound, fixed, kept, loaded
+from Rattle.arm64_performs.specs.Lemmas.Places use Between
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use PassesFlags, Stands, reads, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions
+from Rattle.arm64_performs.specs.Words use origin
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words
+from Rattle.machine.types use Reg, Width
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.specs.Values use alu_flags
+from Rattle.x64.types use AluOp, Imm, Inst, Mem-Type as Mem, Op-Type as Op, Rm
+from Rattle.x64_theory.specs.Lemmas.Alu use alu_flags_cut, flags_number
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use Permission, allowed, can_read
+from RattleLemmas.Processor use IsWellFormed, at, set_flags
+from RattleLemmas.Proofs.Tests use eq_of_eqb, lt_of_ltb
+from RattleLemmas.Words use truncate
+from RattleLists.Cases use by_test, guarded, same_some
+from native.Bool use eqb
+from native.List use length, length-append
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev low_size : (byte : Bool) → Width
+low_size byte = cond byte Width.W8 Width.W16
+
+abbrev low_constant : (byte : Bool) → ℕ → Imm
+low_constant byte value = cond byte (Imm.I8 value) (Imm.I16 value)
+
+-- ## What the instructions do
+
+abbrev low_judges : (byte : Bool) (op : AluOp) (left right : ℕ → (ℕ → ℕ) → ℕ) → ℕ → Core → Core
+low_judges byte op left right value core =
+    set_flags core (alu_flags op 0 (low_width byte) (low byte (left value core.gpr)) (low byte (right value core.gpr)))
+
+-- An instruction without memory: X17 may have any value.
+abbrev Plainly : Inst → (ℕ → Core → Core) → Type 0
+Plainly it effect = (value next : ℕ) (core : Core) → exec it next core ≡ some (at next (effect value core))
+
+mod _ where
+  unfolding exec perform meaning
+
+  alu_plain : (byte : Bool) (d n : Reg)
+      → Plainly (plain_op (Op.Alu AluOp.Cmp (low_size byte) d (Rm.Reg n))) (low_judges byte AluOp.Cmp (kept d.n) (kept n.n))
+  alu_plain true _ _ = λ _ _ _. refl
+  alu_plain false _ _ = λ _ _ _. refl
+
+  alu_to_plain : (byte : Bool) (d n : Reg)
+      → Plainly (plain_op (Op.AluTo AluOp.Cmp (low_size byte) (Rm.Reg d) n)) (low_judges byte AluOp.Cmp (kept d.n) (kept n.n))
+  alu_to_plain true _ _ = λ _ _ _. refl
+  alu_to_plain false _ _ = λ _ _ _. refl
+
+  test_plain : (byte : Bool) (d n : Reg)
+      → Plainly (plain_op (Op.Test (low_size byte) (Rm.Reg d) n)) (low_judges byte AluOp.And (kept d.n) (kept n.n))
+  test_plain true _ _ = λ _ _ _. refl
+  test_plain false _ _ = λ _ _ _. refl
+
+  constant_plain : (byte : Bool) (d : Reg) (value : ℕ)
+      → Plainly (plain_op (Op.AluImm AluOp.Cmp (Rm.Reg d) (low_constant byte value))) (low_judges byte AluOp.Cmp (kept d.n) (fixed value))
+  constant_plain true _ _ = λ _ _ _. refl
+  constant_plain false _ _ = λ _ _ _. refl
+
+  constant_test_plain : (byte : Bool) (d : Reg) (value : ℕ)
+      → Plainly (plain_op (Op.TestImm (Rm.Reg d) (low_constant byte value))) (low_judges byte AluOp.And (kept d.n) (fixed value))
+  constant_test_plain true _ _ = λ _ _ _. refl
+  constant_test_plain false _ _ = λ _ _ _. refl
+
+  mod _ (place : Mem) where
+    alu_loads : (byte : Bool) (d : Reg)
+        → Fetching (plain_op (Op.Alu AluOp.Cmp (low_size byte) d (Rm.Mem place))) (low_size byte) place (low_judges byte AluOp.Cmp (kept d.n) loaded)
+    alu_loads true _ = record {
+        runs = λ next core after. by_test (allowed can_read core.perm 1 (address core.gpr place))
+          (λ may. rw may λ ran. (refl, sym (same_some ran)))
+          λ may_not. rw may_not λ never. absurd (cc only never);
+      }
+    alu_loads false _ = record {
+        runs = λ next core after. by_test (allowed can_read core.perm 2 (address core.gpr place))
+          (λ may. rw may λ ran. (refl, sym (same_some ran)))
+          λ may_not. rw may_not λ never. absurd (cc only never);
+      }
+
+    alu_to_loads : (byte : Bool) (n : Reg)
+        → Fetching (plain_op (Op.AluTo AluOp.Cmp (low_size byte) (Rm.Mem place) n)) (low_size byte) place (low_judges byte AluOp.Cmp loaded (kept n.n))
+    alu_to_loads true _ = record {
+        runs = λ next core after. by_test (allowed can_read core.perm 1 (address core.gpr place))
+          (λ may. rw may λ ran. (refl, sym (same_some ran)))
+          λ may_not. rw may_not λ never. absurd (cc only never);
+      }
+    alu_to_loads false _ = record {
+        runs = λ next core after. by_test (allowed can_read core.perm 2 (address core.gpr place))
+          (λ may. rw may λ ran. (refl, sym (same_some ran)))
+          λ may_not. rw may_not λ never. absurd (cc only never);
+      }
+
+    test_loads : (byte : Bool) (n : Reg)
+        → Fetching (plain_op (Op.Test (low_size byte) (Rm.Mem place) n)) (low_size byte) place (low_judges byte AluOp.And loaded (kept n.n))
+    test_loads true _ = record {
+        runs = λ next core after. by_test (allowed can_read core.perm 1 (address core.gpr place))
+          (λ may. rw may λ ran. (refl, sym (same_some ran)))
+          λ may_not. rw may_not λ never. absurd (cc only never);
+      }
+    test_loads false _ = record {
+        runs = λ next core after. by_test (allowed can_read core.perm 2 (address core.gpr place))
+          (λ may. rw may λ ran. (refl, sym (same_some ran)))
+          λ may_not. rw may_not λ never. absurd (cc only never);
+      }
+
+    constant_loads : (byte : Bool) (value : ℕ)
+        → Fetching (plain_op (Op.AluImm AluOp.Cmp (Rm.Mem place) (low_constant byte value))) (low_size byte) place (low_judges byte AluOp.Cmp loaded (fixed value))
+    constant_loads true _ = record {
+        runs = λ next core after. by_test (allowed can_read core.perm 1 (address core.gpr place))
+          (λ may. rw may λ ran. (refl, sym (same_some ran)))
+          λ may_not. rw may_not λ never. absurd (cc only never);
+      }
+    constant_loads false _ = record {
+        runs = λ next core after. by_test (allowed can_read core.perm 2 (address core.gpr place))
+          (λ may. rw may λ ran. (refl, sym (same_some ran)))
+          λ may_not. rw may_not λ never. absurd (cc only never);
+      }
+
+    constant_test_loads : (byte : Bool) (value : ℕ)
+        → Fetching (plain_op (Op.TestImm (Rm.Mem place) (low_constant byte value))) (low_size byte) place (low_judges byte AluOp.And loaded (fixed value))
+    constant_test_loads true _ = record {
+        runs = λ next core after. by_test (allowed can_read core.perm 1 (address core.gpr place))
+          (λ may. rw may λ ran. (refl, sym (same_some ran)))
+          λ may_not. rw may_not λ never. absurd (cc only never);
+      }
+    constant_test_loads false _ = record {
+        runs = λ next core after. by_test (allowed can_read core.perm 2 (address core.gpr place))
+          (λ may. rw may λ ran. (refl, sym (same_some ran)))
+          λ may_not. rw may_not λ never. absurd (cc only never);
+      }
+
+-- ## What the words do
+
+again : (byte : Bool) (a : ℕ) → truncate (low_width byte) (low byte a) ≡ low byte a
+again true a = omega
+again false a = omega
+
+flags_are : (byte : Bool) (op : AluOp) (a b : ℕ)
+    → alu_flags op 0 (low_width byte) (low byte a) (low byte b) ≡ flags_number op 0 (low_width byte) (low byte a) (low byte b)
+flags_are byte op a b =
+    alu_flags_cut op false (low_width byte) _ _ ∙ ap₂ (flags_number op 0 (low_width byte)) (again byte a) (again byte b)
+
+low_shows : {host : Host} {byte : Bool} {op : AluOp} {core : Core} {perm : ℕ → Permission} {a b next : ℕ}
+    {later : Cpu Registers}
+    → LowCompared byte op core a b next later
+    → ((f : Flag) → host.is_read next f ≡ true → after_integers f ≡ Origin.set)
+    → Shows host (set_flags (record core { perm = perm }) (alu_flags op 0 (low_width byte) (low byte a) (low byte b))) next later
+low_shows {byte} {op = op} {a = a} {b} compared are_set =
+    shows compared.is_at (λ f is_read. rw (flags_are byte op a b) (compared.flags f (are_set f is_read)))
+      (record {
+        gpr = compared.stands_for.gpr;
+        vec = compared.stands_for.vec;
+        same_bytes = compared.stands_for.same_bytes;
+      })
+
+-- The register has the operand, wherever the instruction's words have come to.
+abbrev Finds : (n : ℕ) → (ℕ → (ℕ → ℕ) → ℕ) → Type 0
+Finds n what =
+    (value : ℕ) (core : Core) (now : Cpu Registers)
+    → Stands core now.registers.x now.registers.q now.bytes
+    → reg now.registers 17 ≡ value
+    → reg now.registers n ≡ what value core.gpr
+
+finds_kept : (n : ℕ) → n < 16 → Finds n (kept n)
+finds_kept n small _ core now stands_for _ = reads {s = now.registers} n small stands_for
+
+finds_loaded : Finds 17 loaded
+finds_loaded _ _ _ _ has = has
+
+finds_zero : Finds 31 (fixed 0)
+finds_zero _ _ _ _ _ = refl
+
+mod _ (sets : Bool) (it : Inst) (judging : (f : Flag) → origin sets it f ≡ after_integers f) (byte : Bool) where
+  are_set : {host : Host} {here next : ℕ} → PassesFlags host sets it here next
+      → (f : Flag) → host.is_read next f ≡ true → after_integers f ≡ Origin.set
+  are_set {host} {here} {next} passes f is_read =
+      (is_set {host = host} {sets = sets} {loud = true} {it = it} {here = here} {next = next} passes judging f is_read).1
+
+  compare_acts : (free a m : ℕ) (left right : ℕ → (ℕ → ℕ) → ℕ)
+      → (15 < free) × (free < 31) × (a < 32) × (m < 32)
+      → eqb m free ≡ false
+      → Finds a left
+      → Finds m right
+      → Acts sets it (low_judges byte AluOp.Cmp left right) (some (narrow_compare byte free a m))
+  compare_acts free a m left right small apart finds_left finds_right host image here next readable writable core value words
+      passes is_low well fits same now pc is_at is_aligned stands_for has has_words ends =
+      low_compares {core = core} now pc next is_at is_aligned is_low stands_for byte free a m (left value core.gpr) (right value core.gpr)
+        small apart (finds_left value core now stands_for has) (finds_right value core now stands_for has)
+        (rw (same_some same) has_words) (ends ∙ ap (λ words. pc + 4 * length words) (sym (same_some same)))
+        λ later compared. low_shows compared (are_set {host = host} {here = here} {next = next} passes)
+
+  test_acts : (a m : ℕ) (left right : ℕ → (ℕ → ℕ) → ℕ)
+      → (a < 31) × (m < 31)
+      → Finds a left
+      → Finds m right
+      → Acts sets it (low_judges byte AluOp.And left right) (some (narrow_test byte a m))
+  test_acts a m left right small finds_left finds_right host image here next readable writable core value words
+      passes is_low well fits same now pc is_at is_aligned stands_for has has_words ends =
+      low_tests {core = core} now pc next is_at is_aligned is_low stands_for byte a m (left value core.gpr) (right value core.gpr)
+        small (finds_left value core now stands_for has) (finds_right value core now stands_for has)
+        (rw (same_some same) has_words) (ends ∙ ap (λ words. pc + 4 * length words) (sym (same_some same)))
+        λ later compared. low_shows compared (are_set {host = host} {here = here} {next = next} passes)
+
+  mod _ (number : ℕ) (left : ℕ → (ℕ → ℕ) → ℕ) (op : AluOp) (own : List ℕ) (a : ℕ) (finds_left : Finds a left)
+      (does : (host : Host) (image : Image) (here next : ℕ) (readable writable : ℕ → Bool) (core : Core) (value : ℕ)
+        → PassesFlags host sets it here next
+        → next < 2 ^ 47
+        → (now : Cpu Registers) (pc : ℕ)
+        → now.registers.pc ≡ pc
+        → pc % 4 ≡ 0
+        → Stands core now.registers.x now.registers.q now.bytes
+        → reg now.registers a ≡ left value core.gpr
+        → reg now.registers 16 ≡ number
+        → HasWords image pc own
+        → next ≡ pc + 4 * length own
+        → Goes image (plain readable writable)
+          (Shows host (low_judges byte op left (fixed number) value
+            (record core { perm = permissions image (plain readable writable) })) next) now) where
+    -- The constant goes in X16 first, and leaves the other operand alone.
+    after_constant : Acts sets it (low_judges byte op left (fixed number)) (with_constant number (some own))
+    after_constant host image here next readable writable core value words passes is_low well fits same now pc is_at is_aligned
+        stands_for has has_words ends =
+        let it = joined number _ words same in
+        let count = length-append it.before it.words in
+        let total = ap length it.is_code in
+        let is_own = same_some it.is_own in
+        let size = ap length is_own in
+        let after : next ≡ pc + 4 * length it.before + 4 * length own = omega only (ends, count, total, size) in
+        loads {core = core} {start = now} well it.words number pc now
+          (record { is_at = is_at; stands_for = stands_for; flags = (refl, refl, refl, refl, refl) })
+          it.before it.is_before (is_aligned, omega only (after, is_low))
+          (subst (HasWords image pc) (sym it.is_code) has_words)
+          λ later is_later has_constant left.
+            does host image here next readable writable core value passes is_low later (pc + 4 * length it.before) is_later.is_at
+              (omega only is_aligned) is_later.stands_for
+              (finds_left value core later is_later.stands_for (ap (◌% 2 ^ 64) is_later.flags.4 ∙ has)) has_constant
+              (rw is_own left) after
+
+  constant_acts : (a number : ℕ) (left : ℕ → (ℕ → ℕ) → ℕ)
+      → a < 31
+      → Finds a left
+      → Acts sets it (low_judges byte AluOp.Cmp left (fixed number)) (narrow_constant byte a number)
+  constant_acts a number left small finds_left = by_test (eqb number 0)
+    (λ is.
+      let zero : 0 ≡ number = sym (eq_of_eqb number 0 is) in
+      subst (λ n. Acts sets it (low_judges byte AluOp.Cmp left (fixed n)) (narrow_constant byte a n)) zero
+        (compare_acts 17 a 31 left (fixed 0) (omega, omega, omega only small, omega) refl finds_left finds_zero))
+    λ is_not.
+      rw is_not (after_constant number left AluOp.Cmp (narrow_compare byte 17 a 16) a finds_left
+        λ host image here next readable writable core value passes is_low now pc is_at is_aligned stands_for has_left has words ends.
+          low_compares {core = core} now pc next is_at is_aligned is_low stands_for byte 17 a 16 (left value core.gpr) number
+            (omega, omega, omega only small, omega) refl has_left has words ends
+            λ later compared. low_shows compared (are_set {host = host} {here = here} {next = next} passes))
+
+  constant_test_acts : (a number : ℕ) (left : ℕ → (ℕ → ℕ) → ℕ)
+      → a < 31
+      → Finds a left
+      → Acts sets it (low_judges byte AluOp.And left (fixed number)) (with_constant number (some (narrow_test byte a 16)))
+  constant_test_acts a number left small finds_left =
+      after_constant number left AluOp.And (narrow_test byte a 16) a finds_left
+        λ host image here next readable writable core value passes is_low now pc is_at is_aligned stands_for has_left has words ends.
+          low_tests {core = core} now pc next is_at is_aligned is_low stands_for byte a 16 (left value core.gpr) number
+            (small, omega) has_left has words ends
+            λ later compared. low_shows compared (are_set {host = host} {here = here} {next = next} passes)
+
+mod _ (sets : Bool) (it : Inst) (effect : ℕ → Core → Core) (own : Option (List ℕ)) where
+  plain_is_sound : Plainly it effect
+      → Acts sets it effect own
+      → ((words : List ℕ) → own ≡ some words → AreWords words)
+      → Sound sets it own
+  plain_is_sound runs acts own_fits = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let value = reg cpu.registers 17 in
+        subst (λ (last : State). Goes image (plain readable writable) (Shows host last.core last.pc) cpu)
+          (same_some (sym (runs value next _) ∙ ran))
+          (acts host image here next readable writable core value code site.flags.passes site.is_low well
+            (reg_fits cpu.registers 17) same cpu here shown.rip site.is_aligned (stands shown) refl site.has_words site.ends_at);
+    fits = own_fits;
+  }
+
+  acts_if : (n : ℕ) → (n < 16 → Acts sets it effect own) → Acts sets it effect (if_ours n own)
+  acts_if n acts host image here next readable writable core value words passes is_low well fits same =
+      let (ours, is) = guarded (is_ours n) _ words same in
+      acts (lt_of_ltb n 16 ours) host image here next readable writable core value words passes is_low well fits is
+
+-- ## Each has room in a word
+
+fits_if : (n : ℕ) (own : Option (List ℕ)) → (n < 16 → (words : List ℕ) → own ≡ some words → AreWords words)
+    → (words : List ℕ) → if_ours n own ≡ some words → AreWords words
+fits_if n own fits words same = let (ours, is) = guarded (is_ours n) _ words same in fits (lt_of_ltb n 16 ours) words is
+
+raise_fits : (byte : Bool) (d a : ℕ) → (d < 32) × (a < 32) → raise_word byte d a < 2 ^ 32
+raise_fits true d a small = omega only small
+raise_fits false d a small = omega only small
+
+judge_fits : (byte : Bool) (n m : ℕ) → (n < 32) × (m < 32) → judge_word byte n m < 2 ^ 32
+judge_fits true n m small = omega only small
+judge_fits false n m small = omega only small
+
+compare_fits : (byte : Bool) (free a m : ℕ) → (free < 32) × (a < 32) × (m < 32)
+    → (words : List ℕ) → some (narrow_compare byte free a m) ≡ some words → AreWords words
+compare_fits byte free a m small words same =
+    subst AreWords (same_some same) (and_word (raise_fits byte free a (omega only small))
+      (and_word (judge_fits byte free m (omega only small)) no_words))
+
+test_fits : (byte : Bool) (a m : ℕ) → (a < 32) × (m < 32)
+    → (words : List ℕ) → some (narrow_test byte a m) ≡ some words → AreWords words
+test_fits byte a m small words same = subst AreWords (same_some same) (by_test (eqb a m)
+  (λ is. rw is (and_word (raise_fits byte 17 a (omega only small)) (and_word omega no_words)))
+  λ no. rw no (and_word (omega only small) (and_word (raise_fits byte 17 17 omega) (and_word omega no_words))))
+
+after_fits : (number : ℕ) (own : Option (List ℕ)) → ((words : List ℕ) → own ≡ some words → AreWords words)
+    → (words : List ℕ) → with_constant number own ≡ some words → AreWords words
+after_fits number own fits words same =
+    let it = joined number own words same in
+    subst AreWords it.is_code (both_words it.before it.words (load_fits number it.before it.is_before) (fits it.words it.is_own))
+
+constant_fits : (byte : Bool) (a number : ℕ) → a < 32
+    → (words : List ℕ) → narrow_constant byte a number ≡ some words → AreWords words
+constant_fits byte a number small words same = by_test (eqb number 0)
+  (λ is. compare_fits byte 17 a 31 (omega, small, omega) words (sym (rw is refl) ∙ same))
+  λ no. after_fits number _ (compare_fits byte 17 a 16 (omega, small, omega)) words (sym (rw no refl) ∙ same)
+
+-- ## The families
+
+pub narrow_alu_is_sound : (sets byte : Bool) (op : AluOp) (d : Reg) (src : Rm)
+    → Sound sets (plain_op (Op.Alu op (low_size byte) d src)) (narrow_alu byte op d src)
+narrow_alu_is_sound sets true AluOp.Cmp d (Rm.Reg n) =
+    plain_is_sound sets _ (low_judges true AluOp.Cmp (kept d.n) (kept n.n)) _ (alu_plain true d n)
+      (acts_if sets (plain_op (Op.Alu AluOp.Cmp Width.W8 d (Rm.Reg n))) (low_judges true AluOp.Cmp (kept d.n) (kept n.n)) _ d.n λ a. acts_if sets (plain_op (Op.Alu AluOp.Cmp Width.W8 d (Rm.Reg n))) (low_judges true AluOp.Cmp (kept d.n) (kept n.n)) _ n.n λ b.
+        compare_acts sets (plain_op (Op.Alu AluOp.Cmp Width.W8 d (Rm.Reg n))) (λ _. refl) true 17 d.n n.n (kept d.n) (kept n.n)
+          (omega, omega, omega only a, omega only b) (grind_qf only b) (finds_kept d.n a) (finds_kept n.n b))
+      (fits_if d.n _ λ a. fits_if n.n _ λ b. compare_fits true 17 d.n n.n (omega, omega only a, omega only b))
+narrow_alu_is_sound sets true AluOp.Cmp d (Rm.Mem place) =
+    fetched_is_sound sets _ (low_judges true AluOp.Cmp (kept d.n) loaded) _ Width.W8 place (alu_loads place true d)
+      (acts_if sets (plain_op (Op.Alu AluOp.Cmp Width.W8 d (Rm.Mem place))) (low_judges true AluOp.Cmp (kept d.n) loaded) _ d.n λ a. compare_acts sets (plain_op (Op.Alu AluOp.Cmp Width.W8 d (Rm.Mem place))) (λ _. refl) true 16 d.n 17 (kept d.n) loaded
+        (omega, omega, omega only a, omega) refl (finds_kept d.n a) finds_loaded)
+      (fits_if d.n _ λ a. compare_fits true 16 d.n 17 (omega, omega only a, omega))
+narrow_alu_is_sound _ true AluOp.Add _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ true AluOp.Add _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ true AluOp.Or _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ true AluOp.Or _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ true AluOp.Adc _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ true AluOp.Adc _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ true AluOp.Sbb _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ true AluOp.Sbb _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ true AluOp.And _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ true AluOp.And _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ true AluOp.Sub _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ true AluOp.Sub _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ true AluOp.Xor _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ true AluOp.Xor _ (Rm.Mem _) = refused
+narrow_alu_is_sound sets false AluOp.Cmp d (Rm.Reg n) =
+    plain_is_sound sets _ (low_judges false AluOp.Cmp (kept d.n) (kept n.n)) _ (alu_plain false d n)
+      (acts_if sets (plain_op (Op.Alu AluOp.Cmp Width.W16 d (Rm.Reg n))) (low_judges false AluOp.Cmp (kept d.n) (kept n.n)) _ d.n λ a. acts_if sets (plain_op (Op.Alu AluOp.Cmp Width.W16 d (Rm.Reg n))) (low_judges false AluOp.Cmp (kept d.n) (kept n.n)) _ n.n λ b.
+        compare_acts sets (plain_op (Op.Alu AluOp.Cmp Width.W16 d (Rm.Reg n))) (λ _. refl) false 17 d.n n.n (kept d.n) (kept n.n)
+          (omega, omega, omega only a, omega only b) (grind_qf only b) (finds_kept d.n a) (finds_kept n.n b))
+      (fits_if d.n _ λ a. fits_if n.n _ λ b. compare_fits false 17 d.n n.n (omega, omega only a, omega only b))
+narrow_alu_is_sound sets false AluOp.Cmp d (Rm.Mem place) =
+    fetched_is_sound sets _ (low_judges false AluOp.Cmp (kept d.n) loaded) _ Width.W16 place (alu_loads place false d)
+      (acts_if sets (plain_op (Op.Alu AluOp.Cmp Width.W16 d (Rm.Mem place))) (low_judges false AluOp.Cmp (kept d.n) loaded) _ d.n λ a. compare_acts sets (plain_op (Op.Alu AluOp.Cmp Width.W16 d (Rm.Mem place))) (λ _. refl) false 16 d.n 17 (kept d.n) loaded
+        (omega, omega, omega only a, omega) refl (finds_kept d.n a) finds_loaded)
+      (fits_if d.n _ λ a. compare_fits false 16 d.n 17 (omega, omega only a, omega))
+narrow_alu_is_sound _ false AluOp.Add _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ false AluOp.Add _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ false AluOp.Or _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ false AluOp.Or _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ false AluOp.Adc _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ false AluOp.Adc _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ false AluOp.Sbb _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ false AluOp.Sbb _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ false AluOp.And _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ false AluOp.And _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ false AluOp.Sub _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ false AluOp.Sub _ (Rm.Mem _) = refused
+narrow_alu_is_sound _ false AluOp.Xor _ (Rm.Reg _) = refused
+narrow_alu_is_sound _ false AluOp.Xor _ (Rm.Mem _) = refused
+
+pub narrow_alu_to_is_sound : (sets byte : Bool) (op : AluOp) (dst : Rm) (n : Reg)
+    → Sound sets (plain_op (Op.AluTo op (low_size byte) dst n)) (narrow_alu_to byte op dst n)
+narrow_alu_to_is_sound sets true AluOp.Cmp (Rm.Reg d) n =
+    plain_is_sound sets _ (low_judges true AluOp.Cmp (kept d.n) (kept n.n)) _ (alu_to_plain true d n)
+      (acts_if sets (plain_op (Op.AluTo AluOp.Cmp Width.W8 (Rm.Reg d) n)) (low_judges true AluOp.Cmp (kept d.n) (kept n.n)) _ d.n λ a. acts_if sets (plain_op (Op.AluTo AluOp.Cmp Width.W8 (Rm.Reg d) n)) (low_judges true AluOp.Cmp (kept d.n) (kept n.n)) _ n.n λ b.
+        compare_acts sets (plain_op (Op.AluTo AluOp.Cmp Width.W8 (Rm.Reg d) n)) (λ _. refl) true 17 d.n n.n (kept d.n) (kept n.n)
+          (omega, omega, omega only a, omega only b) (grind_qf only b) (finds_kept d.n a) (finds_kept n.n b))
+      (fits_if d.n _ λ a. fits_if n.n _ λ b. compare_fits true 17 d.n n.n (omega, omega only a, omega only b))
+narrow_alu_to_is_sound sets true AluOp.Cmp (Rm.Mem place) n =
+    fetched_is_sound sets _ (low_judges true AluOp.Cmp loaded (kept n.n)) _ Width.W8 place (alu_to_loads place true n)
+      (acts_if sets (plain_op (Op.AluTo AluOp.Cmp Width.W8 (Rm.Mem place) n)) (low_judges true AluOp.Cmp loaded (kept n.n)) _ n.n λ a. compare_acts sets (plain_op (Op.AluTo AluOp.Cmp Width.W8 (Rm.Mem place) n)) (λ _. refl) true 17 17 n.n loaded (kept n.n)
+        (omega, omega, omega, omega only a) (grind_qf only a) finds_loaded (finds_kept n.n a))
+      (fits_if n.n _ λ a. compare_fits true 17 17 n.n (omega, omega, omega only a))
+narrow_alu_to_is_sound _ true AluOp.Add (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.Add (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.Or (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.Or (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.Adc (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.Adc (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.Sbb (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.Sbb (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.And (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.And (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.Sub (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.Sub (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.Xor (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ true AluOp.Xor (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound sets false AluOp.Cmp (Rm.Reg d) n =
+    plain_is_sound sets _ (low_judges false AluOp.Cmp (kept d.n) (kept n.n)) _ (alu_to_plain false d n)
+      (acts_if sets (plain_op (Op.AluTo AluOp.Cmp Width.W16 (Rm.Reg d) n)) (low_judges false AluOp.Cmp (kept d.n) (kept n.n)) _ d.n λ a. acts_if sets (plain_op (Op.AluTo AluOp.Cmp Width.W16 (Rm.Reg d) n)) (low_judges false AluOp.Cmp (kept d.n) (kept n.n)) _ n.n λ b.
+        compare_acts sets (plain_op (Op.AluTo AluOp.Cmp Width.W16 (Rm.Reg d) n)) (λ _. refl) false 17 d.n n.n (kept d.n) (kept n.n)
+          (omega, omega, omega only a, omega only b) (grind_qf only b) (finds_kept d.n a) (finds_kept n.n b))
+      (fits_if d.n _ λ a. fits_if n.n _ λ b. compare_fits false 17 d.n n.n (omega, omega only a, omega only b))
+narrow_alu_to_is_sound sets false AluOp.Cmp (Rm.Mem place) n =
+    fetched_is_sound sets _ (low_judges false AluOp.Cmp loaded (kept n.n)) _ Width.W16 place (alu_to_loads place false n)
+      (acts_if sets (plain_op (Op.AluTo AluOp.Cmp Width.W16 (Rm.Mem place) n)) (low_judges false AluOp.Cmp loaded (kept n.n)) _ n.n λ a. compare_acts sets (plain_op (Op.AluTo AluOp.Cmp Width.W16 (Rm.Mem place) n)) (λ _. refl) false 17 17 n.n loaded (kept n.n)
+        (omega, omega, omega, omega only a) (grind_qf only a) finds_loaded (finds_kept n.n a))
+      (fits_if n.n _ λ a. compare_fits false 17 17 n.n (omega, omega, omega only a))
+narrow_alu_to_is_sound _ false AluOp.Add (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.Add (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.Or (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.Or (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.Adc (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.Adc (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.Sbb (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.Sbb (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.And (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.And (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.Sub (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.Sub (Rm.Mem _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.Xor (Rm.Reg _) _ = refused
+narrow_alu_to_is_sound _ false AluOp.Xor (Rm.Mem _) _ = refused
+
+pub narrow_constant_is_sound : (sets byte : Bool) (op : AluOp) (dst : Rm) (value : ℕ)
+    → Sound sets (plain_op (Op.AluImm op dst (low_constant byte value))) (narrow_alu_constant byte op dst value)
+narrow_constant_is_sound sets true AluOp.Cmp (Rm.Reg d) value =
+    plain_is_sound sets _ (low_judges true AluOp.Cmp (kept d.n) (fixed value)) _ (constant_plain true d value)
+      (acts_if sets (plain_op (Op.AluImm AluOp.Cmp (Rm.Reg d) (Imm.I8 value))) (low_judges true AluOp.Cmp (kept d.n) (fixed value)) _ d.n λ a.
+        constant_acts sets (plain_op (Op.AluImm AluOp.Cmp (Rm.Reg d) (Imm.I8 value))) (λ _. refl) true d.n value (kept d.n) (omega only a) (finds_kept d.n a))
+      (fits_if d.n _ λ a. constant_fits true d.n value (omega only a))
+narrow_constant_is_sound sets true AluOp.Cmp (Rm.Mem place) value =
+    fetched_is_sound sets _ (low_judges true AluOp.Cmp loaded (fixed value)) _ Width.W8 place (constant_loads place true value)
+      (constant_acts sets (plain_op (Op.AluImm AluOp.Cmp (Rm.Mem place) (Imm.I8 value))) (λ _. refl) true 17 value loaded omega finds_loaded) (constant_fits true 17 value omega)
+narrow_constant_is_sound _ true AluOp.Add (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ true AluOp.Add (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ true AluOp.Or (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ true AluOp.Or (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ true AluOp.Adc (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ true AluOp.Adc (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ true AluOp.Sbb (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ true AluOp.Sbb (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ true AluOp.And (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ true AluOp.And (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ true AluOp.Sub (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ true AluOp.Sub (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ true AluOp.Xor (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ true AluOp.Xor (Rm.Mem _) _ = refused
+narrow_constant_is_sound sets false AluOp.Cmp (Rm.Reg d) value =
+    plain_is_sound sets _ (low_judges false AluOp.Cmp (kept d.n) (fixed value)) _ (constant_plain false d value)
+      (acts_if sets (plain_op (Op.AluImm AluOp.Cmp (Rm.Reg d) (Imm.I16 value))) (low_judges false AluOp.Cmp (kept d.n) (fixed value)) _ d.n λ a.
+        constant_acts sets (plain_op (Op.AluImm AluOp.Cmp (Rm.Reg d) (Imm.I16 value))) (λ _. refl) false d.n value (kept d.n) (omega only a) (finds_kept d.n a))
+      (fits_if d.n _ λ a. constant_fits false d.n value (omega only a))
+narrow_constant_is_sound sets false AluOp.Cmp (Rm.Mem place) value =
+    fetched_is_sound sets _ (low_judges false AluOp.Cmp loaded (fixed value)) _ Width.W16 place (constant_loads place false value)
+      (constant_acts sets (plain_op (Op.AluImm AluOp.Cmp (Rm.Mem place) (Imm.I16 value))) (λ _. refl) false 17 value loaded omega finds_loaded) (constant_fits false 17 value omega)
+narrow_constant_is_sound _ false AluOp.Add (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ false AluOp.Add (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ false AluOp.Or (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ false AluOp.Or (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ false AluOp.Adc (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ false AluOp.Adc (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ false AluOp.Sbb (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ false AluOp.Sbb (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ false AluOp.And (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ false AluOp.And (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ false AluOp.Sub (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ false AluOp.Sub (Rm.Mem _) _ = refused
+narrow_constant_is_sound _ false AluOp.Xor (Rm.Reg _) _ = refused
+narrow_constant_is_sound _ false AluOp.Xor (Rm.Mem _) _ = refused
+
+pub narrow_test_is_sound : (sets byte : Bool) (a : Rm) (n : Reg)
+    → Sound sets (plain_op (Op.Test (low_size byte) a n)) (narrow_tests byte a n)
+narrow_test_is_sound sets true (Rm.Reg d) n =
+    plain_is_sound sets _ (low_judges true AluOp.And (kept d.n) (kept n.n)) _ (test_plain true d n)
+      (acts_if sets (plain_op (Op.Test Width.W8 (Rm.Reg d) n)) (low_judges true AluOp.And (kept d.n) (kept n.n)) _ d.n λ a. acts_if sets (plain_op (Op.Test Width.W8 (Rm.Reg d) n)) (low_judges true AluOp.And (kept d.n) (kept n.n)) _ n.n λ b.
+        test_acts sets (plain_op (Op.Test Width.W8 (Rm.Reg d) n)) (λ _. refl) true d.n n.n (kept d.n) (kept n.n)
+          (omega only a, omega only b) (finds_kept d.n a) (finds_kept n.n b))
+      (fits_if d.n _ λ a. fits_if n.n _ λ b. test_fits true d.n n.n (omega only a, omega only b))
+narrow_test_is_sound sets true (Rm.Mem place) n =
+    fetched_is_sound sets _ (low_judges true AluOp.And loaded (kept n.n)) _ Width.W8 place (test_loads place true n)
+      (acts_if sets (plain_op (Op.Test Width.W8 (Rm.Mem place) n)) (low_judges true AluOp.And loaded (kept n.n)) _ n.n λ a. test_acts sets (plain_op (Op.Test Width.W8 (Rm.Mem place) n)) (λ _. refl) true 17 n.n loaded (kept n.n)
+        (omega, omega only a) finds_loaded (finds_kept n.n a))
+      (fits_if n.n _ λ a. test_fits true 17 n.n (omega, omega only a))
+narrow_test_is_sound sets false (Rm.Reg d) n =
+    plain_is_sound sets _ (low_judges false AluOp.And (kept d.n) (kept n.n)) _ (test_plain false d n)
+      (acts_if sets (plain_op (Op.Test Width.W16 (Rm.Reg d) n)) (low_judges false AluOp.And (kept d.n) (kept n.n)) _ d.n λ a. acts_if sets (plain_op (Op.Test Width.W16 (Rm.Reg d) n)) (low_judges false AluOp.And (kept d.n) (kept n.n)) _ n.n λ b.
+        test_acts sets (plain_op (Op.Test Width.W16 (Rm.Reg d) n)) (λ _. refl) false d.n n.n (kept d.n) (kept n.n)
+          (omega only a, omega only b) (finds_kept d.n a) (finds_kept n.n b))
+      (fits_if d.n _ λ a. fits_if n.n _ λ b. test_fits false d.n n.n (omega only a, omega only b))
+narrow_test_is_sound sets false (Rm.Mem place) n =
+    fetched_is_sound sets _ (low_judges false AluOp.And loaded (kept n.n)) _ Width.W16 place (test_loads place false n)
+      (acts_if sets (plain_op (Op.Test Width.W16 (Rm.Mem place) n)) (low_judges false AluOp.And loaded (kept n.n)) _ n.n λ a. test_acts sets (plain_op (Op.Test Width.W16 (Rm.Mem place) n)) (λ _. refl) false 17 n.n loaded (kept n.n)
+        (omega, omega only a) finds_loaded (finds_kept n.n a))
+      (fits_if n.n _ λ a. test_fits false 17 n.n (omega, omega only a))
+
+pub narrow_constant_test_is_sound : (sets byte : Bool) (a : Rm) (value : ℕ)
+    → Sound sets (plain_op (Op.TestImm a (low_constant byte value))) (narrow_constant_tests byte a value)
+narrow_constant_test_is_sound sets true (Rm.Reg d) value =
+    plain_is_sound sets _ (low_judges true AluOp.And (kept d.n) (fixed value)) _ (constant_test_plain true d value)
+      (acts_if sets (plain_op (Op.TestImm (Rm.Reg d) (Imm.I8 value))) (low_judges true AluOp.And (kept d.n) (fixed value)) _ d.n λ a.
+        constant_test_acts sets (plain_op (Op.TestImm (Rm.Reg d) (Imm.I8 value))) (λ _. refl) true d.n value (kept d.n) (omega only a) (finds_kept d.n a))
+      (fits_if d.n _ λ a. after_fits value _ (test_fits true d.n 16 (omega only a, omega)))
+narrow_constant_test_is_sound sets true (Rm.Mem place) value =
+    fetched_is_sound sets _ (low_judges true AluOp.And loaded (fixed value)) _ Width.W8 place (constant_test_loads place true value)
+      (constant_test_acts sets (plain_op (Op.TestImm (Rm.Mem place) (Imm.I8 value))) (λ _. refl) true 17 value loaded omega finds_loaded) (after_fits value _ (test_fits true 17 16 omega))
+narrow_constant_test_is_sound sets false (Rm.Reg d) value =
+    plain_is_sound sets _ (low_judges false AluOp.And (kept d.n) (fixed value)) _ (constant_test_plain false d value)
+      (acts_if sets (plain_op (Op.TestImm (Rm.Reg d) (Imm.I16 value))) (low_judges false AluOp.And (kept d.n) (fixed value)) _ d.n λ a.
+        constant_test_acts sets (plain_op (Op.TestImm (Rm.Reg d) (Imm.I16 value))) (λ _. refl) false d.n value (kept d.n) (omega only a) (finds_kept d.n a))
+      (fits_if d.n _ λ a. after_fits value _ (test_fits false d.n 16 (omega only a, omega)))
+narrow_constant_test_is_sound sets false (Rm.Mem place) value =
+    fetched_is_sound sets _ (low_judges false AluOp.And loaded (fixed value)) _ Width.W16 place (constant_test_loads place false value)
+      (constant_test_acts sets (plain_op (Op.TestImm (Rm.Mem place) (Imm.I16 value))) (λ _. refl) false 17 value loaded omega finds_loaded) (after_fits value _ (test_fits false 17 16 omega))

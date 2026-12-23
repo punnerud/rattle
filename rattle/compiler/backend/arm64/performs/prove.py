@@ -37,6 +37,11 @@ o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission")
 OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
+CONDITIONAL = A + "performs/specs/Forms/Conditional.antt"
+SIGNS = A + "performs/specs/Forms/Signs.antt"
+WRITTEN = A + "performs/specs/Forms/Written.antt"
+NARROW = A + "performs/specs/Forms/Narrow.antt"
+OPERANDS = A + "performs/specs/Forms/Operands.antt"
 UNARY = A + "performs/specs/Forms/Unary.antt"
 FORMS, RETURNS = A + "performs/specs/Forms/Integers.antt", A + "performs/lemmas/Returns.antt"
 COMMON, SHOWN = A + "performs/specs/Forms/Common.antt", A + "performs/specs/Shown.antt"
@@ -71,15 +76,41 @@ WRONG = [
     ("a constant of thirteen bits goes in twelve", OPERATIONS, "is_short AluOp.Add value = ltb value 4096", "is_short AluOp.Add value = ltb value 8192", "arm64_performs contracts"),
     ("NEG takes zero from the register", UNARY, "0xCB000000)) d 31 d ]", "0xCB000000)) d d 31 ]", "arm64_performs contracts"),
     ("NOT is MOV", UNARY, "0xAA200000", "0xAA000000", "arm64_performs contracts"),
+    ("a comparison takes memory for the right side", OPERANDS, "(operation_words wide true AluOp.Cmp 17 n.n)", "(operation_words wide true AluOp.Cmp n.n 17)", "arm64_performs contracts"),
+    ("an operand of 32 bits is loaded with 64", OPERANDS, "operand_log wide = cond wide 3 2", "operand_log wide = cond wide 3 3", "arm64_performs contracts"),
+    ("the operand is loaded without its address", OPERANDS, "some (way.before ++ access_word", "some (access_word", "arm64_performs contracts"),
+    ("an addition to memory has the words of a comparison", OPERANDS, "[ AluOp.Cmp ↦ own | _ ↦ none ]", "[ _ ↦ own ]", "arm64_performs contracts"),
+    ("the encoder loads 64 bits for 32", A + "performs/src/operands.rt", "if wide { 3 } else { 2 }", "if wide { 3 } else { 3 }", "arm64_performs theorem"),
+    ("CMOV takes the other register", CONDITIONAL, "0x1A800000) d n d", "0x1A800000) d d n", "arm64_performs contracts"),
+    ("CMOV on 32 bits has the word for 64", CONDITIONAL, "0x9A800000 0x1A800000", "0x9A800000 0x9A800000", "arm64_performs contracts"),
+    ("SET answers the opposite", CONDITIONAL, "answer_word (opposite_code c)", "answer_word (code_of c)", "arm64_performs contracts"),
+    ("SET clears what is above the byte", CONDITIONAL, "0xB3401E20 + d", "0xD3401E20 + d", "arm64_performs contracts"),
+    ("the encoder's SET answers the opposite", A + "performs/src/conditional.rt", "opposite(cond) * 0x1000", "code_of(cond) * 0x1000", "arm64_performs theorem"),
+    ("CMOV from memory selects X16", CONDITIONAL, "(code_of c) d.n 17", "(code_of c) d.n 16", "arm64_performs contracts"),
+    ("CMOV of 32 bits loads 64", CONDITIONAL, "fetched (operand_log (is_long s))", "fetched (operand_log true)", "arm64_performs contracts"),
+    ("MOVSXD spreads bit 15", SIGNS, "top_bit Part.word = 31", "top_bit Part.word = 15", "arm64_performs contracts"),
+    ("MOVSX clears what is above", SIGNS, "0x93400000 + top_bit", "0xD3400000 + top_bit", "arm64_performs contracts"),
+    ("MOVSX of 16 bits loads 8", SIGNS, "part_width Part.half = Width.W16", "part_width Part.half = Width.W8", "arm64_performs contracts"),
+    ("the encoder's MOVSXD loads 16 bits", A + "performs/src/signs.rt", "spread(2, 31,", "spread(1, 31,", "arm64_performs theorem"),
+    ("INC of memory stores nothing", WRITTEN, "(own ++ [ access_word 0x38000000 log 17 way.from way.offset ])", "own", "arm64_performs contracts"),
+    ("DEC of memory adds", WRITTEN, "UnaryOp.Dec w (Rm.Mem place) = by_one_written sets true", "UnaryOp.Dec w (Rm.Mem place) = by_one_written sets false", "arm64_performs contracts"),
+    ("INC of memory stores X16", WRITTEN, "0x38000000 log 17", "0x38000000 log 16", "arm64_performs contracts"),
+    ("the encoder's INC of memory loads again", A + "performs/src/written.rt", "let store = 0x38000000", "let store = 0x38400000", "arm64_performs theorem"),
+    ("8 bits move up as far as 16", NARROW, "above byte = cond byte 24 16", "above byte = cond byte 16 16", "arm64_performs contracts"),
+    ("the right side doesn't move up", NARROW, "0x6B000000 31 n m + above byte * 2 ^ 10", "0x6B000000 31 n m", "arm64_performs contracts"),
+    ("the left side goes over the right", NARROW, "(narrow_compare byte 16 d.n 17)", "(narrow_compare byte 17 d.n 17)", "arm64_performs contracts"),
+    ("zero is taken from X16", NARROW, "(some (narrow_compare byte 17 a 31))", "(some (narrow_compare byte 17 a 16))", "arm64_performs contracts"),
+    ("a test doesn't move its result up", NARROW, "raise_word byte 17 17, zero_test false 17", "zero_test false 17", "arm64_performs contracts"),
+    ("the encoder moves 8 bits up as far as 16", A + "performs/src/narrow.rt", "if byte { 0x6000 }", "if byte { 0x4000 }", "arm64_performs theorem"),
     ("the encoder forgets a constant's width", INTEGER_CODE, "Imm::I32 { bits } => (false,", "Imm::I32 { bits } => (true,", "arm64_performs theorem"),
-    ("the encoder answers where it has no words", CODE, "        return None;\n    };\n    store::put_all", "        return Some(at);\n    };\n    store::put_all", "arm64_performs theorem"),
+    ("the encoder answers where it has no words", CODE, "        return None;\n    };\n    store::put_both", "        return Some(at);\n    };\n    store::put_both", "arm64_performs theorem"),
     ("a jump lands 4 bytes off", BEHAVES, "some (at (label to.id) core)", "some (at (label to.id + 4) core)", "o3_bytes contracts"),
     ("labels stand where lines do", THEOREM, "label = label_address it.relocated entry", "label = line_address it.relocated entry", "o3_emission contracts"),
     ("RET takes no account of the flags", STEPPING, "LeavesFlags host Inst.Ret here = LeavesAll host here", "LeavesFlags host Inst.Ret here = Unit", "arm64_performs contracts"),
     ("a sum's parity is read later", WITNESS, "flags at Flag.cf = leb 8 at", "flags at Flag.pf = leb 8 at", "o3_bytes contracts"),
     ("a line reads on a flag that it wasn't given", WITNESS, "flags at Flag.cf = leb 8 at", "flags at Flag.cf = leb 9 at", "o3_bytes contracts"),
-    ("JA goes where JBE does", BRANCHES, "code_of Cond.A = 8", "code_of Cond.A = 9", "arm64_performs contracts"),
-    ("JP tests the sign", BRANCHES, "code_of Cond.P = 6", "code_of Cond.P = 4", "arm64_performs contracts"),
+    ("JA goes where JBE does", COMMON, "code_of Cond.A = 8", "code_of Cond.A = 9", "arm64_performs contracts"),
+    ("JP tests the sign", COMMON, "code_of Cond.P = 6", "code_of Cond.P = 4", "arm64_performs contracts"),
     ("a long branch skips no jump", BRANCHES, "(opposite_code c) at (at + 8)", "(opposite_code c) at (at + 4)", "arm64_performs contracts"),
     ("a branch reaches twice as far", BRANCHES, "short_reach = 2 ^ 20", "short_reach = 2 ^ 21", "arm64_performs contracts"),
     ("a jump may go to half a word", BRANCHES, "pub is_aligned : to % 4 ≡ 0", "pub is_aligned : to % 2 ≡ 0", "arm64_performs contracts"),

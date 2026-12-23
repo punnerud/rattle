@@ -8,48 +8,81 @@
 #![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
+mod arithmetic;
 mod branches;
+mod conditional;
 mod integers;
 mod memory;
 mod moves;
+mod narrow;
+mod operands;
+mod signs;
 mod spell;
 mod store;
+mod written;
 
 ghost { from Rattle.arm64_performs.specs.Branches use IsWithin, branch_words, jump_word, long_reach, reach_of };
-ghost { from Rattle.arm64_performs.specs.Spelled use Agrees, Lie, Listed };
+ghost { from Rattle.arm64_performs.specs.Spelled use Agrees, AreListed, IsNoOp, IsOutside, Lie, Listed };
+ghost { from Rattle.x64.types use Coding, Inst };
 ghost { from Rattle.arm64_performs.specs.Words use words };
 ghost { from Rattle.assembler.specs.Encoding use code_bytes };
 
-use spell::{Words, one, three, two};
+use spell::{Long, Words, alone, one, three, two};
 use x64::{Coding, Cond, Inst, Op};
 
 pub use spell::MOST_WORDS;
 
-fn words(sets: bool, inst: &Inst) -> Option<Words>
-    ensures { Listed result (words sets inst.now) }
+fn all_words(sets: bool, inst: &Inst) -> Option<Long>
+    ensures { AreListed result (words sets inst.now) }
 {
-    let Inst::Op { coding: Coding::Plain, op } = inst else {
-        return match inst {
-            Inst::JmpTo { target } if target.n < 16 => one(0xD61F0000 + target.n * 32),
-            // `ADR X16`, past these words. The push changes X4.
-            Inst::CallTo { target } if target.n < 16 && target.n != 4 => {
-                three(0x10000070, 0xF81F8C90, 0xD61F0000 + target.n * 32)
-            }
-            Inst::Ret => two(0xF8408490, 0xD65F0200),
-            _ => None,
-        };
-    };
+    match inst {
+        Inst::Op { coding: Coding::Plain, op } => op_words(sets, op),
+        _ => alone(jump_words(inst)),
+    }
+}
+
+fn jump_words(inst: &Inst) -> Option<Words>
+    requires { IsNoOp inst.now }
+    ensures { (sets : Bool) → Listed result (words sets inst.now) }
+{
+    match inst {
+        Inst::JmpTo { target } if target.n < 16 => one(0xD61F0000 + target.n * 32),
+        // `ADR X16`, past these words. The push changes X4.
+        Inst::CallTo { target } if target.n < 16 && target.n != 4 => {
+            three(0x10000070, 0xF81F8C90, 0xD61F0000 + target.n * 32)
+        }
+        Inst::Ret => two(0xF8408490, 0xD65F0200),
+        _ => None,
+    }
+}
+
+fn op_words(sets: bool, op: &Op) -> Option<Long>
+    ensures { AreListed result (words sets (Inst.Op Coding.Plain op.now)) }
+{
+    match op {
+        Op::Alu { op, w, dst, src } => arithmetic::into(sets, *op, *w, *dst, src),
+        Op::AluTo { op, w, dst, src } => arithmetic::to(sets, *op, *w, dst, *src),
+        Op::AluImm { op, dst, imm } => arithmetic::constant(sets, *op, dst, imm),
+        Op::Test { w, a, b } => arithmetic::test(*w, a, *b),
+        Op::TestImm { a, imm } => arithmetic::test_constant(a, imm),
+        Op::Cmov { cond, s, dst, src } => conditional::cmov(*cond, *s, *dst, src),
+        Op::Movsx { from, to, dst, src } => signs::to(*from, *to, *dst, src),
+        Op::Movsxd { dst, src } => signs::word(*dst, src),
+        Op::Unary { op, w, dst } => written::words(sets, *op, *w, dst),
+        _ => alone(words(sets, op)),
+    }
+}
+
+fn words(sets: bool, op: &Op) -> Option<Words>
+    requires { IsOutside op.now }
+    ensures { Listed result (words sets (Inst.Op Coding.Plain op.now)) }
+{
     match op {
         Op::Mov { s, dst, src } => moves::words(*s, *dst, src),
         Op::Const { dst, value } => moves::constant(*dst, *value),
         Op::Store { w, dst, src } => memory::store(*w, dst, *src),
         Op::Movzx { from, dst, src } => memory::extend(*from, *dst, src),
-        Op::Alu { op, w, dst, src } => integers::words(sets, *op, *w, *dst, src),
-        Op::AluTo { op, w, dst, src } => integers::words_to(sets, *op, *w, dst, *src),
-        Op::AluImm { op, dst, imm } => integers::constant(sets, *op, dst, imm),
-        Op::Unary { op, w, dst } => integers::unary(sets, *op, *w, dst),
-        Op::Test { w, a, b } => integers::test(*w, a, *b),
-        Op::TestImm { a, imm } => integers::test_constant(a, imm),
+        Op::Set { cond, dst } => conditional::set(*cond, dst),
         _ => None,
     }
 }
@@ -57,23 +90,23 @@ fn words(sets: bool, inst: &Inst) -> Option<Words>
 /// Writes an instruction's words at `at`, where there is room for `MOST_WORDS`, and returns their end. With `sets`, later
 /// code may read the flags. `None` refuses the whole function: see above.
 pub fn try_encode(sets: bool, inst: &Inst, out: &mut [u8], at: usize) -> Option<usize>
-    requires { at + 16 ≤ length out.old }
+    requires { at + 32 ≤ length out.old }
     ensures wrote {
         (end : ℕ)
         → result ≡ Option.some end
         → (own : List ℕ) × (words sets inst.now ≡ Option.some own)
           × Lie out.new at (code_bytes own)
           × (end ≡ at + 4 * length own)
-          × (end ≤ at + 16)
+          × (end ≤ at + 32)
     }
-    ensures kept { Agrees out.old out.new at (at + 16) }
+    ensures kept { Agrees out.old out.new at (at + 32) }
     ensures refuses { result ≡ Option.none → words sets inst.now ≡ Option.none }
 {
-    let Some(it) = words(sets, inst) else {
+    let Some(it) = all_words(sets, inst) else {
         return None;
     };
-    store::put_all(out, at, it);
-    Some(at + 4 * it.count)
+    store::put_both(out, at, it);
+    Some(at + 4 * (it.head.count + it.tail.count))
 }
 
 /// Writes a jump at `at` to `to`, both in the same function, and returns its end. `None` if it is too far.

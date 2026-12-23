@@ -5,14 +5,14 @@
 use arm64_performs::{try_branch, try_encode, try_jump};
 use machine::{Reg, Size, Width};
 use std::{print, println};
-use x64::{AluOp, Coding, Cond, Imm, Inst, Op, Rm, UnaryOp};
+use x64::{AluOp, Coding, Cond, Imm, Inst, Narrow, Op, Rm, UnaryOp};
 
 fn show(name: &str, d: u32, n: u32, sets: bool, op: Op) {
     encode(name, d, n, sets, &Inst::Op { coding: Coding::Plain, op });
 }
 
 fn encode(name: &str, d: u32, n: u32, sets: bool, inst: &Inst) {
-    let mut out = [0xEEu8; 20];
+    let mut out = [0xEEu8; 36];
     print!("{} {} {} {}", name, d, n, sets as u32);
     match try_encode(sets, inst, &mut out, 0) {
         Some(end) => {
@@ -63,7 +63,37 @@ fn both(d: u32, n: u32) {
             integer(name, "into", bits, d, d, 0, Op::Unary { op, w, dst: Rm::Reg { reg: a } });
         }
     }
-    integer("add", "narrow", 16, d, n, 0, Op::Alu { op: AluOp::Add, w: Width::W16, dst: a, src: Rm::Reg { reg: b } });
+    for (bits, w) in [(16, Width::W16), (8, Width::W8)] {
+        integer("add", "narrow", bits, d, n, 0, Op::Alu { op: AluOp::Add, w, dst: a, src: Rm::Reg { reg: b } });
+        integer("cmp", "into", bits, d, n, 0, Op::Alu { op: AluOp::Cmp, w, dst: a, src: Rm::Reg { reg: b } });
+        integer("cmp", "to", bits, d, n, 0, Op::AluTo { op: AluOp::Cmp, w, dst: Rm::Reg { reg: a }, src: b });
+        integer("test", "into", bits, d, n, 0, Op::Test { w, a: Rm::Reg { reg: a }, b });
+    }
+    for value in [0u16, 1, 0x7F, 0x80, 0xFF, 0x100, 0x7FFF, 0x8000, 0xFFFF] {
+        let (place, byte) = (Rm::Reg { reg: a }, (value % 0x100) as u8);
+        integer("cmp", "by", 16, d, d, value as u64, Op::AluImm { op: AluOp::Cmp, dst: place, imm: Imm::I16 { bits: value } });
+        integer("test", "by", 16, d, d, value as u64, Op::TestImm { a: place, imm: Imm::I16 { bits: value } });
+        integer("cmp", "by", 8, d, d, byte as u64, Op::AluImm { op: AluOp::Cmp, dst: place, imm: Imm::I8 { bits: byte } });
+        integer("test", "by", 8, d, d, byte as u64, Op::TestImm { a: place, imm: Imm::I8 { bits: byte } });
+    }
+}
+
+/// Extensions with a sign, and what a condition decides. The condition's number goes where a constant does.
+fn conditional(d: u32, n: u32) {
+    let (dst, src) = (Reg { n: d }, Rm::Reg { reg: Reg { n } });
+    for (from, bits) in [(Narrow::N8, 8), (Narrow::N16, 16)] {
+        integer("sext", "into", bits, d, n, 0, Op::Movsx { from, to: Size::S64, dst, src });
+        integer("sext32", "into", bits, d, n, 0, Op::Movsx { from, to: Size::S32, dst, src });
+    }
+    integer("sext", "into", 32, d, n, 0, Op::Movsxd { dst, src });
+    for (code, cond) in [
+        (0, Cond::O), (1, Cond::No), (2, Cond::B), (3, Cond::Ae), (4, Cond::E), (5, Cond::Ne), (6, Cond::Be), (7, Cond::A),
+        (8, Cond::S), (9, Cond::Ns), (10, Cond::P), (11, Cond::Np), (12, Cond::L), (13, Cond::Ge), (14, Cond::Le), (15, Cond::G),
+    ] {
+        integer("cmov", "into", 64, d, n, code, Op::Cmov { cond, s: Size::S64, dst, src });
+        integer("cmov", "into", 32, d, n, code, Op::Cmov { cond, s: Size::S32, dst, src });
+        integer("setcc", "into", 64, d, d, code, Op::Set { cond, dst: Rm::Reg { reg: dst } });
+    }
 }
 
 /// A branch to 0, or over two instructions. compare.py puts it there.
@@ -92,6 +122,7 @@ fn go(name: &str, code: u32, is_long: bool, cond: Option<Cond>) {
 fn main() {
     for (d, n) in [(0, 7), (7, 0), (3, 3), (15, 12), (4, 1), (12, 4), (16, 0), (0, 16)] {
         both(d, n);
+        conditional(d, n);
         show("mov", d, n, false, Op::Mov { s: Size::S64, dst: Reg { n: d }, src: Rm::Reg { reg: Reg { n } } });
         for value in [0, 1, 0xFFFF, 0x12345678_9ABCDEF0, 0xFFFFFFFF_FFFFFFFF, 0x00008000_00000001] {
             print!("{} ", value);

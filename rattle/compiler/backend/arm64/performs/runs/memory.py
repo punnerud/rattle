@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Runs the loads and stores that the encoder gives on this processor, and compares registers, flags and memory with C.
+"""Runs the loads, stores and arithmetic with memory that the encoder gives on this processor, and compares registers, flags and memory with C.
 
     memory.py PROGRAM WORK
 """
@@ -9,18 +9,22 @@ from pathlib import Path
 program, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
 refused, code, table = 0, [], []
 for line in subprocess.run([program], check=True, text=True, capture_output=True).stdout.splitlines():
-    name, bits, t, form, base, index, scale, by, *own = line.split()
+    words = line.split()
+    side, sets, value = "none", "0", "0"
+    if words[0] == "int": _, side, sets, value, *words = words
+    name, bits, t, form, base, index, scale, by, *own = words
     t, base, index, by = int(t), int(base), int(index), int(by)
-    used = [t] + [base] * (form != "scaled") + [index] * (form != "base")
+    used = [t] * (side not in ("by", "back")) + [base] * (form != "scaled") + [index] * (form != "base")
     fits = max(used) < 16 and (form == "base" or -65536 < by < 65536 or -256 <= by < 256)
+    if side != "none": fits = fits and name != "adc" and (side in ("into", "back") and int(bits) > 16 or name in ("cmp", "test"))
     if (own == ["refused"]) == fits: raise SystemExit(f"{'refused' if fits else 'accepted'}: {line}")
     if not fits:
         refused += 1
         continue
     k = len(table)
-    code += own + ["192", "3", "95", "214"] + ["0"] * (16 - len(own))  # with a RET after them
+    code += own + ["192", "3", "95", "214"] + ["0"] * (32 - len(own))  # with a RET after them
     forms = {"base": 0, "indexed": 1, "scaled": 2}
-    table.append(f'{{"{line[:60]}", {int(name == "store")}, {int(bits) // 8}, {t}, {forms[form]}, {base}, {index}, {scale}, {by}ll}},\n')
+    table.append(f'{{"{line[:60]}", {name}_, {side}_, {sets}, {value}ull, {int(bits) // 8}, {t}, {forms[form]}, {base}, {index}, {scale}, {by}ll}},\n')
 source = work / "memory.c"
 source.write_text('''#include <stdint.h>
 #include <stdio.h>
@@ -37,13 +41,26 @@ __asm__(".text\\n.p2align 2\\n_run:\\n stp x29, x30, [sp, #-32]!\\n stp x19, x20
 ''' + "\n".join(f'" .byte {",".join(code[i:i + 20])}\\n"' for i in range(0, len(code), 20)) + ''');
 extern void run(W *, const void *);
 extern const char cases[];
-static struct { const char *name; int stores, size, t, form, base, index, scale; int64_t by; } all[] = {
+enum { load_, store_, signed_, cmov_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_ };
+enum { none_, into_, to_, by_, back_ };
+static struct { const char *name; int op, side, sets; W number; int size, t, form, base, index, scale; int64_t by; } all[] = {
 ''' + "".join(table) + '''};
+/* x86-64's flags: n z !cf of, as NZCV has them. */
+static W flags(W r, int bits, int cf, int of) { return (W)(r >> (bits - 1)) << 31 | (W)(r == 0) << 30 | (W)!cf << 29 | (W)of << 28; }
+/* What x86-64 says of its condition, by its number. PF is V, as after floats are compared. */
+static int taken(int code, W nzcv) {
+  int sf = nzcv >> 31 & 1, zf = nzcv >> 30 & 1, cf = !(nzcv >> 29 & 1), of = nzcv >> 28 & 1, pf = of, it = 0;
+  switch (code / 2) {
+  case 0: it = of; break; case 1: it = cf; break; case 2: it = zf; break; case 3: it = cf | zf; break;
+  case 4: it = sf; break; case 5: it = pf; break; case 6: it = sf != of; break; case 7: it = zf | (sf != of); break;
+  }
+  return it ^ (code & 1);
+}
 int main(void) {
   static unsigned char cell[64], was[64], hope[64];
-  int count = sizeof all / sizeof *all; long runs = 0;
+  int count = sizeof all / sizeof *all; long runs = 0, carries = 0, overflows = 0;
   srandom(1);
-  for (int c = 0; c < count; c++) for (int k = 0; k < 40; k++) {
+  for (int c = 0; c < count; c++) for (int k = 0; k < 60; k++) {
     W now[17], want[17], at = (W)&cell[16 + k % 9], value = 0;
     int a = all[c].base, i = all[c].index, s = all[c].scale;
     for (int j = 0; j < 16; j++) now[j] = (W)random() << 33 ^ (W)random() << 11 ^ random();
@@ -57,16 +74,50 @@ int main(void) {
     at = all[c].by + (all[c].form == 2 ? 0 : now[a]) + (all[c].form == 0 ? 0 : now[i] * s);
     memcpy(want, now, sizeof want); memcpy(hope, cell, 64);
     if (at < (W)cell || at + 8 > (W)cell + 64) { printf("the test is wrong: %s\\n", all[c].name); return 2; }
-    if (all[c].stores) memcpy(hope + (at - (W)cell), &now[all[c].t], all[c].size);
-    else { memcpy(&value, (void *)at, all[c].size); want[all[c].t] = value; }
-    run(now, cases + 20 * c);
+    int op = all[c].op, bits = 8 * all[c].size, up = 64 - bits, cf = 0, of = 0; W low = ~(W)0 >> up;
+    if (op >= add_ && k % 5 == 0) {  /* The two are equal, or one apart. */
+      W same = (all[c].side == by_ ? all[c].number : now[all[c].t]) + k % 3 - 1;
+      memcpy((void *)at, &same, all[c].size); memcpy(hope, cell, 64);
+    }
+    if (op >= add_) {
+      W other = (all[c].side == by_ ? all[c].number : now[all[c].t]) & low, r = 0;
+      memcpy(&value, (void *)at, all[c].size);
+      W a = all[c].side == into_ ? other : value, b = all[c].side == into_ ? value : other;
+      __int128 s = 0, sa = (int64_t)(a << up) >> up, sb = (int64_t)(b << up) >> up;
+      switch (op) {
+      case add_: r = (a + b) & low; cf = r < a; s = sa + sb; of = s != (int64_t)(r << up) >> up; break;
+      case sub_: case cmp_: r = (a - b) & low; cf = a < b; s = sa - sb; of = s != (int64_t)(r << up) >> up; break;
+      case or_: r = a | b; break;
+      case and_: case test_: r = a & b; break;
+      case xor_: r = a ^ b; break;
+      }
+      if (op != cmp_ && op != test_) want[all[c].t] = r;
+      if (all[c].sets || op == cmp_ || op == test_) { want[16] = flags(r, bits, cf, of); carries += cf; overflows += of; }
+    }
+    else if (op == inc_ || op == dec_) {  /* CF isn't kept, so it is left out. */
+      if (k % 5 == 0) { W edge = (op == inc_ ? (W)-1 : 1) + (k % 3 == 0 ? 0 : k % 3 == 1 ? (W)1 << (bits - 1) : 1); memcpy((void *)at, &edge, all[c].size); memcpy(hope, cell, 64); }
+      memcpy(&value, (void *)at, all[c].size);
+      W r = (op == inc_ ? value + 1 : value - 1) & low;
+      of = op == inc_ ? r == (W)1 << (bits - 1) : value == (W)1 << (bits - 1); overflows += of;
+      memcpy(hope + (at - (W)cell), &r, all[c].size);
+      if (all[c].sets) want[16] = flags(r, bits, 0, of);
+    }
+    else if (op == store_) memcpy(hope + (at - (W)cell), &now[all[c].t], all[c].size);
+    else {
+      memcpy(&value, (void *)at, all[c].size); W old = now[all[c].t] & low;
+      want[all[c].t] = op == signed_ ? (W)((int64_t)(value << up) >> up) : op == cmov_ ? taken(all[c].number, now[16]) ? value : old : value;
+    }
+    if (!(op < add_ || all[c].sets || op == cmp_ || op == test_)) want[16] = 1;  /* Nobody reads them. */
+    run(now, cases + 36 * c);
+    if (want[16] == 1) now[16] = 1;
+    if (op == inc_ || op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; if (!all[c].sets) now[16] = want[16]; }
     if (memcmp(now, want, sizeof want) || memcmp(cell, hope, 64)) { printf("%s differs from C\\n", all[c].name); return 1; }
     runs++;
   }
-  printf("%d cases, %ld runs agree with C in X0 to X15, the flags and the memory\\n", count, runs);
+  printf("%d cases, %ld runs agree with C in X0 to X15, the flags and the memory (%ld with a carry, %ld with an overflow)\\n", count, runs, carries, overflows);
 }
 ''')
 subprocess.run(["clang", "-arch", "arm64", "-O1", "-w", source, "-o", work / "memory"], check=True)
 code = subprocess.run([work / "memory"]).returncode
-print(f"{refused} refused, each with a register from X16 on, or an index and an offset of more than 16 bits")
+print(f"{refused} refused, each without a form, with a register from X16 on, or with an index and an offset of more than 16 bits")
 sys.exit(code)

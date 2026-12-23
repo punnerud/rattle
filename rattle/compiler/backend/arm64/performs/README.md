@@ -31,7 +31,7 @@ is an example with flags, and `Moves` one without. To add one:
 
 1. `specs/Forms/X.antt` gives the words, or `none`, for all arguments of its constructors.
 2. `lemmas/X.antt` proves that they are `Sound`: they do what `exec` says, wherever they lie, and each fits in 32 bits.
-3. `src/x.rt` returns the same words, up to four.
+3. `src/x.rt` returns the same words: up to four, or up to eight as a `Long`.
 4. Each constructor gets one line in each of `Words.antt`, `Encodes.antt` and `lib.rt`, and one in `origin` if it changes flags.
 
 ## What has words
@@ -41,16 +41,24 @@ is an example with flags, and `Moves` one without. To add one:
 - `add`, `or`, `and`, `sub`, `xor`, `cmp` and `test` on 64 and 32 bits, of a register and a register or a constant, with
   x86's flags but PF, or without flags. `ADD`, `SUB` and `CMP` have room for a constant below 4096. Any other goes in X16
   first, in one or two words.
-- `inc`, `dec`, `neg` and `not` of a register, on 64 and 32 bits. x86 keeps CF over `inc` and `dec` and these words don't, so
+- `cmp` and `test` on 8 and 16 bits, of registers, memory and constants. The operands go to the top of a register of 32
+  bits, whose flags are then those of their own width.
+- `inc`, `dec`, `neg` and `not` of a register, and `inc` and `dec` of memory, on 64 and 32 bits. x86 keeps CF over `inc` and `dec` and these words don't, so
   a function that reads it after one is refused.
+- `cmp` and `test` on 64 and 32 bits with memory on either side, or with memory and a constant, and the other operations of
+  a register with memory. The operand is loaded into X17 first.
+- `cmov` of a register or memory, on 64 and 32 bits, and `set` of a register, with all 16 conditions.
+- `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
+  word more than `LDRSW` would.
+- All of these leave the flags alone.
 - Loads of 8 to 64 bits that clear what is above, and stores of 8 to 64 bits, with every form of address. X16 takes an
   offset with no room in the access. With an index such an offset has at most 16 bits.
 - `ret`, and jumps and calls to an address in a register. A call pushes the return address, as `exec` has it, so it isn't `BLR`.
 - Jumps and branches to a label of the same function, with all 16 conditions: `specs/Branches.antt`. A branch takes one word
   and reaches 1 MB, or two and reaches as far as a jump, 128 MB. A longer way is refused.
 
-Everything else is refused: arithmetic on 8 and 16 bits or with memory, loads with a sign, addresses alone, shifts,
-multiplication, division, calls to a symbol, jumps by a table, floats, and atomic accesses.
+Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
+`movsx` to 32 bits, addresses alone, shifts, multiplication, division, calls to a symbol, jumps by a table, floats, and atomic accesses.
 
 ## How the state is shown
 
@@ -84,10 +92,10 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong
 
-This proves everything that these theorems need, with no axiom, and sees 41 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and sees 67 wrong variants refused and a changed comment
 accepted. `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
-`runs/memory.py` do the same for loads and stores, with the memory.
+`runs/memory.py` do the same for loads, stores and arithmetic with memory.
 
 `lemmas/Stepping.antt` is after `performs/lemmas/Stepping.antt` of
 [roscopeco/rattle](https://github.com/roscopeco/rattle), commit `da0d20e225849c26dda5ea91d905639adae91786`, Apache-2.0. The
