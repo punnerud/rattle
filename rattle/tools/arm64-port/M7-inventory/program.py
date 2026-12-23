@@ -34,7 +34,12 @@ SOURCES = [
     ("the proved encoder", ("generated", "thunk", "adapter"), covers.given, [
         (f"{BACKEND}/arm64/theory/lemmas/Follows.antt", "arm64_follows"),
         (f"{BACKEND}/arm64/over/{BACKEND}/x86/assembler/specs/Encoding.antt", "words_of")]),
+    ("the proved encoder, for the tables' routines", ("routine",), covers.given, [
+        (f"{BACKEND}/arm64/theory/lemmas/Follows.antt", "arm64_follows"),
+        (f"{BACKEND}/abi/tables/src/routine.rt", "DefinesRuntime"), (f"{BACKEND}/abi/tables/src/line.rt", "AreListed")]),
 ]
+# What `tables` writes, by the contracts named above: the interpreter of recipes, and the routines on memory.
+ROUTINE = re.compile(r"_?(table_(\d+|read_variant|write_tag)|rattle_(copy|fill|compare|remainder))")
 DARWIN = f"{BACKEND}/arm64/darwin/lemmas"
 START = ("the start code, as its theorems have it", (), None, [
     (f"{DARWIN}/Words.antt", "fill_words"), (f"{DARWIN}/Start.antt", "start_runs"), (f"{DARWIN}/Starts.antt", "begins"), (f"{DARWIN}/Entering.antt", "enters")])
@@ -167,7 +172,7 @@ class Survey:
         while end and own[end - 1] == 0: end -= 1
         if end < len(own) and not (end and words.ends(own[end - 1])): end += 1
         self.count["data: padding"] += len(own) - end
-        whose = words.origin(name)
+        whose = "routine" if ROUTINE.fullmatch(name) else words.origin(name)
         apart = words.distances(own)
         for i, w in enumerate(own[:end]):
             if i in apart:

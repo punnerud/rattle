@@ -134,8 +134,10 @@ runtime's C shim (`shim.c`, `threads.c`) given as `--c`. All four run. The count
 | Recipes | 4 | 1,948 | data, read to the last unit |
 | Padding, and a `sigaction` | 624 | 976 | data |
 | C shim | 8,674 | 8,674 | the same words as in the objects, but for the fields that a linker fills in |
-| Stubs | 477 | 477 | **assumed**, only with `--assume-stubs`, and printed as assumed |
-| Runtime | 30,762 | 30,762 | **none yet** |
+| Tables' routines | 19,644 | 19,644 | `words_of`, by `arm64_follows`; that they use it is in the contracts of `abi/tables` |
+| Distances in the runtime | 915 | 915 | data; followed by the same rule as the compiler's |
+| Stubs | 477 | 477 | with `--words`: a decoding theorem for each word. Without: **none**, as it's linking, M7.5 |
+| Runtime's own routines | 10,203 | 10,203 | **none yet**, until the runtime uses `runtime/words` |
 
 - **The tables aren't tables of jumps.** They are recipes: small programs of 16-bit units, by which the runtime makes tables for generic
   code. Their bounds are the symbols'. `recipe.py` follows a recipe's header to every piece, and all 53,445 recipes in the four large
@@ -143,9 +145,25 @@ runtime's C shim (`shim.c`, `threads.c`) given as `--c`. All four run. The count
 - **Wrong words in the middle of one:** a system call was put at each of the 1,948 words in turn. 1,692 are refused. The other 256 are numbers
   that may have any value, such as a type's size or a const, and pass. No code jumps to a recipe: every distance in generated code was
   followed (a jump through a register isn't one), and one that leads into a recipe has to lead to its start, which only an address may do.
-- `test_program.py` also plants wrong words at the start of recipes and in functions, distances, stubs and C. All 72 of those were found.
+- `test_program.py` also plants wrong words at the start of recipes and in functions, distances, stubs and C. All 96 of those were found. Without
+  `--words` all 477 words of stubs are refused.
 - **Stubs:** both linkers write `ADRP`, `LDR` and `BR` for each function of libSystem. Ours are from `macho/src/executable.rt`, which has no
   theorem, so linking with it doesn't close this. Files by the proved `macho_image` have none: the start code there has its own table.
+
+### A file by `macho_image`
+
+The two programs of `arm64/darwin/lemmas/Whole.antt`, as `darwin/tests/programs.py` made them (they end with 42 and 55). They have no C and no
+stubs. No compiler writes such files yet.
+
+| Words | 42 | 55 | |
+| --- | --: | --: | --- |
+| Start code | 68 | 68 | the list in `darwin/lemmas/Words.antt`, word for word; `start_runs`, `begins` and `enters` are about it |
+| `link`'s filler, 0xCCCCCCCC | 3,618 | 3,562 | data; it's only where code has ended. `is_filler` says that the model has no step there, and this Mac gives SIGILL |
+| Distances | 916 | 920 | data; each leads to an instruction or into a segment of the file |
+| The rest | 19,974 | 20,026 | **no writer:** the file has no symbols. Each word is in a form that the proved encoder writes |
+
+So no word is left without a proved decoding. What's missing is whose they are: the file needs symbols, or a list of names from `macho_image`
+beside it. A distance to a symbol can only be followed as far as its segment, for the same reason.
 
 ## Which encoder wrote it
 

@@ -51,7 +51,7 @@ missing in O3's and Quick's proved encoders sends to the baseline.
 
 ## Is every word of a program proved?
 
-    python3 -B program.py --compiler RATTLE --assume-stubs --c shim.o --c threads.o PROGRAM
+    python3 -B program.py --words --compiler RATTLE --c shim.o --c threads.o PROGRAM
     python3 -B test_program.py PROGRAM shim.o threads.o
 
 This is the check behind M7.1's box for the baseline. PROGRAM is what the compiler wrote, linked or not. The exit code is 0 only when each
@@ -60,11 +60,16 @@ word of its code is one of these:
 - **data that is read to its end:** a recipe, padding, or a distance, which has to lead to an instruction of its function or to a symbol
 - **C's:** the same words as in an object given with `--c`, but for the fields that a linker fills in
 - **from a source in the script's `SOURCES`:** an encoder with a theorem in this tree about its words
-- **a linker's stub, with `--assume-stubs`:** that is an assumption, and the output says so and names the linker
+- **the start code of a file by `macho_image`:** word for word the list that its theorems are about
+
+`--words` asks for what M7.1 is about: a proved decoding and a writer with a name. A linker's stub passes then, by the theorems about
+its three words, and is printed as "linking, M7.5". Where a stub leads is linking, so without `--words` every stub is refused.
 
 Anything else is listed by function and form, with exit code 1, so a new form can't slip in.
 
-- **Today it fails,** since the runtime's encoder has no such theorem yet. Nothing else is left over in the two programs tried.
+- **Today it fails,** since the encoder of the runtime's own routines is unproved. `runtime/words` has proved functions for its forms, but
+  the runtime doesn't use them yet. With `--words`, nothing else is left over in the two programs tried.
+- A file by `macho_image` has no symbols, so nothing in it says whose its code is, and it fails for that.
 - Words can't show which encoder wrote them. `--compiler` checks the compiler's hash against its build record, and that it lacks the
   unproved encoder's crate.
 - A recipe has numbers that may have any value. A wrong word there passes, as 256 of 1,948 did.
