@@ -1,0 +1,159 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A jump of the size that it was given gets to its label, for ARM64.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.flat.specs.Internal.Writing.Finished use
+    IsFit, IsShort, IsSized, before_of, jump_bytes, jump_in, offset_of, point_in, spelled
+from Rattle.flat.specs.Lemmas.Writing.Encoding.Sizes use
+    adds_exactly, before_grows, before_is_small, before_is_word
+from Rattle.flat.types use encode-Jump as Jump, encode-Point as Point
+from Rattle.flat_emission.specs.Lemmas.Encoding.Reaching use Has
+pub from Rattle.flat_emission.specs.Lemmas.Leaping use IsLineFor, always, at_length, on
+from Rattle.flat_emission.specs.Lemmas.Leaping use goes_by_size, has_size
+from Rattle.flat_machine.specs.Internal.Selected use condition_of
+from Rattle.flat_machine.specs.Internal.Spelling use claiming
+from Rattle.flat_machine.specs.Lines use Line, RunsOrIsEmpty
+from Rattle.object.specs.Code use distance
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.parts.specs.Table use cond_code
+from RattleFunction.Processor use Image
+from native.Bool use eq_of_all_below
+from native.Decide use dec_lt
+from native.List use length
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub has_code : (condition : ℕ) → condition < 16 → cond_code (condition_of condition) ≡ condition
+has_code = eq_of_all_below 16 (λ it. cond_code (condition_of it)) (λ it. it) refl
+
+mod _ (labels : List Point) (jumps : List Jump) (count size : ℕ) (is_small : IsShort size count)
+    (starts : before_of jumps 0 ≡ 0)
+    (each : (index : ℕ) → index < count → IsSized labels jumps index) (index : ℕ)
+    (inside : index < count) where
+  abbrev own : Jump
+  own = jump_in jumps index
+
+  abbrev to : Point
+  to = point_in labels own.label
+
+  pub spelled_size :
+      before_of jumps index + length (spelled jumps labels index) ≡ before_of jumps (suc index)
+  unfolding spelled
+  spelled_size =
+      let it = each index inside in
+      let adds = adds_exactly labels jumps count is_small.1 starts each index inside in
+      let is_size : distance own.before (before_of jumps (suc index)) ≡ it.size =
+        grind_qf only (adds, it.is_enough.has_form) in
+      rw (is_size, has_size it.size _ _ _ it.is_enough.has_form) (omega only adds)
+
+  -- How the label lies to this jump.
+  pub record IsBound : Type 0 where
+    pub within : (own.bytes ≤ size) × (to.bytes ≤ size) × (to.jumps ≤ count)
+    pub follows : index < to.jumps → own.bytes ≤ to.bytes
+    pub precedes : to.jumps ≤ index → to.bytes ≤ own.bytes
+
+  record Reaches (length : ℕ) : Type 0 where
+    empty : length ≡ 0 → (offset_of jumps to ≡ own.bytes + own.before) × (index < to.jumps)
+    short :
+        own.condition < 16
+        → length ≡ 4
+        → (own.bytes + own.before < offset_of jumps to + 2 ^ 20)
+          × (offset_of jumps to < own.bytes + own.before + 2 ^ 20)
+
+  reaches : IsBound → Reaches (each index inside).size
+  reaches bound =
+      let it = each index inside in
+      let adds = adds_exactly labels jumps count is_small.1 starts each index inside in
+      let grows = before_grows labels jumps count is_small.1 starts each in
+      let small = before_is_small labels jumps count is_small.1 starts each in
+      let there = small to.jumps bound.within.2 in
+      elim (dec_lt index to.jumps) [
+        | yes ahead ↦
+            let between = to.jumps - index - 1 in
+            let same : suc index + between ≡ to.jumps = omega only ahead in
+            let grown = rw same at (grows (suc index) between (rw same bound.within.2)) in
+            let follows = bound.follows ahead in
+            let (empty, short) =
+              it.is_enough.ahead (ahead, omega only (bound.within, is_small))
+                (follows, omega only (bound.within, is_small)) in
+            record {
+              empty = λ same.
+                  (omega only (empty same, same, adds, grown, follows, there, bound.within,
+                      is_small, ahead),
+                    ahead);
+              short = λ small same.
+                  omega only
+                    (short small same, same, adds, grown, follows, there, bound.within, is_small, ahead);
+            }
+        | no behind ↦
+            let same : to.jumps + (index - to.jumps) ≡ index = omega only behind in
+            let grown =
+              rw same at (grows to.jumps (index - to.jumps) (omega only (same, inside))) in
+            let precedes = bound.precedes (omega only behind) in
+            let (some_bytes, short) =
+              it.is_enough.behind (omega only behind)
+                (precedes, omega only (bound.within, is_small))
+                (grown.0, omega only (small index (omega only inside), inside, is_small)) in
+            record {
+              empty = λ same. absurd (omega only (same, some_bytes));
+              short =
+                  λ small same. omega only (short small same, grown, precedes, there, bound.within, is_small);
+            }
+      ]
+
+  pub jump_behaves :
+      (place : Symbol → ℕ) (IsAhead : ℕ → Type 0) (image : Image) (entry : ℕ) (line : Line)
+      → (entry % 4 ≡ 0) × (own.bytes % 4 ≡ 0)
+      → IsFit labels own
+      → entry + size + before_of jumps count < 2 ^ 47
+      → IsLineFor own.label line own.condition
+      → IsBound
+      → (index < to.jumps → IsAhead own.label)
+      → Has claiming image (entry + (own.bytes + own.before)) (spelled jumps labels index)
+      → RunsOrIsEmpty
+          (λ label. entry + offset_of jumps (point_in labels label))
+          place IsAhead claiming image
+          (entry + (own.bytes + own.before))
+          (entry + (own.bytes + before_of jumps (suc index)))
+          line own.label
+        × (own.condition ≡ 17 → before_of jumps (suc index) ≡ own.before + 4)
+  unfolding spelled
+  jump_behaves place IsAhead image entry line aligned (lands_on_word, even) is_low is_line bound ahead has =
+      let it = each index inside in
+      let adds = adds_exactly labels jumps count is_small.1 starts each index inside in
+      let small = before_is_small labels jumps count is_small.1 starts each in
+      let grows = λ (first : ℕ) (early : first ≤ count).
+        let same : first + (count - first) ≡ count = omega only early in
+        (rw same at (
+          before_grows labels jumps count is_small.1 starts each first (count - first)
+            (omega only same))).0 in
+      let here = own.bytes + own.before in
+      let target = offset_of jumps to in
+      let next : entry + (own.bytes + before_of jumps (suc index)) ≡ entry + here + it.size =
+        omega only adds in
+      let is_size : distance own.before (before_of jumps (suc index)) ≡ it.size =
+        omega only (adds, small (suc index) inside, is_small, inside) in
+      let most = small count (omega only) in
+      let is_here : offset_of jumps (record { bytes = own.bytes; jumps = index }) ≡ here =
+        omega only (small index (omega only inside), inside, bound.within, is_small) in
+      let before = grows (suc index) inside in
+      let there = small to.jumps bound.within.2 in
+      let after = grows to.jumps bound.within.2 in
+      let is_word = before_is_word labels jumps count is_small.1 starts each in
+      let start_word = is_word index (omega only inside) in
+      let target_word : target % 4 ≡ 0 =
+        omega only (lands_on_word, is_word to.jumps bound.within.2, there, bound.within, is_small) in
+      (rw next (
+          goes_by_size (λ label. entry + offset_of jumps (point_in labels label)) place IsAhead image
+            entry here target (aligned.0, omega only (aligned.1, start_word), target_word)
+            (omega only (after, there, most, bound.within, is_small, is_low))
+            (omega only (adds, before, there, most, bound.within, is_small, inside, small index (omega only inside)))
+            it.size (omega only (adds, before, most, bound.within, is_low)) is_line it.is_enough.has_form it.is_enough.is_long even refl
+            (λ empty.
+              let (is_start, later) = (reaches bound).empty empty in (is_start, ahead later))
+            (reaches bound).short
+            (rw (is_size, is_here) at has)),
+        λ long. omega only (adds, it.is_enough.is_long long))

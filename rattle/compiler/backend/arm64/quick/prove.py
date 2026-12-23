@@ -4,7 +4,10 @@
 
 It takes $RATTLE and $ANTT, and writes only in OUT, which needs 6 GB. The tree and the steps are ../performs/prove.py's.
 --from keeps what an earlier run proved before that crate. --wrong also sees each wrong variant refused, and a changed
-comment accepted. Quick's encoder has no words of A64 yet, so the crate `flat` isn't here."""
+comment accepted.
+
+`contracts` reads specs/ and lemmas/ and nothing of the code, so a crate with functions or proofs/ is said to be accepted
+only after `theorem`. The crate `flat` isn't here yet."""
 import os, re, shutil, sys
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -36,6 +39,7 @@ TRIED = ("o3_interface", "arm64_performs", "o3_bytes", "flat_machine", "o3_refin
 OVER = "over/" + Q
 SCENE, SHOWN = C + "interface/specs/Scene.antt", A + "performs/specs/Shown.antt"
 LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "Internal/Selected", "Allocated"))
+SPELLING = Q + "machine/specs/Internal/Spelling.antt"
 TARGET, OWN, WITNESS, ENTRIES = (Q + f for f in (
     "machine/specs/Target.antt", "emission/lemmas/Own.antt", "emission/lemmas/Witness.antt", "emission/lemmas/Entries.antt"))
 # What, the file, its text, the replacement, and the crate and module that refuse it. The first is a control.
@@ -53,8 +57,14 @@ WRONG = [
     ("a call that returns to its last word", OWN, "[ below_word r, next_word 3,", "[ below_word r, next_word 2,", "Own"),
     ("a call that loads the word above", OWN, "below_word r = 0xF85F8011", "below_word r = 0xF8400011", "Own"),
     ("plain code may load any address, and not only the image's", SCENE, "scene.host.setting.image.bytes address ≡ some n → readable", "some n ≡ some n → readable", "Running"),
-    ("a distance is loaded with no right to read the image", SHOWN, "image.bytes address ≡ some n → readable address ≡ true", "image.bytes address ≡ some n → true ≡ true", "Own"),
-    ("a distance is loaded though memory may not hold it", SHOWN, "image.bytes address ≡ some n → bytes address ≡ n", "image.bytes address ≡ some n → n ≡ n", "Own"),
+    ("a distance is loaded with no right to read the image", SHOWN, "image.bytes address ≡ some n → readable address ≡ true", "image.bytes address ≡ some n → true ≡ true", "Naming"),
+    ("a distance is loaded though memory may not hold it", SHOWN, "image.bytes address ≡ some n → bytes address ≡ n", "image.bytes address ≡ some n → n ≡ n", "Naming"),
+    ("a table that starts one word late", OWN, "table_word = 0x1000008B", "table_word = 0x1000006B", "Own"),
+    ("an address counted from the word after the line", SPELLING, "address_words r = next_word 5", "address_words r = next_word 6", "Naming"),
+    ("a stack check that skips one word less", SPELLING, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5", "Naming"),
+    ("a far jump by one word", SPELLING, "(eqb size 8)", "(eqb size 9)", "Leaping"),
+    ("later code may read PF", SPELLING, "claims _ Flag.pf = false", "claims _ Flag.pf = true", "Rights"),
+    ("the marker counts as words", SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])", "Covered"),
     ("an entry that lands one word late", WITNESS, "branch_word 2", "branch_word 3", "Witness"),
 ]
 
@@ -82,6 +92,26 @@ def wrong(tree, proof):
     shutil.rmtree(keep)
 
 
+def files_of(tree, crate, *folders):
+    at = f"{tree}/rattle/{CRATES[crate][0]}/"
+    return [at + d + "/" + f for d in folders if os.path.isdir(at + d) for f in performs.prove.files(at + d, "")]
+
+
+def has_code(tree, crate):
+    """Whether it has functions, or answers about them, which only `theorem` reads."""
+    if any(f.endswith(".antt") for f in files_of(tree, crate, "proofs")): return True
+    return any(f.endswith(".rt") and re.search(r"\bfn \w", open(f).read()) for f in files_of(tree, crate, "src"))
+
+
+def tell(tree, proved, only_stated):
+    """What was read, so that no crate is said to be accepted by its statements alone."""
+    count = lambda crates, *folders: sum(f.endswith(".antt") for c in crates for f in files_of(tree, c, *folders))
+    both = proved + only_stated
+    print(f"accepted by theorem: {', '.join(proved) or 'none'}")
+    print(f"accepted, with no code: {', '.join(only_stated) or 'none'}")
+    print(f"read: {count(both, 'specs', 'lemmas')} files of specs/ and lemmas/, {count(proved, 'proofs')} of proofs/", flush=True)
+
+
 def main():
     start, tries_wrong = performs.asked()
     tree = OUT + "/tree"
@@ -91,10 +121,13 @@ def main():
     proof = Proof(tree, OUT + "/proved")
     proof.logic()
     crates = list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
+    proved, only_stated = [], []
     for crate in crates[crates.index(start) if start else 0:]:
-        said = performs.check(proof, crate, "contracts")
-        if said: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
-    print(f"accepted: contracts of {', '.join(crates)}", flush=True)
+        for step in ["contracts"] + ["theorem"] * has_code(tree, crate):
+            said = performs.check(proof, crate, step)
+            if said: raise Surprise(f"{crate} {step} was refused:\n{said[:6000]}")
+        (proved if has_code(tree, crate) else only_stated).append(crate)
+    tell(tree, proved, only_stated)
     if tries_wrong: wrong(tree, proof)
 
 
