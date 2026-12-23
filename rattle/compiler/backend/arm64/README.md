@@ -27,17 +27,12 @@ Anthropic's originals, and keep their header.
 Our changes:
 
 - `prove.py` and `check.sh` are ours, written after its `prove.py` and `layer.py`.
-- `over/` has 105 files, and is meant to shrink. 29 of them are only older versions of link and object files (and of what
-  reads them), which wait until these proofs fit the compiler's newer ones. The original port's optimizing generator,
-  runtime gate, launcher and Mach-O writer aren't here.
-- Our compiler has changed the linker, the object format and the runtime for macOS. Those changes don't fit these
-  proofs, so `over/` has older files in their place, and `absent` leaves out some of ours:
-  - in `link`: `src/lib.rt`, `src/layout.rt`, `src/reach.rt`, `src/references.rt`, `lemmas/Owners.antt`,
-    `lemmas/References.antt` and the `References.antt` of `proofs/Answers` and `proofs/Invariants`,
-  - in `object`: `lemmas/Stubs.antt`, `specs/Lemmas.antt`, `proofs/Invariants.antt` and the `Stubs.antt` of
-    `proofs/Answers` and `proofs/Invariants`,
-  - in `runtime`: the lists `specs/Lib.antt`, `specs/Lemmas.antt`, `proofs/Answers.antt` and
-    `proofs/Invariants.antt`, without our macOS runtime's proofs.
+- `over/` has 50 files, and is meant to shrink. None of them is from `link` or `object` any more: those are our compiler's
+  own ([what that changed](#what-the-older-linker-files-promised)). The original port's optimizing generator, runtime
+  gate, launcher and Mach-O writer aren't here.
+- Our compiler has changed the runtime for macOS. `over/` has the original's lists `specs/Lib.antt`,
+  `specs/Lemmas.antt`, `proofs/Answers.antt` and `proofs/Invariants.antt` of `runtime`, without our macOS runtime's
+  proofs, and `absent` leaves those out.
 
   The generator is our compiler's own. The encoder isn't (see [below](#what-isnt-shown)).
 - `#![targets]` in `theory` and in `over/`'s `lib.rt` files names both targets, as in the rest of our compiler.
@@ -54,6 +49,7 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 
 - the six crates below pass `contracts` and `theorem`, with no axiom and no module marked unproved,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
+- code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
 - the model agrees with this Mac on 6,000 random instructions, 1,500 of them for the optimizer's code,
 - this Mac disagrees with each of 6 wrong models.
 
@@ -139,6 +135,34 @@ as the median and, in brackets, the middle half of the runs:
 The limit was 2 % for the trees, so LDAR stays. The alternative that we didn't take is a plain LDR and one more
 assumption in the CPU model: that a load comes before the accesses whose address is computed from what it read
 (an address dependency).
+
+## What the older linker files promised
+
+`over/` used to have older versions of 50 files of `link` and `object`. Where they said something else than our
+compiler's:
+
+| The older files | Ours | What came of it |
+| --- | --- | --- |
+| The linker refuses code that isn't whole words, unless it is a recipe | It doesn't look at that, as x86's instructions have any size | Nothing assumes it any more: see below |
+| An executable's pages are 16 KiB, also for Linux | 4 KiB for Linux. A layout can have either | `linked_implements` is about 4 KiB. A loader with 16 KiB pages needs `FitsPages 16384` too, which the linker doesn't prove yet |
+| Code may hold a distance or an address | The linker refuses code that holds an address (`slides`) | It asks more |
+| Every reference reaches 2 GiB | An ARM64 branch reaches less, and the linker checks each (`each_reaches`) | It asks more |
+| `Call`, `Jump`, `PageHigh` and `PageLow` replace a whole instruction | `Branch26`, `Cond19`, `AdrpAdd` and others set some of its bits | The encoder in `over/` uses none of them |
+| Code never gets a stub, so an image over 2 GiB is refused | Every near reference can have one | **Open**: see below |
+
+- **Whole words.** The assembler shows that what it writes is whole words, and `Meets` rests on that. So no theorem here
+  has it as a premise, and `IsLoaded` doesn't say it. Code from elsewhere, such as C, has to come with a proof about its
+  own bytes (`HoldsForeign`), and gets no help from the linker with its length. One case did rest on the linker's check:
+  when an instruction has no encoding, `finish_short` gave one byte, which the older linker refused. It now gives code
+  that holds an address, which our linker refuses, and is proved to.
+- **An instruction without an encoding therefore ends in a refused link.** The user sees `` `name` is malformed in its
+  object ``, with the function's name. No test with a built compiler shows this yet.
+- **Images over 2 GiB (open).** A stub for the field that the encoder in `over/` uses is x86 code, so `IsLoaded` in
+  `over/` says that no reference goes through one. `linked_implements` is about the objects as the linker lays them
+  out, and nobody can show that ARM64 code with an x86 stub meets its fragment. So nothing false is proved, but the
+  linker would write such a file, where the older one refused.
+  Before a compiler uses this encoder, its references need a field of their own that can't have a stub. Then the
+  linker's check of near references refuses such an image (`TooFar`), whichever way it got that large.
 
 ## What isn't shown
 

@@ -5,16 +5,16 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.base.specs.Text use Bytes
-from Rattle.object.specs.Code use Code, field_value, is_close, is_near, relocate, width
-from Rattle.object.specs.Stubs use jump_end, or_stub, stub, suits_stub, way_back
+from Rattle.object.specs.Code use Code, is_near, relocate, slides, width
+from Rattle.object.specs.Stubs use or_stub
 from Rattle.object.types use
-    FarHigh, FarLow, relocation-Field as Field, relocation-Relocation as Relocation,
+    relocation-Field as Field, relocation-Relocation as Relocation,
     symbol-Symbol as Symbol
 from RattleLemmas.Quantifiers use All
 from RattleLemmas.Tests use if◌then◌else◌
 from native.Bool use ltb
 from native.List use get_or, length
-from std.Bool use false, true
+from std.Bool use true
 from std.List use map
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
@@ -39,28 +39,13 @@ pub record Linked : Type 0 where
   pub has_symbol : (symbol : Symbol) → (start ≤ address symbol) × (address symbol ≤ end)
   pub in_user_space : IsUserAddress end
 
--- ## Stubs
-
--- The stub at `start`, for the field at `place`.
-abbrev pub linked_stub : Field → (start place target : ℕ) → Bytes
-linked_stub field start place target =
-    stub field (field_value FarLow (start + 3) target) (field_value FarHigh (start + 17) target)
-      (way_back start place)
-
--- The field at `place` jumps this far, to its stub.
-pub record HasStub (text : Text) (field : Field) (place gap target : ℕ) : Type 0 where
-  pub is_far : is_close (place + width field) target ≡ false
-  pub is_short : gap + 32 < 2 ^ 31
-  pub suits : suits_stub field ≡ true
-  pub has_text :
-      let start = place + jump_end field + gap in
-      HasText text start (linked_stub field start place target)
+-- ## References
 
 abbrev pub Reaches : Linked → (gap : Option ℕ) → Field → (place target : ℕ) → Type 0
 Reaches image none field place target =
     let end = place + width field in
     end ≤ image.end → (target < end + 2 ^ 31) × (end < target + 2 ^ 31)
-Reaches image (some gap) field place target = HasStub image.text field place gap target
+Reaches _ (some _) _ _ _ = ⊥  -- The linker's stub for such a field is x86 code, so none may be on the way.
 
 -- How far the field at each address jumps to its stub, if it does.
 abbrev pub Detours : Type 0
@@ -77,25 +62,22 @@ abbrev pub linked_bytes : Linked → Detours → (base : ℕ) → Code → Bytes
 linked_bytes image detours base code =
     relocate image.address base (map (routed detours base) code.relocations) code.bytes
 
+-- Code that holds an address can't be loaded, as the linker refuses it: see `AllTargets` in `link`.
 abbrev pub Arrives : Linked → Detours → (base : ℕ) → Relocation Symbol → Type 0
 Arrives image detours base r =
     let place = base + r.offset in
-    is_near r.field ≡ true → Reaches image (detours place) r.field place (image.address r.target)
+    (slides r.field ≡ true)
+    × (is_near r.field ≡ true
+      → Reaches image (detours place) r.field place (image.address r.target))
 
 -- ## Code
-
--- A recipe is code to the linker, but nothing runs it. So all that its readers need is its bytes, and any number of
--- them will do.
-pub record HasBytesOf (image : Linked) (base : ℕ) (code : Code) : Type 0 where
-  pub detours : Detours
-  pub is_inside : (image.start ≤ base) × (base + length code.bytes ≤ image.end)
-  pub has_text : HasText image.text base (linked_bytes image detours base code)
 
 pub record IsLoaded (image : Linked) (base : ℕ) (code : Code) : Type 0 where
   pub detours : Detours
   pub is_inside : (image.start ≤ base) × (base + length code.bytes ≤ image.end)
-  -- Instructions are words.
-  pub is_aligned : (base % 4 ≡ 0) × (length code.bytes % 4 ≡ 0)
+  -- Instructions are words. That the code is whole words isn't said here, as nothing checks it. The
+  -- assembler shows it of what it writes.
+  pub is_aligned : base % 4 ≡ 0
   pub has_text : HasText image.text base (linked_bytes image detours base code)
   pub reaches : All (Arrives image detours base) code.relocations
 

@@ -45,11 +45,11 @@ def build_driver(work):
 
     for name in LIBRARY:
         add("library/" + name, name)
-    add("compiler/backend/link", "link")
+    add("compiler/backend/macho", "macho")
     add("compiler/pool", "pool")
     main = ROOT / "tools/arm64-port/P5.1/app/main.rt"
     result = run([RATTLE, "build", "--unproved", "--baseline", "--threads", "1", "--target", "aarch64-macos", "--crate-name", "app",
-                  "--library-crates", ",".join(LIBRARY), "--output", work / "driver.o", *crates.values(), f"app={main},core,std,link,pool"])
+                  "--library-crates", ",".join(LIBRARY), "--output", work / "driver.o", *crates.values(), f"app={main},core,std,macho,pool"])
     if result.returncode:
         sys.exit(result.stderr)
     darwin = ROOT / "compiler/backend/runtime/darwin"

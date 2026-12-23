@@ -50,14 +50,16 @@ variant(linked, "fn with_runtime(", "fn with_mac_runtime(", lambda s: s.replace(
     "runtime_objects(main, calls, &found, limits, config)?",
     "crate::program::mac_runtime(main, calls, &found, limits, config)"))
 variant(linked, "pub fn executable_beside<level l>(", "pub fn mac_beside(", lambda s: s.replace(
-    "with_runtime(", "with_mac_runtime(").replace("link::link(all, pool)", "link::link_macho_object(all, pool)"))
+    "with_runtime(", "with_mac_runtime(").replace("link::link(all, pool)", "macho::link_macho_object(all, pool)"))
+replace("backend/codegen/BUILD.bazel", '        "//compiler/backend/link",\n',
+        '        "//compiler/backend/link",\n        "//compiler/backend/macho",\n')
 replace("backend/codegen/src/lib.rt", "pub use linked::{", "pub use linked::{mac_beside, ")
 
 gen = "backend/build/src/generate.rt"
 variant(gen, "pub(crate) fn executable<level l>(", "pub(crate) fn mac_object(", lambda s: s.replace(
     "let generator = config.generator();", "let generator = Generator::Baseline;").replace(
     "executable_beside(", "codegen::mac_beside("))
-for file, required in [(linked, "link::link_macho_object(all, pool)"), (linked, "crate::program::mac_runtime("),
+for file, required in [(linked, "macho::link_macho_object(all, pool)"), (linked, "crate::program::mac_runtime("),
                        (gen, "let generator = Generator::Baseline;"), (gen, "codegen::mac_beside(")]:
     if read(file).count(required) != 1:
         raise ValueError(f"review {file}: {required}")
