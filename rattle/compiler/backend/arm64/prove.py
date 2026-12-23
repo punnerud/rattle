@@ -5,7 +5,7 @@
 It is written after roscopeco/rattle's prove.py and layer.py (see README.md). It takes $RATTLE, the compiler,
 and $ANTT, and writes only in OUT, whose disk needs 5 GB. It lays out the tree in OUT/tree as links, with `over/` in front of the
 compiler's own files, so that nothing in the repository changes."""
-import functools, hashlib, os, re, shutil, struct, subprocess, sys, time
+import importlib.util, functools, hashlib, os, re, shutil, struct, subprocess, sys, time
 import layers
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -41,6 +41,8 @@ layout {B}abi/layout core base stack goal_lemmas std_lemmas limits mir std
 pool compiler/pool core goal_lemmas limits std
 object {B}object core base encoding goal_lemmas std_lemmas limits pool std
 assembler {B}x86/assembler core object base goal_lemmas limits std
+runtime_words {B}runtime/words core goal_lemmas std
+arm64_runtime_words {A}runtime_words core goal_lemmas runtime_words std
 arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object assembler
 arm64_processor {A}processor core std std_lemmas goal_lemmas limits base object assembler arm64_decoding
 arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding arm64_processor
@@ -67,6 +69,8 @@ arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refin
 # What each crate below is proved for, in this order. The names are looked for in its sources.
 THEOREMS = {
     "arm64_decoding": ["the words are decoded as specified"],
+    "runtime_words": ["the functions give the specified words"],
+    "arm64_runtime_words": ["the runtime's words are decoded as specified"],
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
@@ -120,8 +124,17 @@ def files(folder, end=""):
             if name.endswith(end): yield os.path.relpath(os.path.join(at, name), folder)
 
 
+def fields_are_fresh():
+    """What the lemmas about the runtime's words say about fields is written from the decoder's tests, so it may be stale."""
+    spec = importlib.util.spec_from_file_location("fields", HERE + "/runtime_words/fields.py")
+    fields = importlib.util.module_from_spec(spec); spec.loader.exec_module(fields)
+    found = fields.stale()
+    if found: raise Surprise(f"run runtime_words/fields.py, as the decoder's tests have changed since it wrote {', '.join(found)}")
+
+
 def lay_out(tree):
     """Writes the tree of links, and the sources that the build computes from others."""
+    fields_are_fresh()
     links = {name: f"{REPO}/{name}" for name in ("antt", "x86-model")}
     absent = set(open(HERE + "/over/absent").read().split())
     over = set(files(HERE + "/over")) - {"absent", "README.md"}
