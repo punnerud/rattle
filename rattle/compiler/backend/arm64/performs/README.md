@@ -89,11 +89,13 @@ Only flags that later code reads have to be right. Whoever writes a function cla
 each line has to show that the claim follows from the next line's (`Flows`). A line that can't has no place in `Relocated`,
 so its function is refused. That happens when PF is read after integer arithmetic.
 
-**No flag is known in another function.** No calling convention passes one, so the statement about lines (`Behaves`) has a
-return, a call, and a line that names a symbol leave every flag undefined on ARM64: see `outside` in `Processor.antt`. On
-x86-64 it leaves the core as it is. The theory of emission is proved with it for both. So these lines need no flag. A jump
-to an address in a register does, since it may be to a row of a table, whose code may read one: before it, a flag that is
-read anywhere in the function has to be right.
+**No flag is known in another function.** The statement about lines (`Behaves`) has a return, a call, and a line that names a
+symbol leave every flag undefined on ARM64: see `outside` in `Processor.antt`. By our convention, as by AAPCS64, no flag has a
+meaning at a call or a return, and after a call O3's own semantics gives the caller arbitrary flags (`clobber`). So neither
+side can rely on one. This is what the statement promises, and it assumes nothing about the processor, which still has some
+value in each flag. On x86-64 `outside` leaves the core as it is. The theory of emission is proved with it for both. So
+these lines need no flag. A jump to an address in a register does, since it may be to a row of a table, whose code may read
+one: before it, a flag that is read anywhere in the function has to be right.
 
 The processor may read a byte only where it has the right to read. So a byte that may only be written is no byte of
 `exec`'s here. Otherwise no load, nor `ret`, could be proved.
@@ -111,7 +113,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 110 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 113 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the

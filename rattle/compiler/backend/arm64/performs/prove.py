@@ -51,6 +51,7 @@ COMMON, SHOWN = A + "performs/specs/Forms/Common.antt", A + "performs/specs/Show
 CODE, INTEGER_CODE = A + "performs/src/lib.rt", A + "performs/src/integers.rt"
 INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/specs/Behaves.antt"
 STEPPING = A + "performs/lemmas/Stepping.antt"
+BEHAVES, CLOBBERING = O + "emission/bytes/specs/Behaves.antt", O + "emission/theory/lemmas/Calls/Clobbering.antt"
 RELOCATED, PROCESSOR = O + "emission/bytes/specs/Relocated.antt", O + "emission/bytes/specs/Processor.antt"
 WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
 PUSHES = A + "performs/specs/Forms/Pushes.antt"
@@ -158,6 +159,9 @@ WRONG = [
     ("the linker fills in the word before the last", RELOCATED, "offset = end - 4; target", "offset = end - 8; target", "o3_bytes contracts"),
     ("a line without a symbol may have a relocation", RELOCATED, "× (it ≡ reference it.target end)", "× (it ≡ it)", "o3_bytes contracts"),
     ("a relocation to an address, and not a distance", RELOCATED, "field = Near;", "field = Rattle.object.types.Abs64;", "o3_bytes contracts"),
+    ("a flag stays alive across a call", CLOBBERING, "AreResumed (clobber registers (junk_of (layout it) after))", "AreResumed (record (clobber registers (junk_of (layout it) after)) { flags = registers.flags })", "o3_emission contracts"),
+    ("a called symbol gets the caller's flags", BEHAVES, "record (outside core) {", "record core {", "o3_bytes contracts"),
+    ("a function called by its address gets the caller's flags", BEHAVES, "leaves (Inst.CallTo _) = true", "leaves (Inst.CallTo _) = false", "o3_bytes contracts"),
     ("a flag is still known in another function", PROCESSOR, "outside core = record core { flags = undefined }", "outside core = core", "o3_bytes contracts"),
     ("a line needn't keep the flags that the next one reads", RELOCATED, "sets it at end)", "sets it at at)", "o3_bytes contracts"),
     ("a branch to a symbol reads a flag that isn't right", RELOCATED, "at _ (branch_to condition (symbol _)) = AreRead host at (tested", "at end (branch_to condition (symbol _)) = AreRead host end (tested", "o3_bytes contracts"),
@@ -190,8 +194,8 @@ def check(proof, crate, step):
 def refusal(said, file):
     """Where the first error is, what it says, and whether it can be about the claim that the change made false. A warning
     isn't what refuses. An error in the changed file itself, or about names or syntax, shows nothing of the claim. But the
-    contract of changed code is in that code's file, so there a goal that isn't proved does, and nothing else. An example is
-    refused where it is, for a claim that it no longer meets. The others
+    contract of changed code is in that code's file, so there a goal that isn't proved does, and nothing else. A lemma or an
+    example is refused where it is, for a claim that its proof no longer meets. The others
     still have to be read: it may be only a text that no longer fits another."""
     errors = re.findall(r"^.*?error: (.*)\n(?:(?!.*error: ).*\n)*?\s*--> (\S+?):(\d+)", said, re.M)
     if not errors: return None, said.strip()[:300], False
@@ -200,7 +204,7 @@ def refusal(said, file):
     place, reason = f"{at}:{line}", reason[:300]
     if file.endswith(at) or at.endswith(file):
         if file.endswith(".rt"): return place, reason, "has goals that its tactic doesn't prove" in reason
-        return place, reason, file.endswith(EXAMPLES) and "expected type" in reason
+        return place, reason, "/lemmas/" in file and "expected type" in reason
     about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
     return place, reason, not about_text
 
