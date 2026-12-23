@@ -203,6 +203,9 @@ compiler's:
   threads, as `refinement/threads` has for x86, and nothing here has one. Our compiler relies on the acquire that found the
   table and on the `dmb ish` after each load off the stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers
   have to stay.
+- **Open point "loads after an access that orders" (M7.4).** The proof in `order/` takes as given that compiled code loads
+  a table's fixed word only after an access that orders it. No theorem says so of the words that the compiler writes: see
+  [its README](order/README.md#what-is-still-open).
 - **What our compiler writes.** The generator is our own, but it ends at a list of instructions of the small
   machine. From there on the proofs are about the encoder in `over/`, which is
   roscopeco's. Our compiler uses `assembler/` and `encode/`, which no proof here covers.

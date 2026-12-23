@@ -28,10 +28,13 @@ allow. It holds for all code at once: no routine has a proof of its own here.
 - **It isn't joined to `arm64_implements`.** `are_shared` takes as given that each swap keeps to the protocol. The proofs
   about code show that for one thread, whatever others do to the tables by the same rules. Putting the threads
   together is `refinement/threads` for x86, which has x86's store buffers built in, and nothing does it for ARM64.
-- **That compiled code loads a fixed word only after such an access** follows from how upstream's language is defined:
-  there, what a thread knows of the tables changes only at an atomic access. That is by reading, not a theorem about words.
-  `by_finding` in `refinement/function/src/Simulation.antt` lets it change with no instruction. That is where MIR turns
-  an address into a pointer, and who joins the threads has to show that the address came by an access that orders.
+- **Open point "loads after an access that orders".** `are_shared` takes as given that compiled code loads a fixed word
+  only after an acquire, a swap or a fence that comes after the table was shared. No theorem says that of the words that
+  the compiler writes. What speaks for it is how upstream's language is defined: there, what a thread knows of the
+  tables changes only at an atomic access. The exception is `by_finding` in
+  `refinement/function/src/Simulation.antt`, which lets it change with no instruction, where MIR turns an address into
+  a pointer. To close the point, show that such an address came by an access that orders. Whoever joins the threads has
+  to do that.
 - **How a thread starts.** `starts` in `Graph` orders what a thread did before it started another. It isn't a rule of
   Arm's but a promise by the system, and it asks for nothing unless a run says that a thread was started.
 - The model has no LDXR or STXR, no DMB of other kinds, no access of two sizes to one word that is still changing, and no
