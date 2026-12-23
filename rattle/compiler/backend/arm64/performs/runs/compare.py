@@ -16,7 +16,7 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
         bits, by = int(bits), int(form == "by")
     elif words[1] == "const": value = words.pop(0)
     name, d, n, sets, *own = words
-    narrow = bits < 32 and name not in ("cmp", "test", "sext")
+    narrow = bits < 32 and name not in ("cmp", "test", "sext", "mov")
     if own == ["refused"]:
         if name not in ("adc", "ud2", "sext32") and not narrow and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
         refused += 1

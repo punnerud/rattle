@@ -39,6 +39,7 @@ OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "perform
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
 CONDITIONAL = A + "performs/specs/Forms/Conditional.antt"
 SIGNS = A + "performs/specs/Forms/Signs.antt"
+ZEROS = A + "performs/specs/Forms/Zeros.antt"
 WRITTEN = A + "performs/specs/Forms/Written.antt"
 NARROW = A + "performs/specs/Forms/Narrow.antt"
 OPERANDS = A + "performs/specs/Forms/Operands.antt"
@@ -92,6 +93,9 @@ WRONG = [
     ("MOVSX clears what is above", SIGNS, "0x93400000 + top_bit", "0xD3400000 + top_bit", "arm64_performs contracts"),
     ("MOVSX of 16 bits loads 8", SIGNS, "part_width Part.half = Width.W16", "part_width Part.half = Width.W8", "arm64_performs contracts"),
     ("the encoder's MOVSXD loads 16 bits", A + "performs/src/signs.rt", "spread(2, 31,", "spread(1, 31,", "arm64_performs theorem"),
+    ("MOVZX keeps what is above", ZEROS, "0xD3400000 + top_bit", "0xB3400000 + top_bit", "arm64_performs contracts"),
+    ("MOV of 32 bits moves 16", ZEROS, "Size.S32 d (Rm.Reg n) = zero_words Part.word", "Size.S32 d (Rm.Reg n) = zero_words Part.half", "arm64_performs contracts"),
+    ("the encoder's MOVZX of 8 bits takes 16", A + "performs/src/zeros.rt", "Narrow::N8 => clear(7,", "Narrow::N8 => clear(15,", "arm64_performs theorem"),
     ("INC of memory stores nothing", WRITTEN, "(own ++ [ access_word 0x38000000 log 17 way.from way.offset ])", "own", "arm64_performs contracts"),
     ("DEC of memory adds", WRITTEN, "UnaryOp.Dec w (Rm.Mem place) = by_one_written sets true", "UnaryOp.Dec w (Rm.Mem place) = by_one_written sets false", "arm64_performs contracts"),
     ("INC of memory stores X16", WRITTEN, "0x38000000 log 17", "0x38000000 log 16", "arm64_performs contracts"),

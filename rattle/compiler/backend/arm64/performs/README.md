@@ -36,7 +36,7 @@ is an example with flags, and `Moves` one without. To add one:
 
 ## What has words
 
-- Moves between registers, 64 bits.
+- Moves between registers, 64 and 32 bits, and `movzx` of a register. The last two are `UXTW`, `UXTB` or `UXTH`.
 - Constants.
 - `add`, `or`, `and`, `sub`, `xor`, `cmp` and `test` on 64 and 32 bits, of a register and a register or a constant, with
   x86's flags but PF, or without flags. `ADD`, `SUB` and `CMP` have room for a constant below 4096. Any other goes in X16
@@ -92,7 +92,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong
 
-This proves everything that these theorems need, with no axiom, and sees 67 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and sees 70 wrong variants refused and a changed comment
 accepted. `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
 `runs/memory.py` do the same for loads, stores and arithmetic with memory.
