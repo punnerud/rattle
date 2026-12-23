@@ -109,6 +109,10 @@ that `write` makes of them, any process that loads it and any kernel with `IsDar
 the process does only what the source allows: every state that its threads reach follows a state of the source
 (`FollowsSource`), from the entry point on.
 
+**On macOS a spawn may also be refused because the system wouldn't close the guard**, the pages below the new thread's
+stack. A refused spawn is one that was refused a thread or memory, and here "a thread" includes this. No program with
+threads is covered yet.
+
 - **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a

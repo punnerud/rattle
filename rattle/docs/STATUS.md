@@ -159,6 +159,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     So far a program can only end; other calls, C's calling convention and errors are left.
+    Open: the thread attributes, `pthread_attr_init`, `_setdetachstate`, `_setstacksize` and `_destroy`. They
+    count as libSystem's behaviour, as number 12 of [`logic/darwin`](../logic/darwin/README.md), but no proof
+    uses that number yet. It would take a service in the thread model for a call that writes only bytes of
+    the caller's own stack; the promise that the bytes stay as they are until `pthread_create` reads them,
+    and that it then starts a detached thread with the C stack that they name; and a rule for a call that
+    fails. `pthread_attr_init` may fail, and then the spawn is refused, so that must count as a refused thread.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
     for the original's O3 passes reuses their proofs unchanged, up to the checked register
