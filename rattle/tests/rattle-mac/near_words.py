@@ -36,7 +36,7 @@ said, right = programs(work, 1)
 _, wrong = programs(work, 0)
 faults = [f"{linker} gives {found}, not {WANTED}" for linker, found in right.items() if found != WANTED]
 faults += [f"{linker} gives the right words for code that counts from the wrong end" for linker, found in wrong.items() if found == WANTED]
-if said != "foreign Malformed\n":
+if said != "foreign Malformed\nfar TooFar\n":
     faults.append(f"the links that have to fail: {said!r}")
 if faults:
     sys.exit("\n  ".join(["near_words:", *faults]))
