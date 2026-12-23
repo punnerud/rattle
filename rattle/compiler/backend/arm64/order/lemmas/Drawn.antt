@@ -23,7 +23,7 @@ from native.Decide use dec_lt, ℕ_discrete
 from std.Bool use Bool, false, true
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## The first of an access's events
 
@@ -105,6 +105,14 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
     pub is_back : Fences g back × (g.thread back ≡ suc t) × (d.number t j < g.slot back)
     pub all_after : (k : ℕ) → d.there t k → j < k → g.slot back < d.number t k
 
+  pub record ByUpdate (t i j : ℕ) : Type 0 where
+    pub between : ℕ
+    pub not_before : i ≤ between
+    pub not_after : between ≤ j
+    pub is_atomic : IsAtomic t between
+    pub stores : d.stores_too t between ≡ true
+    pub loads : (a : ℕ) × Reading t between a
+
   pub record IsDrawn : Type 0 where
     pub loads : (t j a : ℕ) → d.there t j → Reading t j a → Loads g (d.load t j a) × Of t j a (d.load t j a)
     pub stores : (t j a : ℕ) → d.there t j → d.stores_too t j ≡ true → Covering t j a
@@ -136,9 +144,11 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
     pub is_fenced : (t k j a : ℕ) → d.there t j → k < j → IsAtomic t k → code.only_loads t k (d.gave t) ≡ false → Reading t k a
         → d.stores_too t k ≡ false
         → (f : ℕ) × LoadFences g f × (g.thread f ≡ suc t) × (d.number t k < g.slot f) × (g.slot f < d.number t j)
+    -- One of Arm's dependencies, or by way of an update of the thread, which is a barrier to both sides.
     pub depends : (t i j : ℕ) → d.there t j → d.stores_too t j ≡ true → d.needs t i j → i < j
-        → (d.number t i < d.number t j) × ((a : ℕ) × Reading t i a)
-          × ((a b : ℕ) → Reading t i a → Covering t j b → g.depends (d.load t i a) (d.store t j b) ≡ true)
+        → ((d.number t i < d.number t j) × ((a : ℕ) × Reading t i a)
+          × ((a b : ℕ) → Reading t i a → Covering t j b → g.depends (d.load t i a) (d.store t j b) ≡ true))
+          ⊎ ByUpdate t i j
 
     -- ## What they give
     pub gave_it : (t j a : ℕ) → d.there t j → Reading t j a → d.gave t j a ≡ g.value (g.source (d.load t j a))
@@ -768,8 +778,10 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
         by_store t i k j (before is_k less) is_k is_j first then reads one needs.0 needs.1 more (d.stores_too t k) refl;
     needed = λ t i j is_j writes need less.
         let stores = (drawn.wrote_it t j writes.0 writes.1 is_j writes.2).0 in
-        let it = drawn.depends t i j is_j stores need less in
-        needed_first t i j (before is_j less) is_j it.0 it.1.0 it.1.1 stores it.2;
+        elim (drawn.depends t i j is_j stores need less) [
+          | inl it ↦ needed_first t i j (before is_j less) is_j it.0 it.1.0 it.1.1 stores it.2
+          | inr it ↦ by_update t i j is_j less it
+        ];
     needs_before = follows.needs_before;
     needs_through = follows.needs_through;
     settled = follows.settled;
@@ -781,6 +793,29 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
 
       before : {t i j : ℕ} → d.there t j → i < j → d.there t i
       before {t} {i} {j} is_j less = d.from_the_start t j i is_j (omega only less)
+
+      by_update : (t i j : ℕ) → d.there t j → i < j → ByUpdate d first t i j → P t i < P t j
+      by_update t i j is_j less it = go (ℕ_discrete i it.between) (ℕ_discrete it.between j)
+        where
+          is_there : d.there t it.between
+          is_there = d.from_the_start t j it.between is_j it.not_after
+
+          to_it : i < it.between → P t i < P t it.between
+          to_it under =
+              goes_before t i it.between (before is_there under) is_there
+                (drawn.atomics_alone t i it.between is_there under (inr it.is_atomic)) it.is_atomic it.stores
+
+          from_it : it.between < j → P t it.between < P t j
+          from_it under =
+              goes_first t it.between j is_there is_j (drawn.atomics_alone t it.between j is_j under (inl it.is_atomic))
+                it.loads.0 it.loads.1 (inl it.stores)
+
+          go : Dec (i ≡ it.between) → Dec (it.between ≡ j) → P t i < P t j
+          go (yes one) (yes other) = absurd (omega only (less, one, other))
+          go (yes one) (no other) = subst⁻¹ (λ k. P t k < P t j) one (from_it (omega only (other, it.not_after)))
+          go (no one) (yes other) = subst (λ k. P t i < P t k) other (to_it (omega only (one, it.not_before)))
+          go (no one) (no other) =
+              omega only (to_it (omega only (one, it.not_before)), from_it (omega only (other, it.not_after)))
 
       by_store : (t i k j : ℕ) → d.there t i → d.there t k → d.there t j → d.number t i < d.number t k → d.number t k < d.number t j
           → ((a : ℕ) × Reading d first t i a) → IsAtomic d first t k

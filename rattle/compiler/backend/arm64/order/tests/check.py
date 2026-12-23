@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -167,6 +167,21 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
      "d.there t k → suc j < k → g.slot back < d.number t k", "after_wall"),
     ("what was loaded is another store's value", PASSING, "source = row 0 0 0 2 0 0 0 0;", "source = row 0 0 0 0 0 0 0 0;", "is_a_run"),
     ("the store is said not to need what was loaded", PASSING, "Wants (suc zero) zero (suc zero) = Unit", "Wants (suc zero) zero (suc zero) = ⊥", "follows"),
+    # The accesses of the ARM64 model.
+    ("a step may need the access after it", STEPPED, "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ slot\n",
+     "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ suc slot\n", "same_at"),
+    ("a step finds what a later access gave", STEPPED, "        (now slot address)\n", "        (now (suc slot) address)\n", "same_found"),
+    ("an access may be of another step than the one it lies in", STEPPED, "slot < first thread (suc step) → number thread slot ≡ step", "slot < first thread (suc step) → step ≡ step", "settled"),
+    ("LDAR is a plain load", ON_ARM64, "is_ldar (richer (load_acquire _ _ _)) = true", "is_ldar (richer (load_acquire _ _ _)) = false", "load_kind"),
+    ("a plain store is STLR", ON_ARM64, "is_stlr _ = false", "is_stlr _ = true", "store_kind"),
+    ("a load counts as a store", ON_ARM64, "in_kind i (some (reads address size)) = loads (is_ldar i) address size",
+     "in_kind i (some (reads address size)) = stores (is_ldar i) address size", "is_as_said"),
+    ("what a store needs may be given differently", SETTLED, "        → gave slot a ≡ other slot a) where", "        → gave slot a ≡ gave slot a) where", "given_alike"),
+    ("the way is the same after the store too", SETTLED, "    pub same_way : (step : ℕ) → step ≤ last\n", "    pub same_way : (step : ℕ) → step ≤ suc last\n", "same_way"),
+    ("an update's own load isn't among its needs", NEEDED, "(parts.number t j) ⊎ (i ≡ j) → other", "(parts.number t j) ⊎ (suc i ≡ j) → other", "settled"),
+    ("a load may find a store after it", NEEDED, "(store < later) × (parts.number", "(later < store) × (parts.number", "no_later"),
+    ("an update between needn't write", NEEDED, "finds t later store → Writes t store\n", "finds t later store → Reads t store\n", "join"),
+    ("an update that a need goes by may come after the store", DRAWN, "    pub not_after : between ≤ j\n", "    pub not_after : between ≤ suc j\n", "drawn_is_kept"),
 ]
 
 
