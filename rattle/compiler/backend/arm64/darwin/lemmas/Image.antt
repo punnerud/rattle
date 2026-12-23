@@ -10,61 +10,67 @@
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_loading.specs.Image use Image
 from Rattle.base.specs.Text use Bytes
-from Rattle.limits.specs.TheConstants use MAX_OFFSET
 from Rattle.link.specs.Internal.Bytes use HasAt
 from Rattle.link.specs.Internal.Contents use IsContentsOf
 from Rattle.link.specs.Internal.Elf use body_of, padded
 from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in
-from Rattle.link.specs.Internal.Parts use IsBodyOf
+from Rattle.link.specs.Internal.Parts use CanJoin, IsBodyOf
 from Rattle.link.specs.Internal.Sections use
     end_of, in_pages, locals_end, padded_total, same_section, section_of, size_in, slot_address,
     start_of
 from Rattle.link.specs.Lemmas.Addresses use
-    address_in-last, base_is_aligned, empty_code_labels, item_address, item_is_aligned,
-    item_is_in_section, item_starts_a_slot, items_are_disjoint
+    address_in-last, base_is_aligned, empty_code_labels, fits_each_copy, item_address,
+    item_is_aligned, item_is_in_section, item_starts_a_slot, items_are_disjoint
 from Rattle.link.specs.Lemmas.Alignment use aligned-add, aligned_for_less, is_pages
 from Rattle.link.specs.Lemmas.Bytes use HasAt-left, HasAt-move, HasAt-right, HasAt-self, HasAt-trans
 from Rattle.link.specs.Lemmas.Contents use contents_have_item, contents_size
 from Rattle.link.specs.Lemmas.Lists use zeros-index
-from Rattle.link.specs.Lemmas.References use has_near-item
+from Rattle.link.specs.Lemmas.References use all_reach-item, has_near-item
 from Rattle.link.specs.Lemmas.Sections use
     end_of-last, first_local-aligned, first_local-near, inside_or_apart, is_cache-section,
-    is_code-section, same_section-iff, start_of-first,
-    starts_a_page
-from Rattle.link.specs.Link use all_relocations, definitions_of, is_cache, is_code
+    is_code-section, same_section-iff, start_of-first, starts_a_page
+from Rattle.link.specs.Link use definitions_of, is_cache, is_code, is_thread_local
 from Rattle.link.specs.Memory use bytes_at, initial_bytes, pointer_entries
-from Rattle.link.specs.Placement use AreTogether, IsInRange
+from Rattle.link.specs.Placement use AreTogether, FitsEachCopy, IsInRange
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.specs.Types.SectionSizes use Sizes
 from Rattle.link.types use
     Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, section-Section as Section
-from Rattle.object.specs.Code use has_near
 from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Lemmas.Relocate use all_reach-less
 from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
-    Cache, Code, Constant, LocalsStart, Marker, PointersEnd, PointersStart, ThreadLocal, Variable,
-    Zeroed
+    Cache, Code, Constant, LocalsEnd, LocalsStart, Marker, PointersEnd, PointersStart, ThreadLocal,
+    Variable, Zeroed
+from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use Spans
 from RattleLemmas.Lists use flat_map, get_or_zero
+from RattleLemmas.Quantifiers use All
 from native.Bool use eqb
 from native.List use get_or, get_or-eq_default, length, length-append, length-replicate, replicate
 from native.Nat use add_assoc
 from std.Bool use Bool, cond, false, true
 from std.List use List, ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- `ram` counts from address 0, and the body starts where the linker's first section does.
 pub record HoldsBody (sizes : Sizes) (body : Bytes) (base : ℕ) (ram : (address : ℕ) → ℕ)
     : Type 0 where
   pub is_aligned : (base % 4096 ≡ 0) × (base % sizes.align ≡ 0)
   pub is_above_null : 4096 ≤ base
-  pub in_user_space : base + locals_end sizes + 4096 ≤ 2 ^ 47
+  pub in_user_space : base + locals_end sizes + 4096 < 2 ^ 47
   pub are_bytes : (address : ℕ) → ram address < 256
   pub has_bytes : (offset : ℕ)
       → 16384 ≤ offset
       → offset < locals_end sizes
       → ram (base + offset) ≡ get_or_zero body (offset - 16384)
+
+-- `FitsEachCopy` leaves room for Linux's pages, which a larger alignment of thread locals needs. In a layout
+-- for macOS there may be no such room, so an image for the original's lemmas has no such thread local.
+abbrev pub HasSmallLocals : Layout → List Definition → Type 0
+HasSmallLocals layout =
+    All λ it. is_thread_local it.contents ≡ true → layout.sizes.widest.align ≡ 4096
 
 is_in_range : (layout : Layout) (start end : ℕ) (contents : Contents)
     → (start_of layout.sizes (section_of contents) ≤ start)
@@ -90,8 +96,7 @@ are_large_pages sizes is_page =
       same sizes.tables, same sizes.thread_locals)
 
 mod _ {layout : Layout} {joined : Bytes} (objects : List Object)
-    (has_pages : layout.sizes.page ≡ 16384)
-    (is_layout : IsLayoutOf layout (definitions_of objects))
+    (has_pages : layout.sizes.page ≡ 16384) (is_layout : IsLayoutOf layout (definitions_of objects))
     (is_body : IsBodyOf layout (definitions_of objects) joined) where
   abbrev pub body : Bytes
   body = body_of layout.sizes is_body.pointers is_body.rodata is_body.text is_body.variables
@@ -106,7 +111,7 @@ mod _ {layout : Layout} {joined : Bytes} (objects : List Object)
 
   length-padded : {section : Section} {contents : Bytes}
       → IsContentsOf layout section (definitions_of objects) contents
-      → let size = size_in layout.sizes section in 
+      → let size = size_in layout.sizes section in
         length (padded layout.sizes.page contents size) ≡ in_pages layout.sizes.page size
   length-padded is_contents =
       rw (length-append, length-replicate, contents_size is_layout is_contents) omega
@@ -136,27 +141,32 @@ mod _ {layout : Layout} {joined : Bytes} (objects : List Object)
         is_contents = is_body.is_pointers;
         is_in_order = λ _. refl;
         has =
-            HasAt-move (HasAt-left is_body.pointers _ (HasAt-left a b has_ab)) (omega only has_pages);
+            HasAt-move (HasAt-left is_body.pointers _ (HasAt-left a b has_ab))
+              (omega only has_pages);
       },
         record {
           contents = is_body.rodata;
           is_contents = is_body.is_rodata;
           is_in_order = λ _. refl;
-          has = HasAt-move (HasAt-left is_body.rodata _ (HasAt-right a b has_ab)) (omega only lengths);
+          has =
+              HasAt-move (HasAt-left is_body.rodata _ (HasAt-right a b has_ab))
+                (omega only lengths);
         },
         record {
           contents = is_body.text;
           is_contents = is_body.is_text;
           is_in_order = λ _. refl;
           has =
-              HasAt-move (HasAt-left is_body.text _ (HasAt-right (a ++ b) c has_abc)) (omega only lengths);
+              HasAt-move (HasAt-left is_body.text _ (HasAt-right (a ++ b) c has_abc))
+                (omega only lengths);
         },
         record {
           contents = is_body.variables;
           is_contents = is_body.is_variables;
           is_in_order = λ _. refl;
           has =
-              HasAt-move (HasAt-left is_body.variables _ (HasAt-right ((a ++ b) ++ c) d (HasAt-self body)))
+              HasAt-move
+                (HasAt-left is_body.variables _ (HasAt-right ((a ++ b) ++ c) d (HasAt-self body)))
                 (omega only lengths);
         },
         omega only lengths)
@@ -226,106 +236,151 @@ mod _ {layout : Layout} {joined : Bytes} (objects : List Object)
             (item_is_in_section is_layout k d inside));
   }
 
-  pub has_image : {base : ℕ} {ram : (address : ℕ) → ℕ}
-      → (has_near (all_relocations (definitions_of objects)) ≡ true
-          → padded_total layout.sizes ≤ MAX_OFFSET)
-      → HoldsBody layout.sizes body base ram
-      → Image objects
-  unfolding address_in
-  has_image {base} {ram} reaches holds = record {
-    base = base;
-    offset = address_in layout;
-    ram = ram;
-    are_bytes = holds.are_bytes;
-    has_bounds = record {
-      is_aligned =
-          let pages = are_large_pages layout.sizes has_pages in
-          (holds.is_aligned.0, omega only (has_pages, pages),
-            omega only (has_pages, pages, starts_a_page layout.sizes ThreadLocals));
-      has_locals = omega;
-      has_first_local =
-          let align = layout.sizes.widest.align in
-          let (is_alignment, is_large, _, _) = layout.sizes.widest.fits in
-          (is_alignment.0, is_pages align is_alignment is_large,
-            aligned-add base _ align
-              (aligned_for_less base align _ is_alignment layout.sizes.aligns.0
-                layout.sizes.aligns.1 holds.is_aligned.1)
-              (first_local-aligned layout.sizes),
-            omega, omega only (has_pages, first_local-near layout.sizes));
-      first = (refl, omega);
-      last = λ symbol _. address_in-last is_layout symbol;
-      is_above_null = holds.is_above_null;
-      in_user_space = holds.in_user_space;
-    };
-    has_items = λ k d inside.
-        let it = get_or (definitions_of objects) k d in
-        let in_section = item_is_in_section is_layout k d inside in
-        let (size, same) = body_has_item k d inside in
-        record {
-          has_bytes = λ i within.
-              let start = address_in layout (symbol_of it) in
-              let low = start_of-first layout.sizes (section_of it.contents) in
-              let inside_image : start + i < locals_end layout.sizes =
-                omega only
-                  (in_section, within, end_of-last layout.sizes (section_of it.contents)) in
-              let place : start + i - 16384 ≡ start - 16384 + i =
-                omega only (has_pages, low, in_section, start_of-first layout.sizes (section_of it.contents)) in
-              rw (add_assoc base start i)
-                (holds.has_bytes (start + i) (omega only (has_pages, low, in_section,
-                      start_of-first layout.sizes (section_of it.contents)))
-                  inside_image)
-              ∙ ap (get_or_zero body) place
-              ∙ same i (omega only (within, size));
-          has_size = size;
-          is_aligned = item_is_aligned is_layout k d inside;
-          starts_a_slot = item_starts_a_slot is_layout k d inside;
-          base_is_aligned = base_is_aligned is_layout k d inside base holds.is_aligned.1;
-          is_in_range = is_in_range layout _ _ it.contents in_section;
-          reaches =
-              λ near. omega only (reaches (has_near-item (definitions_of objects) k d inside near));
-        };
-    are_disjoint = items_are_disjoint is_layout;
-    has_labels = empty_code_labels is_layout;
-    has_text = are_together is_code Text is_code-section omega;
-    has_cache = are_together is_cache Tables is_cache-section omega;
-  }
+  mod _ {base : ℕ} {ram : (address : ℕ) → ℕ} (holds : HoldsBody layout.sizes body base ram) where
+    -- What lies past the body is zeros.
+    past_is_zeros : (start size : ℕ)
+        → (start_of layout.sizes Bss ≤ start) × (start + size ≤ locals_end layout.sizes)
+        → Spans ram (base + start) (replicate size 0)
+    past_is_zeros start size (is_past, is_inside) i few =
+        let within : i < size = omega only (few, length-replicate {A = ℕ} size 0) in
+        rw (add_assoc base start i) (
+          holds.has_bytes (start + i)
+            (omega only (is_past, start_of-first layout.sizes Bss, has_pages))
+            (omega only (is_inside, within)))
+        ∙ get_or-eq_default body 0 {n = start + i - 16384} (omega only (is_past, body_size))
+        ∙ sym (zeros-index size i)
 
-  mod _ {base : ℕ} {ram : (address : ℕ) → ℕ}
-      (reaches : has_near (all_relocations (definitions_of objects)) ≡ true
-        → padded_total layout.sizes ≤ MAX_OFFSET)
-      (holds : HoldsBody layout.sizes body base ram) where
-    pub image_base : (has_image reaches holds).base ≡ base
-    unfolding has_image
-    image_base = refl
+    each_copy_fits :
+        HasSmallLocals layout (definitions_of objects)
+        → (k : ℕ) (d : Definition) → k < length (definitions_of objects)
+        → let it = get_or (definitions_of objects) k d in
+          FitsEachCopy (address_in layout) (address_in layout (symbol_of it)) it.contents
+    each_copy_fits small k d inside = by_kind it.contents refl
+      where
+        it : Definition
+        it = get_or (definitions_of objects) k d
 
-    pub image_offset : (has_image reaches holds).offset ≡ address_in layout
-    unfolding has_image
-    image_offset = refl
+        by_kind : (contents : Contents)
+            → it.contents ≡ contents
+            → FitsEachCopy (address_in layout) (address_in layout (symbol_of it)) contents
+        by_kind (ThreadLocal _ _) same =
+            subst (FitsEachCopy (address_in layout) (address_in layout (symbol_of it))) same (
+              fits_each_copy is_layout k d inside
+                (inr (small k d inside (ap is_thread_local same))))
+        by_kind _ _ = tt
 
-    pub image_ram : (has_image reaches holds).ram ≡ ram
-    unfolding has_image
-    image_ram = refl
-
-    -- The linker's list of pointers is in memory too, between its two markers.
-    pub image_list :
-        ((i : ℕ)
-          → i < length is_body.pointers
-          → ram (base + address_in layout (Marker PointersStart) + i) ≡ get_or is_body.pointers i 0)
-        × (address_in layout (Marker PointersEnd)
-            ≡ address_in layout (Marker PointersStart) + length is_body.pointers)
-        × (is_body.pointers ≡ flat_map (pointer_entries (address_in layout)) (definitions_of objects))
-        × (length is_body.pointers + 16384 ≤ start_of layout.sizes Rodata)
-        × (address_in layout (Marker PointersStart) ≡ 16384)
+    pub has_image :
+        CanJoin layout objects → HasSmallLocals layout (definitions_of objects) → Image objects
     unfolding address_in body_has_sections
-    image_list =
-        let size = contents_size is_layout is_body.is_pointers in
-        let start = start_of layout.sizes Pointers in
-        (λ i few.
-            let inside : start + i < locals_end layout.sizes =
-              omega only (has_pages, few, size, are_large_pages layout.sizes has_pages) in
-            let place : start + i - 16384 ≡ start - 16384 + i = omega only has_pages in
-            rw (add_assoc base start i) (holds.has_bytes (start + i) (omega only has_pages) inside)
-            ∙ ap (get_or_zero body) place
-            ∙ body_has_sections.0.has.byte i few,
-          ap (λ n. start + n) (sym size), is_body.is_pointers.bytes,
-          omega only (has_pages, size, are_large_pages layout.sizes has_pages), omega only has_pages)
+    has_image can_join small = record {
+      ram = ram;
+      are_bytes = holds.are_bytes;
+      program = record {
+        base = base;
+        offset = address_in layout;
+        has_bounds = record {
+          is_aligned =
+              let pages = are_large_pages layout.sizes has_pages in
+              (holds.is_aligned.0, omega only (has_pages, pages),
+                omega only (has_pages, pages, starts_a_page layout.sizes ThreadLocals));
+          has_locals = omega;
+          has_first_local =
+              let align = layout.sizes.widest.align in
+              let (is_alignment, is_large, _, _) = layout.sizes.widest.fits in
+              (is_alignment.0, is_pages align is_alignment is_large,
+                aligned-add base _ align
+                  (aligned_for_less base align _ is_alignment layout.sizes.aligns.0
+                    layout.sizes.aligns.1 holds.is_aligned.1)
+                  (first_local-aligned layout.sizes),
+                omega, omega only (has_pages, first_local-near layout.sizes));
+          first = (refl, omega);
+          last = λ symbol _. address_in-last is_layout symbol;
+          is_above_null = holds.is_above_null;
+          in_user_space = omega only holds.in_user_space;
+        };
+        has_items = λ k d inside.
+            let it = get_or (definitions_of objects) k d in
+            let in_section = item_is_in_section is_layout k d inside in
+            let (size, same) = body_has_item k d inside in
+            record {
+              has_bytes = λ i few.
+                  let within : i < size_of it.contents = omega only (few, size) in
+                  let start = address_in layout (symbol_of it) in
+                  let low = start_of-first layout.sizes (section_of it.contents) in
+                  let inside_image : start + i < locals_end layout.sizes =
+                    omega only
+                      (in_section, within, end_of-last layout.sizes (section_of it.contents)) in
+                  let place : start + i - 16384 ≡ start - 16384 + i =
+                    omega only (has_pages, low, in_section) in
+                  rw (add_assoc base start i) (
+                    holds.has_bytes (start + i) (omega only (has_pages, low, in_section))
+                      inside_image)
+                  ∙ ap (get_or_zero body) place
+                  ∙ same i few;
+              has_size = size;
+              is_aligned = item_is_aligned is_layout k d inside;
+              starts_a_slot = item_starts_a_slot is_layout k d inside;
+              base_is_aligned = base_is_aligned is_layout k d inside base holds.is_aligned.1;
+              fits_each_copy = each_copy_fits small k d inside;
+              is_in_range = is_in_range layout _ _ it.contents in_section;
+              reaches = λ near.
+                  omega only
+                    (can_join.reaches (has_near-item (definitions_of objects) k d inside near));
+              each_reaches =
+                  all_reach-less (padded_total layout.sizes) (address_in layout (Marker LocalsEnd))
+                    _ omega
+                    (all_reach-item _ (definitions_of objects) k d inside can_join.each_reaches);
+            };
+        are_disjoint = items_are_disjoint is_layout;
+        has_labels = empty_code_labels is_layout;
+        has_text = are_together is_code Text is_code-section omega;
+        has_cache = are_together is_cache Tables is_cache-section omega;
+        cache_is_zeros =
+            past_is_zeros (start_of layout.sizes Tables)
+              (end_of layout.sizes Tables - start_of layout.sizes Tables) omega;
+        locals_are_zeros =
+            past_is_zeros (start_of layout.sizes ThreadLocals)
+              (locals_end layout.sizes - start_of layout.sizes ThreadLocals) omega;
+        has_pointers =
+            let size = contents_size is_layout is_body.is_pointers in
+            let start = start_of layout.sizes Pointers in
+            let (bytes, ends) : Spans ram (base + start) is_body.pointers
+                × (address_in layout (Marker PointersEnd) ≡ start + length is_body.pointers) =
+              (λ i few.
+                  let place : start + i - 16384 ≡ start - 16384 + i = omega only has_pages in
+                  rw (add_assoc base start i) (
+                    holds.has_bytes (start + i) (omega only has_pages)
+                      (omega only (has_pages, few, size, are_large_pages layout.sizes has_pages)))
+                  ∙ ap (get_or_zero body) place
+                  ∙ body_has_sections.0.has.byte i few,
+                ap (λ n. start + n) (sym size)) in
+            rw (← is_body.is_pointers.bytes) (bytes, ends);
+      };
+      places_system = λ symbol _. address_in-last is_layout symbol;
+      has_room_above = holds.in_user_space;
+    }
+
+    mod _ (can_join : CanJoin layout objects)
+        (small : HasSmallLocals layout (definitions_of objects)) where
+      pub image_base : (has_image can_join small).program.base ≡ base
+      unfolding has_image
+      image_base = refl
+
+      pub image_offset : (has_image can_join small).program.offset ≡ address_in layout
+      unfolding has_image
+      image_offset = refl
+
+      pub image_ram : (has_image can_join small).ram ≡ ram
+      unfolding has_image
+      image_ram = refl
+
+      -- Where the linker's list of pointers is, and how long it is.
+      pub list_is_early :
+          (length (flat_map (pointer_entries (address_in layout)) (definitions_of objects)) + 16384
+            ≤ start_of layout.sizes Rodata)
+          × (address_in layout (Marker PointersStart) ≡ 16384)
+      unfolding address_in
+      list_is_early =
+          (omega only (has_pages, contents_size is_layout is_body.is_pointers,
+              ap length is_body.is_pointers.bytes, are_large_pages layout.sizes has_pages),
+            omega only has_pages)

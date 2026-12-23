@@ -7,15 +7,14 @@ from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process, in_segments, nowhere
 from Rattle.arm64_darwin.specs.Lemmas.Binding use is_bound, may_read_bound
 from Rattle.arm64_darwin.specs.Lemmas.Image use
-    HoldsBody, are_large_pages, body, has_image, image_base, image_list, image_offset, image_ram
+    HasSmallLocals, HoldsBody, are_large_pages, body, has_image, image_base, image_offset,
+    image_ram, list_is_early
 from Rattle.arm64_darwin.specs.Lemmas.Listed use HasList, list_at, list_bytes
 from Rattle.arm64_darwin.specs.Lemmas.Loading use
     has_body_byte, is_in_segments, is_plan, may_execute, may_read, may_read_constants, may_write
 from Rattle.arm64_darwin.specs.MachO use Name, page
 from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan, file_of, first_address
-from Rattle.macho_image.specs.Image use IsLinked
 from Rattle.arm64_loading.specs.Image use Image, address_in as address_of
-from Rattle.arm64_loading.specs.Lemmas.Lists use index_of
 from Rattle.assembler.specs.Machine use load
 from Rattle.base.specs.Text use Bytes
 from Rattle.link.specs.Internal.Elf use rights_in
@@ -30,6 +29,7 @@ from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.specs.Types.SectionSizes use Sizes
 from Rattle.link.types use
     Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, section-Section as Section
+from Rattle.macho_image.specs.Image use IsLinked
 from Rattle.object.specs.Contents use pointers_of, size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.specs.Types.Contents use Contents
@@ -55,7 +55,8 @@ writable_is_late _ Tables _ = omega
 writable_is_late _ ThreadLocals _ = omega
 
 mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Process}
-    (linked : IsLinked objects names file) (loaded : IsLoaded (file_of file) process) where
+    (linked : IsLinked objects names file) (loaded : IsLoaded (file_of file) process)
+    (small : HasSmallLocals linked.layout (definitions_of objects)) where
   abbrev layout : Layout
   layout = linked.layout
 
@@ -90,7 +91,8 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
 
   pub linked_image : Image objects
   linked_image =
-      has_image objects linked.has_pages linked.is_layout linked.is_body linked.can_join.reaches holds_body
+      has_image objects linked.has_pages linked.is_layout linked.is_body holds_body linked.can_join
+        small
 
   pub starts_at_start : process.registers.pc ≡ address_of linked_image (Runtime Start)
   unfolding linked_image
@@ -98,23 +100,28 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
       let found = is_plan plan whole file process written loaded in
       let starts = rw found at loaded.starts in
       rw
-        (image_base objects linked.has_pages linked.is_layout linked.is_body linked.can_join.reaches holds_body,
-          image_offset objects linked.has_pages linked.is_layout linked.is_body linked.can_join.reaches holds_body)
+        (image_base objects linked.has_pages linked.is_layout linked.is_body holds_body
+            linked.can_join small,
+          image_offset objects linked.has_pages linked.is_layout linked.is_body holds_body
+            linked.can_join small)
         (starts ∙ ap (λ entry. process.slide + first_address + entry) linked.has_sizes.entry)
 
   pub linked_ram : linked_image.ram ≡ process.bytes
   unfolding linked_image
   linked_ram =
-      image_ram objects linked.has_pages linked.is_layout linked.is_body linked.can_join.reaches holds_body
+      image_ram objects linked.has_pages linked.is_layout linked.is_body holds_body linked.can_join
+        small
 
   linked_at : (symbol : Symbol) (i : ℕ)
-      → linked_image.base + linked_image.offset symbol + i
+      → linked_image.program.base + linked_image.program.offset symbol + i
         ≡ process.slide + first_address + (address_in layout symbol + i)
   unfolding linked_image
   linked_at symbol i =
       rw
-        (image_base objects linked.has_pages linked.is_layout linked.is_body linked.can_join.reaches holds_body,
-          image_offset objects linked.has_pages linked.is_layout linked.is_body linked.can_join.reaches holds_body)
+        (image_base objects linked.has_pages linked.is_layout linked.is_body holds_body
+            linked.can_join small,
+          image_offset objects linked.has_pages linked.is_layout linked.is_body holds_body
+            linked.can_join small)
         (add_assoc (process.slide + first_address) (address_in layout symbol) i)
 
   -- macOS lets the processor run the program's code, and write its variables.
@@ -123,7 +130,9 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
       → let it = get_or (definitions_of objects) k default in
         is_code it.contents ≡ true
         → (i : ℕ) → i < size_of it.contents
-        → process.may_execute (linked_image.base + linked_image.offset (symbol_of it) + i) ≡ true
+        → process.may_execute
+            (linked_image.program.base + linked_image.program.offset (symbol_of it) + i)
+          ≡ true
   code_may_execute k default inside code i within =
       let it = get_or (definitions_of objects) k default in
       let place = item_is_in_section linked.is_layout k default inside in
@@ -131,16 +140,18 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
       let there = rw is_in_text at place in
       rw (linked_at (symbol_of it) i) (
         may_execute plan whole file process written loaded (address_in layout (symbol_of it) + i)
-          (omega only (there, linked.has_sizes.text)) (
-            omega only (there, within, linked.has_sizes.variables, linked.has_pages,
-              are_large_pages layout.sizes linked.has_pages)))
+          (omega only (there, linked.has_sizes.text))
+          (omega only (there, within, linked.has_sizes.variables, linked.has_pages,
+            are_large_pages layout.sizes linked.has_pages)))
 
   pub code_may_read : (k : ℕ) (default : Definition)
       → k < length (definitions_of objects)
       → let it = get_or (definitions_of objects) k default in
         is_code it.contents ≡ true
         → (i : ℕ) → i < size_of it.contents
-        → process.may_read (linked_image.base + linked_image.offset (symbol_of it) + i) ≡ true
+        → process.may_read
+            (linked_image.program.base + linked_image.program.offset (symbol_of it) + i)
+          ≡ true
   code_may_read k default inside code i within =
       let it = get_or (definitions_of objects) k default in
       let place = item_is_in_section linked.is_layout k default inside in
@@ -148,16 +159,18 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
       let there = rw is_in_text at place in
       rw (linked_at (symbol_of it) i) (
         may_read plan whole file process written loaded (address_in layout (symbol_of it) + i)
-          (omega only (there, linked.has_sizes.text)) (
-            omega only (there, within, linked.has_sizes.variables, linked.has_pages,
-              are_large_pages layout.sizes linked.has_pages)))
+          (omega only (there, linked.has_sizes.text))
+          (omega only (there, within, linked.has_sizes.variables, linked.has_pages,
+            are_large_pages layout.sizes linked.has_pages)))
 
   pub variables_may_change : (k : ℕ) (default : Definition)
       → k < length (definitions_of objects)
       → let it = get_or (definitions_of objects) k default in
         (rights_of it.contents).may_write ≡ true
         → (i : ℕ) → i < size_of it.contents
-        → process.may_write (linked_image.base + linked_image.offset (symbol_of it) + i) ≡ true
+        → process.may_write
+            (linked_image.program.base + linked_image.program.offset (symbol_of it) + i)
+          ≡ true
   variables_may_change k default inside writable i within =
       let it = get_or (definitions_of objects) k default in
       let place = item_is_in_section linked.is_layout k default inside in
@@ -179,24 +192,24 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
   pub linked_list : HasList linked_image process.may_read process.may_write
   unfolding linked_image
   linked_list =
-      let (bytes, ends, is_list, inside, first) =
-        image_list objects linked.has_pages linked.is_layout linked.is_body linked.can_join.reaches holds_body in
       let offsets =
-        image_offset objects linked.has_pages linked.is_layout linked.is_body linked.can_join.reaches holds_body in
-      let same_list : list_bytes linked_image ≡ pointers =
-        ap (λ offset. flat_map (pointer_entries offset) (definitions_of objects)) offsets
-        ∙ sym is_list in
-      let same_size : length (list_bytes linked_image) ≡ length pointers = ap length same_list in
-      let base =
-        image_base objects linked.has_pages linked.is_layout linked.is_body linked.can_join.reaches holds_body in
-      let ram =
-        image_ram objects linked.has_pages linked.is_layout linked.is_body linked.can_join.reaches holds_body in
+        image_offset objects linked.has_pages linked.is_layout linked.is_body holds_body
+          linked.can_join small in
+      let (inside, first) =
+        list_is_early objects linked.has_pages linked.is_layout linked.is_body holds_body
+          linked.can_join small in
+      let same_size : length (list_bytes linked_image)
+          ≡ length (flat_map (pointer_entries (address_in layout)) (definitions_of objects)) =
+        ap (λ offset. length (flat_map (pointer_entries offset) (definitions_of objects)))
+          offsets in
       let start : list_at linked_image
           ≡ process.slide + first_address + address_in layout (Marker PointersStart) =
-        rw (base, offsets) refl in
+        rw
+          (image_base objects linked.has_pages linked.is_layout linked.is_body holds_body
+              linked.can_join small,
+            offsets)
+          refl in
       record {
-        is_there = λ i few. rw (ram, start, same_list) (bytes i (omega only (few, same_size)));
-        ends = rw (base, offsets) (omega only (ends, ap length is_list));
         can_read = λ i few.
             rw (start,
                 add_assoc (process.slide + first_address) (address_in layout (Marker PointersStart))
@@ -205,14 +218,13 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
                 (address_in layout (Marker PointersStart) + i) (omega only first)
                 (omega only (first, inside, few, same_size, linked.has_sizes.text)));
         can_fill = λ it is_in some_there i within.
-            let at = index_of it (definitions_of objects) is_in in
-            let change = variables_may_change at.index it at.is_index in
-            (rw (at.is_at it) at change) (constants_may_change it.contents some_there) i within;
+            let change = variables_may_change is_in.index it is_in.is_index in
+            (rw (is_in.is_at it) at change) (constants_may_change it.contents some_there) i within;
       }
 
   -- The table of bound pointers is at `LocalsEnd`, just after everything that the linker placed.
   pub bound_at : (k : ℕ)
-      → linked_image.base + linked_image.offset (Marker LocalsEnd) + 8 * k
+      → linked_image.program.base + linked_image.program.offset (Marker LocalsEnd) + 8 * k
         ≡ process.slide + first_address + (plan.end + 8 * k)
   unfolding address_in
   bound_at k =
@@ -221,7 +233,9 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
 
   pub import_is_bound : (k : ℕ) (default : Name)
       → k < length names
-      → load 8 (linked_image.base + linked_image.offset (Marker LocalsEnd) + 8 * k) process.bytes
+      → load 8
+          (linked_image.program.base + linked_image.program.offset (Marker LocalsEnd) + 8 * k)
+          process.bytes
         ≡ process.address_of (get_or names k default)
   import_is_bound k default inside =
       let inside_plan : k < length plan.imports = rw linked.has_names inside in
@@ -231,7 +245,8 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
   pub import_may_be_read : (k i : ℕ)
       → k < length names
       → i < 8
-      → process.may_read (linked_image.base + linked_image.offset (Marker LocalsEnd) + 8 * k + i)
+      → process.may_read
+          (linked_image.program.base + linked_image.program.offset (Marker LocalsEnd) + 8 * k + i)
         ≡ true
   import_may_be_read k i inside few =
       let inside_plan : k < length plan.imports = rw linked.has_names inside in
@@ -240,8 +255,8 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
   -- None of libSystem's functions is among the program's items.
   pub library_is_apart : (name : Name)
       → let at = process.address_of name in
-        (at < linked_image.base + linked_image.offset (Marker PointersEnd))
-        ⊎ (linked_image.base + linked_image.offset (Marker LocalsEnd) ≤ at)
+        (at < linked_image.program.base + linked_image.program.offset (Marker PointersEnd))
+        ⊎ (linked_image.program.base + linked_image.program.offset (Marker LocalsEnd) ≤ at)
   unfolding address_in
   library_is_apart name =
       let at = process.address_of name in
@@ -262,6 +277,7 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
               is_in_segments plan whole file process written loaded offset
                 (omega only (from, linked.has_pages))
                 (omega only (from, to, linked.has_sizes.end)) in
-            absurd (cc only (inside, ap (in_segments process.slide loaded.macho.segments) place,
+            absurd (
+              cc only (inside, ap (in_segments process.slide loaded.macho.segments) place,
                 (loaded.has_library name).2))
       ]

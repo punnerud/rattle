@@ -18,7 +18,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Words.antt` | The words of the start code | no |
 | `lemmas/Start.antt` | `start_runs`: start code in arm64 words that writes the settings, run on the processor's model | proved |
 | `lemmas/Entering.antt` | `enters` and `leaves`: the rest of that code, up to `main` and from there to `_exit` | proved |
-| `lemmas/Filling.antt`, `Pointers.antt`, `Listed.antt` | The loop that fills in the pointers of constants, and that the linker's list is what it needs | proved |
+| `lemmas/Filling.antt`, `Listed.antt` | The loop that fills in the pointers of constants, and that the linker's list is what it needs | proved |
 | `lemmas/Calling.antt` | `is_entry` and `has_ended`: how the two meet the contract of `main` | proved |
 | `lemmas/Starts.antt` | `begins` and `ends_at_exit`: the same where the linker puts it, with memory that is `Started` | proved |
 | `lemmas/Program.antt`, `Slots.antt` | A program with a compiled `main`, the function that it may call, and the runtime's items | proved |
@@ -27,7 +27,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Sum.antt`, `SumCode.antt` | The same for a `main` with a loop and a call, and that it keeps a contract | proved |
 | `lemmas/Returning.antt` | A `main` whose steps can be computed keeps a contract that gives its status | proved |
 | `lemmas/Arriving.antt` | The code of such a `main` gets to its return after finitely many moves | proved |
-| `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
+| `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `add_checked_implements`: the second meets every premise of `arm64_implements`. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
 
@@ -55,6 +55,7 @@ returned in X0.
 - From there it does what MIR does, until MIR's `main` returns (`main_runs`, field `follows`).
 - If that returns the `u8` n, the code runs on to `_exit`, and the service that is due there ends the process with
   status n (field `ends`).
+- Memory then has all that MIR takes from the image: constants, with their pointers, and settings (`has_image`).
 - Such a return and such a kernel exist, so the last point isn't about nothing (`has_an_end`). That takes one thing
   more: that `dyld` gives each function of libSystem an address of its own (`AreDistinct`).
 
@@ -72,6 +73,9 @@ which is what `Reaches` means: it isn't yet one run of the processor from the en
 ## What the theorems leave open
 
 - `macho_image` writes the file, and `cli` doesn't use it yet. Its README lists what ordinary programs still need.
+- `linked_image` has a premise: if the program has a thread local, then none is aligned to more than 4 KiB
+  (`HasSmallLocals`). The original's proofs count each thread's copy of them in Linux's pages of 4 KiB, and in a file with pages
+  of 16 KiB there may be no room for the larger alignment. `write` accepts such a program, and then nothing here is about it.
 - Both programs are without variables, thread locals and arguments, and neither `main` reads the constant.
   `Starts.antt` is about any program with that start code and no thread locals.
 - That the first program returns 42 isn't stated by itself. Of the second, the status is stated.
@@ -168,4 +172,4 @@ pointers that the loop filled in.
 The structure of `IsDarwin` and `is_darwin` is that of upstream's `IsLinux`.
 `Image.antt`, the layout in `macho_image`'s `Writing.antt` and the signature in `run.py` follow roscopeco/rattle at da0d20e22, and the program of
 `Program.antt` is after that of its `arm64_witness`. `Word.antt` is after `runtime/theory/lemmas/Words.antt` of
-upstream. `Pointers.antt` and `Filling.antt` are after its `Memory/Pointers.antt` and `Start.antt`. Each file says so.
+upstream. `Filling.antt` is after the loop in its `Start.antt`. Each file says so.

@@ -2,101 +2,111 @@
 
 -- Any image can be started: fill in every pointer, then say where the tables go.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_linking.specs.Mapped use is_fixed
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_loading.specs.Image use Image, address_in
-from Rattle.arm64_loading.specs.Lemmas.Mapping use apart, item, is_below_end
-from Rattle.arm64_loading.specs.Started use CanStart, Started, fill_all, fill_in, fill_pointers
-from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_unchanged, stored_writes
+from Rattle.arm64_loading.specs.Lemmas.Mapping use mapped
+from Rattle.arm64_loading.specs.Started use CanStart, Started, entries_in, filled_ram
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong, load_unchanged, stored_writes
 from Rattle.assembler.specs.Machine use load, stored
-from Rattle.link.specs.Link use definitions_of
+from Rattle.link.specs.Memory use bytes_at, initial_bytes
 from Rattle.object.specs.Contents use pointers_of, size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
-from Rattle.object.types use
-    LocalsEnd, Marker, Settings, contents-Pointer as Pointer, symbol-Symbol as Symbol,
-    symbol-Symbol as Symbols
-from RattleTables.Table use IsIn
-from native.List use get_or
-from std.Bool use true
-from std.List use List, [], ◌∷◌
+from Rattle.object.types use Settings, symbol-Symbol as Symbols
+from Rattle.runtime_theory.specs.Lemmas.Bytes use stored_byte
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, Owns, has_item, has_no_pointer, is_fixed, item_is_inside, same_or_apart, same_owner
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use get_or-zeros, length-replicate
+from Rattle.runtime_theory.specs.Lemmas.Memory.Space use filling_keeps_bytes
+from native.List use get_or, length, replicate
+from std.List use List, []
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
-stored_is_byte : (count start word : ℕ) (ram : ℕ → ℕ) (at : ℕ)
-    → ram at < 256
-    → stored count start word ram at < 256
-unfolding stored
-stored_is_byte zero _ _ _ _ is = is
-stored_is_byte (suc count) start word ram at is =
-    grind_qf only (stored_is_byte count (start + 1) (word / 256) ram at is)
-
-mod _ (address : Symbol → ℕ) (at : ℕ) where
-  pointers_are_bytes : (start : ℕ) (pointers : List Pointer) (ram : ℕ → ℕ)
-      → ram at < 256
-      → fill_pointers address start pointers ram at < 256
-  pointers_are_bytes _ [] _ is = is
-  pointers_are_bytes start (it ∷ rest) ram is =
-      pointers_are_bytes start rest _ (stored_is_byte 8 (start + it.offset) _ ram at is)
-
-  filled_is_byte : (all : List Definition) (ram : ℕ → ℕ)
-      → ram at < 256
-      → fill_all address all ram at < 256
-  filled_is_byte [] _ is = is
-  filled_is_byte (it ∷ rest) ram is =
-      filled_is_byte rest (fill_in address it ram)
-        (pointers_are_bytes (address (symbol_of it)) (pointers_of it.contents) ram is)
+load_of_zeros : (address : ℕ) → load 8 address (λ _. 0) ≡ 0
+unfolding load
+load_of_zeros _ = refl
 
 mod _ {objects : List Object} (can : CanStart objects) (image : Image objects) where
   abbrev settings_at : ℕ
   settings_at = address_in image (Symbols.Runtime Settings)
 
+  -- Where the lemmas of `Mapped` say no more than where things are, any instances will do.
+  abbrev there : Mapped
+  there = mapped can image λ _. []
+
+  abbrev one : (address : ℕ) → ℕ
+  one = stored 8 settings_at (settings_at + 128) (filled_ram image)
+
   abbrev pub first_ram : (address : ℕ) → ℕ
-  first_ram =
-      stored 8 (settings_at + 8) can.tables
-        (stored 8 settings_at (settings_at + 128)
-          (fill_all (address_in image) (definitions_of objects) image.ram))
+  first_ram = stored 8 (settings_at + 8) can.tables one
+
+  place_is :
+      (settings_at + 128 + can.tables + 4096 ≤ 2 ^ 47)
+      × (address_in image (symbol_of can.settings) ≡ settings_at)
+  place_is =
+      let (listed, (named, zeroed)) = can.has_settings in
+      let is_at : address_in image (symbol_of can.settings) ≡ settings_at =
+        ap (address_in image) named in
+      (omega only (is_at, ap size_of zeroed, image.program.has_bounds.in_user_space,
+          (item_is_inside there listed).1),
+        is_at)
+
+  -- The file has zeros where the third word goes, and it has no pointer there.
+  third_is_zero : (i : ℕ) → i < 8 → first_ram (settings_at + 16 + i) ≡ 0
+  third_is_zero i few =
+      let (listed, (named, zeroed)) = can.has_settings in
+      let at = settings_at + 16 + i in
+      let owns : Owns there can.settings at = record {
+        is_item = listed;
+        is_inside = omega only (place_is.1, ap size_of zeroed, few);
+      } in
+      let offset = image.program.offset in
+      let bytes : initial_bytes offset can.settings ≡ replicate (128 + can.tables) 0 =
+        ap (bytes_at offset (offset (symbol_of can.settings))) zeroed in
+      let place : at ≡ address_in image (symbol_of can.settings) + (16 + i) =
+        omega only place_is.1 in
+      (stored_writes 8 (settings_at + 8) can.tables one).keeps at (omega only)
+      ∙ (stored_writes 8 settings_at (settings_at + 128) (filled_ram image)).keeps at (omega only)
+      ∙ has_no_pointer there at
+          (λ it also.
+            ap (λ (own : Definition). pointers_of own.contents) (same_owner there also owns)
+            ∙ ap pointers_of zeroed)
+          image.ram
+      ∙ ap image.ram place
+      ∙ (has_item there listed).has_bytes (16 + i)
+          (omega only (ap length bytes, length-replicate (128 + can.tables) 0, few))
+      ∙ ap (λ all. get_or all (16 + i) 0) bytes
+      ∙ get_or-zeros (128 + can.tables) (16 + i)
 
   pub can_be_started : Started can image first_ram
   can_be_started =
-      let all = definitions_of objects in
-      let filled = fill_all (address_in image) all image.ram in
-      let one = stored 8 settings_at (settings_at + 128) filled in
-      let (listed, named, zeroed) = can.has_settings in
-      let own = item can image can.settings listed in
-      let is_at : settings_at ≡ image.base + image.offset (symbol_of can.settings) =
-        ap (address_in image) (sym named) ∙ own.starts in
-      let fits : settings_at + 128 + can.tables + 4096 ≤ 2 ^ 47 =
-        omega only (is_at, ap size_of zeroed, image.has_bounds.in_user_space,
-          is_below_end can image can.settings.contents _ _ own.holds.is_in_range) in
+      let (listed, (named, zeroed)) = can.has_settings in
       record {
-        are_bytes = λ at.
-            stored_is_byte 8 (settings_at + 8) can.tables one at (
-              stored_is_byte 8 settings_at (settings_at + 128) filled at
-                (filled_is_byte (address_in image) at all image.ram (image.are_bytes at)));
+        are_bytes = λ at. omega only (stored_byte 8 (settings_at + 8) can.tables one at,
+            stored_byte 8 settings_at (settings_at + 128) (filled_ram image) at,
+            filling_keeps_bytes image.program.base (entries_in image) image.ram image.are_bytes at);
         fills = λ it i inside fixed within.
-            let other = item can image it inside in
             let at = address_in image (symbol_of it) + i in
-            let cases : (other.at.index ≡ own.at.index) ⊎ ¬ (other.at.index ≡ own.at.index) = omega in
             let outside : (at < settings_at) ⊎ (settings_at + 16 ≤ at) =
-              elim cases [
-                | inl same ↦
-                    let is_settings : it ≡ can.settings =
-                      sym (other.at.is_at it) ∙ ap (λ k. get_or all k it) same ∙ own.at.is_at it in
-                    absurd (
-                      cc only
-                        (sym fixed ∙ ap (λ (a : Definition). is_fixed a.contents) is_settings
-                          ∙ ap is_fixed zeroed))
-                | inr differs ↦ omega only
-                    (rw (other.at.is_at it, own.at.is_at it) at
-                        (apart can image other.at.index own.at.index it other.at.is_index
-                          own.at.is_index differs),
-                      within, ap size_of zeroed, ap (address_in image) named)
+              elim (same_or_apart there inside listed) [
+                | inl same ↦ absurd (
+                    cc only (
+                      sym fixed
+                      ∙ ap (λ (a : Definition). is_fixed a.contents) same
+                      ∙ ap is_fixed zeroed))
+                | inr apart ↦ omega only (apart, within, ap size_of zeroed, place_is.1)
               ] in
             (stored_writes 8 (settings_at + 8) can.tables one).keeps at (omega only outside)
-            ∙ (stored_writes 8 settings_at (settings_at + 128) filled).keeps at (omega only outside);
+            ∙ (stored_writes 8 settings_at (settings_at + 128) (filled_ram image)).keeps at
+                (omega only outside);
         told =
-            (load_unchanged 8 settings_at (stored_writes 8 (settings_at + 8) can.tables one) (omega only)
-                ∙ load-stored 8 settings_at (settings_at + 128) filled
-                ∙ omega only fits,
-              load-stored 8 (settings_at + 8) can.tables one ∙ omega only fits);
+            (load_unchanged 8 settings_at (stored_writes 8 (settings_at + 8) can.tables one)
+                  (omega only)
+                ∙ load-stored 8 settings_at (settings_at + 128) (filled_ram image)
+                ∙ omega only place_is.0,
+              load-stored 8 (settings_at + 8) can.tables one ∙ omega only place_is.0,
+              omega only
+                (load_cong 8 (settings_at + 16) (settings_at + 16) (λ _. 0) first_ram
+                    λ i few. ap (◌% 256) (third_is_zero i few),
+                  load_of_zeros (settings_at + 16)));
       }

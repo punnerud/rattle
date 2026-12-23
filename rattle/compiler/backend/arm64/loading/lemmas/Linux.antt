@@ -6,72 +6,72 @@
 -- That model is of x86's Linux, and it only takes an ELF file for x86. What it says of segments and
 -- addresses isn't about the processor, but nobody has compared it with arm64's Linux.
 --
--- `ram_of` and `ram_holds` are from `Environment.antt` and `Items.antt` in `runtime_theory`.
+-- `is_below_stack` and what it rests on are from `OnLinux.antt` in `runtime_theory` and the `linux` crate's
+-- `Follows/Mapping/Stack.antt`. Both need that crate, which has the proofs about x86's system calls.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_loading.specs.Image use Image
-use Rattle.link.specs.Loading
+from Rattle.link.specs.Link use CanLink
 from Rattle.link.specs.Memory use HasProgram
 from Rattle.object.specs.Object use Object
-from X86.Base.Bits use Byte, toNat
-use X86.Base.Table
-use X86.Std.BitVec
+from Rattle.object.types use LocalsEnd, LocalsStart, Marker
+from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use is_either, with_strings_at
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use length-replicate
+from Rattle.runtime_theory.specs.Lemmas.Memory.Loaded use program_of, ram_has_bytes, ram_of
+use X86.Base.Bits
 use X86User.Abi.Elf
-from X86User.Linux.Execve.Loaded use
-    Launch, ProcessImage, ProcessImage-Valid, ProcessImage-byteAt
-from X86User.Linux.State use Boot, UserPage-promised
-from X86User.Machine.AddressSpace use Mapping-allows, lookup
+from X86User.Linux.Execve.Loaded use Launch, ProcessImage, ProcessImage-Valid, ProcessImage-rsp
+use X86User.Linux.Execve.Stack
+from X86User.Linux.State use Boot
+from X86User.Proofs.Basics use ofNat_toNat
+from native.Nat use add-zero
 from std.List use List
-from std.Option use Option, none, some
-from std.Path use ◌∙◌, ◌≡◌
+from std.Logic use inl, inr
+from std.Path use ap
 
-abbrev pub byte_or_zero : Option Byte → ℕ
-byte_or_zero (some it) = toNat it
-byte_or_zero none = 0
+mod _ {objects : List Object} {process : ProcessImage} {boot : Boot} {file : Elf.File}
+    {launch : Launch} (valid : ProcessImage-Valid process boot file launch) where
+  -- The argument count is stored at the stack pointer.
+  pointer_is_below_top : ProcessImage-rsp process < process.stackTop
+  unfolding ProcessImage-rsp Stack.argBlock Bits.toBytes
+  pointer_is_below_top = grind_qf only (
+      rw (add-zero (ProcessImage-rsp process), ofNat_toNat) at
+        (valid.argBlock.1.holdsArgBlock.1 0 omega))
 
-abbrev pub ram_of : ProcessImage → (address : ℕ) → ℕ
-ram_of process address = byte_or_zero (ProcessImage-byteAt process address)
+  top_is_low : process.stackTop + 4096 ≤ 2 ^ 47
+  top_is_low =
+      let last =
+        valid.stack (process.stackTop - 1) (omega only (pointer_is_below_top, valid.stackSize.1))
+          (omega only pointer_is_below_top) in
+      omega only (valid.low ((process.stackTop - 1) / 4096) (rw last.1), valid.stackSize.0,
+        pointer_is_below_top)
 
-pub is_a_byte : (found : Option Byte) → byte_or_zero found < 256
-is_a_byte (some it) = BitVec.toNat_lt it
-is_a_byte none = omega
+  is_below_stack : (program : HasProgram objects process)
+      → program.base + program.offset (Marker LocalsEnd) ≤ ProcessImage-rsp process
+  is_below_stack program =
+      let bounds = program.has_bounds in
+      let size = program.offset (Marker LocalsEnd) - program.offset (Marker LocalsStart) in
+      let last =
+        program.locals_are_zeros.byte (size - 1)
+          (rw length-replicate (omega only bounds.has_locals)) in
+      omega only (last.is_at, bounds.has_locals, valid.stackSize.1,
+        (valid.segments last.segment last.offset last.is_listed last.contains).3)
 
-pub ram_holds :
-    {process : ProcessImage} {boot : Boot} {file : Elf.File} {launch : Launch} {address n : ℕ}
-    {rights : Loading.Rights}
-    → ProcessImage-Valid process boot file launch
-    → Loading.HasByte process address rights n
-    → ram_of process address ≡ n
-unfolding ProcessImage-byteAt lookup Mapping-allows UserPage-promised
-ram_holds valid has =
-    let (_, page, contents, _) = valid.segments has.segment has.offset has.is_listed has.contains in
-    rw (← has.is_at, Table.get_ofFn, rw has.has_rights.0 at page, contents) has.is_byte
+  pub has_room : (program : HasProgram objects process)
+      → program.base + program.offset (Marker LocalsEnd) + 4096 < 2 ^ 47
+  has_room program = omega only (is_below_stack program, pointer_is_below_top, top_is_low)
 
-abbrev pub image_from :
-    {objects : List Object} {process : ProcessImage} {boot : Boot} {file : Elf.File}
-    {launch : Launch}
-    → ProcessImage-Valid process boot file launch
-    → HasProgram objects process
-    → Image objects
-image_from {process = process} valid program = record {
-  base = program.base;
-  offset = program.offset;
-  ram = ram_of process;
-  are_bytes = λ address. is_a_byte (ProcessImage-byteAt process address);
-  has_bounds = program.has_bounds;
-  has_items = λ k default inside.
-      let it = program.has_items k default inside in
+  -- Nothing depends on where the two symbols of Linux's stack are, so they go at the start.
+  abbrev pub image_from : CanLink objects → HasProgram objects process → Image objects
+  image_from can_link program =
+      let (moved, _, at_strings, at_lists, _) = with_strings_at can_link program 0 0 in
       record {
-        has_size = it.has_size;
-        has_bytes = λ i within. ram_holds valid (it.has_bytes.byte i (omega only (within, it.has_size)));
-        is_aligned = it.is_aligned;
-        base_is_aligned = it.base_is_aligned;
-        starts_a_slot = it.starts_a_slot;
-        is_in_range = it.is_in_range;
-        reaches = it.reaches;
-      };
-  are_disjoint = program.are_disjoint;
-  has_labels = program.has_labels;
-  has_text = program.has_text;
-  has_cache = program.has_cache;
-}
+        ram = ram_of process;
+        are_bytes = ram_has_bytes process;
+        program = program_of valid moved;
+        places_system = λ symbol is. elim (is_either symbol is) [
+          | inl same ↦ omega only (ap moved.offset same, at_strings)
+          | inr same ↦ omega only (ap moved.offset same, at_lists)
+        ];
+        has_room_above = has_room moved;
+      }
