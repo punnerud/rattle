@@ -12,7 +12,8 @@
 //!
 //! MIR's arguments are in x7, x6, x2, x1, x8 and x9 (`rdi`, `rsi`, `rdx`, `rcx`, `r8` and `r9`), and a
 //! result is in x0, as C's is. A routine may change x0, x1, x10, x11, x16, x17 and the flags, as the
-//! x86 one does, and x30, which that code never uses.
+//! x86 one does, and x30, which that code never uses. `unmap_pages`, `wait` and `wake` keep only what
+//! the convention asks of every call: x3 to x5 and x12 to x15.
 
 ghost { use Rattle.runtime.specs.Darwin as parts };
 ghost { from Rattle.runtime.specs.Words use IsWhole, puts, view };
@@ -119,6 +120,123 @@ pub fn calling(name: &'static str) -> Words
     w.finish();
     w
 }
+
+/// Moves what every call must keep, and C may change, to registers that C keeps and the encoder never uses. So
+/// the three routines below store nothing. x21, x22 and x28 aren't for this: `head`, `enter_code` and
+/// `write_enter` have C's sp in the first two while our code runs, and the encoder's system calls go through x28.
+fn keep(w: &mut Words)
+    ensures { view w.new ≡ parts.keep (view w.old) }
+{
+    w.put(runtime_words::mov_reg(19, STACK));
+    w.put(runtime_words::mov_reg(20, 3));
+    w.put(runtime_words::mov_reg(23, 5));
+    w.put(runtime_words::mov_reg(24, 12));
+    w.put(runtime_words::mov_reg(25, 13));
+    w.put(runtime_words::mov_reg(26, LOCALS));
+    w.put(runtime_words::mov_reg(27, LIMIT));
+}
+
+/// Puts them back, and returns.
+fn put_back(w: &mut Words)
+    ensures { view w.new ≡ parts.put_back (view w.old) }
+{
+    w.put(runtime_words::mov_reg(STACK, 19));
+    w.put(runtime_words::mov_reg(3, 20));
+    w.put(runtime_words::mov_reg(5, 23));
+    w.put(runtime_words::mov_reg(12, 24));
+    w.put(runtime_words::mov_reg(13, 25));
+    w.put(runtime_words::mov_reg(LOCALS, 26));
+    w.put(runtime_words::mov_reg(LIMIT, 27));
+    put_return(w);
+}
+
+/// `routines::unmap_pages`, by libSystem's `munmap` itself.
+pub fn unmap_pages() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    let done = w.label();
+    keep(&mut w);
+    w.put(runtime_words::mov_reg(0, 7));
+    w.put(runtime_words::mov_reg(1, 6));
+    w.jump(Jump::Cbz(1), done);
+    w.call(Target::Foreign("munmap"));
+    w.bind(done);
+    put_back(&mut w);
+    w.finish();
+    w
+}
+
+/// `routines::wait`, by `__ulock_wait2` itself, whose timeout is in nanoseconds, where 0 is none. A timeout
+/// of 0 only lets other threads run.
+pub fn wait() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    let sleeps = w.label();
+    let yields = w.label();
+    let done = w.label();
+    keep(&mut w);
+    w.put(runtime_words::and_low_byte(8, 2));
+    w.put(runtime_words::movz(3, 0, 0));
+    w.jump(Jump::Cbz(8), sleeps);
+    w.put(runtime_words::mov_reg(3, 1));
+    w.jump(Jump::Cbz(3), yields);
+
+    w.bind(sleeps);
+    put_operation(&mut w, WAIT_OR_WAKE);
+    w.put(runtime_words::mov_reg(1, 7));
+    w.put(runtime_words::mov_w(2, 6));
+    w.put(runtime_words::movz(4, 0, 0));
+    w.call(Target::Foreign("__ulock_wait2"));
+    w.jump(Jump::B, done);
+
+    w.bind(yields);
+    w.call(Target::Foreign("sched_yield"));
+    w.bind(done);
+    put_back(&mut w);
+    w.finish();
+    w
+}
+
+/// `routines::wake`, by `__ulock_wake` itself. It wakes one thread or all, which is never too few. XNU's
+/// `ulock_wake` never answers EINTR, so there is no loop for that.
+pub fn wake() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    let one = w.label();
+    keep(&mut w);
+    w.put(runtime_words::mov_w(8, 6));
+    w.put(runtime_words::sub_imm(8, 8, 1));
+    put_operation(&mut w, WAIT_OR_WAKE);
+    w.jump(Jump::Cbz(8), one);
+    put_operation(&mut w, WAIT_OR_WAKE | WAKE_ALL);
+    w.bind(one);
+    w.put(runtime_words::mov_reg(1, 7));
+    w.put(runtime_words::movz(2, 0, 0));
+    w.call(Target::Foreign("__ulock_wake"));
+    put_back(&mut w);
+    w.finish();
+    w
+}
+
+/// `UL_COMPARE_AND_WAIT`: four bytes of this process.
+const WAIT_OR_WAKE: u32 = 1;
+
+const WAKE_ALL: u32 = 0x100;
+
+/// The operation in x0, with `ULF_NO_ERRNO`, which is 1 << 24.
+fn put_operation(w: &mut Words, operation: u32)
+    requires { operation < 65536 }
+    ensures { view w.new ≡ puts 2 (view w.old) }
+{
+    w.put(runtime_words::movz(0, operation, 0));
+    w.put(runtime_words::movk(0, 0x100, 16));
+}
+
+/// What those three call.
+pub const LIBRARY: [&str; 4] = ["munmap", "__ulock_wait2", "sched_yield", "__ulock_wake"];
 
 /// As `routines::remap_pages`: always null.
 pub fn remap_pages() -> Words

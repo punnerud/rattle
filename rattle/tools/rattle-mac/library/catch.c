@@ -221,3 +221,11 @@ HIDDEN int64_t rattle_catch_wait(uint64_t word, uint64_t expected, uint64_t has_
     if (answer != -110) return answer;
   }
 }
+
+// The same for code of the proved encoder, whose wait calls `__ulock_wait2` itself and ignores its answer.
+HIDDEN int rattle_catch_ulock_wait2(uint32_t operation, void *address, uint64_t value, uint64_t timeout,
+                                    uint64_t value2) {
+  (void)operation;
+  (void)value2;
+  return (int)rattle_catch_wait((uint64_t)(uintptr_t)address, value, timeout != 0, timeout);
+}

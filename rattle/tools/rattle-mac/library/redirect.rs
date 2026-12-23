@@ -17,7 +17,7 @@ const HOOKS_BESIDE_C: [(&str, &str); 4] = [
     ("_write", "_rattle_catch_write"),
     ("_rattle_foreign_borrow", "_rattle_catch_borrow"),
     ("_rattle_darwin_report", "_rattle_catch_report"),
-    ("_rattle_darwin_wait", "_rattle_catch_wait"),
+    ("___ulock_wait2", "_rattle_catch_ulock_wait2"),
 ];
 /// The program has these only if its crates need them.
 const OPTIONAL: [&str; 1] = ["_write"];
