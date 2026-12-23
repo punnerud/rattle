@@ -129,6 +129,7 @@ arithmetic wraps and unreachable code traps. Only numbers, `bool`, `char` and po
 fail the build. So does code that needs type tables at run time, and the error names the function: a call of
 a `dyn`'s method does, and in std `thread::spawn`, files and `lock().unwrap()` do. Rust crates,
 `--quick`, `--prove`, `--self-link`, `--axiom` and `--link-option` are refused.
+It is slow with much data, minutes for 256 MB, and [untested above that](../../tests/rattle-mac/large-programs.md).
 [The LLVM backend](../variant-b-llvm/README.md) is a tested prototype: compare the program's results with a
 baseline build. `tests/rattle-mac/unproved-o3.sh` does so for a program that calls C.
 

@@ -50,6 +50,10 @@ doesn't mention the option, so a later `ld` may drop it. [large-link.sh](../../t
 a small program first. If `ld` refuses it, `build.sh` links with our own linker, unless the program has Rust, which
 needs `ld` for its unwind tables and native libraries. Rust, Quick, `-O3`, dylibs and Cargo then stop with a message.
 
+`-O3` is slow with much data: a program with 26 MB of it took 142 seconds to build and one with 256 MB 493 seconds, on
+a busy Mac. Its translator writes about 6 bytes of LLVM text for each byte of data. It hasn't been tested with
+more than 256 MB, so its link with the option hasn't either.
+
 The option doesn't change the minimum version in the load commands, and for macOS 11 `ld` chooses the older format
 itself. With it, `dyld` adjusts every pointer before the program starts: about 3 ms more for each million pointers.
 
