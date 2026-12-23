@@ -13,6 +13,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import importlib.util
+import parts
 found = importlib.util.spec_from_file_location("performs", os.path.dirname(HERE) + "/performs/prove.py")
 performs = importlib.util.module_from_spec(found)
 found.loader.exec_module(performs)
@@ -143,28 +144,59 @@ def building_on(file):
     return [c for c in dict.fromkeys(c for g in GOALS for c in below(g) + [g]) if owner in below(c) + [c]]
 
 
-def wrong(tree, proof):
-    keep = OUT + "/wrong"
-    for name, file, old, new, where in WRONG:
-        shutil.rmtree(keep, ignore_errors=True)
-        performs.prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        other = Proof(tree, keep)
-        at = f"{tree}/rattle/{file}"
-        source, text = os.readlink(at), open(at).read()
-        if old not in text: raise Surprise(f"{file} has no: {old}")
-        os.remove(at)
+def crates_needed():
+    """The crates below the goals and the goals themselves, in the order that they are proved."""
+    return list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
+
+
+def one_wrong(tree, proof, variant):
+    """Tries one of WRONG, and raises Surprise if it is accepted, refused in another module, or shows nothing. The control has
+    to be accepted. Only what is known of the crates that build on the file is written again, so the rest is only linked."""
+    name, file, old, new, where = variant
+    keep, at, again = OUT + "/wrong", f"{tree}/rattle/{file}", building_on(file)
+    shutil.rmtree(keep, ignore_errors=True)
+    os.makedirs(keep)
+    for it in os.listdir(proof.out):
+        if it.split(".")[0] not in again: os.symlink(f"{proof.out}/{it}", f"{keep}/{it}"); continue
+        prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", f"{proof.out}/{it}", keep], check=True)
+    source, text = os.readlink(at), open(at).read()
+    if old not in text: raise Surprise(f"{file} has no: {old}")
+    os.remove(at)
+    said = None
+    try:
         open(at, "w").write(text.replace(old, new))
-        said = None
-        for crate in building_on(file):
+        other = Proof(tree, keep)
+        for crate in again:
             said = performs.check(other, crate, "contracts")
             if not said and crate == "flat": said = performs.check(other, crate, "theorem")
             if said: break
+    finally:
         os.remove(at)
         os.symlink(source, at)
-        found = [m[0].upper() + m[1:] for m in re.findall(r"--> \S*?(\w+)\.(?:antt|rt):\d+", said or "")]
-        if bool(said) != bool(where) or (where and where not in found): raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
-        print(f"refused in {where}: {name}" if where else f"accepted: {name}", flush=True)
-    shutil.rmtree(keep)
+        shutil.rmtree(keep, ignore_errors=True)
+    found = [m[0].upper() + m[1:] for m in re.findall(r"--> \S*?(\w+)\.(?:antt|rt):\d+", said or "")]
+    if bool(said) != bool(where) or (where and where not in found): raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
+    if not where: print(f"accepted: {name}", flush=True); return
+    place, reason, shown = performs.refusal(said, file)
+    if not shown: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}")
+    print(f"refused in {where}, at {place}: {name}\n    {reason}", flush=True)
+
+
+def wrong(tree, proof):
+    """Tries each, and fails at the end if one of them did."""
+    failed = []
+    for variant in WRONG:
+        try: one_wrong(tree, proof, variant)
+        except Surprise as e: failed.append(variant[0]); print(f"FAILED: {e}", flush=True)
+    if failed: raise Surprise(f"{len(failed)} of the wrong variants show nothing: {'; '.join(failed)}")
+
+
+def left_out(proof):
+    """How many modules each crate has and which the compiler isn't given, if that is what left_out.tsv here says."""
+    parts.RECORD = HERE + "/left_out.tsv"
+    found = parts.left_out(proof, CRATES, crates_needed(), GOALS)
+    if said := parts.differs(found, OUT, True): raise Surprise(said)
+    return found
 
 
 def files_of(tree, crate, *folders):
@@ -184,12 +216,15 @@ def has_code(tree, crate):
     return any(f.endswith(".rt") and re.search(r"\bfn \w", open(f).read()) for f in files_of(tree, crate, "src"))
 
 
-def tell(tree, proved, only_stated, originals):
+def tell(tree, proved, only_stated, originals, found):
     """What was read, so that no crate is said to be accepted by its statements alone."""
     count = lambda crates, *folders: sum(f.endswith(".antt") for c in crates for f in files_of(tree, c, *folders))
     both = proved + only_stated
-    print(f"accepted by theorem: {', '.join(proved) or 'none'}")
-    print(f"accepted, with no code: {', '.join(only_stated) or 'none'}")
+    whole = lambda crates: ", ".join(c for c in crates if not found[c][1]) or "none"
+    print(f"accepted by theorem: {whole(proved)}")
+    print(f"accepted, with no code: {whole(only_stated)}")
+    for c in both + originals:
+        if found[c][1]: print(parts.verdict(c, found))
     print(f"only contracts, as nothing of ours reaches them: {', '.join(originals) or 'none'}")
     print(f"read: {count(both, 'specs', 'lemmas')} files of specs/ and lemmas/, {count(proved, 'proofs')} of proofs/", flush=True)
 
@@ -201,15 +236,16 @@ def main():
     if not start: shutil.rmtree(OUT + "/proved", ignore_errors=True)
     lay_out_all(tree)
     proof = Proof(tree, OUT + "/proved")
+    found = left_out(proof)
     proof.logic()
-    crates = list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
+    crates = crates_needed()
     proved, only_stated, originals = [], [], []
     for crate in crates[crates.index(start) if start else 0:]:
         for step in ["contracts"] + ["theorem"] * (has_code(tree, crate) and is_ours(crate)):
             said = performs.check(proof, crate, step)
             if said: raise Surprise(f"{crate} {step} was refused:\n{said[:6000]}")
         (originals if not is_ours(crate) else proved if has_code(tree, crate) else only_stated).append(crate)
-    tell(tree, proved, only_stated, originals)
+    tell(tree, proved, only_stated, originals, found)
     if tries_wrong: wrong(tree, proof)
 
 
