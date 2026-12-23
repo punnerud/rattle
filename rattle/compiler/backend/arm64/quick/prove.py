@@ -27,7 +27,7 @@ o3_rules {C}rules core layout x64_refinement x64_backend o3_graph o3_interface o
 flat_rules {Q}rules core x64_refinement o3_interface o3_refinement o3_rules o3_tracking mid wide_run flat_ir flat_stages object assembler assembler_theory std
 flat_machine {Q}machine core o3_interface o3_bytes wide_run flat_ir object arm64_performs assembler x64 machine std
 flat_sweeping {Q}sweeping core mid wide_run flat_ir flat_machine flat_rules flat_stages std
-flat_emission {Q}emission core x64_refinement o3_interface o3_bytes o3_emission arm64_theory arm64_performs mid wide_run x64_layout_theory flat_ir flat_machine flat_rules flat_stages object assembler assembler_theory x64 machine x64_theory std
+flat_emission {Q}emission core x64_refinement o3_interface o3_bytes o3_emission arm64_decoding arm64_theory arm64_performs mid wide_run x64_layout_theory flat_ir flat_machine flat_rules flat_stages object assembler assembler_theory x64 machine x64_theory std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
