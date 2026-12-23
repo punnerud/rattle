@@ -45,7 +45,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("LDUR and LDAR do the same", WORDS, "(events 0xF85F00C1 now ≡ events 0xC8DFFE21 now)", "(events 0xF85F00C1 now ≡ events 0xF85F00C1 now)", "old_guard_is"),
     ("an LDADDAL that drops its result acquires", WORDS, "drops_result (ldaddal _ _ t _) = eqb t 31", "drops_result (ldaddal _ _ t _) = false", "dropped_add_is"),
     ("a CASAL that fails stores", WORDS, "cond (stores_too i now)", "cond true", "failed_cas_is"),
-    ("DMB ISHLD is a DMB ISH", WORDS, "kind = load_fence;", "kind = fence;", "load_fence_is"),
+    ("DMB ISHLD is a DMB ISH", WORDS, "0xD50339BF) (some [ record { kind = load_fence;", "0xD50339BF) (some [ record { kind = fence;", "load_fence_is"),
     ("a CASAL that fails orders what came before it, without a fence", FAILING, "never_with_fence : IsAllowed (fails false true)", "never_with_fence : IsAllowed (fails false false)", "never_with_fence"),
     ("the fence doesn't matter", FAILING, "allowed_as_it_is : IsFormed (fails false false) × IsAllowed (fails false false)", "allowed_as_it_is : IsFormed (fails false true) × IsAllowed (fails false true)", "allowed_as_it_is"),
     ("DMB ISHLD orders nothing before it", GRAPH, "Loads r → Before r f → LoadFences f → Ob r f", "Loads r → Before r f → LoadFences f → Ob f r", "never_with_fence"),
