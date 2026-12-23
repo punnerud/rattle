@@ -2,8 +2,9 @@
 """What a killed host is started again from: a dump, and each input since.
 
 `dump-N` has each unit's snapshot and the inputs since it. `journal-N` has what came after that dump began. A line is
-written before its request is answered, so what the user saw happen is there. A line that a kill cut short had no
-answer yet. A new dump is complete before the older files go.
+in `journal.new`, which is mapped in memory, before its request is answered, so what the user saw happen is there. One
+thread writes it to `journal-N`. A line that a kill cut short had no answer yet. A new dump is complete before the older
+files go.
 
 `outside.jsonl` has what was done outside. An action is written down before it starts and after it ended. One with
 only the first line is in doubt: nobody here knows whether it happened, so it is never repeated without the user.
@@ -16,24 +17,11 @@ import queue
 import re
 import threading
 import time
-import zlib
 
+from mapped import Mapped, sealed, unsealed
 from worker import Refused
 
 FORMAT = "trace-back.dump/2"
-
-
-def sealed(value):
-    body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
-    return b"%08x " % zlib.crc32(body) + body + b"\n"
-
-
-def unsealed(line):
-    """None if it isn't whole."""
-    try:
-        return json.loads(line[9:]) if line.endswith(b"\n") and int(line[:8], 16) == zlib.crc32(line[9:-1]) else None
-    except ValueError:
-        return None
 
 
 def private_file(path, flags):
@@ -58,7 +46,8 @@ class Journal:
     def __init__(self, folder):
         self.folder, self.lock = Path(folder), threading.Lock()
         self.number, self.size, self.handle, self.n = 0, 0, None, 0
-        self.is_dirty = False
+        self.is_dirty, self.is_started = False, False
+        self.mapped = Mapped(self.folder / "journal.new")
 
     def numbers(self, kind):
         found = (re.fullmatch(kind + r"-(\d+)", p.name) for p in self.folder.iterdir())
@@ -69,25 +58,38 @@ class Journal:
     def append(self, record, then=None):
         """Writes a record, with the next number. `then(n)` runs before any later one is written."""
         with self.lock:
-            line = sealed([self.n + 1, *record])
+            value = [self.n + 1, *record]
             try:
-                write_all(self.handle, line)
-            except OSError as why:  # no space, for one: what is there of the line goes
-                os.ftruncate(self.handle, self.size)
+                self.mapped.put(value, self.handle)
+            except OSError as why:
                 raise Refused(f"it can't be saved, so it wasn't done: {why.strerror}")
-            self.size += len(line)
+            self.size += len(sealed(value))
             self.n += 1
             self.is_dirty = True
             if then:
                 then(self.n)
             return self.n
 
+    def _write(self, value, handle):
+        """In the writer's thread. `handle` is [the file, how much of it is right], and a value of None closes it."""
+        if value is None:
+            os.close(handle[0])
+            return
+        line = sealed(value)
+        try:
+            write_all(handle[0], line)
+        except OSError:
+            os.ftruncate(handle[0], handle[1])
+            raise
+        handle[1] += len(line)
+
     def sync(self):
         """For a loss of power. A killed host needs none, since macOS has the line already."""
+        self.mapped.settle()
         with self.lock:
             if not self.is_dirty:
                 return
-            self.is_dirty, handle = False, os.dup(self.handle)
+            self.is_dirty, handle = False, os.dup(self.handle[0])
         try:
             os.fsync(handle)  # with no lock, since it can take a second
         finally:
@@ -95,12 +97,15 @@ class Journal:
 
     def rotate(self, snapshot=lambda: None):
         """Later records go to the next file. `snapshot` is taken between the two."""
+        number = max([self.number, *self.numbers("dump"), *self.numbers("journal")]) + 1
+        handle = private_file(self.folder / f"journal-{number}", os.O_EXCL | os.O_APPEND)
+        if not self.is_started:
+            self.is_started = True
+            self.mapped.start(self._write)  # `read` has put what was left there in its file
         with self.lock:
-            self.number = max([self.number, *self.numbers("dump"), *self.numbers("journal")]) + 1
-            handle = private_file(self.folder / f"journal-{self.number}", os.O_EXCL | os.O_APPEND)
             if self.handle is not None:
-                os.close(self.handle)
-            self.handle, self.size = handle, 0
+                self.mapped.then(self.handle)
+            self.number, self.handle, self.size = number, [handle, 0], 0
             return snapshot()
 
     def write_dump(self, head, lines):
@@ -115,6 +120,7 @@ class Journal:
             f.write(sealed({"format": FORMAT, "units": count, **head()}))
             f.flush()
             os.fsync(f.fileno())
+        self.sync()  # the dump has the result of later records too, so they mustn't be missing beside it
         new.replace(path)
         sync_folder(self.folder)
         for kind in ("dump", "journal"):
@@ -125,8 +131,9 @@ class Journal:
     def close(self):
         self.sync()
         with self.lock:
-            os.close(self.handle)
+            self.mapped.then(self.handle)
             self.handle = None
+        self.mapped.close()
 
     # Reading
 
@@ -161,9 +168,19 @@ class Journal:
                 with open(path, "rb") as f:
                     f.seek(good)
                     tail = f.read()
-                if b"\n" in tail[:-1] or number != journals[-1]:
+                if b"\n" in tail[:-1] or any((self.folder / f"journal-{n}").stat().st_size for n in journals if n > number):
                     raise Refused(f"{path} is damaged at byte {good}, and not at its end. It is left as it is")
                 os.truncate(path, good)
+        last = max([head["n"], *(r[0] for r in records)])
+        new = [r for r in self.mapped.left() if r[0] > last]
+        if new and journals:  # answered, and not in the file yet
+            handle = private_file(self.folder / f"journal-{journals[-1]}", os.O_APPEND)
+            try:
+                write_all(handle, b"".join(map(sealed, new)))
+                os.fsync(handle)
+            finally:
+                os.close(handle)
+        records += new
         self.n = max([head["n"], *(r[0] for r in records)])
         if [r[0] for r in records] != list(range(head["n"] + 1, head["n"] + 1 + len(records))):
             raise Refused(f"records are missing in {self.folder}/journal-*")

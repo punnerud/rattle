@@ -27,6 +27,7 @@ sys.path.insert(0, str(TOOLS))
 
 import build  # noqa: E402
 import journal  # noqa: E402
+import mapped  # noqa: E402
 import live  # noqa: E402
 import macho  # noqa: E402
 import sets  # noqa: E402
@@ -54,11 +55,11 @@ class Host:
     """The host as its user has it: a process, its page, and the tool beside it."""
 
     def __init__(self, project, folder, *options):
-        self.project, self.folder, self.options = project, folder, options
+        self.project, self.folder, self.options, self.python = project, folder, options, ()
         self.start()
 
     def start(self):
-        self.process = subprocess.Popen([sys.executable, "-B", TOOLS / "host.py", self.project / "shop/shop.crates", "--folder", self.folder, *self.options],
+        self.process = subprocess.Popen([sys.executable, "-B", *self.python, TOOLS / "host.py", self.project / "shop/shop.crates", "--folder", self.folder, *self.options],
                                         stdout=subprocess.PIPE, text=True)
         for line in self.process.stdout:
             if line.startswith("http"):
@@ -502,6 +503,7 @@ class Loop(unittest.TestCase):
         first.append(["input", 1])
         first.append(["input", 2])
         first.close()
+        (folder / "journal.new").unlink()  # as after a loss of power
         log, dump = folder / "journal-1", folder / "dump-1"
         self.assertEqual([p.stat().st_mode & 0o777 for p in (log, dump)], [0o600, 0o600])
         whole, state = log.read_bytes(), dump.read_bytes()
@@ -706,6 +708,73 @@ class Loop(unittest.TestCase):
         except build.Refused as why:
             return {"error": str(why)}
 
+    def test_11_slow_disk(self):
+        """A record is answered at once while the disk takes a second, and it's there after a kill all the same."""
+        folder = self.base / "slow"
+        folder.mkdir()
+        code = """if True:
+            import os, sys, time
+            sys.path.insert(0, sys.argv[1])
+            import journal
+            from pathlib import Path
+            j = journal.Journal(Path(sys.argv[2]))
+            j.rotate()
+            j.write_dump(lambda: {"n": 0}, [])
+            j.append(["input", 0])
+            j.sync()
+            write = os.write
+            def slow(handle, data):
+                time.sleep(1)
+                return write(handle, bytes(data)[:9])  # and in pieces
+            os.write = slow
+            longest = 0
+            for i in range(1, 500):
+                began = time.perf_counter()
+                j.append(["input", i])
+                longest = max(longest, time.perf_counter() - began)
+            j.rotate()
+            j.append(["input", 500])
+            print(longest, flush=True)
+            time.sleep(1.5)
+            os.kill(os.getpid(), 9)
+        """
+        done = subprocess.run([sys.executable, "-B", "-c", code, TOOLS, folder], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (-9, ""))
+        self.assertLess(float(done.stdout), 0.5)
+        self.assertLess((folder / "journal-1").stat().st_size, 200)
+        for _ in range(2):  # reading changes nothing
+            again = journal.Journal(folder)
+            self.assertEqual(again.read()[2], [[i + 1, "input", i] for i in range(501)])
+        # No space: what was answered stays, and nothing new is taken until there is.
+        again.rotate()
+        write, os.write = os.write, lambda *_: (_ for _ in ()).throw(OSError(28, "No space left on device"))
+        try:
+            again.append(["input", 501])
+            self.until(lambda: again.mapped.trouble)
+            with self.assertRaisesRegex(worker.Refused, "can't be saved, so it wasn't done: No space"):
+                again.append(["input", 502])
+        finally:
+            os.write = write
+        self.until(lambda: not again.mapped.trouble)
+        again.append(["input", 502])
+        again.close()
+        self.assertEqual([r[2] for r in journal.Journal(folder).read()[2]], list(range(503)))
+
+    def test_11_mapped(self):
+        """What was done is never taken for something that wasn't, also when the halves have been filled many times."""
+        path, done = self.base / "mapped", []
+        one = mapped.Mapped(path, 300)
+        one.start(lambda value, more: done.append(value))
+        for i in range(200):
+            one.put(["x" * (i % 50), i])
+        one.settle()
+        self.assertEqual([v[1] for v in done], list(range(200)))
+        left = [v[1] for v in mapped.Mapped(path, 300).left()]
+        self.assertEqual(left, list(range(200 - len(left), 200)))
+        self.assertGreater(len(left), 2)
+        with self.assertRaises(OSError):
+            one.put("x" * 300)
+
     def test_11_forget(self):
         """Nothing private is left once the program has ended for good, and nothing that waits is forgotten."""
         folder = self.base / "forget"
@@ -792,6 +861,23 @@ class Loop(unittest.TestCase):
         self.assertNotIn("error", self.host.page("/finish", {"action": "undo"}))
         self.assertNotIn("price / ", ben("diff")["diff"])
         self.assertIn("price / 5", ann("diff")["diff"])  # her edits are still hers
+        # A killed host starts again with their copies, but with nobody allowed to see private data.
+        sessions = {s["id"] for s in self.host.page("/page", {})["sessions"]}
+        for session in sessions:
+            self.assertNotIn("error", self.host.page("/allow", {"session": session, "yes": True}))
+        self.assertTrue(all(s["may_see_private"] for s in self.host.page("/page", {})["sessions"]))
+        self.assertTrue(ben("edit", file=MAIN, old_text='"Your order"', new_text='"Ben\'s order"')["is_free"])
+        before = ann("diff")
+        self.host.kill()
+        self.host.start()
+        self.assertIn("ended", ben("diff")["error"])
+        self.assertIn("ended", ann("diff")["error"])
+        self.assertIn("Ben's order", ben("diff")["diff"])
+        self.assertEqual(ann("diff")["diff"], before["diff"])
+        self.assertIn("COLLISION with ben", str(ann("edit", file=MAIN, old_text='"Order")', new_text='"Ann\'s order")')["others"]))
+        after = self.host.page("/page", {})["sessions"]
+        self.assertLessEqual({s["id"] for s in after}, sessions)
+        self.assertFalse(any(s["may_see_private"] for s in after))
 
     def test_16_keep_and_restart(self):
         self.host.edits(LIBRARY, ("price / 10", "price / 5"))

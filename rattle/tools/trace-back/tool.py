@@ -78,7 +78,7 @@ class Tool:
     def __init__(self, folder, session=None, is_bound=False):
         self.is_bound = is_bound
         self.folder = Path(folder).resolve()
-        self.session, self.socket, self.notices = session, None, []
+        self.session, self.socket, self.notices, self.is_saved = session, None, [], False
 
     def ask(self, op, **more):
         if self.socket is None:
@@ -97,6 +97,11 @@ class Tool:
         except OSError:
             line = b""
         if not line:
+            for one in (self.file, self.socket):
+                try:
+                    one.close()
+                except OSError:  # what it still had to send
+                    pass
             self.socket = None
             raise Refused("the host ended or doesn't answer", "start it again; its page then has a new address")
         answer = json.loads(line)
@@ -115,6 +120,9 @@ class Tool:
     @property
     def work(self):
         """This session's copy of the source that runs."""
+        if not self.is_saved:  # an edit is answered before it's in its file
+            self.ask("saved")
+            self.is_saved = True
         if not (self.own / "source").exists():
             self.ask("copy")
         return self.own / "source"
@@ -239,10 +247,13 @@ class Tool:
         return [str(p) for p in names if p.parts[0] != trace.OWN and p.suffix in build.SOURCES]
 
     def path(self, file):
-        path = (self.work / file).resolve()
-        if self.work.resolve() not in path.parents or path.suffix not in build.SOURCES:
+        root = self.own / "source"
+        if not root.exists():
+            root = self.work
+        path = (root / file).resolve()
+        if root.resolve() not in path.parents or path.suffix not in build.SOURCES:
             raise Refused("that isn't a source file of the program", "the files are: " + ", ".join(self.files()))
-        if path.relative_to(self.work.resolve()).parts[0] == trace.OWN:
+        if path.relative_to(root.resolve()).parts[0] == trace.OWN:
             raise Refused(f"{trace.OWN} is the tool's own crate, and an edit can't change it", "edit the program's crates")
         return path
 
@@ -251,19 +262,17 @@ class Tool:
             self.ask("copy")
         if file is None:
             return {"files": self.files()}
-        path = self.path(file)
-        after = path.read_text() if path.exists() else ""
-        if replacements is None and old_text is None:
-            after = new_text or ""
-        else:  # all of them or none
-            for old, new in [(old_text, new_text or "")] if replacements is None else self.pairs(replacements):
-                if not old or after.count(old) != 1:
-                    raise Refused(f"`old_text` occurs {after.count(old) if old else 0} times in {file}: {old[:80]}",
-                                  "read it with `source`, and give the exact text, with enough around it. Nothing was changed")
-                after = after.replace(old, new)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(after)
-        return {"edited": file, **self.ask("edited", file=file), "next": "`build`", "certain": ["only this session's copy changed"],
+        self.path(file)
+        if replacements is not None:
+            replacements = self.pairs(replacements)
+        elif old_text is not None:
+            replacements = [[old_text, new_text or ""]]
+        self.is_saved = False
+        try:
+            found = self.ask("edit", file=file, replacements=replacements, text=new_text or "")
+        except Refused as why:
+            raise Refused(str(why), "read it with `source`, and give the exact text, with enough around it. Nothing was changed")
+        return {"edited": file, **found, "next": "`build`", "certain": ["only this session's copy changed"],
                 "not_certain": ["no collision doesn't mean that two edits are right together"]}
 
     @staticmethod
@@ -378,6 +387,7 @@ def call(tool, name, given):
             tool.session = None
     if not tool.session:
         tool.attach()
+    tool.is_saved = False
     out = getattr(tool, name)(**given)
     if tool.notices:
         out, tool.notices = {**out, "notices": tool.notices}, []

@@ -8,6 +8,7 @@ be swapped: README.md says what a restart of it means.
 import argparse
 import base64
 from collections import deque
+from contextlib import contextmanager
 import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +30,7 @@ import build
 from journal import Journal, Outside
 import live
 from live import Live, read_dump
+from mapped import Mapped
 import sets
 import shadow as beside
 from worker import Died, Refused, Side, count_hidden, hidden_view, mask, private_words
@@ -60,6 +62,7 @@ class Host:
         self.folder = folder
         self.token = secrets.token_urlsafe(24)
         self.history = folder / "history.jsonl"
+        self.edit_number, self.unsaved, self.saving = 0, {}, Mapped(folder / "edits.new", 4 << 20)
         self.sessions, self.mark, self.request, self.numbers = {}, None, None, 0
         self.lock = threading.RLock()
         self.author = None  # who asked for the swap that can still be undone
@@ -85,6 +88,7 @@ class Host:
             print("note: RATTLE_BIN isn't the compiler that built this version", flush=True)
         if self.edits:
             self.edits.start_from(self.live.active.folder / "source")
+        self.take_up_sessions()
         with_state = self.live.recovered is not None
         self.write("start", with_state=with_state, after_a_kill=with_state and [h["what"] for h in past[-1:]] != ["stop"])
         threading.Thread(target=self.expire, daemon=True).start()
@@ -133,6 +137,75 @@ class Host:
 
     # Sessions of the tool
 
+    def about(self, name):
+        """What a new host needs to go on with a session. Whether it may see private data isn't in it."""
+        path = self.folder / "sessions" / name / "about.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        new = path.with_suffix(".new")
+        new.write_text(json.dumps({k: self.sessions[name][k] for k in ("name", "since", "is_bound", "base", "copy")}))
+        new.replace(path)
+
+    def has_changed(self, session):
+        """Its copy is measured from the running version now. Edits from before aren't made in it again after a kill."""
+        self.sessions[session].update(base=self.live.active.version, copy=secrets.token_hex(4))
+        self.about(session)
+
+    def take_up_sessions(self):
+        """After a stop or a kill. The developers' copies are as they were told, also what wasn't written yet."""
+        for value in self.saving.left():
+            about = self.folder / "sessions" / value[0] / "about.json"
+            if about.exists() and json.loads(about.read_text())["copy"] == value[1]:
+                self.save(value, is_flushed=True)  # since it's forgotten below
+        self.saving.start(self.save)
+        for folder in (self.folder / "sessions").glob("*"):
+            try:
+                about = json.loads((folder / "about.json").read_text())
+                base = self.folder / "versions" / about["base"] / "source" if about["base"] else None
+                if not base or not base.is_dir() or not (folder / "source/program.crates").exists():
+                    raise ValueError
+            except (OSError, ValueError, KeyError):  # it had no copy
+                shutil.rmtree(folder, ignore_errors=True)
+                continue
+            name = folder.name
+            self.sessions[name] = {**about, "seen": time.monotonic(), "may_see_private": False, "notices": deque(maxlen=50), "claims": []}
+            if self.edits:
+                new, self.edits.base = self.edits.base, self.edits.read(base)
+                self.edits.begin(name)
+                for path in {p.relative_to(f) for f in (base, folder / "source") for p in build.files(f)}:
+                    a, b = ((f / path).read_text() if (f / path).exists() else None for f in (base, folder / "source"))
+                    if a != b:
+                        self.edits.edit(name, str(path), b)
+                self.edits.base, old = new, self.edits.base
+                if about["base"] != self.live.active.version:  # another version took over, and then the host was killed
+                    self.follow_one(name, old, new)
+
+    def save(self, value, number=None, is_flushed=False):
+        """In a thread of its own, since the disk can take a second."""
+        session, _, file, text = value
+        own = self.folder / "sessions" / session
+        if (own / "source").is_dir():  # or the session has ended
+            path, new = own / "source" / file, own / "saving"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(new, "w") as f:
+                f.write(text)
+                f.flush()
+                if is_flushed:
+                    os.fsync(f.fileno())
+            new.replace(path)
+        with self.told:
+            if self.unsaved.get((session, file), (None, None))[1] == number:
+                self.unsaved.pop((session, file), None)
+
+    @contextmanager
+    def quiet(self):
+        """No edit is on its way to a copy meanwhile, and none comes."""
+        while True:
+            self.saving.settle()
+            with self.lock:
+                if not self.unsaved:
+                    yield
+                    return
+
     def expire(self):
         while True:
             time.sleep(5)
@@ -144,6 +217,8 @@ class Host:
         """Leaves the program as it is."""
         with self.lock:
             self.sessions.pop(name, None)
+            with self.told:
+                self.unsaved = {k: v for k, v in self.unsaved.items() if k[0] != name}
             if self.edits:
                 self.edits.end(name)
                 self.met = {k: v for k, v in self.met.items() if name not in k}
@@ -176,7 +251,8 @@ class Host:
         if op == "attach":
             name = secrets.token_hex(8)
             self.sessions[name] = {"seen": time.monotonic(), "may_see_private": False, "since": time.time(),
-                                   "name": str(q.get("name") or name[:6])[:40], "notices": deque(maxlen=50), "claims": []}
+                                   "name": str(q.get("name") or name[:6])[:40], "notices": deque(maxlen=50), "claims": [],
+                                   "is_bound": bool(q.get("is_bound")), "base": None, "copy": None}
             return {"session": name, "folder": str(self.folder)}
         session = q.get("session")
         if session not in self.sessions:
@@ -189,8 +265,14 @@ class Host:
             return {}
         if op == "copy":
             return self.copy(session)
-        if op == "edited":
-            return self.edited(session, q["file"])
+        if op == "edit":
+            return self.edit(session, q["file"], q["replacements"], q["text"])
+        if op == "saved":
+            try:
+                self.saving.settle()
+            except OSError as why:
+                raise Refused(f"your last edits can't be written to the copy now: {why.strerror}. They are kept, and it's tried again")
+            return {}
         if op == "claim":
             return self.claim(session, q["functions"])
         if op == "end":
@@ -300,27 +382,50 @@ class Host:
 
     def copy(self, session):
         """A fresh copy of the source that runs."""
-        with self.lock:
+        with self.quiet():
             to = self.folder / "sessions" / session / "source"
+            (to.parent / "about.json").unlink(missing_ok=True)  # a copy that isn't whole has none
             shutil.rmtree(to, ignore_errors=True)
-            to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(self.live.active.folder / "source", to)
+            self.has_changed(session)
             if self.edits:
                 self.edits.begin(session)
                 self.compare_sets(session)
             return {}
 
-    def edited(self, session, file):
-        """Reads an edited file of the session's copy, and says at once whether the edit meets another session's."""
-        if not self.edits:
-            return {"others": f"not compared with other sessions' edits: {sets.MISSING}"}
+    def edit(self, session, file, replacements, text):
+        """Changes a file of the session's copy, and says at once whether the edit meets another session's.
+
+        The answer doesn't wait for the disk. The edit is in `edits.new` by then, so it's there also after a kill.
+        """
         began = time.perf_counter()
         with self.lock:
             root = (self.folder / "sessions" / session / "source").resolve()
             path = (root / file).resolve()
             if root not in path.parents:
                 raise Refused("that isn't in this session's copy")
-            why = self.edits.edit(session, str(path.relative_to(root)), path.read_text() if path.exists() else None)
+            file = str(path.relative_to(root))
+            if replacements is not None:  # all of them or none
+                text = self.unsaved[(session, file)][0] if (session, file) in self.unsaved else path.read_text() if path.exists() else ""
+                for old, new in replacements:
+                    if not old or text.count(old) != 1:
+                        raise Refused(f"`old_text` occurs {text.count(old) if old else 0} times in {file}: {old[:80]}")
+                    text = text.replace(old, new)
+            self.edit_number += 1
+            with self.told:
+                before = self.unsaved.get((session, file))
+                self.unsaved[(session, file)] = text, self.edit_number
+            try:
+                self.saving.put([session, self.sessions[session]["copy"], file, text], self.edit_number)
+            except OSError as why:
+                with self.told:
+                    self.unsaved.pop((session, file))
+                    if before:
+                        self.unsaved[(session, file)] = before
+                raise Refused(f"it can't be saved, so nothing was changed: {why.strerror}")
+            if not self.edits:
+                return {"others": f"not compared with other sessions' edits: {sets.MISSING}"}
+            why = self.edits.edit(session, file, text)
             if why:
                 return {"private": f"it doesn't parse yet, so nobody else sees it: {why}"}
             found = self.compare_sets(session)
@@ -373,27 +478,32 @@ class Host:
         """The running version changed, so each copy gets its changes under the edits that it has."""
         if not self.edits:
             return
-        with self.lock:
+        with self.quiet():
             old, new = self.edits.base, self.edits.read(self.live.active.folder / "source")
-            copies, self.edits.base = dict(self.edits.copies), new
-            for session, copy in copies.items():
+            self.edits.base = new
+            for session in list(self.edits.copies):
                 if session == author and is_undo:
-                    continue  # its edits are what was taken back, and they stay its edits
-                self.edits.base = old
-                tree, collisions = self.edits.follow(session, new)
-                self.edits.base = new
-                self.edits.copies[session] = tree
-                if tree == copy:
-                    continue
-                left = self.edits.write(copy, tree, self.folder / "sessions" / session / "source")
-                text = f"the running version changed, and your copy has its changes now, with your edits on them ({self.live.active.version})"
-                if collisions:
-                    text += ". Yours were kept where both changed the same: " + ", ".join(sets.shown(c["item"]) for c in collisions)
-                if left:
-                    text += ". These files don't parse yet and were left as they are: " + ", ".join(left)
-                self.tell(session, "collision" if collisions else "follows", text)
-            for session in copies:
+                    self.has_changed(session)  # its edits are what was taken back, and they stay its edits
+                else:
+                    self.follow_one(session, old, new)
+            for session in list(self.edits.copies):
                 self.compare_sets(session)
+
+    def follow_one(self, session, old, new):
+        copy, self.edits.base = self.edits.copies[session], old
+        tree, collisions = self.edits.follow(session, new)
+        self.edits.base = new
+        self.edits.copies[session] = tree
+        left = self.edits.write(copy, tree, self.folder / "sessions" / session / "source")
+        self.has_changed(session)
+        if tree == copy:
+            return
+        text = f"the running version changed, and your copy has its changes now, with your edits on them ({self.live.active.version})"
+        if collisions:
+            text += ". Yours were kept where both changed the same: " + ", ".join(sets.shown(c["item"]) for c in collisions)
+        if left:
+            text += ". These files don't parse yet and were left as they are: " + ", ".join(left)
+        self.tell(session, "collision" if collisions else "follows", text)
 
     # What only the user decides
 
@@ -617,7 +727,7 @@ def forget(folder):
         raise Refused(f"actions outside aren't settled: {len(waiting)} not begun, {len(outside.doubts)} in doubt. Start the host again, "
                       "let the first be done and answer for the others on the page")
     end_leftovers(folder)
-    found = [p for p in folder.iterdir() if re.fullmatch(r"(dump|journal)-\d+|dump-\d+\.new|state\.dump|outside\.(jsonl|lock)|history\.jsonl", p.name)]
+    found = [p for p in folder.iterdir() if re.fullmatch(r"(dump|journal)-\d+|dump-\d+\.new|journal\.new|state\.dump|outside\.(jsonl|lock)|history\.jsonl", p.name)]
     for path in found:
         path.unlink()
     return sorted(p.name for p in found)
@@ -718,6 +828,8 @@ def tool_server(host, path):
             for line in self.rfile:
                 try:
                     q = json.loads(line)
+                    if host.sessions.get(q.get("session"), {}).get("is_bound"):
+                        bound.add(q["session"])  # also after the host was started again
                     out = {"ok": host.answer(q)}
                     if q["op"] != "attach":
                         out["notices"] = host.notices(q.get("session"))
@@ -769,7 +881,6 @@ def main():
             sys.exit(f"nothing was removed: {why}")
         return
     (folder / "project").write_text(str(options.crates.resolve()))
-    shutil.rmtree(folder / "sessions", ignore_errors=True)
 
     def first():
         source = folder / "first"
@@ -794,12 +905,11 @@ def main():
     for name in (signal.SIGTERM, signal.SIGINT):
         signal.signal(name, lambda *_: stop.set())
     stop.wait()
-    for name in list(host.sessions):
-        host.end(name)
     try:
+        host.saving.close()
         host.live.close()
         host.write("stop")
-    except (Refused, Died) as why:
+    except (Refused, Died, OSError) as why:
         print(f"the state wasn't saved: {why}", flush=True)
     (folder / "socket").unlink(missing_ok=True)
 
