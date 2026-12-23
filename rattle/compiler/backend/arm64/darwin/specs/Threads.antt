@@ -1,0 +1,116 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the runtime needs of macOS for threads: `HasThreads`, beside `IsDarwin`.
+--
+-- The numbers are in `logic/darwin`. Here is where arm64 code has them, and how a thread begins and ends. Nothing
+-- proves yet that there is such a kernel, and nothing uses it yet.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use
+    Returns, argument, gives_way, is_kept, symbol_of, unmaps_pages
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+use RattleDarwin.Munmap
+use RattleDarwin.PthreadCreate
+use RattleDarwin.UlockWait
+use RattleDarwin.UlockWake
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use only_if
+from RattleThreads.Kernel use Kernel, Service, ends_thread, starts_thread, unmaps, waits, wakes, yields
+from std.Bool use Bool, true
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+-- The names in the file have C's underscore in front.
+abbrev pub wait_symbol : Name  -- __ulock_wait2
+wait_symbol = [ 95, 95, 95, 117, 108, 111, 99, 107, 95, 119, 97, 105, 116, 50 ]
+
+abbrev pub wake_symbol : Name  -- __ulock_wake
+wake_symbol = [ 95, 95, 95, 117, 108, 111, 99, 107, 95, 119, 97, 107, 101 ]
+
+abbrev pub create_symbol : Name  -- pthread_create
+create_symbol = [ 95, 112, 116, 104, 114, 101, 97, 100, 95, 99, 114, 101, 97, 116, 101 ]
+
+abbrev pub yield_symbol : Name  -- sched_yield
+yield_symbol = symbol_of gives_way
+
+abbrev pub unmap_symbol : Name  -- munmap
+unmap_symbol = symbol_of unmaps_pages
+
+-- What the runtime calls and comes back from.
+pub data ComesBack : Name → Type 0 where
+  from_wait : ComesBack wait_symbol
+  from_wake : ComesBack wake_symbol
+  from_yield : ComesBack yield_symbol
+  from_unmap : ComesBack unmap_symbol
+
+-- A new thread at its routine. Its stack is libSystem's, and apart from all of MIR's.
+pub record Begins (parent child : Registers) : Type 0 where
+  pub at_routine : child.pc ≡ argument parent 2
+  pub has_argument : child.x 0 ≡ argument parent 3
+  pub is_aligned : child.sp % 16 ≡ 0
+
+-- `may_call` says whether SP has room below it for libSystem, on whichever thread's stack it is.
+pub record HasThreads (abi : Running.Abi arm64_chip) (kernel : Kernel (processor_of arm64_chip abi))
+    (address_of : Name → ℕ) (may_call : Registers → Bool) : Type 0 where
+  -- The timeout is a number in X3, so the kernel reads no memory for it, which is a range of no bytes.
+  pub serves_wait : (registers : Registers)
+      → registers.pc ≡ address_of wait_symbol
+      → may_call registers ≡ true
+      → let x = argument registers in
+        UlockWait.asks (x 0) (x 2) (x 4) ≡ true
+        → kernel.service_at registers
+          ≡ some (waits (x 1) (x 2) (only_if (UlockWait.has_timeout (x 3)) (range 0 0)))
+  pub serves_wake_one : (registers : Registers)
+      → registers.pc ≡ address_of wake_symbol
+      → may_call registers ≡ true
+      → let x = argument registers in
+        UlockWake.asks UlockWake.wakes_one (x 0) (x 2) ≡ true
+        → kernel.service_at registers ≡ some (wakes (x 1) (some 1))
+  pub serves_wake_all : (registers : Registers)
+      → registers.pc ≡ address_of wake_symbol
+      → may_call registers ≡ true
+      → let x = argument registers in
+        UlockWake.asks UlockWake.wakes_all (x 0) (x 2) ≡ true
+        → kernel.service_at registers ≡ some (wakes (x 1) none)
+  pub serves_create : (registers : Registers)
+      → registers.pc ≡ address_of create_symbol
+      → may_call registers ≡ true
+      → let x = argument registers in
+        PthreadCreate.asks (x 0) (x 1) (x 2) ≡ true
+        → kernel.service_at registers ≡ some starts_thread
+  pub serves_yield : (registers : Registers)
+      → registers.pc ≡ address_of yield_symbol
+      → may_call registers ≡ true
+      → kernel.service_at registers ≡ some yields
+  pub serves_unmap : (registers : Registers)
+      → registers.pc ≡ address_of unmap_symbol
+      → may_call registers ≡ true
+      → let x = argument registers in
+        Munmap.asks (x 0) (x 1) ≡ true
+        → kernel.service_at registers ≡ some (unmaps (range (x 0) (x 1)))
+  pub returns : (before after : Registers) (service : Service) (result : ℤ) {symbol : Name}
+      → ComesBack symbol
+      → before.pc ≡ address_of symbol
+      → may_call before ≡ true
+      → kernel.service_at before ≡ some service
+      → kernel.Resumes before result after
+      → Returns service before result after
+  pub begins : (parent child : Registers)
+      → parent.pc ≡ address_of create_symbol
+      → kernel.Forks parent child
+      → Begins parent child
+  -- The thread ends once it is back where its routine was called from, with the registers that C keeps.
+  pub ends : (parent child last : Registers)
+      → parent.pc ≡ address_of create_symbol
+      → kernel.Forks parent child
+      → last.pc ≡ child.x 30 % 2 ^ 64
+      → last.sp ≡ child.sp
+      → ((number : ℕ) → is_kept number ≡ true → last.x number ≡ child.x number)
+      → kernel.service_at last ≡ some ends_thread
