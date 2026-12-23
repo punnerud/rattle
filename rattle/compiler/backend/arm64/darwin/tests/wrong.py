@@ -31,7 +31,7 @@ wrong = {
     "a call that asks for anything": (S, "→ service_for image call (argument registers) ≡ some service\n      → kernel.service_at",
                                       "→ kernel.service_at", "is_darwin"),
     "a return that keeps PC": (S, "after.pc ≡ before.x 30 % 2 ^ 64", "after.pc ≡ before.pc", "gets_pages"),
-    "flags of another mmap": (S, "(int (x 3)) 0x1002", "(int (x 3)) 0x1001", "asks_for_pages"),
+    "arguments of mmap in another order": (S, "(x 2) (x 3) (x 4) (x 5)", "(x 3) (x 2) (x 4) (x 5)", "asks_for_pages"),
     "an action that is read elsewhere": (S, "Sigaction.asks image.bytes (x 0) (x 1)", "Sigaction.asks image.bytes (x 0) (x 1 + 4)", "asks_to_ignore"),
     "a sigaction that never fails": (S, "Gives (sets_up _) _ word = Sigaction.Gives word", "Gives (sets_up _) _ word = int word ≡ 0", "has_answer"),
     "two calls with one name": (S, "115, 95, 97, 108, 108 ]", "115, 95, 97, 110, 121 ]", "found_call"),

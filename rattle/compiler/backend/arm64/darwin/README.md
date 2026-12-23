@@ -128,9 +128,9 @@ following.
 **libSystem** (`System.antt`)
 
 11. Ten functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `write`,
-    `sched_yield`, `os_sync_wait_on_address`, `os_sync_wake_by_address_any` and `_all`, and `sigaction`. What the
-    last one does is in [`logic/darwin`](../../../../logic/darwin/README.md), with its own number. The others will
-    follow it there.
+    `sched_yield`, `os_sync_wait_on_address`, `os_sync_wake_by_address_any` and `_all`, and `sigaction`. What each
+    one's arguments ask for, and what it may give, is in [`logic/darwin`](../../../../logic/darwin/README.md), which
+    numbers its own assumptions.
 12. A call returns to X30, and keeps SP, X19 to X29 and the low halves of V8 to V15.
 13. It may write below SP, in `errno`, and in libSystem's own memory. The kernel's interface can't say this, so
     it's a rule for programs: SP must have 64 KiB below it that the program doesn't use, in no stack of MIR's.
