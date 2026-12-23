@@ -45,6 +45,7 @@ demo runs in a separate host. AnTT checks the [migration model](hotswap/README.m
 
 **[Trace a running program back to its code](rattle/tools/trace-back/README.md)** · Mark something on a program's page, get the
 code behind it, change it and swap it in. An experimental development tool, for programs written with its `traceable` crate.
+The next Homebrew and Python packages have both tools as [`rattle-live` and `rattle-trace`](rattle/tools/trace-back/README.md#write-your-own-program).
 
 **[Call Rattle from Python](rattle/tools/python/README.md)** · Build a Rattle file and call it with typed
 arguments. A panic becomes a Python exception. Risky calls can run in a separate process, or twice with

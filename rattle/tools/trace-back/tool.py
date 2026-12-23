@@ -17,6 +17,7 @@ import sys
 
 import build
 from build import Refused
+import macho
 import source as text
 import trace
 
@@ -27,7 +28,8 @@ TOOLS = {
              {"unit": "string", "picture": "boolean"}, []),
     "mark": ("The element that the user marked on the page.", {}, []),
     "trace": ("Where the marked element comes from: the chain of functions with their code, MIR items, definitions and "
-              "lines, and the calls made before it. Says what is certain.", {}, []),
+              "lines, and the calls made before it. Says what is certain. Or the line of a `function` (`shop::total`), or of an "
+              "`address` in the running program.", {"function": "string", "address": "string"}, []),
     "source": ("One function (`shop::total`, as `trace` names it), with the contracts of what it calls; or what is in a file.",
                {"function": "string", "file": "string"}, []),
     "edit": ("Replaces text in a copy of the source. The running program and the project aren't touched. `old_text` must "
@@ -93,7 +95,7 @@ class Tool:
                 self.socket.connect(str(self.folder / "socket"))
             except OSError:
                 self.socket = None
-                raise Refused("no program runs in this folder", "start host.py with this --folder")
+                raise Refused("no program runs in this folder", "start it with rattle-live, or host.py with this --folder")
             self.file = self.socket.makefile("rwb")
         try:
             self.file.write(json.dumps({"op": op, "session": self.session, **more}).encode() + b"\n")
@@ -177,21 +179,50 @@ class Tool:
     def mark(self):
         return self.ask("mark")
 
-    def trace(self):
-        answer = self.ask("mark")
+    def asked(self, function, address):
+        """An address in the running program, or a function's first one, as a mark without an element."""
+        running = self.ask("code", version=None)
+        version = running["version"]
+        image = macho.Image(self.folder / "versions" / version / "program")
+        own = {n for n, _, _ in build.crates(self.folder / "versions" / version / "source/program.crates")} - {trace.OWN}
+        if function:
+            all = image.functions
+            if function not in all:
+                last = function.split("::")[-1]
+                near = [n for n in all if n.split("::")[-1] == last and n.split("::")[0] in own][:10]
+                raise Refused(f"the running program has no function {function}", "did you mean " + ", ".join(near) if near else
+                              "give its whole name, such as `app::view`. A function that nothing calls isn't there")
+            at = all[function][0]
+        else:
+            try:
+                at = int(address, 0)
+            except ValueError:
+                raise Refused(f"{address} isn't an address", "write it as 0x1a2b")
+            at -= running["base"] if at >= running["base"] else 0  # or it counts from the image's start already
+            function = image.function_at(at)
+        if at % 4 or not function or function.split("::")[0] not in own:
+            raise Refused(f"{function or address} isn't in the program's own code", "it's in the library, the runtime or the tool's crate, or nowhere")
+        return {"note": None, "mark": {"program": {"version": version}, "element": None, "origin": {"stack": [at + 4], "place": None, "made": None}}}
+
+    def trace(self, function=None, address=None):
+        answer = self.asked(function, address) if function or address else self.ask("mark")
         mark = answer["mark"]
         version = mark["program"]["version"]
         builder, recorded = self.builder(), self.folder / "versions" / version
         self.work  # makes the session's folder
         project = self.own / "project"
         shutil.rmtree(project, ignore_errors=True)
-        build.copy_project((self.folder / "project").read_text(), project)
+        manifest = Path((self.folder / "project").read_text())
+        build.copy_project(manifest, project)
 
         def read(at, size):
             return bytes.fromhex(self.ask("code", version=version, at=at, size=size)["code"])
 
         out = {"note": answer["note"], **trace.trace(mark, read, builder, [
-            ("the project's source", project), ("the source recorded with the running version", recorded / "source")])}
+            ("the project's source", project), ("the source recorded with the running version", recorded / "source")],
+            {name: str((manifest.parent / root).resolve().parent.parent) for name, root, _ in build.crates(manifest)})}
+        if not out["note"]:
+            del out["note"]
         if out["chain"] and mark["origin"]["made"] is not None:
             self.add_calls(out, mark, builder, recorded)
         return out
@@ -458,16 +489,25 @@ def mcp(tool):
                 pass
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--folder", type=Path, required=True)
+def main(arguments=None, prog=None, show=lambda command, out: json.dumps(out, indent=1, ensure_ascii=False)):
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--folder", type=Path, help="the host's folder (default: that of the program whose crates file is in this folder)")
     parser.add_argument("command")
     parser.add_argument("arguments", nargs="*", metavar="NAME=VALUE")
-    options = parser.parse_args()
+    options = parser.parse_args(arguments)
     if options.command == "help":
         for name, (about, kinds, _) in TOOLS.items():
             print(f"{name} {' '.join(k + '=' for k in kinds)}\n    {about}")
         return 0
+    if not options.folder:
+        try:
+            options.folder = build.run_folder(build.find_manifest())
+        except Refused as why:
+            print(show(options.command, {"error": str(why), "next": "go to the program's folder, or give --folder"}))
+            return 1
+    if not options.folder.is_dir():
+        print(show(options.command, {"error": f"no program has run in {options.folder}", "next": "start it first"}))
+        return 1
     if options.command == "mcp":
         return mcp(Tool(options.folder, is_bound=True))
     name = re.sub(r"\W", "-", os.environ.get("TRACE_BACK_NAME", ""))  # each developer at a shell has a session of their own
@@ -488,7 +528,7 @@ def main():
         memory.write_text(tool.session)
     elif not tool.session:
         memory.unlink(missing_ok=True)
-    print(json.dumps(out, indent=1, ensure_ascii=False))
+    print(show(options.command, out))
     return status
 
 
