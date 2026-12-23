@@ -31,3 +31,20 @@ evidence links and a changed branch opcode.
 After reviewing the source diff and updating classifications or links, run
 `python3 -B check.py --refresh`, inspect the generated report diff and rerun
 without the flag. CI should never refresh the report.
+
+## What the generators write
+
+`words.py` answers for the compiled code itself, which the review above doesn't. It takes objects for `aarch64-macos`:
+
+    python3 -B words.py --all baseline@generated=baseline.o baseline@runtime=baseline.o
+    python3 -B words.py --model ANTT
+    python3 -B blocks.py quick.o
+    python3 -B corpus.py COMPILER TREE OUT --baseline
+
+It decodes each word, has `llvm-mc` assemble the text again, and tells tables and embedded distances from code. For each form it
+gives the share of words and functions, the model's meaning, a decoding theorem, whether the proved encoder in `arm64/over` can
+write that very word, and how many cases `arm64/prove.py` runs of it on this Mac. An object doesn't tell which encoder wrote it:
+a word that the proved encoder could have written isn't proved when another wrote it. `covers.py` repeats the model's decoder
+and `words_of` by hand, and `--model` compares the first with the model in AnTT. `every.rt` prints what `arm64/assembler`
+writes for each kind of instruction. `corpus.py` builds the test programs. `blocks.py` counts the functions that what is
+missing in O3's and Quick's proved encoders sends to the baseline.
