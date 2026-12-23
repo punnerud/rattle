@@ -51,11 +51,8 @@ fi
 for source in start panic; do
   clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$here/library/$source.c" -o "$tmp/$source.o"
 done
-# A panic goes through panic.c, which says so if the library hasn't started.
-mkdir "$tmp/plain"
-(cd "$tmp/plain" && ar x ../librattle_build_objects.a rattle.o)
-"$tmp/driver" --panic "$tmp/plain/rattle.o" "$tmp/rattle.o"
-ar rcs "$tmp/librattle_build_objects.a" "$tmp/rattle.o" "$tmp/start.o" "$tmp/panic.o"
+# A panic goes on in panic.c, which says so if the library hasn't started.
+ar rcs "$tmp/librattle_build_objects.a" "$tmp/start.o" "$tmp/panic.o"
 if [[ $dynamic ]]; then
   name=$1
   # The last crate of a manifest names the library.
@@ -66,7 +63,8 @@ if [[ $dynamic ]]; then
   objects=("$tmp/librattle_build_objects.a" "$tmp/pin.o")
   if [[ $catch ]]; then
     # Only the dylib gets this. The archive beside it stays an ordinary one.
-    mkdir "$tmp/catch"
+    mkdir "$tmp/catch" "$tmp/plain"
+    (cd "$tmp/plain" && ar x ../librattle_build_objects.a rattle.o)
     cp "$tmp/librattle_build_objects.a" "$tmp/catch/all.a"
     (cd "$tmp/catch" && ar d all.a rattle.o && ranlib all.a)
     "$tmp/driver" --catch "$tmp/plain/rattle.o" "$tmp/catch/redirected.o"

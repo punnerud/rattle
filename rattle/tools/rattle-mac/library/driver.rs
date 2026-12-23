@@ -1,17 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
-mod redirect;
-
+use rattle_build::macho;
 use std::{fs, path::Path};
+
+/// What the Rattle object imports, and what catch.c has in its place for `library.sh --catch-panics`. No code changes.
+const HOOKS: [(&str, &str); 6] = [
+    ("_rattle_library_panic", "_rattle_catch_panic"),
+    ("_write", "_rattle_catch_write"),
+    ("_pthread_getspecific", "_rattle_catch_getspecific"),
+    ("_pthread_key_create", "_rattle_catch_key_create"),
+    ("_rattle_darwin_report", "_rattle_catch_report"),
+    ("_rattle_darwin_wait", "_rattle_catch_wait"),
+];
+/// The program has these only if its crates need them.
+const OPTIONAL: [&str; 1] = ["_write"];
+
+fn hook(object: &[u8]) -> Result<Vec<u8>, String> {
+    let symbols = macho::symbols(object)?;
+    let imports = |name: &str| symbols.iter().any(|s| s.name == name && s.external && !s.defined);
+    let hooks: Vec<_> = HOOKS.into_iter().filter(|(old, _)| imports(old) || !OPTIONAL.contains(old)).collect();
+    if let Some((old, _)) = hooks.iter().find(|(old, _)| !imports(old)) {
+        return Err(format!("the object doesn't import {old}"));
+    }
+    macho::rename(object, &hooks)
+}
 
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().collect();
-    if args[1] == "--panic" || args[1] == "--catch" {
+    if args[1] == "--catch" {
         let object = fs::read(&args[2]).map_err(|e| format!("{}: {e}", args[2]))?;
-        let object = redirect::redirect(&object, args[1] == "--catch").map_err(|e| format!("{}: {e}", args[2]))?;
+        let object = hook(&object).map_err(|e| format!("{}: {e}", args[2]))?;
         return fs::write(&args[3], object).map_err(|e| format!("{}: {e}", args[3]));
     }
     let prove = args.get(4).is_some_and(|a| a == "prove");
-    let mut config = rattle_build::Config::new().fixed_names().out_dir(&args[3]).prove(prove);
+    let mut config = rattle_build::Config::new().fixed_names().panic_function("rattle_library_panic").out_dir(&args[3]).prove(prove);
     if args[1] == "--crates" {
         let file = Path::new(&args[2]);
         let text = fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
