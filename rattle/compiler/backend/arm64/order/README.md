@@ -102,7 +102,7 @@ assumption about macOS in both cases.
 **A CASAL that fails isn't a release.** Without a barrier, `LDR; CASAL; STR` leaves the load and the last store unordered if the CASAL stores
 nothing. `Failing` has a run with a wrong end that the rules allow, and forbid with `DMB ISHLD` on the failing path. This is a gap by Arm's
 rules, and we haven't seen it happen: `control: LDR, failed CASAL, STR` in `tests/litmus.c` never had the bad end, in 98 million tries on an
-Apple M1. That proves nothing, as plain `LDR; STR` never had it either, and Arm allows both.
+Apple M1 and 49 million on an M3 Pro. That proves nothing, as plain `LDR; STR` never had it either, and Arm allows both.
 
 **Two things that Arm doesn't promise,** which an earlier version of `IsKept` said:
 - a load that finds its own thread's store isn't ordered after what that store needed, if it needed it for a branch or a choice,
@@ -147,7 +147,6 @@ only, `M7-arm-events`.
 
 `../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 85 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
-already assume. No forbidden result was seen in 98 million tries of each on an Apple M1, in use by others meanwhile. An earlier
-set, without the tests of STLR and of the failed CASAL, saw none in 49 million tries of each on an Apple M3 Pro, and in 90 million for each
-dependency. Without the rule, the result
-does show: 103 times with CASL for CASAL, and twice with LDR for LDAR. That agrees with the rules, but can't prove them.
+already assume. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
+work, nor in 90 million of each dependency on the M3 Pro before. Without the rule, the result does show: on the M3 Pro 786,711 times with
+CASL for CASAL, and 25 times with LDR for LDAR. That agrees with the rules, but can't prove them.
