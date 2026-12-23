@@ -81,6 +81,7 @@ def moves(it, module, call):
             return got if got == failed else got == 5 and ctypes.string_at(room, 9) == b"12345fgh\x09"
         os.set_blocking(to, False); got = c.write(to, room, count)
         return got if got == failed else os.read(from_, 9) == b"abcdefgh"
+    if any(run(count) != failed for count in (2**32, 2**63, FULL)): return False
     return few and run(8) is True and (run(2**31) != failed) == many
 def reads(it): return moves(it, "Read", "read")
 def writes(it): return moves(it, "Write", "write")

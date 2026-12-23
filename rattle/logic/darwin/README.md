@@ -20,8 +20,8 @@ A module only says what a proof uses. It says nothing about any other use of the
 | 1 | `_exit` | It ends the process, whose parent sees the status modulo 256. |
 | 2 | `mmap` | For no given place, a size above 0, reading and writing, private pages without a file: either it gives the start of a page of 16 KiB, from which on that many bytes of zeros are the program's and were nobody's before, or it gives -1. |
 | 3 | `munmap` | For whole pages: either it gives 0 and they are nobody's, or it gives -1 and they are as before. |
-| 4 | `read` | For less than 2 GiB: it writes only into the buffer. It gives how many bytes it has read, which are the first ones there, or -1. |
-| 5 | `write` | For less than 2 GiB: it reads only the buffer. It gives how many bytes it has written, which are the first ones there, or -1. |
+| 4 | `read` | It writes only into the buffer. It gives how many bytes it has read, which are the first ones there, or -1. For 2 GiB or more it gives -1 (`EINVAL`), says its manual page, and so it did in our trials on macOS 26. Nothing here relies on that. |
+| 5 | `write` | It reads only the buffer. It gives how many bytes it has written, which are the first ones there, or -1. For 2 GiB or more, as `read`. |
 | 6 | `sched_yield` | It comes back. |
 | 7 | `os_sync_wait_on_address` | For 4 bytes in this process: the thread sleeps only if they hold the value, and with no gap between the look and the sleep. It may wake for no reason. It needs macOS 14.4. |
 | 8 | `os_sync_wake_by_address_any` and `_all` | For 4 bytes in this process: one thread that sleeps there wakes, or all of them do. They need macOS 14.4. |
