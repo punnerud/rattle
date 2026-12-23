@@ -18,7 +18,7 @@ from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain, rea
 from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use ◌>>=◌
 from RattleLemmas.Memory use update
-from RattleLemmas.Processor use IsWellFormed, at, set_gpr
+from RattleLemmas.Processor use IsWellFormed, at, set_gpr, set_mem
 from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List
@@ -88,9 +88,49 @@ mod _ (host : Host) (image : Image) where
       → effect (under (plain readable writable) core) ≡ some after
       → Runs (plain readable writable) (IsShown after) cpu
 
-  -- It is one instruction, which may be atomic.
+  -- The processor gets to such registers in a few steps, whatever is in memory, and leaves memory alone. So it doesn't
+  -- matter what other threads do meanwhile.
+  pub data Quietly (Then : Registers → Type 0) : Registers → Type 0 where
+    settles : {now : Registers} → Then now → Quietly Then now
+    waits : {now : Registers}
+        → ((readable writable : ℕ → Bool) (bytes : ℕ → ℕ)
+            → MayRun host image (plain readable writable) (record { registers = now; bytes = bytes }))
+        → ((readable writable : ℕ → Bool) (bytes : ℕ → ℕ) (later : Cpu Registers)
+            → Step host image (plain readable writable) (record { registers = now; bytes = bytes }) later
+            → later.bytes ≡ bytes)
+        → ((readable writable : ℕ → Bool) (bytes : ℕ → ℕ) (later : Cpu Registers)
+            → Step host image (plain readable writable) (record { registers = now; bytes = bytes }) later
+            → Quietly Then later.registers)
+        → Quietly Then now
+
+  -- They stand for this state with any bytes, since other threads may have written after the access.
+  abbrev pub IsDone : State → Registers → Type 0
+  IsDone after last =
+      (bytes : ℕ → ℕ)
+      → IsShown (at after.pc (set_mem after.core bytes)) (record { registers = last; bytes = bytes })
+
+  -- The next step makes the instruction's access, whatever other threads have written.
+  abbrev pub IsReady : Core → Inst → (next : ℕ) → Registers → Type 0
+  IsReady core it next now =
+      (access : Access) (bytes : ℕ → ℕ) (after : State)
+      → Makes (set_mem core bytes) it access
+      → exec it next (under (atomic access) (set_mem core bytes)) ≡ some after
+      → MayRun host image (atomic access) (record { registers = now; bytes = bytes })
+        × ((later : Cpu Registers)
+            → Step host image (atomic access) (record { registers = now; bytes = bytes }) later
+            → ((address : ℕ) → later.bytes address ≡ after.core.mem address)
+              × Quietly (IsDone after) later.registers)
+
+  -- If it is atomic, one of its steps makes the access, and the others leave memory alone.
   abbrev pub Syncs : (address : ℕ) → Inst → (next : ℕ) → Type 0
   Syncs address it next =
+      (core : Core) (registers : Registers)
+      → IsShown (at address core) (record { registers = registers; bytes = core.mem })
+      → Quietly (IsReady core it next) registers
+
+  -- The same in one step.
+  abbrev pub SyncsAtOnce : (address : ℕ) → Inst → (next : ℕ) → Type 0
+  SyncsAtOnce address it next =
       (access : Access) (core : Core) (cpu : Cpu Registers) (after : State)
       → Makes core it access
       → IsShown (at address core) cpu
