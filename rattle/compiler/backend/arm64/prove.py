@@ -334,6 +334,9 @@ WRONG_WORDS = [
 ALONG = {"LDURSB for LDURB": (ENCODING.replace("specs/Encoding", "lemmas/Words"),
                               "few_words (Load r w a) = omega only (few_access 0x38400000",
                               "few_words (Load r w a) = omega only (few_access 0x38800000")}
+# What the assembler gives when an instruction has no encoding. A byte that nothing refuses would get into a program.
+WRITER = "over/" + B + "x86/assembler/src/assembler.rt"
+ODD_CODE = ("    Code::new(vec![0; 8], vec![address])", "    let _ = address;\n    Code::new(vec![0], Vec::new())")
 EXECUTE = "model/src/Execute.antt"
 WRONG_MODEL = [
     ("CFINV does nothing", "set_registers cfinv _ s = record s { c = not s.c }", "set_registers cfinv _ s = record s { c = s.c }", "Arithmetic"),
@@ -382,6 +385,26 @@ def wrong_words(tree, proof):
         else: print(f"refused in {module}: {name}", flush=True)
     shutil.rmtree(keep)
     return len(WRONG_WORDS)
+
+
+def odd_code(tree, proof):
+    """Code of one byte has to be refused where it is made, as neither the linker nor the last theorem asks for whole words."""
+    keep = OUT + "/wrong"
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    wrong = Proof(tree, keep)
+    at = changed(tree, WRITER, [ODD_CODE])
+    code, said = wrong.contracts("assembler")
+    if code: raise Surprise(f"the code of one byte was refused too early:\n{said[:3000]}")
+    try: wrong.theorem("assembler")
+    except Surprise as e: said = str(e)
+    else: raise Surprise("accepted, but wrong: code of one byte that can be loaded")
+    os.remove(at); os.symlink(f"{HERE}/{WRITER}", at)
+    refused = set(re.findall(r"assembler-[\w-]*-clause[\w-]*|assembler-not_loadable[\w-]*", said))
+    if not refused or any("not_loadable" not in name for name in refused):
+        raise Surprise(f"code of one byte: refused, but not only in not_loadable:\n{said[:3000]}")
+    print("refused in not_loadable: code of one byte that can be loaded", flush=True)
+    shutil.rmtree(keep)
 
 
 def compare(model, seed, count, *more):
@@ -448,10 +471,11 @@ def main():
     proof.logic()
     crates = prove(proof)
     words = wrong_words(tree, proof)
+    odd_code(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
     print(f"All {len(THEOREMS)} theorems are accepted, over {crates} crates, with no axiom and nothing marked unproved. "
-          f"{words} wrong encodings and {model} wrong models are refused, "
+          f"{words} wrong encodings, code of one byte and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.")
 
 
