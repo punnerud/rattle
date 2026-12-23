@@ -141,9 +141,18 @@ those nine.
 `../check.sh OUT` checks this crate last, after the crates that it rests on, and `prove.py` there names its theorems.
 
 `tests/wrong.py OUT` makes 78 wrong changes, once `check.sh OUT` has passed. Each has to be refused at its own step.
+A change that can't even be read counts as a surprise, and each line ends with the checker's first error.
 It also lets `grind` look for a contradiction in the premises, and in one case where there is one.
 `tests/threads.py OUT` does the same for a change to `refinement/threads`: a process may now start with a stack, as on
 macOS, while Linux's claims one (`IsStartWith`, `threads_are_correct_with`). No process here is shown to start so yet.
+
+The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. On x86 they
+have only had a trial: 46 of 47 crates checked with `--trial`, with these changes and without them, on a tree that was
+a mix of branches and not `main`. 43 were accepted on both sides. The other three failed on both, at the same
+functions: `hosted` (`enter-return_stack_a64`), `codegen` (`program-link_hosted_mach_object` and
+`program-whole_mach_object`) and `cli` (`disk-warn`). The last crate, `prover`, couldn't be checked on either side.
+A run of x86's full theorems on `main` is still to come.
+
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
 says, and runs them. Five of them have the start code of `Words.antt` before a `main` written by hand, which looks at what
 it was given, fills the registers that it needn't keep, uses its stack down to the limit, or follows two

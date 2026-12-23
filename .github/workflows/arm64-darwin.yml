@@ -2,10 +2,16 @@ name: arm64-darwin
 
 on:
   workflow_dispatch:
+    inputs:
+      from_nothing:
+        description: Build without the cache, and compare the cache with that build
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
       - '.github/workflows/arm64-darwin.yml'
+      - 'rattle/tools/release/ci-cache.py'
       - 'rattle/tests/rattle-mac/darwin/**'
       - 'rattle/tools/arm64-port/M7-darwin/**'
       - 'rattle/tools/arm64-port/M7-execution/**'
@@ -63,6 +69,24 @@ jobs:
             --repo punnerud/rattle-macos --pattern stage1b-bootstrap-arm64-macos
           echo "ed04ae30034c7e63659258f3a38b125de4ca09eb57d2631717e1c19b5360d891  stage1b-bootstrap-arm64-macos" | shasum -a 256 -c -
           chmod +x stage1b-bootstrap-arm64-macos
+      # The compiler's crates, antt and the Rust image of an earlier run. build-native.sh decides by its own
+      # hashes what it can use of them. The nightly run and runs that ask for it build from nothing.
+      - name: Name the build cache
+        id: build-cache
+        run: |
+          tools=$( (cc --version; xcrun --show-sdk-version; cd antt; rustc -V) | shasum -a 256 | cut -c 1-12)
+          echo "prefix=native-${{ matrix.os }}-$tools-" >> "$GITHUB_OUTPUT"
+      - name: Restore the build cache
+        if: github.event_name != 'schedule' && !inputs.from_nothing
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/build-store
+          key: ${{ steps.build-cache.outputs.prefix }}baseline-${{ github.sha }}
+          restore-keys: |
+            ${{ steps.build-cache.outputs.prefix }}baseline-
+            ${{ steps.build-cache.outputs.prefix }}
+      - name: Check the build cache
+        run: python3 -B rattle/tools/release/ci-cache.py unpack "$RUNNER_TEMP/build-store" "$RUNNER_TEMP/build-cache"
       - name: Build baseline compiler and AnTT from the checkout
         run: |
           /opt/homebrew/bin/bash rattle/tools/release/build-native.sh \
@@ -73,6 +97,33 @@ jobs:
           echo "ANTT=$RUNNER_TEMP/native/tree/rattle/build/cargo-mac/release/antt" >> "$GITHUB_ENV"
           echo "RATTLE_PROVE_CACHE=$RUNNER_TEMP/proofs" >> "$GITHUB_ENV"
           echo "RATTLE_PROVE_ARGS=--threads 3" >> "$GITHUB_ENV"
+      - name: Pack the build cache
+        run: |
+          python3 -B rattle/tools/release/ci-cache.py pack "$RUNNER_TEMP/build-cache" "$RUNNER_TEMP/native" \
+            "$RUNNER_TEMP/build-store"
+      # Right after the build, so that a test that fails later doesn't lose it. Only main writes it.
+      - name: Save the build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/build-store
+          key: ${{ steps.build-cache.outputs.prefix }}baseline-${{ github.sha }}
+      # A build from nothing also checks the cache that other runs use.
+      - name: Set the new build aside
+        if: github.event_name == 'schedule' || inputs.from_nothing
+        run: mv "$RUNNER_TEMP/build-store" "$RUNNER_TEMP/fresh-store"
+      - name: Restore the cache to compare with
+        id: compared
+        if: github.event_name == 'schedule' || inputs.from_nothing
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/build-store
+          key: ${{ steps.build-cache.outputs.prefix }}baseline-${{ github.sha }}
+          restore-keys: ${{ steps.build-cache.outputs.prefix }}baseline-
+      - name: Compare the cache with the build from nothing
+        if: steps.compared.outputs.cache-matched-key != ''
+        run: |
+          python3 -B rattle/tools/release/ci-cache.py compare "$RUNNER_TEMP/build-store" "$RUNNER_TEMP/fresh-store"
       - name: Generate AnTT mounts
         run: |
           test -x "$ANTT"

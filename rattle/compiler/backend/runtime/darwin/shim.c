@@ -553,13 +553,38 @@ HANDLER(openat2) {
 
 HANDLER(close) { return close(INT(a0)) < 0 && errno != EINTR ? fail() : 0; }
 
-HANDLER(read) { return answer(read(INT(a0), PTR(a1), (size_t)a2)); }
-HANDLER(write) { return answer(write(INT(a0), PTR(a1), (size_t)a2)); }
-HANDLER(pread64) { return answer(pread(INT(a0), PTR(a1), (size_t)a2, (off_t)a3)); }
-HANDLER(pwrite64) { return answer(pwrite(INT(a0), PTR(a1), (size_t)a2, (off_t)a3)); }
+// Linux moves at most this many bytes in one call, and answers with that part. Darwin says EINVAL to
+// more than INT_MAX, for one buffer or for the sum of a list.
+enum { MOST_BYTES = 0x7ffff000 };
+
+static size_t at_most(long size) { return (size_t)size > MOST_BYTES ? MOST_BYTES : (size_t)size; }
+
+HANDLER(read) { return answer(read(INT(a0), PTR(a1), at_most(a2))); }
+HANDLER(write) { return answer(write(INT(a0), PTR(a1), at_most(a2))); }
+HANDLER(pread64) { return answer(pread(INT(a0), PTR(a1), at_most(a2), (off_t)a3)); }
+HANDLER(pwrite64) { return answer(pwrite(INT(a0), PTR(a1), at_most(a2), (off_t)a3)); }
 
 static int vector_count(long count) {
     return count < 0 || count > IOV_MAX ? -1 : (int)count;
+}
+
+// Shortens a list to the buffers that hold at most MOST_BYTES. If the first that isn't empty is larger, `part` is
+// its start, and the list.
+static const struct iovec *shorten(const struct iovec *list, int *count, struct iovec *part) {
+    size_t total = 0;
+    for (int i = 0; i < *count; i++) {
+        if (list[i].iov_len > MOST_BYTES - total) {
+            if (total) {
+                *count = i;
+                return list;
+            }
+            *part = (struct iovec){list[i].iov_base, MOST_BYTES};
+            *count = 1;
+            return part;
+        }
+        total += list[i].iov_len;
+    }
+    return list;
 }
 
 // Linux answers a list of no buffers with 0 (EBADF for a closed descriptor); Darwin says EINVAL.
@@ -568,25 +593,37 @@ static long empty_list(int fd) { return fcntl(fd, F_GETFD) < 0 ? fail() : 0; }
 HANDLER(readv) {
     int n = vector_count(a2);
     if (n == 0) return empty_list(INT(a0));
-    return n < 0 ? -L_EINVAL : answer(readv(INT(a0), PTR(a1), n));
+    if (n < 0) return -L_EINVAL;
+    struct iovec part;
+    const struct iovec *list = shorten(PTR(a1), &n, &part);
+    return answer(readv(INT(a0), list, n));
 }
 
 HANDLER(writev) {
     int n = vector_count(a2);
     if (n == 0) return empty_list(INT(a0));
-    return n < 0 ? -L_EINVAL : answer(writev(INT(a0), PTR(a1), n));
+    if (n < 0) return -L_EINVAL;
+    struct iovec part;
+    const struct iovec *list = shorten(PTR(a1), &n, &part);
+    return answer(writev(INT(a0), list, n));
 }
 
 HANDLER(preadv) {
     int n = vector_count(a2);
     if (n == 0) return empty_list(INT(a0));
-    return n < 0 ? -L_EINVAL : answer(preadv(INT(a0), PTR(a1), n, (off_t)a3));
+    if (n < 0) return -L_EINVAL;
+    struct iovec part;
+    const struct iovec *list = shorten(PTR(a1), &n, &part);
+    return answer(preadv(INT(a0), list, n, (off_t)a3));
 }
 
 HANDLER(pwritev) {
     int n = vector_count(a2);
     if (n == 0) return empty_list(INT(a0));
-    return n < 0 ? -L_EINVAL : answer(pwritev(INT(a0), PTR(a1), n, (off_t)a3));
+    if (n < 0) return -L_EINVAL;
+    struct iovec part;
+    const struct iovec *list = shorten(PTR(a1), &n, &part);
+    return answer(pwritev(INT(a0), list, n, (off_t)a3));
 }
 
 enum { RWF_HIPRI = 1, RWF_DSYNC = 2, RWF_SYNC = 4, RWF_NOWAIT = 8, RWF_APPEND = 16 };
@@ -597,7 +634,9 @@ HANDLER(preadv2) {
     if (n < 0) return -L_EINVAL;
     if (INT(a5) & ~RWF_HIPRI) return refuse(L_EOPNOTSUPP, "preadv2 flags");
     if (n == 0) return empty_list(INT(a0));
-    return answer(a3 == -1 ? readv(INT(a0), PTR(a1), n) : preadv(INT(a0), PTR(a1), n, a3));
+    struct iovec part;
+    const struct iovec *list = shorten(PTR(a1), &n, &part);
+    return answer(a3 == -1 ? readv(INT(a0), list, n) : preadv(INT(a0), list, n, a3));
 }
 
 HANDLER(pwritev2) {
@@ -618,8 +657,9 @@ HANDLER(pwritev2) {
             offset = st.st_size;
         }
     }
-    long result = answer(offset == -1 ? writev(INT(a0), PTR(a1), n)
-                                      : pwritev(INT(a0), PTR(a1), n, offset));
+    struct iovec part;
+    const struct iovec *list = shorten(PTR(a1), &n, &part);
+    long result = answer(offset == -1 ? writev(INT(a0), list, n) : pwritev(INT(a0), list, n, offset));
     if (result >= 0 && flags & RWF_SYNC) fsync(INT(a0));
     else if (result >= 0 && flags & RWF_DSYNC) fdatasync(INT(a0));
     return result;
@@ -2170,12 +2210,12 @@ static unsigned message_flags_to_lx(int d) {
 HANDLER(sendto) {
     int flags = message_flags_from_lx(UINT(a3));
     if (flags < 0) return refuse(L_EOPNOTSUPP, "MSG_ flag");
-    if (!a4) return answer(sendto(INT(a0), PTR(a1), (size_t)a2, flags, NULL, 0));
+    if (!a4) return answer(sendto(INT(a0), PTR(a1), at_most(a2), flags, NULL, 0));
     struct sockaddr_storage d;
     socklen_t size;
     int error = address_from_lx(a4, a5, &d, &size);
     if (error) return -error;
-    return answer(sendto(INT(a0), PTR(a1), (size_t)a2, flags, (struct sockaddr *)&d, size));
+    return answer(sendto(INT(a0), PTR(a1), at_most(a2), flags, (struct sockaddr *)&d, size));
 }
 
 HANDLER(recvfrom) {
@@ -2184,7 +2224,7 @@ HANDLER(recvfrom) {
     struct sockaddr_storage d;
     socklen_t size = sizeof d;
     memset(&d, 0, sizeof d);
-    ssize_t got = recvfrom(INT(a0), PTR(a1), (size_t)a2, flags, a4 ? (struct sockaddr *)&d : NULL,
+    ssize_t got = recvfrom(INT(a0), PTR(a1), at_most(a2), flags, a4 ? (struct sockaddr *)&d : NULL,
                            a4 ? &size : NULL);
     if (got < 0) return fail();
     if (a4) address_to_lx(&d, size, a4, a5);
@@ -2221,9 +2261,10 @@ HANDLER(sendmsg) {
         d.msg_namelen = size;
     }
     // Linux takes a list of no buffers; Darwin says EMSGSIZE, so it gets one empty buffer instead.
-    struct iovec none = {NULL, 0};
-    d.msg_iov = l.iov_count ? PTR(l.iov) : &none;
-    d.msg_iovlen = l.iov_count ? (int)l.iov_count : 1;
+    struct iovec none = {NULL, 0}, part;
+    int count = (int)l.iov_count;
+    d.msg_iov = count ? (struct iovec *)(uintptr_t)shorten(PTR(l.iov), &count, &part) : &none;
+    d.msg_iovlen = l.iov_count ? count : 1;
     unsigned char control[1024];
     size_t out = 0;
     for (size_t in = 0; l.control && in + 16 <= l.control_size;) {
@@ -2274,7 +2315,9 @@ HANDLER(recvmsg) {
     size_t room = 0;
     for (uint64_t i = 0; i < l.iov_count; i++) room += list[i].iov_len;
     unsigned char spare[1];
-    struct iovec one = {spare, 0};
+    struct iovec one = {spare, 0}, part;
+    int count = (int)l.iov_count;
+    if (count) list = (struct iovec *)(uintptr_t)shorten(list, &count, &part);
     int type = 0;
     socklen_t type_size = sizeof type;
     int is_spare = room == 0 && !(getsockopt(INT(a0), SOL_SOCKET, SO_TYPE, &type, &type_size) == 0 &&
@@ -2282,7 +2325,7 @@ HANDLER(recvmsg) {
     if (is_spare) one.iov_len = 1;
     int is_own = is_spare || l.iov_count == 0;
     d.msg_iov = is_own ? &one : list;
-    d.msg_iovlen = is_own ? 1 : (int)l.iov_count;
+    d.msg_iovlen = is_own ? 1 : count;
     // Darwin opens every descriptor it is sent here, even those that don't fit in the control buffer or
     // come where there is none. So it always gets room for the 254 that one message can carry, and the
     // loop below closes those that the caller has no room for.
