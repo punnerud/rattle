@@ -130,6 +130,17 @@ impl Program for Shop {
         view(unit)
     }
 
+    fn create(event: &Event<'_>) -> Result<Order, String> {
+        if event.argument.is_empty() {
+            return Err(String::from("a customer needs a name"));
+        }
+        Ok(order(event.argument, false))
+    }
+
+    fn remove(unit: &Order, _event: &Event<'_>, _outside: &mut Vec<String>) -> Result<(), String> {
+        if unit.paid_at.is_some() { Err(String::from("a paid order stays")) } else { Ok(()) }
+    }
+
     fn forward(old: change::Old) -> Order {
         change::forward(old)
     }
@@ -140,6 +151,10 @@ impl Program for Shop {
 
     fn inverse(unit: Order, rest: change::Rest) -> Result<change::Old, String> {
         change::inverse(unit, rest)
+    }
+
+    fn rest_of_new(unit: &Order) -> change::Rest {
+        change::rest_of_new(unit)
     }
 }
 

@@ -42,3 +42,5 @@ pub fn inverse(order: Order, _rest: Rest) -> Result<Old, String> {
     }
     Ok(old::Order { name: order.name, lines, is_member: order.is_member, paid_at: order.paid_at })
 }
+
+pub fn rest_of_new(_order: &Order) -> Rest {}

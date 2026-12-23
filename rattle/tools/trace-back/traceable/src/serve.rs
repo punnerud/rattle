@@ -25,10 +25,16 @@ pub trait Program {
     /// Handles one event. What should happen outside goes to `outside`, and the host does it.
     fn event(unit: &mut Self::Unit, event: &Event<'_>, outside: &mut Vec<String>) -> Result<(), String>;
     fn view(key: &str, unit: &Self::Unit) -> Element;
+    /// Makes a unit, or refuses to. The event has its key, and no unit has that key.
+    fn create(event: &Event<'_>) -> Result<Self::Unit, String>;
+    /// Whether the unit may go. It's removed after this.
+    fn remove(unit: &Self::Unit, event: &Event<'_>, outside: &mut Vec<String>) -> Result<(), String>;
 
     fn forward(old: Self::Old) -> Self::Unit;
     fn rex(old: &Self::Old) -> Self::Rest;
     fn inverse(unit: Self::Unit, rest: Self::Rest) -> Result<Self::Old, String>;
+    /// The rest for a unit that this version made, which has no old state to take it from.
+    fn rest_of_new(unit: &Self::Unit) -> Self::Rest;
 }
 
 #[cfg(feature = "dev")]
@@ -118,6 +124,28 @@ fn answer<P: Program>(units: &mut Units<P>, words: &[&str]) -> Result<String, St
             P::event(unit, &event, &mut outside)?;
             Ok(format!("{{\"outside\":{}}}", keep::save(&outside)?))
         }
+        ("create", 4) => {
+            let key = String::from(words[1]);
+            if units.contains_key(&key) {
+                return Err(String::from("there is one with that name"));
+            }
+            let clock = words[2].parse::<u64>().map_err(|_| String::from("no clock"))?;
+            let argument = keep::load::<String>(words[3])?;
+            let unit = P::create(&Event { unit: words[1], clock, action: "create", argument: &argument })?;
+            units.insert(key, unit);
+            Ok(String::from("{\"outside\":[]}"))
+        }
+        ("close", 4) => {
+            let key = String::from(words[1]);
+            let clock = words[2].parse::<u64>().map_err(|_| String::from("no clock"))?;
+            let argument = keep::load::<String>(words[3])?;
+            let event = Event { unit: words[1], clock, action: "remove", argument: &argument };
+            let mut outside = Vec::new();
+            P::remove(units.get(&key).ok_or_else(missing)?, &event, &mut outside)?;
+            let text = format!("{{\"outside\":{}}}", keep::save(&outside)?);
+            units.remove(&key);
+            Ok(text)
+        }
         ("view", 2) => {
             ui::restart();
             let mut out = Out::new();
@@ -136,6 +164,7 @@ fn answer<P: Program>(units: &mut Units<P>, words: &[&str]) -> Result<String, St
             let old = P::inverse(unit, keep::load::<P::Rest>(words[2])?)?;
             keep::save(&old)
         }
+        ("rest_of_new", 2) => keep::save(&P::rest_of_new(&keep::load::<P::Unit>(words[1])?)),
         ("code", _) => code::answer(words),
         _ => Err(String::from("unknown question")),
     }

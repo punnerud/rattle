@@ -48,11 +48,12 @@ class Shadow:
         self.found, self.first, self.words = deque(maxlen=50), None, set()
         self.trail = {}
         self.lock = threading.Lock()  # one question to both, or a view for the page
-        busy = sorted(live.units, key=lambda k: -len(live.units[k].inputs))[:first_units]
-        for key in busy:
-            with live.units[key].lock:
-                self.known.add(key)
-                self.queue.put_nowait(("unit", key, live.units[key].saved, list(live.units[key].inputs)))
+        busy = sorted(list(live.units.items()), key=lambda u: -len(u[1].inputs))[:first_units]
+        for key, unit in busy:
+            with unit.lock:
+                if not unit.is_gone:
+                    self.known.add(key)
+                    self.queue.put_nowait(("unit", key, unit.saved, list(unit.inputs)))
         self.queue.put_nowait(("caught up",))
         self.caught_up = threading.Event()
         threading.Thread(target=self._run, daemon=True).start()
@@ -66,6 +67,15 @@ class Shadow:
             self.queue.put_nowait(("input", key, made))
         except queue.Full:
             self.drop("it fell behind the live program")
+
+    def feed_life(self, kind, key, clock, argument):
+        """A unit was made or removed."""
+        if kind == "create" or key in self.known:
+            self.known.add(key) if kind == "create" else self.known.discard(key)
+            try:
+                self.queue.put_nowait((kind, key, clock, argument))
+            except queue.Full:
+                self.drop("it fell behind the live program")
 
     def drop(self, why):
         if self.status == "running":
@@ -90,6 +100,8 @@ class Shadow:
                         self.compare(key, None)
                         for made in inputs:
                             self.step(key, made)
+                    elif kind in ("create", "close"):
+                        self.life(kind, *rest)
                     else:
                         self.step(*rest)
                 if self.inputs % 50 == 1:
@@ -122,6 +134,30 @@ class Shadow:
                 answers.append({"refused": str(why)})
         self.compare(key, made, *answers)
 
+    def life(self, kind, key, clock, argument):
+        self.inputs += 1
+        sides, answers = (self.pair.old, self.pair.new), []
+        for side in sides:
+            try:
+                answers.append(side.worker.ask(kind, key, str(clock), quoted(argument), timeout=STEP))
+            except Refused as why:
+                answers.append({"refused": str(why)})
+        made = (clock, kind, argument)
+        if kind == "create" and all("refused" not in a for a in answers):
+            self.remember(key, self.pair.old.worker.ask_raw("get", key, timeout=STEP), [])
+            return self.compare(key, made, *answers)
+        if answers[0] != answers[1]:
+            self.different += 1
+            self.found.append({"unit": key, "after": {"clock": clock, "action": kind, "argument": argument},
+                               "differences": [{"in": "answer", "old": answers[0], "new": answers[1]}]})
+        self.trail.pop(key, None)
+        self.known.discard(key)  # if only one has it, it comes back from the live program at its next input
+        for side in sides:
+            try:
+                side.worker.ask("remove", key, timeout=STEP)
+            except Refused:
+                pass
+
     def compare(self, key, made, old=None, new=None):
         out = [{"in": "outside" if old.keys() == new.keys() == {"outside"} else "answer", "old": old, "new": new}] if old != new else []
         views = [side.worker.ask("view", key, timeout=STEP) for side in (self.pair.old, self.pair.new)]
@@ -145,7 +181,7 @@ class Shadow:
             self.words |= words if len(self.words) < 10000 else set()
             at = {"unit": key, "after": None if made is None else {"clock": made[0], "action": made[1], "argument": made[2]}}
             self.found.append({**at, "differences": out[:30]})
-            if self.first is None:
+            if self.first is None and not (made and made[1] == "create"):
                 saved, inputs = self.trail[key]
                 self.first = {"unit": key, "saved": saved, "inputs": list(inputs), "in_view": old == new}
                 self.trail = {}

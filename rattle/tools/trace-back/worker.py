@@ -162,8 +162,10 @@ class Pair:
         return moved["state"], moved["rest"]
 
     def inverse(self, text, rest):
-        if self.is_identity or rest is None:
+        if self.is_identity:
             return text
+        if rest is None:  # the new version made this unit
+            rest = self.new.worker.ask_raw("rest_of_new", text)
         old = self.new.worker.ask_raw("inverse", text, rest)
         if self.new.worker.ask("forward", old)["state"] != text:
             raise Refused("the old shape can't hold this edit, and it would be lost")

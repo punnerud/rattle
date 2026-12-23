@@ -46,3 +46,7 @@ pub fn inverse(order: Order, rest: Rest) -> Result<Old, String> {
     let name = Private(format!("{}{}{}", order.first.0, space, order.last.0));
     Ok(old::Order { name, lines: order.lines, is_member: order.is_member, paid_at: order.paid_at })
 }
+
+pub fn rest_of_new(_order: &Order) -> Rest {
+    false
+}

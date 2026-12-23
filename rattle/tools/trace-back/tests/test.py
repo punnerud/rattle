@@ -4,6 +4,7 @@
 Run `RATTLE_BIN=... python3 tests/test.py`. It works in $TMPDIR and takes some minutes, most of them for the proofs.
 The user's answers are given here through the page's own address, which this test knows since it started the host.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ TOOLS = HERE.parent
 sys.path.insert(0, str(TOOLS))
 
 import build  # noqa: E402
+import journal  # noqa: E402
 import live  # noqa: E402
 import macho  # noqa: E402
 import source  # noqa: E402
@@ -48,12 +50,12 @@ NAMES = [
 class Host:
     """The host as its user has it: a process, its page, and the tool beside it."""
 
-    def __init__(self, project, folder):
-        self.project, self.folder = project, folder
+    def __init__(self, project, folder, *options):
+        self.project, self.folder, self.options = project, folder, options
         self.start()
 
     def start(self):
-        self.process = subprocess.Popen([sys.executable, "-B", TOOLS / "host.py", self.project / "shop/shop.crates", "--folder", self.folder],
+        self.process = subprocess.Popen([sys.executable, "-B", TOOLS / "host.py", self.project / "shop/shop.crates", "--folder", self.folder, *self.options],
                                         stdout=subprocess.PIPE, text=True)
         for line in self.process.stdout:
             if line.startswith("http"):
@@ -65,6 +67,15 @@ class Host:
         self.process.send_signal(signal.SIGTERM)
         self.process.wait(60)
         self.process.stdout.close()
+
+    def kill(self):
+        self.process.kill()
+        self.process.wait()
+        self.process.stdout.close()
+
+    def done_outside(self):
+        path = self.folder / "outside.jsonl"
+        return [e for e in map(json.loads, path.read_text().splitlines()) if e["what"] == "done"] if path.exists() else []
 
     def page(self, path, body, token=None, **headers):
         request = urllib.request.Request(self.address + path, json.dumps(body).encode(), {"X-Token": token or self.token, **headers})
@@ -319,8 +330,7 @@ class Loop(unittest.TestCase):
         self.host.view("eve")
         found = [d for e in self.host.last["shadow"]["examples"] for d in e["differences"] if d["in"] == "outside"]
         self.assertEqual([(d["old"]["outside"], d["new"]["outside"]) for d in found], [(["pay eve 12200"], ["PAY eve 12200"])])
-        log = (self.host.folder / "outside.log").read_text().splitlines()
-        self.assertEqual([json.loads(l)["action"] for l in log], ["pay eve 12200"])
+        self.assertEqual([e["action"] for e in self.host.done_outside()], ["pay eve 12200"])
         self.assertEqual(compared["outside_actions_done"], 1)
         self.assertEqual(self.host.event("eve", "pay")["error"], "already paid")
         # The shadow has paid too, and now it takes over. Then it goes back. Nothing is paid again.
@@ -340,8 +350,7 @@ class Loop(unittest.TestCase):
         self.assertEqual(self.host.event("bob", "pay")["error"], "already paid")
         self.assertNotIn("error", self.host.finish("undo"))
         time.sleep(0.2)
-        log = (self.host.folder / "outside.log").read_text().splitlines()
-        self.assertEqual([json.loads(l)["unit"] for l in log], ["eve", "bob"])
+        self.assertEqual([e["unit"] for e in self.host.done_outside()], ["eve", "bob"])
         # A program that goes past the queue is stopped by macOS.
         self.host.tool("edit", start_over=True)
         self.host.edits(MAIN, ("        order.paid_at = Some(event.clock);",
@@ -453,9 +462,8 @@ class Loop(unittest.TestCase):
 
     def test_11_dump(self):
         path = self.base / "dump"
-        side = type("Side", (), {"version": "v", "shape": "s"})
-        live.write_dump(path, side, '[["k",{}]]')
-        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        body = b'[["k",{}]]'
+        path.write_bytes(json.dumps({"shape": "s", "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}).encode() + b"\n" + body)
         self.assertEqual(live.read_dump(path, "s"), '[["k",{}]]')
         with self.assertRaises(worker.Refused):
             live.read_dump(path, "another")
@@ -464,6 +472,61 @@ class Loop(unittest.TestCase):
             path.write_bytes(damaged)
             with self.assertRaises(worker.Refused):
                 live.read_dump(path, "s")
+        # The journal's own files: a line that a kill cut short goes, and any other damage is refused and left.
+        folder = self.base / "journal"
+        folder.mkdir()
+        first = journal.Journal(folder)
+        first.rotate()
+        first.write_dump(lambda: {"n": 0}, [["ada", "the state"]])
+        first.append(["input", 1])
+        first.append(["input", 2])
+        first.close()
+        log, dump = folder / "journal-1", folder / "dump-1"
+        self.assertEqual([p.stat().st_mode & 0o777 for p in (log, dump)], [0o600, 0o600])
+        whole, state = log.read_bytes(), dump.read_bytes()
+        self.assertEqual(journal.Journal(folder).read()[1:], ([["ada", "the state"]], [[1, "input", 1], [2, "input", 2]]))
+        log.write_bytes(whole[:-3])
+        self.assertEqual(journal.Journal(folder).read()[2], [[1, "input", 1]])
+        for path, damaged in ((log, whole.replace(b'"input",1', b'"input",7')), (dump, state.replace(b"the state", b"the stale")),
+                              (dump, state[:-5]), (dump, state.split(b"\n", 1)[1]), (dump, b"")):
+            log.write_bytes(whole)
+            dump.write_bytes(state)
+            path.write_bytes(damaged)
+            with self.assertRaises(worker.Refused):
+                journal.Journal(folder).read()
+            self.assertEqual(path.read_bytes(), damaged)
+
+    def test_11_life(self):
+        """Units come and go: before a swap, beside a shadow, under the new version, and across the undo."""
+        page = self.host.page
+        early = page("/create", {"argument": "Early Bird"})["unit"]
+        self.assertEqual(self.host.view(early)["name"], "Early Bird")
+        self.assertIn("needs a name", page("/create", {"argument": ""})["error"])
+        self.assertIn("there is one", page("/create", {"unit": "ada", "argument": "x"})["error"])
+        self.host.event("eve", "pay")
+        self.assertIn("a paid order stays", page("/remove", {"unit": "eve"})["error"])
+        self.names()
+        self.host.tool("compare")
+        beside = page("/create", {"argument": "Beside It"})["unit"]
+        self.host.event(beside, "add-2")
+        page("/remove", {"unit": early})
+        time.sleep(0.5)
+        self.host.view(beside)
+        self.assertEqual(self.host.last["shadow"]["status"], "running")
+        self.assertIn("first", json.dumps(self.host.last["shadow"]["view"]))
+        self.assertIn("no such unit", self.host.event(early, "add-1")["error"])
+        self.assertNotIn("error", self.host.swap())
+        late = page("/create", {"argument": "Late Riser"})["unit"]
+        self.assertEqual((self.host.view(late)["first"], self.host.view(late)["last"]), ("Late", "Riser"))
+        self.host.event(late, "add-1")
+        gone = page("/create", {"argument": "Soon Gone"})["unit"]
+        page("/remove", {"unit": gone})
+        self.assertNotIn("error", self.host.finish("undo"))
+        for unit, name, count in ((late, "Late Riser", "2 x Bun"), (beside, "Beside It", "1 x Bun")):
+            view = self.host.view(unit)
+            self.assertEqual((view["name"], view["line-1-item"]), (name, count))
+            self.assertEqual(page("/remove", {"unit": unit}), {})
+        self.assertEqual(self.host.page("/page", {})["units"], ["ada", "bob", "eve", "grace"])
 
     def test_12_slow_shadow(self):
         """A new version that hangs is dropped, and the live program never waits for it."""

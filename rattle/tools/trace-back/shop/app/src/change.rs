@@ -14,3 +14,5 @@ pub fn rex(_old: &Old) -> Rest {}
 pub fn inverse(order: Order, _rest: Rest) -> Result<Old, String> {
     Ok(order)
 }
+
+pub fn rest_of_new(_order: &Order) -> Rest {}

@@ -15,14 +15,17 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import shutil
 import signal
 import socketserver
+import subprocess
 import sys
 import threading
 import time
 
 import build
+import live
 from live import Live, read_dump
 import shadow as beside
 from worker import Died, Refused, Side, mask, private_words
@@ -59,7 +62,7 @@ def contracts(folder):
 
 
 class Host:
-    def __init__(self, folder, start):
+    def __init__(self, folder, start, command=None):
         self.folder = folder
         self.token = secrets.token_urlsafe(24)
         self.history = folder / "history.jsonl"
@@ -68,24 +71,37 @@ class Host:
         self.picture = {"wanted": None, "got": None}
         self.pictured = threading.Condition()
         past = self.past()
-        if past:  # the version that ran last
-            version = folder / "versions" / past[-1]["version"]
-            if build.Builder(folder).compiler != past[-1]["compiler"]:
-                print("note: RATTLE_BIN isn't the compiler that built this version", flush=True)
-        else:
-            version = start()
-        self.check(version)
-        dump, state = folder / "state.dump", None
-        if dump.exists():
-            side = Side(version).start()
-            state = read_dump(dump, side.shape)
+        end_leftovers(folder)
+        left = folder / "state.dump"
+
+        def first():
+            version = self.check(folder / "versions" / past[-1]["version"] if past else start())
+            if not left.exists():
+                return version, None
+            side = Side(version).start()  # from before there was a journal
             side.stop()
-        self.live = Live(folder, version, state)
-        dump.unlink(missing_ok=True)  # after the program has loaded it
-        self.write("start", with_state=state is not None)
+            return version, read_dump(left, side.shape)
+
+        self.live = Live(folder, first, lambda name: self.check(folder / "versions" / name), act_outside(command))
+        left.unlink(missing_ok=True)
+        self.catch_up(past)
+        if self.live.active.facts["compiler"] != build.Builder(folder).compiler:
+            print("note: RATTLE_BIN isn't the compiler that built this version", flush=True)
+        with_state = self.live.recovered is not None
+        self.write("start", with_state=with_state, after_a_kill=with_state and [h["what"] for h in past[-1:]] != ["stop"])
         threading.Thread(target=self.expire, daemon=True).start()
 
     # History
+
+    def catch_up(self, past):
+        """Swaps that happened, but whose line here a kill cut off."""
+        known = {h.get("n") for h in past}
+        for n, kind, version, facts in self.live.recovered or ():
+            if kind != "undone" and n not in known:
+                self.write(kind, json.loads((self.folder / "versions" / version / "version.json").read_text()),
+                           n=n, **facts, written="after the host was killed")
+                if kind == "keep":
+                    self.write_back(version)
 
     def past(self):
         if not self.history.exists():
@@ -98,8 +114,8 @@ class Host:
                 pass
         return out
 
-    def write(self, what, **more):
-        facts = self.live.active.facts
+    def write(self, what, facts=None, /, **more):
+        facts = facts or self.live.active.facts
         entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "what": what, "version": facts["version"],
                  "compiler": facts["compiler"], "program": facts["program"], "proved": facts["proved"], **more}
         with open(os.open(self.history, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as f:
@@ -163,7 +179,10 @@ class Host:
             return {"version": live.active.version, "proved": live.active.facts["proved"], "units": len(live.units),
                     "some_units": list(live.units)[:20], "swap_open": live.pair is not None, "stuck": live.stuck,
                     "may_see_private": self.sessions[session]["may_see_private"], "waiting_for_the_user": self.pending(),
-                    "comparison": shadow.status if shadow else None, "outside_actions_done": live.done_outside,
+                    "comparison": shadow.status if shadow else None, "outside_actions_done": live.outside.done,
+                    "outside_actions_in_doubt": self.hide(self.doubts(), session, set().union(*(
+                        self.words(d["unit"]) for d in self.doubts() if d["unit"] in live.units))),
+                    "trouble": live.trouble,
                     "longest_request_s": live.longest}
         if op == "look":
             version, view = live.view(q["unit"])
@@ -289,20 +308,31 @@ class Host:
         return self.act({"action": action})
 
     def act(self, r):
-        live, before = self.live, self.live.active.version
-        if r["action"] == "swap":
-            version = self.check(self.folder / "versions" / r["version"])
-            result = live.restart(version) if r["mode"] == "restart" else live.swap(version)
-            self.write("swap", mode=r["mode"], before=before, pair=result["pair"], approved_by="the user, on the page",
-                       compared=r["facts"]["compared"], note=r["note"])
-        elif r["action"] == "undo":
-            result = live.undo()
-            self.write("undo", before=before, approved_by="the user, on the page")
-        else:
-            live.keep()
-            result = {"kept": before, "project": self.write_back(before)}
-            self.write("keep", approved_by="the user, on the page")
+        live, facts = self.live, {"approved_by": "the user, on the page"}
+        with live.control:  # no dump comes between the journal's line and the history's
+            before = live.active.version
+            if r["action"] == "swap":
+                version = self.check(self.folder / "versions" / r["version"])
+                facts.update(mode=r["mode"], compared=r["facts"]["compared"], note=r["note"])
+                result = live.restart(version, facts) if r["mode"] == "restart" else live.swap(version, facts)
+                self.write("swap", n=result["n"], before=before, pair=result["pair"], **facts)
+            elif r["action"] == "undo":
+                result = live.undo(facts)
+                self.write("undo", n=result["n"], before=before, **facts)
+            else:
+                n = live.keep(facts)
+                result = {"kept": before, "project": self.write_back(before)}
+                self.write("keep", n=n, **facts)
         return result
+
+    def doubts(self):
+        return list(self.live.outside.doubts.values())
+
+    def create(self, key, argument):
+        """Without a key it gets a number, since keys aren't private and the argument may be."""
+        key = key or f"unit-{self.live.journal.n + 1}"
+        self.live.create(key, argument)
+        return {"unit": key}
 
     def write_back(self, version):
         """Writes a kept version to the project, but not over files that someone else has changed."""
@@ -341,12 +371,19 @@ class Host:
 
     def page(self, unit):
         live = self.live
-        key = unit if unit in live.units else next(iter(live.units))
+        some = {"units": list(live.units)[:200], "doubts": self.doubts(), "trouble": live.trouble,
+                "outside": live.outside.done}
+        key = unit if unit in live.units else next(iter(live.units), None)
+        if key is None:
+            return {**some, "unit": None, "version": live.active.version, "view": None, "shadow": None, "open": live.pair is not None,
+                    "marked": None, "sessions": [], "question": None, "picture": None}
+        if key not in some["units"]:
+            some["units"].insert(0, key)
         version, view = live.view(key)
         shadow = live.shadow
         other = shadow.view(key) if shadow else None
         r = self.request if self.pending() else None
-        return {"units": list(live.units)[:200], "unit": key, "version": version, "view": plain(view),
+        return {**some, "unit": key, "version": version, "view": plain(view),
                 "shadow": {"view": other and plain(other), **shadow.report()} if shadow else None,
                 "open": live.pair is not None, "marked": self.mark and {"unit": self.mark["unit"], **self.mark["element"]},
                 "sessions": [{"id": k, "may_see_private": s["may_see_private"]} for k, s in self.sessions.items()],
@@ -365,6 +402,25 @@ class Host:
         self.mark = {"format": "trace-back.mark/1", "unit": key, "program": {"language": "rattle", "version": version},
                      "element": {**{k: element[k] for k in ("kind", "id", "text", "action")}, "path": list(path)},
                      "origin": {"place": place, "stack": element.get("frames", []), "made": element.get("made")}}
+
+
+def act_outside(command):
+    """The command gets the action's own number and its text. The number is the same if the user has it tried again."""
+    def perform(name, action, handle):
+        if command:
+            done = subprocess.run([*shlex.split(command), name, action], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE, timeout=30, pass_fds=[handle])
+            if done.returncode:
+                raise OSError(f"status {done.returncode}: {done.stderr.decode(errors='replace')[-200:]}")
+    return perform
+
+
+def end_leftovers(folder):
+    """Programs of a host that was killed end by themselves, unless they hang. Only this folder's orphans are ended."""
+    for line in subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True).stdout.splitlines():
+        number, parent, program = line.split(None, 2)
+        if parent == "1" and program.startswith(f"{folder}/versions/"):
+            os.kill(int(number), signal.SIGKILL)
 
 
 def page_server(host):
@@ -420,6 +476,12 @@ def page_server(host):
                     host.set_mark(q["unit"], q["path"])
                 elif self.path == "/decide":
                     answer = host.decide(q["id"], q["yes"] is True)
+                elif self.path == "/create":
+                    answer = host.create(q.get("unit"), q.get("argument", ""))
+                elif self.path == "/remove":
+                    host.live.remove(q["unit"], q.get("argument", ""))
+                elif self.path == "/settle":
+                    host.live.outside.settle(q["id"], q["was_done"] is True)
                 elif self.path == "/finish":
                     answer = host.finish(q["action"])
                 elif self.path == "/allow":
@@ -478,7 +540,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("crates", type=Path, help="the program's crates file")
     parser.add_argument("--folder", type=Path, required=True, help="where the versions, history and socket are kept")
+    parser.add_argument("--outside", metavar="COMMAND", help="does an action outside, given its number and its text; "
+                        "without it they are only written down in outside.jsonl")
+    parser.add_argument("--dump-every", type=float, default=live.JOURNAL_TIME, metavar="SECONDS",
+                        help="how often the state is dumped, if there was input (default: %(default)s)")
     options = parser.parse_args()
+    live.JOURNAL_TIME = options.dump_every
     folder = options.folder.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     folder.chmod(0o700)
@@ -498,7 +565,7 @@ def main():
         return build.Builder(folder).version(source)
 
     try:
-        host = Host(folder, first)
+        host = Host(folder, first, options.outside)
     except (Refused, Died, build.Refused) as why:
         sys.exit(f"error: {why}")
     page = page_server(host)

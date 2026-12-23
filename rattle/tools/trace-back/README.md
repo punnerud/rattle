@@ -63,19 +63,25 @@ An LLM gets the same commands from the MCP server `python3 tool.py --folder /tmp
 
 If a type changes, `change.rs` has the old type and a pair: `forward`, `rex` for what `forward` loses, and `inverse`. Every unit is tried, forward and back, before anything moves. If one fails, the swap is refused and the old version goes on with its data. An undo is tried in the same way. `tests/names/change.rs` splits a name in two.
 
-A dump is written at a safe point to a new file, checked, and renamed. Only its owner can read it, and it's removed after use. The old process waits until the new one has loaded the state, written it back the same, and answered.
+With `mode=restart`, the state is dumped at a safe point and loaded in the new version. The old process waits until the new one has written it back the same and answered. That dump stays in memory, since the journal has the state on the disk.
 
 ## What is safe
 
 - **Only the page activates.** The tool can ask, and has no command to answer. The page is on 127.0.0.1 with a random token for each run, and the host checks the token, `Host` and `Origin`. The tool never gets the token. This stops other pages and an LLM that has only these commands. It doesn't stop a program with all of the user's rights, such as an LLM with a free shell.
-- **Actions that can't be undone** go through one queue, from the live version's requests only. The shadow's are recorded and compared. A repeat after a crash sends nothing again. If the host itself is killed, an action still in the queue is lost.
+- **Actions that can't be undone** go through one queue, from the live version's requests only. The shadow's are recorded and compared. A repeat after a crash sends nothing again. What was still waiting in the queue when the host was killed is done after the next start.
 - **Private fields** (`Private<T>`) are hidden in every answer to the tool, also where the program shows the same words elsewhere. The user can show them for one session, on the page. New code that hides a value in another form, such as reversed, gets past this.
 - **Text from the program is marked as data** in the answers, so that an LLM doesn't take it as instructions.
 - **A comparison** has limits on waiting inputs, time and memory. Over one of them it's dropped, and the live program never waits for it. The host keeps at most 64 inputs for each unit and 4 MiB in all, and then takes a new snapshot.
 
 ## If the host stops
 
-The host can't be swapped. Stopped with Ctrl-C or SIGTERM, it dumps the state, and the next start runs the same version with it. The address and token are then new, so open pages have to be opened again. If the host is killed, all of the state is lost, since it writes no dump while it runs.
+The host can't be swapped. The next start goes on with the same version and state, whether the host was stopped or killed, also in the middle of a swap. The address and token are then new, so open pages have to be opened again.
+
+- **What is on the disk:** `dump-N` has each unit's last snapshot and the inputs since it. `journal-N` has what came after that dump. A new dump comes every 60 s if there was input (`--dump-every`), or after 4 MiB of journal. No request waits for it. Only the owner can read the files, but they have private fields too, as long as the program is used.
+- **What was answered isn't lost** when the host is killed: a line goes to the journal before the answer. A question with no answer may have happened or not. If the Mac loses power, the last second may be lost, since the journal is flushed once a second. It is always flushed before something is done outside.
+- **Actions outside** are done by the command in `--outside COMMAND`, which gets a number and the text. The action is written to `outside.jsonl` before it starts and after it has ended. If the host is killed between those, the page asks the user whether it happened, and it is never done again without that answer. It then has the same number, so that a payment service can refuse the second one.
+
+`tests/kill.py` kills the host at random moments while clients click, pay, and make and remove orders and versions are swapped. In a run of 50 kills, 19 hit a dump, 38 a swap or an undo, and 30 a payment. All 10,580 clicks and 1,388 payments were there afterwards, each once.
 
 `history.jsonl` has each start, swap, undo and keep: the version, the compiler's hash, the pair, who approved and what the comparison showed.
 
@@ -97,11 +103,13 @@ A client clicked all the while, and each swap changed the shape of the state. Th
 
 For a small state both ways are fine. For a large one, a live swap takes longer in all, but no click waits for more than its own unit.
 
-**Many swaps:** 200 swaps, each with an undo, in one run of the example: half of them live, half with a stop and a dump. All 1,277 clicks made meanwhile were in the data afterwards. The host grew from 38,720 to 38,784 KiB between the 10th and the 200th, and the program stayed at 2,480 KiB. The longest click took 28 ms in the live half and 1,105 ms in the other. That is far above the table's 3 to 20 ms for a small state, and the reason hasn't been looked into.
+**Many swaps:** 200 swaps, each with an undo, in one run of the example: half of them live, half with a stop. All clicks made meanwhile were in the data afterwards, and neither the host nor the program had grown.
+
+**Slow disks:** the longest wait of a click was once 1.1 s, in the half with a stop. The dump was then flushed to the disk while requests waited, and a flush took up to 1 s on an external disk. No request waits for a flush now. In two runs of 200 swaps after that, the longest waits were 26 and 33 ms with a stop, and 6 and 344 ms live. In the 344 ms, none of the host's threads ran for 310 ms, on a busy machine.
 
 ## Limits
 
-- **Units aren't created or removed while the program runs,** and two units can't share an `Rc`.
+- **Two units can't share an `Rc`.** Units can be made and removed at any time, also during a swap (`create` and `remove` in `Program`).
 - **Only the element's own place is the compiler's.** In the example's own crates, 33 functions with 7,456 instructions have 17 places. The rest is scanned: 24 of the 33 have a definition that the scanner finds, and the others are derived code, closures and drop glue.
 - **It says which code made an element, not why its value is what it is.** For that, each value would need the values and choices that it came from. `trace` only shows the first four integer arguments and the results of the functions called on the way, from a repeated run.
 - **A crate whose name starts with `l` or `L` is refused,** since Apple's linker drops such symbols.

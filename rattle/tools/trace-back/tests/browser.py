@@ -68,7 +68,7 @@ class Browser:
 
     def place(self, find):
         """The middle of an element, if a click there reaches it."""
-        self.wait(f"({find}) && !({find}).disabled")  # a question takes no click at first
+        self.wait(f"({find}) && !({find}).matches(':disabled')")  # a question takes no click at first
         x, y, is_seen = self.value(f"""(() => {{ const e = {find}; e.scrollIntoView({{block: "nearest"}}); const r = e.getBoundingClientRect(),
             x = r.left + r.width / 2, y = r.top + r.height / 2, at = document.elementFromPoint(x, y);
             return [x, y, e === at || e.contains(at)]; }})()""")

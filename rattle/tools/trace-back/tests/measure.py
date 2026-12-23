@@ -58,7 +58,7 @@ def main():
             for way in ("no swap", "live swap", "live undo", "stop, dump, start, load"):
                 run = base / f"run-{size}-{way[:9].replace(' ', '')}"
                 run.mkdir()
-                live = Live(run, old, state)
+                live = Live(run, lambda: (old, state))
                 if way == "live undo":
                     live.swap(new)
                 stop, waits, failed = threading.Event(), [], []
