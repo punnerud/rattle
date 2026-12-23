@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""wrong.py [NAME...]: makes a wrong change to each form of lemmas/Others.antt, and sees that its lemma is refused.
+"""wrong.py [NAME...]: makes a wrong change to each form of lemmas/Others.antt and of the pairs, and sees that its lemma is refused.
 
 It needs $ANTT. Each change is to the word that a function gives: another instruction, swapped fields, or an offset that is off.
 A lemma here says what `decode` makes of a number, so the change is made there, and the refusal has to be at that lemma, for that
-reason. The functions' contracts tie the same numbers to what the functions return (../../runtime/words). Unchanged, the
-module has to be accepted."""
+reason. The functions' contracts tie the same numbers to what the functions return (../../runtime/words). For the pairs the number is
+a definition that contract and lemma share, so the change is made there, and the first lemma that it makes false has to be the refused one. Unchanged, each module has to be accepted."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__)); RATTLE = os.path.realpath(HERE + "/../../../..")
 BACKEND = RATTLE + "/compiler/backend"
@@ -56,26 +56,39 @@ WRONG = [
     ("is_adr", "steps_by (2 ^ 20) 1 offset))", "steps_by (2 ^ 20) 1 offset / 4))", "the distance in words"),
 ]
 
+# For ../../runtime/words/specs/Pairs.antt: the lemma whose claim becomes false, what stands there, what is put in its place.
+WRONG_PAIRS = [
+    ("in_richer", "opcode store = 0xA9000000", "opcode store = 0xA9400000", "LDP for STP"),
+    ("in_richer", "opcode load = 0xA9400000", "opcode load = 0x29400000", "LDP of 32 bits"),
+    ("in_richer", "opcode store_before = 0xA9800000", "opcode store_before = 0xA8800000", "STP that moves the base afterwards"),
+    ("in_richer", "opcode load_after = 0xA8C00000", "opcode load_after = 0xA9C00000", "LDP that moves the base first"),
+    ("in_richer", "opcode store_q = 0xAD000000", "opcode store_q = 0x6D000000", "STP of D registers"),
+    ("in_richer", "opcode load_q = 0xAD400000", "opcode load_q = 0xAD000000", "STP for LDP"),
+    ("store_at", "size store = 8", "size store = 16", "an offset in steps of 16"),
+    ("load_q_at", "size load_q = 16", "size load_q = 8", "an offset in steps of 8"),
+    ("same", "= 128 - suc n / size", "= 127 - suc n / size", "an offset back that is one step more"),
+    ("is_pair", "u * 2 ^ 10 + n * 2 ^ 5", "n * 2 ^ 10 + u * 2 ^ 5", "the base and the second register swapped"),
+]
 
-def lay(at, text):
+
+def lay(at, part, specs, text):
     """Two small projects: the numbers, and the lemmas about them."""
     mounts = {"std": f"{RATTLE}/../antt/lib", "native": f"{RATTLE}/../antt/lib/native", "RattleLemmas": f"{RATTLE}/compiler/lemmas",
               "Arm64": f"{BACKEND}/arm64/model", **{f"Rattle{n}": f"{RATTLE}/logic/semantics/{n.lower()}" for n in ("Ieee", "Integers", "Language")}}
-    specs = open(f"{BACKEND}/runtime/words/specs/Others.antt").read()
-    for name, more, files in (("runtime_words", {}, {"Lib": "pub mod specs\n", "specs": "pub mod Others\n", "specs/Others": specs}),
-                              ("arm64_runtime_words", {"Rattle.runtime_words": "../runtime_words"}, {"Lib": "pub mod Others\n", "Others": text})):
+    for name, more, files in (("runtime_words", {}, {"Lib": "pub mod specs\n", "specs": f"pub mod {part}\n", f"specs/{part}": specs}),
+                              ("arm64_runtime_words", {"Rattle.runtime_words": "../runtime_words"}, {"Lib": f"pub mod {part}\n", part: text})):
         for file, content in files.items():
             os.makedirs(os.path.dirname(f"{at}/{name}/src/{file}"), exist_ok=True); open(f"{at}/{name}/src/{file}.antt", "w").write(content)
         json.dump({"name": name, "mounts": {**mounts, **more, f"Rattle.{name}": "."}, "native-extensions": ["nat", "char", "string"]},
                   open(f"{at}/{name}/antt-project.json", "w"))
-    return f"{at}/arm64_runtime_words/src/Others.antt"
+    return f"{at}/arm64_runtime_words/src/{part}.antt"
 
 
-def check(at, text):
-    r = subprocess.run(["nice", "-n", "10", os.environ["ANTT"], "check", "-j", "2", "--no-advice", lay(at, text)], capture_output=True, text=True)
+def check(at, part, specs, text):
+    r = subprocess.run(["nice", "-n", "10", os.environ["ANTT"], "check", "-j", "1", "--no-advice", lay(at, part, specs, text)], capture_output=True, text=True)
     said = r.stdout + r.stderr
     # What only rests on a refused lemma is told apart by its kind.
-    first = [m[1] for m in re.finditer(r"Others\.antt:\d+:\d+: (?!DependsOnUnadmitted|warning|note)\w+: in `([^`]+)`", said)]
+    first = [m[1] for m in re.finditer(part + r"\.antt:\d+:\d+: (?!DependsOnUnadmitted|warning|note)\w+: in `([^`]+)`", said)]
     return r.returncode, first, said
 
 
@@ -83,15 +96,26 @@ def main():
     text, bad = open(HERE + "/lemmas/Others.antt").read(), 0
     lemmas = set(re.findall(r"^\s*pub (\w+) :", text, re.M)); untried = lemmas - {w[0] for w in WRONG} - {"is_add_imm", "is_sub_imm", "is_store_by", "is_load_by", "is_page_of"}
     if untried: sys.exit(f"no wrong change for {', '.join(sorted(untried))}")
+    numbers = lambda part: open(f"{BACKEND}/runtime/words/specs/{part}.antt").read()
     with tempfile.TemporaryDirectory() as at:
-        code, first, said = check(at, text)
+        specs, pairs = numbers("Pairs"), open(HERE + "/lemmas/Pairs.antt").read()
+        for name, was, wrong, what in [("", "", "", "")] + WRONG_PAIRS:
+            if sys.argv[1:] and "pairs" not in sys.argv[1:]: break
+            if specs.count(was) != 1 and name: print(f"BAD {name}: there isn't one `{was}`"); bad += 1; continue
+            code, first, said = check(at, "Pairs", specs.replace(was, wrong) if name else specs, pairs)
+            if not name and code: sys.exit("the pairs' module itself is refused:\n" + said[-3000:])
+            good = not name or code == 1 and first[:1] == [name]; bad += not good
+            if name: print(f"{'refused' if good else 'BAD'}: {name}, {what}" + ("" if good else f" (exit {code}, at {first[:3]})"), flush=True)
+        if sys.argv[1:] == ["pairs"]: print(f"{bad} surprises"); sys.exit(bad > 0)
+        specs = numbers("Others")
+        code, first, said = check(at, "Others", specs, text)
         if code: sys.exit("the module itself is refused:\n" + said[-3000:])
         for name, was, wrong, what in WRONG:
             if sys.argv[1:] and name not in sys.argv[1:]: continue
             # The lemma from its name to its proof.
             m = re.search(rf"^ *pub {name} :.*?(?=^ *(?:unfolding|{name})\b)", text, re.M | re.S); claim = m[0]
             if was not in claim: print(f"BAD {name}: it doesn't have `{was}`"); bad += 1; continue
-            code, first, said = check(at, text[:m.start()] + claim.replace(was, wrong, 1) + text[m.end():])
+            code, first, said = check(at, "Others", specs, text[:m.start()] + claim.replace(was, wrong, 1) + text[m.end():])
             good = code == 1 and first[:1] == [name]; bad += not good
             print(f"{'refused' if good else 'BAD'}: {name}, {what}" + ("" if good else f" (exit {code}, at {first[:3]})"), flush=True)
     print(f"{bad} surprises"); sys.exit(bad > 0)

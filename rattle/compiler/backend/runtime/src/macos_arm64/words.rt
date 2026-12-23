@@ -9,7 +9,13 @@ ghost { use Rattle.runtime.specs.Words as steps };
 ghost { from native.List use get_elem?, take };
 ghost { from std.Option use some };
 
-use super::encode;
+/// 31 in a field that names the stack pointer.
+pub const SP: u32 = 31;
+pub const FP: u32 = 29;
+pub const LR: u32 = 30;
+
+/// The condition that the runtime tests, by its encoding.
+pub const EQ: u32 = 0;
 
 /// Room for the longest routine, Start and Spawn being about 80 words each.
 pub const CAPACITY: usize = 192;
@@ -66,6 +72,19 @@ pub enum Jump {
     Adr(u32),
 }
 
+impl Jump {
+    /// Its register or condition fits its field.
+    fn is_numbered(self) -> bool
+        ensures { result ≡ steps.is_numbered self }
+    {
+        match self {
+            Jump::B => true,
+            Jump::BCond(cond) => cond < 16,
+            Jump::Cbz(register) | Jump::Cbnz(register) | Jump::Adr(register) => register < 32,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Fixup {
     at: usize,
@@ -93,7 +112,8 @@ const NO_FIXUP: Fixup = Fixup {
     jump: Jump::B,
 };
 
-/// A routine being written. If any room runs out, or a jump names a label that is never bound,
+/// A routine being written. If any room runs out, or a jump names a label that is never bound or a
+/// register that isn't one,
 /// `is_whole` turns false and the routine must not be used.
 #[derive(Clone, Copy)]
 pub struct Words {
@@ -137,20 +157,16 @@ impl Words {
         }
     }
 
-    pub fn put_all(&mut self, words: &[u32])
-        ensures { steps.view self.new ≡ steps.puts (length words.now) (steps.view self.old) }
-    {
-        for word in words {
-            self.put(*word);
-        }
-    }
-
-    /// The four words that load any 64-bit number.
+    /// `movz; movk; movk; movk`, which put any 64-bit number in a register. Their count never depends
+    /// on the number.
     pub fn constant(&mut self, rd: u32, value: u64)
+        requires { rd < 32 }
         ensures { steps.view self.new ≡ steps.puts 4 (steps.view self.old) }
     {
-        let words = encode::constant(rd, value);
-        self.put_all(&words);
+        self.put(runtime_words::movz(rd, (value % 0x1_0000) as u32, 0));
+        self.put(runtime_words::movk(rd, (value / 0x1_0000 % 0x1_0000) as u32, 16));
+        self.put(runtime_words::movk(rd, (value / 0x1_0000_0000 % 0x1_0000) as u32, 32));
+        self.put(runtime_words::movk(rd, (value / 0x1_0000_0000_0000) as u32, 48));
     }
 
     pub fn label(&mut self) -> Label
@@ -204,7 +220,7 @@ impl Words {
         ensures { steps.view self.new ≡ steps.call target (steps.view self.old) }
     {
         self.refer(Field::Branch26, target);
-        self.put(encode::bl(0));
+        self.put(runtime_words::bl(0));
     }
 
     /// `b` to the target.
@@ -212,16 +228,17 @@ impl Words {
         ensures { steps.view self.new ≡ steps.call target (steps.view self.old) }
     {
         self.refer(Field::Branch26, target);
-        self.put(encode::b(0));
+        self.put(runtime_words::b(0));
     }
 
     /// `adrp rd; add rd, rd`, which the linker makes the target's address.
     pub fn address(&mut self, rd: u32, target: Target)
+        requires { rd < 32 }
         ensures { steps.view self.new ≡ steps.address target (steps.view self.old) }
     {
         self.refer(Field::AdrpAdd, target);
-        self.put(encode::adrp(rd));
-        self.put(encode::add_imm(rd, rd, 0));
+        self.put(runtime_words::adrp(rd));
+        self.put(runtime_words::add_imm(rd, rd, 0));
     }
 
     /// Fills in the jumps to labels. A label that no jump reached may stay unbound.
@@ -231,16 +248,16 @@ impl Words {
         for index in 0..self.fixup_count {
             let fixup = self.fixups[index];
             let target = if fixup.label < MAX_LABELS { self.labels[fixup.label] } else { UNBOUND };
-            if target == UNBOUND || fixup.at >= self.count {
+            if target == UNBOUND || fixup.at >= self.count || !fixup.jump.is_numbered() {
                 self.whole = false;
             } else {
                 let offset = 4 * (target as i64 - fixup.at as i64);
                 self.words[fixup.at] = match fixup.jump {
-                    Jump::B => encode::b(offset),
-                    Jump::BCond(cond) => encode::b_cond(cond, offset),
-                    Jump::Cbz(rt) => encode::cbz(rt, offset),
-                    Jump::Cbnz(rt) => encode::cbnz(rt, offset),
-                    Jump::Adr(rd) => encode::adr(rd, offset),
+                    Jump::B => runtime_words::b(offset),
+                    Jump::BCond(cond) => runtime_words::b_cond(cond, offset),
+                    Jump::Cbz(rt) => runtime_words::cbz(rt, offset),
+                    Jump::Cbnz(rt) => runtime_words::cbnz(rt, offset),
+                    Jump::Adr(rd) => runtime_words::adr(rd, offset),
                 };
             }
         }
