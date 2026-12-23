@@ -43,6 +43,8 @@ An LLM gets the same commands from the MCP server `python3 tool.py --folder /tmp
 | `shadow.py`, `probe.py`, `traceable/probe.c` | The comparison, and the first function that differs |
 | `traceable/` | What a program links: the elements, and the walk of its state |
 | `shop/` | The example |
+| `world/` | A second example, which goes on by itself |
+| `draw.js` | Draws a program's `canvas` element |
 
 **A version is a process of its own**, in macOS's sandbox with no network, no file writes and no children. Units of state (an order, in the example) move between the two processes. So the old code is gone when its process ends, and no pointer can lead back to it.
 
@@ -53,6 +55,16 @@ An LLM gets the same commands from the MCP server `python3 tool.py --folder /tmp
 **The marks are only in development builds**, under the feature `traceable/dev`. The tests check that an ordinary build has the same code as one whose source has no marks.
 
 **Development builds use `--baseline`.** Quick also keeps frame pointers, symbols and line constants, but it inlines, and inlined functions are missing from the chain.
+
+## A world that goes on by itself
+
+```sh
+python3 host.py world/world.crates --folder /tmp/world-run --tick 33
+```
+
+320 creatures fly over a lake, and the number of ticks since the start is always in the picture. `--tick 33` gives the program the action `tick` every 33 ms, or less often if the machine is busy. The program works out all movement and colour, and the page only draws the shapes that the `canvas` element lists.
+
+The crate `flight` moves the creatures, and two of its contracts are proved: after a step each creature is inside the world, and the creatures are the same ones in the same order. The crate `world` steers and draws them and isn't proved. A build proves `flight` again only if `flight` changed.
 
 ## Several developers at once
 
@@ -121,7 +133,7 @@ The host can't be swapped. The next start goes on with the same version and stat
 
 ## Tests and measurements
 
-`python3 tests/test.py` does the whole loop with no person, and the cases that have to be refused. `python3 tests/measure.py` gives the table below.
+`python3 tests/test.py` does the whole loop with no person, and the cases that have to be refused. `python3 tests/world.py` does the same for `world/`: what is proved, what a run does, and a way out that the prover refuses. `python3 tests/measure.py` gives the table below.
 
 A client clicked all the while, and each swap changed the shape of the state. This was on an Apple Silicon Mac with other heavy work on it, in three runs, so the times vary a lot.
 

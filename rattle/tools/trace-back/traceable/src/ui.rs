@@ -80,6 +80,12 @@ pub fn button(id: &str, text: &str, action: &str) -> Element {
     element("button", id, text, action, Vec::new())
 }
 
+/// A picture, which the page draws as it is. It fills the page.
+#[cfg_attr(feature = "dev", track_caller)]
+pub fn canvas(id: &str, drawing: Drawing) -> Element {
+    element("canvas", id, &drawing.finish(), "", Vec::new())
+}
+
 /// A field whose new text is the argument of `action`.
 #[cfg_attr(feature = "dev", track_caller)]
 pub fn input(id: &str, text: &str, action: &str) -> Element {
@@ -130,5 +136,120 @@ impl Element {
             child.write(out);
         }
         out.text.push_str("]}");
+    }
+}
+
+/// Shapes for a canvas, the first one at the back. The picture is 1920 x 1080, and all lengths are in
+/// sixteenths of its pixels, from the top left corner. A colour is 0xRRGGBB, and strength goes from 0 to 255.
+pub struct Drawing {
+    text: Vec<u8>,
+    /// What isn't in `text` yet. An array is quick to write to, and a picture has 20,000 numbers.
+    block: [u8; 512],
+    used: usize,
+}
+
+impl Drawing {
+    pub fn new() -> Drawing {
+        Drawing { text: Vec::new(), block: [0; 512], used: 0 }
+    }
+
+    fn finish(mut self) -> String {
+        self.flush();
+        String::from_utf8(self.text).unwrap_or_default()
+    }
+
+    fn flush(&mut self) {
+        self.text.extend_from_slice(&self.block[..self.used]);
+        self.used = 0;
+    }
+
+    fn byte(&mut self, byte: u8) {
+        if self.used == 512 {
+            self.flush();
+        }
+        self.block[self.used] = byte;
+        self.used += 1;
+    }
+
+    fn number(&mut self, value: i32) {
+        if self.used > 500 {
+            self.flush();
+        }
+        let mut left = value as i64;
+        if left < 0 {
+            self.block[self.used] = b'-';
+            self.used += 1;
+            left = -left;
+        }
+        let (mut end, mut above) = (self.used + 1, 10);
+        while above <= left {
+            above *= 10;
+            end += 1;
+        }
+        self.block[end] = b' ';
+        self.used = end + 1;
+        while end > 0 {
+            end -= 1;
+            self.block[end] = b'0' + (left % 10) as u8;
+            left /= 10;
+            if left == 0 {
+                break;
+            }
+        }
+    }
+
+    fn begin(&mut self, kind: char, colour: u32, strength: i32) {
+        self.byte(kind as u8);
+        self.number(colour as i32);
+        self.number(strength);
+    }
+
+    fn places(&mut self, points: &[(i32, i32)]) {
+        for (x, y) in points.iter() {
+            self.number(*x);
+            self.number(*y);
+        }
+        self.byte(b';');
+    }
+
+    /// The whole width from `top` to `bottom`, going evenly through the colours.
+    pub fn band(&mut self, top: i32, bottom: i32, colours: &[u32]) {
+        self.byte(b'B');
+        self.number(top);
+        self.number(bottom);
+        for colour in colours.iter() {
+            self.number(*colour as i32);
+        }
+        self.byte(b';');
+    }
+
+    /// A filled shape with these corners.
+    pub fn shape(&mut self, points: &[(i32, i32)], colour: u32, strength: i32) {
+        self.begin('S', colour, strength);
+        self.places(points);
+    }
+
+    /// A soft light that is added to what is behind it, `wide` and `high` from its middle to where it ends.
+    pub fn glow(&mut self, at: (i32, i32), wide: i32, high: i32, colour: u32, strength: i32) {
+        self.begin('G', colour, strength);
+        self.places(&[at, (wide, high)]);
+    }
+
+    /// A line of light. It's strongest and `wide` at the first point, and nothing at the last.
+    pub fn streak(&mut self, points: &[(i32, i32)], wide: i32, colour: u32, strength: i32) {
+        self.begin('L', colour, strength);
+        self.number(wide);
+        self.places(points);
+    }
+
+    /// Words that start at a point, on a line with that height of letters.
+    pub fn words(&mut self, at: (i32, i32), high: i32, words: &str, colour: u32, strength: i32) {
+        self.begin('W', colour, strength);
+        self.number(high);
+        self.number(at.0);
+        self.number(at.1);
+        self.flush();
+        self.text.extend_from_slice(words.as_bytes());
+        self.byte(b';');
     }
 }

@@ -38,6 +38,19 @@ impl Out {
 
     pub fn string(&mut self, value: &str) {
         self.text.push('"');
+        let mut is_plain = true;
+        for byte in value.as_bytes() {
+            is_plain &= *byte >= 32 && *byte != b'"' && *byte != b'\\' && *byte != 127;
+        }
+        if is_plain {
+            self.text.push_str(value);
+        } else {
+            self.escaped(value);
+        }
+        self.text.push('"');
+    }
+
+    fn escaped(&mut self, value: &str) {
         for c in value.chars() {
             match c {
                 '"' => self.text.push_str("\\\""),
@@ -48,7 +61,6 @@ impl Out {
                 c => self.text.push(c),
             }
         }
-        self.text.push('"');
     }
 
     /// The text, unless some pointer has an owner that the walk didn't reach.

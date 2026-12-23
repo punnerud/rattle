@@ -773,7 +773,7 @@ def forget(folder):
 
 
 def page_server(host):
-    text = (HERE / "page.html").read_text()
+    text = (HERE / "page.html").read_text().replace("/* DRAW */", (HERE / "draw.js").read_text())
 
     class Page(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -892,6 +892,19 @@ def tool_server(host, path):
         os.umask(before)
 
 
+def ticking(host, every):
+    """A tick that comes late isn't made up for, so a busy machine only makes the program slower."""
+    due = time.monotonic()
+    while not host.live.is_closed:
+        for key in list(host.live.units):
+            try:
+                host.live.event(key, "tick", "")
+            except Refused:  # it has no such action, or it's gone
+                pass
+        due = max(due + every / 1000, time.monotonic())
+        time.sleep(max(0, due - time.monotonic()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("crates", type=Path, nargs="?", help="the program's crates file")
@@ -900,6 +913,8 @@ def main():
                         "without it they are only written down in outside.jsonl")
     parser.add_argument("--dump-every", type=float, default=live.JOURNAL_TIME, metavar="SECONDS",
                         help="how often the state is dumped, if there was input (default: %(default)s)")
+    parser.add_argument("--tick", type=float, metavar="MS", help="gives each unit the action `tick` this often, for a program that "
+                        "goes on by itself")
     parser.add_argument("--forget", action="store_true", help="removes the state, the inputs, what was done outside and the history "
                         "from a folder where no host runs. This can't be undone")
     parser.add_argument("--no-trial", action="store_true", help="doesn't compile and try everybody's edits by itself")
@@ -944,6 +959,8 @@ def main():
     threading.Thread(target=tool.serve_forever, daemon=True).start()
     threading.Thread(target=page.serve_forever, daemon=True).start()
     print(f"http://127.0.0.1:{page.server_address[1]}/?{host.token}", flush=True)
+    if options.tick:
+        threading.Thread(target=ticking, args=(host, options.tick), daemon=True).start()
     stop = threading.Event()
     for name in (signal.SIGTERM, signal.SIGINT):
         signal.signal(name, lambda *_: stop.set())
