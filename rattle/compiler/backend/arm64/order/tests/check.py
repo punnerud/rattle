@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -68,6 +68,55 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     # The threads' turns.
     ("an LDAR may come before the STLR before it", GRAPH, "→ Before w r → Acquires r → Ob w r", "→ Before w r → Acquires r → Ob w w", "in_program_order"),
     ("nothing passes an STLR", TURNS, "Acquires g x ⊎ (x < g.size × (g.kind x ≡ swap_store))\n      → Ob g x y", "Acquires g x ⊎ Releases g x\n      → Ob g x y", "nothing_passes"),
+    # Threads that take turns.
+    ("nothing orders what is before a failed compare-exchange, as without the barrier", WEAK,
+     "→ single t k ≡ false → Writes t j\n        → weak.place t i < weak.place t j",
+     "→ single t k ≡ false → Writes t j\n        → 0 ≤ 0", "doesn't_stop"),
+    ("a store needn't come after what it needs", WEAK,
+     "weak.needs t i j → i < j → weak.place t i < weak.place t j",
+     "weak.needs t i j → i < j → 0 ≤ 0", "needs_right"),
+    ("a load of the thread's own store needn't come after what that needs", WEAK,
+     "→ weak.needs t i k → weak.place t i < weak.place t j",
+     "→ weak.needs t i k → 0 ≤ 0", "wrote_right"),
+    ("an acquire orders nothing", WEAK,
+     "atomic t i ≡ true → Reads t i → weak.place t i < weak.place t j",
+     "atomic t i ≡ true → Reads t i → 0 ≤ 0", "joined_place"),
+    ("a release orders nothing", WEAK,
+     "atomic t j ≡ true → Writes t j → weak.place t i < weak.place t j",
+     "atomic t j ≡ true → Writes t j → 0 ≤ 0", "no_later_place"),
+    ("a thread's atomics may change places", WEAK,
+     "atomic t i ≡ true → atomic t j ≡ true\n        → weak.place t i < weak.place t j",
+     "atomic t i ≡ true → atomic t j ≡ true\n        → 0 ≤ 0", "all_there"),
+    ("a load may come before the store that it reads", WEAK,
+     "¬ (u ≡ t)\n        → weak.place u i < weak.place t j",
+     "¬ (u ≡ t)\n        → 0 ≤ 0", "not_older"),
+    ("a load that misses a store may come after it", WEAK,
+     "        → weak.place t j < weak.place u i\n",
+     "        → 0 ≤ 0\n", "not_newer"),
+    ("an older store may come after a newer one", WEAK,
+     "        → weak.place u i < weak.place v k\n",
+     "        → 0 ≤ 0\n", "newer"),
+    ("a thread may miss its own store", WEAK,
+     "        → Older a (weak.from t j a) t i → ⊥\n",
+     "        → Older a (weak.from t j a) t i → 0 ≤ 0\n", "not_newer_next"),
+    ("a thread's stores may land in another order", WEAK,
+     "        → weak.rank a t i < weak.rank a t j\n",
+     "        → 0 ≤ 0\n", "newer"),
+    ("atomics of two sizes don't race", PAIRED,
+     "      ⊎ ((b : ℕ) × (¬ (covers_at code first s u j b ≡ covers_at code first s v i b)))\n\n",
+     "      ⊎ ((b : ℕ) × (¬ (covers_at code first s u j b ≡ covers_at code first s u j b)))\n\n", "later_kept"),
+    ("a plain load races with nothing", PAIRED,
+     "    pub touches : NextTouches code first other s address\n",
+     "    pub touches : (n : ℕ) × (next_writes code first other s address ≡ some n)\n", "race"),
+    ("part of a run may read from what isn't in it", IN_TURNS,
+     "          → weak.from t j a ≡ some (u, i) → i < ends u)",
+     "          → weak.from t j a ≡ some (u, i) → i < suc i)", "is_kept_too"),
+    ("only the first thread goes on", TOWER,
+     "    all : (t : ℕ) → t < p → Moved (suc p) turns next t\n",
+     "    all : (t : ℕ) → t < p → Moved (suc p) turns next 0\n", "a_round"),
+    ("an access gives what is in memory without its place", IN_TURNS,
+     "    pub gave : (n t j a : ℕ) → Done code first (run code first (turns n)) t j\n",
+     "    pub gave : (n t j a : ℕ) → Is weak t j\n", "runs_in_turns"),
 ]
 
 
