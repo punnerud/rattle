@@ -26,4 +26,7 @@ void rattle_foreign_give_back(struct rattle_foreign_lease *lease);
 
 void rattle_foreign_abandon(void);
 
+// Whether Rattle started this thread. Its C runs on the pthread's own stack, as on any other, so sp doesn't tell.
+int rattle_foreign_is_own_thread(void);
+
 #endif

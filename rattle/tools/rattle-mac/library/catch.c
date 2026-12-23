@@ -12,7 +12,7 @@
 //    whose record still counts the call as open, so nothing unmaps or reuses it.
 //  - A call that entered Rattle more than once, as through a callback, isn't recovered. Frames of
 //    other code could lie between, so the process ends, as it does without this file. The same goes
-//    for a call from one of Rattle's own threads, which stays on that thread's stack.
+//    for a call from one of Rattle's own threads, since it would return to Rattle's code.
 //  - Only the runtime's panic routine comes here. An overflowed stack and a bad address end the
 //    process as before. So does a panic on one of Rattle's own threads. std::process::abort() does
 //    come here: the compiler makes the same call for it as for a `panic!` that prints nothing.
@@ -92,6 +92,9 @@ HIDDEN uint64_t rattle_catch_end(void) {
 // Whether this thread is in a call that it made from its own stack, with no other code in between.
 static int can_leave(void) {
   if (!call.active || call.entries != 1) return 0;
+#ifdef RATTLE_BESIDE_C
+  if (rattle_foreign_is_own_thread()) return 0;
+#endif
   pthread_t self = pthread_self();
   uint64_t top = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(self), sp = call.saved[12];
   return sp <= top && top - sp <= pthread_get_stacksize_np(self);

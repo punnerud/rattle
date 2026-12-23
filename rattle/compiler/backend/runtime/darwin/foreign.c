@@ -209,6 +209,8 @@ void rattle_foreign_borrow(struct rattle_foreign_lease *lease,
 // For library.sh --catch-panics: the thread goes on in C below its open calls, and none returns.
 void rattle_foreign_abandon(void) { rattle_foreign_record()->with_c = NULL; }
 
+int rattle_foreign_is_own_thread(void) { return rattle_foreign_record()->own_top != 0; }
+
 void rattle_foreign_give_back(struct rattle_foreign_lease *lease) {
   struct rattle_foreign_record *record = lease->record;
   record->open--;
