@@ -4,10 +4,10 @@
 
 It takes $RATTLE and $ANTT, and writes only in OUT, which needs 6 GB. The tree and the steps are ../performs/prove.py's.
 --from keeps what an earlier run proved before that crate. --wrong also sees each wrong variant refused, and a changed
-comment accepted.
+comment accepted. `flat`'s take minutes each.
 
 `contracts` reads specs/ and lemmas/ and nothing of the code, so a crate with functions or proofs/ is said to be accepted
-only after `theorem`. The crate `flat` isn't here yet."""
+only after `theorem`. `flat` is the encoder of Quick, and takes most of the time."""
 import os, re, shutil, sys
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -18,7 +18,7 @@ performs = importlib.util.module_from_spec(found)
 found.loader.exec_module(performs)
 from prove import A, B, CRATES, OUT, Proof, Surprise, below, lay_out
 
-O, C, Q = B + "codegen/optimizing/", B + "codegen/common/", B + "codegen/quick/"
+O, C, Q, P = B + "codegen/optimizing/", B + "codegen/common/", B + "codegen/quick/", B + "passes/"
 for line in f"""
 mid {O}ir/mid core ids wide_run machine goal_lemmas std_lemmas wide_limits std
 flat_ir {Q}ir core x64_refinement o3_interface mid wide_run object x64 machine goal_lemmas std_lemmas std
@@ -31,10 +31,65 @@ flat_rules {Q}rules core x64_refinement o3_interface o3_refinement o3_rules o3_t
 flat_machine {Q}machine core o3_interface o3_bytes wide_run flat_ir object arm64_performs assembler x64 machine std
 flat_sweeping {Q}sweeping core mid wide_run flat_ir flat_machine flat_rules flat_stages std
 flat_emission {Q}emission core x64_refinement o3_interface o3_bytes o3_emission arm64_decoding arm64_processor arm64_theory arm64_performs mid wide_run x64_layout_theory flat_ir flat_machine flat_rules flat_stages object assembler assembler_theory x64 machine x64_theory std
+lanes_theory {O}theory/lanes core mid wide_run machine std
+o3_lanes {C}lanes core x64_refinement o3_rules o3_tracking mid wide_run lanes_theory assembler_theory machine std
+o3_words {C}words core x64_refinement o3_rules o3_tracking mid machine goal_lemmas mir std
+simplify_theory {O}theory/middle/simplify core ids mid wide_run machine std
+walk_theory {O}theory/middle/walk core ids mid wide_run simplify_theory machine std
+walk_rules {O}theory/middle/walk_rules core mid wide_run simplify_theory walk_theory machine std_lemmas std
+lower_theory {O}theory/lowering/rules core mid wide_run std
+lower_kit {O}theory/lowering/kit core mid wide_run lower_theory machine std
+lower_ops {O}theory/lowering/ops core mid lower_kit machine std
+selected {O}theory/back/selected core ids wide_low mid wide_run cells_theory lanes_theory lower_ops machine std
+bits_theory {O}theory/bits core machine std
+x64_select_theory {O}x86/theory/select core ids wide_low mid wide_run selected bits_theory cells_theory lanes_theory lower_ops wide_x64_low x64 machine x64_theory std
+fallback {B}fallback core base goal_lemmas std
+specializer_rules {P}quick-specialize/rules core std
+specializer_passes {P}quick-specialize/passes core specializer_rules std
+mir_library {B}bodies core foreign layout codegen object base memo encoding goal_lemmas std_lemmas limits mir pool std
+resume {P}common/resume core specializer_rules base stack goal_lemmas limits mir std
+folded {P}statics/executable core codegen link object mir std
+static_loads {P}statics/pass core codegen folded base goal_lemmas std_lemmas mir pool std
+base_slices compiler/base/slices core std
+specializer {P}quick-specialize core layout recipes mir_library codegen fallback resume specializer_passes specializer_rules folded static_loads base base_slices stack walk goal_lemmas std_lemmas limits mir std
+x64_encode {B}x86/encode core parts x64 machine x64_support goal_lemmas std_lemmas std
+flat {Q[:-1]} core layout tables recipes x64_refinement x64_backend o3_graph o3_interface o3_lanes o3_rules o3_tracking o3_words o3_bytes mid wide_run lanes_theory walk_rules x64_layout_theory x64_select_theory flat_emission flat_ir flat_machine flat_rules flat_stages flat_sweeping fallback object specializer_passes specializer_rules specializer assembler assembler_theory parts x64_encode x64 machine x64_theory base base_slices stack walk goal_lemmas std_lemmas limits mir std arm64_processor arm64_theory arm64_performs
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
-GOALS = ("flat_sweeping", "flat_emission")
+GOALS = ("flat_sweeping", "flat_emission", "flat")
+
+# The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
+PASSES = [(name, P + at) for name, at in (
+    ("RattleMirOptimizer", "common/theory"), ("RattleTameRoutines", "common/routines"), ("RattlePruning", "prune/theory"),
+    ("RattlePlans", "optimize/plans"), ("RattleStaticReads", "statics/theory"), ("RattleOneThread", "atomics/theory"),
+    ("RattleRecursion", "recursion/theory"), ("RattleSpecializer", "quick-specialize/theory"))]
+prove, layers = performs.prove, performs.prove.layers
+named, sizes = prove.libraries()
+prove.libraries = lambda: (named + [(name, at + "/src") for name, at in PASSES], {**sizes, "passes": len(named) + len(PASSES)})
+layers.LAYERS = (*layers.LAYERS, "passes")
+in_lower_layer = layers.layer_of
+
+
+def layer_of(crate, library, build, reads_model):
+    """The top layer for a crate that asks for all of the original's logic, and for each that uses such a one here."""
+    if crate not in library:
+        if os.path.exists(build) and re.search(r'\n    logic = "//compiler:logic"', open(build).read()): return "passes"
+        if {"flat", "specializer", "specializer_rules", "specializer_passes"} & {crate, *below(crate)}: return "passes"
+    return in_lower_layer(crate, library, build, reads_model)
+
+
+layers.layer_of = layer_of
+
+
+def lay_out_all(tree):
+    """The tree with the passes' libraries, which only the top layer has."""
+    kept = prove.LOGIC
+    prove.LOGIC = kept + PASSES
+    try: lay_out(tree)
+    finally: prove.LOGIC = kept
+
+
 OVER = "over/" + Q
 SCENE, SHOWN = C + "interface/specs/Scene.antt", A + "performs/specs/Shown.antt"
 LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "Internal/Selected", "Allocated"))
@@ -65,6 +120,18 @@ WRONG = [
     ("later code may read PF", SPELLING, "claims _ Flag.pf = false", "claims _ Flag.pf = true", "Rights"),
     ("the marker counts as words", SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])", "Covered"),
     ("an entry that lands one word late", WITNESS, "branch_word 2", "branch_word 3", "Witness"),
+    # The encoder's own code. Its functions are refused by `theorem`, or where their contracts are used.
+    ("a store of another register", Q + "src/encode/words.rt", "src: reg(from),\n    });\n}\n\n#[inline(always)]\npub fn store_constant", "src: reg(from ^ 1),\n    });\n}\n\n#[inline(always)]\npub fn store_constant", "Words"),
+    ("a set byte that may test a parity", Q + "src/encode/words.rt", "condition == 10 || condition == 11", "condition == 11", "Words"),
+    ("lanes with their operands swapped", Q + "src/encode/vectors.rt", "let (by, dst, src) = (whole(code, width), xmm(to), Xm::Xmm { xmm: xmm(from) });", "let (by, dst, src) = (whole(code, width), xmm(from), Xm::Xmm { xmm: xmm(to) });", "Vectors"),
+    ("a push through X17", Q + "src/encode/control.rt", "out.word(MOVE + SPARE + (own % 16) as u32 * SECOND);", "out.word(MOVE + 17 + (own % 16) as u32 * SECOND);", "Control"),
+    ("a jump that is short a little too far", Q + "src/encode/finish.rt", "distance + 4 < SHORT_REACH", "distance < SHORT_REACH + 8", "Finish"),
+    ("a condition turned the wrong way", Q + "src/encode/finish.rt", "        4 => 0,\n        5 => 1,", "        4 => 1,\n        5 => 0,", "Finish"),
+    ("targets between two words get through", Q + "src/encode/finish.rt", "labels.item(jump.label).bytes % 4 != 0 || ", "", "Finish"),
+    ("the marker isn't looked for", Q + "src/encode/finish.rt", "            has_none = false;", "            has_none = true;", "Finish"),
+    ("refused code is handed out all the same", Q + "src/encode.rt", "        if !is_whole {\n            return None;\n        }\n", "", "Finishing"),
+    ("an instruction without words leaves nothing", Q + "src/encode.rt", "        if end == 0 {\n            self.refuse();\n        } else {", "        if end == 0 {\n        } else {", "Encode"),
+    ("a call without the load of its distance", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::Near, symbol);", "    out.refer(Field::Near, symbol);", "Control"),
 ]
 
 
@@ -90,10 +157,11 @@ def wrong(tree, proof):
         said = None
         for crate in building_on(file):
             said = performs.check(other, crate, "contracts")
+            if not said and crate == "flat": said = performs.check(other, crate, "theorem")
             if said: break
         os.remove(at)
         os.symlink(source, at)
-        found = re.findall(r"--> \S*?(\w+)\.antt:\d+", said or "")
+        found = [m[0].upper() + m[1:] for m in re.findall(r"--> \S*?(\w+)\.(?:antt|rt):\d+", said or "")]
         if bool(said) != bool(where) or (where and where not in found): raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
         print(f"refused in {where}: {name}" if where else f"accepted: {name}", flush=True)
     shutil.rmtree(keep)
@@ -104,18 +172,25 @@ def files_of(tree, crate, *folders):
     return [at + d + "/" + f for d in folders if os.path.isdir(at + d) for f in performs.prove.files(at + d, "")]
 
 
+def is_ours(crate):
+    """Whether a file of ours reaches it. The others have the original's theorems about the same sources and logic."""
+    files = [*prove.files(prove.HERE + "/over"), *open(prove.HERE + "/over/absent").read().split()]
+    return any(CRATES[c][0].startswith(A) or any(f.startswith(CRATES[c][0] + "/") for f in files) for c in below(crate) + [crate])
+
+
 def has_code(tree, crate):
     """Whether it has functions, or answers about them, which only `theorem` reads."""
     if any(f.endswith(".antt") for f in files_of(tree, crate, "proofs")): return True
     return any(f.endswith(".rt") and re.search(r"\bfn \w", open(f).read()) for f in files_of(tree, crate, "src"))
 
 
-def tell(tree, proved, only_stated):
+def tell(tree, proved, only_stated, originals):
     """What was read, so that no crate is said to be accepted by its statements alone."""
     count = lambda crates, *folders: sum(f.endswith(".antt") for c in crates for f in files_of(tree, c, *folders))
     both = proved + only_stated
     print(f"accepted by theorem: {', '.join(proved) or 'none'}")
     print(f"accepted, with no code: {', '.join(only_stated) or 'none'}")
+    print(f"only contracts, as nothing of ours reaches them: {', '.join(originals) or 'none'}")
     print(f"read: {count(both, 'specs', 'lemmas')} files of specs/ and lemmas/, {count(proved, 'proofs')} of proofs/", flush=True)
 
 
@@ -124,17 +199,17 @@ def main():
     tree = OUT + "/tree"
     os.makedirs(OUT, exist_ok=True)
     if not start: shutil.rmtree(OUT + "/proved", ignore_errors=True)
-    lay_out(tree)
+    lay_out_all(tree)
     proof = Proof(tree, OUT + "/proved")
     proof.logic()
     crates = list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
-    proved, only_stated = [], []
+    proved, only_stated, originals = [], [], []
     for crate in crates[crates.index(start) if start else 0:]:
-        for step in ["contracts"] + ["theorem"] * has_code(tree, crate):
+        for step in ["contracts"] + ["theorem"] * (has_code(tree, crate) and is_ours(crate)):
             said = performs.check(proof, crate, step)
             if said: raise Surprise(f"{crate} {step} was refused:\n{said[:6000]}")
-        (proved if has_code(tree, crate) else only_stated).append(crate)
-    tell(tree, proved, only_stated)
+        (originals if not is_ours(crate) else proved if has_code(tree, crate) else only_stated).append(crate)
+    tell(tree, proved, only_stated, originals)
     if tries_wrong: wrong(tree, proof)
 
 
