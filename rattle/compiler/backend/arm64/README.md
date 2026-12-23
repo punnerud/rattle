@@ -101,6 +101,18 @@ what they give the compiler (`parts.py`), so it doesn't matter why a module is m
 
 All modules of the other crates in `THEOREMS` are checked. Of the crates that only pass `contracts`, the modules in `proofs/` aren't read, except `Impls`.
 
+### Where code comes from
+
+The proofs about words hold for what the encoder and `runtime/words` give. That nothing else writes a word rests on three things:
+
+- **Types.** `assembler` takes only instructions, symbols, labels and finished code, as in the original. What isn't the encoder's, in the
+  macOS runtime and in the adapters, is made of `runtime_words::Word`. Its field is private, so no other crate can make one from a number.
+- **A check of the source, which proves nothing.** `object::Code::new` and `Code::checked` take any bytes, as in the original. `raw_code.py`
+  finds each use of them in `runtime`, `hosted`, `adapters`, `tables` and `codegen`. A run fails if one isn't in `raw_code.tsv`, with its reason.
+  `test_raw_code.py` shows that a new use fails.
+- **A check of finished programs, which proves nothing either.** `program.py` in [M7-inventory](../../../tools/arm64-port/M7-inventory/README.md)
+  looks at every word of a program.
+
 The logic is checked in upstream's three layers and a fourth with our ARM64 model, and a crate gets the lowest that its `BUILD.bazel` and the crates it uses allow (`layers.py`).
 So an edit to `model/` doesn't change what the library's steps read. This matters only with a store of results, such as
 [rattle-store](../../../tools/rattle-store/README.md).
