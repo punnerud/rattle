@@ -578,6 +578,42 @@ WRONG_ROUTINES = [
 ]
 
 
+# What a system frees of a range that a program unmaps, in the thread model. It is checked by itself, as a library.
+REFINEMENT = "rattle/compiler/backend/refinement"
+WRONG_THREADS = [
+    ("only a comment", "-- What the system's routine asks", "-- What a system's routine asks", None),
+    ("a system that may free the page after the range", "      → in_range (whole_pages part) address ≡ true\n\n-- How far",
+     "      → in_range (range part.start ((part.size + 4095) / 4096 * 4096 + 4096)) address ≡ true\n\n-- How far", "Proofs/Steps/Sound"),
+    ("unmapping that changes the byte after the range", "            stable = λ other address.\n                not (in_range (whole_pages part) address) && now.stable other address;\n          })\n      keeps_pages",
+     "            stable = λ other address.\n                not (in_range (whole_pages part) address) && now.stable other address;\n            memory = record now.memory {\n              ram = λ address. cond (eqb address (end_of (whole_pages part))) 0 (now.memory.ram address);\n            };\n          })\n      keeps_pages", "Proofs/Steps/Services"),
+]
+
+
+def wrong_threads():
+    """In a copy of the library, with links to those that it stands on."""
+    tree = OUT + "/wrong-threads"
+    shutil.rmtree(tree, ignore_errors=True)
+    os.makedirs(f"{tree}/{REFINEMENT}")
+    os.symlink(REPO + "/antt", tree + "/antt")
+    for name in ("logic", "antt"): os.symlink(f"{REPO}/rattle/{name}", f"{tree}/rattle/{name}")
+    for name in sorted(os.listdir(f"{REPO}/{REFINEMENT}")):
+        if name != "threads": os.symlink(f"{REPO}/{REFINEMENT}/{name}", f"{tree}/{REFINEMENT}/{name}")
+    shutil.copytree(f"{REPO}/{REFINEMENT}/threads", f"{tree}/{REFINEMENT}/threads")
+    at = f"{tree}/{REFINEMENT}/threads/src/Machine.antt"
+    whole = open(at).read()
+    for name, old, new, module in WRONG_THREADS:
+        if whole.count(old) != 1: raise Surprise(f"no such text for: {name}")
+        with open(at, "w") as file: file.write(whole.replace(old, new))
+        r = subprocess.run([ANTT, "check", "-j", "1", f"{tree}/{REFINEMENT}/threads"], capture_output=True, text=True)
+        refused = re.findall(r"threads/src/([\w/]+)\.antt: \d+ declaration\(s\) admitted, [1-9]\d* rejected", r.stdout + r.stderr)
+        if module is None:
+            if r.returncode: raise Surprise(f"the control was refused: {name}:\n{(r.stdout + r.stderr)[-3000:]}")
+            print(f"accepted: control, {name}", flush=True)
+        elif module not in refused or "Proofs/Theorem" not in refused: raise Surprise(f"{name}: refused in {refused}, not in {module} and the theorem")
+        else: print(f"refused in {module} and the theorem: {name}", flush=True)
+    shutil.rmtree(tree)
+    return sum(1 for *_, module in WRONG_THREADS if module)
+
 def wrong_theorems(tree, proof):
     return (wrong_in(tree, proof, "arm64_theorems", [(name, LINKING, edits, module) for name, edits, module in WRONG_THEOREMS])
             + wrong_in(tree, proof, "arm64_darwin", [(name, os.path.normpath(f"darwin/lemmas/{file}.antt"), edits, module) for name, file, edits, module in WRONG_ROUTINES]))
@@ -775,6 +811,7 @@ def main():
     found = prove(proof)
     words = wrong_words(tree, proof)
     theorems = wrong_theorems(tree, proof)
+    threads = wrong_threads()
     odd_code(tree, proof)
     word_with_stub(tree, proof)
     plain_load(tree, proof)
@@ -784,7 +821,7 @@ def main():
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
     print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word, a thread local's wrong first value and {model} wrong models are refused, "
+          f"{words} wrong encodings, {theorems} wrong last theorems, {threads} wrong thread models, code of one byte, a stub for a NearWord, a plain load of a shared word, a thread local's wrong first value and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems are those of the x86 build, run by its own `theorem` steps and not by this script. "
