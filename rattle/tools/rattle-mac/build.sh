@@ -656,6 +656,8 @@ rm -f "$linked"
 st=$?
 [ "$slot" = none ] || rmdir "$slot"
 [ $st = 0 ] && [ -f "$linked" ] || { cat "$work/link.log" >&2; die "rattle link failed (exit $st)"; }
+# With --self-link, the link below gives the warnings that hold for it.
+[ "$self_link" = 1 ] || grep '^warning: ' "$work/link.log" >&2 || true
 say "phase link $(since "$t") s"
 
 # --- 7. the executable ---------------------------------------------------------------------------------

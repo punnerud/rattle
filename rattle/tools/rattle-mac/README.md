@@ -171,6 +171,7 @@ not given to the driver.
   `extern "C"` and of constants with the baseline.
 - `RATTLE_BIN=... tests/rattle-mac/verdict-target.sh` checks that a verdict for aarch64-macos needs `--mir`.
 - `RATTLE_BIN=... tests/rattle-mac/large-memory.sh WORK` checks that a program of 2 GiB or more of memory is refused, and that one from 2.04 GB gets a warning ([why](../../tests/rattle-mac/large-programs.md)).
+- `RATTLE_BIN=... tests/rattle-mac/large-data.sh WORK` checks that more than 1 GiB of data in the file gets a warning before Apple's `ld` crashes, and that `--self-link` takes it.
 - `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
 - `tests/rattle-mac/redundant.sh WORK` tests [`library/redundant`](../../library/redundant/README.md), and that quick
   and LLVM `-O3` don't merge its runs.

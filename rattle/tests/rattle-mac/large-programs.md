@@ -40,8 +40,10 @@ Apple's `ld` with objects of data that is in the file:
 | 4.5 GiB in three | refused: a section's file end goes past its segment's |
 | One object with a relocation above 2 GiB | refused: it reads `r_address`, 32 bits with a sign, as another kind |
 
-So this `ld` stops at about 1 GiB of data in the file, and nothing checks for that yet: `rattle link` writes the object,
-and `cc` then fails. Whether `--self-link` takes more hasn't been tried.
+So this `ld` stops at about 1 GiB of data in the file. Our own linker doesn't: with `--self-link`, Rattle programs with
+1.28 GB of statics that aren't zeros linked and ran, both with statics that are only read and with ones that are written.
+So `rattle link` warns when it writes an object with more than 1 GiB of data for `ld`, and
+[large-data.sh](large-data.sh) tests that.
 
 The format has limits of its own. A relocation's place in its section has to be below 2 GiB, and the offsets of
 sections, symbols and the signature in the file have to be below 4 GiB. An `adrp` reaches 4 GiB each way.

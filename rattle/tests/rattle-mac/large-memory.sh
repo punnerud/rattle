@@ -18,7 +18,7 @@ build() {
   echo "large_memory main.rt std" > "$work/large.crates"
   "$here/../../tools/rattle-mac/build.sh" "$work/large.crates" -o "$work/$1" "${options[@]}" "${@:3}" > "$work/$1.log" 2>&1
 }
-says() { grep -rqE "$2" "$work/$1.log" "$work/$1.build"; }
+says() { grep -qE "$2" "$work/$1.log"; } # what build.sh prints, not only what it keeps in a file
 unsure='the program takes 20[0-9]{8} bytes of memory, with its statics and `--table-space`, and macOS may not start one that takes 2040000000 or more'
 
 for link in '' --self-link; do
