@@ -10,9 +10,9 @@ from Rattle.object.specs.Stubs use
     extended, far_branch, in_stub, in_stubs, jump_end, or_stub, stub, stub_size, stubs, suit_stubs,
     suits_stub, takes_stubs, to_stub, to_stubs, way_back, with_stubs
 from Rattle.object.types use
-    Address, Branch26, Cond19, Near, relocation-Field as Field, relocation-Relocation as Relocation,
+    Address, Branch26, Cond19, Near, NearWord, relocation-Field as Field, relocation-Relocation as Relocation,
     symbol-Symbol as Symbol
-from native.List use length, length-append
+from native.List use get_or, length, length-append
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
@@ -28,12 +28,20 @@ pub sizes :
 sizes Near = omega
 sizes _ = omega
 
-or_stub_is : (gap : ℕ) (field : Field)
-    → (width (or_stub gap field) ≡ width field) × (is_near (or_stub gap field) ≡ false)
-or_stub_is _ Near = (refl, refl)
-or_stub_is _ Branch26 = (refl, refl)
-or_stub_is _ Cond19 = (refl, refl)
-or_stub_is _ _ = (refl, refl)
+keeps_width : (gap : ℕ) (field : Field) → width (or_stub gap field) ≡ width field
+keeps_width _ Near = refl
+keeps_width _ Branch26 = refl
+keeps_width _ Cond19 = refl
+keeps_width _ _ = refl
+
+goes_far : (gap : ℕ) (field : Field)
+    → suits_stub field ≡ true
+    → is_near (or_stub gap field) ≡ false
+goes_far _ NearWord never = absurd (cc only never)
+goes_far _ Near _ = refl
+goes_far _ Branch26 _ = refl
+goes_far _ Cond19 _ = refl
+goes_far _ _ _ = refl
 
 pub are_in_order : (from : ℕ) (relocations : List (Relocation Symbol)) (to : ℕ)
     → suit_stubs from relocations to ≡ true
@@ -56,7 +64,7 @@ pub inside_to_stubs : (start from : ℕ) (relocations : List (Relocation Symbol)
     → AreInside (to_stubs start relocations) to
 inside_to_stubs _ _ [] _ _ _ _ is_index = absurd omega
 inside_to_stubs _ from (r ∷ rest) to suit zero _ _ =
-    rw (or_stub_is _ r.field).0 (first_suits from r rest to suit).0.1
+    rw (keeps_width _ r.field) (first_suits from r rest to suit).0.1
 inside_to_stubs start from (r ∷ rest) to suit (suc k) default is_index =
     inside_to_stubs (start + stub_size r.field) (r.offset + width r.field) rest to
       (first_suits from r rest to suit).2 k default omega
@@ -95,11 +103,14 @@ inside_extended code takes =
       (inside_larger (in_stubs start code.relocations) _ _ (inside_in_stubs start code.relocations)
         (omega only size))
 
-to_stubs_reach : (start : ℕ) (relocations : List (Relocation Symbol))
+to_stubs_reach : (start from : ℕ) (relocations : List (Relocation Symbol)) (to : ℕ)
+    → suit_stubs from relocations to ≡ true
     → has_near (to_stubs start relocations) ≡ false
-to_stubs_reach _ [] = refl
-to_stubs_reach start (r ∷ rest) =
-    rw (or_stub_is _ r.field).1 (to_stubs_reach (start + stub_size r.field) rest)
+to_stubs_reach _ _ [] _ _ = refl
+to_stubs_reach start from (r ∷ rest) to suit =
+    let (_, suits, later) = first_suits from r rest to suit in
+    rw (goes_far _ r.field suits)
+      (to_stubs_reach (start + stub_size r.field) (r.offset + width r.field) rest to later)
 
 in_stub_reaches : (start : ℕ) (r : Relocation Symbol) → has_near (in_stub start r) ≡ false
 in_stub_reaches _ record { field = Near; .. } = refl
@@ -115,11 +126,13 @@ in_stubs_reach start (r ∷ rest) =
         in_stub_reaches start r)
       (in_stubs_reach (start + stub_size r.field) rest)
 
-pub extended_reaches : (code : Code) → has_near (extended code).relocations ≡ false
-extended_reaches code =
+pub extended_reaches : (code : Code)
+    → takes_stubs code ≡ true
+    → has_near (extended code).relocations ≡ false
+extended_reaches code takes =
     let start = length code.bytes in
     rw (has_near-append (to_stubs start code.relocations) (in_stubs start code.relocations),
-        to_stubs_reach start code.relocations)
+        to_stubs_reach start 0 code.relocations start (grind_qf only takes))
       (in_stubs_reach start code.relocations)
 
 pub by_stubs {ℓ} : (P : Code → Type ℓ) (code : Code)
@@ -136,6 +149,33 @@ by_stubs P code longer same = by _ refl
 pub needs_no_stubs : (code : Code) → has_near code.relocations ≡ false → with_stubs code ≡ code
 needs_no_stubs code far =
     by_stubs (◌≡ code) code (λ takes. absurd (grind_qf only (takes, far))) refl
+
+unsuited : (from : ℕ) (relocations : List (Relocation Symbol)) (to k : ℕ) (default : Relocation Symbol)
+    → k < length relocations
+    → suits_stub (get_or relocations k default).field ≡ false
+    → suit_stubs from relocations to ≡ false
+unsuited _ [] _ _ _ is_index _ = absurd (omega only is_index)
+unsuited _ (_ ∷ _) _ zero _ _ fails = grind_qf only fails
+unsuited _ (r ∷ rest) to (suc k) default is_index fails =
+    grind_qf only (unsuited (r.offset + width r.field) rest to k default (omega only is_index) fails)
+
+pub one_is_near : (relocations : List (Relocation Symbol)) (k : ℕ) (default : Relocation Symbol)
+    → k < length relocations
+    → is_near (get_or relocations k default).field ≡ true
+    → has_near relocations ≡ true
+one_is_near [] _ _ is_index _ = absurd (omega only is_index)
+one_is_near (_ ∷ _) zero _ _ near = grind_qf only near
+one_is_near (_ ∷ rest) (suc k) default is_index near =
+    grind_qf only (one_is_near rest k default (omega only is_index) near)
+
+-- One reference that can't have a stub is enough.
+pub gets_no_stubs : (code : Code) (k : ℕ) (default : Relocation Symbol)
+    → k < length code.relocations
+    → suits_stub (get_or code.relocations k default).field ≡ false
+    → with_stubs code ≡ code
+gets_no_stubs code k default is_index fails =
+    let unfit = unsuited 0 code.relocations (length code.bytes) k default is_index fails in
+    by_stubs (◌≡ code) code (λ takes. absurd (grind_qf only (takes, unfit))) refl
 
 pub only_grows : (code : Code) → length code.bytes ≤ length (with_stubs code).bytes
 only_grows code =

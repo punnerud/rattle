@@ -15,6 +15,7 @@ from Rattle.link.specs.Internal.Bytes use HasAt
 from Rattle.link.specs.Internal.Contents use IsContentsOf
 from Rattle.link.specs.Internal.Elf use body_of, padded
 from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in
+from Rattle.link.specs.Internal.Parts use IsBodyOf
 from Rattle.link.specs.Internal.Sections use
     end_of, in_pages, locals_end, padded_total, same_section, section_of, size_in, slot_address,
     start_of
@@ -28,13 +29,15 @@ from Rattle.link.specs.Lemmas.Lists use zeros-index
 from Rattle.link.specs.Lemmas.References use has_near-item
 from Rattle.link.specs.Lemmas.Sections use
     end_of-last, first_local-aligned, first_local-near, inside_or_apart, is_cache-section,
-    is_code-section, same_section-iff, start_of-first
+    is_code-section, same_section-iff, start_of-first,
+    starts_a_page
 from Rattle.link.specs.Link use all_relocations, definitions_of, is_cache, is_code
 from Rattle.link.specs.Memory use bytes_at, initial_bytes, pointer_entries
 from Rattle.link.specs.Placement use AreTogether, IsInRange
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.specs.Types.SectionSizes use Sizes
-from Rattle.link.types use Bss, Data, Pointers, Rodata, Tables, Text, section-Section as Section
+from Rattle.link.types use
+    Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, section-Section as Section
 from Rattle.object.specs.Code use has_near
 from Rattle.object.specs.Contents use size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
@@ -70,14 +73,28 @@ is_in_range : (layout : Layout) (start end : ℕ) (contents : Contents)
 unfolding address_in
 is_in_range layout start end contents in_section = grind_qf
 
-mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List Object)
+-- The sections' ends are at multiples of 16384.
+pub are_large_pages : (sizes : Sizes)
+    → sizes.page ≡ 16384
+    → (in_pages sizes.page sizes.pointers ≡ in_pages 16384 sizes.pointers)
+      × (in_pages sizes.page sizes.rodata ≡ in_pages 16384 sizes.rodata)
+      × (in_pages sizes.page sizes.text ≡ in_pages 16384 sizes.text)
+      × (in_pages sizes.page sizes.variables ≡ in_pages 16384 sizes.variables)
+      × (in_pages sizes.page sizes.bss ≡ in_pages 16384 sizes.bss)
+      × (in_pages sizes.page sizes.tables ≡ in_pages 16384 sizes.tables)
+      × (in_pages sizes.page sizes.thread_locals ≡ in_pages 16384 sizes.thread_locals)
+are_large_pages sizes is_page =
+    let same : (size : ℕ) → in_pages sizes.page size ≡ in_pages 16384 size =
+      λ size i. in_pages (is_page i) size in
+    (same sizes.pointers, same sizes.rodata, same sizes.text, same sizes.variables, same sizes.bss,
+      same sizes.tables, same sizes.thread_locals)
+
+mod _ {layout : Layout} {joined : Bytes} (objects : List Object)
+    (has_pages : layout.sizes.page ≡ 16384)
     (is_layout : IsLayoutOf layout (definitions_of objects))
-    (is_pointers : IsContentsOf layout Pointers (definitions_of objects) pointers)
-    (is_rodata : IsContentsOf layout Rodata (definitions_of objects) rodata)
-    (is_text : IsContentsOf layout Text (definitions_of objects) text)
-    (is_variables : IsContentsOf layout Data (definitions_of objects) variables) where
+    (is_body : IsBodyOf layout (definitions_of objects) joined) where
   abbrev pub body : Bytes
-  body = body_of layout.sizes pointers rodata text variables
+  body = body_of layout.sizes is_body.pointers is_body.rodata is_body.text is_body.variables
 
   -- The section's bytes are at its place in the body.
   record IsInBody (section : Section) : Type 0 where
@@ -89,7 +106,8 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
 
   length-padded : {section : Section} {contents : Bytes}
       → IsContentsOf layout section (definitions_of objects) contents
-      → let size = size_in layout.sizes section in length (padded contents size) ≡ in_pages size
+      → let size = size_in layout.sizes section in 
+        length (padded layout.sizes.page contents size) ≡ in_pages layout.sizes.page size
   length-padded is_contents =
       rw (length-append, length-replicate, contents_size is_layout is_contents) omega
 
@@ -100,44 +118,45 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
       × IsInBody Data
       × (16384 + length body ≡ start_of layout.sizes Bss)
   body_has_sections =
-      let a = padded pointers layout.sizes.pointers in
-      let b = padded rodata layout.sizes.rodata in
-      let c = padded text layout.sizes.text in
-      let d = padded variables layout.sizes.variables in
+      let a = padded layout.sizes.page is_body.pointers layout.sizes.pointers in
+      let b = padded layout.sizes.page is_body.rodata layout.sizes.rodata in
+      let c = padded layout.sizes.page is_body.text layout.sizes.text in
+      let d = padded layout.sizes.page is_body.variables layout.sizes.variables in
       let lengths : (16384 + length a ≡ start_of layout.sizes Rodata)
           × (16384 + length (a ++ b) ≡ start_of layout.sizes Text)
           × (16384 + length ((a ++ b) ++ c) ≡ start_of layout.sizes Data)
           × (16384 + length body ≡ start_of layout.sizes Bss) =
-        omega only (length-padded is_pointers, length-padded is_rodata, length-padded is_text,
-          length-padded is_variables, length-append a b, length-append (a ++ b) c,
-          length-append ((a ++ b) ++ c) d) in
+        omega only (has_pages, length-padded is_body.is_pointers, length-padded is_body.is_rodata,
+          length-padded is_body.is_text, length-padded is_body.is_variables, length-append a b,
+          length-append (a ++ b) c, length-append ((a ++ b) ++ c) d) in
       let has_abc = HasAt-left ((a ++ b) ++ c) d (HasAt-self body) in
       let has_ab = HasAt-left (a ++ b) c has_abc in
       (record {
-        contents = pointers;
-        is_contents = is_pointers;
+        contents = is_body.pointers;
+        is_contents = is_body.is_pointers;
         is_in_order = λ _. refl;
-        has = HasAt-left pointers _ (HasAt-left a b has_ab);
+        has =
+            HasAt-move (HasAt-left is_body.pointers _ (HasAt-left a b has_ab)) (omega only has_pages);
       },
         record {
-          contents = rodata;
-          is_contents = is_rodata;
+          contents = is_body.rodata;
+          is_contents = is_body.is_rodata;
           is_in_order = λ _. refl;
-          has = HasAt-move (HasAt-left rodata _ (HasAt-right a b has_ab)) (omega only lengths);
+          has = HasAt-move (HasAt-left is_body.rodata _ (HasAt-right a b has_ab)) (omega only lengths);
         },
         record {
-          contents = text;
-          is_contents = is_text;
+          contents = is_body.text;
+          is_contents = is_body.is_text;
           is_in_order = λ _. refl;
           has =
-              HasAt-move (HasAt-left text _ (HasAt-right (a ++ b) c has_abc)) (omega only lengths);
+              HasAt-move (HasAt-left is_body.text _ (HasAt-right (a ++ b) c has_abc)) (omega only lengths);
         },
         record {
-          contents = variables;
-          is_contents = is_variables;
+          contents = is_body.variables;
+          is_contents = is_body.is_variables;
           is_in_order = λ _. refl;
           has =
-              HasAt-move (HasAt-left variables _ (HasAt-right ((a ++ b) ++ c) d (HasAt-self body)))
+              HasAt-move (HasAt-left is_body.variables _ (HasAt-right ((a ++ b) ++ c) d (HasAt-self body)))
                 (omega only lengths);
         },
         omega only lengths)
@@ -180,7 +199,7 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
               HasAt-move
                 (HasAt-trans in_body.has
                   (contents_have_item is_layout k d inside in_body.is_contents))
-                (omega only (rw in_body.is_in_order at is_at, is_after)) in
+                (omega only (has_pages, rw in_body.is_in_order at is_at, is_after)) in
             (in_body.is_contents.sizes k d inside
                 ((same_section-iff (section_of it.contents) (section_of it.contents)).1 refl),
               has.byte)
@@ -219,17 +238,20 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
     ram = ram;
     are_bytes = holds.are_bytes;
     has_bounds = record {
-      is_aligned = (holds.is_aligned.0, omega, omega);
+      is_aligned =
+          let pages = are_large_pages layout.sizes has_pages in
+          (holds.is_aligned.0, omega only (has_pages, pages),
+            omega only (has_pages, pages, starts_a_page layout.sizes ThreadLocals));
       has_locals = omega;
       has_first_local =
           let align = layout.sizes.widest.align in
-          let (is_alignment, is_large, _, _, _) = layout.sizes.widest.fits in
+          let (is_alignment, is_large, _, _) = layout.sizes.widest.fits in
           (is_alignment.0, is_pages align is_alignment is_large,
             aligned-add base _ align
               (aligned_for_less base align _ is_alignment layout.sizes.aligns.0
                 layout.sizes.aligns.1 holds.is_aligned.1)
               (first_local-aligned layout.sizes),
-            omega, first_local-near layout.sizes);
+            omega, omega only (has_pages, first_local-near layout.sizes));
       first = (refl, omega);
       last = λ symbol _. address_in-last is_layout symbol;
       is_above_null = holds.is_above_null;
@@ -246,9 +268,12 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
               let inside_image : start + i < locals_end layout.sizes =
                 omega only
                   (in_section, within, end_of-last layout.sizes (section_of it.contents)) in
-              let place : start + i - 16384 ≡ start - 16384 + i = omega only (low, in_section) in
+              let place : start + i - 16384 ≡ start - 16384 + i =
+                omega only (has_pages, low, in_section, start_of-first layout.sizes (section_of it.contents)) in
               rw (add_assoc base start i)
-                (holds.has_bytes (start + i) (omega only (low, in_section)) inside_image)
+                (holds.has_bytes (start + i) (omega only (has_pages, low, in_section,
+                      start_of-first layout.sizes (section_of it.contents)))
+                  inside_image)
               ∙ ap (get_or_zero body) place
               ∙ same i (omega only (within, size));
           has_size = size;
@@ -284,21 +309,23 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
     -- The linker's list of pointers is in memory too, between its two markers.
     pub image_list :
         ((i : ℕ)
-          → i < length pointers
-          → ram (base + address_in layout (Marker PointersStart) + i) ≡ get_or pointers i 0)
+          → i < length is_body.pointers
+          → ram (base + address_in layout (Marker PointersStart) + i) ≡ get_or is_body.pointers i 0)
         × (address_in layout (Marker PointersEnd)
-            ≡ address_in layout (Marker PointersStart) + length pointers)
-        × (pointers ≡ flat_map (pointer_entries (address_in layout)) (definitions_of objects))
-        × (length pointers + 16384 ≤ start_of layout.sizes Rodata)
+            ≡ address_in layout (Marker PointersStart) + length is_body.pointers)
+        × (is_body.pointers ≡ flat_map (pointer_entries (address_in layout)) (definitions_of objects))
+        × (length is_body.pointers + 16384 ≤ start_of layout.sizes Rodata)
         × (address_in layout (Marker PointersStart) ≡ 16384)
     unfolding address_in body_has_sections
     image_list =
-        let size = contents_size is_layout is_pointers in
+        let size = contents_size is_layout is_body.is_pointers in
         let start = start_of layout.sizes Pointers in
         (λ i few.
-            let inside : start + i < locals_end layout.sizes = omega only (few, size) in
-            let place : start + i - 16384 ≡ start - 16384 + i = omega only in
-            rw (add_assoc base start i) (holds.has_bytes (start + i) (omega only) inside)
+            let inside : start + i < locals_end layout.sizes =
+              omega only (has_pages, few, size, are_large_pages layout.sizes has_pages) in
+            let place : start + i - 16384 ≡ start - 16384 + i = omega only has_pages in
+            rw (add_assoc base start i) (holds.has_bytes (start + i) (omega only has_pages) inside)
             ∙ ap (get_or_zero body) place
             ∙ body_has_sections.0.has.byte i few,
-          ap (λ n. start + n) (sym size), is_pointers.bytes, omega only size, refl)
+          ap (λ n. start + n) (sym size), is_body.is_pointers.bytes,
+          omega only (has_pages, size, are_large_pages layout.sizes has_pages), omega only has_pages)

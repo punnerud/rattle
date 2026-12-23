@@ -16,7 +16,7 @@ ROOT = HERE.parents[2]
 OBJECT = ROOT / 'compiler/backend/object'
 ENCODING = ROOT / 'compiler/encoding'
 NAMES = ('Near FarLow FarHigh WordLow WordHigh Address NearOrStub AddressOrStub '
-         'Branch26 Cond19 AdrpAdd AdrpLdr MovWide Abs64 Branch26OrStub Cond19OrStub').split()
+         'Branch26 Cond19 AdrpAdd AdrpLdr MovWide Abs64 Branch26OrStub Cond19OrStub NearWord').split()
 WIDTH = {5: 8, 6: 32, 7: 32, 14: 32, 15: 32}
 UNFOLD = 'unfolding one_of little_endian raw_bytes ◌>>=◌ return fail'
 

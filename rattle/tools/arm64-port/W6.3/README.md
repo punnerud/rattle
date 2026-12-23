@@ -53,6 +53,7 @@ as Bazel's `rules.bzl` runs it) and `object` (with `--baseline`), and at the end
 - **Slot.** `--slot DIR` is taken with `mkdir` before the first process starts and removed as soon as none
   runs, and on every exit path (normal end, failure, SIGTERM, SIGINT). `--yield-every S` drains and gives
   the slot up for `--yield-pause` seconds after holding it S seconds, so a peer that waits gets a turn.
+  The slot of a run that was killed is taken over once its compilers have ended (`tools/prove/lock.sh`).
 - **Logs.** `STORE/log.jsonl` has a start and an end event per step: wall, user and system time, max RSS
   (from `wait4`), output size, exit status. A failed step's command, stdout and stderr are kept in
   `STORE/failed/`. `last-build.json` has the verdict per crate.

@@ -15,7 +15,7 @@ The [tap](https://github.com/punnerud/homebrew-rattle#run-your-first-program) in
 the native compiler, standard library and build tools. Homebrew installs Bash and Python automatically.
 The single-file command uses the prebuilt library and Rattle’s own linker. Use `rattle-mac` in place of
 `tools/rattle-mac/build.sh` in the examples below. The package is named `rattle-macos`
-and the compiler is named `rattle`. The tap currently ships the December 20 preview.
+and the compiler is named `rattle`.
 For the examples that use a checkout, follow the instructions below.
 
 ## Manual installation and examples

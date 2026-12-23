@@ -17,8 +17,9 @@ obj = Path(sys.argv[1])
 code = section(obj.read_bytes())
 calls = (here / "../../../compiler/backend/runtime/src/calls.rt").read_text()
 symbols = subprocess.check_output(["nm", obj], text=True)
+# The Mach-O writer's symbol_prefix puts "runtime." before a routine that starts with l, such as lseek.
 addresses = {name: int(addr, 16) for addr, name in
-             re.findall(r"^(\w+) [tT] (\w+)$", symbols, re.M)}
+             re.findall(r"^(\w+) [tT] (?:runtime\.)?(\w+)$", symbols, re.M)}
 reloc = subprocess.check_output(["otool", "-rv", obj], text=True)
 branches = {int(a, 16) for a in re.findall(
     r"^([0-9a-f]+)\s+True\s+long\s+True\s+BR26\s+False\s+_rattle_linux_call$", reloc, re.M)}

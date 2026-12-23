@@ -64,6 +64,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../.." && pwd)
+source "$tree/tools/prove/lock.sh"
 # The oldest macOS that runs what is built. clang, cc, rustc and cargo all read this. The runtime calls functions that
 # came with 13.0. A program with an older one in its header would fail at its start there.
 case ${MACOSX_DEPLOYMENT_TARGET:=13.0} in
@@ -401,8 +402,8 @@ proved_dir() { awk -F '\t' -v n="$1" '$1 == "crate" && $2 == n { print $3; found
 if [ $prove = 0 ]; then
 t=$(now)
 lock=$store.lock
-until mkdir "$lock" 2>/dev/null; do sleep 1; done
-trap 'rmdir "$lock" 2>/dev/null' EXIT
+take_lock "$lock" rattle-mac || die "can't take $lock"
+trap 'give_lock "$lock"' EXIT
 trap 'exit 130' INT TERM
 rm -f "$store/last-build.json"
 # The library bundle: its entries are selfbuild's own, keyed by the rattle's sha256 and the library's sources,
@@ -461,7 +462,7 @@ python3 "$tree/tools/arm64-port/W6.3/selfbuild.py" build --rattle "$tree" --crat
   > "$work/selfbuild.out" 2> "$work/selfbuild.err"
 st=$?
 cp "$store/last-build.json" "$work/last-build.json" 2>/dev/null
-rmdir "$lock"; trap - EXIT
+give_lock "$lock"; trap - EXIT INT TERM
 grep -hE '^(ok |PROBLEM)' "$work/selfbuild.out" >&2
 say "phase rattle $(since "$t") s (selfbuild exit $st)"
 if [ $st != 0 ]; then
@@ -659,7 +660,8 @@ if [ ! -f "$mac/threads.o" ]; then
   mkdir -p "$mac.tmp.$$" &&
     clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$rt/shim.c" -o "$mac.tmp.$$/shim.o" &&
     clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$rt/threads.c" -o "$mac.tmp.$$/threads.o" &&
-    { mv "$mac.tmp.$$" "$mac" 2>/dev/null || rm -rf "$mac.tmp.$$"; } || die "the runtime's C half did not compile"
+    mkdir -p "$mac" && mv "$mac.tmp.$$/shim.o" "$mac/shim.o" && mv "$mac.tmp.$$/threads.o" "$mac/threads.o" &&
+    rmdir "$mac.tmp.$$" || die "the runtime's C half did not compile"  # threads.o last: it's what a build looks for
 fi
 
 # --- 6. rattle link ---------------------------------------------------------------------------------------
@@ -676,11 +678,15 @@ fi
 printf '%s\n' "${objs[@]}" > "$work/link.objects"
 linked=$work/$program.linked.o
 rm -f "$linked"
-[ "$slot" = none ] || until mkdir "$slot" 2>/dev/null; do sleep 2; done
+if [ "$slot" != none ]; then
+  take_lock "$slot" rattle-mac || die "can't take $slot"
+  trap 'give_lock "$slot"' EXIT
+  trap 'exit 130' INT TERM
+fi
 "$RATTLE_BIN" link ${libs[@]+"${libs[@]}"} --crate-name "$program" --output "$linked" --unproved --target aarch64-macos \
   ${axioms[@]+"${axioms[@]}"} ${link_options[@]+"${link_options[@]}"} "${objs[@]}" > "$work/link.log" 2>&1
 st=$?
-[ "$slot" = none ] || rmdir "$slot"
+[ "$slot" = none ] || { give_lock "$slot"; trap - EXIT INT TERM; }
 [ $st = 0 ] && [ -f "$linked" ] || { cat "$work/link.log" >&2; die "rattle link failed (exit $st)"; }
 # With --self-link, the link below gives the warnings that hold for it. Step 7 does what the one about `ld` asks for.
 [ "$self_link" = 1 ] || grep '^warning: ' "$work/link.log" | grep -v "Apple's \`ld\`" >&2 || true

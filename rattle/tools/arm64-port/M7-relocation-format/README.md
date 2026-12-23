@@ -22,14 +22,15 @@ also emits the following fields.
 | 13 | Abs64 | empty |
 | 14 | Branch26OrStub | little-endian u32 gap |
 | 15 | Cond19OrStub | little-endian u32 gap |
+| 16 | NearWord | empty |
 
 The isolated project stages the compiler's own format table twice: once with
 only the eight fields that upstream has, and once whole. [Field.antt](Field.antt) uses the upstream `one_of`
 and `little_endian` combinators. It shows that the original decoder rejects
 8, both tables read 0 through 7 identically on encoded inputs, and all
-16 extended cases return the expected constructor and leave an arbitrary
+17 extended cases return the expected constructor and leave an arbitrary
 suffix intact. This covers every representable register byte and gap.
-An empty input, tags ≥16 and incomplete payloads are rejected.
+An empty input, tags ≥17 and incomplete payloads are rejected.
 
 [Examples.antt](Examples.antt) uses the upstream symbol and relocation
 decoder bodies with local types. It reads two adjacent Branch26 relocations
@@ -45,7 +46,7 @@ It strips ghost declarations and compiles the methods as Rust with
 [local buffer adapters](Harness.rs) and an item ID represented by its bits.
 The probe checks exact output, suffix preservation and every proper prefix
 for each tested input. It covers all 256 register values, seven gaps per
-stub field, all 240 invalid tag bytes and both complete example relocations.
+stub field, all 239 invalid tag bytes and both complete example relocations.
 
 The formal result concerns the extended wire format. Agreement with the
 source implementation is tested. The checks assume faithful extraction,
