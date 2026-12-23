@@ -8,24 +8,29 @@ from Rattle.arm64_performs.specs.Branches use Carries, IsWithin, branch_words, d
 from Rattle.arm64_performs.specs.Lemmas.Branches use branch_fits, does_branch, does_jump, jump_fits, opposite-lt
 from Rattle.arm64_performs.specs.Lemmas.Encodes use words_are_sound, words_share_nothing
 from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, Flows, LeavesAll, LeavesFlags, consults
+from Rattle.arm64_performs.specs.Symbols use entry_word, near_address
 from Rattle.arm64_performs.specs.Words use Origin, origin, words
 from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, has_words, no_words
 from Rattle.assembler.specs.Encoding use code_bytes
 from Rattle.assembler.specs.Lemmas.Words use length-words
 from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked
 from Rattle.image_theory.specs.Lemmas.Spots use found, found_below
-from Rattle.o3_bytes.specs.Behaves use Behaves, From, LineBehaves, Makes, Syncs
+from Rattle.machine.types use Reg
+from Rattle.o3_bytes.specs.Behaves use Behaves, From, HasConstant, LineBehaves, Makes, Syncs
 from Rattle.o3_bytes.specs.Lemmas.Linking use
-    bytes, is_near as symbol_is_near, is_written, keeps_all, lies_filled, same_length
+    base, bytes, is_near as symbol_is_near, is_written, keeps_after, keeps_all, lies_filled, piece_is_inside,
+    same_length
 from Rattle.o3_bytes.specs.Lemmas.Naming use address_of_acts, branch_to_acts, call_to_acts, jump_to_acts, lands_at
+from Rattle.o3_bytes.specs.Lemmas.Near use near_acts, near_fits, near_stays
 from Rattle.o3_bytes.specs.Lemmas.Single use from_branch, from_jump, from_words
 from Rattle.o3_bytes.specs.Lines use
-    Line, Referent, address_of, branch_to, call_to, item, jump_to, place_in, pool, referent_of, symbol
+    Line, Referent, address_of, branch_to, byte_of, call_to, item, jump_to, place_in, pool, pool_byte, pool_header,
+    referent_of, symbol
 from Rattle.o3_bytes.specs.Processor use Host, host_with
 from Rattle.o3_bytes.specs.Relocated use
-    Lie, Relocated, Written, label_address, line_address, pool_address, reads_of, words_before
+    FindsNear, Lie, Relocated, Written, label_address, line_address, pool_address, reads_of, words_before
 from Rattle.o3_interface.specs.Compiled use X86
-from Rattle.object.specs.Code use Code, distance as distance_to
+from Rattle.object.specs.Code use Code, distance as distance_to, little_endian
 from Rattle.object.types use symbol-Symbol as Symbol
 from Rattle.x64.specs.Exec use exec
 from Rattle.x64.specs.Flags use holds, tested
@@ -34,15 +39,24 @@ from Rattle.x64.types use Cond, Inst
 from Rattle.x64_asm.types use Item
 from RattleFunction.Processor use Access, Image
 from RattleLanguage.Options use ◌>>=◌
-from RattleLemmas.Processor use at as address_at
+from RattleLemmas.Processor use at as address_at, set_gpr
 from RattleLists.Cases use both_true
 from native.Bool use leb
-from native.List use get_elem?, length, length-append
+from native.List use get_elem?, get_or, length, length-append
 from package.X86.State.Control use Flag
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
 from std.Option use none-ne-some, some
-from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst₂, subst₃, sym, ◌∙◌, ◌≡◌
+
+one_word : (word i : ℕ) → i < 4 → get_or (code_bytes [ word ]) i 0 ≡ byte_of word i
+unfolding code_bytes little_endian
+one_word word zero _ = omega only
+one_word word (suc zero) _ = omega only
+one_word word (suc (suc zero)) _ = omega only
+one_word word (suc (suc (suc zero))) _ = omega only
+one_word word (suc (suc (suc (suc _)))) never = absurd (omega only never)
 
 -- Nothing with words makes an atomic access.
 shares_nothing : (own : Inst) (sets : Bool) (code : List ℕ) (core : Core) (access : Access)
@@ -73,7 +87,7 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
 
   -- What the linker doesn't fill in is there as the encoder wrote it.
   stays_written : (i : ℕ) (own : Item) → get_elem? lines i ≡ some (item own)
-      → Written it.flags text it.piece.label (offset i) (offset (suc i)) (item own)
+      → Written it.flags (base it) text it.piece.label (offset i) (offset (suc i)) (item own)
   stays_written i own is_there = by_item own is_there (is_written it i (item own) is_there)
     where
       stays : (own : Item) → get_elem? lines i ≡ some (item own)
@@ -81,12 +95,12 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
           → offset (suc i) ≡ offset i + 4 * length words
           → Lie code.bytes (offset i) (code_bytes words) → Lie text (offset i) (code_bytes words)
       stays own is_there words ends =
-          keeps_all it linked entry is_loaded i (item own) is_there (code_bytes words) refl
+          keeps_all it linked entry is_loaded i (item own) is_there (code_bytes words) (λ _ never. none-ne-some _ never)
             (omega only (ends, length-words words))
 
       by_item : (own : Item) → get_elem? lines i ≡ some (item own)
-          → Written it.flags code.bytes it.piece.label (offset i) (offset (suc i)) (item own)
-          → Written it.flags text it.piece.label (offset i) (offset (suc i)) (item own)
+          → Written it.flags (base it) code.bytes it.piece.label (offset i) (offset (suc i)) (item own)
+          → Written it.flags (base it) text it.piece.label (offset i) (offset (suc i)) (item own)
       by_item (Item.Inst own) is_there (sets, words, same, known, lies, ends) =
           (sets, words, same, known, stays (Item.Inst own) is_there words ends lies, ends)
       by_item (Item.Here _) _ written = written
@@ -95,19 +109,28 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
       by_item (Item.Jcc condition to) is_there (is_long, near, known, lies, ends) =
           (is_long, near, known, stays (Item.Jcc condition to) is_there
               (branch_words is_long condition (offset i) (it.piece.label to.id)) ends lies, ends)
+      by_item (Item.AddrOf register to) is_there (small, near, known, lies, ends) =
+          (small, near, known,
+            stays (Item.AddrOf register to) is_there [ near_address register.n (offset i) (it.piece.label to.id) ] ends lies,
+            ends)
+      by_item (Item.Entry table to) is_there (lies, ends) =
+          (stays (Item.Entry table to) is_there [ entry_word (it.piece.label table.id) (it.piece.label to.id) ] ends lies, ends)
       by_item _ _ never = absurd never
 
   grows : (own : Line) (at end : ℕ)
-      → Written it.flags code.bytes it.piece.label at end own → at % 4 ≡ 0 → end % 4 ≡ 0
+      → Written it.flags (base it) code.bytes it.piece.label at end own → at % 4 ≡ 0 → end % 4 ≡ 0
   grows (item (Item.Inst _)) _ _ (_, _, _, _, _, ends) aligned = omega only (ends, aligned)
   grows (item (Item.Here _)) _ _ (_, ends) aligned = omega only (ends, aligned)
   grows (item (Item.Jmp _)) _ _ (_, _, _, ends) aligned = omega only (ends, aligned)
   grows (item (Item.Jcc _ _)) _ _ (_, _, _, _, ends) aligned = omega only (ends, aligned)
+  grows (item (Item.AddrOf _ _)) _ _ (_, _, _, _, ends) aligned = omega only (ends, aligned)
+  grows (item (Item.Entry _ _)) _ _ (_, ends) aligned = omega only (ends, aligned)
   grows (item _) _ _ never _ = absurd never
   grows (call_to _) _ _ (_, _, ends) aligned = omega only (ends, aligned)
   grows (jump_to _) _ _ (_, _, ends) aligned = omega only (ends, aligned)
   grows (branch_to _ _) _ _ (_, _, ends) aligned = omega only (ends, aligned)
-  grows (address_of _ _) _ _ (_, _, ends) aligned = omega only (ends, aligned)
+  grows (address_of _ pool) _ _ (_, _, _, _, ends) aligned = omega only (ends, aligned)
+  grows (address_of _ (symbol _)) _ _ (_, _, ends) aligned = omega only (ends, aligned)
 
   text_is_low : entry + length code.bytes < 2 ^ 47
   text_is_low = omega only (has_text.in_user_space, size)
@@ -171,7 +194,7 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
       }) are_words
 
   runs : (i : ℕ) (own : Inst) (at end : ℕ)
-      → Written it.flags text it.piece.label at end (item (Item.Inst own))
+      → Written it.flags (base it) text it.piece.label at end (item (Item.Inst own))
       → at % 4 ≡ 0
       → end ≤ length code.bytes
       → From host image (entry + at) (exec own (entry + end))
@@ -204,10 +227,10 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
   }
 
   label_is_low : (to : ℕ) → entry + it.piece.label to < 2 ^ 47
-  label_is_low to = omega only (it.is_assembled.labels to, it.fits, text_is_low)
+  label_is_low to = omega only (it.is_assembled.labels to, piece_is_inside it, text_is_low)
 
   jumps : (at end to : ℕ)
-      → Written it.flags text it.piece.label at end (item (Item.Jmp (record { id = to })))
+      → Written it.flags (base it) text it.piece.label at end (item (Item.Jmp (record { id = to })))
       → at % 4 ≡ 0
       → end ≤ length code.bytes
       → From host image (entry + at) (λ core. some (address_at (entry + it.piece.label to) core))
@@ -231,7 +254,7 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
   same_words false c at to = rw (same_distance 19 at to) refl
 
   branches : (at end : ℕ) (c : Cond) (to : ℕ)
-      → Written it.flags text it.piece.label at end (item (Item.Jcc c (record { id = to })))
+      → Written it.flags (base it) text it.piece.label at end (item (Item.Jcc c (record { id = to })))
       → at % 4 ≡ 0
       → end ≤ length code.bytes
       → From host image (entry + at) (λ core.
@@ -253,8 +276,47 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
             jumps = carries at _ known.jumps;
           }))
 
+  finds_near : (at end r to : ℕ)
+      → FindsNear (record { is_read = it.flags }) text at end r to
+      → at % 4 ≡ 0
+      → end ≤ length code.bytes
+      → entry + to < 2 ^ 47
+      → From host image (entry + at) (λ core. some (address_at (entry + end) (set_gpr core r (entry + to))))
+  finds_near at end r to (small, near, known, lies, ends) aligned inside low =
+      near_acts host image (entry + at) r (entry + to) (entry + end) (omega only (aligned, is_loaded.is_aligned.0)) small
+        (subst (λ (word : ℕ). HasWords image (entry + at) [ word ]) (sym (near_stays r entry at to))
+          (has_words_at at [ near_address r at to ] (and_word (near_fits r at to (omega only small)) no_words) lies
+            (omega only (inside, ends))))
+        (omega only ends) (omega only (text_is_low, inside), low) (omega only near) (carries at end known)
+
+  has_constant : (at byte : ℕ) → at < length code.bytes → get_or text at 0 ≡ byte
+      → HasConstant host image (entry + at) byte
+  has_constant at byte inside same =
+      let found = x86.is_linked.has_code (entry + at) _ (has_text.byte at (omega only (inside, size))) in
+      (found.0 ∙ ap some same, found.1)
+
+  -- A table holds distances, which stay.
+  entries : (at end table to : ℕ)
+      → Lie text at (code_bytes [ entry_word table to ]) × (end ≡ at + 4)
+      → end ≤ length code.bytes
+      → table < 2 ^ 47
+      → (i : ℕ) → i < 4
+      → HasConstant host image (entry + at + i) (byte_of ((entry + to + 2 ^ 64 - (entry + table)) % 2 ^ 32) i)
+  entries at end table to (lies, ends) inside low i small =
+      let same : entry + to + 2 ^ 64 - (entry + table) ≡ to + 2 ^ 64 - table = omega only in
+      let here : entry + at + i ≡ entry + (at + i) = omega only in
+      rw (same, here) (has_constant (at + i) _ (omega only (inside, ends, small))
+        (lies i (omega only (small, length-words [ entry_word table to ])) ∙ one_word (entry_word table to) i small))
+
   line_is_inside : (i : ℕ) → offset i ≤ length code.bytes
-  line_is_inside i = omega only (it.is_assembled.inside i, it.fits)
+  line_is_inside i = omega only (it.is_assembled.inside i, piece_is_inside it)
+
+  needs_header : (i : ℕ) (register : Reg) → get_elem? lines i ≡ some (address_of register pool)
+      → pool_header ≤ it.pool_start
+  needs_header i register is_there = elim it.has_header [
+    | inl is_there ↦ is_there
+    | inr (_, never) ↦ absurd (never i register is_there)
+  ]
 
   line_does : (i : ℕ) (line : Line)
       → get_elem? lines i ≡ some line
@@ -325,7 +387,23 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
                 some (address_at (cond taken (entry + it.piece.label to.id) b) core))) here next
               (branches _ _ condition to.id (stays_written i (Item.Jcc condition to) is_there) aligned
                 (line_is_inside (suc i))))
-      by_line (item own) is_there = absurd (stays_written i own is_there)
+      by_line (item (Item.AddrOf register to)) is_there =
+          subst₃ (λ a b c. From host image a (λ core. some (address_at b (set_gpr core register.n c)))) here next
+            (labelled to.id)
+            (finds_near _ _ register.n _ (stays_written i (Item.AddrOf register to) is_there) aligned
+              (line_is_inside (suc i)) (label_is_low to.id))
+      by_line (item (Item.Entry table to)) is_there =
+          let written = stays_written i (Item.Entry table to) is_there in
+          (omega only (written.1, it.starts),
+            λ k small.
+              subst₃ (λ a b c. HasConstant host image (a + k) (byte_of ((b + 2 ^ 64 - c) % 2 ^ 32) k)) here
+                (labelled to.id) (labelled table.id)
+                (entries _ _ (it.piece.label table.id) (it.piece.label to.id) written (line_is_inside (suc i))
+                  (omega only (label_is_low table.id)) k small))
+      by_line (item (Item.Call own)) is_there = absurd (stays_written i (Item.Call own) is_there)
+      by_line (item (Item.CallVia own)) is_there = absurd (stays_written i (Item.CallVia own) is_there)
+      by_line (item (Item.Tail own)) is_there = absurd (stays_written i (Item.Tail own) is_there)
+      by_line (item (Item.Address r at)) is_there = absurd (stays_written i (Item.Address r at) is_there)
       by_line (call_to (symbol target)) is_there =
           let own = call_to (symbol target) in
           let (known, lies, ends) = is_written it i own is_there in
@@ -367,11 +445,39 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
       by_line (call_to pool) is_there = absurd ((is_written it i (call_to pool) is_there).0)
       by_line (jump_to pool) is_there = absurd ((is_written it i (jump_to pool) is_there).0)
       by_line (branch_to c pool) is_there = absurd ((is_written it i (branch_to c pool) is_there).0)
-      by_line (address_of r pool) is_there = absurd ((is_written it i (address_of r pool) is_there).0)
+      by_line (address_of register pool) is_there =
+          let (small, near, known, lies, ends) = is_written it i (address_of register pool) is_there in
+          let word = near_address register.n (offset i) (base it) in
+          let has_header = needs_header i register is_there in
+          let pool_at : entry + base it ≡ pool_address it entry = omega only has_header in
+          subst₃ (λ a b c. From host image a (λ core. some (address_at b (set_gpr core register.n c)))) here next pool_at
+            (finds_near _ _ register.n (base it)
+              (small, near, known,
+                keeps_all it linked entry is_loaded i (address_of register pool) is_there (code_bytes [ word ])
+                  (λ _ never. cc only never) (omega only (ends, length-words [ word ])) lies,
+                ends)
+              aligned (line_is_inside (suc i)) (omega only (it.pool_fits, text_is_low)))
 
-places_are_low : (linked : Linked) (entry : ℕ)
-    → entry < 2 ^ 47
-    → (referent : Referent) → place_in linked (entry - 16) referent < 2 ^ 47
+  pool_is_there : (i : ℕ) → i < 8 * length constants
+      → HasConstant host image (pool_address it entry + pool_header + i) (pool_byte constants i)
+  pool_is_there i is_index =
+      let from : pool_header ≤ it.pool_start = elim it.has_header [
+        | inl has ↦ has
+        | inr (is_empty, _) ↦ absurd (omega only (is_index, ap length is_empty))
+      ] in
+      let is_at : pool_address it entry + pool_header + i ≡ entry + (it.pool_start + i) = omega only from in
+      rw is_at (has_constant (it.pool_start + i) _ (omega only (it.pool_fits, is_index))
+        (keeps_after it linked entry is_loaded (it.pool_start + i) (omega only it.pool_follows) ∙ it.has_pool i is_index))
+
+  pool_ends_low : pool_address it entry + pool_header + 8 * length constants < 2 ^ 47
+  pool_ends_low = elim it.has_header [
+    | inl has ↦ omega only (has, it.pool_fits, text_is_low)
+    | inr (is_empty, _) ↦ omega only (ap length is_empty, it.pool_fits, text_is_low)
+  ]
+
+places_are_low : (linked : Linked) (base : ℕ)
+    → base < 2 ^ 47
+    → (referent : Referent) → place_in linked base referent < 2 ^ 47
 places_are_low linked _ _ (symbol name) = omega only (linked.has_symbol name, linked.in_user_space)
 places_are_low _ _ low pool = omega only low
 
@@ -386,15 +492,14 @@ pub relocated_behaves :
         lines constants
 relocated_behaves it linked x86 entry is_loaded =
     let is_low = text_is_low it linked x86 entry is_loaded in
-    let is_empty = ap length it.has_no_pool in
     record {
       each = line_does it linked x86 entry is_loaded;
       are_low = λ i. (omega only (line_is_inside it linked x86 entry is_loaded i, is_low),
-          omega only (it.is_assembled.labels i, it.fits, is_low));
-      are_near = λ first second. omega only (it.is_assembled.labels first, it.fits, it.is_small, it.starts);
-      places_are_low = places_are_low linked entry (omega only is_low);
-      has_pool = λ i is_index. absurd (omega only (is_index, is_empty));
-      pool_is_low = omega only (is_low, is_empty);
+          omega only (it.is_assembled.labels i, piece_is_inside it, is_low));
+      are_near = λ first second. omega only (it.is_assembled.labels first, piece_is_inside it, it.is_small, it.starts);
+      places_are_low = places_are_low linked (pool_address it entry) (omega only (is_low, it.pool_fits));
+      has_pool = pool_is_there it linked x86 entry is_loaded;
+      pool_is_low = pool_ends_low it linked x86 entry is_loaded;
     }
 
 pub first_line : {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)

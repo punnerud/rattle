@@ -72,10 +72,13 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   `lemmas/Linking.antt` of `o3_bytes` proves that linking changes only these words, each to the right distance. It
   reaches 2 GB, with no stub. Before a call, jump or branch to a symbol, each flag that is read anywhere in the function
   has to be right, as at `ret`.
+- The address of a label or of the function's constants in a register, as one `ADR`. It reaches 1 MB. Further is refused.
+  An entry of a jump table is how far its label is from the table, in 4 bytes, as on x86-64. The jump itself is a load, an
+  addition and a jump through a register, which are above. The constants follow the code.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, addresses of the function's own constants and tables, other shifts, multiplication, division, jumps by a
-table, floats, and atomic accesses.
+`movsx` to 32 bits, other shifts, multiplication, division, floats, and atomic
+accesses.
 
 ## How the state is shown
 
@@ -100,8 +103,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 - **Memory order.** The model doesn't say in which order other threads see accesses. An access that other threads see is an
   instruction of its own, `Inst.Sync`, and has no words here, so a function with one is refused.
 - The loop that writes a function's instructions, and finds its labels. `Relocated` says what it has to give.
-  `can_be_relocated`, `can_loop` and `can_name` are examples, the first two in bytes that this crate wrote.
-- Constants in memory.
+  `can_be_relocated`, `can_loop`, `can_name` and `can_find` are examples, the first two in bytes that this crate wrote.
 - Finding which flags later code reads. `Flows` only checks what is claimed. A branch reads its
   condition's flags, so a function with one has to claim them.
 
@@ -109,7 +111,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 101 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 109 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the

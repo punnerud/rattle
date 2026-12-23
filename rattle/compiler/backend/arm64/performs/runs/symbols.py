@@ -11,6 +11,18 @@ program, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
 asm, table, refused = [], [], 0
 for line in subprocess.run([program], check=True, text=True, capture_output=True).stdout.splitlines():
     name, number, *own = line.split()
+    if name == "near":
+        at, to, *own = map(str, own); by = int(to) - int(at)
+        if (own == ["refused"]) != (int(number) > 15 or by == 0x100000): raise SystemExit(f"accepted or refused: {line}")
+        if own == ["refused"]: refused += 1; continue
+        k = len(table)
+        asm.append(f'''__asm__(".text\\n.globl _there{k}\\n.p2align 2\\n_case{k}:\\n str x19, [sp, #-16]!\\n mov x19, x0\\n"
+"{''.join(f" ldp x{i}, x{i+1}, [x19, #{8*i}]\\n" for i in range(0, 16, 2))}_there{k}:\\n .byte {','.join(own)}\\n"
+"{''.join(f" stp x{i}, x{i+1}, [x19, #{8*i}]\\n" for i in range(0, 16, 2))} ldr x19, [sp], #16\\n ret\\n");
+extern void case{k}(W *); extern char there{k}[];
+''')
+        table.append(f'{{"near", near_, {number}, 0, case{k}, there{k} + ({by}), 0}},\n')
+        continue
     if own == ["refused"]:
         if name != "address" or int(number) < 16: raise SystemExit(f"refused: {line}")
         refused += 1
@@ -36,7 +48,7 @@ source.write_text('''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t W;
-enum { call_, jump_, address_, branch_ };
+enum { call_, jump_, address_, branch_, near_ };
 ''' + "".join(asm) + "static struct { const char *name; int op, n, back; void (*run)(W *); char *there, *next; } all[] = {\n" + "".join(table) + '''};
 static int taken(int code, int v) {
   int n = v >> 3 & 1, z = v >> 2 & 1, c = v >> 1 & 1, o = v & 1, it = 0;
@@ -54,9 +66,9 @@ int main(void) {
     before[4] = (W)&stack[32]; before[16] = (W)(round % 16) << 28;
     memset(stack, 0x55, sizeof stack); memcpy(after, before, sizeof after); memcpy(want, before, sizeof want);
     W top = stack[31];
-    want[17] = all[k].op != address_;
+    if (all[k].op != near_) want[17] = all[k].op != address_;
     if (all[k].op == call_) { want[4] -= 8; top = (W)all[k].next; }
-    if (all[k].op == address_) want[all[k].n] = (W)all[k].there;
+    if (all[k].op == address_ || all[k].op == near_) want[all[k].n] = (W)all[k].there;
     if (all[k].op == branch_) want[17] = taken(all[k].n, round % 16);
     all[k].run(after); ran++;
     int bad = stack[31] != top;
