@@ -21,6 +21,8 @@ wrong = {
         (P, "        → ¬ MayReach (source_in build) o\n        → MirMove\n", "        → ¬ ⊥\n        → MirMove\n")], "steps_alone"),
     "a text check that overlooks `spawn`": (C, "(intrinsic spawn _) = allows.asks", "(intrinsic spawn _) = true", "of_intrinsic of_rvalue"),
     "a text check that overlooks `map_pages`": (C, "(intrinsic map_pages _) = allows.asks", "(intrinsic map_pages _) = true", "of_intrinsic of_rvalue"),
+    "a failed setup after which nothing is said": (S, "            → is_set after ≡ false\n            → Prepares Then given (record cpu { registers = after }))",
+        "            → is_set after ≡ false\n            → after ≡ after)", "on_entering bound_of"),
     "a stack for a process that has none": (T, "source layouts none first linked", "source layouts (some (range 0 0)) first linked", "threads_are_correct"),
 }
 os.makedirs(f"{out}/compiler/backend")
