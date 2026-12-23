@@ -16,12 +16,12 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
         bits, by = int(bits), int(form == "by")
     elif words[1] == "const": value = words.pop(0)
     name, d, n, sets, *own = words
-    narrow = bits < 32 and name not in ("cmp", "test")
+    narrow = bits < 32 and name not in ("cmp", "test", "sext")
     if own == ["refused"]:
-        if name not in ("adc", "ud2") and not narrow and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
+        if name not in ("adc", "ud2", "sext32") and not narrow and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
         refused += 1
         continue
-    if name in ("adc", "ud2") or narrow or (name, d) == ("callto", "4") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
+    if name in ("adc", "ud2", "sext32") or narrow or (name, d) == ("callto", "4") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
         raise SystemExit(f"accepted: {line}")
     k = len(table)
     body = f" .byte {','.join(own)}\\n"
@@ -45,7 +45,7 @@ source.write_text('''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t W;
-enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_ };
+enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_ };
 ''' + "".join(asm) + "static struct { const char *name; int op, d, n, sets, bits, by; W value; void (*run)(W *); } all[] = {\n"
     + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
@@ -91,6 +91,7 @@ int main(void) {
     case not_: r = ~a & low; break;
     case mov_: r = b; break;
     case cmov_: r = taken(all[c].value, before[16]) ? b : a; break;
+    case sext_: r = (W)(int64_t)sb; break;
     case setcc_: r = (a & ~(W)0xFF) | taken(all[c].value, before[16]); break;
     case const_: r = all[c].value; break;
     case jcc_: case jmp_: case jmpto_: writes = 0; break;

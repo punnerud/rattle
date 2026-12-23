@@ -38,6 +38,7 @@ GOALS = ("arm64_performs", "o3_bytes", "o3_emission")
 OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
 CONDITIONAL = A + "performs/specs/Forms/Conditional.antt"
+SIGNS = A + "performs/specs/Forms/Signs.antt"
 NARROW = A + "performs/specs/Forms/Narrow.antt"
 OPERANDS = A + "performs/specs/Forms/Operands.antt"
 UNARY = A + "performs/specs/Forms/Unary.antt"
@@ -84,6 +85,12 @@ WRONG = [
     ("SET answers the opposite", CONDITIONAL, "answer_word (opposite_code c)", "answer_word (code_of c)", "arm64_performs contracts"),
     ("SET clears what is above the byte", CONDITIONAL, "0xB3401E20 + d", "0xD3401E20 + d", "arm64_performs contracts"),
     ("the encoder's SET answers the opposite", A + "performs/src/conditional.rt", "opposite(cond) * 0x1000", "code_of(cond) * 0x1000", "arm64_performs theorem"),
+    ("CMOV from memory selects X16", CONDITIONAL, "(code_of c) d.n 17", "(code_of c) d.n 16", "arm64_performs contracts"),
+    ("CMOV of 32 bits loads 64", CONDITIONAL, "fetched (operand_log (is_long s))", "fetched (operand_log true)", "arm64_performs contracts"),
+    ("MOVSXD spreads bit 15", SIGNS, "top_bit Part.word = 31", "top_bit Part.word = 15", "arm64_performs contracts"),
+    ("MOVSX clears what is above", SIGNS, "0x93400000 + top_bit", "0xD3400000 + top_bit", "arm64_performs contracts"),
+    ("MOVSX of 16 bits loads 8", SIGNS, "part_width Part.half = Width.W16", "part_width Part.half = Width.W8", "arm64_performs contracts"),
+    ("the encoder's MOVSXD loads 16 bits", A + "performs/src/signs.rt", "spread(2, 31,", "spread(1, 31,", "arm64_performs theorem"),
     ("8 bits move up as far as 16", NARROW, "above byte = cond byte 24 16", "above byte = cond byte 16 16", "arm64_performs contracts"),
     ("the right side doesn't move up", NARROW, "0x6B000000 31 n m + above byte * 2 ^ 10", "0x6B000000 31 n m", "arm64_performs contracts"),
     ("the left side goes over the right", NARROW, "(narrow_compare byte 16 d.n 17)", "(narrow_compare byte 17 d.n 17)", "arm64_performs contracts"),

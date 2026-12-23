@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- `CMOV` between registers and `SET` of a register.
+-- `CMOV` of a register or memory, and `SET` of a register.
 
 from Arm64.Decode use Instr, bfm, csel, csinc, decode, decode_more, richer
 from Arm64.Execute use access_of, differ, execute, holds as chip_holds, is_predictable, test as chip_test, wrap
@@ -13,24 +13,29 @@ from Rattle.arm64_performs.specs.Forms.Conditional use
     answer_word, byte_word, cmov_words, is_long, select_word, set_words
 from Rattle.arm64_performs.specs.Lemmas.Branches use AreAlike, code-lt, is_opposite, opposite-lt, tests_alike
 from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Forms.Memory use width_log
+from Rattle.arm64_performs.specs.Forms.Operands use fetched
+from Rattle.arm64_performs.specs.Lemmas.Memory use byte_size, is_whole
+from Rattle.arm64_performs.specs.Lemmas.Operands use Ready, keeping_is_sound
 from Rattle.arm64_performs.specs.Lemmas.Sites use Site, Sound, Does, are_ours, goes, refused
 from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, Stands, aside, put, reads, sets as sets_register, shows, stands
-from Rattle.arm64_performs.specs.Shown use Host, Shows
+from Rattle.arm64_performs.specs.Shown use Host, Shows, shown_flag
 from Rattle.arm64_theory.specs.Chip use cpu_of, machine_of
 from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words, on, then
 from Rattle.assembler.specs.Follows use arrives
-from Rattle.machine.types use Reg, Size
+from Rattle.machine.types use Reg, Size, Width
 from Rattle.x64.specs.Exec use exec, meaning
-from Rattle.x64.specs.Flags use Flags, holds, tested
-from Rattle.x64.specs.State use Core, State
-from Rattle.x64.types use Cond, Inst, Op-Type as Op, Rm
+from Rattle.x64.specs.Flags use Flags, Is, flag, holds, tested
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.types use Cond, Inst, Mem-Type as Mem, Op-Type as Op, Rm
 from RattleFunction.Processor use Cpu, Image, plain
 from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use allowed, can_read, load_bytes
 from RattleLemmas.Processor use at, set_gpr
 from RattleLemmas.Proofs.Tests use lt_of_ltb
 from RattleLemmas.Widths use of_bool, w8
 from RattleLemmas.Words use replace_low
-from RattleLists.Cases use guarded, same_some
+from RattleLists.Cases use by_test, guarded, same_some
 from native.Bool use eqb
 from package.X86.State.Control use Flag
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
@@ -179,76 +184,156 @@ mod _ (c : Cond) (d : Reg) (next : ℕ) (core : Core) where
   answers_none : holds c core.flags ≡ none → exec (plain_op (Op.Set c (Rm.Reg d))) next core ≡ none
   answers_none is = rw is refl
 
+mod _ (c : Cond) (d : Reg) (place : Mem) where
+  unfolding exec perform meaning
+
+  may_read_wide : (next : ℕ) (core : Core) (after : State)
+      → exec (plain_op (Op.Cmov c Size.S64 d (Rm.Mem place))) next core ≡ some after
+      → allowed can_read core.perm 8 (address core.gpr place) ≡ true
+  may_read_wide next core after = by_test (allowed can_read core.perm 8 (address core.gpr place))
+    (λ may _. may) λ may_not. rw may_not λ never. absurd (cc only never)
+
+  may_read_low : (next : ℕ) (core : Core) (after : State)
+      → exec (plain_op (Op.Cmov c Size.S32 d (Rm.Mem place))) next core ≡ some after
+      → allowed can_read core.perm 4 (address core.gpr place) ≡ true
+  may_read_low next core after = by_test (allowed can_read core.perm 4 (address core.gpr place))
+    (λ may _. may) λ may_not. rw may_not λ never. absurd (cc only never)
+
+  loads_wide : (next : ℕ) (core : Core) (taken : Bool) → holds c core.flags ≡ some taken
+      → allowed can_read core.perm 8 (address core.gpr place) ≡ true
+      → exec (plain_op (Op.Cmov c Size.S64 d (Rm.Mem place))) next core
+        ≡ some (at next (set_gpr core d.n (cond taken (load_bytes core.mem 8 (address core.gpr place)) (core.gpr d.n))))
+  loads_wide next core taken is may = rw (may, is) refl
+
+  loads_low : (next : ℕ) (core : Core) (taken : Bool) → holds c core.flags ≡ some taken
+      → allowed can_read core.perm 4 (address core.gpr place) ≡ true
+      → exec (plain_op (Op.Cmov c Size.S32 d (Rm.Mem place))) next core
+        ≡ some (at next (
+          set_gpr core d.n (cond taken (load_bytes core.mem 4 (address core.gpr place)) (core.gpr d.n) % 2 ^ 32)))
+  loads_low next core taken is may = rw (may, is) refl
+
+  fails_wide : (next : ℕ) (core : Core) → holds c core.flags ≡ none
+      → allowed can_read core.perm 8 (address core.gpr place) ≡ true
+      → exec (plain_op (Op.Cmov c Size.S64 d (Rm.Mem place))) next core ≡ none
+  fails_wide next core is may = rw (may, is) refl
+
+  fails_low : (next : ℕ) (core : Core) → holds c core.flags ≡ none
+      → allowed can_read core.perm 4 (address core.gpr place) ≡ true
+      → exec (plain_op (Op.Cmov c Size.S32 d (Rm.Mem place))) next core ≡ none
+  fails_low next core is may = rw (may, is) refl
+
 -- ## The families
 
-are_alike : {host : Host} {core : Core} {here : ℕ} {cpu : Cpu Registers} → Shows host core here cpu
-    → (list : List Flag) → AreRead host here list → AreAlike cpu.registers core.flags list
-are_alike shown [] _ = tt
-are_alike shown (f ∷ rest) (is_read, others) = (shown.flags f is_read, are_alike shown rest others)
+by_condition : {C : Type 0} (known : Option Bool) → (known ≡ none → C) → ((taken : Bool) → known ≡ some taken → C) → C
+by_condition none fails _ = fails refl
+by_condition (some taken) _ holds = holds taken refl
+
+are_alike : {host : Host} {core : Core} {here : ℕ} {r : Registers}
+    → ((f : Flag) → host.is_read here f ≡ true → Is (shown_flag r f) (flag core.flags f))
+    → (list : List Flag) → AreRead host here list → AreAlike r core.flags list
+are_alike right [] _ = tt
+are_alike {host} {core} {here} {r} right (f ∷ rest) (is_read, others) =
+    (right f is_read, are_alike {host = host} {core = core} {here = here} {r = r} right rest others)
 
 select_fits : (wide : Bool) (code d n : ℕ) → (code < 16) × (d < 32) × (n < 32) → select_word wide code d n < 2 ^ 32
 select_fits true code d n small = omega only small
 select_fits false code d n small = omega only small
 
-mod _ (sets wide : Bool) (c : Cond) (d n : Reg) where
-  abbrev moving : Inst
-  moving = plain_op (Op.Cmov c (size_of wide) d (Rm.Reg n))
+-- The word, wherever its operand is.
+does_select : {host : Host} {core : Core} {here pc next : ℕ} {now : Cpu Registers} {image : Image} {readable writable : ℕ → Bool}
+    (wide : Bool) (c : Cond) (d n value : ℕ) (taken : Bool) (after : State)
+    → (d < 16) × (n < 32)
+    → Ready host core here pc now
+    → (reg now.registers n ≡ value) × (value < 2 ^ 64) × (core.gpr d < 2 ^ 64)
+    → AreRead host here (tested c)
+    → holds c core.flags ≡ some taken
+    → ((f : Flag) → host.is_read next f ≡ true → host.is_read here f ≡ true)
+    → HasWords image pc [ select_word wide (code_of c) d n ]
+    → next ≡ pc + 4
+    → next < 2 ^ 47
+    → (perm : _)
+    → some (at next (set_gpr (record core { perm = perm }) d (cut wide (cond taken value (core.gpr d))))) ≡ some after
+    → Goes image (plain readable writable) (Shows host after.core after.pc) now
+does_select {host} {core} {here} {now = now} wide c d n value taken after small ready has read is passes words ends_at is_low perm ran =
+    elim words [
+      | then word _ ↦
+        goes (selects wide (code_of c) d n) word (is_select wide (code_of c) d n (omega only (code-lt c), omega only small, small.1))
+          (is_plain wide).0 (is_plain wide).1 ready.is_at ready.is_aligned
+          (rw (select_runs wide (code_of c) d n now taken test) (arrives (
+            subst (λ (last : State). Shows _ last.core last.pc _) (same_some ran)
+              (shows (omega only (ready.is_at, ends_at, is_low)) (λ f is_read. ready.flags f (passes f is_read))
+                (record { gpr = register.gpr; vec = register.vec; same_bytes = register.same_bytes })))))
+    ]
+  where
+    test : chip_holds (code_of c) now.registers ≡ taken
+    test =
+        tests_alike c now.registers core.flags taken
+          (are_alike {host = host} {core = core} {here = here} {r = now.registers} ready.flags (tested c) read) is
 
-  select_does : (d.n < 16) × (n.n < 16) → (host : Host) (image : Image) (here next : ℕ)
-      → Site host image here next sets moving [ select_word wide (code_of c) d.n n.n ]
-      → Does host image here next moving
-  select_does small host image here next site readable writable low core cpu after well shown ran =
-      by_flags (holds c core.flags) refl
-    where
-      by_flags : (known : Option Bool) → holds c core.flags ≡ known
-          → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
-      by_flags none is = absurd (none-ne-some after (sym (moves_none c d next _ wide n is) ∙ ran))
-      by_flags (some taken) is =
-          elim site.has_words [
-            | then word _ ↦
-              goes (selects wide (code_of c) d.n n.n) word (is_select wide (code_of c) d.n n.n numbers) (is_plain wide).0
-                (is_plain wide).1 shown.rip site.is_aligned
-                (rw (select_runs wide (code_of c) d.n n.n cpu taken test) (arrives (
-                  subst (λ (last : State). Shows host last.core last.pc _) (same_some (sym (moves c d next _ wide n taken is) ∙ ran))
-                    (shows (omega only (shown.rip, site.ends_at, site.is_low))
-                      (λ f is_read. shown.flags f (site.flags.passes f is_read))
-                      (record { gpr = register.gpr; vec = register.vec; same_bytes = register.same_bytes })))))
-          ]
-        where
-          numbers : (code_of c < 16) × (d.n < 32) × (n.n < 32)
-          numbers = (omega only (code-lt c), omega only small, omega only small)
+    is_plain : (wide : Bool)
+        → (is_predictable (selects wide (code_of c) d n) ≡ true) × (access_of (selects wide (code_of c) d n) now.registers ≡ none)
+    is_plain true = (refl, refl)
+    is_plain false = (refl, refl)
 
-          test : chip_holds (code_of c) cpu.registers ≡ taken
-          test = tests_alike c cpu.registers core.flags taken (are_alike shown (tested c) site.flags.reads) is
+    register : Stands (set_gpr core d (cut wide (cond taken value (core.gpr d))))
+        (put d (chosen wide taken (reg now.registers n) (reg now.registers d)) now.registers.x) now.registers.q now.bytes
+    register =
+        sets_register d _ _
+          (rw (reads {s = now.registers} d small.0 ready.stands_for, has.0) (is_chosen wide taken value (core.gpr d) has.1 has.2))
+          ready.stands_for
 
-          is_plain : (wide : Bool)
-              → (is_predictable (selects wide (code_of c) d.n n.n) ≡ true)
-                × (access_of (selects wide (code_of c) d.n n.n) cpu.registers ≡ none)
-          is_plain true = (refl, refl)
-          is_plain false = (refl, refl)
+mod _ (sets wide : Bool) (c : Cond) (d : Reg) where
+  abbrev moving : Rm → Inst
+  moving src = plain_op (Op.Cmov c (size_of wide) d src)
 
-          register : Stands (set_gpr core d.n (cut wide (cond taken (core.gpr n.n) (core.gpr d.n))))
-              (put d.n (chosen wide taken (reg cpu.registers n.n) (reg cpu.registers d.n)) cpu.registers.x)
-              cpu.registers.q cpu.bytes
-          register =
-              sets_register d.n _ _
-                (rw (reads {s = cpu.registers} d.n small.0 (stands shown), reads {s = cpu.registers} n.n small.1 (stands shown))
-                  (is_chosen wide taken (core.gpr n.n) (core.gpr d.n) (well.0 n.n) (well.0 d.n)))
-                (stands shown)
-
-  select_is_sound :
-      Sound sets moving (cond (is_ours d.n && is_ours n.n) (some [ select_word wide (code_of c) d.n n.n ]) none)
-  select_is_sound = record {
-    does = λ host image here next code same.
+  select_is_sound : (n : Reg)
+      → Sound sets (moving (Rm.Reg n)) (cond (is_ours d.n && is_ours n.n) (some [ select_word wide (code_of c) d.n n.n ]) none)
+  select_is_sound n = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
         let (ours, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
-        subst (λ code. Site host image here next sets moving code → Does host image here next moving) (same_some is)
-          (select_does (are_ours d.n n.n ours) host image here next);
+        let small = are_ours d.n n.n ours in
+        by_condition (holds c core.flags) (λ none_is. absurd (none-ne-some after (sym (moves_none c d next _ wide n none_is) ∙ ran)))
+          λ taken known.
+            does_select {host = host} {core = core} {here = here} wide c d.n n.n (core.gpr n.n) taken after (small.0, omega only small)
+              (record { is_at = shown.rip; is_aligned = site.is_aligned; stands_for = stands shown; flags = shown.flags })
+              (reads {s = cpu.registers} n.n small.1 (stands shown), well.0 n.n, well.0 d.n) site.flags.reads known
+              (λ f is_read. site.flags.passes f is_read) (subst (HasWords image here) (sym (same_some is)) site.has_words)
+              (site.ends_at ∙ sym (rw (← same_some is) refl)) site.is_low _ (sym (moves c d next _ wide n taken known) ∙ ran);
     fits = λ code same.
         let (ours, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
         let small = are_ours d.n n.n ours in
         subst AreWords (same_some is)
           (and_word (select_fits wide (code_of c) d.n n.n (omega only (code-lt c), omega only small, omega only small)) no_words);
   }
+
+  load_is_sound : (w : Width) (place : Mem)
+      → ((next : ℕ) (core : Core) (after : State) → exec (moving (Rm.Mem place)) next core ≡ some after
+        → allowed can_read core.perm (byte_size w) (address core.gpr place) ≡ true)
+      → ((next : ℕ) (core : Core) (taken : Bool) → holds c core.flags ≡ some taken
+        → allowed can_read core.perm (byte_size w) (address core.gpr place) ≡ true
+        → exec (moving (Rm.Mem place)) next core
+          ≡ some (at next (
+            set_gpr core d.n (cut wide (cond taken (load_bytes core.mem (byte_size w) (address core.gpr place)) (core.gpr d.n))))))
+      → ((next : ℕ) (core : Core) → holds c core.flags ≡ none
+        → allowed can_read core.perm (byte_size w) (address core.gpr place) ≡ true
+        → exec (moving (Rm.Mem place)) next core ≡ none)
+      → Sound sets (moving (Rm.Mem place))
+        (fetched (width_log w) place (cond (is_ours d.n) (some [ select_word wide (code_of c) d.n 17 ]) none))
+  load_is_sound w place may_read runs fails =
+      keeping_is_sound sets (moving (Rm.Mem place)) _ w place may_read
+        (λ host image here next readable writable core after words flags is_low well same ran now pc ready has at_words ends_at.
+          let (ours, is) = guarded (is_ours d.n) _ words same in
+          let may = may_read next _ after ran in
+          by_condition (holds c core.flags) (λ none_is. absurd (none-ne-some after (sym (fails next _ none_is may) ∙ ran)))
+            λ taken known.
+              does_select {host = host} {core = core} {here = here} wide c d.n 17 _ taken after (lt_of_ltb d.n 16 ours, omega) ready
+                (has, omega only (is_whole core.mem well.2 w (address core.gpr place)), well.0 d.n) flags.reads known
+                (λ f is_read. flags.passes f is_read) (subst (HasWords image pc) (sym (same_some is)) at_words)
+                (ends_at ∙ sym (rw (← same_some is) refl)) is_low _ (sym (runs next _ taken known may) ∙ ran))
+        λ words same.
+          let (ours, is) = guarded (is_ours d.n) _ words same in
+          subst AreWords (same_some is)
+            (and_word (select_fits wide (code_of c) d.n 17 (omega only (code-lt c), omega only (lt_of_ltb d.n 16 ours), omega)) no_words)
 
 mod _ (sets : Bool) (c : Cond) (d : Reg) where
   abbrev answering : Inst
@@ -286,7 +371,7 @@ mod _ (sets : Bool) (c : Cond) (d : Reg) where
           test : chip_holds (opposite_code c) cpu.registers ≡ not taken
           test =
               is_opposite c cpu.registers
-              ∙ ap not (tests_alike c cpu.registers core.flags taken (are_alike shown (tested c) site.flags.reads) is)
+              ∙ ap not (tests_alike c cpu.registers core.flags taken (are_alike {host = host} {core = core} {here = here} {r = cpu.registers} shown.flags (tested c) site.flags.reads) is)
 
           middle : Cpu Registers
           middle = record {
@@ -321,7 +406,10 @@ pub cmov_is_sound : (sets : Bool) (c : Cond) (s : Size) (d : Reg) (src : Rm)
     → Sound sets (plain_op (Op.Cmov c s d src)) (cmov_words c s d src)
 cmov_is_sound sets c Size.S64 d (Rm.Reg n) = select_is_sound sets true c d n
 cmov_is_sound sets c Size.S32 d (Rm.Reg n) = select_is_sound sets false c d n
-cmov_is_sound _ _ _ _ (Rm.Mem _) = refused
+cmov_is_sound sets c Size.S64 d (Rm.Mem place) =
+    load_is_sound sets true c d Width.W64 place (may_read_wide c d place) (loads_wide c d place) (fails_wide c d place)
+cmov_is_sound sets c Size.S32 d (Rm.Mem place) =
+    load_is_sound sets false c d Width.W32 place (may_read_low c d place) (loads_low c d place) (fails_low c d place)
 
 pub set_is_sound : (sets : Bool) (c : Cond) (dst : Rm) → Sound sets (plain_op (Op.Set c dst)) (set_words c dst)
 set_is_sound sets c (Rm.Reg d) = answer_is_sound sets c d

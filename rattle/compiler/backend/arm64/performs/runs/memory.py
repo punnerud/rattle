@@ -41,12 +41,21 @@ __asm__(".text\\n.p2align 2\\n_run:\\n stp x29, x30, [sp, #-32]!\\n stp x19, x20
 ''' + "\n".join(f'" .byte {",".join(code[i:i + 20])}\\n"' for i in range(0, len(code), 20)) + ''');
 extern void run(W *, const void *);
 extern const char cases[];
-enum { load_, store_, add_, or_, and_, sub_, xor_, cmp_, test_ };
+enum { load_, store_, signed_, cmov_, add_, or_, and_, sub_, xor_, cmp_, test_ };
 enum { none_, into_, to_, by_ };
 static struct { const char *name; int op, side, sets; W number; int size, t, form, base, index, scale; int64_t by; } all[] = {
 ''' + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
 static W flags(W r, int bits, int cf, int of) { return (W)(r >> (bits - 1)) << 31 | (W)(r == 0) << 30 | (W)!cf << 29 | (W)of << 28; }
+/* What x86-64 says of its condition, by its number. PF is V, as after floats are compared. */
+static int taken(int code, W nzcv) {
+  int sf = nzcv >> 31 & 1, zf = nzcv >> 30 & 1, cf = !(nzcv >> 29 & 1), of = nzcv >> 28 & 1, pf = of, it = 0;
+  switch (code / 2) {
+  case 0: it = of; break; case 1: it = cf; break; case 2: it = zf; break; case 3: it = cf | zf; break;
+  case 4: it = sf; break; case 5: it = pf; break; case 6: it = sf != of; break; case 7: it = zf | (sf != of); break;
+  }
+  return it ^ (code & 1);
+}
 int main(void) {
   static unsigned char cell[64], was[64], hope[64];
   int count = sizeof all / sizeof *all; long runs = 0, carries = 0, overflows = 0;
@@ -86,7 +95,10 @@ int main(void) {
       if (all[c].sets || op == cmp_ || op == test_) { want[16] = flags(r, bits, cf, of); carries += cf; overflows += of; }
     }
     else if (op == store_) memcpy(hope + (at - (W)cell), &now[all[c].t], all[c].size);
-    else { memcpy(&value, (void *)at, all[c].size); want[all[c].t] = value; }
+    else {
+      memcpy(&value, (void *)at, all[c].size); W old = now[all[c].t] & low;
+      want[all[c].t] = op == signed_ ? (W)((int64_t)(value << up) >> up) : op == cmov_ ? taken(all[c].number, now[16]) ? value : old : value;
+    }
     if (!(op < add_ || all[c].sets || op == cmp_ || op == test_)) want[16] = 1;  /* Nobody reads them. */
     run(now, cases + 36 * c);
     if (want[16] == 1) now[16] = 1;
