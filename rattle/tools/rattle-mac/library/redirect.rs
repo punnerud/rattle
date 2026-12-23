@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `library.sh --catch-panics`: point a few symbols of the Rattle object at catch.c.
+//! Points the panic routine of the Rattle object at C, and for `library.sh --catch-panics` a few imports too.
 //!
-//! The panic routine is one `udf`. It becomes a branch to `_rattle_catch_panic`. Five imports get
-//! the names of their hooks. No other code changes. An object of another shape is refused.
+//! The panic routine is one `udf`. It becomes a branch to panic.c's `_rattle_library_panic`, or to catch.c's
+//! `_rattle_catch_panic`. For catch.c five imports also get the names of their hooks. No other code changes. An
+//! object of another shape is refused.
 
 const HOOKS: [(&str, &str); 5] = [
     ("_write", "_rattle_catch_write"),
@@ -34,7 +35,9 @@ fn put(data: &mut [u8], at: usize, value: usize) -> Result<(), String> {
     Ok(())
 }
 
-pub fn redirect(object: &[u8]) -> Result<Vec<u8>, String> {
+pub fn redirect(object: &[u8], catches: bool) -> Result<Vec<u8>, String> {
+    let hooks: &[(&str, &str)] = if catches { &HOOKS } else { &[] };
+    let target: &[u8] = if catches { b"_rattle_catch_panic\0" } else { b"_rattle_library_panic\0" };
     let mut data = object.to_vec();
     if get(&data, 0)? != 0xFEED_FACF || get(&data, 12)? != 1 {
         return Err("not a Mach-O object".into());
@@ -80,7 +83,7 @@ pub fn redirect(object: &[u8]) -> Result<Vec<u8>, String> {
             let value = u64::from_le_bytes(symbols[entry + 8..entry + 16].try_into().unwrap());
             panic = Some((section as usize, value));
         } else if kind == N_EXT {
-            if let Some((old, new)) = HOOKS.iter().find(|(old, _)| old.as_bytes() == name) {
+            if let Some((old, new)) = hooks.iter().find(|(old, _)| old.as_bytes() == name) {
                 hooked.push(*old);
                 let place = strings.len();
                 strings.extend_from_slice(new.as_bytes());
@@ -89,15 +92,15 @@ pub fn redirect(object: &[u8]) -> Result<Vec<u8>, String> {
             }
         }
     }
-    for (old, _) in HOOKS {
-        if !hooked.contains(&old) && !OPTIONAL.contains(&old) {
+    for (old, _) in hooks {
+        if !hooked.contains(old) && !OPTIONAL.contains(old) {
             return Err(format!("the object doesn't import {old}"));
         }
     }
 
     // The new import goes last, after the other undefined symbols.
     let place = strings.len();
-    strings.extend_from_slice(b"_rattle_catch_panic\0");
+    strings.extend_from_slice(target);
     symbols.extend_from_slice(&(place as u32).to_le_bytes());
     symbols.extend_from_slice(&[N_EXT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     let undefined = get(&data, dysymtab + 28)? as usize;

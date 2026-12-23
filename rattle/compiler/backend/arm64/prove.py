@@ -66,10 +66,25 @@ arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refin
 
 # What each crate below is proved for, in this order. The names are looked for in its sources.
 THEOREMS = {
+    "arm64_decoding": ["the words are decoded as specified"],
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
+    "layout": ["its functions meet their contracts"],
+    "object": ["its functions meet their contracts"],
+    "link": ["its functions meet their contracts"],
+    "table_listings": ["its functions meet their contracts"],
+    "table_linking": ["its functions meet their contracts"],
+    "recipes": ["the recipes' functions write the specified code"],
+    "tables": ["the tables' functions write the specified routines"],
+    "x64_refinement": ["its functions meet their contracts"],
+    "x64_backend": ["the baseline generator's functions write the specified code"],
+    "o3_interface": ["its functions meet their contracts"],
+    "arm64_processor": ["its lemmas and proofs"],
+    "x64_linking": ["its proofs, without the modules in PARTLY"],
+    "runtime_theory": ["its proofs, without the modules in PARTLY"],
     "arm64_loading": ["can_be_started"],
+    "arm64_witness": ["its lemmas and proofs"],
     "arm64_theorems": ["arm64_implements", "linked_implements"],
     "macho_image": ["the writer makes a file that is linked"],
     "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "quiet_program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "panics_is_outside", "a_host", "add_checked_implements"],
@@ -329,6 +344,18 @@ class Proof:
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
 
 
+def only_contracts():
+    """The crates below that get no `theorem` here. `contracts` doesn't read their proofs, so it accepts no function.
+    Nothing of ours may reach them: only then are the original's theorems about the same sources and logic."""
+    ours = [*files(HERE + "/over"), *open(HERE + "/over/absent").read().split()]
+    # Folders of crates can lie in each other. This asks for too much then, which is safe.
+    changed = {c for c, (folder, *_) in CRATES.items() if folder.startswith(A) or any(f.startswith(folder + "/") for f in ours)}
+    rest = [c for c in dict.fromkeys(d for crate in THEOREMS for d in below(crate)) if c not in THEOREMS]
+    reached = [c for c in rest if changed & {c, *below(c)}]
+    if reached: raise Surprise(f"over/ or arm64/ reaches these, so they need their own line in THEOREMS: {', '.join(reached)}")
+    return rest
+
+
 def prove(proof, only=None):
     """`only` names the crates to prove, in place of all in THEOREMS. Then it's no full check."""
     names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "linking", "loading", "witness", "theorems", "darwin") for f in
@@ -380,6 +407,9 @@ WRITER = "over/" + B + "x86/assembler/src/assembler.rt"
 ODD_CODE = ("    Code::new(vec![0; 8], vec![address])", "    let _ = address;\n    Code::new(vec![0], Vec::new())")
 FIELDS = "../object/specs/Stubs.antt"
 WORD_WITH_STUB = ("suits_stub NearWord = false", "suits_stub NearWord = true")
+# A word that another thread may be storing, read with LDR.
+LINES = "../abi/tables/src/line.rt"
+PLAIN_LOAD = ("asm.emit(Instruction::load_shared(to, from))", "asm.emit(Instruction::Mov(to, assembler::Source::Mem(from)))")
 EXECUTE = "model/src/Execute.antt"
 WRONG_MODEL = [
     ("CFINV does nothing", "set_registers cfinv _ s = record s { c = not s.c }", "set_registers cfinv _ s = record s { c = s.c }", "Arithmetic"),
@@ -508,6 +538,24 @@ def word_with_stub(tree, proof):
     shutil.rmtree(keep)
 
 
+def plain_load(tree, proof):
+    """What the tables' functions write is compared with their listings, and those ask for LDAR."""
+    keep = OUT + "/wrong"
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    wrong = Proof(tree, keep)
+    at = changed(tree, LINES, [PLAIN_LOAD])
+    code, said = wrong.contracts("tables")
+    if code: raise Surprise(f"the plain load was refused too early:\n{said[:3000]}")
+    try: wrong.theorem("tables")
+    except Surprise as e: said = str(e)
+    else: raise Surprise("accepted, but wrong: a plain load of a shared word")
+    os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{LINES}"), at)
+    if "line-add-returns" not in said: raise Surprise(f"a plain load of a shared word: refused, but not in `add`:\n{said[:3000]}")
+    print("refused in `add`: a plain load of a shared word", flush=True)
+    shutil.rmtree(keep)
+
+
 def compare(model, seed, count, *more):
     r = subprocess.run([sys.executable, "-B", model + "/tests/compare.py", ANTT, str(count), *more], capture_output=True, text=True,
                        env={**os.environ, "SEED": str(seed)})
@@ -563,6 +611,7 @@ def lay_model(tree):
 
 def main():
     slow = sys.argv[2:] == ["--slow"]
+    rest = only_contracts()
     os.makedirs(OUT, exist_ok=True)
     tree = OUT + "/tree"
     for old in ("proved", "wrong", "wrong-tree"): shutil.rmtree(f"{OUT}/{old}", ignore_errors=True)  # no cache
@@ -575,11 +624,16 @@ def main():
     theorems = wrong_theorems(tree, proof)
     odd_code(tree, proof)
     word_with_stub(tree, proof)
+    plain_load(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
-    print(f"All {len(THEOREMS)} theorems are accepted, over {crates} crates, with no axiom and nothing marked unproved. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord and {model} wrong models are refused, "
-          f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.")
+    print(f"{len(THEOREMS)} of {crates} crates have their theorems accepted here, with no axiom and nothing marked unproved in them. "
+          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word and {model} wrong models are refused, "
+          f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
+          f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
+          "Their theorems are those of the x86 build, run by its own `theorem` steps and not by this script. "
+          "Those of core, alloc and std leave out the modules that their BUILD.bazel lists as unproved.\n"
+          "All of it is about the sources as for x86_64-linux.")
 
 
 if __name__ == "__main__":

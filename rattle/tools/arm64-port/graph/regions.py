@@ -44,7 +44,9 @@ RANK = {"add": 0, "body": 1, "contract": 2, "signature": 3, "file": 3, "build": 
 BOUNDARY = {"signature", "contract", "build", "file"}
 SURE_HOW = {"local", "path", "method-self", "assoc", "assoc-self", "fn-value"}
 MODULE_EDGES = {"uses", "path-ref", "calls", "calls-exact", "imports", "refs"}
-CLAUSE_RE = re.compile(r"\b(requires|ensures|decreases|invariant|reads|writes|panics|terminates)\b")
+CLAUSE_WORDS = ("requires", "ensures", "decreases", "invariant", "reads", "writes", "panics", "terminates",
+                "total_if", "panics_only_if", "canceled", "always", "spec", "ghost")
+CLAUSE_RE = re.compile(r"\b(%s)\b" % "|".join(CLAUSE_WORDS))
 WORD = r"(?<![\w]){}(?![\w])"
 # likely scores: the measured precision of the edge, or a guess (README.md)
 P_METHOD_NAME = 0.46
@@ -205,7 +207,7 @@ def split_header(header):
         w = re.search(r"\bwhere\b", contract)
         if w:  # a where clause after the contract is still the signature's
             sig, contract = sig + " " + contract[w.start():], contract[:w.start()]
-    attrs = re.findall(r"#\[\s*total\b[^\]]*\]", sig)
+    attrs = re.findall(r"#\[\s*(?:total|partial|never_panics|unconfined)\b[^\]]*\]", sig)
     for a in attrs:
         sig = sig.replace(a, " ")
     return norm(sig), norm(contract + " " + " ".join(attrs))
@@ -231,6 +233,341 @@ def count_params(header):
     n += seen
     has_self = bool(re.match(r"\s*(&\s*('\w+\s+)?)?(mut\s+)?self\b", inner))
     return {"all": n, "self": has_self}
+
+
+# ---------------------------------------------------------------------------------------------
+# Items: a file cut into its items, for merge_check.py. A gap may hold several types, and its name changes
+# when a function is added beside it, so two versions of a file are compared by items and not by gaps. Every
+# token of a file is in exactly one item, so no change can fall between two.
+
+
+TOKEN = re.compile(r"""(?P<skip>\s+|//[^\n]*)|(?P<block>/\*)|(?P<raw>b?c?r(?P<h>\#*)".*?"(?P=h))|(?P<str>[bc]?"(?:\\.|[^"\\])*")"""
+                   r"""|(?P<chr>b?'(?:\\u\{[0-9a-fA-F_]+\}|\\x[0-9a-fA-F]{2}|\\.|[^\\'\n])')|(?P<life>'[A-Za-z_]\w*)"""
+                   r"""|(?P<word>(?:r\#)?\w+)|(?P<punct>.)""", re.S)
+OPEN, CLOSE = {"(": ")", "[": "]", "{": "}"}, {")", "]", "}"}
+
+
+def tokens_of(src):
+    """[(text, start, end)] without comments and spaces."""
+    if "/*" not in src:
+        return [(sys.intern(m.group(0)), m.start(), m.end()) for m in TOKEN.finditer(src) if m.lastgroup != "skip"]
+    out, i, n = [], 0, len(src)
+    while i < n:
+        m = TOKEN.match(src, i)
+        if m.lastgroup == "block":
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if src.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif src.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            continue
+        if m.group("skip") is None:
+            out.append((sys.intern(m.group(0)), i, m.end()))
+        i = m.end()
+    return out
+
+
+class Item:
+    """One item of a file. key: its name in the file. name: what others call it. kind: fn, type, trait, impl,
+    const, macro, use, mod, ghost, attr, call (a macro that writes items), antt, import or other. head and body:
+    its tokens before and in its braces, for a fn (for the rest, all is head). owner: the type or trait whose
+    impl it is in. trait: that impl's trait. inside: the keys of the headers that it is in."""
+    __slots__ = ("key", "name", "kind", "head", "body", "start", "end", "owner", "trait", "inside", "names", "glob")
+
+    def __init__(self, **k):
+        self.body, self.owner, self.trait, self.inside, self.names, self.glob = (), None, None, (), (), False
+        self.name, self.start, self.end = None, 0, 0
+        for a, b in k.items():
+            setattr(self, a, b)
+
+    @property
+    def tokens(self):
+        return self.head + self.body
+
+
+TYPE_WORDS = {"struct", "enum", "union", "type"}
+BEFORE = {"pub", "unsafe", "async", "default", "safe", "const", "extern", "linear", "final", "asm"}
+
+
+def _close(t, i):
+    """The index after the bracket that closes the one at i."""
+    depth = 0
+    for k in range(i, len(t)):
+        if t[k][0] in OPEN:
+            depth += 1
+        elif t[k][0] in CLOSE:
+            depth -= 1
+            if depth == 0:
+                return k + 1
+    return len(t)
+
+
+def _until(t, i, end, stops):
+    """The index of the first of `stops` from i on, outside brackets."""
+    while i < end:
+        if t[i][0] in stops:
+            return i
+        i = _close(t, i) if t[i][0] in OPEN else i + 1
+    return end
+
+
+def _is_clause(t, i, k):
+    """Whether the brace at k, in the item from i, is a clause's."""
+    j = k - 1
+    if j > i and t[j][0] in (":", "="):
+        j -= 1
+    if j > i and t[j][0].startswith('"') and t[j - 1][0] == "for":
+        return False
+    back = [t[x][0] for x in range(j, max(i, j - 3), -1)]
+    if back and back[0] in CLAUSE_WORDS or back[:1] == ["where"]:
+        return True
+    if back[:1] == ["*"]:
+        return back[1:2] and back[1] in CLAUSE_WORDS
+    if len(back) > 1 and back[1] == "*":
+        return len(back) > 2 and back[2] in CLAUSE_WORDS
+    return len(back) > 1 and back[1] in CLAUSE_WORDS
+
+
+def _subject(head):
+    """(trait, type) of an impl's header, by their last names."""
+    i, depth, parts, now = head.index("impl") + 1, 0, [], []
+    for x in head[i:]:
+        if x == "<":
+            depth += 1
+        elif x == ">" and (not now or now[-1] != "-"):
+            depth -= 1
+        elif depth == 0 and x == "for":
+            parts.append(now)
+            now = []
+            continue
+        elif depth == 0 and x == "where":
+            break
+        now = now + [x] if depth == 0 else now
+    parts.append(now)
+    last = [next((w for w in reversed(p) if re.match(r"[A-Za-z_]\w*$", w) and w not in ("dyn", "mut")), None) for p in parts]
+    return (last[0], last[1]) if len(last) > 1 else (None, last[0])
+
+
+def _uses(words):
+    """The leaves of a use tree: [(path, name that it binds, glob)]."""
+    out, i = [], 0
+
+    def tree(i, before):
+        path = list(before)
+        while i < len(words):
+            w = words[i]
+            if w == "{":
+                i += 1
+                while i < len(words) and words[i] != "}":
+                    i = tree(i, path)
+                    if i < len(words) and words[i] == ",":
+                        i += 1
+                return i + 1
+            if w in (",", "}", ";"):
+                break
+            if w == "as":
+                out.append((path, words[i + 1] if i + 1 < len(words) else "_", False))
+                return i + 2
+            if w == "*":
+                out.append((path, None, True))
+                return i + 1
+            if w != ":":
+                path = path + [w]
+            i += 1
+        if path[-1:] == ["self"] and len(path) > 1:
+            path = path[:-1]
+        if path:
+            out.append((path, path[-1], False))
+        return i
+    tree(i, [])
+    return out
+
+
+def _items(t, i, end, inside, owner, trait, out, where):
+    while i < end:
+        start = i
+        if t[i][0] == "#":
+            inner = i + 1 < end and t[i + 1][0] == "!"
+            i = _close(t, i + 1 + inner)
+            if inner:
+                w = tuple(x[0] for x in t[start:i])
+                out.append(Item(key=where + "attr " + " ".join(w), name=None, kind="attr", head=w, start=start, end=i, inside=inside))
+                continue
+            while i < end and t[i][0] == "#":
+                i = _close(t, i + 1)
+        k = i
+        while k < end:
+            if t[k][0] == "extern" and ({x[0] for x in t[k + 1:min(k + 2, end)]} & {"crate", "{"} or
+                                        k + 2 < end and t[k + 2][0] == "{"):
+                break
+            if t[k][0] not in BEFORE and not (t[k][0].startswith('"') and t[k - 1][0] == "extern"):
+                break
+            if t[k][0] == "const" and not (k + 1 < end and t[k + 1][0] in BEFORE | {"fn", "impl", "trait"}):
+                break
+            k += 1
+            if t[k - 1][0] == "pub" and k < end and t[k][0] == "(":
+                k = _close(t, k)
+        word = t[k][0] if k < end else ""
+        name = t[k + 1][0] if k + 1 < end else ""
+        lead = [x[0] for x in t[start:k]]
+        add = dict(start=start, inside=inside, owner=owner, trait=trait)
+        words = lambda a, b: tuple(x[0] for x in t[a:b])  # noqa: E731
+        blocky = word in ("impl", "trait", "mod") or word == "extern" and (name == "{" or t[min(k + 2, end - 1)][0] == "{")
+        if word == "fn":
+            j = k
+            while True:
+                j = _until(t, j, end, ("{", ";"))
+                if j < end and t[j][0] == "{" and _is_clause(t, k, j):
+                    j = _close(t, j)
+                    continue
+                break
+            i = _close(t, j) if j < end and t[j][0] == "{" else min(j + 1, end)
+            while i + 2 < end and "asm" in lead and t[i][0] == "for" and t[i + 2][0] == "{":
+                i = _close(t, i + 2)  # an `asm fn` has a body for each processor
+            out.append(Item(key=where + "fn " + name, name=name, kind="fn", head=words(start, j), body=words(j, i), end=i, **add))
+        elif blocky:
+            j = _until(t, k + 1, end, ("{", ";"))
+            head = words(start, j)
+            it = Item(key="", name=name, kind=word if word != "extern" else "other", head=head, end=min(j + 1, end), **add)
+            tr, ty = trait, owner
+            if word == "impl":
+                tr, ty = _subject(head)
+                it.name, it.owner, it.trait = None, ty, tr
+                label = " ".join(head[head.index("impl"):])
+            elif word == "trait":
+                tr, ty, label = name, name, "trait " + name
+            else:
+                label = word + " " + (name if word == "mod" else "")
+            it.key = where + label
+            out.append(it)
+            i = min(j + 1, end)
+            if j < end and t[j][0] == "{":
+                e = _close(t, j) - 1
+                _items(t, i, e, inside + (it.key,), ty, tr, out, it.key + " / ")
+                i = e + 1
+                it.head = it.head + ("{", "}")
+        elif word in TYPE_WORDS or word in ("const", "static", "use", "ghost") or word == "extern":
+            if word in ("struct", "enum", "union"):
+                j = k
+                while True:
+                    j = _until(t, j, end, ("{", ";"))
+                    if j < end and t[j][0] == "{" and _is_clause(t, k, j):
+                        j = _close(t, j)
+                        continue
+                    break
+                i = _close(t, j) if j < end and t[j][0] == "{" else min(j + 1, end)
+            else:
+                i = min(_until(t, k, end, (";",)) + 1, end)
+            w = words(start, i)
+            if word == "use":
+                seen = [x for x in lead if x not in ("{", "}")]
+                for path, bound, glob in _uses(w[k - start + 1:]):
+                    key = " ".join(seen + ["use", "::".join(path)] + (["::*"] if glob else ["as", bound]))
+                    out.append(Item(key=where + key, name=bound, kind="use", head=tuple(key.split(" ")), end=i,
+                                    names=tuple(path), glob=glob, **add))
+            elif word == "ghost":
+                label = " ".join(w[k - start:]) if name == "{" else "ghost " + name
+                out.append(Item(key=where + label, name=None if name == "{" else name, kind="ghost", head=w, end=i, **add))
+            else:
+                if word == "static" and name == "mut":
+                    name = t[k + 2][0]
+                kind = "type" if word in TYPE_WORDS else "const" if word != "extern" else "other"
+                out.append(Item(key=where + kind + " " + name, name=name, kind=kind, head=w, end=i, **add))
+        elif k + 1 < end and (name == "!" or name == ":"):
+            j = _until(t, k, end, ("{", "(", "["))
+            i = _close(t, j) if j < end else end
+            closed = j < end and t[j][0] == "{"
+            if not closed and i < end and t[i][0] == ";":
+                i += 1
+            w = words(start, i)
+            if word == "macro_rules":
+                name = t[k + 2][0]
+                out.append(Item(key=where + "macro " + name, name=name, kind="macro", head=w, end=i, **add))
+            else:
+                out.append(Item(key=where + "call " + " ".join(w[k - start:]), name=None, kind="call", head=w, end=i, **add))
+        else:
+            i = _until(t, k, end, (";", "{", "}"))
+            i = _close(t, i) if i < end and t[i][0] == "{" else min(i + 1, end)
+            w = words(start, i)
+            out.append(Item(key=where + "other " + " ".join(w), name=None, kind="other", head=w, end=i, **add))
+
+
+ANTT_LEAD = {"pub", "abbrev", "unfoldable", "private", "axiom", "data", "record", "mod", "infix", "infixl", "infixr", "instance"}
+
+
+def _antt_items(src, out):
+    """Declarations of an AnTT file: a signature with its equations. Every line that starts in the first
+    column starts one, unless it goes on with the one before."""
+    spans, last, declared = [], None, set()
+    for m in re.finditer(r"[^\n]*\n?", src):
+        line = m.group(0)
+        if not line:
+            continue
+        code = line.split("--", 1)[0] if re.match(r"\s*--", line) else re.sub(r"(^|\s)--\s.*", "", line)
+        w = tuple(re.findall(r'"(?:\\.|[^"\\])*"|[^\s(){}⦃⦄,;"]+|\S', code))
+        if not w:
+            continue
+        if line[0].isspace() or w[0] in (")", "]", "}"):
+            if spans:
+                spans[-1][2].extend(w)
+                spans[-1][4] = m.end()
+            else:
+                spans.append(["other", None, list(w), m.start(), m.end()])
+            continue
+        if w[0] in ("from", "use") or w[0] == "pub" and w[1:2] in (("from",), ("use",)):
+            spans.append(["import", None, list(w), m.start(), m.end()])
+            last = None
+            continue
+        k = 0
+        while k < len(w) - 1 and w[k] in ANTT_LEAD:
+            k += 1
+        name = w[k]
+        if k == 0 and last and (name == last or name not in declared and ":" not in w):
+            spans[-1][2].extend(w)  # an equation of the declaration above, perhaps of an infix one
+            spans[-1][4] = m.end()
+            continue
+        declared.add(name)
+        last = name
+        spans.append(["mod" if "mod" in w[:k] else "antt", name, list(w), m.start(), m.end()])
+    for kind, name, w, a, b in [x for s in spans for x in _imported(*s)]:
+        key = "%s %s" % (kind, name if name else " ".join(w))
+        it = Item(key=key, name=name, kind=kind, head=tuple(w), start=a, end=b)
+        if kind == "import":
+            it.names = tuple(x for x in w if x not in ("from", "use", "pub", "as"))
+            it.glob = "*" in w
+        out.append(it)
+
+
+def _imported(kind, name, w, a, b):
+    """`from M use x, y` as one item for each name."""
+    at = w.index("use") + 1 if kind == "import" and "from" in w[:2] and "use" in w else 0
+    if not at or "," not in w or "*" in w:
+        return [(kind, name, w, a, b)]
+    out, one = [], []
+    for x in w[at:] + [","]:
+        if x != ",":
+            one.append(x)
+        elif one:
+            out.append((kind, name, w[:at] + one, a, b))
+            one = []
+    return out
+
+
+def split_items(path, src):
+    """The items of a .rt, .rs or .antt file, in order. start and end are offsets in src, without the
+    comments before it. Several items may have one key, as with `cfg`."""
+    out = []
+    if path.endswith(".antt"):
+        _antt_items(src, out)
+    else:
+        t = tokens_of(src)
+        _items(t, 0, len(t), (), None, None, out, "")
+        for it in out:
+            it.start, it.end = t[it.start][1] if it.start < len(t) else len(src), t[it.end - 1][2]
+    return out
 
 
 # ---------------------------------------------------------------------------------------------

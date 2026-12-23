@@ -7,7 +7,7 @@ Write a function in Rattle, build it on your Mac and call it from Python.
 > system, `pip install` and `import rattle_native` stop with an error that says so.
 
 [Rattle](https://github.com/anthropics/rattle) is a Rust-like language whose contracts can be proved.
-This package comes from [an independent port of it to arm64 macOS](https://github.com/punnerud/rattle-macos)
+This package comes from [an independent port of it to arm64 macOS](https://github.com/punnerud/rattle-mpe)
 and is not an Anthropic product. It is experimental.
 
 **By default nothing is proved.** A build compiles the crate and checks no contract, and unproved Rattle
@@ -59,7 +59,7 @@ text.count_byte(b"", 256)  # OverflowError
 ```
 
 `build()` takes a `.rt` file, a crate's folder (with `src/lib.rt`), a
-[`.crates` file](https://github.com/punnerud/rattle-macos/tree/arm64-macos/rattle/tools/rattle-mac#standalone-arm64-static-library-for-c-and-rust)
+[`.crates` file](https://github.com/punnerud/rattle-mpe/tree/arm64-macos/rattle/tools/rattle-mac#standalone-arm64-static-library-for-c-and-rust)
 or `source="..."` with `name="..."`. A single `.rt` file is a crate of its own. The files beside it are not
 read.
 
@@ -219,7 +219,7 @@ workers. It normally spreads them, and there is no way to ask for it.
 #### What it costs
 
 Waiting time for one call, the median in µs, on an Apple M3 Pro with other work running
-([tests/measure.py](https://github.com/punnerud/rattle-macos/tree/arm64-macos/rattle/tools/python/tests/measure.py)):
+([tests/measure.py](https://github.com/punnerud/rattle-mpe/tree/arm64-macos/rattle/tools/python/tests/measure.py)):
 
 | | A tiny call | One pass over 1 MB | A 40 ms computation | Workers |
 |---|---:|---:|---:|---:|
@@ -279,12 +279,12 @@ minimum = "13.0"
 The wheel is tagged `py3-none-macosx_13_0_arm64`: one wheel for every Python 3. The macOS version is read
 from the finished dylib. It holds the module, a `.pyi` stub and the dylib, and needs only `rattle-native` at
 run time. Rattle's standard library is linked into the dylib, so ship the
-[NOTICE](https://github.com/punnerud/rattle-macos/blob/arm64-macos/rattle/NOTICE) and license with it. The
+[NOTICE](https://github.com/punnerud/rattle-mpe/blob/arm64-macos/rattle/NOTICE) and license with it. The
 linker signs the dylib ad hoc. Sign it again if your app needs that.
 
 `python -m rattle_native build CRATE -o DIR` writes the same three files without a wheel.
 
-[examples/checksums](https://github.com/punnerud/rattle-macos/tree/arm64-macos/rattle/tools/python/examples/checksums)
+[examples/checksums](https://github.com/punnerud/rattle-mpe/tree/arm64-macos/rattle/tools/python/examples/checksums)
 is a whole project.
 
 ## What is proved
@@ -300,7 +300,7 @@ can't prove. The first run also proves the library crates that yours uses, and k
 took under a minute.
 
 A crate with contracts needs a folder, with `src/lib.rt` and `proofs/Lib.antt`. That file names a tactic or
-answers the goals; see [examples/bounds](https://github.com/punnerud/rattle-macos/tree/arm64-macos/rattle/tools/python/examples/bounds). A crate that needs
+answers the goals; see [examples/bounds](https://github.com/punnerud/rattle-mpe/tree/arm64-macos/rattle/tools/python/examples/bounds). A crate that needs
 only `core` says so with `--deps core` and waits less.
 
 | | |

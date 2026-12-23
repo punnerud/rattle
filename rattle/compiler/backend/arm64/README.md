@@ -7,13 +7,15 @@ The original proves its baseline generator over a [small machine](../x86/assembl
 processor that [follows](../x86/assembler/specs/Follows.antt) it. Here each instruction of that machine is a few
 words of A64, and AnTT checks that an ARM64 processor follows them.
 
-**The theorems are about what the baseline generator's specification asks for: such code does on ARM64 what its MIR
-says. They don't cover what the compiler writes yet**, for two reasons:
+**The baseline generator is proved for ARM64 down to the words that the proved encoder writes**: its functions write
+the code that its specification asks for, and such code does on ARM64 what its MIR says. The
+functions of `runtime` and of the tables also write what their specifications ask for.
 
-- That the generator's own functions write such code is proved for x86, but not for ARM64. The same goes for the
-  functions of `object`, `link` and the tables: here only their specifications and lemmas are checked. The functions of
-  `runtime` are proved for ARM64 too.
-- The last step, to ARM64 words, is roscopeco's encoder and not ours.
+**This doesn't cover what the compiler writes yet**, for two reasons:
+
+- The last step, to ARM64 words, is roscopeco's encoder and not the one that the compiler uses. With its own encoder,
+  the compiler's generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those.
+- `codegen`, which puts whole programs together from the generator's code, isn't proved for ARM64.
 
 Both have to be settled before the compiler can offer a proved ARM64 baseline. [What isn't shown](#what-isnt-shown) has
 the rest.
@@ -46,7 +48,7 @@ Our changes:
   `size_scale`, which bounds on the size of code are multiplied by. It is 1 for x86, and 4 here, as an instruction takes
   at most 15 bytes there and 60 here. So a program can have 2^21 static tables here, and 2^23 on x86.
 
-  The generator's specification is our compiler's own. The encoder isn't (see [below](#what-isnt-shown)).
+  The generator is our compiler's own. The encoder isn't (see [below](#what-isnt-shown)).
 - `#![targets]` in `theory` and in `over/`'s `lib.rt` files names both targets, as in the rest of our compiler.
 - Some names in `witness/lemmas` are `pub` now, for `darwin/`.
 - `darwin/` is ours. For its start code `model/` has one more instruction, `add_stack`: `ADD` of a constant where a
@@ -59,8 +61,10 @@ Our changes:
 It first sees, in seconds, whether `over/` still fits the rest of the compiler, and names the files that don't.
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
-- the crates below pass `contracts` and `theorem`, with no axiom and no module marked unproved,
+- the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved,
+- those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
+- a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
 - the model agrees with this Mac on 6,000 random instructions, 1,500 of them for the optimizer's code,
 - this Mac disagrees with each of 6 wrong models.
@@ -93,8 +97,8 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - The assembler in `over/` writes exactly the words that its specification says.
 - Atomic accesses are aligned. `Allows` in [`Follows.antt`](over/compiler/backend/x86/assembler/specs/Follows.antt) asks
   it of each, and the model runs none that isn't. A program's own come from the MIR's semantics, where an unaligned
-  one faults, and the slots of tables from `is_cache_word`. The runtime's locks aren't covered: `Locking`
-  in `runtime/theory` is one of the modules left out here.
+  one faults, and the slots of tables from `is_cache_word`. `Locking` in
+  `runtime/theory` is checked here too, but nothing ties it to the locks of the runtime that Mac programs have.
 - `arm64_implements`: in a program in memory that has what the generator's specification asks, laid out as
   the original's `Mapped` says, every function's code does what its MIR says.
 - `linked_implements`: the same for a file from the linker, once it is loaded and started.
@@ -190,18 +194,21 @@ compiler's:
   - for each plain load of a fixed word, that the store that filled it is ordered before the store that shared the
     table, and that the load comes after an acquire, or a load and a `dmb ish`, that read the latter. `fresh` in
     M7-arm-ob then says that the load can't give an older word.
-- **What our compiler writes.** The specification is our own generator's, but it ends at a list of
-  instructions of the small machine. From there on the proofs are about the encoder in `over/`, which is
-  roscopeco's (23 files). Our compiler uses `assembler/` and `encode/`, which no proof here covers.
-- **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. For macOS there is one:
-  `add_checked_implements`.
+- **What our compiler writes.** The generator is our own, but it ends at a list of instructions of the small
+  machine. From there on the proofs are about the encoder in `over/`, which is
+  roscopeco's. Our compiler uses `assembler/` and `encode/`, which no proof here covers.
+- **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` and to give an `Image` on x86's Linux.
+  For macOS there is one: `add_checked_implements`.
+- **The functions of the 16 crates that get only `contracts` here**, such as `core`, `std`, `mir` and `base`. That step
+  doesn't read their proofs. Their theorems are the ones that the x86 build runs, on the same files. Those of `core`,
+  `alloc` and `std` leave out the modules that their `BUILD.bazel` lists as `unproved`.
+- **The sources as for `aarch64-macos`.** All steps take `--target x86_64-linux`. The next section lists the differences.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
   `codegen/common/linking` that name Linux's or x86's crates, and those that need them (`left_out`). A theorem that
   needed one would be refused. The rest of the two crates is checked here as the original has it.
-- **That the functions of the generator, `object`, `link` and the tables do what they promise on ARM64.** They
-  pass `contracts`, which checks their specifications and lemmas, but not `theorem`, which checks their code. At least
-  one promise can't be proved as it stands: `emit_pair` in the generator says at most 30 bytes, which is x86's number.
+- **That `codegen` puts programs together rightly on ARM64.** It isn't in `prove.py`. Its theorem for x86 is about a
+  process of x86's Linux.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
   those for Linux. Its macOS code passes too, but promises little about what it does. Mac programs
   ship with that one, `runtime/src/macos_arm64` and `runtime/darwin`. So today's macOS runtime doesn't use
@@ -214,3 +221,28 @@ compiler's:
   objects. The executable also has the runtime's C code and any native objects. The Mach-O linker checks how far
   each branch to them, or across them, has to reach, but nothing is proved about that.
 - The optimizing generator, and macOS's calls.
+
+## What the shipped compiler has and this proof doesn't
+
+The compiler for Macs is built for `aarch64-macos` and with the encoder in `assembler/` and `encode/`. In the crates that
+`prove.py` reads, these lines differ from what it proves.
+
+By `cfg`:
+
+| File | On macOS |
+| --- | --- |
+| `library/std/src/sys.rs` | libSystem (`darwin`, `macos`) in place of Linux's system calls, unless std has the feature `linux-calls` |
+| `library/std/src/os.rs` | also `os::darwin`, on the same condition |
+| `library/std/src/env/consts.rs` | other values of `ARCH`, `OS`, `DLL_EXTENSION` and `DLL_SUFFIX` |
+| `compiler/backend/macho/image/src/sign/digest.rs` | Apple's `CC_SHA256` in place of our SHA-256 |
+
+The functions of libSystem have no contracts, so nothing that calls them can be proved yet.
+
+By `Instruction::WRITES_A64`, a constant of the encoder that is true only in `assembler/`:
+
+| File | With it |
+| --- | --- |
+| `codegen/baseline/src/statics/main_thunk.rt` | the start keeps the return address in a frame |
+| `codegen/baseline/src/memory/routines.rt` | copying and comparing leave out x86's string instructions and alignment |
+| `abi/tables/src/line.rt` | the tables' routines save and restore the return address |
+| `runtime/src/lib.rt` | the macOS start and thread routines in place of Linux's |

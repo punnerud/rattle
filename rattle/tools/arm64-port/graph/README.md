@@ -61,6 +61,7 @@ After that, edit status.json only with `mark`.
 | `coverage.py` | The "have we covered everything" check. |
 | `regions.py` | The region model as a library: a region's nodes and boundary, the claims a diff makes, conflicts and lanes, and the crate build steps a change invalidates. `claims.py`, `impact.py --cutoff` and a build scheduler import it. |
 | `claims.py` | Claims for agents working at once: `claim`, `release`, `list`, `check`, `callers`, `derive`, `verify`, `merge`, `history`, `selftest` (below). |
+| `merge_check.py` | Which branches merge, what to check again, and what collides (below). `merge_check_test.py` has its tests. |
 | `claims.json` | The live claims. Only `claims.py claim` and `release` write it, under a lock, atomically. |
 | `status.json` | Status per node: `todo`, `doing`, `done` or `failed`, with evidence, tests, hashes and the green commit. `in_flight` lists the files git showed changed at seeding time. |
 | `wave4.plan.json`, `wave4-ahead.plan.json` | The plans for wave 4, strict and look-ahead. |
@@ -489,6 +490,131 @@ below changes a signature it uses, and the merge check names it.
   as likely or not at all. The merge check is the backstop.
 - The merge check knows names and argument counts, not types. A changed parameter type with the same
   count passes it. Only the Rattle type check catches that.
+
+## Merging several branches: merge_check.py
+
+`merge_check.py` says of branches that exist: which can be merged as they are, what has to be checked again, and
+where someone has to choose. Two edits in one file are no collision. Two different edits of one function are.
+
+> [!WARNING]
+> It helps with merging and proves nothing. After it, `main` still needs its full check.
+
+```sh
+python3 merge_check.py main a b c                  # a queue: main+a, then b against that, then c
+python3 merge_check.py main a b c --pairs          # each pair by itself
+python3 merge_check.py main a b --out DIR          # also write the merged tree to a new folder
+RATTLE=... python3 merge_check.py main a b --check # also run the checks that it asks for, and no others
+RATTLE=... ANTT=... python3 merge_check.py main a b --check --prove   # and try the contracts
+python3 merge_check_test.py                        # the tests; with $RATTLE, the compiler is asked too
+```
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Everything merges, or it does after the checks that `--check` ran |
+| 1 | A collision: someone has to choose |
+| 2 | A usage error |
+| 3 | Something has to be checked again, or we can't say what and the whole crate has to be |
+| 4 | Types and borrows are settled, but a contract isn't checked |
+
+With several results, 1 counts before 3, and 3 before 4. A branch that collides is left out of the queue. It changes
+no branch, and new objects go to the `--work` folder and not into the repository. The first run reads each source
+file once and keeps its words in `--index`, so later ones start faster.
+
+### The rule
+
+Each branch is a transaction. The items are what `regions.split_items` cuts a file into: functions, types, constants,
+impls, macros, imports, ghost code and AnTT definitions.
+
+- Its **write set** is the items it changed, each with the promise that changed, if any: a signature, a contract, a
+  type, a constant's value, an inline body, an impl, an AnTT definition. A change of just a body has none.
+- Its **read set** is every promise that its changed items use.
+
+1. Both wrote the same item. If the tokens are equal, without comments and spaces, it's no collision. Nor is it if a
+   function has the same header and the same MIR. Otherwise it is one.
+2. One wrote a promise that the other reads: check the reader again. It's a collision only if that check fails, and
+   each side passes alone.
+3. An item that **neither** changed reads a changed promise of both: check it again. If it reads only one's, that
+   branch's own check has covered it.
+
+What can't be named exactly falls back to the whole crate, as "unknown".
+
+A queue needs one check for each branch, since each is compared with all that was merged since its base.
+The sets and the queue follow the intent ring and the footprints of [mpedb](https://github.com/punnerud/mpedb)'s
+design. There too, the conflict test isn't used in production, so that isn't evidence that this one is right.
+
+### Equal MIR
+
+The merged tree is compiled twice, once with each version of the function, and the crate's **whole** MIR has to be
+equal: every item's id, name and bytes, for both targets. Ids are hashes of paths, so a new item doesn't move them. But
+items in a block and closures are numbered, and a nested function can change while the bytes of the one around it
+don't. Comparing the whole crate finds that.
+
+MIR has no contracts, ghost code or code that `cfg` left out. So the headers have to be equal, and a body with a clause,
+an attribute, `cfg`, `debug_assert`, `line!` or the like is never settled by MIR. What a macro hides with `cfg`
+for another feature isn't seen.
+
+### What each check says
+
+- `mir`: the crate parses, and its types and borrows fit, for `aarch64-macos` unless `--target` says otherwise. It
+  says nothing of contracts. The compiler has no step for one function, so this is for the crate.
+- `theorem --trial --only NAME` (`--prove`): the functions named have proofs, given the contracts of the rest. It's a
+  trial, not a theorem. It runs only for crates that `compiler/backend/arm64/prove.py` knows, for x86-64 as there. An
+  AnTT file, or a reader that we only may have found, needs the whole crate. A refused proof counts as a collision,
+  though we don't try each side alone, as we do for types. It unpacks the merged tree, which takes a while.
+- With neither, a changed contract gives "contract not checked", never "merges".
+
+`$RATTLE` may be a wrapper that keeps proofs in a store, so that only what the merge changed is proved.
+
+### What it handles, and what is "unknown"
+
+| Case | Answer |
+|---|---|
+| A new name that shadows another | Found, if the reader's file has a glob or takes it by a path; methods and macros always |
+| A `use` of all names | Unknown for the items of that file, or of all crates above if it is `pub` |
+| Macros | Its users are readers. If a macro that writes items changed or uses what changed, unknown |
+| Impls of one trait | Two for the same type are found, in any two files. An impl for many types: unknown for all above |
+| Types that aren't named | Followed through signatures, fields, aliases and constants, and then unknown |
+| Generic functions | Their header is a promise. Their body isn't, since each is checked once, for all types |
+| Inline bodies | A promise, though only the machine code of others copies them |
+| Constants, `const fn` | A promise, also through other constants |
+| Ghost code, `specs/`, `proofs/`, `lemmas/` | By definition and name. AnTT of a crate and code of the same crate with no name in common: unknown |
+| AnTT names from other modules | By the module's name in the import. Two modules of one name are taken as the same, since scripts here copy files to other places |
+| Files in `over/` | Unknown if the other side changed the file that it replaces |
+| Renamed files | By git's detection. The old module name is a promise. An item moved to another file and changed by the other side is a collision |
+| Deleted and used, deleted and changed | Check again; collision |
+| BUILD.bazel, `#![..]` | Unknown for that crate |
+| Other files | git's text merge decides. A script that reads a changed file isn't found |
+
+Where git reports a conflict but no item collides, the file is put together by items. Where git merges without a word
+but an item would be lost or doubled, that is found too. The result is used only if it has exactly the items
+that both sides ask for. Of comments that both changed, the first side's stay.
+
+Two branches with several merge bases are compared with those merged, as git does. A crate that has to be checked
+whole is named with a few of its items, not all. Following names stops at 100, and then the answer is unknown for each
+crate that sees the changed one. So branches that are far apart often get "check nearly everything".
+
+It can still miss: a reader whose link isn't in the text, such as a name that a macro makes from pieces; effects on
+time and memory; files that a program reads while it runs; anything only a test would show. C, Python and shell files are only text to it.
+
+### How it was tested
+
+- **Pairs made for it** (`merge_check_test.py`): for each case above, a pair that has to be found and a near twin that
+  must not be, in both orders. With `$RATTLE`, the compiler also checks A, B and the merged tree. When only the merged
+  tree is refused, the tool may not have said "merges".
+- **The 32 merges in the history of `main`** when it was written: git had conflicts in 2, and it found collisions in the
+  same 2. Of the rest, 13 merge, and 17 ask for checks: 9 of them for at most 6 crates, 8 for about 400 to 550. We
+  compared each result with the merge commit, item by item. All that people changed by hand was in those two, and in
+  places that the tool had named.
+- **The 21 pairs of seven live branches**: git had conflicts in 11, and it found collisions in the same 11. In 7 of
+  these it also found items that git merges without a word. In six, both branches add a field `link` to the record
+  `Chip`, in different places and with different values, and git's text has the field twice.
+- **The checks, on real code**: `--check` on one past merge, which passes for its 5 crates. `--prove` on two pairs made in
+  `compiler/limits`: one side changes the contract of `max_type_depth`, and the other lets `is_same` rely on it. git
+  merges both. Where the contract got weaker, the proof of `is_same` is refused, so it's a collision. Where it says
+  the same in another way, the trial passes.
+
+The first version of the tool missed some of these, and each miss is a test now: AnTT libraries outside any crate, a
+deletion when there are two merge bases, and a contract that changed together with a signature.
 
 ## A periodic full run stays necessary
 

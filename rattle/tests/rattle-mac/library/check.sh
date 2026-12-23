@@ -43,7 +43,7 @@ for failure in early_return create_failure; do
         flags+=(-DNO_THREAD -Dpthread_create=fail_create)
     fi
     clang -Wall -Werror -I"$OUT_DIR" "${flags[@]}" \
-        "$mac/library/start.c" "$testdir/failure.c" -o "$failure"
+        "$mac/library/start.c" "$mac/library/panic.c" "$testdir/failure.c" -o "$failure"
     perl -e 'alarm 10; exec @ARGV or die $!' "./$failure"
     echo "$failure passed"
 done
@@ -102,3 +102,5 @@ if "$mac/library.sh" --catch-panics panics missing.rt "$work/no-dylib" 2>/dev/nu
     echo "--catch-panics was accepted without --dynamic" >&2
     exit 1
 fi
+"$testdir/several/check.sh" "$work/several"
+echo "several libraries passed"
