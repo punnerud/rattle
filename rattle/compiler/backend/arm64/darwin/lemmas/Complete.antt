@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- Every program of the kind described here has a file and a process, for any slide up to 4 GiB. So what
--- `Linked.antt` assumes holds of all of them.
+-- Every program of the kind described here has a file that `macho_image` may write, and a process, for any
+-- slide up to 4 GiB. So what `Linked.antt` assumes holds of all of them.
 --
 -- The signature's bytes are zeros. macOS refuses such a file, which this model doesn't know. A real
 -- signature may take their place, since `IsWritten` says nothing of those bytes.
@@ -10,40 +10,38 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Lemmas.Bytes use
     AreBytes, both, each_in, each_of, file_are, none_there, one_more, same_byte
-from Rattle.arm64_darwin.specs.Lemmas.Image use body, body_size
-from Rattle.arm64_darwin.specs.Lemmas.Linked use
-    IsPlanOf, bound_at, code_may_execute, code_may_read, import_is_bound, import_may_be_read,
-    linked_image, linked_list, linked_ram, starts_at_start, variables_may_change
-from Rattle.arm64_darwin.specs.Lemmas.Listed use HasList
+from Rattle.arm64_darwin.specs.Lemmas.Image use body_size
 from Rattle.arm64_darwin.specs.Lemmas.Loads use is_loaded, process_at
 from Rattle.arm64_darwin.specs.Lemmas.Numbers use words_length
 from Rattle.arm64_darwin.specs.Lemmas.Parsing use import_words_length
 from Rattle.arm64_darwin.specs.Lemmas.Placing use
     IsPlain, KeepSizes, contents_there, is_contents_there, is_layout_there, layout_there
-from Rattle.macho_image.specs.Lemmas.Written use file_for, is_written
 from Rattle.arm64_darwin.specs.MachO use Name, page
 from Rattle.arm64_darwin.specs.Writing use
     Fits, IsWritten, Plan, file_of, import_words, is_name, links_of, links_start, name_bytes, words
-from Rattle.arm64_loading.specs.Image use Image, address_in as address_in_image
-from Rattle.assembler.specs.Machine use load
 from Rattle.base.specs.Text use Bytes
 from Rattle.link.specs.Internal.Contents use IsContentsOf, filler, part_of, slot_of
-from Rattle.link.specs.Internal.Elf use padded
+from Rattle.link.specs.Internal.Elf use body_of, padded
 from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in, padding_in
+from Rattle.link.specs.Internal.Parts use CanJoin, IsBodyOf
 from Rattle.link.specs.Internal.Sections use
-    in_pages, locals_end, same_section, section_of, start_of
-from Rattle.link.specs.Lemmas.Addresses use item_is_below_end, item_starts_a_slot
-from Rattle.link.specs.Link use CanLink, definitions_of, image_size, is_code, slot_size
-from Rattle.link.specs.Memory use initial_bytes, pointer_entry, rights_of
+    in_pages, locals_end, padded_total, same_section, section_of, start_of
+from Rattle.link.specs.Lemmas.Addresses use find-iff, item_is_below_end, item_starts_a_slot
+from Rattle.link.specs.Lemmas.Program use has_references
+from Rattle.link.specs.Link use
+    CanLink, FitsPages, definitions_of, image_size_in_pages, slot_size
+from Rattle.link.specs.Memory use initial_bytes, pointer_entry
 from Rattle.link.specs.TheConstants use contents-PADDING as PADDING
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.types use
     Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, section-Section as Section
+from Rattle.macho_image.specs.Image use IsLinked
+from Rattle.macho_image.specs.Lemmas.Written use file_for, is_written
 from Rattle.object.specs.Contents use pointers_of, size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
-    LocalsEnd, Marker, Runtime, Start, contents-Pointer as Pointer, symbol-Symbol as Symbol
+    Runtime, Start, contents-Pointer as Pointer, symbol-Symbol as Symbol
 from RattleLanguage.Options use all
 from RattleLemmas.Digits use to_digits, to_le_bytes
 from RattleLemmas.Quantifiers use All
@@ -56,16 +54,17 @@ from std.Path use refl, ◌≡◌
 
 pub record IsSample (objects : List Object) : Type 0 where
   pub can_link : CanLink objects
+  pub fits_pages : FitsPages objects page
   pub are_plain : All IsPlain (definitions_of objects)
-  pub keep_sizes : KeepSizes (definitions_of objects) can_link.can_lay_out are_plain
+  pub keep_sizes : KeepSizes (definitions_of objects) can_link.can_lay_out fits_pages.fits are_plain
   pub have_bytes :
       All
         (λ it. (offset : Symbol → ℕ) → AreBytes (initial_bytes offset it))
         (definitions_of objects)
   pub is_small :
-      start_of (layout_there (definitions_of objects) can_link.can_lay_out are_plain).sizes Bss
+      start_of (layout_there (definitions_of objects) can_link.can_lay_out fits_pages.fits are_plain).sizes
+        Bss
       ≤ 2 ^ 30
-  pub is_short : image_size objects < 2 ^ 31
 
 either_are : (test : Bool) (bytes : Bytes) → AreBytes bytes → AreBytes (cond test bytes [])
 either_are true _ are = are
@@ -78,18 +77,22 @@ digits_there (suc n) number =
 
 mod _ (objects : List Object) (sample : IsSample objects) where
   abbrev layout : Layout
-  layout = layout_there (definitions_of objects) sample.can_link.can_lay_out sample.are_plain
+  layout = layout_there (definitions_of objects) sample.can_link.can_lay_out sample.fits_pages.fits
+        sample.are_plain
 
   abbrev contents : Section → Bytes
-  contents = contents_there (definitions_of objects) sample.can_link.can_lay_out sample.are_plain
+  contents = contents_there (definitions_of objects) sample.can_link.can_lay_out sample.fits_pages.fits
+        sample.are_plain
 
   abbrev is_layout : IsLayoutOf layout (definitions_of objects)
-  is_layout = is_layout_there (definitions_of objects) sample.can_link.can_lay_out sample.are_plain
+  is_layout = is_layout_there (definitions_of objects) sample.can_link.can_lay_out sample.fits_pages.fits
+        sample.are_plain
 
   abbrev has_contents :
       (section : Section) → IsContentsOf layout section (definitions_of objects) (contents section)
   has_contents =
-      is_contents_there (definitions_of objects) sample.can_link.can_lay_out sample.are_plain
+      is_contents_there (definitions_of objects) sample.can_link.can_lay_out sample.fits_pages.fits
+        sample.are_plain
         sample.keep_sizes
 
   filler_is : (contents : Contents) → filler contents < 256
@@ -132,16 +135,39 @@ mod _ (objects : List Object) (sample : IsSample objects) where
   item_are Tables k default inside = in_slot Tables k default inside
   item_are ThreadLocals k default inside = in_slot ThreadLocals k default inside
 
-  padded_are : (section : Section) (size : ℕ) → AreBytes (padded (contents section) size)
+  padded_are : (section : Section) (size : ℕ) → AreBytes (padded page (contents section) size)
   padded_are section size =
-      both (contents section) (replicate (in_pages size - size) PADDING)
+      both (contents section) (replicate (in_pages page size - size) PADDING)
         (each_in (part_of layout section) (definitions_of objects) (item_are section))
-        (same_byte (in_pages size - size) PADDING omega)
+        (same_byte (in_pages page size - size) PADDING omega)
 
   abbrev pub body_there : Bytes
   body_there =
-      body objects is_layout (has_contents Pointers) (has_contents Rodata) (has_contents Text)
-        (has_contents Data)
+      body_of layout.sizes (contents Pointers) (contents Rodata) (contents Text) (contents Data)
+
+  abbrev is_body_there : IsBodyOf layout (definitions_of objects) body_there
+  is_body_there = record {
+    pointers = contents Pointers;
+    rodata = contents Rodata;
+    text = contents Text;
+    variables = contents Data;
+    is_pointers = has_contents Pointers;
+    is_rodata = has_contents Rodata;
+    is_text = has_contents Text;
+    is_variables = has_contents Data;
+    is_joined = refl;
+  }
+
+  can_join_there : CanJoin layout objects
+  can_join_there =
+      let same : padded_total layout.sizes ≡ image_size_in_pages page objects =
+        omega only (is_layout.sizes_of.in_total) in
+      record {
+        has_start = (find-iff is_layout (Runtime Start)).1 sample.can_link.has_start;
+        has_references = has_references objects is_layout sample.can_link;
+        reaches = λ near. omega only (sample.fits_pages.reaches near, same);
+        each_reaches = rw same sample.fits_pages.each_reaches;
+      }
 
   mod _ (imports : List Name) (some_import : 0 < length imports) (few : length imports ≤ 2048)
       (are_names : all is_name imports ≡ true)
@@ -202,40 +228,44 @@ mod _ (objects : List Object) (sample : IsSample objects) where
             omega only (small, few, names_fit), omega);
     }
 
-    pub is_plan_there : IsPlanOf layout plan_there
-    is_plan_there = record {
-      text = refl;
-      variables = refl;
-      zeros = refl;
-      end = refl;
-      entry = refl;
-      is_aligned = omega;
-    }
-
     abbrev pub signature_there : Bytes
     signature_there = replicate 4096 0
 
     abbrev pub file_there : Bytes
     file_there = file_for plan_there body_there signature_there
 
-    pub written_there : IsWritten plan_there body_there file_there
+    written_there : IsWritten plan_there body_there file_there
     written_there =
         is_written plan_there body_there signature_there fits_there
-          (body_size objects is_layout (has_contents Pointers) (has_contents Rodata)
-            (has_contents Text) (has_contents Data))
+          (body_size objects refl is_layout is_body_there)
           (length-replicate 4096 0)
+
+    pub linked_there : IsLinked objects imports file_there
+    linked_there = record {
+      layout = layout;
+      body = body_there;
+      plan = plan_there;
+      is_layout = is_layout;
+      has_pages = refl;
+      is_aligned = omega only;
+      can_join = can_join_there;
+      is_body = is_body_there;
+      has_sizes = record { text = refl; variables = refl; zeros = refl; end = refl; entry = refl };
+      has_names = refl;
+      is_written = written_there;
+    }
 
     body_are : AreBytes body_there
     body_are =
         let sizes = layout.sizes in
         both
-          ((padded (contents Pointers) sizes.pointers ++ padded (contents Rodata) sizes.rodata)
-            ++ padded (contents Text) sizes.text)
-          (padded (contents Data) sizes.variables)
-          (both (padded (contents Pointers) sizes.pointers ++ padded (contents Rodata) sizes.rodata)
-            (padded (contents Text) sizes.text)
-            (both (padded (contents Pointers) sizes.pointers)
-              (padded (contents Rodata) sizes.rodata) (padded_are Pointers sizes.pointers)
+          ((padded page (contents Pointers) sizes.pointers ++ padded page (contents Rodata) sizes.rodata)
+            ++ padded page (contents Text) sizes.text)
+          (padded page (contents Data) sizes.variables)
+          (both (padded page (contents Pointers) sizes.pointers ++ padded page (contents Rodata) sizes.rodata)
+            (padded page (contents Text) sizes.text)
+            (both (padded page (contents Pointers) sizes.pointers)
+              (padded page (contents Rodata) sizes.rodata) (padded_are Pointers sizes.pointers)
               (padded_are Rodata sizes.rodata))
             (padded_are Text sizes.text))
           (padded_are Data sizes.variables)
@@ -249,95 +279,3 @@ mod _ (objects : List Object) (sample : IsSample objects) where
           is_loaded plan_there file_there slide body_there written_there is_whole is_low (
             file_are plan_there body_there signature_there are_names body_are
               (same_byte 4096 0 omega))
-
-      pub image_there : Image objects
-      image_there =
-          linked_image objects is_layout (has_contents Pointers) (has_contents Rodata)
-            (has_contents Text) (has_contents Data)
-            (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
-            is_plan_there written_there loaded_there
-
-      pub starts_there : process_there.registers.pc ≡ address_in_image image_there (Runtime Start)
-      unfolding image_there
-      starts_there =
-          starts_at_start objects is_layout (has_contents Pointers) (has_contents Rodata)
-            (has_contents Text) (has_contents Data)
-            (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
-            is_plan_there written_there loaded_there
-
-      pub ram_there : image_there.ram ≡ process_there.bytes
-      unfolding image_there
-      ram_there =
-          linked_ram objects is_layout (has_contents Pointers) (has_contents Rodata)
-            (has_contents Text) (has_contents Data)
-            (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
-            is_plan_there written_there loaded_there
-
-      pub code_may_run : (k : ℕ) (default : Definition)
-          → k < length (definitions_of objects)
-          → let it = get_or (definitions_of objects) k default in
-            is_code it.contents ≡ true
-            → (i : ℕ) → i < size_of it.contents
-            → let at = image_there.base + image_there.offset (symbol_of it) + i in
-              (process_there.may_read at ≡ true) × (process_there.may_execute at ≡ true)
-      unfolding image_there
-      code_may_run k default inside is_it i within =
-          (code_may_read objects is_layout (has_contents Pointers) (has_contents Rodata)
-              (has_contents Text) (has_contents Data)
-              (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
-              is_plan_there written_there loaded_there k default inside is_it i within,
-            code_may_execute objects is_layout (has_contents Pointers) (has_contents Rodata)
-              (has_contents Text) (has_contents Data)
-              (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
-              is_plan_there written_there loaded_there k default inside is_it i within)
-
-      pub variables_may_be_set : (k : ℕ) (default : Definition)
-          → k < length (definitions_of objects)
-          → let it = get_or (definitions_of objects) k default in
-            (rights_of it.contents).may_write ≡ true
-            → (i : ℕ) → i < size_of it.contents
-            → process_there.may_write (image_there.base + image_there.offset (symbol_of it) + i)
-              ≡ true
-      unfolding image_there
-      variables_may_be_set =
-          variables_may_change objects is_layout (has_contents Pointers) (has_contents Rodata)
-            (has_contents Text) (has_contents Data)
-            (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
-            is_plan_there written_there loaded_there
-
-      pub list_there : HasList image_there process_there.may_read process_there.may_write
-      unfolding image_there
-      list_there =
-          linked_list objects is_layout (has_contents Pointers) (has_contents Rodata)
-            (has_contents Text) (has_contents Data)
-            (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
-            is_plan_there written_there loaded_there
-
-      pub import_there : (k : ℕ) (default : Name)
-          → k < length imports
-          → let at = image_there.base + image_there.offset (Marker LocalsEnd) + 8 * k in
-            (load 8 at process_there.bytes ≡ process_there.address_of (get_or imports k default))
-            × ((i : ℕ) → i < 8 → process_there.may_read (at + i) ≡ true)
-      unfolding image_there
-      import_there k default inside =
-          (import_is_bound objects is_layout (has_contents Pointers) (has_contents Rodata)
-              (has_contents Text) (has_contents Data)
-              (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
-              is_plan_there written_there loaded_there k default inside,
-            λ i few.
-              import_may_be_read objects is_layout (has_contents Pointers) (has_contents Rodata)
-                (has_contents Text) (has_contents Data)
-                (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
-                is_plan_there written_there loaded_there k i inside few)
-
-      -- All of it is below what `Loads.antt` takes for libSystem's functions.
-      pub image_is_below : image_there.base + image_there.offset (Marker LocalsEnd) ≤ slide + 2 ^ 40
-      unfolding image_there
-      image_is_below =
-          let place : image_there.base + image_there.offset (Marker LocalsEnd) + 8 * 0
-              ≡ process_there.slide + 2 ^ 32 + (plan_there.end + 8 * 0) =
-            bound_at objects is_layout (has_contents Pointers) (has_contents Rodata)
-              (has_contents Text) (has_contents Data)
-              (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
-              is_plan_there written_there loaded_there 0 in
-          omega only (place, sample.is_short, is_layout.sizes_of.in_total)

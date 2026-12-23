@@ -56,7 +56,8 @@ x64_linking {B}codegen/common/linking core layout tables table_linking table_lis
 arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory base mir std
 arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link arm64_linking base mir std
 arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory arm64_linking base mir std
-arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
+macho_image {B}macho/image core link object base goal_lemmas pool std
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link macho_image arm64_linking arm64_loading arm64_witness base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -67,6 +68,7 @@ THEOREMS = {
     "arm64_linking": ["arm64_implements"],
     "arm64_loading": ["linked_implements", "can_be_started"],
     "arm64_witness": ["a_host", "add_checked_implements"],
+    "macho_image": ["the writer makes a file that is linked"],
     "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55"],
 }
 

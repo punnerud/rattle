@@ -12,7 +12,9 @@ objects. It reaches libSystem by a table of pointers, which `dyld` fills in when
 - `IsWritten plan body file` (`specs/Writing.antt`): the headers, the body, the table and the names are at their
   places in the file, byte for byte.
 
-`arm64/darwin` proves the other half: what the model of macOS reads from such a file, and how the program then runs.
+[`arm64/darwin`](../../arm64/darwin/README.md) proves the other half: what the model of macOS reads from such a file. For two
+programs it goes on to the end of the process: `a_whole_program` and `sum_ends_with_55` are about every file that
+`write` makes of them.
 
 The whole crate is also proved not to panic, the signature's code included.
 
@@ -20,7 +22,7 @@ The whole crate is also proved not to panic, the signature's code included.
 
 - **That the signature is right.** `write` makes it as long as the plan says and puts it after all the other bytes, so
   it can't change them. macOS refuses to start a file with a wrong one. It can't make the program do something else.
-  `tests/run.py` checks it with `codesign` and by running the files.
+  `arm64/darwin/tests/programs.py` checks it with `codesign` and by running the files.
 - **Which programs are refused.** `write` may give an error for a program that would fit. `Error` lists the reasons.
 - That `cli` uses this. It still links every program with `macho`, which isn't proved.
 

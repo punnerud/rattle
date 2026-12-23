@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(crate))
 names = sys.argv[2:]; del sys.argv[2:]  # prove.py takes no names
 import prove
 S, D, M = "specs/System.antt", "specs/Dyld.antt", "specs/MachO.antt"
-W, LC, LF = "specs/Writing.antt", "lemmas/Commands.antt", "lemmas/Fixups.antt"
+W, LC, LF = "image/specs/Writing.antt", "lemmas/Commands.antt", "lemmas/Fixups.antt"
 LP, LO, LL = "lemmas/Parsing.antt", "lemmas/Loading.antt", "lemmas/Linked.antt"
 LT = "lemmas/Start.antt"
 LM, LG, LB = "lemmas/Entering.antt", "lemmas/Calling.antt", "lemmas/Binding.antt"
@@ -21,6 +21,7 @@ LS, LE = "lemmas/System.antt", "lemmas/Example.antt"
 LA, LI, LW, LX = "lemmas/Starts.antt", "lemmas/Slots.antt", "lemmas/Witness.antt", "lemmas/Words.antt"
 LH, LQ, LV, LR = "lemmas/Whole.antt", "lemmas/Sum.antt", "lemmas/SumCode.antt", "lemmas/Arriving.antt"
 LJ = "lemmas/Listed.antt"
+IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
 wrong = {
@@ -40,13 +41,13 @@ wrong = {
     "a name one byte off": (W, "(1 + 512 * at) ∷", "(1 + 512 * (at + 1)) ∷", "finds_chain"),
     "a pointer that skips one": (W, "2 ^ 63 + 2 ^ 52 + index", "2 ^ 63 + 2 ^ 53 + index", "finds_chain"),
     "a table that isn't read-only later": (W, " 0x10\n", " 0\n", "finds_segments"),
-    "code that may be written": (W, "(plan.variables - plan.text) 5 0", "(plan.variables - plan.text) 7 0", "are_all_in_order"),
-    "a stack size out of nowhere": (W, "stack = 0;", "stack = 8;", "parses"),
+    "code that may be written": ("image/specs/Writing.antt specs/Writing.antt", "(plan.variables - plan.text) 5 0", "(plan.variables - plan.text) 7 0", "are_all_in_order"),
+    "a stack size out of nowhere": ("specs/Writing.antt", "stack = 0;", "stack = 8;", "parses"),
     "a body that starts at 0": (W, "HasAt file page body", "HasAt file 0 body", "file_byte"),
     "a pointer in the first page": (D, "let at = start + place_of it in", "let at = place_of it in", "unchanged"),
     "ones after the file's bytes": (D, "(file.byte (s.offset + index)) 0", "(file.byte (s.offset + index)) 1", "byte_of"),
-    "alignment past a page": (LL, "layout.sizes.align ≤ page", "layout.sizes.align ≤ page + page", "holds_body"),
-    "an entry point elsewhere": (LL, "address_in layout (Runtime Start)", "address_in layout (Runtime Start) + 4", "starts_at_start"),
+    "alignment past a page": (IM, "layout.sizes.align ≤ page", "layout.sizes.align ≤ page + page", "holds_body"),
+    "an entry point elsewhere": (IM, "plan.entry ≡ start\n", "plan.entry ≡ start + 4\n", "starts_at_start"),
     "start code that counts from a word too early": (LX, "0x100000B0", "0x10000090", "by_words"),  # inside `start_runs`
     "start code that stores the wrong register": (LX + " " + LT, "0xF8000211", "0xF8000210", "stores_start"),
     "start code with half the tables": (LX + " " + LT, "0xD2820011", "0xD2810011", "takes_size"),
@@ -75,14 +76,16 @@ wrong = {
     "thread locals somewhere else": (LW, "first_local = room_there + 61440", "first_local = room_there + 61448", "runs_main"),
     "a stack of another size": (LW, "stack = range room_there 61440", "stack = range room_there 61456", "runs_main"),
     "another status": (LW, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited (code + 1))))", "runs_main"),
-    "an address after _exit's": (LW, "leave = the_process.address_of (symbol_of exits)", "leave = the_process.address_of (symbol_of exits) + 4", "has_leave"),
+    "an address after _exit's": (LW, "leave = process.address_of (symbol_of exits)", "leave = process.address_of (symbol_of exits) + 4", "has_leave"),
     "libSystem without its room": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 23", "runs_main"),
     "a return with another value": (LW, "is_answer : exit.result ≡ int u8 (pos code)", "is_answer : exit.result ≡ int u8 (pos (code + 1))", "has_an_end"),
     "the rights of another item": (LW, "may_set 1 room_item", "may_set 0 room_item", "is_whole_program"),
     "less room for the tables": (LW, "tables = space;", "tables = 4095;", "can_start"),
     "settings from another slot": (LW, "settings = definition_in it.code it.fits settings_slot;", "settings = definition_in it.code it.fits 262;", "can_start"),
-    "a name that isn't one": (LW, "95, 95, 101", "0, 95, 101", "the_image"),
-    "a slide of half a page": (LH, "IsWhole Main.compiled 0 refl", "IsWhole Main.compiled 8192 refl", "a_whole_program"),
+    "a name that isn't one": (LW, "95, 95, 101", "0, 95, 101", "is_linked"),
+    "a slide of half a page": (LH, "a_process it 0 refl", "a_process it 8192 refl", "exists"),
+    "room for Linux's smaller pages only": ("lemmas/Placing.antt", "footprint_in_pages 16384", "footprint_in_pages 4096", "sizes_there"),
+    "a reference that doesn't reach": (LI, "(leb (2 ^ 27 - 2 ^ 16) (reach first.field)", "(leb (2 ^ 20 - 2 ^ 16) (reach first.field)", "they_reach"),
     "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
     "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use"),
     "two items with one symbol": (LI, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
@@ -107,39 +110,75 @@ wrong = {
     "a called function under another number": (LI, "callee_symbol = Symbol.Function 1", "callee_symbol = Symbol.Function 2", "may_use"),
     "an end after no moves": (LR, "(comes_home whole (n + start.steps) n", "(comes_home whole 0 n", "arrives_home"),
 }
-controls = {"a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
-alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_given", "has_list"]; rings = ["finds_one"]
+# The writer itself. `image/src/` has to be refused at a goal of the function that is changed.
+C, P, I = "image/src/commands.rt", "image/src/plan.rt", "image/src/lib.rt"
+wrong |= {
+    "a segment a byte too long": (C, "BASE + text, variables - text, text,", "BASE + text, variables - text + 1, text,", "header"),
+    "a segment a byte too late": (C, "BASE + variables, end - variables, variables,", "BASE + variables + 1, end - variables, variables,", "header"),
+    "a file's part a byte too short": (C, "zeros - variables, READ_WRITE, 0", "zeros - variables - 1, READ_WRITE, 0", "header"),
+    "code that the writer lets change": (C, "variables - text, READ_RUN, 0", "variables - text, 7, 0", "header"),
+    "a pointer a byte off": (C, "65536 * POINTER_FORMAT, low(end)", "65536 * POINTER_FORMAT, low(end + 1)", "links"),
+    "a pointer to the next name": (C, "BIND + next + index as u64", "BIND + next + index as u64 + 1", "put_table"),
+    "a name's place a byte off": (C, "NAME_UNIT * names.len() as u32", "NAME_UNIT * (names.len() as u32 + 1)", "links"),
+    "an entry point a byte off": (C, "low(plan.entry), high", "low(plan.entry + 1), high", "header"),
+    "an entry point at another symbol": (I, "Symbol::Runtime(Runtime::Start)", "Symbol::Runtime(Runtime::Overflow)", "write"),
+    "a table a byte too early": (P, "zeros,\n", "zeros: zeros - 1,\n", "Plan-new"),
+    "a body a byte too late": (I, "file.resize(PAGE, 0)", "file.resize(PAGE + 1, 0)", "write"),
+    "a signature a byte too early": (I, "file.resize(plan.signature as usize, 0)", "file.resize(plan.signature as usize - 1, 0)", "write"),
+    "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),
+}
+controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
+alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_given", "has_list"]; rings = ["finds_one"]
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
 proof.must = lambda *_: None  # It has checked the logic already, and only its words are needed.
 proof.logic()
 
+def source(file): return os.path.realpath(f"{crate}/../../macho/{file}") if file.startswith("image/") else f"{crate}/{file}"
+
+def place(file): return f"{proof.src}/{prove.B}macho/{file}" if file.startswith("image/") else f"{proof.src}/{prove.A}darwin/{file}"
+
+def image(texts):
+    """The writer's own proof, if a file of its crate is changed: all of it for its source, or else up to its lemmas."""
+    of = [f for f in texts if f.startswith("image/")]
+    if not of: return 0, ""
+    if any(f.endswith(".rt") for f in of):
+        for step in ("interface", "codegen-interface"):
+            code, said = proof.step("macho_image", step, [*proof.interfaces("macho_image"), proof.source("macho_image")], f"macho_image.{step}")
+            if code: return code, said
+    code, said = proof.contracts("macho_image")
+    if code or not any(f.endswith(".rt") for f in of): return code, said
+    return proof.step("macho_image", "theorem", [*proof.words("macho_image"), "--contracts", f"{proof.out}/macho_image.contracts",
+        *proof.antt("macho_image", "proofs", ""), "--untracked", proof.source("macho_image")], "macho_image.theorem")
+
 def check(texts):
-    """With these texts in place of the crate's files, or beside them."""
+    """With these texts in place of the crates' files, or beside them."""
     put = []
     try:
         for file, text in texts.items():
-            at = f"{proof.src}/{prove.A}darwin/{file}"; put.append((at, file))
+            at = place(file); put.append((at, file))
             if os.path.lexists(at): os.remove(at)
             open(at, "w").write(text)
-        code, said = proof.contracts("arm64_darwin")
+        code, said = image(texts)
+        if not code and not any(f.endswith(".rt") for f in texts): code, said = proof.contracts("arm64_darwin")
         return code, said, refused(said, texts)
     finally:
         for at, file in put:
             os.remove(at)
-            if os.path.exists(f"{crate}/{file}"): os.symlink(f"{crate}/{file}", at)
+            if os.path.exists(source(file)): os.symlink(source(file), at)
 
 def refused(said, texts):
     """The declarations with an error."""
     found = set()
-    for m in re.finditer(r"--> \S*/darwin/(\S+?\.antt):(\d+):", said):
-        lines = (texts.get(m[1]) or open(f"{crate}/{m[1]}").read()).split("\n")
-        for n in range(int(m[2]) - 1, -1, -1):
+    found |= set(re.findall(r"(?m)^error: (?:the goal |goal )?`([\w-]+)`", said)) if any(f.endswith(".rt") for f in texts) else set()
+    for m in re.finditer(r"--> \S*/(darwin|macho)/(\S+?\.antt):(\d+):", said):
+        lines = (texts.get(m[2]) or open(source(m[2])).read()).split("\n")
+        for n in range(int(m[3]) - 1, -1, -1):
             w = re.match(r"\s*(?:pub |abbrev |unfoldable )*([\w-]+)(?: \{.*\})? :(?: |$)", lines[n])
             if w and not lines[n].lstrip().startswith(("(", "→", "let")): found.add(w[1]); break
     return sorted(found)
 
-def read(file): return open(f"{crate}/{file}").read()
+def read(file): return open(source(file)).read()
 
 for name, (path, old, *_) in {**wrong, **controls}.items():
     for file in path.split():
@@ -165,6 +204,7 @@ if not names or "alarms" in names:
     for name in alarms: print(f"{'silent' if name in found else 'ALARM'}: {name}")
     for name in rings: print(f"{'BROKEN' if name in found else 'rings'}: {name}")
     if not good: print(said[:6000]); bad += 1
-proof.contracts("arm64_darwin")  # The last of them left none, or wrong ones.
+for step in ("interface", "codegen-interface"): proof.step("macho_image", step, [*proof.interfaces("macho_image"), proof.source("macho_image")], f"macho_image.{step}")
+proof.contracts("macho_image"); proof.contracts("arm64_darwin")  # The last of them left none, or wrong ones.
 print(f"{'FAILED' if bad else 'passed'}: {bad} surprises")
 sys.exit(bad > 0)

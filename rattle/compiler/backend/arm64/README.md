@@ -187,8 +187,8 @@ compiler's:
   `clear_locals`, whose stores are STLR here: it gives each thread fresh, zeroed pages. A macOS runtime made from the
   original's routines would run it when a thread takes over an ended one's region. What STLR costs there isn't
   measured yet.
-- **The file that macOS runs.** The linker's Mach-O writer (`link/src/macho`) has no contract, whatever size of page
-  a layout is proved for.
+- **The file of a Mac program that `cli` builds.** `macho` links those, and it has no contract. `macho_image` is proved,
+  and writes programs without native objects: see [what it still lacks](../macho/image/README.md).
 - **Branches between our code and other code in a Mac executable.** The linker's limits on size count only our own
   objects. The executable also has the runtime's C code and any native objects. The Mach-O linker checks how far
   each branch to them, or across them, has to reach, but nothing is proved about that.
