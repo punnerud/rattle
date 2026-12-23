@@ -71,6 +71,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   access, as in a table that is a field of something large.
 - Moves of 128 bits between vector registers, and from and to memory: `ORR`, `LDUR` and `STUR` of Q registers, with every
   form of address. And `xorps` and `vxorps` of a register with itself, which is zero: `EOR`.
+- `punpcklqdq` and `vpunpcklqdq` of registers, and `pshufd` with 0xEE, which takes the upper half twice: `ZIP1` and `ZIP2`.
 - `movd` and `movq` between a general register and a vector register: `FMOV`.
 - `push` and `pop` of a register, through X16, so that X4 may be the register.
 - `ud2`, as `UDF #0`. `exec` gives it no result, so any word would do for that. `is_no_instruction` proves that the
