@@ -8,7 +8,7 @@ It takes the compiler's own arguments. `rattle-store.py why CRATE STEP`, or `why
 results. See README.md for what a result's key covers, and when not to use it."""
 import fcntl, glob, hashlib, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
 
-VERSION = "3"
+VERSION = "4"
 STEPS = {"logic", "interface", "codegen-interface", "contracts", "theorem"}
 FILES = {"--interface", "--codegen-interface", "--contracts", "--checked-logic", "--records", "--logic-hashes"}
 NAMED = {"--antt", "--logic"}
@@ -99,10 +99,28 @@ class Hashes:
             row = self.new[sum] = ("", "yes" if re.search(r'(include\w*!\s*\(|#\s*!?\[\s*path\s*=)[^;\]]*\.\./', text) else "no")
         return row[1] == "yes"
 
+    def proof(self, path):
+        """The hash of an AnTT file without the lines that are blank or only a comment. It is remembered by the file's hash."""
+        own = self.file(path)
+        name = "proof " + own
+        row = self.new.get(name) or self.db.execute("select stamp, hash from files where path = ?", (name,)).fetchone()
+        if not row:
+            with open(path, "rb") as f: text = f.read()
+            if hashlib.sha256(text).hexdigest() != own: raise Unknown(f"{path} is changing")
+            row = self.new[name] = ("", hashlib.sha256(without_comments(text)).hexdigest())
+        return row[1]
+
     def any(self, path):
         found = self.folder(path) if os.path.isdir(path) else self.file(path)
         self.write()
         return found
+
+
+def without_comments(text):
+    """Leaves out each line that is blank, or only a comment after spaces. By AnTT's rule (token.rs) a quoted text ends on
+    its line, so such a line is what it seems, unless it is in a block comment or in text of another language."""
+    if b"{-" in text or b"syntax" in text or b"\r" in text: return text
+    return b"\n".join(l for l in text.split(b"\n") if not re.fullmatch(rb" *(--.*)?", l))
 
 
 def beside(path):
@@ -146,17 +164,25 @@ def is_warm(outputs):
     return os.path.isdir(cache) and bool(os.listdir(cache))
 
 
+def fits(kept, lines):
+    """A step's messages name lines, so a result that has some is only for the very same text."""
+    return not any(kept["said"]) or kept["key"][-1] == lines[-1]
+
+
 def key_of(real, words, hashes, started=None):
+    """The key, the lines that it is the hash of, and one line more: the hash of what the key leaves out, the comments."""
     inputs, outputs, root = read(words)
     lines = [f"rattle-store {VERSION}", f"compiler {hashes.file(real)}", f"step {words[0]}"]
     lines += [f"env {k}={v}" for k, v in sorted(os.environ.items())
               if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB", "RATTLE_STORE_COMPARE")]
     lines += [f"output {flag} {os.path.basename(to)}" for flag, to in sorted(outputs.items())]
     lines.append(started or started_from(words, outputs, hashes))
+    exact = []
     for flag, name, path in inputs:
         if path is None: lines.append(f"{flag} {name}"); continue
         # Errors and records may name a file, so a relative path counts. An absolute one is where a run keeps its outputs.
         shown = os.path.basename(path) if os.path.isabs(path) else path
+        if flag == "--antt": exact.append(hashes.file(path)); lines.append(f"{flag} {name} {shown} {hashes.proof(path)}"); continue
         lines.append(f"{flag} {name} {shown} {hashes.any(path)}")
         if flag == "--contracts": lines += [f"  beside {n} {hashes.any(os.path.dirname(os.path.abspath(path)) + '/' + n)}" for n in hashes.beside(path)]
     if root:
@@ -168,7 +194,9 @@ def key_of(real, words, hashes, started=None):
                     if hashes.strays(os.path.join(at, n)): raise Unknown(f"{n} may read outside its crate")
         # Upstream's build gives a step no more of a crate than src/ and the files that --antt names.
         lines.append(f"root {root} {hashes.any(source)}")
-    return hashlib.sha256("\n".join(lines).encode()).hexdigest(), lines, outputs
+    hashes.write()
+    key = hashlib.sha256("\n".join(lines).encode()).hexdigest()
+    return key, lines + ["with comments " + hashlib.sha256("\n".join(exact).encode()).hexdigest()], outputs
 
 
 def clone(source, to):
@@ -194,10 +222,11 @@ def results(outputs):
     return found
 
 
-def take(entry, outputs, hashes):
+def take(entry, outputs, lines, hashes):
     """Puts a stored result in place, if each of its files still has its hash."""
     try: kept = json.load(open(entry + "/entry.json"))
     except (OSError, ValueError): return None
+    if not fits(kept, lines): return None
     for name, sum in kept["files"].items():
         if not os.path.exists(f"{entry}/{name}") or hashes.any(f"{entry}/{name}") != sum: return None
     for flag, to in outputs.items():
@@ -316,7 +345,7 @@ def main():
     if os.environ.get("RATTLE_STORE_COMPARE") and started == "started from nothing" and os.path.exists(entry + "/entry.json"):
         code, found = compare(real, words, entry, outputs, hashes)
         note("compared", key, found); leave(code)
-    try: kept = take(entry, outputs, hashes)
+    try: kept = take(entry, outputs, lines, hashes)
     except (Unknown, OSError, subprocess.CalledProcessError, sqlite3.Error) as e:
         # Another run may have dropped the entry meanwhile. Nothing half placed may stay, as a step could trust it.
         for to in outputs.values():
@@ -337,7 +366,7 @@ def main():
     if warm: note("warm", key, used); return
     try:
         # What it read may have changed while it ran.
-        if key_of(real, words, hashes, started)[0] != key: note("changed", key); return
+        if key_of(real, words, hashes, started)[1] != lines: note("changed", key); return
         keep(store, entry, outputs, [out.decode(errors="replace"), err.decode(errors="replace")], lines, seconds, hashes)
         note("stored", key, used)
         if int(key[:2], 16) % 16 == 0: prune(store)

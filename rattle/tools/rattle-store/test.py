@@ -11,7 +11,7 @@ a = sys.argv[1:]
 out = a[a.index("--output") + 1]
 if os.environ.get("SLOW"):
     import time; open(os.environ["SLOW"], "a").write(" "); 
-print("said", a[0]); print("warned", file=sys.stderr)
+if not os.environ.get("QUIET"): print("said", a[0]); print("warned", file=sys.stderr)
 if os.environ.get("REFUSE"): sys.exit(3)
 if a[0] == "logic": os.makedirs(out, exist_ok=True); open(out + "/made", "a").write("made"); sys.exit(0)
 open(out, "w").write(repr([w for w in a if not w.startswith("/")]))
@@ -136,6 +136,21 @@ def main():
     expect("  and tells of a refusal", compared(REFUSE="1"), (1, ["compared", "DIFFERS: refused now"]))
     expect("  and of another output", compared(OTHER="1"), (1, ["compared", "DIFFERS: --output"]))
     expect("  and the store keeps what it had", (runs(two)[0], open(two + "/out/a.contracts").read()), (0, made))
+
+    # Comments in AnTT files, which no output depends on. A step that said something named lines, so it runs again.
+    def proof(text, quiet="1"):
+        write(two + "/lib/a/specs/Lib.antt", text); shutil.rmtree(two + "/out/a.contracts.cache", ignore_errors=True)
+        return runs(two, {"QUIET": quiet}, name="q")[0]
+    expect("a proof file", proof("pub a : b\n  c = d -- e\n"), 1)
+    for what, text in [("a comment line more", "-- one\n\npub a : b\n  -- two\n  c = d -- e\n"), ("  or a blank one", "\npub a : b\n\n  c = d -- e\n")]:
+        expect(what + " doesn't run it", proof(text), 0)
+    for what, text in [("a change beside a comment", "pub a : b\n  c = d -- f\n"), ("another indent", "pub a : b\n   c = d -- e\n"),
+                       ("a line turned into a comment", "pub a : b\n  -- c = d -- e\n"), ("two lines made one", "pub a : b  c = d -- e\n"),
+                       ("a line in a block comment", "{-\n-- one -}\npub a : b\n  c = d -- e\n"), ("  and that line gone", "{-\npub a : b\n  c = d -- e\n")]:
+        expect(what + " does", proof(text), 1)
+    expect("a step that says something", proof("pub b : c\n", ""), 1); expect("  is taken for the same text", proof("pub b : c\n", ""), 0)
+    expect("  and not with another comment", proof("-- one\npub b : c\n", ""), 1)
+    shutil.copy(one + "/lib/a/specs/Lib.antt", two + "/lib/a/specs/Lib.antt"); shutil.rmtree(two + "/out/a.contracts.cache", ignore_errors=True)
 
     # What differs between two results.
     def why(*names):
