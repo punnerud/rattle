@@ -3,10 +3,11 @@
 """programs.py: lets `macho_image::write` make the programs of ../lemmas/Whole.antt, TableWhole.antt
 and SayingWhole.antt, and runs them.
 
-    RATTLE=... ANTT=... programs.py OUT [FOLDER]
+    RATTLE=... ANTT=... programs.py OUT [FOLDER [PROGRAM...]]
 
 OUT is where ../../check.sh has passed. The objects are the ones that the theorems are about: the prover computes them.
 A statement that they are 0 is refused, and the error says what they are instead. The files go to FOLDER, or nowhere.
+PROGRAM is main, sum, table or saying; all of them if none is named.
 Each file has to pass `codesign -v`, to write what it should and to end with its status. With a byte of its signature changed, or a byte of its code,
 macOS has to refuse it."""
 import os, re, shutil, struct, subprocess, sys, tempfile
@@ -14,7 +15,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 crate = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(crate.parent))
-keep = sys.argv[2] if len(sys.argv) > 2 else None; del sys.argv[2:]
+keep = sys.argv[2] if len(sys.argv) > 2 else None
+STATUS = {"main": 42, "sum": 55, "table": 42, "saying": 42}; chosen = sys.argv[3:] or list(STATUS); del sys.argv[2:]
 import prove
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
@@ -28,8 +30,8 @@ SUM = f"""unfolding main_code front rest prologue body clear compare call_add su
     code_for joined_for draft_for {CODE}"""
 TABLE = f"""unfolding main_code front rest prologue body clear compare find_table load_entry call_add subtract leave
     code_for joined_for draft_for {CODE}"""
-SAYING = f"""unfolding main_code front rest prologue body find_table call_write call_exit code_for joined_for
-    draft_for {CODE}"""
+SAYING = f"""unfolding main_code front rest prologue body find_table call_write call_exit child_id code_for
+    joined_for draft_for {CODE}"""
 
 def ask(questions):
     """What each of these computes to. The prover shows 100 errors at a time."""
@@ -99,9 +101,9 @@ def symbols(data):
 
 def definitions():
     """The files that the app reads, one for each program."""
-    wanted = {"outline": ("Objects", "outline", "unfolding outline items built_in_bytes"),
-              "table outline": ("Objects", "table_outline", "unfolding table_outline items built_in_bytes table_compiled"),
-              "saying outline": ("Objects", "saying_outline", "unfolding saying_outline items built_in_bytes saying_compiled"),
+    wanted = {"outline": ("Objects", "outline", "unfolding outline items built_in_bytes child_id"),
+              "table outline": ("Objects", "table_outline", "unfolding table_outline items built_in_bytes child_id table_compiled"),
+              "saying outline": ("Objects", "saying_outline", "unfolding saying_outline items built_in_bytes child_id saying_compiled"),
               "write": ("Objects", "written_code (moving_code loads_write)", "unfolding code_bytes little_endian"),
               "exit": ("Objects", "written_code (leaving_code loads_exit)", "unfolding code_bytes little_endian"),
               "saying": ("SayingCode", "written_code main_code", SAYING),
@@ -112,12 +114,13 @@ def definitions():
               "main": ("Main", "written_code main_code", MAIN), "sum": ("SumCode", "written_code main_code", SUM)}
     slots = [n for n in range(1, SETTINGS) if n not in (FUNCTION, CONSTANTS)]
     wanted |= {f"slot {n}": ("Objects", f"in_slot {n}", SLOT) for n in slots}
-    parts = values(wanted)
+    unused = {it for name in STATUS if name not in chosen for it in (name, f"{name} outline")}
+    parts = values({name: it for name, it in wanted.items() if name not in unused})
     function = lambda n: bytes([0]) + struct.pack("<Q", n)
     # The symbols of the runtime's items, in the order of their slots, and the others.
     code = {bytes([3, 0]): "start", function(1): "callee", bytes([3, 7]): "slot 1", bytes([3, 13]): "slot 2", bytes([3, 14]): "slot 3",
             bytes([3, 16]): "slot 4", bytes([3, 1]): f"slot {TRAP}", **{bytes([3, 10, n]): f"slot {n + 5}" for n in range(256)}}
-    for program in ("main", "sum", "table", "saying"):
+    for program in chosen:
         items = list(symbols(parts[f"{program} outline" if program in ("table", "saying") else "outline"]))
         # Their names are hashes, and `write` comes first.
         code |= dict(zip([symbol for symbol, _ in items if symbol[:2] == bytes([3, 9])], ("write", "exit"), strict=True))
@@ -142,7 +145,8 @@ def tell(good, text):
 
 with tempfile.TemporaryDirectory() as at:
     work = Path(at); driver = app(work)
-    for (name, data), status in zip(definitions(), (42, 55, 42, 42)):
+    for name, data in definitions():
+        status = STATUS[name]
         imports = {"table": ["_sigaction"], "saying": ["_sigaction", "_read", "_write"]}.get(name, [])
         (work / f"{name}.definitions").write_bytes(data); file = work / name
         r = subprocess.run([driver, file, work / f"{name}.definitions", "__exit", *imports], capture_output=True, text=True)
