@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **From a run of the ARM64 model to the drawing that the theorem is about.** `Runs` is what a run on several processors is: each
+-- thread steps by the model, from what its loads found, and `Graph` has an event for each byte that a step loads or
+-- stores. Nothing in it is about `Code` or about accesses.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Graph, Loads, Stores, acquire_load, plain_load, plain_store, release_store, swap_load, swap_store, Kind, initial
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, Steps, both_true, covered, does_load, finds, found_value, loads, not_both, puts, quiet, state, state_first, state_next, stores, touches, updates, within
+from Rattle.arm64_order.specs.Lemmas.Threads use History
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub size_of : Does → ℕ
+size_of quiet = 0
+size_of (loads _ _ size) = size
+size_of (stores _ _ size) = size
+size_of (updates _ size) = size
+
+-- All that the step touches.
+abbrev pub in_all : (limit : ℕ) → Does → (a : ℕ) → Bool
+in_all limit d a = touches limit d 0 (size_of d) a
+
+abbrev pub load_kind : Does → Kind
+load_kind (loads true _ _) = acquire_load
+load_kind (loads false _ _) = plain_load
+load_kind _ = swap_load
+
+abbrev pub store_kind : Does → Kind
+store_kind (stores true _ _) = release_store
+store_kind (stores false _ _) = plain_store
+store_kind _ = swap_store
+
+in_piece : (limit address size offset part a : ℕ)
+    → within limit address size offset part a ≡ true → within limit address size 0 size a ≡ true
+in_piece limit address size offset part a it = grind_qf only it
+
+in_the_step : (limit : ℕ) (d : Does) (offset part a : ℕ) → touches limit d offset part a ≡ true → in_all limit d a ≡ true
+in_the_step _ quiet _ _ _ it = it
+in_the_step limit (loads _ address size) offset part a it = in_piece limit address size offset part a it
+in_the_step limit (stores _ address size) offset part a it = in_piece limit address size offset part a it
+in_the_step limit (updates address size) offset part a it = in_piece limit address size offset part a it
+
+mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) (parts : Parts) (g : Graph) where
+  -- One thread's steps, and the events of each by the byte.
+  pub record Run : Type 1 where
+    pub ran : (thread step : ℕ) → Type 0
+    pub before : (thread step : ℕ) → State
+    pub load : (thread step address : ℕ) → ℕ
+    pub store : (thread step address : ℕ) → ℕ
+
+  mod _ (r : Run) where
+    abbrev pub does_here : (thread step : ℕ) → Does
+    does_here t n = steps.does (r.before t n)
+
+    -- What the step found in memory: for each byte that it loads, the value of the store that the load reads from.
+    abbrev pub got : (thread step address : ℕ) → ℕ
+    got t n a = cond (does_load (does_here t n) && in_all parts.limit (does_here t n) a) (g.value (g.source (r.load t n a))) 0
+
+    pub record IsRun : Type 0 where
+      pub begins : (t : ℕ) → r.before t 0 ≡ start t
+      pub goes_on : (t n : ℕ) → r.ran t n → r.before t (suc n) ≡ steps.next (r.before t n) (got t n)
+      pub from_the_start : (t n low : ℕ) → r.ran t n → low ≤ n → r.ran t low
+      -- The pieces of a step have all its bytes.
+      pub has_all : (t n a : ℕ) → r.ran t n → in_all parts.limit (does_here t n) a ≡ true
+          → (slot : ℕ) × (parts.first t n ≤ slot) × (slot < parts.first t (suc n))
+            × (touches parts.limit (does_here t n) (parts.offset t slot) (parts.size t slot) a ≡ true)
+
+    -- What each access gave.
+    abbrev pub gave : (thread : ℕ) → History
+    gave t j a =
+        let n = parts.number t j in
+        cond (does_load (does_here t n) && covered steps start parts t j (does_here t n) a) (g.value (g.source (r.load t n a))) 0
+
+    -- So the state that `Stepped` computes from those is the machine's own.
+    pub state_is : (is_run : IsRun) (t n : ℕ) → ((m : ℕ) → m < n → r.ran t m) → state steps start parts t n (gave t) ≡ r.before t n
+    state_is is_run t zero _ = state_first steps start parts t (gave t) ∙ sym (is_run.begins t)
+    state_is is_run t (suc n) all =
+        state_next steps start parts t n (gave t)
+        ∙ ap (λ s. steps.next s (finds steps start parts t n s (gave t))) (state_is is_run t n (λ m less. all m (omega only less)))
+        ∙ ap (steps.next (r.before t n)) (fun_ext finds_it)
+        ∙ sym (is_run.goes_on t n (all n omega))
+      where
+        value : (a : ℕ) → ℕ
+        value a = g.value (g.source (r.load t n a))
+
+        finds_it : (a : ℕ) → finds steps start parts t n (r.before t n) (gave t) a ≡ got t n a
+        finds_it a = go (does_load (does_here t n) && in_all parts.limit (does_here t n) a) refl
+          where
+            here : (piece : ℕ) → parts.first t n ≤ piece → piece < parts.first t n + (parts.first t (suc n) - parts.first t n)
+                → parts.number t piece ≡ n
+            here piece low high = parts.is_in t n piece low (omega only (low, high))
+
+            Has : (piece m : ℕ) → Bool
+            Has piece m = does_load (does_here t m) && covered steps start parts t piece (does_here t m) a
+
+            gave_value : (piece : ℕ) → parts.number t piece ≡ n → Has piece n ≡ true → gave t piece a ≡ value a
+            gave_value piece is_n it =
+                subst⁻¹ (λ m. cond (Has piece m) (g.value (g.source (r.load t m a))) 0 ≡ value a) is_n
+                  (ap (λ c. cond c (value a) 0) it)
+
+            go : (all_of_it : Bool) → does_load (does_here t n) && in_all parts.limit (does_here t n) a ≡ all_of_it
+                → finds steps start parts t n (r.before t n) (gave t) a ≡ cond all_of_it (value a) 0
+            go true it =
+                let two = both_true (does_load (does_here t n)) (in_all parts.limit (does_here t n) a) it in
+                let has = is_run.has_all t n a (all n omega) two.1 in
+                found_value steps start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) (does_here t n) (gave t) a (value a)
+                  (λ piece low high touched. gave_value piece (here piece low high) touched)
+                  (inl (has.0, has.1, omega only (has.1, has.2), rw (two.0, has.3) refl))
+            go false nothing =
+                found_value steps start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) (does_here t n) (gave t) a 0
+                  (λ piece low high touched.
+                    let two = both_true (does_load (does_here t n))
+                        (touches parts.limit (does_here t n) (parts.offset t piece) (parts.size t piece) a) touched in
+                    absurd (not_both (rw (two.0, in_the_step parts.limit (does_here t n) (parts.offset t piece) (parts.size t piece) a two.1) refl) nothing))
+                  (inr refl)
