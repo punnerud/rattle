@@ -8,7 +8,7 @@ It takes the compiler's own arguments. `rattle-store.py why CRATE STEP`, or `why
 results. See README.md for what a result's key covers, and when not to use it."""
 import fcntl, glob, hashlib, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
 
-VERSION = "3"
+VERSION = "4"
 STEPS = {"logic", "interface", "codegen-interface", "contracts", "theorem"}
 FILES = {"--interface", "--codegen-interface", "--contracts", "--checked-logic", "--records", "--logic-hashes"}
 NAMED = {"--antt", "--logic"}
@@ -17,6 +17,7 @@ PLAIN = {"--target", "--max-type-depth", "--library-crates", "--crate-name", "--
 ALONE = {"--untracked", "--trial", "--no-callees", "--sliced"}
 IGNORED = {"--threads"}  # changes the time only
 OUTPUTS = {"--output", "--codegen-output"}
+WAIT = float(os.environ.get("RATTLE_STORE_WAIT", "30"))  # seconds, for another run that has a lock, as it may be paused
 LIMIT = float(os.environ.get("RATTLE_STORE_GB", "80")) * 1e9
 
 
@@ -24,17 +25,26 @@ class Unknown(Exception):
     """Something whose inputs we can't name, so the step runs without the store."""
 
 
+class Held(Exception):
+    """Another run has had the lock for too long."""
+
+
 class Hashes:
     """Contents of files, remembered by what changes whenever a file does."""
     def __init__(self, store):
         # SQLite doesn't wait when several runs make the file at once, so they take turns.
         with open(store + "/lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            self.db = sqlite3.connect(store + "/files.db", timeout=60, isolation_level=None, check_same_thread=False)
+            end = time.monotonic() + WAIT
+            while True:
+                try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+                except BlockingIOError:
+                    if time.monotonic() > end: raise Held(f"another run has had {store}/lock for {WAIT:g} s")
+                    time.sleep(0.05)
+            self.db = sqlite3.connect(store + "/files.db", timeout=WAIT, isolation_level=None, check_same_thread=False)
             self.db.execute("pragma journal_mode = wal")
             self.db.execute("pragma synchronous = normal")
             self.db.execute("create table if not exists files (path text primary key, stamp text, hash text)")
-        self.new = {}
+        self.new, self.is_held = {}, False
 
     @staticmethod
     def stamp(path):
@@ -42,12 +52,15 @@ class Hashes:
         return s, f"{s.st_dev} {s.st_ino} {s.st_size} {s.st_mtime_ns} {s.st_ctime_ns}"
 
     def write(self):
-        """In one short transaction, as other runs may be waiting. If it fails, the files are only read again."""
+        """In one short transaction, as other runs may be waiting. If it fails, the files are only read again, and it isn't
+        tried again: a run that is paused in its own transaction would make each try wait."""
+        if self.is_held: return
         try:
             self.db.execute("begin immediate")
             self.db.executemany("insert or replace into files values (?, ?, ?)", [(p, *it) for p, it in self.new.items()])
             self.db.execute("commit")
         except sqlite3.OperationalError:
+            self.is_held = True
             if self.db.in_transaction: self.db.execute("rollback")
         self.new = {}
 
@@ -99,10 +112,28 @@ class Hashes:
             row = self.new[sum] = ("", "yes" if re.search(r'(include\w*!\s*\(|#\s*!?\[\s*path\s*=)[^;\]]*\.\./', text) else "no")
         return row[1] == "yes"
 
+    def proof(self, path):
+        """The hash of an AnTT file without the lines that are blank or only a comment. It is remembered by the file's hash."""
+        own = self.file(path)
+        name = "proof " + own
+        row = self.new.get(name) or self.db.execute("select stamp, hash from files where path = ?", (name,)).fetchone()
+        if not row:
+            with open(path, "rb") as f: text = f.read()
+            if hashlib.sha256(text).hexdigest() != own: raise Unknown(f"{path} is changing")
+            row = self.new[name] = ("", hashlib.sha256(without_comments(text)).hexdigest())
+        return row[1]
+
     def any(self, path):
         found = self.folder(path) if os.path.isdir(path) else self.file(path)
         self.write()
         return found
+
+
+def without_comments(text):
+    """Leaves out each line that is blank, or only `--` and a space with what follows them. By AnTT's rule (token.rs) a quoted text ends on
+    its line, so such a line is what it seems, unless it is in a block comment or in text of another language."""
+    if b"{-" in text or b"syntax" in text or b"\r" in text: return text
+    return b"\n".join(l for l in text.split(b"\n") if not re.fullmatch(rb" *(--( .*)?)?", l))
 
 
 def beside(path):
@@ -146,17 +177,26 @@ def is_warm(outputs):
     return os.path.isdir(cache) and bool(os.listdir(cache))
 
 
+def fits(kept, lines):
+    """A step's messages name lines, so a result that has some is only for the very same text."""
+    return not any(kept["said"]) or kept["key"][-1] == lines[-1]
+
+
 def key_of(real, words, hashes, started=None):
+    """The key, the lines that it is the hash of, and one line more: the hash of what the key leaves out, the comments."""
     inputs, outputs, root = read(words)
     lines = [f"rattle-store {VERSION}", f"compiler {hashes.file(real)}", f"step {words[0]}"]
     lines += [f"env {k}={v}" for k, v in sorted(os.environ.items())
-              if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB", "RATTLE_STORE_COMPARE")]
+              if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB", "RATTLE_STORE_WAIT", "RATTLE_STORE_COMPARE")]
     lines += [f"output {flag} {os.path.basename(to)}" for flag, to in sorted(outputs.items())]
     lines.append(started or started_from(words, outputs, hashes))
+    exact = []
     for flag, name, path in inputs:
         if path is None: lines.append(f"{flag} {name}"); continue
         # Errors and records may name a file, so a relative path counts. An absolute one is where a run keeps its outputs.
         shown = os.path.basename(path) if os.path.isabs(path) else path
+        # The compiler reads the text of specs and proofs itself, and without --untracked it records the hash of each file.
+        if flag == "--antt" and name.startswith("Lemmas/") and ("--untracked", "", None) in inputs: exact.append(hashes.file(path)); lines.append(f"{flag} {name} {shown} {hashes.proof(path)}"); continue
         lines.append(f"{flag} {name} {shown} {hashes.any(path)}")
         if flag == "--contracts": lines += [f"  beside {n} {hashes.any(os.path.dirname(os.path.abspath(path)) + '/' + n)}" for n in hashes.beside(path)]
     if root:
@@ -168,7 +208,9 @@ def key_of(real, words, hashes, started=None):
                     if hashes.strays(os.path.join(at, n)): raise Unknown(f"{n} may read outside its crate")
         # Upstream's build gives a step no more of a crate than src/ and the files that --antt names.
         lines.append(f"root {root} {hashes.any(source)}")
-    return hashlib.sha256("\n".join(lines).encode()).hexdigest(), lines, outputs
+    hashes.write()
+    key = hashlib.sha256("\n".join(lines).encode()).hexdigest()
+    return key, lines + ["with comments " + hashlib.sha256("\n".join(exact).encode()).hexdigest()], outputs
 
 
 def clone(source, to):
@@ -194,10 +236,11 @@ def results(outputs):
     return found
 
 
-def take(entry, outputs, hashes):
+def take(entry, outputs, lines, hashes):
     """Puts a stored result in place, if each of its files still has its hash."""
     try: kept = json.load(open(entry + "/entry.json"))
     except (OSError, ValueError): return None
+    if not fits(kept, lines): return None
     for name, sum in kept["files"].items():
         if not os.path.exists(f"{entry}/{name}") or hashes.any(f"{entry}/{name}") != sum: return None
     for flag, to in outputs.items():
@@ -302,12 +345,13 @@ def main():
     if not store or not words or words[0] not in STEPS or os.path.realpath(__file__) == real: leave(through(real, words)[0])
     os.makedirs(store + "/entries", exist_ok=True)
     start = time.time()
-    try: hashes = Hashes(store)
-    except (OSError, sqlite3.Error): leave(through(real, words)[0])
     def note(what, key="", more=""):
         name = words[words.index("--crate-name") + 1] if "--crate-name" in words[:-1] else ""
         with open(store + "/log.tsv", "a") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{what}\t{name}\t{words[0]}\t{time.time() - start:.1f}\t{key[:16]}\t{more}\t{os.getcwd()}\n")
+    try: hashes = Hashes(store)
+    except (Held, OSError, sqlite3.Error) as e:
+        note("no-lock" if isinstance(e, Held) else "no-store", more=f"{e}; ran without the store"); leave(through(real, words)[0])
     try: key, lines, outputs = key_of(real, words, hashes)
     except (Unknown, OSError, sqlite3.Error) as e:
         note("no-key", more=str(e)); leave(through(real, words)[0])
@@ -316,7 +360,7 @@ def main():
     if os.environ.get("RATTLE_STORE_COMPARE") and started == "started from nothing" and os.path.exists(entry + "/entry.json"):
         code, found = compare(real, words, entry, outputs, hashes)
         note("compared", key, found); leave(code)
-    try: kept = take(entry, outputs, hashes)
+    try: kept = take(entry, outputs, lines, hashes)
     except (Unknown, OSError, subprocess.CalledProcessError, sqlite3.Error) as e:
         # Another run may have dropped the entry meanwhile. Nothing half placed may stay, as a step could trust it.
         for to in outputs.values():
@@ -337,7 +381,7 @@ def main():
     if warm: note("warm", key, used); return
     try:
         # What it read may have changed while it ran.
-        if key_of(real, words, hashes, started)[0] != key: note("changed", key); return
+        if key_of(real, words, hashes, started)[1] != lines: note("changed", key); return
         keep(store, entry, outputs, [out.decode(errors="replace"), err.decode(errors="replace")], lines, seconds, hashes)
         note("stored", key, used)
         if int(key[:2], 16) % 16 == 0: prune(store)

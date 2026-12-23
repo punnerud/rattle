@@ -255,5 +255,5 @@ cd /Volumes/StorSSD/rattle/rattle/tools/arm64-port/W8.4
 ./make-release.sh /Volumes/StorSSD/rattle/scratch/w8-W8.4/c2b/c2-arm64-emitting-x86_64-linux \
   /Volumes/StorSSD/rattle/scratch/w8-W8.4/tree-upload.tar.gz /tmp/w8.4-release --create
 # after committing tools/arm64-port/W8.4 and applying patch.diff's workflow, on branch arm64-macos:
-gh workflow run w8-ddc.yml --repo punnerud/rattle-macos --ref arm64-macos
+gh workflow run w8-ddc.yml --repo punnerud/rattle-mpe --ref arm64-macos
 ```

@@ -1,0 +1,97 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- There is a file for every plan that fits, so `IsWritten` isn't about nothing.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Bytes use HasAt
+from Rattle.link.specs.Lemmas.Bytes use HasAt-left, HasAt-move, HasAt-right, HasAt-self
+from Rattle.macho_image.specs.Writing use
+    Fits, IsWritten, Name, Plan, digits, header_words, headers_of, links_of, longs, page,
+    table_words, words
+from native.List use length, length-append, length-replicate, replicate
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub filled : (size : ℕ) → Bytes → Bytes
+filled size bytes = bytes ++ replicate (size - length bytes) 0
+
+filled_length : (size : ℕ) (bytes : Bytes) → length bytes ≤ size → length (filled size bytes) ≡ size
+filled_length size bytes fits = omega only (fits,
+    length-append bytes (replicate (size - length bytes) 0),
+    length-replicate {A = ℕ} (size - length bytes) 0)
+
+abbrev pub file_for : (plan : Plan) (body signature : Bytes) → Bytes
+file_for plan body signature =
+    filled page (headers_of plan)
+    ++ (body
+        ++ (filled page (longs (table_words 0 plan.imports))
+            ++ (filled (plan.signature - (plan.zeros + page)) (links_of plan) ++ signature)))
+
+digits_length : (n k : ℕ) → length (digits n k) ≡ n
+digits_length zero _ = refl
+digits_length (suc n) k = ap suc (digits_length n (k / 256))
+
+pub words_length : (ws : List ℕ) → length (words ws) ≡ 4 * length ws
+words_length [] = refl
+words_length (w ∷ rest) = omega only (words_length rest)
+
+longs_length : (ns : List ℕ) → length (longs ns) ≡ 8 * length ns
+longs_length [] = refl
+longs_length (_ ∷ rest) = omega only (longs_length rest)
+
+table_length : (index : ℕ) (names : List Name) → length (table_words index names) ≡ length names
+table_length _ [] = refl
+table_length _ [ _ ] = refl
+table_length index (_ ∷ next ∷ rest) = ap suc (table_length (suc index) (next ∷ rest))
+
+pub in_order : (h a body t b l c s : Bytes)
+    → ((((((h ++ a) ++ body) ++ t) ++ b) ++ l) ++ c) ++ s
+      ≡ (h ++ a) ++ (body ++ ((t ++ b) ++ ((l ++ c) ++ s)))
+in_order h a body t b l c s = simp append_assoc
+
+pub table_size : (names : List Name) → length (longs (table_words 0 names)) ≡ 8 * length names
+table_size names = omega only (longs_length (table_words 0 names), table_length 0 names)
+
+pub is_written : (plan : Plan) (body signature : Bytes)
+    → Fits plan
+    → page + length body ≡ plan.zeros
+    → length signature ≡ plan.signature_size
+    → IsWritten plan body (file_for plan body signature)
+is_written plan body signature fits body_size signed =
+    let headers = filled page (headers_of plan) in
+    let table = filled page (longs (table_words 0 plan.imports)) in
+    let links = filled (plan.signature - (plan.zeros + page)) (links_of plan) in
+    let whole = file_for plan body signature in
+    let a : length headers ≡ page =
+      filled_length page (headers_of plan) (omega only (words_length (header_words plan))) in
+    let b : length table ≡ page = filled_length page (longs (table_words 0 plan.imports)) (
+      omega only (longs_length (table_words 0 plan.imports), table_length 0 plan.imports,
+        fits.has_imports)) in
+    let c : length links ≡ plan.signature - (plan.zeros + page) =
+      filled_length _ (links_of plan) (omega only fits.has_links) in
+    let after_table = links ++ signature in
+    let after_body = table ++ after_table in
+    let has_all : HasAt whole 0 (headers ++ (body ++ after_body)) = HasAt-self whole in
+    let has_rest = HasAt-right headers (body ++ after_body) has_all in
+    let has_more = HasAt-right body after_body has_rest in
+    let has_links = HasAt-right table after_table has_more in
+    record {
+      fits = fits;
+      size = omega only (a, b, c, body_size, signed, fits.has_links,
+          length-append headers (body ++ after_body), length-append body after_body,
+          length-append table after_table, length-append links signature);
+      has_headers =
+          HasAt-left (headers_of plan) _ (HasAt-left headers (body ++ after_body) has_all);
+      has_body = HasAt-move (HasAt-left body after_body has_rest) (omega only a);
+      body_size = body_size;
+      has_table =
+          HasAt-move
+            (HasAt-left (longs (table_words 0 plan.imports)) _
+              (HasAt-left table after_table has_more))
+            (omega only (a, body_size));
+      has_links =
+          HasAt-move (HasAt-left (links_of plan) _ (HasAt-left links signature has_links))
+            (omega only (a, b, body_size));
+    }

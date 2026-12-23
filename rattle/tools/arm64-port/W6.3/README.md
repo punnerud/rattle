@@ -53,6 +53,7 @@ as Bazel's `rules.bzl` runs it) and `object` (with `--baseline`), and at the end
 - **Slot.** `--slot DIR` is taken with `mkdir` before the first process starts and removed as soon as none
   runs, and on every exit path (normal end, failure, SIGTERM, SIGINT). `--yield-every S` drains and gives
   the slot up for `--yield-pause` seconds after holding it S seconds, so a peer that waits gets a turn.
+  The slot of a run that was killed is taken over once its compilers have ended (`tools/prove/lock.sh`).
 - **Logs.** `STORE/log.jsonl` has a start and an end event per step: wall, user and system time, max RSS
   (from `wait4`), output size, exit status. A failed step's command, stdout and stderr are kept in
   `STORE/failed/`. `last-build.json` has the verdict per crate.
@@ -116,7 +117,7 @@ download every `iface-*` into the store, so the keys and the built-against check
 generates the two generated crates with antt.
 
 The stage-1 binary is a release asset: by default `stage1-bootstrap-arm64-macos` of release
-`stage1-arm64-macos-2026-12-19` on `punnerud/rattle-macos`, fetched with `gh release download` together with the
+`stage1-arm64-macos-2026-12-19` on `punnerud/rattle-mpe`, fetched with `gh release download` together with the
 release's `SHA256SUMS`. The `stage1` job checks it against the `SHA256SUMS` line for the asset and against
 the pinned sha256 input (default `6678f0ef...3829`), so a swapped asset with a rewritten `SHA256SUMS` is
 still refused, then checks that it is an arm64 Mach-O. Another stage 1 (W6.1's) is the same workflow with

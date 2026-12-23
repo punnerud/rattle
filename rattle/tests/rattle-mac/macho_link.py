@@ -32,7 +32,8 @@ def dependencies(folder, name):
         yield package or folder, crate or package.rsplit("/", 1)[-1]
 
 
-def build_driver(work):
+def build_driver(work, main=ROOT / "tools/arm64-port/P5.1/app/main.rt", uses=None):
+    uses = uses or {"compiler/backend/macho": "macho", "compiler/pool": "pool"}
     crates = {}
 
     def add(folder, name):
@@ -45,15 +46,53 @@ def build_driver(work):
 
     for name in LIBRARY:
         add("library/" + name, name)
-    add("compiler/backend/link", "link")
-    add("compiler/pool", "pool")
-    main = ROOT / "tools/arm64-port/P5.1/app/main.rt"
+    for folder, name in uses.items():
+        add(folder, name)
     result = run([RATTLE, "build", "--unproved", "--baseline", "--threads", "1", "--target", "aarch64-macos", "--crate-name", "app",
-                  "--library-crates", ",".join(LIBRARY), "--output", work / "driver.o", *crates.values(), f"app={main},core,std,link,pool"])
+                  "--library-crates", ",".join(LIBRARY), "--output", work / "driver.o", *crates.values(), f"app={main},core,std," + ",".join(uses.values())])
     if result.returncode:
         sys.exit(result.stderr)
     darwin = ROOT / "compiler/backend/runtime/darwin"
     subprocess.run(["cc", "-arch", "arm64", work / "driver.o", darwin / "shim.c", darwin / "threads.c", "-o", work / "driver"], check=True)
+
+
+NEAR_C = """#include <stdio.h>
+extern int near(int); int main(void) { for (int i = 0; i < 6; i++) printf("%d\\n", near(i)); }
+"""
+
+
+def near_words(extra):
+    """`near(i)` reads a word through the i-th distance: before it, after it, in `__const`, in two places of `__data`, and in
+    the image's header. `extra` spoils the distance to `__data`."""
+    return f""".text
+.p2align 2
+.globl _before
+_before: .long 11
+.globl _near
+_near: adr x9, Lwords
+ add x9, x9, w0, uxtw #2
+ ldrsw x10, [x9]
+ add x9, x9, x10
+ ldr w0, [x9]
+ ret
+Lwords: .long _before - Lwords
+ .long _after - Lwords - 4
+ .long _constant - Lwords - 8
+ .long _variable - Lwords - 12 + {extra}
+ .long _variable - Lwords - 16 + 8
+ .long __mh_execute_header - Lwords - 20
+.globl _after
+_after: .long 22
+.section __TEXT,__const
+.p2align 2
+.globl _constant
+_constant: .long 33
+.data
+.p2align 3
+.globl _variable
+_variable: .long 44, 45, 55
+.subsections_via_symbols
+"""
 
 
 VALID = {
@@ -108,6 +147,8 @@ _g: .quad 1, 2
 extern long d[], e[], g[]; int main(void) { int *i = (int *)&d[1];
 printf("%ld %d %d %ld %d %d %ld\\n", d[0], i[0], i[1] == (char *)g - (char *)e + 7, d[2] - (long)g, d[3] == (long)main, d[4] == (long)puts, d[5] - (long)d); }
 """},
+    # 32-bit distances in the code, some with a negative number stored in their place.
+    "near-words": {"a.s": near_words(0), "b.c": NEAR_C},
     "literals": {"a.c": """#include <stdio.h>
 typedef float v __attribute__((vector_size(16)));
 __attribute__((noinline)) v f(v a) { return a * (v){1.5f, 2.5f, 3.5f, 4.5f}; }
@@ -167,6 +208,24 @@ def check_valid(work):
                 faults.append(f"{name} {level}: ld's gives {theirs.returncode} {theirs.stdout!r}, ours {ours.returncode} {ours.stdout!r} {ours.stderr[:200]}")
 
 
+def check_control(work):
+    """The case above has to see a distance that is 4 too large."""
+    folder = work / "near-words-control"
+    folder.mkdir()
+    (folder / "a.s").write_text(near_words(4))
+    (folder / "b.c").write_text(NEAR_C)
+    objects = [folder / "a.o", folder / "b.o"]
+    for source, out in zip(("a.s", "b.c"), objects):
+        subprocess.run(["cc", "-arch", "arm64", "-c", folder / source, "-o", out], check=True)
+    linked = run([work / "driver", folder / "ours", *objects])
+    if linked.returncode:
+        return faults.append(f"near-words, spoiled: refused: {linked.stderr}")
+    os.chmod(folder / "ours", 0o755)
+    right, spoiled = run([work / "near-words-O0/ours"]).stdout.split(), run([folder / "ours"]).stdout.split()
+    if right[:5] != ["11", "22", "33", "44", "55"] or spoiled != right[:3] + ["45"] + right[4:]:
+        faults.append(f"near-words: {right}, and {spoiled} with a wrong distance")
+
+
 RET = b"\xc0\x03\x5f\xd6"
 LOADS = b"\0\0\0\x90\0\0\x40\xf9" + RET * 2  # adrp, ldr
 MAIN = (1, 0xF, 1, 0, 0)  # `_main`, in the first section
@@ -206,6 +265,9 @@ BAD = {
     "two SUBTRACTORs": (make(relocations=[(0, 0, 3, 1, SUBTRACTOR), (0, 0, 3, 1, SUBTRACTOR), (0, 0, 3, 1, UNSIGNED)]), "a SUBTRACTOR with no UNSIGNED"),
     "SUBTRACTOR elsewhere": (make(relocations=[(0, 0, 3, 1, SUBTRACTOR), (8, 0, 3, 1, UNSIGNED)]), "of different bytes"),
     "SUBTRACTOR of another size": (make(relocations=[(0, 0, 3, 1, SUBTRACTOR), (0, 0, 2, 1, UNSIGNED)]), "of different bytes"),
+    "32-bit difference that doesn't fit": (make([MAIN, (7, 0xF, 1, 0, 8)], text=b"\xff\xff\xff\x7f" + RET * 3, relocations=[(0, 0, 2, 1, SUBTRACTOR), (0, 1, 2, 1, UNSIGNED)]), "a 32-bit difference that doesn't fit"),
+    "32-bit difference to an import": (make([MAIN, (7, 1, 0, 0, 0)], relocations=[(0, 0, 2, 1, SUBTRACTOR), (0, 1, 2, 1, UNSIGNED)]), "a difference to an import"),
+    "32-bit SUBTRACTOR at the end": (make(relocations=[(0, 0, 2, 1, SUBTRACTOR)]), "with nothing after it"),
     "two relocations of one field": (make(text=b"\0\0\0\x94" * 4, relocations=[(0, 0, 2, 1, BRANCH26)] * 2), "two relocations of the same bytes"),
     "adrp of an absolute symbol": (make([MAIN, (7, 3, 0, 0, 64)], relocations=[(0, 1, 2, 1, PAGE21)]), "an adrp of an absolute symbol"),
     "absolute _main": (make([(1, 3, 0, 0, 64)]), "`_main` isn't in a section"),
@@ -339,15 +401,17 @@ def check_damaged(work):
         faults.append("no damaged object is refused")
 
 
-if len(sys.argv) > 1:
-    Path(sys.argv[1]).mkdir(parents=True, exist_ok=True)
-work = Path(tempfile.mkdtemp(prefix="macho-link.", dir=sys.argv[1] if len(sys.argv) > 1 else None))
-build_driver(work)
-check_valid(work)
-check_warnings(work)
-check_bad(work)
-check_damaged(work)
-for it in faults:
-    print("FAULT", it)
-print(f"macho_link: {2 * len(VALID)} valid links, {len(WARNED)} for warnings and {len(BAD)} bad objects, {len(faults)} faults")
-sys.exit(bool(faults))
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        Path(sys.argv[1]).mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="macho-link.", dir=sys.argv[1] if len(sys.argv) > 1 else None))
+    build_driver(work)
+    check_valid(work)
+    check_control(work)
+    check_warnings(work)
+    check_bad(work)
+    check_damaged(work)
+    for it in faults:
+        print("FAULT", it)
+    print(f"macho_link: {2 * len(VALID)} valid links, {len(WARNED)} for warnings and {len(BAD)} bad objects, {len(faults)} faults")
+    sys.exit(bool(faults))

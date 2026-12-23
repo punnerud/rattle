@@ -15,7 +15,7 @@ The [tap](https://github.com/punnerud/homebrew-rattle#run-your-first-program) in
 the native compiler, standard library and build tools. Homebrew installs Bash and Python automatically.
 The single-file command uses the prebuilt library and Rattle’s own linker. Use `rattle-mac` in place of
 `tools/rattle-mac/build.sh` in the examples below. The package is named `rattle-macos`
-and the compiler is named `rattle`. The tap currently ships the December 20 preview.
+and the compiler is named `rattle`.
 For the examples that use a checkout, follow the instructions below.
 
 ## Manual installation and examples
@@ -65,7 +65,7 @@ $RATTLE_SRC/tools/release/install.sh --tag <release tag> [--sha256 <sha256 from 
 ```
 
 Releases are pre-releases for now, and GitHub's "latest" never is one, so give `--tag`
-(`gh release list -R punnerud/rattle-macos` lists them). `--from DIR` installs from a folder that already holds
+(`gh release list -R punnerud/rattle-mpe` lists them). `--from DIR` installs from a folder that already holds
 the assets: a downloaded release or `tools/release/build-native.sh`'s `dist/`. That is how it ran here:
 
 ```text
@@ -239,6 +239,11 @@ stage
 work
 [exit 0]
 ```
+
+**Without `--prove`, nobody checks what the language asks you to prove.** Rattle's operators have conditions
+(see [the table](../../docs/GUIDE.md)), and they aren't checked at run time either. The one that surprises a Rust programmer
+is `as`: the number must fit. So `v as i32` with `v: u32 = 0xffffffe4` is invalid in Rattle, though it gives -28 in Rust.
+A proof refuses it, but an unproved build compiles it, and the program goes on with a wrong number.
 
 **A proved build is not the same program as an unproved one.** The proved `std` is compiled with
 `--feature std/linux-calls`, as it was proved: it makes Linux's system calls, which the runtime's shim carries

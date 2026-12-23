@@ -19,14 +19,17 @@ rattle = here.parents[1]
 FILES = (
     "tools/rattle-mac/library.sh",
     "tools/rattle-mac/library/catch.c",
-    "tools/rattle-mac/library/catch.rs",
     "tools/rattle-mac/library/catch.s",
     "tools/rattle-mac/library/driver.rs",
+    "tools/rattle-mac/library/library.h",
+    "tools/rattle-mac/library/panic.c",
     "tools/rattle-mac/library/pin.c",
     "tools/rattle-mac/library/rattle.h",
+    "tools/rattle-mac/library/redirect.rs",
     "tools/rattle-mac/library/start.c",
     "tools/cargo/rattle-build/src/bindings.rs",
     "tools/cargo/rattle-build/src/lib.rs",
+    "tools/cargo/rattle-build/src/library_runtime.rs",
     "tools/cargo/rattle-build/src/macho.rs",
     "tools/cargo/rattle-build/src/runtime.rs",
 )

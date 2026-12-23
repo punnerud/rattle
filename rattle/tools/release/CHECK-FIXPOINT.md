@@ -24,7 +24,7 @@ runtime objects. Byte equality checks compiler self-reproduction only.
 
 ## Local result
 
-On 21 December 2026 the Quick-enabled build from [80de3b358](https://github.com/punnerud/rattle-macos/commit/80de3b358b93017c72f983d30b2c3b1437f93202)
+On 21 December 2026 the Quick-enabled build from [80de3b358](https://github.com/punnerud/rattle-mpe/commit/80de3b358b93017c72f983d30b2c3b1437f93202)
 produced a full CLI that rebuilt the same source tree on Apple Silicon.
 We rechecked the retained stage 2 and 3 files directly and verified both
 signatures with `codesign --verify`.
