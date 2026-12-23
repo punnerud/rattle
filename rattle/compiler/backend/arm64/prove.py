@@ -578,14 +578,19 @@ WRONG_ROUTINES = [
 ]
 
 
-# What a system frees of a range that a program unmaps, in the thread model. It is checked by itself, as a library.
+# What a system frees of a range that a program unmaps, and the words that a caller leaves for a new thread, in the thread
+# model. It is checked by itself, as a library.
 REFINEMENT = "rattle/compiler/backend/refinement"
 WRONG_THREADS = [
-    ("only a comment", "-- What the system's routine asks", "-- What a system's routine asks", None),
-    ("a system that may free the page after the range", "      → in_range (whole_pages part) address ≡ true\n\n-- How far",
-     "      → in_range (range part.start ((part.size + 4095) / 4096 * 4096 + 4096)) address ≡ true\n\n-- How far", "Proofs/Steps/Sound"),
-    ("unmapping that changes the byte after the range", "            stable = λ other address.\n                not (in_range (whole_pages part) address) && now.stable other address;\n          })\n      keeps_pages",
+    ("Machine", "only a comment", "-- What the system's routine asks", "-- What a system's routine asks", None),
+    ("Machine", "a system that may free the page after the range", "      → in_range (whole_pages part) address ≡ true\n  -- How many words",
+     "      → in_range (range part.start ((part.size + 4095) / 4096 * 4096 + 4096)) address ≡ true\n  -- How many words", "Proofs/Steps/Sound"),
+    ("Machine", "unmapping that changes the byte after the range", "            stable = λ other address.\n                not (in_range (whole_pages part) address) && now.stable other address;\n          })\n      keeps_pages",
      "            stable = λ other address.\n                not (in_range (whole_pages part) address) && now.stable other address;\n            memory = record now.memory {\n              ram = λ address. cond (eqb address (end_of (whole_pages part))) 0 (now.memory.ram address);\n            };\n          })\n      keeps_pages", "Proofs/Steps/Services"),
+    ("Stubs", "a new thread that finds other words than the caller left", "        → bytes address ≡ words address)\n      → Then",
+     "        → bytes address ≡ suc (words address))\n      → Then", "Proofs/Solo/Routines"),
+    ("Stubs", "words that the caller leaves outside the new stack", "      (words : ℕ → ℕ) × 8 * suc n ≤ region.stack.size\n      × Stores build scratch_of words (suc n) (handed_from build (suc n) region)",
+     "      (words : ℕ → ℕ) × 8 * suc n ≤ region.stack.size\n      × Stores build scratch_of words (suc n) (end_of region.stack)", "Proofs/Solo/Routines"),
 ]
 
 
@@ -599,11 +604,11 @@ def wrong_threads():
     for name in sorted(os.listdir(f"{REPO}/{REFINEMENT}")):
         if name != "threads": os.symlink(f"{REPO}/{REFINEMENT}/{name}", f"{tree}/{REFINEMENT}/{name}")
     shutil.copytree(f"{REPO}/{REFINEMENT}/threads", f"{tree}/{REFINEMENT}/threads")
-    at = f"{tree}/{REFINEMENT}/threads/src/Machine.antt"
-    whole = open(at).read()
-    for name, old, new, module in WRONG_THREADS:
+    for file, name, old, new, module in WRONG_THREADS:
+        at = f"{tree}/{REFINEMENT}/threads/src/{file}.antt"
+        whole = open(at).read()
         if whole.count(old) != 1: raise Surprise(f"no such text for: {name}")
-        with open(at, "w") as file: file.write(whole.replace(old, new))
+        with open(at, "w") as out: out.write(whole.replace(old, new))
         r = subprocess.run([ANTT, "check", "-j", "1", f"{tree}/{REFINEMENT}/threads"], capture_output=True, text=True)
         refused = re.findall(r"threads/src/([\w/]+)\.antt: \d+ declaration\(s\) admitted, [1-9]\d* rejected", r.stdout + r.stderr)
         if module is None:
@@ -611,6 +616,7 @@ def wrong_threads():
             print(f"accepted: control, {name}", flush=True)
         elif module not in refused or "Proofs/Theorem" not in refused: raise Surprise(f"{name}: refused in {refused}, not in {module} and the theorem")
         else: print(f"refused in {module} and the theorem: {name}", flush=True)
+        with open(at, "w") as out: out.write(whole)
     shutil.rmtree(tree)
     return sum(1 for *_, module in WRONG_THREADS if module)
 

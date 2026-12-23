@@ -5,7 +5,7 @@
 --
 -- A stub runs by itself between its requests to the kernel, so these need no reasoning about threads.
 
-from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
 from RattleBehavior.Behavior use exited, overflowed, panicked
 from RattleDenotation.Intrinsics use null
@@ -222,18 +222,38 @@ mod _ {processor : Processor} (build : Build processor) where
       Requests scratch (unmaps (kept_at build start))
         λ cpu. (result : ℤ) → OnResult scratch result Then cpu
 
-  -- It stores 0 in this many words.
-  abbrev pub Clears : (scratch : ℕ → Bool) (count from : ℕ) → Condition → Condition
-  Clears _ zero _ Then = Then
-  Clears scratch (suc count) from Then =
+  -- It stores these bytes in this many words, from the lowest up.
+  abbrev pub Stores :
+      (scratch : ℕ → Bool) (words : ℕ → ℕ) (count from : ℕ) → Condition → Condition
+  Stores _ _ zero _ Then = Then
+  Stores scratch words (suc count) from Then =
       RunsWithin scratch (λ _. false)
         λ cpu.
           HasImage cpu.bytes
           → RunsOnce (atomic (writes (range from 8))) cpu.bytes
               (λ after next.
-                ((address : ℕ) → in_range (range from 8) address ≡ true → after address ≡ 0)
-                × Clears scratch count (from + 8) Then next)
+                ((address : ℕ)
+                  → in_range (range from 8) address ≡ true
+                  → after address ≡ words address)
+                × Stores scratch words count (from + 8) Then next)
               cpu
+
+  abbrev pub Clears : (scratch : ℕ → Bool) (count from : ℕ) → Condition → Condition
+  Clears scratch = Stores scratch λ _. 0
+
+  -- Where the caller leaves this many words for the thread that starts in this region.
+  abbrev pub handed_from : (count : ℕ) → Region → ℕ
+  handed_from count region = end_of region.stack - 8 * count
+
+  -- The new thread finds them there.
+  abbrev pub IfHanded :
+      (count : ℕ) (words : ℕ → ℕ) → Region → (bytes : ℕ → ℕ) → Type 0 → Type 0
+  IfHanded zero _ _ _ Then = Then
+  IfHanded (suc n) words region bytes Then =
+      ((address : ℕ)
+        → in_range (range (handed_from (suc n) region) (8 * suc n)) address ≡ true
+        → bytes address ≡ words address)
+      → Then
 
   -- It leaves its region in the slot and ends, if the slot is empty.
   abbrev pub Offers : (region : Region) (index : ℕ) (IfFull : Condition) → Condition
@@ -444,14 +464,25 @@ mod _ {processor : Processor} (build : Build processor) (region : Region) (known
       Requests build scratch_of (unmaps new)
         λ cpu. (result : ℤ) → OnResult build scratch_of result (MakesRoom (bool false)) cpu
 
-  abbrev pub StartsThread : Invocation → (new : Range) → Condition build
-  StartsThread invocation new = Requests build scratch_of starts_thread λ cpu.
+  abbrev pub StartsThread :
+      (count : ℕ) (words : ℕ → ℕ) → Invocation → (new : Range) → Condition build
+  StartsThread count words invocation new = Requests build scratch_of starts_thread λ cpu.
       ((number : ℕ) → ReturnsOn (pos (suc number)) (bool true) cpu)
       × ((error : ℕ) → OnResult build scratch_of (negsuc error) (GivesBack new) cpu)
       × ((n : ℕ) (later : Knowledge build) (child : Cpu processor.Registers)
           → build.host.kernel.Forks cpu.registers child.registers
           → ((it : Provenance) → IsPublicIn build known it → IsPublicIn build later it)
-          → Begins build (suc n) (region_in build new) later invocation child)
+          → IfHanded build count words (region_in build new) child.bytes
+              (Begins build (suc n) (region_in build new) later invocation child))
+
+  -- First it leaves the words that the thread needs, if any.
+  abbrev pub HandsOver : (count : ℕ) → Invocation → (new : Range) → Condition build
+  HandsOver zero invocation new = StartsThread zero (λ _. 0) invocation new
+  HandsOver (suc n) invocation new = λ cpu.
+      let region = region_in build new in
+      (words : ℕ → ℕ) × 8 * suc n ≤ region.stack.size
+      × Stores build scratch_of words (suc n) (handed_from build (suc n) region)
+          (StartsThread (suc n) words invocation new) cpu
 
   -- It maps a region and starts a thread on it, and unmaps the region if that fails.
   abbrev pub MapsRegion : Invocation → (asked : ℕ) → Condition build
@@ -460,7 +491,8 @@ mod _ {processor : Processor} (build : Build processor) (region : Region) (known
       × ((address : ℕ)
           → let new = range address (build.region_size asked) in
             ArePages build new
-            → OnResult build scratch_of (pos address) (StartsThread invocation new) cpu)
+            → OnResult build scratch_of (pos address)
+                (HandsOver build.host.handed invocation new) cpu)
 
   -- It clears the thread locals of a region that another thread left.
   abbrev pub Reuses : Invocation → (address : ℕ) → Condition build
@@ -468,7 +500,8 @@ mod _ {processor : Processor} (build : Build processor) (region : Region) (known
       let new = kept_at build address in
       (count : ℕ) × (8 * count ≡ build.locals_size)
       × build.locals_size ≤ new.size
-      × Clears build scratch_of count (region_in build new).locals (StartsThread invocation new) cpu
+      × Clears build scratch_of count (region_in build new).locals
+          (HandsOver build.host.handed invocation new) cpu
 
   abbrev pub DoesSpawn : Invocation → (asked : ℕ) → Type 0
   DoesSpawn invocation asked =
