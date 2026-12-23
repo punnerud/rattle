@@ -656,8 +656,8 @@ rm -f "$linked"
 st=$?
 [ "$slot" = none ] || rmdir "$slot"
 [ $st = 0 ] && [ -f "$linked" ] || { cat "$work/link.log" >&2; die "rattle link failed (exit $st)"; }
-# With --self-link, the link below gives the warnings that hold for it.
-[ "$self_link" = 1 ] || grep '^warning: ' "$work/link.log" >&2 || true
+# With --self-link, the link below gives the warnings that hold for it. Step 7 does what the one about `ld` asks for.
+[ "$self_link" = 1 ] || grep '^warning: ' "$work/link.log" | grep -v "Apple's \`ld\`" >&2 || true
 say "phase link $(since "$t") s"
 
 # --- 7. the executable ---------------------------------------------------------------------------------
@@ -670,7 +670,15 @@ if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then
   entry=$work/entry.o
 fi
 if [ $self_link = 0 ]; then
-  ccline=(${CC:-cc} -arch arm64 "$linked" "$mac/shim.o" "$mac/threads.o" ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
+  # `ld`'s chained fixups count the pages of a segment in 16 bits, and it crashes on more than 1,073,725,440 bytes of
+  # data. Its older format has no such limit. The files' sizes are at least their data's.
+  large=()
+  bytes=$(stat -L -f %z "$linked" ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"} | awk '{ n += $1 } END { printf "%.0f", n }')
+  if [ "$bytes" -gt 1000000000 ]; then
+    large=(-Wl,-no_fixup_chains)
+    say "$bytes bytes to link: ld gets -no_fixup_chains, since it crashes on 1 GiB of data without it"
+  fi
+  ccline=(${CC:-cc} -arch arm64 ${large[@]+"${large[@]}"} "$linked" "$mac/shim.o" "$mac/threads.o" ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }

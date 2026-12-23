@@ -35,15 +35,21 @@ Apple's `ld` with objects of data that is in the file:
 
 | Input | Result |
 |---|---|
-| 1,073,000,000 bytes of data in one object, or 1,071,000,000 in three | links and runs |
-| 1,074,000,000 bytes in one or in three, and up to 3.9 GiB in three | `ld` crashes (a trap) |
+| 1,073,725,440 bytes (65,535 pages of 16 KiB) of data with a pointer in it | links and runs |
+| 16 bytes more | `ld` crashes (a trap) |
+| 1,900,000,000 bytes without a pointer, or with one and `-no_fixup_chains` | links and runs |
 | 4.5 GiB in three | refused: a section's file end goes past its segment's |
 | One object with a relocation above 2 GiB | refused: it reads `r_address`, 32 bits with a sign, as another kind |
 
-So this `ld` stops at about 1 GiB of data in the file. Our own linker doesn't: with `--self-link`, Rattle programs with
-1.28 GB of statics that aren't zeros linked and ran, both with statics that are only read and with ones that are written.
-So `rattle link` warns when it writes an object with more than 1 GiB of data for `ld`, and
-[large-data.sh](large-data.sh) tests that.
+The crash is in `ld`'s writer of chained fixups, its format for the pointers that `dyld` adjusts. The format counts the
+pages of a segment in 16 bits, so 65,535 pages of 16 KiB is all that it can describe. The older format, which
+`-no_fixup_chains` asks for, has no such limit, and our own linker uses it too. So above 1,000,000,000 bytes of input
+`build.sh`, `library.sh`, Quick and `rattle-build` give `ld` that option, and `build.sh` says so. C and Rust crates,
+native libraries and unwinding work as before. Programs below that are linked as they always were. `ld`'s manual
+doesn't mention the option, so a later `ld` may drop it; `--self-link` doesn't depend on it.
+
+`rattle link` can't know who links the object that it writes, so there it is a warning.
+[large-data.sh](large-data.sh) tests both sides of the limit, C and Rust crates, `--self-link` and the largest sizes.
 
 The format has limits of its own. A relocation's place in its section has to be below 2 GiB, and the offsets of
 sections, symbols and the signature in the file have to be below 4 GiB. An `adrp` reaches 4 GiB each way.

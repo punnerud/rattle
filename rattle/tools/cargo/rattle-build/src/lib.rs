@@ -501,6 +501,16 @@ impl Build {
 
         println!("cargo:rustc-link-search=native={}", self.out.display());
         println!("cargo:rustc-link-lib=static={ARCHIVE}");
+        // As in tools/rattle-mac/build.sh: `ld` crashes on 1 GiB of data without this option. Cargo gives it to this
+        // package's programs and tests only.
+        let bytes = fs::metadata(&library).or_else(|e| fail(format!("{}: {e}", library.display())))?.len();
+        if bytes > 1_000_000_000 {
+            println!("cargo:rustc-link-arg=-Wl,-no_fixup_chains");
+            println!(
+                "cargo:warning=the Rattle library has {bytes} bytes, and Apple's ld crashes on 1 GiB of data without -no_fixup_chains. \
+                 This package's programs get it; a program in another package needs `-C link-arg=-Wl,-no_fixup_chains` in its RUSTFLAGS"
+            );
+        }
         let summary: Vec<String> = crates.iter().map(|(n, k)| format!("{n}: {} exports", k.exports.len())).collect();
         self.note(&format!("done: {} ({:.1}s)", summary.join(", "), self.started.elapsed().as_secs_f64()));
         Ok(Built { bindings: bindings_path, library })
