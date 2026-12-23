@@ -63,6 +63,45 @@ runs run the same words.
 `lemmas/Turns.antt` is a first step to that: a thread's atomic accesses are in the common order as they are in the program, and a store
 that comes after an acquire or a swap can't come before it there.
 
+## Threads that take turns
+
+`lemmas/Whole.antt` has the result for any words of memory, plain ones too: **a program that has no race when its threads take turns
+does on ARM64 what it can do in turns.** There is one run in turns (`InTurns`), and
+
+- each access in it is one that ARM64 made, and gives the same,
+- each access that ARM64 made gets its turn, so no thread is starved,
+- atomic accesses, and so system calls, come in ARM64's order,
+- and if the run ends, memory ends the same (`ends_the_same`).
+
+What has to hold is about turns only (`NoRaces`), as for x86. Atomic accesses of two sizes to the same bytes count as a race, as MIR's
+`conflict` in `logic/semantics/machine/src/History.antt` says.
+
+`Drawn` goes from Arm's rules to what the proof for threads asks (`IsKept` in `Weak`). `IsDrawn` says which events each access has, and nothing
+of their order. These rules are used, at the revision above:
+
+| Rule | Where | Needed so that | Litmus test |
+|---|---|---|---|
+| `Exp-obs; sca-class?` | aarch64.cat 149 | an access has one place, though it is several bytes | none yet |
+| `lmws` | hwreqs 167, deps 54 | a load isn't told of its thread's later store by an update that changes nothing | none yet |
+| `[Exp & W & L]` after all before it | hwreqs 138 | a store that others wait for comes last | `share, LDAR, then LDR`, but it shares with CASAL, where `amo` gives the same. None with STLR |
+| `[Exp & R & A]` before all after it | hwreqs 137 | a load that finds such a store comes first | `share, LDAR, then LDR` |
+| `amo` before all after it | hwreqs 135 | an update does both | `CASAL, then LDR`, and the same with SWPAL and LDADDAL |
+| `[Exp & W & L]; po; [Exp & R & A]` | hwreqs 136 | a thread's atomics keep their order | none yet |
+| `dmb.ld` | hwreqs 133 | loads before a CASAL that fails come before later stores | none that can show it, see below |
+| `dob`, `pob` | hwreqs 94 to 97, 116 to 119 | a store never rests on a load that comes later | the table above |
+
+**A CASAL that fails isn't a release.** Without a barrier, `LDR; CASAL; STR` leaves the load and the last store unordered if the CASAL stores
+nothing. `Failing` has a run with a wrong end that the rules allow, and forbid with `DMB ISHLD` on the failing path. This is a gap by Arm's
+rules, and we haven't seen it happen. A litmus run without the bad end proves nothing.
+
+**Two things that Arm doesn't promise,** which an earlier version of `IsKept` said:
+- a load that finds its own thread's store isn't ordered after what that store needed, if it needed it for a branch or a choice,
+- an STLR doesn't order what is before it with what is after it.
+
+**Runs that go on for ever** need one thing more (`Ordered` in `Whole`): only finitely many accesses come before any one, so that a store is seen
+after some time. That is our own assumption. We haven't found Arm's words for it, and the cat files are about runs that end. Nothing of the
+kind is assumed of a run that ends.
+
 ## Data outside the tables, and words
 
 `lemmas/Plain.antt` is about data that any instruction may write. If one thread stores it and then a sign with STLR or a
@@ -90,12 +129,14 @@ only, `M7-arm-events`.
   to do that.
 - **How a thread starts.** `starts` in `Graph` orders what a thread did before it started another. It isn't a rule of
   Arm's but a promise by the system, and it asks for nothing unless a run says that a thread was started.
-- The model has no LDXR or STXR, no DMB of other kinds, no access of two sizes to one word that is still changing, and no
-  LDADDAL or SWPAL whose result goes to XZR, which isn't an acquire. Neither encoder writes those.
+- **The threads aren't joined to the compiler's code yet.** `IsDrawn` and `Follows` take as given which events a program's accesses have, and
+  that a write needs no more loads than it says. Both have to come from the ARM64 model, by `Words` and `Needs`. No example
+  shows yet that the two can hold together. System calls count as updates of words of the system, which macOS doesn't promise.
+- The model has no LDXR or STXR, no DMB of other kinds, and no LDADDAL or SWPAL whose result goes to XZR, which isn't an acquire. Neither encoder writes those.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 32 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 78 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
 already assume. No forbidden result was seen in 49 million tries of each on an Apple M3 Pro, and in 90 million for each
 dependency. Without the rule, the result

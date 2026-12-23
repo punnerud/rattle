@@ -127,8 +127,8 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   The last two are only used in [`order/`](order/README.md). They are Arm's rules
   `[range([Exp & R & A]; amo; [Exp & W & L])]; po; [Exp & M | ...]` and `[Exp & M | ...]; po; [dmb.full]; po; [Exp & M | ...]`,
   from `bob` in [aarch64hwreqs.cat](https://github.com/herd/herdtools7/blob/8676ae7090f2faa6bf01e6900ad71d2fc31c65a4/herd/libdir/aarch64hwreqs.cat).
-  `order/` has one more, which no proof uses yet: a load comes before a later store of its thread that depends on it
-  (`dob` and `pob`, for stores). [Its README](order/README.md#stores-that-depend-on-loads) quotes the lines.
+  `order/` has more of Arm's rules, which only its theorem about [threads that take turns](order/README.md#threads-that-take-turns)
+  uses. Its README has a table of them, with the lines and the litmus tests.
   `order/` also uses that model's rules for one thread's accesses to one word, and that no other store lands inside a swap.
   `order/tests/litmus.c` looks for a run on this Mac that breaks them, and finds none, which can't prove them.
 
@@ -136,6 +136,9 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   LDADDAL, SWPAL or CASAL loads and stores with no other thread's store to that address in between. Nothing is
   assumed about two plain accesses. `Suits` in `Follows.antt` lets only these instructions stand for an access that
   the proofs count as atomic, and `arm64_follows` covers the words of each.
+- **Runs that go on for ever.** The theorem about threads assumes that only finitely many accesses come before any one, so that a
+  store is seen after some time. That is our own assumption: we haven't found Arm's words for it. For a run that ends,
+  nothing of the kind is assumed.
 - **The loader** is the original's model of Linux on x86, with an ELF file.
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.
