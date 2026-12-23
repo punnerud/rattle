@@ -410,7 +410,8 @@ WRONG_MODEL = [
 # The same for what no proof here uses yet, so only this Mac refuses it. The last says which of `richer.py`'s kinds has it.
 # The runs of compare.py. Those after the fourth are of what Quick writes most, and of the stack pointer.
 RUNS_HERE = [(1, []), (2, []), (3, []), (4, ["richer"]), (5, ["richer", "move"]), (6, ["richer", *"sum bitwise constant field extended extract".split()]),
-             (7, ["richer", *"lanes lanes lanes whole mix pair order few".split()]), (8, ["richer", *"copy tbz pair move order few".split()])]
+             (7, ["richer", *"lanes lanes lanes whole mix pair order few".split()]), (8, ["richer", *"copy tbz pair move order few".split()]),
+             (9, ["richer", *"rare rare sumi extended select bitwise".split()])]
 RICHER, RUNS = "model/src/Richer.antt", "model/src/RicherRuns.antt"
 WRONG_RICHER = [
     ("an access through SP needs no alignment", "model/src/Execute.antt", "|| eqb (s.sp % 16) 0)", "|| true)", "pair"),

@@ -9,3 +9,17 @@ about that function's own result, for all registers and offsets that it takes.
 `../model/src/Richer.antt` or to a `-- fields:` line. `prove.py` and `quick.py` stop if its output is out of date.
 
 The runtime doesn't use these functions yet. The forms done so far are those in `src/lib.rt`.
+
+## The words that aren't pairs
+
+`src/others.rt` has the functions for the 30 forms of the runtime's encoder that aren't pairs: sums and masks, moves, loads and stores of one
+register, jumps, calls, addresses and traps. For a function that takes an offset, `leads` also says that the model reads that same offset out
+of the word, for every offset that fits.
+
+- `lemmas/Others.antt` has the decoding. `is_page` is `ADRP` with any number of pages, as a linker fills it in. It is also about the first word
+  of a linker's stub, as `is_load_ahead` and `is_jump_to` are about the other two.
+- `ranges.py` writes the facts about fields there.
+- `wrong.py` makes a wrong change to each lemma, and sees that it's refused at that lemma. It takes some minutes.
+
+What the instructions do to registers and memory is in the model. That it does what this Mac does is tried by
+[`../model/tests`](../model/tests), not proved.

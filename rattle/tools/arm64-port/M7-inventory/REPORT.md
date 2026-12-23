@@ -1,6 +1,6 @@
 # What is missing before M7.1 is done
 
-Measured 2026-12-23 with `words.py` and `blocks.py`, on branch `m7-instructions`. The model is that of commit 418aa2005.
+Measured 2026-12-23 with `words.py` and `blocks.py`, on branch `m7-instructions`. The model is that of commit f439efe5c.
 [Every form of every generator](#every-form) is at the end.
 
 **The baseline box is the nearest.** All code that the opt-in compiler generates is words of the proved encoder. What is left
@@ -88,44 +88,107 @@ Commit 418aa2005 adds, decoded after all that was there, so that older words kee
 - `ADD`, `SUB` and `CMP` of a constant with SP, also shifted by 12, and of an extended register,
 - `DMB ISH`, `ISB`, `AXFLAG`, `FCMEQ` of one lane and `MOVI` of zero to two lanes.
 
-**Against this Mac:** 10,500 of 10,500 random cases agree: 4,500 for the first instructions, 1,500 over all the later ones, and 4,500
-aimed at memory, sums, bits, lanes and pairs. SP is now an input and is read back.
+A later commit adds `MVNI` to four lanes and `TBZ` and `TBNZ` of W and X, and the rule for SP below.
 
-**Wrong variants:** this Mac refuses each of these 16: SUB from SP adds; CMP writes SP; a shifted constant isn't shifted; SXTX is SXTW; no
+**Against this Mac:** 13,500 of 13,500 random cases agree: 4,500 for the first instructions, 1,500 over all the later ones, and 7,500
+aimed at memory, sums, bits, lanes, pairs, copies, SP and what is seldom drawn. SP is an input and is read back. Every form in the tables below is drawn at least once.
+
+**Wrong variants:** this Mac refuses each of these 21: an access through SP needs no
+alignment; it needs a multiple of 8; every access needs an aligned SP; TBZ jumps where the bit is set; MVNI doesn't invert; SUB from SP adds; CMP writes SP; a shifted constant isn't shifted; SXTX is SXTW; no
 extension spreads the sign; LDP swaps its registers; STP swaps its registers; LDP of vectors has eight bytes each; STP of vectors stores
 one; a pair's offset isn't scaled; a pair's base doesn't move; AXFLAG keeps C where V is set; AXFLAG leaves Z; MOVI of 0 sets a bit; DMB
 clears the flags; FCMEQ keeps the upper half.
 
-**Proofs:** `quick.py` accepts all theorems of `arm64/prove.py` on this model: 21 steps run and 119 from a store. The full check wasn't run.
+**Proofs:** `quick.py` accepts all theorems of `arm64/prove.py` on this model: 19 steps run and 121 from a store. The full check wasn't run.
 
-**The limit on SP:** a real processor faults on an access through SP when SP isn't a multiple of 16. The model runs it. A proof about
-code that uses SP has to show the alignment itself.
+**SP:** this Mac faults on an access through SP when SP isn't a multiple of 16, and on no other access that was drawn. The model has no
+step there: `IsNext` asks for `runs i registers`, which holds of every other access whatever SP is. A step whose base register is only
+known as a number asks for `n < 31`. The proofs of `Mov`, `Load` and `Store`, of an operand in memory and of 32 bytes needed that, and
+have it since the encoder's bases are X0 to X16. No theorem got a new premise. The start code never reaches memory through SP.
 
 **No order of memory:** the comparison runs one thread, so for `DMB` and `ISB` it shows only that registers and memory stay.
-
-Two forms still have no meaning: `MVNI 4S` and `TBZ W`. Quick's and O3's sources can write them, and no output had them.
 
 ## Errors in this classification
 
 - By hand, 44 of 44 forms drawn at random were right against the theorems' statements: 22 covered and 22 not.
 - Found on the way and corrected: atomics of W and X weren't decoded; a last `UDF` was taken for padding; `ADD X16, X16, X17` and
   `ADD X17, X16, X17` were missing from the list of the proved encoder's words, which made its share 95.9 % at first.
+- `encoding.py` works out the proved encoder's words from `Encoding.antt` and compares them with the list in `covers.py`: both are now the same
+  5,831,380 words. The list had missed none, but took 1,549 that the encoder never writes, as an offset that a pair of 16-byte loads
+  can't have. None
+  of them is in any of the objects, so no number here changed. An earlier version of this report said that the shipped baseline's share fell to
+  11.25 %. That was wrong: 11.36 % is of all its code, and 11.25 % of its generated code alone, with either list. AnTT works out the same words as `encoding.py` for 13,236 instructions: all that have no
+  constant and no offset, and 3,000 others.
 - The first report called `BLR X28` a gap in generated code. It never occurs there.
 - `llvm-mc` agrees with `a64.py` on every distinct word. AnTT agrees with `covers.py` on 8,000 words, about the kind of instruction only.
 
+## Whole programs, word by word
+
+`program.py` on two programs of c-p3, 42 and "hi", each linked by `rattle link --executable` and by Apple's ld, with the
+runtime's C shim (`shim.c`, `threads.c`) given as `--c`. All four run. The counts are the same for both linkers.
+
+| Words | 42 | "hi" | Source |
+| --- | --: | --: | --- |
+| Compiler's code | 33 | 22,266 | `words_of`, by `arm64_follows` |
+| Distances in it | 1 | 1,128 | data; each leads to an instruction of its function or to a symbol |
+| Recipes | 4 | 1,948 | data, read to the last unit |
+| Padding, and a `sigaction` | 624 | 976 | data |
+| C shim | 8,674 | 8,674 | the same words as in the objects, but for the fields that a linker fills in |
+| Tables' routines | 19,644 | 19,644 | `words_of`, by `arm64_follows`; that they use it is in the contracts of `abi/tables` |
+| Distances in the runtime | 915 | 915 | data; followed by the same rule as the compiler's |
+| Stubs | 477 | 477 | with `--words`: a decoding theorem for each word. Without: **none**, as it's linking, M7.5 |
+| Runtime's own routines | 10,203 | 10,203 | **none yet**, until the runtime uses `runtime/words` |
+
+- **The tables aren't tables of jumps.** They are recipes: small programs of 16-bit units, by which the runtime makes tables for generic
+  code. Their bounds are the symbols'. `recipe.py` follows a recipe's header to every piece, and all 53,445 recipes in the four large
+  objects are read to the end with nothing left. A distance in one leads to another symbol, not into the same function.
+- **Wrong words in the middle of one:** a system call was put at each of the 1,948 words in turn. 1,692 are refused. The other 256 are numbers
+  that may have any value, such as a type's size or a const, and pass. No code jumps to a recipe: every distance in generated code was
+  followed (a jump through a register isn't one), and one that leads into a recipe has to lead to its start, which only an address may do.
+- `test_program.py` also plants wrong words at the start of recipes and in functions, distances, stubs and C. All 96 of those were found. Without
+  `--words` all 477 words of stubs are refused.
+- **Stubs:** both linkers write `ADRP`, `LDR` and `BR` for each function of libSystem. Ours are from `macho/src/executable.rt`, which has no
+  theorem, so linking with it doesn't close this. Files by the proved `macho_image` have none: the start code there has its own table.
+
+### A file by `macho_image`
+
+The two programs of `arm64/darwin/lemmas/Whole.antt`, as `darwin/tests/programs.py` made them (they end with 42 and 55). They have no C and no
+stubs. No compiler writes such files yet.
+
+| Words | 42 | 55 | |
+| --- | --: | --: | --- |
+| Start code | 68 | 68 | the list in `darwin/lemmas/Words.antt`, word for word; `start_runs`, `begins` and `enters` are about it |
+| `link`'s filler, 0xCCCCCCCC | 3,618 | 3,562 | data; it's only where code has ended. `is_filler` says that the model has no step there, and this Mac gives SIGILL |
+| Distances | 916 | 920 | data; each leads to an instruction or into a segment of the file |
+| The rest | 19,974 | 20,026 | **no writer:** the file has no symbols. Each word is in a form that the proved encoder writes |
+
+So no word is left without a proved decoding. What's missing is whose they are: the file needs symbols, or a list of names from `macho_image`
+beside it. A distance to a symbol can only be followed as far as its segment, for the same reason.
+
+## Which encoder wrote it
+
+The words can't show that. The build does, and `program.py --compiler RATTLE` checks it:
+
+- **By hash:** `SHA256SUMS` beside the compiler has the binary's hash and that of `BUILDINFO`. For c-p3 those are `9cc634eb58c0…` and commit
+  4fe8a89ca with `proved_generator_and_encoder 1`. The commit fixes the sources, and the script compares the encoder's folder with this tree's.
+  `Encoding.antt` is the same. `src/instruction.rt` isn't: c-p3 has 8e01ba6e9, which this branch lacks.
+- **By symbols:** c-p3 has 175 of the proved crate `assembler` and none of `arm64_encode`, the unproved crate. A compiler without that crate
+  can't have used it. The shipped one has 107, and is refused.
+- **What this leaves out:** the runtime has an encoder of its own in both (`macos_arm64/encode.rt`). `BUILDINFO` is a text file that nobody signs.
+  And nothing in the program itself names its compiler, so the reader has to know which one built it. The compiler has no `--version` either. If
+  it gets one, the script prints it.
+
 ## Uncertain, or not checked
 
-- The proved encoder's words are listed by hand in `covers.py`, from `Encoding.antt`. Nothing compares the two by machine.
 - The opt-in corpus is one program. Of the test programs only one was built, and it isn't in the tables.
-- C code, the linker's stubs, and crates that call C, which the opt-in compiler refuses.
+- What C code does, and what a linker's stubs do. The opt-in compiler refuses a crate that calls C: `callc.rt`, tried on 2026-12-23.
+- That a function is C's rests on the objects given as `--c`. Someone has to know that they are the C ones.
 - `arm64/performs` and `arm64/quick` haven't been checked with the changed model.
-- `ORR X, XZR, X` and `ORR W, WZR, W` weren't drawn in the comparison. `ORR` with other registers was.
 
 ## What could be taken next
 
-1. The condition that SP is aligned, in the model, with cases on this Mac.
-2. Decoding theorems and steps for `LDP`, `STP`, sums with SP and `BL`, if a routine of the runtime keeps them.
-3. Multiplication, then division, as families of `arm64/performs`. Both Quick and O3 need them. This needs its owner's word first.
+1. Decoding theorems and steps for `LDP`, `STP`, sums with SP and `BL`, if a routine of the runtime keeps them.
+2. Multiplication, then division, as families of `arm64/performs`. Both Quick and O3 need them. This needs its owner's word first.
 
 ## Every form
 
