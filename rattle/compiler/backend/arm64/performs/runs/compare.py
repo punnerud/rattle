@@ -49,7 +49,7 @@ source.write_text('''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t W;
-enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, shl_, shr_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_, imul_, imulby_, mul_ };
+enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, shl_, shr_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_, imul_, imulby_, mul_, div_ };
 ''' + "".join(asm) + "static struct { const char *name; int op, d, n, sets, bits, by; W value; void (*run)(W *); } all[] = {\n"
     + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
@@ -65,7 +65,7 @@ static int taken(int code, W nzcv) {
 }
 int main(void) {
   W edge[] = {0, 1, 2, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF, 0x100000000};
-  int cases = sizeof all / sizeof *all; long runs = 0, carries = 0, overflows = 0;
+  int cases = sizeof all / sizeof *all; long runs = 0, carries = 0, overflows = 0, quotients = 0, long_ones = 0;
   srandom(1);
   for (int c = 0; c < cases; c++) for (int k = 0; k < 2000; k++) {
     W before[18], now[18], want[17], cell = 0;
@@ -78,6 +78,12 @@ int main(void) {
     if (all[c].op == ret_) { before[4] = (W)&cell; before[17] = (W)&cell; }
     if (all[c].op == push_) before[4] = (W)(&cell + 1);
     if (all[c].op == pop_) { before[4] = (W)&cell; cell = before[5] ^ before[6] << 7; }
+    if (all[c].op == div_) {  // x86 faults unless the quotient has room.
+      W by = all[c].bits == 64 ? before[all[c].n] : before[all[c].n] & 0xFFFFFFFF;
+      if (!by) continue;
+      if (all[c].bits == 64) before[2] = k % 3 ? before[2] % by : 0;
+      else before[2] = before[2] >> 32 << 32 | (before[2] & 0xFFFFFFFF) % by;
+    }
     memcpy(want, before, sizeof want); memcpy(now, before, sizeof now);
     int bits = all[c].bits, up = 64 - bits; W low = ~(W)0 >> up;
     W a = before[all[c].d] & low, b = (all[c].by ? all[c].value : before[all[c].n]) & low, r = 0;
@@ -107,6 +113,10 @@ int main(void) {
       unsigned __int128 all_of_it = (unsigned __int128)a * b;
       r = (W)all_of_it; want[2] = (W)(all_of_it >> 64); cf = of = want[2] != 0; break;
     }
+    case div_: {
+      unsigned __int128 dividend = (unsigned __int128)(before[2] & low) << bits | a;
+      r = dividend / b; want[2] = dividend % b; quotients++; long_ones += bits == 64 && before[2]; break;
+    }
     case cmov_: r = taken(all[c].value, before[16]) ? b : a; break;
     case sext_: r = (W)(int64_t)sb; break;
     case setcc_: r = (a & ~(W)0xFF) | taken(all[c].value, before[16]); break;
@@ -120,9 +130,10 @@ int main(void) {
     if (writes) want[all[c].d] = r;
     int has_flags = all[c].op <= neg_ && (all[c].sets || all[c].op == cmp_ || all[c].op == test_);
     if (has_flags) { want[16] = flags(r, bits, cf, of); carries += cf; overflows += of; }
-    int product = all[c].op >= imul_;
+    int product = all[c].op >= imul_ && all[c].op <= mul_;
     if (product) { want[16] = (W)!cf << 29 | (W)of << 28; carries += cf; overflows += of; }
     all[c].run(now);
+    if (all[c].op == div_) now[16] = want[16];  // No flag is defined after it.
     if (product) now[16] &= (W)3 << 28;  // ZF and SF are undefined after a product.
     if (all[c].op == inc_ || all[c].op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; }  // Nobody may read CF then.
     if ((all[c].op == shl_ || all[c].op == shr_) && b % bits > 1) { now[16] |= (W)1 << 28; want[16] |= (W)1 << 28; }  // OF is undefined then.
@@ -140,8 +151,8 @@ int main(void) {
     }
     runs++;
   }
-  printf("%d cases, %ld runs agree with C in X0 to X15 and the flags (%ld with a carry, %ld with an overflow)\\n",
-      cases, runs, carries, overflows);
+  printf("%d cases, %ld runs agree with C in X0 to X15 and the flags (%ld with a carry, %ld with an overflow, %ld divisions, %ld of 128 bits)\\n",
+      cases, runs, carries, overflows, quotients, long_ones);
 }
 ''')
 subprocess.run(["clang", "-arch", "arm64", "-O1", "-w", source, "-o", work / "check"], check=True)

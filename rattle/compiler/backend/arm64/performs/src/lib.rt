@@ -19,35 +19,41 @@ mod moves;
 mod narrow;
 mod operands;
 mod shifts;
+mod division;
 mod products;
 mod signs;
 mod spell;
 mod store;
 mod stored;
+mod symbols;
 mod vectors;
 mod written;
 mod zeros;
 
 ghost { from Rattle.arm64_performs.specs.Branches use IsWithin, branch_words, jump_word, long_reach, reach_of };
-ghost { from Rattle.arm64_performs.specs.Spelled use Agrees, AreListed, IsNoOp, IsOutside, Lie, Listed };
+ghost { from Rattle.arm64_performs.specs.Spelled use Agrees, AreAll, AreListed, IsNoOp, IsNotWide, IsOutside, Lie, Listed };
 ghost { from Rattle.x64.types use Coding, Inst };
+ghost { from Rattle.arm64_performs.specs.Symbols use IsNear, entry_word, near_address, waiting_words };
 ghost { from Rattle.arm64_performs.specs.Words use words };
 ghost { from Rattle.assembler.specs.Encoding use code_bytes };
 
-use spell::{Long, Words, alone, one, three, two};
+use spell::{Long, Twice, Words, alone, once, one, three, two};
+use machine::Reg;
 use x64::{Coding, Cond, Inst, Op};
 
 pub use spell::MOST_WORDS;
+pub use symbols::Naming;
 
-fn all_words(sets: bool, inst: &Inst) -> Option<Long>
-    ensures { AreListed result (words sets inst.now) }
+fn all_words(sets: bool, inst: &Inst) -> Option<Twice>
+    ensures { AreAll result (words sets inst.now) }
 {
     match inst {
-        Inst::Op { coding: Coding::Plain, op } => op_words(sets, op),
+        Inst::Op { coding: Coding::Plain, op: Op::Wide { op, s, src } } => division::wide(*op, *s, src),
+        Inst::Op { coding: Coding::Plain, op } => once(op_words(sets, op)),
         Inst::Op { coding: Coding::Vex, op: Op::Vector { by, dst, first, src } } => {
-            alone(vectors::operation(*by, *dst, *first, src))
+            once(alone(vectors::operation(*by, *dst, *first, src)))
         }
-        _ => alone(jump_words(inst)),
+        _ => once(alone(jump_words(inst))),
     }
 }
 
@@ -71,6 +77,7 @@ fn jump_words(inst: &Inst) -> Option<Words>
 }
 
 fn op_words(sets: bool, op: &Op) -> Option<Long>
+    requires { IsNotWide op.now }
     ensures { AreListed result (words sets (Inst.Op Coding.Plain op.now)) }
 {
     match op {
@@ -85,7 +92,6 @@ fn op_words(sets: bool, op: &Op) -> Option<Long>
         Op::StoreImm { dst, imm } => stored::words(dst, imm),
         Op::Imul { s, dst, src } => products::multiply(*s, *dst, src),
         Op::ImulImm { s, dst, src, imm } => products::multiply_by(*s, *dst, src, *imm),
-        Op::Wide { op, s, src } => products::multiply_wide(*op, *s, src),
         Op::Shift { op, s, dst, count } => shifts::words(sets, *op, *s, dst, *count),
         Op::Unary { op, w, dst } => written::words(sets, *op, *w, dst),
         _ => alone(words(sets, op)),
@@ -116,23 +122,75 @@ fn words(sets: bool, op: &Op) -> Option<Words>
 /// Writes an instruction's words at `at`, where there is room for `MOST_WORDS`, and returns their end. With `sets`, later
 /// code may read the flags. `None` refuses the whole function: see above.
 pub fn try_encode(sets: bool, inst: &Inst, out: &mut [u8], at: usize) -> Option<usize>
-    requires { at + 32 ≤ length out.old }
+    requires { at + 64 ≤ length out.old }
     ensures wrote {
         (end : ℕ)
         → result ≡ Option.some end
         → (own : List ℕ) × (words sets inst.now ≡ Option.some own)
           × Lie out.new at (code_bytes own)
           × (end ≡ at + 4 * length own)
-          × (end ≤ at + 32)
+          × (end ≤ at + 64)
     }
-    ensures kept { Agrees out.old out.new at (at + 32) }
+    ensures kept { Agrees out.old out.new at (at + 64) }
     ensures refuses { result ≡ Option.none → words sets inst.now ≡ Option.none }
 {
     let Some(it) = all_words(sets, inst) else {
         return None;
     };
-    store::put_both(out, at, it);
-    Some(at + 4 * (it.head.count + it.tail.count))
+    store::put_every(out, at, it);
+    Some(at + 4 * store::count_of(it))
+}
+
+/// Writes a line that names a symbol, with 0 where the linker puts the distance: in its last word, which ends at the
+/// result. It takes eight words at most. `None` refuses the whole function.
+pub fn try_naming(it: Naming, out: &mut [u8], at: usize) -> Option<usize>
+    requires { at + 32 ≤ length out.old }
+    ensures wrote {
+        (end : ℕ)
+        → result ≡ Option.some end
+        → (own : List ℕ) × (waiting_words it ≡ Option.some own)
+          × Lie out.new at (code_bytes own)
+          × (end ≡ at + 4 * length own)
+          × (end ≤ at + 32)
+    }
+    ensures kept { Agrees out.old out.new at (at + 32) }
+    ensures refuses { result ≡ Option.none → waiting_words it ≡ Option.none }
+{
+    let Some(words) = symbols::words(it) else {
+        return None;
+    };
+    store::put_both(out, at, words);
+    Some(at + 4 * (words.head.count + words.tail.count))
+}
+
+/// Writes the address of a place in the function's own code, tables or constants. `None` if it is 1 MB away or more, or
+/// the register is none of x86-64's.
+pub fn try_near(dst: Reg, out: &mut [u8], at: usize, to: usize) -> Option<usize>
+    requires { (at + 16 ≤ length out.old) × (at < 2 ^ 31) × (to < 2 ^ 31) }
+    ensures wrote {
+        (end : ℕ)
+        → result ≡ Option.some end
+        → (dst.n < 16) × IsNear at to
+          × Lie out.new at (code_bytes (near_address dst.n at to ∷ []))
+          × (end ≡ at + 4)
+    }
+    ensures kept { Agrees out.old out.new at (at + 16) }
+{
+    if dst.n >= 16 || at > to + 0x100000 || to >= at + 0x100000 {
+        return None;
+    }
+    store::put_all(out, at, Words { count: 1, a: symbols::near(dst, at, to), b: 0, c: 0, d: 0 });
+    Some(at + 4)
+}
+
+/// Writes an entry of a jump table, and returns its end.
+pub fn put_entry(out: &mut [u8], at: usize, table: usize, to: usize) -> usize
+    requires { (at + 16 ≤ length out.old) × (at < 2 ^ 31) × (table < 2 ^ 31) × (to < 2 ^ 31) }
+    ensures wrote { Lie out.new at (code_bytes (entry_word table to ∷ [])) × (result ≡ at + 4) }
+    ensures kept { Agrees out.old out.new at (at + 16) }
+{
+    store::put_all(out, at, Words { count: 1, a: symbols::entry(table, to), b: 0, c: 0, d: 0 });
+    at + 4
 }
 
 /// Writes a jump at `at` to `to`, both in the same function, and returns its end. `None` if it is too far.

@@ -50,6 +50,7 @@ COMMON, SHOWN = A + "performs/specs/Forms/Common.antt", A + "performs/specs/Show
 CODE, INTEGER_CODE = A + "performs/src/lib.rt", A + "performs/src/integers.rt"
 INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/specs/Behaves.antt"
 STEPPING = A + "performs/lemmas/Stepping.antt"
+RELOCATED = O + "emission/bytes/specs/Relocated.antt"
 WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
 PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
@@ -58,7 +59,9 @@ SHIFTS = A + "performs/specs/Forms/Shifts.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
 KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kinds.rt"
 PRODUCTS, PRODUCT_CODE = A + "performs/specs/Forms/Products.antt", A + "performs/src/products.rt"
+DIVISION, DIVISION_CODE = A + "performs/specs/Forms/Division.antt", A + "performs/src/division.rt"
 CALLS = A + "performs/specs/Forms/Calls.antt"
+SYMBOLS, SYMBOL_CODE = A + "performs/specs/Symbols.antt", A + "performs/src/symbols.rt"
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
 # What, the file, its text, the replacement, and the crate and step that refuse it. The first is a control.
@@ -168,9 +171,38 @@ WRONG = [
     ("the lower half's sign isn't looked at", PRODUCTS, "0xEB80FC00 31 h d", "0xEB000000 31 h 31", "arm64_performs contracts"),
     ("a product of 32 bits keeps 64", PRODUCTS, "three_registers 0xD3407C00 d h 0", "three_registers 0xAA0003E0 d 31 h", "arm64_performs contracts"),
     ("MUL writes RDX before RAX is read", PRODUCTS, "other_factor = 0", "other_factor = 16", "arm64_performs contracts"),
+    ("a divisor of 32 bits keeps 64", DIVISION, "three_registers 0xD3407C00 17 m 0", "three_registers 0xAA000000 17 31 m", "arm64_performs contracts"),
+    ("the dividend's lower half is RDX", DIVISION, "0x93DF8010", "0x93DF8050", "arm64_performs contracts"),
+    ("a division has signs", DIVISION, "0x9AD10A00", "0x9AD10E00", "arm64_performs contracts"),
+    ("the product is added to what is left", DIVISION, "0x9B11C002", "0x9B114002", "arm64_performs contracts"),
+    ("a long division looks at RAX for a short way", DIVISION, "0xB50000A2", "0xB50000A0", "arm64_performs contracts"),
+    ("a long division takes 63 steps", DIVISION, "0xD2800810", "0xD28007F0", "arm64_performs contracts"),
+    ("a step takes the divisor where it doesn't fit", DIVISION, "0x54000043", "0x54000042", "arm64_performs contracts"),
+    ("the bit that came out is forgotten", DIVISION, "0xFA513042", "0xEB11005F", "arm64_performs contracts"),
+    ("the encoder's loop starts a word late", DIVISION_CODE, "0xB5FFFF50", "0xB5FFFF70", "arm64_performs theorem"),
+    ("the encoder divides by the dividend", DIVISION_CODE, "0x9AD10A00", "0x9AD00A20", "arm64_performs theorem"),
     ("the encoder multiplies the wrong register", PRODUCT_CODE, "registers(0x9B007C00, d, n, m)", "registers(0x9B007C00, d, n, n)", "arm64_performs theorem"),
     ("the encoder writes JB for JAE", BRANCH_CODE, "Cond::Ae => 2,", "Cond::Ae => 3,", "arm64_performs theorem"),
     ("the encoder jumps a word too far", BRANCH_CODE, "(to + 0x10000000 - at) / 4", "(to + 0x10000004 - at) / 4", "arm64_performs theorem"),
+    ("an address counts from the word after its line", SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6", "o3_bytes contracts"),
+    ("a branch to a symbol skips one word less", SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5", "o3_bytes contracts"),
+    ("the linker fills in the word before the last", RELOCATED, "offset = end - 4; target", "offset = end - 8; target", "o3_bytes contracts"),
+    ("a line without a symbol may have a relocation", RELOCATED, "× (it ≡ reference it.target end)", "× (it ≡ it)", "o3_bytes contracts"),
+    ("a relocation to an address, and not a distance", RELOCATED, "field = Near;", "field = Rattle.object.types.Abs64;", "o3_bytes contracts"),
+    ("a flag may be lost before a call of a symbol", RELOCATED, "(call_to (symbol _)) = LeavesAll host at", "(call_to (symbol _)) = LeavesAll host 0", "o3_bytes contracts"),
+    ("a branch to a symbol reads a flag that isn't right", RELOCATED, "AreRead host at (tested condition) × LeavesAll", "AreRead host at [] × LeavesAll", "o3_bytes contracts"),
+    ("an address goes into X31", RELOCATED, "(register.n < 16) × Carries", "(register.n < 32) × Carries", "o3_bytes contracts"),
+    ("a call may name the pool, which is no code", RELOCATED, "WaitFlows _ _ _ _ = ⊥", "WaitFlows _ _ _ _ = Unit", "o3_bytes contracts"),
+    ("an address in the function is a byte off", SYMBOLS, "let far = (to + 2 ^ 21 - at)", "let far = (to + 2 ^ 21 - at + 1)", "o3_bytes contracts"),
+    ("an address in the function reaches twice as far", SYMBOLS, "(to < at + 2 ^ 20)", "(to < at + 2 ^ 21)", "o3_bytes contracts"),
+    ("an entry of a jump table counts the other way", SYMBOLS, "(to + 2 ^ 64 - table)", "(table + 2 ^ 64 - to)", "o3_bytes contracts"),
+    ("the constants lie 8 bytes later than their address says", RELOCATED, "get_or code.bytes (pool_start + i) 0", "get_or code.bytes (pool_start + 8 + i) 0", "o3_bytes contracts"),
+    ("the constants' address doesn't count their header", RELOCATED, "pool_address = entry + it.pool_start - pool_header", "pool_address = entry + it.pool_start", "o3_bytes contracts"),
+    ("the constants may begin in the last line", RELOCATED, "piece.end ≤ pool_start", "piece.end ≤ pool_start + 4", "o3_bytes contracts"),
+    ("the encoder's address in the function is four times too far", SYMBOL_CODE, "far / 4 * 32", "far * 32", "arm64_performs theorem"),
+    ("the encoder's entry counts the other way", SYMBOL_CODE, "(to + 0x100000000 - table)", "(table + 0x100000000 - to)", "arm64_performs theorem"),
+    ("the encoder loads a call's distance a word early", SYMBOL_CODE, "b: 0x98000091", "b: 0x98000071", "arm64_performs theorem"),
+    ("the encoder's branch to a symbol isn't the opposite one", SYMBOL_CODE, "0x540000C0 + opposite(cond)", "0x540000C0 + code_of(cond)", "arm64_performs theorem"),
     ("the loop's branch isn't told that ZF is read", LOOPING, "flags at Flag.zf = leb 4 at", "flags at Flag.zf = leb 5 at", "o3_bytes contracts"),
 ]
 
@@ -187,17 +219,21 @@ def check(proof, crate, step):
 
 def refusal(said, file):
     """Where the first error is, what it says, and whether it can be about the claim that the change made false. A warning
-    isn't what refuses. An error in the changed file itself, or about names or syntax, shows nothing of the claim. The
-    others still have to be read: it may be only a text that no longer fits another."""
+    isn't what refuses. An error in the changed file itself, or about names or syntax, shows nothing of the claim. But the
+    contract of changed code is in that code's file, so there a goal that isn't proved does, and nothing else. The others
+    still have to be read: it may be only a text that no longer fits another."""
     first = re.search(r"^.*?error: (.*)\n(?:(?!.*error: ).*\n)*?\s*--> (\S+?):(\d+)", said, re.M)
     if not first: return None, said.strip()[:300], False
     reason, at, line = first[1], first[2], first[3]
     about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
-    return f"{at}:{line}", reason[:300], not about_text and not file.endswith(at) and not at.endswith(file)
+    if file.endswith(at) or at.endswith(file):
+        return f"{at}:{line}", reason[:300], file.endswith(".rt") and "has goals that its tactic doesn't prove" in reason
+    return f"{at}:{line}", reason[:300], not about_text
 
 
 def wrong(tree, proof):
-    keep = OUT + "/wrong"
+    """Tries each, and fails at the end if one is accepted, is refused by another step, or shows nothing."""
+    keep, failed = OUT + "/wrong", []
     for name, file, old, new, where in WRONG:
         if ABOUT and not any(word in file for word in ABOUT): continue
         shutil.rmtree(keep, ignore_errors=True)
@@ -214,11 +250,16 @@ def wrong(tree, proof):
             if said: found = step; break
         os.remove(at)
         os.symlink(source, at)
-        if found != where: raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
+        if found != where:
+            failed.append(name)
+            print(f"FAILED: {name}: {found}, not {where}\n{(said or '')[:3000]}", flush=True)
+            continue
         if not where: print(f"accepted: {name}", flush=True); continue
         place, reason, shown = refusal(said, file)
+        if not shown: failed.append(name)
         print(f"{'refused' if shown else 'NOT SHOWN'} by {found}, at {place}: {name}\n    {reason}", flush=True)
-    shutil.rmtree(keep)
+    shutil.rmtree(keep, ignore_errors=True)
+    if failed: raise Surprise(f"{len(failed)} of the wrong variants show nothing: {'; '.join(failed)}")
 
 
 ABOUT = []  # parts of files' names: only these files' wrong variants are tried
