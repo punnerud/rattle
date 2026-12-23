@@ -64,9 +64,12 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
 ## Not covered
 
-- **Memory order.** The model doesn't say in which order other threads see accesses. On x86 a release store is a plain
-  store, so its instruction can't be told from one here. When stores get words, a function with an atomic access has to be
-  refused before encoding, or its accesses marked.
+- **Where returns land.** Each function is proved with its own claims about flags. Nothing yet says that a return, or a jump
+  or call through a register, lands in another function at a place where that one reads no flags. A proof about
+  functions together needs that, as a proved check of the code's own return places, not as an assumption. With it, flags
+  that are read elsewhere in a function would no longer have to be right at its `ret`.
+- **Memory order.** The model doesn't say in which order other threads see accesses. An access that other threads see is an
+  instruction of its own, `Inst.Sync`, and has no words here, so a function with one is refused.
 - The loop that writes a function's instructions, and finds its labels. `Relocated` says what it has to give.
   `can_be_relocated` and `can_loop` are examples, in bytes that this crate wrote.
 - Constants in memory, and references to other functions.
