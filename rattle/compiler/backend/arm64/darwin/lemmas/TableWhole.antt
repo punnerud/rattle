@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- `quiet_program_follows` for the program of `Table.antt`, with a file and a process that there are. So
+-- `program_follows` for the program of `Table.antt`, with a file and a process that there are. So
 -- its premises hold together, and of a program that reads a static in a loop and makes calls.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
@@ -8,7 +8,7 @@ from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Lemmas.Complete use
     IsSample, file_there, linked_there, loaded_there, process_there
 use Rattle.arm64_darwin.specs.Lemmas.Correct
-from Rattle.arm64_darwin.specs.Lemmas.Correct use Covers, Suits, first_process
+from Rattle.arm64_darwin.specs.Lemmas.Correct use Covers, HasNames, Suits, first_process
 from Rattle.arm64_darwin.specs.Lemmas.Entering use main_symbol, room_symbol
 from Rattle.arm64_darwin.specs.Lemmas.Example use are_distinct
 use Rattle.arm64_darwin.specs.Lemmas.Hosted
@@ -17,8 +17,10 @@ from Rattle.arm64_darwin.specs.Lemmas.Linked use library_is_apart, linked_at
 from Rattle.arm64_darwin.specs.Lemmas.Opening use opening_code
 from Rattle.arm64_darwin.specs.Lemmas.Placed use Fits
 from Rattle.arm64_darwin.specs.Lemmas.Program use choices, holds, source_of
-from Rattle.arm64_darwin.specs.Lemmas.Quiet use AreAll
+from Rattle.arm64_darwin.specs.Lemmas.Promise use NeverWrites
+from Rattle.arm64_darwin.specs.Lemmas.Quiet use AreAll, no_uses
 from Rattle.arm64_darwin.specs.Lemmas.Sample use can_link, sample
+from Rattle.arm64_darwin.specs.Lemmas.Scanned use code_leaves_sp, never_writes
 from Rattle.arm64_darwin.specs.Lemmas.Slots use
     Extra, bounds_item, code_is_fine, each_item, has_no_locals, is_small, item_of, name_is_short,
     pick, program as linked_with, slot_has_no_pointers, start_item, tested
@@ -28,7 +30,8 @@ from Rattle.arm64_darwin.specs.Lemmas.Table use
 from Rattle.arm64_darwin.specs.Lemmas.TableCode use compiled, is_of_the_table
 from Rattle.arm64_darwin.specs.Lemmas.Witness use is_in_longer
 from Rattle.arm64_darwin.specs.MachO use Name
-from Rattle.arm64_darwin.specs.System use IsDarwin, exits, sets_action, symbol_of as symbol_for_call
+from Rattle.arm64_darwin.specs.System use
+    IsDarwin, exits, on_stack, sets_action, symbol_of as symbol_for_call
 from Rattle.arm64_darwin.specs.Writing use file_of, name_bytes
 from Rattle.arm64_loading.specs.Image use Image, address_in
 from Rattle.arm64_loading.specs.Started use CanStart
@@ -51,6 +54,7 @@ from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
     LocalsEnd, LocalsStart, Marker, Panic, Runtime, contents-Contents as Kinds,
     contents-Pointer as Pointer, symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, items as items_of
 from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
 from Rattle.x64_linking.specs.Fills use holes_at, holes_of
 from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
@@ -72,7 +76,7 @@ from RattleThreads.Kernel use Kernel
 from RattleThreads.Runs use FollowsSource
 from native.Bool use eqb, leb
 from native.List use get_or, length
-from std.Bool use cond, false, true
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
 from std.Option use some, some-injective
@@ -301,7 +305,13 @@ suits_there = record {
   no_foreign = refl;
   functions = functions;
   has_all = are_all;
-  quiet = refl;
+  uses = no_uses;
+  keeps = refl;
+  routines = record {
+    reads = λ never. absurd (cc only never);
+    writes = λ never. absurd (cc only never);
+    leaves = λ never. absurd (cc only never);
+  };
   has_stack = omega only;
 }
 
@@ -342,11 +352,15 @@ mod _ {file : Bytes} {process : Process} (linked : IsLinked objects names file)
       let its = linked.is_layout.sizes_of.each ThreadLocals in
       omega only (none_there, its, linked.has_pages)
 
-  pub has_names :
-      (1 < length names)
-      × (get_or names 0 [] ≡ symbol_for_call exits)
-      × (get_or names 1 [] ≡ symbol_for_call sets_action)
-  has_names = (omega only, refl, refl)
+  pub has_names : HasNames suits_there.uses names
+  unfolding suits_there
+  has_names = record {
+    are_enough = omega only;
+    has_exit = refl;
+    has_action = refl;
+    reads = λ never. absurd (cc only never);
+    writes = λ never. absurd (cc only never);
+  }
 
   abbrev pub the_image : Image objects
   the_image = Correct.the_image the_source suits_there linked loaded small covers has_names
@@ -387,14 +401,19 @@ mod _ {file : Bytes} {process : Process} (linked : IsLinked objects names file)
           (first_process the_processor process.registers process.bytes
             (Correct.given_stack the_source suits_there linked loaded small covers has_names))
 
-  pub table_program_follows : (kernel : Kernel the_processor)
-      → IsDarwin (abi_of arm64_chip the_linking) kernel its_code process.address_of process.stack
+  pub table_program_follows :
+      (kernel : Kernel the_processor) (may_call : Name → (stack_pointer : ℕ) → Bool)
+      → IsDarwin (abi_of arm64_chip the_linking) kernel its_code process.address_of may_call
+      → ((name : Name) (stack_pointer : ℕ)
+          → on_stack process.stack name stack_pointer ≡ true
+          → may_call name stack_pointer ≡ true)
+      → NeverWrites its_code
       → Follows kernel
   unfolding suits_there
-  table_program_follows kernel is_as_said = record {
+  table_program_follows kernel may_call is_as_said gives_room never_writes = record {
     follows =
-        Correct.quiet_program_follows the_source suits_there linked loaded small covers has_names
-          kernel is_as_said (was_safe the_source is_safe);
+        Correct.program_follows the_source suits_there linked loaded small covers has_names kernel
+          may_call is_as_said gives_room never_writes (was_safe the_source is_safe);
   }
 
   -- And there is such a kernel, if `dyld` gives each function an address of its own.
@@ -408,10 +427,30 @@ mod _ {file : Bytes} {process : Process} (linked : IsLinked objects names file)
       grind_qf only (library_is_apart linked loaded small (symbol_for_call call), text.is_in_range,
         bounds.last (Marker LocalsStart) refl)
 
-  pub follows_there : AreDistinct process.address_of → Follows a_kernel
-  follows_there distinct = table_program_follows a_kernel (
-      is_darwin process.address_of its_code (abi_of arm64_chip the_linking) distinct is_outside
-        process.stack)
+  pub follows_there : AreDistinct process.address_of → NeverWrites its_code → Follows a_kernel
+  follows_there distinct =
+      table_program_follows a_kernel (on_stack process.stack)
+        (is_darwin process.address_of its_code (abi_of arm64_chip the_linking) distinct is_outside
+          (on_stack process.stack))
+        λ _ _ is. is
+
+  abbrev pub the_items : Mapped
+  the_items =
+      Correct.there the_source suits_there linked loaded small covers has_names floor floor_fits
+
+  -- The check of its code, once it's linked.
+  pub never_writes_if : code_leaves_sp the_items (items_of the_items) ≡ true → NeverWrites its_code
+  never_writes_if =
+      never_writes the_items
+        (Correct.no_space the_source suits_there linked loaded small covers has_names floor
+          floor_fits)
+        (Hosted.symbol_for the_source the_items
+          (Correct.no_space the_source suits_there linked loaded small covers has_names floor
+            floor_fits)
+          (Correct.no_space_is the_source suits_there linked loaded small covers has_names floor
+            floor_fits)
+          (Correct.compiled the_source suits_there linked loaded small covers has_names floor
+            floor_fits))
 
 -- ## A file and a process
 
@@ -451,7 +490,11 @@ has_its_stack =
       grind_qf only low in
     rw above refl
 
--- So the theorem says something of a program that isn't there for its sake: every premise holds of this.
-pub table_program_runs : Follows is_linked is_loaded (a_kernel is_linked is_loaded)
+-- So the theorem says something of a program that isn't there for its sake: every premise but one holds of this.
+-- The one is that no word of its code writes SP. `never_writes_if` says what to check for that, and nothing here has
+-- run that check on the linked code yet.
+pub table_program_runs :
+    NeverWrites (its_code is_linked is_loaded)
+    → Follows is_linked is_loaded (a_kernel is_linked is_loaded)
 table_program_runs =
     follows_there is_linked is_loaded λ a b same. are_distinct a b (omega only same)

@@ -10,10 +10,11 @@ from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Lemmas.Calling use call_of, status
 from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+from Rattle.arm64_darwin.specs.Lemmas.Kept use BeginsWith
 from Rattle.arm64_darwin.specs.Lemmas.Word use read_u8
 from Rattle.arm64_darwin.specs.MachO use Name
-from Rattle.arm64_darwin.specs.System use
-    IsDarwin, exits, library_room, symbol_of as symbol_for_call
+from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, exits, symbol_of as symbol_for_call
+from Rattle.arm64_darwin.specs.Told use as_told
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.assembler.specs.Follows use Runs
 from Rattle.assembler.specs.Lemmas.Bytes use load-stored, stored_writes
@@ -30,8 +31,8 @@ from RattleLanguage.Syntax use FunctionId
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Provenance
 from RattleThreads.Build use Build, Region
-from RattleThreads.Kernel use ends_process
-from RattleThreads.Stubs use Begins, Condition, Knowledge, RunsTo, has_run, runs_one, stack_below
+from RattleThreads.Kernel use Kernel, ends_process
+from RattleThreads.Stubs use Condition, Knowledge, RunsTo, has_run, runs_one, stack_below
 from native.List use get_or
 from std.Bool use Bool, false, true
 from std.List use [], ◌∷◌
@@ -70,11 +71,11 @@ mod _ (linking : Linking) (build : Build (Goal linking)) where
     Ends =
         (readable writable : (address : ℕ) → Bool) (now : Cpu Registers)
         → now.registers.pc ≡ back
-        → (now.registers.x 12 % 2 ^ 64 ≡ sp) × (now.registers.x 13 % 2 ^ 64 ≡ leave)
+        → now.registers.x 13 % 2 ^ 64 ≡ leave
         → Runs arm64_chip build.host.image (plain readable writable)
             (λ last.
               (last.registers.pc ≡ leave)
-              × (last.registers.sp ≡ sp)
+              × (last.registers.sp ≡ now.registers.sp)
               × (last.registers.x 0 ≡ now.registers.x 0)
               × (last.bytes ≡ now.bytes))
             now
@@ -89,13 +90,12 @@ mod _ (linking : Linking) (build : Build (Goal linking)) where
         → ((address : ℕ) → in_range (range (floor - 8) 8) address ≡ true → writable address ≡ true)
         → Runs arm64_chip build.host.image (plain readable writable) Given first
 
-    mod _ (address_of : Name → ℕ) (stack : Range)
+    mod _ (address_of : Name → ℕ) (may_call : Name → (stack_pointer : ℕ) → Bool)
+        (kernel : Kernel (Goal linking)) (is_told : build.host.kernel ≡ as_told kernel)
         (is_darwin : IsDarwin
           (abi_of arm64_chip linking)
-          build.host.kernel build.host.image address_of stack)
-        (is_exit : address_of (symbol_for_call exits) ≡ leave)
-        (can_leave : (sp % 16 ≡ 0) × (stack.start + library_room ≤ sp) × (sp ≤ end_of stack))
-        (ends : Ends) where
+          kernel build.host.image address_of may_call)
+        (is_exit : address_of (symbol_for_call exits) ≡ leave) (ends : Ends) where
       abbrev Described : Knowledge build → Provenance → Type 0
       Described later =
           ((Goal linking).cache build.source.program build.host.image).Describes later.tables
@@ -103,7 +103,9 @@ mod _ (linking : Linking) (build : Build (Goal linking)) where
       pub main_begins : (known : Knowledge build) (first : Cpu Registers)
           → first.bytes ≡ ram
           → Arrives first
-          → Begins build 0 region known
+          → BeginsWith
+              (λ registers. MayCall may_call registers.sp)
+              build region known
               (call (record { id = id; generic_args = [] }) [] status)
               first
       main_begins known first same_ram arrives _ _ readable writable can_write can_read =
@@ -142,7 +144,7 @@ mod _ (linking : Linking) (build : Build (Goal linking)) where
                     has_limit = rw (has_stack, given.has.1.1.0) refl;
                     is_above_limit = rw (given.has.0, given.has.1.1.0) (omega only has_room);
                   }),
-                λ later result last returned code is_code readable writable _ _.
+                λ later result last has_room_there returned code is_code readable writable _ _.
                   let back_again = rw is_code at returned in
                   let same = λ (k : ℕ). ap (λ saved. get_or saved k 0) back_again.keeps_registers in
                   let has_status : last.registers.x 0 % 2 ^ 64 % 2 ^ 8 ≡ code =
@@ -150,11 +152,12 @@ mod _ (linking : Linking) (build : Build (Goal linking)) where
                       is_for_x86 code (last.registers.x 0 % 2 ^ 64) back_again.has_result in
                   as_run
                     (ends readable writable last (back_again.is_back.0 ∙ returns)
-                      (same 2 ∙ given.has.1.1.1.1.0, same 3 ∙ given.has.1.1.1.0))
+                      (same 3 ∙ given.has.1.1.1.0))
                     λ end (there, same_sp, same_status, same_bytes).
                       (λ address _. ap (λ (bytes : ℕ → ℕ). bytes address) same_bytes,
-                        (is_darwin.serves end.registers exits (ends_process (exited code))
-                          (there ∙ sym is_exit) (rw same_sp (grind_qf only can_leave))
-                          (ap (λ n. some (ends_process (exited n)))
-                            (omega only (same_status, has_status))),
+                        (ap (λ (it : Kernel (Goal linking)). it.service_at end.registers) is_told
+                          ∙ is_darwin.serves end.registers exits (ends_process (exited code))
+                              (there ∙ sym is_exit) (rw same_sp (has_room_there exits))
+                              (ap (λ n. some (ends_process (exited n)))
+                                (omega only (same_status, has_status))),
                         tt)))))

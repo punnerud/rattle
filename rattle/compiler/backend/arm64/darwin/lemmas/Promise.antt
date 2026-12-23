@@ -16,10 +16,8 @@ from Rattle.arm64_darwin.specs.Lemmas.Lifting use
 from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine, wait_words, wake_words
 from Rattle.arm64_darwin.specs.Lemmas.Stub use Reaches
 from Rattle.arm64_darwin.specs.MachO use Name
-from Rattle.arm64_darwin.specs.System use can_call, library_room
 from Rattle.arm64_darwin.specs.Threads use
-    ComesBack, HasRoom, HasThreads, by_numbers, from_unmap, unmap_symbol, wait_symbol, wake_symbol,
-    yield_symbol
+    ComesBack, HasRoom, HasThreads, by_numbers, wait_symbol, wake_symbol, yield_symbol
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, machine_of
 from Rattle.arm64_theory.specs.Lemmas.StackPointer use keeps_sp, writes_sp
 use Rattle.assembler.specs.Lemmas.Running
@@ -28,8 +26,7 @@ from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleFunction.Operations use wake_count
 from RattleFunction.Processor use Cpu, Image, Routine
 from RattleInstances.Behavior use Source
-from RattleIntegers.Integer use pos
-from RattleLanguage.Bytes use Range, end_of
+from RattleIntegers.Integer use pos, ℤ
 from RattleLanguage.Syntax use u32, u64
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Pointer, bool, int, ptr, unit
@@ -38,8 +35,7 @@ from RattleThreads.Kernel use IsEnough, wakes
 from RattleThreads.Machine use Host, Process, absent, ready
 from RattleThreads.Runs use FollowsSource
 from RattleThreads.Stubs use DoesWait, IsCalled, Knowledge, RequestsOnly
-from native.Bool use eqb, leb
-from std.Bool use Bool, false, true, ◌&&◌
+from std.Bool use Bool, false
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, some
@@ -56,6 +52,27 @@ NeverWrites image =
     → decode word ≡ some i
     → writes_sp i ≡ false
 
+-- Whatever a thread promises of its SP alone, it keeps.
+pub keeps_of_sp :
+    (Ok : (sp : ℕ) → Type 0) {abi : Running.Abi arm64_chip}
+    (host : Host (processor_of arm64_chip abi))
+    → NeverWrites host.image
+    → ((before after : Registers) (result : ℤ)
+        → host.kernel.Resumes before result after
+        → after.sp ≡ before.sp)
+    → ((parent child : Registers) → host.kernel.Forks parent child → Ok child.sp)
+    → Keeps (processor_of arm64_chip abi) (λ registers. Ok registers.sp) host
+keeps_of_sp Ok host never keeps_stack new_stack = record {
+  steps = λ rights before after _ (i, next, same) good.
+      let is_same : after.registers.sp ≡ before.registers.sp =
+        ap (λ (cpu : Cpu Registers). cpu.registers.sp) same
+        ∙ keeps_sp i (machine_of before) (never _ _ i next.is_aligned next.has_word next.means) in
+      subst⁻¹ Ok is_same good;
+  comes_back = λ before after result _ resumes good.
+      subst⁻¹ Ok (keeps_stack before after result resumes) good;
+  starts = λ parent child _ forks _. new_stack parent child forks;
+}
+
 mod _ (may_call : Name → ℕ → Bool) where
   -- What a thread promises of its registers.
   abbrev pub Good : Registers → Type 0
@@ -66,17 +83,9 @@ mod _ (may_call : Name → ℕ → Bool) where
         → NeverWrites host.image
         → HasThreads abi host.kernel address_of may_call
         → Keeps (processor_of arm64_chip abi) Good host
-    keeps_promise never has_threads = record {
-      steps = λ rights before after _ (i, next, same) good.
-          let is_same : after.registers.sp ≡ before.registers.sp =
-            ap (λ (cpu : Cpu Registers). cpu.registers.sp) same
-            ∙ keeps_sp i (machine_of before)
-                (never _ _ i next.is_aligned next.has_word next.means) in
-          subst⁻¹ (HasRoom may_call) is_same good;
-      comes_back = λ before after result _ resumes good.
-          subst⁻¹ (HasRoom may_call) (has_threads.keeps_stack before after result resumes) good;
-      starts = λ parent child _ forks _. has_threads.new_stack_has_room parent child forks;
-    }
+    keeps_promise never has_threads =
+        keeps_of_sp (HasRoom may_call) host never has_threads.keeps_stack
+          has_threads.new_stack_has_room
 
     mod _ {address_of : Name → ℕ} (never : NeverWrites host.image)
         (has_threads : HasThreads abi host.kernel address_of may_call) where
@@ -119,17 +128,6 @@ pub has_numbers : (needs : Name → ℕ) (floor sp : ℕ)
     → HasRoom (by_numbers needs floor) sp
 has_numbers needs floor sp is_aligned has_room are_small symbol which =
     grind_qf only (is_aligned, has_room, are_small symbol which)
-
--- For a program with one stack, the promise in terms of `can_call`.
-abbrev pub on_stack : (stack : Range) → Name → ℕ → Bool
-on_stack stack _ sp =
-    eqb (sp % 16) 0 && leb (stack.start + library_room) sp && leb sp (end_of stack)
-
-pub gives_room : (stack : Range) (start registers : Registers)
-    → HasRoom (on_stack stack) start.sp
-    → registers.sp ≡ start.sp
-    → can_call stack registers ≡ true
-gives_room stack start registers has_room same = rw same (has_room unmap_symbol from_unmap)
 
 -- ## The routines, without a premise about SP
 

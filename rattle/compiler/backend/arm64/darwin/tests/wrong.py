@@ -24,6 +24,7 @@ LJ = "lemmas/Listed.antt"
 LO1, LO2, LC1 = "lemmas/Opening.antt", "lemmas/Opened.antt", "lemmas/Correct.antt"
 LU, LK, LT1, LT2 = "lemmas/Quiet.antt", "lemmas/Checked.antt", "lemmas/Table.antt", "lemmas/TableWhole.antt"
 LT3, LB2, LL2, LS2 = "lemmas/Transferring.antt", "lemmas/Library.antt", "lemmas/Leaving.antt", "lemmas/Served.antt"
+LV2, LG2 = "lemmas/Serving.antt", "lemmas/Routed.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
@@ -127,9 +128,9 @@ wrong |= {
     "a stack that libSystem's room is part of": (LX, "0xD2A00031", "0xD2800031", "compares"),
     "a limit without its reserve": (LX, "0x8B1101EF", "0xD503201F", "gives"),
     "a stack of more than macOS promises": (LC1, "(size ≤ 2 ^ 23)", "(size ≤ 2 ^ 24)", "stack_is_given"),
-    "an overflow that a word of zeros stands for": (LC1, "(Runtime Overflow) break_word", "(Runtime Overflow) 0", "links"),
+    "an overflow that a word of zeros stands for": (LC1, "(Runtime Overflow) break_word", "(Runtime Overflow) 0", "stubs"),
     "a check that lets a system call pass": (LU, "calls = λ _. false", "calls = λ _. true", "panics_is_refused"),
-    "a check of the first function only": (LU, "asks_only nothing f.body && is_quiet rest", "asks_only nothing f.body", "each_is_quiet"),
+    "a check of the first function only": (LU, "asks_only allows f.body && keeps_to allows rest", "asks_only allows f.body", "each_keeps_to"),
     "a table with another entry": (LT1, "(entry 21)", "(entry 22)", "starts"),
     "a status of 41": (LT1, "sum = 42", "sum = 41", "reads"),
     "a list without the called function": (LT2, "functions = [ main, add_checked ]", "functions = [ main ]", "are_all"),
@@ -149,13 +150,25 @@ wrong |= {
     "a table a byte too early": (P, "zeros,\n", "zeros: zeros - 1,\n", "plan-"),
     "a body a byte too late": (I, "file.resize(PAGE, 0)", "file.resize(PAGE + 1, 0)", "write"),
     "a callee that changes X27": (S, "leb 19 number && ltb number 30", "leb 19 number && ltb number 27", "runs_transfer"),
-    "a callee that changes SP": (S, "after.sp ≡ before.sp", "after.sp ≡ after.sp", "runs_transfer"),
+    "a callee that changes SP": (S, "keeps_stack : after.sp ≡ before.sp", "keeps_stack : after.sp ≡ after.sp", "runs_transfer"),
     "a failure that gives 0": (S, "moves_bytes (negsuc _) word = word ≡ failed_long", "moves_bytes (negsuc _) word = word ≡ 0", "stands_for"),
     "a failure told as error 2": ("specs/Told.antt", "told (negsuc _) = negsuc 0", "told (negsuc _) = negsuc 1", "stands_for"),
     "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "runs_transfer"),
     "a routine that doesn't save X15": (LB2 + " " + LT3, "move 27 15", "move 27 14", "keeps"),
-    "a routine that asks for no room": (LT3, "can_call stack registers ≡ true", "can_call stack registers ≡ can_call stack registers", "runs_transfer"),
+    "a routine that asks for no room": (LT3, "(has_room : MayCall may_call start.registers.sp)", "(has_room : MayCall may_call start.registers.pc)", "runs_transfer"),
     "an exit with the buffer as code": (LL2 + " " + LS2, "(move 0 7)", "(move 0 6)", "runs_exit"),
+    # Programs with these routines.
+    "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
+    "a new thread without room": (S, "→ MayCall may_call child.sp", "→ MayCall may_call parent.sp", "keeps_good"),
+    "a promise about the first thread only": (LC1, "is_good = has_room_first;", "is_good = λ _. refl;", "starts"),
+    "no look at which words write SP": (LC1, "(never_writes : NeverWrites image)", "(never_writes : Unit {0})", "keeps_good"),
+    "libSystem without the room that dyld leaves": (LC1, "→ on_stack process.stack name stack_pointer ≡ true\n            →", "→ on_stack process.stack name (stack_pointer + 8) ≡ true\n            →", "has_room_first"),
+    "read's import for write": (LC1, "has_address = has_import 3 24", "has_address = has_import 2 16", "imports"),
+    "write without a routine": (LV2, "→ HasRoutine among (Runtime (named \"write\")) (moving_code loads_write)", "→ Unit {0}", "by_writing"),
+    "read's stub in write's place": (LV2, "(Runtime (named \"write\")) (moving_code loads_write)", "(Runtime (named \"write\")) (moving_code loads_read)", "by_writing"),
+    "a check that lets writev pass": (LU, "same_name name \"write\"", "same_name name \"writev\"", "by_name"),
+    "an import past the table's page": (LG2, "slot < 256", "slot < 257", "gets_near"),
+    "a stub that is a word early": (LG2, "0x9400000A ∷", "0x94000009 ∷", "has_transfer"),
     "write's row for read": (LS2, "does_move write_row writes_file", "does_move read_row writes_file", "does_write"),
     "a signature a byte too early": (I, "file.resize(plan.signature as usize, 0)", "file.resize(plan.signature as usize - 1, 0)", "write"),
     "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),

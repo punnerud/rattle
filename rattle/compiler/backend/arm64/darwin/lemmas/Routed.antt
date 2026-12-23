@@ -185,6 +185,27 @@ read_word {address} {word} ram has holds =
 
 -- ## In a linked program
 
+-- One of these items is this code, under this name.
+abbrev pub HasRoutine : List Definition → Symbol → Code → Type 0
+HasRoutine among symbol code =
+    (it : Definition) × IsIn among it × (symbol_of it ≡ symbol) × (it.contents ≡ Kinds.Code code)
+
+mod _ (mapped : Mapped) where
+  -- The loader wrote this address into the table, where it stays.
+  pub record IsImported (slot destination : ℕ) : Type 0 where
+    pub is_small : slot < 256
+    pub is_constant :
+        (i : ℕ) → i < 8 → in_range mapped.constants (image_end mapped + slot + i) ≡ true
+    pub has_address : load 8 (image_end mapped + slot) mapped.ram ≡ destination
+    pub is_address : destination < 2 ^ 64
+
+  -- Where a routine is.
+  pub record IsPlaced (symbol : Symbol) (size : ℕ) : Type 0 where
+    pub is_aligned : address_of mapped symbol % 4 ≡ 0
+    pub is_below : address_of mapped symbol + size ≤ image_end mapped
+    pub is_near : image_end mapped < address_of mapped symbol + 2 ^ 31
+    pub is_low : image_end mapped + 4096 ≤ 2 ^ 47
+
 mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol) where
   abbrev the_image : Image
   the_image = image_of mapped space symbol_for
@@ -192,22 +213,8 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
   abbrev table : ℕ
   table = image_end mapped
 
-  -- The program has this code under this name.
-  abbrev pub HasRoutine : Symbol → Code → Type 0
-  HasRoutine symbol code =
-      (it : Definition) × IsIn (items mapped) it
-      × (symbol_of it ≡ symbol)
-      × (it.contents ≡ Kinds.Code code)
-
-  -- The loader wrote this address into the table, where it stays.
-  pub record IsImported (slot destination : ℕ) : Type 0 where
-    pub is_small : slot < 256
-    pub is_constant : (i : ℕ) → i < 8 → in_range mapped.constants (table + slot + i) ≡ true
-    pub has_address : load 8 (table + slot) mapped.ram ≡ destination
-    pub is_address : destination < 2 ^ 64
-
   pub words_are : {symbol : Symbol} (code : Code) (words : List ℕ)
-      → HasRoutine symbol code
+      → HasRoutine (items mapped) symbol code
       → let at = mapped.program.offset symbol in
         relocate mapped.program.offset at code.relocations code.bytes ≡ code_bytes words
         → AreWords words
@@ -235,7 +242,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
         (seen ∙ ap some byte, in_code)
 
   -- An import's address, in the image.
-  slot_is_seen : {slot destination : ℕ} (imported : IsImported slot destination) (i : ℕ)
+  slot_is_seen : {slot destination : ℕ} (imported : IsImported mapped slot destination) (i : ℕ)
       → i < 8
       → the_image.bytes (table + slot + i) ≡ some (mapped.ram (table + slot + i))
   slot_is_seen {slot} imported i few =
@@ -247,20 +254,13 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
       rw (imported.is_constant i few, kept) grind_qf
 
   slot_is_held : {slot destination : ℕ} (ram : ℕ → ℕ)
-      → IsImported slot destination
+      → IsImported mapped slot destination
       → Holds ram the_image.bytes
       → load 8 (table + slot) ram ≡ destination
   slot_is_held {slot} ram imported holds =
       load_cong 8 (table + slot) (table + slot) mapped.ram ram
         (λ i few. ap (◌% 256) (holds (table + slot + i) _ (slot_is_seen imported i few)))
       ∙ imported.has_address
-
-  -- Where a routine is.
-  pub record IsPlaced (symbol : Symbol) (size : ℕ) : Type 0 where
-    pub is_aligned : address_of mapped symbol % 4 ≡ 0
-    pub is_below : address_of mapped symbol + size ≤ table
-    pub is_near : table < address_of mapped symbol + 2 ^ 31
-    pub is_low : table + 4096 ≤ 2 ^ 47
 
   -- A `BL` over `ahead` bytes to the stub.
   gets_near :
@@ -275,7 +275,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
       → HasWords the_image
           (address + ahead)
           (near_words (distance (address + ahead + 20) table) load_word)
-      → IsImported slot destination
+      → IsImported mapped slot destination
       → Holds ram the_image.bytes
       → Gets the_image ram address destination
   gets_near {address} {slot} {load_word} {destination} {imm26} ahead word ram is_there is_below
@@ -307,11 +307,11 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
       })
 
   pub has_transfer : {symbol : Symbol} {slot destination : ℕ} (load_word : ℕ) (ram : ℕ → ℕ)
-      → HasRoutine symbol (moving_code load_word)
+      → HasRoutine (items mapped) symbol (moving_code load_word)
       → load_word < 2 ^ 32
       → decode load_word ≡ some (ldr bits64 unscaled 16 16 slot)
-      → IsPlaced symbol 104
-      → IsImported slot destination
+      → IsPlaced mapped symbol 104
+      → IsImported mapped slot destination
       → Holds ram the_image.bytes
       → HasTransfer the_image ram (address_of mapped symbol) destination
   unfolding decode decode_more decode_richer
@@ -354,11 +354,11 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
 
   -- What `Leaving.antt` asks for.
   pub has_exit : {symbol : Symbol} {slot destination : ℕ} (load_word : ℕ) (ram : ℕ → ℕ)
-      → HasRoutine symbol (leaving_code load_word)
+      → HasRoutine (items mapped) symbol (leaving_code load_word)
       → load_word < 2 ^ 32
       → decode load_word ≡ some (ldr bits64 unscaled 16 16 slot)
-      → IsPlaced symbol 36
-      → IsImported slot destination
+      → IsPlaced mapped symbol 36
+      → IsImported mapped slot destination
       → Holds ram the_image.bytes
       → HasWord the_image (address_of mapped symbol + 4 * 0) (move 0 7)
         × Gets the_image ram (address_of mapped symbol + 4) destination

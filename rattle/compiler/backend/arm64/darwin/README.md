@@ -45,12 +45,13 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Routed.antt` | `has_transfer` and `has_exit`: a linked program with the code of these routines has what `Transferring` and `Leaving` ask for | proved |
 | `lemmas/Lifting.antt` | A processor whose registers keep a promise, and what a run of it says of the plain one | proved |
 | `lemmas/Kept.antt` | `follows_with_promise`: the original's theorem about threads, where every routine may count on such a promise | proved |
-| `lemmas/Quiet.antt` | `is_quiet`: a check that a program's MIR asks the system for nothing | proved |
-| `lemmas/Correct.antt` | `quiet_program_follows`: the process of any such program follows its source | proved |
+| `lemmas/Serving.antt` | `has_stubs`: a linked program with these routines has all the stubs that the original's theorem asks for | proved |
+| `lemmas/Quiet.antt` | `keeps_to`: a check that a program's MIR asks the system for no more than this | proved |
+| `lemmas/Correct.antt` | `program_follows`: the process of any program that calls no more than `read`, `write` and `exit_group` follows its source | proved |
 | `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `add_checked_implements`: the second meets every premise of `arm64_implements`. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
 | `lemmas/Reading.antt` | Safety, step by step, of a `main` that loops, calls and loads from a static | proved |
 | `lemmas/Table.antt`, `TableCode.antt` | A `main` with a loop over a static table and a call, that it's safe, and its code | proved |
-| `lemmas/TableWhole.antt` | `table_program_follows`: that program, linked, meets every premise of `quiet_program_follows`. `table_program_runs`: it has a file and a process | proved |
+| `lemmas/TableWhole.antt` | `table_program_follows`: that program, linked, meets every premise of `program_follows` but one. `table_program_runs`: it has a file and a process | proved |
 | `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
@@ -94,18 +95,27 @@ returned in X0.
 allows that for any call, so no proof about MIR excludes it. The theorem is also about MIR and the code side by side,
 which is what `Reaches` means: it isn't yet one run of the processor from the entry point to the end.
 
-## Any program that asks the system for nothing
+## Any program that calls no more than `read`, `write` and `exit_group`
 
-`quiet_program_follows` (`lemmas/Correct.antt`) isn't about one program. It takes any source and objects with
-`Suits`, any file that `write` makes of them, any process that loads it and any kernel with `IsDarwin`. If MIR allows
-no fault (`IsSafe`), the process does only what the source allows: every state that its threads reach follows a state
-of the source (`FollowsSource`), from the entry point on.
+`program_follows` (`lemmas/Correct.antt`) isn't about one program. It takes any source and objects with `Suits`, any file
+that `write` makes of them, any process that loads it and any kernel with `IsDarwin`. If MIR allows no fault (`IsSafe`),
+the process does only what the source allows: every state that its threads reach follows a state of the source
+(`FollowsSource`), from the entry point on.
 
-- **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code and two
-  traps are linked with it, and that a yes-or-no check of the MIR passes.
-- **The check** is `is_quiet` (`Quiet.antt`). It refuses a function with a system call, a mapping, a thread, a wait or a
-  wake in it. A panic with a message is a system call in MIR, so the check refuses that too. A bare `abort`
-  passes, since the backend has a trap for it.
+- **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
+  and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
+- **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
+  function with any other system call, a mapping, a thread, a wait or a wake in it. A panic with a message calls `write`,
+  so it passes only with that routine. A bare `abort` always passes, since the backend has a trap for it.
+- **`HasNames`** says which import is which: `_exit`, `sigaction`, then `read` and `write` if they are used.
+- **Every failure is told as error 1.** libSystem gives -1 and puts the number in `errno`, which the routines don't
+  read. macOS may fail with any number in the model, as it does. What changes is only how the result shows in MIR's trace
+  (`as_told` in `specs/Told.antt`). So the theorem doesn't tell one error from another.
+- **`NeverWrites` is a premise**: no word of the linked code writes SP. Then SP stays where `dyld` put it, and every
+  routine finds it so (`Promise.antt`, `Kept.antt`). `code_leaves_sp` (`Scanned.antt`) checks it, given where the linker
+  put things. Nothing has run that check on a program yet, so **no program is shown to meet this premise**.
+- **`gives_room` is a premise**: libSystem's functions have the room that they need where SP is a multiple of 16 with
+  64 KiB of the process's stack below it. `IsLoaded` says that `dyld` leaves SP so, and `has_room_first` uses it.
 - **The start code** is another one (`Opening.antt`, 81 words). It fills in the pointers and the settings, asks to
   ignore SIGPIPE, and looks at the answer: if that failed, it stops with a trap. `main`'s stack ends 64 KiB below the
   SP that `dyld` gives. If that isn't above the program, it stops with a trap as well. So `main` uses the main thread's own stack,
@@ -117,16 +127,18 @@ of the source (`FollowsSource`), from the entry point on.
   page: the compiled code compares with a limit before it uses its stack.
 
 `Table.antt` has a third program, which shows that the premises can be met. Its `main` adds the entries of a static
-table in a loop that calls `add`, and returns 42.
+table in a loop that calls `add`, and returns 42. It makes no system call, and no program here that makes one has been
+shown to meet the premises.
 
 - `table_program_follows` is about any file that `write` makes of it, any process that loads it and any kernel with
-  `IsDarwin`. No premise about the program is left: `suits_there` gives `Suits`, and `is_safe` gives `IsSafe`.
-- `table_program_runs` has no premise at all. It names a file, a process and a kernel.
+  `IsDarwin`. `suits_there` gives `Suits`, and `is_safe` gives `IsSafe`. What is left of the program is `NeverWrites`.
+- `table_program_runs` names a file, a process and a kernel. `NeverWrites` is its only premise.
 - The status 42 isn't stated of the process. `tests/programs.py` runs the file and sees it.
 
 `Checked.antt` shows what stays outside. A function that checks something, writes a message and aborts is refused
-(`panics_is_refused`), and a program with it can't have `Suits`, because of the field `quiet` alone (`is_outside`).
-The same function without the message is accepted (`stops_is_taken`).
+(`panics_is_refused`), and a program with it can't have `Suits` without a routine for `write`, because of the field
+`keeps` alone (`panics_is_outside`). With one it passes the check (`panics_is_taken`). The same function without the
+message is accepted either way (`stops_is_taken`).
 
 What an ARM64 entry beside `x86_64` in `logic/semantics/language/src/Target.antt` would touch: the numbers of the system
 calls and `linux_calls`, the size of a page (4 KiB there, 16 KiB here), the memory order of `RattleMachine`, and
@@ -136,15 +148,11 @@ calls, mappings and threads, so it is left for the steps that need it.
 ## `read`, `write` and `exit_group`
 
 `Served.antt` proves a routine for each, of any program: it makes the one request that MIR's call asks for, with the same
-bytes, and gives back its result. **No program uses them yet**: `is_quiet` still refuses every system call.
+bytes, and gives back its result. `Routed.antt` finds the words in a linked program, and `Serving.antt` gives them to the
+theorem above.
 
-- **Every failure is told as error 1.** libSystem gives -1 and puts the number in `errno`, which the routines don't
-  read. macOS may fail with any number in the model, as it does. What changes is only how the result shows in MIR's trace
-  (`as_told` in `specs/Told.antt`). So a theorem about a program with these routines won't tell one error from another.
-- **`has_room` is a premise**: SP is a multiple of 16 when the routine calls, with 64 KiB below it on `dyld`'s stack.
-  The calling convention of the generated code doesn't mention SP, so nothing here shows yet that it leaves SP alone.
-- **That the words are in the program** follows from the linker's result (`Routed.antt`), given that the program is linked
-  with the code and that the table has the address. No program is shown to be so yet. That is the next step.
+- **What isn't covered**: every other system call, pages, threads, waits, wakes, arguments, environment and C. A program
+  with one of those is refused by the check, and still goes through the runtime's C code.
 - The runtime that ships makes these calls through its own C code and gives Linux's error numbers. These routines
   don't replace it before they read `errno` too.
 

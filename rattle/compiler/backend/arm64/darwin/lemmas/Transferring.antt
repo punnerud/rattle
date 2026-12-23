@@ -2,7 +2,8 @@
 
 -- `write` and `read` as routines: each makes the one request that MIR asks for, and returns its result.
 --
--- That SP has room for libSystem is a premise, since the calling convention doesn't have SP.
+-- That SP has room for libSystem is a premise, since the calling convention doesn't have SP. The routine's words
+-- are asked for only where memory has the image, as it does whenever a thread runs.
 
 from Arm64.Decode use bits64, br, decode, decode_more, ldr, post
 from Arm64.Richer use decode_richer
@@ -17,7 +18,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Stub use ImageIsRead, as_asked
 from Rattle.arm64_darwin.specs.MachO use Name
 use Rattle.arm64_darwin.specs.System
 from Rattle.arm64_darwin.specs.System use
-    Call, IsDarwin, Returns, argument, can_call, moves_bytes, service_for, symbol_of
+    Call, IsDarwin, MayCall, Returns, argument, moves_bytes, service_for, symbol_of
 from Rattle.arm64_darwin.specs.Told use as_told, told
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
 from Rattle.arm64_theory.specs.Lemmas.Operands use same_load
@@ -34,11 +35,12 @@ from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Syntax use i64
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Value, fits, from_bits, int, no_provenance
+from RattleThreads.Buffers use Holds
 from RattleThreads.Build use Build, Region, setting_of
 from RattleThreads.Kernel use Kernel, Service, Transfer, finds_transfer
 use RattleThreads.Stubs
 from RattleThreads.Stubs use
-    HasBuilt, IsPublicIn, Knowledge, OnResult, Requests, RunsWithin, encoding_in
+    HasBuilt, IsPublicIn, Knowledge, OnResult, Requests, RunsWithin, encoding_in, knows_image
 from native.List use get_or
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
@@ -214,11 +216,12 @@ mod _ {interface : Interface}
                                               }))))
 
     mod _ (kernel : Kernel (processor_of arm64_chip (abi_for arm64_chip interface)))
-        (is_told : build.host.kernel ≡ as_told kernel) (address_of : Name → ℕ) (stack : Range)
-        (darwin : IsDarwin (abi_for arm64_chip interface) kernel build.host.image address_of stack)
-        (has_room : (registers : Registers)
-          → registers.sp ≡ start.registers.sp
-          → can_call stack registers ≡ true)
+        (is_told : build.host.kernel ≡ as_told kernel) (address_of : Name → ℕ)
+        (may_call : Name → (sp : ℕ) → Bool)
+        (darwin : IsDarwin
+          (abi_for arm64_chip interface)
+          kernel build.host.image address_of may_call)
+        (has_room : MayCall may_call start.registers.sp)
         (is_there : start.registers.pc ≡ base) where
       -- `call` is one that takes a file, a buffer and a count, and asks to move these bytes.
       pub runs_transfer :
@@ -226,7 +229,8 @@ mod _ {interface : Interface}
           → ((x : ℕ → ℕ)
               → service_for build.host.image call x
                 ≡ some (finds_transfer λ _. some (transfer (x 0) (x 1) (x 2))))
-          → HasTransfer build.host.image start.bytes base (address_of (symbol_of call))
+          → (Holds start.bytes build.host.image.bytes
+              → HasTransfer build.host.image start.bytes base (address_of (symbol_of call)))
           → Requests build scratch
               (finds_transfer λ _. some (transfer (v 7) (v 6) (v 2)))
               (λ cpu.
@@ -239,7 +243,7 @@ mod _ {interface : Interface}
                         cpu))
               start
       unfolding decode
-      runs_transfer call transfer parameters asks code readable writable may_write may_read =
+      runs_transfer call transfer parameters asks has_code readable writable may_write may_read =
           let sp = start.registers.sp in
           let service : Service = finds_transfer λ _. some (transfer (v 7) (v 6) (v 2)) in
           let Then : Cpu Registers → Type 0 = λ cpu.
@@ -254,72 +258,76 @@ mod _ {interface : Interface}
             × ((build.host.kernel.service_at cpu.registers ≡ some service) × Then cpu) in
           let image_is_read : ImageIsRead build.host.image readable =
             λ address inside. may_read address (grind_qf only inside) in
-          as_asked {interface = interface} build region start (
-            Library.keeps {readable = readable} {writable = writable} Ends base sp is_aligned is_low
-              v fits_all (first_words code.before)
-              (record {
-                at = omega only is_there;
-                has_sp = refl;
-                has = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
-                    tt)))))))))));
-                has_ram = refl;
-              })
-              λ _ a.
-                Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned
-                  is_low 7 0 7 a omega (code.before 7 omega) refl refl refl (fits_all 7)
-                  λ _ b.
-                    Library.moves {readable = readable} {writable = writable} Ends base sp
-                      is_aligned is_low 8 1 6 b omega (code.before 8 omega) refl refl refl
-                      (fits_all 6)
-                      λ _ c.
-                        gets {readable = readable} {writable = writable} Ends sp image_is_read
-                          code.reaches (omega only is_aligned) (omega only is_low) refl c
-                          λ asking there.
-                            let due : service_for build.host.image call (argument asking.registers)
-                                ≡ some service =
-                              asks (argument asking.registers)
-                              ∙ rw
-                                  (read_of 0 there refl, read_of 1 there refl, read_of 2 there refl)
-                                  refl in
-                            let served : kernel.service_at asking.registers ≡ some service =
-                              darwin.serves asking.registers call service there.at
-                                (has_room asking.registers there.has_sp) due in
-                            arrives
-                              (λ address _. ap (λ (bytes : ℕ → ℕ). bytes address) there.has_ram,
-                                ((λ i. (is_told i).service_at asking.registers) ∙ served,
-                                (λ _ never. absurd (cc only never), tt,
-                                λ result is_i64 after resumes same.
-                                  let (own, as_result, own_resumes) =
-                                    subst
-                                      (λ (it : Kernel _).
-                                        it.Resumes asking.registers result after.registers)
-                                      is_told resumes in
-                                  let back : Returns service asking.registers own after.registers =
-                                    darwin.resumes asking.registers after.registers call service own
-                                      there.at due own_resumes in
-                                  let word = after.registers.x 0 % 2 ^ 64 in
-                                  let kept =
-                                    λ (number to : ℕ) (is_kept : System.is_kept number ≡ true)
-                                        (is : asking.registers.x number % 2 ^ 64 ≡ to).
-                                      ap (◌% 2 ^ 64) (back.keeps number is_kept) ∙ is in
-                                  gives_back parameters result word omega is_i64
-                                    (stands_for own result (after.registers.x 0) as_result is_i64
-                                      back.gives)
-                                    code.after after
-                                    (same_word start.bytes after.bytes
-                                      (λ address inside.
-                                        same address inside
-                                        ∙ ap (λ (bytes : ℕ → ℕ). bytes address) there.has_ram)
-                                      can_pop)
-                                    (record {
-                                      at = back.to_caller ∙ read_of 30 there refl ∙ omega only;
-                                      has_sp = back.keeps_stack ∙ there.has_sp;
-                                      has = (refl, (kept 27 (v 15) refl (read_of 27 there refl),
-                                          (kept 26 (v 14) refl (read_of 26 there refl),
-                                          (kept 25 (v 13) refl (read_of 25 there refl),
-                                          (kept 24 (v 12) refl (read_of 24 there refl),
-                                          (kept 23 (v 5) refl (read_of 23 there refl),
-                                          (kept 20 (v 3) refl (read_of 20 there refl),
-                                          (kept 19 (v 4) refl (read_of 19 there refl), tt))))))));
-                                      has_ram = refl;
-                                    })))))
+          knows_image λ has_image.
+            let code = has_code has_image.1 in
+            as_asked {interface = interface} build region start (
+              Library.keeps {readable = readable} {writable = writable} Ends base sp is_aligned
+                is_low v fits_all (first_words code.before)
+                (record {
+                  at = omega only is_there;
+                  has_sp = refl;
+                  has = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+                      tt)))))))))));
+                  has_ram = refl;
+                })
+                λ _ a.
+                  Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned
+                    is_low 7 0 7 a omega (code.before 7 omega) refl refl refl (fits_all 7)
+                    λ _ b.
+                      Library.moves {readable = readable} {writable = writable} Ends base sp
+                        is_aligned is_low 8 1 6 b omega (code.before 8 omega) refl refl refl
+                        (fits_all 6)
+                        λ _ c.
+                          gets {readable = readable} {writable = writable} Ends sp image_is_read
+                            code.reaches (omega only is_aligned) (omega only is_low) refl c
+                            λ asking there.
+                              let due : service_for build.host.image call
+                                    (argument asking.registers)
+                                  ≡ some service =
+                                asks (argument asking.registers)
+                                ∙ rw (read_of 0 there refl, read_of 1 there refl,
+                                      read_of 2 there refl)
+                                    refl in
+                              let served : kernel.service_at asking.registers ≡ some service =
+                                darwin.serves asking.registers call service there.at
+                                  (rw there.has_sp (has_room call)) due in
+                              arrives
+                                (λ address _. ap (λ (bytes : ℕ → ℕ). bytes address) there.has_ram,
+                                  ((λ i. (is_told i).service_at asking.registers) ∙ served,
+                                  (λ _ never. absurd (cc only never), tt,
+                                  λ result is_i64 after resumes same.
+                                    let (own, as_result, own_resumes) =
+                                      subst
+                                        (λ (it : Kernel _).
+                                          it.Resumes asking.registers result after.registers)
+                                        is_told resumes in
+                                    let back : Returns service asking.registers own
+                                        after.registers =
+                                      darwin.resumes asking.registers after.registers call service
+                                        own there.at due own_resumes in
+                                    let word = after.registers.x 0 % 2 ^ 64 in
+                                    let kept =
+                                      λ (number to : ℕ) (is_kept : System.is_kept number ≡ true)
+                                          (is : asking.registers.x number % 2 ^ 64 ≡ to).
+                                        ap (◌% 2 ^ 64) (back.keeps number is_kept) ∙ is in
+                                    gives_back parameters result word omega is_i64
+                                      (stands_for own result (after.registers.x 0) as_result is_i64
+                                        back.gives)
+                                      code.after after
+                                      (same_word start.bytes after.bytes
+                                        (λ address inside.
+                                          same address inside
+                                          ∙ ap (λ (bytes : ℕ → ℕ). bytes address) there.has_ram)
+                                        can_pop)
+                                      (record {
+                                        at = back.to_caller ∙ read_of 30 there refl ∙ omega only;
+                                        has_sp = back.keeps_stack ∙ there.has_sp;
+                                        has = (refl, (kept 27 (v 15) refl (read_of 27 there refl),
+                                            (kept 26 (v 14) refl (read_of 26 there refl),
+                                            (kept 25 (v 13) refl (read_of 25 there refl),
+                                            (kept 24 (v 12) refl (read_of 24 there refl),
+                                            (kept 23 (v 5) refl (read_of 23 there refl),
+                                            (kept 20 (v 3) refl (read_of 20 there refl),
+                                            (kept 19 (v 4) refl (read_of 19 there refl), tt))))))));
+                                        has_ram = refl;
+                                      })))))
