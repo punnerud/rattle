@@ -36,6 +36,9 @@ is an example with flags, and `Moves` one without. To add one:
 
 ## What has words
 
+This list, and any count made from it, says which forms have words. It doesn't say that everything was checked at this commit:
+see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran either.
+
 - Moves between registers, 64 and 32 bits, and `movzx` of a register. The last two are `UXTW`, `UXTB` or `UXTH`.
 - Constants.
 - `add`, `or`, `and`, `sub`, `xor`, `cmp` and `test` on 64 and 32 bits, of a register and a register or a constant, with
@@ -99,8 +102,10 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and sees 90 wrong variants refused and a changed comment
-accepted. `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
+This proves everything that these theorems need, with no axiom, and has to see 90 wrong variants refused and a changed comment
+accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
+contracts and theorem, with each new family. The 90 run in full when lines that name a symbol have words.
+ `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
 `runs/memory.py` do the same for loads, stores, addresses and arithmetic with memory.
 
