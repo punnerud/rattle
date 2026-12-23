@@ -33,7 +33,7 @@ For everyday builds, use the default baseline compiler. Quick targets shorter
 build times. [Native ARM64 O3](rattle/tools/arm64-port/M6-native/) targets faster
 programs. Both are experimental on macOS. Quick is in the prebuilt compiler, and O3 needs a source build.
 
-**[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/rattle-native-aarch64-macos-2026-12-23b) · [How the port works](rattle/docs/ARM64-MACOS.md)
+**[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/rattle-native-aarch64-macos-2026-12-23c) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
 **What’s verified?** Rattle checks proofs against its intermediate representation (MIR). The experimental
 [ARM64 validator](rattle/tools/arm64-port/M7-validate/) also checks the instructions in the signed executable, for the functions that it supports.
@@ -45,6 +45,7 @@ demo runs in a separate host. AnTT checks the [migration model](hotswap/README.m
 
 **[Trace a running program back to its code](rattle/tools/trace-back/README.md)** · Mark something on a program's page, get the
 code behind it, change it and swap it in. An experimental development tool, for programs written with its `traceable` crate.
+The Homebrew package has both tools as [`rattle-live` and `rattle-trace`](rattle/tools/trace-back/README.md#write-your-own-program).
 
 **[Call Rattle from Python](rattle/tools/python/README.md)** · Build a Rattle file and call it with typed
 arguments. A panic becomes a Python exception. Risky calls can run in a separate process, or twice with

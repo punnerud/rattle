@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reproduce the driver's signed image using fresh Darwin objects and the retained .rto files."""
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -10,6 +11,12 @@ from retained import objects
 
 DARWIN = Path(__file__).resolve().parents[3] / "compiler/backend/runtime/darwin"
 RUNTIME = ("shim", "threads")
+
+
+def oldest_macos():
+    """The macOS that build.sh and rattle-prove build the runtime for: 13.0, or a later one that is asked for."""
+    asked = os.environ.get("MACOSX_DEPLOYMENT_TARGET", "")
+    return asked if re.match(r"(1[3-9]|[2-9][0-9])(\.|$)", asked) else "13.0"
 
 
 def parameters(lines):
@@ -45,8 +52,8 @@ def reproduce(work, proof, compiler, executable, options):
         native = []
         for name in RUNTIME:
             obj = fresh / f"{name}.o"
-            subprocess.run(["clang", "-arch", "arm64", "-Wall", "-Werror", "-O2", "-c",
-                            DARWIN / f"{name}.c", "-o", obj], check=True)
+            subprocess.run(["clang", "-arch", "arm64", "-Wall", "-Werror", "-O2", "-c", DARWIN / f"{name}.c", "-o", obj],
+                           env=dict(os.environ, MACOSX_DEPLOYMENT_TARGET=oldest_macos()), check=True)
             if digest(obj) != inputs["runtime"][name]:
                 raise ValueError(f"cached {name}.o differs from a fresh build of the Darwin runtime")
             native.extend(["--native-object", obj])

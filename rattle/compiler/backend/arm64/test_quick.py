@@ -20,9 +20,12 @@ for flag, w in zip(a, a[1:]):
     if os.path.exists(path): read(os.path.dirname(path) if path.endswith(".rt") else path)
     if flag == "--contracts" and os.path.exists(path + ".below"): read(path + ".below")
 if wrong and a[0] in ("logic", "contracts", "theorem"): sys.exit("refused")
+# A theorem takes a wrong first value along, and only `typing` refuses it.
+if a[0] == "typing" and b"MISTYPED" in open(a[-1], "rb").read(): sys.exit("refused")
 # The logic gives the same, whether it starts from a copy of the layer below or from nothing.
 if a[0] == "logic": os.makedirs(out, exist_ok=True); open(out + "/made", "w").write(sum.hexdigest()); sys.exit(0)
 open(out, "w").write(sum.hexdigest())
+if a[0] == "theorem" and any(b"MISTYPED" in open(w.split("=", 1)[-1], "rb").read() for f, w in zip(a, a[1:]) if f == "--antt"): open(out, "a").write("MISTYPED")
 if a[0] == "contracts": open(out + ".below", "w").write("below " + sum.hexdigest())
 os.makedirs(out + ".cache", exist_ok=True); open(out + ".cache/x", "w").write("saves time")
 '''
@@ -107,7 +110,7 @@ def another_compiler():
 
 try:
     another_compiler()
-    assert len(same("the first")) == 4 + 5 * 3 + 2 * 2  # typing comes after each theorem
+    assert len(same("the first")) == 4 + 5 * 3 + 2 * 2
     assert same("unchanged") == []
     for f in files:
         put(f, "changed " + f); ran = same(f)
@@ -126,6 +129,18 @@ try:
     for f in [f for f in files if f not in unread]:
         put(f, "WRONG"); answer, _ = quickly(); assert answer != "accepted", f
         same(f"{f} is wrong"); put(f, "first " + f); assert same(f + " is right again") == []
+    # A theorem that `typing` refuses is not accepted, also when the theorem itself comes from the store.
+    for name in prove.THEOREMS:
+        f = prove.CRATES[name][0] + "/proofs/Lib.antt"
+        put(f, "MISTYPED"); ran = same("a wrong first value"); assert f"{name} theorem" in ran and f"{name} typing" in ran, ran
+        for _ in range(2):
+            answer, proof = quickly()
+            assert answer == f"{name} typing" and proof.ran == [f"{name} typing"], (answer, proof.ran)
+        put(f, "first " + f); assert same("the right first value") == []
+    # A store from before this step has theorems and no typing. Each theorem that it gives is then checked.
+    for p in glob.glob(work + "/store/entries/*/*/entry.json"):
+        if "step typing" in open(p).read(): shutil.rmtree(os.path.dirname(p))
+    assert sorted(same("a store without typing")) == sorted(f"{name} typing" for name in prove.THEOREMS)
     # A file that changes as a step runs, with the size and the time that it had. The result isn't kept.
     run = prove.run
     def changing(crate, step, path, how):
@@ -150,7 +165,8 @@ try:
             os.utime(path, (1e9, 1e9)); changing("top", step, path, how); put(f, "first " + f); same(f"after {f} changed")
         for j, name in enumerate(("low.contracts", "low.contracts.below", "front.interface", "logic-whole/made")):
             put(f"{A}top/lemmas/Of.antt", f"edit {i} placed {j}"); changing("top", "contracts", f"{out}/{name}", how); same(f"after the placed {name} changed")
-        put(f"{A}top/lemmas/Of.antt", f"edit {i} typed"); changing("top", "typing", f"{out}/low.contracts", how); same("after what typing reads changed")
+        for j, name in enumerate(("top.theorem", "front.contracts", "logic-whole/made")):
+            put(f"{A}top/lemmas/Of.antt", f"edit {i} typing {j}"); changing("top", "typing", f"{out}/{name}", how); same(f"after {name} changed under typing")
     put(f"{A}top/lemmas/Of.antt", f"first {A}top/lemmas/Of.antt")
     # A damaged result is not used, and the next run makes it again.
     for p in glob.glob(work + "/store/entries/*/*/--output"):

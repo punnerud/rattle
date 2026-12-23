@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from graphlib import (DEPENDS, GRAPH, REPO, TOP, clean_antt, clean_rt, expand_use, git, line_of,  # noqa: E402
                       line_starts, load_json, match_brace, read_text, rel, save_json, sha, tarjan)
 
-PLAN_DIR = "/Users/punnerud/Downloads/skjerm/experiments/rattle-arm64"
+PLAN_DIR = os.path.expanduser("~/Downloads/skjerm/experiments/rattle-arm64")
 SCRATCH = os.path.join(TOP, "scratch")
 SKIP_DIRS = {".git", "node_modules", "__pycache__"}
 SKIP_TOP = {"build", "third_party", "antt"}  # only at the top of the repo

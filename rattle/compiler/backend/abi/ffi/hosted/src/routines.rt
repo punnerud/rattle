@@ -17,7 +17,7 @@
 
 ghost { from Rattle.assembler.specs.Labels use IsMade, SettlesWithin };
 
-use crate::boundary::{Boundary, LIBC};
+use crate::boundary::{Boundary, LIBC, LIBC_BESIDE};
 use crate::enter;
 use assembler::AluOp::{Add, And, Cmp, Sub};
 use assembler::Instruction::{
@@ -77,6 +77,100 @@ pub fn runtime(standalone: &[Object], main: Declaration, reserve: i32) -> Vec<Ob
 /// The same for a library. Its `_start` is a C function, which sets it up and returns.
 pub fn library_runtime(standalone: &[Object], config: RuntimeConfig, reserve: i32) -> Vec<Object> {
     convert(standalone, start_library(config), None, reserve)
+}
+
+/// The same for the proved A64 encoder, whose code has a stack beside C's (`adapters::PUSHES`). `reserve` is for the
+/// code alone, and C has `foreign_stack` bytes or more. What moves between the two stacks is the runtime's words,
+/// and the rest is this crate's.
+pub fn runtime_beside_c(
+    standalone: &[Object],
+    main: Declaration,
+    reserve: u32,
+    foreign_stack: u64,
+) -> Vec<Object>
+    requires { reserve ≤ 65536 }
+{
+    let routines = runtime::macos_arm64::foreign_routines(reserve, foreign_stack, main.symbol());
+    let mut own = enter::definitions(routines.reserve as i32);
+    own.push(define(entry(), run_main(main.symbol())));
+    own.push(define(routine("_run_thread"), run_thread()));
+    own.push(define(adapters::enter(), routines.enter.clone()));
+    own.push(define(adapters::call_c(), routines.call_c.clone()));
+    own.push(define(routine("_end_thread"), routines.end_thread.clone()));
+    own.push(define(routine("_call_drop_locals"), routines.call_drop_locals.clone()));
+    for name in LIBC_BESIDE {
+        own.push(define(libc_routine(name), runtime::macos_arm64::calling_c(name, main.symbol())));
+    }
+
+    let mut objects = Vec::new();
+    for object in standalone {
+        let mut kept = Vec::new();
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                let symbol = definition.symbol();
+                let declaration = definition.declaration().clone();
+                if symbol == Symbol::Runtime(Runtime::Spawn) {
+                    own.push(define(declaration, routines.spawn.clone()));
+                } else if symbol == system_call("exit_group") {
+                    own.push(define(declaration, jump_to(libc_routine("exit").symbol())));
+                } else {
+                    kept.push(definition.clone());
+                }
+            }
+        }
+        objects.push(Object::new(kept, object.imports().to_vec()));
+    }
+
+    let mut imports = vec![enter::drop_locals(), main];
+    for name in LIBC_BESIDE {
+        imports.push(Declaration::foreign(name));
+    }
+    imports.push(Declaration::foreign(runtime::macos_arm64::SPAWN));
+    objects.push(Object::new(own, imports));
+    objects
+}
+
+/// The routine that calls this function on C's stack.
+fn libc_routine(name: &str) -> Declaration {
+    routine(&format!("_c_{name}"))
+}
+
+/// Makes a panic jump to this C function, which mustn't return, instead of ending the process where it is. A library
+/// says there why it ended (tools/rattle-mac/library/panic.c).
+pub fn panic_in_c(objects: Vec<Object>, name: &str) -> Vec<Object> {
+    let mut all = Vec::new();
+    for object in objects {
+        if !defines_panic(&object) {
+            all.push(object);
+            continue;
+        }
+        let mut definitions = Vec::new();
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                if definition.symbol() == Symbol::Runtime(Runtime::Panic) {
+                    let declaration = definition.declaration().clone();
+                    definitions.push(define(declaration, runtime::macos_arm64::jump_to_c(name)));
+                } else {
+                    definitions.push(definition.clone());
+                }
+            }
+        }
+        let mut imports = object.imports().to_vec();
+        imports.push(Declaration::foreign(name));
+        all.push(Object::new(definitions, imports));
+    }
+    all
+}
+
+fn defines_panic(object: &Object) -> bool {
+    for batch in object.batches() {
+        for definition in batch.definitions() {
+            if definition.symbol() == Symbol::Runtime(Runtime::Panic) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn convert(
@@ -197,6 +291,33 @@ fn run_main(main: Symbol) -> Code {
     asm.finish_short()
 }
 
+/// What a thread of ours runs instead of its entry if C has a stack beside: that, with a record. threads.c started
+/// it and frees its region as this returns, unless an open call still needs that. Then the thread ends here.
+fn run_thread() -> Code {
+    let mut asm = Assembler::new();
+    let done = asm.new_label();
+
+    asm.emit(Alu(Sub, Rsp, Imm(24)));
+    asm.emit(Store(Width::Bits64, at(Rsp, 0), Rdi));
+    asm.emit(Store(Width::Bits64, at(Rsp, 8), R10));
+    asm.emit(Mov(Rbx, Reg(Rsp)));
+    enter::push_record(&mut asm);
+    asm.emit(Mov(Rdi, Mem(at(Rbx, 0))));
+    asm.emit(Mov(R10, Mem(at(Rbx, 8))));
+    asm.emit(Mov(Rax, Mem(at(R10, -8))));
+    asm.emit(CallIndirect(Rax));
+
+    enter::pop_record(&mut asm);
+    asm.emit(Alu(Cmp, R12, Imm(0)));
+    asm.jump(JumpIf(Condition::Equal), done.label());
+    asm.emit(Mov(Rdi, Imm(0)));
+    call_libc(&mut asm, "pthread_exit");
+    asm.bind(done);
+    asm.emit(Alu(Add, Rsp, Imm(24)));
+    asm.emit(Ret);
+    asm.finish_short()
+}
+
 /// `fn(entry: fn(*mut u8), argument: *mut u8, size: u64) -> bool`, which is false if libc refuses.
 /// A size of 0 means the default.
 fn spawn(reserve: i32) -> Code {
@@ -295,7 +416,7 @@ pub fn map_region(asm: &mut Assembler, failed: Label)
     ensures settles { SettlesWithin asm.old asm.new 4096 }
 {
     load_mapping_size(asm, Rsi);
-    if Instruction::WRITES_A64 {
+    if Instruction::FOR_MACOS {
         // `fn(size) -> *mut u8`, which is null if it fails. Its pages are fresh zeros.
         asm.emit(Mov(Rdi, Reg(Rsi)));
         asm.refer(Call, Symbol::Runtime(Runtime::MapPages));
@@ -401,10 +522,15 @@ fn return_from_frame(asm: &mut Assembler, value: i32)
 }
 
 /// The arguments go in `rdi`, `rsi`, `rdx` and `rcx`, which are C's first four on both targets. The
-/// result is in `rax`: on A64, C gives it in x0, which is `rdi`, so it is moved.
+/// result is in `rax`: on A64, C gives it in x0, which is `rdi`, so it is moved. If C has a stack beside ours, this
+/// calls one of `runtime_beside_c`'s routines, which keeps `rdx` to `r9` and `r12` to `r15`.
 pub fn call_libc(asm: &mut Assembler, name: &str)
     ensures settles { SettlesWithin asm.old asm.new 512 }
 {
+    if adapters::PUSHES {
+        asm.refer(Call, libc_routine(name).symbol());
+        return;
+    }
     asm.refer(Call, Symbol::Function(foreign_id(name)));
     if Instruction::WRITES_A64 {
         asm.emit(Mov(Rax, Reg(Rdi)));

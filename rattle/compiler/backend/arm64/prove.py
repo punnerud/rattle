@@ -5,7 +5,7 @@
 It is written after roscopeco/rattle's prove.py and layer.py (see README.md). It takes $RATTLE, the compiler,
 and $ANTT, and writes only in OUT, whose disk needs 5 GB. It lays out the tree in OUT/tree as links, with `over/` in front of the
 compiler's own files, so that nothing in the repository changes."""
-import functools, hashlib, os, re, shutil, struct, subprocess, sys, time
+import importlib.util, functools, hashlib, os, re, shutil, struct, subprocess, sys, time
 import layers, parts
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -41,6 +41,8 @@ layout {B}abi/layout core base stack goal_lemmas std_lemmas limits mir std
 pool compiler/pool core goal_lemmas limits std
 object {B}object core base encoding goal_lemmas std_lemmas limits pool std
 assembler {B}x86/assembler core object base goal_lemmas limits std
+runtime_words {B}runtime/words core goal_lemmas std
+arm64_runtime_words {A}runtime_words core goal_lemmas runtime_words std
 arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object assembler
 arm64_processor {A}processor core std std_lemmas goal_lemmas limits base object assembler arm64_decoding
 arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding arm64_processor
@@ -53,7 +55,14 @@ x64_backend {B}codegen/baseline core layout recipes x64_refinement object assemb
 wide_run {B}codegen/optimizing/run core std
 o3_interface {B}codegen/common/interface core layout recipes x64_refinement x64_backend wide_run object assembler arm64_processor mir std
 link {B}link core object base goal_lemmas std_lemmas limits pool std
-runtime {B}runtime core object assembler base goal_lemmas limits std
+runtime {B}runtime core object assembler runtime_words base goal_lemmas limits std
+memo compiler/base/memo core goal_lemmas std
+walk compiler/base/walk core base goal_lemmas limits std
+parallel compiler/pool/parallel core base goal_lemmas std_lemmas limits pool std
+types compiler/types core base memo walk encoding goal_lemmas std_lemmas limits pool parallel std
+foreign {B}abi/ffi/foreign core base encoding goal_lemmas limits mir types std
+adapters {B}abi/ffi/adapters core foreign layout object runtime_words assembler base encoding goal_lemmas limits mir std
+hosted {B}abi/ffi/hosted core adapters object runtime assembler base goal_lemmas limits std
 x64_linking {B}codegen/common/linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface link object runtime assembler base mir std
 arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor base mir std
 arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor link arm64_linking base mir std
@@ -80,9 +89,13 @@ arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refin
 # What each crate below is proved for, in this order. The names are looked for in its sources.
 THEOREMS = {
     "arm64_decoding": ["the words are decoded as specified"],
+    "runtime_words": ["the functions give the specified words"],
+    "arm64_runtime_words": ["the runtime's words are decoded as specified"],
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
+    "adapters": ["its functions meet their contracts"],
+    "hosted": ["its functions meet their contracts"],
     "layout": ["its functions meet their contracts"],
     "object": ["its functions meet their contracts"],
     "link": ["its functions meet their contracts"],
@@ -137,8 +150,17 @@ def files(folder, end=""):
             if name.endswith(end): yield os.path.relpath(os.path.join(at, name), folder)
 
 
+def fields_are_fresh():
+    """What the lemmas about the runtime's words say about fields is written from the decoder's tests, so it may be stale."""
+    spec = importlib.util.spec_from_file_location("fields", HERE + "/runtime_words/fields.py")
+    fields = importlib.util.module_from_spec(spec); spec.loader.exec_module(fields)
+    found = fields.stale()
+    if found: raise Surprise(f"run runtime_words/fields.py, as the decoder's tests have changed since it wrote {', '.join(found)}")
+
+
 def lay_out(tree):
     """Writes the tree of links, and the sources that the build computes from others."""
+    fields_are_fresh()
     links = {name: f"{REPO}/{name}" for name in ("antt", "x86-model")}
     absent = set(open(HERE + "/over/absent").read().split())
     over = set(files(HERE + "/over")) - {"absent", "README.md"}
@@ -278,7 +300,7 @@ class Proof:
 
     def must(self, *step):
         code, said = self.step(*step)
-        if code: raise Surprise(f"{step[0]} {step[1]} was refused:\n{said[:6000]}")
+        if code: raise Surprise(f"{step[0]} {step[1]} was refused:\n{said[:60000]}")
 
     def logic(self, check=None):
         check = check or (lambda layer, words, end: self.must(layer, "logic", ["--threads", THREADS, *words], end))
@@ -331,12 +353,15 @@ class Proof:
         if re.search(r"\n    (unproved|axioms) = ", open(build).read()): raise Surprise(f"{crate} asks for something unproved")
         self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
+        self.typing(crate)
 
     def typing(self, crate):
-        """The step after a theorem: it checks the types of the crate's code and how its statics start. A library isn't
-        proved without it, and only a program's verdict does it too."""
-        words = self.words(crate)
-        kept = [w for flag, value in zip(words[::2], words[1::2]) if flag not in ("--interface", "--codegen-interface") for w in (flag, value)]
+        """What the theorem assumes: that its MIR has the types it says, and that its statics and thread locals start as described.
+        A program's verdict checks that again, but a library gets none. It reads the theorem, and no source or interface."""
+        kept, words = [], iter(self.words(crate))
+        for flag in words:
+            value = next(words)  # each has one
+            if flag not in ("--interface", "--codegen-interface"): kept += [flag, value]
         self.must(crate, "typing", [*kept, f"{self.out}/{crate}.theorem"], crate + ".typing")
 
 
@@ -367,11 +392,11 @@ def prove(proof, only=None):
     if said := parts.told(found): print(said, flush=True)
     def contracts(crate):
         code, said = proof.contracts(crate)
-        if code: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
+        if code: raise Surprise(f"{crate} contracts was refused:\n{said[:60000]}")
     def theorem(crate):
         proof.theorem(crate)
-        proof.typing(crate)
         print(f"{parts.verdict(crate, found)}: {', '.join(THEOREMS[crate])}", flush=True)
+        print(f"typing {parts.verdict(crate, found)}: the types and first values in {crate}", flush=True)
     tasks, done = [], []
     for crate in only or THEOREMS:
         for d in below(crate) + [crate]:
@@ -390,6 +415,9 @@ WRONG_WORDS = [
     ("SUB for SUBS", "alu_words Sub r = [ three_registers 0xEB000000", "alu_words Sub r = [ three_registers 0xCB000000", "Arithmetic"),
     ("NOP for CFINV after ADDS", "0xAB000000 r r 17, 0xD500401F ]", "0xAB000000 r r 17, 0xD503201F ]", "Arithmetic"),
     ("a return that pops 16 bytes", "pop_word = 0xF8408490", "pop_word = 0xF8410490", "Decoding"),
+    ("no barrier after a CASAL that fails", ", 0x54000040, 0xD50339BF ]", " ]", "Atomic"),
+    ("a barrier for stores after a CASAL that fails", "0x54000040, 0xD50339BF", "0x54000040, 0xD5033ABF", "Atomic"),
+    ("a barrier after a CASAL that stores", "0x54000040, 0xD50339BF", "0x54000041, 0xD50339BF", "Atomic"),
     ("a call that pushes the wrong address", "[ next_word 6, 0x98000091", "[ next_word 5, 0x98000091", "Control"),
     ("the wrong opposite of a condition", "inverted_code AboveOrEqual = 3", "inverted_code AboveOrEqual = 2", "Control"),
     ("a division of 63 steps", "0xD2800810", "0xD28007F0", "Division"),
@@ -647,6 +675,53 @@ def wrong_programs(tree, proof):
     return sum(1 for *_, module in WRONG_PROGRAMS if module) + len(WRONG_CODE)
 
 
+# A thread local of the source starts as zero. The theorem takes what is said of it here as given.
+FIRST_VALUE = {
+    "BUILD.bazel": "",
+    "src/lib.rt": "#[thread_local] static COUNT: u8;\n",
+    "proofs/Invariants.antt": """from RattleDescriptions.ThreadLocal use ThreadLocalItem
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Ty, u8
+from RattleLanguage.Value use Value
+from RattleOwnership.Builtin use Scalar
+from RattleOwnership.Model use number
+
+abbrev pub COUNT {𝓁} : ThreadLocalItem {𝓁}
+COUNT = record { type = λ _. Scalar (Ty.int u8); model = number 0; value = λ _. Value.int u8 (pos 0) }
+"""}
+
+
+def first_value(tree, proof):
+    """A wrong description of how a thread local starts: `theorem` accepts it, so only `typing` can refuse it."""
+    keep, crate, folder = OUT + "/wrong", "first_value", A + "first_value"
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    wrong = Proof(tree, keep)
+    CRATES[crate] = [folder, "core"]
+    try:
+        for value in (0, 1):
+            for name, text in FIRST_VALUE.items():
+                at = f"{tree}/rattle/{folder}/{name}"
+                os.makedirs(os.path.dirname(at), exist_ok=True)
+                open(at, "w").write(text.replace("pos 0", f"pos {value}"))
+            code, said = wrong.contracts(crate)
+            if code: raise Surprise(f"the thread local that starts as {value} was refused too early:\n{said[:3000]}")
+            try: wrong.theorem(crate)
+            except Surprise as e: said = str(e)
+            else: said = ""
+            if value == 0:
+                if said: raise Surprise(f"the control was refused: {said[:3000]}")
+                print("accepted: control, a thread local's first value", flush=True)
+            elif not said: raise Surprise("accepted, but wrong: a thread local's first value")
+            elif not said.startswith(f"{crate} typing was refused") or not re.search("COUNT.*type and first value", said):
+                raise Surprise(f"a thread local's first value: refused, but not by `typing` for that:\n{said[:3000]}")
+            else: print("refused in typing: a thread local's first value", flush=True)
+    finally:
+        del CRATES[crate]
+        shutil.rmtree(f"{tree}/rattle/{folder}", ignore_errors=True)
+    shutil.rmtree(keep)
+
+
 def compare(model, seed, count, *more):
     r = subprocess.run([sys.executable, "-B", model + "/tests/compare.py", ANTT, str(count), *more], capture_output=True, text=True,
                        env={**os.environ, "SEED": str(seed)})
@@ -726,15 +801,16 @@ def main():
     word_with_stub(tree, proof)
     plain_load(tree, proof)
     programs = wrong_programs(tree, proof)
+    first_value(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
-    print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, with no axiom and nothing marked unproved in them. "
+    print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word, {programs} wrong programs and {model} wrong models are refused, "
+          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
-          "Their theorems are those of the x86 build, run by its own `theorem` steps and not by this script. "
+          "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "
           "Those of core, alloc and std leave out the modules that their BUILD.bazel lists as unproved.\n"
           "All of it is about the sources as for x86_64-linux.")
 

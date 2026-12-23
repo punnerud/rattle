@@ -108,8 +108,7 @@ class Quick(prove.Proof):
             if is_kept: return 0, ""
             placed = []
             inputs, _, root = store.read(words)
-            for path in [path for _, _, path in inputs] + ([root] if step == "typing" else []):
-                if path is None: continue
+            for path in [path for _, _, path in inputs if path] + [root] * (step == "typing"):
                 placed += [path, *(os.path.dirname(os.path.abspath(path)) + "/" + n for n in self.known.beside(path))]
             for path in placed: self.known.put(path)
             for to in outputs.values():

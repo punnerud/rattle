@@ -1,6 +1,6 @@
 # Choosing a Rattle port for Apple Silicon
 
-We reviewed the other ports on 21 December 2026. Results for this fork
+We reviewed the other ports on 21 December 2026, and roscopeco's again on 23 December. Results for this fork
 include local checks on 22 December. These are independent community projects.
 We checked the linked sources and release notes. We ran the local tests
 for this fork only. We have no common performance benchmark for these ports.
@@ -11,16 +11,18 @@ for this fork only. We have no common performance benchmark for these ports.
 a specific limit. A dash means we could not confirm the feature in this review.
 Source builds can include features absent from downloadable releases.
 
-| Capability | [This fork](ARM64-MACOS.md) | [xymoxy](https://github.com/xymoxy/rattle/blob/56851a6e2a8ea85f0f665974ccb8fa28019a349d/README.md) | [roscopeco](https://github.com/roscopeco/rattle/blob/7eb3e8ec9525c117aa5891d245db41816c828721/rattle/compiler/backend/arm64/README.md) | [jiayaoqijia](https://github.com/jiayaoqijia/rattle-arm/blob/6f643b6323fa82343b125f7f9de2774684f40852/README.md) |
+| Capability | [This fork](ARM64-MACOS.md) | [xymoxy](https://github.com/xymoxy/rattle/blob/56851a6e2a8ea85f0f665974ccb8fa28019a349d/README.md) | [roscopeco](https://github.com/roscopeco/rattle/blob/297ec1809/rattle/compiler/backend/arm64/README.md) | [jiayaoqijia](https://github.com/jiayaoqijia/rattle-arm/blob/6f643b6323fa82343b125f7f9de2774684f40852/README.md) |
 | --- | --- | --- | --- | --- |
 | Mac code generation | Rattle ARM64 | Rattle ARM64 | Rattle ARM64 on `arm64-verified` | C via Clang |
 | [Homebrew compiler and standard library](https://github.com/punnerud/homebrew-rattle#run-your-first-program) | ✓ | — | — | — |
-| Byte-identical rebuild | [Run · Full CLI, stages 2–3](../tools/release/CHECK-FIXPOINT.md#local-result) | Reported, full compiler stages 3–4 | — | — |
-| Built-in signed Mach-O linker | ✓ | ✓ | — | — |
+| Byte-identical rebuild | [Run · Full CLI, stages 2–3](../tools/release/CHECK-FIXPOINT.md#local-result) | Reported, full compiler stages 3–4 | Reported, full compiler with no C or LLVM in it | — |
+| Built-in signed Mach-O linker | ✓ | ✓ | ✓, for Rattle programs | — |
+| What writes Mach-O files | Not proved in the shipped compiler. The opt-in `macho_image` is [proved to write what its format says](../compiler/backend/macho/image/README.md) | — | Proved never to panic; what it writes is trusted | — |
+| The standard library's macOS calls | With `--prove`, Linux's calls through a trusted C shim. Otherwise libSystem directly, tested and not proved | — | Proved signatures from a table compared with Apple's headers | — |
 | Native ARM64 `-O3` | [Opt-in, integer and scalar floating-point functions](../tools/arm64-port/M6-native/) with baseline fallback | MIR passes for executables, fallback allowed | Optimizing generator, partial proofs | — |
 | Mac library output | [Static for C and Rust, dynamic for C](../tools/rattle-mac/README.md#dynamic-library) | [Dynamic](https://github.com/xymoxy/rattle/releases/tag/v0.1.4-arm64-macos) | — | — |
 | MIR verification | ✓ | ✓ | ✓ | ✓ |
-| Baseline ARM64 correctness | Partial, [selected functions in signed images](../tools/arm64-port/M7-validate/) and [one typed call](../tools/arm64-port/M7-grammar/). [Roscopeco's generator](../compiler/backend/arm64/README.md), checked by our compiler, isn't in use yet | — | General under model and layout assumptions | — |
+| Baseline ARM64 correctness | Partial, [selected functions in signed images](../tools/arm64-port/M7-validate/) and [one typed call](../tools/arm64-port/M7-grammar/). [Roscopeco's generator](../compiler/backend/arm64/README.md), checked by our compiler, is a [source-build option](../compiler/backend/arm64/README.md) | — | General under model and layout assumptions | — |
 | Full proof through macOS execution | Open | — | — | — |
 
 ## Evidence by project
@@ -31,6 +33,7 @@ Neither label indicates that we reproduced a build or reran another port’s pro
 
 | Reviewed | Revision | Evidence and limit |
 | --- | --- | --- |
+| 2026-12-23 | [roscopeco 297ec18](https://github.com/roscopeco/rattle/blob/297ec1809/rattle/compiler/backend/arm64/README.md) | **Reported** · The compiler builds itself with its own ARM64 generator, `std` calls macOS with proved signatures, a program's claim is checked with macOS as its host, and the Mach-O writer never panics. Its README says what is left: the runtime, the process, the loader, thread memory order and the optimizing generator. We haven't run it. |
 | 2026-12-22 | [81ec661](https://github.com/punnerud/rattle-mpe/commit/81ec66151) | **Run** · Both direct entry calls passed the [instruction-fetch proof](../tools/arm64-port/M7-validate-leaf/FetchSlide.antt) for all admissible slides of `__TEXT`. This assumes the loader preserves the mapping. |
 | 2026-12-22 | [5fc72a0](https://github.com/punnerud/rattle-mpe/commit/5fc72a0f7) | **Run** · A clean checkout validated selected functions in five signed programs, including eight two-argument leaves and two calls from `main`. The build wrapper rejected eleven invalid configurations. |
 | 2026-12-22 | [7c0bf1c](https://github.com/punnerud/rattle-mpe/commit/7c0bf1c5c) | **Run** · The [build validator](../tools/arm64-port/M7-validate/) checked 26 functions across two signed executables. It proves strict addition or subtraction of an immediate at four unsigned widths under explicit stack and input assumptions. The wider test rejected 21 deliberate changes to the MIR and image. |

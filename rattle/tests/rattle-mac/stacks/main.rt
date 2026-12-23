@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What calls between C and Rattle do on each kind of thread; see stacks.sh.
+
+use std::thread;
+
+type Callback = extern "C" fn(u64) -> u64;
+
+unsafe extern "C" {
+    safe fn which_case() -> u64;
+
+    safe fn call_here(callback: Callback, argument: u64) -> u64;
+
+    safe fn call_on_new_thread(callback: Callback) -> u64;
+
+    safe fn use_one_frame() -> u64;
+
+    safe fn use_bytes(bytes: u64) -> u64;
+}
+
+/// Keeps values over a call to C that calls this again.
+extern "C" fn descend(depth: u64) -> u64 {
+    if depth == 0 {
+        return 0;
+    }
+    let (a, b, c) = (depth * 3, depth * 5, depth * 7);
+    let below = call_here(descend, depth - 1);
+    if a != depth * 3 || b != depth * 5 || c != depth * 7 {
+        panic!("a value changed");
+    }
+    below + 1
+}
+
+extern "C" fn panic_below(depth: u64) -> u64 {
+    if depth == 20 {
+        panic!("below C");
+    }
+    call_here(panic_below, depth + 1)
+}
+
+fn recurse(depth: u64) -> u64 {
+    if depth == 0 { 0 } else { recurse(depth - 1) + 1 }
+}
+
+extern "C" fn overflow(_: u64) -> u64 {
+    recurse(1_000_000_000)
+}
+
+fn many_threads() -> bool {
+    for _ in 0..200 {
+        let mut threads = Vec::new();
+        for _ in 0..16 {
+            threads.push(thread::spawn(|| call_here(descend, 100)));
+        }
+        for thread in threads {
+            if thread.join() != 100 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn main() -> u8 {
+    let ok = match which_case() {
+        1 => many_threads() && call_here(descend, 1000) == 1000,
+        // All but a few frames of what the thread asked for.
+        2 => thread::spawn_with_stack(16 << 20, || use_bytes((16 << 20) - (16 << 10))).join() == 1,
+        3 => call_here(panic_below, 0) == 0,
+        4 => thread::spawn(|| call_here(panic_below, 0)).join() == 0,
+        5 => call_on_new_thread(panic_below) == 0,
+        6 => call_here(overflow, 0) == 0,
+        7 => thread::spawn(|| call_here(overflow, 0)).join() == 0,
+        8 => call_on_new_thread(overflow) == 0,
+        9 => thread::spawn(|| use_one_frame()).join() == 0,
+        10 => thread::spawn(|| use_bytes(17 << 20)).join() == 0,
+        11 => thread::spawn_with_stack(1, || use_bytes(496 << 10)).join() == 1,
+        _ => false,
+    };
+    if ok { 0 } else { 1 }
+}

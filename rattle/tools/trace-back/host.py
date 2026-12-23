@@ -23,6 +23,7 @@ import signal
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -65,6 +66,8 @@ class Host:
         self.folder = folder
         self.token = secrets.token_urlsafe(24)
         self.history = folder / "history.jsonl"
+        self.is_watching = False
+        self.saved = None  # what came of the project's last saved change
         self.edit_number, self.unsaved, self.saving = 0, {}, Mapped(folder / "edits.new", 4 << 20)
         self.sessions, self.mark, self.request, self.numbers = {}, None, None, 0
         self.lock = threading.RLock()
@@ -89,7 +92,7 @@ class Host:
         left.unlink(missing_ok=True)
         self.catch_up(past)
         if self.live.active.facts["compiler"] != build.Builder(folder).compiler:
-            print("note: RATTLE_BIN isn't the compiler that built this version", flush=True)
+            print("note: RATTLE_BIN isn't the compiler that built this version", file=sys.stderr, flush=True)
         if self.edits:
             self.edits.start_from(self.live.active.folder / "source")
         self.take_up_sessions()
@@ -298,7 +301,7 @@ class Host:
                     "comparison": shadow.status if shadow else None, "others": self.others(session), "outside_actions_done": live.outside.done,
                     "outside_actions_in_doubt": self.hide(self.doubts(), session, set().union(*(
                         self.words(d["unit"]) for d in self.doubts() if d["unit"] in live.units))),
-                    "trouble": live.trouble,
+                    "trouble": live.trouble, "last_save": self.saved,
                     "longest_request_s": live.longest}
         if op == "look":
             version, view, state, hidden = self.seen(q["unit"], session)
@@ -311,10 +314,13 @@ class Host:
                 mark["element"] = {**mark["element"], "text": self.mark["hidden_text"]}
             return {"note": DATA, "mark": mark, "places_hidden": count_hidden(mark)}
         if op == "code":
+            q["version"] = q["version"] or live.active.version
             side = next((s for s in ([live.active, live.pair.old, live.pair.new] if live.pair else [live.active])
                          if s.version == q["version"] and s.worker), None)
             if side is None:
                 raise Refused("that version isn't running any more: mark again")
+            if q.get("at") is None:
+                return {"version": side.version, **side.worker.ask("code")}
             return {"code": side.worker.code(q["at"], q["size"]).hex()}
         if op == "values":
             key = q["unit"]
@@ -562,7 +568,7 @@ class Host:
                 raise Refused("the user has a question to answer already")
             action, live = q["action"], self.live
             r = {"session": session, "action": action, "version": live.active.version, "mode": None, "answer": None,
-                 "result": None, "done": threading.Event(), "note": str(q.get("note", ""))[:500], "facts": {}}
+                 "result": None, "running": live.active.version, "done": threading.Event(), "note": str(q.get("note", ""))[:500], "facts": {}}
             if action == "swap":
                 version = self.check(q["version"])
                 old, new = live.active.folder / "source", version / "source"
@@ -619,9 +625,11 @@ class Host:
         return self.act({"action": action})
 
     def act(self, r):
-        live, facts = self.live, {"approved_by": "the user, on the page"}
+        live, facts = self.live, {"approved_by": r.get("approved_by", "the user, on the page")}
         with live.control:  # no dump comes between the journal's line and the history's
             before = live.active.version
+            if r.get("running", before) != before:
+                raise Refused("another version has taken over since that was asked: `build` and ask again")
             if r["action"] == "swap":
                 version = self.check(self.folder / "versions" / r["version"])
                 if "to_prove" in json.loads((version / "version.json").read_text()):
@@ -637,9 +645,75 @@ class Host:
                 self.follow(self.author, is_undo=True)
             else:
                 n = live.keep(facts)
-                result = {"kept": before, "project": self.write_back(before)}
+                # What was saved came from the project. Writing it there could only undo a newer change.
+                written = {"written": [], "changed_by_someone_else_and_left": []} if r.get("is_saved") else self.write_back(before)
+                result = {"kept": before, "project": written}
                 self.write("keep", n=n, **facts)
         return result
+
+    # The project's own files, with --watch
+
+    def take_saved(self, say, is_wanted, is_first):
+        """Puts the project as it's saved now in the running program, or says why not. Saving is the user's yes."""
+        waits = "a tool's swap waits for your answer on the page. Your saved change comes after that"
+        builder, tried = build.Builder(self.folder), self.folder / "tried"
+        builder.is_wanted = lambda crate: is_wanted()
+        with tempfile.TemporaryDirectory(dir=self.folder) as work:
+            source = Path(work) / "source"
+            build.copy_project((self.folder / "project").read_text(), source)
+            key = builder.key(source)
+            if key == self.live.active.version or is_first and tried.exists() and tried.read_text() == key:
+                self.saved = None  # such as a kept version that was just written there
+                tried.write_text(key)
+                return
+            say("building", "building what you saved ...")
+            version = builder.version(source)
+        with self.live.control:
+            if self.live.pair or self.pending():
+                raise live.Busy(waits)
+            if not is_wanted():  # a kept version was written to the project meanwhile, or it was saved again: this copy is old
+                raise build.Unwanted("the project has changed since this copy of it was made")
+            before = self.live.active.version
+            request = {"action": "swap", "version": version.name, "mode": "live", "note": "", "session": None,
+                       "facts": {"compared": None}, "approved_by": "the user, who saved it in the project"}
+            self.act(request)
+            self.act({**request, "action": "keep", "is_saved": True})  # the way back is to change the file back
+            tried.write_text(key)
+        self.saved = {"is_running": True, "version": version.name}
+        say("swapped", f"version {version.name} is running, with the data as it was", version=version.name, before=before)
+
+    def watch(self, say):
+        """Looks for saved changes twice a second, and takes each when the files have been still for one look."""
+        self.is_watching = True
+        manifest, seen, done = Path((self.folder / "project").read_text()), None, None
+
+        def now():
+            try:
+                return build.project_state(manifest)
+            except (OSError, ValueError, build.Refused) as why:  # a file is being replaced, or the crates file is half written
+                return str(why)
+
+        while not self.live.is_closed:
+            state = now()
+            if state != seen or state == done:
+                seen = state
+                time.sleep(0.5)
+                continue
+            try:
+                self.take_saved(say, lambda: now() == state, done is None)
+                done = state
+            except build.Unwanted:  # it was saved again
+                pass
+            except live.Busy as why:  # tried again until the user has answered
+                if not self.saved or self.saved.get("error") != str(why):
+                    self.saved = {"is_running": False, "error": str(why)}
+                    say("waiting", str(why))
+                time.sleep(1)
+            except (Refused, Died, build.Refused, OSError, ValueError) as why:
+                done = state
+                self.saved = {"is_running": False, "error": str(why)}
+                say("refused", f"not swapped in, and version {self.live.active.version} goes on:\n{why}", error=str(why),
+                    running=self.live.active.version)
 
     def doubts(self):
         return self.live.outside.shown()
@@ -665,6 +739,9 @@ class Host:
                 a, b, c = (p.read_bytes() if p.exists() else None for p in (old / name / path, new / name / path, to / path))
                 if b is None or a == b or b == c:
                     continue
+                if self.is_watching and None not in (a, c):  # else the project's file, without this change, would be swapped in next
+                    b = merged(a, b, c)
+                    a = c if b else a
                 if a == c:
                     (to / path).parent.mkdir(parents=True, exist_ok=True)
                     (to / path).write_bytes(b)
@@ -689,7 +766,8 @@ class Host:
         live = self.live
         all_beside = [{"id": n, "name": "everybody's edits" if n == trial.NAME else self.sessions.get(n, {}).get("name", "?")}
                       for n in sorted(live.shadows, key=lambda n: n != trial.NAME)]
-        some = {"units": list(live.units)[:200], "doubts": self.doubts(), "trouble": live.trouble,
+        some = {"units": list(live.units)[:200], "doubts": self.doubts(),
+                "trouble": live.trouble or (self.saved or {}).get("error") and f"What you saved isn't running: {self.saved['error']}",
                 "outside": live.outside.done}
         key = unit if unit in live.units else next(iter(live.units), None)
         if key is None:
@@ -725,6 +803,16 @@ class Host:
                      "element": {**{k: element[k] for k in ("kind", "id", "text", "action")}, "path": list(path)},
                      "hidden_text": hidden[tuple(path)]["text"],
                      "origin": {"place": place, "stack": element.get("frames", []), "made": element.get("made")}}
+
+
+def merged(base, ours, theirs):
+    """Both changes of a file, or None if they meet. Git comes with the tools that `cc` comes with."""
+    with tempfile.TemporaryDirectory() as work:
+        paths = [Path(work) / name for name in ("theirs", "base", "ours")]
+        for path, data in zip(paths, (theirs, base, ours)):
+            path.write_bytes(data)
+        done = subprocess.run(["git", "merge-file", "-p", *map(str, paths)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return done.stdout if done.returncode == 0 else None
 
 
 def is_claimed(claim, item):
@@ -892,6 +980,17 @@ def tool_server(host, path):
         os.umask(before)
 
 
+def check_crate(manifest, say):
+    """A program has its own copy of the crate `traceable`, if `rattle-live new` made it."""
+    root = next((root for name, root, _ in build.crates(manifest) if name == "traceable"), None)
+    if not root:
+        raise Refused("only programs with the crate `traceable` can be run here: see `rattle-live new`")
+    own, ours = (manifest.parent / root).resolve().parent, HERE / "traceable/src"
+    if own.is_dir() and any(not (own / p.name).is_file() or (own / p.name).read_bytes() != p.read_bytes() for p in ours.iterdir()):
+        say("note", f"note: {own} isn't the same as {ours}, which came with this tool. If something fails, copy it from there",
+            own=str(own), ours=str(ours))
+
+
 def ticking(host, every):
     """A tick that comes late isn't made up for, so a busy machine only makes the program slower."""
     due = time.monotonic()
@@ -905,10 +1004,14 @@ def ticking(host, every):
         time.sleep(max(0, due - time.monotonic()))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("crates", type=Path, nargs="?", help="the program's crates file")
-    parser.add_argument("--folder", type=Path, required=True, help="where the versions, history and socket are kept")
+def main(arguments=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__.splitlines()[0])
+    parser.add_argument("crates", type=Path, nargs="?", help="the program's crates file (default: the one in this folder)")
+    parser.add_argument("--folder", type=Path, help="where the versions, state, history and socket are kept (default: a folder for this "
+                        "program in $RATTLE_STORE/live, or ~/Library/Caches/rattle-mac/live)")
+    parser.add_argument("--watch", action=argparse.BooleanOptionalAction, default=False,
+                        help="puts each saved change of the project in the running program, if it compiles")
+    parser.add_argument("--json", action="store_true", help="prints one JSON object for each event, on a line of its own")
     parser.add_argument("--outside", metavar="COMMAND", help="does an action outside, given its number and its text; "
                         "without it they are only written down in outside.jsonl")
     parser.add_argument("--dump-every", type=float, default=live.JOURNAL_TIME, metavar="SECONDS",
@@ -918,25 +1021,44 @@ def main():
     parser.add_argument("--forget", action="store_true", help="removes the state, the inputs, what was done outside and the history "
                         "from a folder where no host runs. This can't be undone")
     parser.add_argument("--no-trial", action="store_true", help="doesn't compile and try everybody's edits by itself")
-    options = parser.parse_args()
-    if bool(options.crates) == options.forget:
-        parser.error("give the program's crates file, or --forget")
+    options = parser.parse_args(arguments)
+    if options.forget and options.folder and options.crates:
+        parser.error("--forget takes the folder or the crates file, not both")
+
+    def say(event, text, **facts):
+        print(json.dumps({"event": event, **facts}) if options.json else text, flush=True)
+
+    def end(text):
+        if options.json:
+            say("error", "", error=str(text))
+        sys.exit(1 if options.json else f"error: {text}")
+
     live.JOURNAL_TIME = options.dump_every
-    folder = options.folder.resolve()
+    try:
+        if not options.crates and not (options.forget and options.folder):
+            options.crates = build.find_manifest()
+        if options.crates and not options.crates.is_file():
+            end(f"no such file: {options.crates}")
+        folder = (options.folder or build.run_folder(options.crates)).resolve()
+        if options.crates and not options.forget:
+            check_crate(options.crates.resolve(), say)
+    except (Refused, build.Refused) as why:
+        end(": ".join(filter(None, (str(why), getattr(why, "next", "")))))
     if options.forget and not (folder / "lock").exists():
-        sys.exit(f"no host has run in {folder}")
+        end(f"no host has run in {folder}")
     folder.mkdir(parents=True, exist_ok=True)
     folder.chmod(0o700)
     lock = open(folder / "lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        sys.exit("a host is running in this folder already")
+        end("a host is running in this folder already")
     if options.forget:
         try:
-            print("removed:", ", ".join(forget(folder)) or "nothing was left")
+            removed = forget(folder)
+            say("removed", f"removed: {', '.join(removed) or 'nothing was left'}", files=removed)
         except Refused as why:
-            sys.exit(f"nothing was removed: {why}")
+            end(f"nothing was removed: {why}")
         return
     (folder / "project").write_text(str(options.crates.resolve()))
 
@@ -944,21 +1066,26 @@ def main():
         source = folder / "first"
         shutil.rmtree(source, ignore_errors=True)
         build.copy_project(options.crates, source)
-        print("building the program ...", flush=True)
-        return build.Builder(folder).version(source)
+        say("building", "building the program ...")
+        version = build.Builder(folder).version(source)
+        (folder / "tried").write_text(version.name)
+        return version
 
     try:
         host = Host(folder, first, options.outside, not options.no_trial)
     except (Refused, Died, build.Refused) as why:
-        sys.exit(f"error: {why}")
+        end(why)
     page = page_server(host)
     try:
         tool = tool_server(host, folder / "socket")
     except OSError as why:
-        sys.exit(f"error: no socket in {folder}: {why}")
+        end(f"no socket in {folder}: {why}")
     threading.Thread(target=tool.serve_forever, daemon=True).start()
     threading.Thread(target=page.serve_forever, daemon=True).start()
-    print(f"http://127.0.0.1:{page.server_address[1]}/?{host.token}", flush=True)
+    address = f"http://127.0.0.1:{page.server_address[1]}/?{host.token}"
+    say("ready", address, address=address, folder=str(folder), process=os.getpid(), version=host.live.active.version)
+    if options.watch:
+        threading.Thread(target=host.watch, args=(say,), daemon=True).start()
     if options.tick:
         threading.Thread(target=ticking, args=(host, options.tick), daemon=True).start()
     stop = threading.Event()
@@ -972,7 +1099,7 @@ def main():
         host.live.close()
         host.write("stop")
     except (Refused, Died, OSError) as why:
-        print(f"the state wasn't saved: {why}", flush=True)
+        say("error", f"the state wasn't saved: {why}", error=f"the state wasn't saved: {why}")
     (folder / "socket").unlink(missing_ok=True)
 
 

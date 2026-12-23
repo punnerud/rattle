@@ -23,7 +23,8 @@ enum {
   RATTLE_DARWIN_PAGE = 16384,
   // The PROT_NONE pages below each stack. A fault there ends the process (SIGBUS or SIGSEGV).
   RATTLE_DARWIN_GUARD = 16384,
-  // The pthread's own stack under a Rattle thread, which only threads.c and `enter` use.
+  // The pthread's own stack under a Rattle thread, which only threads.c and `enter` use. Under code of
+  // the proved encoder it is larger, since C runs there: see rattle_darwin_spawn_beside.
   RATTLE_DARWIN_PTHREAD_STACK = 64 << 10,
   // Room at the top of a spawned thread's stack, as the x86 runtime's ENTRY_BYTES.
   RATTLE_DARWIN_ENTRY_BYTES = 16,
@@ -92,6 +93,13 @@ typedef void rattle_darwin_enter(uint64_t top, uint64_t limit, uint64_t entry, u
 uint64_t rattle_darwin_spawn(uint64_t entry, uint64_t argument, uint64_t size,
                              rattle_darwin_enter *enter, uint64_t reserve, uint64_t locals_size,
                              uint64_t default_size);
+
+// The same for code that has a stack beside C's (macos_arm64/pushed.rt): what it calls in C runs on the
+// pthread's own stack, which has `c_bytes`, in whole pages, and a guard page of pthreads' below it.
+// If pthreads refuse that size, no thread starts and it answers 0: C never gets less than it was promised.
+uint64_t rattle_darwin_spawn_beside(uint64_t entry, uint64_t argument, uint64_t size,
+                                    rattle_darwin_enter *enter, uint64_t reserve,
+                                    uint64_t locals_size, uint64_t default_size, uint64_t c_bytes);
 
 // The size of a spawned thread's region (without the guard), as rattle_darwin_spawn maps it, or
 // 0 if it would not fit in the address space.
