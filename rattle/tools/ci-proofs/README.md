@@ -1,0 +1,92 @@
+# The full check of the proofs, on many machines
+
+`.github/workflows/ci-proofs.yml` does before a release what `check.sh OUT --slow` and `recheck.py OUT --wrong` do on a Mac,
+and proves the compiler's own crates for x86-64. It splits the work over jobs on GitHub's x86-64 Linux machines.
+
+**No run of it has finished yet.** The workflow and the scripts are tested only as [below](#what-is-tested).
+
+It is started by hand, from the Actions page or with
+
+    gh workflow run ci-proofs.yml -f commit=SHA -f parts=all
+
+The commit has to have this folder. Without one, it is the head of the branch that the run is started on.
+
+## What does the checking
+
+- **A `rattle` for x86-64 Linux, built in the same run from the commit that is checked.** `build.sh` runs `bootstrap.sh`'s steps up
+  to stage 2: a seed compiles stage 1 from the commit's sources, and stage 1 compiles stage 2. AnTT and its checker,
+  `antt-core`, are built from the commit too, by Cargo.
+- **The seed is a binary of ours**, from the release `stage2-x86_64-linux-2026-12-19`. Its sha256 is in the workflow. It checks no
+  proof, but a seed that compiles wrongly on purpose could make a compiler that accepts too much. Without a seed AnTT
+  would compile stage 1, which took 4 hours on a Mac, so it may not fit in a job's 6 hours.
+- **A pass doesn't test the compiler that we ship for the Mac.** That one is built from the same sources, but for another
+  processor and with another assembler. A fault that shows only in it can't be seen here.
+- The proofs themselves are the same as on the Mac: every step has `--target x86_64-linux` there too. What the theorems are about, and
+  what they don't show, is in [arm64/README.md](../../compiler/backend/arm64/README.md).
+
+## The jobs
+
+| Job | What it does | Starts from |
+| --- | --- | --- |
+| `plan` | Lists the steps. Sees that the jobs together run `check.sh --slow`'s commands | |
+| `build` | The compiler, AnTT, `antt-core` and the three sources that the build computes | the seed |
+| `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py` | `build` |
+| `arm64-theorems` 1 to 4 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
+| `arm64-wrong` 1 to 4 | The wrong encodings, wrong last theorems and other wrong variants, with their controls | `arm64-ground` |
+| `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
+| `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
+| `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
+| `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
+| `hardware` | The model against a Mac's processor. It checks no proof, and Linux can't do it | |
+| `verdict` | Fails unless every step has its result | all |
+
+At most 14 jobs run at once, and one of them on macOS. Only one run goes at a time.
+
+The jobs call `prove.py`'s own functions. So an edit to its crates, theorems or wrong variants comes along, and `plan`
+fails if `prove.py` gets a step that no job runs.
+
+## Nothing is reused from before
+
+`check.sh` without a store checks everything from nothing. That is kept:
+
+- There is no store and no cache, and a job stops if `RATTLE_STORE` or `COPY_LAYERS` is set.
+- A job starts only from archives that other jobs **of the same run** made for the same commit. For the tools and the ground,
+  the job that made an archive gives its sha256 as an output, and the archive is refused if it has another. For
+  the theorems, which only `recheck` reads, the verdict compares the sums.
+- Each result names the commit, the run, the compiler's sha256 and the archives that it used. The verdict refuses a result that
+  doesn't fit.
+
+*Re-run failed jobs* keeps the results of the same run's other jobs. That is the same commit, so it is allowed.
+
+One thing differs from `check.sh`. There a wrong variant's `theorem` step finds the cache of the right one, and here it
+has none.
+
+## When it is a pass
+
+Only `verdict` says so. It makes the list of steps again from the commit, and it fails if
+
+- a step is missing, was refused, or comes from another job than it should,
+- a job failed, was cancelled or was skipped, or left no result or an unfinished one,
+- a result is of another commit, run or compiler.
+
+With fewer parts than all, it ends with exit code 10 even if all that was asked for was accepted, as `quick.py` does.
+So such a run is red, and its summary says that it was no full check.
+
+The summary also has a table with the time and the peak memory of every command.
+
+## What may go wrong
+
+- **Memory.** The machines have 16 GB. Upstream reserves 21.5 GB for the proof of the crate `rattle`, with 8 threads. The jobs
+  use 4 and add 12 GB of swap. If that isn't enough, the step is ended, and the verdict fails.
+- **No Mac is free.** Then `hardware` fails. Run the failed jobs again.
+
+## What is tested
+
+`python3 test_parts.py` takes seconds and needs no compiler. A stand-in answers in the compiler's place, so it checks no
+proof. It sees that
+
+- `prove.py OUT --slow` and the jobs run the same commands, word for word. Only the control with a changed comment runs
+  more often, once for each group,
+- the verdict refuses a missing, a refused and an unfinished step, a job that failed, was skipped or was cancelled, and results
+  of another commit, run or compiler,
+- an archive with another sum is refused.

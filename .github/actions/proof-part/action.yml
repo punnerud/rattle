@@ -1,0 +1,106 @@
+# One job of .github/workflows/ci-proofs.yml, on x86-64 Linux: see rattle/tools/ci-proofs/README.md.
+name: proof-part
+description: Runs one job's steps with the compiler that this run built, on what its earlier jobs handed on
+inputs:
+  job:
+    description: The job's name in parts.py
+    required: true
+  tools-sum:
+    description: The sha256 of the tools' archive, from the job that made it
+    required: true
+  ground:
+    description: The ground job whose outputs it starts from, if any
+    default: ''
+  ground-sum:
+    description: The sha256 of that archive
+    default: ''
+  theorems:
+    description: Start from the arm64 theorem jobs' outputs too
+    default: 'no'
+  pack:
+    description: Hand on the outputs
+    default: 'no'
+outputs:
+  sum:
+    description: The sha256 of the archive that it hands on
+    value: ${{ steps.pack.outputs.sum }}
+runs:
+  using: composite
+  steps:
+    - name: Fetch the tools
+      uses: actions/download-artifact@v4
+      with:
+        name: tools
+        path: ${{ runner.temp }}/in
+    - name: Fetch the ground
+      if: inputs.ground != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.ground }}
+        path: ${{ runner.temp }}/in
+    - name: Fetch the theorems
+      if: inputs.theorems == 'yes'
+      uses: actions/download-artifact@v4
+      with:
+        pattern: arm64-theorems-*
+        merge-multiple: true
+        path: ${{ runner.temp }}/in
+    - name: Make room, check the sums and unpack
+      shell: bash
+      env:
+        TOOLS_SUM: ${{ inputs.tools-sum }}
+        GROUND: ${{ inputs.ground }}
+        GROUND_SUM: ${{ inputs.ground-sum }}
+        THEOREMS: ${{ inputs.theorems }}
+      run: |
+        set -euo pipefail
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+        # The largest proof may want more than the machine's 16 GB.
+        sudo fallocate -l 12G /swap-proofs && sudo chmod 600 /swap-proofs && sudo mkswap /swap-proofs > /dev/null && sudo swapon /swap-proofs
+        nproc; free -m; df -h /
+        in=$RUNNER_TEMP/in tools=$RUNNER_TEMP/tools out=$RUNNER_TEMP/out
+        parts=rattle/tools/ci-proofs/parts.py
+        python3 -B $parts unpack "$in/tools.tar.zst" "$tools" "$TOOLS_SUM"
+        [ -z "$GROUND" ] || python3 -B $parts unpack "$in/$GROUND.tar.zst" "$out" "$GROUND_SUM"
+        if [ "$THEOREMS" = yes ]; then
+          for archive in "$in"/arm64-theorems-*.tar.zst; do python3 -B $parts unpack "$archive" "$out"; done
+        fi
+        { echo "RATTLE=$tools/rattle"; echo "ANTT=$tools/antt"; echo "ANTT_CORE=$tools/antt-core"; echo "GENERATED=$tools/generated"
+          echo "OUT=$out"; echo "RUN=$GITHUB_RUN_ID"; } >> "$GITHUB_ENV"
+    - name: Run the steps
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+        JOBS: ${{ inputs.job == 'recheck' && '4' || '1' }}
+        THREADS: '4'
+      run: python3 -B rattle/tools/ci-proofs/parts.py run "$JOB" "$OUT"
+    - name: Pack the outputs
+      if: inputs.pack == 'yes'
+      id: pack
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+      run: |
+        python3 -B rattle/tools/ci-proofs/parts.py pack "$JOB" "$OUT" "$RUNNER_TEMP/$JOB.tar.zst" | tee -a "$GITHUB_OUTPUT"
+        ls -l "$RUNNER_TEMP/$JOB.tar.zst"
+    - name: Hand on the outputs
+      if: inputs.pack == 'yes'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.job }}
+        path: ${{ runner.temp }}/${{ inputs.job }}.tar.zst
+        compression-level: 0
+        retention-days: 3
+        if-no-files-found: error
+        overwrite: true
+    - name: Hand on the result
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: result-${{ inputs.job }}
+        path: |
+          ${{ runner.temp }}/out/${{ inputs.job }}.json
+          ${{ runner.temp }}/out/recheck.txt
+        retention-days: 30
+        if-no-files-found: error
+        overwrite: true

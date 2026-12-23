@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""parts.py: the full check of the proofs in parts, for jobs on different machines. See README.md.
+
+    parts.py plan PARTS                     the jobs for these parts, for $GITHUB_OUTPUT
+    parts.py expected PARTS                 every step that has to have a result
+    parts.py run JOB OUT                    runs a job's steps. Its result is OUT/JOB.json, also if it fails
+    parts.py pack JOB OUT ARCHIVE           packs what later jobs need from a job, and notes the archive's sum
+    parts.py unpack ARCHIVE OUT [SUM]       unpacks it, if it has that sum
+    parts.py verdict PARTS RESULTS NEEDS    fails unless every expected step was accepted. NEEDS is GitHub's `needs`, as a file
+
+PARTS is `all`, or some of: arm64 x86 recheck hardware. The steps are prove.py's own functions, so an edit to that
+script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run."""
+import contextlib, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+REPO = os.path.realpath(HERE + "/../../..")
+ARM64 = REPO + "/rattle/compiler/backend/arm64"
+PARTS = ("arm64", "x86", "recheck", "hardware")
+# full7: the crates whose x86-64 theorems we run before a release, beside check.sh.
+X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho macho_image link resolve cli rattle".split()
+X86_TOPS = ("compiler/cli/rattle", "compiler/backend/link", "compiler/resolve")
+AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step isn't given it, so it must do without.
+GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4}
+# Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
+SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
+           "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "codegen": 210}
+# The changes that prove.py tries one at a time, each in a function of its own.
+SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord",
+          "plain_load": "a plain load of a shared word"}
+
+
+def load(out="/none"):
+    """prove.py as a module, with OUT as its folder."""
+    os.environ.setdefault("RATTLE", "/none"); os.environ.setdefault("ANTT", "/none")
+    if ARM64 not in sys.path: sys.path.insert(0, ARM64)
+    sys.dont_write_bytecode = True
+    old, sys.argv = sys.argv, ["prove.py", out]
+    try: import prove
+    finally: sys.argv = old
+    return prove
+
+
+# ---------------------------------------------------------------------------------------------------- x86
+
+def rule_of(folder, name):
+    for m in re.finditer(r"^\w+\(\n(.*?)^\)", open(f"{REPO}/rattle/{folder}/BUILD.bazel").read(), re.M | re.S):
+        if f'\n    name = "{name}"' in "\n" + m[1]: return m[1]
+    raise SystemExit(f"no rule {folder}:{name}")
+
+
+def x86_crates():
+    """The crates below X86_TOPS as prove.py's CRATES has them, from their BUILD.bazel files. A crate whose source the build
+    computes is under build/."""
+    crates = {"core": ["library/core"]}
+    def add(label):
+        folder, _, name = label.partition(":")
+        name = name or folder.split("/")[-1]
+        if name in crates: return name
+        deps = re.search(r"\n    deps = \[(.*?)\]", "\n" + rule_of(folder, name), re.S)
+        its = [add(d) for d in re.findall(r'"//([^"]+)"', deps[1])] if deps else []
+        at = f"{REPO}/rattle/{folder}/src/"
+        path = folder if os.path.exists(at + "lib.rt") else folder + "/src/main.rt" if os.path.exists(at + "main.rt") else "build/" + folder
+        crates[name] = [path, "core", *(d for d in its if d != "core")]
+        return name
+    for top in X86_TOPS: add(top)
+    return crates
+
+
+def libraries_of(name):
+    """A rattle_logic of compiler/BUILD.bazel: the libraries, with their folders."""
+    block = re.search(r'\n    name = "%s",(.*?)\n\)' % name, open(REPO + "/rattle/compiler/BUILD.bazel").read(), re.S)[1]
+    return {n: folder for folder, n in re.findall(r'"//([^"]+)": "([^"]+)"', block)}
+
+
+def for_x86(prove):
+    """Turns prove.py into the check of the compiler's own crates, with upstream's assembler and nothing from over/."""
+    import layers
+    prove.CRATES.clear(); prove.CRATES.update(x86_crates())
+    prove.THEOREMS = {c: ["its functions meet their contracts"] for c in X86}
+    prove.below.cache_clear()
+    # //compiler:logic has some libraries that backend_logic lacks. Only the last layer has them.
+    whole, backend = libraries_of("logic"), libraries_of("backend_logic")
+    more = [(n, f) for n, f in whole.items() if n not in backend]
+    assert more and set(backend) <= set(whole)
+    prove.X86_LOGIC = [*prove.X86_LOGIC, *more]
+    def split(libraries, base):
+        names = [n for n, _ in libraries]
+        return dict(zip(layers.LAYERS, (base, names.index("X86"), names.index(more[0][0]), len(names))))
+    layers.split = split
+    layer_of = layers.layer_of
+    layers.layer_of = lambda c, library, build, model: "base" if c == "logic_hashes" else layer_of(c, library, build.replace("/rattle/build/", "/rattle/"), model)
+
+    class Proof(prove.Proof):
+        def source(self, crate):
+            path = prove.CRATES[crate][0]
+            return path if path.endswith(".rt") else path + "/src/lib.rt"
+
+        def antt(self, crate, folder, prefix, only=""):
+            at = f"{prove.CRATES[crate][0].replace('/src/main.rt', '').removeprefix('build/')}/{folder}"
+            return [w for f in sorted(prove.files(f"{self.src}/{at}", ".antt")) if not only or f == only + ".antt" or f.startswith(only + "/")
+                    for w in ("--antt", f"{prefix}{f}={at}/{f}")]
+
+        def theorem(self, crate):
+            folder = prove.CRATES[crate][0].replace("/src/main.rt", "")
+            rule = "\n" + rule_of(folder, crate)
+            axioms = re.search(r"\n    axioms = \[(.*?)\]", rule, re.S)
+            asks = re.findall(r'"([^"]+)"', axioms[1]) if axioms else []
+            if "\n    unproved = " in rule or asks != AXIOMS.get(crate, []): raise prove.Surprise(f"{crate} asks for something unproved")
+            self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
+                                         *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
+    return Proof
+
+
+def lay_out_x86(prove, tree):
+    """The repository's folders as they are, and the sources that the build computes. Those of crates come from build.sh."""
+    shutil.rmtree(tree, ignore_errors=True)
+    os.makedirs(tree + "/rattle/build/scripts/src")
+    for n in ("antt", "x86-model"): os.symlink(f"{REPO}/{n}", f"{tree}/{n}")
+    for n in ("antt", "bazel", "library", "logic", "compiler"): os.symlink(f"{REPO}/rattle/{n}", f"{tree}/rattle/{n}")
+    os.symlink(os.path.realpath(os.environ["GENERATED"]) + "/compiler", tree + "/rattle/build/compiler")
+    prove.call_table(tree)
+    os.symlink(REPO + "/rattle/logic/semantics/machine/tests/src/Script.antt", tree + "/rattle/build/scripts/src/Script.antt")
+    open(tree + "/rattle/build/scripts/src/Lib.antt", "w").write("pub mod Script\n")
+
+
+# ---------------------------------------------------------------------------------------------------- the plan
+
+def split(names, count, weight):
+    """Puts the names in groups of about the same weight, the heaviest first."""
+    groups = [[] for _ in range(count)]
+    for name in sorted(names, key=lambda n: (-weight(n), names.index(n))):
+        min(groups, key=lambda g: (sum(map(weight, g)), len(g))).append(name)
+    return [sorted(g, key=names.index) for g in groups]
+
+
+def changes(prove):
+    """Every wrong variant that prove.py tries on finished outputs: words, theorems, and the single ones."""
+    return ([("word", name) for name, *_ in prove.WRONG_WORDS] + [("theorem", name) for name, *_ in prove.WRONG_THEOREMS]
+            + [("single", name) for name in SINGLE])
+
+
+def group(prove, job):
+    kind, number = re.fullmatch(r"(.*)-(\d+)", job).groups()
+    if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: 3 if c[0] == "word" else 2)[int(number) - 1]
+    return split(list(prove.THEOREMS), GROUPS[kind], lambda c: SECONDS.get(c, 60))[int(number) - 1]
+
+
+def asked(text):
+    parts = list(PARTS) if text.split() == ["all"] else text.split()
+    if not parts or set(parts) - set(PARTS): raise SystemExit(f"parts: `all`, or some of {' '.join(PARTS)}")
+    if "recheck" in parts and "arm64" not in parts: raise SystemExit("recheck needs arm64, whose terms it reads")
+    return parts
+
+
+def jobs(parts):
+    own = {"arm64": ["arm64-ground", *(f"{k}-{i + 1}" for k in ("arm64-theorems", "arm64-wrong") for i in range(GROUPS[k])), "arm64-model"],
+           "x86": ["x86-ground", *(f"x86-theorems-{i + 1}" for i in range(GROUPS["x86-theorems"]))],
+           "recheck": ["recheck"], "hardware": ["hardware"]}
+    return [j for p in parts for j in own[p]]
+
+
+def steps_of(job):
+    """What the job has to have accepted, or seen refused."""
+    prove = load()
+    if job.startswith("x86"): for_x86(prove)
+    side = job.split("-")[0]
+    ground = list(dict.fromkeys(d for c in prove.THEOREMS for d in [*prove.below(c), c]))
+    if job.endswith("-ground"):
+        import layers
+        return [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
+    if "-theorems-" in job: return [f"{side} {c} theorem" for c in group(prove, job)]
+    if "-wrong-" in job:
+        controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
+        its = group(prove, job)
+        found = [f"arm64 control accepted: {n}" if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for _, n in its]
+        return ["arm64 control accepted: only a comment"] * any(k == "word" for k, _ in its) + found
+    if job == "arm64-model": return [f"arm64 wrong model refused by the proofs: {n}" for n, *_ in prove.WRONG_MODEL]
+    if job == "hardware": return ["hardware model agrees"] + [f"hardware wrong model refused: {n}" for n, *_ in prove.WRONG_MODEL]
+    if job == "recheck": return ["recheck statements", "recheck wrong ones refused"]
+    raise SystemExit(f"no job {job}")
+
+
+def fresh(*words):
+    """For the plan and the verdict: each job's list in a process of its own, as x86 changes prove.py's."""
+    return subprocess.run([sys.executable, "-B", os.path.realpath(__file__), *words], check=True, capture_output=True, text=True).stdout
+
+
+def expected(parts):
+    """Each job with its steps. Only the control with a changed comment is in more than one."""
+    return {job: fresh("steps", job).splitlines() for job in jobs(parts)}
+
+
+# ---------------------------------------------------------------------------------------------------- running a job
+
+class Result:
+    """A job's result, written after each step, so that a job that is ended leaves what it had."""
+    def __init__(self, job, at):
+        self.at = f"{at}/{job}.json"
+        self.has = {"job": job, "commit": os.environ["COMMIT"], "run": os.environ["RUN"], "finished": False, "steps": {}, "commands": [], "used": {}, "made": {}}
+        for tool in ("RATTLE", "ANTT", "ANTT_CORE"):
+            if os.path.isfile(os.environ.get(tool, "")): self.has["used"][tool.lower()] = sum_of(os.environ[tool])
+        self.write()
+
+    def write(self):
+        with open(self.at + ".new", "w") as f: json.dump(self.has, f, indent=1)
+        os.replace(self.at + ".new", self.at)
+
+    def step(self, name, result="accepted"):
+        self.has["steps"][name] = result; self.write()
+
+    def command(self, name, code, seconds, usage):
+        peak = usage.ru_maxrss // (1024 if sys.platform == "linux" else 1 << 20)
+        self.has["commands"].append([name, code, round(seconds, 1), round(usage.ru_utime + usage.ru_stime, 1), peak]); self.write()
+
+
+def measured(result, note=lambda crate, step, code: None):
+    """prove.py's `run`, which also notes the time and the peak memory."""
+    def run(words, cwd):
+        start = time.time()
+        with tempfile.TemporaryFile() as said:
+            p = subprocess.Popen(words, cwd=cwd, stdin=subprocess.DEVNULL, stdout=said, stderr=subprocess.STDOUT)
+            _, status, usage = os.wait4(p.pid, 0)
+            p.returncode = code = os.waitstatus_to_exitcode(status)
+            said.seek(0); text = said.read().decode(errors="replace")
+        step, crate = words[1], words[words.index("--crate-name") + 1]
+        result.command(f"{crate} {step}", code, time.time() - start, usage)
+        note(crate, step, code)
+        if code < 0: text += f"\nended by signal {-code}, which may mean too little memory"
+        return code, text
+    return run
+
+
+class Lines(io.TextIOBase):
+    """Prints on, and gives each whole line to a function."""
+    def __init__(self, to, see): self.to, self.see, self.rest = to, see, ""
+    def write(self, text):
+        self.to.write(text); self.to.flush()
+        *lines, self.rest = (self.rest + text).split("\n")
+        for line in lines: self.see(line)
+        return len(text)
+    def flush(self): self.to.flush()
+
+
+def given(Proof, prove):
+    """A Proof whose interfaces and contracts come from the ground job of this run."""
+    class Given(Proof):
+        def have(self, crate, *ends):
+            gone = [e for e in ends if not os.path.exists(f"{self.out}/{crate}.{e}")]
+            if gone: raise prove.Surprise(f"the ground job left no {crate}.{gone[0]}")
+        def interface(self, crate): self.have(crate, "interface", "codegen-interface")
+        def contracts(self, crate): self.have(crate, "contracts"); return 0, ""
+    return Given
+
+
+def ground(prove, Proof, tree, result):
+    """Everything below the theorems: the logic, and each crate's interfaces and contracts, in prove.py's order."""
+    if os.path.exists(prove.OUT + "/proved"): raise prove.Surprise("there are results here already")
+    proof = Proof(tree, prove.OUT + "/proved")
+    side = result.has["job"].split("-")[0]
+    prove.run = measured(result, lambda crate, step, code: code or step == "logic" or result.step(f"{side} {crate} {step}"))
+    logic = proof.must
+    def must(layer, step, *more):
+        logic(layer, step, *more)
+        if step == "logic": result.step(f"{side} {layer} logic")
+    proof.must = must
+    proof.logic()
+    crates, prove.THEOREMS = list(prove.THEOREMS), {}  # with none, `prove` stops at the contracts
+    prove.prove(proof, crates)
+
+
+def wrong(prove, tree, job, result):
+    controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
+    def see(line):
+        if m := re.fullmatch(r"accepted: control, (.*)", line): result.step(f"arm64 control accepted: {m[1]}")
+        elif m := re.fullmatch(r"refused in [^:]*: (.*)", line): result.step(f"arm64 wrong one refused: {m[1]}")
+    prove.run = measured(result)
+    proof = prove.Proof(tree, prove.OUT + "/proved")
+    its = group(prove, job)
+    of = lambda kind: {n for k, n in its if k == kind}
+    prove.WRONG_WORDS = [w for w in prove.WRONG_WORDS if w[0] in of("word")]
+    prove.WRONG_THEOREMS = [w for w in prove.WRONG_THEOREMS if w[0] in of("theorem")]
+    with contextlib.redirect_stdout(Lines(sys.stdout, see)):
+        if prove.WRONG_WORDS: prove.wrong_words(tree, proof)
+        if prove.WRONG_THEOREMS: prove.wrong_theorems(tree, proof)
+        for name in SINGLE:
+            if name in of("single"): getattr(prove, name)(tree, proof)
+
+
+def model(prove, result):
+    """The second half of prove.py's wrong_model, which --slow asks for. The first half needs an ARM64 Mac."""
+    prove.run = measured(result)
+    tree = prove.OUT + "/wrong-tree"
+    prove.lay_out(tree)
+    prove.changed(tree, prove.EXECUTE, [(old, new) for _, old, new, _ in prove.WRONG_MODEL])
+    proof = prove.Proof(tree, prove.OUT + "/wrong")
+    proof.logic()
+    for crate in [*prove.below("arm64_theory"), "arm64_theory"]:
+        proof.interface(crate)
+        code, said = proof.contracts(crate)
+        if code and crate != "arm64_theory": raise prove.Surprise(f"{crate} was refused:\n{said[:3000]}")
+    refused = prove.refused_in(said) if code else set()
+    for name, *_, module in prove.WRONG_MODEL:
+        if module in refused: result.step(f"arm64 wrong model refused by the proofs: {name}"); print(f"refused in {module}: {name}")
+        else: raise prove.Surprise(f"the wrong model wasn't refused in {module}: {name}")
+
+
+def hardware(prove, result):
+    if (sys.platform, os.uname().machine) != ("darwin", "arm64"): raise prove.Surprise("only an ARM64 Mac can run these instructions")
+    def see(line):
+        if m := re.fullmatch(r"refused by this Mac in \d+ of \d+ cases: (.*)", line): result.step(f"hardware wrong model refused: {m[1]}")
+        elif line.startswith("the model agrees with this Mac"): result.step("hardware model agrees")
+    with contextlib.redirect_stdout(Lines(sys.stdout, see)):
+        prove.hardware(); prove.wrong_model(False)
+
+
+def recheck(prove, result):
+    said = io.StringIO()
+    p = subprocess.Popen([sys.executable, "-B", ARM64 + "/recheck.py", prove.OUT, "--wrong"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    start = time.time()
+    for line in p.stdout:
+        print(line, end="", flush=True); said.write(line)
+        if line.startswith("accepted by the kernel (both): "): result.step("recheck statements")
+    _, status, usage = os.wait4(p.pid, 0)
+    p.returncode = code = os.waitstatus_to_exitcode(status)
+    result.command("recheck --wrong", code, time.time() - start, usage)
+    if code or "refused by the kernel" not in said.getvalue(): raise prove.Surprise(f"recheck.py: exit status {code}")
+    result.step("recheck wrong ones refused")
+
+
+def run(job, out):
+    for name in ("RATTLE_STORE", "RATTLE_REAL", "COPY_LAYERS"):
+        if name in os.environ: raise SystemExit(f"{name} is set, and this check uses no store")
+    os.makedirs(out, exist_ok=True)
+    prove = load(out)
+    import layers
+    assert not layers.COPIES
+    result, start = Result(job, out), time.time()
+    if os.path.exists(out + "/used.json"): result.has["used"] |= json.load(open(out + "/used.json"))
+    tree = prove.OUT + "/tree"
+    try:
+        if job.startswith("arm64") and job != "arm64-model":
+            prove.only_contracts(); prove.lay_out(tree); prove.fits_together(tree)
+        if job == "arm64-ground": ground(prove, prove.Proof, tree, result)
+        elif job == "arm64-model": model(prove, result)
+        elif job.startswith("arm64-wrong-"): wrong(prove, tree, job, result)
+        elif job == "hardware": hardware(prove, result)
+        elif job == "recheck": recheck(prove, result)
+        else:
+            Proof = prove.Proof
+            if job.startswith("x86"): Proof = for_x86(prove); lay_out_x86(prove, tree)
+            if job == "x86-ground": ground(prove, Proof, tree, result)
+            else:
+                side = job.split("-")[0]
+                prove.run = measured(result, lambda crate, step, code: result.step(f"{side} {crate} {step}", "refused" if code else "accepted"))
+                prove.prove(given(Proof, prove)(tree, prove.OUT + "/proved"), group(prove, job))
+        missing = [s for s in fresh("steps", job).splitlines() if result.has["steps"].get(s) != "accepted"]
+        if missing: raise prove.Surprise(f"no result for {', '.join(missing)}")
+    except prove.Surprise as e:
+        result.has["fault"] = str(e)[:20000]; result.write()
+        sys.exit(f"FAILED: {job}: {e}")
+    result.has["finished"] = True; result.has["seconds"] = round(time.time() - start); result.write()
+    print(f"{job}: all {len(result.has['steps'])} steps have the result that they should")
+
+
+# ---------------------------------------------------------------------------------------------------- between jobs
+
+def sum_of(path):
+    with open(path, "rb") as f: return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def pack(job, out, archive):
+    """A ground job hands on all of proved/, and a theorem job only its own theorems."""
+    result = json.load(open(f"{out}/{job}.json"))
+    if not result["finished"]: raise SystemExit(f"{job} didn't finish, so nothing is handed on")
+    names = sorted(os.listdir(out + "/proved"))
+    if "-theorems-" in job: names = [n for n in names if ".theorem" in n]
+    if not names: raise SystemExit("nothing to pack")
+    subprocess.run(["tar", "--create", "--use-compress-program", "zstd -T0 -3", "--file", archive, "--directory", out, *(f"proved/{n}" for n in names)], check=True)
+    result["made"][os.path.basename(archive)] = sum_of(archive)
+    with open(f"{out}/{job}.json", "w") as f: json.dump(result, f, indent=1)
+    print(f"sum={result['made'][os.path.basename(archive)]}")
+
+
+def unpack(archive, out, sum=None):
+    """Without a sum, the verdict compares it with what the job that made it has noted."""
+    found = sum_of(archive)
+    if sum is not None and found != sum: raise SystemExit(f"{archive} has the sum {found}, not {sum or 'any that was given'}")
+    os.makedirs(out, exist_ok=True)
+    subprocess.run(["tar", "--extract", "--use-compress-program", "zstd -d", "--file", archive, "--directory", out], check=True)
+    used = json.load(open(out + "/used.json")) if os.path.exists(out + "/used.json") else {}
+    with open(out + "/used.json", "w") as f: json.dump(used | {os.path.basename(archive): found}, f)
+    os.remove(archive)
+
+
+# ---------------------------------------------------------------------------------------------------- the verdict
+
+def faults(want, results, needs, commit, run, tools):
+    """Everything that keeps this from being a pass. `want` has each job with its steps."""
+    ids = {"plan"} | {re.sub(r"-\d+$", "", job) for job in want}  # GitHub's jobs, each with all of its groups
+    if ids - {"plan", "hardware"}: ids.add("build")
+    found = [f"job {name}: {needs[name]['result'] if name in needs else 'the verdict did not wait for it'}"
+             for name in sorted(ids | set(needs)) if needs.get(name, {}).get("result") != ("success" if name in ids else "skipped")]
+    by_job = {}
+    for r in results:
+        if r["job"] in by_job: found.append(f"{r['job']}: two results")
+        by_job[r["job"]] = r
+        if (r["commit"], r["run"]) != (commit, run): found.append(f"{r['job']}: a result of commit {r['commit']} in run {r['run']}")
+        if not r["finished"]: found.append(f"{r['job']}: didn't finish. {r.get('fault', 'It was ended from outside')[:1500]}")
+    made = {name: sum for r in results for name, sum in r["made"].items()}
+    for r in results:
+        for name, sum in r["used"].items():
+            if name == "antt" and r["job"] == "hardware": continue  # that job is on a Mac, and builds its own
+            if sum != (tools | made).get(name): found.append(f"{r['job']}: used {name} with the sum {sum}, which no job of this run made")
+        if r["job"] != "hardware" and not {"rattle", "antt"} <= set(r["used"]): found.append(f"{r['job']}: doesn't say which compiler it used")
+    for job, steps in want.items():
+        if job not in by_job: found.append(f"{job}: no result at all")
+        for step in steps:
+            got = by_job.get(job, {"steps": {}})["steps"].get(step, "missing")
+            if got != "accepted": found.append(f"{step} ({job}): {got}")
+    for r in results:
+        found += [f"{step} ({r['job']}): a step that isn't in the list" for step in r["steps"] if step not in want.get(r["job"], [])]
+    return found
+
+
+def table(results):
+    lines = ["| Job | Command | Exit | Seconds | CPU seconds | Peak MiB |", "| --- | --- | --- | --- | --- | --- |"]
+    for r in sorted(results, key=lambda r: r["job"]):
+        lines += [f"| {r['job']} | {name} | {code} | {s} | {cpu} | {peak} |" for name, code, s, cpu, peak in r["commands"]]
+    return "\n".join(lines)
+
+
+def verdict(parts, folder, needs):
+    results = [json.load(open(os.path.join(at, n))) for at, _, names in os.walk(folder) for n in sorted(names) if n.endswith(".json")]
+    commit, run = os.environ["COMMIT"], os.environ["RUN"]
+    tools = {k: os.environ.get(k.upper() + "_SUM", "") for k in ("rattle", "antt", "antt_core")}
+    want = expected(parts)
+    found = faults(want, results, json.load(open(needs)), commit, run, tools)
+    is_full = set(parts) == set(PARTS)
+    head = "FAILED" if found else "ACCEPTED: the full check" if is_full else f"ACCEPTED, BUT THIS IS NO FULL CHECK: only {' '.join(parts)}"
+    said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
+            f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which this run built from that commit. "
+            "**The compiler that we ship for the Mac didn't run here, so a pass says nothing about that binary.**", ""]
+    said += ["```", *found[:200], "```", ""] if found else []
+    print("\n".join(said))
+    if to := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(to, "a") as f: f.write("\n".join(said) + "\n" + table(results)[:900_000] + "\n")
+    sys.exit(1 if found else 0 if is_full else 10)  # 10 as in quick.py: only the full check ends with 0
+
+
+def main():
+    match sys.argv[1:]:
+        case ["plan", parts]:
+            its = asked(parts)
+            print("parts=" + " ".join(its))
+            for p in PARTS: print(f"{p}={'yes' if p in its else 'no'}")
+            for k, n in GROUPS.items(): print(f"{k}={json.dumps(list(range(1, n + 1)))}")
+        case ["steps", job]: print("\n".join(steps_of(job)))
+        case ["expected", parts]:
+            for job, steps in expected(asked(parts)).items():
+                for step in steps: print(f"{job}\t{step}")
+        case ["run", job, out]: run(job, out)
+        case ["pack", job, out, archive]: pack(job, out, archive)
+        case ["unpack", archive, out, *sum] if len(sum) < 2: unpack(archive, out, *sum)
+        case ["verdict", parts, folder, needs]: verdict(asked(parts), folder, needs)
+        case _: sys.exit(__doc__)
+
+
+if __name__ == "__main__": main()
