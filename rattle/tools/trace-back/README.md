@@ -65,7 +65,7 @@ Each session has its own copy of the source. For a session with a name of its ow
 
 Nothing is blocked. The other session gets a notice with its next answer, or at once from `watch`. `claim` tells the others what you mean to change, and `diff` shows what your copy changes in the running version. When another version takes over, each copy gets it under its own edits.
 
-The rule is `merge_check.py`'s, and `sets.py` only runs it in memory. It isn't in this tree yet: set `RATTLE_MERGE_CHECK` to the folder that has it. Without it, edits work and aren't compared. `tests/sets_test.py` compares the two on all 272 ordered pairs of 17 edits, and they gave the same answers: 18 collisions, 34 to prove or check again, and 220 free. It took 4 to 5 ms for each pair in memory, and 416 to 752 ms with git, in two runs. The check reads the source only. It doesn't say that two edits are right together.
+The rule is `merge_check.py`'s, and `sets.py` only runs it in memory. `RATTLE_MERGE_CHECK` can name another folder that has it. `tests/sets_test.py` compares the two on all 272 ordered pairs of 17 edits, and they gave the same answers: 18 collisions, 34 to prove or check again, and 220 free. It took 4 to 5 ms for each pair in memory, and 416 to 752 ms with git, in two runs. The check reads the source only. It doesn't say that two edits are right together.
 
 A whole `edit`, from the call to the answer, took a median of 6 ms with two sessions, 8 ms with four and 12 ms with eight, and 21 ms at most, in 180 edits on a Mac with a load average of 30. The other session had its notice after 13 ms (median of 20). The answer doesn't wait until the file is written. The next command that reads the copy, such as `source` or `build`, does.
 
@@ -148,10 +148,9 @@ For a small state both ways are fine. For a large one, a live swap takes longer 
 - **Two units can't share an `Rc`.** Units can be made and removed at any time, also during a swap (`create` and `remove` in `Program`).
 - **Only the element's own place is the compiler's.** In the example's own crates, 33 functions with 7,456 instructions have 17 places. The rest is scanned: 24 of the 33 have a definition that the scanner finds, and the others are derived code, closures and drop glue.
 - **It says which code made an element, not why its value is what it is.** For that, each value would need the values and choices that it came from. `trace` only shows the first four integer arguments and the results of the functions called on the way, from a repeated run.
-- **A crate whose name starts with `l` or `L` is refused,** since Apple's linker drops such symbols.
 
 **What the compiler could add.** Each statement of a checked body has its span (`compiler/body/src/builder.rt`, `tables.sites`). `compiler/lower/src/emitter.rt` doesn't pass it on, and MIR has no field for it. A recorder in the manner of `tools/frames/hooks` could write two lists beside the object: MIR statement to span, from `lower`, and code offset to MIR statement, from `compiler/backend/codegen/baseline/src/statement.rt`. MIR, the code and the proofs would stay as they are. This is from reading the code, and hasn't been tried.
 
 ## Credits
 
-The swap follows `hotswap/live` and `docs/HOTSWAP.md`: one writer for each unit, the read barrier, and `forward`, `rex` and `inverse`. The build follows `tools/rattle-mac/build.sh`, and `tools/prove` checks the contracts.
+The swap follows `hotswap/live` and `docs/HOTSWAP.md`: one writer for each unit, the read barrier, and `forward`, `rex` and `inverse`. The build follows `tools/rattle-mac/build.sh`, and `tools/prove` checks the contracts. Two edits are compared by `tools/arm64-port/graph/merge_check.py`.

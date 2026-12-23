@@ -203,6 +203,17 @@ class Loop(unittest.TestCase):
                 self.assertIn(name, str(refused.exception))
                 self.assertIn("doesn't implement `Keep`", str(refused.exception))
 
+    def test_01_names(self):
+        """Apple's linker drops symbols that start with an L, so those crates' items have others."""
+        with tempfile.TemporaryDirectory(dir=self.base) as work:
+            work = Path(work)
+            build.copy_project(self.project / "shop/shop.crates", work / "source")
+            (work / "source/prices").rename(work / "source/ledger")
+            for path in (work / "source/program.crates", work / "source" / MAIN):
+                path.write_text(path.read_text().replace("prices", "ledger"))
+            build.Builder(self.host.folder).compile(work / "source", work)
+            self.assertIn("ledger::member_price", macho.Image(work / "program").functions)
+
     def test_02_doors(self):
         page = {"unit": "ada"}
         self.assertEqual(self.host.page("/page", page, token="wrong")["status"], 403)
@@ -818,7 +829,7 @@ class Loop(unittest.TestCase):
 
     def test_12_two_developers(self):
         """The check at each edit, and what the other is told. sets_test.py compares its rule with merge_check.py's."""
-        self.assertIsNone(sets.MISSING, "set RATTLE_MERGE_CHECK")
+        self.assertIsNone(sets.MISSING)
         ann, ben = self.session("ann"), self.session("ben")
         kinds = lambda answer: [n["kind"] for n in answer.get("notices", [])]
         # Different functions of one file.

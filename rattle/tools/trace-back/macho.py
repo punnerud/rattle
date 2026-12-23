@@ -2,6 +2,10 @@
 """The parts of an arm64 Mach-O executable that a trace needs: symbols and code."""
 from pathlib import Path
 import struct
+import sys
+
+sys.path.append(str(Path(__file__).resolve().parent.parent / "rattle-mac"))
+from symbol_names import item_name  # noqa: E402
 
 PROLOGUE = 0xA9BF7BFD  # stp x29, x30, [sp, #-16]!
 
@@ -30,7 +34,7 @@ class Image:
                     text, sort, _, _, value = struct.unpack_from("<IBBHQ", self.data, table + 16 * i)
                     if sort & 0xE0 == 0 and sort & 0x0E == 0x0E:
                         end = self.data.index(0, strings + text)
-                        names.append((value - self.base, self.data[strings + text:end].decode()))
+                        names.append((value - self.base, item_name(self.data[strings + text:end].decode())))
             at += size
         _, start, self.length, self.offset = next(s for s in self.sections if s[0] == "__text")
         self.start = start - self.base

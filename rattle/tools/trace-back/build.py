@@ -87,8 +87,6 @@ def crates(manifest):
     for name, root, _ in rows:
         if ":" in root or not re.fullmatch(r"\w+", name):
             raise Refused(f"{manifest}: only Rattle crates are supported, and {name} isn't one")
-        if name[0] in "lL":  # Mach-O's linker takes such symbols for its own, and drops them.
-            raise Refused(f"{manifest}: the names in crate {name} would be lost, since it starts with an L", "rename it")
     return rows
 
 

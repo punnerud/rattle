@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The shared trial version, with several developers and no call of `build`.
 
-Run `RATTLE_BIN=... RATTLE_MERGE_CHECK=... python3 tests/trial_test.py`. It uses the same example and host as test.py.
+Run `RATTLE_BIN=... python3 tests/trial_test.py`. It uses the same example and host as test.py.
 """
 import json
 import pathlib

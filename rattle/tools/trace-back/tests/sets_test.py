@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compares sets.py, which works in memory, with merge_check.py itself on git's trees, for each pair of some edits.
 
-Run `RATTLE_MERGE_CHECK=.../tools/arm64-port/graph python3 tests/sets_test.py`. It needs no compiler.
+Run `python3 tests/sets_test.py`. It needs no compiler.
 """
 import itertools
 import json
