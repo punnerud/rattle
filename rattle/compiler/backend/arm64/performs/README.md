@@ -31,7 +31,7 @@ is an example with flags, and `Moves` one without. To add one:
 
 1. `specs/Forms/X.antt` gives the words, or `none`, for all arguments of its constructors.
 2. `lemmas/X.antt` proves that they are `Sound`: they do what `exec` says, wherever they lie, and each fits in 32 bits.
-3. `src/x.rt` returns the same words, up to four.
+3. `src/x.rt` returns the same words: up to four, or up to eight as a `Long`.
 4. Each constructor gets one line in each of `Words.antt`, `Encodes.antt` and `lib.rt`, and one in `origin` if it changes flags.
 
 ## What has words
