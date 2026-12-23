@@ -41,6 +41,9 @@ enum {
 // No mapping can be this large, as in the x86 runtime's pages.rt.
 static const uint64_t rattle_address_space = 1ull << 47;
 
+// A page as Rattle's language counts them, on every target.
+static const uint64_t rattle_page = 4096;
+
 // The most that RATTLE_STACK_BYTES may ask for.
 static const uint64_t rattle_most_stack = 1ull << 40;
 
@@ -207,9 +210,20 @@ uint64_t rattle_darwin_map_pages(uint64_t size) {
   return pages == MAP_FAILED ? 0 : (uint64_t)(uintptr_t)pages;
 }
 
+// Rattle's language counts in pages of 4 KiB, and lets a program unmap any of them. macOS has pages of 16 KiB,
+// and munmap takes every page that the range touches, so also memory that the program still uses. So this
+// unmaps only the pages that lie whole in the range, and the edges stay mapped. As on Linux, the range ends at
+// the next 4 KiB: the heap's segments are 16 bytes short of 2 MiB.
 int64_t rattle_darwin_unmap_pages(uint64_t start, uint64_t size) {
   if (size == 0) return 0;
-  if (munmap((void *)(uintptr_t)start, size)) return -rattle_linux_errno(errno);
+  if (start % rattle_page != 0) return -rattle_linux_errno(EINVAL);
+  if (start > rattle_address_space || size > rattle_address_space - start)
+    return -rattle_linux_errno(EINVAL);
+  uint64_t end = rattle_round_up(start + size, rattle_page);
+  uint64_t first = rattle_round_up(start, RATTLE_DARWIN_PAGE);
+  uint64_t last = end - end % RATTLE_DARWIN_PAGE;
+  if (first >= last) return 0;
+  if (munmap((void *)(uintptr_t)first, last - first)) return -rattle_linux_errno(errno);
   return 0;
 }
 
