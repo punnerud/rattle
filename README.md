@@ -78,6 +78,24 @@ writes**, so ordinary builds trust the code generator, the linker and the runtim
 
 **[Detailed status](rattle/docs/STATUS.md)**: what is proved for each point, what is left, and the test counts.
 
+### Compared with the original
+
+**On proofs, the original is still ahead.** Anthropic's Rattle proves the way from source to a running program on x86-64 Linux.
+We have that for two small programs on a Mac so far, built with a compiler that isn't the shipped one. The first goal is to match the original.
+
+| What is proved | The original, on x86-64 Linux | Rattle MPE, on ARM64 macOS |
+|---|---|---|
+| Your code meets its contracts | Yes | Yes, with the same checker |
+| The machine code does what the source says | Yes | Two small programs |
+| Quick and O3 | Yes | Not yet |
+| Threads | Yes, with x86's order of memory | Not yet. ARM64 may reorder more, so it needs a proof of its own |
+| Calls to the system | Yes, straight to Linux's kernel | Not yet. They go through Apple's library |
+| Programs that call C | [No, an open question](rattle/docs/UPSTREAM.md) | Not yet. We need it, since every Mac program calls Apple's library |
+
+**We think that proofs should reach further than that**, and that is where this project is heading: threads under ARM64's weaker
+order of memory, programs that call C, and more than one system from the same compiler. What we have to trust is
+[listed](rattle/compiler/backend/arm64/README.md#what-is-assumed), and a box is ticked only when nothing in it is missing.
+
 ## Read more
 
 | Document | What it covers |
