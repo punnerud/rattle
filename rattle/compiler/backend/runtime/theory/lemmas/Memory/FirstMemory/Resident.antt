@@ -1,0 +1,100 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a first memory is to the program in memory: each block is an item, or on the first stack.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.types use symbol-Symbol as Symbols
+from Rattle.runtime_theory.specs.Lemmas.Memory.Finished use IsFinished
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, Owns, address_of, first_stack, items, place_of, stack_is_above
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Memory.Space use IsSpace
+from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each, MayHold, place_is_real
+from Rattle.runtime_theory.specs.Lemmas.Start use Entry, Space
+from RattleFunction.Agreement use Agree, block_is, has_byte, is_real
+from RattleLanguage.Bytes use end_of
+from RattleLanguage.Syntax use Static, StaticId
+from RattleLanguage.Value use BlockId, Provenance
+from RattleLinuxInputs.Inputs use input_bounds_id
+from RattleMemory.Memory use Block, Memory, holds_static, static
+from native.List use length
+from std.Bool use Bool, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev pub is_other : Block → Bool
+is_other block = not (holds_static input_bounds_id block)
+
+mod _ (mapped : Mapped) where
+  -- The block is a static's, and starts that static's definition.
+  pub record IsInItem (block : Block) : Type 0 where
+    pub id : StaticId
+    pub it : Definition
+    pub is_item : IsIn (items mapped) it
+    pub has_symbol : symbol_of it ≡ Symbols.Static id
+    pub has_kind : block.kind ≡ static id
+    pub is_inside :
+        (block.addresses.start ≡ (place_of mapped it).start)
+        × (block.addresses.size ≤ size_of it.contents)
+    pub may_hold : MayHold block.writable it.contents
+
+  -- The block of the strings, or of their addresses.
+  pub record IsOnFirstStack (block : Block) : Type 0 where
+    pub id : StaticId
+    pub has_kind : block.kind ≡ static id
+    pub has_start : block.addresses.start ≡ address_of mapped (Symbols.Static id)
+    pub is_read_only : block.writable ≡ false
+    pub is_inside :
+        ((first_stack mapped).start < block.addresses.start)
+        × (end_of block.addresses < end_of (first_stack mapped))
+
+  abbrev pub IsResident : Block → Type 0
+  IsResident block = IsInItem block ⊎ IsOnFirstStack block
+
+  stack_is_high : 4096 ≤ (first_stack mapped).start
+  stack_is_high =
+      let bounds = mapped.program.has_bounds in
+      omega only (mapped.stack_is_above, bounds.has_locals, bounds.is_above_null)
+
+  pub resident_is_real : (block : Block) → IsResident block → is_real block ≡ true
+  resident_is_real _ (inl it) = grind_qf only (it.is_inside, place_is_real mapped it.is_item)
+  resident_is_real _ (inr it) = grind_qf only (it.is_inside, stack_is_high, mapped.stack_is_above)
+
+  pub item_owns : {block : Block} (it : IsInItem block) (address : ℕ)
+      → has_byte address block ≡ true
+      → Owns mapped it.it address
+  item_owns it _ has = record {
+    is_item = it.is_item;
+    is_inside = grind_qf only (has, it.is_inside);
+  }
+
+  pub all_are_real : (memory : Memory)
+      → Each IsResident memory
+      → (id : BlockId) → id < length memory
+      → block_is is_real memory id ≡ true
+  all_are_real [] _ _ inside = absurd (omega only inside)
+  all_are_real (block ∷ _) (first, _) zero _ = resident_is_real block first
+  all_are_real (_ ∷ rest) (_, others) (suc id) inside =
+      all_are_real rest others id (omega only inside)
+
+  pub is_not_the_bounds : {block : Block} (it : IsInItem block)
+      → is_other block ≡ true
+      → ¬ (it.it ≡ mapped.input_bounds.0)
+  is_not_the_bounds it differs same =
+      let is_same : it.id ≡ input_bounds_id =
+        cc only (sym it.has_symbol ∙ ap symbol_of same ∙ mapped.input_bounds.2.0) in
+      grind_qf only (is_same, differs, it.has_kind)
+
+  mod _ (Describes : Provenance → Type 0) (space : Space) (late : List Entry) (HasTables : Type 0)
+      (ram : ℕ → ℕ) where
+    pub record IsFirstMemory (memory : Memory) : Type 0 where
+      pub are_resident : Each IsResident memory
+      pub agree :
+          IsSpace mapped space
+          → IsFinished mapped space late ram
+          → HasTables
+          → Agree Describes memory ram

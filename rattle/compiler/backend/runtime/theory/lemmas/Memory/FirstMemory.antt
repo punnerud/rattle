@@ -4,12 +4,13 @@
 -- MIR's first memory: the program's own statics, and then its inputs.
 
 pub mod Arrays
+pub mod Resident
 pub mod Strings
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.link.specs.Link use is_cache
 from Rattle.linux.specs.Settings use inputs_of
 from Rattle.object.specs.Contents use size_of
-from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.specs.Object use symbol_of
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use symbol-Symbol as Symbols
 from Rattle.runtime_theory.specs.Lemmas.Bounds use HoldsEach, holds_bounds
@@ -21,11 +22,12 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.Finished use
 from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Arrays use
     Array, EachStands, StandsFor, UnlessFaulty, adds_array, and_then, array_agrees, block_with,
     context_of, faults, gives, range_of, static_of, weakened, whole_layout
+from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Resident use
+    IsFirstMemory, IsInItem, IsOnFirstStack, IsResident, all_are_real, is_not_the_bounds, is_other,
+    item_owns
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
-    Mapped, Owns, address_of, bounds_range, final_bytes, first_stack, has_item, is_in_item,
-    is_not_bounds, is_not_settings, item_holds, item_is_inside, items, place_of, same_or_apart,
-    same_owner, stack_is_above
-from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+    Mapped, address_of, bounds_range, final_bytes, first_stack, has_item, is_in_item, is_not_bounds,
+    is_not_settings, item_holds, item_is_inside, place_of, same_or_apart, same_owner, stack_is_above
 from Rattle.runtime_theory.specs.Lemmas.Memory.OnLinux use
     OnLinux, lists_are_placed, mapped_of, strings_are_placed
 from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use filling_is_pointwise
@@ -41,7 +43,7 @@ from RattleBehavior.Proofs.Arrays use byte_value, own_come_first, same_value
 from RattleBehavior.Proofs.Statics use holding
 from RattleDenotation.Context use Context
 from RattleDenotation.Program use Program
-from RattleFunction.Agreement use Agree, Encodes, block_is, has_byte, is_real
+from RattleFunction.Agreement use Encodes, block_is, has_byte, is_real
 from RattleFunction.Proofs.Blocks use by_test
 from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use Bytes, Range, digits, end_of, in_range, overlap
@@ -57,7 +59,7 @@ from RattleLinuxInputs.Inputs use
     pointers_to, terminated
 from RattleMachine.Statics use
     Placement, add_static, add_statics, initial_memory, position_of, value_of_constant
-from RattleMemory.Memory use Block, Memory, holds_static, is_clear_of, pointer_into, static
+from RattleMemory.Memory use Block, Memory, holds_static, is_clear_of, pointer_into
 from RattleMemory.Result use Result, done, undefined, ◌>>=◌
 from native.Bool use eqb, leb, ltb
 from native.List use length, length-append, length-map
@@ -82,9 +84,6 @@ with_test _ _ [] _ _ = tt
 with_test P test (_ ∷ rest) each passes =
     ((each.0, grind_qf only passes), with_test P test rest each.1 (grind_qf only passes))
 
-abbrev is_other : Block → Bool
-is_other block = not (holds_static input_bounds_id block)
-
 abbrev Filling : Type 0
 Filling = Static → Context → Layout → Option Bytes
 
@@ -104,76 +103,6 @@ has_position wanted more (first ∷ rest) index is_there =
     let (id, found, is_early) = has_position wanted more rest index is_there in
     by_test (eqb first.id wanted) (λ here. (0, rw here, omega only))
       λ later. (id + 1, rw (later, found), omega only is_early)
-
-mod _ (mapped : Mapped) where
-  -- The block is a static's, and starts that static's definition.
-  pub record IsInItem (block : Block) : Type 0 where
-    pub id : StaticId
-    pub it : Definition
-    pub is_item : IsIn (items mapped) it
-    pub has_symbol : symbol_of it ≡ Symbols.Static id
-    pub has_kind : block.kind ≡ static id
-    pub is_inside :
-        (block.addresses.start ≡ (place_of mapped it).start)
-        × (block.addresses.size ≤ size_of it.contents)
-    pub may_hold : MayHold block.writable it.contents
-
-  -- The block of the strings, or of their addresses.
-  pub record IsOnFirstStack (block : Block) : Type 0 where
-    pub id : StaticId
-    pub has_kind : block.kind ≡ static id
-    pub has_start : block.addresses.start ≡ address_of mapped (Symbols.Static id)
-    pub is_read_only : block.writable ≡ false
-    pub is_inside :
-        ((first_stack mapped).start < block.addresses.start)
-        × (end_of block.addresses < end_of (first_stack mapped))
-
-  abbrev pub IsResident : Block → Type 0
-  IsResident block = IsInItem block ⊎ IsOnFirstStack block
-
-  stack_is_high : 4096 ≤ (first_stack mapped).start
-  stack_is_high =
-      let bounds = mapped.program.has_bounds in
-      omega only (mapped.stack_is_above, bounds.has_locals, bounds.is_above_null)
-
-  pub resident_is_real : (block : Block) → IsResident block → is_real block ≡ true
-  resident_is_real _ (inl it) = grind_qf only (it.is_inside, place_is_real mapped it.is_item)
-  resident_is_real _ (inr it) = grind_qf only (it.is_inside, stack_is_high, mapped.stack_is_above)
-
-  pub item_owns : {block : Block} (it : IsInItem block) (address : ℕ)
-      → has_byte address block ≡ true
-      → Owns mapped it.it address
-  item_owns it _ has = record {
-    is_item = it.is_item;
-    is_inside = grind_qf only (has, it.is_inside);
-  }
-
-  all_are_real : (memory : Memory)
-      → Each IsResident memory
-      → (id : BlockId) → id < length memory
-      → block_is is_real memory id ≡ true
-  all_are_real [] _ _ inside = absurd (omega only inside)
-  all_are_real (block ∷ _) (first, _) zero _ = resident_is_real block first
-  all_are_real (_ ∷ rest) (_, others) (suc id) inside =
-      all_are_real rest others id (omega only inside)
-
-  is_not_the_bounds : {block : Block} (it : IsInItem block)
-      → is_other block ≡ true
-      → ¬ (it.it ≡ mapped.input_bounds.0)
-  is_not_the_bounds it differs same =
-      let is_same : it.id ≡ input_bounds_id =
-        cc only (sym it.has_symbol ∙ ap symbol_of same ∙ mapped.input_bounds.2.0) in
-      grind_qf only (is_same, differs, it.has_kind)
-
-  mod _ (Describes : Provenance → Type 0) (space : Space) (late : List Entry) (HasTables : Type 0)
-      (ram : ℕ → ℕ) where
-    pub record IsFirstMemory (memory : Memory) : Type 0 where
-      pub are_resident : Each IsResident memory
-      pub agree :
-          IsSpace mapped space
-          → IsFinished mapped space late ram
-          → HasTables
-          → Agree Describes memory ram
 
 mod _ (linux : OnLinux) where
   abbrev mapped : Mapped

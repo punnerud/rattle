@@ -8,8 +8,7 @@ from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌
 from Rattle.assembler.specs.Follows use Chip, Follows, HasCode
 from Rattle.assembler.specs.Lemmas.Running use processor_of, symbol_is_low
 from Rattle.assembler.specs.Machine use load
-from Rattle.assembler_theory.specs.Lemmas.Chip use x86_chip
-from Rattle.o3_interface.specs.Compiled use IsVersion3, X86
+from Rattle.o3_interface.specs.Compiled use X86
 from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbols
 from Rattle.runtime_theory.specs.Built use HasDescriptors
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
@@ -23,6 +22,7 @@ from Rattle.x64_linking.specs.Lemmas.Optimized.Ways use direct_code_implements
 from Rattle.x64_linking.specs.Lemmas.Statics use has_descriptor
 from Rattle.x64_linking.specs.Lemmas.Tables use image_in, linking_for, setting_at, symbols_in
 from Rattle.x64_linking.specs.Lemmas.Words use HasLinkedTables, HasSharedWords, filled_word
+from Rattle.x64_linking.specs.Machine use Machine, chip_in, may_use_avx512, on_machine
 from Rattle.x64_linking.specs.Objects use Choices, FitsBackend, HoldsCode, HoldsFunction
 from Rattle.x64_refinement.specs.Host use HasSteps
 from Rattle.x64_refinement.specs.Internal.Planned use context_in
@@ -36,7 +36,6 @@ from Rattle.x64_refinement.specs.Lemmas.Theorem use HasThunk, absent_implements,
 from Rattle.x64_refinement.specs.Lemmas.Thunks.Instances use with_instances
 from Rattle.x64_refinement.specs.Linking use
     Growth, IsLinked, Linking, abi_of, cache_of, interface_of, way_symbol
-use Rattle.x86_processor.specs.Instruction as Processor
 use RattleBehavior.Behavior
 from RattleDenotation.Context use type_layout
 from RattleFunction.Cache use Updates
@@ -167,10 +166,10 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
           same (record { is_plain = is_plain; is_mapped = it.is_mapped; has_thunk = it.has_thunk });
   }
 
-  mod _ (host : Processor.Host) where
-    abbrev host_at : Follows (x86_chip host) → (region : Region) → Host (linked_of mapped)
+  mod _ (machine : Machine) where
+    abbrev host_at : Follows (chip_in machine) → (region : Region) → Host (linked_of mapped)
     host_at follows region = record {
-      chip = x86_chip host;
+      chip = chip_in machine;
       follows = follows;
       linking = linking;
       setting = setting_at source choices mapped space region;
@@ -185,29 +184,20 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
           holds.remainder_routine.2 (linked_of mapped) _
             (is_loaded mapped holds.remainder_routine.1);
       has_table_runtime =
-          serves.has_runtime (x86_chip host) follows region (is_linked region).has_code
+          serves.has_runtime (chip_in machine) follows region (is_linked region).has_code
             (has_tables region);
     }
 
-    abbrev x86_at : IsVersion3 host → Follows (x86_chip host) → Region → X86 (linked_of mapped)
-    x86_at is_version_3 follows region = record {
-      machine = host;
-      is_version_3 = is_version_3;
-      follows = follows;
-      linking = linking;
-      setting = setting_at source choices mapped space region;
-      is_linked = is_linked region;
-      has_copy_routine = (host_at follows region).has_copy_routine;
-      has_fill_routine = (host_at follows region).has_fill_routine;
-      has_compare_routine = (host_at follows region).has_compare_routine;
-      has_remainder_routine = (host_at follows region).has_remainder_routine;
-      has_table_runtime = (host_at follows region).has_table_runtime;
-    }
+    abbrev x86_at : Follows (chip_in machine) → Region → X86 (linked_of mapped)
+    x86_at follows region =
+        let it = host_at follows region in
+        on_machine machine follows it.linking it.setting it.is_linked it.has_copy_routine
+          it.has_fill_routine it.has_compare_routine it.has_remainder_routine it.has_table_runtime
 
-    mod _ (is_version_3 : IsVersion3 host) (follows : Follows (x86_chip host)) (region : Region)
-        (id : FunctionId) (it : HoldsFunction source.program choices (items mapped) id) where
+    mod _ (follows : Follows (chip_in machine)) (region : Region) (id : FunctionId)
+        (it : HoldsFunction source.program choices (items mapped) id) where
       abbrev x86 : X86 (linked_of mapped)
-      x86 = x86_at is_version_3 follows region
+      x86 = x86_at follows region
 
       has_symbols : HasOwnSymbols (host_at follows region) id it.plan.f
       has_symbols =
@@ -298,7 +288,7 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
 
       implements :
           ImplementsOwn
-            (processor_of (x86_chip host) (abi_of (x86_chip host) linking))
+            (processor_of (chip_in machine) (abi_of (chip_in machine) linking))
             (setting_at source choices mapped space region)
             id
       implements = elim it.runs [
@@ -315,21 +305,20 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
       ]
 
     pub all_implement :
-        HoldsForeign host.uses_avx512 source.program.foreign (items mapped)
-        → IsVersion3 host
-        → Follows (x86_chip host)
+        HoldsForeign (may_use_avx512 machine) source.program.foreign (items mapped)
+        → Follows (chip_in machine)
         → (region : Region) (id : FunctionId)
         → Implements
-            (processor_of (x86_chip host) (abi_of (x86_chip host) linking))
+            (processor_of (chip_in machine) (abi_of (chip_in machine) linking))
             (setting_at source choices mapped space region)
             id
-    all_implement foreign is_version_3 follows region =
+    all_implement foreign follows region =
         with_instances (host_at follows region) λ id. by_cases id (source.program.functions id) refl
       where
         by_cases : (id : FunctionId) (found : Option Function)
             → source.program.functions id ≡ found
             → ImplementsOwn
-                (processor_of (x86_chip host) (abi_of (x86_chip host) linking))
+                (processor_of (chip_in machine) (abi_of (chip_in machine) linking))
                 (setting_at source choices mapped space region)
                 id
         by_cases id none is_absent = elim (foreign.each id) [
@@ -337,7 +326,7 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
               absent_implements _ (setting_at source choices mapped space region) id is_absent
                 faults
           | inr (it, own) ↦
-              own.runs (linked_of mapped) (x86_at is_version_3 follows region) refl is_absent refl
+              own.runs (linked_of mapped) (x86_at follows region) refl is_absent refl
                 (λ has_thunk.
                   cc only (ap is_some (sym is_absent) ∙ holds.thunks_have_code id has_thunk))
                 (elim (inspect (choices.tables.needs (function_item id))) [
@@ -348,14 +337,14 @@ mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : 
                 (is_loaded mapped it.is_defined)
         ]
         by_cases id (some _) exists =
-            implements is_version_3 follows region id (holds.function id (ap is_some exists))
+            implements follows region id (holds.function id (ap is_some exists))
 
     pub has_descriptors :
         HasDescriptors
-          (x86_chip host)
+          (chip_in machine)
           (interface_of linking)
           (linked_of mapped)
-          (build_for source host mapped space linking)
+          (build_for source (chip_in machine) mapped space linking)
     has_descriptors region known bytes origin callee is_reachable holds_tables has_image
           (inl can_call) =
         let agree = (has_tables region).has_data in
