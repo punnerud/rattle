@@ -245,6 +245,8 @@ sub command_run {
         stdout => "$folder/stdout", stderr => "$folder/stderr",
         variables => $expect->{variables}, ulimits => $expect->{ulimits}, signal => $expect->{signal});
     my $wanted = $expect->{status} // 0;
+    # A stack's guard page is PROT_NONE. Touching one is SIGSEGV on Linux and SIGBUS on macOS.
+    $wanted = 138 if $^O eq 'darwin' && $wanted == 139 && defined $status && $status == 138;
     my $shown = sprintf "%.2f", $took;
     if (!defined $status) {
         print join("\t", 'TIMEOUT', 'killed', $wanted, '-', $shown, "no exit in ${seconds}s"), "\n";

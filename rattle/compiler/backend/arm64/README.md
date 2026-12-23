@@ -237,6 +237,12 @@ compiler's:
 - **What our compiler writes.** The generator is our own, but it ends at a list of instructions of the small
   machine. From there on the proofs are about the encoder in `over/`, which is
   roscopeco's. Our compiler uses `assembler/` and `encode/`, which no proof here covers.
+  One case matters for threads. CASAL is a release only when it stores. So by Arm's rules, a load before a CASAL that
+  fails may take effect after what follows it, which Rattle's memory model doesn't allow for a sequentially consistent
+  exchange. The shipped generators therefore write a `DMB ISHLD` that runs when the comparison after CASAL doesn't
+  match. That barrier is tested, not proved: `assembler/tests/ref` checks the assembler's words, and
+  `tools/arm64-port/M6-pairs` the pass that reads them. `variant-b-llvm` isn't shipped and doesn't have it. We tried
+  the case on an M1 and an M3 Pro and never saw the wrong order, which doesn't show that it can't happen.
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
   no start routine, which `CanStart` asks for.
 - **The functions of the 16 crates that get only `contracts` here**, such as `core`, `std`, `mir` and `base`. That step
