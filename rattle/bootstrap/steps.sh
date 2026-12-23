@@ -35,6 +35,8 @@ assembler() {
   case ${RATTLE_TARGET:-x86_64-linux} in
     x86_64-linux) echo compiler/backend/x86/assembler ;;
     aarch64-macos) echo compiler/backend/arm64/assembler ;;
+    # The proved A64 encoder, which tools/arm64-port/M7-proved/enable.py has put over the x86 one's files.
+    aarch64-macos-proved) echo compiler/backend/x86/assembler ;;
     *) echo "error: RATTLE_TARGET is x86_64-linux or aarch64-macos, not $RATTLE_TARGET" >&2; exit 2 ;;
   esac
 }
