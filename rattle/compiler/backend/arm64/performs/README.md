@@ -92,7 +92,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   addition and a jump through a register, which are above. The constants follow the code.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, other shifts, `sarx` among them, other multiplication, `div` by memory, `idiv`, floats, other
+`movsx` to 32 bits, other shifts, `sar` and `sarx` among them, `rol` by one place where flags are kept, other multiplication, `div` by memory, `idiv`, floats, other
 operations on vectors, compare-exchange, and atomic updates of 8 and 16 bits.
 
 ## How the state is shown
