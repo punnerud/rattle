@@ -39,6 +39,7 @@ OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "perform
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
 CONDITIONAL = A + "performs/specs/Forms/Conditional.antt"
 SIGNS = A + "performs/specs/Forms/Signs.antt"
+WRITTEN = A + "performs/specs/Forms/Written.antt"
 NARROW = A + "performs/specs/Forms/Narrow.antt"
 OPERANDS = A + "performs/specs/Forms/Operands.antt"
 UNARY = A + "performs/specs/Forms/Unary.antt"
@@ -91,6 +92,10 @@ WRONG = [
     ("MOVSX clears what is above", SIGNS, "0x93400000 + top_bit", "0xD3400000 + top_bit", "arm64_performs contracts"),
     ("MOVSX of 16 bits loads 8", SIGNS, "part_width Part.half = Width.W16", "part_width Part.half = Width.W8", "arm64_performs contracts"),
     ("the encoder's MOVSXD loads 16 bits", A + "performs/src/signs.rt", "spread(2, 31,", "spread(1, 31,", "arm64_performs theorem"),
+    ("INC of memory stores nothing", WRITTEN, "(own ++ [ access_word 0x38000000 log 17 way.from way.offset ])", "own", "arm64_performs contracts"),
+    ("DEC of memory adds", WRITTEN, "UnaryOp.Dec w (Rm.Mem place) = by_one_written sets true", "UnaryOp.Dec w (Rm.Mem place) = by_one_written sets false", "arm64_performs contracts"),
+    ("INC of memory stores X16", WRITTEN, "0x38000000 log 17", "0x38000000 log 16", "arm64_performs contracts"),
+    ("the encoder's INC of memory loads again", A + "performs/src/written.rt", "let store = 0x38000000", "let store = 0x38400000", "arm64_performs theorem"),
     ("8 bits move up as far as 16", NARROW, "above byte = cond byte 24 16", "above byte = cond byte 16 16", "arm64_performs contracts"),
     ("the right side doesn't move up", NARROW, "0x6B000000 31 n m + above byte * 2 ^ 10", "0x6B000000 31 n m", "arm64_performs contracts"),
     ("the left side goes over the right", NARROW, "(narrow_compare byte 16 d.n 17)", "(narrow_compare byte 17 d.n 17)", "arm64_performs contracts"),

@@ -14,9 +14,9 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
     if words[0] == "int": _, side, sets, value, *words = words
     name, bits, t, form, base, index, scale, by, *own = words
     t, base, index, by = int(t), int(base), int(index), int(by)
-    used = [t] * (side != "by") + [base] * (form != "scaled") + [index] * (form != "base")
+    used = [t] * (side not in ("by", "back")) + [base] * (form != "scaled") + [index] * (form != "base")
     fits = max(used) < 16 and (form == "base" or -65536 < by < 65536 or -256 <= by < 256)
-    if side != "none": fits = fits and name != "adc" and (side == "into" and int(bits) > 16 or name in ("cmp", "test"))
+    if side != "none": fits = fits and name != "adc" and (side in ("into", "back") and int(bits) > 16 or name in ("cmp", "test"))
     if (own == ["refused"]) == fits: raise SystemExit(f"{'refused' if fits else 'accepted'}: {line}")
     if not fits:
         refused += 1
@@ -41,8 +41,8 @@ __asm__(".text\\n.p2align 2\\n_run:\\n stp x29, x30, [sp, #-32]!\\n stp x19, x20
 ''' + "\n".join(f'" .byte {",".join(code[i:i + 20])}\\n"' for i in range(0, len(code), 20)) + ''');
 extern void run(W *, const void *);
 extern const char cases[];
-enum { load_, store_, signed_, cmov_, add_, or_, and_, sub_, xor_, cmp_, test_ };
-enum { none_, into_, to_, by_ };
+enum { load_, store_, signed_, cmov_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_ };
+enum { none_, into_, to_, by_, back_ };
 static struct { const char *name; int op, side, sets; W number; int size, t, form, base, index, scale; int64_t by; } all[] = {
 ''' + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
@@ -94,6 +94,14 @@ int main(void) {
       if (op != cmp_ && op != test_) want[all[c].t] = r;
       if (all[c].sets || op == cmp_ || op == test_) { want[16] = flags(r, bits, cf, of); carries += cf; overflows += of; }
     }
+    else if (op == inc_ || op == dec_) {  /* CF isn't kept, so it is left out. */
+      if (k % 5 == 0) { W edge = (op == inc_ ? (W)-1 : 1) + (k % 3 == 0 ? 0 : k % 3 == 1 ? (W)1 << (bits - 1) : 1); memcpy((void *)at, &edge, all[c].size); memcpy(hope, cell, 64); }
+      memcpy(&value, (void *)at, all[c].size);
+      W r = (op == inc_ ? value + 1 : value - 1) & low;
+      of = op == inc_ ? r == (W)1 << (bits - 1) : value == (W)1 << (bits - 1); overflows += of;
+      memcpy(hope + (at - (W)cell), &r, all[c].size);
+      if (all[c].sets) want[16] = flags(r, bits, 0, of);
+    }
     else if (op == store_) memcpy(hope + (at - (W)cell), &now[all[c].t], all[c].size);
     else {
       memcpy(&value, (void *)at, all[c].size); W old = now[all[c].t] & low;
@@ -102,6 +110,7 @@ int main(void) {
     if (!(op < add_ || all[c].sets || op == cmp_ || op == test_)) want[16] = 1;  /* Nobody reads them. */
     run(now, cases + 36 * c);
     if (want[16] == 1) now[16] = 1;
+    if (op == inc_ || op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; if (!all[c].sets) now[16] = want[16]; }
     if (memcmp(now, want, sizeof want) || memcmp(cell, hope, 64)) { printf("%s differs from C\\n", all[c].name); return 1; }
     runs++;
   }

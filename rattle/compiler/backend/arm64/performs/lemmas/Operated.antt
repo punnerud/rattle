@@ -31,7 +31,7 @@ from std.Option use some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- The operation is done, and its result is in `d`.
-pub record Did (wide sets : Bool) (op : AluOp) (core : Core) (d a b next : ℕ) (later : Cpu Registers) : Type 0 where
+pub record Did (wide sets : Bool) (op : AluOp) (core : Core) (d a b next : ℕ) (now later : Cpu Registers) : Type 0 where
   pub is_at : later.registers.pc ≡ next
   pub stands_for :
       Stands (set_gpr core d (alu_number op 0 (width_of wide) (cut wide a) (cut wide b)))
@@ -39,12 +39,25 @@ pub record Did (wide sets : Bool) (op : AluOp) (core : Core) (d a b next : ℕ) 
   pub flags : sets ≡ true → (f : Flag) → after_integers f ≡ Origin.set
       → IsRight later.registers (flags_number op 0 (width_of wide) (cut wide a) (cut wide b)) f
 
+  -- Also where `d` is no register of the program's.
+  pub result : later.registers.x d % 2 ^ 64 ≡ alu_number op 0 (width_of wide) (cut wide a) (cut wide b)
+  pub others : (n : ℕ) → n < 31 → eqb n d ≡ false → later.registers.x n ≡ now.registers.x n
+
 -- Only the flags have changed, which are those of `op`.
 pub record Compared (wide : Bool) (op : AluOp) (core : Core) (a b next : ℕ) (later : Cpu Registers) : Type 0 where
   pub is_at : later.registers.pc ≡ next
   pub stands_for : Stands core later.registers.x later.registers.q later.bytes
   pub flags : (f : Flag) → after_integers f ≡ Origin.set
       → IsRight later.registers (flags_number op 0 (width_of wide) (cut wide a) (cut wide b)) f
+
+pub put_here : (d word value : ℕ) (x : ℕ → ℕ) → word % 2 ^ 64 ≡ value → put d word x d % 2 ^ 64 ≡ value
+put_here d word value x is = let here : eqb d d ≡ true = grind_qf only [] in rw here is
+
+pub put_apart : (d word : ℕ) (x : ℕ → ℕ) (n : ℕ) → n < 31 → eqb n d ≡ false → put d word x n ≡ x n
+put_apart d word x n _ apart = rw apart refl
+
+no_zero : (n : ℕ) → n < 31 → eqb n 31 ≡ false
+no_zero n small = grind_qf only small
 
 reads_back : (s : Registers) (d word : ℕ) → (d < 31) × (word < 2 ^ 64)
     → reg (record s { x = put d word s.x }) d ≡ word
@@ -70,10 +83,14 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       by_width false known = (omega only known, omega only known, omega only known)
 
   mod _ (sets : Bool) (op : AluOp) (writes : Writes op)
-      (rest : (later : Cpu Registers) → Did wide sets op core d a b next later → Then later) where
+      (rest : (later : Cpu Registers) → Did wide sets op core d a b next now later → Then later) where
+    has_value : result wide op (reg now.registers d) (reg now.registers m) % 2 ^ 64
+        ≡ alu_number op 0 (width_of wide) (cut wide a) (cut wide b)
+    has_value = rw (left, right) (is_value op writes).2
+
     has_result : Stands (set_gpr core d (alu_number op 0 (width_of wide) (cut wide a) (cut wide b)))
         (put d (result wide op (reg now.registers d) (reg now.registers m)) now.registers.x) now.registers.q now.bytes
-    has_result = sets_register d _ _ (rw (left, right) (is_value op writes).2) stands_for
+    has_result = sets_register d _ _ has_value stands_for
 
     -- One word, after which nothing is said of the flags.
     alone : sets ≡ false
@@ -85,6 +102,8 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
           is_at = omega only (is_at, ends_at, is_low);
           stands_for = has_result;
           flags = λ loud. absurd (false≢true (sym is_quiet ∙ loud));
+          result = put_here d _ _ now.registers.x has_value;
+          others = put_apart d _ now.registers.x;
         })))
 
     -- `CMP d, #0` follows, which has the flags of logic.
@@ -100,6 +119,12 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
               stands_for = aside 31 _ omega has_result;
               flags = λ _ f is. rw (logic_flags wide op (cut wide a) (cut wide b) is_logic, ← same)
                 (zero_test_right wide now.registers _ f is);
+              result =
+                  ap (◌% 2 ^ 64) (put_apart 31 _ (put d word_of now.registers.x) d (omega only small) (no_zero d (omega only small)))
+                  ∙ put_here d _ _ now.registers.x has_value;
+              others = λ n is_low apart.
+                  put_apart 31 _ (put d word_of now.registers.x) n is_low (no_zero n is_low)
+                  ∙ put_apart d _ now.registers.x n is_low apart;
             })))))
       where
         word_of : ℕ
@@ -115,16 +140,18 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
             ap (cut wide) (reads_back now.registers d word_of (omega only small, rw is_word fits) ∙ is_word)
             ∙ stays ∙ omega only (fits, is)
 
-  mod _ (rest : (later : Cpu Registers) → Did wide true AluOp.Sub core d a b next later → Then later) where
+  mod _ (rest : (later : Cpu Registers) → Did wide true AluOp.Sub core d a b next now later → Then later) where
     subtracts : HasWords image pc [ three_registers (at_width wide 0xEB000000) d d m ] → next ≡ pc + 4 → Now
     subtracts (then word ends) ends_at =
         does_loud now pc is_at is_aligned wide true d d m (omega only small) word (arrives (rest _ (record {
           is_at = omega only (is_at, ends_at, is_low);
           stands_for = has_result true AluOp.Sub tt rest;
           flags = λ _ f is. rw (left, right) (subtracts_right wide now.registers a b f fits is);
+          result = put_here d _ _ now.registers.x (has_value true AluOp.Sub tt rest);
+          others = put_apart d _ now.registers.x;
         })))
 
-  mod _ (rest : (later : Cpu Registers) → Did wide true AluOp.Add core d a b next later → Then later) where
+  mod _ (rest : (later : Cpu Registers) → Did wide true AluOp.Add core d a b next now later → Then later) where
     adds : HasWords image pc [ three_registers (at_width wide 0xAB000000) d d m, flip ] → next ≡ pc + 8 → Now
     adds (then first (then second ends)) ends_at =
         does_loud now pc is_at is_aligned wide false d d m (omega only small) first (on (
@@ -132,13 +159,15 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
             is_at = omega only (is_at, ends_at, is_low);
             stands_for = has_result true AluOp.Add tt rest;
             flags = λ _ f is. rw (left, right) (adds_right wide now.registers a b f fits is);
+            result = put_here d _ _ now.registers.x (has_value true AluOp.Add tt rest);
+            others = put_apart d _ now.registers.x;
           })))))
 
   pub operates : (sets : Bool) (op : AluOp) (code : List ℕ) (writes : Writes op)
       → operation_words wide sets op d m ≡ some code
       → HasWords image pc code
       → next ≡ pc + 4 * length code
-      → ((later : Cpu Registers) → Did wide sets op core d a b next later → Then later)
+      → ((later : Cpu Registers) → Did wide sets op core d a b next now later → Then later)
       → Now
   operates false AluOp.Add code w same words ends_at rest =
       let is = same_some same in alone false AluOp.Add w rest refl (rw is words) (ends_at ∙ ap (λ code. pc + 4 * length code) (sym is))

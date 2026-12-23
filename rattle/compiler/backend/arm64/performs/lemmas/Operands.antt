@@ -2,7 +2,7 @@
 
 -- Arithmetic and tests with an operand in memory. It is loaded into X17, and then the words of `Integers` do the rest.
 
-from Arm64.Execute use access_address, byte_count
+from Arm64.Execute use access_address, byte_count, wrap
 from Arm64.Decode use unscaled
 use Arm64.Execute
 from Arm64.State use Registers, reg
@@ -19,13 +19,13 @@ from Rattle.arm64_performs.specs.Lemmas.Integers use
     both_words, compared_shows, constant_tests_do, constants_do, did_shows, integers_are_sound, is_set, joined, load_fits, no_carry,
     operation_fits, own_width, plain_op, seen, short_word_fits, test_fits, tests_do, to_integers_are_sound
 from Rattle.arm64_performs.specs.Lemmas.Memory use access_fits, byte_size, counts, is_load, is_whole, reads_at, size_for
-from Rattle.arm64_performs.specs.Lemmas.Operated use Compared, compares, operates, tests
+from Rattle.arm64_performs.specs.Lemmas.Operated use Compared, put_apart, compares, operates, tests
 from Rattle.arm64_performs.specs.Lemmas.Operations use Writes, width_of
 from Rattle.arm64_performs.specs.Lemmas.Places use Between, reaches, way_usable
 from Rattle.arm64_performs.specs.Lemmas.Returns use loads_alike
 from Rattle.arm64_performs.specs.Lemmas.Short use short_compares
 from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, refused
-from Rattle.arm64_performs.specs.Lemmas.Stepping use Flows, PassesFlags, Stands, aside, reads, stands
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Flows, PassesFlags, Stands, aside, put, reads, stands
 from Rattle.arm64_performs.specs.Shown use AreLow, Host, Shows, permissions, shown_flag
 from Rattle.arm64_performs.specs.Words use origin
 from Rattle.arm64_theory.specs.Chip use arm64_chip
@@ -46,7 +46,7 @@ from RattleLemmas.Memory use allowed, can_read, load_bytes
 from RattleLemmas.Processor use IsWellFormed, at, set_flags, set_gpr
 from RattleLemmas.Proofs.Tests use lt_of_ltb
 from RattleLists.Cases use by_test, guarded, same_some
-from native.Bool use ltb
+from native.Bool use eqb, ltb
 from native.List use length, length-append
 from package.X86.State.Control use Flag
 from std.Bool use Bool, cond, false, false≢true, not, true
@@ -66,6 +66,21 @@ same_flags Flag.zf same = same.1
 same_flags Flag.sf same = same.0
 same_flags Flag.of same = same.3
 
+pub no_seventeen : (n : ℕ) → n < 17 → eqb n 17 ≡ false
+no_seventeen n small = grind_qf only small
+
+-- An address needs only its base.
+pub same_place : (later now : Registers) (n offset : ℕ) → n < 17 → later.x n ≡ now.x n
+    → access_address unscaled n offset later ≡ access_address unscaled n offset now
+same_place later now n offset small same =
+    let is_no_zero : eqb n 31 ≡ false = grind_qf only small in rw (is_no_zero, same) refl
+
+loaded_place : (s : Registers) (n offset word pc : ℕ) → n < 17
+    → access_address unscaled n offset (record s { x = put 17 word s.x; pc = pc }) ≡ access_address unscaled n offset s
+loaded_place s n offset word pc small =
+    same_place (record s { x = put 17 word s.x; pc = pc }) s n offset small
+      (put_apart 17 word s.x n (omega only small) (no_seventeen n small))
+
 mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
     {start : Cpu Registers} (well : IsWellFormed core) (low : AreLow (plain readable writable)) (w : Width) (place : Mem)
     (way : Way) (pc : ℕ) (is_way : way_to place ≡ some way) (it : Between core start start pc) (own : List ℕ)
@@ -73,7 +88,7 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
   abbrev value : ℕ
   value = load_bytes core.mem (byte_size w) (address core.gpr place)
 
-  fetches : HasWords image pc (way.before ++ access_word 0x38400000 (width_log w) 17 way.from way.offset ∷ own)
+  pub fetches : HasWords image pc (way.before ++ access_word 0x38400000 (width_log w) 17 way.from way.offset ∷ own)
       → allowed can_read (permissions image (plain readable writable)) (byte_size w) (address core.gpr place) ≡ true
       → ((later : Cpu Registers)
           → later.registers.pc ≡ pc + 4 * length way.before + 4
@@ -81,6 +96,7 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
           → reg later.registers 17 ≡ value
           → HasWords image (pc + 4 * length way.before + 4) own
           → ((f : Flag) → shown_flag later.registers f ≡ shown_flag start.registers f)
+          → access_address unscaled way.from way.offset later.registers ≡ address core.gpr place
           → Runs arm64_chip image (plain readable writable) Then later)
       → Goes image (plain readable writable) Then start
   fetches words may rest =
@@ -97,7 +113,9 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
             (rw (size.0, is_place) (reads_at image readable writable low (byte_size w) (address core.gpr place) size.1 may))
             (rest _ (omega only (is_now.is_at, sizes)) (aside 17 _ omega is_now.stands_for)
               (ap (◌% 2 ^ 64) loaded ∙ is_whole core.mem well.2 w (address core.gpr place)) others
-              λ f. same_flags {now = now.registers} {start = start.registers} f (is_now.flags.0, is_now.flags.1, is_now.flags.2, is_now.flags.3))
+              (λ f. same_flags {now = now.registers} {start = start.registers} f (is_now.flags.0, is_now.flags.1, is_now.flags.2, is_now.flags.3))
+              (loaded_place now.registers way.from way.offset (Arm64.Execute.load (byte_count (size_for w)) (access_address unscaled way.from way.offset now.registers) now.bytes)
+                (wrap (now.registers.pc + 4)) usable.from ∙ is_place))
       ]
 
 -- ## Instructions that read one operand from memory
@@ -165,7 +183,7 @@ mod _ (sets : Bool) (it : Inst) (effect : ℕ → Core → Core) (own : Option (
             (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
             it.words (site.is_aligned, omega only (ends, site.is_low))
             (subst (HasWords image here) (sym it.is_code) site.has_words) may
-            λ later is_at stands_for has words _.
+            λ later is_at stands_for has words _ _.
               on (acts host image here next readable writable core _ it.words site.flags.passes site.is_low well
                 (whole core.mem well.2 (address core.gpr place)) it.is_own later _ is_at
                 (omega only site.is_aligned) stands_for has words ends));
@@ -223,7 +241,7 @@ mod _ (sets : Bool) (it : Inst) (own : Option (List ℕ)) (w : Width) (place : M
           it.words (site.is_aligned, omega only (ends, site.is_low))
           (subst (HasWords image here) (sym it.is_code) site.has_words)
           (may next (record core { perm = permissions image (plain readable writable) }) after ran)
-          λ later is_at stands_for has words same_as_first.
+          λ later is_at stands_for has words same_as_first _.
             on (finishes host image here next readable writable core after it.words site.flags site.is_low well it.is_own ran later _
               (record {
                 is_at = is_at;
