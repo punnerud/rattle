@@ -16,6 +16,9 @@ bash rattle/compiler/backend/arm64/check.sh OUT
 `$RATTLE_STORE/log.tsv` says of each step whether it was a `hit`, was `stored`, or why it couldn't be. The store drops
 what was used longest ago once it's over `RATTLE_STORE_GB` (80). To empty it, delete the folder.
 
+A step that has waited `RATTLE_STORE_WAIT` seconds (30) for another run's lock runs the compiler without the store, and the log says
+`no-lock`. `quick.py` can't do without the store, so it stops with exit code 2 and says why.
+
 `rattle-store.py why CRATE STEP` prints the lines that differ between the keys of the newest two results for that step, and
 `why KEY KEY` those of any two, named as in the log. They tell why a step got no hit: another compiler, option, file or interface.
 

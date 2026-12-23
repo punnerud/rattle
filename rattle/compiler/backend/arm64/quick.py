@@ -141,5 +141,5 @@ def main():
 if __name__ == "__main__":
     try: main()
     except prove.Surprise as e: sys.exit(f"FAILED: {e}")
-    except (store.Unknown, OSError, store.sqlite3.Error, subprocess.CalledProcessError) as e:
+    except (store.Held, store.Unknown, OSError, store.sqlite3.Error, subprocess.CalledProcessError) as e:
         print(f"NO ANSWER: {type(e).__name__}: {e}. Run this again, or check.sh", file=sys.stderr); sys.exit(2)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Tests rattle-store.py with a stand-in for the compiler that counts its runs. Each change to an input must run it again."""
-import glob, os, shutil, subprocess, sys, tempfile, time
+import fcntl, glob, os, shutil, sqlite3, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 FAKE = '''#!/usr/bin/env python3
@@ -127,6 +127,23 @@ def main():
         expect(f"a step over an old cache of the prover isn't stored ({i})", runs(two, name="e")[0], 1)
     shutil.rmtree(two + "/out/a.contracts.cache")
     expect("  so it runs without one too", runs(two, name="e")[0], 1); expect("  and that is stored", runs(two, name="e")[0], 0)
+
+    # Another run has a lock and doesn't give it back.
+    runs(two); short = {"RATTLE_STORE_WAIT": "0.5"}
+    def held(**more):
+        start = time.time(); n, r = runs(two, {**short, **more})
+        return n, r.returncode, open(two + "/out/a.contracts").read() == made, time.time() - start < 20
+    said = lambda: open(store + "/log.tsv").read().split("\n")[-2].split("\t")
+    with open(store + "/lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        expect("a held lock: the step runs without the store", held(), (1, 0, True, True))
+        expect("  and the log says so", (said()[1], said()[6].endswith("ran without the store")), ("no-lock", True))
+        expect("  and a refusal stays one", held(REFUSE="1")[:2], (1, 3))
+    expect("  the setting isn't in the key", held(), (0, 0, True, True))
+    other = sqlite3.connect(store + "/files.db", isolation_level=None); other.execute("begin immediate")
+    time.sleep(2.1); os.utime(two + "/lib/a/src/m.rt")  # so there is a hash to write
+    expect("a held database: the result is still found", held(), (0, 0, True, True))
+    other.execute("rollback"); other.close()
 
     # A step that is run although it's in the store.
     def compared(**more):
