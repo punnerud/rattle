@@ -125,6 +125,19 @@ use it yet: they take a run's events as given. Joining the threads will.
 This replaces the rules in three older folders under `tools/arm64-port`: `M7-arm-ob`, `M7-rmw-sync` and, for its rules
 only, `M7-arm-events`.
 
+## From a run of the model
+
+| File | What it does |
+|---|---|
+| `Stepped` | Makes the threads' `Code` from any machine that takes steps. An access is a piece of a step, as LDP has two |
+| `OnArm64` | The ARM64 model as such a machine, by `access_of` and `execute`. Its kinds are shown to be those of `Words` |
+| `Settled`, `Needed` | A write depends only on the loads it needs, from `acts_alike` of `Needs` |
+| `OfRun` | What a run on several processors is: steps of the model, with an event for each byte that they load or store |
+| `Machine` | Such a run gives what `Drawn` asks of accesses (`is_drawn`), with what a store needs as a premise |
+
+`OfRun` is trusted in the same way as `Graph`: it says what we take a run to be. Two of its conditions are about the code
+and not about the processor. A failed CASAL has a `DMB ISHLD` after it, and LDAR, STLR and the updates are of aligned words.
+
 ## What is still open
 
 - **It isn't joined to `arm64_implements`.** `are_shared` takes as given that each swap keeps to the protocol. The proofs
@@ -139,13 +152,19 @@ only, `M7-arm-events`.
   to do that.
 - **How a thread starts.** `starts` in `Graph` orders what a thread did before it started another. It isn't a rule of
   Arm's but a promise by the system, and it asks for nothing unless a run says that a thread was started.
-- **The threads aren't joined to the compiler's code yet.** `IsDrawn` and `Follows` take as given which events a program's accesses have, and
-  that a write needs no more loads than it says. Both have to come from the ARM64 model, by `Words` and `Needs`. System calls count as updates of words of the system, which macOS doesn't promise.
+- **The threads aren't joined to the compiler's code yet.** The accesses of a program now come from the ARM64 model, see
+  [below](#from-a-run-of-the-model). What is left is:
+  - that a write comes after all that it needs (`needed`). Where that goes by Arm's dependencies or by an update of the
+    thread, `way_of` and `is_drawn` have it. But a load can also get its thread's own store back by way of an update that
+    left the value as it was, also one of another thread. No dependency of Arm's covers that. The order holds there too,
+    as each step on that way is in `Ob`, but this isn't proved.
+  - a run that meets `IsRun` and `HasEvents`, so that they are shown not to be empty.
+  - system calls, as updates of words of the system, which macOS doesn't promise.
 - The model has no LDXR or STXR, no DMB of other kinds, and no LDADDAL or SWPAL whose result goes to XZR, which isn't an acquire. Neither encoder writes those.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 85 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 105 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
 already assume. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
 work, nor in 90 million of each dependency on the M3 Pro before. Without the rule, the result does show: on the M3 Pro 786,711 times with
