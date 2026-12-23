@@ -8,8 +8,8 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Graph use
-    Accesses, Acquires, Graph, In, IsAllowed, IsFormed, LoadFences, Loads, Misses, Overwrites, Pair, ReadsFrom, Releases, Stores,
-    after_acquire, after_load_fence, after_swap, before_load_fence, before_release, depended, in_one, initial,
+    Accesses, Acquires, Fences, Graph, In, IsAllowed, IsFormed, LoadFences, Loads, Misses, Overwrites, Pair, ReadsFrom, Releases, Stores,
+    after_acquire, after_fence, after_load_fence, after_swap, before_fence, before_load_fence, before_release, depended, in_one, initial,
     release_acquire, release_store, swap_load, swap_store, swaps
 from Rattle.arm64_order.specs.Lemmas.Order use Placed
 from Rattle.arm64_order.specs.Lemmas.Paired use same_bool
@@ -94,6 +94,17 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
   abbrev pub IsAtomic : (t j : ℕ) → Type 0
   IsAtomic t j = code.is_atomic t j (d.gave t) ≡ true
 
+  -- An access of its thread that is neither LDAR, STLR nor a swap, such as a call that unmaps a page. All before it comes before
+  -- a full barrier, `DMB ISH` or one that has it in it, and all after it comes after another. One barrier isn't enough: a store
+  -- with one before it may still land after a later load.
+  pub record Walled (t j : ℕ) : Type 0 where
+    pub front : ℕ
+    pub is_front : Fences g front × (g.thread front ≡ suc t) × (g.slot front < d.number t j)
+    pub all_before : (i : ℕ) → i < j → d.number t i < g.slot front
+    pub back : ℕ
+    pub is_back : Fences g back × (g.thread back ≡ suc t) × (d.number t j < g.slot back)
+    pub all_after : (k : ℕ) → d.there t k → j < k → g.slot back < d.number t k
+
   pub record IsDrawn : Type 0 where
     pub loads : (t j a : ℕ) → d.there t j → Reading t j a → Loads g (d.load t j a) × Of t j a (d.load t j a)
     pub stores : (t j a : ℕ) → d.there t j → d.stores_too t j ≡ true → Covering t j a
@@ -107,8 +118,9 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
           × (d.store (d.owner x).0 (d.owner x).1 (g.location x) ≡ x)
 
     -- ## Of what kind
-    pub acquires : (t j a : ℕ) → d.there t j → IsAtomic t j → Reading t j a → Acquires g (d.load t j a)
-    pub releases : (t j a : ℕ) → d.there t j → IsAtomic t j → d.stores_too t j ≡ true → Covering t j a → Releases g (d.store t j a)
+    pub acquires : (t j a : ℕ) → d.there t j → IsAtomic t j → Reading t j a → Acquires g (d.load t j a) ⊎ Walled t j
+    pub releases : (t j a : ℕ) → d.there t j → IsAtomic t j → d.stores_too t j ≡ true → Covering t j a
+        → Releases g (d.store t j a) ⊎ Walled t j
     pub updates : (t j a : ℕ) → d.there t j → d.stores_too t j ≡ true → Reading t j a
         → (g.kind (d.load t j a) ≡ swap_load) × (g.kind (d.store t j a) ≡ swap_store)
     pub one_load : (t j a b : ℕ) → d.there t j → Reading t j a → Reading t j b → g.is_one (d.load t j a) (d.load t j b) ≡ true
@@ -295,11 +307,31 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
     in_turn : (x y a b : ℕ) → Of d first t i a x → Of d first t j b y → (g.thread x ≡ g.thread y) × (g.slot x < g.slot y)
     in_turn x y a b one two = (one.0 ∙ sym two.0, omega only (less, one.1, two.1))
 
+    earlier : i < j
+    earlier = elim (dec_lt i j) [
+      | yes it ↦ it
+      | no other ↦ absurd (omega only (less, drawn.numbers_rise t j i (omega only other)))
+    ]
+
+    through : (f : ℕ) → Fences g f → g.thread f ≡ suc t → d.number t i < g.slot f → g.slot f < d.number t j → P t i < P t j
+    through f fences thread after until =
+        let to = at.keeps (before_fence its_i.0 (its_i.1.0 ∙ sym thread, omega only (its_i.1.1, after)) fences) in
+        let from = at.keeps (after_fence fences (thread ∙ sym its_j.1.0, omega only (its_j.1.1, until)) its_j.0) in
+        omega only (to, from)
+
+    before_wall : Walled d first t j → P t i < P t j
+    before_wall it = through it.front it.is_front.0 it.is_front.1 (it.all_before i earlier) it.is_front.2
+
+    after_wall : Walled d first t i → P t i < P t j
+    after_wall it = through it.back it.is_back.0 it.is_back.1 it.is_back.2 (it.all_after j is_j earlier)
+
     goes_before : IsAtomic d first t j → d.stores_too t j ≡ true → P t i < P t j
-    goes_before atomic stores =
-        at.keeps (before_release its_i.0 (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1)
-          (subst (Releases g) (sym (is_store t j (main t j) stores))
-            (drawn.releases t j (main t j) is_j atomic stores (main_covered t j is_j))))
+    goes_before atomic stores = elim (drawn.releases t j (main t j) is_j atomic stores (main_covered t j is_j)) [
+      | inl releases ↦
+          at.keeps (before_release its_i.0 (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1)
+            (subst (Releases g) (sym (is_store t j (main t j) stores)) releases))
+      | inr walled ↦ before_wall walled
+    ]
 
     -- An update, or an atomic load, is done before what comes after it.
     goes_first : (a : ℕ) → Reading d first t i a → (d.stores_too t i ≡ true) ⊎ IsAtomic d first t i → P t i < P t j
@@ -313,30 +345,37 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
               (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) its_j.0)
         go false loads_only (inl stores) = grind only (loads_only, stores)
         go false loads_only (inr atomic) =
-            at.keeps (after_acquire
-              (subst (Acquires g) (sym (is_load t i (main t i) loads_only))
-                (drawn.acquires t i (main t i) is_i atomic (drawn.loads_all t i (main t i) is_i loads_only (main_covered t i is_i))))
-              (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) its_j.0)
+            elim (drawn.acquires t i (main t i) is_i atomic (drawn.loads_all t i (main t i) is_i loads_only (main_covered t i is_i))) [
+              | inl acquires ↦
+                  at.keeps (after_acquire (subst (Acquires g) (sym (is_load t i (main t i) loads_only)) acquires)
+                    (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) its_j.0)
+              | inr walled ↦ after_wall walled
+            ]
 
     -- A store that loads nothing, and an atomic load after it.
     store_then_load : IsAtomic d first t i → IsAtomic d first t j → d.stores_too t i ≡ true → d.stores_too t j ≡ false → P t i < P t j
-    store_then_load atomic_i atomic_j stores loads_only = go released.1
+    store_then_load atomic_i atomic_j stores loads_only =
+        elim (drawn.releases t i (main t i) is_i atomic_i stores (main_covered t i is_i)) [
+          | inr walled ↦ after_wall walled
+          | inl releases ↦
+              elim (drawn.acquires t j (main t j) is_j atomic_j (drawn.loads_all t j (main t j) is_j loads_only (main_covered t j is_j))) [
+                | inr walled ↦ before_wall walled
+                | inl acquires ↦
+                    by_words (subst (Releases g) (sym (is_store t i (main t i) stores)) releases)
+                      (subst (Acquires g) (sym (is_load t j (main t j) loads_only)) acquires)
+              ]
+        ]
       where
-        released : Releases g first_i
-        released = subst (Releases g) (sym (is_store t i (main t i) stores))
-            (drawn.releases t i (main t i) is_i atomic_i stores (main_covered t i is_i))
-
-        acquired : Acquires g first_j
-        acquired = subst (Acquires g) (sym (is_load t j (main t j) loads_only))
-            (drawn.acquires t j (main t j) is_j atomic_j
-              (drawn.loads_all t j (main t j) is_j loads_only (main_covered t j is_j)))
-
-        go : (g.kind first_i ≡ release_store) ⊎ (g.kind first_i ≡ swap_store) → P t i < P t j
-        go (inl kind) =
+        go : Releases g first_i → Acquires g first_j → (g.kind first_i ≡ release_store) ⊎ (g.kind first_i ≡ swap_store)
+            → P t i < P t j
+        go released acquired (inl kind) =
             at.keeps (release_acquire released.0 kind (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) acquired)
-        go (inr kind) =
+        go released _ (inr kind) =
             at.keeps (after_swap (formed.has_load first_i released.0 kind).1
               (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) its_j.0)
+
+        by_words : Releases g first_i → Acquires g first_j → P t i < P t j
+        by_words released acquired = go released acquired released.1
 
     atomics_go : IsAtomic d first t i → IsAtomic d first t j → P t i < P t j
     atomics_go atomic_i atomic_j =

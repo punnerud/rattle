@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- The theorem in `Whole` isn't about nothing. One thread stores 7 with STLR. Another finds it with LDAR, and stores what it
--- found with STLR. All premises hold of this run, so it is one that the threads can do in turns.
+-- The theorem in `Whole` isn't about nothing. One thread stores 7 as a call of the system does, with a plain
+-- store between two `DMB ISH`. Another finds it with LDAR, and stores what it found with STLR. All premises hold of this run, so it is one that the threads can do in turns.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.arm64_order.specs.Graph use Acquires, Graph, IsAllowed, IsFormed, Loads, Releases, Stores, acquire_load, initial, release_store, swap_load, swap_store, up_to
-from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, Of, drawn_weak
+from Rattle.arm64_order.specs.Graph use Acquires, Graph, IsAllowed, IsFormed, Loads, Releases, Stores, acquire_load, fence, initial, plain_store, release_store, swap_load, swap_store, up_to
+from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, Of, Walled, drawn_weak
 from Rattle.arm64_order.specs.Lemmas.Example use
     all_below, allowed, apart_first_test, distinct_test, first_first_test, formed, implied, no_later_test,
     none_between_test, none_missed_test, none_reversed_test, once_test, one_more, paired_test, rises_test, row, same,
@@ -148,13 +148,13 @@ no_races turns allowed race = elim race.loose [
 
 -- ## The run on ARM64
 
--- 0 and 1 are what the two bytes have first.
+-- 0 and 1 are what the two bytes have first, and 5 and 6 are the barriers around the first thread's store.
 abbrev passes : Graph
 passes = record {
-  size = up_to 5;
-  kind = row initial initial release_store acquire_load release_store initial initial initial;
-  thread = row 0 0 1 2 2 0 0 0;
-  slot = row 0 1 1 1 2 0 0 0;
+  size = up_to 7;
+  kind = row initial initial plain_store acquire_load release_store fence fence initial;
+  thread = row 0 0 1 2 2 1 1 0;
+  slot = row 0 1 1 1 2 0 2 0;
   location = row 64 128 64 64 128 0 0 0;
   source = row 0 0 0 2 0 0 0 0;
   version = row 0 0 1 0 1 0 0 0;
@@ -165,11 +165,15 @@ passes = record {
   started_at = λ _. 0;
 }
 
+-- One order that has all of Arm's in it: the barriers are around the first thread's store.
+abbrev in_order : ℕ → ℕ
+in_order = row 0 1 3 5 6 2 4 7
+
 pub is_a_run : IsFormed passes × IsAllowed passes
 unfolding implied one_more all_below both either negated number_of kind_of is is_true all_three stores loads
     accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
     dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
-is_a_run = (formed _ 5 refl (λ x. x) refl, allowed _ 5 refl (λ x. x) refl)
+is_a_run = (formed _ 7 refl in_order refl, allowed _ 7 refl in_order refl)
 
 abbrev There : (t k : ℕ) → Type 0
 There zero zero = Unit
@@ -241,7 +245,7 @@ is_drawn = record {
       never (λ reads. ((omega, inr (inl refl)), (refl, refl, sym (as_equal reads), refl))) never t k it;
   stores = λ t k a it. each (λ t k. StoresToo t k → Covers t k a
         → Stores passes (drawing.store t k a) × Of drawing zeros t k a (drawing.store t k a))
-      (λ _ covers. ((omega, inr (inr (inl refl))), (refl, refl, sym (as_equal covers), refl)))
+      (λ _ covers. ((omega, inr (inl refl)), (refl, refl, sym (as_equal covers), refl)))
       (λ wrong _. never wrong)
       (λ _ covers. ((omega, inr (inr (inl refl))), (refl, refl, sym (as_equal covers), refl))) t k it;
   not_empty = each (λ t k. (a : ℕ) × Covers t k a) (64, refl) (64, refl) (128, refl);
@@ -250,10 +254,10 @@ is_drawn = record {
   updates_all = λ t k a b it. each (λ t k. StoresToo t k → Reads t k a → Covers t k b → Reads t k b)
       (λ _ wrong _. never wrong) (λ wrong _ _. never wrong) (λ _ wrong _. never wrong) t k it;
   belongs = belong;
-  acquires = λ t k a it. each (λ t k. true ≡ true → Reads t k a → Acquires passes (drawing.load t k a))
-      (λ _. never) (λ _ _. (omega, inl refl)) (λ _. never) t k it;
-  releases = λ t k a it. each (λ t k. true ≡ true → StoresToo t k → Covers t k a → Releases passes (drawing.store t k a))
-      (λ _ _ _. (omega, inl refl)) (λ _ wrong _. never wrong) (λ _ _ _. (omega, inl refl)) t k it;
+  acquires = λ t k a it. each (λ t k. true ≡ true → Reads t k a → Acquires passes (drawing.load t k a) ⊎ Walled drawing zeros t k)
+      (λ _. never) (λ _ _. inl (omega, inl refl)) (λ _. never) t k it;
+  releases = λ t k a it. each (λ t k. true ≡ true → StoresToo t k → Covers t k a → Releases passes (drawing.store t k a) ⊎ Walled drawing zeros t k)
+      (λ _ _ _. inr walled) (λ _ wrong _. never wrong) (λ _ _ _. inl (omega, inl refl)) t k it;
   updates = λ t k a it. each (λ t k. StoresToo t k → Reads t k a
         → (passes.kind (drawing.load t k a) ≡ swap_load) × (passes.kind (drawing.store t k a) ≡ swap_store))
       (λ _. never) (λ wrong _. never wrong) (λ _. never) t k it;
@@ -282,6 +286,20 @@ is_drawn = record {
   starts_with = first_values;
 }
   where
+    alone : (k : ℕ) → There 0 k → 0 < k → ⊥
+    alone zero _ less = omega only less
+    alone (suc _) it _ = it
+
+    walled : Walled drawing zeros 0 0
+    walled = record {
+      front = 5;
+      is_front = ((omega, refl), refl, omega);
+      all_before = λ _ less. absurd (omega only less);
+      back = 6;
+      is_back = ((omega, refl), refl, omega);
+      all_after = λ k it less. absurd (alone k it less);
+    }
+
     either_way : (l : Bool) → l ≡ false → cond l false true ≡ false → ⊥
     either_way true wrong _ = grind only wrong
     either_way false _ wrong = grind only wrong
@@ -303,7 +321,9 @@ is_drawn = record {
     belong (suc (suc zero)) _ _ = (tt, refl, refl, refl)
     belong (suc (suc (suc zero))) stores _ = grind only stores
     belong (suc (suc (suc (suc zero)))) _ _ = (tt, refl, refl, refl)
-    belong (suc (suc (suc (suc (suc _))))) stores _ = absurd (omega only stores.0)
+    belong (suc (suc (suc (suc (suc zero))))) stores _ = grind only stores
+    belong (suc (suc (suc (suc (suc (suc zero)))))) stores _ = grind only stores
+    belong (suc (suc (suc (suc (suc (suc (suc _))))))) stores _ = absurd (omega only stores.0)
 
     first_values : (x : ℕ) → Stores passes x → passes.kind x ≡ initial → passes.value x ≡ 0
     first_values zero _ _ = refl
@@ -311,12 +331,14 @@ is_drawn = record {
     first_values (suc (suc zero)) _ wrong = grind only wrong
     first_values (suc (suc (suc zero))) _ wrong = grind only wrong
     first_values (suc (suc (suc (suc zero)))) _ wrong = grind only wrong
-    first_values (suc (suc (suc (suc (suc _))))) stores _ = absurd (omega only stores.0)
+    first_values (suc (suc (suc (suc (suc zero))))) _ wrong = grind only wrong
+    first_values (suc (suc (suc (suc (suc (suc zero)))))) _ wrong = grind only wrong
+    first_values (suc (suc (suc (suc (suc (suc (suc _))))))) stores _ = absurd (omega only stores.0)
 
 -- ## What the code does
 
 follows : KeepsTo drawing zeros is_drawn is_a_run.0 is_a_run.1 129 laws no_races
-    (ends_ordered passes is_a_run.0 is_a_run.1 5 refl)
+    (ends_ordered passes is_a_run.0 is_a_run.1 7 refl)
 unfolding drawn_weak
 follows = record {
   can_do = λ _ _ _. tt;
@@ -358,6 +380,6 @@ follows = record {
 
 -- **So the theorem applies.**
 pub passes_in_turns : InTurns (on_arm64 drawing zeros is_drawn is_a_run.0 is_a_run.1 129 laws no_races
-    (ends_ordered passes is_a_run.0 is_a_run.1 5 refl))
+    (ends_ordered passes is_a_run.0 is_a_run.1 7 refl))
 passes_in_turns =
-    does_as_in_turns_if_it_ends drawing zeros is_drawn is_a_run.0 is_a_run.1 129 laws no_races 5 refl follows
+    does_as_in_turns_if_it_ends drawing zeros is_drawn is_a_run.0 is_a_run.1 129 laws no_races 7 refl follows
