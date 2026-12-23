@@ -10,7 +10,7 @@ can't do something yet, a crate may be Rust instead: the Rattle code calls it th
    `rattle-native-aarch64-macos-2026-12-19`:
 
    ```sh
-   gh release download rattle-native-aarch64-macos-2026-12-19 --repo punnerud/rattle-macos
+   gh release download rattle-native-aarch64-macos-2026-12-19 --repo punnerud/rattle-mpe
    shasum -a 256 -c SHA256SUMS && chmod +x rattle-aarch64-macos
    mkdir -p ~/bin && mv rattle-aarch64-macos ~/bin/rattle     # or set RATTLE_BIN=/path/to/it
    ```
@@ -25,6 +25,11 @@ can't do something yet, a crate may be Rust instead: the Rattle code calls it th
 
 3. **This source tree** (for `library/`, the runtime's C half and `selfbuild.py`), and Xcode's command
    line tools (`xcode-select --install`: clang, cc, codesign).
+
+What it builds runs on macOS 13.0 and later. Set `MACOSX_DEPLOYMENT_TARGET` for a later one.
+Rust crates need a Rust whose standard library is built for that macOS. Homebrew's is built for the macOS that it is
+installed on, and rustup's for 11.0, so build.sh takes rustup's stable one if Homebrew's is too new. With only
+Homebrew's, the program needs the newer macOS, and build.sh says so.
 
 ## A crates file
 
@@ -92,6 +97,12 @@ Other options: `--store DIR` (the Rattle step cache, default `~/Library/Caches/r
 `--work DIR` (default `OUT.build`), `--library DIR`, `--axiom PATH`, `--link-option "--stack-size N"`,
 `--slot DIR` (a lock folder to hold while Rattle steps run). `build.sh --help` lists them.
 
+Several builds can run at once. They take turns in the step cache and in the prover's cache, and one that waits says after 2 s
+which lock it waits for and who has it. If a build is killed, the next one takes its lock over as soon as nothing that it
+started runs. A lock from an older version doesn't say whose it is, so it's only named: remove that folder yourself if nothing
+runs. `tools/prove/lock.sh` has the rule, and `tests/rattle-mac/locks.py` tests it. Two complete `--prove` builds at once are
+not tested: only their lock and the step where both compile the runtime's C half are.
+
 What runs, in order: selfbuild.py (`tools/arm64-port/W6.3`) runs the Rattle steps with your `rattle` into
 the store, content-keyed, so the library is built once (about 10 to 20 minutes the first time) and each
 later build redoes only the crates that changed. Then `rattle shims` for each crate with an `extern "Rust"`
@@ -124,6 +135,7 @@ arithmetic wraps and unreachable code traps. Only numbers, `bool`, `char` and po
 fail the build. So does code that needs type tables at run time, and the error names the function: a call of
 a `dyn`'s method does, and in std `thread::spawn`, files and `lock().unwrap()` do. Rust crates,
 `--quick`, `--prove`, `--self-link`, `--axiom` and `--link-option` are refused.
+It is slow with much data, minutes for 256 MB, and [untested above that](../../tests/rattle-mac/large-programs.md).
 [The LLVM backend](../variant-b-llvm/README.md) is a tested prototype: compare the program's results with a
 baseline build. `tests/rattle-mac/unproved-o3.sh` does so for a program that calls C.
 
@@ -170,7 +182,11 @@ not given to the driver.
 - `tests/rattle-mac/llvm-c.sh WORK` and `tests/rattle-mac/llvm-constants.sh WORK` compare the LLVM lowering of
   `extern "C"` and of constants with the baseline.
 - `RATTLE_BIN=... tests/rattle-mac/verdict-target.sh` checks that a verdict for aarch64-macos needs `--mir`.
+- `RATTLE_BIN=... tests/rattle-mac/large-memory.sh WORK` checks that a program of 2 GiB or more of memory is refused, and that one from 2.04 GB gets a warning ([why](../../tests/rattle-mac/large-programs.md)).
+- `RATTLE_BIN=... tests/rattle-mac/large-data.sh WORK` builds and runs programs with up to 1.76 GB of data in the file, below and above the 1 GiB where Apple's `ld` needs an option that build.sh gives it (about an hour).
+- `RATTLE_BIN=... tests/rattle-mac/large-link.sh WORK` checks what happens above that limit if a later `ld` refuses the option.
 - `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
+- `RATTLE_BIN=... tests/rattle-mac/min-macos.sh WORK` checks the oldest macOS in the header of each kind of output, and that macOS 13.0 has the calls.
 - `tests/rattle-mac/redundant.sh WORK` tests [`library/redundant`](../../library/redundant/README.md), and that quick
   and LLVM `-O3` don't merge its runs.
 - `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program and a large

@@ -1,0 +1,219 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Program</title>
+<style>
+:root { color-scheme: light dark; --line: #8884; --mark: #d9480f; }
+body { font: 16px/1.4 system-ui; margin: 0 auto; max-width: 62rem; padding: 1rem; }
+header, .bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: 1rem; }
+/* The second column is there from the start, so that nothing moves under the mouse when a comparison begins. */
+main { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 1rem; align-items: start; }
+#question { position: sticky; bottom: 0; } #question p { margin: .2rem 0; } #question .bar { margin: .7rem 0 0; } #question section { margin-top: 1rem; background: Canvas; box-shadow: 0 0 1rem #0004; }
+section { min-width: 0; border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; }
+section > h2 { font-size: .85rem; font-weight: 600; margin: 0 0 .75rem; opacity: .75; }
+.row { display: flex; gap: .75rem; align-items: center; padding: .3rem 0; border-bottom: 1px solid var(--line); }
+.row > :first-child { flex: 1; } .title { font-size: 1.3rem; font-weight: 600; } .text { font-variant-numeric: tabular-nums; }
+button, select, input { font: inherit; padding: .3rem .7rem; }
+.marking [data-path]:hover:not(:has(:hover)) { outline: 2px solid var(--mark); cursor: crosshair; } .marked { outline: 2px solid var(--mark); }
+canvas { display: block; width: 100%; max-height: calc(100vh - 8rem); object-fit: contain; object-position: left top; } .moving { max-width: none; } .moving main { grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); } .moving main > section { border: 0; padding: 0; }
+.changed { background: #f59f0033; } pre { overflow: auto; max-height: 18rem; font-size: .8rem; } #say { min-height: 1.4em; }
+</style>
+<header><label>Unit <select id="unit"></select></label><button id="new">New</button><button id="remove">Remove</button><button id="mark" aria-pressed="false">Mark</button>
+<span id="version"></span><span id="open" hidden><button id="undo">Undo</button> <button id="keep">Keep</button></span></header>
+<div id="say" role="status"></div><div id="doubts"></div>
+<main><section><h2>Running</h2><div id="view"></div></section><section id="beside" hidden><h2>New version, on the same input</h2><p id="which"></p><div id="shadow"></div><p id="compared"></p></section></main>
+<div id="question"></div>
+<div id="sessions"></div>
+<script nonce="NONCE">
+"use strict";
+/* DRAW */
+const token = location.search.slice(1), $ = id => document.getElementById(id);
+let unit = null, isMarking = false, isMoving = false, last = {}, asked = null;
+let beside = null;  // the comparison that the user chose
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "X-Token": token }, body: JSON.stringify(body) });
+  const answer = await r.json();
+  if (!r.ok) throw new Error(answer.error);
+  return answer;
+}
+function make(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+async function act(action, argument = "") {
+  try { await post("/event", { unit, action, argument }); $("say").textContent = ""; }
+  catch (e) { $("say").textContent = e.message; }
+  refresh();
+}
+function draw(e, path, isLive, old, marked) {
+  const tag = { button: "button", input: "input", canvas: "canvas" }[e.kind] || "div";
+  const out = make(tag, tag === "input" || tag === "canvas" ? "" : e.text, e.kind === "input" ? "" : e.kind);
+  out.dataset.path = JSON.stringify(path);
+  out.dataset.id = e.id;
+  if (tag === "input") { out.value = e.text; out.setAttribute("aria-label", e.id); }
+  if (tag === "canvas") { out.width = 1920; out.height = 1080; drawing(out, e.text); }
+  if (!isLive) { out.disabled = true; if (old && old.get(e.id) !== e.kind + e.text) out.classList.add("changed"); }
+  else if (marked && marked.unit === unit && JSON.stringify(marked.path) === out.dataset.path) out.classList.add("marked");
+  if (isLive) {
+    if (tag === "button") out.onclick = () => act(e.action);
+    if (tag === "input") {
+      out.onchange = () => act(e.action, out.value);
+      out.onkeydown = k => { if (k.key === "Enter") out.blur(); };
+    }
+  }
+  e.children.forEach((c, i) => out.append(draw(c, [...path, i], isLive, old, marked)));
+  return out;
+}
+function texts(e, out = new Map()) { out.set(e.id, e.kind + e.text); e.children.forEach(c => texts(c, out)); return out; }
+function once(id, value, build) {
+  const text = JSON.stringify(value);
+  if (last[id] === text) return;
+  last[id] = text;
+  $(id).replaceChildren(...build());
+}
+function question(q) {
+  if (!q) return [];
+  const box = make("section"), f = q.facts, yes = make("button", { swap: "Activate", undo: "Undo", keep: "Keep" }[q.action]), no = make("button", "No");
+  box.append(make("h2", { swap: "Activate this version?", undo: "Go back to the version before?", keep: "Keep this version, with no way back, and write it to the project?" }[q.action]));
+  if (q.note) box.append(make("p", "The tool says: " + q.note));
+  if (q.action === "swap") {
+    box.append(make("p", q.mode === "restart" ? "The program stops for a moment, and its data goes over." : "The program goes on while its data moves over."));
+    box.append(make("p", f.proved.length ? "Contracts proved in: " + f.proved.join(", ") + ". Nothing is proved of the rest." : "Nothing is proved."));
+    if (f.contracts_changed) box.append(make("p", "The contracts themselves were changed."));
+    if (f.private_changed) box.append(make("p", "Fewer fields are marked private."));
+    box.append(make("p", f.compared ? `Compared on ${f.compared.inputs} inputs and ${f.compared.units} units: ${f.compared.with_differences} gave a difference.` : "It wasn't compared with the running version."));
+    const more = make("details");
+    more.append(make("summary", "What changes in the source"), make("pre", f.diff));
+    box.append(more);
+  }
+  const bar = make("div", "", "bar");
+  bar.append(yes, no);
+  box.append(bar);
+  const answer = async y => {
+    yes.disabled = no.disabled = true;
+    try { const r = await post("/decide", { id: q.id, yes: y }); $("say").textContent = r.error || (y ? "Done." : ""); } catch (e) { $("say").textContent = e.message; }
+    refresh();
+  };
+  yes.onclick = () => answer(true);
+  no.onclick = () => answer(false);
+  // A click that was on its way to something else isn't an answer.
+  yes.disabled = no.disabled = true;
+  setTimeout(() => { yes.disabled = no.disabled = false; }, 800);
+  return [box];
+}
+function picture(wanted) {
+  // The masked view, at the places that its elements have here.
+  const box = $("view").getBoundingClientRect(), canvas = make("canvas"), c = canvas.getContext("2d");
+  canvas.width = box.width * 2; canvas.height = box.height * 2;
+  c.scale(2, 2); c.fillStyle = "#fff"; c.fillRect(0, 0, box.width, box.height);
+  const each = (e, path) => {
+    const here = $("view").querySelector(`[data-path='${JSON.stringify(path)}']`);
+    if (here) {
+      const r = here.getBoundingClientRect(), x = r.left - box.left, y = r.top - box.top;
+      if (e.kind === "button" || e.kind === "input") { c.strokeStyle = "#555"; c.strokeRect(x, y, r.width, r.height); }
+      c.fillStyle = "#111"; c.textBaseline = "middle"; c.font = getComputedStyle(here).font;
+      if (e.text) c.fillText(e.text, x + (e.kind === "button" || e.kind === "input" ? 8 : 0), y + r.height / 2);
+    }
+    e.children.forEach((k, i) => each(k, [...path, i]));
+  };
+  each(wanted.view, []);
+  post("/picture", { id: wanted.id, png: canvas.toDataURL("image/png").split(",")[1] });
+}
+async function refresh() {
+  let p;
+  try { p = await post("/page", { unit, beside }); }
+  catch (e) { $("version").textContent = "No connection. If the host was started again, open the address that it printed."; isMoving = false; return; }
+  unit = p.unit;
+  $("version").textContent = "version " + p.version + (p.open ? ", just activated:" : "");
+  $("open").hidden = !p.open || !!p.question;
+  once("unit", p.units, () => p.units.map(u => { const o = make("option", u); o.value = u; return o; }));
+  $("unit").value = unit;
+  $("remove").disabled = !unit;
+  if (p.trouble) $("say").textContent = p.trouble;
+  once("doubts", p.doubts, () => p.doubts.map(d => {
+    const box = make("section"), bar = make("div", "", "bar"), was = make("button", "It happened"), wasnt = make("button", "It didn't: do it now");
+    box.append(make("h2", "Did this happen?"), make("p", `${d.action} (number ${d.id}, for ${d.unit})`),
+      make("p", `It isn't known here: ${d.why}. ` + (d.has_ended ? "That attempt has ended. Look now where it should have happened. It isn't done again by itself."
+        : "That attempt is still going on. Wait until this says that it has ended before you look.")), bar);
+    const settle = async done => {
+      was.disabled = wasnt.disabled = true;
+      try { await post("/settle", { id: d.id, was_done: done, had_ended: d.has_ended }); } catch (e) { $("say").textContent = e.message; }
+      refresh();
+    };
+    was.onclick = () => settle(true);
+    wasnt.onclick = () => settle(false);
+    wasnt.disabled = !d.has_ended;
+    bar.append(was, wasnt);
+    return box;
+  }));
+  const isTyping = $("view").contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+  isMoving = !!p.view && p.view.kind === "canvas";
+  document.body.classList.toggle("moving", isMoving);
+  if (!isTyping) once("view", [p.view, p.marked], () => !p.view ? [make("p", "There is nothing here. Make one with New.")] : [draw(p.view, [], true, null, p.marked)]);
+  $("beside").hidden = !p.shadow;
+  if (p.shadow) {
+    once("shadow", [p.shadow.view, p.view], () => p.shadow.view ? [draw(p.shadow.view, [], false, texts(p.view))] : []);
+    const names = p.beside.map(b => [b.id, b.name, b.id === p.shadow.of]);
+    once("which", names, () => names.length < 2 ? [document.createTextNode(names[0] ? `With ${names[0][1]}` : "")] : names.map(([id, name, is]) => {
+      const b = make("button", name);
+      b.setAttribute("aria-pressed", is);
+      b.onclick = () => { beside = id; refresh(); };
+      return b;
+    }));
+    $("compared").textContent = `${p.shadow.is_proved ? "Proved" : "Not proved yet"}. ${p.shadow.status}. ${p.shadow.inputs} inputs repeated, ${p.shadow.with_differences} with a difference.`;
+  }
+  once("question", p.question, () => question(p.question));
+  once("sessions", p.sessions, () => p.sessions.map(s => {
+    const box = make("label"), tick = make("input");
+    tick.type = "checkbox"; tick.checked = s.may_see_private;
+    tick.onchange = () => post("/allow", { session: s.id, yes: tick.checked });
+    box.append(tick, ` A tool is attached (${s.id.slice(0, 6)}). Let it see private fields.`);
+    return box;
+  }));
+  if (p.picture && p.picture.id !== asked && p.picture.unit === unit) { asked = p.picture.id; picture(p.picture); }
+}
+$("new").onclick = async () => {
+  const argument = prompt("The name of the new one:");
+  if (argument === null) return;
+  try { unit = (await post("/create", { argument })).unit; $("say").textContent = ""; } catch (e) { $("say").textContent = e.message; }
+  refresh();
+};
+$("remove").onclick = async () => {
+  if (!confirm(`Remove ${unit}? This can't be undone.`)) return;
+  try { await post("/remove", { unit }); $("say").textContent = ""; } catch (e) { $("say").textContent = e.message; }
+  refresh();
+};
+$("unit").onchange = e => { unit = e.target.value; refresh(); };
+function marking(is) {
+  isMarking = is;
+  $("mark").setAttribute("aria-pressed", is);
+  document.body.classList.toggle("marking", is);
+  $("say").textContent = is ? "Click what the tool should trace. Escape ends it." : "";
+}
+$("mark").onclick = () => marking(!isMarking);
+document.onkeydown = e => { if (e.key === "Escape" && isMarking) marking(false); };
+for (const action of ["undo", "keep"]) $(action).onclick = async () => {
+  if (action === "keep" && !confirm("Keep this version? Then there is no way back from here.")) return;
+  $("undo").disabled = $("keep").disabled = true;
+  try { const r = await post("/finish", { action }); $("say").textContent = r.error || (action === "undo" ? "The version before is back, with what you did since." : "Kept, and written to the project." + (r.project.changed_by_someone_else_and_left.length ? " Left alone, since they were changed there too: " + r.project.changed_by_someone_else_and_left.join(", ") : "")); }
+  catch (e) { $("say").textContent = e.message; }
+  $("undo").disabled = $("keep").disabled = false;
+  refresh();
+};
+$("view").addEventListener("click", async e => {
+  if (!isMarking) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const at = e.target.closest("[data-path]");
+  if (!at) return;
+  marking(false);
+  try { await post("/mark", { unit, path: JSON.parse(at.dataset.path) }); $("say").textContent = `Marked ${at.dataset.id}. The tool can trace it now.`; }
+  catch (x) { $("say").textContent = x.message; }
+  refresh();
+}, true);
+(async function again() {
+  await refresh();
+  setTimeout(again, isMoving ? 0 : 700);
+})();
+</script></html>

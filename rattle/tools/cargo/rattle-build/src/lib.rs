@@ -289,7 +289,7 @@ impl Build {
         let out = absolute(&out)?;
         let work = absolute(&work)?;
 
-        for var in ["RATTLE_BIN", "RATTLE_SRC", "RATTLE_STORE", "RATTLE_PROVE", "RATTLE_PROVE_SOURCE", "RATTLE_PROVE_CACHE",
+        for var in ["MACOSX_DEPLOYMENT_TARGET", "RATTLE_BIN", "RATTLE_SRC", "RATTLE_STORE", "RATTLE_PROVE", "RATTLE_PROVE_SOURCE", "RATTLE_PROVE_CACHE",
             "RATTLE_PROVE_THREADS", "RATTLE_PROVE_KEY_CACHE", "RATTLE_BUILD_SLOT"]
         {
             println!("cargo:rerun-if-env-changed={var}");
@@ -488,11 +488,15 @@ impl Build {
         // 4. The runtime's C half, and the archive.
         let darwin = self.tree.join("compiler/backend/runtime/darwin");
         let mut members = vec![rattle_o];
+        // The program's header says what cargo asks rustc for. The C half needs 13.0, so its objects never say less.
+        let asked = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
+        let major = asked.split('.').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+        let oldest = format!("-mmacosx-version-min={}", if major < 13 { "13.0" } else { &asked });
         for part in ["shim", "threads"] {
             let o = self.work.join(format!("{part}.o"));
             self.run(
                 &format!("clang-{part}"),
-                Command::new("clang").args(["-arch", "arm64", "-Wall", "-Werror", "-O2", "-c"]).arg(darwin.join(format!("{part}.c"))).arg("-o").arg(&o),
+                Command::new("clang").args(["-arch", "arm64", "-Wall", "-Werror", "-Werror=unguarded-availability-new", "-O2", &oldest, "-c"]).arg(darwin.join(format!("{part}.c"))).arg("-o").arg(&o),
             )?;
             members.push(o);
         }
@@ -529,6 +533,18 @@ impl Build {
 
         println!("cargo:rustc-link-search=native={}", self.out.display());
         println!("cargo:rustc-link-lib=static={ARCHIVE}");
+        // `ld` crashes on 1 GiB of data without an option, which Cargo gives to this package's programs and tests only.
+        // The script is compiled in, since an installed tree may be older than it.
+        let script = include_str!("../../../rattle-mac/large-link.sh");
+        let option = self.run("large-link", Command::new("bash").args(["-c", script, "large-link.sh"]).arg(&library))?;
+        if !option.is_empty() {
+            let option = option.trim();
+            println!("cargo:rustc-link-arg={option}");
+            println!(
+                "cargo:warning=Apple's ld crashes on 1 GiB of data without {option}. This package's programs get it; \
+                 a program in another package needs `-C link-arg={option}` in its RUSTFLAGS"
+            );
+        }
         let summary: Vec<String> = crates.iter().map(|(n, k)| format!("{n}: {} exports", k.exports.len())).collect();
         self.note(&format!("done: {} ({:.1}s)", summary.join(", "), self.started.elapsed().as_secs_f64()));
         Ok(Built { bindings: bindings_path, library })

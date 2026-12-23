@@ -240,7 +240,7 @@ itself has not run: that needs the release and the push.
 For the integrator:
 
 ```sh
-bash rattle/tools/arm64-port/M4.1/make-release.sh     # gh release create stage2-x86_64-linux-2026-12-19 --repo punnerud/rattle-macos --target 9b80a34b6... --prerelease
+bash rattle/tools/arm64-port/M4.1/make-release.sh     # gh release create stage2-x86_64-linux-2026-12-19 --repo punnerud/rattle-mpe --target 9b80a34b6... --prerelease
 cp rattle/tools/arm64-port/M4.1/stage2-x86.yml .github/workflows/stage2-x86.yml
 gh workflow run stage2-x86.yml --ref arm64-macos
 ```

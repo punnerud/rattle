@@ -153,6 +153,7 @@ def identity(tools):
     here = Path(__file__).resolve().parent
     files = [tools.scripts / LIBRARY, here / "_bindings.py", here / "_types.py", here / "_build.py"]
     files.append(here / "_platform.py")
+    files.append(tools.scripts / "tools/rattle-mac/large-link.sh")
     files += sorted((tools.scripts / "tools/rattle-mac/library").iterdir())
     files += sorted((tools.scripts / "tools/cargo/rattle-build/src").iterdir())
     for path in files:

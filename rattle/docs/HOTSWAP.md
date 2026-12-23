@@ -6,6 +6,9 @@
 > see **[hotswap/](../../hotswap/README.md)** (126 declarations, no holes, no axioms; about 0.5 s to
 > check). One finding from it: rollbacks in the middle of a trace need an extra condition, that no
 > version 1 request changes what `forward` loses (`Stable`), or the stored residual goes stale.
+>
+> **[tools/trace-back](../tools/trace-back/README.md)** follows this design in a development tool for arm64 macOS, with each
+> version in a process of its own. It tries each pair on the real state, and doesn't prove it.
 
 ## 1. Goal
 

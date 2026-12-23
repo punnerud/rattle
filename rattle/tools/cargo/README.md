@@ -153,6 +153,12 @@ build stops and names the item. Write that binding by hand from the `ffi` module
 
 - arm64 macOS only (`TARGET` and `HOST` `aarch64-apple-darwin`), and only for executables: the object needs
   `__mh_execute_header`, so Cargo's `cdylib` and `dylib` can't hold Rattle crates. `library.sh --dynamic` can make a dylib. `cargo test` binaries are fine.
+- Apple's `ld` crashes on 1 GiB of data unless it gets `-no_fixup_chains`. Above 1,000,000,000 bytes `rattle-build` gives
+  it that for this package's programs and tests. Cargo doesn't pass it on to a program in another package, so there set
+  `RUSTFLAGS="-C link-arg=-Wl,-no_fixup_chains"`.
+- The runtime calls functions that came with macOS 13.0. The program's header has what Cargo asks for, though, which is
+  macOS 11.0 unless `MACOSX_DEPLOYMENT_TARGET` says otherwise. Set it to 13.0 for a header that is right,
+  and use rustup's Rust: the standard library of Homebrew's is built for the macOS that it is installed on.
 - The Rattle code is built by the baseline arm64 generator, which is tested, not proved (see below).
 - `extern "Rust"` imports in the Rattle crates are not wired up (build.sh does that for Rattle programs).
 - The proofs of the crates outside the library are redone in each OUT_DIR (a new profile, a new copy).

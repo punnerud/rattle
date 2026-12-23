@@ -18,6 +18,14 @@ if [[ $# != 3 || ( $catch && ! $dynamic ) ]]; then
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
+# The oldest macOS that runs what is built. clang, cc, rustc and cargo all read this. The runtime calls functions that
+# came with 13.0. A program with an older one in its header would fail at its start there.
+case ${MACOSX_DEPLOYMENT_TARGET:=13.0} in
+  [0-9] | [0-9].* | 1[0-2] | 1[0-2].*)
+    echo "library.sh: MACOSX_DEPLOYMENT_TARGET is $MACOSX_DEPLOYMENT_TARGET, but Rattle needs macOS 13.0, so that is used" >&2
+    MACOSX_DEPLOYMENT_TARGET=13.0 ;;
+esac
+export MACOSX_DEPLOYMENT_TARGET
 # The tree with library/ and the runtime. An installed compiler has its own.
 RATTLE_SRC=${RATTLE_SRC:-$(cd "$here/../.." && pwd)}
 export RATTLE_SRC
@@ -41,7 +49,7 @@ if grep -Ex '_rattle_(library_.*|build_park)' "$tmp/exports" >&2; then
   exit 1
 fi
 for source in start panic; do
-  clang -arch arm64 -Wall -Werror -O2 -c "$here/library/$source.c" -o "$tmp/$source.o"
+  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$here/library/$source.c" -o "$tmp/$source.o"
 done
 # A panic goes through panic.c, which says so if the library hasn't started.
 mkdir "$tmp/plain"
@@ -54,7 +62,7 @@ if [[ $dynamic ]]; then
   if [[ $1 = --crates ]]; then name=$(awk '{ sub(/#.*/, "") } NF { n = $1 } END { print n }' "$2"); fi
   { nm -gUj "$tmp/librattle_build_objects.a" | awk '/:$/ { own = $0 ~ /rattle\.o\)?:$/; next } own && NF' |
       grep -v '^_rattle_build_'; echo _rattle_library_init; } >"$tmp/public"
-  clang -arch arm64 -Wall -Werror -O2 -c "$here/library/pin.c" -o "$tmp/pin.o"
+  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$here/library/pin.c" -o "$tmp/pin.o"
   objects=("$tmp/librattle_build_objects.a" "$tmp/pin.o")
   if [[ $catch ]]; then
     # Only the dylib gets this. The archive beside it stays an ordinary one.
@@ -73,12 +81,14 @@ if [[ $dynamic ]]; then
     for source in "$here/library/catch.s" "$tmp/catch/stubs.s"; do
       clang -arch arm64 -c "$source" -o "$tmp/catch/$(basename "$source" .s)-asm.o"
     done
-    clang -arch arm64 -Wall -Werror -O2 -I"$RATTLE_SRC/compiler/backend/runtime/darwin" \
+    clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -I"$RATTLE_SRC/compiler/backend/runtime/darwin" \
       -c "$here/library/catch.c" -o "$tmp/catch/catch.o"
     objects=("$tmp/catch/redirected.o" "$tmp/catch/all.a" "$tmp/catch/catch.o" "$tmp/catch/"*-asm.o "$tmp/pin.o")
   fi
+  large=$(CC=clang "$here/large-link.sh" "$tmp/librattle_build_objects.a") || {
+    echo "library.sh: a dylib needs ld, so this one can't be linked" >&2; exit 1; }
   # The code finds its own start by the header, whose symbol has another name in a dylib.
-  clang -arch arm64 -dynamiclib -Wl,-all_load "${objects[@]}" \
+  clang -arch arm64 -dynamiclib ${large:+"$large"} -Wl,-all_load "${objects[@]}" \
     -Wl,-alias,__mh_dylib_header,__mh_execute_header -Wl,-exported_symbols_list,"$tmp/public" \
     -install_name "@rpath/lib$name.dylib" -o "$tmp/lib$name.dylib"
 fi
