@@ -39,6 +39,7 @@ OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "perform
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
 CONDITIONAL = A + "performs/specs/Forms/Conditional.antt"
 SIGNS = A + "performs/specs/Forms/Signs.antt"
+ZEROS = A + "performs/specs/Forms/Zeros.antt"
 WRITTEN = A + "performs/specs/Forms/Written.antt"
 NARROW = A + "performs/specs/Forms/Narrow.antt"
 OPERANDS = A + "performs/specs/Forms/Operands.antt"
@@ -49,6 +50,7 @@ CODE, INTEGER_CODE = A + "performs/src/lib.rt", A + "performs/src/integers.rt"
 INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/specs/Behaves.antt"
 STEPPING = A + "performs/lemmas/Stepping.antt"
 WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
+PUSHES = A + "performs/specs/Forms/Pushes.antt"
 CALLS = A + "performs/specs/Forms/Calls.antt"
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
@@ -92,6 +94,9 @@ WRONG = [
     ("MOVSX clears what is above", SIGNS, "0x93400000 + top_bit", "0xD3400000 + top_bit", "arm64_performs contracts"),
     ("MOVSX of 16 bits loads 8", SIGNS, "part_width Part.half = Width.W16", "part_width Part.half = Width.W8", "arm64_performs contracts"),
     ("the encoder's MOVSXD loads 16 bits", A + "performs/src/signs.rt", "spread(2, 31,", "spread(1, 31,", "arm64_performs theorem"),
+    ("MOVZX keeps what is above", ZEROS, "0xD3400000 + top_bit", "0xB3400000 + top_bit", "arm64_performs contracts"),
+    ("MOV of 32 bits moves 16", ZEROS, "Size.S32 d (Rm.Reg n) = zero_words Part.word", "Size.S32 d (Rm.Reg n) = zero_words Part.half", "arm64_performs contracts"),
+    ("the encoder's MOVZX of 8 bits takes 16", A + "performs/src/zeros.rt", "Narrow::N8 => clear(7,", "Narrow::N8 => clear(15,", "arm64_performs theorem"),
     ("INC of memory stores nothing", WRITTEN, "(own ++ [ access_word 0x38000000 log 17 way.from way.offset ])", "own", "arm64_performs contracts"),
     ("DEC of memory adds", WRITTEN, "UnaryOp.Dec w (Rm.Mem place) = by_one_written sets true", "UnaryOp.Dec w (Rm.Mem place) = by_one_written sets false", "arm64_performs contracts"),
     ("INC of memory stores X16", WRITTEN, "0x38000000 log 17", "0x38000000 log 16", "arm64_performs contracts"),
@@ -116,6 +121,12 @@ WRONG = [
     ("a jump may go to half a word", BRANCHES, "pub is_aligned : to % 4 ≡ 0", "pub is_aligned : to % 2 ≡ 0", "arm64_performs contracts"),
     ("a branch reads a flag that nobody promised", BRANCHES, "pub reads : AreRead host here (tested c)", "pub reads : Unit", "arm64_performs contracts"),
     ("BR takes no account of the flags", STEPPING, "LeavesFlags host (Inst.JmpTo _) here = LeavesAll host here", "LeavesFlags host (Inst.JmpTo _) here = Unit", "arm64_performs contracts"),
+    ("PUSH stores another register", PUSHES, "[ copy_word 16 r.n, push_word ]", "[ copy_word 17 r.n, push_word ]", "arm64_performs contracts"),
+    ("PUSH moves X4 before it reads it", PUSHES, "[ copy_word 16 r.n, push_word ]", "[ push_word, copy_word 16 r.n ]", "arm64_performs contracts"),
+    ("POP gives X17", PUSHES, "[ pop_word, copy_word r.n 16 ]", "[ pop_word, copy_word r.n 17 ]", "arm64_performs contracts"),
+    ("the encoder's POP pushes", CODE, "two(0xF8408490, 0xAA1003E0", "two(0xF81F8C90, 0xAA1003E0", "arm64_performs theorem"),
+    ("UD2 is NOP", A + "performs/specs/Forms/Traps.antt", "trap_word = 0", "trap_word = 0xD503201F", "arm64_performs contracts"),
+    ("the encoder's UD2 is NOP", CODE, "Inst::Ud2 => one(0)", "Inst::Ud2 => one(0xD503201F)", "arm64_performs theorem"),
     ("a call returns to its last word", CALLS, "[ next_word 3, push_word", "[ next_word 2, push_word", "arm64_performs contracts"),
     ("a call jumps before it pushes", CALLS, "push_word, branch_to r.n ]", "branch_to r.n, push_word ]", "arm64_performs contracts"),
     ("a call takes its target from the moved stack pointer", CALLS, "is_ours r.n && not (eqb r.n 4)", "is_ours r.n && not (eqb r.n 5)", "arm64_performs contracts"),

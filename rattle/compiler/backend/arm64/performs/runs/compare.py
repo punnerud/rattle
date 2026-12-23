@@ -16,12 +16,15 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
         bits, by = int(bits), int(form == "by")
     elif words[1] == "const": value = words.pop(0)
     name, d, n, sets, *own = words
-    narrow = bits < 32 and name not in ("cmp", "test", "sext")
+    if name == "ud2":  # It ends the process, so it isn't run.
+        if own != ["0"] * 4: raise SystemExit(f"not UDF #0: {line}")
+        continue
+    narrow = bits < 32 and name not in ("cmp", "test", "sext", "mov")
     if own == ["refused"]:
-        if name not in ("adc", "ud2", "sext32") and not narrow and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
+        if name not in ("adc", "sext32") and not narrow and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
         refused += 1
         continue
-    if name in ("adc", "ud2", "sext32") or narrow or (name, d) == ("callto", "4") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
+    if name in ("adc", "sext32") or narrow or (name, d) == ("callto", "4") or max(int(d), int(n)) > 15 and (name != "const" or int(d) > 15):
         raise SystemExit(f"accepted: {line}")
     k = len(table)
     body = f" .byte {','.join(own)}\\n"
@@ -45,7 +48,7 @@ source.write_text('''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t W;
-enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_ };
+enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_ };
 ''' + "".join(asm) + "static struct { const char *name; int op, d, n, sets, bits, by; W value; void (*run)(W *); } all[] = {\n"
     + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
@@ -72,6 +75,8 @@ int main(void) {
     if (all[c].op == jmpto_ || all[c].op == callto_) before[17] = (W)&now[all[c].d];
     if (all[c].op == callto_) before[4] = (W)(&cell + 1);
     if (all[c].op == ret_) { before[4] = (W)&cell; before[17] = (W)&cell; }
+    if (all[c].op == push_) before[4] = (W)(&cell + 1);
+    if (all[c].op == pop_) { before[4] = (W)&cell; cell = before[5] ^ before[6] << 7; }
     memcpy(want, before, sizeof want); memcpy(now, before, sizeof now);
     int bits = all[c].bits, up = 64 - bits; W low = ~(W)0 >> up;
     W a = before[all[c].d] & low, b = (all[c].by ? all[c].value : before[all[c].n]) & low, r = 0;
@@ -96,6 +101,8 @@ int main(void) {
     case const_: r = all[c].value; break;
     case jcc_: case jmp_: case jmpto_: writes = 0; break;
     case callto_: writes = 0; want[4] -= 8; break;
+    case push_: writes = 0; want[4] -= 8; break;
+    case pop_: want[4] += 8; r = cell; break;
     case ret_: writes = 0; want[4] += 8; break;
     }
     if (writes) want[all[c].d] = r;
@@ -107,6 +114,7 @@ int main(void) {
     if (all[c].op == jcc_) right = now[17] == taken(all[c].d, before[16]);
     if (all[c].op == jmp_) right = now[17] == 1;
     if (all[c].op == jmpto_) { right = now[all[c].d] != before[all[c].d]; want[all[c].d] = now[all[c].d]; }
+    if (all[c].op == push_) right = cell == before[all[c].d];
     // The target is right after the call, so it is also the return address.
     if (all[c].op == callto_) { right = cell && cell == now[all[c].d]; want[all[c].d] = cell; }
     if (!right || memcmp(now, want, sizeof want)) {
