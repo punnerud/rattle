@@ -9,18 +9,21 @@
 from Arm64.Decode use Instr, decode
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Lemmas.Answering use IsAt, does_unmap, does_wait, does_wake, requests_unmap
-from Rattle.arm64_darwin.specs.Lemmas.Kept use only_kept, own_build, plain_known, plain_region, returning_kept
+from Rattle.arm64_darwin.specs.Chip use Calls, Quiet, darwin_chip, gets_number, gets_place
+from Rattle.arm64_darwin.specs.Freed use freed_on_darwin
+from Rattle.arm64_darwin.specs.Lemmas.Answering use
+    IsAt, does_unmap, does_wait, does_wake, requests_unmap
+from Rattle.arm64_darwin.specs.Lemmas.Kept use
+    only_kept, own_build, plain_known, plain_region, returning_kept
 from Rattle.arm64_darwin.specs.Lemmas.Lifting use
     Keeps, KeptRegisters, ViewOf, bare, kept, kept_host, lifted, viewed
 from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine, wait_words, wake_words
 from Rattle.arm64_darwin.specs.Lemmas.Stub use Reaches
 from Rattle.arm64_darwin.specs.Lemmas.Unmapping use unmap_words
-from Rattle.arm64_darwin.specs.Freed use freed_on_darwin
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.Threads use
     ComesBack, HasRoom, HasThreads, by_numbers, unmap_symbol, wait_symbol, wake_symbol, yield_symbol
-from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, machine_of
+from Rattle.arm64_theory.specs.Chip use HasWord, machine_of
 from Rattle.arm64_theory.specs.Lemmas.StackPointer use keeps_sp, writes_sp
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
@@ -55,21 +58,30 @@ NeverWrites image =
     → decode word ≡ some i
     → writes_sp i ≡ false
 
+-- Nor does a function that shows nothing.
+keeps_stack_too :
+    {quiet : Quiet} {before after : Registers} → Calls quiet before after → after.sp ≡ before.sp
+keeps_stack_too (gets_place _ leaves _) = leaves.stack
+keeps_stack_too (gets_number _ _ leaves _) = leaves.stack
+
 -- Whatever a thread promises of its SP alone, it keeps.
 pub keeps_of_sp :
-    (Ok : (sp : ℕ) → Type 0) {abi : Running.Abi arm64_chip}
-    (host : Host (processor_of arm64_chip abi))
+    {quiet : Quiet} (Ok : (sp : ℕ) → Type 0) {abi : Running.Abi (darwin_chip quiet)}
+    (host : Host (processor_of (darwin_chip quiet) abi))
     → NeverWrites host.image
     → ((before after : Registers) (result : ℤ)
         → host.kernel.Resumes before result after
         → after.sp ≡ before.sp)
     → ((parent child : Registers) → host.kernel.Forks parent child → Ok child.sp)
-    → Keeps (processor_of arm64_chip abi) (λ registers. Ok registers.sp) host
+    → Keeps (processor_of (darwin_chip quiet) abi) (λ registers. Ok registers.sp) host
 keeps_of_sp Ok host never keeps_stack new_stack = record {
-  steps = λ rights before after _ (i, next, same) good.
-      let is_same : after.registers.sp ≡ before.registers.sp =
-        ap (λ (cpu : Cpu Registers). cpu.registers.sp) same
-        ∙ keeps_sp i (machine_of before) (never _ _ i next.is_aligned next.has_word next.means) in
+  steps = λ rights before after _ step good.
+      let is_same : after.registers.sp ≡ before.registers.sp = elim step [
+        | inl (i, next, same) ↦
+            ap (λ (cpu : Cpu Registers). cpu.registers.sp) same
+            ∙ keeps_sp i (machine_of before) (never _ _ i next.is_aligned next.has_word next.means)
+        | inr (_, called, _) ↦ keeps_stack_too called
+      ] in
       subst⁻¹ Ok is_same good;
   comes_back = λ before after result _ resumes good.
       subst⁻¹ Ok (keeps_stack before after result resumes) good;
@@ -81,22 +93,25 @@ mod _ (may_call : Name → ℕ → Bool) where
   abbrev pub Good : Registers → Type 0
   Good registers = HasRoom may_call registers.sp
 
-  mod _ {abi : Running.Abi arm64_chip} (host : Host (processor_of arm64_chip abi)) where
+  mod _ {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)}
+      (host : Host (processor_of (darwin_chip quiet) abi)) where
     pub keeps_promise : {address_of : Name → ℕ}
         → NeverWrites host.image
         → HasThreads abi host.kernel address_of may_call
-        → Keeps (processor_of arm64_chip abi) Good host
+        → Keeps (processor_of (darwin_chip quiet) abi) Good host
     keeps_promise never has_threads =
         keeps_of_sp (HasRoom may_call) host never has_threads.keeps_stack
           has_threads.new_stack_has_room
 
     mod _ {address_of : Name → ℕ} (never : NeverWrites host.image)
         (has_threads : HasThreads abi host.kernel address_of may_call) where
-      abbrev Seen : Process (processor_of arm64_chip abi) → Type 0
-      Seen = ViewOf (processor_of arm64_chip abi) Good host (keeps_promise never has_threads)
+      abbrev Seen : Process (processor_of (darwin_chip quiet) abi) → Type 0
+      Seen =
+          ViewOf (processor_of (darwin_chip quiet) abi) Good host (keeps_promise never has_threads)
 
       -- A process with one thread, which has room.
-      pub first_view : (first : Process (processor_of arm64_chip abi)) (registers : Registers)
+      pub first_view :
+          (first : Process (processor_of (darwin_chip quiet) abi)) (registers : Registers)
           → first.tasks 0 ≡ ready registers
           → ((n : ℕ) → first.tasks (suc n) ≡ absent)
           → Good registers
@@ -109,17 +124,18 @@ mod _ (may_call : Name → ℕ → Bool) where
 
       -- So the theorem about threads that keep the promise is one about macOS's plain process.
       pub follows_if_kept :
-          {source : Source} (first : Process (processor_of arm64_chip abi)) (view : Seen first)
-          → FollowsSource (kept_host (processor_of arm64_chip abi) Good host) source (
+          {source : Source} (first : Process (processor_of (darwin_chip quiet) abi))
+          (view : Seen first)
+          → FollowsSource (kept_host (processor_of (darwin_chip quiet) abi) Good host) source (
               viewed
-                (processor_of arm64_chip abi)
+                (processor_of (darwin_chip quiet) abi)
                 Good host
                 (keeps_promise never has_threads)
                 first view)
           → FollowsSource host source first
       follows_if_kept first view inner =
-          lifted (processor_of arm64_chip abi) Good host (keeps_promise never has_threads) first
-            view inner
+          lifted (processor_of (darwin_chip quiet) abi) Good host (keeps_promise never has_threads)
+            first view inner
 
 -- ## What a thread has when it begins
 
@@ -134,21 +150,27 @@ has_numbers needs floor sp is_aligned has_room are_small symbol which =
 
 -- ## The routines, without a premise about SP
 
-mod _ {interface : Interface} (may_call : Name → ℕ → Bool)
-    (build : Build (processor_of arm64_chip (abi_for arm64_chip interface))) (region : Region)
-    (known : Knowledge (own_build (Good may_call) build))
-    (start : Cpu
-      (KeptRegisters (processor_of arm64_chip (abi_for arm64_chip interface)) (Good may_call)))
+mod _ {quiet : Quiet} {interface : Interface} (may_call : Name → ℕ → Bool)
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (known : Knowledge (own_build (Good may_call) build))
+    (start : Cpu (
+      KeptRegisters
+        (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        (Good may_call)))
     (is_region : IsRegion (own_build (Good may_call) build) region)
     (is_for_x86 : build.source.program.declarations.target ≡ x86_64) (address_of : Name → ℕ)
     (has_threads : HasThreads
-      (abi_for arm64_chip interface)
+      (abi_for (darwin_chip quiet) interface)
       build.host.kernel address_of may_call) where
   abbrev plain_start : Cpu Registers
-  plain_start = bare (processor_of arm64_chip (abi_for arm64_chip interface)) (Good may_call) start
+  plain_start =
+      bare (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        (Good may_call) start
 
-  abbrev the_build :
-      Build (kept (processor_of arm64_chip (abi_for arm64_chip interface)) (Good may_call))
+  abbrev the_build : Build (
+      kept
+        (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        (Good may_call))
   the_build = own_build (Good may_call) build
 
   pub does_kept_wake : {base : ℕ}
@@ -164,9 +186,10 @@ mod _ {interface : Interface} (may_call : Name → ℕ → Bool)
               unit start
   does_kept_wake placed code reaches address count called =
       let (asked, enough, only) =
-        does_wake {interface = interface} build region (plain_known (Good may_call) build known)
-          plain_start (plain_region (Good may_call) build is_region) is_for_x86 address_of may_call
-          has_threads start.registers.1 placed code reaches address count called in
+        does_wake {quiet = quiet} {interface = interface} build region
+          (plain_known (Good may_call) build known) plain_start
+          (plain_region (Good may_call) build is_region) is_for_x86 address_of may_call has_threads
+          start.registers.1 placed code reaches address count called in
       (asked, enough,
         only_kept (Good may_call) build region known Routine.wake
           [ int u64 (pos address), int u32 (pos (wake_count count)) ] start _ _ only)
@@ -183,10 +206,11 @@ mod _ {interface : Interface} (may_call : Name → ℕ → Bool)
         → DoesWait the_build region known Routine.wait arguments start p expected has_timeout
   does_kept_wait placed code sleeping yielding p expected has_timeout nanoseconds called =
       let (is_shared, does) =
-        does_wait {interface = interface} build region (plain_known (Good may_call) build known)
-          plain_start (plain_region (Good may_call) build is_region) is_for_x86 address_of may_call
-          has_threads start.registers.1 placed code sleeping yielding p expected has_timeout
-          nanoseconds called in
+        does_wait {quiet = quiet} {interface = interface} build region
+          (plain_known (Good may_call) build known) plain_start
+          (plain_region (Good may_call) build is_region) is_for_x86 address_of may_call has_threads
+          start.registers.1 placed code sleeping yielding p expected has_timeout nanoseconds
+          called in
       (is_shared,
         elim does [
           | inl (timeout, is_some_time, reads_shared, only) ↦ inl (timeout, is_some_time,
@@ -200,8 +224,7 @@ mod _ {interface : Interface} (may_call : Name → ℕ → Bool)
                 _ _ only)
         ])
 
-  pub does_kept_unmap :
-      {base : ℕ}
+  pub does_kept_unmap : {base : ℕ}
       → IsAt (build.host.image.entry Routine.unmap_pages) base
       → HasRoutine build.host.image base unmap_words
       → Reaches build.host.image start.bytes (base + 4 * 29) (address_of unmap_symbol)
@@ -213,12 +236,14 @@ mod _ {interface : Interface} (may_call : Name → ℕ → Bool)
   does_kept_unmap placed code reaches frees p zero called =
       returning_kept (Good may_call) build region known Routine.unmap_pages
         [ ptr p, int u64 (pos 0) ] start unit
-        (does_unmap {interface = interface} build region (plain_known (Good may_call) build known)
-          plain_start (plain_region (Good may_call) build is_region) is_for_x86 address_of
-          may_call has_threads start.registers.1 placed code reaches frees p 0 called)
-  does_kept_unmap placed code reaches frees p (suc fewer) called = λ _.
-      inl (only_kept (Good may_call) build region known Routine.unmap_pages
-        [ ptr p, int u64 (pos (suc fewer)) ] start _ _ (
-          requests_unmap {interface = interface} build region (plain_known (Good may_call) build known)
-            plain_start (plain_region (Good may_call) build is_region) is_for_x86 address_of
-            may_call has_threads start.registers.1 placed code reaches frees p (suc fewer) omega called))
+        (does_unmap {quiet = quiet} {interface = interface} build region
+          (plain_known (Good may_call) build known) plain_start
+          (plain_region (Good may_call) build is_region) is_for_x86 address_of may_call has_threads
+          start.registers.1 placed code reaches frees p 0 called)
+  does_kept_unmap placed code reaches frees p (suc fewer) called = λ _. inl (
+      only_kept (Good may_call) build region known Routine.unmap_pages
+        [ ptr p, int u64 (pos (suc fewer)) ] start _ _
+        (requests_unmap {quiet = quiet} {interface = interface} build region
+          (plain_known (Good may_call) build known) plain_start
+          (plain_region (Good may_call) build is_region) is_for_x86 address_of may_call has_threads
+          start.registers.1 placed code reaches frees p (suc fewer) omega called))

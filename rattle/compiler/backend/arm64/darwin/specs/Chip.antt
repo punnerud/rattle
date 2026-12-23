@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The processor of a process on macOS: arm64's, and a step for a call of a function that shows nothing.
+--
+-- `__error` and `OSAtomicAdd32` ask the kernel for nothing, show in no trace and change none of the program's memory. A
+-- routine calls them after a request that failed, where the original lets it ask for no other service. So such a call is one
+-- step of the processor here. It is one only outside the program's image, so no step of the program's own code changes.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.LastError use error_number, error_place
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Follows use Chip
+from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
+from native.Bool use leb, ltb
+from std.Bool use Bool, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use none
+from std.Path use ◌≡◌
+
+-- Where libSystem has the two.
+pub record Quiet : Type 0 where
+  pub finds_error : ℕ  -- `__error`
+  pub adds : ℕ  -- `OSAtomicAdd32`
+  pub has_room : (sp : ℕ) → Bool  -- as `may_call` in `System.antt`: SP is aligned, and libSystem may write below it
+
+abbrev pub error_symbol : Name  -- __error
+error_symbol = [ 95, 95, 95, 101, 114, 114, 111, 114 ]
+
+abbrev pub add_symbol : Name  -- OSAtomicAdd32
+add_symbol = [ 95, 79, 83, 65, 116, 111, 109, 105, 99, 65, 100, 100, 51, 50 ]
+
+abbrev pub quiet_of : (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) → Quiet
+quiet_of address_of may_call = record {
+  finds_error = address_of error_symbol;
+  adds = address_of add_symbol;
+  has_room = λ sp. may_call error_symbol sp && may_call add_symbol sp;
+}
+
+-- X19 to X29, and what isn't a register: a function that doesn't fail leaves the error alone.
+abbrev pub stays : (number : ℕ) → Bool
+stays number = leb 19 number && ltb number 30
+
+pub record Leaves (before after : Registers) : Type 0 where
+  pub to_caller : after.pc ≡ before.x 30 % 2 ^ 64
+  pub stack : after.sp ≡ before.sp
+  pub registers : (number : ℕ) → stays number ≡ true → after.x number ≡ before.x number
+  pub number : after.x error_number ≡ before.x error_number
+  pub place : after.x error_place ≡ before.x error_place
+  pub doubles :
+      (number : ℕ) → 8 ≤ number → number < 16 → after.q number % 2 ^ 64 ≡ before.q number % 2 ^ 64
+
+-- It adds 0 to the number and gives the sum, in 32 bits.
+abbrev pub Reads : (before : Registers) → Type 0
+Reads before = (before.x 0 % 2 ^ 32 ≡ 0) × (before.x 1 % 2 ^ 64 ≡ before.x error_place)
+
+pub data Calls (quiet : Quiet) (before : Registers) : (after : Registers) → Type 0 where
+  gets_place : {after : Registers}
+      → before.pc ≡ quiet.finds_error
+      → Leaves before after
+      → after.x 0 ≡ before.x error_place
+      → Calls quiet before after
+  gets_number : {after : Registers}
+      → before.pc ≡ quiet.adds
+      → Reads before
+      → Leaves before after
+      → after.x 0 % 2 ^ 32 ≡ before.x error_number
+      → Calls quiet before after
+
+abbrev pub MayCallQuietly : Quiet → Registers → Type 0
+MayCallQuietly quiet before =
+    (quiet.has_room before.sp ≡ true)
+    × ((before.pc ≡ quiet.finds_error) ⊎ ((before.pc ≡ quiet.adds) × Reads before))
+
+abbrev pub IsPlain : Rights → Type 0
+IsPlain (plain _ _) = Unit
+IsPlain (atomic _) = ⊥
+
+abbrev pub darwin_chip : Quiet → Chip
+darwin_chip quiet = record arm64_chip {
+  MayRun = λ image rights cpu.
+      arm64_chip.MayRun image rights cpu
+      ⊎ (IsPlain rights
+          × (image.bytes cpu.registers.pc ≡ none)
+          × MayCallQuietly quiet cpu.registers);
+  Step = λ image rights before after.
+      arm64_chip.Step image rights before after
+      ⊎ ((image.bytes before.registers.pc ≡ none)
+          × Calls quiet before.registers after.registers
+          × (after.bytes ≡ before.bytes));
+}

@@ -6,13 +6,15 @@
 from Arm64.Decode use decode, hint
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use add_symbol, darwin_chip, error_symbol, quiet_of
 from Rattle.arm64_darwin.specs.Lemmas.System use
     AreDistinct, AreOutside, all_calls, darwin_kernel, is_darwin
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
     Call, IsDarwin, argument, break_word, exits, gives_way, maps_pages, on_stack, reads_file,
     service_for, sets_action, symbol_of, unmaps_pages, waits_on, wakes_all, wakes_one, writes_file
-from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.assembler.specs.Follows use Chip
 use Rattle.assembler.specs.Lemmas.Running
 from RattleFunction.Processor use Image, plain
 from RattleIntegers.Integer use pos
@@ -23,7 +25,7 @@ from native.Bool use eqb, leb, ltb
 from native.List use get_or, get_or-eq_default, length
 from std.Bool use cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
-from std.Logic use ◌⊎◌
+from std.Logic use inl, ◌⊎◌
 from std.Option use none, some, some-injective
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
@@ -70,11 +72,38 @@ found_call wakes_all = refl
 found_call gives_way = refl
 found_call sets_action = refl
 
-pub are_distinct : AreDistinct example_address
-are_distinct a b same = some-injective _ _ (
+are_apart : (a b : Call) → example_address (symbol_of a) ≡ example_address (symbol_of b) → a ≡ b
+are_apart a b same = some-injective _ _ (
     sym (found_call a)
     ∙ ap (λ at. find (λ other. eqb at (example_address (symbol_of other))) all_calls) same
     ∙ found_call b)
+
+no_error : (call : Call) → ¬ (example_address (symbol_of call) ≡ example_address error_symbol)
+no_error exits same = omega only same
+no_error maps_pages same = omega only same
+no_error unmaps_pages same = omega only same
+no_error reads_file same = omega only same
+no_error writes_file same = omega only same
+no_error waits_on same = omega only same
+no_error wakes_one same = omega only same
+no_error wakes_all same = omega only same
+no_error gives_way same = omega only same
+no_error sets_action same = omega only same
+
+no_add : (call : Call) → ¬ (example_address (symbol_of call) ≡ example_address add_symbol)
+no_add exits same = omega only same
+no_add maps_pages same = omega only same
+no_add unmaps_pages same = omega only same
+no_add reads_file same = omega only same
+no_add writes_file same = omega only same
+no_add waits_on same = omega only same
+no_add wakes_one same = omega only same
+no_add wakes_all same = omega only same
+no_add gives_way same = omega only same
+no_add sets_action same = omega only same
+
+pub are_distinct : AreDistinct example_address
+are_distinct = record { among = are_apart; no_error = no_error; no_add = no_add }
 
 pub are_outside : AreOutside example_address example_image
 are_outside exits = refl
@@ -91,13 +120,16 @@ are_outside sets_action = refl
 abbrev pub example_stack : Range
 example_stack = range (2 ^ 41) (2 ^ 23)
 
-pub example_is_darwin : (abi : Running.Abi arm64_chip)
+abbrev pub example_chip : Chip
+example_chip = darwin_chip (quiet_of example_address (on_stack example_stack))
+
+pub example_is_darwin : (abi : Running.Abi example_chip)
     → IsDarwin abi
-        (darwin_kernel example_address example_image abi)
+        (darwin_kernel example_address (on_stack example_stack) example_image abi)
         example_image example_address
         (on_stack example_stack)
 example_is_darwin abi =
-    is_darwin example_address example_image abi are_distinct are_outside (on_stack example_stack)
+    is_darwin example_address (on_stack example_stack) example_image abi are_distinct are_outside
 
 -- ## The premises of its fields
 
@@ -138,10 +170,10 @@ unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
 is_nop = refl
 
 pub may_run :
-    arm64_chip.MayRun example_image
+    example_chip.MayRun example_image
       (plain (λ _. true) λ _. true)
       (record { registers = registers_at (code_start + 8) 0 0 0 0 0; bytes = λ _. 0 })
-may_run = (hint,
+may_run = inl (hint,
     record {
       word = 0xD503201F;
       is_aligned = refl;
@@ -163,8 +195,10 @@ pub asks_for_pages :
     × (service_for example_image maps_pages (argument asks) ≡ some (maps 16384))
 asks_for_pages = (refl, refl)
 
-pub gets_pages : (abi : Running.Abi arm64_chip)
-    → (darwin_kernel example_address example_image abi).Resumes asks (pos (2 ^ 42)) gets
+pub gets_pages : (abi : Running.Abi example_chip)
+    → (darwin_kernel example_address (on_stack example_stack) example_image abi).Resumes asks
+        (pos (2 ^ 42))
+        gets
 gets_pages _ = (maps 16384, refl,
     record {
       to_caller = refl;
@@ -190,9 +224,9 @@ pub asks_to_ignore :
         ≡ some (sets_up (range (code_start + 12) 16)))
 asks_to_ignore = (refl, refl)
 
-pub has_answer : (abi : Running.Abi arm64_chip) (result : ℕ)
+pub has_answer : (abi : Running.Abi example_chip) (result : ℕ)
     → (result ≡ 0) ⊎ (result ≡ 2 ^ 32 - 1)
-    → (darwin_kernel example_address example_image abi).Resumes ignores
+    → (darwin_kernel example_address (on_stack example_stack) example_image abi).Resumes ignores
         (pos 0)
         (record ignores { pc = 0; x = λ i. cond (eqb i 0) result (ignores.x i) })
 has_answer _ result which = (sets_up (range (code_start + 12) 16), refl,

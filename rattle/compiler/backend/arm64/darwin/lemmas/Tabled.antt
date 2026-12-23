@@ -8,6 +8,7 @@ use Arm64.Decode
 from Arm64.Decode use decode
 use Arm64.Richer
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip, quiet_of
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Lemmas.Complete use
     IsSample, file_there, linked_there, loaded_there, process_there
@@ -41,7 +42,6 @@ from Rattle.arm64_darwin.specs.System use IsDarwin, on_stack, symbol_of as symbo
 from Rattle.arm64_darwin.specs.Writing use file_of, is_name, name_bytes
 from Rattle.arm64_loading.specs.Image use Image, address_in
 from Rattle.arm64_loading.specs.Started use CanStart
-from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.arm64_witness.specs.Lemmas.Function use
     add_checked, add_checked_code, is_what_the_compiler_wrote
 from Rattle.arm64_witness.specs.Lemmas.Layout use
@@ -414,7 +414,11 @@ mod _ (case : Case) where
   -- ## The theorem, for any file and process of it
 
   mod _ {file : Bytes} {process : Process} (linked : IsLinked objects case.names file)
-      (loaded : IsLoaded (file_of file) process) where
+      (loaded : IsLoaded (file_of file) process)
+      (may_call : Name → (stack_pointer : ℕ) → Bool) where
+    abbrev pub quiet : Quiet
+    quiet = quiet_of process.address_of may_call
+
     pub small : HasSmallLocals linked.layout all_items
     small k d inside is_local = absurd (cc only (is_local, no_locals k d inside))
 
@@ -426,42 +430,45 @@ mod _ (case : Case) where
         omega only (none_there, its, linked.has_pages)
 
     abbrev pub the_image : Image objects
-    the_image = Correct.the_image the_source suits_there linked loaded small covers are_names_there
+    the_image =
+        Correct.the_image the_source suits_there linked loaded small covers are_names_there may_call
 
     abbrev pub floor : ℕ
-    floor = Correct.stack_end the_source suits_there linked loaded small covers are_names_there
+    floor =
+        Correct.stack_end the_source suits_there linked loaded small covers are_names_there may_call
 
     abbrev pub floor_fits : Fits suits_there.can the_image floor
     floor_fits =
         Correct.stack_end_fits the_source suits_there linked loaded small covers are_names_there
+          may_call
 
     -- What macOS runs, and what the source says, for a kernel that is as `IsDarwin` says.
     abbrev pub the_linking : Linking
     the_linking =
-        Hosted.linking the_source
-          (Correct.there the_source suits_there linked loaded small covers are_names_there floor
-            floor_fits)
-          (Correct.no_space the_source suits_there linked loaded small covers are_names_there floor
-            floor_fits)
-          (Correct.no_space_is the_source suits_there linked loaded small covers are_names_there
+        Hosted.linking quiet the_source
+          (Correct.there the_source suits_there linked loaded small covers are_names_there may_call
             floor floor_fits)
-          (Correct.compiled the_source suits_there linked loaded small covers are_names_there floor
-            floor_fits)
+          (Correct.no_space the_source suits_there linked loaded small covers are_names_there
+            may_call floor floor_fits)
+          (Correct.no_space_is the_source suits_there linked loaded small covers are_names_there
+            may_call floor floor_fits)
+          (Correct.compiled the_source suits_there linked loaded small covers are_names_there
+            may_call floor floor_fits)
 
     abbrev pub the_processor : Processor
     the_processor =
-        Correct.at_first the_source suits_there linked loaded small covers are_names_there floor
-          floor_fits
+        Correct.at_first the_source suits_there linked loaded small covers are_names_there may_call
+          floor floor_fits
 
     abbrev pub its_code : Seen
     its_code =
-        Correct.image the_source suits_there linked loaded small covers are_names_there floor
-          floor_fits
+        Correct.image the_source suits_there linked loaded small covers are_names_there may_call
+          floor floor_fits
 
     abbrev pub the_items : Mapped
     the_items =
-        Correct.there the_source suits_there linked loaded small covers are_names_there floor
-          floor_fits
+        Correct.there the_source suits_there linked loaded small covers are_names_there may_call
+          floor floor_fits
 
     -- The linker puts all of it within 32 MiB, so a distance in it is no instruction.
     is_small_image : the_items.program.offset (Marker LocalsEnd) ≤ 2 ^ 25
@@ -475,15 +482,15 @@ mod _ (case : Case) where
     pub leaves_sp_alone : NeverWrites its_code
     leaves_sp_alone =
         never_writes the_items
-          (Correct.no_space the_source suits_there linked loaded small covers are_names_there floor
-            floor_fits)
-          (Hosted.symbol_for the_source the_items
+          (Correct.no_space the_source suits_there linked loaded small covers are_names_there
+            may_call floor floor_fits)
+          (Hosted.symbol_for quiet the_source the_items
             (Correct.no_space the_source suits_there linked loaded small covers are_names_there
-              floor floor_fits)
+              may_call floor floor_fits)
             (Correct.no_space_is the_source suits_there linked loaded small covers are_names_there
-              floor floor_fits)
+              may_call floor floor_fits)
             (Correct.compiled the_source suits_there linked loaded small covers are_names_there
-              floor floor_fits))
+              may_call floor floor_fits))
           (loose_code_leaves_sp the_items is_small_image are_loose)
 
     -- The result, for the whole of what macOS runs.
@@ -491,30 +498,32 @@ mod _ (case : Case) where
       pub follows :
           FollowsSource
             (Correct.the_host the_source suits_there linked loaded small covers are_names_there
-              floor floor_fits kernel)
+              may_call floor floor_fits kernel)
             (declaring the_source no_instances)
             (first_process the_processor process.registers process.bytes (
-              Correct.given_stack the_source suits_there linked loaded small covers
-                are_names_there))
+              Correct.given_stack the_source suits_there linked loaded small covers are_names_there
+                may_call))
 
-    pub program_follows_there :
-        (kernel : Kernel the_processor) (may_call : Name → (stack_pointer : ℕ) → Bool)
-        → IsDarwin (abi_of arm64_chip the_linking) kernel its_code process.address_of may_call
+    pub program_follows_there : (kernel : Kernel the_processor)
+        → IsDarwin
+            (abi_of (darwin_chip quiet) the_linking)
+            kernel its_code process.address_of may_call
         → ((name : Name) (stack_pointer : ℕ)
             → on_stack process.stack name stack_pointer ≡ true
             → may_call name stack_pointer ≡ true)
         → Follows kernel
     unfolding suits_there
-    program_follows_there kernel may_call is_as_said gives_room = record {
+    program_follows_there kernel is_as_said gives_room = record {
       follows =
           Correct.program_follows the_source suits_there linked loaded small covers are_names_there
-            kernel may_call is_as_said gives_room leaves_sp_alone
+            may_call kernel is_as_said gives_room leaves_sp_alone
             (was_safe the_source case.is_safe);
     }
 
     -- And there is such a kernel, if `dyld` gives each function an address of its own.
     abbrev pub a_kernel : Kernel the_processor
-    a_kernel = darwin_kernel process.address_of its_code (abi_of arm64_chip the_linking)
+    a_kernel =
+        darwin_kernel process.address_of may_call its_code (abi_of (darwin_chip quiet) the_linking)
 
     pub is_outside : AreOutside process.address_of its_code
     is_outside call =
@@ -523,12 +532,17 @@ mod _ (case : Case) where
         grind_qf only (library_is_apart linked loaded small (symbol_for_call call),
           text.is_in_range, bounds.last (Marker LocalsStart) refl)
 
-    pub follows_there : AreDistinct process.address_of → Follows a_kernel
-    follows_there distinct =
-        program_follows_there a_kernel (on_stack process.stack)
-          (is_darwin process.address_of its_code (abi_of arm64_chip the_linking) distinct is_outside
-            (on_stack process.stack))
-          λ _ _ is. is
+    pub follows_there :
+        AreDistinct process.address_of
+        → ((name : Name) (stack_pointer : ℕ)
+            → on_stack process.stack name stack_pointer ≡ true
+            → may_call name stack_pointer ≡ true)
+        → Follows a_kernel
+    follows_there distinct gives_room =
+        program_follows_there a_kernel
+          (is_darwin process.address_of may_call its_code (abi_of (darwin_chip quiet) the_linking)
+            distinct is_outside)
+          gives_room
 
   -- ## A file and a process
 
@@ -555,14 +569,17 @@ mod _ (case : Case) where
   -- That process has room for its stack, so it doesn't just give up.
   pub has_its_stack :
       Correct.given_stack the_source suits_there is_linked is_loaded
-        (small is_linked is_loaded)
-        (covers is_linked is_loaded)
+        (small is_linked is_loaded (on_stack a_process.stack))
+        (covers is_linked is_loaded (on_stack a_process.stack))
         are_names_there
+        (on_stack a_process.stack)
       ≡ some (range (a_process.registers.sp - 65536 - 61440) 61440)
   unfolding address_of suits_there
   has_its_stack =
-      let there = the_image is_linked is_loaded in
-      let ends = linked_at is_linked is_loaded (small is_linked is_loaded) (Marker LocalsEnd) 0 in
+      let there = the_image is_linked is_loaded (on_stack a_process.stack) in
+      let ends =
+        linked_at is_linked is_loaded (small is_linked is_loaded (on_stack a_process.stack))
+          (Marker LocalsEnd) 0 in
       let low : address_in there (Marker LocalsEnd) ≤ a_process.registers.sp - 65536 =
         omega only (ends, is_linked.layout.sizes.fits, is_linked.has_pages) in
       let above : leb (address_in there (Marker LocalsEnd)) (a_process.registers.sp - 65536)
@@ -570,6 +587,17 @@ mod _ (case : Case) where
         grind_qf only low in
       rw above refl
 
+  are_distinct_there : AreDistinct a_process.address_of
+  are_distinct_there = record {
+    among = λ a b same. are_distinct.among a b (omega only same);
+    no_error = λ call same. are_distinct.no_error call (omega only same);
+    no_add = λ call same. are_distinct.no_add call (omega only same);
+  }
+
   -- Every premise holds of these.
-  pub it_runs : Follows is_linked is_loaded (a_kernel is_linked is_loaded)
-  it_runs = follows_there is_linked is_loaded λ a b same. are_distinct a b (omega only same)
+  pub it_runs :
+      Follows is_linked is_loaded
+        (on_stack a_process.stack)
+        (a_kernel is_linked is_loaded (on_stack a_process.stack))
+  it_runs =
+      follows_there is_linked is_loaded (on_stack a_process.stack) are_distinct_there λ _ _ is. is
