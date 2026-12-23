@@ -42,7 +42,7 @@ __asm__(".text\\n.p2align 2\\n_run:\\n stp x29, x30, [sp, #-32]!\\n stp x19, x20
 ''' + "\n".join(f'" .byte {",".join(code[i:i + 20])}\\n"' for i in range(0, len(code), 20)) + ''');
 extern void run(W *, const void *);
 extern const char cases[];
-enum { load_, store_, signed_, lea_, put_, cmov_, acquire_, release_, swap_, fetch_, exchange_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_, imul_ };
+enum { load_, store_, signed_, lea_, put_, cmov_, lower_, upper_, halves_, acquire_, release_, swap_, fetch_, exchange_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_, imul_ };
 enum { none_, into_, to_, by_, back_ };
 static struct { const char *name; int op, side, sets; W number; int size, t, form, base, index, scale; int64_t by; } all[] = {
 ''' + "".join(table) + '''};
@@ -124,6 +124,8 @@ int main(void) {
       want[16] = flags(r, bits, a < value, s != (int64_t)(r << up) >> up);
       if (r == 0) memcpy(hope + (at - (W)cell), &now[all[c].t], all[c].size), made++; else want[0] = value;
     }
+    else if (op == upper_) memcpy(&want[all[c].t], (void *)(at + 8), 8);
+    else if (op == halves_) memcpy(hope + (at - (W)cell), &now[all[c].t], 8), memcpy(hope + (at + 8 - (W)cell), &now[all[c].t], 8);
     else if (op == store_ || op == release_) memcpy(hope + (at - (W)cell), &now[all[c].t], all[c].size);
     else {
       memcpy(&value, (void *)at, all[c].size); W old = now[all[c].t] & low;
