@@ -12,7 +12,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
 use Rattle.arm64_darwin.specs.Lemmas.Library
 from Rattle.arm64_darwin.specs.Lemmas.Library use back_words, given, keep_words, move, saved
 from Rattle.arm64_darwin.specs.Lemmas.Stub use
-    Done, HasFrame, HasGiven, Reaches, as_asked, asks_and_returns, gives_back, scratch, v
+    Done, Ended, HasFrame, HasGiven, Reaches, as_asked, asks_and_returns, gives_back, scratch, v
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use argument
 from Rattle.arm64_darwin.specs.Threads use
@@ -28,7 +28,7 @@ use RattleDarwin.UlockWake
 from RattleFunction.Processor use Cpu, Image, plain
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use range
-from RattleLanguage.Options use only_if
+from RattleLanguage.Options use is_some, only_if
 from RattleLanguage.Target use x86_64
 from RattleThreads.Build use Build, Region
 from RattleThreads.Kernel use Service, waits, wakes, yields
@@ -36,8 +36,9 @@ from RattleThreads.Stubs use OnResult, Requests, RunsWithin
 from native.Bits use bit_and-two-pow-sub-one, zero-bit_or
 from native.Bool use eqb, ltb
 from native.List use get_or, length
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌
 from std.Option use none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
@@ -203,3 +204,158 @@ mod _ {interface : Interface} (build : Build (processor_of arm64_chip (abi_for a
           {value = UlockWake.wakes_all} {i = movk 0 256 1} 13 0 _ g omega (code 13 omega refl) refl refl refl refl
           (rw g.has.0 refl) λ now h.
         last UlockWake.wakes_all now (rw (isn't_one (w 6) is_other) refl) h)
+
+  -- What is known at `wait`'s request, if this is the timeout in nanoseconds and 0 is none.
+  abbrev waiting : (timeout : ℕ) → List (ℕ × ℕ)
+  waiting timeout =
+      (3, timeout) ∷ (8, w 2 % 256) ∷ (saved w ++ Library.without 3 (given w))
+
+  -- It gives up its time if its timeout is over already, for that number would mean no timeout.
+  chooses :
+      {readable writable : (address : ℕ) → Bool} (Ends : Cpu Registers → Type 0)
+      → HasRoutine build.host.image base wait_words
+      → (w 2 % 256 ≡ 0
+        → (now : Cpu Registers)
+        → Knows (base + 4 * 12) start.registers.sp (waiting 0) start.bytes now
+        → Runs arm64_chip build.host.image (plain readable writable) Ends now)
+      → (¬ (w 2 % 256 ≡ 0)
+        → ¬ (w 1 ≡ 0)
+        → (now : Cpu Registers)
+        → Knows (base + 4 * 12) start.registers.sp (waiting (w 1)) start.bytes now
+        → Runs arm64_chip build.host.image (plain readable writable) Ends now)
+      → (¬ (w 2 % 256 ≡ 0)
+        → w 1 ≡ 0
+        → (now : Cpu Registers)
+        → Knows (base + 4 * 19) start.registers.sp (waiting (w 1)) start.bytes now
+        → Runs arm64_chip build.host.image (plain readable writable) Ends now)
+      → Runs arm64_chip build.host.image (plain readable writable) Ends start
+  unfolding decode decode_more decode_richer
+  chooses {readable} {writable} Ends code forever for_some for_none =
+        Library.keeps {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low w fits
+          (each 7 _ (code 0 omega refl, (code 1 omega refl, (code 2 omega refl, (code 3 omega refl, (code 4 omega refl, (code 5 omega refl, (code 6 omega refl, tt)))))))) begins λ _ a.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = w 2 % 256} {i = richer (bitwise_constant false Bitwise.and 255 8 2)} 7 8 _ a omega (code 7 omega refl) refl refl refl refl
+            (low_byte _ _ a.has.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0) λ _ b.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = 0} {i = movz 3 0 0} 8 3 _ b omega (code 8 omega refl) refl refl refl refl
+            refl λ _ c.
+          Library.branches {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low 9 8 3 12 c omega
+            (code 9 omega refl) refl refl refl (omega only is_low) forever λ has_flag _ d.
+          Library.moves {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low 10 3 1 d omega
+            (code 10 omega refl) refl refl refl (fits 1) λ _ e.
+          Library.branches {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low 11 3 8 19 e omega
+            (code 11 omega refl) refl refl refl (omega only is_low) (for_none has_flag) (for_some has_flag)
+
+  asks_for_wait :
+      (timeout : ℕ) (registers : Registers)
+      → registers.pc ≡ address_of wait_symbol
+      → may_call registers ≡ true
+      → argument registers 0 ≡ UlockWait.operation_wanted
+      → argument registers 1 ≡ w 7
+      → argument registers 2 ≡ w 6 % 2 ^ 32
+      → argument registers 3 ≡ timeout
+      → argument registers 4 ≡ 0
+      → build.host.kernel.service_at registers
+        ≡ some (waits (w 7) (w 6 % 2 ^ 32) (only_if (ltb 0 timeout) (range 0 0)))
+  asks_for_wait timeout registers at can has_operation has_address has_value has_timeout has_zero =
+      let is_small : ltb (w 6 % 2 ^ 32) (2 ^ 32) ≡ true = grind_qf in
+      has_threads.serves_wait registers at can (rw (has_operation, has_value, has_zero, is_small) refl)
+      ∙ rw (has_address, has_value, has_timeout) refl
+
+  waits_for :
+      (parameters : List Passing) (timeout : ℕ)
+      → timeout < 2 ^ 64
+      → HasRoutine build.host.image base wait_words
+      → Reaches build.host.image start.bytes (base + 4 * 17) (address_of wait_symbol)
+      → {readable writable : (address : ℕ) → Bool}
+      → ((address : ℕ) → scratch {interface = interface} build region start address ≡ true → writable address ≡ true)
+      → ((address : ℕ)
+          → writable address || is_some (build.host.image.bytes address) || false ≡ true
+          → readable address ≡ true)
+      → (now : Cpu Registers)
+      → Knows (base + 4 * 12) start.registers.sp (waiting timeout) start.bytes now
+      → Runs arm64_chip build.host.image (plain readable writable)
+          (Done {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of may_call has_threads has_room
+            parameters (waits (w 7) (w 6 % 2 ^ 32) (only_if (ltb 0 timeout) (range 0 0)))) now
+  unfolding decode decode_more decode_richer
+  waits_for parameters timeout is_small code reaches {readable} {writable} may_write may_read now knows =
+      let service = waits (w 7) (w 6 % 2 ^ 32) (only_if (ltb 0 timeout) (range 0 0)) in
+      let Ends = Done {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of may_call has_threads
+        has_room parameters service in
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = 1} {i = movz 0 1 0} 12 0 _ knows omega (code 12 omega refl) refl refl refl refl
+            refl λ _ a.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = UlockWait.operation_wanted} {i = movk 0 256 1} 13 0 _ a omega (code 13 omega refl) refl refl refl refl
+            (rw a.has.0 refl) λ _ b.
+          Library.moves {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low 14 1 7 b omega
+            (code 14 omega refl) refl refl refl (fits 7) λ _ c.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = w 6 % 2 ^ 32} {i = richer (bitwise false Bitwise.orr false lsl 0 2 31 6)} 15 2 _ c omega (code 15 omega refl) refl refl refl refl
+            (word_moved _ _ c.has.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0) λ _ d.
+          Library.gives {readable = readable} {writable = writable} Ends base start.registers.sp is_aligned is_low
+            {value = 0} {i = movz 4 0 0} 16 4 _ d omega (code 16 omega refl) refl refl refl refl
+            refl λ _ e.
+          asks_and_returns {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of
+            may_call has_threads has_room parameters {readable = readable} {writable = writable}
+            (λ address is_there. may_read address (grind_qf only is_there)) 17 service omega from_wait reaches e
+            (λ registers at can has. (
+              asks_for_wait timeout registers at can has.1.1.1.1.0 has.1.1.1.0 has.1.1.0 has.1.1.1.1.1.0 has.1.0,
+              (has.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.1.1.1.1.0, tt))))))), has.0))
+            λ after same back readable writable may_write may_read.
+              as_asked {interface = interface} build region start (
+                Entering.step {readable = readable} {writable = writable}
+                  (Ended {interface = interface} build region start base is_aligned is_low frame is_for_x86 parameters after.bytes) base start.registers.sp {i = branch 2}
+                  back.at (omega only is_aligned) (code 18 omega refl) refl refl tt (
+                  gives_back {interface = interface} build region start base is_aligned is_low frame is_for_x86 parameters {readable = readable} {writable = writable}
+                    (λ address inside. may_read address (rw (may_write address inside) refl)) 20 omega
+                    (each 9 _ (code 20 omega refl, (code 21 omega refl, (code 22 omega refl, (code 23 omega refl, (code 24 omega refl, (code 25 omega refl, (code 26 omega refl, (code 27 omega refl, (code 28 omega refl, tt)))))))))) same
+                    (record {
+                      at = rw back.at (omega only is_low);
+                      has_sp = back.has_sp;
+                      has = back.has;
+                      has_ram = back.has_ram;
+                    })))
+
+  -- Without a timeout, or with one that isn't over.
+  pub runs_wait : (parameters : List Passing) (timeout : ℕ)
+      → HasRoutine build.host.image base wait_words
+      → Reaches build.host.image start.bytes (base + 4 * 17) (address_of wait_symbol)
+      → ((w 2 % 256 ≡ 0) × (timeout ≡ 0)) ⊎ ((¬ (w 2 % 256 ≡ 0)) × (¬ (w 1 ≡ 0)) × (timeout ≡ w 1))
+      → Asks parameters (waits (w 7) (w 6 % 2 ^ 32) (only_if (ltb 0 timeout) (range 0 0)))
+  runs_wait parameters timeout code reaches which readable writable may_write may_read =
+      let Ends = Done {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of may_call has_threads
+        has_room parameters (waits (w 7) (w 6 % 2 ^ 32) (only_if (ltb 0 timeout) (range 0 0))) in
+      let is_small : timeout < 2 ^ 64 = grind_qf only (which, fits 1) in
+      as_asked {interface = interface} build region start (
+        chooses {readable = readable} {writable = writable} Ends code
+          (λ no_flag now knows.
+            waits_for parameters timeout is_small code reaches may_write may_read now
+              (let same : timeout ≡ 0 = grind_qf only (which, no_flag) in rw same knows))
+          (λ has_flag has_time now knows.
+            waits_for parameters timeout is_small code reaches may_write may_read now
+              (let same : timeout ≡ w 1 = grind_qf only (which, has_flag) in rw same knows))
+          λ has_flag no_time _ _. absurd (grind_qf only (which, has_flag, no_time)))
+
+  -- With one that is over.
+  pub runs_yield : (parameters : List Passing)
+      → HasRoutine build.host.image base wait_words
+      → Reaches build.host.image start.bytes (base + 4 * 19) (address_of yield_symbol)
+      → ¬ (w 2 % 256 ≡ 0)
+      → w 1 ≡ 0
+      → Asks parameters yields
+  runs_yield parameters code reaches has_flag no_time readable writable may_write may_read =
+      let Ends = Done {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of may_call has_threads
+        has_room parameters yields in
+      as_asked {interface = interface} build region start (
+        chooses {readable = readable} {writable = writable} Ends code
+          (λ no_flag _ _. absurd (has_flag no_flag))
+          (λ _ has_time _ _. absurd (has_time no_time))
+          λ _ _ now knows.
+            asks_and_returns {interface = interface} build region start base is_aligned is_low frame is_for_x86 address_of
+              may_call has_threads has_room parameters {readable = readable} {writable = writable}
+              (λ address is_there. may_read address (grind_qf only is_there)) 19 yields omega from_yield reaches
+              knows
+              (λ registers at can has. (has_threads.serves_yield registers at can,
+                (has.1.1.1.0, (has.1.1.1.1.0, (has.1.1.1.1.1.0, (has.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.0, (has.1.1.1.1.1.1.1.1.1.0, tt))))))), has.0))
+              (goes_back parameters 20 omega (each 9 _ (code 20 omega refl, (code 21 omega refl, (code 22 omega refl, (code 23 omega refl, (code 24 omega refl, (code 25 omega refl, (code 26 omega refl, (code 27 omega refl, (code 28 omega refl, tt))))))))))))
