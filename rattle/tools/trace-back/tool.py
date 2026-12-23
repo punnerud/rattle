@@ -43,7 +43,8 @@ TOOLS = {
 
 
 class Tool:
-    def __init__(self, folder, session=None):
+    def __init__(self, folder, session=None, is_bound=False):
+        self.is_bound = is_bound
         self.folder = Path(folder).resolve()
         self.session, self.socket = session, None
 
@@ -72,7 +73,7 @@ class Tool:
         return answer["ok"]
 
     def attach(self):
-        self.session = self.ask("attach")["session"]
+        self.session = self.ask("attach", is_bound=self.is_bound)["session"]
 
     @property
     def own(self):
@@ -103,7 +104,14 @@ class Tool:
 
     def status(self, wait=0):
         last = self.own / "asked"
-        settled = self.settle(self.ask("decision", id=int(last.read_text()), wait=wait)) if last.exists() else None
+        settled = None
+        if last.exists():
+            try:
+                settled = self.settle(self.ask("decision", id=int(last.read_text()), wait=wait))
+            except Refused as why:
+                if str(why) != "no such question":
+                    raise
+                last.unlink()  # another session has asked since, and history.jsonl has what came of this one
         out = self.ask("status")
         if settled:
             out["your_last_question"] = settled
@@ -384,7 +392,7 @@ def main():
             print(f"{name} {' '.join(k + '=' for k in kinds)}\n    {about}")
         return 0
     if options.command == "mcp":
-        return mcp(Tool(options.folder))
+        return mcp(Tool(options.folder, is_bound=True))
     memory = options.folder / "cli-session"
     tool, given = Tool(options.folder, memory.read_text() if memory.exists() else None), {}
     try:

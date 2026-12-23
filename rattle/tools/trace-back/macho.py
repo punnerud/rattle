@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The parts of an arm64 Mach-O executable that a trace needs: symbols and code."""
+from pathlib import Path
 import struct
 
 PROLOGUE = 0xA9BF7BFD  # stp x29, x30, [sp, #-16]!
@@ -7,7 +8,7 @@ PROLOGUE = 0xA9BF7BFD  # stp x29, x30, [sp, #-16]!
 
 class Image:
     def __init__(self, path):
-        self.data = bytearray(open(path, "rb").read())
+        self.data = bytearray(Path(path).read_bytes())
         magic, _, _, _, count = struct.unpack_from("<5I", self.data)
         if magic != 0xFEEDFACF:
             raise ValueError(f"{path} is no 64-bit Mach-O file")

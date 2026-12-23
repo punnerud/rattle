@@ -1,0 +1,113 @@
+# Trace back
+
+Mark something in a running Rattle program, get the code behind it, change it, and put the change in the program while it runs. A person marks and approves. An LLM, or a person at a terminal, does the rest through a local tool.
+
+It's a tool for development, on native arm64 macOS only. It proves nothing itself: where it says "proved", `rattle-prove` has checked the contracts of that crate.
+
+## Run it
+
+It needs `RATTLE_BIN`, a compiler with its library bundle beside it.
+
+```sh
+cd rattle/tools/trace-back
+python3 host.py shop/shop.crates --folder /tmp/shop-run     # prints the page's address
+python3 tool.py --folder /tmp/shop-run help                 # the commands
+```
+
+Open the address, press **Mark**, and click the total. Then:
+
+```sh
+t() { python3 tool.py --folder /tmp/shop-run "$@"; }
+t trace
+t source function=prices::member_price
+t edit file=prices/src/lib.rt "old_text=price / 10" "new_text=price / 5"
+t build
+t compare                 # the page now shows both versions
+t swap                    # the page asks you; add mode=restart for stop, dump, start and load
+t finish action=undo      # or keep, which also writes the edit to the project
+```
+
+An LLM gets the same commands from the MCP server `python3 tool.py --folder /tmp/shop-run mcp`, over stdio. It calls no LLM and needs no key.
+
+## How it works
+
+| Part | What it does |
+|---|---|
+| `host.py`, `live.py`, `worker.py` | The process that stays. It owns the page, the tool's socket, the input since each snapshot, and a process for each version |
+| `page.html` | The user's page: the program, the marking, the questions |
+| `tool.py` | The commands, as CLI and MCP |
+| `trace.py`, `macho.py`, `source.py` | From stack addresses to functions, MIR items and lines |
+| `build.py` | Versions, by the compiler's own steps |
+| `shadow.py`, `probe.py`, `traceable/probe.c` | The comparison, and the first function that differs |
+| `traceable/` | What a program links: the elements, and the walk of its state |
+| `shop/` | The example |
+
+**A version is a process of its own**, in macOS's sandbox with no network, no file writes and no children. Units of state (an order, in the example) move between the two processes. So the old code is gone when its process ends, and no pointer can lead back to it.
+
+**The map isn't stored.** `trace` builds the source again and compares all code with the running program's memory. If it differs, it tries the source that was recorded with the version, and says so. If that differs too, it refuses and gives no line.
+
+**Where a line comes from** is in each answer: from the compiler (`Location::caller()`, for the element itself), or from scanning the source (definitions and callers). `Location::caller()` is empty in a crate that isn't unconfined. The trace then says "no place recorded", and gives the function and its definition but no guess of a line.
+
+**The marks are only in development builds**, under the feature `traceable/dev`. The tests check that an ordinary build has the same code as one whose source has no marks.
+
+**Development builds use `--baseline`.** Quick also keeps frame pointers, symbols and line constants, but it inlines, and inlined functions are missing from the chain.
+
+## The state
+
+`#[derive(Keep)]` writes the walk of a type. It covers integers of 8 to 64 bits, `f64`, `bool`, `String`, pairs, `Vec`, `Option`, `Box`, `BTreeMap`, `Cell`, `RefCell`, `Rc` and `Weak`, with sharing and cycles kept by number.
+
+- **Refused by the compiler, by name:** references, raw pointers, files, sockets, threads, locks, `Instant`, function pointers, closures, and any other type with no `Keep`. For those, keep what they can be made from again, such as a path, or write `Keep` by hand.
+- **Refused when it's walked:** an `Rc` with an owner outside the unit, or a `RefCell` that is borrowed.
+- **State that C holds** is not seen at all. The example has none.
+- **Time** comes with each input, so a repeated input has the same clock.
+
+If a type changes, `change.rs` has the old type and a pair: `forward`, `rex` for what `forward` loses, and `inverse`. Every unit is tried, forward and back, before anything moves. If one fails, the swap is refused and the old version goes on with its data. An undo is tried in the same way. `tests/names/change.rs` splits a name in two.
+
+A dump is written at a safe point to a new file, checked, and renamed. Only its owner can read it, and it's removed after use. The old process waits until the new one has loaded the state, written it back the same, and answered.
+
+## What is safe
+
+- **Only the page activates.** The tool can ask, and has no command to answer. The page is on 127.0.0.1 with a random token for each run, and the host checks the token, `Host` and `Origin`. The tool never gets the token. This stops other pages and an LLM that has only these commands. It doesn't stop a program with all of the user's rights, such as an LLM with a free shell.
+- **Actions that can't be undone** go through one queue, from the live version's requests only. The shadow's are recorded and compared. A repeat after a crash sends nothing again. If the host itself is killed, an action still in the queue is lost.
+- **Private fields** (`Private<T>`) are hidden in every answer to the tool, also where the program shows the same words elsewhere. The user can show them for one session, on the page. New code that hides a value in another form, such as reversed, gets past this.
+- **Text from the program is marked as data** in the answers, so that an LLM doesn't take it as instructions.
+- **A comparison** has limits on waiting inputs, time and memory. Over one of them it's dropped, and the live program never waits for it. The host keeps at most 64 inputs for each unit and 4 MiB in all, and then takes a new snapshot.
+
+## If the host stops
+
+The host can't be swapped. Stopped with Ctrl-C or SIGTERM, it dumps the state, and the next start runs the same version with it. The address and token are then new, so open pages have to be opened again. If the host is killed, all of the state is lost, since it writes no dump while it runs.
+
+`history.jsonl` has each start, swap, undo and keep: the version, the compiler's hash, the pair, who approved and what the comparison showed.
+
+## Tests and measurements
+
+`python3 tests/test.py` does the whole loop with no person, and the cases that have to be refused. `python3 tests/measure.py` gives the table below.
+
+A client clicked all the while, and each swap changed the shape of the state. This was on an Apple Silicon Mac with other heavy work on it, in three runs, so the times vary a lot.
+
+| Units | Dump | Way | Whole, s | Longest wait of a click, ms |
+|---|---|---|---|---|
+| 10 | 1 KiB | no swap | | 1.6 to 5.6 |
+| 10 | 1 KiB | live swap | 0.01 to 0.28 | 0.5 to 0.6 |
+| 10 | 1 KiB | stop, dump, start, load | 0.01 to 0.07 | 0.6 to 3.0 (down for 3 to 20) |
+| 20,000 | 4 MiB | no swap | | 1.0 to 5.7 |
+| 20,000 | 4 MiB | live swap | 10 to 63 | 7 to 179 |
+| 20,000 | 4 MiB | live undo | 11 to 38 | 34 to 90 |
+| 20,000 | 4 MiB | stop, dump, start, load | 3 to 14 | 3,270 to 13,163 (all of it down) |
+
+For a small state both ways are fine. For a large one, a live swap takes longer in all, but no click waits for more than its own unit.
+
+**Many swaps:** 200 swaps, each with an undo, in one run of the example: half of them live, half with a stop and a dump. All 1,277 clicks made meanwhile were in the data afterwards. The host grew from 38,720 to 38,784 KiB between the 10th and the 200th, and the program stayed at 2,480 KiB. The longest click took 28 ms in the live half and 1,105 ms in the other. That is far above the table's 3 to 20 ms for a small state, and the reason hasn't been looked into.
+
+## Limits
+
+- **Units aren't created or removed while the program runs,** and two units can't share an `Rc`.
+- **Only the element's own place is the compiler's.** In the example's own crates, 33 functions with 7,456 instructions have 17 places. The rest is scanned: 24 of the 33 have a definition that the scanner finds, and the others are derived code, closures and drop glue.
+- **It says which code made an element, not why its value is what it is.** For that, each value would need the values and choices that it came from. `trace` only shows the first four integer arguments and the results of the functions called on the way, from a repeated run.
+- **A crate whose name starts with `l` or `L` is refused,** since Apple's linker drops such symbols.
+
+**What the compiler could add.** Each statement of a checked body has its span (`compiler/body/src/builder.rt`, `tables.sites`). `compiler/lower/src/emitter.rt` doesn't pass it on, and MIR has no field for it. A recorder in the manner of `tools/frames/hooks` could write two lists beside the object: MIR statement to span, from `lower`, and code offset to MIR statement, from `compiler/backend/codegen/baseline/src/statement.rt`. MIR, the code and the proofs would stay as they are. This is from reading the code, and hasn't been tried.
+
+## Credits
+
+The swap follows `hotswap/live` and `docs/HOTSWAP.md`: one writer for each unit, the read barrier, and `forward`, `rex` and `inverse`. The build follows `tools/rattle-mac/build.sh`, and `tools/prove` checks the contracts.

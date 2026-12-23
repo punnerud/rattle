@@ -411,9 +411,22 @@ def page_server(host):
 def tool_server(host, path):
     class Tool(socketserver.StreamRequestHandler):
         def handle(self):
+            bound = set()  # sessions that end with this connection, also if the tool crashes
+            try:
+                self.serve(bound)
+            except OSError:
+                pass
+            finally:
+                for session in bound:
+                    host.end(session)
+
+        def serve(self, bound):
             for line in self.rfile:
                 try:
-                    out = {"ok": host.answer(json.loads(line))}
+                    q = json.loads(line)
+                    out = {"ok": host.answer(q)}
+                    if q["op"] == "attach" and q.get("is_bound"):
+                        bound.add(out["ok"]["session"])
                 except (Refused, Died, build.Refused) as why:
                     out = {"error": str(why)}
                 except Exception as why:  # the program goes on, whatever the tool sends
@@ -456,7 +469,11 @@ def main():
         host = Host(folder, first)
     except (Refused, Died, build.Refused) as why:
         sys.exit(f"error: {why}")
-    page, tool = page_server(host), tool_server(host, folder / "socket")
+    page = page_server(host)
+    try:
+        tool = tool_server(host, folder / "socket")
+    except OSError as why:
+        sys.exit(f"error: no socket in {folder}: {why}")
     threading.Thread(target=tool.serve_forever, daemon=True).start()
     threading.Thread(target=page.serve_forever, daemon=True).start()
     print(f"http://127.0.0.1:{page.server_address[1]}/?{host.token}", flush=True)

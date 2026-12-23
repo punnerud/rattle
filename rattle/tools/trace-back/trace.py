@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """From an element to the source: stack addresses -> functions and code -> MIR items -> definitions and lines.
 
-The map isn't stored. The program is compiled again from its source, and the map is trusted only for functions
-whose code is the same as in the memory of the running program.
+The map isn't stored. The program is compiled again from its source, and there is a map only if all of its code is
+the same as in the memory of the running program.
 """
 from pathlib import Path
 import tempfile
@@ -53,7 +53,8 @@ def trace(mark, read_code, builder, sources):
             is_same = running == image.code(start, end)
             all_same &= is_same
             frames.append((index, address, name, start, end, running, is_same))
-        whole = read_code(image.start, image.length) == image.code(image.start, image.start + image.length)
+        # Not only the functions of the chain: with other code elsewhere this isn't the running version's source.
+        all_same &= read_code(image.start, image.length) == image.code(image.start, image.start + image.length)
         if all_same and frames:
             problem = None
             break
@@ -64,14 +65,11 @@ def trace(mark, read_code, builder, sources):
     if number and is_certain:
         result["not_certain"].append(f"{sources[0][0]} isn't what is running: it gives other code. This trace is of {label}.")
     if not is_certain:
-        result["not_certain"].append(problem + ". Trust no line below.")
-        result["next"] = "use the source that the running version was built from"
-        if not frames:
-            return result
-    else:
-        result["certain"].append("each function below has the same bytes in the running program and in a new build of this source")
-        if whole:
-            result["certain"].append("so does all of the program's code")
+        # Lines of other code would only mislead.
+        result.update(source=None, refused=problem + ", so there is no map from its code to a line",
+                      next="find the source and compiler that the running version was built with")
+        return result
+    result["certain"].append("all code of the running program has the same bytes as a new build of this source")
     mirs = {}
     place = mark["origin"]["place"]
     called = None

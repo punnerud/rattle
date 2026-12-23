@@ -1,0 +1,610 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The whole loop with no person: mark, trace, edit, compare, swap, undo, and what has to be refused.
+
+Run `RATTLE_BIN=... python3 tests/test.py`. It works in $TMPDIR and takes some minutes, most of them for the proofs.
+The user's answers are given here through the page's own address, which this test knows since it started the host.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+HERE = Path(__file__).resolve().parent
+TOOLS = HERE.parent
+sys.path.insert(0, str(TOOLS))
+
+import build  # noqa: E402
+import live  # noqa: E402
+import macho  # noqa: E402
+import source  # noqa: E402
+import worker  # noqa: E402
+
+LIBRARY = "prices/src/lib.rt"
+MAIN = "shop/src/main.rs"
+SWAPS = int(os.environ.get("TRACE_BACK_SWAPS", "200"))
+
+NAMES = [
+    ("    name: Private<String>,\n", "    first: Private<String>,\n    last: Private<String>,\n"),
+    ("    Order { name: Private(String::from(name)), lines, is_member, paid_at: None }",
+     "    let old = change::Old { name: Private(String::from(name)), lines, is_member, paid_at: None };\n    change::forward(old)"),
+    ('    ui::input("name", &order.name.0, "rename")',
+     '    ui::row("name", vec![\n        ui::input("first", &order.first.0, "first"),\n        ui::input("last", &order.last.0, "last"),\n    ])'),
+    ('    if event.action == "rename" {\n        order.name = Private(String::from(event.argument));\n        return Ok(());\n    }',
+     '    if event.action == "first" || event.action == "last" {\n        let text = Private(String::from(event.argument));\n'
+     '        if event.action == "first" { order.first = text } else { order.last = text }\n        return Ok(());\n    }'),
+]
+
+
+class Host:
+    """The host as its user has it: a process, its page, and the tool beside it."""
+
+    def __init__(self, project, folder):
+        self.project, self.folder = project, folder
+        self.start()
+
+    def start(self):
+        self.process = subprocess.Popen([sys.executable, "-B", TOOLS / "host.py", self.project / "shop/shop.crates", "--folder", self.folder],
+                                        stdout=subprocess.PIPE, text=True)
+        for line in self.process.stdout:
+            if line.startswith("http"):
+                self.address, _, self.token = line.strip().partition("/?")
+                return
+        raise RuntimeError("the host didn't start")
+
+    def stop(self):
+        self.process.send_signal(signal.SIGTERM)
+        self.process.wait(60)
+        self.process.stdout.close()
+
+    def page(self, path, body, token=None, **headers):
+        request = urllib.request.Request(self.address + path, json.dumps(body).encode(), {"X-Token": token or self.token, **headers})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as answer:
+                return json.loads(answer.read())
+        except urllib.error.HTTPError as error:
+            with error:
+                return {"status": error.code, **json.loads(error.read())}
+
+    def event(self, unit, action, argument=""):
+        return self.page("/event", {"unit": unit, "action": action, "argument": argument})
+
+    def view(self, unit):
+        out = {}
+
+        def walk(element, path):
+            out[element["id"]] = (element["text"], path)
+            for i, child in enumerate(element["children"]):
+                walk(child, [*path, i])
+        page = self.page("/page", {"unit": unit})
+        walk(page["view"], [])
+        self.last = page
+        return {k: v[0] for k, v in out.items()} if not hasattr(self, "want_paths") else out
+
+    def mark(self, unit, element):
+        self.want_paths = True
+        path = self.view(unit)[element][1]
+        del self.want_paths
+        return self.page("/mark", {"unit": unit, "path": path})
+
+    def tool(self, command, **given):
+        words = [f"{k}={str(v).lower() if isinstance(v, bool) else v}" for k, v in given.items()]
+        done = subprocess.run([sys.executable, "-B", TOOLS / "tool.py", "--folder", self.folder, command, *words],
+                              capture_output=True, text=True, timeout=1800)
+        return json.loads(done.stdout)
+
+    def edits(self, file, *pairs):
+        for old, new in pairs:
+            answer = self.tool("edit", file=file, old_text=old, new_text=new)
+            assert "edited" in answer, answer
+
+    def answer(self, is_yes=True):
+        return self.page("/decide", {"id": self.page("/page", {})["question"]["id"], "yes": is_yes})
+
+    def swap(self, **given):
+        asked = self.tool("swap", wait=0, **given)
+        assert "id" in asked, asked
+        return self.answer()
+
+    def finish(self, action):
+        asked = self.tool("finish", action=action, wait=0)
+        assert "id" in asked, asked
+        return self.answer()
+
+    def memory(self):
+        """Of the host, and then each process that it runs, in KiB."""
+        rows = [list(map(int, l.split())) for l in
+                subprocess.run(["ps", "-axo", "pid=,ppid=,rss="], capture_output=True, text=True).stdout.splitlines()]
+        own = [r for r in rows if self.process.pid in r[:2]]
+        return [r[2] for r in sorted(own)]
+
+
+class Loop(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory(prefix="tb")
+        cls.base = Path(cls.temporary.name)
+        cls.project = cls.base / "project"
+        for name in ("shop", "traceable"):
+            shutil.copytree(TOOLS / name, cls.project / name)
+        main = cls.project / "shop/app/src/main.rs"  # two more customers, who pay
+        text = main.read_text()
+        last = '            (String::from("grace"), order("Grace", false)),\n'
+        assert last in text
+        main.write_text(text.replace(last, last + last.replace("grace", "eve").replace("Grace", "Eve")
+                                     + last.replace("grace", "bob").replace("Grace", "Bob")))
+        folder = cls.base / "run"
+        folder.mkdir()
+        for name in ("library", "proved"):  # from an earlier run, if there is one
+            if os.environ.get("TRACE_BACK_CACHE") and (Path(os.environ["TRACE_BACK_CACHE"]) / name).exists():
+                shutil.copytree(Path(os.environ["TRACE_BACK_CACHE"]) / name, folder / name)
+        cls.host = Host(cls.project, folder)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.host.stop()
+        cls.temporary.cleanup()
+
+    def setUp(self):
+        status = self.host.tool("status")
+        self.assertNotIn("error", status)
+        if status["swap_open"]:  # a test before this one failed
+            self.host.finish("undo")
+        self.host.tool("edit", start_over=True)
+
+    def total(self, unit):
+        return self.host.view(unit)["total-amount"]
+
+    def test_01_walk(self):
+        """The derived walk, with shared parts, a cycle and damage."""
+        with tempfile.TemporaryDirectory(dir=self.base) as work:
+            crates = HERE / "keep/keep.crates"
+            build.copy_project(crates, Path(work) / "source")
+            builder = build.Builder(self.host.folder)
+            builder.compile(Path(work) / "source", work)
+            done = subprocess.run([Path(work) / "program"], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.stdout, done.returncode), ("ok\n", 0))
+            # What has no walk is refused by its name.
+            main = Path(work) / "source/keep/src/main.rs"
+            text = main.read_text()
+            for kind, name in (("std::fs::File", "File"), ("std::time::Instant", "Instant"), ("*const u8", "*const u8"),
+                               ("fn(u8) -> u8", "fn(u8) -> u8"), ("std::sync::Mutex<u8>", "Mutex"),
+                               ("std::thread::JoinHandle<()>", "JoinHandle"), ("&'static str", "&"), ("std::net::TcpStream", "TcpStream")):
+                main.write_text(text + f"\n#[derive(Keep)]\nstruct Other {{ field: {kind} }}\n")
+                with self.assertRaises(build.Refused) as refused:
+                    builder.compile(Path(work) / "source", work)
+                self.assertIn(name, str(refused.exception))
+                self.assertIn("doesn't implement `Keep`", str(refused.exception))
+
+    def test_02_doors(self):
+        page = {"unit": "ada"}
+        self.assertEqual(self.host.page("/page", page, token="wrong")["status"], 403)
+        self.assertEqual(self.host.page("/page", page, Host="evil.example")["status"], 403)
+        self.assertEqual(self.host.page("/page", page, Origin="http://evil.example")["status"], 403)
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(self.host.address + "/", timeout=10)
+        refused.exception.close()
+        # Only the page can say yes: not another origin, and not the tool, by any of its ways.
+        self.host.edits(MAIN, ('"Order")', '"Your order")'))
+        self.host.tool("build")
+        number = self.host.tool("swap", wait=0)["id"]
+        before = self.host.tool("status")["version"]
+        yes = {"id": number, "yes": True}
+        self.assertEqual(self.host.page("/decide", yes, Origin="http://evil.example")["status"], 403)
+        self.assertEqual(self.host.page("/decide", yes, Origin="null")["status"], 403)
+        self.assertEqual(self.host.page("/decide", yes, token="x" * len(self.host.token))["status"], 403)
+        import tool as local
+        attached = local.Tool(self.host.folder)
+        attached.attach()
+        for op in ("decide", "act", "swap", "allow", "activate"):
+            with self.assertRaises(build.Refused):
+                attached.ask(op, id=number, yes=True)
+            self.assertIn("no command", self.host.tool(op)["error"]) if op != "swap" else None
+        attached.ask("end")
+        self.assertNotIn(self.host.token, json.dumps([self.host.tool("status"), self.host.tool("look")]))
+        self.assertEqual(self.host.tool("status")["version"], before)
+        self.host.answer(False)
+        self.assertEqual(self.host.page("/decide", yes)["error"], "that question is gone")
+        self.assertEqual((self.host.folder / "socket").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.host.folder.stat().st_mode & 0o777, 0o700)
+        listening = subprocess.run(["lsof", "-nP", "-a", "-p", str(self.host.process.pid), "-iTCP", "-sTCP:LISTEN"],
+                                   capture_output=True, text=True).stdout
+        self.assertEqual(re.findall(r"TCP (\S+):", listening), ["127.0.0.1"])
+
+    def test_03_trace(self):
+        self.host.mark("ada", "total-amount")
+        found = self.host.tool("trace")
+        main = (self.project / "shop/app/src/main.rs").read_text().splitlines()
+        lines = [(f["function"], main[f["line"] - 1].strip()) for f in found["chain"] if f["line"]]
+        self.assertEqual(lines[:2], [("shop::amount_row", 'ui::text(&format!("{}-amount", id), &money(amount)),'),
+                                     ("shop::view", 'rows.push(amount_row("total", "Total", total(order)));')])
+        self.assertEqual(found["source"], "the project's source")
+        self.assertEqual(len(found["certain"]), 1)
+        self.assertTrue(all(f["code"]["same_bytes"] for f in found["chain"]))
+        self.assertTrue(all(f["mir"]["bytes"] > 0 for f in found["chain"]))
+        gave = [c for f in found["chain"] for c in f.get("had_called", []) if c["function"] == "shop::total"]
+        self.assertEqual(gave[-1]["gave"], 11000 * 9 // 10 + 1200 * 9 // 10)
+
+    def test_04_ordinary_build(self):
+        """The marks leave nothing in an ordinary build: it's the same as if their source weren't there."""
+        builder, programs = build.Builder(self.host.folder), []
+        for has_marks in (True, False):
+            work = self.base / f"ordinary-{has_marks}"
+            build.copy_project(self.project / "shop/shop.crates", work / "source")
+            if not has_marks:
+                for path in (work / "source/traceable/src/ui.rs",):
+                    text = re.sub(r' *#\[cfg_attr\(feature = "dev", track_caller\)\]\n', "", path.read_text())
+                    while (at := text.find('#[cfg(feature = "dev")]')) >= 0:
+                        after = at + len('#[cfg(feature = "dev")]')
+                        brace = text.find("{", after)
+                        end = text.find("\n", after + 1)
+                        block = text[after:end].strip().endswith("{")
+                        end = source.close(source.blank(text), brace) if block else end
+                        text = text[:at] + text[end:]
+                    self.assertNotIn("mark", re.sub(r"//.*", "", text))
+                    path.write_text(text)
+            builder.compile(work / "source", work, is_dev=False)
+            programs.append(macho.Image(work / "program"))
+        with_marks, without = programs
+        self.assertEqual(with_marks.code(with_marks.start, with_marks.start + with_marks.length),
+                         without.code(without.start, without.start + without.length))
+        self.assertFalse([n for _, n in with_marks.names if "trace_back" in n or "ui::mark" in n])
+        view = worker.Worker(self.base / "ordinary-True/program")
+        view.ask("start")
+        self.assertNotIn("place", view.ask_raw("view", "ada"))
+        view.stop()
+
+    def test_05_refused_edits(self):
+        before = self.host.tool("status")["version"]
+        self.host.edits(LIBRARY, ("price - price / 10", "price - prise / 10"))
+        answer = self.host.tool("build")
+        self.assertIn("prise", answer["error"])
+        self.assertTrue(answer["next"])
+        self.host.tool("edit", start_over=True)
+        self.host.edits(LIBRARY, ("price - price / 10", "price + price / 10"))
+        answer = self.host.tool("build")
+        self.assertIn("a contract isn't proved", answer["error"])
+        self.assertIn("result ≤ price", answer["error"])
+        self.assertIn("isn't built", self.host.tool("swap", wait=0)["error"])
+        for file in ("traceable/src/keep.rs", "../../project/shop/app/src/main.rs", "/etc/hosts"):
+            self.assertIn("error", self.host.tool("edit", file=file, new_text=""))
+        self.assertEqual(self.host.tool("status")["version"], before)
+        self.assertEqual(self.host.event("ada", "add-2"), {})
+
+    def test_06_compare_swap_undo(self):
+        old = self.host.view("ada")
+        self.host.edits(LIBRARY, ("price / 10", "price / 5"))
+        self.assertIn("version", self.host.tool("build"))
+        compared = self.host.tool("compare")
+        changed = {d.get("element", d["in"]) for e in compared["comparison"]["examples"] for d in e["differences"]}
+        self.assertEqual(changed, {"discount-amount", "total-amount"})
+        self.assertEqual(compared["first_function_that_differs"]["function"], "prices::member_price")
+        # The shadow follows the live input, and the page shows it.
+        inputs = compared["comparison"]["inputs"]
+        self.host.event("ada", "add-1")
+        time.sleep(0.5)
+        self.host.view("ada")
+        self.assertEqual(self.host.last["shadow"]["inputs"], inputs + 1)
+        self.assertEqual(self.host.last["shadow"]["view"]["children"][3]["children"][0]["text"], "2 x Bun")
+        # The user says no, and then yes.
+        self.host.tool("swap", wait=0)
+        self.host.answer(False)
+        self.assertEqual(self.host.view("ada")["line-1-item"], "2 x Bun")
+        self.assertNotIn("error", self.host.swap(note="20 %"))
+        self.assertIn("version", self.host.tool("status"))
+        view = self.host.view("ada")
+        self.assertEqual((view["line-1-item"], view["name"]), ("2 x Bun", old["name"]))
+        self.assertEqual(view["total-amount"], "153.60")
+        self.host.event("ada", "add-1")
+        self.assertNotIn("error", self.host.finish("undo"))
+        view = self.host.view("ada")
+        self.assertEqual((view["line-1-item"], view["total-amount"]), ("3 x Bun", "201.60"))
+
+    def test_07_outside(self):
+        self.host.edits(MAIN, ('format!("pay {} {}"', 'format!("PAY {} {}"'))
+        self.host.tool("build")
+        self.assertEqual(self.host.tool("compare")["comparison"]["status"], "running")
+        self.assertEqual(self.host.event("eve", "pay"), {})
+        time.sleep(0.5)
+        compared = self.host.tool("status")
+        self.host.view("eve")
+        found = [d for e in self.host.last["shadow"]["examples"] for d in e["differences"] if d["in"] == "outside"]
+        self.assertEqual([(d["old"]["outside"], d["new"]["outside"]) for d in found], [(["pay eve 12200"], ["PAY eve 12200"])])
+        log = (self.host.folder / "outside.log").read_text().splitlines()
+        self.assertEqual([json.loads(l)["action"] for l in log], ["pay eve 12200"])
+        self.assertEqual(compared["outside_actions_done"], 1)
+        self.assertEqual(self.host.event("eve", "pay")["error"], "already paid")
+        # The shadow has paid too, and now it takes over. Then it goes back. Nothing is paid again.
+        self.assertNotIn("error", self.host.swap())
+        self.assertNotIn("error", self.host.finish("undo"))
+        # A shadow that repeats the payment, and then crashes.
+        self.host.tool("edit", start_over=True)
+        self.host.edits(MAIN, ("        order.paid_at = Some(event.clock);", '        order.paid_at = Some(event.clock);\n        panic!("after paying");'))
+        self.host.tool("build")
+        self.host.tool("compare")
+        self.host.event("bob", "pay")
+        time.sleep(0.5)
+        self.host.view("bob")
+        self.assertIn("dropped", self.host.last["shadow"]["status"])
+        # That version takes over. The payments that it has in its data aren't made again.
+        self.assertNotIn("error", self.host.swap())
+        self.assertEqual(self.host.event("bob", "pay")["error"], "already paid")
+        self.assertNotIn("error", self.host.finish("undo"))
+        time.sleep(0.2)
+        log = (self.host.folder / "outside.log").read_text().splitlines()
+        self.assertEqual([json.loads(l)["unit"] for l in log], ["eve", "bob"])
+        # A program that goes past the queue is stopped by macOS.
+        self.host.tool("edit", start_over=True)
+        self.host.edits(MAIN, ("        order.paid_at = Some(event.clock);",
+                               '        let _ = std::fs::write("%s", "x");\n        order.paid_at = Some(event.clock);' % (self.base / "escaped")))
+        self.host.tool("build")
+        self.host.tool("compare")
+        self.assertFalse((self.base / "escaped").exists())
+
+    def test_08_stale_source(self):
+        path = self.project / "shop/app/src/main.rs"
+        text = path.read_text()
+        try:
+            path.write_text(text.replace("fn money(amount: u64) -> String {", "fn money(amount: u64) -> String {\n    let amount = amount + 0;"))
+            self.host.mark("ada", "total-amount")
+            found = self.host.tool("trace")
+        finally:
+            path.write_text(text)
+        self.assertEqual(found["source"], "the source recorded with the running version")
+        self.assertIn("isn't what is running", found["not_certain"][0])
+        self.assertEqual(found["chain"][0]["line"], 65)
+        # Neither source gives what runs: the trace is refused, with no lines.
+        import tool as local
+        import trace
+        attached = local.Tool(self.host.folder)
+        attached.attach()
+        mark = attached.ask("mark")["mark"]
+        wrong = self.base / "wrong"
+        build.copy_project(self.project / "shop/shop.crates", wrong)
+        main = wrong / MAIN
+        main.write_text(main.read_text().replace("amount % 100)", "amount % 10)"))
+        found = trace.trace(mark, lambda at, size: bytes.fromhex(attached.ask("code", version=mark["program"]["version"], at=at, size=size)["code"]),
+                            attached.builder(), [("another source", wrong)])
+        attached.ask("end")
+        self.assertIn("other code than the running program", found["refused"])
+        self.assertEqual((found["chain"], found["certain"]), ([], []))
+
+    def names(self):
+        self.host.edits(MAIN, *NAMES)
+        self.assertIn("edited", self.host.tool("edit", file="shop/src/change.rs", new_text=(HERE / "names/change.rs").read_text()))
+        answer = self.host.tool("build")
+        self.assertIn("version", answer, answer)
+
+    def test_09_shape(self):
+        self.host.event("ada", "rename", "Ada ")
+        self.names()
+        compared = self.host.tool("compare")["comparison"]
+        # The new version has no `rename`, so that recorded input is refused there. Through the pair, all other data is the same.
+        others = [d for e in compared["examples"] for d in e["differences"] if e["unit"] != "ada"]
+        self.assertEqual({d["in"] for d in others}, {"view"}, compared)
+        for mode in ("live", "restart"):
+            with self.subTest(mode):
+                self.host.event("ada", "rename", "Ada ")
+                self.assertNotIn("error", self.host.swap(mode=mode))
+                self.assertEqual(self.host.view("ada")["first"], "Ada")
+                self.host.event("ada", "last", "Byron")
+                self.host.event("ada", "add-2")
+                bought = self.host.view("ada")["line-2-item"]
+                self.host.event("ada", "first", "Ada Augusta")
+                refused = self.host.finish("undo")
+                self.assertIn("ada: a first name with a space", refused["error"])
+                self.assertEqual(self.host.view("ada")["first"], "Ada Augusta")
+                self.host.event("ada", "first", "Augusta")
+                self.assertNotIn("error", self.host.finish("undo"))
+                view = self.host.view("ada")
+                self.assertEqual((view["name"], view["line-2-item"]), ("Augusta Byron", bought))
+        self.assertFalse((self.host.folder / "state.dump").exists())
+        self.host.event("ada", "rename", "Ada Lovelace")
+
+    def test_10_failing_versions(self):
+        before, view = self.host.tool("status")["version"], self.host.view("ada")
+        change = "shop/src/change.rs"
+        cases = [(change, "    old\n}", '    if old.lines.len() > 0 { panic!("no") }\n    old\n}'),  # it ends as it loads
+                 (change, "    Ok(order)", "    let mut order = order;\n    order.is_member = false;\n    Ok(order)")]  # it loses something
+        for file, old, new in cases:
+            for mode in ("live", "restart"):
+                with self.subTest(new[:40], mode=mode):
+                    self.host.tool("edit", start_over=True)
+                    self.host.edits(file, (old, new))
+                    self.host.tool("build")
+                    self.assertIn("error", self.host.swap(mode=mode))
+                    self.assertEqual(self.host.tool("status")["version"], before)
+                    self.assertEqual(self.host.view("ada"), view)
+        # A type that changed, with no pair for it.
+        self.host.tool("edit", start_over=True)
+        self.host.edits(MAIN, ("    is_member: bool,\n", "    is_member: bool,\n    gift: bool,\n"),
+                        ("Private(String::from(name)), lines, is_member,", "Private(String::from(name)), lines, is_member, gift: false,"))
+        self.host.tool("build")
+        self.assertIn("change.rs doesn't start from the running version's", self.host.swap()["error"])
+        # A type that can't hold the data: a price in a byte.
+        self.host.tool("edit", start_over=True)
+        self.host.tool("edit", file=change, new_text=(HERE / "names/narrow.rs").read_text())
+        self.host.edits(MAIN, ("    price: u64,\n", "    price: u8,\n"), ("Line { item: String::from(item), price, count }", "Line { item: String::from(item), price: price as u8, count }"),
+                        ("        sum += line.price * line.count;", "        sum += line.price as u64 * line.count;"), ("money(line.price * line.count)", "money(line.price as u64 * line.count)"))
+        self.assertIn("version", self.host.tool("build"))
+        for mode in ("live", "restart"):
+            self.assertIn("doesn't give back", self.host.swap(mode=mode)["error"])
+            self.assertEqual((self.host.tool("status")["version"], self.host.view("ada")), (before, view))
+        # It takes over, and then fails on one action. That action is refused, and the rest goes on.
+        self.host.tool("edit", start_over=True)
+        self.host.edits(MAIN, ("            line.count += 1;", '            if index == Some(0) { panic!("no") }\n            line.count += 1;'))
+        self.host.tool("build")
+        self.assertNotIn("error", self.host.swap())
+        self.host.event("ada", "add-1")
+        count = self.host.view("ada")["line-1-item"]
+        self.assertIn("the program failed on that action", self.host.event("ada", "add-0")["error"])
+        self.assertEqual(self.host.view("ada")["line-1-item"], count)
+        self.assertNotIn("error", self.host.finish("undo"))
+        self.assertEqual(self.host.view("ada")["line-1-item"], count)
+
+    def test_11_dump(self):
+        path = self.base / "dump"
+        side = type("Side", (), {"version": "v", "shape": "s"})
+        live.write_dump(path, side, '[["k",{}]]')
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(live.read_dump(path, "s"), '[["k",{}]]')
+        with self.assertRaises(worker.Refused):
+            live.read_dump(path, "another")
+        whole = path.read_bytes()
+        for damaged in (whole[:-1], whole[:-3] + b"x" + whole[-2:], whole + b" ", b"", b"{}\n"):
+            path.write_bytes(damaged)
+            with self.assertRaises(worker.Refused):
+                live.read_dump(path, "s")
+
+    def test_12_slow_shadow(self):
+        """A new version that hangs is dropped, and the live program never waits for it."""
+        self.host.edits(MAIN, ("            line.count += 1;", "            if index == Some(0) { loop {} }\n            line.count += 1;"))
+        self.host.tool("build")
+        self.host.tool("compare")
+        began = time.monotonic()
+        self.host.event("ada", "add-0")
+        for _ in range(20):
+            self.host.event("ada", "add-1")
+        self.assertLess(time.monotonic() - began, 1.5)
+        time.sleep(3)
+        self.host.view("ada")
+        self.assertIn("dropped", self.host.last["shadow"]["status"])
+
+    def test_13_private(self):
+        self.host.event("ada", "rename", "Ada Lovelace")
+        seen = json.dumps(self.host.tool("look", unit="ada"))
+        self.assertNotIn("Lovelace", seen)
+        self.assertIn("[private]", seen)
+        self.host.mark("ada", "name")
+        self.assertNotIn("Lovelace", json.dumps([self.host.tool("mark"), self.host.tool("trace")]))
+        # A version that shows the name elsewhere doesn't get it past the mask.
+        self.host.edits(MAIN, ('ui::title("title", "Order")', 'ui::title("title", &format!("for {}", order.name.0.to_uppercase()))'))
+        self.host.tool("build")
+        self.assertNotIn("lovelace", json.dumps(self.host.tool("compare")).lower())
+        session = (self.host.folder / "cli-session").read_text()
+        self.host.page("/allow", {"session": session, "yes": True})
+        self.assertIn("Ada Lovelace", json.dumps(self.host.tool("look", unit="ada")))
+        self.host.page("/allow", {"session": session, "yes": False})
+        self.assertNotIn("Lovelace", json.dumps(self.host.tool("look", unit="ada")))
+
+    def test_14_mcp_and_crash(self):
+        def start():
+            return subprocess.Popen([sys.executable, "-B", TOOLS / "tool.py", "--folder", self.host.folder, "mcp"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+        def ask(tool, method, **params):
+            tool.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n")
+            tool.stdin.flush()
+            return json.loads(tool.stdout.readline())["result"]
+
+        def call(tool, name, **given):
+            answer = ask(tool, "tools/call", name=name, arguments=given)
+            return json.loads(answer["content"][0]["text"]), answer["isError"]
+        tool = start()
+        self.assertEqual(ask(tool, "initialize", protocolVersion="2025-06-18")["serverInfo"]["name"], "trace-back")
+        self.assertEqual(len(ask(tool, "tools/list")["tools"]), 11)
+        self.host.mark("ada", "discount-amount")
+        self.assertEqual(call(tool, "trace")[0]["chain"][0]["function"], "shop::amount_row")
+        self.assertTrue(call(tool, "source", function="shop::nothing")[1])
+        self.assertFalse(call(tool, "edit", file=LIBRARY, old_text="price / 10", new_text="price / 4")[1])
+        self.assertFalse(call(tool, "build")[1])
+        self.assertFalse(call(tool, "compare")[1])
+        before = self.host.view("ada")
+        self.assertEqual(self.host.last["shadow"]["status"], "running")
+        sessions = len(self.host.last["sessions"])
+        tool.kill()  # in the middle of an edit
+        tool.communicate()
+        time.sleep(0.5)
+        self.assertEqual(self.host.view("ada"), before)
+        self.assertIsNone(self.host.last["shadow"])
+        self.assertEqual(len(self.host.last["sessions"]), sessions - 1)
+
+    def test_15_many_swaps(self):
+        """Swaps and undos in one run, with requests all the while."""
+        self.names()
+        built = str(self.host.folder / "versions" / self.host.tool("build")["version"])
+        stop, slow, failed, mode = threading.Event(), {"live": [], "restart": []}, [], "restart"
+
+        counts = lambda: [int(self.host.view("grace")[f"line-{i}-item"].split()[0]) for i in range(3)]
+        clicks = [0, 0, 0]
+
+        def requests():
+            while not stop.is_set():
+                line = next((i for i in range(3) if before[i] + clicks[i] < 1000), None)
+                if line is None:
+                    return
+                began, during = time.perf_counter(), mode
+                answer = self.host.event("grace", f"add-{line}")
+                slow[during].append(time.perf_counter() - began)
+                if answer:
+                    failed.append(answer)
+                else:
+                    clicks[line] += 1
+                time.sleep(0.1)  # a line holds 1000
+        before = counts()
+
+        import tool as local
+        attached = local.Tool(self.host.folder)
+        attached.attach()
+
+        def turn(action, **given):
+            number = attached.ask("ask", action=action, **given)["id"]
+            result = self.host.page("/decide", {"id": number, "yes": True})
+            self.assertNotIn("error", result)
+        state = self.host.view("ada")
+        thread = threading.Thread(target=requests)
+        thread.start()
+        try:
+            sizes = []
+            for i in range(SWAPS):
+                mode = "live" if i % 2 else "restart"
+                turn("swap", version=built, mode=mode)
+                turn("undo")
+                if i % 10 == 9:
+                    sizes.append(self.host.memory())
+        finally:
+            stop.set()
+            thread.join()
+            attached.ask("end")
+        self.assertEqual(failed, [])
+        self.assertEqual(self.host.view("ada"), state)
+        self.assertEqual(counts(), [a + b for a, b in zip(before, clicks)])
+        self.assertGreater(sum(clicks), SWAPS)
+        self.assertLess(sum(clicks), 2900)  # so there were clicks to the end
+        print(f"\n{SWAPS} swaps and undos. KiB of the host and the program after each 10: {sizes}. "
+              f"{sum(clicks)} clicks, all counted; ms of a click, median and longest: "
+              + ", ".join(f"{k} {sorted(v)[len(v) // 2] * 1000:.1f} and {max(v) * 1000:.0f}" for k, v in slow.items()))
+        self.assertEqual({len(s) for s in sizes}, {2})
+        self.assertLess(sum(sizes[-1]) - sum(sizes[0]), 20_000)
+
+    def test_16_keep_and_restart(self):
+        self.host.edits(LIBRARY, ("price / 10", "price / 5"))
+        version = self.host.tool("build")["version"]
+        self.host.swap()
+        self.host.tool("finish", action="keep", wait=0)
+        self.host.answer()
+        done = self.host.tool("status")["your_last_question"]
+        self.assertEqual(done["project"]["written"], [LIBRARY])
+        self.assertIn("price / 5", (self.project / "shop/prices/src/lib.rt").read_text())
+        view = self.host.view("ada")
+        self.host.stop()
+        self.host.start()
+        self.assertEqual(self.host.tool("status")["version"], version)
+        self.assertEqual(self.host.view("ada"), view)
+        self.assertFalse((self.host.folder / "state.dump").exists())
+        history = [json.loads(l) for l in (self.host.folder / "history.jsonl").read_text().splitlines()]
+        self.assertEqual([h["what"] for h in history[-4:]], ["swap", "keep", "stop", "start"])
+        self.assertTrue(all(h["compiler"] and h["version"] for h in history))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2, failfast="-f" in sys.argv)
