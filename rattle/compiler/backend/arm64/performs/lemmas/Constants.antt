@@ -1,0 +1,188 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `load_words` puts the constant in X16, and leaves the rest as it was.
+
+from Arm64.Decode use decode, decode_more, movk, richer
+use Arm64.Richer as Richer
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Constants use load_words
+from Rattle.arm64_performs.specs.Lemmas.Places use Between, sets_high, sets_low
+from Rattle.arm64_performs.specs.Lemmas.Sites use goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use aside
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_movk
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words, on, then
+from Rattle.assembler.specs.Encoding use part_word
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.x64.specs.State use Core
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Processor use IsWellFormed
+from RattleLemmas.Proofs.Tests use le_of_leb, lt_of_ltb
+from RattleLists.Cases use by_test, same_some
+from native.Bool use leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, none-ne-some, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (by : ℕ) where
+  abbrev word : ℕ
+  word = part_word 0x92800000 16 by 0
+
+  mod _ where
+    unfolding decode
+
+    movn_passes : decode word ≡ decode_more word
+    movn_passes = grind_qf only []
+
+  mod _ where
+    unfolding Richer.decode_richer
+
+    is_movn_by : (w value : ℕ)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b10010) × (w / 2 ^ 21 % 2 ^ 8 ≡ 0b10010100) × (w / 2 ^ 23 % 2 ^ 6 ≡ 0b100101)
+        → (w / 2 ^ 31 % 2 ^ 1 ≡ 1) × (w / 2 ^ 29 % 2 ^ 2 ≡ 0) × (w / 2 ^ 21 % 2 ^ 2 ≡ 0)
+        → (w / 2 ^ 5 % 2 ^ 16 ≡ value) × (w / 2 ^ 0 % 2 ^ 5 ≡ 16)
+        → Richer.decode_richer w ≡ some (Richer.move_wide true Richer.movn value 0 16)
+    is_movn_by w value kind flags fields =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, fields.0, fields.1) refl
+
+  mod _ where
+    unfolding decode_more
+
+    movn_follows : (it : Richer.Richer) → Richer.decode_richer word ≡ some it → decode_more word ≡ some (richer it)
+    movn_follows it is = grind_qf only is
+
+  is_movn : decode word ≡ some (richer (Richer.move_wide true Richer.movn (by % 2 ^ 16) 0 16))
+  is_movn =
+      movn_passes ∙ movn_follows _ (
+        is_movn_by word (by % 2 ^ 16) (omega, omega, omega) (omega, omega, omega) (omega, omega))
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (well : IsWellFormed core) where
+  abbrev Next : (now : Cpu Registers) (pc value : ℕ) → Type 0
+  Next now pc value =
+      (later : Cpu Registers)
+      → Between core start later pc
+      → later.registers.x 16 % 2 ^ 64 ≡ value
+      → Runs arm64_chip image (plain readable writable) Then later
+
+  abbrev Room : (pc : ℕ) → Type 0
+  Room pc = (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+
+  sets_ones : (by pc : ℕ) (now : Cpu Registers)
+      → Between core start now pc
+      → Room pc
+      → HasWord image pc (part_word 0x92800000 16 by 0)
+      → Next now (pc + 4) (2 ^ 64 - 1 - by % 2 ^ 16)
+      → Goes image (plain readable writable) Then now
+  sets_ones by pc now it room word rest =
+      goes (richer (Richer.move_wide true Richer.movn (by % 2 ^ 16) 0 16)) word (is_movn by) refl refl it.is_at room.0
+        (rest _ (record {
+          is_at = omega only (it.is_at, room);
+          stands_for = aside 16 _ omega it.stands_for;
+          flags = it.flags;
+        }) omega)
+
+  sets_second : (value pc : ℕ) (now : Cpu Registers)
+      → (2 ^ 64 - 2 ^ 32 ≤ value) × (value < 2 ^ 64)
+      → Between core start now pc
+      → now.registers.x 16 % 2 ^ 64 ≡ 2 ^ 64 - 1 - (2 ^ 64 - 1 - value) % 2 ^ 16
+      → Room pc
+      → HasWord image pc (part_word 0xF2800000 16 value 1)
+      → Next now (pc + 4) value
+      → Goes image (plain readable writable) Then now
+  sets_second value pc now fits it has room word rest =
+      goes (movk 16 (value / 2 ^ 16 % 2 ^ 16) 1) word (is_movk 16 value 1 omega omega) refl refl it.is_at room.0
+        (rest _ (record {
+          is_at = omega only (it.is_at, room);
+          stands_for = aside 16 _ omega it.stands_for;
+          flags = it.flags;
+        }) (grind_qf only (fits, has)))
+
+  mod _ (last : List ℕ) (value pc : ℕ) (now : Cpu Registers) (it : Between core start now pc) where
+    -- What is left once the constant is there.
+    abbrev pub Rest : List ℕ → Type 0
+    Rest first =
+        (later : Cpu Registers)
+        → Between core start later (pc + 4 * length first)
+        → reg later.registers 16 ≡ value
+        → HasWords image (pc + 4 * length first) last
+        → Goes image (plain readable writable) Then later
+
+    abbrev Load : List ℕ → Type 0
+    Load first =
+        (pc % 4 ≡ 0) × (pc + 4 * length first < 2 ^ 47)
+        → HasWords image pc (first ++ last)
+        → Rest first
+        → Goes image (plain readable writable) Then now
+
+    one : (word : ℕ)
+        → (HasWord image pc word → Room pc → Next now (pc + 4) value → Goes image (plain readable writable) Then now)
+        → Load [ word ]
+    one word does sizes (then first others) rest =
+        does first (omega only sizes) λ later is has. on (rest later is has others)
+
+    two : (a b middle : ℕ)
+        → (HasWord image pc a → Room pc → Next now (pc + 4) middle → Goes image (plain readable writable) Then now)
+        → ((later : Cpu Registers)
+            → Between core start later (pc + 4)
+            → later.registers.x 16 % 2 ^ 64 ≡ middle
+            → HasWord image (pc + 4) b
+            → Room (pc + 4)
+            → Next later (pc + 4 + 4) value
+            → Goes image (plain readable writable) Then later)
+        → Load [ a, b ]
+    two a b middle does does_next sizes (then first (then second others)) rest =
+        does first (omega only sizes) λ one is_one has_one. on (
+          does_next one is_one has_one second (omega only sizes) λ later is has. on (
+            rest later (record { is_at = omega only is.is_at; stands_for = is.stands_for; flags = is.flags }) has
+              (subst (λ at. HasWords image at last) omega others)))
+
+    pub loads : (first : List ℕ) → load_words value ≡ some first → Load first
+    loads first same = by_test (ltb value (2 ^ 16))
+      (λ is.
+        let small = lt_of_ltb value (2 ^ 16) is in
+        reach {own = [ part_word 0xD2800000 16 value 0 ]}
+                (sym (rw is refl) ∙ same) (
+          one _ λ word room next. sets_low well value pc now it room word (rw (small_is small) next)))
+      λ no_16. by_test (ltb value (2 ^ 32))
+        (λ is.
+          let small = lt_of_ltb value (2 ^ 32) is in
+          reach {own = [ part_word 0xD2800000 16 value 0, part_word 0xF2800000 16 value 1 ]}
+                (sym (rw (no_16, is) refl) ∙ same) (
+            two _ _ (value % 2 ^ 16) (λ word room next. sets_low well value pc now it room word next)
+              λ later is_later has word room next. sets_high well value (pc + 4) later small is_later has room word next))
+        λ no_32. by_test (leb (2 ^ 64) value)
+          (λ is. absurd (none-ne-some first (sym (rw (no_16, no_32, is) refl) ∙ same)))
+          λ is_word. by_test (leb (2 ^ 64 - 2 ^ 16) value)
+            (λ is.
+              let high = le_of_leb (2 ^ 64 - 2 ^ 16) value is in
+              let low = lt_of_leb_false (2 ^ 64) value is_word in
+              reach {own = [ part_word 0x92800000 16 (2 ^ 64 - 1 - value) 0 ]}
+                (sym (rw (no_16, no_32, is_word, is) refl) ∙ same) (
+                one _ λ word room next. sets_ones (2 ^ 64 - 1 - value) pc now it room word
+                  (rw (ones_are (high, low)) next)))
+            λ no_48. by_test (leb (2 ^ 64 - 2 ^ 32) value)
+              (λ is.
+                let high = le_of_leb (2 ^ 64 - 2 ^ 32) value is in
+                let low = lt_of_leb_false (2 ^ 64) value is_word in
+                reach {own = [ part_word 0x92800000 16 (2 ^ 64 - 1 - value) 0, part_word 0xF2800000 16 value 1 ]}
+                (sym (rw (no_16, no_32, is_word, no_48, is) refl) ∙ same) (
+                  two _ _ _ (λ word room next. sets_ones (2 ^ 64 - 1 - value) pc now it room word next)
+                    λ later is_later has word room next.
+                      sets_second value (pc + 4) later (high, low) is_later has room word next))
+              λ never. absurd (none-ne-some first (sym (rw (no_16, no_32, is_word, no_48, never) refl) ∙ same))
+      where
+        reach : {own : List ℕ} → some own ≡ some first → Load own → Load first
+        reach is load = subst Load (same_some is) load
+
+        small_is : value < 2 ^ 16 → value % 2 ^ 16 ≡ value
+        small_is small = omega only small
+
+        ones_are : (2 ^ 64 - 2 ^ 16 ≤ value) × (value < 2 ^ 64) → 2 ^ 64 - 1 - (2 ^ 64 - 1 - value) % 2 ^ 16 ≡ value
+        ones_are fits = omega only fits
+
+        lt_of_leb_false : (a b : ℕ) → leb a b ≡ false → b < a
+        lt_of_leb_false a b is = grind_qf only is
