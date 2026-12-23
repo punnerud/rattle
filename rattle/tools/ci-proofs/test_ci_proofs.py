@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""test_ci_proofs.py: the jobs together run what check.sh runs, and the verdict lets nothing missing through.
+
+It takes a stand-in for the compiler, so it needs no prover and checks no proof. The stand-in accepts every step, but for the
+wrong variants, which it refuses where prove.py asks for that. Then the commands of `prove.py OUT --slow` are compared
+with those of the jobs, word for word."""
+import collections, contextlib, io, json, os, re, subprocess, sys, tempfile, unittest
+sys.dont_write_bytecode = True
+import ci_proofs
+
+os.environ |= {"COMMIT": "c" * 40, "RUN": "1"}
+MAC_ONLY = "hardware"
+
+
+def text_of(path):
+    with open(path) as f: return f.read()
+
+
+def put(path, text=""):
+    with open(path, "w") as f: f.write(text)
+
+
+def stand_in(prove, seen, out):
+    """prove.py's `run`, without a compiler."""
+    def differs(tree, file):
+        """The changed copy that is in the tree in place of a link, or nothing."""
+        at = os.path.normpath(f"{tree}/{file[5:] if file.startswith('over/') else prove.A + file}")
+        return text_of(at) if os.path.exists(at) and os.path.realpath(at).startswith(os.path.realpath(tree) + "/") else ""
+    def edited(file, pairs):
+        text = text_of(f"{prove.HERE}/{file}")
+        for old, new in pairs: text = text.replace(old, new)
+        return text
+    def answer(tree, crate, step):
+        text = differs(tree, prove.ENCODING)
+        if text and (crate, step) == ("arm64_theory", "contracts"):
+            its = [module for _, old, new, module in prove.EVERY_WORD if text == edited(prove.ENCODING, [(old, new)])]
+            if its: return f"--> x/arm64/theory/lemmas/{its[0]}.antt"
+        if differs(tree, prove.EXECUTE) and (crate, step) == ("arm64_theory", "contracts"):
+            return "\n".join(f"--> x/arm64/theory/lemmas/{m}.antt" for *_, m in prove.WRONG_MODEL)
+        if differs(tree, prove.WRITER) and (crate, step) == ("assembler", "theorem"): return "assembler-not_loadable"
+        if differs(tree, prove.FIELDS) and (crate, step) == ("object", "contracts"): return "--> x/object/lemmas/Stubs.antt"
+        if differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns"
+        text = differs(tree, prove.LINKING)
+        if text and (crate, step) == ("arm64_theorems", "contracts"):
+            module, = [m for _, edits, m in prove.EVERY_THEOREM if text == edited(prove.LINKING, edits)]
+            if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
+    prove.EVERY_WORD, prove.EVERY_THEOREM = list(prove.WRONG_WORDS), list(prove.WRONG_THEOREMS)
+    def run(words, cwd):
+        step, crate = words[1], words[words.index("--crate-name") + 1]
+        seen.append(tuple(w.replace(out, "OUT") for w in words[1:]))
+        said = answer(cwd, crate, step)
+        if said: return 1, said
+        to = words[words.index("--output") + 1]
+        if step == "logic": os.makedirs(to, exist_ok=True)
+        else: put(to)
+        return 0, ""
+    return run
+
+
+def play(what, out):
+    """In a process of its own: check.sh's script (`whole`) or a job, with the stand-in. Prints its commands and lines."""
+    prove = ci_proofs.load(out)
+    prove.parts.RECORD = os.environ.get("RECORD", prove.parts.RECORD)
+    seen, said = [], io.StringIO()
+    run = stand_in(prove, seen, os.path.realpath(out))
+    def note(result, note=lambda *_: None):
+        def noted(words, cwd):
+            code, text = run(words, cwd)
+            note(words[words.index("--crate-name") + 1], words[1], code)
+            return code, text
+        return noted
+    ci_proofs.measured, prove.run = note, run
+    class Told: returncode, stdout = 1, ""
+    prove.compare = lambda model, seed, count, *more: (1499, Told) if model.startswith(prove.OUT) else (count, type("Agrees", (), {"returncode": 0, "stdout": ""}))
+    with contextlib.redirect_stdout(said):
+        if what == "whole":
+            sys.argv = ["prove.py", out, "--slow"]
+            prove.main()
+            if sys.platform != "darwin": prove.hardware(); prove.wrong_model(True)
+        else:
+            if what == MAC_ONLY: sys.platform = "darwin"; os.uname = lambda: type("Mac", (), {"machine": "arm64"})
+            ci_proofs.run(what, out)
+    lines = [l for l in said.getvalue().splitlines() if re.match(r"accepted: control|refused |the model agrees", l)]
+    print(json.dumps([seen, lines]))
+
+
+def played(what, out, **more):
+    r = subprocess.run([sys.executable, "-B", os.path.realpath(__file__), "play", what, out], capture_output=True, text=True, env={**os.environ, **more})
+    if r.returncode: raise AssertionError(f"{what}: {r.stdout[-2000:]}{r.stderr[-6000:]}")
+    commands, lines = json.loads(r.stdout.splitlines()[-1])
+    return [tuple(c) for c in commands], lines
+
+
+def stand_in_tools(at):
+    """Files with the tools' names. AnTT is asked only for the text of the listings."""
+    os.makedirs(at + "/generated/compiler")
+    for n in ("rattle", "antt", "antt-core"):
+        put(f"{at}/{n}", f"#!/bin/sh\n# {n}\necho '\"COUNT\"'\n"); os.chmod(f"{at}/{n}", 0o755)
+    return {"RATTLE": at + "/rattle", "ANTT": at + "/antt", "GENERATED": at + "/generated"}
+
+
+def results_of(at): return [json.loads(text_of(f"{at}/{n}")) for n in sorted(os.listdir(at)) if n.endswith(".json") and n != "used.json"]
+
+
+class Steps(unittest.TestCase):
+    def test_the_jobs_run_what_check_sh_runs(self):
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            tools = stand_in_tools(at)
+            whole, whole_lines = played("whole", at + "/out", **tools)
+            subprocess.run(["rm", "-rf", at + "/out"], check=True)
+            ours, lines = [], []
+            for job in [*ci_proofs.jobs(["arm64"]), MAC_ONLY]:
+                if job == "arm64-model": subprocess.run(["rm", "-rf", at + "/out/tree"], check=True)
+                c, l = played(job, at + "/out", **tools)
+                ours += c; lines += l
+            control = [l for l in lines if l == "accepted: control, only a comment"]
+            groups = [j for j in ci_proofs.jobs(["arm64"]) if "arm64 control accepted: only a comment" in ci_proofs.fresh("steps", j).splitlines()]
+            self.assertEqual(len(control), len(groups))
+            # The control runs once in each group, so its four commands come more often. Nothing else may differ.
+            more = collections.Counter(ours) - collections.Counter(whole)
+            self.assertEqual(collections.Counter(whole) - collections.Counter(ours), collections.Counter())
+            self.assertEqual({(c[0], c[c.index("--crate-name") + 1]) for c in more}, {("contracts", c) for c in ("assembler", "arm64_decoding", "arm64_processor", "arm64_theory")})
+            self.assertEqual(sum(more.values()), 4 * (len(groups) - 1))
+            names = lambda all: {re.sub(r"^refused by the proofs: .*|^refused in \w+: (?=.*)", "", l) for l in all}
+            wanted = {l for l in names(whole_lines) if l}
+            self.assertEqual(wanted - names(lines), set())
+            print(f"\ncheck.sh --slow runs {len(whole)} commands, and the jobs the same and {sum(more.values())} of the control again")
+
+            # The verdict on these very results, and then on ones with a fault.
+            its = results_of(at + "/out")
+            want = ci_proofs.expected(["arm64", "hardware"])
+            sums = {k: ci_proofs.sum_of(tools[k.upper()]) for k in ("rattle", "antt")}
+            needs = {n: {"result": "success"} for n in ("plan", "build", "arm64-ground", "arm64-theorems", "arm64-wrong", "arm64-model", "hardware")}
+            check = lambda results=its, needs=needs, want=want: ci_proofs.faults(want, results, needs, "c" * 40, "1", sums)
+            self.assertEqual(check(), [])
+            def edited(job, edit):
+                copy = json.loads(json.dumps(its))
+                edit(next(r for r in copy if r["job"] == job))
+                return check(copy)
+            step = "arm64 arm64_theory theorem"
+            job = next(j for j, s in want.items() if step in s)
+            self.assertEqual(edited(job, lambda r: r["steps"].pop(step)), [f"{step} ({job}): missing"])
+            self.assertEqual(edited(job, lambda r: r["steps"].update({step: "refused"})), [f"{step} ({job}): refused"])
+            # A crate with modules left out has to say so, and one without may not.
+            own = next(r for r in its if r["job"] == "arm64-ground")
+            record = text_of(ci_proofs.ARM64 + "/left_out.tsv")
+            self.assertEqual({f"{c}\t{p}\t{why}" for c, (_, gone) in own["left_out"].items() for p, why in gone.items()}, {l for l in record.splitlines() if l[:1] != "#"})
+            count, gone = own["left_out"]["x64_linking"]
+            line = next(l for l in record.splitlines() if l.startswith("x64_linking\t"))
+            part = "arm64 x64_linking theorem"
+            at_job = next(j for j, s in want.items() if part in s)
+            self.assertEqual(next(r for r in its if r["job"] == at_job)["steps"][part], f"accepted in part: {count - len(gone)} of {count} modules of x64_linking")
+            self.assertIn("and not `accepted in part", edited(at_job, lambda r: r["steps"].update({part: "accepted"}))[0])
+            self.assertIn("and not `accepted`", edited(job, lambda r: r["steps"].update({step: "accepted in part: 1 of 2 modules of arm64_theory"}))[0])
+            put(at + "/record", record.replace(line, line.replace(".antt", "2.antt", 1)))
+            subprocess.run(["rm", "-rf", at + "/out"], check=True)
+            with self.assertRaisesRegex(AssertionError, "now left out:  " + re.escape(line)): played("arm64-ground", at + "/out", RECORD=at + "/record", **tools)
+            self.assertIn("didn't finish", edited(job, lambda r: r.update(finished=False))[0])
+            self.assertIn("a result of commit", edited(job, lambda r: r.update(commit="d" * 40))[0])
+            self.assertIn("a result of commit", edited(job, lambda r: r.update(run="2"))[0])
+            self.assertIn("which no job of this run made", edited(job, lambda r: r["used"].update(rattle="0" * 64))[0])
+            self.assertIn("which no job of this run made", edited(job, lambda r: r["used"].update({"arm64-ground.tar.zst": "0" * 64}))[0])
+            self.assertIn("isn't in the list", edited(job, lambda r: r["steps"].update({"arm64 more theorem": "accepted"}))[0])
+            self.assertIn(f"{job}: no result at all", check([r for r in its if r["job"] != job]))
+            for result in ("failure", "cancelled", "skipped"):
+                self.assertEqual(check(needs={**needs, "arm64-theorems": {"result": result}}), [f"job arm64-theorems: {result}"])
+            self.assertEqual(check(needs={k: v for k, v in needs.items() if k != "arm64-model"}), ["job arm64-model: the verdict did not wait for it"])
+            self.assertEqual(check(needs={**needs, "x86-ground": {"result": "skipped"}}), [])  # a part that wasn't asked for
+            self.assertTrue(check([], {}))
+
+    def test_x86_and_a_refusal(self):
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            tools = stand_in_tools(at)
+            commands = [c for job in ci_proofs.jobs(["x86"]) for c in played(job, at + "/out", **tools)[0]]
+            named = lambda step: [c[c.index("--crate-name") + 1] for c in commands if c[0] == step]
+            self.assertEqual(sorted(named("theorem")), sorted(ci_proofs.X86))
+            self.assertEqual(len(named("contracts")), len(set(named("contracts"))))
+            self.assertLessEqual(set(ci_proofs.X86), set(named("contracts")))
+            self.assertFalse(any(gone for r in results_of(at + "/out") for _, gone in r.get("left_out", {}).values()))
+            print(f"\nx86: {len(commands)} commands, contracts of {len(named('contracts'))} crates")
+            # A real run of a job with a compiler that refuses: it ends with a fault, and its result says so.
+            put(at + "/rattle", "#!/bin/sh\necho no; exit 1\n")
+            r = subprocess.run([sys.executable, "-B", ci_proofs.__file__, "run", "x86-theorems-1", at + "/out2"], env={**os.environ, **tools}, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            put(at + "/out/proved/core.contracts")
+            subprocess.run(["rm", "-rf", at + "/out/tree"], check=True)
+            r = subprocess.run([sys.executable, "-B", ci_proofs.__file__, "run", "x86-theorems-1", at + "/out"], env={**os.environ, **tools}, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            its = json.loads(text_of(at + "/out/x86-theorems-1.json"))
+            self.assertFalse(its["finished"])
+            self.assertIn("refused", its["steps"].values())
+            self.assertEqual(its["commands"][0][1], 1)
+
+    def test_handing_on(self):
+        with tempfile.TemporaryDirectory() as at:
+            os.makedirs(at + "/a/proved/x.theorem.cache")
+            put(at + "/a/proved/x.theorem", "t"); put(at + "/a/proved/x.contracts", "c")
+            put(at + "/a/arm64-theorems-1.json", '{"finished": true, "made": {}}')
+            with contextlib.redirect_stdout(io.StringIO()): ci_proofs.pack("arm64-theorems-1", at + "/a", at + "/t.tar.zst")
+            sum = ci_proofs.sum_of(at + "/t.tar.zst")
+            with self.assertRaises(SystemExit): ci_proofs.unpack(at + "/t.tar.zst", at + "/b", "0" * 64)
+            with self.assertRaises(SystemExit): ci_proofs.unpack(at + "/t.tar.zst", at + "/b", "")
+            ci_proofs.unpack(at + "/t.tar.zst", at + "/b", sum)
+            self.assertEqual(sorted(os.listdir(at + "/b/proved")), ["x.theorem", "x.theorem.cache"])
+            self.assertEqual(json.loads(text_of(at + "/b/used.json")), {"t.tar.zst": sum})
+            put(at + "/a/arm64-theorems-1.json", '{"finished": false, "made": {}}')
+            with self.assertRaises(SystemExit): ci_proofs.pack("arm64-theorems-1", at + "/a", at + "/t.tar.zst")
+
+    def test_ci_proofs(self):
+        for bad in ("", "arm", "recheck", "all x86"):
+            with self.assertRaises(SystemExit): ci_proofs.asked(bad)
+        self.assertEqual(ci_proofs.asked("all"), list(ci_proofs.PARTS))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["play"]: play(*sys.argv[2:])
+    else: unittest.main()

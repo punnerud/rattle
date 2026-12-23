@@ -688,6 +688,8 @@ fi
 st=$?
 [ "$slot" = none ] || { give_lock "$slot"; trap - EXIT INT TERM; }
 [ $st = 0 ] && [ -f "$linked" ] || { cat "$work/link.log" >&2; die "rattle link failed (exit $st)"; }
+# With --self-link, the link below gives the warnings that hold for it. Step 7 does what the one about `ld` asks for.
+[ "$self_link" = 1 ] || grep '^warning: ' "$work/link.log" | grep -v "Apple's \`ld\`" >&2 || true
 say "phase link $(since "$t") s"
 
 # --- 7. the executable ---------------------------------------------------------------------------------
@@ -699,8 +701,24 @@ if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then
   clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$rt/entry.c" -o "$work/entry.o" || die "the entry point did not compile"
   entry=$work/entry.o
 fi
+large=
 if [ $self_link = 0 ]; then
-  ccline=(${CC:-cc} -arch arm64 "$linked" "$mac/shim.o" "$mac/threads.o" ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
+  large=$("$here/large-link.sh" "$linked" ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"} 2> "$work/large-link.log")
+  if [ $? != 0 ]; then
+    cat "$work/large-link.log" >&2
+    # Our own writer has no such limit, but it leaves out what Rust needs.
+    [ -z "$foreign_a" ] || die "the program needs \`ld\` for its Rust crates or \`extern \"Rust\"\` blocks: --self-link drops the unwind" \
+      "tables that catching a panic needs, and links no native libraries (here: ${native_libs[*]-none})"
+    [[ $("$RATTLE_BIN" --help 2>&1; "$RATTLE_BIN" link --help 2>&1) = *--executable* ]] ||
+      die "this rattle has no \`link --executable\` to link it with instead; use a newer one"
+    self_link=1
+    say "linking with Rattle's own linker instead, as --self-link does"
+  elif [ -n "$large" ]; then
+    say "about 1 GiB or more to link: ld gets -no_fixup_chains, since it crashes on 1 GiB of data without it"
+  fi
+fi
+if [ $self_link = 0 ]; then
+  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" "$mac/shim.o" "$mac/threads.o" ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }
