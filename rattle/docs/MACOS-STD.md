@@ -52,6 +52,11 @@ All of std's modules, with the differences listed below:
   libc++ do on macOS). Their behaviour is a futex's; their speed under contention is about the same.
 - **The monotonic clock** is `CLOCK_UPTIME_RAW`: like Linux's `CLOCK_MONOTONIC`, it stops while the Mac
   sleeps.
+- **Pages are 16 KiB.** Rattle's language counts in pages of 4 KiB on every target, and lets a program unmap any
+  of them with `core::operations::unmap_pages`. macOS can only unmap 16 KiB at a time. So `unmap_pages` unmaps
+  the 16 KiB pages that lie whole in the range, and never anything outside it. A page that is only partly in the
+  range stays mapped until the process ends, even once all its parts have been unmapped. To give back all of a
+  mapping, make its size a multiple of 16 KiB. std's heap does, so ordinary programs lose nothing.
 - **Number of CPUs.** `available_parallelism` is `hw.activecpu`. macOS has no CPU affinity.
 - **Random bytes** come from `getentropy`, 256 bytes a call; it never blocks.
 - **`File::sync_all` and `sync_data`** use `F_FULLFSYNC`, which asks the drive to write its cache, as Rust's

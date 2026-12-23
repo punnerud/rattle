@@ -199,6 +199,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   exit, socket data transfer and thread cleanup. Check both consumers of a multi-crate archive in CI.
 - [ ] **Compatibility**. Check the oldest supported macOS and M1 hardware, plus current
   SDKs. Verify architecture, deployment target, linked libraries and code signatures.
+  Known difference: the language's pages are 4 KiB and macOS's are 16 KiB, so `unmap_pages` leaves a page mapped
+  that is [only partly in its range](MACOS-STD.md#differences-from-linux). Until 2026-12-23 it unmapped such a page
+  whole, with memory that the program still used. A page size that belongs to the target comes after M7.
 - [ ] **Releases**. Reproduce the compiler from a clean bootstrap. Test the exact release
   and [Homebrew package](https://github.com/punnerud/homebrew-rattle) on a clean Mac,
   then upgrade from the previous version and rebuild a project with an existing cache.
