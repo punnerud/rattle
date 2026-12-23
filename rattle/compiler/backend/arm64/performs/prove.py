@@ -10,7 +10,7 @@ import os, re, shutil, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 WORDS, sys.argv = sys.argv, sys.argv[:2]  # it knows no other arguments
-import prove
+import parts, prove
 from prove import A, B, CRATES, OUT, Proof, Surprise, below, lay_out
 
 O = B + "codegen/optimizing/"
@@ -63,6 +63,8 @@ KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kind
 PRODUCTS, PRODUCT_CODE = A + "performs/specs/Forms/Products.antt", A + "performs/src/products.rt"
 DIVISION, DIVISION_CODE = A + "performs/specs/Forms/Division.antt", A + "performs/src/division.rt"
 CALLS = A + "performs/specs/Forms/Calls.antt"
+CARRYING, CARRY_CODE = A + "performs/specs/Forms/Carrying.antt", A + "performs/src/carrying.rt"
+CARRIED = A + "performs/lemmas/Carrying.antt"
 SYMBOLS, SYMBOL_CODE = A + "performs/specs/Symbols.antt", A + "performs/src/symbols.rt"
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
@@ -238,19 +240,30 @@ WRONG = [
 ]
 
 
+def typed(proof, crate):
+    """The step after a theorem, which checks its code's types and how its statics start. The compiler's help says that a
+    library isn't proved without it."""
+    words, kept = iter(proof.words(crate)), []
+    for option in words:
+        value = next(words)  # each has one
+        if option not in ("--interface", "--codegen-interface"): kept += [option, value]
+    proof.must(crate, "typing", [*kept, f"{proof.out}/{crate}.theorem"], crate + ".typing")
+
+
 def check(proof, crate, step):
     """What refuses it, or none."""
     if step == "contracts":
         proof.interface(crate)
         code, said = proof.contracts(crate)
         return said if code else None
-    try: proof.theorem(crate)
+    try: proof.theorem(crate); typed(proof, crate)
     except Surprise as e: return str(e)
 
 
 def refusal(said, file):
     """Where the first error is, what it says, and whether it can be about the claim that the change made false. A warning
-    isn't what refuses. An error in the changed file itself, or about names or syntax, shows nothing of the claim. But the
+    isn't what refuses. An error in the changed file itself, or about names or syntax, shows nothing of the claim, unless
+    it gives values for which a goal fails. But the
     contract of changed code is in that code's file, so there a goal that isn't proved does, and nothing else. A lemma or an
     example is refused where it is, for a claim that its proof no longer meets. The others
     still have to be read: it may be only a text that no longer fits another."""
@@ -261,40 +274,65 @@ def refusal(said, file):
     place, reason = f"{at}:{line}", reason[:300]
     if file.endswith(at) or at.endswith(file):
         if file.endswith(".rt"): return place, reason, "has goals that its tactic doesn't prove" in reason
+        # A tactic that gives values for which the goal fails has shown the claim false, wherever it stands.
+        first = re.split(r"^.*?error: ", said, maxsplit=2, flags=re.M)[1] if at == errors[0][1] else ""
+        if re.search(r"\bthe goal fails, where it asks for\b[^\n]*\n?[^\n]* at `", first): return place, reason, True
         return place, reason, "/lemmas/" in file and re.search("expected type|the two types", reason) is not None
     about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
     return place, reason, not about_text
 
 
-def wrong(tree, proof):
-    """Tries each, and fails at the end if one is accepted, is refused by another step, or shows nothing."""
-    keep, failed = OUT + "/wrong", []
-    for name, file, old, new, where in WRONG:
-        if ABOUT and not any(word in file for word in ABOUT): continue
-        shutil.rmtree(keep, ignore_errors=True)
-        prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        other = Proof(tree, keep)
-        at = f"{tree}/rattle/{file}"
-        source, text = os.readlink(at), open(at).read()
-        if old not in text: raise Surprise(f"{file} has no: {old}")
-        os.remove(at)
+def crates_needed():
+    """The crates below the goals and the goals themselves, in the order that they are proved."""
+    return list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
+
+
+def one_wrong(tree, proof, variant):
+    """Tries one of WRONG, and raises Surprise if it is accepted, refused by another step, or shows nothing. The control has
+    to be accepted. No step writes what is known of the crates below the goals, so that is only linked."""
+    name, file, old, new, where = variant
+    keep, at = OUT + "/wrong", f"{tree}/rattle/{file}"
+    shutil.rmtree(keep, ignore_errors=True)
+    os.makedirs(keep)
+    for it in os.listdir(proof.out):
+        if it.split(".")[0] not in GOALS: os.symlink(f"{proof.out}/{it}", f"{keep}/{it}"); continue
+        prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", f"{proof.out}/{it}", keep], check=True)
+    source, text = os.readlink(at), open(at).read()
+    if old not in text: raise Surprise(f"{file} has no: {old}")
+    os.remove(at)
+    try:
         open(at, "w").write(text.replace(old, new, 1))
-        found = None
+        other, found = Proof(tree, keep), None
         for step in [f"{c} {s}" for s in ("contracts", "theorem") for c in GOALS]:
             said = check(other, *step.split())
             if said: found = step; break
+    finally:
         os.remove(at)
         os.symlink(source, at)
-        if found != where:
-            failed.append(name)
-            print(f"FAILED: {name}: {found}, not {where}\n{(said or '')[:3000]}", flush=True)
-            continue
-        if not where: print(f"accepted: {name}", flush=True); continue
-        place, reason, shown = refusal(said, file)
-        if not shown: failed.append(name)
-        print(f"{'refused' if shown else 'NOT SHOWN'} by {found}, at {place}: {name}\n    {reason}", flush=True)
-    shutil.rmtree(keep, ignore_errors=True)
+        shutil.rmtree(keep, ignore_errors=True)
+    if found != where: raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
+    if not where: print(f"accepted: {name}", flush=True); return
+    place, reason, shown = refusal(said, file)
+    if not shown: raise Surprise(f"NOT SHOWN by {found}, at {place}: {name}\n    {reason}")
+    print(f"refused by {found}, at {place}: {name}\n    {reason}", flush=True)
+
+
+def wrong(tree, proof):
+    """Tries each, and fails at the end if one of them did."""
+    failed = []
+    for variant in WRONG:
+        if ABOUT and not any(word in variant[1] for word in ABOUT): continue
+        try: one_wrong(tree, proof, variant)
+        except Surprise as e: failed.append(variant[0]); print(f"FAILED: {e}", flush=True)
     if failed: raise Surprise(f"{len(failed)} of the wrong variants show nothing: {'; '.join(failed)}")
+
+
+def left_out(proof):
+    """How many modules each crate has and which the compiler isn't given, if that is what left_out.tsv here says."""
+    parts.RECORD = os.path.dirname(os.path.realpath(__file__)) + "/left_out.tsv"
+    found = parts.left_out(proof, CRATES, crates_needed(), GOALS)
+    if said := parts.differs(found, OUT, True): raise Surprise(said)
+    return found
 
 
 ABOUT = []  # parts of files' names: only these files' wrong variants are tried
@@ -324,8 +362,10 @@ def main():
     if not start: shutil.rmtree(OUT + "/proved", ignore_errors=True)
     lay_out(tree)
     proof = Proof(tree, OUT + "/proved")
+    found = left_out(proof)
+    if said := parts.told(found): print(said, flush=True)
     proof.logic()
-    crates = list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
+    crates = crates_needed()
     if start: crates = crates[crates.index(start):]
     for crate in crates:
         said = check(proof, crate, "contracts")
@@ -333,7 +373,10 @@ def main():
     for crate in [c for c in GOALS if c in crates]:
         said = check(proof, crate, "theorem")
         if said: raise Surprise(said)
-    print(f"accepted: contracts of {len(crates)} crates and theorems of {', '.join(c for c in GOALS if c in crates)}", flush=True)
+    whole = [c for c in crates if not found[c][1]]
+    print(f"accepted: contracts of {len(whole)} crates and theorems of {', '.join(c for c in GOALS if c in whole)}", flush=True)
+    for c in crates:
+        if c not in whole: print(f"{parts.verdict(c, found)}", flush=True)
     if tries_wrong: wrong(tree, proof)
 
 
