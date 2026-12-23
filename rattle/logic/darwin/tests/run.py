@@ -146,14 +146,14 @@ class UlockSleepers(Sleepers):
 
 def ulock_waits(it):
     """It sleeps only on the same value, reads 4 bytes, and 0 is no timeout."""
-    operation, = it.ask((N, "UlockWait.operation_wanted")); good, odd, wide = it.ask(*((B, f"UlockWait.asks {operation} {at} {value} 0") for at, value in [(4096, 5), (4098, 5), (4096, 2**32 + 5)]))
+    operation, = it.ask((N, "UlockWait.operation_wanted")); good, wide = it.ask(*((B, f"UlockWait.asks {operation} {value} 0") for value in [5, 2**32 + 5]))
     none, some = it.ask((B, "UlockWait.has_timeout 0"), (B, "UlockWait.has_timeout 1000"))
     def run():
         other, same, brief = UlockSleepers(1, 6, operation), UlockSleepers(1, 5, operation), UlockSleepers(1, 5, operation, 1000)
         if (other.woken, same.woken == 0, brief.woken == 1) != (1, none is False, some): return False
         getattr(c, "__ulock_wake")(0x1000101, same.at, 0); return same.later() == 1
-    def refused(): return ctypes.c_int32(getattr(c, "__ulock_wait2")(operation, UlockSleepers(0, 5, operation).at + 2, 5, 1000, 0)).value == -22
-    return good and not odd and not wide and in_child(run) == 1 and in_child(refused) == 1
+    def returns_at_once(): return all(ctypes.c_int32(getattr(c, "__ulock_wait2")(operation, at, 5, 0, 0)).value == -22 for at in [UlockSleepers(0, 5, operation).at + 2, 0])
+    return good and not wide and in_child(run) == 1 and in_child(returns_at_once) == 1
 
 def ulock_wakes(it):
     one, all_ = it.ask((N, "UlockWake.wakes_one"), (N, "UlockWake.wakes_all"))
@@ -208,7 +208,7 @@ wrong = {
     "WakeByAddress": [("eight bytes", "eqb size 4", "eqb size 8")],
     "Sigaction": [("the default action", "[ 1, 0, 0, 0, 0,", "[ 0, 0, 0, 0, 0,"), ("the signal before", "SIGPIPE = 13", "SIGPIPE = 12"),
                   ("half an action", "action_size = 16", "action_size = 8")],
-    "UlockWait": [("eight bytes", "operation_wanted = 0x1000001", "operation_wanted = 0x1000005"), ("0 as a timeout", "ltb 0 timeout", "eqb 0 0"), ("any address", "(address % 4)", "(address % 2)")],
+    "UlockWait": [("eight bytes", "operation_wanted = 0x1000001", "operation_wanted = 0x1000005"), ("0 as a timeout", "ltb 0 timeout", "eqb 0 0"), ("a value of any size", "ltb value (2 ^ 32)", "ltb value (2 ^ 33)")],
     "UlockWake": [("all for one", "wakes_one = 0x1000001", "wakes_one = 0x1000101"), ("one for all", "wakes_all = 0x1000101", "wakes_all = 0x1000001")],
     "PthreadAttributes": [("56 bytes", "size = 64", "size = 56"), ("a thread to join", "detached = 2", "detached = 1"), ("no stack", "least_stack = 2 ^ 14", "least_stack = 0")],
     "PthreadCreate": [("two words", "range thread 8", "range thread 16")],
