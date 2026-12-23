@@ -8,6 +8,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `specs/MachO.antt` | `parse`: segments, entry point and pointers, read from the file's bytes | yes |
 | `specs/Dyld.antt` | `IsLoaded file process`: the process at the entry point | yes |
 | `specs/System.antt` | `IsDarwin`: when a service is due, and what a call changes | yes |
+| `specs/Threads.antt` | `HasThreads`: waiting, waking and starting a thread. No proof uses it yet, and no kernel is shown to have it | yes |
 | `lemmas/System.antt` | `is_darwin`: a kernel that is as `IsDarwin` says | proved |
 | `lemmas/Example.antt` | Small code beside a libSystem, where every premise of `IsDarwin` holds | proved |
 | `specs/Writing.antt` | What `parse` finds in a file for which `IsWritten plan body file` holds. That record is [`macho_image`'s](../../macho/image/README.md), which writes such files | no |
@@ -190,7 +191,9 @@ following.
 15. A word of zeros ends the process as a panic does, and `BRK #1` as an overflow does.
 16. `os_sync_wait_on_address` needs macOS 14.4.
 
-Not described: `pthread_create` and the other thread functions, timeouts, signals, `errno`, and calls other than
+`Threads.antt` describes `pthread_create`, `__ulock_wait2` and `__ulock_wake`, and `IsDarwin` doesn't have them yet.
+
+Not described: the other thread functions, signals, `errno`, and calls other than
 those ten.
 
 ## Checking

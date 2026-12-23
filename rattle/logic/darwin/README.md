@@ -26,10 +26,25 @@ A module only says what a proof uses. It says nothing about any other use of the
 | 7 | `os_sync_wait_on_address` | For 4 bytes in this process: the thread sleeps only if they hold the value, and with no gap between the look and the sleep. It may wake for no reason. It needs macOS 14.4. |
 | 8 | `os_sync_wake_by_address_any` and `_all` | For 4 bytes in this process: one thread that sleeps there wakes, or all of them do. They need macOS 14.4. |
 | 9 | `sigaction` | With signal 13, an action of 16 bytes that begins with the number 1 and is zero after that, and no place for the old action: either it gives 0 and SIGPIPE is ignored from then on, or it gives -1. It reads those 16 bytes. |
+| 10 | `__ulock_wait2` | As 7, with a timeout in nanoseconds, where 0 is none. |
+| 11 | `__ulock_wake` | As 8. It gives a negative number if no thread sleeps there. |
+| 12 | `pthread_attr_init`, `_setdetachstate`, `_setstacksize`, `_destroy` | They write only the 64 bytes of the attributes. A stack of whole pages, one at least, is taken. |
+| 13 | `pthread_create` | Either it gives 0 and there is one new thread, which calls the routine once with the argument, or it gives another number and there is none. It writes the thread's name, of 8 bytes, at any time from the call on. |
+| 14 | `mprotect` | With no rights, for whole pages: either it gives 0 and any access there ends the process, or it gives -1 and nothing is said about them. |
 
 A call changes nothing else of the program's memory but `errno`, and nothing here says what `errno` holds. The modules
 state the numbers. What happens to memory and to other threads is stated where the services are, in
 `refinement/threads/src/Machine.antt`.
+
+**`__ulock_wait2` and `__ulock_wake` aren't public API.** Apple's headers don't declare them, and Apple may change them.
+The runtime uses them because it supports macOS 13.0. What 10 and 11 say is read from
+[`sys_ulock.c`](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/sys_ulock.c) in the published XNU,
+where the look at the word and the sleep are under the lock that a wake takes. That source isn't the binary that runs,
+so the assumption rests on that reading and on the trials in `tests/run.py`, and on no promise from Apple.
+The public functions of 7 and 8 could replace them once macOS 14.4 is the oldest supported.
+
+Numbers 10 to 14 are used by `compiler/backend/arm64/darwin/specs/Threads.antt`, or will be. No proof rests on them yet.
+None of them says anything about memory order.
 
 ## Checking
 
