@@ -94,6 +94,7 @@ def for_x86(prove):
     layer_of = layers.layer_of
     layers.layer_of = lambda c, library, build, model: "base" if c == "logic_hashes" else layer_of(c, library, build.replace("/rattle/build/", "/rattle/"), model)
 
+    prove.UNMEASURED = True
     # The record and over/absent are about the ARM64 tree. Here nothing may be left out.
     left_out = prove.parts.left_out
     def none_left_out(proof, crates, wanted, proved):
@@ -253,7 +254,9 @@ class Lines(io.TextIOBase):
 
 
 def is_big(prove, crate):
-    """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get one."""
+    """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get one,
+    except for ARM64: there the largest took 2.2 GB with one, of 16."""
+    if not getattr(prove, "UNMEASURED", False): return False
     with open(f"{REPO}/rattle/{folder_of(prove.CRATES[crate][0])}/BUILD.bazel") as f: return bool(re.search(r"\n    (large = True|proof_megabytes = )", f.read()))
 
 

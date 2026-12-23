@@ -3,7 +3,7 @@
 `.github/workflows/ci-proofs.yml` does before a release what `check.sh OUT --slow` and `recheck.py OUT --wrong` do on a Mac,
 and proves the compiler's own crates for x86-64. It splits the work over jobs on GitHub's x86-64 Linux machines.
 
-**No run of it has finished yet.** The workflow and the scripts are tested only as [below](#what-is-tested).
+**The `arm64` part has passed once on Linux** ([times](#times-and-memory)). `x86`, `recheck` and `hardware` haven't been run yet.
 
 It is started by hand, from the Actions page or with
 
@@ -80,13 +80,39 @@ So such a run is red, and its summary says that it was no full check.
 
 The summary also has a table with the time and the peak memory of every command.
 
+## Times and memory
+
+From [run 51417091617](https://github.com/punnerud/rattle-mpe/actions/runs/51417091617), only `arm64`, of 44d7773c3. It took 71 minutes, and
+its verdict accepted all 168 steps.
+
+| Job | Minutes | Peak of a step |
+| --- | --- | --- |
+| `build` | 32.4, of which AnTT 7.6 and the image with AnTT in it 15.8 | not measured |
+| `arm64-ground` | 16.9 | 3.0 GB |
+| `arm64-model` | 11.0 | 3.0 GB |
+| `arm64-theorems` 1 to 4 | 20.6, 6.4, 3.5, 4.2 | 2.2 GB |
+| `arm64-wrong` 1 to 4 | 5.3, 5.7, 6.0, 3.6 | 1.1 GB |
+
+The slowest steps:
+
+| Step | Seconds | CPU seconds | Peak |
+| --- | --- | --- | --- |
+| `x64_backend` theorem, one thread | 946 | 946 | 2.2 GB |
+| `layout` theorem, one thread | 175 | 175 | 1.7 GB |
+| `core` contracts | 131 | 393 | 3.0 GB |
+| `std` contracts | 118 | 338 | 3.0 GB |
+| `recipes` theorem | 79 | 240 | 1.5 GB |
+
+`x64_backend`'s theorem was most of the last wait, so theorems for ARM64 now get 4 threads too. In the two jobs looked at, most of
+2 minutes went to removing programs from the machine to make room. That is gone, since 101 GB were free afterwards and a job's
+outputs are a few GB. How much is free without it isn't known until the next run prints it. Neither change is measured yet.
+
 ## What may go wrong
 
-- **Memory.** The machines have 16 GB. A job runs one step at a time, with 4 threads. The theorem of a crate that upstream's
-  `BUILD.bazel` calls `large`, or gives `proof_megabytes`, gets one thread, since a large theorem takes more memory with each. If
-  a step still takes too much, it is ended, and the verdict fails. `cli`'s theorem took at least 2.0 GB
-  on a Mac with one thread, and its contracts 2.2 GB, sampled every ten seconds. What `rattle`'s theorem takes isn't measured yet. Its `proof_megabytes` says little about it: `proofs.bzl` has one figure for all steps of a crate that isn't
-  `large`, and says that it is there for the verdict step, which no job here runs.
+- **Memory.** The machines have 16 GB. A job runs one step at a time, with 4 threads. In the `x86` part, the theorem of a crate
+  that upstream's `BUILD.bazel` calls `large`, or gives `proof_megabytes`, gets one thread, since a large theorem takes more
+  memory with each. If a step still takes too much, it is ended, and the verdict fails. `cli`'s theorem took at least 2.0 GB
+  on a Mac with one thread, and its contracts 2.2 GB, sampled every ten seconds. What `rattle`'s theorem takes isn't measured yet.
 - **A theorem isn't split.** `--only` proves some of a crate's functions, but no step joins such results into the
   crate's theorem.
 - **No Mac is free.** Then `hardware` fails. Run the failed jobs again.
