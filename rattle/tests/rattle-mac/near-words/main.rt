@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `driver OBJECT PROGRAM FIELD_END`: writes an object whose `_main`, with n arguments, returns the word that its n-th
+//! 32-bit distance (`Field::NearWord`) leads to, and links it with our own linker too. The distances go to code before
+//! and after them, a constant, two variables and the image's header. The code counts from the end of each field, or
+//! from its start if FIELD_END is 0, which is wrong. Then come links that have to fail.
+
+use base::{ItemId, Name};
+use object::{Code, Contents, Data, Declaration, Definition, Field, Marker, Object, Relocation, Runtime, Symbol};
+use pool::Pool;
+
+/// `adr x9, distances; sub w0, w0, #1; add x9, x9, w0, uxtw #2`
+const FIND: [u32; 3] = [0x100000e9, 0x51000400, 0x8b204929];
+/// `ldrsw x10, [x9], #4`, which leaves the field's end in x9
+const LOAD: u32 = 0xb880452a;
+/// `ldrsw x10, [x9]; ` which leaves its start
+const LOAD_WRONG: u32 = 0xb980012a;
+/// `add x9, x9, x10; ldr w0, [x9]; ret`
+const READ: [u32; 3] = [0x8b0a0129, 0xb9400120, 0xd65f03c0];
+const DISTANCES: u32 = 28;
+
+fn define(symbol: Symbol, name: &str, contents: Contents) -> Definition {
+    Definition::new(Declaration::new(symbol, Name::new(name), Vec::new()), contents)
+}
+
+fn app(name: &str) -> ItemId {
+    ItemId::root("app").child(name)
+}
+
+fn word(value: u32) -> Data {
+    Data::new(value.to_le_bytes().to_vec(), Vec::new(), 4)
+}
+
+fn start(counts_from_end: bool, targets: &[Symbol]) -> Definition {
+    let mut bytes = Vec::new();
+    let mut relocations = Vec::new();
+    for index in 0..FIND.len() {
+        bytes.extend_from_slice(&FIND[index].to_le_bytes());
+    }
+    bytes.extend_from_slice(&(if counts_from_end { LOAD } else { LOAD_WRONG }).to_le_bytes());
+    for index in 0..READ.len() {
+        bytes.extend_from_slice(&READ[index].to_le_bytes());
+    }
+    for index in 0..targets.len() {
+        relocations.push(Relocation::new(DISTANCES + 4 * index as u32, Field::NearWord, targets[index]));
+        bytes.extend_from_slice(&[0u8; 4]);
+    }
+    define(Symbol::Runtime(Runtime::Start), "start", Contents::Code(Code::new(bytes, relocations)))
+}
+
+fn distances(counts_from_end: bool) -> Object {
+    let (before, after) = (Symbol::Function(app("before")), Symbol::Function(app("after")));
+    let (constant, first, second) = (Symbol::Static(app("C")), Symbol::Static(app("A")), Symbol::Static(app("B")));
+    let targets = [before, after, constant, first, second, Symbol::Marker(Marker::LoadAddress)];
+    let code = |value: u32| Contents::Code(Code::new(value.to_le_bytes().to_vec(), Vec::new()));
+    let definitions = vec![
+        define(before, "app::before", code(11)),
+        start(counts_from_end, &targets),
+        define(after, "app::after", code(22)),
+        define(constant, "app::C", Contents::Constant(word(33))),
+        define(first, "app::A", Contents::Variable(word(44))),
+        define(second, "app::B", Contents::Variable(word(55))),
+    ];
+    Object::new(definitions, Vec::new())
+}
+
+fn refusal(objects: Vec<Object>, pool: &Pool) -> &'static str {
+    match macho::link_macho_object(objects.as_slice(), pool) {
+        Ok(_) => "linked",
+        Err(link::Error::Malformed(_)) => "Malformed",
+        Err(link::Error::TooFar(_)) => "TooFar",
+        Err(_) => "another error",
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let Ok(arguments) = std::env::try_args() else { return 2; };
+    let all: Vec<String> = arguments.collect();
+    if all.len() != 4 {
+        return 2;
+    }
+    let pool = Pool::new(1);
+    let bytes = match macho::link_macho_object(&[distances(all[3].as_str() != "0")], &pool) {
+        Ok(file) => file.to_vec(),
+        Err(_) => return 3,
+    };
+    if std::fs::write(all[1].as_str(), bytes.as_slice()).is_err() {
+        return 4;
+    }
+    let inputs = vec![macho::MachInput { name: String::from("near.o"), bytes }];
+    match macho::link_macho_executable(inputs, "near".as_bytes(), "_main".as_bytes(), &pool) {
+        Ok(linked) => {
+            if std::fs::write(all[2].as_str(), linked.bytes.as_slice()).is_err() {
+                return 4;
+            }
+        }
+        Err(message) => {
+            println!("{}", message);
+            return 5;
+        }
+    }
+
+    // A foreign function has no address here, and a variable can be more than 2 GiB away.
+    let foreign = Declaration::foreign("getpid");
+    println!("foreign {}", refusal(vec![Object::new(vec![start(true, &[foreign.symbol()])], vec![foreign])], &pool));
+    std::mem::forget(pool);
+    0
+}
