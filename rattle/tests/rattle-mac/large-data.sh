@@ -13,7 +13,7 @@ export TMPDIR=$work # clang leaves a report here when `ld` crashes.
 options=(--jobs "${JOBS:-2}")
 [ -z "${STORE:-}" ] || options+=(--store "$STORE")
 fail() { cat "$work/log"; echo "large-data: FAIL: $name: $1"; exit 1; }
-line='bytes to link: ld gets -no_fixup_chains'
+line='to link: ld gets -no_fixup_chains'
 
 # build NAME SOURCE HALF [OPTION...]: SOURCE's statics have 256 * HALF bytes in all, and a few more.
 build() {
