@@ -62,7 +62,8 @@ Our changes:
 It first sees, in seconds, whether `over/` still fits the rest of the compiler, and names the files that don't.
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
-- the crates below pass `contracts` and `theorem`, with no axiom and no module marked unproved,
+- the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved,
+- those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
@@ -196,9 +197,13 @@ compiler's:
     M7-arm-ob then says that the load can't give an older word.
 - **What our compiler writes.** The generator is our own, but it ends at a list of instructions of the small
   machine. From there on the proofs are about the encoder in `over/`, which is
-  roscopeco's (23 files). Our compiler uses `assembler/` and `encode/`, which no proof here covers.
+  roscopeco's. Our compiler uses `assembler/` and `encode/`, which no proof here covers.
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
   no start routine, which `CanStart` asks for.
+- **The functions of the 16 crates that get only `contracts` here**, such as `core`, `std`, `mir` and `base`. That step
+  doesn't read their proofs. Their theorems are the ones that the x86 build runs, on the same files. Those of `core`,
+  `alloc` and `std` leave out the modules that their `BUILD.bazel` lists as `unproved`.
+- **The sources as for `aarch64-macos`.** All steps take `--target x86_64-linux`. The next section lists the differences.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux: 14 modules of `codegen/common/linking` are left out
   (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
@@ -216,3 +221,28 @@ compiler's:
   objects. The executable also has the runtime's C code and any native objects. The Mach-O linker checks how far
   each branch to them, or across them, has to reach, but nothing is proved about that.
 - The optimizing generator, and macOS's calls.
+
+## What the shipped compiler has and this proof doesn't
+
+The compiler for Macs is built for `aarch64-macos` and with the encoder in `assembler/` and `encode/`. In the crates that
+`prove.py` reads, these lines differ from what it proves.
+
+By `cfg`:
+
+| File | On macOS |
+| --- | --- |
+| `library/std/src/sys.rs` | libSystem (`darwin`, `macos`) in place of Linux's system calls, unless std has the feature `linux-calls` |
+| `library/std/src/os.rs` | also `os::darwin`, on the same condition |
+| `library/std/src/env/consts.rs` | other values of `ARCH`, `OS`, `DLL_EXTENSION` and `DLL_SUFFIX` |
+| `compiler/backend/macho/image/src/sign/digest.rs` | Apple's `CC_SHA256` in place of our SHA-256 |
+
+The functions of libSystem have no contracts, so nothing that calls them can be proved yet.
+
+By `Instruction::WRITES_A64`, a constant of the encoder that is true only in `assembler/`:
+
+| File | With it |
+| --- | --- |
+| `codegen/baseline/src/statics/main_thunk.rt` | the start keeps the return address in a frame |
+| `codegen/baseline/src/memory/routines.rt` | copying and comparing leave out x86's string instructions and alignment |
+| `abi/tables/src/line.rt` | the tables' routines save and restore the return address |
+| `runtime/src/lib.rt` | the macOS start and thread routines in place of Linux's |

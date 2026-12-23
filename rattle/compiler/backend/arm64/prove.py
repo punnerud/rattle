@@ -66,6 +66,7 @@ arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refin
 
 # What each crate below is proved for, in this order. The names are looked for in its sources.
 THEOREMS = {
+    "arm64_decoding": ["the words are decoded as specified"],
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
@@ -79,7 +80,11 @@ THEOREMS = {
     "x64_refinement": ["its functions meet their contracts"],
     "x64_backend": ["the baseline generator's functions write the specified code"],
     "o3_interface": ["its functions meet their contracts"],
+    "arm64_processor": ["its lemmas and proofs"],
+    "x64_linking": ["its proofs, without the modules in WAITS"],
+    "arm64_linking": ["its lemmas and proofs"],
     "arm64_loading": ["can_be_started"],
+    "arm64_witness": ["its lemmas and proofs"],
     "arm64_theorems": ["arm64_implements", "linked_implements", "a_host", "add_checked_implements"],
     "macho_image": ["the writer makes a file that is linked"],
     "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55"],
@@ -308,6 +313,18 @@ class Proof:
         if re.search(r"\n    (unproved|axioms) = ", open(build).read()): raise Surprise(f"{crate} asks for something unproved")
         self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
+
+
+def only_contracts():
+    """The crates below that get no `theorem` here. `contracts` doesn't read their proofs, so it accepts no function.
+    Nothing of ours may reach them: only then are the original's theorems about the same sources and logic."""
+    ours = [*files(HERE + "/over"), *open(HERE + "/over/absent").read().split()]
+    # Folders of crates can lie in each other. This asks for too much then, which is safe.
+    changed = {c for c, (folder, *_) in CRATES.items() if folder.startswith(A) or any(f.startswith(folder + "/") for f in ours)}
+    rest = [c for c in dict.fromkeys(d for crate in THEOREMS for d in below(crate)) if c not in THEOREMS]
+    reached = [c for c in rest if changed & {c, *below(c)}]
+    if reached: raise Surprise(f"over/ or arm64/ reaches these, so they need their own line in THEOREMS: {', '.join(reached)}")
+    return rest
 
 
 def prove(proof, only=None):
@@ -565,6 +582,7 @@ def lay_model(tree):
 
 def main():
     slow = sys.argv[2:] == ["--slow"]
+    rest = only_contracts()
     os.makedirs(OUT, exist_ok=True)
     tree = OUT + "/tree"
     for old in ("proved", "wrong", "wrong-tree"): shutil.rmtree(f"{OUT}/{old}", ignore_errors=True)  # no cache
@@ -580,10 +598,13 @@ def main():
     plain_load(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
-    print(f"All {len(THEOREMS)} crates have their theorems accepted, over {crates} crates, with no axiom and nothing marked unproved. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word "
-          f"and {model} wrong models are refused, "
-          f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.")
+    print(f"{len(THEOREMS)} of {crates} crates have their theorems accepted here, with no axiom and nothing marked unproved in them. "
+          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word and {model} wrong models are refused, "
+          f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
+          f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
+          "Their theorems are those of the x86 build, run by its own `theorem` steps and not by this script. "
+          "Those of core, alloc and std leave out the modules that their BUILD.bazel lists as unproved.\n"
+          "All of it is about the sources as for x86_64-linux.")
 
 
 if __name__ == "__main__":
