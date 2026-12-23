@@ -332,6 +332,13 @@ class Proof:
         self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
 
+    def typing(self, crate):
+        """The step after a theorem: it checks the types of the crate's code and how its statics start. A library isn't
+        proved without it, and only a program's verdict does it too."""
+        words = self.words(crate)
+        kept = [w for flag, value in zip(words[::2], words[1::2]) if flag not in ("--interface", "--codegen-interface") for w in (flag, value)]
+        self.must(crate, "typing", [*kept, f"{self.out}/{crate}.theorem"], crate + ".typing")
+
 
 def only_contracts():
     """The crates below that get no `theorem` here. `contracts` doesn't read their proofs, so it accepts no function.
@@ -363,6 +370,7 @@ def prove(proof, only=None):
         if code: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
     def theorem(crate):
         proof.theorem(crate)
+        proof.typing(crate)
         print(f"{parts.verdict(crate, found)}: {', '.join(THEOREMS[crate])}", flush=True)
     tasks, done = [], []
     for crate in only or THEOREMS:

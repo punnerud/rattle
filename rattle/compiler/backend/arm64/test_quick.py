@@ -107,7 +107,7 @@ def another_compiler():
 
 try:
     another_compiler()
-    assert len(same("the first")) == 4 + 5 * 3 + 2
+    assert len(same("the first")) == 4 + 5 * 3 + 2 * 2  # typing comes after each theorem
     assert same("unchanged") == []
     for f in files:
         put(f, "changed " + f); ran = same(f)
@@ -150,6 +150,7 @@ try:
             os.utime(path, (1e9, 1e9)); changing("top", step, path, how); put(f, "first " + f); same(f"after {f} changed")
         for j, name in enumerate(("low.contracts", "low.contracts.below", "front.interface", "logic-whole/made")):
             put(f"{A}top/lemmas/Of.antt", f"edit {i} placed {j}"); changing("top", "contracts", f"{out}/{name}", how); same(f"after the placed {name} changed")
+        put(f"{A}top/lemmas/Of.antt", f"edit {i} typed"); changing("top", "typing", f"{out}/low.contracts", how); same("after what typing reads changed")
     put(f"{A}top/lemmas/Of.antt", f"first {A}top/lemmas/Of.antt")
     # A damaged result is not used, and the next run makes it again.
     for p in glob.glob(work + "/store/entries/*/*/--output"):

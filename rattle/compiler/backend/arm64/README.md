@@ -64,7 +64,7 @@ Our changes:
 It first sees, in seconds, whether `over/` still fits the rest of the compiler, and names the files that don't.
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
-- the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved. Three of them
+- the crates that `prove.py` lists pass `contracts`, `theorem` and `typing`, with no axiom and no module marked unproved. Three of them
   pass [without some of their modules](#what-is-left-out),
 - the modules left out are those in `left_out.tsv`,
 - those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
