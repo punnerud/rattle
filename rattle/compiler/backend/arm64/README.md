@@ -16,6 +16,7 @@ Anthropic's originals, and keep their header.
 | Folder | What it has |
 | --- | --- |
 | `model/` | What A64 instructions do. `tests/compare.py` compares it with this Mac |
+| `decoding/` | What the assembler's words decode to |
 | `theory/` | The model as a processor, and `arm64_follows` |
 | `linking/` | `arm64_implements` |
 | `loading/` | `linked_implements`, and `can_be_started` |
@@ -54,7 +55,7 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 
 With `--slow` it also puts those six errors in the model at once, and sees the proofs refuse each.
 
-The logic is checked in three layers, as upstream has them, and a crate gets the lowest that its own `BUILD.bazel` allows (`layers.py`).
+The logic is checked in upstream's three layers and a fourth with our ARM64 model, and a crate gets the lowest that its `BUILD.bazel` and the crates it uses allow (`layers.py`).
 So an edit to `model/` doesn't change what the library's steps read. This matters only with a store of results, such as
 [rattle-store](../../../tools/rattle-store/README.md).
 
@@ -62,6 +63,11 @@ So an edit to `model/` doesn't change what the library's steps read. This matter
 - `COPY_LAYERS=1` starts each layer from a copy of the checked one below, as upstream's build does. The trust in it rests on
   the lower layer being accepted by the same compiler from the same files, which the compiler checks by its list of hashes, and on
   AnTT's rules for reading checked files again.
+
+`python3 quick.py OUT [CRATE or THEOREM...]` is for daily work. It takes the same settings and a store in `RATTLE_STORE`
+(`OUT/store` unless set), and runs only the steps for which the store has no result. It tries no wrong variant and trusts
+the store, so it is no full check: it ends with 10 when all that was asked for is accepted, never with 0. A refusal gives 1,
+and a fault of the store 2.
 
 **Before a push to `main` or a release, run it in a new OUT, without a store and without `COPY_LAYERS`.** Then each layer is
 checked from nothing, and no result is reused.

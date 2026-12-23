@@ -7,7 +7,7 @@
 //! SEEK_DATA/SEEK_HOLE, UTIME_NOW/UTIME_OMIT, F_DUPFD_CLOEXEC, renameat2's flags), they are converted here,
 //! as the shim converted them.
 
-use super::{L_EFAULT, L_EINVAL, answer, at};
+use super::{L_EFAULT, L_EINVAL, MOST_BYTES, answer, at, at_most};
 use crate::sys::darwin;
 
 const L_ENOSYS: isize = 38;
@@ -151,16 +151,40 @@ fn full_sync(file: i32) -> isize {
 pub(crate) mod raw {
     use super::{IOV_MAX, L_EINVAL, L_EOPNOTSUPP, L_RENAME_EXCHANGE, L_RENAME_NOREPLACE, L_RWF_APPEND, L_RWF_DSYNC, L_RWF_HIPRI, L_RWF_SYNC};
     use super::{AT_REMOVEDIR, L_AT_REMOVEDIR, RENAME_EXCL, RENAME_SWAP};
-    use super::{answer, at, full_sync, origin};
+    use super::{MOST_BYTES, answer, at, at_most, full_sync, origin};
 
     const SEEK_END: i32 = 2;
     use crate::io::{IoSlice, IoSliceMut};
     use crate::sys::darwin;
 
+    /// What one call can take of a list.
+    enum Part {
+        TooMany,
+        /// The list's first buffers, which hold at most `MOST_BYTES`.
+        Buffers(i32),
+        /// The first `MOST_BYTES` of a buffer, with only empty ones before it.
+        Start(*mut u8),
+    }
+
     /// An `IoSlice` is a `struct iovec` on both, so the list passes as it is.
     #[partial]
-    fn count(count: usize) -> Option<i32> {
-        if count > IOV_MAX { None } else { Some(count as i32) }
+    unsafe fn part(buffers: *const u8, count: usize) -> Part {
+        if count > IOV_MAX {
+            return Part::TooMany;
+        }
+        let (mut total, mut index) = (0, 0);
+        while index < count {
+            let size = unsafe { *(buffers as *const usize).add(2 * index + 1) };
+            if size > MOST_BYTES - total {
+                if total == 0 {
+                    return Part::Start(unsafe { *(buffers as *const *mut u8).add(2 * index) });
+                }
+                return Part::Buffers(index as i32);
+            }
+            total += size;
+            index += 1;
+        }
+        Part::Buffers(count as i32)
     }
 
     /// Linux answers an empty list with 0 (EBADF for a closed descriptor); Darwin says EINVAL.
@@ -175,9 +199,10 @@ pub(crate) mod raw {
         if count == 0 {
             return empty(file);
         }
-        match self::count(count) {
-            Some(n) => answer(unsafe { super::readv(file as i32, buffers as *const u8, n) }),
-            None => -L_EINVAL,
+        match unsafe { part(buffers as *const u8, count) } {
+            Part::Buffers(n) => answer(unsafe { super::readv(file as i32, buffers as *const u8, n) }),
+            Part::Start(start) => answer(unsafe { darwin::read(file as i32, start, MOST_BYTES) }),
+            Part::TooMany => -L_EINVAL,
         }
     }
 
@@ -186,9 +211,10 @@ pub(crate) mod raw {
         if count == 0 {
             return empty(file);
         }
-        match self::count(count) {
-            Some(n) => answer(unsafe { super::writev(file as i32, buffers as *const u8, n) }),
-            None => -L_EINVAL,
+        match unsafe { part(buffers as *const u8, count) } {
+            Part::Buffers(n) => answer(unsafe { super::writev(file as i32, buffers as *const u8, n) }),
+            Part::Start(start) => answer(unsafe { darwin::write(file as i32, start, MOST_BYTES) }),
+            Part::TooMany => -L_EINVAL,
         }
     }
 
@@ -197,9 +223,10 @@ pub(crate) mod raw {
         if count == 0 {
             return empty(file);
         }
-        match self::count(count) {
-            Some(n) => answer(unsafe { super::preadv(file as i32, buffers as *const u8, n, offset as i64) }),
-            None => -L_EINVAL,
+        match unsafe { part(buffers as *const u8, count) } {
+            Part::Buffers(n) => answer(unsafe { super::preadv(file as i32, buffers as *const u8, n, offset as i64) }),
+            Part::Start(start) => answer(unsafe { super::pread(file as i32, start, MOST_BYTES, offset as i64) }),
+            Part::TooMany => -L_EINVAL,
         }
     }
 
@@ -208,9 +235,10 @@ pub(crate) mod raw {
         if count == 0 {
             return empty(file);
         }
-        match self::count(count) {
-            Some(n) => answer(unsafe { super::pwritev(file as i32, buffers as *const u8, n, offset as i64) }),
-            None => -L_EINVAL,
+        match unsafe { part(buffers as *const u8, count) } {
+            Part::Buffers(n) => answer(unsafe { super::pwritev(file as i32, buffers as *const u8, n, offset as i64) }),
+            Part::Start(start) => answer(unsafe { super::pwrite(file as i32, start, MOST_BYTES, offset as i64) }),
+            Part::TooMany => -L_EINVAL,
         }
     }
 
@@ -289,12 +317,12 @@ pub(crate) mod raw {
 
     #[partial]
     pub(crate) unsafe fn pread64(file: u32, buffer: *mut u8, size: usize, offset: usize) -> isize {
-        answer(unsafe { super::pread(file as i32, buffer, size, offset as i64) })
+        answer(unsafe { super::pread(file as i32, buffer, at_most(size), offset as i64) })
     }
 
     #[partial]
     pub(crate) unsafe fn pwrite64(file: u32, bytes: *const u8, size: usize, offset: usize) -> isize {
-        answer(unsafe { super::pwrite(file as i32, bytes, size, offset as i64) })
+        answer(unsafe { super::pwrite(file as i32, bytes, at_most(size), offset as i64) })
     }
 
     #[partial]

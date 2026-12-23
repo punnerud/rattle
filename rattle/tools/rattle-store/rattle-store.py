@@ -4,14 +4,15 @@
 
     RATTLE_REAL=/path/to/rattle RATTLE_STORE=/path/to/store RATTLE=.../rattle-store.py script-that-runs-$RATTLE
 
-It takes the compiler's own arguments. See README.md for what a result's key covers, and when not to use it."""
-import fcntl, hashlib, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
+It takes the compiler's own arguments. `rattle-store.py why CRATE STEP`, or `why KEY KEY`, says what differs between two
+results. See README.md for what a result's key covers, and when not to use it."""
+import fcntl, glob, hashlib, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
 
-VERSION = "2"
+VERSION = "3"
 STEPS = {"logic", "interface", "codegen-interface", "contracts", "theorem"}
 FILES = {"--interface", "--codegen-interface", "--contracts", "--checked-logic", "--records", "--logic-hashes"}
 NAMED = {"--antt", "--logic"}
-PLAIN = {"--target", "--library-crates", "--crate-name", "--only", "--feature", "--no-debug-assertions", "--edition", "--env",
+PLAIN = {"--target", "--max-type-depth", "--library-crates", "--crate-name", "--only", "--feature", "--no-debug-assertions", "--edition", "--env",
          "--axiom", "--processor", "--unproved-module"}
 ALONE = {"--untracked", "--trial", "--no-callees", "--sliced"}
 IGNORED = {"--threads"}  # changes the time only
@@ -29,7 +30,7 @@ class Hashes:
         # SQLite doesn't wait when several runs make the file at once, so they take turns.
         with open(store + "/lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            self.db = sqlite3.connect(store + "/files.db", timeout=60, isolation_level=None)
+            self.db = sqlite3.connect(store + "/files.db", timeout=60, isolation_level=None, check_same_thread=False)
             self.db.execute("pragma journal_mode = wal")
             self.db.execute("pragma synchronous = normal")
             self.db.execute("create table if not exists files (path text primary key, stamp text, hash text)")
@@ -84,6 +85,20 @@ class Hashes:
                 all.update(f"{os.path.relpath(p, path)}\0{self.file(p)}\n".encode())
         return all.hexdigest()
 
+    def beside(self, path): return beside(path)
+
+    def strays(self, path):
+        """Whether a source may read a file outside its folder. It is remembered by the source's hash."""
+        own = self.file(path)
+        sum = "strays " + own
+        row = self.new.get(sum) or self.db.execute("select stamp, hash from files where path = ?", (sum,)).fetchone()
+        if not row:
+            with open(path, "rb") as f: text = f.read()
+            if hashlib.sha256(text).hexdigest() != own: raise Unknown(f"{path} is changing")
+            text = text.decode(errors="replace")
+            row = self.new[sum] = ("", "yes" if re.search(r'(include\w*!\s*\(|#\s*!?\[\s*path\s*=)[^;\]]*\.\./', text) else "no")
+        return row[1] == "yes"
+
     def any(self, path):
         found = self.folder(path) if os.path.isdir(path) else self.file(path)
         self.write()
@@ -135,7 +150,7 @@ def key_of(real, words, hashes, started=None):
     inputs, outputs, root = read(words)
     lines = [f"rattle-store {VERSION}", f"compiler {hashes.file(real)}", f"step {words[0]}"]
     lines += [f"env {k}={v}" for k, v in sorted(os.environ.items())
-              if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB")]
+              if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB", "RATTLE_STORE_COMPARE")]
     lines += [f"output {flag} {os.path.basename(to)}" for flag, to in sorted(outputs.items())]
     lines.append(started or started_from(words, outputs, hashes))
     for flag, name, path in inputs:
@@ -143,17 +158,16 @@ def key_of(real, words, hashes, started=None):
         # Errors and records may name a file, so a relative path counts. An absolute one is where a run keeps its outputs.
         shown = os.path.basename(path) if os.path.isabs(path) else path
         lines.append(f"{flag} {name} {shown} {hashes.any(path)}")
-        if flag == "--contracts": lines += [f"  beside {n} {hashes.any(os.path.dirname(os.path.abspath(path)) + '/' + n)}" for n in beside(path)]
+        if flag == "--contracts": lines += [f"  beside {n} {hashes.any(os.path.dirname(os.path.abspath(path)) + '/' + n)}" for n in hashes.beside(path)]
     if root:
         source = os.path.dirname(root)
-        crate = os.path.dirname(source)
         if os.path.isabs(root) or os.path.basename(source) != "src": raise Unknown(f"the root {root}")
         for at, _, names in os.walk(source, followlinks=True):
             for n in names:
                 if n.endswith((".rt", ".rs")):
-                    text = open(os.path.join(at, n), encoding="utf-8", errors="replace").read()
-                    if re.search(r'(include\w*!\s*\(|#\s*!?\[\s*path\s*=)[^;\]]*\.\./', text): raise Unknown(f"{n} may read outside its crate")
-        lines.append(f"root {root} {hashes.folder(crate)}")
+                    if hashes.strays(os.path.join(at, n)): raise Unknown(f"{n} may read outside its crate")
+        # Upstream's build gives a step no more of a crate than src/ and the files that --antt names.
+        lines.append(f"root {root} {hashes.any(source)}")
     return hashlib.sha256("\n".join(lines).encode()).hexdigest(), lines, outputs
 
 
@@ -215,6 +229,20 @@ def keep(store, entry, outputs, said, lines, seconds, hashes):
     finally: shutil.rmtree(work, ignore_errors=True)
 
 
+def compare(real, words, entry, outputs, hashes):
+    """Runs a step although it is in the store, over nothing, and says how the two results differ."""
+    kept = json.load(open(entry + "/entry.json"))
+    for to in outputs.values():
+        for n in beside(to): remove(os.path.dirname(os.path.abspath(to)) + "/" + n)
+        remove(to); remove(to + ".cache")
+    code, out, err = through(real, words, capture=True)
+    sys.stdout.buffer.write(out); sys.stderr.buffer.write(err); sys.stdout.flush(); sys.stderr.flush()
+    if code: return code, "DIFFERS: refused now"
+    now = {name: hashes.any(path) for name, path in results(outputs).items()}
+    wrong = sorted(n for n in now.keys() | kept["files"].keys() if now.get(n) != kept["files"].get(n))
+    return 0, "DIFFERS: " + " ".join(wrong) if wrong else f"same, {len(now)} outputs"
+
+
 def size_of(folder): return sum(os.path.getsize(os.path.join(at, n)) for at, _, ns in os.walk(folder) for n in ns)
 
 
@@ -246,7 +274,30 @@ def leave(code):
     sys.exit(code)
 
 
+def why(store, one, two):
+    """Prints the lines that differ between the keys of two results. They are named by the start of their keys, as in
+    the log, or as the newest two of a crate and a step."""
+    found, by_key = [], all(re.fullmatch("[0-9a-f]{8,64}", w) for w in (one, two))
+    for path in glob.glob(f"{store}/entries/*/*/entry.json"):
+        key = path.split("/")[-2]
+        try:
+            lines = json.load(open(path))["key"]
+            at = os.path.getmtime(path)
+        except (OSError, ValueError): continue  # just dropped by another run
+        if key.startswith((one, two)) if by_key else {f"--crate-name {one}", f"step {two}"} <= set(lines): found.append((at, key, lines))
+    found.sort(reverse=True)
+    if len(found) < 2: sys.exit(f"the store has {len(found)} results for {one} {two}, and it takes two. A refused step has none")
+    (_, _, new), (_, _, old) = found[:2]
+    for sign, (at, key, _) in (("-", found[1]), ("+", found[0])):
+        print(f"{sign} {key[:16]}, last used {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at))}")
+    for sign, lines, others in (("-", old, set(new)), ("+", new, set(old))):
+        for line in lines:
+            if line not in others: print(sign, re.sub(r"\b([0-9a-f]{12})[0-9a-f]{52}\b", r"\1", line))
+    if sorted(old) == sorted(new): print("the same lines in another order")
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "why": why(os.environ["RATTLE_STORE"], *sys.argv[2:]); return
     real, store, words = os.path.realpath(os.environ["RATTLE_REAL"]), os.environ.get("RATTLE_STORE", ""), sys.argv[1:]
     if not store or not words or words[0] not in STEPS or os.path.realpath(__file__) == real: leave(through(real, words)[0])
     os.makedirs(store + "/entries", exist_ok=True)
@@ -261,6 +312,10 @@ def main():
     except (Unknown, OSError, sqlite3.Error) as e:
         note("no-key", more=str(e)); leave(through(real, words)[0])
     entry = f"{store}/entries/{key[:2]}/{key}"
+    started = next(l for l in lines if l.startswith("started from "))
+    if os.environ.get("RATTLE_STORE_COMPARE") and started == "started from nothing" and os.path.exists(entry + "/entry.json"):
+        code, found = compare(real, words, entry, outputs, hashes)
+        note("compared", key, found); leave(code)
     try: kept = take(entry, outputs, hashes)
     except (Unknown, OSError, subprocess.CalledProcessError, sqlite3.Error) as e:
         # Another run may have dropped the entry meanwhile. Nothing half placed may stay, as a step could trust it.
@@ -271,7 +326,7 @@ def main():
     if kept:
         sys.stdout.write(kept["said"][0]); sys.stderr.write(kept["said"][1])
         note("hit", key, f"saved {kept['seconds']:.0f}"); return
-    warm, started = is_warm(outputs), next(l for l in lines if l.startswith("started from "))
+    warm = is_warm(outputs)
     ran = time.time()
     code, out, err = through(real, words, capture=True)
     seconds = time.time() - ran
