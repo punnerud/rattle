@@ -8,13 +8,13 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Lemmas.Agree use
-    gives_none, gives_the_same, next_gives_the_same, next_history, next_value, no_write, reads_or_not
+    gives_none, gives_the_same, next_has_the_same, next_history, next_value, no_write, reads_or_not, value_next
 from Rattle.arm64_order.specs.Lemmas.Near use Extends, Near, extends_twice, newer, writes_back, writes_too
 from Rattle.arm64_order.specs.Lemmas.Paired use NoRaces
 from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, Code, Done, State, and_next, giving, run
 from Rattle.arm64_order.specs.Lemmas.Tower use
     Continues, SameWay, SameWrites, Stop, Stopped, at_the_start, atomic_there, each_moves, goes_on, higher, moved,
-    no_less, other_before, other_value, other_way, other_writes, outcome_there, refused, tower, tower_base
+    no_less, other_before, other_source, other_value, other_way, other_writes, outcome_there, refused, tower, tower_base
 from Rattle.arm64_order.specs.Lemmas.Traced use not_none, some_same, traced
 from Rattle.arm64_order.specs.Lemmas.Weak use Is, IsKept, Laws, Weak, atomic, reads_byte, writes_byte, writes_it
 from native.Decide use dec_lt, ℕ_discrete
@@ -102,7 +102,7 @@ mod _ {code : Code} {first : (address : ℕ) → ℕ} (weak : Weak code first) w
       after_compare = λ t i k j is. kept.after_compare t i k j is.0;
       needed = λ t i j is. kept.needed t i j is.0;
       needs_before = kept.needs_before;
-      needed_inside = λ t i k j a is. kept.needed_inside t i k j a is.0;
+      needs_through = λ t l k i j a is. kept.needs_through t l k i j a is.0;
       settled = λ t j is. kept.settled t j is.0;
     }
 
@@ -153,16 +153,28 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
             ∙ sym (no_write code first weak kept limit laws t at (weak.gave t) plain a reads b)
     ]
 
-  -- What was done stays as it was, and is right when its place has been passed. So it was right all the time.
+  -- More than all places of a thread's first accesses.
+  past : (t c : ℕ) → (n : ℕ) × ((l : ℕ) → l < c → weak.place t l < n)
+  past t zero = (0, λ _ less. absurd (omega only less))
+  past t (suc c) =
+      let (n, low) = past t c in
+      (suc (weak.place t c + n), λ l less. elim (ℕ_discrete l c) [
+        | yes last ↦ omega only (ap (weak.place t) last)
+        | no other ↦ omega only (low l (omega only (less, other)))
+      ])
+
+  -- What was done stays as it was, and is right when all places of its thread so far have been passed. So it was right all the time.
   right_below : (n : ℕ) (turns : List ℕ) → Extends code first (run code first turns) (run code first (the_tower n))
       → (t j a : ℕ) → j < (run code first turns).slot t → (run code first turns).gave t j a ≡ weak.gave t j a
   right_below n turns extends t j a done =
-      let far = weak.place t j + n in
+      let (most, low) = past t (suc j) in
+      let far = most + n in
       let up = extends_twice code first (run code first turns) (run code first (the_tower n)) (run code first (the_tower far))
         extends (higher code first weak kept limit laws n far (omega)) in
       sym (up.gave t j a done)
         ∙ gives_the_same code first weak kept limit laws no_races far (the_tower far)
-          (tower_base code first weak kept limit laws far).near t j (up.done t j done) (omega) a
+          (tower_base code first weak kept limit laws far).near t j (up.done t j done)
+          (λ l under. omega only (low l (omega only under))) a
 
   tower_right : (n t j a : ℕ) → Done code first (run code first (the_tower n)) t j
       → (run code first (the_tower n)).gave t j a ≡ weak.gave t j a
@@ -190,16 +202,28 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
     mid_right j a done =
         right_below (suc (weak.place t k)) it.mid it.extended t j a done
 
+    source : c ≡ k → SameWay code first weak kept limit laws t c (mid.gave t) → (a : ℕ) → reads_byte weak t c a ≡ true
+        → mid.writer a ≡ weak.from t c a
+    source same way a reads =
+        next_has_the_same code first weak kept limit laws no_races (weak.place t k) it.mid it.above it.base t
+          (weak.from_the_start t k c is (omega only same)) (ap (weak.place t) same) way (ap (atomic weak t) same ∙ kind) a reads
+
+    value : c ≡ k → SameWay code first weak kept limit laws t c (mid.gave t) → (a : ℕ)
+        → giving code first t mid a ≡ weak.gave t c a
+    value same way a =
+        value_next code first weak kept limit laws it.mid t a (weak.from_the_start t k c is (omega only same)) way (source same way a)
+          (λ u i _ _ gone l b _ under.
+            right_below (suc (weak.place t k)) it.mid it.extended u l b (omega only (under, gone)))
+
     not_stopped : Stop code first weak kept limit laws mid t k → ⊥
     not_stopped (atomic_there less kind_c) = omega only (it.above.done t c (earlier c less kind_c))
     not_stopped (other_way wrong) = wrong (follows t it.mid mid_right)
     not_stopped (other_before same _ j a less wrong) = wrong (mid_right j a (omega only (less, same)))
-    not_stopped (other_value same way a wrong) =
-        wrong (next_gives_the_same code first weak kept limit laws no_races (weak.place t k) it.mid it.above it.base t
-            (weak.from_the_start t k c is (omega only same)) (ap (weak.place t) same) way (ap (atomic weak t) same ∙ kind) a
-          ∙ ap (λ n. weak.gave t n a) same)
-    not_stopped (other_writes way value wrong) = elim (ℕ_discrete c k) [
-      | yes same ↦ wrong (follows_writes t it.mid mid_right (λ a. value same a ∙ ap (λ n. weak.gave t n a) (sym same)))
+    not_stopped (other_source same way a reads wrong) =
+        wrong (source same way a (ap (λ z. reads_byte weak t z a) same ∙ reads) ∙ ap (λ z. weak.from t z a) same)
+    not_stopped (other_value same way _ a wrong) = wrong (value same way a ∙ ap (λ n. weak.gave t n a) same)
+    not_stopped (other_writes way _ wrong) = elim (ℕ_discrete c k) [
+      | yes same ↦ wrong (follows_writes t it.mid mid_right (value same way))
       | no differs ↦ by_kind (omega only (it.before, differs)) (atomic weak t c) refl
     ]
       where
