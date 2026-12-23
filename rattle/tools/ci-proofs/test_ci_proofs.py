@@ -47,6 +47,15 @@ def stand_in(prove, seen, out):
         if text and (crate, step) == ("arm64_theorems", "contracts"):
             module, = [m for _, edits, m in prove.EVERY_THEOREM if text == edited(prove.LINKING, edits)]
             if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
+        if hasattr(prove, "WRONG_PROGRAMS") and crate == "codegen":
+            for _, file, edits, module in prove.WRONG_PROGRAMS:
+                if step == "contracts" and module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"
+            if step == "theorem" and all(differs(tree, file) for _, file, *_ in prove.WRONG_CODE):
+                return "".join(f"\nerror: {claim}" for *_, claim in prove.WRONG_CODE)
+        for _, file, old, new, where in prove.O3_WRONG:
+            at, own = f"{tree}/{file}", f"{prove.HERE}/over/{file}"
+            if where == f"{crate} {step}" and not os.path.islink(at) and text_of(at) == text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}").replace(old, new, 1):
+                return "error: the goal is false\n --> x/another/Claim.antt:1"
     prove.EVERY_WORD, prove.EVERY_THEOREM = list(prove.WRONG_WORDS), list(prove.WRONG_THEOREMS)
     def run(words, cwd):
         step, crate = words[1], words[words.index("--crate-name") + 1]
@@ -63,6 +72,10 @@ def stand_in(prove, seen, out):
 def play(what, out):
     """In a process of its own: check.sh's script (`whole`) or a job, with the stand-in. Prints its commands and lines."""
     prove = ci_proofs.load(out)
+    prove.O3_WRONG = []
+    if what.startswith("o3-"):
+        o3 = ci_proofs.load_o3(out)
+        ci_proofs.load_o3, prove.O3_WRONG = lambda *_: o3, o3.WRONG
     prove.parts.RECORD = os.environ.get("RECORD", prove.parts.RECORD)
     seen, said = [], io.StringIO()
     run = stand_in(prove, seen, os.path.realpath(out))
@@ -80,6 +93,9 @@ def play(what, out):
             sys.argv = ["prove.py", out, "--slow"]
             prove.main()
             if sys.platform != "darwin": prove.hardware(); prove.wrong_model(True)
+        elif what == "o3-whole":
+            o3.WORDS = ["prove.py", out, "--wrong"]
+            o3.main()
         else:
             if what == MAC_ONLY: sys.platform = "darwin"; os.uname = lambda: type("Mac", (), {"machine": "arm64"})
             ci_proofs.run(what, out)
@@ -119,7 +135,8 @@ class Steps(unittest.TestCase):
                 ours += c; lines += l
             control = [l for l in lines if l == "accepted: control, only a comment"]
             groups = [j for j in ci_proofs.jobs(["arm64"]) if "arm64 control accepted: only a comment" in ci_proofs.fresh("steps", j).splitlines()]
-            self.assertEqual(len(control), len(groups))
+            several = any("a program, only a comment" in s for j in ci_proofs.jobs(["arm64"]) for s in ci_proofs.fresh("steps", j).splitlines())
+            self.assertEqual(len(control), len(groups) + several)  # wrong_programs has one of its own, with the same name
             # The control runs once in each group, so its four commands come more often. Nothing else may differ.
             more = collections.Counter(ours) - collections.Counter(whole)
             self.assertEqual(collections.Counter(whole) - collections.Counter(ours), collections.Counter())
@@ -176,7 +193,9 @@ class Steps(unittest.TestCase):
         with tempfile.TemporaryDirectory() as at:
             at = os.path.realpath(at)
             tools = stand_in_tools(at)
-            commands = [c for job in ci_proofs.jobs(["x86"]) for c in played(job, at + "/out", **tools)[0]]
+            commands = [c for job in ci_proofs.jobs(["x86"]) for c in played(job, at + "/out", JOBS="3" if job == "x86-ground" else "1", THREADS="4", **tools)[0]]
+            threads = lambda step: {c[c.index("--threads") + 1] for c in commands if c[0] == step}
+            self.assertEqual((threads("logic"), threads("contracts")), ({"4"}, {"2"}))
             named = lambda step: [c[c.index("--crate-name") + 1] for c in commands if c[0] == step]
             self.assertEqual(sorted(named("theorem")), sorted(ci_proofs.X86))
             self.assertEqual(named("typing"), named("theorem"))
@@ -216,6 +235,29 @@ class Steps(unittest.TestCase):
             self.assertIn("refused", its["steps"].values())
             self.assertEqual(its["commands"][0][1], 1)
 
+    @unittest.skipUnless(os.path.exists(ci_proofs.O3), "this commit has no performs/prove.py")
+    def test_o3_runs_what_its_script_runs(self):
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            tools = stand_in_tools(at)
+            whole, _ = played("o3-whole", at + "/out", **tools)
+            subprocess.run(["rm", "-rf", at + "/out"], check=True)
+            ours = [c for job in ci_proofs.jobs(["o3"]) for c in played(job, at + "/out", JOBS="3" if job == "o3-ground" else "1", **tools)[0]]
+            self.assertEqual(collections.Counter(whole), collections.Counter(ours))
+            want, its = ci_proofs.expected(["o3"]), results_of(at + "/out")
+            sums = {k: ci_proofs.sum_of(tools[k.upper()]) for k in ("rattle", "antt")}
+            needs = {n: {"result": "success"} for n in ("plan", "build", "o3-ground", "o3-theorems", "o3-wrong")}
+            self.assertEqual(ci_proofs.faults(want, its, needs, "c" * 40, "1", sums), [])
+            print(f"\nperforms/prove.py --wrong runs {len(whole)} commands, and the jobs the same")
+            # With a compiler that accepts every wrong variant, each is a fault of its own, and only the control stands.
+            job = "o3-wrong-1"
+            subprocess.run(["rm", "-rf", at + "/out/tree"], check=True)
+            put(at + "/rattle", '#!/bin/sh\nwhile [ "$1" != --output ]; do shift; done\n: > "$2"\n')
+            r = subprocess.run([sys.executable, "-B", ci_proofs.__file__, "run", job, at + "/out"], env={**os.environ, **tools}, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            steps = json.loads(text_of(f"{at}/out/{job}.json"))["steps"]
+            self.assertEqual(steps, {s: "accepted" if "control" in s else "shows nothing" for s in want[job]})
+
     def test_handing_on(self):
         with tempfile.TemporaryDirectory() as at:
             os.makedirs(at + "/a/proved/x.theorem.cache")
@@ -253,7 +295,12 @@ class Steps(unittest.TestCase):
         for bad in ("", "arm", "recheck", "all x86"):
             with self.assertRaises(SystemExit): ci_proofs.asked(bad)
         self.assertEqual(ci_proofs.asked("all"), list(ci_proofs.PARTS))
-        self.assertNotIn("x86-all", ci_proofs.asked("all"))
+        self.assertEqual(ci_proofs.asked("all x86-all"), [*ci_proofs.PARTS, "x86-all"])
+        kept = ci_proofs.O3
+        try:
+            ci_proofs.O3 = "/none"
+            with self.assertRaisesRegex(SystemExit, "no part o3"): ci_proofs.asked("all o3")
+        finally: ci_proofs.O3 = kept
         # Two outputs of a job with one name would hide each other.
         names = [l.split("=")[0] for l in ci_proofs.fresh("plan", "x86-all").splitlines()]
         self.assertEqual(len(names), len(set(names)))
