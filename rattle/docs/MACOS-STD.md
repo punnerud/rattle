@@ -60,10 +60,16 @@ All of std's modules, with the differences listed below:
 - **Number of CPUs.** `available_parallelism` is `hw.activecpu`. macOS has no CPU affinity.
 - **Random bytes** come from `getentropy`, 256 bytes a call; it never blocks.
 - **`File::sync_all` and `sync_data`** use `F_FULLFSYNC`, which asks the drive to write its cache, as Rust's
-  std does; they are slower than a plain `fsync` and survive a power cut.
+  std does; they are slower than a plain `fsync` and survive a power cut. So does the shim, for programs built with
+  `--prove`. A file system that has no such call gets a plain `fsync`. Any other error is returned, also by a write with
+  `RWF_SYNC` or `RWF_DSYNC`. `/dev/null` answers with an error too, as on Linux.
 - **No `copy_file_range`.** `fs::copy` and `io::copy` read and write instead.
 - **`O_PATH` and `O_TMPFILE`.** Darwin has neither. An `O_PATH` open becomes a read-only open (of the link
   itself, where Linux would open the link); `O_TMPFILE` fails with `Unsupported`.
+- **`RWF_APPEND`** (`io::write_vectored_with`) opens the file again with `O_APPEND`, so that no other writer's bytes are
+  written over. It fails with `EOPNOTSUPP` if the file has no path any more or can't be opened again. The process's
+  `fcntl` record locks on that file are gone afterwards. A `File` opened with `append(true)` needs none of this.
+- **`write_at` on a file opened to append** writes at the offset. Linux ignores the offset and appends.
 - **`listen`'s backlog** is at most 128 (`SOMAXCONN`).
 - **SIGPIPE.** The runtime's start ignores SIGPIPE, as on Linux, so a write to a closed pipe or socket is an
   `Err(BrokenPipe)` (`println!` then panics, as Rust's does). Linux's MSG_ flags, `MSG_NOSIGNAL` among them,
