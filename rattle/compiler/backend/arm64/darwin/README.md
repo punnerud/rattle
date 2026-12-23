@@ -13,6 +13,9 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Sleeping.antt` | `runs_wait`, `runs_yield`, `runs_wake`: the routines `wait` and `wake`, word by word | proved |
 | `lemmas/Answering.antt` | `does_wait` and `does_wake`: they keep what the thread model asks of them | proved |
 | `lemmas/Unmapping.antt` | `runs_unmap` and `runs_unmap_nothing`: `unmap_pages`, and which pages it leaves | proved |
+| `lemmas/Lifting.antt` | `lifted`: what is proved of threads that keep a promise holds of the plain process | proved |
+| `lemmas/Promise.antt` | `does_kept_wait` and `does_kept_wake`, where room below SP is no premise, and `follows_if_kept` | proved |
+| `lemmas/Scanned.antt` | `never_writes`: a check, yes or no, that no word of a linked program's code writes SP | proved |
 | `lemmas/System.antt` | `is_darwin`: a kernel that is as `IsDarwin` says | proved |
 | `lemmas/Example.antt` | Small code beside a libSystem, where every premise of `IsDarwin` holds | proved |
 | `specs/Writing.antt` | What `parse` finds in a file for which `IsWritten plan body file` holds. That record is [`macho_image`'s](../../macho/image/README.md), which writes such files | no |
@@ -153,8 +156,12 @@ them yet. What that takes for granted:
 - **`__ulock_wait2` and `__ulock_wake`** do as `UlockWait.antt` and `UlockWake.antt` in `logic/darwin` say. They
   aren't public: that text is from XNU's published source, and a later macOS may change them. The public calls that do
   the same need macOS 14.4, and macOS 13 is supported.
-- **SP has room for C** (`has_room`). The calling convention says nothing about SP, so this is a premise of every
-  theorem about these routines. It is to go: `Kept.antt` and `StackPointer.antt` in `../theory` are the first part.
+- **C gives SP back, and a new thread's stack has room** (`keeps_stack` and `new_stack_has_room` in `HasThreads`), and
+  each function needs at most a number of bytes below SP, 64 KiB or less (`has_numbers`). That SP has this room at each
+  routine is no longer taken for granted for `wait` and `wake`: threads keep it (`Promise.antt`), and the theorem about
+  threads that do is carried over to the plain process (`Lifting.antt`). `unmap_pages` still has it as a premise.
+- **No word of the code writes SP** (`NeverWrites`), which a check of the linked program shows (`Scanned.antt`). It is
+  for programs without C. Today's start code and `spawn` write SP, so no whole program passes the check yet.
 - **The import's address is in the image** (`slot_is_fixed`), as bytes that never change. The original's image doesn't
   have those bytes yet.
 - **`unmap_pages`:** address + size + 32768 is below 2^64. The thread model asks for the very range that the program

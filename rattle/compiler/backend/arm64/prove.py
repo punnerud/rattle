@@ -100,7 +100,7 @@ THEOREMS = {
     "arm64_witness": ["its lemmas and proofs"],
     "arm64_theorems": ["arm64_implements", "linked_implements"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "quiet_program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "panics_is_outside", "a_host", "add_checked_implements"],
+    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "follows_if_kept", "does_kept_wait", "does_kept_wake", "never_writes", "one_word_is_refused", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "quiet_program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "panics_is_outside", "a_host", "add_checked_implements"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -548,12 +548,17 @@ WRONG_ROUTINES = [
      [("inner_end address size = (address + size + 4095)", "inner_end address size = (address + size + 16383)")], "Unmapping"),
     ("an `unmap_pages` that takes the start of its first page", "Unmapping",
      [("inner_start address = (address + 16383) / 16384", "inner_start address = address / 16384")], "Unmapping"),
+    ("a C that keeps 16 bytes of the stack", "../specs/Threads", [("      → after.sp ≡ before.sp\n  pub new_stack", "      → after.sp + 16 ≡ before.sp\n  pub new_stack")], "Promise"),
+    ("a new thread that may begin without room", "../specs/Threads", [("      → HasRoom may_call child.sp", "      → HasRoom may_call parent.sp")], "Promise"),
+    ("a check that takes `MOV SP, X12`", "Scanned", [("leaves_sp word = elim (decode word) [ some i ↦ not (writes_sp i) |", "leaves_sp word = elim (decode word) [ some i ↦ true |")], "Scanned"),
+    ("a check of every other word", "Scanned", [("= leaves_sp (word_of a b c d) && all_leave_sp rest", "= all_leave_sp rest")], "Scanned"),
+    ("a promise that an instruction may break", "Promise", [("    → writes_sp i ≡ false\n\nmod _ (may_call", "    → writes_sp i ≡ writes_sp i\n\nmod _ (may_call")], "Promise"),
 ]
 
 
 def wrong_theorems(tree, proof):
     return (wrong_in(tree, proof, "arm64_theorems", [(name, LINKING, edits, module) for name, edits, module in WRONG_THEOREMS])
-            + wrong_in(tree, proof, "arm64_darwin", [(name, f"darwin/lemmas/{file}.antt", edits, module) for name, file, edits, module in WRONG_ROUTINES]))
+            + wrong_in(tree, proof, "arm64_darwin", [(name, os.path.normpath(f"darwin/lemmas/{file}.antt"), edits, module) for name, file, edits, module in WRONG_ROUTINES]))
 
 
 def wrong_in(tree, proof, crate, variants):

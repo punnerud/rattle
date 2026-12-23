@@ -1,0 +1,213 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A check, yes or no, that no word of a linked program's code writes SP (`NeverWrites`, in `Promise`).
+--
+-- It reads each item of code as the linker leaves it, word by word. A word there that no thread runs, such as a
+-- distance to other code, is read as an instruction too. So the check may refuse a program that is fine, never the
+-- other way.
+
+from Arm64.Decode use Instr, decode
+use Arm64.Decode
+use Arm64.Richer
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Hosted use code_is_seen
+from Rattle.arm64_darwin.specs.Lemmas.Promise use NeverWrites
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.StackPointer use writes_sp
+from Rattle.link.specs.Link use is_code
+from Rattle.link.specs.Memory use initial_bytes
+from Rattle.link.specs.Placement use end_of_item, start_of_item
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, Owns, address_of, has_item, image_of, in_an_item, is_fixed, items, place_of,
+    settings_are_not_code, text_range, which_item
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn, first_or_later
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from RattleFunction.Processor use Image, Routine
+from RattleLanguage.Bytes use in_range
+from RattleLemmas.Tests use MatchBool
+from RattleLists.Cases use by_test
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub leaves_sp : (word : ℕ) → Bool
+leaves_sp word = elim (decode word) [ some i ↦ not (writes_sp i) | none ↦ true ]
+
+abbrev pub word_of : (a b c d : ℕ) → ℕ
+word_of a b c d = a + 256 * (b + 256 * (c + 256 * d))
+
+-- It says no to a list that doesn't end with a whole word.
+abbrev pub all_leave_sp : (bytes : List ℕ) → Bool
+all_leave_sp [] = true
+all_leave_sp (a ∷ b ∷ c ∷ d ∷ rest) = leaves_sp (word_of a b c d) && all_leave_sp rest
+all_leave_sp _ = false
+
+abbrev pub word_from : (bytes : List ℕ) (k : ℕ) → ℕ
+word_from bytes k =
+    word_of (get_or bytes k 0) (get_or bytes (k + 1) 0) (get_or bytes (k + 2) 0) (get_or bytes (k + 3) 0)
+
+each_leaves_sp : (bytes : List ℕ) (n : ℕ)
+    → all_leave_sp bytes ≡ true
+    → 4 * n < length bytes
+    → (4 * n + 4 ≤ length bytes) × (leaves_sp (word_from bytes (4 * n)) ≡ true)
+each_leaves_sp [] n _ few = absurd (omega only few)
+each_leaves_sp (_ ∷ []) _ never _ = cc only never
+each_leaves_sp (_ ∷ _ ∷ []) _ never _ = cc only never
+each_leaves_sp (_ ∷ _ ∷ _ ∷ []) _ never _ = cc only never
+each_leaves_sp (a ∷ b ∷ c ∷ d ∷ rest) zero all _ = (omega, grind_qf only all)
+each_leaves_sp (a ∷ b ∷ c ∷ d ∷ rest) (suc n) all few =
+    let (has, one) = each_leaves_sp rest n (grind_qf only all) (omega only few) in
+    let later : (m k : ℕ) → k ≡ suc (suc (suc (suc m))) → get_or (a ∷ b ∷ c ∷ d ∷ rest) k 0 ≡ get_or rest m 0 =
+      λ _ _ same. ap (λ k. get_or (a ∷ b ∷ c ∷ d ∷ rest) k 0) same in
+    let first = later (4 * n) (4 * suc n) omega in
+    let second = later (4 * n + 1) (4 * suc n + 1) omega in
+    let third = later (4 * n + 2) (4 * suc n + 2) omega in
+    let fourth = later (4 * n + 3) (4 * suc n + 3) omega in
+    (omega only has, (λ i. leaves_sp (word_of (first i) (second i) (third i) (fourth i))) ∙ one)
+
+-- A word is its bytes.
+from_bytes : (word a b c d : ℕ)
+    → word < 2 ^ 32
+    → word / 256 ^ 0 % 256 ≡ a
+    → word / 256 ^ 1 % 256 ≡ b
+    → word / 256 ^ 2 % 256 ≡ c
+    → word / 256 ^ 3 % 256 ≡ d
+    → word ≡ word_of a b c d
+from_bytes _ _ _ _ _ is_word is_a is_b is_c is_d = omega only (is_word, is_a, is_b, is_c, is_d)
+
+is_left : (word : ℕ) (i : Instr) → leaves_sp word ≡ true → decode word ≡ some i → writes_sp i ≡ false
+is_left word i leaves means =
+    let known : not (writes_sp i) ≡ true = rw means at leaves in grind_qf only known
+
+mod _ (mapped : Mapped) where
+  -- An item of code starts at a word, and none of its words writes SP.
+  abbrev pub item_leaves_sp : Definition → Bool
+  item_leaves_sp it =
+      not (is_code it.contents)
+      || eqb (address_of mapped (symbol_of it) % 4) 0
+        && all_leave_sp (initial_bytes mapped.program.offset it)
+
+  abbrev pub code_leaves_sp : (among : List Definition) → Bool
+  code_leaves_sp [] = true
+  code_leaves_sp (first ∷ rest) = item_leaves_sp first && code_leaves_sp rest
+
+  each_item : (among : List Definition) (it : Definition)
+      → code_leaves_sp among ≡ true
+      → IsIn among it
+      → item_leaves_sp it ≡ true
+  each_item [] _ _ inside = absurd (omega only inside.is_index)
+  each_item (first ∷ rest) it all inside = elim (first_or_later inside) [
+    | inl same ↦ ap item_leaves_sp (sym same) ∙ grind_qf only all
+    | inr further ↦ each_item rest it (grind_qf only all) further
+  ]
+
+  mod _ (space : Space) (symbol_for : Routine → Option Symbol) where
+    abbrev the_image : Image
+    the_image = image_of mapped space symbol_for
+
+    abbrev IsTogether : Definition → Type 0
+    IsTogether one =
+        let offset = mapped.program.offset in
+        let text = mapped.program.has_text in
+        MatchBool (is_code one.contents)
+          ((text.start ≤ start_of_item offset one) × (end_of_item offset one ≤ text.end))
+          ((end_of_item offset one ≤ text.start) ⊎ (text.end ≤ start_of_item offset one))
+
+    owner_of_code : (address byte : ℕ)
+        → in_range (text_range mapped) address ≡ true
+        → the_image.bytes address ≡ some byte
+        → (it : Definition) × Owns mapped it address × (is_code it.contents ≡ true)
+    owner_of_code address byte is_there has_byte =
+        let fixed : in_an_item mapped is_fixed address ≡ true =
+          grind_qf only (is_there, has_byte, settings_are_not_code mapped address) in
+        let (it, owns, _) = which_item mapped is_fixed address fixed in
+        let together =
+          subst (λ (one : Definition). IsTogether one) (owns.is_item.is_at it)
+            (mapped.program.has_text.separates owns.is_item.index it owns.is_item.is_index) in
+        by_test (is_code it.contents)
+          (λ is_code_there. (it, owns, is_code_there))
+          λ other. absurd (grind_qf only (rw other at together, is_there, owns.is_inside))
+
+    pub never_writes : code_leaves_sp (items mapped) ≡ true → NeverWrites the_image
+    never_writes all address word i is_aligned has means =
+        let same_start : address + 0 ≡ address = omega in
+        let (it, owns, is_code_there) =
+          owner_of_code address (word / 256 ^ 0 % 256)
+            (subst (λ at. in_range (text_range mapped) at ≡ true) same_start (has.is_code 0 omega))
+            (subst (λ at. the_image.bytes at ≡ some (word / 256 ^ 0 % 256)) same_start (has.byte 0 omega)) in
+        let start = address_of mapped (symbol_of it) in
+        let bytes = initial_bytes mapped.program.offset it in
+        let checked = each_item (items mapped) it all owns.is_item in
+        let starts_well : start % 4 ≡ 0 = grind_qf only (checked, is_code_there) in
+        let words_are_fine : all_leave_sp bytes ≡ true = grind_qf only (checked, is_code_there) in
+        let held = has_item mapped owns.is_item in
+        let n = (address - start) / 4 in
+        let is_here : start + 4 * n ≡ address = omega only (is_aligned, starts_well, owns.is_inside) in
+        let (has_word, leaves) =
+          each_leaves_sp bytes n words_are_fine (omega only (is_here, owns.is_inside, held.has_size)) in
+        let byte : (j : ℕ) → j < 4 → word / 256 ^ j % 256 ≡ get_or bytes (4 * n + j) 0 = λ j few.
+          let (seen, _) =
+            code_is_seen mapped space symbol_for {it = it} {address = address + j}
+              (record {
+                is_item = owns.is_item;
+                is_inside = omega only (few, is_here, has_word, owns.is_inside, held.has_size);
+              })
+              is_code_there in
+          some-injective _ _ (sym (has.byte j few) ∙ seen)
+          ∙ ap mapped.ram (omega only is_here)
+          ∙ held.has_bytes (4 * n + j) (omega only (few, has_word)) in
+        let is_it : word ≡ word_from bytes (4 * n) =
+          from_bytes word _ _ _ _ has.is_word
+            (byte 0 omega ∙ ap (λ k. get_or bytes k 0) (omega only)) (byte 1 omega) (byte 2 omega)
+            (byte 3 omega) in
+        is_left word i (ap leaves_sp is_it ∙ leaves) means
+
+-- ## What it finds
+
+-- What it says no to is an instruction that writes SP.
+is_writer : (word : ℕ) → leaves_sp word ≡ false → (i : Instr) × (decode word ≡ some i) × (writes_sp i ≡ true)
+is_writer word =
+    (elim (decode word)
+        as (λ found.
+          decode word ≡ found
+          → elim found [ some i ↦ not (writes_sp i) | none ↦ true ] ≡ false
+          → (i : Instr) × (decode word ≡ some i) × (writes_sp i ≡ true)) [
+          | some i ↦ λ means finds. (i, means, grind_qf only finds)
+          | none ↦ λ _ never. cc only never
+        ])
+      refl
+
+-- One such word in the code is enough: then threads can't be shown to keep the promise.
+pub one_word_is_refused : (image : Image) (address word : ℕ)
+    → address % 4 ≡ 0
+    → HasWord image address word
+    → leaves_sp word ≡ false
+    → ¬ NeverWrites image
+one_word_is_refused _ address word is_aligned has writes never =
+    let (i, means, does) = is_writer word writes in
+    cc only (does, never address word i is_aligned has means)
+
+-- `ADD SP, X12, #0`, which is `MOV SP, X12`.
+writes_it : leaves_sp 0x9100019F ≡ false
+unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+writes_it = refl
+
+-- `SUB SP, SP, #16`.
+grows_it : leaves_sp 0xD10043FF ≡ false
+unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+grows_it = refl
+
+-- `ADD X12, SP, #0` only reads it, and `BL` leaves it to C.
+reads_it : leaves_sp 0x910003EC ≡ true
+unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+reads_it = refl
+
+calls_only : leaves_sp 0x94000001 ≡ true
+unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+calls_only = refl
