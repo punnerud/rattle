@@ -55,6 +55,10 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - `imul` of two factors, on 64 and 32 bits, the second in a register or memory, and of a register and a constant. `mul` of 64
   bits, of a register or memory. CF and OF are right after them: the words compare the upper half with what it is when the
   product has room. ZF and SF are undefined on x86, and nothing is claimed of them.
+- `div` of 32 bits by a register. X16 has room for all of the dividend. x86 leaves every flag undefined, and nothing is claimed
+  of them. Where x86 faults, `exec` gives no result, and neither do these words claim one.
+- `div` of 64 bits by a register isn't given yet: its 15 words don't fit in the eight that an instruction may have here. They are the
+  baseline's, and `lemmas/LongDivision.antt` proves that they do it, for every dividend of 128 bits that x86 doesn't fault for.
 - `cmov` of a register or memory, on 64 and 32 bits, and `set` of a register, with all 16 conditions.
 - `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
   word more than `LDRSW` would.
@@ -75,7 +79,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   and reaches 1 MB, or two and reaches as far as a jump, 128 MB. A longer way is refused.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, addresses that name a symbol, other shifts, `imul` of memory and a constant (more than eight words), other multiplication, division, calls to a symbol, jumps by a table, floats, other operations on vectors, and atomic accesses.
+`movsx` to 32 bits, addresses that name a symbol, other shifts, `imul` of memory and a constant (more than eight words), other multiplication, `div` of 64 bits or by memory, `idiv`, calls to a symbol, jumps by a table, floats, other operations on vectors, and atomic accesses.
 
 ## How the state is shown
 
@@ -109,9 +113,9 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 90 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 95 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
-contracts and theorem, with each new family. The 90 run in full when lines that name a symbol have words.
+contracts and theorem, with each new family. The 95 run in full when lines that name a symbol have words.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
 `runs/memory.py` do the same for loads, stores, addresses and arithmetic with memory.

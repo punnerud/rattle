@@ -1,0 +1,242 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Division does what `exec` says, wherever `exec` has a result.
+
+from Arm64.Decode use decode, decode_more, extr, msub, udiv
+from Arm64.Execute use quotient, wrap
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Division use all_wide_words, half_divide_words
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Products use
+    Wrote, clears_goes, wide_products_are_sound, wrote_apart, wrote_aside, wrote_here, wrote_ours
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, reads, shows, stands
+from Rattle.arm64_performs.specs.Shown use Shows, shown_flag
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words, on, then
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.machine.types use Reg, Size
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Flags use Is, flag
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.specs.Values use undefined
+from Rattle.x64.specs.Wide use divided
+from Rattle.x64.types use Op-Type as Op, Rm, WideOp
+from Rattle.x64_theory.specs.Lemmas.Quotient use divided_unsigned
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Options use only_if
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Processor use at, set_flags, set_gpr
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Widths use Width, bits, w32
+from RattleLemmas.Words use divide
+from RattleLists.Cases use guarded, same_some
+from X86.Syntax.General use Sign
+from native.Bool use eqb, ltb
+from native.Nat use div-add-mod', mod-lt
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use []
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The numbers
+
+-- What a division leaves in RAX and RDX.
+abbrev pub parted : (quotient rest : ℕ) → Core → Core
+parted quotient rest core = set_flags (set_gpr (set_gpr core 0 quotient) 2 rest) undefined
+
+pub divide_gives : (w : Width) (whole b : ℕ) (r : ℕ × ℕ)
+    → divide w whole b ≡ some r
+    → (0 < b) × (whole / b < 2 ^ bits w) × (r ≡ (whole / b, whole % b))
+unfolding divide
+divide_gives w whole b r is = by_fit (ltb 0 b && ltb (whole / b) (2 ^ bits w)) refl
+  where
+    by_fit : (fits : Bool) → (ltb 0 b && ltb (whole / b) (2 ^ bits w)) ≡ fits
+        → (0 < b) × (whole / b < 2 ^ bits w) × (r ≡ (whole / b, whole % b))
+    by_fit true fits = (grind_qf only fits, grind_qf only fits, sym (same_some (subst (λ (fits : Bool). only_if fits (whole / b, whole % b) ≡ some r) fits is)))
+    by_fit false fits = absurd (none-ne-some r (subst (λ (fits : Bool). only_if fits (whole / b, whole % b) ≡ some r) fits is))
+
+abbrev half_divisor : Reg → Core → ℕ
+half_divisor m core = core.gpr m.n % 2 ^ 32
+
+abbrev half_whole : Core → ℕ
+half_whole core = core.gpr 2 % 2 ^ 32 * 2 ^ 32 + core.gpr 0 % 2 ^ 32
+
+half_runs : (m : Reg) (next : ℕ) (core : Core) (after : State)
+    → exec (plain_op (Op.Wide WideOp.Div Size.S32 (Rm.Reg m))) next core ≡ some after
+    → let b = half_divisor m core in
+      (0 < b) × (half_whole core / b < 2 ^ 32) × (after ≡ at next (parted (half_whole core / b) (half_whole core % b) core))
+unfolding exec perform meaning
+half_runs m next core after ran = by_result (divided Sign.unsigned 32 (core.gpr 2 % 2 ^ 32) (core.gpr 0 % 2 ^ 32) (half_divisor m core)) refl
+  where
+    by_result : (found : Option (ℕ × ℕ))
+        → divided Sign.unsigned 32 (core.gpr 2 % 2 ^ 32) (core.gpr 0 % 2 ^ 32) (half_divisor m core) ≡ found
+        → (0 < (half_divisor m core)) × (half_whole core / (half_divisor m core) < 2 ^ 32) × (after ≡ at next (parted (half_whole core / half_divisor m core) (half_whole core % half_divisor m core) core))
+    by_result none is = absurd (none-ne-some after (sym found_none ∙ ran))
+      where
+        found_none : exec (plain_op (Op.Wide WideOp.Div Size.S32 (Rm.Reg m))) next core ≡ none
+        found_none = rw is refl
+    by_result (some r) is =
+        let same : divide w32 (half_whole core) (half_divisor m core) ≡ some r =
+          ap₂ (divide w32) {x = half_whole core} (omega only []) (omega only [])
+          ∙ sym (divided_unsigned w32 (core.gpr 2 % 2 ^ 32) (core.gpr 0 % 2 ^ 32) (half_divisor m core)) ∙ is in
+        let (positive, fits, parts) = divide_gives w32 (half_whole core) (half_divisor m core) r same in
+        (positive, fits, sym (same_some (sym found_some ∙ ran)) ∙ ap (λ (r : ℕ × ℕ). at next (parted r.0 r.1 core)) parts)
+      where
+        found_some : exec (plain_op (Op.Wide WideOp.Div Size.S32 (Rm.Reg m))) next core ≡ some (at next (parted r.0 r.1 core))
+        found_some = rw is refl
+
+-- ## Decoding
+
+mod _ where
+  unfolding decode decode_more
+
+  is_low_half : decode 0x93DF8010 ≡ some (extr 16 0 31 32)
+  is_low_half = refl
+
+  is_both_halves : decode 0x93D08050 ≡ some (extr 16 2 16 32)
+  is_both_halves = refl
+
+  is_quotient : decode 0x9AD10A00 ≡ some (udiv 0 16 17)
+  is_quotient = refl
+
+  is_rest : decode 0x9B11C002 ≡ some (msub 2 0 17 16)
+  is_rest = refl
+
+-- ## The words
+
+-- What is left of `whole` once `whole / b` times `b` is taken away, in words that wrap.
+rest_is : (whole b : ℕ) → (whole < 2 ^ 64) × (0 < b)
+    → wrap (whole + (2 ^ 64 - wrap (whole / b * b))) % 2 ^ 64 ≡ whole % b
+rest_is whole b fits = omega only (div-add-mod' whole b, fits)
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} (now : Cpu Registers) (pc : ℕ)
+    (is_at : now.registers.pc ≡ pc) (is_aligned : pc % 4 ≡ 0) where
+  abbrev After : (d word : ℕ) → Type 0
+  After d word =
+      (later : Cpu Registers) → Wrote d word now later → Runs arm64_chip image (plain readable writable) Then later
+
+  low_half_goes : HasWord image pc 0x93DF8010
+      → After 16 (wrap ((reg now.registers 0 * 2 ^ 64 + 0) / 2 ^ 32))
+      → Goes image (plain readable writable) Then now
+  low_half_goes word rest = goes (extr 16 0 31 32) word is_low_half refl refl is_at is_aligned
+      (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl) }))
+
+  both_halves_goes : HasWord image pc 0x93D08050
+      → After 16 (wrap ((reg now.registers 2 * 2 ^ 64 + reg now.registers 16) / 2 ^ 32))
+      → Goes image (plain readable writable) Then now
+  both_halves_goes word rest = goes (extr 16 2 16 32) word is_both_halves refl refl is_at is_aligned
+      (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl) }))
+
+  quotient_goes : HasWord image pc 0x9AD10A00
+      → After 0 (quotient (reg now.registers 16) (reg now.registers 17))
+      → Goes image (plain readable writable) Then now
+  quotient_goes word rest = goes (udiv 0 16 17) word is_quotient refl refl is_at is_aligned
+      (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl) }))
+
+  rest_goes : HasWord image pc 0x9B11C002
+      → After 2 (wrap (reg now.registers 16 + (2 ^ 64 - wrap (reg now.registers 0 * reg now.registers 17))))
+      → Goes image (plain readable writable) Then now
+  rest_goes word rest = goes (msub 2 0 17 16) word is_rest refl refl is_at is_aligned
+      (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl) }))
+
+quotient_is : (whole b : ℕ) → 0 < b → quotient whole b ≡ whole / b
+quotient_is whole b positive = let isn't_zero : eqb b 0 ≡ false = grind_qf only positive in rw isn't_zero refl
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    (now : Cpu Registers) (pc next : ℕ) (is_at : now.registers.pc ≡ pc) (is_aligned : pc % 4 ≡ 0) (is_low : next < 2 ^ 47)
+    (ends_at : next ≡ pc + 20) (stands_for : Stands core now.registers.x now.registers.q now.bytes)
+    (m : ℕ) (small : m < 16) where
+  abbrev whole : ℕ
+  whole = half_whole core
+
+  abbrev b : ℕ
+  b = core.gpr m % 2 ^ 32
+
+  half_divides : (0 < b) × (whole / b < 2 ^ 32)
+      → (core.gpr 0 < 2 ^ 64) × (core.gpr 2 < 2 ^ 64)
+      → HasWords image pc (half_divide_words m)
+      → ((later : Cpu Registers)
+        → later.registers.pc ≡ next
+        → Stands (set_gpr (set_gpr core 0 (whole / b)) 2 (whole % b)) later.registers.x later.registers.q later.bytes
+        → Then later)
+      → Goes image (plain readable writable) Then now
+  half_divides fits words_fit (then w0 (then w1 (then w2 (then w3 (then w4 _))))) rest =
+      clears_goes now pc is_at is_aligned 17 m (omega only small) w0 λ one wrote.
+      let stands_one = wrote_aside wrote omega stands_for in
+      let divisor_one : reg one.registers 17 ≡ b =
+        wrote_here wrote (omega only []) ∙ ap (◌% 2 ^ 32) (reads {s = now.registers} m small stands_for) in
+      let one_at : one.registers.pc ≡ pc + 4 = omega only (wrote.goes_on.0, is_at, ends_at, is_low) in
+      let low_one : reg one.registers 0 ≡ core.gpr 0 = reads {s = one.registers} 0 omega stands_one in
+      on (low_half_goes one (pc + 4) one_at (omega only is_aligned) w1 λ two wrote.
+      let stands_two = wrote_aside wrote omega stands_one in
+      let divisor_two : reg two.registers 17 ≡ b = wrote_apart 17 wrote omega refl ∙ divisor_one in
+      let two_at : two.registers.pc ≡ pc + 4 + 4 = omega only (wrote.goes_on.0, one_at, ends_at, is_low) in
+      let low_two : reg two.registers 16 ≡ core.gpr 0 % 2 ^ 32 * 2 ^ 32 =
+        wrote_here wrote (omega only []) ∙ rw low_one (omega only words_fit) in
+      let high_two : reg two.registers 2 ≡ core.gpr 2 = reads {s = two.registers} 2 omega stands_two in
+      on (both_halves_goes two (pc + 4 + 4) two_at (omega only is_aligned) w2 λ three wrote.
+      let stands_three = wrote_aside wrote omega stands_two in
+      let divisor_three : reg three.registers 17 ≡ b = wrote_apart 17 wrote omega refl ∙ divisor_two in
+      let three_at : three.registers.pc ≡ pc + 4 + 4 + 4 = omega only (wrote.goes_on.0, two_at, ends_at, is_low) in
+      let whole_three : reg three.registers 16 ≡ whole =
+        wrote_here wrote (omega only []) ∙ rw (low_two, high_two) (omega only words_fit) in
+      on (quotient_goes three (pc + 4 + 4 + 4) three_at (omega only is_aligned) w3 λ four wrote.
+      let found : quotient (reg three.registers 16) (reg three.registers 17) ≡ whole / b =
+        rw (whole_three, divisor_three) (quotient_is whole b fits.0) in
+      let stands_four = wrote_ours (whole / b) wrote (omega only (found, fits.1)) stands_three in
+      let four_at : four.registers.pc ≡ pc + 4 + 4 + 4 + 4 = omega only (wrote.goes_on.0, three_at, ends_at, is_low) in
+      let whole_four : reg four.registers 16 ≡ whole = wrote_apart 16 wrote omega refl ∙ whole_three in
+      let divisor_four : reg four.registers 17 ≡ b = wrote_apart 17 wrote omega refl ∙ divisor_three in
+      let quotient_four : reg four.registers 0 ≡ whole / b = wrote_here wrote (omega only (found, fits.1)) ∙ found in
+      on (rest_goes four (pc + 4 + 4 + 4 + 4) four_at (omega only is_aligned) w4 λ five wrote.
+      arrives (rest five (omega only (wrote.goes_on.0, four_at, ends_at, is_low))
+        (wrote_ours (whole % b) wrote
+          (rw (whole_four, quotient_four, divisor_four) (rest_is whole b (omega only [], fits.0))) stands_four))))))
+
+half_fit : (m : ℕ) → m < 16 → AreWords (half_divide_words m)
+half_fit m small =
+    and_word (omega only small) (and_word omega (and_word omega (and_word omega (and_word omega no_words))))
+
+-- After a division no flag has a value to be right about.
+pub unknown : (later : Cpu Registers) (f : Flag) → Is (shown_flag later.registers f) (flag undefined f)
+unknown _ Flag.cf = tt
+unknown _ Flag.pf = tt
+unknown _ Flag.af = tt
+unknown _ Flag.zf = tt
+unknown _ Flag.sf = tt
+unknown _ Flag.of = tt
+
+half_registers : (sets : Bool) (m : Reg)
+    → Sound sets (plain_op (Op.Wide WideOp.Div Size.S32 (Rm.Reg m))) (all_wide_words WideOp.Div Size.S32 (Rm.Reg m))
+half_registers sets m = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (is_ours, is) = guarded (is_ours m.n) _ code same in
+      let small = lt_of_ltb m.n 16 is_ours in
+      let (positive, fits, is_after) = half_runs m next _ after ran in
+      half_divides {core = core} cpu here next shown.rip site.is_aligned site.is_low
+        (site.ends_at ∙ rw (← same_some is) refl) (stands shown) m.n small (positive, fits) (well.0 0, well.0 2)
+        (rw (same_some is) site.has_words)
+        λ later is_at divided.
+          subst (λ (last : State). Shows host last.core last.pc later) (sym is_after)
+            (shows is_at (λ f _. unknown later f) (record {
+              gpr = divided.gpr;
+              vec = divided.vec;
+              same_bytes = divided.same_bytes;
+            }));
+  fits = λ code same.
+      let (is_ours, is) = guarded (is_ours m.n) _ code same in
+      subst AreWords (same_some is) (half_fit m.n (lt_of_ltb m.n 16 is_ours));
+}
+
+pub all_wide_are_sound : (sets : Bool) (op : WideOp) (s : Size) (src : Rm)
+    → Sound sets (plain_op (Op.Wide op s src)) (all_wide_words op s src)
+all_wide_are_sound sets WideOp.Div Size.S32 (Rm.Reg m) = half_registers sets m
+all_wide_are_sound sets WideOp.Div Size.S32 (Rm.Mem place) = wide_products_are_sound sets WideOp.Div Size.S32 (Rm.Mem place)
+all_wide_are_sound sets WideOp.Div Size.S64 src = wide_products_are_sound sets WideOp.Div Size.S64 src
+all_wide_are_sound sets WideOp.Mul s src = wide_products_are_sound sets WideOp.Mul s src
+all_wide_are_sound sets WideOp.Imul s src = wide_products_are_sound sets WideOp.Imul s src
+all_wide_are_sound sets WideOp.Idiv s src = wide_products_are_sound sets WideOp.Idiv s src

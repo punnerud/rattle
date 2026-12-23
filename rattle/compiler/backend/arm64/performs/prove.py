@@ -58,6 +58,7 @@ SHIFTS = A + "performs/specs/Forms/Shifts.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
 KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kinds.rt"
 PRODUCTS, PRODUCT_CODE = A + "performs/specs/Forms/Products.antt", A + "performs/src/products.rt"
+DIVISION, DIVISION_CODE = A + "performs/specs/Forms/Division.antt", A + "performs/src/division.rt"
 CALLS = A + "performs/specs/Forms/Calls.antt"
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
@@ -168,6 +169,11 @@ WRONG = [
     ("the lower half's sign isn't looked at", PRODUCTS, "0xEB80FC00 31 h d", "0xEB000000 31 h 31", "arm64_performs contracts"),
     ("a product of 32 bits keeps 64", PRODUCTS, "three_registers 0xD3407C00 d h 0", "three_registers 0xAA0003E0 d 31 h", "arm64_performs contracts"),
     ("MUL writes RDX before RAX is read", PRODUCTS, "0x9BC07C00 16 0 m, three_registers 0x9B007C00 0 0 m", "0x9BC07C00 16 0 m, three_registers 0x9B007C00 0 16 m", "arm64_performs contracts"),
+    ("a divisor of 32 bits keeps 64", DIVISION, "three_registers 0xD3407C00 17 m 0", "three_registers 0xAA000000 17 31 m", "arm64_performs contracts"),
+    ("the dividend's lower half is RDX", DIVISION, "0x93DF8010", "0x93DF8050", "arm64_performs contracts"),
+    ("a division has signs", DIVISION, "0x9AD10A00", "0x9AD10E00", "arm64_performs contracts"),
+    ("the product is added to what is left", DIVISION, "0x9B11C002", "0x9B114002", "arm64_performs contracts"),
+    ("the encoder divides by the dividend", DIVISION_CODE, "0x9AD10A00", "0x9AD00A20", "arm64_performs theorem"),
     ("the encoder multiplies the wrong register", PRODUCT_CODE, "registers(0x9B007C00, d, n, m)", "registers(0x9B007C00, d, n, n)", "arm64_performs theorem"),
     ("the encoder writes JB for JAE", BRANCH_CODE, "Cond::Ae => 2,", "Cond::Ae => 3,", "arm64_performs theorem"),
     ("the encoder jumps a word too far", BRANCH_CODE, "(to + 0x10000000 - at) / 4", "(to + 0x10000004 - at) / 4", "arm64_performs theorem"),
