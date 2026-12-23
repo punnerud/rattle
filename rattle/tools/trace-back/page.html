@@ -1,0 +1,147 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Program</title>
+<style>
+:root { color-scheme: light dark; --line: #8884; --mark: #d9480f; }
+body { font: 16px/1.4 system-ui; margin: 0 auto; max-width: 62rem; padding: 1rem; }
+header, .bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: 1rem; }
+main { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-start; }
+section { flex: 1 1 20rem; min-width: 0; border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; }
+section > h2 { font-size: .85rem; font-weight: 600; margin: 0 0 .75rem; opacity: .75; }
+.row { display: flex; gap: .75rem; align-items: center; padding: .3rem 0; border-bottom: 1px solid var(--line); }
+.row > :first-child { flex: 1; } .title { font-size: 1.3rem; font-weight: 600; } .text { font-variant-numeric: tabular-nums; }
+button, select, input { font: inherit; padding: .3rem .7rem; }
+.marking [data-path]:hover { outline: 2px solid var(--mark); cursor: crosshair; } .marked { outline: 2px solid var(--mark); }
+.changed { background: #f59f0033; } pre { overflow: auto; max-height: 18rem; font-size: .8rem; } #say { min-height: 1.4em; }
+</style>
+<header><label>Unit <select id="unit"></select></label><button id="mark" aria-pressed="false">Mark</button>
+<span id="version"></span></header>
+<div id="say" role="status"></div><div id="question"></div>
+<main><section><h2>Running</h2><div id="view"></div></section><section id="beside" hidden><h2>New version, on the same input</h2><div id="shadow"></div><p id="compared"></p></section></main>
+<div id="sessions"></div>
+<script nonce="NONCE">
+"use strict";
+const token = location.search.slice(1), $ = id => document.getElementById(id);
+history.replaceState(null, "", location.href);
+let unit = null, isMarking = false, last = {}, asked = null;
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "X-Token": token }, body: JSON.stringify(body) });
+  const answer = await r.json();
+  if (!r.ok) throw new Error(answer.error);
+  return answer;
+}
+function make(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+async function act(action, argument = "") {
+  try { await post("/event", { unit, action, argument }); $("say").textContent = ""; }
+  catch (e) { $("say").textContent = e.message; }
+  refresh();
+}
+function draw(e, path, isLive, old, marked) {
+  const tag = { button: "button", input: "input" }[e.kind] || "div";
+  const out = make(tag, tag === "input" ? "" : e.text, e.kind === "input" ? "" : e.kind);
+  out.dataset.path = JSON.stringify(path);
+  out.dataset.id = e.id;
+  if (tag === "input") { out.value = e.text; out.setAttribute("aria-label", e.id); }
+  if (!isLive) { out.disabled = true; if (old && old.get(e.id) !== e.kind + e.text) out.classList.add("changed"); }
+  else if (marked && marked.unit === unit && JSON.stringify(marked.path) === out.dataset.path) out.classList.add("marked");
+  if (isLive && !isMarking) {
+    if (tag === "button") out.onclick = () => act(e.action);
+    if (tag === "input") out.onchange = () => act(e.action, out.value);
+  }
+  e.children.forEach((c, i) => out.append(draw(c, [...path, i], isLive, old, marked)));
+  return out;
+}
+function texts(e, out = new Map()) { out.set(e.id, e.kind + e.text); e.children.forEach(c => texts(c, out)); return out; }
+function once(id, value, build) {
+  const text = JSON.stringify(value);
+  if (last[id] === text) return;
+  last[id] = text;
+  $(id).replaceChildren(...build());
+}
+function question(q) {
+  if (!q) return [];
+  const box = make("section"), f = q.facts, yes = make("button", { swap: "Activate", undo: "Undo", keep: "Keep" }[q.action]), no = make("button", "No");
+  box.append(make("h2", { swap: "Activate this version?", undo: "Go back to the version before?", keep: "Keep this version, with no way back?" }[q.action]));
+  if (q.note) box.append(make("p", "The tool says: " + q.note));
+  if (q.action === "swap") {
+    box.append(make("p", q.mode === "restart" ? "The program stops for a moment, and its data goes over." : "The program goes on while its data moves over."));
+    box.append(make("p", f.proved.length ? "Contracts proved in: " + f.proved.join(", ") + ". Nothing is proved of the rest." : "Nothing is proved."));
+    if (f.contracts_changed) box.append(make("p", "The contracts themselves were changed."));
+    if (f.private_changed) box.append(make("p", "Fewer fields are marked private."));
+    box.append(make("p", f.compared ? `Compared on ${f.compared.inputs} inputs and ${f.compared.units} units: ${f.compared.with_differences} gave a difference.` : "It wasn't compared with the running version."));
+    box.append(make("pre", f.diff));
+  }
+  const bar = make("div", "", "bar");
+  bar.append(yes, no);
+  box.append(bar);
+  const answer = async y => {
+    yes.disabled = no.disabled = true;
+    try { const r = await post("/decide", { id: q.id, yes: y }); $("say").textContent = r.error || (y ? "Done." : ""); } catch (e) { $("say").textContent = e.message; }
+    refresh();
+  };
+  yes.onclick = () => answer(true);
+  no.onclick = () => answer(false);
+  return [box];
+}
+function picture(wanted) {
+  // The masked view, at the places that its elements have here.
+  const box = $("view").getBoundingClientRect(), canvas = make("canvas"), c = canvas.getContext("2d");
+  canvas.width = box.width * 2; canvas.height = box.height * 2;
+  c.scale(2, 2); c.fillStyle = "#fff"; c.fillRect(0, 0, box.width, box.height);
+  const each = (e, path) => {
+    const here = $("view").querySelector(`[data-path='${JSON.stringify(path)}']`);
+    if (here) {
+      const r = here.getBoundingClientRect(), x = r.left - box.left, y = r.top - box.top;
+      if (e.kind === "button" || e.kind === "input") { c.strokeStyle = "#555"; c.strokeRect(x, y, r.width, r.height); }
+      c.fillStyle = "#111"; c.textBaseline = "middle"; c.font = getComputedStyle(here).font;
+      if (e.text) c.fillText(e.text, x + (e.kind === "button" || e.kind === "input" ? 8 : 0), y + r.height / 2);
+    }
+    e.children.forEach((k, i) => each(k, [...path, i]));
+  };
+  each(wanted.view, []);
+  post("/picture", { id: wanted.id, png: canvas.toDataURL("image/png").split(",")[1] });
+}
+async function refresh() {
+  let p;
+  try { p = await post("/page", { unit }); }
+  catch (e) { $("version").textContent = "No connection. If the host was started again, open the address that it printed."; return; }
+  unit = p.unit;
+  $("version").textContent = "version " + p.version + (p.open ? ", which can still be undone" : "");
+  once("unit", p.units, () => p.units.map(u => { const o = make("option", u); o.value = u; return o; }));
+  $("unit").value = unit;
+  const isTyping = $("view").contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+  if (!isTyping) once("view", [p.view, isMarking, p.marked], () => [draw(p.view, [], true, null, p.marked)]);
+  $("beside").hidden = !p.shadow;
+  if (p.shadow) {
+    once("shadow", [p.shadow.view, p.view], () => p.shadow.view ? [draw(p.shadow.view, [], false, texts(p.view))] : []);
+    $("compared").textContent = `${p.shadow.status}. ${p.shadow.inputs} inputs repeated, ${p.shadow.with_differences} with a difference.`;
+  }
+  once("question", p.question, () => question(p.question));
+  once("sessions", p.sessions, () => p.sessions.map(s => {
+    const box = make("label"), tick = make("input");
+    tick.type = "checkbox"; tick.checked = s.may_see_private;
+    tick.onchange = () => post("/allow", { session: s.id, yes: tick.checked });
+    box.append(tick, ` A tool is attached (${s.id.slice(0, 6)}). Let it see private fields.`);
+    return box;
+  }));
+  if (p.picture && p.picture.id !== asked && p.picture.unit === unit) { asked = p.picture.id; picture(p.picture); }
+}
+$("unit").onchange = e => { unit = e.target.value; refresh(); };
+$("mark").onclick = () => { isMarking = !isMarking; $("mark").setAttribute("aria-pressed", isMarking); document.body.classList.toggle("marking", isMarking); refresh(); };
+$("view").addEventListener("click", async e => {
+  if (!isMarking) return;
+  e.preventDefault();
+  const at = e.target.closest("[data-path]");
+  if (!at) return;
+  try { await post("/mark", { unit, path: JSON.parse(at.dataset.path) }); $("say").textContent = `Marked ${at.dataset.id}. The tool can trace it now.`; }
+  catch (x) { $("say").textContent = x.message; }
+  $("mark").click();
+}, true);
+refresh();
+setInterval(refresh, 700);
+</script></html>
