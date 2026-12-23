@@ -53,7 +53,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - `shl` and `shr` of a register by a constant, on 64 and 32 bits: `EXTR` with zero on one side. Where flags are read the last
   place is a step of its own: a sum with itself on the way up, whose flags are the shift's, and on the way down an `EXTR`
   whose lost digit `RMIF` puts in C. By more than one place x86 leaves OF undefined.
-- `imul` of two factors, on 64 and 32 bits, the second in a register or memory, and of a register and a constant. `mul` of 64
+- `imul` of two factors, on 64 and 32 bits, the second in a register or memory, and of a register or memory and a constant. `mul` of 64
   bits, of a register or memory. CF and OF are right after them: the words compare the upper half with what it is when the
   product has room. ZF and SF are undefined on x86, and nothing is claimed of them.
 - `div` of 32 bits by a register. X16 has room for all of the dividend. x86 leaves every flag undefined, and nothing is claimed
@@ -89,7 +89,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   addition and a jump through a register, which are above. The constants follow the code.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
-`movsx` to 32 bits, other shifts, `imul` of memory and a constant, other multiplication, `div` by memory, `idiv`, floats, other
+`movsx` to 32 bits, other shifts, other multiplication, `div` by memory, `idiv`, floats, other
 operations on vectors, and atomic accesses.
 
 ## How the state is shown

@@ -2,16 +2,22 @@
 
 //! Multiplication.
 
+ghost { from Rattle.arm64_performs.specs.Forms.Common use is_ours };
+ghost { from Rattle.arm64_performs.specs.Forms.Integers use with_constant };
 ghost { from Rattle.arm64_performs.specs.Forms.Memory use size_log };
 ghost {
     from Rattle.arm64_performs.specs.Forms.Products use
-        multiply_by_words, multiply_wide_words, multiply_words, signed_words, wide_words
+        held_words, multiply_by_words, multiply_wide_words, multiply_words, signed_words, wide_words
 };
-ghost { from Rattle.arm64_performs.specs.Spelled use AreListed, Listed };
+ghost { from Rattle.arm64_performs.specs.Spelled use AreAll, AreListed, Listed };
+ghost { from Rattle.machine.specs.Sizes use size };
+ghost { from RattleLemmas.Widths use bits, of_ℤ };
+ghost { from native.Bool use ltb };
+ghost { from std.Bool use cond, true, ◌&&◌ };
 
 use crate::integers::{constant_first, pattern};
-use crate::operands::after;
-use crate::spell::{Long, Words, alone, registers};
+use crate::operands::{after, after_long};
+use crate::spell::{Long, Twice, Words, alone, once, registers};
 use machine::{Reg, Size};
 use x64::{Rm, WideOp};
 
@@ -57,17 +63,71 @@ pub(crate) fn multiply(s: Size, dst: Reg, src: &Rm) -> Option<Long>
     }
 }
 
-pub(crate) fn multiply_by(s: Size, dst: Reg, src: &Rm, imm: i32) -> Option<Long>
-    ensures { AreListed result (multiply_by_words s dst src.now imm) }
+/// The product of X17 and X16.
+fn held(s: Size, d: u32) -> Words
+    requires { d < 16 }
+    ensures { Listed (Option.some result) (Option.some (held_words s d)) }
 {
-    let Rm::Reg { reg } = src else {
-        return None;
-    };
-    if dst.n >= 16 || reg.n >= 16 {
+    match s {
+        Size::S64 => Words {
+            count: 4,
+            a: registers(0x9B007C00, d, 17, 16),
+            b: registers(0x9B407C00, 17, 17, 16),
+            c: registers(0xEB80FC00, 31, 17, d),
+            d: ROOM,
+        },
+        Size::S32 => signed(s, d, 17, 17, 16),
+    }
+}
+
+/// What multiplies by the constant, whose words come first.
+fn by_constant(value: u64, own: Words) -> Option<Long>
+    requires { (1 ≤ own.count) × (own.count ≤ 4) }
+    ensures { (words : List ℕ) → Listed (Option.some own) (Option.some words) → AreListed result (with_constant value (Option.some words)) }
+{
+    Some(Long { head: constant_first(value)?, tail: own })
+}
+
+fn factor(s: Size, imm: i32) -> u64
+    ensures { (result ≡ of_ℤ (size s) imm) × (ltb result (2 ^ bits (size s)) ≡ true) }
+{
+    if let Size::S64 = s { pattern(imm) } else { imm.cast_unsigned() as u64 }
+}
+
+fn from_register(s: Size, d: Reg, n: Reg, value: u64) -> Option<Long>
+    requires { ltb value (2 ^ bits (size s)) ≡ true }
+    ensures {
+        AreListed result (cond (is_ours d.n && is_ours n.n && ltb value (2 ^ bits (size s)))
+          (with_constant value (Option.some (signed_words s d.n 17 n.n 16))) Option.none)
+    }
+{
+    if d.n >= 16 || n.n >= 16 {
         return None;
     }
-    let value = if let Size::S64 = s { pattern(imm) } else { imm.cast_unsigned() as u64 };
-    Some(Long { head: constant_first(value)?, tail: signed(s, dst.n, 17, reg.n, 16) })
+    by_constant(value, signed(s, d.n, 17, n.n, 16))
+}
+
+fn from_memory(s: Size, d: Reg, value: u64) -> Option<Long>
+    requires { ltb value (2 ^ bits (size s)) ≡ true }
+    ensures {
+        AreListed result (cond (is_ours d.n && ltb value (2 ^ bits (size s)))
+          (with_constant value (Option.some (held_words s d.n))) Option.none)
+    }
+{
+    if d.n >= 16 {
+        return None;
+    }
+    by_constant(value, held(s, d.n))
+}
+
+pub(crate) fn multiply_by(s: Size, dst: Reg, src: &Rm, imm: i32) -> Option<Twice>
+    ensures { AreAll result (multiply_by_words s dst src.now imm) }
+{
+    let value = factor(s, imm);
+    match src {
+        Rm::Reg { reg } => once(from_register(s, dst, *reg, value)),
+        Rm::Mem { mem } => after_long(log(s), mem, from_memory(s, dst, value)),
+    }
 }
 
 fn wide(m: u32) -> Words

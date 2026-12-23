@@ -181,6 +181,7 @@ WRONG = [
     ("the bit that came out is forgotten", DIVISION, "0xFA513042", "0xEB11005F", "arm64_performs contracts"),
     ("the encoder's loop starts a word late", DIVISION_CODE, "0xB5FFFF50", "0xB5FFFF70", "arm64_performs theorem"),
     ("the encoder divides by the dividend", DIVISION_CODE, "0x9AD10A00", "0x9AD00A20", "arm64_performs theorem"),
+    ("the operand and the constant share X16", PRODUCTS, "held_words Size.S64 d =\n    [ three_registers 0x9B007C00 d 17 16", "held_words Size.S64 d =\n    [ three_registers 0x9B007C00 d 16 16", "arm64_performs contracts"),
     ("the encoder multiplies the wrong register", PRODUCT_CODE, "registers(0x9B007C00, d, n, m)", "registers(0x9B007C00, d, n, n)", "arm64_performs theorem"),
     ("the encoder writes JB for JAE", BRANCH_CODE, "Cond::Ae => 2,", "Cond::Ae => 3,", "arm64_performs theorem"),
     ("the encoder jumps a word too far", BRANCH_CODE, "(to + 0x10000000 - at) / 4", "(to + 0x10000004 - at) / 4", "arm64_performs theorem"),
