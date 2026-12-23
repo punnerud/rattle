@@ -35,7 +35,6 @@ flat_emission {Q}emission core x64_refinement o3_interface o3_bytes o3_emission 
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("flat_sweeping", "flat_emission")
-TRIED = ("o3_interface", "arm64_performs", "o3_bytes", "flat_machine", "o3_refinement", "o3_emission", "flat_emission")
 OVER = "over/" + Q
 SCENE, SHOWN = C + "interface/specs/Scene.antt", A + "performs/specs/Shown.antt"
 LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "Internal/Selected", "Allocated"))
@@ -69,6 +68,14 @@ WRONG = [
 ]
 
 
+def building_on(file):
+    """The crate that has the file, and each of ours that builds on it, in order. All are checked again, as a crate in
+    between that isn't would have the unchanged text, and the refusal would be about that."""
+    name = file.removeprefix("over/")
+    owner = max((c for c in CRATES if name.startswith(CRATES[c][0] + "/")), key=lambda c: len(CRATES[c][0]))
+    return [c for c in dict.fromkeys(c for g in GOALS for c in below(g) + [g]) if owner in below(c) + [c]]
+
+
 def wrong(tree, proof):
     keep = OUT + "/wrong"
     for name, file, old, new, where in WRONG:
@@ -81,7 +88,7 @@ def wrong(tree, proof):
         os.remove(at)
         open(at, "w").write(text.replace(old, new))
         said = None
-        for crate in TRIED:
+        for crate in building_on(file):
             said = performs.check(other, crate, "contracts")
             if said: break
         os.remove(at)
