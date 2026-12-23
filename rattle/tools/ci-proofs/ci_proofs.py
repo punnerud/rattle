@@ -27,7 +27,7 @@ SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "a
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "codegen": 210}
 # The changes that prove.py tries one at a time, each in a function of its own.
 SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord",
-          "plain_load": "a plain load of a shared word"}
+          "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
 
 
 def load(out="/none"):
@@ -179,11 +179,12 @@ def steps_of(job):
     if job.endswith("-ground"):
         import layers
         return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
-    if "-theorems-" in job: return [f"{side} {c} theorem" for c in group(prove, job)]
+    if "-theorems-" in job: return [f"{side} {c} {s}" for c in group(prove, job) for s in (["theorem", "typing"] if side == "arm64" else ["theorem"])]
     if "-wrong-" in job:
         controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
         its = group(prove, job)
         found = [f"arm64 control accepted: {n}" if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for _, n in its]
+        if ("single", "first_value") in its: found.append(f"arm64 control accepted: {SINGLE['first_value']}")
         return ["arm64 control accepted: only a comment"] * any(k == "word" for k, _ in its) + found
     if job == "arm64-model": return [f"arm64 wrong model refused by the proofs: {n}" for n, *_ in prove.WRONG_MODEL]
     if job == "hardware": return ["hardware model agrees"] + [f"hardware wrong model refused: {n}" for n, *_ in prove.WRONG_MODEL]
@@ -275,7 +276,7 @@ def given(Proof, prove):
 
 def outcome(prove, crate, step, found):
     """`accepted`, or how many of the crate's modules that is about, as prove.py says it."""
-    return prove.parts.verdict(crate, found) if step in ("contracts", "theorem") else "accepted"
+    return prove.parts.verdict(crate, found) if step in ("contracts", "theorem", "typing") else "accepted"
 
 
 def ground(prove, Proof, tree, result):
@@ -433,7 +434,7 @@ def unpack(archive, out, sum=None):
 def parts_of(results):
     """What the steps of a crate with modules left out have to say, from the lists of the ground jobs."""
     return {f"{r['job'].split('-')[0]} {crate} {step}": load().parts.verdict(crate, r["left_out"])
-            for r in results if "left_out" in r for crate, (_, gone) in r["left_out"].items() if gone for step in ("contracts", "theorem")}
+            for r in results if "left_out" in r for crate, (_, gone) in r["left_out"].items() if gone for step in ("contracts", "theorem", "typing")}
 
 
 def faults(want, results, needs, commit, run, tools):
