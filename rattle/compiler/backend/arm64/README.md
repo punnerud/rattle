@@ -250,8 +250,12 @@ compiler's:
 - The original's proofs about a process of x86's Linux: 14 of the 28 modules of `codegen/common/linking` are
   [left out](#what-is-left-out), and nothing here uses them. `runtime/theory` isn't here at all.
 - **Images of 2 GiB or more.** The linker may give those stubs of x86 code, so `HasCodeOf` excludes them. On a Mac the compiler refuses a
-  program that takes 2 GiB of memory or more. It counts that in another way than `HasCodeOf`, so just below 2 GiB a program can build
-  without the theorem covering it.
+  program that takes 2 GiB of memory or more. `HasCodeOf` counts 24 bytes more for each pointer in a static, for a list
+  that Mac programs don't have. So with the default table space, about 450 MiB of
+  statics that are nearly all pointers are too much for the theorem, though the compiler takes them.
+- **Branches of our own encoder and of the macOS runtime.** `CanLink` asks that a branch with no stub reaches across the whole image, the
+  table space of 256 MiB included, and a `Branch26` reaches 128 MiB. The encoder in `over/` writes none. Before the theorem can be about the
+  compiler's own words, this has to be about each branch's real distance.
 - **That folding reads of constant statics keeps what a build does.** `passes/statics/executable` runs before Quick, and the original proves that
   a build of the folded crates is a build of the crates as they were. Its `lemmas/Crates` and `lemmas/Theorem` say so of a process of x86's
   Linux, through `linux`, `beside` and `recurred`. For ARM64 it needs a theorem about the whole process of any program, from its start to its

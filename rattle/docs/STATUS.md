@@ -119,7 +119,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     such code. `codegen`'s theorem carries this to whole images of less than 2 GiB: once the file is loaded and started, each function's code does
     what its MIR says. That is the baseline's part of this box, and two parts are open: the encoder in the proof has to be the one that
     our compiler uses, not roscopeco's, and Quick and O3 have to be covered. The limit of 2 GiB is a premise of
-    the theorem. The compiler refuses Mac programs of that size too, but counts it in another way, so nothing here covers every program that builds.
+    the theorem. The compiler refuses Mac programs of that size too, but the theorem also counts 24 bytes for each pointer in a static. So smaller programs with
+    very many pointers build, and nothing here covers them.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
     The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence of
