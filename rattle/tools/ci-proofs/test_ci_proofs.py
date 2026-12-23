@@ -47,7 +47,18 @@ def stand_in(prove, seen, out):
         if text and (crate, step) == ("arm64_theorems", "contracts"):
             module, = [m for _, edits, m in prove.EVERY_THEOREM if text == edited(prove.LINKING, edits)]
             if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
+        if (crate, step) == ("arm64_darwin", "contracts"):
+            for _, file, edits, module in prove.EVERY_ROUTINE:
+                at = os.path.normpath(f"darwin/lemmas/{file}.antt")
+                if differs(tree, at) == edited(at, edits) and module: return f"--> x/arm64/darwin/lemmas/{module}.antt"
     prove.EVERY_WORD, prove.EVERY_THEOREM = list(prove.WRONG_WORDS), list(prove.WRONG_THEOREMS)
+    prove.EVERY_ROUTINE = list(prove.WRONG_ROUTINES)
+    def check_library(folder):
+        for file, _, old, new, module in prove.WRONG_THREADS:
+            if module and text_of(f"{folder}/src/{file}.antt") == text_of(f"{prove.REPO}/{prove.REFINEMENT}/threads/src/{file}.antt").replace(old, new):
+                return 1, "".join(f"threads/src/{m}.antt: 3 declaration(s) admitted, 1 rejected\n" for m in (module, "Proofs/Theorem"))
+        return 0, ""
+    prove.check_library = check_library
     def run(words, cwd):
         step, crate = words[1], words[words.index("--crate-name") + 1]
         seen.append(tuple(w.replace(out, "OUT") for w in words[1:]))
@@ -185,11 +196,11 @@ class Steps(unittest.TestCase):
             self.assertFalse(set(ci_proofs.UNPROVED) & set(named("theorem")))
             self.assertLessEqual(set(ci_proofs.UNPROVED), set(named("contracts")))
             self.assertFalse(any(gone for r in results_of(at + "/out") for _, gone in r.get("left_out", {}).values()))
-            # The rest of the compiler. Together with X86 it is every theorem_test outside folders of tests, and three crates that have none.
+            # The rest of the compiler. Together with X86 it is every theorem_test outside folders of tests, and four crates that have none.
             more = [c for job in ci_proofs.jobs(["x86-all"])[1:] for c in played(job, at + "/out", **tools)[0]]
             proved = [c[c.index("--crate-name") + 1] for c in more if c[0] == "theorem"]
             tested = [label.split(":")[-1] for label in ci_proofs.theorem_tests()[0]]
-            self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source"]))
+            self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source", "runtime_words"]))
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])
             self.assertFalse([c for c in more if c[0] == "logic"])
             print(f"\nx86-all: theorems of {len(proved)} crates")

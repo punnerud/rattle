@@ -214,9 +214,16 @@ def split(names, count, weight):
 
 
 def changes(prove):
-    """Every wrong variant that prove.py tries on finished outputs: words, theorems, and the single ones."""
+    """Every wrong variant that prove.py tries on finished outputs: words, theorems, macOS's routines, the thread model, and the single ones."""
     return ([("word", name) for name, *_ in prove.WRONG_WORDS] + [("theorem", name) for name, *_ in prove.WRONG_THEOREMS]
+            + [("routine", name) for name, *_ in prove.WRONG_ROUTINES] + [("threads", name) for _, name, *_ in prove.WRONG_THREADS]
             + [("single", name) for name in SINGLE])
+
+
+def controls_of(prove):
+    """The variants that have to be accepted, by name."""
+    return ({name for name, *_, module in prove.WRONG_THEOREMS + prove.WRONG_ROUTINES if module is None}
+            | {name for _, name, *_, module in prove.WRONG_THREADS if module is None})
 
 
 @functools.cache
@@ -264,7 +271,7 @@ def steps_of(job):
         return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
     if re.search(r"-(theorems|all)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
     if "-wrong-" in job:
-        controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
+        controls = controls_of(prove)
         its = group(prove, job)
         found = [f"arm64 control accepted: {n}" if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for _, n in its]
         if ("single", "first_value") in its: found.append(f"arm64 control accepted: {SINGLE['first_value']}")
@@ -416,7 +423,6 @@ def ground(prove, Proof, tree, result):
 
 
 def wrong(prove, tree, job, result):
-    controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
     def see(line):
         if m := re.fullmatch(r"accepted: control, (.*)", line): result.step(f"arm64 control accepted: {m[1]}")
         elif m := re.fullmatch(r"refused in [^:]*: (.*)", line): result.step(f"arm64 wrong one refused: {m[1]}")
@@ -426,9 +432,12 @@ def wrong(prove, tree, job, result):
     of = lambda kind: {n for k, n in its if k == kind}
     prove.WRONG_WORDS = [w for w in prove.WRONG_WORDS if w[0] in of("word")]
     prove.WRONG_THEOREMS = [w for w in prove.WRONG_THEOREMS if w[0] in of("theorem")]
+    prove.WRONG_ROUTINES = [w for w in prove.WRONG_ROUTINES if w[0] in of("routine")]
+    prove.WRONG_THREADS = [w for w in prove.WRONG_THREADS if w[1] in of("threads")]
     with contextlib.redirect_stdout(Lines(sys.stdout, see)):
         if prove.WRONG_WORDS: prove.wrong_words(tree, proof)
-        if prove.WRONG_THEOREMS: prove.wrong_theorems(tree, proof)
+        if prove.WRONG_THEOREMS or prove.WRONG_ROUTINES: prove.wrong_theorems(tree, proof)
+        if prove.WRONG_THREADS: prove.wrong_threads()
         for name in SINGLE:
             if name in of("single"): getattr(prove, name)(tree, proof)
 

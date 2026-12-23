@@ -562,7 +562,7 @@ WRONG_THEOREMS = [
 
 # The routines that call libSystem. Where a routine's words change, so does what is said of them, if the change is about more than the words.
 WRONG_ROUTINES = [
-    ("only a comment", "Sleeping", [("-- ## The words.", "-- ## Words.")], None),
+    ("only a comment about a routine", "Sleeping", [("-- ## The words.", "-- ## Words.")], None),
     ("a routine that loses the limit of the stack", "Library", [("move 26 14, move 27 15 ]", "move 26 14, move 27 14 ]")], "Library"),
     ("a `wake` that wakes one where all are asked for", "Sleeping", [("0xB4000068, 0xD2802020, 0xF2A02000,", "0xB4000068, 0xD2800020, 0xF2A02000,")], "Sleeping"),
     ("a `wait` that sleeps for ever if its timeout is over", "Sleeping", [("move 3 1, 0xB4000103,", "move 3 1, 0xD503201F,")], "Sleeping"),
@@ -582,7 +582,7 @@ WRONG_ROUTINES = [
 # model. It is checked by itself, as a library.
 REFINEMENT = "rattle/compiler/backend/refinement"
 WRONG_THREADS = [
-    ("Machine", "only a comment", "-- What the system's routine asks", "-- What a system's routine asks", None),
+    ("Machine", "only a comment in the thread model", "-- What the system's routine asks", "-- What a system's routine asks", None),
     ("Machine", "a system that may free the page after the range", "      → in_range (whole_pages part) address ≡ true\n  -- How many words",
      "      → in_range (range part.start ((part.size + 4095) / 4096 * 4096 + 4096)) address ≡ true\n  -- How many words", "Proofs/Steps/Sound"),
     ("Machine", "unmapping that changes the byte after the range", "            stable = λ other address.\n                not (in_range (whole_pages part) address) && now.stable other address;\n          })\n      keeps_pages",
@@ -592,6 +592,11 @@ WRONG_THREADS = [
     ("Stubs", "words that the caller leaves outside the new stack", "      (words : ℕ → ℕ) × 8 * suc n ≤ region.stack.size\n      × Stores build scratch_of words (suc n) (handed_from build (suc n) region)",
      "      (words : ℕ → ℕ) × 8 * suc n ≤ region.stack.size\n      × Stores build scratch_of words (suc n) (end_of region.stack)", "Proofs/Solo/Routines"),
 ]
+
+
+def check_library(folder):
+    r = subprocess.run([ANTT, "check", "-j", "1", folder], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
 
 
 def wrong_threads():
@@ -609,16 +614,17 @@ def wrong_threads():
         whole = open(at).read()
         if whole.count(old) != 1: raise Surprise(f"no such text for: {name}")
         with open(at, "w") as out: out.write(whole.replace(old, new))
-        r = subprocess.run([ANTT, "check", "-j", "1", f"{tree}/{REFINEMENT}/threads"], capture_output=True, text=True)
-        refused = re.findall(r"threads/src/([\w/]+)\.antt: \d+ declaration\(s\) admitted, [1-9]\d* rejected", r.stdout + r.stderr)
+        code, said = check_library(f"{tree}/{REFINEMENT}/threads")
+        refused = re.findall(r"threads/src/([\w/]+)\.antt: \d+ declaration\(s\) admitted, [1-9]\d* rejected", said)
         if module is None:
-            if r.returncode: raise Surprise(f"the control was refused: {name}:\n{(r.stdout + r.stderr)[-3000:]}")
+            if code: raise Surprise(f"the control was refused: {name}:\n{said[-3000:]}")
             print(f"accepted: control, {name}", flush=True)
         elif module not in refused or "Proofs/Theorem" not in refused: raise Surprise(f"{name}: refused in {refused}, not in {module} and the theorem")
         else: print(f"refused in {module} and the theorem: {name}", flush=True)
         with open(at, "w") as out: out.write(whole)
     shutil.rmtree(tree)
     return sum(1 for *_, module in WRONG_THREADS if module)
+
 
 def wrong_theorems(tree, proof):
     return (wrong_in(tree, proof, "arm64_theorems", [(name, LINKING, edits, module) for name, edits, module in WRONG_THEOREMS])
@@ -639,7 +645,7 @@ def wrong_in(tree, proof, crate, variants):
         elif not code: raise Surprise(f"accepted, but wrong: {name}")
         elif module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
         else: print(f"refused in {module}: {name}", flush=True)
-    shutil.rmtree(keep)
+    shutil.rmtree(keep, ignore_errors=True)  # with no variants there is none
     return sum(1 for *_, module in variants if module)
 
 
