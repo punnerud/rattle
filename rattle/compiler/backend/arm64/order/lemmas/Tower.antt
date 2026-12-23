@@ -12,7 +12,7 @@ from Rattle.arm64_order.specs.Lemmas.Threads use
     gives_here, giving, not_new, run, slot_here, step, then, time_before, time_here
 from Rattle.arm64_order.specs.Lemmas.Traced use not_none, some_same, traced
 from Rattle.arm64_order.specs.Lemmas.Weak use
-    Is, IsKept, Laws, Reads, Weak, atomic, reads_byte, single, writes_byte, writes_it
+    HasNeeds, Is, IsKept, Laws, Reads, Weak, atomic, reads_byte, single, writes_byte, writes_it
 from native.Decide use dec_lt, ℕ_discrete
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
@@ -99,15 +99,15 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
     atomic_there : s.slot t < k → atomic weak t (s.slot t) ≡ true → Stop s t k
     other_way : ¬ SameWay t (s.slot t) (s.gave t) → Stop s t k
     other_writes : SameWay t (s.slot t) (s.gave t)
-        → (s.slot t ≡ k → single weak t k ≡ false → (a : ℕ) → giving code first t s a ≡ weak.gave t k a)
+        → (s.slot t ≡ k → HasNeeds weak t k → (a : ℕ) → giving code first t s a ≡ weak.gave t k a)
         → ¬ SameWrites t (s.slot t) (and_next code first t s)
         → Stop s t k
     other_source : s.slot t ≡ k → SameWay t (s.slot t) (s.gave t) → (a : ℕ) → reads_byte weak t k a ≡ true
         → ¬ (s.writer a ≡ weak.from t k a) → Stop s t k
     -- An LDAR may give another value, if it is that of a store of its own thread.
-    other_value : s.slot t ≡ k → SameWay t (s.slot t) (s.gave t) → single weak t k ≡ false → (a : ℕ)
+    other_value : s.slot t ≡ k → SameWay t (s.slot t) (s.gave t) → HasNeeds weak t k → (a : ℕ)
         → ¬ (giving code first t s a ≡ weak.gave t k a) → Stop s t k
-    other_before : s.slot t ≡ k → single weak t k ≡ false → (i a : ℕ) → i < k → ¬ (s.gave t i a ≡ weak.gave t i a)
+    other_before : s.slot t ≡ k → HasNeeds weak t k → (i a : ℕ) → i < k → ¬ (s.gave t i a ≡ weak.gave t i a)
         → Stop s t k
 
   pub record Base (place : ℕ) (turns : List ℕ) : Type 0 where
@@ -241,6 +241,31 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
 
   -- ## One stage
 
+  -- An LDAR, which only loads, or what loads nothing. Whatever was given before, it can do the same.
+  abbrev pub NeedsNothing : (t k : ℕ) → Type 0
+  NeedsNothing t k = (single weak t k ≡ true) ⊎ ((a : ℕ) → reads_byte weak t k a ≡ false)
+
+  not_both : (t k : ℕ) → NeedsNothing t k → HasNeeds weak t k → ⊥
+  not_both t k (inl it) needs = true_isn't_false (sym it ∙ needs.0)
+  not_both t k (inr nothing) needs = true_isn't_false (sym needs.1.1 ∙ nothing needs.1.0)
+
+  needs_or_not : (t k : ℕ) → NeedsNothing t k ⊎ HasNeeds weak t k
+  needs_or_not t k = go (same_bool (single weak t k) true)
+    where
+      go : Dec (single weak t k ≡ true) → NeedsNothing t k ⊎ HasNeeds weak t k
+      go (yes it) = inl (inl it)
+      go (no isn't) = elim (search limit (λ a. same_bool (reads_byte weak t k a) false)) [
+        | inr (a, _, wrong) ↦ inr (not_true _ isn't, (a, not_false _ wrong))
+        | inl low ↦ inl (inr (λ a. elim (dec_lt a limit) [
+          | yes small ↦ low a small
+          | no high ↦ not_true _ (λ it. absurd (omega only (high, laws.reads_low t k a (weak.gave t) it)))
+        ]))
+      ]
+        where
+          not_false : (b : Bool) → ¬ (b ≡ false) → b ≡ true
+          not_false true _ = refl
+          not_false false wrong = absurd (wrong refl)
+
   abbrev Before : (t k : ℕ) → List ℕ → Type 0
   Before t k turns = (run code first turns).slot t ≤ k
 
@@ -254,7 +279,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
     pub ends : (((run code first mid).slot t ≡ k)
           × SameWay t ((run code first mid).slot t) ((run code first mid).gave t)
           × ((a : ℕ) → reads_byte weak t k a ≡ true → (run code first mid).writer a ≡ weak.from t k a)
-          × ((single weak t k ≡ true)
+          × (NeedsNothing t k
             ⊎ (((i a : ℕ) → i < k → (run code first mid).gave t i a ≡ weak.gave t i a)
               × ((a : ℕ) → giving code first t (run code first mid) a ≡ weak.gave t k a)))
           × SameWrites t ((run code first mid).slot t) (and_next code first t (run code first mid)))
@@ -331,7 +356,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
             | no isn't ↦ absurd (wrong (λ it. absurd (isn't it)))
             | yes it ↦ stops (other_source here way a it (λ same. wrong (λ _. same)))
           ]
-          sources (inl low) = by_single (same_bool (single weak t k) true)
+          sources (inl low) = by_needs (needs_or_not t k)
             where
               from_it : (a : ℕ) → FromIt a
               from_it a = elim (dec_lt a limit) [
@@ -339,9 +364,9 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
                 | no high ↦ λ it. absurd (omega only (high, laws.reads_low t k a (weak.gave t) it))
               ]
 
-              writes : (single weak t k ≡ true)
+              writes : NeedsNothing t k
                     ⊎ (((i a : ℕ) → i < k → s.gave t i a ≡ weak.gave t i a) × ((a : ℕ) → giving code first t s a ≡ weak.gave t k a))
-                  → (at ≡ k → single weak t k ≡ false → (a : ℕ) → giving code first t s a ≡ weak.gave t k a)
+                  → (at ≡ k → HasNeeds weak t k → (a : ℕ) → giving code first t s a ≡ weak.gave t k a)
                   → Walked p t k turns
               writes ready value = elim (same_writes t at (and_next code first t s)) [
                 | no wrong ↦ stops (other_writes way value wrong)
@@ -351,10 +376,10 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
                   }
               ]
 
-              by_single : Dec (single weak t k ≡ true) → Walked p t k turns
-              by_single (yes it) = writes (inl it) (λ _ isn't. absurd (true_isn't_false (sym it ∙ isn't)))
-              by_single (no isn't) = elim (search limit (λ a. ℕ_discrete (giving code first t s a) (weak.gave t k a))) [
-                | inr (a, _, wrong) ↦ stops (other_value here way (not_true _ isn't) a wrong)
+              by_needs : NeedsNothing t k ⊎ HasNeeds weak t k → Walked p t k turns
+              by_needs (inl it) = writes (inl it) (λ _ needs. absurd (not_both t k it needs))
+              by_needs (inr needs) = elim (search limit (λ a. ℕ_discrete (giving code first t s a) (weak.gave t k a))) [
+                | inr (a, _, wrong) ↦ stops (other_value here way needs a wrong)
                 | inl low_values ↦ history (all_right low_values)
               ]
                 where
@@ -371,7 +396,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
                   history : ((a : ℕ) → giving code first t s a ≡ weak.gave t k a) → Walked p t k turns
                   history value = elim (same_history t turns k (omega only here) is) [
                     | inl all ↦ writes (inr (all, value)) (λ _ _. value)
-                    | inr (i, a, low_i, wrong) ↦ stops (other_before here (not_true _ isn't) i a low_i wrong)
+                    | inr (i, a, low_i, wrong) ↦ stops (other_before here needs i a low_i wrong)
                   ]
 
       go : Dec (SameWay t at (s.gave t)) → Dec (at ≡ k) → Walked p t k turns
@@ -483,7 +508,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
           ends : ((m.slot t ≡ k)
                 × SameWay t (m.slot t) (m.gave t)
                 × ((a : ℕ) → reads_byte weak t k a ≡ true → m.writer a ≡ weak.from t k a)
-                × ((single weak t k ≡ true)
+                × (NeedsNothing t k
                   ⊎ (((i a : ℕ) → i < k → m.gave t i a ≡ weak.gave t i a)
                     × ((a : ℕ) → giving code first t m a ≡ weak.gave t k a)))
                 × SameWrites t (m.slot t) (and_next code first t m))
@@ -518,8 +543,10 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
 
               can : code.can t (m.slot t) (and_next code first t m)
               can = elim ready [
-                | inl it ↦
+                | inl (inl it) ↦
                     laws.loads_can t (m.slot t) _ (alike.single_too ∙ ap (single weak t) here ∙ it)
+                | inl (inr nothing) ↦
+                    laws.silent_can t (m.slot t) _ (λ a. alike.reads a ∙ ap (λ n. reads_byte weak t n a) here ∙ nothing a)
                 | inr (all, value) ↦
                     subst (λ n. code.can t n (and_next code first t m)) (sym here)
                       (code.same_can t k (weak.gave t) (and_next code first t m)

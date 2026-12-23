@@ -70,8 +70,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("nothing passes an STLR", TURNS, "Acquires g x ⊎ (In x g.size × (g.kind x ≡ swap_store))\n      → Ob g x y", "Acquires g x ⊎ Releases g x\n      → Ob g x y", "nothing_passes"),
     # Threads that take turns.
     ("nothing orders what is before a failed compare-exchange, as without the barrier", WEAK,
-     "→ single t k ≡ false → Writes t j\n        → weak.place t i < weak.place t j",
-     "→ single t k ≡ false → Writes t j\n        → 0 ≤ 0", "doesn't_stop"),
+     "→ HasNeeds t k → Writes t j\n        → weak.place t i < weak.place t j",
+     "→ HasNeeds t k → Writes t j\n        → 0 ≤ 0", "doesn't_stop"),
     ("a store needn't come after what it needs", WEAK,
      "weak.needs t i j → i < j → weak.place t i < weak.place t j",
      "weak.needs t i j → i < j → 0 ≤ 0", "writes_right"),
