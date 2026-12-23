@@ -279,6 +279,15 @@ class Host:
             r["done"].set()
         return r["result"] or {}
 
+    def finish(self, action):
+        """The user's own undo or keep, which no tool asked for."""
+        if action not in ("undo", "keep"):
+            raise Refused("the actions are undo and keep")
+        with self.lock:
+            if self.pending():
+                raise Refused("answer the question first")
+        return self.act({"action": action})
+
     def act(self, r):
         live, before = self.live, self.live.active.version
         if r["action"] == "swap":
@@ -291,9 +300,30 @@ class Host:
             self.write("undo", before=before, approved_by="the user, on the page")
         else:
             live.keep()
-            result = {"kept": before}
+            result = {"kept": before, "project": self.write_back(before)}
             self.write("keep", approved_by="the user, on the page")
         return result
+
+    def write_back(self, version):
+        """Writes a kept version to the project, but not over files that someone else has changed."""
+        history = self.past()
+        before = next((h["before"] for h in reversed(history) if h["what"] == "swap" and h["version"] == version), None)
+        if before is None:
+            return {"written": [], "changed_by_someone_else_and_left": []}
+        manifest = Path((self.folder / "project").read_text())
+        old, new = (self.folder / "versions" / v / "source" for v in (before, version))
+        done, left = [], []
+        for name, root, _ in build.crates(manifest):
+            to = (manifest.parent / root).resolve().parent.parent
+            for path in {p.relative_to(v / name) for v in (old, new) for p in build.files(v / name)}:
+                a, b, c = (p.read_bytes() if p.exists() else None for p in (old / name / path, new / name / path, to / path))
+                if b is None or a == b or b == c:
+                    continue
+                if a == c:
+                    (to / path).parent.mkdir(parents=True, exist_ok=True)
+                    (to / path).write_bytes(b)
+                (done if a == c else left).append(f"{name}/{path}")
+        return {"written": sorted(done), "changed_by_someone_else_and_left": sorted(left)}
 
     def take_picture(self, key, session):
         """The open page draws the masked view, as it's laid out there."""
@@ -390,6 +420,8 @@ def page_server(host):
                     host.set_mark(q["unit"], q["path"])
                 elif self.path == "/decide":
                     answer = host.decide(q["id"], q["yes"] is True)
+                elif self.path == "/finish":
+                    answer = host.finish(q["action"])
                 elif self.path == "/allow":
                     host.sessions[q["session"]]["may_see_private"] = q["yes"] is True
                 elif self.path == "/picture":

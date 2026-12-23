@@ -5,20 +5,22 @@
 :root { color-scheme: light dark; --line: #8884; --mark: #d9480f; }
 body { font: 16px/1.4 system-ui; margin: 0 auto; max-width: 62rem; padding: 1rem; }
 header, .bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: 1rem; }
-main { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-start; }
-#question section { margin-bottom: 1rem; }
-section { flex: 1 1 20rem; min-width: 0; border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; }
+/* The second column is there from the start, so that nothing moves under the mouse when a comparison begins. */
+main { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 1rem; align-items: start; }
+#question { position: sticky; bottom: 0; } #question p { margin: .2rem 0; } #question .bar { margin: .7rem 0 0; } #question section { margin-top: 1rem; background: Canvas; box-shadow: 0 0 1rem #0004; }
+section { min-width: 0; border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; }
 section > h2 { font-size: .85rem; font-weight: 600; margin: 0 0 .75rem; opacity: .75; }
 .row { display: flex; gap: .75rem; align-items: center; padding: .3rem 0; border-bottom: 1px solid var(--line); }
 .row > :first-child { flex: 1; } .title { font-size: 1.3rem; font-weight: 600; } .text { font-variant-numeric: tabular-nums; }
 button, select, input { font: inherit; padding: .3rem .7rem; }
-.marking [data-path]:hover { outline: 2px solid var(--mark); cursor: crosshair; } .marked { outline: 2px solid var(--mark); }
+.marking [data-path]:hover:not(:has(:hover)) { outline: 2px solid var(--mark); cursor: crosshair; } .marked { outline: 2px solid var(--mark); }
 .changed { background: #f59f0033; } pre { overflow: auto; max-height: 18rem; font-size: .8rem; } #say { min-height: 1.4em; }
 </style>
 <header><label>Unit <select id="unit"></select></label><button id="mark" aria-pressed="false">Mark</button>
-<span id="version"></span></header>
-<div id="say" role="status"></div><div id="question"></div>
+<span id="version"></span><span id="open" hidden><button id="undo">Undo</button> <button id="keep">Keep</button></span></header>
+<div id="say" role="status"></div>
 <main><section><h2>Running</h2><div id="view"></div></section><section id="beside" hidden><h2>New version, on the same input</h2><div id="shadow"></div><p id="compared"></p></section></main>
+<div id="question"></div>
 <div id="sessions"></div>
 <script nonce="NONCE">
 "use strict";
@@ -49,9 +51,12 @@ function draw(e, path, isLive, old, marked) {
   if (tag === "input") { out.value = e.text; out.setAttribute("aria-label", e.id); }
   if (!isLive) { out.disabled = true; if (old && old.get(e.id) !== e.kind + e.text) out.classList.add("changed"); }
   else if (marked && marked.unit === unit && JSON.stringify(marked.path) === out.dataset.path) out.classList.add("marked");
-  if (isLive && !isMarking) {
+  if (isLive) {
     if (tag === "button") out.onclick = () => act(e.action);
-    if (tag === "input") out.onchange = () => act(e.action, out.value);
+    if (tag === "input") {
+      out.onchange = () => act(e.action, out.value);
+      out.onkeydown = k => { if (k.key === "Enter") out.blur(); };
+    }
   }
   e.children.forEach((c, i) => out.append(draw(c, [...path, i], isLive, old, marked)));
   return out;
@@ -74,7 +79,9 @@ function question(q) {
     if (f.contracts_changed) box.append(make("p", "The contracts themselves were changed."));
     if (f.private_changed) box.append(make("p", "Fewer fields are marked private."));
     box.append(make("p", f.compared ? `Compared on ${f.compared.inputs} inputs and ${f.compared.units} units: ${f.compared.with_differences} gave a difference.` : "It wasn't compared with the running version."));
-    box.append(make("pre", f.diff));
+    const more = make("details");
+    more.append(make("summary", "What changes in the source"), make("pre", f.diff));
+    box.append(more);
   }
   const bar = make("div", "", "bar");
   bar.append(yes, no);
@@ -86,6 +93,9 @@ function question(q) {
   };
   yes.onclick = () => answer(true);
   no.onclick = () => answer(false);
+  // A click that was on its way to something else isn't an answer.
+  yes.disabled = no.disabled = true;
+  setTimeout(() => { yes.disabled = no.disabled = false; }, 800);
   return [box];
 }
 function picture(wanted) {
@@ -111,11 +121,12 @@ async function refresh() {
   try { p = await post("/page", { unit }); }
   catch (e) { $("version").textContent = "No connection. If the host was started again, open the address that it printed."; return; }
   unit = p.unit;
-  $("version").textContent = "version " + p.version + (p.open ? ", which can still be undone" : "");
+  $("version").textContent = "version " + p.version + (p.open ? ", just activated:" : "");
+  $("open").hidden = !p.open || !!p.question;
   once("unit", p.units, () => p.units.map(u => { const o = make("option", u); o.value = u; return o; }));
   $("unit").value = unit;
   const isTyping = $("view").contains(document.activeElement) && document.activeElement.tagName === "INPUT";
-  if (!isTyping) once("view", [p.view, isMarking, p.marked], () => [draw(p.view, [], true, null, p.marked)]);
+  if (!isTyping) once("view", [p.view, p.marked], () => [draw(p.view, [], true, null, p.marked)]);
   $("beside").hidden = !p.shadow;
   if (p.shadow) {
     once("shadow", [p.shadow.view, p.view], () => p.shadow.view ? [draw(p.shadow.view, [], false, texts(p.view))] : []);
@@ -132,15 +143,32 @@ async function refresh() {
   if (p.picture && p.picture.id !== asked && p.picture.unit === unit) { asked = p.picture.id; picture(p.picture); }
 }
 $("unit").onchange = e => { unit = e.target.value; refresh(); };
-$("mark").onclick = () => { isMarking = !isMarking; $("mark").setAttribute("aria-pressed", isMarking); document.body.classList.toggle("marking", isMarking); refresh(); };
+function marking(is) {
+  isMarking = is;
+  $("mark").setAttribute("aria-pressed", is);
+  document.body.classList.toggle("marking", is);
+  $("say").textContent = is ? "Click what the tool should trace. Escape ends it." : "";
+}
+$("mark").onclick = () => marking(!isMarking);
+document.onkeydown = e => { if (e.key === "Escape" && isMarking) marking(false); };
+for (const action of ["undo", "keep"]) $(action).onclick = async () => {
+  if (action === "keep" && !confirm("Keep this version? Then there is no way back from here.")) return;
+  $("undo").disabled = $("keep").disabled = true;
+  try { const r = await post("/finish", { action }); $("say").textContent = r.error || (action === "undo" ? "The version before is back, with what you did since." : "Kept, and written to the project." + (r.project.changed_by_someone_else_and_left.length ? " Left alone, since they were changed there too: " + r.project.changed_by_someone_else_and_left.join(", ") : "")); }
+  catch (e) { $("say").textContent = e.message; }
+  $("undo").disabled = $("keep").disabled = false;
+  refresh();
+};
 $("view").addEventListener("click", async e => {
   if (!isMarking) return;
   e.preventDefault();
+  e.stopPropagation();
   const at = e.target.closest("[data-path]");
   if (!at) return;
+  marking(false);
   try { await post("/mark", { unit, path: JSON.parse(at.dataset.path) }); $("say").textContent = `Marked ${at.dataset.id}. The tool can trace it now.`; }
   catch (x) { $("say").textContent = x.message; }
-  $("mark").click();
+  refresh();
 }, true);
 refresh();
 setInterval(refresh, 700);

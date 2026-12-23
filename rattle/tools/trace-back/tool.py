@@ -273,32 +273,11 @@ class Tool:
         elif "error" in result:
             decision["next"] = "the program runs on as before. Fix the cause with `edit`."
         elif "kept" in result:
-            decision["project"] = self.write_back(result["kept"])
+            decision["project"] = result["project"]
         elif decision["answer"] == "yes":
             decision["next"] = "`finish` with keep or undo, if that is still open: see `swap_open` in `status`"
             decision["certain"] = ["the user said yes", "each unit's state was moved by the pair, and moved back to check it"]
         return decision
-
-    def write_back(self, version):
-        """Writes a kept version to the project, but not over files that someone else has changed."""
-        history = self.ask("history")["history"]
-        before = next((h["before"] for h in reversed(history) if h["what"] == "swap" and h["version"] == version), None)
-        if before is None:
-            return {"written": [], "changed_by_someone_else_and_left": []}
-        manifest = Path((self.folder / "project").read_text())
-        old, new = (self.folder / "versions" / v / "source" for v in (before, version))
-        done, left = [], []
-        for name, root, _ in build.crates(manifest):
-            to = (manifest.parent / root).resolve().parent.parent
-            for path in {p.relative_to(v / name) for v in (old, new) for p in build.files(v / name)}:
-                a, b, c = (p.read_bytes() if p.exists() else None for p in (old / name / path, new / name / path, to / path))
-                if b is None or a == b or b == c:
-                    continue
-                if a == c:
-                    (to / path).parent.mkdir(parents=True, exist_ok=True)
-                    (to / path).write_bytes(b)
-                (done if a == c else left).append(f"{name}/{path}")
-        return {"written": sorted(done), "changed_by_someone_else_and_left": sorted(left)}
 
     def end(self):
         self.ask("end")
