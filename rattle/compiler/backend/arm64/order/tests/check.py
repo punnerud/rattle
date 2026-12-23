@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -46,6 +46,12 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("an LDADDAL that drops its result acquires", WORDS, "drops_result (ldaddal _ _ t _) = eqb t 31", "drops_result (ldaddal _ _ t _) = false", "dropped_add_is"),
     ("a CASAL that fails stores", WORDS, "cond (stores_too i now)", "cond true", "failed_cas_is"),
     ("ISB is a fence", WORDS, "(eqb word 0xD5033BBF)", "(eqb word 0xD5033FDF)", "isb_is"),
+    # What a word's results come from, where the unsound direction is to feel too much.
+    ("a place is felt though nothing differs", FEELS, "  pub differs : ¬ (result one ≡ result other)\n", "  pub differs : result one ≡ result one\n", "zero_isn't_felt"),
+    ("the lemma without its last place", FEELS, "places = 71", "places = 70", "agrees"),
+    ("a flag that two states needn't agree in", FEELS, "  pub z : 67 ≡ place → s.z ≡ t.z\n", "  pub z : 71 ≡ place → s.z ≡ t.z\n", "goes_on"),
+    ("MOVK ends what was in its register", FEELS, "0xD2800001 bytes 1) 0 place", "0xF2800001 bytes 1) 0 place", "write_ends_it"),
+    ("X2 for XZR", FEELS, "¬ Feels (gives 0x8B0203E0 bytes 0) 31", "¬ Feels (gives 0x8B0203E0 bytes 0) 2", "zero_isn't_felt"),
 ]
 
 
@@ -87,7 +93,7 @@ def main():
             code, said = check()
             open(files[name], "w").write(texts[name])
             errors = [l for l in said.split("\n") if re.match(r"src\S*: (?!note|warning|Depends)\w+: ", l)]
-            refused = [n for l in errors for n in re.findall(r"in `(\w+)`", l)]
+            refused = [n for l in errors for n in re.findall(r"in `([\w']+)`", l)]
             if any(": Scope: " in l or ": Parse: " in l for l in errors): sys.exit(f"this variant doesn't even read: {what}\n{said[:1500]}")
             if not code or where not in refused: sys.exit(f"NOT REFUSED in {where}: {what}\nrefused in {refused}\n{said[:2000]}")
             print(f"refused in {where}: {what}")
