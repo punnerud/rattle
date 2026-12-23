@@ -1,0 +1,225 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `Threads` asks of a thread which access comes next, given what its loads gave. Here that comes from a machine that takes
+-- one step after another, as the ARM64 model does: a step touches some bytes, goes on by what it finds there, and leaves
+-- something in them. So nothing about a program is written down twice.
+--
+-- One step can have several accesses. LDP and STP have two, and one that isn't aligned has more. So an access is a piece of a step,
+-- and `Parts` says which.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Threads use Code, History, SameBelow
+from Rattle.arm64_order.specs.Lemmas.Weak use Laws
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+-- What a step touches.
+pub data Does : Type 0 where
+  quiet : Does
+  loads : (acquires : Bool) (address size : ℕ) → Does
+  stores : (releases : Bool) (address size : ℕ) → Does
+  updates : (address size : ℕ) → Does
+
+pub record Steps (State : Type 0) : Type 0 where
+  pub does : State → Does
+  -- With the bytes that it finds, those it doesn't load being 0.
+  pub next : State → (bytes : ℕ → ℕ) → State
+  pub leaves : State → (bytes : ℕ → ℕ) → (address : ℕ) → ℕ
+
+-- For each thread: the first access of each step, and for each access its step, and where in it the access lies.
+pub record Parts : Type 0 where
+  pub first : (thread step : ℕ) → ℕ
+  pub number : (thread slot : ℕ) → ℕ
+  pub offset : (thread slot : ℕ) → ℕ
+  pub size : (thread slot : ℕ) → ℕ
+  pub limit : ℕ  -- No byte is higher. That each step has pieces for all its bytes is asked for where a run is drawn.
+  pub rises : (thread step : ℕ) → first thread step ≤ first thread (suc step)
+  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ slot
+
+abbrev pub within : (limit address size offset part a : ℕ) → Bool
+within limit address size offset part a =
+    ltb a limit && (not (ltb a (address + offset)) && (ltb a (address + offset + part) && ltb a (address + size)))
+
+abbrev pub touches : (limit : ℕ) → Does → (offset part a : ℕ) → Bool
+touches _ quiet _ _ _ = false
+touches limit (loads _ address size) offset part a = within limit address size offset part a
+touches limit (stores _ address size) offset part a = within limit address size offset part a
+touches limit (updates address size) offset part a = within limit address size offset part a
+
+abbrev pub does_load : Does → Bool
+does_load (loads _ _ _) = true
+does_load (updates _ _) = true
+does_load _ = false
+
+abbrev pub does_order : Does → Bool
+does_order quiet = false
+does_order (loads acquires _ _) = acquires
+does_order (stores releases _ _) = releases
+does_order (updates _ _) = true
+
+abbrev pub is_acquire_load : Does → Bool
+is_acquire_load (loads acquires _ _) = acquires
+is_acquire_load _ = false
+
+-- An update that leaves the byte as it was counts as no write, as `Threads` asks.
+abbrev pub puts : Does → (covered : Bool) → (new old : ℕ) → Option ℕ
+puts quiet _ _ _ = none
+puts (loads _ _ _) _ _ _ = none
+puts (stores _ _ _) covered new _ = cond covered (some new) none
+puts (updates _ _) covered new old = cond covered (cond (eqb new old) none (some new)) none
+
+pub both_true : (one other : Bool) → one && other ≡ true → (one ≡ true) × (other ≡ true)
+both_true true true _ = (refl, refl)
+both_true true false wrong = grind only wrong
+both_true false _ wrong = grind only wrong
+
+pub is_put : (d : Does) (covered : Bool) (new old n : ℕ) → puts d covered new old ≡ some n → covered ≡ true
+is_put _ true _ _ _ _ = refl
+is_put quiet false _ _ _ wrong = grind only wrong
+is_put (loads _ _ _) false _ _ _ wrong = grind only wrong
+is_put (stores _ _ _) false _ _ _ wrong = grind only wrong
+is_put (updates _ _) false _ _ _ wrong = grind only wrong
+
+pub is_all : (d : Does) (covered : Bool) (new old : ℕ) → does_order d ≡ true → covered ≡ true
+    → (does_load d && covered ≡ true) ⊎ ((n : ℕ) × (puts d covered new old ≡ some n))
+is_all quiet _ _ _ wrong _ = grind only wrong
+is_all (loads _ _ _) _ _ _ _ it = inl (rw it refl)
+is_all (updates _ _) _ _ _ _ it = inl (rw it refl)
+is_all (stores _ _ _) _ new _ _ it = inr (new, rw it refl)
+
+pub shaped : (d : Does) (covered : ℕ → Bool) (new old : ℕ → ℕ)
+    → ((a : ℕ) → does_load d && covered a ≡ false)
+      ⊎ ((a n : ℕ) → puts d (covered a) (new a) (old a) ≡ some n → (does_load d && covered a ≡ true) × (does_order d ≡ true))
+shaped quiet _ _ _ = inl (λ _. refl)
+shaped (stores _ _ _) _ _ _ = inl (λ _. refl)
+shaped (loads _ _ _) _ _ _ = inr (λ _ _ wrong. grind only wrong)
+shaped (updates address size) covered new old =
+    inr (λ a n it. (is_put (updates address size) (covered a) (new a) (old a) n it, refl))
+
+mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) (parts : Parts) where
+  -- What the accesses from `slot` on gave for a byte: that of the first one that has it.
+  pub found : (thread slot count : ℕ) → Does → History → (address : ℕ) → ℕ
+  found _ _ zero _ _ _ = 0
+  found thread slot (suc count) d now address =
+      cond (does_load d && touches parts.limit d (parts.offset thread slot) (parts.size thread slot) address)
+        (now slot address)
+        (found thread (suc slot) count d now address)
+
+  -- The bytes that a step finds.
+  abbrev pub finds : (thread step : ℕ) → State → History → (address : ℕ) → ℕ
+  finds thread step at now address =
+      found thread (parts.first thread step) (parts.first thread (suc step) - parts.first thread step) (steps.does at) now address
+
+  -- Where the thread is before the step.
+  pub state : (thread step : ℕ) → History → State
+  state thread zero _ = start thread
+  state thread (suc step) now = steps.next (state thread step now) (finds thread step (state thread step now) now)
+
+  same_found : (thread slot count limit : ℕ) (d : Does) (one other : History) (address : ℕ)
+      → slot + count ≤ limit → SameBelow one other limit
+      → found thread slot count d one address ≡ found thread slot count d other address
+  unfolding found
+  same_found _ _ zero _ _ _ _ _ _ _ = refl
+  same_found thread slot (suc count) limit d one other address low same =
+      ap2 (cond (does_load d && touches parts.limit d (parts.offset thread slot) (parts.size thread slot) address))
+        (same slot address (omega only low))
+        (same_found thread (suc slot) count limit d one other address (omega only low) same)
+    where
+      ap2 : (f : ℕ → ℕ → ℕ) {a b c d : ℕ} → a ≡ b → c ≡ d → f a c ≡ f b d
+      ap2 f one_way other_way = rw (one_way, other_way) refl
+
+  -- It depends only on what was given before.
+  pub same_state : (thread step limit : ℕ) (one other : History)
+      → parts.first thread step ≤ limit → SameBelow one other limit
+      → state thread step one ≡ state thread step other
+  unfolding state
+  same_state _ zero _ _ _ _ _ = refl
+  same_state thread (suc step) limit one other low same =
+      let before = same_state thread step limit one other (omega only (low, parts.rises thread step)) same in
+      ap (λ s. steps.next s (finds thread step s one)) before
+      ∙ ap (steps.next (state thread step other)) (fun_ext (λ address.
+          same_found thread (parts.first thread step) (parts.first thread (suc step) - parts.first thread step) limit
+            (steps.does (state thread step other)) one other address (omega only (low, parts.rises thread step)) same))
+
+  -- ## Its accesses
+
+  -- Where the thread is at the access.
+  abbrev pub at_slot : (thread slot : ℕ) → History → State
+  at_slot thread slot now = state thread (parts.number thread slot) now
+
+  abbrev pub does_at : (thread slot : ℕ) → History → Does
+  does_at thread slot now = steps.does (at_slot thread slot now)
+
+  abbrev pub covered : (thread slot : ℕ) → Does → (address : ℕ) → Bool
+  covered thread slot d address = touches parts.limit d (parts.offset thread slot) (parts.size thread slot) address
+
+  pub same_at : (thread slot limit : ℕ) (one other : History) → slot ≤ limit → SameBelow one other limit
+      → at_slot thread slot one ≡ at_slot thread slot other
+  same_at thread slot limit one other low same =
+      same_state thread (parts.number thread slot) limit one other (omega only (low, parts.is_begun thread slot)) same
+
+  abbrev pub code : Code
+  code = record {
+    reads = λ t j now a. does_load (does_at t j now) && covered t j (does_at t j now) a;
+    is_atomic = λ t j now. does_order (does_at t j now);
+    only_loads = λ t j now. is_acquire_load (does_at t j now);
+    covers = λ t j now a. covered t j (does_at t j now) a;
+    writes = λ t j now a.
+        puts (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (now j) a) (now j a);
+    can = λ _ _ _. Unit;
+    same_reads = λ t j a one other same.
+        ap (λ s. does_load (steps.does s) && covered t j (steps.does s) a) (same_at t j j one other omega same);
+    same_kind = λ t j one other same. ap (λ s. does_order (steps.does s)) (same_at t j j one other omega same);
+    same_only = λ t j one other same. ap (λ s. is_acquire_load (steps.does s)) (same_at t j j one other omega same);
+    same_covers = λ t j a one other same. ap (λ s. covered t j (steps.does s) a) (same_at t j j one other omega same);
+    reads_covered = λ t j a now it. (both_true (does_load (does_at t j now)) (covered t j (does_at t j now) a) it).1;
+    writes_covered = λ t j a n now it.
+        is_put (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (now j) a) (now j a) n it;
+    is_whole = λ t j a now orders it.
+        is_all (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (now j) a) (now j a) orders it;
+    same_writes = λ t j a one other same.
+        ap (λ s. puts (steps.does s) (covered t j (steps.does s) a) (steps.leaves s (one j) a) (one j a))
+          (same_at t j (suc j) one other omega same)
+        ∙ ap (λ (gave : ℕ → ℕ).
+            puts (does_at t j other) (covered t j (does_at t j other) a) (steps.leaves (at_slot t j other) gave a) (gave a))
+          (fun_ext (λ b. same j b omega));
+    same_can = λ _ _ _ _ _ it. it;
+    shape = λ t j now.
+        shaped (does_at t j now) (covered t j (does_at t j now)) (steps.leaves (at_slot t j now) (now j)) (now j);
+  }
+
+  -- ## The laws
+
+  low : (one other : Bool) (a : ℕ) → (one ≡ ltb a parts.limit) → one && other ≡ true → a < parts.limit
+  low one other a is_one it = grind_qf only (sym is_one ∙ (both_true one other it).0)
+
+  is_low : (d : Does) (offset part a : ℕ) → touches parts.limit d offset part a ≡ true → a < parts.limit
+  is_low quiet _ _ _ wrong = grind only wrong
+  is_low (loads _ _ _) _ _ a it = low (ltb a parts.limit) _ a refl it
+  is_low (stores _ _ _) _ _ a it = low (ltb a parts.limit) _ a refl it
+  is_low (updates _ _) _ _ a it = low (ltb a parts.limit) _ a refl it
+
+  puts_nothing : (d : Does) (has : Bool) (new old : ℕ) → is_acquire_load d ≡ true → puts d has new old ≡ none
+  puts_nothing (loads _ _ _) _ _ _ _ = refl
+  puts_nothing quiet _ _ _ _ = refl
+  puts_nothing (stores _ _ _) _ _ _ wrong = grind only wrong
+  puts_nothing (updates _ _) _ _ _ wrong = grind only wrong
+
+  pub laws : Laws code parts.limit
+  laws = record {
+    reads_low = λ t j a now it.
+        is_low (does_at t j now) (parts.offset t j) (parts.size t j) a
+          (both_true (does_load (does_at t j now)) (covered t j (does_at t j now) a) it).1;
+    covers_low = λ t j a now it. is_low (does_at t j now) (parts.offset t j) (parts.size t j) a it;
+    writes_low = λ t j a n now it.
+        is_low (does_at t j now) (parts.offset t j) (parts.size t j) a
+          (is_put (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (now j) a) (now j a) n it);
+    loads_can = λ _ _ _ _. tt;
+    loads_only = λ t j a now it.
+        puts_nothing (does_at t j now) (covered t j (does_at t j now) a) (steps.leaves (at_slot t j now) (now j) a) (now j a) it;
+    plain_can = λ _ _ _ _. tt;
+    silent_can = λ _ _ _ _. tt;
+  }

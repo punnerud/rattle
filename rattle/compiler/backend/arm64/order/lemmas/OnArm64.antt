@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The ARM64 model as one of the machines of `Stepped`. What a word touches is `access_of`, and how the thread goes on and what is
+-- left in memory is `execute`. Only the kind is said here, and `is_as_said` holds it to the events of `Words`.
+
+from Prim.Native.Nat use ℕ
+from Arm64.Decode use Instr, decode, richer
+from Arm64.Execute use Access, Machine, access_of, execute, reads, updates, writes
+from Arm64.Richer use load_acquire, store_release
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use acquire_load, plain_load, plain_store, release_store, swap_load, swap_store
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Steps, loads, quiet, stores, updates as updates_it
+from Rattle.arm64_order.specs.Lemmas.Words use Event, drops_result, events_of, loads_as, stores_as, stores_too
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub is_ldar : Instr → Bool
+is_ldar (richer (load_acquire _ _ _)) = true
+is_ldar _ = false
+
+abbrev pub is_stlr : Instr → Bool
+is_stlr (richer (store_release _ _ _)) = true
+is_stlr _ = false
+
+abbrev pub in_kind : Instr → Option Access → Does
+in_kind _ none = quiet
+in_kind i (some (reads address size)) = loads (is_ldar i) address size
+in_kind i (some (writes address size)) = stores (is_stlr i) address size
+in_kind i (some (updates address size)) = updates_it address size
+
+abbrev pub does : Option Instr → Registers → Does
+does none _ = quiet
+does (some i) s = in_kind i (access_of i s)
+
+-- A word that isn't in the model does nothing here. A run has none, as it is one of the model.
+abbrev pub after : Option Instr → Registers → (bytes : ℕ → ℕ) → Machine
+after none s bytes = record { registers = s; bytes = bytes }
+after (some i) s bytes = execute i (record { registers = s; bytes = bytes })
+
+-- No thread writes the program's words, so they are the same to all and all the time.
+abbrev pub arm64 : (word_at : (address : ℕ) → ℕ) → Steps Registers
+arm64 word_at = record {
+  does = λ s. does (decode (word_at s.pc)) s;
+  next = λ s bytes. (after (decode (word_at s.pc)) s bytes).registers;
+  leaves = λ s bytes. (after (decode (word_at s.pc)) s bytes).bytes;
+}
+
+-- ## The kinds are those of `Words`
+
+abbrev pub as_events : Does → (updates_too drops : Bool) → Option (List Event)
+as_events quiet _ _ = some []
+as_events (loads acquires address size) _ _ =
+    some [ record { kind = cond acquires acquire_load plain_load; address = address; size = size } ]
+as_events (stores releases address size) _ _ =
+    some [ record { kind = cond releases release_store plain_store; address = address; size = size } ]
+as_events (updates_it address size) updates_too drops =
+    cond drops none
+      (some (
+          record { kind = swap_load; address = address; size = size }
+          ∷ cond updates_too [ record { kind = swap_store; address = address; size = size } ] []))
+
+mod _ where
+  load_kind : (i : Instr) → loads_as i ≡ cond (is_ldar i) acquire_load plain_load
+  load_kind (richer (load_acquire _ _ _)) = refl
+  load_kind _ = refl
+
+  store_kind : (i : Instr) → stores_as i ≡ cond (is_stlr i) release_store plain_store
+  store_kind (richer (store_release _ _ _)) = refl
+  store_kind _ = refl
+
+pub is_as_said : (i : Instr) (now : Machine)
+    → events_of i now ≡ as_events (does (some i) now.registers) (stores_too i now) (drops_result i)
+is_as_said i now = go (access_of i now.registers)
+  where
+    go : (access : Option Access)
+        → elim access [
+          | none ↦ some []
+          | some (reads a n) ↦ some [ record { kind = loads_as i; address = a; size = n } ]
+          | some (writes a n) ↦ some [ record { kind = stores_as i; address = a; size = n } ]
+          | some (updates a n) ↦
+              cond (drops_result i) none
+                (some (
+                    record { kind = swap_load; address = a; size = n }
+                    ∷ cond (stores_too i now) [ record { kind = swap_store; address = a; size = n } ] []))
+        ] ≡ as_events (in_kind i access) (stores_too i now) (drops_result i)
+    go none = refl
+    go (some (reads _ _)) = rw (load_kind i) refl
+    go (some (writes _ _)) = rw (store_kind i) refl
+    go (some (updates _ _)) = refl
