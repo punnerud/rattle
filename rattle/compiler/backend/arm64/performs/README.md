@@ -66,6 +66,10 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
   word more than `LDRSW` would.
 - `shlx` and `shrx` of a register by a register, on 64 and 32 bits: `LSLV` and `LSRV`.
+- `lzcnt`, `tzcnt`, `blsi`, `blsr` and `andn` of registers, on 64 and 32 bits: `CLZ`, `RBIT` before it, `SUB` or `NEG` and
+  then `AND`, and `BIC`. ARM64's words leave the flags alone, so these are refused where later code reads one.
+- `mulx` of a register, on 64 bits: `UMULH`, `MUL` and a move. `rorx` of a register, on 64 and 32 bits, by some places: `EXTR`.
+- `bt` of registers, on 64 and 32 bits: `LSRV`, `RMIF` and `CFINV`. It sets CF, and the other flags are lost, as on x86-64.
 - All of these leave the flags alone.
 - `lea`, on 64 and 32 bits, with every form of address that loads have. An `ADD` or `SUB` stands where the access would.
 - Stores of a constant of 8 to 64 bits. It goes in X17 first, in one or two words. Zero is stored from XZR.
@@ -139,7 +143,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 172 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 207 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the

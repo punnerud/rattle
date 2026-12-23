@@ -69,6 +69,10 @@ SYMBOLS, SYMBOL_CODE = A + "performs/specs/Symbols.antt", A + "performs/src/symb
 BRANCHES, BRANCH_CODE = A + "performs/specs/Branches.antt", A + "performs/src/branches.rt"
 THEOREM = O + "emission/theory/lemmas/Theorem.antt"
 # What, the file, its text, the replacement, and the crate and step that refuse it. The first is a control.
+BITS = A + "performs/specs/Forms/Bits.antt"
+QUIETLY = A + "performs/specs/Forms/Quietly.antt"
+QUIET_CODE = A + "performs/src/quietly.rt"
+BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
 WRONG = [
     ("only a comment", COMMON, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
@@ -205,6 +209,27 @@ WRONG = [
     ("a shift by a register swaps its operands", SHIFTS_BY, "0x9AC02400)) d n by", "0x9AC02400)) d by n", "arm64_performs contracts"),
     ("a shift by a register of 32 bits has 64", SHIFTS_BY, "(is_long s) goes_up", "true goes_up", "arm64_performs contracts"),
     ("the encoder shifts by the wrong register", A + "performs/src/shifts_by.rt", "dst.n, reg.n, by.n))", "dst.n, by.n, reg.n))", "arm64_performs theorem"),
+    ("CLZ and RBIT change places", BITS, "cond counts 0xDAC01000 0xDAC00000", "cond counts 0xDAC00000 0xDAC01000", "arm64_performs contracts"),
+    ("the bits aren't turned around", BITS, "turn_word wide false 16 n", "turn_word wide true 16 n", "arm64_performs contracts"),
+    ("BLSR takes two away", BITS, "short_word true true false 16 n 1,", "short_word true true false 16 n 2,", "arm64_performs contracts"),
+    ("BLSI doesn't negate", BITS, "three_registers 0xCB000000 16 31 n", "three_registers 0x8B000000 16 31 n", "arm64_performs contracts"),
+    ("ANDN leaves out the wrong register", BITS, "0x8A200000) d n m", "0x8A200000) d m n", "arm64_performs contracts"),
+    ("ANDN is AND", BITS, "0x8A200000) d n m", "0x8A000000) d n m", "arm64_performs contracts"),
+    ("ANDN keeps the flags", BITS, "after_three ThreeOp.Andn _ = Origin.lost", "after_three ThreeOp.Andn _ = Origin.kept", "arm64_performs contracts"),
+    ("a count keeps the flags", A + "performs/specs/Words.antt", "(Op.Bits _ _ _ _)) _ = Origin.lost", "(Op.Bits _ _ _ _)) _ = Origin.kept", "arm64_performs contracts"),
+    ("BT moves the bit up", BITS, "shift_by_word (is_long s) false 16", "shift_by_word (is_long s) true 16", "arm64_performs contracts"),
+    ("BT keeps ZF", BITS, "after_bit Flag.cf = Origin.set\n", "after_bit Flag.cf = Origin.set\nafter_bit Flag.zf = Origin.kept\n", "arm64_performs contracts"),
+    ("BT leaves CF itself in C", BITS, "end_word 16, flip ]", "end_word 16, 0xD503201F ]", "arm64_performs contracts"),
+    ("the encoder counts where a flag is read later", BITS_CODE, "if sets || dst.n >= 16 || reg.n >= 16 {", "if dst.n >= 16 || reg.n >= 16 {", "arm64_performs theorem"),
+    ("the encoder counts from the wrong end", BITS_CODE, "(0x5AC00000, 0x5AC01000, 0x0A000000)", "(0x5AC01000, 0x5AC00000, 0x0A000000)", "arm64_performs theorem"),
+    ("the encoder tests a bit of the wrong register", BITS_CODE, "registers(lsrv, 16, dst.n, at.n)", "registers(lsrv, 16, at.n, dst.n)", "arm64_performs theorem"),
+    ("MULX has a sign", QUIETLY, "0x9BC07C00 16 2 m", "0x9B407C00 16 2 m", "arm64_performs contracts"),
+    ("MULX leaves the lower half where both go in one register", QUIETLY, "[ three_registers 0x9BC07C00 16 2 m, three_registers 0x9B007C00 l 2 m, three_registers 0xAA000000 h 31 16 ]", "[ three_registers 0x9BC07C00 h 2 m, three_registers 0x9B007C00 l 2 m ]", "arm64_performs contracts"),
+    ("MULX takes RAX", QUIETLY, "0x9B007C00 l 2 m", "0x9B007C00 l 0 m", "arm64_performs contracts"),
+    ("RORX turns the other way", QUIETLY, "n.n (count % places wide) ]", "n.n (places wide - count % places wide) ]", "arm64_performs contracts"),
+    ("RORX by zero places has words", QUIETLY, "has_places wide count", "true", "arm64_performs contracts"),
+    ("the encoder puts MULX's halves in each other's place", QUIET_CODE, "registers(0x9B007C00, low.n, 2, reg.n), registers(0xAA000000, high.n, 31, 16)", "registers(0x9B007C00, high.n, 2, reg.n), registers(0xAA000000, low.n, 31, 16)", "arm64_performs theorem"),
+    ("the encoder counts RORX's places by 64 on 32 bits", QUIET_CODE, "(0x13800000, count as u32 % 32)", "(0x13800000, count as u32 % 64)", "arm64_performs theorem"),
     ("the lower half comes twice", VECTORS, "0x4EC07800", "0x4EC03800", "arm64_performs contracts"),
     ("another order takes the upper half twice", VECTORS, "eqb order 0xEE", "eqb order 0x44", "arm64_performs contracts"),
     ("the encoder puts a half where it was", VECTOR_CODE, "0x4EC03800, dst.n, first.n, xmm.n", "0x4EC03800, dst.n, dst.n, xmm.n", "arm64_performs theorem"),
