@@ -93,7 +93,6 @@ def wrong(tree, proof):
         shutil.rmtree(keep, ignore_errors=True)
         prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         other = Proof(tree, keep)
-        other.logic_words = [w.replace(proof.out + "/", keep + "/") for w in proof.logic_words]
         at = f"{tree}/rattle/{file}"
         source, text = os.readlink(at), open(at).read()
         if old not in text: raise Surprise(f"{file} has no: {old}")
