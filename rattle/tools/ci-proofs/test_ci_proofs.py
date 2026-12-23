@@ -41,6 +41,8 @@ def stand_in(prove, seen, out):
         if differs(tree, prove.WRITER) and (crate, step) == ("assembler", "theorem"): return "assembler-not_loadable"
         if differs(tree, prove.FIELDS) and (crate, step) == ("object", "contracts"): return "--> x/object/lemmas/Stubs.antt"
         if differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns"
+        if (crate, step) == ("first_value", "typing") and "pos 1" in text_of(f"{tree}/{prove.CRATES[crate][0]}/proofs/Invariants.antt"):
+            return "COUNT doesn't have the type and first value"
         text = differs(tree, prove.LINKING)
         if text and (crate, step) == ("arm64_theorems", "contracts"):
             module, = [m for _, edits, m in prove.EVERY_THEOREM if text == edited(prove.LINKING, edits)]
@@ -177,11 +179,29 @@ class Steps(unittest.TestCase):
             commands = [c for job in ci_proofs.jobs(["x86"]) for c in played(job, at + "/out", **tools)[0]]
             named = lambda step: [c[c.index("--crate-name") + 1] for c in commands if c[0] == step]
             self.assertEqual(sorted(named("theorem")), sorted(ci_proofs.X86))
+            self.assertEqual(named("typing"), named("theorem"))
             self.assertEqual(len(named("contracts")), len(set(named("contracts"))))
             self.assertLessEqual(set(ci_proofs.X86), set(named("contracts")))
             self.assertFalse(set(ci_proofs.UNPROVED) & set(named("theorem")))
             self.assertLessEqual(set(ci_proofs.UNPROVED), set(named("contracts")))
             self.assertFalse(any(gone for r in results_of(at + "/out") for _, gone in r.get("left_out", {}).values()))
+            # The rest of the compiler. Together with X86 it is every theorem_test outside folders of tests, and three crates that have none.
+            more = [c for job in ci_proofs.jobs(["x86-all"])[1:] for c in played(job, at + "/out", **tools)[0]]
+            proved = [c[c.index("--crate-name") + 1] for c in more if c[0] == "theorem"]
+            tested = [label.split(":")[-1] for label in ci_proofs.theorem_tests()[0]]
+            self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source"]))
+            self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])
+            self.assertFalse([c for c in more if c[0] == "logic"])
+            print(f"\nx86-all: theorems of {len(proved)} crates")
+            job = "x86-all-3"
+            steps = ci_proofs.fresh("steps", job).splitlines()
+            put(at + "/refuses", "#!/bin/sh\necho no; exit 1\n"); os.chmod(at + "/refuses", 0o755)
+            subprocess.run(["rm", "-rf", at + "/out/tree"], check=True)
+            r = subprocess.run([sys.executable, "-B", ci_proofs.__file__, "run", job, at + "/out"], env={**os.environ, **tools, "RATTLE": at + "/refuses"}, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            its = json.loads(text_of(f"{at}/out/{job}.json"))
+            self.assertEqual(its["steps"], {s: "refused" if s.endswith("theorem") else "not tried" for s in steps})  # one that is refused doesn't stop the rest
+            self.assertFalse(its["finished"])
             print(f"\nx86: {len(commands)} commands, contracts of {len(named('contracts'))} crates")
             # A real run of a job with a compiler that refuses: it ends with a fault, and its result says so.
             put(at + "/rattle", "#!/bin/sh\necho no; exit 1\n")
@@ -233,6 +253,12 @@ class Steps(unittest.TestCase):
         for bad in ("", "arm", "recheck", "all x86"):
             with self.assertRaises(SystemExit): ci_proofs.asked(bad)
         self.assertEqual(ci_proofs.asked("all"), list(ci_proofs.PARTS))
+        self.assertNotIn("x86-all", ci_proofs.asked("all"))
+        # Two outputs of a job with one name would hide each other.
+        names = [l.split("=")[0] for l in ci_proofs.fresh("plan", "x86-all").splitlines()]
+        self.assertEqual(len(names), len(set(names)))
+        said = " ".join(ci_proofs.not_here(["x86-all"]))
+        for words in ("macho has no theorem", "std has unproved modules", "theorem_tests in folders of tests"): self.assertIn(words, said)
 
 
 if __name__ == "__main__":
