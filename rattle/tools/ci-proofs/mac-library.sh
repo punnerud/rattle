@@ -29,7 +29,8 @@ source_hash=$(grep -o '"[0-9a-f]\{16\}"' "$tree/build/compiler/cli/source-hash/s
 key "$source_hash" | tee "$out/key"
 
 # With the program of tests/rattle-mac/darwin, and every crate of the library, also those that it doesn't use.
-library=$(python3 -B "$repo/rattle/compiler/backend/arm64/targets.py" --library)
+# std goes first: the order of the crates is in rattle-prove's keys, and the Mac's programs name only std.
+library=std,$(python3 -B "$repo/rattle/compiler/backend/arm64/targets.py" --library | tr , '\n' | grep -vx std | paste -sd , -)
 export RATTLE_PROVE_KEY_RATTLE RATTLE_PROVE_KEY_CACHE=/cache RATTLE_PROVE_KEY_SOURCE=/source
 RATTLE_PROVE_KEY_RATTLE=$(cat "$out/key")
 /usr/bin/time -v "$repo/rattle/tools/prove/rattle-prove" --rattle "$work/tools/rattle" --source "$repo/rattle" \
