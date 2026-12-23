@@ -31,12 +31,15 @@ BACKEND, TREE = "compiler/backend", os.path.normpath(here + "/../../..")
 
 # What it is, whose functions it speaks of, which words it gives, and the file and the names of what is proved there.
 SOURCES = [
-    ("the proved encoder", ("generated", "thunk", "adapter"), covers.given, [
+    ("the proved encoder", ("generated", "thunk", "adapter", "runtime"), covers.given, [
         (f"{BACKEND}/arm64/theory/lemmas/Follows.antt", "arm64_follows"),
         (f"{BACKEND}/arm64/over/{BACKEND}/x86/assembler/specs/Encoding.antt", "words_of")]),
     ("the proved encoder, for the tables' routines", ("routine",), covers.given, [
         (f"{BACKEND}/arm64/theory/lemmas/Follows.antt", "arm64_follows"),
         (f"{BACKEND}/abi/tables/src/routine.rt", "DefinesRuntime"), (f"{BACKEND}/abi/tables/src/line.rt", "AreListed")]),
+    ("runtime/words, for the runtime and the adapters", ("runtime", "adapter"), covers.runtime, [
+        (f"{BACKEND}/runtime/words/src/others.rt", "ldr_sum"),
+        *((f"{BACKEND}/arm64/runtime_words/lemmas/{name}", what) for name, what in (("Others.antt", "is_load_sum"), ("Pairs.antt", "instruction")))]),
 ]
 # What `tables` writes, by the contracts named above: the interpreter of recipes, and the routines on memory.
 ROUTINE = re.compile(r"_?(table_(\d+|read_variant|write_tag)|rattle_(copy|fill|compare|remainder))")

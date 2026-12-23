@@ -13,7 +13,7 @@ has isn't specified, so nothing here says what a routine does.
 
 ## The words that aren't pairs
 
-`src/others.rt` has the functions for the 30 forms of the runtime's encoder that aren't pairs: sums and masks, moves, loads and stores of one
+`src/others.rt` has the functions for the 31 forms of the runtime's encoder that aren't pairs: sums and masks, moves, loads and stores of one
 register, jumps, calls, addresses and traps. For a function that takes an offset, `leads` also says that the model reads that same offset out
 of the word, for every offset that fits.
 
