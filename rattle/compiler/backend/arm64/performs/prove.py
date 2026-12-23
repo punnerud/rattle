@@ -36,6 +36,7 @@ o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission")
+EXAMPLES = tuple(f"emission/bytes/lemmas/{name}.antt" for name in ("Witness", "Looping", "Calling", "Tables"))
 OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
 CONDITIONAL = A + "performs/specs/Forms/Conditional.antt"
@@ -50,7 +51,7 @@ COMMON, SHOWN = A + "performs/specs/Forms/Common.antt", A + "performs/specs/Show
 CODE, INTEGER_CODE = A + "performs/src/lib.rt", A + "performs/src/integers.rt"
 INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/specs/Behaves.antt"
 STEPPING = A + "performs/lemmas/Stepping.antt"
-RELOCATED = O + "emission/bytes/specs/Relocated.antt"
+RELOCATED, PROCESSOR = O + "emission/bytes/specs/Relocated.antt", O + "emission/bytes/specs/Processor.antt"
 WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
 PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
@@ -119,7 +120,7 @@ WRONG = [
     ("labels stand where lines do", THEOREM, "label = label_address it.relocated entry", "label = line_address it.relocated entry", "o3_emission contracts"),
     ("RET takes no account of the flags", STEPPING, "LeavesFlags host Inst.Ret here = LeavesAll host here", "LeavesFlags host Inst.Ret here = Unit", "arm64_performs contracts"),
     ("a sum's parity is read later", WITNESS, "flags at Flag.cf = leb 8 at", "flags at Flag.pf = leb 8 at", "o3_bytes contracts"),
-    ("a line reads on a flag that it wasn't given", WITNESS, "flags at Flag.cf = leb 8 at", "flags at Flag.cf = leb 9 at", "o3_bytes contracts"),
+    ("a jump goes where a flag is read that isn't right", RELOCATED, "Carries (record { is_read = flags }) at (label to.id)", "Carries (record { is_read = flags }) at at", "o3_bytes contracts"),
     ("JA goes where JBE does", COMMON, "code_of Cond.A = 8", "code_of Cond.A = 9", "arm64_performs contracts"),
     ("JP tests the sign", COMMON, "code_of Cond.P = 6", "code_of Cond.P = 4", "arm64_performs contracts"),
     ("a long branch skips no jump", BRANCHES, "(opposite_code c) at (at + 8)", "(opposite_code c) at (at + 4)", "arm64_performs contracts"),
@@ -157,8 +158,9 @@ WRONG = [
     ("the linker fills in the word before the last", RELOCATED, "offset = end - 4; target", "offset = end - 8; target", "o3_bytes contracts"),
     ("a line without a symbol may have a relocation", RELOCATED, "× (it ≡ reference it.target end)", "× (it ≡ it)", "o3_bytes contracts"),
     ("a relocation to an address, and not a distance", RELOCATED, "field = Near;", "field = Rattle.object.types.Abs64;", "o3_bytes contracts"),
-    ("a flag may be lost before a call of a symbol", RELOCATED, "(call_to (symbol _)) = LeavesAll host at", "(call_to (symbol _)) = LeavesAll host 0", "o3_bytes contracts"),
-    ("a branch to a symbol reads a flag that isn't right", RELOCATED, "AreRead host at (tested condition) × LeavesAll", "AreRead host at [] × LeavesAll", "o3_bytes contracts"),
+    ("a flag is still known in another function", PROCESSOR, "outside core = record core { flags = undefined }", "outside core = core", "o3_bytes contracts"),
+    ("a line needn't keep the flags that the next one reads", RELOCATED, "sets it at end)", "sets it at at)", "o3_bytes contracts"),
+    ("a branch to a symbol reads a flag that isn't right", RELOCATED, "at _ (branch_to condition (symbol _)) = AreRead host at (tested", "at end (branch_to condition (symbol _)) = AreRead host end (tested", "o3_bytes contracts"),
     ("an address goes into X31", RELOCATED, "(register.n < 16) × Carries", "(register.n < 32) × Carries", "o3_bytes contracts"),
     ("a call may name the pool, which is no code", RELOCATED, "WaitFlows _ _ _ _ = ⊥", "WaitFlows _ _ _ _ = Unit", "o3_bytes contracts"),
     ("an address in the function is a byte off", SYMBOLS, "let far = (to + 2 ^ 21 - at)", "let far = (to + 2 ^ 21 - at + 1)", "o3_bytes contracts"),
@@ -171,7 +173,7 @@ WRONG = [
     ("the encoder's entry counts the other way", SYMBOL_CODE, "(to + 0x100000000 - table)", "(table + 0x100000000 - to)", "arm64_performs theorem"),
     ("the encoder loads a call's distance a word early", SYMBOL_CODE, "b: 0x98000091", "b: 0x98000071", "arm64_performs theorem"),
     ("the encoder's branch to a symbol isn't the opposite one", SYMBOL_CODE, "0x540000C0 + opposite(cond)", "0x540000C0 + code_of(cond)", "arm64_performs theorem"),
-    ("the loop's branch isn't told that ZF is read", LOOPING, "flags at Flag.zf = leb 4 at", "flags at Flag.zf = leb 5 at", "o3_bytes contracts"),
+    ("the loop's branch isn't told that ZF is read", LOOPING, "flags at Flag.zf = eqb at 4", "flags at Flag.zf = eqb at 5", "o3_bytes contracts"),
 ]
 
 
@@ -188,15 +190,19 @@ def check(proof, crate, step):
 def refusal(said, file):
     """Where the first error is, what it says, and whether it can be about the claim that the change made false. A warning
     isn't what refuses. An error in the changed file itself, or about names or syntax, shows nothing of the claim. But the
-    contract of changed code is in that code's file, so there a goal that isn't proved does, and nothing else. The others
+    contract of changed code is in that code's file, so there a goal that isn't proved does, and nothing else. An example is
+    refused where it is, for a claim that it no longer meets. The others
     still have to be read: it may be only a text that no longer fits another."""
-    first = re.search(r"^.*?error: (.*)\n(?:(?!.*error: ).*\n)*?\s*--> (\S+?):(\d+)", said, re.M)
-    if not first: return None, said.strip()[:300], False
-    reason, at, line = first[1], first[2], first[3]
-    about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
+    errors = re.findall(r"^.*?error: (.*)\n(?:(?!.*error: ).*\n)*?\s*--> (\S+?):(\d+)", said, re.M)
+    if not errors: return None, said.strip()[:300], False
+    # An example may be refused only because its text no longer fits, so what proves the claim goes first.
+    reason, at, line = next((e for e in errors if not e[1].endswith(EXAMPLES)), errors[0])
+    place, reason = f"{at}:{line}", reason[:300]
     if file.endswith(at) or at.endswith(file):
-        return f"{at}:{line}", reason[:300], file.endswith(".rt") and "has goals that its tactic doesn't prove" in reason
-    return f"{at}:{line}", reason[:300], not about_text
+        if file.endswith(".rt"): return place, reason, "has goals that its tactic doesn't prove" in reason
+        return place, reason, file.endswith(EXAMPLES) and "expected type" in reason
+    about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
+    return place, reason, not about_text
 
 
 def wrong(tree, proof):
