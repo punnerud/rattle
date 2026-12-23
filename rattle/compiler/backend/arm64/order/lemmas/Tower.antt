@@ -24,6 +24,15 @@ not_some : (it : Option ℕ) → ((n : ℕ) → it ≡ some n → ⊥) → write
 not_some none _ = refl
 not_some (some n) wrong = absurd (wrong n refl)
 
+-- The same run, with more turns after it.
+pub data Continues (turns : List ℕ) : List ℕ → Type 0 where
+  as_it_was : Continues turns turns
+  and_then : {more : List ℕ} (thread : ℕ) → Continues turns more → Continues turns (thread ∷ more)
+
+continues_twice : (one two three : List ℕ) → Continues one two → Continues two three → Continues one three
+continues_twice one two _ first as_it_was = first
+continues_twice one two _ first (and_then thread more) = and_then thread (continues_twice one two _ first more)
+
 mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (kept : IsKept weak)
     (limit : ℕ) (laws : Laws code limit) where
   -- The access is the same as far as it depends on what was before it.
@@ -207,6 +216,12 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
                   absurd (omega only (less, new_time u j new, old_time v i old, (traced code first turns).is_past v i old))
               go (inr new) (inr newer) = absurd (omega only (less, new_time u j new, new_time v i newer))
 
+  pub no_less : (one two : State) → Extends code first one two → (t : ℕ) → one.slot t ≤ two.slot t
+  no_less one two extends t = elim (dec_lt (two.slot t) (one.slot t)) [
+    | no it ↦ omega only it
+    | yes less ↦ absurd (omega only (extends.done t (two.slot t) less))
+  ]
+
   -- ## One stage
 
   abbrev Before : (t k : ℕ) → List ℕ → Type 0
@@ -217,6 +232,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
     pub mid : List ℕ
     pub base : Base p mid
     pub extends : Extends code first (run code first turns) (run code first mid)
+    pub on : Continues turns mid
     pub before : Before t k mid
     pub ends : (((run code first mid).slot t ≡ k)
           × SameWay t ((run code first mid).slot t) ((run code first mid).gave t)
@@ -234,7 +250,8 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
       → ((i a : ℕ) → i < most → (run code first turns).gave t i a ≡ weak.gave t i a)
         ⊎ ((i : ℕ) × (a : ℕ) × (i < most) × (¬ ((run code first turns).gave t i a ≡ weak.gave t i a)))
   same_history t turns zero _ _ = inl (λ _ _ low. absurd (omega only low))
-  same_history t turns (suc most) low is = elim (same_history t turns most (omega only low) (omega only is)) [
+  same_history t turns (suc most) low is = elim (same_history t turns most (omega only low)
+      (weak.from_the_start t (suc most) most is (omega))) [
     | inr (i, a, less, wrong) ↦ inr (i, a, omega only less, wrong)
     | inl below ↦ elim (search limit (λ a. ℕ_discrete ((run code first turns).gave t most a) (weak.gave t most a))) [
       | inr (a, _, wrong) ↦ inr (most, a, omega, wrong)
@@ -246,7 +263,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
               | no high ↦
                   (traced code first turns).gives_nothing t most a low
                       (not_true _ (λ it. absurd (omega only (high, laws.reads_low t most a _ it))))
-                    ∙ sym (kept.gives_nothing t most a (omega only is)
+                    ∙ sym (kept.gives_nothing t most a (weak.from_the_start t (suc most) most is (omega))
                       (not_true _ (λ it. absurd (omega only (high, laws.reads_low t most a _ it)))))
             ])
       ])
@@ -270,7 +287,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
 
       stops : Stop s t k → Walked p t k turns
       stops why = record {
-        mid = turns; base = base; extends = extends_none code first s; before = before; ends = inr why;
+        mid = turns; base = base; extends = extends_none code first s; on = as_it_was; before = before; ends = inr why;
       }
 
       at_end : SameWay t at (s.gave t) → at ≡ k → Walked p t k turns
@@ -300,7 +317,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
               writes ready = elim (same_writes t at (and_next code first t s)) [
                 | no wrong ↦ stops (other_writes way (λ _. right) wrong)
                 | yes same ↦ record {
-                    mid = turns; base = base; extends = extends_none code first s; before = before;
+                    mid = turns; base = base; extends = extends_none code first s; on = as_it_was; before = before;
                     ends = inl (here, way, right, ready, same);
                   }
               ]
@@ -319,13 +336,14 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
         where
           goes_on : atomic weak t at ≡ false → SameWrites t at (and_next code first t s) → Walked p t k turns
           goes_on plain same =
-              let next = plain_step t turns p base (next_alike t turns (omega only (is, before)) way same) plain in
+              let next = plain_step t turns p base (next_alike t turns (weak.from_the_start t k at is before) way same) plain in
               let rest = again (omega only (before, differs)) (t ∷ turns) next (slot_here code first t s) in
               record {
                 mid = rest.mid;
                 base = rest.base;
                 extends = extends_twice code first s (step code first t s) (run code first rest.mid)
                     (extends_step code first turns t) rest.extends;
+                on = continues_twice turns (t ∷ turns) rest.mid (and_then t as_it_was) rest.on;
                 before = rest.before;
                 ends = rest.ends;
               }
@@ -364,12 +382,13 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
     next : List ℕ
     base : Base (suc p) next
     extends : Extends code first (run code first turns) (run code first next)
+    on : Continues turns next
     outcome : Outcome p turns next
 
   stage : (p : ℕ) (turns : List ℕ) → Base p turns → Stage p turns
   unfolding run
   stage p turns base =
-      go (dec_lt k (weak.length t)) (same_bool (atomic weak t k) true) (ℕ_discrete (weak.place t k) p)
+      go (weak.is_known t k) (same_bool (atomic weak t k) true) (ℕ_discrete (weak.place t k) p)
         (dec_lt k ((run code first turns).slot t))
     where
       t : ℕ
@@ -389,6 +408,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
         next = turns;
         base = low_place p turns base;
         extends = extends_none code first (run code first turns);
+        on = as_it_was;
         outcome = λ u j is kind at. absurd (none_is u j is kind at);
       }
 
@@ -396,7 +416,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
           → Dec (k < (run code first turns).slot t) → Stage p turns
       go (no isn't) _ _ _ = nothing_there (λ u j is _ at.
         let same = same_one u j is at in
-        isn't (subst (λ w. k < weak.length w) same.0 (subst (λ n. n < weak.length u) same.1 is)))
+        isn't (subst (λ w. weak.there w k) same.0 (subst (weak.there u) same.1 is)))
       go (yes _) (no isn't) _ _ = nothing_there (λ u j is kind at.
         let same = same_one u j is at in
         isn't (sym (ap (λ w. atomic weak w j) same.0 ∙ ap (atomic weak t) same.1) ∙ kind))
@@ -426,6 +446,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
             next = mid;
             base = low_place p mid walked.base;
             extends = walked.extends;
+            on = walked.on;
             outcome = λ u j is_u _ at_u.
                 let same = same_one u j is_u at_u in
                 inr (subst (λ w. Stopped p w j turns mid) (sym same.0) (subst (λ n. Stopped p t n turns mid) (sym same.1) (record {
@@ -438,6 +459,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
                 (λ a. right a ∙ ap (λ n. weak.gave t n a) (sym here)) can;
             extends = extends_twice code first (run code first turns) m (step code first t m) walked.extends
                 (extends_step code first mid t);
+            on = and_then t walked.on;
             outcome = λ u j is_u _ at_u.
                 let same = same_one u j is_u at_u in
                 inl (subst (λ w. j < (step code first t m).slot w) (sym same.0)
@@ -445,7 +467,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
           }
             where
               alike : Alike code first weak kept t (m.slot t) (and_next code first t m)
-              alike = next_alike t mid (omega only (is, here)) way writes
+              alike = next_alike t mid (weak.from_the_start t k (m.slot t) is (omega only here)) way writes
 
               can : code.can t (m.slot t) (and_next code first t m)
               can = elim ready [
@@ -466,6 +488,140 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
                         ])
                         (kept.can_do t k is))
               ]
+
+  -- ## A plain access of each thread
+
+  abbrev pub MayGo : (t : ℕ) (turns : List ℕ) → Type 0
+  MayGo t turns =
+      Is weak t ((run code first turns).slot t) × (atomic weak t ((run code first turns).slot t) ≡ false)
+      × SameWay t ((run code first turns).slot t) ((run code first turns).gave t)
+      × SameWrites t ((run code first turns).slot t) (and_next code first t (run code first turns))
+
+  -- The thread took a turn, or there was a state in between where it couldn't.
+  pub data Moved (p : ℕ) (start next : List ℕ) (t : ℕ) : Type 0 where
+    moved : (run code first start).slot t < (run code first next).slot t → Moved p start next t
+    refused : (mid : List ℕ) → Base p mid → Extends code first (run code first start) (run code first mid)
+        → Extends code first (run code first mid) (run code first next) → ¬ MayGo t mid → Moved p start next t
+
+  record Nudged (p n : ℕ) (turns : List ℕ) : Type 0 where
+    next : List ℕ
+    base : Base p next
+    extends : Extends code first (run code first turns) (run code first next)
+    on : Continues turns next
+    all : (t : ℕ) → t < n → Moved p turns next t
+
+  nudge : (p n : ℕ) (turns : List ℕ) → Base p turns → Nudged p n turns
+  unfolding run
+  nudge p zero turns base = record {
+    next = turns;
+    base = base;
+    extends = extends_none code first (run code first turns);
+    on = as_it_was;
+    all = λ _ low. absurd (omega only low);
+  }
+  nudge p (suc n) turns base =
+      let before = nudge p n turns base in go before.next before.base before.extends before.on before.all
+    where
+      go : (here : List ℕ) → Base p here → Extends code first (run code first turns) (run code first here)
+          → Continues turns here → ((t : ℕ) → t < n → Moved p turns here t) → Nudged p (suc n) turns
+      go here base_here extends on all =
+          by_tests (weak.is_known n at) (same_bool (atomic weak n at) false) (same_way n at (s.gave n))
+            (same_writes n at (and_next code first n s))
+        where
+          s : State
+          s = run code first here
+
+          at : ℕ
+          at = s.slot n
+
+          stays : ¬ MayGo n here → Nudged p (suc n) turns
+          stays can't = record {
+            next = here;
+            base = base_here;
+            extends = extends;
+            on = on;
+            all = λ t low. elim (ℕ_discrete t n) [
+              | no other ↦ all t (omega only (low, other))
+              | yes same ↦
+                  subst (Moved p turns here) (sym same)
+                    (refused here base_here extends (extends_none code first s) can't)
+            ];
+          }
+
+          by_tests : Dec (Is weak n at) → Dec (atomic weak n at ≡ false) → Dec (SameWay n at (s.gave n))
+              → Dec (SameWrites n at (and_next code first n s)) → Nudged p (suc n) turns
+          by_tests (no wrong) _ _ _ = stays (λ it. wrong it.0)
+          by_tests (yes _) (no wrong) _ _ = stays (λ it. wrong it.1)
+          by_tests (yes _) (yes _) (no wrong) _ = stays (λ it. wrong it.2)
+          by_tests (yes _) (yes _) (yes _) (no wrong) = stays (λ it. wrong it.3)
+          by_tests (yes is) (yes plain) (yes way) (yes writes) = record {
+            next = n ∷ here;
+            base = plain_step n here p base_here (next_alike n here is way writes) plain;
+            extends = extends_twice code first (run code first turns) s (step code first n s) extends one_more;
+            on = and_then n on;
+            all = λ t low. elim (ℕ_discrete t n) [
+              | no other ↦ still t (all t (omega only (low, other)))
+              | yes same ↦
+                  subst (Moved p turns (n ∷ here)) (sym same)
+                    (moved (omega only (slot_here code first n s, at_least n)))
+            ];
+          }
+            where
+              one_more : Extends code first s (step code first n s)
+              one_more = extends_step code first here n
+
+              at_least : (t : ℕ) → (run code first turns).slot t ≤ s.slot t
+              at_least t = no_less (run code first turns) s extends t
+
+              still : (t : ℕ) → Moved p turns here t → Moved p turns (n ∷ here) t
+              still t (moved less) = moved (omega only (less, no_less s (step code first n s) one_more t))
+              still t (refused mid base_mid from to can't) =
+                  refused mid base_mid from (extends_twice code first (run code first mid) s (step code first n s) to one_more) can't
+
+  -- A stage, and then a plain access of each of the first threads. As there are ever more, each gets its turn again and again.
+  record Round (p : ℕ) (turns : List ℕ) : Type 0 where
+    next : List ℕ
+    base : Base (suc p) next
+    extends : Extends code first (run code first turns) (run code first next)
+    on : Continues turns next
+    outcome : Outcome p turns next
+    all : (t : ℕ) → t < p → Moved (suc p) turns next t
+
+  a_round : (p : ℕ) (turns : List ℕ) → Base p turns → Round p turns
+  a_round p turns base = record {
+    next = nudged.next;
+    base = nudged.base;
+    extends = extends_twice code first (run code first turns) (run code first staged.next) (run code first nudged.next)
+        staged.extends nudged.extends;
+    on = continues_twice turns staged.next nudged.next staged.on nudged.on;
+    outcome = λ t k is kind at. elim (staged.outcome t k is kind at) [
+      | inl done ↦ inl (nudged.extends.done t k done)
+      | inr it ↦ inr (record {
+          mid = it.mid;
+          above = it.above;
+          base = it.base;
+          extended = extends_twice code first (run code first it.mid) (run code first staged.next) (run code first nudged.next)
+              it.extended nudged.extends;
+          before = it.before;
+          why = it.why;
+        })
+    ];
+    all = λ t low. earlier t (nudged.all t low);
+  }
+    where
+      staged : Stage p turns
+      staged = stage p turns base
+
+      nudged : Nudged (suc p) p staged.next
+      nudged = nudge (suc p) p staged.next staged.base
+
+      earlier : (t : ℕ) → Moved (suc p) staged.next nudged.next t → Moved (suc p) turns nudged.next t
+      earlier t (moved less) =
+          moved (omega only (less, no_less (run code first turns) (run code first staged.next) staged.extends t))
+      earlier t (refused mid base_mid from to can't) =
+          refused mid base_mid
+            (extends_twice code first (run code first turns) (run code first staged.next) (run code first mid) staged.extends from)
+            to can't
 
   -- ## The tower
 
@@ -491,7 +647,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
   }
   built (suc n) =
       let below = built n in
-      let it = stage n below.turns below.base in
+      let it = a_round n below.turns below.base in
       record { turns = it.next; base = it.base }
 
   pub tower : (n : ℕ) → List ℕ
@@ -505,11 +661,22 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
 
     one_up : (n : ℕ) → Extends code first (run code first (tower n)) (run code first (tower (suc n)))
     unfolding tower_base
-    one_up n = (stage n (tower n) (tower_base n)).extends
+    one_up n = (a_round n (tower n) (tower_base n)).extends
 
     pub outcome_there : (n : ℕ) → Outcome n (tower n) (tower (suc n))
     unfolding tower_base
-    outcome_there n = (stage n (tower n) (tower_base n)).outcome
+    outcome_there n = (a_round n (tower n) (tower_base n)).outcome
+
+    pub goes_on : (n : ℕ) → Continues (tower n) (tower (suc n))
+    unfolding tower_base
+    goes_on n = (a_round n (tower n) (tower_base n)).on
+
+    pub each_moves : (n t : ℕ) → t < n → Moved (suc n) (tower n) (tower (suc n)) t
+    unfolding tower_base
+    each_moves n = (a_round n (tower n) (tower_base n)).all
+
+    pub at_the_start : tower 0 ≡ []
+    at_the_start = refl
 
   pub higher : (n most : ℕ) → n ≤ most → Extends code first (run code first (tower n)) (run code first (tower most))
   higher n zero low =
