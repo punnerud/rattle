@@ -66,6 +66,7 @@ arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refin
 THEOREMS = {
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
+    "runtime": ["the runtime's functions write the specified routines"],
     "arm64_linking": ["arm64_implements"],
     "arm64_loading": ["linked_implements", "can_be_started"],
     "arm64_witness": ["a_host", "add_checked_implements"],

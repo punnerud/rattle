@@ -11,7 +11,8 @@ words of A64, and AnTT checks that an ARM64 processor follows them.
 says. They don't cover what the compiler writes yet**, for two reasons:
 
 - That the generator's own functions write such code is proved for x86, but not for ARM64. The same goes for the
-  functions of `runtime`, `object`, `link` and the tables: here only their specifications and lemmas are checked.
+  functions of `object`, `link` and the tables: here only their specifications and lemmas are checked. The functions of
+  `runtime` are proved for ARM64 too.
 - The last step, to ARM64 words, is roscopeco's encoder and not ours.
 
 Both have to be settled before the compiler can offer a proved ARM64 baseline. [What isn't shown](#what-isnt-shown) has
@@ -37,12 +38,12 @@ Anthropic's originals, and keep their header.
 Our changes:
 
 - `prove.py` and `check.sh` are ours, written after its `prove.py` and `layer.py`.
-- `over/` has 50 files, and is meant to shrink. None of them is from `link` or `object` any more: those are our compiler's
-  own ([what that changed](#what-the-older-linker-files-promised)). The original port's optimizing generator, runtime
+- `over/` has 30 files, and is meant to shrink. None of them is from `link`, `object` or `runtime` any more: those are our
+  compiler's own ([what that changed](#what-the-older-linker-files-promised)). The original port's optimizing generator, runtime
   gate, launcher and Mach-O writer aren't here.
-- Our compiler has changed the runtime for macOS. `over/` has the original's lists `specs/Lib.antt`,
-  `specs/Lemmas.antt`, `proofs/Answers.antt` and `proofs/Invariants.antt` of `runtime`, without our macOS runtime's
-  proofs, and `absent` leaves those out.
+- `runtime` is one crate for both. What differs is in the assembler's `specs/Targets.antt`: the bytes of its trap, and
+  `size_scale`, which bounds on the size of code are multiplied by. It is 1 for x86, and 4 here, as an instruction takes
+  at most 15 bytes there and 60 here. So a program can have 2^21 static tables here, and 2^23 on x86.
 
   The generator's specification is our compiler's own. The encoder isn't (see [below](#what-isnt-shown)).
 - `#![targets]` in `theory` and in `over/`'s `lib.rt` files names both targets, as in the rest of our compiler.
@@ -57,7 +58,7 @@ Our changes:
 It first sees, in seconds, whether `over/` still fits the rest of the compiler, and names the files that don't.
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
-- the six crates below pass `contracts` and `theorem`, with no axiom and no module marked unproved,
+- the crates below pass `contracts` and `theorem`, with no axiom and no module marked unproved,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
 - the model agrees with this Mac on 6,000 random instructions, 1,500 of them for the optimizer's code,
@@ -190,17 +191,18 @@ compiler's:
     M7-arm-ob then says that the load can't give an older word.
 - **What our compiler writes.** The specification is our own generator's, but it ends at a list of
   instructions of the small machine. From there on the proofs are about the encoder in `over/`, which is
-  roscopeco's (22 files). Our compiler uses `assembler/` and `encode/`, which no proof here covers.
+  roscopeco's (23 files). Our compiler uses `assembler/` and `encode/`, which no proof here covers.
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
   no start routine, which `CanStart` asks for.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux: 14 modules of `codegen/common/linking` are left out
   (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
-- **That the functions of the generator, `runtime`, `object`, `link` and the tables do what they promise on ARM64.** They
+- **That the functions of the generator, `object`, `link` and the tables do what they promise on ARM64.** They
   pass `contracts`, which checks their specifications and lemmas, but not `theorem`, which checks their code. At least
   one promise can't be proved as it stands: `emit_pair` in the generator says at most 30 bytes, which is x86's number.
-- **The runtime that Mac programs have today.** The runtime in these proofs is the original's, for Linux. Mac programs
-  ship with another one, `runtime/src/macos_arm64` and `runtime/darwin`. So today's macOS runtime doesn't use
+- **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
+  those for Linux. Its macOS code passes too, but promises little about what it does. Mac programs
+  ship with that one, `runtime/src/macos_arm64` and `runtime/darwin`. So today's macOS runtime doesn't use
   `clear_locals`, whose stores are STLR here: it gives each thread fresh, zeroed pages. A macOS runtime made from the
   original's routines would run it when a thread takes over an ended one's region. What STLR costs there isn't
   measured yet.
