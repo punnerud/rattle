@@ -102,11 +102,15 @@ MACOSX_DEPLOYMENT_TARGET=14.0 "$tools/rattle-mac/library.sh" --dynamic kit "$kit
   fail 'the library for 14.0 was not built'
 is "$work/library14/libkit.dylib" 14.0 'a dylib for 14.0'
 
+# rustup's, as in tools/cargo/tests/run.sh: Homebrew's standard library may be for a newer macOS.
+rustup=$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin
+CARGO=${CARGO:-$rustup/cargo}
+export RUSTC=${RUSTC:-$rustup/rustc}
 # Cargo and rustc choose for their programs, and rattle-build changes nothing.
 cp -R "$tools/cargo/tests/boundary" "$work/cargo"
 sed -i '' "s#path = \"../../rattle-build\"#path = \"$tools/cargo/rattle-build\"#" "$work/cargo/Cargo.toml"
-cargo() { (cd "$work/cargo" && command "${CARGO:-cargo}" build --offline -j "${JOBS:-2}") > "$work/log" 2>&1 || fail "cargo failed"; }
-asked=$("${RUSTC:-rustc}" --print deployment-target | sed 's/.*=//')
+cargo() { (cd "$work/cargo" && "$CARGO" build --offline -j "${JOBS:-2}") > "$work/log" 2>&1 || fail "cargo failed"; }
+asked=$("$RUSTC" --print deployment-target | sed 's/.*=//')
 cargo && is "$work/cargo/target/debug/boundary" "$asked" 'a Cargo program (rustc chose)'
 [ "$(newest "$(find "$work/cargo/target" -name librattle_build_objects.a | head -1)")" = 13.0 ] || fail 'rattle-build needs a newer macOS'
 export MACOSX_DEPLOYMENT_TARGET=14.0
