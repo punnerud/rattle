@@ -12,33 +12,62 @@ mod branches;
 mod integers;
 mod memory;
 mod moves;
+mod operands;
 mod spell;
 mod store;
 
 ghost { from Rattle.arm64_performs.specs.Branches use IsWithin, branch_words, jump_word, long_reach, reach_of };
-ghost { from Rattle.arm64_performs.specs.Spelled use Agrees, AreListed, Lie, Listed };
+ghost { from Rattle.arm64_performs.specs.Spelled use Agrees, AreListed, IsNoOp, IsOutside, Lie, Listed };
+ghost { from Rattle.x64.types use Coding, Inst };
 ghost { from Rattle.arm64_performs.specs.Words use words };
 ghost { from Rattle.assembler.specs.Encoding use code_bytes };
 
 use spell::{Long, Words, alone, one, three, two};
-use x64::{Coding, Cond, Inst, Op};
+use x64::{Coding, Cond, Inst, Op, Rm};
 
 pub use spell::MOST_WORDS;
 
-fn words(sets: bool, inst: &Inst) -> Option<Words>
-    ensures { Listed result (words sets inst.now) }
+fn all_words(sets: bool, inst: &Inst) -> Option<Long>
+    ensures { AreListed result (words sets inst.now) }
 {
-    let Inst::Op { coding: Coding::Plain, op } = inst else {
-        return match inst {
-            Inst::JmpTo { target } if target.n < 16 => one(0xD61F0000 + target.n * 32),
-            // `ADR X16`, past these words. The push changes X4.
-            Inst::CallTo { target } if target.n < 16 && target.n != 4 => {
-                three(0x10000070, 0xF81F8C90, 0xD61F0000 + target.n * 32)
-            }
-            Inst::Ret => two(0xF8408490, 0xD65F0200),
-            _ => None,
-        };
-    };
+    match inst {
+        Inst::Op { coding: Coding::Plain, op } => op_words(sets, op),
+        _ => alone(jump_words(inst)),
+    }
+}
+
+fn jump_words(inst: &Inst) -> Option<Words>
+    requires { IsNoOp inst.now }
+    ensures { (sets : Bool) → Listed result (words sets inst.now) }
+{
+    match inst {
+        Inst::JmpTo { target } if target.n < 16 => one(0xD61F0000 + target.n * 32),
+        // `ADR X16`, past these words. The push changes X4.
+        Inst::CallTo { target } if target.n < 16 && target.n != 4 => {
+            three(0x10000070, 0xF81F8C90, 0xD61F0000 + target.n * 32)
+        }
+        Inst::Ret => two(0xF8408490, 0xD65F0200),
+        _ => None,
+    }
+}
+
+fn op_words(sets: bool, op: &Op) -> Option<Long>
+    ensures { AreListed result (words sets (Inst.Op Coding.Plain op.now)) }
+{
+    match op {
+        Op::Alu { op, w, dst, src: Rm::Mem { mem } } => operands::into(sets, *op, *w, *dst, mem),
+        Op::AluTo { op, w, dst: Rm::Mem { mem }, src } => operands::to(*op, *w, mem, *src),
+        Op::AluImm { op, dst: Rm::Mem { mem }, imm } => operands::constant(*op, mem, imm),
+        Op::Test { w, a: Rm::Mem { mem }, b } => operands::test(*w, mem, *b),
+        Op::TestImm { a: Rm::Mem { mem }, imm } => operands::test_constant(mem, imm),
+        _ => alone(words(sets, op)),
+    }
+}
+
+fn words(sets: bool, op: &Op) -> Option<Words>
+    requires { IsOutside op.now }
+    ensures { Listed result (words sets (Inst.Op Coding.Plain op.now)) }
+{
     match op {
         Op::Mov { s, dst, src } => moves::words(*s, *dst, src),
         Op::Const { dst, value } => moves::constant(*dst, *value),
@@ -52,12 +81,6 @@ fn words(sets: bool, inst: &Inst) -> Option<Words>
         Op::TestImm { a, imm } => integers::test_constant(a, imm),
         _ => None,
     }
-}
-
-fn all_words(sets: bool, inst: &Inst) -> Option<Long>
-    ensures { AreListed result (words sets inst.now) }
-{
-    alone(words(sets, inst))
 }
 
 /// Writes an instruction's words at `at`, where there is room for `MOST_WORDS`, and returns their end. With `sets`, later
