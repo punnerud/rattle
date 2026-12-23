@@ -3,7 +3,7 @@
 
 -- Relocating code, and how it carries over as the code grows.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.object.specs.Code use
     AllSlide, AreInside, access_size, are_inside, distance, field_value, fill, has_near, is_close,
     little_endian, long_distance, overwrite, pages, relocate, set_branch, set_condition, set_low,
@@ -14,7 +14,7 @@ from Rattle.object.specs.Lemmas.Fields use
 pub from Rattle.object.specs.Lemmas.Overwrite use
     length-little_endian, length-overwrite, overwrite-after, overwrite-last
 from Rattle.object.specs.Lemmas.Overwrite use overwrite-append
-from Rattle.object.specs.Stubs use all_reach, reach
+from Rattle.object.specs.Stubs use all_land, all_reach, is_branch, is_within, lands, reach
 from Rattle.object.types use
     Abs64, Address, AddressOrStub, AdrpAdd, AdrpLdr, Branch26, Branch26OrStub, Cond19, Cond19OrStub,
     MovWide, Near, NearOrStub, NearWord, relocation-Field as Field,
@@ -26,6 +26,7 @@ from native.List use
 from native.Nat use add-zero, add_assoc, suc-add, zero-add
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 either_way : (P : List ℕ → List ℕ → Type 0) (test : Bool) {a b c d : List ℕ}
@@ -173,6 +174,63 @@ mod _ {Target : Type 0} (size : ℕ) where
   all_reach-less _ [] _ _ = refl
   all_reach-less less (r ∷ rest) is_less passes =
       grind_qf only (is_less, passes, all_reach-less less rest is_less (grind_qf only passes))
+
+  mod _ (address : Target → ℕ) (base : ℕ) where
+    pub all_land-append : (first rest : List (Relocation Target))
+        → all_land address size base (first ++ rest)
+          ≡ (all_land address size base first && all_land address size base rest)
+    all_land-append [] rest = refl
+    all_land-append (r ∷ first) rest = grind_qf only (all_land-append first rest)
+
+    -- What reaches every address reaches its own.
+    pub all_land-reach : (relocations : List (Relocation Target))
+        → all_reach size relocations ≡ true
+        → all_land address size base relocations ≡ true
+    all_land-reach [] _ = refl
+    all_land-reach (r ∷ rest) reach_all =
+        grind_qf only (reach_all, all_land-reach rest (grind_qf only reach_all))
+
+    pub all_land-item : (relocations : List (Relocation Target)) (k : ℕ) (default : Relocation Target)
+        → k < length relocations
+        → all_land address size base relocations ≡ true
+        → let r = get_or relocations k default in
+          lands r.field size (base + r.offset) (address r.target) ≡ true
+    all_land-item [] _ _ inside _ = absurd omega
+    all_land-item (_ ∷ _) zero _ _ all = grind_qf only all
+    all_land-item (_ ∷ rest) (suc k) default inside all =
+        all_land-item rest k default (omega only inside) (grind_qf only all)
+
+  -- Then a branch between two places in the image is within its reach, whatever the image's size.
+  pub branch_is_within : (field : Field) (place target : ℕ)
+      → is_branch field ≡ true
+      → place ≤ size
+      → target ≤ size
+      → lands field size place target ≡ true
+      → is_within field place target ≡ true
+  branch_is_within Branch26 place target _ from to all = grind_qf only (from, to, all)
+  branch_is_within Cond19 place target _ from to all = grind_qf only (from, to, all)
+  branch_is_within _ _ _ never _ _ _ = absurd (cc only never)
+
+-- Where a branch at `place` goes whose instruction holds `field`: the processor takes these bits as a signed
+-- number of words.
+abbrev pub branch_goes_to : (bits place field : ℕ) → ℕ
+branch_goes_to bits place field =
+    (place + 4 * field + cond (leb (2 ^ (bits - 1)) field) (2 ^ 64 - 4 * 2 ^ bits) 0) % 2 ^ 64
+
+-- So what the linker writes for a branch within reach goes to its target. With a larger reach it wouldn't.
+pub branch_arrives_there : (place target : ℕ)
+    → place < 2 ^ 63
+    → target < 2 ^ 63
+    → place % 4 ≡ 0
+    → target % 4 ≡ 0
+    → is_within Branch26 place target ≡ true
+    → branch_goes_to 26 place (field_value Branch26 place target) ≡ target
+branch_arrives_there place target low below at to near =
+    let cases : (place ≤ target) ⊎ (target < place) = omega only in
+    elim cases [
+      | inl ahead ↦ grind_qf only (ahead, low, below, at, to, near)
+      | inr back ↦ grind_qf only (back, low, below, at, to, near)
+    ]
 
 mod _ {Target : Type 0} (address : Target → ℕ) (base : ℕ) where
   abbrev pub patch : Relocation Target → List ℕ → List ℕ

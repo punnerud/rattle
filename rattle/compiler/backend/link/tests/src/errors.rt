@@ -5,9 +5,10 @@
 
 use crate::programs::{
     declare, define, jumps_to, link_on, object_of, points_into, returns, symbol,
+    with_start,
 };
 use base::{ItemId, Name};
-use link::Error;
+use link::{Error, Layout, MACOS_PAGE_BYTES};
 use object::{
     Code, Contents, Data, Declaration, Definition, Field, Object, Pointer, Relocation, Runtime,
     Symbol,
@@ -208,6 +209,49 @@ fn a_word_of_arm64_code_needs_a_small_executable() {
     };
     assert!(link_on(1, with(1 << 30)).is_ok());
     assert_fails(with(1 << 31), Error::TooFar(Name::new("word")));
+}
+
+#[test]
+fn an_arm64_branch_reaches_its_target_in_a_large_image() {
+    let calls = |target: &str, before: usize| {
+        let mut bytes = vec![0; before + 4];
+        bytes[before + 3] = 0x94;
+        let branch = Relocation::new(before as u32, Field::Branch26, symbol(target));
+        define("caller", Contents::Code(Code::new(bytes, vec![branch])))
+    };
+    let with = |caller: Definition, zeros: u64| {
+        vec![object_of(vec![
+            caller,
+            define("near", returns()),
+            define("tables", Contents::Zeroed(zeros, 1)),
+            define("last", Contents::Zeroed(16, 1)),
+        ])]
+    };
+    let pool = Pool::new(1);
+    let joins = |objects: Vec<Object>| {
+        let objects = with_start(objects);
+        let layout = Layout::new_paged(&objects, MACOS_PAGE_BYTES, &pool).unwrap();
+        link::body(&objects, &layout, &pool)
+    };
+    let too_far = |objects: Vec<Object>| match joins(objects) {
+        Err(Error::TooFar(name)) => name == Name::new("caller"),
+        _ => false,
+    };
+
+    // The tables lie after all code, and the branch doesn't go past them.
+    let tables = 1 << 28;
+    assert!(joins(with(calls("near", 0), tables)).is_ok());
+    assert!(too_far(with(calls("last", 0), tables)));
+    // An executable for Linux still needs an image that each branch could cross.
+    assert_fails(with(calls("near", 0), tables), Error::TooFar(Name::new("caller")));
+
+    // It goes 128 MiB less 4 bytes ahead. The text and the variables take a page each.
+    let gap = (1 << 27) - 2 * MACOS_PAGE_BYTES;
+    let objects = with_start(with(calls("last", 0), gap));
+    let layout = Layout::new_paged(&objects, MACOS_PAGE_BYTES, &pool).unwrap();
+    assert_eq!(layout.address(symbol("last")) - layout.address(symbol("caller")), 1 << 27);
+    assert!(too_far(with(calls("last", 0), gap)));
+    assert!(joins(with(calls("last", 4), gap)).is_ok());
 }
 
 #[test]
