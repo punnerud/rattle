@@ -365,7 +365,9 @@ if [ $bundle = 1 ]; then
   out=$( (cd "$b" && ./hello/hello) ) || die "hello: exit $?"
   [ "$out" = hello ] || die "hello printed $out"
   name=rattle-lib-aarch64-macos
-  chash=$(cat "$rt/shim.c" "$rt/shim.h" "$rt/threads.c" "$rt/threads.h" 2>/dev/null | shasum -a 256 | cut -c 1-12)  # build.sh's
+  # build.sh's own name for it, which has the oldest macOS in it.
+  chash=$({ echo "$MACOSX_DEPLOYMENT_TARGET"; cat "$rt/shim.c" "$rt/shim.h" "$rt/threads.c" "$rt/threads.h" 2>/dev/null; } |
+    shasum -a 256 | cut -c 1-12)
   python3 "$here/pack-lib.py" "$b/hello/hello.build/last-build.json" "$cache/lib-store" "$work/dist/$name.tar.gz" "$name" \
     "$rsha" "$full" "$source_hash" "mac-$chash" || die "pack-lib.py failed"
   end "$(wc -c < "$work/dist/$name.tar.gz" | tr -d ' ') bytes compressed, $(cat "$work/dist/$name.tar.gz.size") unpacked"; rm "$work/dist/$name.tar.gz.size"

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""python -m rattle_native build | check | doctor | new"""
+"""python -m rattle_native build | check | doctor | new | live | trace"""
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -84,6 +85,15 @@ def _doctor(arguments):
     return 0 if ok else 1
 
 
+def _live(command, words):
+    """Runs the same commands as Homebrew's rattle-live and rattle-trace, with the installed compiler."""
+    rattle = _toolchain.find_rattle()
+    script = _toolchain.scripts() / "tools/trace-back/cli.py"
+    tree = _toolchain.find_tree(rattle)
+    environment = {**os.environ, "RATTLE_BIN": str(rattle), "TRACE_BACK_TREE": str(tree)}
+    os.execve(sys.executable, [sys.executable, "-B", str(script), command, *words], environment)
+
+
 def _options(arguments):
     free = {}
     for word in arguments.free:
@@ -115,6 +125,13 @@ def _check(arguments):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] in (["live"], ["trace"]):  # they have options of their own
+        try:
+            return _live(argv[0], argv[1:])
+        except (_toolchain.ToolError, OSError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
     parser = argparse.ArgumentParser(prog="python -m rattle_native")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -139,6 +156,8 @@ def main(argv=None):
     new = commands.add_parser("new", help="write a package with a Rattle crate")
     new.add_argument("path")
     new.set_defaults(run=_new)
+    commands.add_parser("live", help="experimental: run a program and swap in what you save")
+    commands.add_parser("trace", help="experimental: from a mark or a function to its line")
     arguments = parser.parse_args(argv)
     try:
         return arguments.run(arguments)

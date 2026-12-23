@@ -5,6 +5,7 @@ This downloads setuptools from PyPI into a temporary environment. Set RATTLE_NAT
 RATTLE_NATIVE_DIST names a folder with an sdist and a wheel to test in place of new ones.
 """
 
+import ast
 import email
 import os
 import re
@@ -21,23 +22,14 @@ import support
 
 from rattle_native import __version__, _platform
 
-SOURCES = {
-    "tools/rattle-mac/library.sh",
-    "tools/rattle-mac/library/catch.c",
-    "tools/rattle-mac/library/catch.s",
-    "tools/rattle-mac/library/driver.rs",
-    "tools/rattle-mac/library/library.h",
-    "tools/rattle-mac/library/panic.c",
-    "tools/rattle-mac/library/pin.c",
-    "tools/rattle-mac/library/rattle.h",
-    "tools/rattle-mac/library/redirect.rs",
-    "tools/rattle-mac/library/start.c",
-    "tools/cargo/rattle-build/src/bindings.rs",
-    "tools/cargo/rattle-build/src/lib.rs",
-    "tools/cargo/rattle-build/src/library_runtime.rs",
-    "tools/cargo/rattle-build/src/macho.rs",
-    "tools/cargo/rattle-build/src/runtime.rs",
-}
+# What setup.py says that it copies.
+SOURCES = set(
+    ast.literal_eval(
+        re.search(
+            r"^FILES = (\(.*?^\))", (support.PACKAGE / "setup.py").read_text(), re.M | re.S
+        ).group(1)
+    )
+)
 MAKE = "from setuptools import build_meta as b; import sys; print(getattr(b, sys.argv[1])(sys.argv[2]))"
 
 
@@ -127,7 +119,7 @@ class Wheels(unittest.TestCase):
         for name in ("rattle_native/py.typed", info + "licenses/LICENSE", info + "licenses/NOTICE"):
             self.assertIn(name, names)
         self.assertFalse([n for n in names if n.endswith((".pyc", ".dylib", ".so"))])
-        self.assertLess(self.wheel.stat().st_size, 300_000)
+        self.assertLess(self.wheel.stat().st_size, 400_000)
         self.assertEqual(metadata["Name"], "rattle-native")
         self.assertEqual(metadata["License-Expression"], "Apache-2.0")
         self.assertIsNone(metadata["Requires-Dist"])

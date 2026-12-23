@@ -335,6 +335,16 @@ class Proof:
         if re.search(r"\n    (unproved|axioms) = ", open(build).read()): raise Surprise(f"{crate} asks for something unproved")
         self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
+        self.typing(crate)
+
+    def typing(self, crate):
+        """What the theorem assumes: that its MIR has the types it says, and that its statics and thread locals start as described.
+        A program's verdict checks that again, but a library gets none. It reads the theorem, and no source or interface."""
+        kept, words = [], iter(self.words(crate))
+        for flag in words:
+            value = next(words)  # each has one
+            if flag not in ("--interface", "--codegen-interface"): kept += [flag, value]
+        self.must(crate, "typing", [*kept, f"{self.out}/{crate}.theorem"], crate + ".typing")
 
 
 def only_contracts():
@@ -368,6 +378,7 @@ def prove(proof, only=None):
     def theorem(crate):
         proof.theorem(crate)
         print(f"{parts.verdict(crate, found)}: {', '.join(THEOREMS[crate])}", flush=True)
+        print(f"typing {parts.verdict(crate, found)}: the types and first values in {crate}", flush=True)
     tasks, done = [], []
     for crate in only or THEOREMS:
         for d in below(crate) + [crate]:
@@ -586,6 +597,53 @@ def plain_load(tree, proof):
     shutil.rmtree(keep)
 
 
+# A thread local of the source starts as zero. The theorem takes what is said of it here as given.
+FIRST_VALUE = {
+    "BUILD.bazel": "",
+    "src/lib.rt": "#[thread_local] static COUNT: u8;\n",
+    "proofs/Invariants.antt": """from RattleDescriptions.ThreadLocal use ThreadLocalItem
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Ty, u8
+from RattleLanguage.Value use Value
+from RattleOwnership.Builtin use Scalar
+from RattleOwnership.Model use number
+
+abbrev pub COUNT {𝓁} : ThreadLocalItem {𝓁}
+COUNT = record { type = λ _. Scalar (Ty.int u8); model = number 0; value = λ _. Value.int u8 (pos 0) }
+"""}
+
+
+def first_value(tree, proof):
+    """A wrong description of how a thread local starts: `theorem` accepts it, so only `typing` can refuse it."""
+    keep, crate, folder = OUT + "/wrong", "first_value", A + "first_value"
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    wrong = Proof(tree, keep)
+    CRATES[crate] = [folder, "core"]
+    try:
+        for value in (0, 1):
+            for name, text in FIRST_VALUE.items():
+                at = f"{tree}/rattle/{folder}/{name}"
+                os.makedirs(os.path.dirname(at), exist_ok=True)
+                open(at, "w").write(text.replace("pos 0", f"pos {value}"))
+            code, said = wrong.contracts(crate)
+            if code: raise Surprise(f"the thread local that starts as {value} was refused too early:\n{said[:3000]}")
+            try: wrong.theorem(crate)
+            except Surprise as e: said = str(e)
+            else: said = ""
+            if value == 0:
+                if said: raise Surprise(f"the control was refused: {said[:3000]}")
+                print("accepted: control, a thread local's first value", flush=True)
+            elif not said: raise Surprise("accepted, but wrong: a thread local's first value")
+            elif not said.startswith(f"{crate} typing was refused") or not re.search("COUNT.*type and first value", said):
+                raise Surprise(f"a thread local's first value: refused, but not by `typing` for that:\n{said[:3000]}")
+            else: print("refused in typing: a thread local's first value", flush=True)
+    finally:
+        del CRATES[crate]
+        shutil.rmtree(f"{tree}/rattle/{folder}", ignore_errors=True)
+    shutil.rmtree(keep)
+
+
 def compare(model, seed, count, *more):
     r = subprocess.run([sys.executable, "-B", model + "/tests/compare.py", ANTT, str(count), *more], capture_output=True, text=True,
                        env={**os.environ, "SEED": str(seed)})
@@ -664,15 +722,16 @@ def main():
     odd_code(tree, proof)
     word_with_stub(tree, proof)
     plain_load(tree, proof)
+    first_value(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
-    print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, with no axiom and nothing marked unproved in them. "
+    print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word and {model} wrong models are refused, "
+          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word, a thread local's wrong first value and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
-          "Their theorems are those of the x86 build, run by its own `theorem` steps and not by this script. "
+          "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "
           "Those of core, alloc and std leave out the modules that their BUILD.bazel lists as unproved.\n"
           "All of it is about the sources as for x86_64-linux.")
 
