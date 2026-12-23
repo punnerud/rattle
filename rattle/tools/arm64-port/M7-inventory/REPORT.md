@@ -1,6 +1,6 @@
 # What is missing before M7.1 is done
 
-Measured 2026-12-23 with `words.py` and `blocks.py`, on branch `m7-instructions`. The model is that of commit 418aa2005.
+Measured 2026-12-23 with `words.py` and `blocks.py`, on branch `m7-instructions`. The model is that of commit f439efe5c.
 [Every form of every generator](#every-form) is at the end.
 
 **The baseline box is the nearest.** All code that the opt-in compiler generates is words of the proved encoder. What is left
@@ -90,8 +90,8 @@ Commit 418aa2005 adds, decoded after all that was there, so that older words kee
 
 A later commit adds `MVNI` to four lanes and `TBZ` and `TBNZ` of W and X, and the rule for SP below.
 
-**Against this Mac:** 12,000 of 12,000 random cases agree: 4,500 for the first instructions, 1,500 over all the later ones, and 6,000
-aimed at memory, sums, bits, lanes, pairs, copies and SP. SP is an input and is read back.
+**Against this Mac:** 13,500 of 13,500 random cases agree: 4,500 for the first instructions, 1,500 over all the later ones, and 7,500
+aimed at memory, sums, bits, lanes, pairs, copies, SP and what is seldom drawn. SP is an input and is read back. Every form in the tables below is drawn at least once.
 
 **Wrong variants:** this Mac refuses each of these 21: an access through SP needs no
 alignment; it needs a multiple of 8; every access needs an aligned SP; TBZ jumps where the bit is set; MVNI doesn't invert; SUB from SP adds; CMP writes SP; a shifted constant isn't shifted; SXTX is SXTW; no
@@ -115,20 +115,57 @@ have it since the encoder's bases are X0 to X16. No theorem got a new premise. T
   `ADD X17, X16, X17` were missing from the list of the proved encoder's words, which made its share 95.9 % at first.
 - `encoding.py` works out the proved encoder's words from `Encoding.antt` and compares them with the list in `covers.py`: both are now the same
   5,831,380 words. The list had missed none, but took 1,549 that the encoder never writes, as an offset that a pair of 16-byte loads
-  can't have. The opt-in compiler's
-  output had none of them, and the shares of Quick stay. The shipped baseline's share of such words falls from 11.36 to 11.25 %, and the
-  tables below still have the old number. AnTT works out the same words as `encoding.py` for 13,236 instructions: all that have no
+  can't have. None
+  of them is in any of the objects, so no number here changed. An earlier version of this report said that the shipped baseline's share fell to
+  11.25 %. That was wrong: 11.36 % is of all its code, and 11.25 % of its generated code alone, with either list. AnTT works out the same words as `encoding.py` for 13,236 instructions: all that have no
   constant and no offset, and 3,000 others.
 - The first report called `BLR X28` a gap in generated code. It never occurs there.
 - `llvm-mc` agrees with `a64.py` on every distinct word. AnTT agrees with `covers.py` on 8,000 words, about the kind of instruction only.
 
+## Whole programs, word by word
+
+`program.py` on two programs of c-p3, 42 and "hi", each linked by `rattle link --executable` and by Apple's ld, with the
+runtime's C shim (`shim.c`, `threads.c`) given as `--c`. All four run. The counts are the same for both linkers.
+
+| Words | 42 | "hi" | Source |
+| --- | --: | --: | --- |
+| Compiler's code | 33 | 22,266 | `words_of`, by `arm64_follows` |
+| Distances in it | 1 | 1,128 | data; each leads to an instruction of its function or to a symbol |
+| Recipes | 4 | 1,948 | data, read to the last unit |
+| Padding, and a `sigaction` | 624 | 976 | data |
+| C shim | 8,674 | 8,674 | the same words as in the objects, but for the fields that a linker fills in |
+| Stubs | 477 | 477 | **assumed**, only with `--assume-stubs`, and printed as assumed |
+| Runtime | 30,762 | 30,762 | **none yet** |
+
+- **The tables aren't tables of jumps.** They are recipes: small programs of 16-bit units, by which the runtime makes tables for generic
+  code. Their bounds are the symbols'. `recipe.py` follows a recipe's header to every piece, and all 53,445 recipes in the four large
+  objects are read to the end with nothing left. A distance in one leads to another symbol, not into the same function.
+- **Wrong words in the middle of one:** a system call was put at each of the 1,948 words in turn. 1,692 are refused. The other 256 are numbers
+  that may have any value, such as a type's size or a const, and pass. No code jumps to a recipe: every distance in generated code was
+  followed (a jump through a register isn't one), and one that leads into a recipe has to lead to its start, which only an address may do.
+- `test_program.py` also plants wrong words at the start of recipes and in functions, distances, stubs and C. All 72 of those were found.
+- **Stubs:** both linkers write `ADRP`, `LDR` and `BR` for each function of libSystem. Ours are from `macho/src/executable.rt`, which has no
+  theorem, so linking with it doesn't close this. Files by the proved `macho_image` have none: the start code there has its own table.
+
+## Which encoder wrote it
+
+The words can't show that. The build does, and `program.py --compiler RATTLE` checks it:
+
+- **By hash:** `SHA256SUMS` beside the compiler has the binary's hash and that of `BUILDINFO`. For c-p3 those are `9cc634eb58c0…` and commit
+  4fe8a89ca with `proved_generator_and_encoder 1`. The commit fixes the sources, and the script compares the encoder's folder with this tree's.
+  `Encoding.antt` is the same. `src/instruction.rt` isn't: c-p3 has 8e01ba6e9, which this branch lacks.
+- **By symbols:** c-p3 has 175 of the proved crate `assembler` and none of `arm64_encode`, the unproved crate. A compiler without that crate
+  can't have used it. The shipped one has 107, and is refused.
+- **What this leaves out:** the runtime has an encoder of its own in both (`macos_arm64/encode.rt`). `BUILDINFO` is a text file that nobody signs.
+  And nothing in the program itself names its compiler, so the reader has to know which one built it. The compiler has no `--version` either. If
+  it gets one, the script prints it.
+
 ## Uncertain, or not checked
 
 - The opt-in corpus is one program. Of the test programs only one was built, and it isn't in the tables.
-- C code, the linker's stubs, and crates that call C, which the opt-in compiler refuses.
+- What C code does, and what a linker's stubs do. The opt-in compiler refuses a crate that calls C: `callc.rt`, tried on 2026-12-23.
+- That a function is C's rests on the objects given as `--c`. Someone has to know that they are the C ones.
 - `arm64/performs` and `arm64/quick` haven't been checked with the changed model.
-- The tables' last column but one counts the cases of the first seven runs. An eighth has been added since, with `ORR` from the zero
-  register among others.
 
 ## What could be taken next
 

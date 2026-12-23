@@ -51,16 +51,24 @@ missing in O3's and Quick's proved encoders sends to the baseline.
 
 ## Is every word of a program proved?
 
-    python3 -B program.py [--c OBJECT]... PROGRAM
+    python3 -B program.py --compiler RATTLE --assume-stubs --c shim.o --c threads.o PROGRAM
+    python3 -B test_program.py PROGRAM shim.o threads.o
 
 This is the check behind M7.1's box for the baseline. PROGRAM is what the compiler wrote, linked or not. The exit code is 0 only when each
-word of its code is data, belongs to a function that a C object given with `--c` defines, or is one that a source in the script's
-`SOURCES` can write. A source is an encoder with a theorem in this tree about its words. Anything else is listed by function and
-form, with exit code 1, so a new form can't slip in.
+word of its code is one of these:
 
-- **Today it fails,** since the runtime's encoder has no such theorem yet. Of the compiler's own code nothing is left over.
-- It can't tell which encoder wrote a word that both can write. That the build used the proved one has to come from the build.
-- A table is told by its first word, which is no instruction. The rest of it isn't read.
-- Apple's linker writes stubs, which have no proved source either.
+- **data that is read to its end:** a recipe, padding, or a distance, which has to lead to an instruction of its function or to a symbol
+- **C's:** the same words as in an object given with `--c`, but for the fields that a linker fills in
+- **from a source in the script's `SOURCES`:** an encoder with a theorem in this tree about its words
+- **a linker's stub, with `--assume-stubs`:** that is an assumption, and the output says so and names the linker
+
+Anything else is listed by function and form, with exit code 1, so a new form can't slip in.
+
+- **Today it fails,** since the runtime's encoder has no such theorem yet. Nothing else is left over in the two programs tried.
+- Words can't show which encoder wrote them. `--compiler` checks the compiler's hash against its build record, and that it lacks the
+  unproved encoder's crate.
+- A recipe has numbers that may have any value. A wrong word there passes, as 256 of 1,948 did.
+
+`test_program.py` plants wrong words in a program and sees that they are found.
 
 [REPORT.md](REPORT.md) has the result of 2026-12-23.
