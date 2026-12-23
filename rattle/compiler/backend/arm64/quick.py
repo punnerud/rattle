@@ -12,6 +12,7 @@ import importlib.util, os, shutil, subprocess, sys, threading, time
 sys.dont_write_bytecode = True
 if len(sys.argv) < 2 or sys.argv[1].startswith("-"): sys.exit("usage: quick.py OUT [CRATE or THEOREM...]")
 names = sys.argv[2:]; del sys.argv[2:]
+os.environ.setdefault("THREADS", "2")  # the outputs have the same bytes with any number
 import layers, prove
 spec = importlib.util.spec_from_file_location("rattle_store", prove.REPO + "/rattle/tools/rattle-store/rattle-store.py")
 store = importlib.util.module_from_spec(spec); spec.loader.exec_module(store)
@@ -64,6 +65,7 @@ class Quick(prove.Proof):
         entry = f"{self.at}/entries/{key[:2]}/{key}"
         try: kept = store.json.load(open(entry + "/entry.json"))
         except (OSError, ValueError): return key, lines, outputs, entry, False
+        if not store.fits(kept, lines): return key, lines, outputs, entry, False
         os.utime(entry + "/entry.json")
         self.note(outputs, entry, kept["files"])
         self.found += 1
@@ -100,7 +102,7 @@ class Quick(prove.Proof):
             if code: return code, said
             self.known.folders = {}  # they may have changed as it ran
             started = next(l for l in lines if l.startswith("started from "))
-            if store.key_of(prove.RATTLE, words, self.known, started)[0] != key:
+            if store.key_of(prove.RATTLE, words, self.known, started)[1] != lines:
                 raise prove.Surprise(f"a file changed while {crate} {step} ran. Run this again")
             store.keep(self.at, entry, outputs, ["", said], lines, seconds, self.known)
             self.note(outputs, entry, store.json.load(open(entry + "/entry.json"))["files"])
@@ -139,5 +141,5 @@ def main():
 if __name__ == "__main__":
     try: main()
     except prove.Surprise as e: sys.exit(f"FAILED: {e}")
-    except (store.Unknown, OSError, store.sqlite3.Error, subprocess.CalledProcessError) as e:
+    except (store.Held, store.Unknown, OSError, store.sqlite3.Error, subprocess.CalledProcessError) as e:
         print(f"NO ANSWER: {type(e).__name__}: {e}. Run this again, or check.sh", file=sys.stderr); sys.exit(2)

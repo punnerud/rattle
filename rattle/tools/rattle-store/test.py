@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Tests rattle-store.py with a stand-in for the compiler that counts its runs. Each change to an input must run it again."""
-import glob, os, shutil, subprocess, sys, tempfile, time
+import fcntl, glob, os, shutil, sqlite3, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 FAKE = '''#!/usr/bin/env python3
@@ -11,7 +11,7 @@ a = sys.argv[1:]
 out = a[a.index("--output") + 1]
 if os.environ.get("SLOW"):
     import time; open(os.environ["SLOW"], "a").write(" "); 
-print("said", a[0]); print("warned", file=sys.stderr)
+if not os.environ.get("QUIET"): print("said", a[0]); print("warned", file=sys.stderr)
 if os.environ.get("REFUSE"): sys.exit(3)
 if a[0] == "logic": os.makedirs(out, exist_ok=True); open(out + "/made", "a").write("made"); sys.exit(0)
 open(out, "w").write(repr([w for w in a if not w.startswith("/")]))
@@ -128,6 +128,23 @@ def main():
     shutil.rmtree(two + "/out/a.contracts.cache")
     expect("  so it runs without one too", runs(two, name="e")[0], 1); expect("  and that is stored", runs(two, name="e")[0], 0)
 
+    # Another run has a lock and doesn't give it back.
+    runs(two); short = {"RATTLE_STORE_WAIT": "0.5"}
+    def held(**more):
+        start = time.time(); n, r = runs(two, {**short, **more})
+        return n, r.returncode, open(two + "/out/a.contracts").read() == made, time.time() - start < 20
+    said = lambda: open(store + "/log.tsv").read().split("\n")[-2].split("\t")
+    with open(store + "/lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        expect("a held lock: the step runs without the store", held(), (1, 0, True, True))
+        expect("  and the log says so", (said()[1], said()[6].endswith("ran without the store")), ("no-lock", True))
+        expect("  and a refusal stays one", held(REFUSE="1")[:2], (1, 3))
+    expect("  the setting isn't in the key", held(), (0, 0, True, True))
+    other = sqlite3.connect(store + "/files.db", isolation_level=None); other.execute("begin immediate")
+    time.sleep(2.1); os.utime(two + "/lib/a/src/m.rt")  # so there is a hash to write
+    expect("a held database: the result is still found", held(), (0, 0, True, True))
+    other.execute("rollback"); other.close()
+
     # A step that is run although it's in the store.
     def compared(**more):
         n = runs(two, {"RATTLE_STORE_COMPARE": "1", **more})[0]
@@ -136,6 +153,31 @@ def main():
     expect("  and tells of a refusal", compared(REFUSE="1"), (1, ["compared", "DIFFERS: refused now"]))
     expect("  and of another output", compared(OTHER="1"), (1, ["compared", "DIFFERS: --output"]))
     expect("  and the store keeps what it had", (runs(two)[0], open(two + "/out/a.contracts").read()), (0, made))
+
+    # Comments in lemmas, which no output depends on. A step that said something named lines, so it runs again.
+    def proof(text, quiet="1", name="Lemmas/M.antt"):
+        write(two + "/lib/a/lemmas/M.antt", text); shutil.rmtree(two + "/out/a.contracts.cache", ignore_errors=True)
+        return runs(two, {"QUIET": quiet}, name="q", extra=["--antt", name + "=lib/a/lemmas/M.antt"])[0]
+    def exact(text):
+        write(two + "/lib/a/lemmas/M.antt", text); shutil.rmtree(two + "/out/a.contracts.cache", ignore_errors=True)
+        before = os.path.getsize(count)
+        w = [x for x in words(two, name="q", extra=["--antt", "Lemmas/M.antt=lib/a/lemmas/M.antt"]) if x != "--untracked"]
+        subprocess.run([sys.executable, HERE + "/rattle-store.py", *w], cwd=two, env={**env, "QUIET": "1"}, capture_output=True)
+        return os.path.getsize(count) - before
+    expect("a file of lemmas", proof("pub a : b\n  c = d -- e\n"), 1)
+    for what, text in [("a comment line more", "-- one\n\npub a : b\n  -- two\n  c = d -- e\n"), ("  or a blank one", "\npub a : b\n\n  c = d -- e\n")]:
+        expect(what + " doesn't run it", proof(text), 0)
+    for what, text in [("a change beside a comment", "pub a : b\n  c = d -- f\n"), ("another indent", "pub a : b\n   c = d -- e\n"),
+                       ("a line turned into a comment", "pub a : b\n  -- c = d -- e\n"), ("two lines made one", "pub a : b  c = d -- e\n"),
+                       ("a line in a block comment", "{-\n-- one -}\npub a : b\n  c = d -- e\n"), ("  and that line gone", "{-\npub a : b\n  c = d -- e\n")]:
+        expect(what + " does", proof(text), 1)
+    expect("a step that says something", proof("pub b : c\n", ""), 1); expect("  is taken for the same text", proof("pub b : c\n", ""), 0)
+    expect("  and not with another comment", proof("-- one\npub b : c\n", ""), 1)
+    for name in ("M.antt", "../proofs/Impls.antt"):
+        expect("a file that is no lemma", proof("pub c : d\n", name=name), 1); expect("  has its comments in the key", proof("-- one\npub c : d\n", name=name), 1)
+    for text in ("pub c : d\n--@ one\n", "pub c : d\n--one\n", "pub c : d\n\t-- one\n"): expect("a line that isn't surely a comment counts", proof(text), 1)
+    proof("pub d : e\n"); expect("without --untracked", exact("pub d : e\n"), 1); expect("  a comment counts", exact("-- one\npub d : e\n"), 1)
+    shutil.rmtree(two + "/out/a.contracts.cache", ignore_errors=True)
 
     # What differs between two results.
     def why(*names):

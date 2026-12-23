@@ -30,11 +30,13 @@ Anthropic's originals, and keep their header.
 | --- | --- |
 | `model/` | What A64 instructions do. `tests/compare.py` compares it with this Mac |
 | `decoding/` | What the assembler's words decode to |
-| `theory/` | The model as a processor, and `arm64_follows` |
-| `linking/` | `arm64_implements` |
-| `loading/` | `linked_implements`, and `can_be_started` |
+| `processor/` | The model as a processor of the original's, and how it takes a step |
+| `theory/` | `arm64_follows`: that processor follows the small machine |
+| `linking/` | A program in memory gives the generator's theorem the host that it asks for, on a processor that follows the small machine |
+| `loading/` | A linked file, once loaded, is laid out as `linking` asks. `can_be_started` |
 | `darwin/` | macOS in place of Linux, and `a_whole_program`: see [its README](darwin/README.md) |
 | `witness/` | A program that meets the premises of `arm64_implements` |
+| `theorems/` | `arm64_implements`, `linked_implements` and `add_checked_implements`: all of the above, with `arm64_follows` |
 | `over/` | Files that stand in for the compiler's at the same path, in a tree of links that `prove.py` makes. `over/absent` names files to leave out |
 
 Our changes:
@@ -78,7 +80,7 @@ So an edit to `model/` doesn't change what the library's steps read. This matter
   the lower layer being accepted by the same compiler from the same files, which the compiler checks by its list of hashes, and on
   AnTT's rules for reading checked files again.
 
-`python3 quick.py OUT [CRATE or THEOREM...]` is for daily work. It takes the same settings and a store in `RATTLE_STORE`
+`python3 quick.py OUT [CRATE or THEOREM...]` is for daily work. It takes the same settings, with 2 `THREADS` unless set, and a store in `RATTLE_STORE`
 (`OUT/store` unless set), and runs only the steps for which the store has no result. It tries no wrong variant and trusts
 the store, so it is no full check: it ends with 10 when all that was asked for is accepted, never with 0. A refusal gives 1,
 and a fault of the store 2.
