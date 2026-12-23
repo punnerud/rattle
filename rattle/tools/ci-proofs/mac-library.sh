@@ -28,10 +28,11 @@ RATTLE_TARGET=aarch64-macos "$tree/tools/ci-proofs/build.sh" "$seed" "$work/tool
 source_hash=$(grep -o '"[0-9a-f]\{16\}"' "$tree/build/compiler/cli/source-hash/src/lib.rt" | tr -d '"' | head -1)
 key "$source_hash" | tee "$out/key"
 
-# With the program of tests/rattle-mac/darwin, which has the whole library below it.
+# With the program of tests/rattle-mac/darwin, and every crate of the library, also those that it doesn't use.
+library=$(python3 -B "$repo/rattle/compiler/backend/arm64/targets.py" --library)
 export RATTLE_PROVE_KEY_RATTLE RATTLE_PROVE_KEY_CACHE=/cache RATTLE_PROVE_KEY_SOURCE=/source
 RATTLE_PROVE_KEY_RATTLE=$(cat "$out/key")
 /usr/bin/time -v "$repo/rattle/tools/prove/rattle-prove" --rattle "$work/tools/rattle" --source "$repo/rattle" \
   --cache "$out/cache" --work "$work/parity" --target aarch64-macos --threads "${THREADS:-4}" --prove-only --verbose \
-  "parity=$repo/rattle/tests/rattle-mac/darwin/main.rt,std"
+  "parity=$repo/rattle/tests/rattle-mac/darwin/main.rt,$library"
 du -sh "$out"/cache/*/*

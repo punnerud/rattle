@@ -45,6 +45,9 @@ At most 14 jobs run at once, and one of them on macOS. Only one run goes at a ti
 The jobs call `prove.py`'s own functions. So an edit to its crates, theorems or wrong variants comes along, and `plan`
 fails if `prove.py` gets a step that no job runs.
 
+`check.sh` also proves the library for both targets, with `targets.py --prove`. **No job here does that yet.** `plan` only sees that
+`targets.tsv` names every crate with a theorem that depends on the target.
+
 ## Nothing is reused from before
 
 `check.sh` without a store checks everything from nothing. That is kept:
