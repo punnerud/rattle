@@ -189,7 +189,8 @@ def refusal(said, file):
 
 
 def wrong(tree, proof):
-    keep = OUT + "/wrong"
+    """Tries each, and fails at the end if one is accepted, is refused by another step, or shows nothing."""
+    keep, failed = OUT + "/wrong", []
     for name, file, old, new, where in WRONG:
         if ABOUT and not any(word in file for word in ABOUT): continue
         shutil.rmtree(keep, ignore_errors=True)
@@ -206,11 +207,16 @@ def wrong(tree, proof):
             if said: found = step; break
         os.remove(at)
         os.symlink(source, at)
-        if found != where: raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
+        if found != where:
+            failed.append(name)
+            print(f"FAILED: {name}: {found}, not {where}\n{(said or '')[:3000]}", flush=True)
+            continue
         if not where: print(f"accepted: {name}", flush=True); continue
         place, reason, shown = refusal(said, file)
+        if not shown: failed.append(name)
         print(f"{'refused' if shown else 'NOT SHOWN'} by {found}, at {place}: {name}\n    {reason}", flush=True)
-    shutil.rmtree(keep)
+    shutil.rmtree(keep, ignore_errors=True)
+    if failed: raise Surprise(f"{len(failed)} of the wrong variants show nothing: {'; '.join(failed)}")
 
 
 ABOUT = []  # parts of files' names: only these files' wrong variants are tried
