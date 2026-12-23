@@ -6,7 +6,7 @@ so its programs have the proved generator and encoder. What nothing here covers 
 
 - what its start code and the runtime's other routines do. That their words are the intended instructions is proved
   ([`runtime_words/`](runtime_words)),
-- the adapters for calls to and from C, and the runtime's C code: `shim.c`, `threads.c` and `foreign.c`,
+- the adapters for calls to and from C, and the runtime's C code: `shim.c` and `threads.c`,
 - Apple's linker and the stubs that it adds,
 - that `codegen` puts the program together rightly.
 

@@ -68,6 +68,19 @@ static void run_coroutine(void) {
   abort();
 }
 
+// Leaves the callback suspended on a stack within this frame, which README.md rules out. WITHIN asks for that.
+uint64_t leave_suspended(Callback callback) {
+  if (!getenv("WITHIN")) return 1;
+  _Alignas(16) char stack[65536];
+  body = callback;
+  current = 0;
+  void **frame = (void **)(stack + sizeof stack - 160);
+  for (int word = 0; word < 20; word++) frame[word] = NULL;
+  frame[1] = (void *)run_coroutine;
+  turn(&scheduler, frame);
+  return 0;
+}
+
 uint64_t call_on_two_coroutines(Callback callback) {
   enum { BYTES = 65536 };
   char *stacks[2];

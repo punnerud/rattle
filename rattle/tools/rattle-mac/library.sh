@@ -81,10 +81,7 @@ if [[ $dynamic ]]; then
     for source in "$here/library/catch.s" "$tmp/catch/stubs.s"; do
       clang -arch arm64 -c "$source" -o "$tmp/catch/$(basename "$source" .s)-asm.o"
     done
-    # Code of the proved encoder enters by way of foreign.c.
-    beside=
-    case "$(nm -u "$tmp/plain/rattle.o")" in *_rattle_foreign_borrow*) beside=-DRATTLE_BESIDE_C ;; esac
-    clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 $beside -I"$RATTLE_SRC/compiler/backend/runtime/darwin" \
+    clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -I"$RATTLE_SRC/compiler/backend/runtime/darwin" \
       -c "$here/library/catch.c" -o "$tmp/catch/catch.o"
     objects=("$tmp/catch/redirected.o" "$tmp/catch/all.a" "$tmp/catch/catch.o" "$tmp/catch/"*-asm.o "$tmp/pin.o")
   fi

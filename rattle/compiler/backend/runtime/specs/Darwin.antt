@@ -5,9 +5,10 @@
 
 from Prim.Native.Nat use ℕ
 from Rattle.runtime.types use
-    Adr, B, BCond, Cbz, DropLocals, FirstLocal, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, PointersEnd,
+    Adr, B, BCond, Cbnz, Cbz, FirstLocal, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, Panic, PointersEnd,
     PointersStart, Settings, macos_arm64-words-Target as Target
 from Rattle.runtime.specs.Words use View, address, bind, call, jump, last_label, make_label, put, puts
+from std.Option use Option, none, some
 
 abbrev pub open_frame : View → View
 open_frame it = puts 4 (puts 5 it)
@@ -47,20 +48,32 @@ return_pushed it = puts 2 it
 abbrev pub close_pushed : View → View
 close_pushed it = return_pushed (puts 11 it)
 
--- Six words are stored: a constant, two differences, two addresses and one that is read.
-abbrev pub needs : View → View
-needs it =
-    put (address DropLocals (puts 2 (address Settings (put (address FirstLocal (puts 2 (address LoadAddress (
-      address LocalsAlign (puts 2 (address LocalsStart (address LocalsEnd (put (puts 4 it)))))))))))))
+abbrev pub take_asked : View → View
+take_asked it =
+    let one = make_label it in
+    let two = make_label one in
+    let asked = last_label one in
+    let enough = last_label two in
+    let compared = put (bind asked (put (jump (Cbnz 9) asked (put two)))) in
+    puts 2 (bind enough (put (jump (BCond 2) enough compared)))
 
-abbrev pub enter_pushed : View → View
-enter_pushed it =
+unfoldable pub fit_asked : Option Target → View → View
+fit_asked none it = it
+fit_asked (some _) it = take_asked it
+
+-- The last word is `br` to the entry, or `b` to a routine.
+unfoldable pub last_of_enter : Option Target → View → View
+last_of_enter none it = put it
+last_of_enter (some routine) it = call routine it
+
+abbrev pub enter_pushed : (through : Option Target) → View → View
+enter_pushed through it =
     let made = make_label (open_c_frame it) in
     let back = last_label made in
     let placed =
       puts 3 (address FirstLocal (
         puts 5 (address LoadAddress (address LocalsAlign (puts 4 made))))) in
-    close_c_frame (bind back (puts 2 (jump (Adr 16) back (put placed))))
+    close_c_frame (bind back (last_of_enter through (put (jump (Adr 16) back (put placed)))))
 
 abbrev pub copy_stack_arguments : (next done : ℕ) → View → View
 copy_stack_arguments next done it = bind done (jump B next (puts 4 (jump (Cbz 9) done (bind next (puts 6 it)))))
@@ -69,12 +82,28 @@ abbrev pub write_call : View → View
 write_call it =
     let one = make_label it in
     let two = make_label one in
-    return_pushed (puts 10 (puts 11 (copy_stack_arguments (last_label one) (last_label two) (puts 7 two))))
+    let three = make_label two in
+    let fine = last_label three in
+    let copied = copy_stack_arguments (last_label one) (last_label two) (puts 8 three) in
+    let called = puts 12 (puts 2 (puts 4 copied)) in
+    let checked = bind fine (call Panic (jump (Cbz 9) fine (put (jump (Cbz 9) fine (puts 2 called))))) in
+    return_pushed (puts 11 checked)
 
-abbrev pub write_enter : (borrow give_back : Target) → View → View
-write_enter borrow give_back it =
+abbrev pub call_pushed : Target → (back : ℕ) → View → View
+call_pushed target back it = bind back (call target (put (jump (Adr 16) back it)))
+
+abbrev pub write_enter : (lend take_back : Target) → View → View
+write_enter lend take_back it =
+    let one = make_label it in
+    let two = make_label one in
+    let three = make_label two in
+    let ready = put (puts 3 (puts 2 (puts 14 (open_c_frame three)))) in
+    let lent = call_pushed lend (last_label one) ready in
+    let ran = bind (last_label two) (puts 2 (jump (Adr 16) (last_label two) (puts 9 lent))) in
+    let again = put (puts 3 (put ran)) in
+    close_c_frame (puts 3 (call_pushed take_back (last_label three) again))
+
+abbrev pub from_c : Target → View → View
+from_c target it =
     let made = make_label it in
-    let back = last_label made in
-    let borrowed = call borrow (puts 4 (needs (puts 14 (open_c_frame made)))) in
-    close_c_frame (puts 3 (call give_back (puts 2 (
-      bind back (puts 2 (jump (Adr 16) back (puts 7 borrowed)))))))
+    close_c_frame (call_pushed target (last_label made) (puts 2 (puts 3 (put (open_c_frame made)))))

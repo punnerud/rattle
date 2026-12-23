@@ -149,9 +149,10 @@ A coroutine may still hold a call as its thread ends, and one of C's destructors
 
 On a thread that foreign code started, those drops don't wait for a call that one of them opens. If a thread local's destructor calls C, which calls back and then suspends that call, another local may be dropped under it. Only an unproved build can do this.
 
-A compiler built with `--proved-baseline` for Apple's ARM64 has a stack for Rattle code beside C's, and [foreign.c](../../runtime/darwin/foreign.c) manages both:
+A compiler built with `--proved-baseline` for Apple's ARM64 has a stack for Rattle code beside C's, and [beside.rt](hosted/src/beside.rt) lends both:
 
-- Each call from C gets a new Rattle stack, even one that C makes while Rattle calls it. C goes on where it is, unless its stack is under 512 KiB or foreign.c doesn't know it, as on a coroutine. Then it gets 8 MiB.
+- A call that comes while Rattle calls C, on the stack where C was then, stays: the new Rattle code goes on below the one that called C. Every other call borrows a pair of stacks of the default size, one for each.
+- If a coroutine that is suspended in a call has its stack within C's borrowed one, the program panics as an earlier call returns. Above, that is ruled out.
 - C runs on the stack that macOS gave the thread. Below both stacks is a guard page, so running past either ends the process.
 - A thread that Rattle starts has as much room for C as it asked for, and at least 512 KiB, besides its own. In a program that doesn't call C, the runtime's own C code has 176 KiB there, of which pthreads take a little. If macOS refuses a stack of that size, no thread starts, and `spawn` fails as for any other refusal. C never gets a smaller one.
 - The guard page is 16 KiB. A C function with a larger frame could step over it, so Apple's clang makes such functions touch each page first. C code built without that check (`-fno-stack-check` or `-ffreestanding`), or by a compiler that has none, can write past the guard, as in any C program.

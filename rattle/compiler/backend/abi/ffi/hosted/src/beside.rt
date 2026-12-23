@@ -27,7 +27,7 @@
 //! next call borrows, whatever the note says. A call that is abandoned, as by `library.sh --catch-panics`, leaves
 //! the note 0 or its regions borrowed. Either way nothing stays there again.
 
-ghost { from Rattle.assembler.specs.Labels use SettlesWithin };
+ghost { from Rattle.assembler.specs.Labels use IsMade, SettlesWithin };
 
 use crate::enter::{
     LOCALS, OWN_STACK, SPARE, STACK, clear, count_open, find_record, free_spare, load_borrowed_size, store,
@@ -38,7 +38,7 @@ use assembler::Instruction::{Alu, Lea, Locked, Mov, Ret};
 use assembler::Register::{R12, R13, R14, R15, Rax, Rbp, Rbx, Rcx, Rdi, Rsp};
 use assembler::RelativeOp::{Jump, JumpIf};
 use assembler::Source::{Imm, Mem, Reg};
-use assembler::{Address, Assembler, Condition, LockedOp, Register, Width};
+use assembler::{Address, Assembler, Condition, Label, LockedOp, Register, Width};
 use object::{Code, Runtime, Symbol};
 
 // What a record's `STACK` points to. For a borrowed pair it is at the top of our region.
@@ -86,25 +86,7 @@ pub fn lend(reserve: i32) -> Code {
     find_record(&mut asm);
     asm.emit(Mov(Rax, Mem(at(R12, LOCALS))));
     store(&mut asm, at(Rbp, LENT_LOCALS), Rax);
-
-    asm.emit(Mov(Rax, Mem(at(R12, STACK))));
-    asm.emit(Alu(Cmp, Rax, Imm(0)));
-    asm.jump(JumpIf(Condition::Equal), elsewhere.label());
-    asm.emit(Mov(Rcx, Mem(at(Rax, C_LOW))));
-    asm.emit(Alu(Cmp, Rsp, Reg(Rcx)));
-    asm.jump(JumpIf(Condition::Below), elsewhere.label());
-    asm.emit(Mov(Rcx, Mem(at(Rax, C_HIGH))));
-    asm.emit(Alu(Cmp, Rsp, Reg(Rcx)));
-    asm.jump(JumpIf(Condition::AboveOrEqual), elsewhere.label());
-
-    asm.emit(Mov(R15, Mem(at(Rax, LIMIT))));
-    asm.emit(Mov(Rcx, Imm(0)));
-    swap(&mut asm, at(R15, -reserve), Rcx);
-    asm.emit(Alu(Cmp, Rcx, Imm(0)));
-    asm.jump(JumpIf(Condition::Equal), elsewhere.label());
-    store(&mut asm, at(Rbp, LENT_STACK), Rcx);
-    store(&mut asm, at(Rbp, LENT_LIMIT), R15);
-    clear(&mut asm, at(Rbp, LENT_PAIR));
+    take_note(&mut asm, reserve, elsewhere.label());
     asm.emit(Ret);
 
     asm.bind(elsewhere);
@@ -113,34 +95,79 @@ pub fn lend(reserve: i32) -> Code {
     swap(&mut asm, at(R12, SPARE), Rbx);
     asm.emit(Alu(Cmp, Rbx, Imm(0)));
     asm.jump(JumpIf(Condition::NotEqual), mapped.label());
-    map_region(&mut asm, failed.label());
-    asm.emit(Mov(R14, Reg(Rbx)));
-    map_region(&mut asm, failed.label());
-    find_pair(&mut asm);
-    store(&mut asm, at(R15, C_LOW), R14);
-    asm.emit(Alu(Add, R14, Reg(R13)));
-    store(&mut asm, at(R15, C_HIGH), R14);
-    asm.emit(Lea(Rcx, at(Rbx, reserve)));
-    store(&mut asm, at(R15, LIMIT), Rcx);
-    store(&mut asm, at(R15, RECORD), R12);
-    store(&mut asm, at(R15, REGION), Rbx);
-
+    map_pair(&mut asm, reserve, failed.label());
     asm.bind(mapped);
-    find_pair(&mut asm);
-    clear(&mut asm, at(Rbx, 0));
-    store(&mut asm, at(Rbp, LENT_STACK), R15);
-    store(&mut asm, at(Rbp, LENT_PAIR), R15);
-    asm.emit(Mov(Rcx, Mem(at(R15, LIMIT))));
-    store(&mut asm, at(Rbp, LENT_LIMIT), Rcx);
-    asm.emit(Mov(Rcx, Mem(at(R15, C_HIGH))));
-    store(&mut asm, at(Rbp, LENT_C_STACK), Rcx);
-    count_open(&mut asm, 1);
-    store(&mut asm, at(R12, STACK), R15);
+    lend_pair(&mut asm);
     asm.emit(Ret);
 
     asm.bind(failed);
     asm.refer(Jump, Symbol::Runtime(Runtime::Overflow));
     asm.finish_short()
+}
+
+/// If C is on the stack that the record at `r12` names, and the note there isn't 0, this takes it and lends that
+/// stack again. Otherwise it jumps.
+fn take_note(asm: &mut Assembler, reserve: i32, elsewhere: Label)
+    requires { IsMade asm.old elsewhere }
+    ensures settles { SettlesWithin asm.old asm.new 4096 }
+{
+    asm.emit(Mov(Rax, Mem(at(R12, STACK))));
+    asm.emit(Alu(Cmp, Rax, Imm(0)));
+    asm.jump(JumpIf(Condition::Equal), elsewhere);
+    asm.emit(Mov(Rcx, Mem(at(Rax, C_LOW))));
+    asm.emit(Alu(Cmp, Rsp, Reg(Rcx)));
+    asm.jump(JumpIf(Condition::Below), elsewhere);
+    asm.emit(Mov(Rcx, Mem(at(Rax, C_HIGH))));
+    asm.emit(Alu(Cmp, Rsp, Reg(Rcx)));
+    asm.jump(JumpIf(Condition::AboveOrEqual), elsewhere);
+
+    asm.emit(Mov(R15, Mem(at(Rax, LIMIT))));
+    asm.emit(Mov(Rcx, Imm(0)));
+    swap(asm, note(reserve), Rcx);
+    asm.emit(Alu(Cmp, Rcx, Imm(0)));
+    asm.jump(JumpIf(Condition::Equal), elsewhere);
+    store(asm, at(Rbp, LENT_STACK), Rcx);
+    store(asm, at(Rbp, LENT_LIMIT), R15);
+    clear(asm, at(Rbp, LENT_PAIR));
+}
+
+/// The note of the stack whose limit is in `r15`.
+fn note(reserve: i32) -> Address {
+    at(R15, 0i32.wrapping_sub(reserve))
+}
+
+/// Maps a new pair for the record at `r12`, and leaves it in `rbx`. Its size is in `r13`.
+fn map_pair(asm: &mut Assembler, reserve: i32, failed: Label)
+    requires { IsMade asm.old failed }
+    ensures settles { SettlesWithin asm.old asm.new 16384 }
+{
+    map_region(asm, failed);
+    asm.emit(Mov(R14, Reg(Rbx)));
+    map_region(asm, failed);
+    find_pair(asm);
+    store(asm, at(R15, C_LOW), R14);
+    asm.emit(Alu(Add, R14, Reg(R13)));
+    store(asm, at(R15, C_HIGH), R14);
+    asm.emit(Lea(Rcx, at(Rbx, reserve)));
+    store(asm, at(R15, LIMIT), Rcx);
+    store(asm, at(R15, RECORD), R12);
+    store(asm, at(R15, REGION), Rbx);
+}
+
+/// Lends the pair in `rbx`, which has nothing on it.
+fn lend_pair(asm: &mut Assembler)
+    ensures settles { SettlesWithin asm.old asm.new 4096 }
+{
+    find_pair(asm);
+    clear(asm, at(Rbx, 0));
+    store(asm, at(Rbp, LENT_STACK), R15);
+    store(asm, at(Rbp, LENT_PAIR), R15);
+    asm.emit(Mov(Rcx, Mem(at(R15, LIMIT))));
+    store(asm, at(Rbp, LENT_LIMIT), Rcx);
+    asm.emit(Mov(Rcx, Mem(at(R15, C_HIGH))));
+    store(asm, at(Rbp, LENT_C_STACK), Rcx);
+    count_open(asm, 1);
+    store(asm, at(R12, STACK), R15);
 }
 
 /// `_take_back`: the call returns to C. As in `enter::return_stack`, the record then names the thread's own.
@@ -152,9 +179,9 @@ pub fn take_back(reserve: i32) -> Code {
     asm.emit(Mov(Rbx, Mem(at(Rbp, LENT_PAIR))));
     asm.emit(Alu(Cmp, Rbx, Imm(0)));
     asm.jump(JumpIf(Condition::NotEqual), borrowed.label());
-    asm.emit(Mov(Rcx, Mem(at(Rbp, LENT_LIMIT))));
+    asm.emit(Mov(R15, Mem(at(Rbp, LENT_LIMIT))));
     asm.emit(Mov(Rax, Mem(at(Rbp, LENT_STACK))));
-    swap(&mut asm, at(Rcx, -reserve), Rax);
+    swap(&mut asm, note(reserve), Rax);
     asm.emit(Alu(Cmp, Rax, Imm(0)));
     asm.refer(JumpIf(Condition::NotEqual), Symbol::Runtime(Runtime::Panic));
     asm.emit(Ret);

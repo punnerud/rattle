@@ -25,6 +25,3 @@ HIDDEN _Noreturn void rattle_library_panic(void) {
     rattle_library_explain();
     for (;;) __asm__ volatile("udf #0");
 }
-
-// foreign.c's, for code of the proved encoder.
-HIDDEN _Noreturn void rattle_foreign_early(void) { rattle_library_panic(); }

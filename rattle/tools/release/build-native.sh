@@ -52,8 +52,7 @@
 #   --quick-arm64       experimental ARM64 Quick with baseline fallback
 #   --compact           experimental ARM64 function bodies with one wide retry on LargeCode
 #   --proved-baseline   experimental proved generator and encoder: the baseline generator with the A64 encoder that
-#                       compiler/backend/arm64/prove.py proves. Its programs that call C, or that C calls, also
-#                       link compiler/backend/runtime/darwin/foreign.c. It has no bundle
+#                       compiler/backend/arm64/prove.py proves. It has no bundle
 #   --no-bundle         don't build the library bundle
 # The caller is expected to run it under nice -n 10.
 set -euo pipefail
