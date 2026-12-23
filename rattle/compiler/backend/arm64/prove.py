@@ -436,7 +436,7 @@ def changed(tree, file, pairs):
     return at
 
 
-def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems)/lemmas/(\w+)\.antt", said))
+def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems)/(?:lemmas|specs)/(\w+)\.antt", said))
 
 
 def wrong_words(tree, proof):
