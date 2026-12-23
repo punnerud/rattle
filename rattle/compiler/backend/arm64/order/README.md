@@ -90,6 +90,9 @@ of their order. These rules are used, at the revision above:
 | `dmb.ld` | hwreqs 133 | loads before a CASAL that fails come before later stores | none that can show it, see below |
 | `dob`, `pob` | hwreqs 94 to 97, 116 to 119 | a store never rests on a load that comes later | the table above |
 
+It isn't about nothing: all its premises hold of the small run in `Passing`, where one thread hands a value to another by STLR and LDAR, and
+the other stores it.
+
 **A CASAL that fails isn't a release.** Without a barrier, `LDR; CASAL; STR` leaves the load and the last store unordered if the CASAL stores
 nothing. `Failing` has a run with a wrong end that the rules allow, and forbid with `DMB ISHLD` on the failing path. This is a gap by Arm's
 rules, and we haven't seen it happen. A litmus run without the bad end proves nothing.
@@ -130,13 +133,12 @@ only, `M7-arm-events`.
 - **How a thread starts.** `starts` in `Graph` orders what a thread did before it started another. It isn't a rule of
   Arm's but a promise by the system, and it asks for nothing unless a run says that a thread was started.
 - **The threads aren't joined to the compiler's code yet.** `IsDrawn` and `Follows` take as given which events a program's accesses have, and
-  that a write needs no more loads than it says. Both have to come from the ARM64 model, by `Words` and `Needs`. No example
-  shows yet that the two can hold together. System calls count as updates of words of the system, which macOS doesn't promise.
+  that a write needs no more loads than it says. Both have to come from the ARM64 model, by `Words` and `Needs`. System calls count as updates of words of the system, which macOS doesn't promise.
 - The model has no LDXR or STXR, no DMB of other kinds, and no LDADDAL or SWPAL whose result goes to XZR, which isn't an acquire. Neither encoder writes those.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 78 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 80 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
 already assume. No forbidden result was seen in 49 million tries of each on an Apple M3 Pro, and in 90 million for each
 dependency. Without the rule, the result

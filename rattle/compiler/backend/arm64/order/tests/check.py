@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -156,6 +156,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("an atomic load may be plain", DRAWN,
      "Reading t j a → Acquires g (d.load t j a)",
      "Reading t j a → Loads g (d.load t j a)", "goes_first"),
+    ("what was loaded is another store's value", PASSING, "source = row 0 0 0 2 0 0 0 0;", "source = row 0 0 0 0 0 0 0 0;", "is_a_run"),
+    ("the store is said not to need what was loaded", PASSING, "Wants (suc zero) zero (suc zero) = Unit", "Wants (suc zero) zero (suc zero) = ⊥", "follows"),
 ]
 
 
