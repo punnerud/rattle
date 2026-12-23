@@ -1,10 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- Whole processes, with no premise left: one that returns a constant, and one whose status is a number that
--- its contract promises.
+-- Whole processes of files that `macho_image` writes: one that returns a constant, and one whose status is a
+-- number that its contract promises.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Lemmas.Arriving use arrives_home
 from Rattle.arm64_darwin.specs.Lemmas.Calling use begun, call_of, processor
 use Rattle.arm64_darwin.specs.Lemmas.Main
@@ -13,13 +14,16 @@ from Rattle.arm64_darwin.specs.Lemmas.Returning use Returns, gives
 use Rattle.arm64_darwin.specs.Lemmas.Sum
 use Rattle.arm64_darwin.specs.Lemmas.SumCode
 from Rattle.arm64_darwin.specs.Lemmas.Witness use
-    IsReady, IsWhole, RunsMain, code_seen, is_whole_program, linking, runs_main, setting, the_image,
-    the_process
-from Rattle.arm64_darwin.specs.MachO use page
+    IsReady, IsWhole, RunsMain, a_file, a_process, are_apart, code_seen, is_linked, is_loaded,
+    is_whole_program, linking, names, objects, runs_main, setting, the_image
+from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct
 from Rattle.arm64_darwin.specs.System use IsDarwin
+from Rattle.arm64_darwin.specs.Writing use file_of
 from Rattle.arm64_loading.specs.Started use Started
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.assembler.specs.Follows use Runs
+from Rattle.base.specs.Text use Bytes
+from Rattle.macho_image.specs.Image use IsLinked
 from Rattle.x64_refinement.specs.Linking use abi_of
 from RattleBehavior.Behavior use exited
 from RattleDenotation.Operations use Invocation
@@ -42,15 +46,15 @@ from std.Path use refl, subst, subst⁻¹, ◌≡◌
 
 -- ## A status that MIR computes
 
-mod _ (it : Compiled) (code slide : ℕ) (is_whole : slide % page ≡ 0) (is_low : slide ≤ 2 ^ 32) where
+mod _ (it : Compiled) (code : ℕ) {file : Bytes} {process : Process}
+    (linked : IsLinked (objects it) names file) (loaded : IsLoaded (file_of file) process) where
   -- Unless its stack runs out, `main` returns after finitely many moves and the process ends with that
   -- status.
   pub record EndsWith (now : Cpu Registers) : Type 1 where
-    pub started : Started _ (the_image it slide is_whole is_low) now.bytes
+    pub started : Started _ (the_image it linked loaded) now.bytes
     pub ends :
-        let its = linking it slide is_whole is_low now.bytes started in
-        let at = setting it slide is_whole is_low now.bytes started in
-        let process = the_process it slide is_whole is_low in
+        let its = linking it linked loaded now.bytes started in
+        let at = setting it linked loaded now.bytes started in
         (kernel : Kernel (processor its at 0))
         → IsDarwin (abi_of arm64_chip its) kernel at.image process.address_of process.stack
         → Reaches
@@ -58,7 +62,7 @@ mod _ (it : Compiled) (code slide : ℕ) (is_whole : slide % page ≡ 0) (is_low
             at
             (λ last.
               Runs arm64_chip
-                (code_seen it slide is_whole is_low)
+                (code_seen it linked loaded)
                 (plain process.may_read process.may_write)
                 (λ end. kernel.service_at end.registers ≡ some (ends_process (exited code)))
                 last.cpu)
@@ -66,10 +70,10 @@ mod _ (it : Compiled) (code slide : ℕ) (is_whole : slide % page ≡ 0) (is_low
 
   -- No function has an instance of its own, so what a call enters is what MIR says.
   enters_the_same :
-      (now : Cpu Registers) (started : Started _ (the_image it slide is_whole is_low) now.bytes)
+      (now : Cpu Registers) (started : Started _ (the_image it linked loaded) now.bytes)
       (invocation : Invocation)
       → Mir.enter (program it) invocation
-        ≡ enter (program_in (setting it slide is_whole is_low now.bytes started)) invocation
+        ≡ enter (program_in (setting it linked loaded now.bytes started)) invocation
   enters_the_same _ _ _ = refl
 
   pub ends_with : (steps : ℕ)
@@ -78,12 +82,12 @@ mod _ (it : Compiled) (code slide : ℕ) (is_whole : slide % page ≡ 0) (is_low
           (int u8 (pos code))
           steps
           (at_node (root (Mir.enter (program it) (main_call 0))) [])
-      → (now : Cpu Registers) → IsReady it slide is_whole is_low now
+      → (now : Cpu Registers) → IsReady it linked loaded now
       → EndsWith now
   ends_with steps computes now ready =
-      let runs = runs_main it slide is_whole is_low now ready in
-      let its = linking it slide is_whole is_low now.bytes runs.started in
-      let at = setting it slide is_whole is_low now.bytes runs.started in
+      let runs = runs_main it linked loaded now ready in
+      let its = linking it linked loaded now.bytes runs.started in
+      let at = setting it linked loaded now.bytes runs.started in
       record {
         started = runs.started;
         ends = λ kernel is_darwin.
@@ -100,12 +104,42 @@ mod _ (it : Compiled) (code slide : ℕ) (is_whole : slide % page ≡ 0) (is_low
 
 -- ## The programs
 
-pub a_whole_program : IsWhole Main.compiled 0 refl (omega only)
-a_whole_program = is_whole_program Main.compiled 0 refl (omega only)
+-- About any file that `macho_image` writes for the program, and any process that macOS makes of it.
+pub a_whole_program : {file : Bytes} {process : Process}
+    → (linked : IsLinked (objects Main.compiled) names file)
+      (loaded : IsLoaded (file_of file) process)
+    → IsWhole Main.compiled linked loaded
+a_whole_program = is_whole_program Main.compiled
 
 -- The other program adds the numbers up to ten, in a loop that calls a function.
-pub sum_is_whole : IsWhole SumCode.compiled 0 refl (omega only)
-sum_is_whole = is_whole_program SumCode.compiled 0 refl (omega only)
+pub sum_is_whole : {file : Bytes} {process : Process}
+    → (linked : IsLinked (objects SumCode.compiled) names file)
+      (loaded : IsLoaded (file_of file) process)
+    → IsWhole SumCode.compiled linked loaded
+sum_is_whole = is_whole_program SumCode.compiled
+
+-- Both have a file and a process.
+pub record Exists (it : Compiled) : Type 1 where
+  pub file : Bytes
+  pub process : Process
+  pub linked : IsLinked (objects it) names file
+  pub loaded : IsLoaded (file_of file) process
+  pub are_apart : AreDistinct process.address_of
+
+exists : (it : Compiled) → Exists it
+exists it = record {
+  file = a_file it 0 refl (omega only);
+  process = a_process it 0 refl (omega only);
+  linked = is_linked it 0 refl (omega only);
+  loaded = is_loaded it 0 refl (omega only);
+  are_apart = are_apart it 0 refl (omega only);
+}
+
+pub there_is_one : Exists Main.compiled
+there_is_one = exists Main.compiled
+
+pub there_is_a_sum : Exists SumCode.compiled
+there_is_a_sum = exists SumCode.compiled
 
 abbrev the_sum : Program
 the_sum = program SumCode.compiled
@@ -123,10 +157,12 @@ sum_is_correct =
     subst (λ (its : Program). IsCorrect its 0 (gives 55)) SumCode.is_of_the_sum Sum.is_correct
 
 -- So that is the status that the process ends with.
-pub sum_ends_with_55 : (now : Cpu Registers)
-    → IsReady SumCode.compiled 0 refl (omega only) now
-    → EndsWith SumCode.compiled 55 0 refl (omega only) now
-sum_ends_with_55 = ends_with SumCode.compiled 55 0 refl (omega only) 200 computes_the_sum
+pub sum_ends_with_55 : {file : Bytes} {process : Process}
+    → (linked : IsLinked (objects SumCode.compiled) names file)
+      (loaded : IsLoaded (file_of file) process) (now : Cpu Registers)
+    → IsReady SumCode.compiled linked loaded now
+    → EndsWith SumCode.compiled 55 linked loaded now
+sum_ends_with_55 linked loaded = ends_with SumCode.compiled 55 linked loaded 200 computes_the_sum
 
 -- And it is what any contract of it promises.
 pub sum_is_promised : (claim : Claim {0, 0}) → IsCorrect the_sum 0 claim → ∥ claim.ensures 55 [] ∥₁

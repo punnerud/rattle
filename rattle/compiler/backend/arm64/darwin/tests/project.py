@@ -11,8 +11,7 @@ def lay(at, name, text, *copies):
               **{n: f"{rattle}/logic/semantics/{p}" for n, p in semantics}}
     modules = {("arm64_darwin", f"specs/{name}"): text}
     for owner, path, file in copies: modules[owner, path] = open(f"{rattle}/{file}").read()
-    for owner in {o for o, _ in modules}:
-        mounts[f"Rattle.{owner}"] = "." if owner == "arm64_darwin" else f"../{owner}"
+    order = ["base", "link", "macho_image", "arm64_darwin"]; owners = [o for o in order if o in {o for o, _ in modules}]
     for (owner, path), text in modules.items():
         src = f"{at}/{owner}/src"; parent = src
         os.makedirs(os.path.dirname(f"{src}/{path}"), exist_ok=True); open(f"{src}/{path}.antt", "w").write(text)
@@ -20,14 +19,15 @@ def lay(at, name, text, *copies):
             to = f"{src}/Lib.antt" if parent == src else parent + ".antt"; line = f"pub mod {part}\n"
             if not os.path.exists(to) or line not in open(to).readlines(): open(to, "a").write(line)
             parent += f"/{part}"
-        json.dump({"name": owner, "mounts": {**mounts, f"Rattle.{owner}": "."} if owner == "arm64_darwin" else
-                   {k: v for k, v in mounts.items() if not k.startswith("Rattle.")},
+        below = {f"Rattle.{o}": f"../{o}" for o in owners[:owners.index(owner)]}
+        json.dump({"name": owner, "mounts": {**mounts, **below, f"Rattle.{owner}": "."},
                    "native-extensions": ["nat", "char", "string"]}, open(f"{at}/{owner}/antt-project.json", "w"))
     return f"{at}/arm64_darwin/src/specs/{name}.antt"
 
 darwin = "compiler/backend/arm64/darwin"
 MACHO = ("arm64_darwin", "specs/MachO", f"{darwin}/specs/MachO.antt")
-WRITING = [MACHO, ("arm64_darwin", "specs/Writing", f"{darwin}/specs/Writing.antt"),
+IMAGE = [("macho_image", "specs/Writing", "compiler/backend/macho/image/specs/Writing.antt")]
+WRITING = [MACHO, *IMAGE, ("arm64_darwin", "specs/Writing", f"{darwin}/specs/Writing.antt"),
            ("base", "specs/Text", "compiler/base/specs/Text.antt"),
            ("link", "specs/Internal/Bytes", "compiler/backend/link/specs/Internal/Bytes.antt")]
 WORDS = [("arm64_darwin", "specs/Lemmas/Words", f"{darwin}/lemmas/Words.antt")]

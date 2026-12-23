@@ -1,0 +1,221 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The bytes of an executable for macOS that has a linked image in it. None of this is trusted, since
+-- `lemmas/Parsing.antt` runs `parse` on it.
+--
+-- The format follows roscopeco/rattle da0d20e22, `over/compiler/backend/link/src/macho.rt`, changed for
+-- this port: the page of Mach-O headers takes the place of the image's own page of headers, so that every
+-- offset in the file is the linker's. In memory:
+--
+--   0           `__TEXT`, a page of headers
+--   16384       `__RATTLE_CONST`, the list of pointers and the constants without any
+--   text        `__RATTLE_TEXT`
+--   variables   `__RATTLE_DATA`, whose bytes after `zeros` aren't in the file
+--   end         `__DATA_CONST`, a page with a pointer to each function of libSystem's
+--   end + page  `__LINKEDIT`, with their names and the signature
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Bytes use HasAt
+from RattleLanguage.Options use all
+from RattleLemmas.Lists use flat_map
+from native.Bool use ltb
+from native.List use get_or, length
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub page : ℕ
+page = 16384
+
+-- A function's name in C, without the zero that ends it.
+abbrev pub Name : Type 0
+Name = List ℕ
+
+abbrev pub first_address : ℕ
+first_address = 2 ^ 32
+
+pub record Plan : Type 0 where
+  pub text : ℕ
+  pub variables : ℕ
+  pub zeros : ℕ
+  pub end : ℕ
+  pub entry : ℕ
+  pub imports : List Name
+  pub signature : ℕ  -- where it is in the file
+  pub signature_size : ℕ
+  pub links_size : ℕ  -- of `__LINKEDIT` in memory
+
+-- `n` bytes, low byte first.
+abbrev pub digits : (n number : ℕ) → Bytes
+digits zero _ = []
+digits (suc n) number = number % 256 ∷ digits n (number / 256)
+
+abbrev pub words : List ℕ → Bytes
+words = flat_map (digits 4)
+
+abbrev pub longs : List ℕ → Bytes
+longs = flat_map (digits 8)
+
+abbrev zero_page_name : List ℕ  -- __PAGEZERO
+zero_page_name = [ 0x41505f5f, 0x455a4547, 0x4f52, 0x0 ]
+
+abbrev text_name : List ℕ  -- __TEXT
+text_name = [ 0x45545f5f, 0x5458, 0x0, 0x0 ]
+
+abbrev constants_name : List ℕ  -- __RATTLE_CONST
+constants_name = [ 0x41525f5f, 0x454c5454, 0x4e4f435f, 0x5453 ]
+
+abbrev code_name : List ℕ  -- __RATTLE_TEXT
+code_name = [ 0x41525f5f, 0x454c5454, 0x5845545f, 0x54 ]
+
+abbrev variables_name : List ℕ  -- __RATTLE_DATA
+variables_name = [ 0x41525f5f, 0x454c5454, 0x5441445f, 0x41 ]
+
+abbrev table_name : List ℕ  -- __DATA_CONST
+table_name = [ 0x41445f5f, 0x435f4154, 0x54534e4f, 0x0 ]
+
+abbrev links_name : List ℕ  -- __LINKEDIT
+links_name = [ 0x494c5f5f, 0x44454b4e, 0x5449, 0x0 ]
+
+-- The two words of a number of 8 bytes.
+abbrev pub low : ℕ → ℕ
+low number = number % 2 ^ 32
+
+abbrev pub high : ℕ → ℕ
+high number = number / 2 ^ 32
+
+abbrev pub segment_command : (name : List ℕ) (address size offset stored rights flags : ℕ) → List ℕ
+segment_command name address size offset stored rights flags =
+    [ 0x19, 72 ]
+    ++ (name ++ [ low address, high address, low size, high size, low offset, high offset,
+        low stored, high stored, rights, rights, 0, flags ])
+
+abbrev pub import_count : Plan → ℕ
+import_count plan = length plan.imports
+
+-- Each name has a zero after it, and the first one has a zero before it.
+abbrev pub name_bytes : List Name → Bytes
+name_bytes [] = []
+name_bytes (name ∷ rest) = name ++ (0 ∷ name_bytes rest)
+
+-- The first library's function whose name is at `at`.
+abbrev pub import_words : (at : ℕ) → List Name → List ℕ
+import_words _ [] = []
+import_words at (name ∷ rest) = (1 + 512 * at) ∷ import_words (at + length name + 1) rest
+
+-- A header, and where each segment's pointers are. The table starts at `end`.
+abbrev pub links_start_at : (end count : ℕ) → List ℕ
+links_start_at end count = [ 0, 32, 88, 88 + 4 * count, count, 1, 0, 0, 7, 0, 0, 0, 0, 0, 32, 0, 24,
+    page + 65536 * 6, low end, high end, 0, 1 ]
+
+abbrev pub links_from : (end : ℕ) → List Name → Bytes
+links_from end names =
+    words (links_start_at end (length names))
+    ++ (words (import_words 1 names) ++ (0 ∷ name_bytes names))
+
+abbrev pub links_start : Plan → List ℕ
+links_start plan = links_start_at plan.end (import_count plan)
+
+abbrev pub links_of : Plan → Bytes
+links_of plan = links_from plan.end plan.imports
+
+-- Every pointer but the last says that the next one is 8 bytes further on.
+abbrev pub table_words : (index : ℕ) → List Name → List ℕ
+table_words _ [] = []
+table_words index [ _ ] = [ 2 ^ 63 + index ]
+table_words index (_ ∷ rest) = (2 ^ 63 + 2 ^ 52 + index) ∷ table_words (suc index) rest
+
+abbrev pub links_offset : Plan → ℕ
+links_offset plan = plan.zeros + page
+
+abbrev pub loader_words : List ℕ  -- /usr/lib/dyld
+loader_words = [ 0x7273752f, 0x62696c2f, 0x6c79642f, 0x64, 0x0 ]
+
+abbrev pub library_words : List ℕ  -- /usr/lib/libSystem.B.dylib
+library_words =
+    [ 0x7273752f, 0x62696c2f, 0x62696c2f, 0x74737953, 0x422e6d65, 0x6c79642e, 0x6269, 0x0 ]
+
+abbrev pub commands_of : Plan → List ℕ
+commands_of plan =
+    let links = links_offset plan in
+    let stored = plan.signature + plan.signature_size - links in
+    segment_command zero_page_name 0 first_address 0 0 0 0
+    ++ (segment_command text_name first_address page 0 page 5 0
+        ++ (segment_command constants_name (first_address + page) (plan.text - page) page
+              (plan.text - page) 1 0
+            ++ (segment_command code_name (first_address + plan.text) (plan.variables - plan.text)
+                  plan.text (plan.variables - plan.text) 5 0
+                ++ (segment_command variables_name (first_address + plan.variables)
+                      (plan.end - plan.variables) plan.variables (plan.zeros - plan.variables) 3 0
+                    ++ (segment_command table_name (first_address + plan.end) page plan.zeros page 3
+                          0x10
+                        ++ (segment_command links_name (first_address + plan.end + page)
+                              plan.links_size links stored 1 0
+                            ++ ([ 0x80000034, 16, links, length (links_of plan) ]
+                                ++ ([ 2, 24, links, 0, links, 0 ]
+                                    ++ ([ 0xb, 80 ]
+                                        ++ ([ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+                                            ++ ([ 0xe, 32, 12 ]
+                                                ++ (loader_words
+                                                    ++ ([ 0x32, 24, 1, 0xe0400, 0xe0400, 0 ]
+                                                        ++ ([ 0x80000028, 24 ]
+                                                            ++ ([ low plan.entry, high plan.entry,
+                                                            0, 0 ]
+                                                            ++ ([ 0xc, 56, 24, 2, 1351 * 65536,
+                                                            65536 ]
+                                                            ++ (library_words ++ [ 0x1d, 16,
+                                                            plan.signature,
+                                                            plan.signature_size ])))))))))))))))))
+
+abbrev pub header_words : Plan → List ℕ
+header_words plan = [ 0xfeedfacf, 0x100000c, 0, 2, 15, 776, 0x200085, 0 ] ++ commands_of plan
+
+abbrev pub headers_of : Plan → Bytes
+headers_of plan = words (header_words plan)
+
+-- Of a name, so it isn't zero.
+abbrev pub is_byte : ℕ → Bool
+is_byte byte = ltb 0 byte && ltb byte 256
+
+abbrev pub is_name : Name → Bool
+is_name name = ltb (length name) 1024 && all is_byte name
+
+-- A table of at least one function, in one page.
+pub record AreImports (names : List Name) : Type 0 where
+  pub count : (0 < length names) × (length names ≤ 2048)
+  pub are_names : all is_name names ≡ true
+
+-- What the format can hold.
+pub record Fits (plan : Plan) : Type 0 where
+  pub are_pages :
+      (plan.text % page ≡ 0)
+      × (plan.variables % page ≡ 0)
+      × (plan.zeros % page ≡ 0)
+      × (plan.end % page ≡ 0)
+      × (plan.links_size % page ≡ 0)
+  pub are_in_order :
+      page < plan.text
+      × plan.text < plan.variables
+      × plan.variables < plan.zeros
+      × plan.zeros ≤ plan.end
+      × plan.end < 2 ^ 46
+  pub has_entry : (plan.entry % 4 ≡ 0) × (plan.entry < plan.end)
+  pub has_imports : (0 < import_count plan) × (import_count plan ≤ 2048)
+  pub are_names : all is_name plan.imports ≡ true
+  pub names_fit : length (name_bytes plan.imports) < 2 ^ 22
+  pub has_links :
+      (links_offset plan + length (links_of plan) ≤ plan.signature)
+      × (plan.signature + plan.signature_size < 2 ^ 32)
+      × (plan.signature + plan.signature_size ≤ links_offset plan + plan.links_size)
+      × (plan.links_size < 2 ^ 33)
+
+pub record IsWritten (plan : Plan) (body file : Bytes) : Type 0 where
+  pub fits : Fits plan
+  pub size : plan.signature + plan.signature_size ≡ length file
+  pub has_headers : HasAt file 0 (headers_of plan)
+  pub has_body : HasAt file page body
+  pub body_size : page + length body ≡ plan.zeros
+  pub has_table : HasAt file plan.zeros (longs (table_words 0 plan.imports))
+  pub has_links : HasAt file (links_offset plan) (links_of plan)

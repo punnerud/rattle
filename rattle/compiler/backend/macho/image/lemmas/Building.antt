@@ -1,0 +1,100 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The steps of `commands.rt` and `write`. A loop's invariant says that what is written, and what the rest
+-- of the items give, is what all of them give.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base.specs.Text use Bytes
+from Rattle.macho_image.specs.Image use names_of
+from Rattle.macho_image.specs.Writing use
+    AreImports, Name, digits, import_words, is_name, longs, name_bytes, table_words, words
+from RattleLanguage.Options use all
+from RattleLemmas.Digits use to_digits, to_le_bytes
+from RattleLemmas.Lists use flat_map
+from RattleLemmas.Widths use w32, w64
+from RattleOwnership.References use RefValue
+from native.Bool use ltb
+from native.List use drop, get_elem?, length, length-append
+from std.Bool use true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub same_digits : (n number : ℕ) → to_digits 256 n number ≡ digits n number
+same_digits zero _ = refl
+same_digits (suc n) number = ap (λ rest. number % 256 ∷ rest) (same_digits n (number / 256))
+
+pub same_words : (numbers : List ℕ) → flat_map (to_le_bytes w32) numbers ≡ words numbers
+same_words [] = refl
+same_words (number ∷ rest) =
+    ap₂ (λ (one more : List ℕ). one ++ more) (same_digits 4 number) (same_words rest)
+
+pub step_on : {A : Type 0} {old new all left tail : List A} (front : List A)
+    → old ++ left ≡ all
+    → left ≡ front ++ tail
+    → new ≡ old ++ front
+    → new ++ tail ≡ all
+step_on {old} {tail} front so_far splits is =
+    ap (λ it. it ++ tail) is ∙ append_assoc old front tail ∙ ap (λ it. old ++ it) (sym splits)
+    ∙ so_far
+
+pub import_words_length :
+    (at : ℕ) (names : List Name) → length (import_words at names) ≡ length names
+import_words_length _ [] = refl
+import_words_length at (name ∷ rest) = ap suc (import_words_length (at + length name + 1) rest)
+
+pub names_are_short :
+    (names : List Name) → all is_name names ≡ true → length (name_bytes names) ≤ 1024 * length names
+names_are_short [] _ = omega
+names_are_short (name ∷ rest) good =
+    let split : (length name < 1024) × (all is_name rest ≡ true) =
+      grind_qf only good in
+    omega only (split.0, names_are_short rest split.1, length-append name (0 ∷ name_bytes rest))
+
+pub names_so_far : {written left : Bytes} (names : List Name)
+    → written ++ left ≡ 0 ∷ name_bytes names
+    → AreImports names
+    → length written ≤ 1 + 2 ^ 21
+names_so_far {written} {left} names is are_imports =
+    omega only (ap length is, length-append written left, names_are_short names are_imports.are_names,
+      are_imports.count)
+
+pub names_at : (imports : List (RefValue Bytes)) (index : ℕ) {name : RefValue Bytes}
+    → get_elem? imports index ≡ some name
+    → drop index (names_of imports) ≡ name.now ∷ drop (suc index) (names_of imports)
+names_at [] _ never = absurd (cc only never)
+names_at (_ ∷ _) zero is = cc only is
+names_at (_ ∷ rest) (suc index) is = names_at rest index is
+
+pub names_from : (names : List Name) (index : ℕ)
+    → index < length names
+    → (name : Name) × (drop index names ≡ name ∷ drop (suc index) names)
+names_from [] _ never = absurd (omega only never)
+names_from (name ∷ _) zero _ = (name, refl)
+names_from (_ ∷ rest) (suc index) inside = names_from rest index (omega only inside)
+
+pub none_left : (names : List Name) (index : ℕ) → length names ≤ index → drop index names ≡ []
+none_left [] zero _ = refl
+none_left [] (suc _) _ = refl
+none_left (_ ∷ _) zero never = absurd (omega only never)
+none_left (_ ∷ rest) (suc index) all = none_left rest index (omega only all)
+
+-- An entry of the table says whether there is one more.
+pub step_table : (at next : ℕ) (names : List Name) {name : Name} {rest : List Name}
+    → names ≡ name ∷ rest
+    → ((length rest ≡ 0) × (next ≡ 0)) ⊎ ((0 < length rest) × (next ≡ 2 ^ 52))
+    → longs (table_words at names) ≡ digits 8 (2 ^ 63 + next + at) ++ longs (table_words (suc at) rest)
+step_table at next names {name} {rest} splits either =
+    rw splits (one rest either)
+  where
+    one : (rest : List Name)
+        → ((length rest ≡ 0) × (next ≡ 0)) ⊎ ((0 < length rest) × (next ≡ 2 ^ 52))
+        → longs (table_words at (name ∷ rest))
+          ≡ digits 8 (2 ^ 63 + next + at) ++ longs (table_words (suc at) rest)
+    one [] (inl (_, is)) = rw is refl
+    one [] (inr (never, _)) = absurd (omega only never)
+    one (_ ∷ _) (inl (never, _)) = absurd (omega only never)
+    one (after ∷ more) (inr (_, is)) =
+        ap (λ step. digits 8 (2 ^ 63 + step + at) ++ longs (table_words (suc at) (after ∷ more))) (sym is)
