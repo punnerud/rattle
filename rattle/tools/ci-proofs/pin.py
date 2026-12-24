@@ -8,7 +8,7 @@
     pin.py name             the artifact that keeps the checker for later runs
 
 pin.json has the sums of the three programs, the commit they were built from, and the run from nothing that they checked it in.
-`seed_step` is the sum of the one_step.py that counts as the way that run ran its steps, as it hadn't noted one itself.
+`seed_step` is only for a run that didn't note how it ran its steps: the sum of the one_step.py that counts as that. The verdict says so.
 README.md says when the pin has to move."""
 import json, os, shutil, subprocess, sys
 

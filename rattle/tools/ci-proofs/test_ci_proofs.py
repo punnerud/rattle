@@ -487,7 +487,12 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             heard = io.StringIO()
             with unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: []), contextlib.redirect_stdout(heard), self.assertRaises(SystemExit) as end:
                 ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
-            self.assertEqual(end.exception.code, 10)
+            self.assertEqual(end.exception.code, 0)
+            self.assertIn("its steps saw the runner's whole environment", heard.getvalue())
+            for parts, fault, code in (["arm64"], [], 10), (list(ci_proofs.PARTS), ["one"], 1):
+                with unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: fault), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as end:
+                    ci_proofs.verdict(parts, at + "/results", at + "/needs")
+                self.assertEqual(end.exception.code, code)
             self.assertTrue(heard.getvalue().startswith("## ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: 1 of 2 steps ran now, and 1 are from runs 1"), heard.getvalue()[:300])
             self.assertIn("Whether the new one accepts them is said by the next full run", heard.getvalue())
 
@@ -500,7 +505,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         for path in ("rattle/library/std/src/lib.rt", "rattle/compiler/backend/macho/src/lib.rt", "rattle/compiler/backend/runtime/darwin/shim.c", "rattle/compiler/backend/arm64/prove.py", "rattle/compiler/lower/proofs/Any.antt",
                      "rattle/compiler/cli/rattle/src/build.rt", "rattle/tools/ci-proofs/ci_proofs.py", "README.md"): self.assertFalse(counts(path), path)
         its = ci_proofs.pin.pin()
-        self.assertEqual([len(its[k]) for k in ("rattle", "antt", "antt_core", "seed_step", "commit")], [64, 64, 64, 64, 40])
+        self.assertEqual([len(its[k]) for k in ("rattle", "antt", "antt_core", "commit")], [64, 64, 64, 40])
 
     def test_the_input_of_the_tools(self):
         for path, part, is_in in (("rattle/compiler/mir/src/lib.rt", "tools", True), ("rattle/compiler/mir/src/lib.rt", "image", False), ("antt/crates/antt/src/main.rs", "antt", True),

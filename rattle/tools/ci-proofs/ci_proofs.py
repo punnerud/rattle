@@ -400,7 +400,7 @@ def counts(it):
     """Whether a step counts as proved from nothing: a run from nothing ran it, which takes no step from another. The run that pin.json
     names didn't note that itself, nor how it ran its steps."""
     its = pin.pin()
-    return it.get("from_nothing") is True or (it["run"] == its["run"] and "from_nothing" not in it and its["seed_step"] == STEP)
+    return it.get("from_nothing") is True or (it["run"] == its["run"] and "from_nothing" not in it and its.get("seed_step") == STEP)
 
 
 class Kept:
@@ -920,7 +920,9 @@ def verdict(parts, folder, needs):
     its = pin.pin()
     by = (f"The proofs were checked by a fixed `rattle` for x86-64 Linux with the sum {tools['rattle']}, built from commit {its['commit']}. "
           f"This run also built the commit's own, with the sum {os.environ.get('NEW_SUM', '')}, and that one checked nothing here. "
-          "**So the pinned compiler accepts the new sources. Whether the new one accepts them is said by the next full run.**\n\n" if TOGETHER else
+          "**So the pinned compiler accepts the new sources. Whether the new one accepts them is said by the next full run.**\n\n"
+          + (f"The run from nothing, {its['run']}, didn't note how it ran its steps. By reading its source, the command, the folder and the exit code are the same as "
+             "now, but its steps saw the runner's whole environment, and not a fixed list of variables.\n\n" if its.get("seed_step") else "") if TOGETHER else
           f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. ")
     said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             by +
@@ -933,7 +935,8 @@ def verdict(parts, folder, needs):
     print("\n".join(said))
     if to := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(to, "a") as f: f.write("\n".join(said) + "\n" + table(results)[:900_000] + "\n")
-    sys.exit(1 if found else 0 if is_full else 10)  # 10 as in quick.py: only the full check ends with 0
+    # 10 as in quick.py: only parts, or steps of an earlier run. One that is put together is an answer for the whole commit, and its first line says what it is.
+    sys.exit(1 if found else 0 if is_full or (TOGETHER and set(parts) >= set(PARTS)) else 10)
 
 
 def main():

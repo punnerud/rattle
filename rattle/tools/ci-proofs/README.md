@@ -139,7 +139,8 @@ has none.
 ## Put together from steps proved from nothing
 
 `put_together` gives the answer for a commit without running every step. Its verdict says `ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM
-NOTHING`, with how many steps ran now and which runs the others are from. It never says that the check was from nothing, and it ends with exit code 10.
+NOTHING`, with how many steps ran now and which runs the others are from. It never says that the check was from nothing. With all the parts and no fault it ends with exit code 0, as it is an answer for the whole
+commit. With fewer parts it ends with 10.
 
 **Which steps count.** One that a run with `from_nothing` ran. Such a run takes no step from another, so all that the step read was made there
 too. Each entry in a job's result has the run and the commit that first ran the step, whether that run was from nothing, the sum of
@@ -164,8 +165,8 @@ The pin has to move, after a run with `from_nothing`,
 - when the pinned checker can't read the new sources,
 - before each release, where the release's own compiler does the checking.
 
-To move it, set `run`, `commit` and the three sums in `pin.json` to those of that run, and `seed_step` to the sum of its `one_step.py`. The first pin's run hadn't noted how it ran its steps. We
-compared the two by reading: the same command, folder and exit code, but it gave the steps the runner's whole environment.
+To move it, set `run`, `commit` and the three sums in `pin.json` to those of that run, and leave out `seed_step`. That is for a run that didn't note how it ran its steps, as the first pin's.
+We compared the two by reading: the same command, folder and exit code, but it gave the steps the runner's whole environment. The verdict says this while it is so.
 
 **What isn't in the key**, and why: `prove.py` and `ci_proofs.py`, as the command they give is in it, and the list of steps and the verdict are made anew; `--threads`; the limit on
 memory and the runner's image, which can only make a step fail.
