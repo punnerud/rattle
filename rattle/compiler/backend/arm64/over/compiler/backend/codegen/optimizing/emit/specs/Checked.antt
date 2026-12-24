@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `encode::write` finds out about the bytes, from what it checks itself. Nothing is taken from `encode::measure`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Lemmas.Passes use AllIn, IsIn, Passing, has
+from Rattle.arm64_performs.specs.Lemmas.Stepping use consults
+from Rattle.arm64_performs.specs.Words use words
+from Rattle.arm64_performs.types use flags-Flags as Flags
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.o3_bytes.specs.Behaves use leaves
+from Rattle.o3_bytes.specs.Relocated use Lie, Written
+from Rattle.o3_emit.specs.Internal use line_of, pool_of
+from Rattle.o3_emit.types use encode-Plan as Plan, line-Line as Line
+from Rattle.x64.types use Inst
+from Rattle.x64_asm.specs.Fine use Below
+from Rattle.x64_asm.types use Item
+from native.List use get_elem?, get_or, length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub nothing : Flags
+nothing = record { cf = false; pf = false; zf = false; sf = false; of = false; }
+
+-- The flags that code may read from an address on. The plan has them for each word.
+abbrev pub flags_at : List Flags → (address : ℕ) → Flag → Bool
+flags_at read address f = has (get_or read (address / 4) nothing) f
+
+abbrev pub label_at : List ℕ → (label : ℕ) → ℕ
+label_at labels label = get_or labels label 0
+
+abbrev pub LineIs : Plan → List ℕ → (at end : ℕ) → Line → Type 0
+LineIs plan bytes at end line =
+    Written (flags_at plan.read) plan.pool bytes (label_at plan.labels) at end (line_of line)
+
+-- A jump to an address in a register may go to any line.
+abbrev pub GoesAnywhere : Inst → (here anywhere : Flags) → Type 0
+GoesAnywhere (Inst.JmpTo _) here anywhere = IsIn anywhere here
+GoesAnywhere _ _ _ = Unit
+
+abbrev pub InstructionIs : Inst → (here next anywhere : Flags) → List ℕ → (at end : ℕ) → Type 0
+InstructionIs it here next anywhere bytes at end =
+    (sets : Bool) × (own : List ℕ) × (words sets it ≡ some own)
+    × (leaves it ≡ false → Passing sets it here next × AllIn here (consults it) × GoesAnywhere it here anywhere)
+    × Lie bytes at (code_bytes own)
+    × (end ≡ at + 4 * length own)
+    × (end ≤ at + 64)
+
+-- Where a line starts: the last one's end.
+abbrev pub start_of : List ℕ → (position : ℕ) → ℕ
+start_of _ zero = 0
+start_of ends (suc before) = get_or ends before 0
+
+abbrev pub AreNamed : (labels : ℕ) → Line → Type 0
+AreNamed labels (Line.Item it) = Below labels it
+AreNamed _ _ = Unit
+
+abbrev pub AreAnywhere : List Flags → Flags → Type 0
+AreAnywhere read anywhere =
+    (address : ℕ) (f : Flag) → flags_at read address f ≡ true → has anywhere f ≡ true
+
+-- What the check before the first line finds.
+pub record IsUsable (plan : Plan) (size : ℕ) : Type 0 where
+  pub has_flags : size < 4 * length plan.read
+  pub are_anywhere : AreAnywhere plan.read plan.read_anywhere
+  pub labels_inside : (label : ℕ) → label_at plan.labels label ≤ plan.end
+  pub is_some : 0 < plan.end
+  pub is_inside : plan.end ≤ size
+  pub is_small : plan.end + 256 ≤ 2 ^ 31
+  pub is_pool : plan.pool ≡ pool_of plan.end
+
+-- The first `count` lines are written up to `at`.
+pub record AreWritten (lines : List Line) (plan : Plan) (count : ℕ) (bytes ends : List ℕ) (at : ℕ) : Type 0 where
+  pub one_each : length ends ≡ count
+  pub ends_at : start_of ends count ≡ at
+  pub is_early : at ≤ 64 * count
+  pub each : (i : ℕ) (line : Line)
+      → i < count
+      → get_elem? lines i ≡ some line
+      → LineIs plan bytes (start_of ends i) (start_of ends (suc i)) line
+  pub inside : (i : ℕ) → start_of ends i ≤ at

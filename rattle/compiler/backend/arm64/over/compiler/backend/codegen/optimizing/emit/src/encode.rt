@@ -5,19 +5,31 @@
 //! Every word comes from `arm64_performs`, whose theorem says that the words do what the instruction does. A line
 //! without words, or one that loses a flag that is read later, refuses the whole function. Its code then comes from the
 //! baseline.
+//!
+//! `measure` only finds where everything goes. `write` checks all of it that its claim rests on.
+
+ghost { from Prim.Native.Nat use suc };
+ghost { from Rattle.o3_emit.specs.Checked use AreNamed, AreWritten, InstructionIs, IsUsable, LineIs };
+ghost { from Rattle.o3_emit.specs.Internal use IsEncoded, pool_of };
+ghost { from Rattle.arm64_performs.specs.Lemmas.Passes use has };
+ghost { from Rattle.arm64_performs.specs.Spelled use Agrees };
+ghost { from RattleLemmas.Quantifiers use All };
+ghost { from RattleLemmas.Results use IfOk };
+ghost { from RattleLemmas.Tests use IsTrue };
+ghost { from native.List use length as vec_len };
+ghost { from package.X86.State.Control use Flag };
+ghost { from Rattle.x64_asm.specs.Fine use Below };
 
 use crate::Declined;
 use crate::line::{Line, Referent};
+use arm64_performs::flags::{self, Flags, NONE};
 use arm64_performs::{Naming, put_entry, try_branch, try_encode, try_jump, try_naming, try_near};
 use image::Image;
 use x64::Inst;
 use x64_asm::{Code, ITEMS, Item, LABELS};
 use x64_assemble::places::Places;
 
-mod flags;
 mod reading;
-
-use flags::{Flags, NONE};
 
 /// No line is longer: `arm64_performs` writes 16 words at most.
 const LONGEST_LINE: usize = 64;
@@ -37,7 +49,7 @@ pub struct Encoded {
     pub ends: Vec<u32>,
 }
 
-/// Where everything is, as `measure` found it. `write` checks that it is so.
+/// Where everything is, as `measure` found it. `write` checks what it uses of it.
 #[derive(Drop)]
 struct Plan {
     /// Whether branches take two words, to reach further.
@@ -58,7 +70,9 @@ pub fn encode(
     _code: &mut Code,
     _places: &mut Places,
     _image: &mut Image,
-) -> Result<Encoded, Declined> {
+) -> Result<Encoded, Declined>
+    ensures { IfOk result λ it. IsEncoded lines.now it.bytes it.ends }
+{
     let labels = laid_out.nlabels;
     if lines.len() > ITEMS || labels > LABELS || !names_exist(lines, labels) {
         return Err(Declined::Assemble);
@@ -123,20 +137,65 @@ fn measure(
 }
 
 /// Writes the lines where the plan has them, and returns where each ends.
-fn write(lines: &[Line], plan: &Plan, before: &[Flags], bytes: &mut [u8]) -> Option<Vec<u32>> {
+fn write(lines: &[Line], plan: &Plan, before: &[Flags], bytes: &mut [u8]) -> Option<Vec<u32>>
+    requires {
+        (length before.now ≡ suc (length lines.now))
+        × (64 * suc (length lines.now) ≤ length bytes.old)
+        × (length lines.now ≤ ITEMS)
+        × All (AreNamed (vec_len plan.now.labels)) lines.now
+    }
+    ensures wrote {
+        (ends : List ℕ)
+        → result ≡ Option.some ends
+        → IsUsable plan.now (length bytes.old)
+          × AreWritten lines.now plan.now (length lines.now) bytes.new ends plan.now.end
+    }
+    ensures kept { length bytes.new ≡ length bytes.old }
+{
+    if !is_usable(plan, bytes.len()) {
+        return None;
+    }
+
     let mut ends = Vec::with_capacity(lines.len());
     let mut at = 0;
     for position in 0..lines.len() {
         at = write_line(lines[position], before[position + 1], plan, bytes, at)?;
         ends.push(at as u32);
     }
-    if at != plan.end || !are_before(&plan.labels, at) {
+    if at != plan.end {
         return None;
     }
     Some(ends)
 }
 
-fn write_line(line: Line, next: Flags, plan: &Plan, bytes: &mut [u8], at: usize) -> Option<usize> {
+/// Whether the plan is one that lines can be checked against, in `size` bytes.
+fn is_usable(plan: &Plan, size: usize) -> bool
+    requires { size < 2 ^ 40 }
+    ensures { IsTrue result → IsUsable plan.now size }
+{
+    plan.read.len() > size / 4
+        && plan.end > 0
+        && plan.end < MAX_CODE
+        && plan.end <= size
+        && plan.pool == (plan.end + 15) / 16 * 16 - POOL_HEADER
+        && are_before(&plan.labels, plan.end)
+        && are_anywhere(&plan.read, plan.read_anywhere)
+}
+
+fn write_line(line: Line, next: Flags, plan: &Plan, bytes: &mut [u8], at: usize) -> Option<usize>
+    requires {
+        IsUsable plan.now (length bytes.old)
+        × (at + 64 ≤ length bytes.old)
+        × (at < 2 ^ 31 - 8)
+        × AreNamed (vec_len plan.now.labels) line
+    }
+    ensures wrote {
+        (end : ℕ)
+        → result ≡ Option.some end
+        → LineIs plan.now bytes.new at end line × (at ≤ end) × (end ≤ at + 64)
+    }
+    ensures kept { Agrees bytes.old bytes.new at (at + 64) }
+{
     let here = plan.read[at / 4];
     let end = match line {
         Line::Item(Item::Here { label }) => {
@@ -196,7 +255,15 @@ fn instruction(
     anywhere: Flags,
     bytes: &mut [u8],
     at: usize,
-) -> Option<usize> {
+) -> Option<usize>
+    requires { at + 64 ≤ length bytes.old }
+    ensures wrote {
+        (end : ℕ)
+        → result ≡ Option.some end
+        → InstructionIs inst.now here next anywhere bytes.new at end
+    }
+    ensures kept { Agrees bytes.old bytes.new at (at + 64) }
+{
     // The next line isn't what runs next.
     if matches!(inst, Inst::Ret | Inst::CallTo { .. }) {
         return try_encode(false, inst, bytes, at);
@@ -207,18 +274,13 @@ fn instruction(
     if matches!(inst, Inst::JmpTo { .. }) && !anywhere.is_in(here) {
         return None;
     }
-    if passes(false, inst, here, next) {
+    if flags::passes(false, inst, here, next) {
         return try_encode(false, inst, bytes, at);
     }
-    if !passes(true, inst, here, next) {
+    if !flags::passes(true, inst, here, next) {
         return None;
     }
     try_encode(true, inst, bytes, at)
-}
-
-fn passes(sets: bool, inst: &Inst, here: Flags, next: Flags) -> bool {
-    let after = flags::after(sets, inst);
-    next.but(after.set).is_in(after.kept) && next.but(after.set).is_in(here)
 }
 
 /// `None` for a line that names no symbol.
@@ -232,7 +294,9 @@ fn naming(line: Line) -> Option<Naming> {
     }
 }
 
-fn are_before(labels: &[usize], end: usize) -> bool {
+fn are_before(labels: &[usize], end: usize) -> bool
+    ensures { IsTrue result → All (λ label. label ≤ end) labels.now }
+{
     for index in 0..labels.len() {
         if labels[index] > end {
             return false;
@@ -241,7 +305,20 @@ fn are_before(labels: &[usize], end: usize) -> bool {
     true
 }
 
-fn names_exist(lines: &[Line], labels: usize) -> bool {
+fn are_anywhere(read: &[Flags], anywhere: Flags) -> bool
+    ensures { IsTrue result → All (λ these. (f : Flag) → has these f ≡ true → has anywhere f ≡ true) read.now }
+{
+    for index in 0..read.len() {
+        if !read[index].is_in(anywhere) {
+            return false;
+        }
+    }
+    true
+}
+
+fn names_exist(lines: &[Line], labels: usize) -> bool
+    ensures { IsTrue result → All (AreNamed labels) lines.now }
+{
     for position in 0..lines.len() {
         let exists = match lines[position] {
             Line::Item(item) => name_exists(&item, labels),
@@ -254,7 +331,9 @@ fn names_exist(lines: &[Line], labels: usize) -> bool {
     true
 }
 
-fn name_exists(item: &Item, labels: usize) -> bool {
+fn name_exists(item: &Item, labels: usize) -> bool
+    ensures { IsTrue result → Below labels item.now }
+{
     match item {
         Item::Inst { .. } => true,
         Item::Here { label } => (label.id as usize) < labels,
