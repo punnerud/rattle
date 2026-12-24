@@ -488,6 +488,9 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             with self.subTest(what):
                 self.assertEqual(text.count(old), 1)
                 self.assertEqual(hardware.parts_of_test(text.replace(old, new))[0] == parts, same)
+        # `name` is used in the test, and a list that only has a comprehension over `name` isn't part of it. With `:=` it is.
+        for more, same in (("ANOTHER = [name for name in range(3)]\n", True), ("ANOTHER = [(name := i) for i in range(3)]\n", False)):
+            with self.subTest(more): self.assertEqual(hardware.parts_of_test(text.replace("\ndef compare(", "\n" + more + "\ndef compare("))[0] == parts, same)
         with self.assertRaisesRegex(ValueError, "another form"): hardware.parts_of_test(text.replace("    if slow:\n", "    if slow or 1:\n"))
         # The key has what a link leads to, and changes with it.
         all, found = hardware.files_of("HEAD")
