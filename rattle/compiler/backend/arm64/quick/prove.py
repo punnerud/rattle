@@ -179,7 +179,7 @@ WRONG = [
     ("a jump that is short a little too far", Q + "src/encode/finish.rt", "distance + 4 < SHORT_REACH", "distance < SHORT_REACH + 8", "Finish"),
     ("a condition turned the wrong way", Q + "src/encode/finish.rt", "        4 => 0,\n        5 => 1,", "        4 => 1,\n        5 => 0,", "Finish"),
     ("targets between two words get through", Q + "src/encode/finish.rt", "labels.item(jump.label).bytes % 4 != 0", "labels.item(jump.label).bytes % 2 != 0", "Finish"),
-    ("the marker isn't looked for", Q + "src/encode/finish.rt", "            has_none = false;", "            has_none = true;", "Finish"),
+    ("the marker is looked for in half of the code", Q + "src/encode/finish.rt", "for word in 0..bytes.len() / 4 {", "for word in 0..bytes.len() / 8 {", "Finish"),
     ("refused code is handed out all the same", Q + "src/encode.rt", "finish::has_no_refusal(&laid.bytes)", "finish::has_no_refusal(&self.whole)", "Finishing"),
     ("an instruction without words leaves nothing", Q + "src/encode.rt", "        self.four(1);", "        self.four(0);", "Encode"),
     ("a call without the load of its distance", Q + "src/encode/control.rt", "0x1000_00D0);\n    out.word(0x9800_0091);", "0x1000_00D0);\n    out.word(0xD503_201F);", "Control"),
