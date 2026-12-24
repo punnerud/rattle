@@ -1,0 +1,74 @@
+//! Jumps within a function at the farthest that one word reaches, and one word past it, by the
+//! compiler's own ARM64 assembler. It prints what it checked, and panics if a word is wrong.
+
+use assembler::Instruction::{Mov, Ret};
+use assembler::RelativeOp::{Jump, JumpIf};
+use assembler::{Assembler, Condition, Register, Source};
+
+const LIMIT: usize = 1 << 27;
+
+/// A jump over everything to the end, and one back to the start. Between them, whole instructions
+/// that make the code `size` bytes.
+fn write(asm: &mut Assembler, size: usize, is_far: bool) {
+    asm.clear();
+    asm.use_far(is_far);
+    let start = asm.label_here();
+    let end = asm.new_label();
+    asm.jump(Jump, end.label());
+    // The jump back takes two words, or seven in its long form.
+    let last = if is_far { 28 } else { 8 };
+    let mut at = if is_far { 24 } else { 4 };
+    while at + 8 <= size - last {
+        asm.emit(Ret);
+        at += 8;
+    }
+    if at < size - last {
+        asm.emit(Mov(Register::Rax, Source::Reg(Register::Rcx)));
+        at += 4;
+    }
+    assert_eq!(at, size - last);
+    asm.jump(JumpIf(Condition::Equal), start);
+    asm.bind(end);
+}
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// Where a `B` goes.
+fn target(bytes: &[u8], at: usize) -> i64 {
+    let word = word(bytes, at);
+    assert_eq!(word >> 26, 0b000101, "no B at {at}: {word:#010x}");
+    at as i64 + ((word << 6) as i32 >> 4) as i64
+}
+
+/// Where a jump in the long form goes, by the distance in its last word.
+fn far_target(bytes: &[u8], at: usize) -> i64 {
+    at as i64 + 4 + word(bytes, at) as i32 as i64
+}
+
+fn main() {
+    let mut asm = Assembler::new();
+    for size in [16, 4096, LIMIT - 4] {
+        write(&mut asm, size, false);
+        let Ok(code) = asm.finish() else { panic!("refused {size} bytes") };
+        let bytes = code.bytes();
+        assert_eq!(bytes.len(), size);
+        assert_eq!(target(bytes, 0), size as i64);
+        assert_eq!(word(bytes, size - 8), 0x5400_0041, "B.NE over the next");
+        assert_eq!(target(bytes, size - 4), 0);
+        println!("{size} bytes: both jumps are right");
+    }
+    for size in [LIMIT, LIMIT + 4] {
+        write(&mut asm, size, false);
+        assert!(asm.finish().is_err(), "a short jump in {size} bytes");
+        println!("{size} bytes with short jumps: refused");
+        write(&mut asm, size, true);
+        let Ok(code) = asm.finish() else { panic!("refused {size} bytes with long jumps") };
+        let bytes = code.bytes();
+        assert_eq!(bytes.len(), size);
+        assert_eq!(far_target(bytes, 20), size as i64);
+        assert_eq!(far_target(bytes, size - 4), 0);
+        println!("{size} bytes with long jumps: both are right");
+    }
+}
