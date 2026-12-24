@@ -77,6 +77,8 @@ writes**, so ordinary builds trust the code generator, the linker and the runtim
   - [ ] **M7.8** The whole chain, in one theorem
 - [ ] Upstream's test suites, the oldest supported macOS, and releases tested on a clean Mac
 
+The whole check of today's proofs passed on GitHub for the first time on 2026-12-24, from nothing: [865 steps in 17 jobs](https://github.com/punnerud/rattle-mpe/actions/runs/51455722352). It doesn't cover what the compiler itself writes for ARM64.
+
 **[Detailed status](rattle/docs/STATUS.md)**: what is proved for each point, what is left, and the test counts.
 
 ### Compared with the original

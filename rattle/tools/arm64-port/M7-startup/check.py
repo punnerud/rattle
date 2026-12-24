@@ -103,8 +103,10 @@ def main():
             vm = symbols(binary)['_main'][0] - start
             for label, pos, bit, proof in (
                 ('entry offset', cmd+8, 4, 'header'),
+                ('bounds one page off', start+31, 32, 'arguments'),
                 ('C helper BL', start+80, 1, 'arguments'),
                 ('stack failure B', start+88, 1, 'failed'),
+                ('pointer table eight pages off', start+148, 64, 'setup'),
                 ('pointer table bypass', start+168, 32, 'shape'),
                 ('main BL', start+200, 1, 'call'),
                 ('status register', start+204, 32, 'shape'),
