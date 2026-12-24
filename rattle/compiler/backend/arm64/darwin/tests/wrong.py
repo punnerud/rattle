@@ -31,7 +31,8 @@ LZ1, LZ2, LZ3 = "lemmas/Hearing.antt", "lemmas/HearingWhole.antt", "lemmas/Readi
 LY1, LY2, LY3 = "lemmas/Saying.antt", "lemmas/SayingCode.antt", "lemmas/SayingWhole.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
-# file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
+# file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
+# Several texts change together if both are tuples. Each is then in at least one of the files.
 wrong = {
     "a trap that is a NOP": (S, "break_word = 0xD4200020", "break_word = 0xD503201F", "traps"),
     "the wrong trap panics": (S, "HasWord image registers.pc 0\n", "HasWord image registers.pc break_word\n", "is_darwin"),
@@ -69,7 +70,8 @@ wrong = {
     "a return address a word early": (LX, "0x100000F0", "0x100000D0", "calls"),
     "_exit kept where main may write": (LX, "0xF840020D", "0xF840020B", "reads_leave"),
     "a stack limit a page higher": (LX, "0xD2820211", "0xD2840211", "sets_stack"),
-    "a start that writes SP after main": (LX, "0xD503201F,  -- NOP", "0x9100019F,  -- NOP", "leaves"),
+    "a start that writes SP after main": (f"{LX} {LM}", ("0xD503201F,  -- NOP", "step {i = hint} at"),
+                                          ("0x9100019F,  -- NOP", "step {i = add_stack 31 12 0} at"), "leaves"),
     "a jump to X12": (LX, "0xD61F01A0,", "0xD61F0180,", "leaves"),
     "a stack that isn't at 16": (LG, "top = room + 61432", "top = room + 61440", "is_entry"),
     "a status in X1": (LG, "now.registers.x 0 % 256", "now.registers.x 1 % 256", "has_ended"),
@@ -256,8 +258,12 @@ wrong |= {
     "a word that is filled in twice": ("lemmas/Loose.antt", " && not (is_touched at rest))", " && not (is_touched at []))", "edits_leave"),
     "a branch field in any word": ("lemmas/Loose.antt", "is_right branch word = eqb (word / 2 ^ 26) 5 || eqb (word / 2 ^ 26) 37", "is_right branch _ = true", "branch_leaves"),
 }
-W2 = "lemmas/ThreadedWhole.antt"
+W2, LU2 = "lemmas/ThreadedWhole.antt", "lemmas/Unmapping.antt"
 wrong |= {
+    # `ADD SP, SP, #0` for the first barrier. SP has the same value after it, but the instruction writes it.
+    "a routine that writes SP": (LU2, ("0xCB000021, 0xD5033BBF,", "{i = richer barrier} a.at", "    add, branch, branch_if,"),
+                                 ("0xCB000021, 0x910003FF,", "{i = add_stack 31 31 0} a.at", "    add, add_stack, branch, branch_if,"),
+                                 "asks_from"),
     "a threaded program that ends with 41": (W2, "      → code ≡ 42\n", "      → code ≡ 41\n", "threaded_ends_with_42"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
@@ -325,13 +331,21 @@ def refused(said, texts):
 
 def read(file): return open(source(file)).read()
 
+def changed(text, old, new):
+    for a, b in zip(old, new) if isinstance(old, tuple) else [(old, new)]: text = text.replace(a, b)
+    return text
+
 for name, (path, old, *_) in {**wrong, **controls}.items():
+    if isinstance(old, tuple):
+        for text in old:
+            if not any(text in read(file) for file in path.split()): sys.exit(f"{name}: not found in {path}: {text!r}")
+        continue
     for file in path.split():
         if old not in read(file): sys.exit(f"{name}: not found in {file}: {old!r}")
 bad = 0
 for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not names else [])]:
     path, old, new, *step = controls.get(name) or wrong[name]
-    code, said, found = check({file: read(file).replace(old, new) for file in path.split()})
+    code, said, found = check({file: changed(read(file), old, new) for file in path.split()})
     if name in controls: good = code == 0; text = "accepted" if good else "REFUSED"
     else:
         # A change that can't even be read shows nothing, as where it names what no `use` line brings in.
