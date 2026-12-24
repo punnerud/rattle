@@ -844,16 +844,18 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             finally: tools.gh, tools.runs_with, tools.download = gh, runs, download
 
     def test_a_list_with_an_unproved_crate(self):
-        kept = ci_proofs.X86
-        try:
-            ci_proofs.X86 = [*kept, "macho"]
+        """`macho` had no theorem once. Here it is said to have none, first while it is in X86, then while it has its theorem_test, and then without that."""
+        its, (tests, others) = {"macho": ["cli", "rattle"]}, ci_proofs.theorem_tests()
+        without = [c for c in ci_proofs.X86 if c != "macho"]
+        with unittest.mock.patch.object(ci_proofs, "UNPROVED", its):
             with self.assertRaisesRegex(SystemExit, "macho is in X86"): ci_proofs.for_x86(ci_proofs.load())
-        finally: ci_proofs.X86 = kept
-        kept = ci_proofs.theorem_tests
-        try:
-            ci_proofs.theorem_tests = lambda: ([*kept()[0], "compiler/backend/macho:macho"], kept()[1])
-            with self.assertRaisesRegex(SystemExit, "macho is in UNPROVED, and has a theorem_test now"): ci_proofs.for_x86(ci_proofs.load())
-        finally: ci_proofs.theorem_tests = kept
+            with unittest.mock.patch.object(ci_proofs, "X86", without):
+                with self.assertRaisesRegex(SystemExit, "macho is in UNPROVED, and has a theorem_test now"): ci_proofs.for_x86(ci_proofs.load())
+                left = [l for l in tests if l.split(":")[-1] != "macho"]
+                self.assertEqual(len(left), len(tests) - 1)
+                with unittest.mock.patch.object(ci_proofs, "theorem_tests", lambda: (left, others)):
+                    ci_proofs.for_x86(ci_proofs.load())
+                    with unittest.mock.patch.object(ci_proofs, "UNPROVED", {"macho": ["cli"]}), self.assertRaisesRegex(SystemExit, "macho is below"): ci_proofs.for_x86(ci_proofs.load())
 
     def test_the_scripts_that_a_job_loaded(self):
         """One that a script loads in its own way is noted too, and the verdict names it and sees another version of it."""
@@ -893,11 +895,13 @@ echo "$step $2" >> "$(dirname "$0")/ran"
     def test_the_verdict_says_what_is_unproved(self):
         with tempfile.TemporaryDirectory() as at:
             put(at + "/needs", "{}")
-            for name, is_said in ((["x86"], True), (["arm64"], False)):
+            its = {"macho": ["cli", "rattle"]}
+            for name, unproved, is_said in ((["x86"], its, True), (["arm64"], its, False), (["x86"], ci_proofs.UNPROVED, False)):
                 said, faults = io.StringIO(), ci_proofs.faults
                 ci_proofs.faults = lambda *_: []
                 try:
-                    with contextlib.redirect_stdout(said), self.assertRaises(SystemExit): ci_proofs.verdict(name, at + "/none", at + "/needs")
+                    with unittest.mock.patch.object(ci_proofs, "UNPROVED", unproved), contextlib.redirect_stdout(said), self.assertRaises(SystemExit):
+                        ci_proofs.verdict(name, at + "/none", at + "/needs")
                 finally: ci_proofs.faults = faults
                 self.assertEqual("cli and rattle rest on macho, which has no theorem" in said.getvalue().splitlines()[0], is_said)
 
@@ -954,7 +958,8 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
         names = [l.split("=")[0] for l in ci_proofs.fresh("plan", "x86-all").splitlines()]
         self.assertEqual(len(names), len(set(names)))
         said = " ".join(ci_proofs.not_here(["x86-all"]))
-        for words in ("macho has no theorem", "std has unproved modules", "theorem_tests in folders of tests"): self.assertIn(words, said)
+        self.assertNotIn("has no theorem", said)
+        for words in ("std has unproved modules", "theorem_tests in folders of tests"): self.assertIn(words, said)
 
 
 class Build(unittest.TestCase):

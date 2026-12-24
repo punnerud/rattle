@@ -78,7 +78,7 @@ of each crate under `compiler/` that isn't in `X86`: 194 now. **It hasn't been r
 with exit code 10 even if all is accepted, since it is no full check.
 
 - **The list comes from the build files**: every `theorem_test` outside folders of tests, and the crates below that are proved without one.
-- The summary names what is left: `macho`, which has no theorem, the library, whose theorems aren't checked here and of which `core`, `alloc`
+- The summary names what is left: the library, whose theorems aren't checked here and of which `core`, `alloc`
   and `std` have unproved modules, and the number of `theorem_test`s in folders of tests, now 96. Those are about test programs.
 - One that is refused doesn't stop the others in its job.
 - A step fails if a crate has an attribute, such as `unproved`, that it doesn't pass on.
@@ -218,10 +218,10 @@ Only `verdict` says so. It makes the list of steps again from the commit, and it
 crate say `accepted in part: N of M modules`, and the verdict names the crates in its first line and the modules below. For
 x86-64 nothing may be left out.
 
-**`macho` has no theorem**, and `cli` and `rattle` call it. It claims that its public functions never panic, and the theorems of those
-two rest on that claim. The verdict says so in its first line. Only `macho`'s contracts step runs here: some of its modules have
-proofs, which `compiler/backend/macho/check.py` checks. `plan` fails if a crate in `X86` has no theorem, or if `macho` gets a
-`theorem_test`.
+**`macho`'s theorem says that its functions meet their contracts and never panic.** `cli` and `rattle` call it, and their theorems rest on that.
+It doesn't say that the written file holds the program. `compiler/backend/macho/check.py --wrong` sees that wrong variants of four of its
+modules are refused, and isn't run here. `plan` fails if a crate in `X86` has no theorem. One below them without a theorem has to be in
+`UNPROVED`, and then the verdict's first line names it. There is none now.
 
 With fewer parts than all, it ends with exit code 10 even if all that was asked for was accepted, as `quick.py` does.
 So such a run is red, and its summary says that it was no full check.
