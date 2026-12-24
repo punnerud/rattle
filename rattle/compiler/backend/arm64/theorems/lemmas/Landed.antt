@@ -13,6 +13,7 @@ from RattleThreads.Machine use
 from RattleThreads.Proofs.Endless.Timeline use assigned_other, assigned_same
 from RattleThreads.Runs use ProcessSteps, stays, then_steps
 from native.Decide use ℕ_discrete
+from std.Bool use Bool, false
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -36,6 +37,12 @@ mod _ {processor : Processor} (host : Host processor) where
     pub goes_on : now.ended ≡ none
     pub nothing_waits : (id : ThreadId) → now.memory.buffers id ≡ []
 
+  -- A byte that no page has any more. No thread may use it, and what memory says of it means nothing.
+  pub record IsGone (now : Process processor) (address : ℕ) : Type 0 where
+    pub isnt_loaded : host.is_loaded address ≡ false
+    pub isnt_mapped : now.mapped address ≡ false
+    pub isnt_stable : (id : ThreadId) → now.stable id address ≡ false
+
   -- One thread took this action, and is where `task` says.
   pub record HasActed (now : Process processor) (id : ThreadId) (action : Action) (task : Task processor)
       (next : Process processor) : Type 0 where
@@ -44,6 +51,7 @@ mod _ {processor : Processor} (host : Host processor) where
     pub here : next.tasks id ≡ task
     pub there : (other : ThreadId) → ¬ (other ≡ id) → next.tasks other ≡ now.tasks other
     pub ram : (address : ℕ) → next.memory.ram address ≡ patched (written_by action) now.memory.ram address
+    pub gone : (address : ℕ) → IsGone now address → IsGone next address
 
   mod _ (now : Process processor) (landed : IsLanded now) (id : ThreadId) where
     pub begin : (start : processor.Registers) → now.tasks id ≡ ready start → host.kernel.service_at start ≡ none
@@ -56,6 +64,17 @@ mod _ {processor : Processor} (host : Host processor) where
           here = assigned_same now.tasks id (executing start []);
           there = assigned_other now.tasks id (executing start []);
           ram = λ _. refl;
+          gone = λ a it. record {
+            isnt_loaded = it.isnt_loaded;
+            isnt_mapped = it.isnt_mapped;
+            isnt_stable = λ other. elim (ℕ_discrete other id) [
+              | yes same ↦
+                  subst (λ o. assigned now.stable id now.mapped o a ≡ false) (sym same)
+                    (ap (λ (has : ℕ → Bool). has a) (assigned_same now.stable id now.mapped) ∙ it.isnt_mapped)
+              | no differs ↦
+                  ap (λ (has : ℕ → Bool). has a) (assigned_other now.stable id now.mapped other differs) ∙ it.isnt_stable other
+            ];
+          };
         })
 
     pub can_act : (action : Action) → Holds now.memory.ram (read_by action)
@@ -77,6 +96,7 @@ mod _ {processor : Processor} (host : Host processor) where
       here = assigned_same now.tasks id task;
       there = assigned_other now.tasks id task;
       ram = λ _. refl;
+      gone = λ _ it. record { isnt_loaded = it.isnt_loaded; isnt_mapped = it.isnt_mapped; isnt_stable = it.isnt_stable };
     })
     lands (locks old new) task step = (with_task (with_action now id (locks old new)) id task, record {
       goes = one_step id landed.goes_on step;
@@ -84,6 +104,7 @@ mod _ {processor : Processor} (host : Host processor) where
       here = assigned_same now.tasks id task;
       there = assigned_other now.tasks id task;
       ram = λ _. refl;
+      gone = λ _ it. record { isnt_loaded = it.isnt_loaded; isnt_mapped = it.isnt_mapped; isnt_stable = it.isnt_stable };
     })
     lands (stores it) task step = (last, record {
       goes = goes_twice (one_step id landed.goes_on step) (one_step id landed.goes_on (flushes it [] waits));
@@ -91,6 +112,7 @@ mod _ {processor : Processor} (host : Host processor) where
       here = assigned_same now.tasks id task;
       there = assigned_other now.tasks id task;
       ram = λ _. refl;
+      gone = λ _ it. record { isnt_loaded = it.isnt_loaded; isnt_mapped = it.isnt_mapped; isnt_stable = it.isnt_stable };
     })
       where
         mid : Process processor

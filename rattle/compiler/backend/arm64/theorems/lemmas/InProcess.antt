@@ -25,7 +25,7 @@ from Rattle.arm64_order.specs.Lemmas.Touched use
 from Rattle.arm64_theorems.specs.Lemmas.Acting use AreAll, IsPiece, last_retires, piece_acts, same_instr, stores_to
 from Rattle.arm64_processor.specs.Chip use Allows, HasWord, IsNext, MayAccess, Orders, arm64_chip, wanted
 from Rattle.arm64_theorems.specs.Lemmas.AtOnce use IsLow, in_one, in_one_retires, allows, is_low, may_access, one_of
-from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, HasActed, IsLanded, act_and_land, begin, can_act, goes_twice, retire_and_land
+from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, HasActed, IsGone, IsLanded, act_and_land, begin, can_act, goes_twice, retire_and_land
 from Rattle.arm64_theorems.specs.Lemmas.Pieces use
     IsWhole, action_of, are_all, found_here, is_action, is_found, log_first, log_next, log_of, made, made_given, made_left, same_log, zeros
 from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
@@ -515,6 +515,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
     pub here : next.tasks t ≡ task
     pub there : (other : ThreadId) → ¬ (other ≡ t) → next.tasks other ≡ now.tasks other
     pub ram : (a : ℕ) → next.memory.ram a ≡ now.memory.ram a
+    pub gone : (a : ℕ) → IsGone host now a → IsGone host next a
 
   moved_twice : {now mid next : The} {t : ThreadId} {one other : Task (processor_of arm64_chip abi)}
       → Moved now t one mid → Moved mid t other next → Moved now t other next
@@ -524,6 +525,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
     here = later.here;
     there = λ u differs. later.there u differs ∙ first.there u differs;
     ram = λ a. later.ram a ∙ first.ram a;
+    gone = λ a it. later.gone a (first.gone a it);
   }
 
   silent : {now next : The} {t : ThreadId} {action : Action} {task : Task (processor_of arm64_chip abi)}
@@ -534,6 +536,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
     here = acted.here;
     there = acted.there;
     ram = λ a. acted.ram a ∙ rw (nothing a) refl;
+    gone = acted.gone;
   }
 
   mod _ (t : ThreadId) (h : History) where
@@ -634,7 +637,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
       → (next : The) × Moved now t (next.tasks t) next × IsInside (next.tasks t) t j h
   unfolding Knows
   come_inside now _ landed _ t j h _ (inside n i is_here from to is_at) =
-      (now, record { goes = ([], RattleThreads.Runs.stays); is_landed = landed; here = refl; there = λ _ _. refl; ram = λ _. refl },
+      (now, record { goes = ([], RattleThreads.Runs.stays); is_landed = landed; here = refl; there = λ _ _. refl; ram = λ _. refl; gone = λ _ it. it },
         record { n = n; i = i; is_here = is_here; from = from; to = to; is_at = is_at })
   come_inside now from_origin landed bytes t j h can (between n is_first is_at) =
       let last = parts.number t j in
@@ -652,7 +655,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
       let first_is : parts.first t last ≡ j = omega only (is_first, up, begun_at) in
       let there : next.tasks t ≡ executing (at t last h) [] = it.here ∙ ap (λ m. executing (at t m h) []) same in
       (next,
-        record { goes = it.goes; is_landed = it.is_landed; here = refl; there = it.there; ram = it.ram },
+        record { goes = it.goes; is_landed = it.is_landed; here = refl; there = it.there; ram = it.ram; gone = it.gone },
         record {
           n = last; i = i; is_here = is_here; from = begun_at; to = j_in;
           is_at = there ∙ ap (executing (at t last h)) (
@@ -676,11 +679,10 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
     pub there : (other : ThreadId) → ¬ (other ≡ t) → next.tasks other ≡ now.tasks other
     pub ram : (a : ℕ) → next.memory.ram a ≡ or_else (turns_code.writes t j given a) (now.memory.ram a)
     pub bytes : (a : ℕ) → next.memory.ram a < 256
+    pub gone : (a : ℕ) → IsGone host now a → IsGone host next a
 
   mod _ (now : The) (from_origin : Goes host origin now) (landed : IsLanded host now) (bytes : (a : ℕ) → now.memory.ram a < 256)
-      (t j : ℕ) (before given : History) (can : turns_code.can t j before ≡ true) (it : IsInside (now.tasks t) t j before)
-      (below : SameBelow given before j)
-      (gives : (a : ℕ) → given j a ≡ cond (turns_code.reads t j before a) (now.memory.ram a) 0) where
+      (t j : ℕ) (before : History) (can : turns_code.can t j before ≡ true) (it : IsInside (now.tasks t) t j before) where
     abbrev S : Registers
     S = at t it.n before
 
@@ -704,9 +706,6 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
         subst (λ d. fits_step parts t it.n d ≡ true) (does_is S it.i it.is_here)
           (both_true _ _ (can_know t j before can it.n (omega only is_n))).1
 
-    at_same : at t it.n given ≡ S
-    at_same = same_state (arm64 word_at) start parts t it.n j given before it.from below
-
     does_here : (arm64 word_at).does (at t (parts.number t j) before) ≡ D
     does_here = ap (λ n. (arm64 word_at).does (at t n before)) is_n ∙ does_is S it.i it.is_here
 
@@ -719,201 +718,222 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
     pub atomic_is : turns_code.is_atomic t j before ≡ does_order D
     atomic_is = ap does_order does_here
 
-    loaded : (a : ℕ) → does_load D && has a ≡ true → given j a ≡ ram a
-    loaded a loads_it = gives a ∙ ap (λ b. cond b (ram a) 0) (reads_is a ∙ loads_it)
+    -- **It reads no byte that is gone.** The original's theorem says that the thread could be alone, and then it may read only what is
+    -- loaded or has been its own since the instruction began.
+    pub reads_whole : (a : ℕ) → turns_code.reads t j before a ≡ true → IsGone host now a → ⊥
+    reads_whole a reads_it is_gone =
+        let (labels, steps) = from_origin in
+        let log = log_of it.i S parts t it.n (parts.first t it.n) (j - parts.first t it.n) before in
+        let reached = (races labels now steps landed.goes_on).reach t S log it.is_at in
+        let allowed =
+          may_access {bytes = RattleThreads.Buffers.replayed log reached.bytes} reached.rights is_low_next.0 reached.is_alone.may_run in
+        let loads_it = has_got it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a (sym (reads_is a) ∙ reads_it) in
+        let there = reached.is_alone.can_read a (lets_load (access_of it.i S) reached.rights allowed a loads_it) in
+        grind_qf only (there, is_gone.isnt_loaded, is_gone.isnt_stable t)
 
-    pub mine : ℕ → ℕ
-    mine a = own (arm64 word_at) start parts t j D given a
+    mod _ (given : History) (below : SameBelow given before j)
+        (gives : (a : ℕ) → given j a ≡ cond (turns_code.reads t j before a) (now.memory.ram a) 0) where
+      at_same : at t it.n given ≡ S
+      at_same = same_state (arm64 word_at) start parts t it.n j given before it.from below
 
-    mod _ where
-      unfolding found mine
+      loaded : (a : ℕ) → does_load D && has a ≡ true → given j a ≡ ram a
+      loaded a loads_it = gives a ∙ ap (λ b. cond b (ram a) 0) (reads_is a ∙ loads_it)
 
-      mine_is : (a : ℕ) → does_load D && has a ≡ true → mine a ≡ given j a
-      mine_is a loads_it = ap (λ b. cond b (given j a) 0) loads_it
+      pub mine : ℕ → ℕ
+      mine a = own (arm64 word_at) start parts t j D given a
 
-    mod _ where
-      unfolding mine
+      mod _ where
+        unfolding found mine
 
-      writes_is : (a : ℕ) → turns_code.writes t j given a ≡ puts D (has a) (set_bytes it.i S mine a) (mine a)
-      writes_is a =
-          ap (λ s. written (arm64 word_at) start parts t j s given a) (ap (λ n. at t n given) is_n ∙ at_same)
-          ∙ ap (λ d. puts d (touches parts.limit d (parts.offset t j) (parts.size t j) a)
-              ((arm64 word_at).leaves S (own (arm64 word_at) start parts t j d given) a) (own (arm64 word_at) start parts t j d given a))
-            (does_is S it.i it.is_here)
-          ∙ ap (λ op. puts D (has a) ((after op S (own (arm64 word_at) start parts t j D given)).bytes a) (own (arm64 word_at) start parts t j D given a))
-            (op_is S it.i it.is_here)
+        mine_is : (a : ℕ) → does_load D && has a ≡ true → mine a ≡ given j a
+        mine_is a loads_it = ap (λ b. cond b (given j a) 0) loads_it
 
-    abbrev sees : ℕ → ℕ
-    sees = found_here it.i S parts t it.n word_at start given
+      mod _ where
+        unfolding mine
 
-    found_is : (a : ℕ) → found_by t it.n given a ≡ sees a
-    found_is a =
-        ap (λ d. found (arm64 word_at) start parts t (parts.first t it.n) (parts.first t (suc it.n) - parts.first t it.n) d given a)
-          (ap (arm64 word_at).does at_same ∙ does_is S it.i it.is_here)
+        writes_is : (a : ℕ) → turns_code.writes t j given a ≡ puts D (has a) (set_bytes it.i S mine a) (mine a)
+        writes_is a =
+            ap (λ s. written (arm64 word_at) start parts t j s given a) (ap (λ n. at t n given) is_n ∙ at_same)
+            ∙ ap (λ d. puts d (touches parts.limit d (parts.offset t j) (parts.size t j) a)
+                ((arm64 word_at).leaves S (own (arm64 word_at) start parts t j d given) a) (own (arm64 word_at) start parts t j d given a))
+              (does_is S it.i it.is_here)
+            ∙ ap (λ op. puts D (has a) ((after op S (own (arm64 word_at) start parts t j D given)).bytes a) (own (arm64 word_at) start parts t j D given a))
+              (op_is S it.i it.is_here)
 
-    -- What it goes on with is what `order` gives it.
-    goes_to : {next : The} → next.tasks t ≡ ready ((arm64 word_at).next S sees) → parts.first t (suc it.n) ≡ suc j
-        → Stands (next.tasks t) t (suc j) given
-    goes_to is_ready is_last =
-        between (suc it.n) is_last (
-          is_ready
-          ∙ ap ready (
-              ap (λ found. (arm64 word_at).next S found) (sym (fun_ext found_is))
-              ∙ ap (λ s. (arm64 word_at).next s (found_by t it.n given)) (sym at_same)
-              ∙ sym (state_next (arm64 word_at) start parts t it.n given)))
+      abbrev sees : ℕ → ℕ
+      sees = found_here it.i S parts t it.n word_at start given
 
-    mod _ (orders : does_order D ≡ true) where
-      one_piece : parts.first t (suc it.n) ≡ suc (parts.first t it.n)
-      one_piece = fits_alone parts t it.n D fits orders
+      found_is : (a : ℕ) → found_by t it.n given a ≡ sees a
+      found_is a =
+          ap (λ d. found (arm64 word_at) start parts t (parts.first t it.n) (parts.first t (suc it.n) - parts.first t it.n) d given a)
+            (ap (arm64 word_at).does at_same ∙ does_is S it.i it.is_here)
 
-      is_first : parts.first t it.n ≡ j
-      is_first = omega only (one_piece, it.from, it.to)
+      -- What it goes on with is what `order` gives it.
+      goes_to : {next : The} → next.tasks t ≡ ready ((arm64 word_at).next S sees) → parts.first t (suc it.n) ≡ suc j
+          → Stands (next.tasks t) t (suc j) given
+      goes_to is_ready is_last =
+          between (suc it.n) is_last (
+            is_ready
+            ∙ ap ready (
+                ap (λ found. (arm64 word_at).next S found) (sym (fun_ext found_is))
+                ∙ ap (λ s. (arm64 word_at).next s (found_by t it.n given)) (sym at_same)
+                ∙ sym (state_next (arm64 word_at) start parts t it.n given)))
 
-      pub not_begun : now.tasks t ≡ executing S []
-      not_begun =
-          it.is_at ∙ ap (executing S) (
-            ap (λ c. log_of it.i S parts t it.n (parts.first t it.n) c before) (the (j - parts.first t it.n ≡ 0) (omega only is_first))
-            ∙ log_first it.i S parts t it.n (parts.first t it.n) before)
+      mod _ (orders : does_order D ≡ true) where
+        one_piece : parts.first t (suc it.n) ≡ suc (parts.first t it.n)
+        one_piece = fits_alone parts t it.n D fits orders
 
-      all_has : (a : ℕ) → has_byte (access_of it.i S) a ≡ true → has a ≡ true
-      all_has a here =
-          let (piece, from, to, touched) =
-            fits_all parts t it.n D fits a (omega only (byte_is_low (access_of it.i S) is_low_next.1 a here, is_wide))
-              (in_the_step it.i parts.limit is_wide (access_of it.i S) is_low_next.1 a here) in
-          subst (λ k. touches parts.limit D (parts.offset t k) (parts.size t k) a ≡ true)
-            (the (piece ≡ j) (omega only (from, to, one_piece, is_first))) touched
+        is_first : parts.first t it.n ≡ j
+        is_first = omega only (one_piece, it.from, it.to)
 
-      pub has_is : (a : ℕ) → has_byte (access_of it.i S) a ≡ has a
-      has_is a = bool_same (has_byte (access_of it.i S) a) (has a) (all_has a)
-          (touched_has it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a)
+        pub not_begun : now.tasks t ≡ executing S []
+        not_begun =
+            it.is_at ∙ ap (executing S) (
+              ap (λ c. log_of it.i S parts t it.n (parts.first t it.n) c before) (the (j - parts.first t it.n ≡ 0) (omega only is_first))
+              ∙ log_first it.i S parts t it.n (parts.first t it.n) before)
 
-      loads_all : (a : ℕ) → loads_there (access_of it.i S) a ≡ true → does_load D && has a ≡ true
-      loads_all a here = rw (loads_too it.i (access_of it.i S) a here, all_has a (loading_has (access_of it.i S) a here)) refl
+        all_has : (a : ℕ) → has_byte (access_of it.i S) a ≡ true → has a ≡ true
+        all_has a here =
+            let (piece, from, to, touched) =
+              fits_all parts t it.n D fits a (omega only (byte_is_low (access_of it.i S) is_low_next.1 a here, is_wide))
+                (in_the_step it.i parts.limit is_wide (access_of it.i S) is_low_next.1 a here) in
+            subst (λ k. touches parts.limit D (parts.offset t k) (parts.size t k) a ≡ true)
+              (the (piece ≡ j) (omega only (from, to, one_piece, is_first))) touched
 
-      pub mine_there : (a : ℕ) → loads_there (access_of it.i S) a ≡ true → mine a ≡ ram a
-      mine_there a here = mine_is a (loads_all a here) ∙ loaded a (loads_all a here)
+        pub has_is : (a : ℕ) → has_byte (access_of it.i S) a ≡ has a
+        has_is a = bool_same (has_byte (access_of it.i S) a) (has a) (all_has a)
+            (touched_has it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a)
 
-      pub left_same : (a : ℕ) → has_byte (access_of it.i S) a ≡ true → set_bytes it.i S ram a ≡ set_bytes it.i S mine a
-      left_same a here =
-          leaves_alike it.i S ram mine a is_low_next.1 here
-            (same_there (access_of it.i S) is_low_next.1 ram mine (λ b loads_it. sym (mine_there b loads_it)))
+        loads_all : (a : ℕ) → loads_there (access_of it.i S) a ≡ true → does_load D && has a ≡ true
+        loads_all a here = rw (loads_too it.i (access_of it.i S) a here, all_has a (loading_has (access_of it.i S) a here)) refl
 
-    act_whole : does_order D ≡ true → (next : The) × Acted now t j given next
-    act_whole orders =
-        let (next, acted) =
-          whole_step now from_origin landed t (not_begun orders) it.is_here bytes sees
-            (λ a here.
-              sym (loaded a (loads_all orders a here))
-              ∙ is_found it.i S parts t it.n word_at start given j a it.from it.to (loads_all orders a here)) in
-        (next, record {
-          goes = acted.goes;
-          is_landed = acted.is_landed;
-          stands = goes_to {next = next} acted.here (one_piece orders ∙ ap suc (is_first orders));
-          there = acted.there;
-          ram = λ a.
-              acted.ram a
-              ∙ left_alike it.i (access_of it.i S) (has a) ram (set_bytes it.i S ram) (set_bytes it.i S mine a) (mine a) a
-                  (has_is orders a)
-                  (λ here.
-                    (λ loads_it. mine_there orders a loads_it,
-                      left_same orders a (touched_has it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a here)))
-              ∙ ap (λ put. or_else put (ram a)) (sym (writes_is a));
-          bytes = λ a. subst (λ b. b < 256) (sym (acted.ram a))
-              (patched_low (in_one it.i S ram) ram bytes
-                (one_leaves (access_of it.i S) ram (set_bytes it.i S ram) (leaves_bytes it.i S ram bytes)) a);
-        })
+        pub mine_there : (a : ℕ) → loads_there (access_of it.i S) a ≡ true → mine a ≡ ram a
+        mine_there a here = mine_is a (loads_all a here) ∙ loaded a (loads_all a here)
 
-    act_part : does_order D ≡ false → (next : The) × Acted now t j given next
-    act_part orders_not = elim (dec_lt (suc j) (parts.first t (suc it.n))) [
-      | yes more ↦
+        pub left_same : (a : ℕ) → has_byte (access_of it.i S) a ≡ true → set_bytes it.i S ram a ≡ set_bytes it.i S mine a
+        left_same a here =
+            leaves_alike it.i S ram mine a is_low_next.1 here
+              (same_there (access_of it.i S) is_low_next.1 ram mine (λ b loads_it. sym (mine_there b loads_it)))
+
+      act_whole : does_order D ≡ true → (next : The) × Acted now t j given next
+      act_whole orders =
           let (next, acted) =
-            act_and_land host now landed t is_there action finds puts_bytes
-              (piece_acts abi host (now.stable t) is_low_next.0 is_plain action is_mine) in
+            whole_step now from_origin landed t (not_begun orders) it.is_here bytes sees
+              (λ a here.
+                sym (loaded a (loads_all orders a here))
+                ∙ is_found it.i S parts t it.n word_at start given j a it.from it.to (loads_all orders a here)) in
           (next, record {
             goes = acted.goes;
             is_landed = acted.is_landed;
-            stands =
-                inside it.n it.i (subst⁻¹ (λ s. Here s it.i) at_same it.is_here) (omega only it.from) more (
-                  acted.here ∙ ap (executing S) longer
-                  ∙ ap (λ s. executing s (log_of it.i s parts t it.n first_slot (suc j - first_slot) given)) (sym at_same));
+            stands = goes_to {next = next} acted.here (one_piece orders ∙ ap suc (is_first orders));
             there = acted.there;
-            ram = λ a. acted.ram a ∙ same_ram a;
-            bytes = λ a. subst (λ b. b < 256) (sym (acted.ram a)) (patched_low action ram bytes puts_bytes a);
+            ram = λ a.
+                acted.ram a
+                ∙ left_alike it.i (access_of it.i S) (has a) ram (set_bytes it.i S ram) (set_bytes it.i S mine a) (mine a) a
+                    (has_is orders a)
+                    (λ here.
+                      (λ loads_it. mine_there orders a loads_it,
+                        left_same orders a (touched_has it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a here)))
+                ∙ ap (λ put. or_else put (ram a)) (sym (writes_is a));
+            bytes = λ a. subst (λ b. b < 256) (sym (acted.ram a))
+                (patched_low (in_one it.i S ram) ram bytes
+                  (one_leaves (access_of it.i S) ram (set_bytes it.i S ram) (leaves_bytes it.i S ram bytes)) a);
+            gone = acted.gone;
           })
-      | no last ↦
-          let is_last : parts.first t (suc it.n) ≡ suc j = omega only (last, it.to) in
-          let all : AreAll it.i S sees (action ∷ log_of it.i S parts t it.n first_slot (j - first_slot) given) =
-            subst (AreAll it.i S sees)
-              (ap (λ c. log_of it.i S parts t it.n first_slot c given) (the (parts.first t (suc it.n) - first_slot ≡ suc j - first_slot) (omega only is_last))
-                ∙ sym longer)
-              (are_all it.i S parts t it.n word_at start given is_whole low is_wide fits) in
-          let (next, acted) =
-            retire_and_land host now landed t is_there action finds puts_bytes
-              (execute it.i (record { registers = S; bytes = sees })).registers
-              (last_retires abi host (now.stable t) is_low_next.0 is_plain action _ all) in
-          (next, record {
-            goes = acted.goes;
-            is_landed = acted.is_landed;
-            stands = goes_to {next = next} (acted.here ∙ ap (λ op. ready (after op S sees).registers) (sym (op_is S it.i it.is_here))) is_last;
-            there = acted.there;
-            ram = λ a. acted.ram a ∙ same_ram a;
-            bytes = λ a. subst (λ b. b < 256) (sym (acted.ram a)) (patched_low action ram bytes puts_bytes a);
-          })
-    ]
-      where
-        first_slot : ℕ
-        first_slot = parts.first t it.n
 
-        is_whole : IsWhole (access_of it.i S)
-        is_whole = whole_if it.i (access_of it.i S) orders_not
+      act_part : does_order D ≡ false → (next : The) × Acted now t j given next
+      act_part orders_not = elim (dec_lt (suc j) (parts.first t (suc it.n))) [
+        | yes more ↦
+            let (next, acted) =
+              act_and_land host now landed t is_there action finds puts_bytes
+                (piece_acts abi host (now.stable t) is_low_next.0 is_plain action is_mine) in
+            (next, record {
+              goes = acted.goes;
+              is_landed = acted.is_landed;
+              stands =
+                  inside it.n it.i (subst⁻¹ (λ s. Here s it.i) at_same it.is_here) (omega only it.from) more (
+                    acted.here ∙ ap (executing S) longer
+                    ∙ ap (λ s. executing s (log_of it.i s parts t it.n first_slot (suc j - first_slot) given)) (sym at_same));
+              there = acted.there;
+              ram = λ a. acted.ram a ∙ same_ram a;
+              bytes = λ a. subst (λ b. b < 256) (sym (acted.ram a)) (patched_low action ram bytes puts_bytes a);
+              gone = acted.gone;
+            })
+        | no last ↦
+            let is_last : parts.first t (suc it.n) ≡ suc j = omega only (last, it.to) in
+            let all : AreAll it.i S sees (action ∷ log_of it.i S parts t it.n first_slot (j - first_slot) given) =
+              subst (AreAll it.i S sees)
+                (ap (λ c. log_of it.i S parts t it.n first_slot c given) (the (parts.first t (suc it.n) - first_slot ≡ suc j - first_slot) (omega only is_last))
+                  ∙ sym longer)
+                (are_all it.i S parts t it.n word_at start given is_whole low is_wide fits) in
+            let (next, acted) =
+              retire_and_land host now landed t is_there action finds puts_bytes
+                (execute it.i (record { registers = S; bytes = sees })).registers
+                (last_retires abi host (now.stable t) is_low_next.0 is_plain action _ all) in
+            (next, record {
+              goes = acted.goes;
+              is_landed = acted.is_landed;
+              stands = goes_to {next = next} (acted.here ∙ ap (λ op. ready (after op S sees).registers) (sym (op_is S it.i it.is_here))) is_last;
+              there = acted.there;
+              ram = λ a. acted.ram a ∙ same_ram a;
+              bytes = λ a. subst (λ b. b < 256) (sym (acted.ram a)) (patched_low action ram bytes puts_bytes a);
+              gone = acted.gone;
+            })
+      ]
+        where
+          first_slot : ℕ
+          first_slot = parts.first t it.n
 
-        is_plain : ¬ Orders it.i
-        is_plain = not_orders it.i S orders_not
+          is_whole : IsWhole (access_of it.i S)
+          is_whole = whole_if it.i (access_of it.i S) orders_not
 
-        low : IsLow (access_of it.i S)
-        low = is_low_next.1
+          is_plain : ¬ Orders it.i
+          is_plain = not_orders it.i S orders_not
 
-        action : Action
-        action = action_of it.i S parts t it.n j given
+          low : IsLow (access_of it.i S)
+          low = is_low_next.1
 
-        is_mine : IsPiece it.i S sees action
-        is_mine = is_action it.i S parts t it.n word_at start given is_whole low j it.from it.to
+          action : Action
+          action = action_of it.i S parts t it.n j given
 
-        is_there : now.tasks t ≡ executing S (log_of it.i S parts t it.n first_slot (j - first_slot) given)
-        is_there =
-            it.is_at ∙ ap (executing S) (same_log it.i S parts t it.n first_slot (j - first_slot) before given
-              (λ k a under. sym (below k a (omega only (under, it.from)))))
+          is_mine : IsPiece it.i S sees action
+          is_mine = is_action it.i S parts t it.n word_at start given is_whole low j it.from it.to
 
-        longer : action ∷ log_of it.i S parts t it.n first_slot (j - first_slot) given ≡ log_of it.i S parts t it.n first_slot (suc j - first_slot) given
-        longer =
-            ap (λ k. action_of it.i S parts t it.n k given ∷ log_of it.i S parts t it.n first_slot (j - first_slot) given)
-              (the (j ≡ first_slot + (j - first_slot)) (omega only it.from))
-            ∙ sym (log_next it.i S parts t it.n first_slot (j - first_slot) given)
-            ∙ ap (λ c. log_of it.i S parts t it.n first_slot c given) (the (suc (j - first_slot) ≡ suc j - first_slot) (omega only it.from))
+          is_there : now.tasks t ≡ executing S (log_of it.i S parts t it.n first_slot (j - first_slot) given)
+          is_there =
+              it.is_at ∙ ap (executing S) (same_log it.i S parts t it.n first_slot (j - first_slot) before given
+                (λ k a under. sym (below k a (omega only (under, it.from)))))
 
-        finds : Holds ram (read_by action)
-        finds a n got =
-            let (loads_it, is) = made_given D (λ a. has a) (given j) (set_bytes it.i S zeros) a n got in
-            sym (loaded a loads_it) ∙ is
+          longer : action ∷ log_of it.i S parts t it.n first_slot (j - first_slot) given ≡ log_of it.i S parts t it.n first_slot (suc j - first_slot) given
+          longer =
+              ap (λ k. action_of it.i S parts t it.n k given ∷ log_of it.i S parts t it.n first_slot (j - first_slot) given)
+                (the (j ≡ first_slot + (j - first_slot)) (omega only it.from))
+              ∙ sym (log_next it.i S parts t it.n first_slot (j - first_slot) given)
+              ∙ ap (λ c. log_of it.i S parts t it.n first_slot c given) (the (suc (j - first_slot) ≡ suc j - first_slot) (omega only it.from))
 
-        puts_bytes : (a n : ℕ) → written_by action a ≡ some n → n < 256
-        puts_bytes a n put =
-            subst (λ b. b < 256) (made_left D (λ a. has a) (given j) (set_bytes it.i S zeros) a n put)
-              (leaves_bytes it.i S zeros (λ _. omega) a)
+          finds : Holds ram (read_by action)
+          finds a n got =
+              let (loads_it, is) = made_given D (λ a. has a) (given j) (set_bytes it.i S zeros) a n got in
+              sym (loaded a loads_it) ∙ is
 
-        same_ram : (a : ℕ) → patched (written_by action) ram a ≡ or_else (turns_code.writes t j given a) (ram a)
-        same_ram a =
-            made_alike it.i (access_of it.i S) is_whole (λ a. has a) (given j) (set_bytes it.i S zeros) ram (set_bytes it.i S mine a) (mine a) a
-              (λ here. stores_the_same it.i S zeros mine a (is_stored_low (access_of it.i S) low a here))
-              (touched_has it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a)
-            ∙ ap (λ put. or_else put (ram a)) (sym (writes_is a))
+          puts_bytes : (a n : ℕ) → written_by action a ≡ some n → n < 256
+          puts_bytes a n put =
+              subst (λ b. b < 256) (made_left D (λ a. has a) (given j) (set_bytes it.i S zeros) a n put)
+                (leaves_bytes it.i S zeros (λ _. omega) a)
 
-    act : (next : The) × Acted now t j given next
-    act = go (does_order D) refl
-      where
-        go : (b : Bool) → does_order D ≡ b → (next : The) × Acted now t j given next
-        go true is = act_whole is
-        go false is = act_part is
+          same_ram : (a : ℕ) → patched (written_by action) ram a ≡ or_else (turns_code.writes t j given a) (ram a)
+          same_ram a =
+              made_alike it.i (access_of it.i S) is_whole (λ a. has a) (given j) (set_bytes it.i S zeros) ram (set_bytes it.i S mine a) (mine a) a
+                (λ here. stores_the_same it.i S zeros mine a (is_stored_low (access_of it.i S) low a here))
+                (touched_has it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a)
+              ∙ ap (λ put. or_else put (ram a)) (sym (writes_is a))
+
+      act : (next : The) × Acted now t j given next
+      act = go (does_order D) refl
+        where
+          go : (b : Bool) → does_order D ≡ b → (next : The) × Acted now t j given next
+          go true is = act_whole is
+          go false is = act_part is
 
   -- ### A run in turns
 
@@ -925,7 +945,8 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
   pub record IsSame (s : State) (now : The) : Type 0 where
     pub from_origin : Goes host origin now
     pub landed : IsLanded host now
-    pub ram : (a : ℕ) → now.memory.ram a ≡ s.memory a
+    -- The turns have 0 where a page is gone, and the process may have anything there.
+    pub ram : (a : ℕ) → (now.memory.ram a ≡ s.memory a) ⊎ IsGone host now a
     pub bytes : (a : ℕ) → now.memory.ram a < 256
     pub stands : (t : ThreadId) → Stands (now.tasks t) t (s.slot t) (s.gave t) ⊎ NeverComes t
 
@@ -937,7 +958,10 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
   still_same {s} {now} {next} {t} same moved stands_there = record {
     from_origin = goes_twice host same.from_origin moved.goes;
     landed = moved.is_landed;
-    ram = λ a. moved.ram a ∙ same.ram a;
+    ram = λ a. elim (same.ram a) [
+      | inl is ↦ inl (moved.ram a ∙ is)
+      | inr is_gone ↦ inr (moved.gone a is_gone)
+    ];
     bytes = λ a. subst (λ b. b < 256) (sym (moved.ram a)) (same.bytes a);
     stands = λ u. elim (ℕ_discrete u t) [
       | yes is_t ↦ inl (subst (λ u. Stands (next.tasks u) u (s.slot u) (s.gave u)) (sym is_t) stands_there)
@@ -962,6 +986,20 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
       given_is : (a : ℕ) → giving turns_code ram_first t s a ≡ cond (turns_code.reads t (s.slot t) (s.gave t) a) (s.memory a) 0
       given_is _ = refl
 
+      -- What the turns give is what the process has: neither gives a byte that is gone.
+      given_there : {now : The} → IsSame s now → turns_code.can t (s.slot t) (s.gave t) ≡ true
+          → IsInside (now.tasks t) t (s.slot t) (s.gave t)
+          → (a : ℕ) → (step turns_code ram_first t s).gave t (s.slot t) a ≡ cond (turns_code.reads t (s.slot t) (s.gave t) a) (now.memory.ram a) 0
+      given_there {now} same can it a = gives_here turns_code ram_first t s a ∙ given_is a ∙ go (turns_code.reads t (s.slot t) (s.gave t) a) refl
+        where
+          go : (b : Bool) → turns_code.reads t (s.slot t) (s.gave t) a ≡ b → cond b (s.memory a) 0 ≡ cond b (now.memory.ram a) 0
+          go false _ = refl
+          go true reads_it = elim (same.ram a) [
+            | inl is ↦ sym is
+            | inr is_gone ↦ absurd (
+                reads_whole now same.from_origin same.landed same.bytes t (s.slot t) (s.gave t) can it a reads_it is_gone)
+          ]
+
       gave_there : (u : ThreadId) → ¬ (u ≡ t) → (step turns_code ram_first t s).gave u ≡ s.gave u
       gave_there u differs = put_other s.gave t (and_next turns_code ram_first t s) u differs
 
@@ -972,16 +1010,19 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
         let there = still_same same moved (is_there {now = mid} it) in
         let after_it = step turns_code ram_first t s in
         let (next, acted) =
-          act mid there.from_origin there.landed there.bytes t (s.slot t) (s.gave t) (after_it.gave t) can it
+          act mid there.from_origin there.landed there.bytes t (s.slot t) (s.gave t) can it (after_it.gave t)
             (gave_below turns_code ram_first t s t (s.slot t) omega)
-            (λ a. gives_here turns_code ram_first t s a ∙ given_is s t a ∙ ap (λ m. cond (turns_code.reads t (s.slot t) (s.gave t) a) m 0) (sym (there.ram a))) in
+            (given_there s t there can it) in
         (next, record {
           from_origin = goes_twice host there.from_origin acted.goes;
           landed = acted.is_landed;
-          ram = λ a.
-              acted.ram a
-              ∙ ap (or_else (turns_code.writes t (s.slot t) (after_it.gave t) a)) (there.ram a)
-              ∙ sym (memory_after turns_code ram_first t s a);
+          ram = λ a. elim (there.ram a) [
+            | inl is ↦ inl (
+                acted.ram a
+                ∙ ap (or_else (turns_code.writes t (s.slot t) (after_it.gave t) a)) is
+                ∙ sym (memory_after turns_code ram_first t s a))
+            | inr is_gone ↦ inr (acted.gone a is_gone)
+          ];
           bytes = acted.bytes;
           stands = λ u. elim (ℕ_discrete u t) [
             | yes is_t ↦ inl (
@@ -1030,11 +1071,13 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
             D2 : Does
             D2 = in_kind (chip its.i) (access_of its.i S2)
 
-            given_to : (t : ThreadId) → (b : ℕ)
-                → (step turns_code ram_first t s).gave t (s.slot t) b ≡ cond (turns_code.reads t (s.slot t) (s.gave t) b) (now.memory.ram b) 0
-            given_to t b =
-                gives_here turns_code ram_first t s b ∙ given_is s t b
-                ∙ ap (λ m. cond (turns_code.reads t (s.slot t) (s.gave t) b) m 0) (sym (same.ram b))
+            given_1 : (b : ℕ) → (step turns_code ram_first one s).gave one (s.slot one) b
+                ≡ cond (turns_code.reads one (s.slot one) (s.gave one) b) (now.memory.ram b) 0
+            given_1 = given_there s one same can it
+
+            given_2 : (b : ℕ) → (step turns_code ram_first two s).gave two (s.slot two) b
+                ≡ cond (turns_code.reads two (s.slot two) (s.gave two) b) (now.memory.ram b) 0
+            given_2 = given_there s two same other_can its
 
             log_1 : Log
             log_1 = log_of it.i S1 parts one it.n (parts.first one it.n) (s.slot one - parts.first one it.n) (s.gave one)
@@ -1043,16 +1086,15 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
             log_2 = log_of its.i S2 parts two its.n (parts.first two its.n) (s.slot two - parts.first two its.n) (s.gave two)
 
             mine_1 : ℕ → ℕ
-            mine_1 = mine now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one) ((step turns_code ram_first one s).gave one)
-                can it (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one)
+            mine_1 = mine now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one) can it ((step turns_code ram_first one s).gave one) (gave_below turns_code ram_first one s one (s.slot one) omega) given_1
 
             -- What the first writes, by its instruction.
             put_1 : puts D1 (touches parts.limit D1 (parts.offset one (s.slot one)) (parts.size one (s.slot one)) a)
                 (set_bytes it.i S1 mine_1 a) (mine_1 a) ≡ some v
             put_1 =
                 sym (writes_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                  ((step turns_code ram_first one s).gave one) can it
-                  (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) a)
+                  can it ((step turns_code ram_first one s).gave one)
+                  (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 a)
                 ∙ sym (writes_here turns_code ram_first one s a) ∙ puts_it
 
             stores_1 : puts_there (access_of it.i S1) a ≡ true
@@ -1063,44 +1105,39 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
               | inl reads_it ↦ inl (
                   has_got its.i parts.limit (parts.offset two (s.slot two)) (parts.size two (s.slot two)) (access_of its.i S2) a (
                     sym (reads_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
-                      ((step turns_code ram_first two s).gave two) other_can its
-                      (gave_below turns_code ram_first two s two (s.slot two) omega) (given_to two) a)
+                      other_can its a)
                     ∙ reads_it))
               | inr (w, writes_it) ↦ inr (
                   has_put its.i parts.limit (parts.offset two (s.slot two)) (parts.size two (s.slot two)) (access_of its.i S2) a _ _ w (
                     sym (writes_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
-                      ((step turns_code ram_first two s).gave two) other_can its
-                      (gave_below turns_code ram_first two s two (s.slot two) omega) (given_to two) a)
+                      other_can its ((step turns_code ram_first two s).gave two)
+                      (gave_below turns_code ram_first two s two (s.slot two) omega) given_2 a)
                     ∙ sym (writes_here turns_code ram_first two s a) ∙ writes_it))
             ]
 
             order_1 : turns_code.is_atomic one (s.slot one) (s.gave one) ≡ does_order D1
             order_1 = atomic_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                ((step turns_code ram_first one s).gave one) can it
-                (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one)
+                can it
 
             order_2 : turns_code.is_atomic two (s.slot two) (s.gave two) ≡ does_order D2
             order_2 = atomic_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
-                ((step turns_code ram_first two s).gave two) other_can its
-                (gave_below turns_code ram_first two s two (s.slot two) omega) (given_to two)
+                other_can its
 
             covers_1 : does_order D1 ≡ true → (b : ℕ) → turns_code.covers one (s.slot one) (s.gave one) b ≡ has_byte (access_of it.i S1) b
             covers_1 orders b =
                 covers_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                  ((step turns_code ram_first one s).gave one) can it
-                  (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) b
+                  can it b
                 ∙ sym (has_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                  ((step turns_code ram_first one s).gave one) can it
-                  (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) orders b)
+                  can it ((step turns_code ram_first one s).gave one)
+                  (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders b)
 
             covers_2 : does_order D2 ≡ true → (b : ℕ) → turns_code.covers two (s.slot two) (s.gave two) b ≡ has_byte (access_of its.i S2) b
             covers_2 orders b =
                 covers_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
-                  ((step turns_code ram_first two s).gave two) other_can its
-                  (gave_below turns_code ram_first two s two (s.slot two) omega) (given_to two) b
+                  other_can its b
                 ∙ sym (has_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
-                  ((step turns_code ram_first two s).gave two) other_can its
-                  (gave_below turns_code ram_first two s two (s.slot two) omega) (given_to two) orders b)
+                  other_can its ((step turns_code ram_first two s).gave two)
+                  (gave_below turns_code ram_first two s two (s.slot two) omega) given_2 orders b)
 
             next_1 : IsNext host.image S1 it.i
             next_1 = (is_next now same.from_origin same.landed one it.is_at it.is_here).0
@@ -1147,8 +1184,8 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
                 let retired : ProcessStep host now one (advancing one) (with_task (with_action now one action) one (ready then)) =
                   by_user
                     (not_begun now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                      ((step turns_code ram_first one s).gave one) can it
-                      (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) orders)
+                      can it ((step turns_code ram_first one s).gave one)
+                      (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders)
                     (retires action then
                       (can_act host now same.landed one action
                         (one_holds (access_of it.i S1) now.memory.ram (set_bytes it.i S1 now.memory.ram))
@@ -1162,11 +1199,11 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
                   changes_byte it.i (access_of it.i S1) is now.memory two (same.landed.nothing_waits two) one
                     (set_bytes it.i S1 now.memory.ram) (set_bytes it.i S1 mine_1) (mine_1 a) a stores_1
                     (left_same now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                      ((step turns_code ram_first one s).gave one) can it
-                      (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) orders a)
+                      can it ((step turns_code ram_first one s).gave one)
+                      (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders a)
                     (mine_there now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                      ((step turns_code ram_first one s).gave one) can it
-                      (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) orders a)
+                      can it ((step turns_code ram_first one s).gave one)
+                      (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders a)
                     put_1 still
 
         -- **No run in turns has a race**, which `order` asks for.
