@@ -25,7 +25,8 @@
 
 ghost { from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from Rattle.object.specs.Code use AreInside };
-ghost { from Rattle.object.specs.Contents use pointers_of, relocations_of };
+ghost { from Rattle.object.specs.Contents use pointers_of };
+ghost { from Rattle.macho.specs.Placing use IsResolver };
 ghost { from Rattle.macho.specs.Relocating use HasPointers };
 ghost { from native.List use length };
 ghost { from std.Path use ◌≡◌ };
@@ -34,7 +35,7 @@ ghost { from std.Logic use ◌⊎◌ };
 use super::format::*;
 use super::symbols::{Resolver, Scope, Target};
 use link::{Error, Section};
-use object::{Definition, Field};
+use object::{Definition, Field, Relocation, Symbol};
 
 /// The bits of each instruction that a relocation leaves as they are.
 const BRANCH_KEEP: u32 = 0xfc00_0000;
@@ -56,7 +57,9 @@ pub struct Relocator {
 }
 
 impl Relocator {
-    pub fn new(start: u64) -> Self {
+    pub fn new(start: u64) -> Self
+        ensures { result.start ≡ start }
+    {
         Relocator {
             start,
             entries: Vec::new(),
@@ -70,14 +73,16 @@ impl Relocator {
         resolver: &Resolver<'_, '_>,
         scope: &Scope,
         definition: &Definition,
+        relocations: &[Relocation<Symbol>],
         code: &mut [u8],
         place: u64,
     ) -> Result<(), Error>
-        requires inside { AreInside (relocations_of definition.now.contents) (length code.old) }
+        requires resolver { IsResolver resolver.now }
+        requires inside { AreInside relocations.now (length code.old) }
         requires is_small { (self.old.start + place + length code.old < 2 ^ 32) × (length code.old < 2 ^ 32) }
         ensures start { self.new.start ≡ self.old.start }
     {
-        for relocation in definition.contents().relocations() {
+        for relocation in relocations {
             let target = resolver.resolve(scope, definition, relocation.target())?;
             let offset = relocation.offset() as usize;
             let at = place + relocation.offset() as u64;
@@ -110,7 +115,7 @@ impl Relocator {
                     let Target::Base { addend, .. } = target else {
                         return Err(malformed(definition));
                     };
-                    code[offset..offset + 8].copy_from_slice(&addend.to_le_bytes());
+                    put_at(code, offset, &addend.to_le_bytes());
                 }
                 // The two halves of a recipe's 64-bit distance to its target, from the `WordLow`'s start.
                 // A target in `__text`, which `ld` keeps as one piece, is filled in as the ELF linker does.
@@ -131,7 +136,7 @@ impl Relocator {
                         }
                         let own = self.own_symbol(resolver, scope, definition)?;
                         let addend = 0u64.wrapping_sub(relocation.offset() as u64);
-                        code[offset..offset + 8].copy_from_slice(&addend.to_le_bytes());
+                        put_at(code, offset, &addend.to_le_bytes());
                         self.add(at, own, false, 3, ARM64_RELOC_SUBTRACTOR);
                         self.add(at, symbol, false, 3, ARM64_RELOC_UNSIGNED);
                     }
@@ -163,7 +168,7 @@ impl Relocator {
                     let Ok(stored) = i32::try_from(addend) else {
                         return Err(too_far(definition));
                     };
-                    code[offset..offset + 4].copy_from_slice(&stored.to_le_bytes());
+                    put_at(code, offset, &stored.to_le_bytes());
                     self.add(at, own, false, 2, ARM64_RELOC_SUBTRACTOR);
                     self.add(at, symbol, false, 2, ARM64_RELOC_UNSIGNED);
                 }
@@ -179,7 +184,9 @@ impl Relocator {
         resolver: &Resolver<'_, '_>,
         scope: &Scope,
         definition: &Definition,
-    ) -> Result<u32, Error> {
+    ) -> Result<u32, Error>
+        requires { IsResolver resolver.now }
+    {
         match resolver.resolve(scope, definition, definition.symbol())? {
             Target::Local { symbol, section, .. } if section as u8 == Section::Text as u8 => Ok(symbol),
             _ => Err(malformed(definition)),
@@ -195,6 +202,7 @@ impl Relocator {
         data: &mut [u8],
         place: u64,
     ) -> Result<(), Error>
+        requires resolver { IsResolver resolver.now }
         requires inside { HasPointers (length data.old) (pointers_of definition.now.contents) }
         requires is_small { place + length data.old < 2 ^ 32 }
         ensures start { self.new.start ≡ self.old.start }
@@ -207,7 +215,7 @@ impl Relocator {
             };
             let offset = pointer.offset() as usize;
             let value = addend.wrapping_add(pointer.addend());
-            data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+            put_at(data, offset, &value.to_le_bytes());
             self.add(place + pointer.offset(), symbol, false, 3, ARM64_RELOC_UNSIGNED);
         }
         Ok(())
@@ -355,5 +363,5 @@ fn overwrite(code: &mut [u8], offset: usize, word: u32)
     requires { offset + 4 ≤ length code.old }
     ensures { length code.new ≡ length code.old }
 {
-    code[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+    put_at(code, offset, &word.to_le_bytes());
 }

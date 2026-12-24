@@ -17,8 +17,14 @@
 //! the sections' bytes, their relocations, the symbols and their names.
 
 ghost { from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
-ghost { from Rattle.link.specs.Link use IsAlignment };
-ghost { from native.List use length };
+ghost { from Rattle.link.specs.Internal.Layout use IsLayoutOf };
+ghost { from Rattle.link.specs.Internal.Sections use size_in };
+ghost { from Rattle.link.specs.Link use IsAlignment, definitions_of };
+ghost { from Rattle.link.types use ThreadLocals };
+ghost { from Rattle.macho.specs.Placing use HasRoom, IsCounted, IsResolver };
+ghost { from RattleLemmas.Results use IfOk };
+ghost { from native.List use get_or, length };
+ghost { from std.Logic use ◌≢◌ };
 ghost { from std.Path use ◌≡◌ };
 
 use super::format::*;
@@ -26,7 +32,7 @@ use super::relocations::Relocator;
 use super::symbols::{Addresses, Resolver, Scope, SymbolTable};
 use link::padding_at;
 use link::{Error, Layout, Placed, Rope, Section, Sizes};
-use object::{Contents, Object, Run};
+use object::{Contents, Definition, Object, Run};
 
 /// Where the commands end, and the sections' bytes may begin.
 const COMMANDS_BYTES: u64 =
@@ -34,6 +40,9 @@ const COMMANDS_BYTES: u64 =
 
 /// Each section's bytes start at a multiple of this in the file.
 const FILE_ALIGN: u64 = 16;
+
+/// More than any part of a file that is accepted, which has fewer than 4 GiB in all.
+const MOST_PART_BYTES: u64 = 1 << 40;
 
 /// The bytes of the sections that are in the file.
 #[derive(Drop)]
@@ -56,7 +65,9 @@ pub struct MachObject {
 }
 
 /// Writes the objects, laid out in `layout`, as one Mach-O object.
-pub fn write(objects: &[Object], layout: &Layout<'_>) -> Result<MachObject, Error> {
+pub fn write(objects: &[Object], layout: &Layout<'_>) -> Result<MachObject, Error>
+    requires { IsLayoutOf layout.now (definitions_of objects.now) }
+{
     let sizes = layout.sizes();
     let page = sizes.page();
     check_alignment(layout.items(), page)?;
@@ -72,10 +83,10 @@ pub fn write(objects: &[Object], layout: &Layout<'_>) -> Result<MachObject, Erro
     let mut starts = [0u64; 6];
     let mut rooms = [0u64; 6];
     let mut end = 0u64;
-    for (place, section) in ORDER.iter().enumerate() {
+    for place in 0..ORDER.len() {
         let start = end + padding_at(end, page);
         starts[place] = start;
-        rooms[place] = room_of(sizes, *section);
+        rooms[place] = room_of(sizes, ORDER[place]);
         end = start + rooms[place];
     }
     if end >= MEMORY_LIMIT {
@@ -109,7 +120,10 @@ fn check_alignment(items: &[Placed<'_>], page: u64) -> Result<(), Error> {
 
 /// How many bytes the section takes in the object. The thread locals take whole pages, so that
 /// their markers are within the section.
-fn room_of(sizes: &Sizes, section: Section) -> u64 {
+fn room_of(sizes: &Sizes, section: Section) -> u64
+    ensures value { section ≢ ThreadLocals → result ≡ size_in sizes.now section }
+    ensures is_small { result ≤ 2 ^ 44 }
+{
     match section {
         Section::ThreadLocals => sizes.in_pages(sizes.size(section)),
         _ => sizes.size(section),
@@ -123,7 +137,15 @@ fn section_bytes(
     resolver: &Resolver<'_, '_>,
     starts: &[u64; 6],
     rooms: &[u64; 6],
-) -> Result<Bytes, Error> {
+) -> Result<Bytes, Error>
+    requires is_layout { IsLayoutOf layout.now (definitions_of objects.now) }
+    requires resolver { IsResolver resolver.now }
+    requires has_room { HasRoom layout.now.sizes starts.now }
+    ensures {
+        IfOk result λ it.
+            (length it.text ≤ 2 ^ 44) × (length it.rodata ≤ 2 ^ 44) × (length it.data ≤ 2 ^ 44)
+    }
+{
     let mut bytes = Bytes {
         text: Vec::with_capacity(rooms[place_of(Section::Text)] as usize),
         rodata: Rope::new(),
@@ -146,6 +168,9 @@ fn section_bytes(
             match contents {
                 Contents::Code(code) => {
                     let text = &mut bytes.text;
+                    if text.len() as u64 + site.padding != place {
+                        return Err(misplaced(definition));
+                    }
                     text.resize(text.len() + before, 0);
                     let start = text.len();
                     text.extend_from_slice(code.bytes());
@@ -153,6 +178,7 @@ fn section_bytes(
                         resolver,
                         &scope,
                         definition,
+                        code.relocations(),
                         &mut text[start..],
                         place,
                     )?;
@@ -165,6 +191,9 @@ fn section_bytes(
                     } else {
                         &mut bytes.data
                     };
+                    if out.len() as u64 + site.padding != place {
+                        return Err(misplaced(definition));
+                    }
                     push_zeros(out, before);
                     if value.pointers().is_empty() {
                         out.append(value.bytes().clone());
@@ -189,6 +218,12 @@ fn section_bytes(
     Ok(bytes)
 }
 
+/// The section's bytes so far end where the layout has the item's slot, so this is never returned. It isn't proved, and the
+/// check of it bounds how long the sections get.
+fn misplaced(definition: &Definition) -> Error {
+    Error::Malformed(definition.declaration().name().clone())
+}
+
 fn push_zeros(out: &mut Rope, count: usize)
     requires { length out.old + count < 2 ^ 64 }
     ensures { length out.new ≡ length out.old + count }
@@ -206,7 +241,12 @@ fn write_file(
     rooms: &[u64; 6],
     vm_size: u64,
     page: u64,
-) -> Result<Rope, Error> {
+) -> Result<Rope, Error>
+    requires bytes {
+        (length bytes.text ≤ 2 ^ 44) × (length bytes.rodata ≤ 2 ^ 44) × (length bytes.data ≤ 2 ^ 44)
+    }
+    requires table { table.locals + table.defined + table.undefined < 2 ^ 32 }
+{
     let Bytes {
         text,
         rodata,
@@ -214,6 +254,12 @@ fn write_file(
         text_relocations,
         data_relocations,
     } = bytes;
+
+    // The offsets below are sums of these, and may not overflow before the file's size is checked.
+    check_part(&text_relocations.entries)?;
+    check_part(&data_relocations.entries)?;
+    check_part(&table.entries)?;
+    check_part(&table.names)?;
 
     // The sections' bytes, then their relocations, the symbols and their names.
     let text_offset = aligned(HEADER_BYTES + COMMANDS_BYTES, FILE_ALIGN);
@@ -238,14 +284,14 @@ fn write_file(
     let mut head = Vec::with_capacity(text_offset as usize);
     write_header(&mut head, COMMANDS_BYTES as u32);
     write_segment(&mut head, vm_size, text_offset, data_end - text_offset);
-    for (place, section) in ORDER.iter().enumerate() {
+    for place in 0..ORDER.len() {
         let (offset, (relocations_offset, relocation_count)) = if place < IN_FILE {
             (offsets[place], relocations[place])
         } else {
             (0, (0, 0))
         };
         let header = Header {
-            section: *section,
+            section: ORDER[place],
             address: starts[place],
             size: rooms[place],
             offset: offset as u32,
@@ -286,6 +332,15 @@ fn write_file(
     names.resize(names_size as usize, 0);
     file.push(names);
     Ok(file)
+}
+
+fn check_part(part: &Vec<u8>) -> Result<(), Error>
+    ensures { IfOk result λ _. length part.now ≤ 2 ^ 40 }
+{
+    if part.len() as u64 > MOST_PART_BYTES {
+        return Err(Error::MachFile(part.len() as u64));
+    }
+    Ok(())
 }
 
 /// Pads `part`, which follows `file`, with zeros to where the next part begins.

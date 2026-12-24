@@ -16,7 +16,17 @@
 //! the runtime's list of them is empty: `PointersStart` and `PointersEnd` are one address.
 
 ghost { from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost {
+  from Rattle.macho.specs.Placing use
+    AreSmall, IsCounted, IsFrom, IsLocal, IsResolver, IsWhole
+};
+ghost { from Rattle.link.types use ThreadLocals };
+ghost { from Rattle.object.types use Marker };
+ghost { from RattleLemmas.Options use IfSome };
+ghost { from RattleLemmas.Quantifiers use All };
+ghost { from RattleLemmas.Results use IfOk };
 ghost { from native.List use length };
+ghost { from std.Path use ◌≡◌ };
 
 use super::format::*;
 use link::{Error, Layout, Owner, Section, Sizes, is_from_runtime, write_name};
@@ -63,7 +73,10 @@ pub struct Addresses {
 impl Addresses {
     /// The address in the object of what the layout puts at `address` in `section`.
     #[inline]
-    pub fn of(&self, section: Section, address: u64) -> u64 {
+    pub fn of(&self, section: Section, address: u64) -> u64
+        requires starts { AreSmall self.now.starts }
+        requires is_from { IsFrom self.now.sizes section address }
+    {
         self.starts[place_of(section)] + (address - self.sizes.start(section))
     }
 }
@@ -113,18 +126,23 @@ pub struct SymbolTable {
 }
 
 impl SymbolTable {
-    pub fn new(objects: &[Object], layout: &Layout<'_>, addresses: &Addresses) -> Result<Self, Error> {
+    pub fn new(objects: &[Object], layout: &Layout<'_>, addresses: &Addresses) -> Result<Self, Error>
+        requires is_whole { IsWhole layout.now }
+        requires same_sizes { addresses.now.sizes ≡ layout.now.sizes }
+        requires starts { AreSmall addresses.now.starts }
+        ensures { IfOk result (IsCounted (length layout.now.items)) }
+    {
         let Some(start) = layout.find(Symbol::Runtime(Runtime::Start)) else {
             return Err(Error::NoStart);
         };
         let foreign_names = foreign_names(objects, layout);
         let items = layout.items();
         let exported = exported_names(layout);
-        let count = items.len() as u64
-            + LOCAL_MARKERS.len() as u64
-            + 2
-            + exported.len() as u64
-            + foreign_names.len() as u64;
+        // Its own symbols are the local markers, `_main` and the header.
+        let count = (items.len() as u64)
+            .saturating_add(LOCAL_MARKERS.len() as u64 + 2)
+            .saturating_add(exported.len() as u64)
+            .saturating_add(foreign_names.len() as u64);
         if count >= MAX_SYMBOLS {
             return Err(Error::MachSymbols(count));
         }
@@ -143,7 +161,7 @@ impl SymbolTable {
         for &item in items {
             let section = Section::of(item.definition.contents());
             let address = addresses.of(section, layout.site(item).address);
-            let name = table.names.len() as u32;
+            let name = table.next_name()?;
             let declaration = item.definition.declaration();
             let prefix = symbol_prefix(declaration.name().as_str(), declaration.is_foreign());
             table.names.extend_from_slice(prefix.as_bytes());
@@ -152,7 +170,7 @@ impl SymbolTable {
         }
         for &marker in LOCAL_MARKERS.iter() {
             let address = addresses.of(Section::ThreadLocals, marker_address(layout, marker));
-            table.add(marker_name(marker), N_SECT, number_of(Section::ThreadLocals), address);
+            table.add(marker_name(marker), N_SECT, number_of(Section::ThreadLocals), address)?;
         }
         let start_address = addresses.of(Section::Text, start.site.address);
         // The defined externals, in the order of their names.
@@ -165,7 +183,7 @@ impl SymbolTable {
         defined.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         table.defined = defined.len() as u32;
         for (name, section, address) in defined {
-            table.add(name.as_slice(), N_SECT | N_EXT, number_of(section), address);
+            table.add(name.as_slice(), N_SECT | N_EXT, number_of(section), address)?;
         }
 
         // The undefined symbols, in the order of their names.
@@ -180,7 +198,7 @@ impl SymbolTable {
                 }
                 None => table.load_address = symbol,
             }
-            table.add(name.as_slice(), N_UNDF | N_EXT, 0, 0);
+            table.add(name.as_slice(), N_UNDF | N_EXT, 0, 0)?;
             table.undefined += 1;
         }
 
@@ -190,13 +208,28 @@ impl SymbolTable {
         Ok(table)
     }
 
-    fn add(&mut self, name: &[u8], kind: u8, section: u8, address: u64)
-        requires { length self.old.names < 2 ^ 32 }
+    /// Where the next name starts, which a symbol has 32 bits for.
+    #[inline]
+    fn next_name(&self) -> Result<u32, Error> {
+        if self.names.len() as u64 >= u32::MAX as u64 {
+            return Err(Error::NamesTooLong);
+        }
+        Ok(self.names.len() as u32)
+    }
+
+    fn add(&mut self, name: &[u8], kind: u8, section: u8, address: u64) -> Result<(), Error>
+        ensures {
+            (self.new.item_count ≡ self.old.item_count)
+            × (self.new.locals ≡ self.old.locals)
+            × (self.new.defined ≡ self.old.defined)
+            × (self.new.undefined ≡ self.old.undefined)
+        }
     {
-        let offset = self.names.len() as u32;
+        let offset = self.next_name()?;
         self.names.extend_from_slice(name);
         self.names.push(0);
         write_symbol(&mut self.entries, offset, kind, section, address);
+        Ok(())
     }
 
     pub fn count(&self) -> u32
@@ -216,7 +249,9 @@ pub struct Resolver<'a, 'b> {
 
 impl<'a, 'b> Resolver<'a, 'b> {
     /// What `user`, an item of the object of `scope`, refers to as `target`.
-    pub fn resolve(&self, scope: &Scope, user: &Definition, target: Symbol) -> Result<Target, Error> {
+    pub fn resolve(&self, scope: &Scope, user: &Definition, target: Symbol) -> Result<Target, Error>
+        requires { IsResolver self.now }
+    {
         if let Symbol::Marker(marker) = target {
             return Ok(self.marker(marker));
         }
@@ -239,19 +274,15 @@ impl<'a, 'b> Resolver<'a, 'b> {
     }
 
     fn marker(&self, marker: Marker) -> Target
-        requires { self.now.table.now.item_count + 5 < 2 ^ 32 }
+        requires { IsResolver self.now }
     {
-        let mut index = 0;
-        while index < LOCAL_MARKERS.len() {
-            if LOCAL_MARKERS[index] as u8 == marker as u8 {
-                let address = marker_address(self.layout, marker);
-                return Target::Local {
-                    symbol: self.table.item_count + index as u32,
-                    section: Section::ThreadLocals,
-                    address: self.addresses.of(Section::ThreadLocals, address),
-                };
-            }
-            index += 1;
+        if let Some(place) = local_place(marker) {
+            let address = marker_address(self.layout, marker);
+            return Target::Local {
+                symbol: self.table.item_count + place,
+                section: Section::ThreadLocals,
+                address: self.addresses.of(Section::ThreadLocals, address),
+            };
         }
         // `LoadAddress` and `LocalsAlign`.
         Target::Base {
@@ -261,12 +292,28 @@ impl<'a, 'b> Resolver<'a, 'b> {
     }
 }
 
+/// The marker's place in `LOCAL_MARKERS`.
+fn local_place(marker: Marker) -> Option<u32>
+    ensures { IfSome result λ place. (place < 5) × IsLocal (Marker marker) }
+{
+    match marker {
+        Marker::PointersStart => Some(0),
+        Marker::PointersEnd => Some(1),
+        Marker::LocalsStart => Some(2),
+        Marker::LocalsEnd => Some(3),
+        Marker::FirstLocal => Some(4),
+        Marker::LoadAddress | Marker::LocalsAlign => None,
+    }
+}
+
 fn unknown(user: &Definition, target: Symbol) -> Error {
     Error::UnknownTarget(user.declaration().name().clone(), target)
 }
 
 /// Where the layout puts a marker that is a local symbol.
-fn marker_address(layout: &Layout<'_>, marker: Marker) -> u64 {
+fn marker_address(layout: &Layout<'_>, marker: Marker) -> u64
+    ensures { IsLocal (Marker marker) → IsFrom layout.now.sizes ThreadLocals result }
+{
     match marker {
         // The list of pointers is empty, and anywhere.
         Marker::PointersStart | Marker::PointersEnd => {
@@ -317,7 +364,9 @@ fn marker_name(marker: Marker) -> &'static [u8] {
 /// export that `hosted::mach_exports` defines. Adapters are foreign functions too, but their names end
 /// in `::adapter`, and hosted's routines (`_enter` and the rest) aren't foreign. `main` stays the
 /// runtime's start.
-fn exported_names(layout: &Layout<'_>) -> Vec<(Vec<u8>, usize)> {
+fn exported_names(layout: &Layout<'_>) -> Vec<(Vec<u8>, usize)>
+    ensures { All (λ name. name.1 < length layout.now.items) result }
+{
     let mut seen = HashSet::new();
     let mut names = Vec::new();
     let items = layout.items();
