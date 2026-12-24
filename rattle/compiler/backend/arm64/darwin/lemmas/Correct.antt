@@ -8,7 +8,8 @@
 
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Chip use Quiet, add_symbol, darwin_chip, error_symbol, quiet_of
+from Rattle.arm64_darwin.specs.Called use Called, calling, suiting
+from Rattle.arm64_darwin.specs.Chip use Quiet, add_symbol, darwin_chip, error_symbol
 from Rattle.arm64_darwin.specs.Dyld use HasStrings, IsLoaded, Process, strings_size, user_end
 from Rattle.arm64_darwin.specs.LastError use told_with
 from Rattle.arm64_darwin.specs.Lemmas.Begun use main_begins
@@ -39,6 +40,7 @@ use Rattle.arm64_darwin.specs.Lemmas.Placed
 from Rattle.arm64_darwin.specs.Lemmas.Placed use Fits
 from Rattle.arm64_darwin.specs.Lemmas.Promise use NeverWrites, keeps_of_sp
 from Rattle.arm64_darwin.specs.Lemmas.Quiet use AreAll, Uses, allowed, keeps_to
+from Rattle.arm64_darwin.specs.Lemmas.Routed use IsImported, slot_is_held, slot_is_seen
 from Rattle.arm64_darwin.specs.Lemmas.Serving use HasImports, HasRoutines, has_stubs
 from Rattle.arm64_darwin.specs.Lemmas.Start use then_runs
 from Rattle.arm64_darwin.specs.MachO use Name
@@ -85,10 +87,10 @@ from Rattle.runtime_theory.specs.Lemmas.Start use Space, main_region
 from Rattle.runtime_theory.specs.Lemmas.Theorem.Compiled use HasStatics, IsCompiled
 from Rattle.runtime_theory.specs.Sizes use locals_size
 from Rattle.x64_linking.specs.Fills use HoldsFills, holes_of
-from Rattle.x64_linking.specs.Foreign use HoldsForeign, on_chip
+from Rattle.x64_linking.specs.Foreign use HoldsForeign
 from Rattle.x64_linking.specs.Lemmas.Compiled use is_compiled
-from Rattle.x64_linking.specs.Lemmas.Foreign use holds_no_foreign
 from Rattle.x64_linking.specs.Lemmas.Serving use growth_for, serves_tables
+from Rattle.x64_linking.specs.Lemmas.Tables use image_in, symbols_in
 from Rattle.x64_linking.specs.Objects use Choices, FitsBackend, HoldsCode
 from Rattle.x64_linking.specs.Statics use HoldsStatics
 from Rattle.x64_refinement.specs.Linking use abi_of
@@ -98,12 +100,12 @@ from RattleBehavior.Budget use RuntimeConfig
 use RattleDarwin.Sigaction
 from RattleDarwin.Sigaction use reads
 from RattleDenotation.Operations use call
-from RattleDenotation.Program use no_foreign_code
 from RattleFunction.Cache use Cache, no_updates
 from RattleFunction.Processor use Cpu, Image as Seen, Processor, Routine, in_cache, plain
 from RattleInstances.Behavior use IsSafe, as_loaded
 from RattleInstances.Declaring use declaring
 from RattleInstances.Program use Instances, initial_memory
+from RattleInstances.Proofs.Calls.Trees use ForeignAsks
 from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Options use is_some, only_if
@@ -115,6 +117,7 @@ use RattleMachine.Statics
 from RattleMachine.Statics use Placement
 from RattleMemory.Memory use Memory
 from RattleMemory.Result use done, undefined
+use RattleTables.Table
 from RattleThreads.Build use Build
 from RattleThreads.Kernel use Kernel, sets_up
 from RattleThreads.Loaded use IsLoaded as HasPages
@@ -135,7 +138,8 @@ from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- What the backend and the driver see to. No system is named here, but for the two functions of
 -- libSystem that the start code calls.
-pub record Suits (source : Behavior.Source) (objects : List Object) : Type 1 where
+pub record Suits (source : Behavior.Source) (objects : List Object) (called : List Called)
+    : Type 1 where
   -- The backend compiled it.
   pub fits : FitsBackend source
   pub choices : Choices
@@ -160,11 +164,18 @@ pub record Suits (source : Behavior.Source) (objects : List Object) : Type 1 whe
   pub panic : HasTrap (definitions_of objects) (Runtime Panic) 0
   -- Its MIR asks the system for no more than these calls. It has the code for them.
   pub no_bounds : Each (λ (item : Static). ¬ (item.id ≡ input_bounds_id)) source.program.statics
-  pub no_foreign : source.program.foreign ≡ no_foreign_code
+  -- The functions without MIR have code that does what MIR says of them, wherever libSystem is. It calls only these C
+  -- functions, each by the address that `dyld` filled in.
+  pub foreign : (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool)
+      → HoldsForeign
+          (suiting address_of may_call called)
+          source.program.foreign
+          (definitions_of objects)
   pub functions : List Function
   pub has_all : AreAll source.program.functions functions
   pub uses : Uses
   pub keeps : keeps_to (allowed uses) functions ≡ true
+  pub asks : ForeignAsks (allowed uses) source.program.foreign
   pub routines : HasRoutines uses (definitions_of objects)
   pub has_stack : source.config.stack_size ≤ 2 ^ 46
 
@@ -193,7 +204,7 @@ pub data GivesInputs (source : Behavior.Source) (process : Process) (end : ℕ) 
       → GivesInputs source process end
 
 -- What the driver asks `dyld` for. The start code needs the first two, and a routine its own.
-pub record HasNames (uses : Uses) (names : List Name) : Type 0 where
+pub record HasNames (uses : Uses) (called : List Called) (names : List Name) : Type 0 where
   pub are_enough : 1 < length names
   pub has_exit : get_or names 0 [] ≡ symbol_for_call exits
   pub has_action : get_or names 1 [] ≡ symbol_for_call sets_action
@@ -207,6 +218,10 @@ pub record HasNames (uses : Uses) (names : List Name) : Type 0 where
       uses.reads || uses.writes ≡ true → (4 < length names) × (get_or names 4 [] ≡ error_symbol)
   pub adds :
       uses.reads || uses.writes ≡ true → (5 < length names) × (get_or names 5 [] ≡ add_symbol)
+  -- The code that calls one of them loads its address from the first 256 bytes of the page.
+  pub calls : (it : Called)
+      → Table.IsIn it called
+      → (k : ℕ) × (it.slot ≡ 8 * k) × (k < 32) × (k < length names) × (get_or names k [] ≡ it.name)
 
 -- How much the program's thread locals take.
 abbrev pub locals_in : Layout → ℕ
@@ -238,17 +253,17 @@ is_some_byte : (byte : Option ℕ) → is_some byte ≡ true → (it : ℕ) × (
 is_some_byte none never = cc only never
 is_some_byte (some it) _ = (it, refl)
 
-mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source objects)
-    {names : List Name} {file : Bytes} {process : Process} (linked : IsLinked objects names file)
-    (loaded : IsLoaded (file_of file) process)
+mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
+    (suits : Suits source objects called) {names : List Name} {file : Bytes} {process : Process}
+    (linked : IsLinked objects names file) (loaded : IsLoaded (file_of file) process)
     (small : HasSmallLocals linked.layout (definitions_of objects))
-    (covers : Covers linked.layout source.config) (has_names : HasNames suits.uses names)
+    (covers : Covers linked.layout source.config) (has_names : HasNames suits.uses called names)
     (gives : GivesInputs source process
       (process.slide + first_address + address_of linked.layout (Marker LocalsEnd)))
     (may_call : Name → (stack_pointer : ℕ) → Bool) where
   -- Where the process has the two functions that show nothing, and with room below SP as for the others.
   abbrev pub quiet : Quiet
-  quiet = quiet_of process.address_of may_call
+  quiet = calling process.address_of may_call called
 
   abbrev file_image : Image objects
   file_image = linked_image linked loaded small
@@ -402,6 +417,26 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
         Placed.no_stack_is_space suits.can the_image its_inputs noted floor fits suits.has_tables
           copies
 
+    -- The addresses of the C functions are in the image.
+    pub has_addresses : (space : Space)
+        → IsSpace there space
+        → (suiting process.address_of may_call called).NeedsImage
+            (linked_of there)
+            (image_in suits.choices there space)
+    has_addresses space _ it inside =
+        let (k, is_slot, few, has_room, has_name) = has_names.calls it inside in
+        let imported : IsImported there it.slot (process.address_of it.name) = record {
+          is_small = omega only (is_slot, few);
+          is_constant = λ i small. grind_qf only (small, is_slot, few);
+          has_address = has_import k it.slot it.name is_slot (has_room, has_name);
+          is_address = omega only (loaded.has_library it.name);
+        } in
+        let symbols = symbols_in suits.choices there in
+        record {
+          is_seen = λ i small. ap is_some (slot_is_seen there space symbols imported i small);
+          is_held = λ ram holds. slot_is_held there space symbols ram imported holds;
+        }
+
     abbrev pub compiled :
         IsCompiled source (darwin_chip quiet) there [] (holes_of (definitions_of objects))
     compiled =
@@ -410,11 +445,8 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
             growth_for source suits.choices there space is_space suits.fits suits.code refl)
           (λ space is_space.
             serves_tables source suits.choices there space is_space suits.fits suits.code refl)
-          (on_chip (darwin_chip quiet))
-          (subst⁻¹
-            (λ foreign. HoldsForeign (on_chip (darwin_chip quiet)) foreign (definitions_of objects))
-            suits.no_foreign (holds_no_foreign (definitions_of objects)))
-          (λ _ _. tt) (carried quiet arm64_follows)
+          (suiting process.address_of may_call called) (suits.foreign process.address_of may_call)
+          has_addresses (carried quiet arm64_follows)
 
     abbrev pub at_first : Processor
     at_first = processor quiet source there no_space no_space_is compiled
@@ -587,8 +619,8 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
         stubs place =
             has_stubs quiet source there (space place) (is_space place) compiled (own_macos place)
               process.address_of may_call (darwin_at place) suits.uses suits.routines
-              (imports place) suits.overflow suits.panic suits.functions suits.has_all
-              suits.no_foreign suits.keeps
+              (imports place) suits.overflow suits.panic suits.functions suits.has_all suits.asks
+              suits.keeps
 
         -- ## The start code's surroundings
 

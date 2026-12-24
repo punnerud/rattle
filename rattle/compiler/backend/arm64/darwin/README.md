@@ -118,11 +118,15 @@ threads is covered yet.
 
 - **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
+- **Foreign functions** may be in the program if each has code that is shown to do what MIR says of it
+  (`HoldsForeign`), wherever libSystem is. That code may call the C functions in the list `called`. The model has only
+  those that compute a number from their arguments (`Computes`): they come back, call nothing of the program's, leave its
+  memory alone and may change `errno`. **No C function has such a proof yet**, so no program that calls C is covered.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
   function with any other system call, a mapping, a thread, a wait or a wake in it. A panic with a message calls `write`,
   so it passes only with that routine. A bare `abort` always passes, since the backend has a trap for it.
 - **`HasNames`** says which import is which: `_exit`, `sigaction`, then `read` and `write` if they are used,
-  `__error` and `OSAtomicAdd32` if either is, and `pread` with `read`.
+  `__error` and `OSAtomicAdd32` if either is, and `pread` with `read`. A C function's address is among the first 32.
 - **A failure is told with Linux's number for the error**, since that is what `std` compares it with. libSystem gives -1
   and puts its own number in `errno`. The routine then asks `__error` where that is and `OSAtomicAdd32` what is there, and
   looks it up in a table of its own (`LastError.antt`), which is the one of `std`. A number that isn't in it is told as
@@ -328,7 +332,8 @@ following.
     - **The start code and the runtime install none.** `sigaction` in the model takes nothing but `SIG_IGN` for SIGPIPE.
       A panic and an overflow end the process by the signal's default action, and a guard page does too.
     - **A program that the theorems cover can't install one.** `keeps_to` refuses the system call `rt_sigaction`, and
-      `Suits` refuses foreign code. `std` has nothing for it either: `std::signal` reads signals from a descriptor.
+      the C functions that the model lets a program call (`Computes`) only compute a number. `std` has nothing for it
+      either: `std::signal` reads signals from a descriptor.
     - **Foreign code can**, also with a function that is written in Rattle, by calling C's `signal` or `sigaction`. Then
       the handler has to put `errno` back, as POSIX asks of handlers. That is an assumption about foreign code.
     - `rattle-build` installs one in a Rust program that calls Rattle, to say what a SIGILL or SIGTRAP means. It puts
