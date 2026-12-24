@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where SP may move, a thread's promise about SP still holds at each of its steps, if every move that is allowed keeps it.
+
+from Arm64.Decode use decode
+from Arm64.Execute use execute
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use Keeps
+from Rattle.arm64_darwin.specs.Lemmas.Promise use sp_stays
+from Rattle.arm64_darwin.specs.Turning use turning_chip
+from Rattle.arm64_processor.specs.Lemmas.Steps use same_word
+from Rattle.arm64_theory.specs.Chip use machine_of
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleIntegers.Integer use ℤ
+from RattleThreads.Machine use Host
+from std.Bool use Bool, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (may_move : (from to : ℕ) → Bool) where
+  -- A step leaves SP, or moves it as it may.
+  pub stays_or_turns :
+      {quiet : Quiet} {image : Image} (rights : Rights) (before after : Cpu Registers)
+      → (turning_chip may_move quiet).MayRun image rights before
+      → (turning_chip may_move quiet).Step image rights before after
+      → (after.registers.sp ≡ before.registers.sp)
+        ⊎ (may_move before.registers.sp after.registers.sp ≡ true)
+  stays_or_turns rights before after (inl can) step = inl (sp_stays rights before after can step)
+  stays_or_turns {quiet} {image} rights before after (inr (i, (next, _, _), may)) step =
+      elim step [
+        | inl (other, seen, same) ↦
+            let same_instr : other ≡ i =
+              cc only (seen.means, next.means, ap decode (same_word seen.has_word next.has_word)) in
+            let goes : after.registers.sp ≡ (execute i (machine_of before)).registers.sp =
+              ap (λ (cpu : Cpu Registers). cpu.registers.sp) same
+              ∙ ap (λ it. (execute it (machine_of before)).registers.sp) same_instr in
+            inr (ap (may_move before.registers.sp) goes ∙ may)
+        | inr (inl (outside, _)) ↦ absurd (no_function quiet image next.has_word outside)
+        | inr (inr (inl (outside, _))) ↦ absurd (no_function quiet image next.has_word outside)
+        | inr (inr (inr (outside, _))) ↦ absurd (no_function quiet image next.has_word outside)
+      ]
+
+  pub keeps_where_it_turns :
+      {quiet : Quiet} (Ok : (sp : ℕ) → Type 0) {abi : Running.Abi (turning_chip may_move quiet)}
+      (host : Host (processor_of (turning_chip may_move quiet) abi))
+      → ((from to : ℕ) → may_move from to ≡ true → Ok from → Ok to)
+      → ((before after : Registers) (result : ℤ)
+          → host.kernel.Resumes before result after
+          → after.sp ≡ before.sp)
+      → ((parent child : Registers) → host.kernel.Forks parent child → Ok child.sp)
+      → Keeps (processor_of (turning_chip may_move quiet) abi) (λ registers. Ok registers.sp) host
+  keeps_where_it_turns Ok host moves_well keeps_stack new_stack = record {
+    steps = λ rights before after may step good.
+        elim (stays_or_turns rights before after may step) [
+          | inl same ↦ subst⁻¹ Ok same good
+          | inr moved ↦ moves_well before.registers.sp after.registers.sp moved good
+        ];
+    comes_back = λ before after result _ resumes good.
+        subst⁻¹ Ok (keeps_stack before after result resumes) good;
+    starts = λ parent child _ forks _. new_stack parent child forks;
+  }
