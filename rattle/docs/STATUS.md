@@ -106,8 +106,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
-  - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
-    backend emits and prove that its encoding implements those semantics. It's done when all three are:
+  - [x] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
+    backend emits and prove that its encoding implements those semantics. It says nothing of whole programs, which is what M7.2 to
+    M7.8 are about. All three generators are done:
     - [x] **Baseline generator.** Each ARM64 word that it writes comes from a proved encoder.
       [One theorem](../tools/arm64-port/M7-follows/README.md) shows that the words for the integer, float, vector, memory and call
       forms keep the original's processor contract. The compiler uses that encoder, which is roscopeco's with our changes, unless
@@ -199,7 +200,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         and none was reused. 637 of them are O3's: contracts, the theorem and typing of its 15 crates, and what the next two points say.
         Seven of the 15 have code. The other eight are lemmas that those rest on.
         **GitHub shows the run as failed**, since one job had no result: the comparison of the processor's model with a real processor.
-        That was run on an M3 Pro [result]; GitHub's own got no Mac and is started again.
+        That comparison was run on an M3 Pro with macOS 26.7.2, on the same commit: the model agrees with it in 13500 of 13500 cases, and it
+        refuses each of 27 wrong models. It is a test, not a proof. GitHub's own got no Mac and is started again.
         O3's and Quick's steps were also compared with an earlier run that had a store: 713 have a counterpart there, and it had taken 704 of
         those from its store. The other 337 were accepted on GitHub all the same, and only the comparison lacks them.
       - **239 wrong variants** were refused on GitHub, and two controls accepted, as in our own runs before O3 was joined with Quick. In those we
@@ -244,7 +246,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
     The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence that
-    the compiler writes. O3's register allocation isn't covered.
+    the compiler writes. For native O3, `o3_passes`' theorem is accepted
+    for ARM64: a function of Low with its registers allocated refines the graph that the passes were given. The search for registers
+    isn't trusted, and `check_alloc` checks what it finds.
     [Two linked calls](../tools/arm64-port/M7-arguments/) exercise integer
     and mixed arguments across registers and the stack.
   - [ ] **M7.4 — Memory and concurrency.** Prove loads, stores and bounds checks.

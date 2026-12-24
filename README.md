@@ -68,7 +68,7 @@ is what the rest of M7 is for.
 - [x] Native compiler and proof driver, Quick development builds (M5), optimized O3 builds (M6, opt-in)
 - [x] Files, processes, threads, sockets, C and Rust calls, static libraries
 - [ ] **M7**. Prove that the linked ARM64 program does what the verified MIR says
-  - [ ] **M7.1** Instructions and their encoding
+  - [x] **M7.1** Instructions and their encoding
     - [x] Baseline generator
     - [x] Quick
     - [x] O3
