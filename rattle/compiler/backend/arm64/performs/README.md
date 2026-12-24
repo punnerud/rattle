@@ -2,16 +2,32 @@
 
 The original's O3 passes choose, allocate and order x86-shaped instructions, and prove what they do with `exec`. This crate
 gives those instructions words of A64, with a proof that the words do what `exec` says. The passes and their proofs stay
-as they are. **No build uses it yet.**
+as they are. A compiler with the proved encoder uses it for `object -O3`, and nothing else does.
 
 An instruction without words refuses its **whole function**, and so does a flag that is read but can't be supplied, such as PF
-after integer arithmetic. The function's code then has to come from the proved baseline, as it does for one that
-[O3 itself refuses](../../codegen/optimizing/README.md). In a proved build, a function that the baseline's proof doesn't cover
-either is an error, `Unproved`, so none gets code without a proof. So "O3 is proved" can mean that each function in
-the output is proved by one of the two.
+after integer arithmetic. The function then goes to Quick, which takes its words from this crate too, and to the baseline if
+Quick refuses it as well. `-O3` says which functions, and why. In a proved build, a function that the baseline's proof
+doesn't cover either is an error, `Unproved`, so none gets code without a proof.
 
-`try_encode`'s contract says when it refuses: exactly where `words` has none. What takes a function to the baseline isn't
-written for ARM64 yet, nor is the reason that it should give.
+O3 chooses no vectors of 256 bits here, as if for an x86-64 processor without AVX2: ARM64's registers have 128.
+
+`build.sh --o3` is something else: it has LLVM write the code, and no proof here is about that.
+
+## What is claimed, and what isn't yet
+
+These crates have their theorems here, and together they say that every ARM64 word that O3 writes has a meaning in the
+processor's model, and does what the instruction it stands for does:
+
+| Crate | What it says on ARM64 |
+| --- | --- |
+| `arm64_performs` | the words of an instruction do what `exec` says of it |
+| `o3_bytes` | loaded bytes that are `Relocated` do what the function's lines do |
+| `o3_emission` | such lines do what O3's last graph means |
+| `o3_emit` | what the assembling pass gives is `Relocated`, with every place, flag and relocation right |
+
+`o3_given`, `o3_pipeline` and `o3` say that the code does what the function's MIR does, through every pass. They are the
+original's own files, and haven't been checked for ARM64 yet. `backend`, which joins the code of O3, Quick and the baseline
+in one program, has a statement about an x86-64 process on Linux, so that isn't checked for ARM64 either.
 
 | File | What it has |
 | --- | --- |
