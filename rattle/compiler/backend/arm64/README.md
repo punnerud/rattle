@@ -269,23 +269,18 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - `add_checked_implements`: a program meets every premise of `arm64_implements`, so that theorem isn't empty. It
   is a file that `macho_image` writes, in a process, and has no foreign function.
 
-### Definitions to read under `lemmas/`
+### Definitions to read under `lemmas/`: none
 
-In the original, whoever reads what a crate of the compiler promises can skip its `lemmas/`. A test, `compiler/lemmas_test.sh`, checks that no spec
-or contract uses a definition from there. It passes in the original (`3237c1496`) and **fails here**, for ARM64 and for x86-64. No proof is wrong because of
-that. But these definitions are part of what our theorems and contracts say, so read them along with the specs, and the definitions that they use:
+As in the original, whoever reads what a crate of the compiler promises can skip its `lemmas/`. The original's test, `compiler/lemmas_test.sh`, checks that
+no spec or contract uses a definition from there. It passes here for ARM64 and x86-64, also with all our crates. Before this version it failed here.
 
-| What uses them | Definitions under `lemmas/` |
-| --- | --- |
-| Whole programs: `theorems/specs/Runs`, `loading/specs/Started` and `Image` | `arm64_loading`: `mapped`, `space_in`, `is_space` in `Mapping`. `arm64_theorems`: `arm64_host` in `Linking`, of which only `linking` is used. `x64_linking`: `setting_at` in `Tables`. `runtime_theory`: `Entry`, `filled_in` in `Start`, and in `Memory/` `is_fixed` (`Items`), `IsIn` (`Lists`), `entries_of` (`Pointers`), `ram_of` (`Loaded`), `HoldsAll` (`Mapped`) |
-| O3: `performs/specs/Branches`, `Checked` of `o3_emit`, `Relocated` of `o3_bytes`, and contracts of `performs` and `o3_emit` | `arm64_performs`: `AreRead`, `Flows`, `consults` in `Stepping`, `AllIn`, `Eithers`, `IsAfter`, `IsButs`, `IsIn`, `IsOperationAfter`, `IsSetIf`, `Passing`, `has` in `Passes`, `Placed` in `Storing` |
-| Quick: `Internal/Writing/Formed`, `Target` of its machine, and a contract in `encode/vectors.rt` | `flat_emission`: `IsForm` in `Encoding/Covered`, `to_all` in `Encoding/Spread`. `o3_bytes`: `hushed`, `unflagged` in `Single` |
-| The assembler, for ARM64 and x86-64: `Targets` of `assembler` and of the baseline | `assembler`: `weaken` and its operator `▸` in `Appends` |
-| O3 and Quick for x86-64: `Processor` of `o3_bytes`, `Target` of Quick's machine | `x86_processor`: `permission_allows` in `Attempt`, and `Execute`, which only `Processor` uses |
+77 definitions were moved to `specs/` for this, word for word. The statement about whole programs, `HasCodeOf` in
+[`Runs.antt`](theorems/specs/Runs.antt), also named proofs, and had to be written anew. How the tables may grow depends on the recipe of every
+item, also of one that has none in the file. So the new statement fixes all of them: they are the compiler's own recipes. It then holds for any proofs
+of the three facts that it needs (`IsSound`), where the old one held for the proofs that it named.
 
-A script that looks for whole paths to `lemmas/` found these, so there may be more. The test itself prints fewer: it skips nine of our
-crates, whose `BUILD.bazel` has no name (`arm64_darwin`, `arm64_decoding`, `arm64_loading`, `arm64_performs`, `arm64_processor`,
-`arm64_runtime_words`, `arm64_theorems`, `arm64_theory` and `arm64_witness`). Both are to be fixed before the next release.
+`says_no_less` in [`Loading.antt`](theorems/lemmas/Loading.antt) shows one direction: whatever has the new statement has the old one. The other direction isn't
+shown, so we don't say that the two are equal.
 
 ## What is assumed
 
