@@ -569,8 +569,6 @@ WRONG = [
     ("the encoder's atomic addition is SWPAL", A + "performs/src/syncing.rt", "0x38E00200", "0x38E08200", "arm64_performs theorem"),
     ("a compare-exchange compares with X16", A + "performs/specs/Forms/Syncing.antt", "cond wide 3 2 * 2 ^ 30 + 17 * 2 ^ 16", "cond wide 3 2 * 2 ^ 30 + 16 * 2 ^ 16", "arm64_performs contracts"),
     ("a compare-exchange of 32 bits has 64", A + "performs/specs/Forms/Syncing.antt", "cond wide 3 2 * 2 ^ 30", "3 * 2 ^ 30", "arm64_performs contracts"),
-    ("a compare-exchange has no barrier", A + "performs/specs/Forms/Syncing.antt", [(form("Syncing"), "0xD50339BF", "0xAA1103F1"),
-        (lemma("Exchanging"), "0xD50339BF", "0xAA1103F1")], None, "arm64_performs contracts"),
     ("a compare-exchange that fails skips its barrier", A + "performs/specs/Forms/Syncing.antt", [(form("Syncing"), "0x54000060", "0x54000061"),
         (lemma("Exchanging"), "0x54000060", "0x54000061"), (lemma("Exchanging"), "branch_if 0 3", "branch_if 1 3")], None,
         "arm64_performs contracts"),
@@ -824,7 +822,8 @@ WRONG = [
         (form("ShiftsBy"), "shift_by_word (is_long s) goes_up d.n 17 by.n", "shift_by_word (is_long s) goes_up d.n 16 by.n"),
         (lemma("ShiftsBy"), "(rw (has, reads {s = now.registers} by.n small.1 ready.stands_for)",
          "(ap (λ a. moved wide goes_up a (reg now.registers by.n) % 2 ^ 64) has ∙ rw (reads {s = now.registers} by.n small.1 ready.stands_for)"),
-        (lemma("ShiftsBy"), "d.n 17 by.n", "d.n 16 by.n")], None, "arm64_performs contracts"),
+        (lemma("ShiftsBy"), "d.n 17 by.n", "d.n 16 by.n"),
+        (lemma("ShiftsBy"), "from std.Path use refl", "from std.Path use ap, refl")], None, "arm64_performs contracts"),
     ("a shift from memory loads 64 bits for 32", SHIFTS_BY, [
         (form("ShiftsBy"), "fetched (operand_log (is_long s)) place\n"
          "      (cond (is_ours d.n && is_ours by.n) (some [ shift_by_word",
@@ -1418,6 +1417,17 @@ WRONG = [
     ("the encoder shifts long lanes right by V17", LANE_CODE, "registers(0x6EE04400, d, 17, 16)", "registers(0x6EE04400, d, 17, 17)", "arm64_performs theorem"),
 ]
 
+# Mistakes that these theorems don't catch, since they are about one thread and say nothing of the order between threads.
+# Each has to be accepted. If one is refused, the theorems have come to say more, or the proof no longer fits the variant.
+# Whoever proves the order has to refuse them.
+UNORDERED = [
+    ("a compare-exchange has no barrier", A + "performs/specs/Forms/Syncing.antt", [
+        (form("Syncing"), "0xD50339BF", "0xD503201F"), (A + "performs/src/syncing.rt", "0xD50339BF", "0xD503201F"),
+        (lemma("Exchanging"), "0xD50339BF", "0xD503201F"), (lemma("Exchanging"), "(richer Richer.barrier)", "hint"),
+        (lemma("Exchanging"), "from Arm64.Decode use ", "from Arm64.Decode use hint, ")], None, None),
+]
+WRONG += UNORDERED
+
 
 def check(proof, crate, step):
     """What refuses it, or none."""
@@ -1436,8 +1446,8 @@ def refusal(said, file, text_of=lambda at: "", claim=None):
 
 
 def one_wrong(tree, proof, variant):
-    """Tries one of WRONG, and raises Surprise if it is accepted, refused by another step, or shows nothing. The control has
-    to be accepted. No step writes what is known of the crates below the goals, so that is only linked."""
+    """Tries one of WRONG, and raises Surprise if it is accepted, refused by another step, or shows nothing. The control and
+    UNORDERED have to be accepted. No step writes what is known of the crates below the goals, so that is only linked."""
     (name, file, old, new, where), claim = variant[:5], (*variant[5:], None)[0]  # the lemma where it has to fail, if it says so
     goals = GOALS if not where or where.split()[0] in GOALS else (where.split()[0],)
     edits = [(file, old, new)] if isinstance(old, str) else old  # a list changes each place, everywhere it stands
@@ -1467,7 +1477,9 @@ def one_wrong(tree, proof, variant):
         shutil.rmtree(keep, ignore_errors=True)
     refused.keep(OUT + "/said", name, said)
     if found != where: raise Surprise(f"{name}: {found}, not {where}\n{said or ''}")
-    if not where: print(f"accepted: {name}", flush=True); return
+    if not where:
+        print("accepted, " + ("since the theorems say nothing of order" if variant in UNORDERED else "as the control has to be") + f": {name}", flush=True)
+        return
     def text_of(at): return texts.get(at) or (open(f"{tree}/rattle/{at}").read() if os.path.exists(f"{tree}/rattle/{at}") else "")
     place, reason, shown = refusal(said, file, text_of, claim)
     whole = said.strip().replace("\n", "\n    | ")  # so that whoever has only the log can read it and judge as well
