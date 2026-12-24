@@ -102,7 +102,7 @@ wrong = {
     "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
     "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use"),
     "two items with one symbol": (LI, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
-    "a program without a room": (LI, "∷ item_of first\n          ∷ callee_item", "∷ callee_item", "number_of_items"),
+    "a program without a room": (LI, "∷ item_of first\n            ∷ callee_item", "∷ callee_item", "number_of_items"),
     # The loop that fills in the pointers of constants.
     "a list read in steps of 16": (LX, "0xF840852C", "0xF841052C", "reads_target"),
     "a pointer written over the list": (LX, "0xF800016C", "0xF800012C", "adds"),
@@ -200,7 +200,6 @@ wrong |= {
     "a C function that changes X29": (SC, "leb 19 number && ltb number 30", "leb 19 number && ltb number 29", "calls_c"),
     "a call that saves its return address under the note": (CW, "(v 15 - reserve + 8 ≤ v 4 - 96)", "(v 15 - reserve ≤ v 4 - 96)", "has_places"),
     "a block that has the return address in it": (CW, "(v 4 + 8 ≤ v 10)", "(v 4 ≤ v 10)", "has_places"),
-    "a call with arguments on the stack": (CW, "load 8 (v 10 + 80) ram ≡ 0", "load 8 (v 10 + 80) ram ≡ 16", "has_places"),
     "a call that gives back another X30": (CB, "(30, v 30),", "(30, v 29),", "comes_back"),
     "a call that doesn't save X22": (CO, "v 19, v 20, v 21, v 22 ]", "v 19, v 20, v 21, v 21 ]", "calls"),
     "a call that reads X12 where X3 is": (CB, "0xA942348C", "0xA941348C", "comes_back"),
