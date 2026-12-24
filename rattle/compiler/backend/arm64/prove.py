@@ -46,6 +46,7 @@ arm64_runtime_words {A}runtime_words core goal_lemmas runtime_words std
 arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object assembler runtime_words arm64_runtime_words
 arm64_processor {A}processor core std std_lemmas goal_lemmas limits base object assembler arm64_decoding
 arm64_order {A}order core std std_lemmas goal_lemmas
+arm64_leaving {A}leaving core goal_lemmas std
 arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding arm64_processor
 table_listings {B}abi/tables/listings core assembler std
 table_linking {B}abi/tables/linking core object assembler std
@@ -87,6 +88,7 @@ THEOREMS = {
     "runtime_words": ["the functions give the specified words"],
     "arm64_runtime_words": ["the runtime's words are decoded as specified"],
     "arm64_order": ["words_in_turns"],
+    "arm64_leaving": ["the check of finished code finds each word that isn't by the rule"],
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
