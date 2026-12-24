@@ -15,7 +15,7 @@ PARTS is some of: arm64 x86 recheck hardware x86-all x86-tests o3 quick. `all` i
 script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run. With $EARLIER, a folder from `earlier`,
 `run` takes the steps from there whose whole input is the same. That is never a full check from nothing. With $PUT_TOGETHER=yes it only
 takes those that a run from nothing ran, by the checker that pin.json names."""
-import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time
 
 import one_step, own_checks, pin
 
@@ -217,6 +217,10 @@ def same_unchecked():
     return holes
 
 
+# The logics for tests, each with the layer that it adds to.
+TEST_LOGIC = {f'"//compiler:{name}"': (layer, name) for name, layer in (("front_test_logic", "front"), ("backend_test_logic", "backend"), ("test_logic", "whole"))}
+
+
 def libraries_of(name):
     """A rattle_logic of compiler/BUILD.bazel: the libraries, with their folders."""
     block = re.search(r'\n    name = "%s",(.*?)\n\)' % name, open(REPO + "/rattle/compiler/BUILD.bazel").read(), re.S)[1]
@@ -271,6 +275,30 @@ def for_x86(prove, kind="x86"):
     prove.parts.differs = lambda found, out, whole: "\n".join(["modules are left out:"] * any(g for _, g in found.values()) + prove.parts.lines(found))
 
     class Proof(prove.Proof):
+        def words(self, crate):
+            """Six crates of the compiler's tests ask for a logic with libraries of tests. Each such logic is checked here once, from nothing."""
+            words = super().words(crate)
+            if not (more := TEST_LOGIC.get(attribute(rule_of(folder_of(prove.CRATES[crate][0]), crate), "logic"))): return words
+            (every, sizes), (layer, name) = prove.libraries(), more
+            below = every[:sizes[layer]]  # prove.py has one of the test libraries in all of its layers
+            libraries = below + [it for it in ((n, f + "/src") for n, f in libraries_of(name).items()) if it not in below]
+            named = layers.words(self.out, layer + "-tests", libraries, {layer + "-tests": len(libraries)})
+            if not os.path.exists(layers.folder(self.out, layer + "-tests")):
+                with open(f"{self.out}/hashes-{layer}-tests", "w") as f: f.write("".join(self.line_of(*it) for it in libraries))
+                self.must(layer + "-tests", "logic", ["--threads", prove.THREADS, *named], os.path.basename(layers.folder(self.out, layer + "-tests")))
+            old = ["--checked-logic", layers.folder(self.out, "whole"), *layers.words(self.out, "whole", every, sizes)]
+            at = words.index("--checked-logic")
+            if words[at:at + len(old)] != old: raise prove.Surprise(f"{crate} has another logic than its test logic stands on")
+            return [*words[:at], "--checked-logic", layers.folder(self.out, layer + "-tests"), *named, *words[at + len(old):]]
+
+        def line_of(self, name, folder):
+            """A library's line in the list of hashes, as `logic` of prove.py writes it."""
+            its = sorted(prove.files(f"{self.src}/{folder}", ".antt"), key=str.encode)
+            text = b""
+            for file in its:
+                with open(f"{self.src}/{folder}/{file}", "rb") as f: text += f.read() + b"\0"
+            return f"{name} {hashlib.sha256(struct.pack('<Q', len(text)) + text).hexdigest()} {' '.join(its)}\n"
+
         def step(self, crate, step, words, end): return super().step(crate, step, ["--tests", *words] if crate in with_tests else words, end)
 
         def source(self, crate):

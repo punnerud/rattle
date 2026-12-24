@@ -26,8 +26,13 @@ def put(path, text=""):
 
 def stand_in(prove, seen, out):
     """prove.py's `run`, without a compiler."""
+    now = {}  # what `differs` has found for the step at hand: `run` empties it, as only the script changes the tree
+    source = functools.cache(text_of)  # for the repository's own files, which nothing here changes
     def differs(tree, file):
         """The changed copy that is in the tree in place of a link, or nothing."""
+        if (tree, file) not in now: now[tree, file] = copy_of(tree, file)
+        return now[tree, file]
+    def copy_of(tree, file):
         at = os.path.normpath(f"{tree}/{file[5:] if file.startswith('over/') else prove.A + file}")
         return text_of(at) if os.path.exists(at) and os.path.realpath(at).startswith(os.path.realpath(tree) + "/") else ""
     def edited(file, pairs):
@@ -37,14 +42,16 @@ def stand_in(prove, seen, out):
     def has_steps(tree, edits):
         """Whether the tree has these edits, made one after another."""
         texts = {}
-        for file, old, new in edits: texts[file] = (texts.get(file) or text_of(f"{prove.HERE}/{file}")).replace(old, new)
+        if not all(differs(tree, file) for file, *_ in edits): return False
+        for file, old, new in edits: texts[file] = (texts.get(file) or source(f"{prove.HERE}/{file}")).replace(old, new)
         return all(differs(tree, file) == text for file, text in texts.items())
     def has_edits(tree, edits, count=-1):
         """Whether the tree has these edits, each with its file, and in all of those files no more."""
         texts = {}
+        if not all(differs(tree, "over/" + file) for file, *_ in edits): return False
         for file, old, new in edits:
             own = f"{prove.HERE}/over/{file}"
-            text = texts.get(file) or text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}")
+            text = texts.get(file) or source(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}")
             texts[file] = text.replace(old, new, count)
         return all(differs(tree, "over/" + file) == text for file, text in texts.items())
     def in_lemma(tree, claim, edits, crate=None):
@@ -137,6 +144,7 @@ def stand_in(prove, seen, out):
     def run(words, cwd):
         step, crate = words[1], words[words.index("--crate-name") + 1]
         seen.append(tuple(w.replace(out, "OUT") for w in words[1:]))
+        now.clear()
         said = answer(cwd, crate, step)
         if said: return 1, said
         to = words[words.index("--output") + 1]
@@ -210,6 +218,11 @@ def stand_in_tools(at):
 
 
 def results_of(at): return [json.loads(text_of(f"{at}/{n}")) for n in sorted(os.listdir(at)) if n.endswith(".json") and n != "used.json"]
+
+
+# The original's lemmas_test.sh needs GNU's find. Apple's has no -printf. On Linux, where the job runs, nothing is skipped.
+GNU_FIND = "GNU" in subprocess.run(["find", "--version"], capture_output=True, text=True).stdout
+needs_gnu_find = unittest.skipUnless(GNU_FIND or sys.platform == "linux", "lemmas_test.sh needs GNU's find: put it first in PATH to run this")
 
 
 class Steps(unittest.TestCase):
@@ -311,6 +324,16 @@ class Steps(unittest.TestCase):
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in of_tests if c[0] == "theorem"), sorted(l.split(":")[1].removesuffix(".tests") for l in labels))
             self.assertEqual({c[c.index("--crate-name") + 1] for c in of_tests if "--tests" in c}, {l.split(":")[1].removesuffix(".tests") for l in labels if l.endswith(".tests")})
             self.assertEqual({c[0] for c in of_tests if "--tests" in c}, {"interface", "codegen-interface", "contracts", "theorem", "typing"})
+            # Six of them ask for a logic with libraries of tests. It gets those of its layer, and is checked in the job that needs it, once.
+            said = {l: next(c for c in of_tests if c[0] == "theorem" and c[c.index("--crate-name") + 1] == l) for l in ("rewrite_tests", "linux_tests", "body_tests")}
+            for crate, layer, more in ("rewrite_tests", "whole", "RattlePruningTests"), ("linux_tests", "backend", "RattleFunctionTests"), ("body_tests", "front", "RattleMachineTests"):
+                self.assertEqual(said[crate].count("--checked-logic"), 1)
+                self.assertIn(f"OUT/proved/logic-{layer}-tests", said[crate])
+                libraries = [w.split("=")[0] for w in said[crate] if w.startswith("Rattle") and "=" in w]
+                self.assertIn(more, libraries); self.assertEqual(len(libraries), len(set(libraries)))
+                self.assertEqual("RattleRecursion" in libraries, layer == "whole")
+                self.assertTrue(text_of(f"{at}/out/proved/hashes-{layer}-tests").startswith(text_of(f"{at}/out/proved/hashes-{layer}")))
+            self.assertEqual(sum(c[0] == "logic" for c in of_tests), 3)
             print(f"x86-tests: theorems of {len(labels)} crates")
             job = "x86-all-3"
             steps = ci_proofs.fresh("steps", job).splitlines()
@@ -546,7 +569,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         before = hardware.key("HEAD")
         with unittest.mock.patch.object(hardware, "files_of", lambda commit: (all | {there: "another"}, found)): self.assertNotEqual(hardware.key("HEAD"), before)
         with unittest.mock.patch.object(hardware, "files_of", lambda commit: (all | {"README.md": "another"}, found)): self.assertEqual(hardware.key("HEAD"), before)
-        steps, its = ci_proofs.steps_of("hardware"), hardware.pin.pin()
+        steps, its = ci_proofs.fresh("steps", "hardware").splitlines(), hardware.pin.pin()
         good = {"job": "hardware", "commit": its["commit"], "run": its["run"], "finished": True, "reused": {}, "steps": {s: "accepted" for s in steps}, "commands": [], "used": {}, "made": {}, "kept": {}}
         self.assertEqual(hardware.fault(good, steps), "")
         for what, more in {"another run": {"run": "1"}, "another commit": {"commit": "0"}, "not finished": {"finished": False}, "taken itself": {"reused": {"a": "1"}}, "a step less": {"steps": {s: "accepted" for s in steps[1:]}},
@@ -953,6 +976,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         self.assertIn("the parts prove", found(rows=[(*r[:4], "open", r[5]) if r[1] == "theorem_test" else r for r in rows]))
         self.assertIn("the parts prove", found(rows=[(*r[:4], "part:x86", r[5]) if r[1] == "theorem_test" else r for r in rows]))
 
+    @needs_gnu_find
     def test_lemmas_test_passes_over_no_crate(self):
         """lemmas_test.sh finds crates by the names in their build files, and says nothing of one that has none."""
         import lemmas
@@ -966,6 +990,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 code, text = lemmas.check(True)
                 self.assertEqual(code, 1); self.assertIn(said, text)
 
+    @needs_gnu_find
     def test_a_spec_that_names_a_lemma_module(self):
         """lemmas_test accepts both trees as they are. With one import from lemmas/ more in a spec of ours, it refuses the one for ARM64 and names the module."""
         import lemmas
@@ -1074,7 +1099,7 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
         self.assertEqual(len(names), len(set(names)))
         said = " ".join(ci_proofs.not_here(["x86-all"]))
         self.assertNotIn("has no theorem", said)
-        for words in ("std has unproved modules", "theorem_tests in folders of tests"): self.assertIn(words, said)
+        for words in ("std has unproved modules", "the compiler's own tests weren't checked here"): self.assertIn(words, said)
 
 
 class Build(unittest.TestCase):
