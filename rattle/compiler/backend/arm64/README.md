@@ -266,7 +266,9 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   assumed about two plain accesses. The proofs let only the assembler's locked instructions, `LoadAcquire` and
   `StoreRelease` stand for an atomic access (`Suits` in `Follows.antt`), and lemmas show that their words are SWPAL, LDADDAL,
   CASAL, LDAR and STLR. The processor's model lets no other word make an atomic access, nor an update whose result goes to XZR,
-  which wouldn't acquire (`Orders` in [`Chip.antt`](processor/specs/Chip.antt)). LLVM's O3 isn't covered.
+  which wouldn't acquire (`Orders` in [`Chip.antt`](processor/specs/Chip.antt)). It also takes no step at a CASAL whose next word isn't `DMB ISHLD`
+  (`IsFollowed`), since one that stores nothing doesn't order as x86's does. LLVM's O3, the older encoder in `assembler/` and the C code
+  aren't covered.
 - **The kernel's table of pages**, which only [`order/`](order/README.md) uses. All mappings and unmappings in a process happen one at a time, each
   sees the table the one before left, and a page is given out only if it's free there. In xnu-12377.1.9 `vm_map_enter` and
   `vm_map_remove_guard` take `vm_map_lock(map)`. An unmapping is done with the page before the table shows it as free (`vm_map_delete` calls `pmap_remove`

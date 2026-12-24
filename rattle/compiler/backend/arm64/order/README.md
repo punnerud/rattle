@@ -204,8 +204,8 @@ what the encoder writes. `../theorems/lemmas/Ordering.antt` does:
   others, of the right bytes. Its other words touch nothing.
 - `atomic_is_ordered`: whatever wrote a word, `MayRun` lets it make an atomic access only if it's an acquire, a release or a swap.
 
-One thread can't tell LDUR from LDAR, or STUR from STLR, so the baseline's own theorem takes both errors once everything that names the words is
-changed along and `Orders` is gone. `WRONG_ORDERS` in `../prove.py` has them, and here they are refused. A CASAL with no barrier, with another word there, or
+One thread can't tell LDUR from LDAR, or STUR from STLR. `../variants.py` has both errors, each with a proof that follows the changed word, and only
+`Orders` refuses them, in `does_ordered`. A CASAL with no barrier, with another word there, or
 with the barrier only where it fails is refused in each generator's own proof.
 
 Still asked for, not shown of a compiled program:

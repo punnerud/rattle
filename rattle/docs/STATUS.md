@@ -308,20 +308,21 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       The lock's acquire and release are what we found for it. We haven't followed every path there, and Apple promises none of it.
     - [ ] The memory that the allocator hands from one thread to another without a call. [Listed](../compiler/backend/arm64/order/HANDOVERS.md)
       with the word that should order each, by reading only.
-    - [x] What the assembler writes for each atomic instruction gives just the acquire, release or swap that the order proof uses, and a
-      compare-exchange that stores nothing reaches its barrier
+    - [x] What the assembler writes for each atomic instruction gives just the acquire, release or swap that the order proof uses
       ([`Ordering.antt`](../compiler/backend/arm64/theorems/lemmas/Ordering.antt)). Accepted with stored results only, so far.
-    - [ ] **Gap: barriers in a linked program.** The theorem above takes as given that each compare-exchange that stores nothing has a barrier
-      before the thread's next access (`HasEvents`). To follow from the assembler's words, it must be shown that no thread runs the
-      distance after a jump as code, and that no jump leads in between a compare-exchange's words.
+    - [ ] **The barrier after a compare-exchange.** `DMB ISHLD` is the next word after every `CASAL` that the baseline, Quick and O3 write, and
+      it always runs. The processor's model takes no step at a `CASAL` without it (`IsFollowed` in
+      [`Chip.antt`](../compiler/backend/arm64/processor/specs/Chip.antt)), so each generator's own proof has to show it, and the theorem above gets the
+      barrier in each run in turns from that (`keeps_barriers`). Accepted with stored results only, so far. **Gap:** the theorem also asks that no
+      place that stands for a call begins with that word (`isn't_barrier`). No finished program is shown to meet that.
     - [ ] **The atomic words of Quick and O3** have their own emitter, `performs/src/syncing.rt`. Each instruction's words give just one acquire,
-      release or swap, and a compare-exchange that stores nothing reaches its barrier
-      ([`Ordered.antt`](../compiler/backend/arm64/performs/lemmas/Ordered.antt)). **Gap:** that these words stand so in a finished program isn't
-      joined to the order proof yet.
+      release or swap ([`Ordered.antt`](../compiler/backend/arm64/performs/lemmas/Ordered.antt)). **Gap:** that these words stand so in a
+      finished program isn't joined to the order proof yet.
+    - [ ] **Gap: atomics in C.** The runtime's C code uses them, such as `threads.c`. The C compiler chooses the words, and no theorem of ours covers them.
     - [ ] **Gap: the older encoder has no barrier after a compare-exchange that fails.** `--compact` and O3 without `--proved-quick` use it.
       By Arm's rules a load before such a compare-exchange may then be ordered after what follows it. We haven't seen that happen.
-    - Wrong variants, sorted by what their refusals show. Order between threads: 190 refused, of which 51 break the code or what a word means, 102
-      show only that the proof uses a premise, and 37 show nothing. The theorem about a process: 47 refused, with 11, 35 and 1. AnTT alone
+    - Wrong variants, sorted by what their refusals show. Order between threads: 183 refused, of which 50 break the code or what a word means, 98
+      show only that the proof uses a premise, and 35 show nothing. The theorem about a process: 47 refused, with 11, 35 and 1. AnTT alone
       refused them, with stored results, on copies of the files.
     - [ ] Thread starts, and system calls other than these. The theorem takes one point of the run where all threads exist already, so it says nothing
       yet of a program that starts a thread later. It follows each thread only up to its next call of libSystem.
