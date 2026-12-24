@@ -197,7 +197,6 @@ wrong |= {
     # Programs with these routines.
     "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
     "a new thread without room": (S, "→ MayCall may_call child.sp", "→ MayCall may_call parent.sp", "keeps_good"),
-    "a promise about the first thread only": (LC1, "is_good = is_good_first;", "is_good = (has_room_first, λ _ _ _. refl);", "starts"),
     "libSystem without the room that dyld leaves": (LC1, "→ on_stack process.stack name stack_pointer ≡ true\n            →", "→ on_stack process.stack name (stack_pointer + 8) ≡ true\n            →", "has_room_first"),
     "read's import for write": (LC1, "has_import 3 24", "has_import 2 16", "imports"),
     "write without a routine": (LV2, "→ HasRoutine among (Runtime (named \"write\")) (moving_code loads_write)", "→ Unit {0}", "by_writing"),
@@ -280,6 +279,32 @@ wrong |= {
     "a threaded program that ends with 41": (W2, "      → code ≡ 42\n", "      → code ≡ 41\n", "threaded_ends_with_42"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
+# Where the proof only hands a premise on, a change in the premise is refused because the types differ, and that shows
+# nothing. Here the same step is given to the solver, which has to find numbers for which the claim is false.
+# "the steps that the solver is given" below makes the same changes to the proofs alone, and has to be accepted.
+PR, TF = "lemmas/Promise.antt", "lemmas/Transferring.antt"
+solved = {
+    "a callee that changes SP": (TF, "has_sp = back.keeps_stack ∙ there.has_sp;", "has_sp = grind_qf only (back.keeps_stack, there.has_sp);"),
+    "`__error` at the address of `OSAtomicAdd32`": (TF, "absurd (cc only (darwin_finds.among asks_error adds_zero (sym is_error ∙ is_add)))",
+        "absurd (grind_qf only (darwin_finds.among asks_error adds_zero (sym is_error ∙ is_add)))"),
+    "a stack of more than macOS promises": (LC1, "suits.size suits.size_fits.1 high", "suits.size (omega only suits.size_fits) high"),
+    "a new thread without room": (LC1, "(is_darwin.new_stack_has_room parent child forks,",
+        "(record {\n                    of_call = λ call. grind_qf only ((is_darwin.new_stack_has_room parent child forks).of_call call);"
+        "\n                    to_find = grind_qf only ((is_darwin.new_stack_has_room parent child forks).to_find);"
+        "\n                    to_add = grind_qf only ((is_darwin.new_stack_has_room parent child forks).to_add);\n                  },"),
+    "a new stack without room": (PR, "          has_threads.new_stack_has_room\n",
+        "          (λ parent child forks symbol needs. grind_qf only (has_threads.new_stack_has_room parent child forks symbol needs))\n"),
+    "a quiet call in the program's code": (PR, "| inr (inl (_, outside, _)) ↦ elsewhere outside", "| inr (inl (_, outside, _)) ↦ elsewhere (grind_qf only outside)"),
+    "a start that the mask isn't clear of": (MP, "by_start (pos _) (_, _, is) = is", "by_start (pos _) (_, _, is) = omega only is"),
+    "an answer in the upper half of X0": (MP, "by_refusal (pos _) (is, _, _) isnt = absurd (isnt is)", "by_refusal (pos _) (is, _, _) isnt = absurd (grind_qf only (is, isnt))"),
+    "a start that is there before the call": (MP, "(did.start (sym is_low_half ∙ is_zero)) place", "(grind_qf only (did.start (sym is_low_half ∙ is_zero))) place"),
+}
+steps_at = {"a new stack without room": "keeps_promise", "a quiet call in the program's code": "step_keeps_sp"}
+for name, (file, old, new) in solved.items():
+    path, before, after, step = wrong[name]
+    wrong[name] = (f"{path} {file}", (before, old), (after, new), steps_at.get(name, step))
+controls["the steps that the solver is given"] = (" ".join(dict.fromkeys(file for file, *_ in solved.values())),
+    tuple(old for _, old, _ in solved.values()), tuple(new for *_, new in solved.values()))
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
