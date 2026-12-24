@@ -9,7 +9,8 @@ OUT is where ../../check.sh has passed. The objects are the ones that the theore
 A statement that they are 0 is refused, and the error says what they are instead. The files go to FOLDER, or nowhere.
 PROGRAM is main, sum, table or saying; all of them if none is named.
 Each file has to pass `codesign -v`, to write what it should and to end with its status. With a byte of its signature changed, or a byte of its code,
-macOS has to refuse it."""
+macOS has to refuse it. With `saying`, programs/failing.c calls the same routine for `write` where the call fails.
+Each runs with a limit of 20 seconds and of LIMIT KiB of addresses. macOS refuses a limit below about 436,000,000."""
 import os, re, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
 sys.dont_write_bytecode = True
@@ -115,7 +116,7 @@ def definitions():
     slots = [n for n in range(1, SETTINGS) if n not in (FUNCTION, CONSTANTS)]
     wanted |= {f"slot {n}": ("Objects", f"in_slot {n}", SLOT) for n in slots}
     unused = {it for name in STATUS if name not in chosen for it in (name, f"{name} outline")}
-    parts = values({name: it for name, it in wanted.items() if name not in unused})
+    global parts; parts = values({name: it for name, it in wanted.items() if name not in unused})
     function = lambda n: bytes([0]) + struct.pack("<Q", n)
     # The symbols of the runtime's items, in the order of their slots, and the others.
     code = {bytes([3, 0]): "start", function(1): "callee", bytes([3, 7]): "slot 1", bytes([3, 13]): "slot 2", bytes([3, 14]): "slot 3",
@@ -139,6 +140,18 @@ def app(work):
                                                                      "compiler/encoding": "encoding", "compiler/pool": "pool"})
     return work / "driver"
 
+LIMIT = 450000000
+def run(*words):
+    return subprocess.run(["/bin/sh", "-c", f'ulimit -v {LIMIT} || exit 99; exec "$0" "$@"', *words], capture_output=True, timeout=20)
+
+def failing(work):
+    """The routine for `write`, called where it fails. Its three distances are the assembler's to fill in."""
+    words = struct.unpack("<94I", parts["write"]); gaps = (45, 52, 59)
+    if any(words[at] for at in gaps): sys.exit("the routine's distances aren't where they should be")
+    (work / "routine.inc").write_text("".join('".long ' + ("_imports - (. + 4)" if at in gaps else hex(word)) + '\\n"\n' for at, word in enumerate(words)))
+    subprocess.run(["cc", "-w", "-I", work, "-o", work / "failing", crate / "tests/programs/failing.c"], check=True)
+    r = run(work / "failing"); tell(r.returncode == 0, f"failing ends with {r.returncode}\n{r.stdout.decode()}{r.stderr.decode()}")
+
 bad = 0
 def tell(good, text):
     global bad; bad += not good; print("ok " if good else "BAD", text, flush=True)
@@ -149,12 +162,12 @@ with tempfile.TemporaryDirectory() as at:
         status = STATUS[name]
         imports = {"table": ["_sigaction"], "saying": ["_sigaction", "_read", "_write", "___error", "_OSAtomicAdd32"]}.get(name, [])
         (work / f"{name}.definitions").write_bytes(data); file = work / name
-        r = subprocess.run([driver, file, work / f"{name}.definitions", "__exit", *imports], capture_output=True, text=True, timeout=20)
-        if r.returncode: tell(False, f"{name}: {r.stderr}"); continue
+        r = run(driver, file, work / f"{name}.definitions", "__exit", *imports)
+        if r.returncode: tell(False, f"{name}: {r.stderr.decode()}"); continue
         file.chmod(0o755)
         signed = subprocess.run(["codesign", "-v", "--strict", file], capture_output=True, text=True)
         tell(signed.returncode == 0, f"{name}: codesign {signed.stderr.strip() or 'has nothing to say'}")
-        r = subprocess.run([file], capture_output=True, timeout=20)
+        r = run(file)
         tell(r.returncode == status and r.stdout == (bytes([7, 14, 21]) if name == "saying" else b"") and not r.stderr,
              f"{name}: {file.stat().st_size} bytes, writes {list(r.stdout)} and ends with {r.returncode}")
         if keep: shutil.copy(file, keep)
@@ -164,6 +177,7 @@ with tempfile.TemporaryDirectory() as at:
         for what, place in (("its signature", len(bytes_there) - 40), ("its code", text)):
             wrong = work / f"{name}-wrong"; changed = bytearray(bytes_there); changed[place] ^= 1
             wrong.unlink(missing_ok=True); wrong.write_bytes(changed); wrong.chmod(0o755)
-            r = subprocess.run([wrong], capture_output=True, timeout=20)
+            r = run(wrong)
             tell(r.returncode < 0, f"{name} with a byte of {what} changed: " + (f"killed by signal {-r.returncode}" if r.returncode < 0 else f"ends with {r.returncode}"))
+    if "saying" in chosen: failing(work)
 print(f"{'FAILED' if bad else 'passed'}: {bad} surprises"); sys.exit(bad > 0)

@@ -284,10 +284,22 @@ following.
     image. `OSAtomicAdd32` is declared deprecated since macOS 10.12, but it is exported, and old programs need it. Only
     `add_symbol` and the import of that name would change with another function.
 18. **Nothing else of the thread changes `errno` between the failure and the reading.** The routine makes no call in between.
-    A signal handler may run there, so one that calls libSystem has to put `errno` back, as POSIX asks of handlers. Rattle's
-    own programs install none. Foreign C code may.
+    A signal handler may run there. Which there can be:
+    - **At the start there is none**: `execve` resets each handler, and what is ignored stays so.
+    - **The start code and the runtime install none.** `sigaction` in the model takes nothing but `SIG_IGN` for SIGPIPE.
+      A panic and an overflow end the process by the signal's default action, and a guard page does too.
+    - **A program that the theorems cover can't install one.** `keeps_to` refuses the system call `rt_sigaction`, and
+      `Suits` refuses foreign code. `std` has nothing for it either: `std::signal` reads signals from a descriptor.
+    - **Foreign code can**, also with a function that is written in Rattle, by calling C's `signal` or `sigaction`. Then
+      the handler has to put `errno` back, as POSIX asks of handlers. That is an assumption about foreign code.
+    - `rattle-build` installs one in a Rust program that calls Rattle, to say what a SIGILL or SIGTRAP means. It puts
+      `errno` back, which a test of it alone has shown and nothing proves.
 
 `Threads.antt` describes `pthread_create`, `__ulock_wait2` and `__ulock_wake`, and `IsDarwin` doesn't have them yet.
+
+**A read with no room** from a datagram socket throws a waiting datagram away on macOS, where Linux leaves it. The C shim
+answers 0 there without asking macOS, and the routine for `read` here doesn't yet. The model says nothing of datagrams, so no
+theorem tells the two apart. It has to be settled before the routine takes the shim's place.
 
 Not described: the other thread functions, signals, what `errno` is after any other call, and calls other than those
 twelve.
