@@ -108,29 +108,42 @@ LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "
 SPELLING, SYMBOLS = Q + "machine/specs/Internal/Spelling.antt", A + "performs/specs/Symbols.antt"
 COVERED = Q + "emission/lemmas/Encoding/Covered.antt"
 SPREAD = Q + "emission/lemmas/Encoding/Spread.antt"
+REACHING = Q + "emission/lemmas/Encoding/Reaching.antt"
+NAMING = "compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt"
 TARGET, OWN, WITNESS, ENTRIES = (Q + f for f in (
     "machine/specs/Target.antt", "emission/lemmas/Own.antt", "emission/lemmas/Witness.antt", "emission/lemmas/Entries.antt"))
 # What, the file, its text, the replacement, and the module that refuses it, after its crate if more than one has that name. The first is a control.
+# With a list, each place is changed, so that the lemma's text follows and the claim itself is what fails.
 WRONG = [
     ("only a comment", LINES, "-- What `Encoder::finish` ensures.", "-- What the encoder's `finish` ensures.", None),
     ("a jump lands 4 bytes off", LINES, "effect (jump to) _ core = some (at (label to) core)", "effect (jump to) _ core = some (at (label to + 4) core)", "Jumps"),
     ("a pop gives one more", LINES, "(set_gpr it.1 r it.0)", "(set_gpr it.1 r (it.0 + 1))", "flat_emission/Leaving"),
     ("an index of five bytes for each entry", SELECTED, "entry_size * pick", "5 * pick", "flat_emission/Tables"),
     ("RSI among the saved registers", ALLOCATED, "is_among [ 3, 5, 12, 13 ]", "is_among [ 3, 5, 6, 12, 13 ]", "flat_emission/Leaving"),
-    ("entries of five bytes, which can't follow each other", TARGET, "entry_size = 4", "entry_size = 5", "Own"),
+    ("entries of five bytes, which can't follow each other", TARGET, [(TARGET, "entry_size = 4", "entry_size = 5"),
+        (OWN, "→ next ≡ here + 4\n      → Keeps host here (label to)", "→ next ≡ here + 5\n      → Keeps host here (label to)")], None, "Witness"),
     ("two entries of four bytes are said to be impossible", ENTRIES, "here + 5", "here + 4", "flat_emission/Entries"),
-    ("a push of X17", OWN, "push_words r = [ move 16 r,", "push_words r = [ move 17 r,", "Own"),
-    ("a pop from X17", OWN, "[ pop_word, move r 16 ]", "[ pop_word, move r 17 ]", "Own"),
-    ("an exchange that loses a register", OWN, "move a b, move b 16 ]", "move a b, move b a ]", "Own"),
-    ("a call that returns to its last word", OWN, "[ below_word r, next_word 3,", "[ below_word r, next_word 2,", "Own"),
+    ("a push of X17", OWN, [(OWN, "push_words r = [ move 16 r,", "push_words r = [ move 17 r,"), (OWN, "cpu 16 r here", "cpu 17 r here")], None, "Own"),
+    ("a pop from X17", OWN, [(OWN, "[ pop_word, move r 16 ]", "[ pop_word, move r 17 ]"),
+        (OWN, "(load_bytes core.mem 8 (core.gpr rsp)) _ r 16", "(load_bytes core.mem 8 (core.gpr rsp)) _ r 17")], None, "Own"),
+    ("an exchange that loses a register", OWN, [(OWN, "move a b, move b 16 ]", "move a b, move b a ]"),
+        (OWN, "(core.gpr a) two b 16 (here + 8)", "(core.gpr a) two b a (here + 8)"),
+        (OWN, "two.registers.x 16 % 2 ^ 64 ≡ core.gpr a", "two.registers.x a % 2 ^ 64 ≡ core.gpr a")], None, "Own"),
+    ("a call that returns to its last word", OWN, [(OWN, "[ below_word r, next_word 3,", "[ below_word r, next_word 2,"),
+        (OWN, "use is_br, is_next_word, is_pop", "use is_br, is_pop"),
+        (OWN, "  is_table = refl\n", "  is_table = refl\n\n  is_early : decode (next_word 2) ≡ some (adr 16 8)\n  is_early = refl\n"),
+        (OWN, "goes (adr 16 12) second is_next_word.0", "goes (adr 16 8) second is_early")], None, "Own"),
     ("a call that loads the word above", OWN, ("below_word r = 0xF85F8011", "unscaled 17 r 504)", "signed 9 504"),
      ("below_word r = 0xF8400011", "unscaled 17 r 0)", "signed 9 0"), "Own"),
     ("plain code may load any address, and not only the image's", SCENE, "scene.host.setting.image.bytes address ≡ some n → readable", "some n ≡ some n → readable", "o3_refinement/Running"),
     ("a distance is loaded with no right to read the image", SHOWN, "image.bytes address ≡ some n → readable address ≡ true", "image.bytes address ≡ some n → true ≡ true", "o3_bytes/Naming"),
     ("a distance is loaded though memory may not hold it", SHOWN, "image.bytes address ≡ some n → bytes address ≡ n", "image.bytes address ≡ some n → n ≡ n", "o3_bytes/Naming"),
     ("a table that starts one word late", OWN, "table_word = 0x1000008B", "table_word = 0x1000006B", "Own"),
-    ("an address counted from the word after the line", SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6", "o3_bytes/Naming"),
-    ("a stack check that skips one word less", SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5", "o3_bytes/Naming"),
+    ("an address counted from the word after the line", SYMBOLS, [(SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6"),
+        (NAMING, "here 20 3 r distance target (next_word 5) 0x98000071 given is_next_word.1", "here 24 3 r distance target (next_word 6) 0x98000071 given is_far_word")], None, "o3_bytes/Naming"),
+    ("a stack check that skips one word less", SYMBOLS, [(SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5"),
+        (NAMING, "goes (branch_if (opposite_code c) 6) first (is_branch 6 _", "goes (branch_if (opposite_code c) 5) first (is_branch 5 _"),
+        (NAMING, "signed 21 (4 * 6)", "signed 21 (4 * 5)")], None, "o3_bytes/Naming"),
     # The linker may give a `Near` a stub of x86 code, and nothing is known of what that does here: see `Reaches` in assembler/specs/Loaded.antt.
     ("references by x86-64's field, which can get a stub", SPELLING, ("types use NearWord,", "field_of _ = NearWord"), ("types use Near,", "field_of _ = Near"), "Referring"),
     ("a far jump by one word", SPELLING, "(eqb size 8)", "(eqb size 9)", "flat_emission/Leaping"),
@@ -140,8 +153,11 @@ WRONG = [
      ("resting _ = record { is_read = λ _ _. false }", "flags = λ _ never. absurd (cc only never)"),
      ("resting host = host", "flags = shown.flags"), "flat_emission/Shared"),
     ("ordinary instructions may lose a flag too", COVERED, "counts (Inst.Sync _ _ _ _) _ = false", "counts (Inst.Sync _ _ _ _) _ = false\ncounts (Inst.Op _ _) _ = false", "flat_emission/Covered"),
-    ("the marker counts as words", SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])", "Covered"),
-    ("an entry that lands one word late", WITNESS, "branch_word 2", "branch_word 3", "Witness"),
+    # Without the premise, the marker would have to do what the line does. The proof has nothing against it then.
+    ("the marker counts as words", SPELLING, [(SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])"),
+        (REACHING, "_ spelled has_line aligned", "_ spelled _ aligned"), (REACHING, "is_low) has_line has)", "is_low) (λ never. absurd (cc only never)) has)"),
+        (COVERED, "λ _ _ _ _ never _. absurd (never same)", "λ _ _ _ _ _ _. absurd (cc only same)")], None, "Covered"),
+    ("an entry that lands one word late", WITNESS, [(WITNESS, "branch_word 2", "branch_word 3"), (WITNESS, "omega 0 2 (then word_11", "omega 0 3 (then word_11")], None, "Witness"),
     ("a constant that goes to the lanes from X1", SPREAD, "0x9E670000 + register", "0x9E670020 + register", "flat_emission/Spread"),
     ("a constant of 64 bits in lanes of 32", SPREAD, "0x4E080400 + register * 33", "0x4E040400 + register * 33", "flat_emission/Spread"),
     ("a repeat that goes to V0", SPREAD, "to_all _ register = 0x4E040400 + register * 33", "to_all _ register = 0x4E040400 + register * 32", "flat_emission/Spread"),
@@ -165,6 +181,19 @@ WRONG = [
 ]
 
 
+def edits_of(variant):
+    """Each file that it changes, with the text and the replacement."""
+    _, file, old, new, _ = variant
+    if new is None: return old
+    return [(file, old, new)] if isinstance(old, str) else [(file, *it) for it in zip(old, new, strict=True)]
+
+
+def changed_by(variant):
+    """The crates that build on a file that it changes, in order."""
+    again = {c for file, _, _ in edits_of(variant) for c in building_on(file)}
+    return [c for c in crates_needed() if c in again]
+
+
 def building_on(file):
     """The crate that has the file, and each of ours that builds on it, in order. All are checked again, as a crate in
     between that isn't would have the unchanged text, and the refusal would be about that."""
@@ -183,8 +212,9 @@ def refused_by(variant):
     the sources. Code is refused by `theorem`, the only step that reads it, and the rest by `contracts`."""
     _, file, _, _, where = variant
     if where is None: return None
+    again = changed_by(variant)
     crate, module = where.split("/") if "/" in where else (None, where)
-    has = [c for c in building_on(file) if any(os.path.basename(f) == module + ".antt" for f in sources(c, "specs", "lemmas", "proofs"))]
+    has = [c for c in again if any(os.path.basename(f) == module + ".antt" for f in sources(c, "specs", "lemmas", "proofs"))]
     if len(has) != 1 and crate not in has: raise Surprise(f"of the crates that build on {file}, these have a module {module}: {has}")
     return crate or has[0], "theorem" if file.endswith(".rt") else "contracts", module
 
@@ -193,22 +223,23 @@ def one_wrong(tree, proof, variant):
     """Tries one of WRONG, and raises Surprise if it is accepted, refused by another step or in another module, or shows nothing.
     It starts from what `contracts` left of the crates below, and reads no theorem of theirs. The control has to be accepted.
     Only what is known of the crates that build on the file is written again, so the rest is only linked."""
-    (name, file, old, new, _), want = variant, refused_by(variant)
-    keep, at, again = OUT + "/wrong", f"{tree}/rattle/{file}", building_on(file)
+    (name, file, *_), want = variant, refused_by(variant)
+    keep, again, texts = OUT + "/wrong", changed_by(variant), {}
+    for at, was, now in edits_of(variant):
+        text = texts.get(at) or open(f"{tree}/rattle/{at}").read()
+        if was not in text: raise Surprise(f"{at} has no: {was}")
+        texts[at] = text.replace(was, now)
     shutil.rmtree(keep, ignore_errors=True)
     os.makedirs(keep)
     for it in os.listdir(proof.out):
         if it.split(".")[0] not in again: os.symlink(f"{proof.out}/{it}", f"{keep}/{it}"); continue
         prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", f"{proof.out}/{it}", keep], check=True)
-    source, text = os.readlink(at), open(at).read()
-    edits = [(old, new)] if isinstance(old, str) else list(zip(old, new, strict=True))
-    for was, now in edits:
-        if was not in text: raise Surprise(f"{file} has no: {was}")
-        text = text.replace(was, now)
-    os.remove(at)
+    sources = {at: os.readlink(f"{tree}/rattle/{at}") for at in texts}
     said = None
     try:
-        open(at, "w").write(text)
+        for at, text in texts.items():
+            os.remove(f"{tree}/rattle/{at}")
+            open(f"{tree}/rattle/{at}", "w").write(text)
         other = Proof(tree, keep)
         for crate in again:
             for step in ("contracts", "theorem")[:1 + (crate == "flat")]:
@@ -216,8 +247,9 @@ def one_wrong(tree, proof, variant):
                 if said: break
             if said: break
     finally:
-        os.remove(at)
-        os.symlink(source, at)
+        for at, source in sources.items():
+            if os.path.lexists(f"{tree}/rattle/{at}"): os.remove(f"{tree}/rattle/{at}")
+            os.symlink(source, f"{tree}/rattle/{at}")
         shutil.rmtree(keep, ignore_errors=True)
     found = [m[0].upper() + m[1:] for m in re.findall(r"--> \S*?(\w+)\.(?:antt|rt):\d+", said or "")]
     if bool(said) != bool(want) or (want and want != (crate, step, want[2])) or (want and want[2] not in found):
