@@ -12,21 +12,35 @@ from Rattle.assembler.specs.Lemmas.Appends use length-code_bytes
 from Rattle.assembler.specs.Lemmas.Words use length-words
 from Rattle.flat_emission.specs.Lemmas.Encoding.Words use has_words
 from Rattle.flat_emission.specs.Lemmas.Executing use executes
+from Rattle.flat_emission.specs.Lemmas.Shared use syncs_at_rest
 from Rattle.flat_machine.specs.Internal.Spelling use IsSpelling, claiming, refusal
 from Rattle.flat_machine.specs.Lines use measured, plain
-from Rattle.o3_bytes.specs.Lemmas.Atomic use syncs_by_words
 from Rattle.o3_bytes.specs.Lemmas.Single use from_words
+from Rattle.x64.specs.Exec use is_sync
 from Rattle.x64.types use Inst
 from native.List use get_or, length
 from package.X86.State.Control use Flag
-from std.Bool use false, true
+from std.Bool use Bool, false, true
 from std.List use List
 from std.Option use some
 from std.Path use refl, ◌≡◌
 
+-- After an atomic access no flag is counted on.
+abbrev pub counts : Inst → Flag → Bool
+counts (Inst.Sync _ _ _ _) _ = false
+counts _ f = claiming.is_read 0 f
+
+pub counted : (it : Inst) (f : Flag) → counts it f ≡ true → claiming.is_read 0 f ≡ true
+counted (Inst.Sync _ _ _ _) _ never = absurd (cc only never)
+counted _ _ is_read = is_read
+
+counts_all : (it : Inst) (f : Flag) → is_sync it ≡ false → claiming.is_read 0 f ≡ true → counts it f ≡ true
+counts_all (Inst.Sync _ _ _ _) _ never _ = absurd (cc only never)
+counts_all _ _ _ is_read = is_read
+
 -- The words leave the flags as the instruction does, and it reads none that A64 lacks.
 pub record AreFlagsRight (it : Inst) : Type 0 where
-  pub none_lost : (f : Flag) → claiming.is_read 0 f ≡ true → ¬ (origin true it f ≡ Origin.lost)
+  pub none_lost : (f : Flag) → counts it f ≡ true → ¬ (origin true it f ≡ Origin.lost)
   pub are_read : AreRead claiming 0 (consults it)
 
 pub data IsForm (it : Inst) (bytes : List ℕ) : Type 0 where
@@ -51,8 +65,9 @@ leaves (Inst.JmpTo _) _ = λ _ _ is_read. is_read
 leaves (Inst.CallTo _) _ = λ _ _ is_read. is_read
 leaves _ _ = tt
 
-passes : (it : Inst) (here next : ℕ) → AreFlagsRight it → PassesFlags claiming true it here next
-passes it here next right f is_read = by_origin (origin true it f) (right.none_lost f is_read) where
+passes : (it : Inst) (here next : ℕ) → is_sync it ≡ false → AreFlagsRight it → PassesFlags claiming true it here next
+passes it here next ordinary right f is_read =
+    by_origin (origin true it f) (right.none_lost f (counts_all it f ordinary is_read)) where
   by_origin : (own : Origin) → ¬ (own ≡ Origin.lost) → elim own [
     | Origin.kept ↦ claiming.is_read here f ≡ true
     | Origin.set ↦ Unit
@@ -80,20 +95,22 @@ form_is_spelled it bytes (in_words code same some_words is_code) right are_bytes
   behaves = λ image start aligned low _ has.
       let next = start + length bytes in
       let size : length bytes ≡ 4 * length code = rw is_code (length-words code) in
-      let site : Site claiming image start next true it code = record {
-        has_words = has_words image code start (words_fit true it code same) (rw is_code at has);
+      let own = has_words image code start (words_fit true it code same) (rw is_code at has) in
+      let ends : next ≡ start + 4 * length code = omega only size in
+      let site : is_sync it ≡ false → Site claiming image start next true it code = λ ordinary. record {
+        has_words = own;
         is_aligned = aligned;
-        ends_at = omega only size;
+        ends_at = ends;
         is_low = low;
         flags = record {
-          passes = passes it start next right;
+          passes = passes it start next ordinary right;
           leaves = leaves it start;
           reads = right.are_read;
         };
       } in
       (executes claiming image start next it (λ ordinary. from_words claiming image start next it (
-          (words_are_sound true it ordinary).does claiming image start next code same site)),
-        syncs_by_words claiming image true start next it code same (λ _. site));
+          (words_are_sound true it ordinary).does claiming image start next code same (site ordinary))),
+        syncs_at_rest claiming image start next true it code same own aligned ends low);
 }
 
 pub measured_is_spelled : (it : Inst) (bytes : List ℕ) (size : ℕ)

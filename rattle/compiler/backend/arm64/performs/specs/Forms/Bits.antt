@@ -2,10 +2,11 @@
 
 -- Counts of zeros, the lowest set bit, `ANDN` and `BT`, on 64 and 32 bits.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
 from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers, flip, is_ours
 from Rattle.arm64_performs.specs.Forms.Conditional use is_long
-from Rattle.arm64_performs.specs.Forms.Operations use at_width, short_word
+from Rattle.arm64_performs.specs.Forms.Operations use at_width, short_word, zero_test
+from Rattle.arm64_performs.specs.Forms.Operands use fetched, operand_log
 from Rattle.arm64_performs.specs.Forms.Shifts use end_word
 from Rattle.arm64_performs.specs.Forms.ShiftsBy use shift_by_word, shift_by_words
 from Rattle.assembler.specs.Encoding use three_registers
@@ -35,15 +36,34 @@ bits_list wide BitsOp.Blsi d n = some [ three_registers 0xCB000000 16 31 n, both
 bits_list wide BitsOp.Blsr d n = some [ short_word true true false 16 n 1, both_word wide d n 16 ]
 bits_list _ BitsOp.Popcnt _ _ = none
 
--- These have no words where later code reads a flag: ARM64's leave the flags as they were.
+-- `CCMP Xd, XZR, #0, NE`: where Z is clear it compares `d` with zero, and else it clears the four flags.
+abbrev pub judge_word : (d : ℕ) → ℕ
+judge_word d = 0xFA5F1000 + d * 32
+
+-- A count that later code may read flags after. x86 says CF of a source of zero, and ZF of a count of zero. The source is
+-- tested first, since `d` may be the same register. The others have no words here.
+abbrev pub judged_list : (wide : Bool) → BitsOp → (d n : ℕ) → Option (List ℕ)
+judged_list wide BitsOp.Lzcnt d n = some [ zero_test wide n, turn_word wide true d n, judge_word d ]
+judged_list wide BitsOp.Tzcnt d n =
+    some [ zero_test wide n, turn_word wide false 16 n, turn_word wide true d 16, judge_word d ]
+judged_list _ _ _ _ = none
+
+abbrev pub all_bits_list : (sets wide : Bool) → BitsOp → (d n : ℕ) → Option (List ℕ)
+all_bits_list sets wide op d n = cond sets (judged_list wide op d n) (bits_list wide op d n)
+
+-- An operand in memory goes in X17 first.
 abbrev pub bits_words : (sets : Bool) → BitsOp → Size → Reg → Rm → Option (List ℕ)
 bits_words sets op s d (Rm.Reg n) =
-    cond (not sets && (is_ours d.n && is_ours n.n)) (bits_list (is_long s) op d.n n.n) none
-bits_words _ _ _ _ (Rm.Mem _) = none
+    cond (is_ours d.n && is_ours n.n) (all_bits_list sets (is_long s) op d.n n.n) none
+bits_words sets op s d (Rm.Mem place) =
+    fetched (operand_log (is_long s)) place (cond (is_ours d.n) (all_bits_list sets (is_long s) op d.n 17) none)
 
--- So where one is read, no words lose it, and what x86 says holds of them all.
-abbrev pub after_bits : (sets : Bool) → Flag → Origin
-after_bits sets f = cond sets (after_integers f) Origin.lost
+-- x86 leaves the other flags open after a count, so whatever they have is right. POPCNT has no words, so none lose a flag.
+abbrev pub after_bits : (sets : Bool) → BitsOp → Flag → Origin
+after_bits sets BitsOp.Lzcnt f = cond sets (after_integers f) Origin.lost
+after_bits sets BitsOp.Tzcnt f = cond sets (after_integers f) Origin.lost
+after_bits sets BitsOp.Popcnt f = cond sets (after_integers f) Origin.lost
+after_bits _ _ _ = Origin.lost
 
 abbrev pub andn_words : (sets : Bool) → Size → Reg → Rm → Reg → Option (List ℕ)
 andn_words sets s d (Rm.Reg n) by =
