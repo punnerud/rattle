@@ -115,7 +115,24 @@ of their order. These rules are used, at the revision above:
 
 It isn't about nothing: all its premises, `NoRaces` among them, hold of the small run in `Passing`, where one thread hands a value to another as a system call does,
 with a plain store between two barriers, and the other finds it with LDAR and stores it with STLR. They hold of the two threads in `Both` too, whose
-words are ARM64's. Both show `NoRaces` of the program itself. No compiled source with two threads has been taken through `Safe.antt` yet.
+words are ARM64's. Both show `NoRaces` of the program itself.
+
+**That is said of `Whole.antt`'s premises, not of `Safe.antt`'s.** Nobody has shown one program that meets all of these at once: a host and `layouts`,
+`linked`, `starts`, `safe`, the two gaps' premises, and `as_origin` with two threads. So it isn't shown that `never_race_in_turns` and `runs_in_turns`
+say something of any program. What we know from reading:
+- With the kernel in [`System.antt`](../darwin/lemmas/System.antt), `starts` can hold only of a process that gives up before `main`. The
+  original's start ends in the service `sets_up`, and that kernel doesn't have it yet.
+- `IsLinked` asks that the source's target is x86-64 (`is_x86`). It is about layouts, and our generator's theorem is for that target too.
+
+**Why `is_image` and `asks` can hold on macOS.** This is read from the definitions, and no lemma says it yet.
+- `word_at` is for the theorem's user to choose: the image's words, and 0 at every address where the image has none. So `is_image` holds. That
+  these are the words that run is in the original's own premises: code is loaded and can't be written (`code_is_fixed`).
+- A program on macOS asks the system by a jump to one of libSystem's functions (`serves` in `IsDarwin`), and these are outside the image
+  (`AreOutside`). There `word_at` is 0, which `decode` has no instruction for. Inside the image that kernel serves only the two traps, a word of
+  zeros and `BRK #1`, and `decode` has neither. So no word of the model asks for a service.
+
+**So a thread is followed only up to its next jump into libSystem.** A run has only words of the model (`is_known` in `OfRun`), and there is none
+there. A run may stop at that point, but nothing here goes on after the call.
 
 **A system call needs a full barrier on both sides** (`Walled` in `Drawn`), as it's neither LDAR, STLR nor a swap. With one before it only, a
 word that it stores could still land after a later load of the same thread. The one before is a `DMB ISH` of ours. The one after is a

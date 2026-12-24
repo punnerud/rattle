@@ -34,7 +34,7 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 | Crate | What isn't known |
 | --- | --- |
 | `link_versions` | that an unproved link refuses objects compiled against other interfaces |
-| `driver`, `cli`, `prover` | that the commands' own functions meet their contracts when they run on ARM64. What is proved of a program is checked by AnTT, not by these |
+| `rattle`, `driver`, `cli`, `prover` | that the commands' own functions meet their contracts when they run on ARM64. What is proved of a program is checked by AnTT, not by these |
 
 ## Theory
 

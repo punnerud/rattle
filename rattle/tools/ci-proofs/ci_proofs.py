@@ -108,10 +108,11 @@ def attribute(rule, name):
 
 
 def without_theorem(crates):
-    """Those that the build files give no theorem: no theorem_test, nothing that is proved on a build, and no proofs."""
+    """Those that the build files give no theorem: no theorem_test, nothing that is proved on a build, and no proofs, or only some of
+    them, as for those in UNPROVED."""
     tested = {label.split(":")[-1] for label in theorem_tests()[0]}
     return [c for c, (path, *_) in crates.items() if c not in tested and attribute(rule_of(folder_of(path), c), "proves_on_build") == "False"
-            and not os.path.isdir(f"{REPO}/rattle/{folder_of(path)}/proofs")]
+            and (c in UNPROVED or not os.path.isdir(f"{REPO}/rattle/{folder_of(path)}/proofs"))]
 
 
 def is_library(crates, c): return crates[c][0].startswith("library/")
@@ -172,9 +173,9 @@ def for_x86(prove, every=False):
     prove.THEOREMS = {c: ["its functions meet their contracts"] for c in (others(prove) if every else X86)}
     prove.below.cache_clear()
     for c in X86:
-        if not os.path.isdir(f"{REPO}/rattle/{folder_of(prove.CRATES[c][0])}/proofs"): raise SystemExit(f"{c} is in X86, and has no proofs/, so no theorem")
+        if c in UNPROVED or not os.path.isdir(f"{REPO}/rattle/{folder_of(prove.CRATES[c][0])}/proofs"): raise SystemExit(f"{c} is in X86, and has no theorem")
     for c, above in UNPROVED.items():
-        if os.path.isdir(f"{REPO}/rattle/{folder_of(prove.CRATES[c][0])}/proofs"): raise SystemExit(f"{c} is in UNPROVED, and has proofs/ now")
+        if c not in without_theorem(prove.CRATES): raise SystemExit(f"{c} is in UNPROVED, and has a theorem_test now")
         if above != (its := [d for d in X86 if c in prove.below(d)]): raise SystemExit(f"UNPROVED: {c} is below {its}, not {above}")
     # //compiler:logic has some libraries that backend_logic lacks. Only the last layer has them.
     whole, backend = libraries_of("logic"), libraries_of("backend_logic")
