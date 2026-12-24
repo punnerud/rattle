@@ -444,6 +444,16 @@ def only_contracts():
     return rest
 
 
+# The uses of a module called Follows that a theorem's file may have. `Allows` and `Chip` of the assembler's say what rights allow and what
+# a processor is, and are let through from that module only.
+FOLLOWS_USED = r"(?! use (arm64_follows|Chip|Runs, advances, arrives)$)(?!(?<=assembler\.specs\.Follows) use Allows, Chip$)"
+
+
+def names_follows(text):
+    """Whether a theorem's file asks for the proof about the processor."""
+    return bool(re.search(r"\bFollows\b" + FOLLOWS_USED, text, re.M))
+
+
 def prove(proof, only=None):
     """`only` names the crates to prove, in place of all in THEOREMS. Then it's no full check."""
     names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "order", "loading", "witness", "theorems", "darwin") for f in
@@ -452,7 +462,7 @@ def prove(proof, only=None):
         if not re.search(rf"^ *pub {name} :", names, re.M): raise Surprise(f"no {name} in the sources")
     # A theorem that asks for the proof about the processor isn't the result.
     for f in files(HERE + "/theorems", ".antt"):
-        if re.search(r"\bFollows\b(?! use (arm64_follows|Chip|Allows, Chip|Runs, advances, arrives)$)", open(f"{HERE}/theorems/{f}").read(), re.M): raise Surprise(f"theorems/{f} names Follows")
+        if names_follows(open(f"{HERE}/theorems/{f}").read()): raise Surprise(f"theorems/{f} names Follows")
     wanted = [c for c in CRATES if not only or any(c in below(d) + [d] for d in only)]
     found = parts.left_out(proof, CRATES, wanted, THEOREMS)
     if said := parts.differs(found, OUT, not only): raise Surprise(said)

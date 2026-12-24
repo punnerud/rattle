@@ -1102,6 +1102,17 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
         for words in ("std has unproved modules", "the compiler's own tests weren't checked here"): self.assertIn(words, said)
 
 
+class TheoremsAndFollows(unittest.TestCase):
+    def test_only_the_named_uses_pass(self):
+        says = ci_proofs.load().names_follows
+        its = "from Rattle.assembler.specs.Follows use "
+        self.assertFalse(says(its + "Allows, Chip\n"))
+        self.assertFalse(says(its + "Chip\n"))
+        for line in (its + "Follows", "use Follows", its + "Allows", its + "Allows, Chip, Follows", its + "Chip, Allows", its + "Allows, Chip, HasCode",
+                     "from Rattle.arm64_theory.specs.Lemmas.Follows use Allows, Chip", "  (follows : Follows chip)"):
+            self.assertTrue(says(line + "\n"), line)
+
+
 class Build(unittest.TestCase):
     def test_env_gets_its_options_before_its_variables(self):
         # After the first NAME=value, env takes an option for the program to run.
