@@ -107,6 +107,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
   baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the older O3 builds (`--m6-…`) still use
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
+  **A known fault in the older encoder, also in the release of 23 December:** it writes no barrier after a compare-exchange that fails. By Arm's
+  rules another thread may then see an earlier load as if it came after what follows the exchange, which Rattle's memory model doesn't allow for a
+  sequentially consistent exchange. We tried the case on an M1 and an M3 Pro and never saw it, which doesn't show that it can't happen. The
+  repair is written and is being checked. The proved encoders write the barrier.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [x] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the

@@ -179,6 +179,9 @@ run that isn't put together always runs the test.
 `antt-core`, whose sums are in `pin.json`. The commit's own compiler is built in the same run, but it checks nothing. **So a pass says that the pinned compiler
 accepts the new sources. Whether the new one accepts them is said by the next full run.** The sources that the build computes are the new ones.
 
+The run that made the pin has to be green. One exception: jobs with wrong variants, `*-wrong`, may be red, since nothing is taken from those and they always run again. `pin.json` then
+names each of them in `red` with the reason, `pin.py guard` compares that with how the run ended, and the verdict prints it. No step is taken from a job that failed or didn't end.
+
 The pin has to move, after a run with `from_nothing`,
 
 - when AnTT, the logic, the bootstrap, or code of the compiler that a check's answer may rest on changes. `plan` finds this with `pin.py guard`, and stops. Not
