@@ -93,7 +93,7 @@ def trace(mark, read_code, builder, sources, homes={}):
                 mirs[crate] = Path(out.name).read_bytes() if builder.mir(folder, crate, out.name) else b""
         frame = {"function": name, "language": "rattle",
                  "code": {"function_start": start, "function_bytes": end - start, "returns_to": address,
-                          "call": running[address - 4 - start:address - start].hex(), "same_bytes": is_same},
+                          "call": running[max(0, address - 24 - start):address - start].hex(), "same_bytes": is_same},
                  "mir": mir_item(mirs[crate], name)}
         found = text.find(folder, rows, name)
         if found:
