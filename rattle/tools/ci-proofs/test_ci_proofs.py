@@ -959,6 +959,22 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 code, text = lemmas.check(True)
                 self.assertEqual(code, 1); self.assertIn(said, text)
 
+    def test_a_spec_that_names_a_lemma_module(self):
+        """lemmas_test accepts both trees as they are. With one import from lemmas/ more in a spec of ours, it refuses the one for ARM64 and names the module."""
+        import lemmas
+        real, spec = lemmas.lay_out, lemmas.OURS + "loading/specs/Image.antt"
+        def changed(tree, arm64):
+            real(tree, arm64)
+            if not arm64: return
+            text = text_of(f"{tree}/{spec}")
+            os.remove(f"{tree}/{spec}")
+            put(f"{tree}/{spec}", re.sub("^from ", "from Rattle.arm64_loading.specs.Lemmas.Mapping use ends_inside\nfrom ", text, count=1, flags=re.M))
+        for arm64 in (False, True): self.assertEqual(lemmas.check(arm64, True), (0, ""))
+        with unittest.mock.patch.object(lemmas, "lay_out", changed):
+            self.assertEqual(lemmas.check(False), (0, ""))
+            code, text = lemmas.check(True)
+        self.assertEqual((code, re.findall(r"^Rattle\..*", text, re.M)), (1, ["Rattle.arm64_loading.specs.Lemmas.Mapping"]))
+
     def test_the_trusted_files(self):
         """The rule's own answer is that all is well. Then with a file too few in its list, one too many, and a library that isn't trusted."""
         import trusted
