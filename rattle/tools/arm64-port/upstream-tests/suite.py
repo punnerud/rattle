@@ -50,6 +50,9 @@ ADAPTED = {
     # The message names the host.
     "tests/language/errors:target_test": {"expected_text": ("x86_64-linux", "aarch64-macos")},
 }
+# Seconds for `rattle interpret` to run a program. `sorts` takes 5 minutes on an M3 Pro, and twice that on a busy one.
+INTERPRET_LIMIT = 600
+INTERPRET_LIMITS = {"tests/library/sorting:sorts": 1800}
 STATUSES = ("pass", "fail", "skip", "unrun")
 STD = ["core", "os", "access", "global", "alloc", "heap", "std"]
 LIBRARY = STD + ["arena", "bump"]  # the library crates that tests name
@@ -450,12 +453,13 @@ class Runner:
         below = self.below(t)
         mir = [self.crate(d, ("mir",)) / f"{self.targets[d]['name']}.mir" for d in below]
         mir.append(self.compile(t, work, "mir", tests=False))
+        limit = INTERPRET_LIMITS.get(f"{t['package']}:{t['name']}", INTERPRET_LIMIT)
         with (work / "stdout").open("wb") as stdout, (work / "stderr").open("wb") as stderr:
             try:
                 done = subprocess.run([self.rattle, "interpret", "--crate-name", name, "--output", work / "outcome", *mir],
-                                      stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, timeout=600)
+                                      stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, timeout=limit)
             except subprocess.TimeoutExpired:
-                raise Failed("timeout after 600 s")
+                raise Failed(f"timeout after {limit} s")
         if done.returncode:
             raise Failed(f"interpret exited {done.returncode}: " + (work / "stderr").read_text(errors="replace")[:200].replace("\n", " "))
         first = ((work / "outcome").read_text(errors="replace").splitlines() or [""])[0]
@@ -532,6 +536,8 @@ class Runner:
         t = self.targets[label]
         if variant.startswith("darwin"):
             t = t | {"darwin": True} | ADAPTED[label]
+        elif variant == "interpret-darwin" and set(ADAPTED.get(label, ())) == {"expected_text"}:
+            t = t | ADAPTED[label]  # The program prints its target's own names and numbers, interpreted or not.
         reason = excluded(t, variant)
         if reason:
             return reason
