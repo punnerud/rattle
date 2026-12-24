@@ -714,6 +714,11 @@ WRONG_RACES = [
     ("a piece may have other bytes than the step finds", [("    pub is_found : (k a : ℕ) → first ≤ k → k < parts.first t (suc n) → does_load does_it && has k a ≡ true", "    pub is_found : (k a : ℕ) → first ≤ k → k < parts.first t (suc n) → does_load does_it ≡ true")], "Pieces"),
     ("a safe source that may mix sizes", [("(never_mixes : ¬ MayMix source)\n", "(never_mixes : source ≡ source)\n")], "Safe"),
     ("a source that nothing says is safe", [("(safe : IsSafe source)", "(safe : source ≡ source)")], "Safe"),
+    # Each atomic of MIR is an ordered word in the code that the generators write.
+    ("the barrier is said to stand two words after a CASAL", [("HasWord image (wrap (address + 4)) 0xD50339BF", "HasWord image (wrap (address + 8)) 0xD50339BF")], "InCode"),
+    ("MIR's atomic store is said to be an exchange always", [("IsOrderedAs (writes _) (richer (store_release _ _ _)) = Unit\n", "")], "InCode"),
+    ("a plain access of MIR is said to be an atomic", [("IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\n", "IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\nIsAtAtomic (at_builtin (on_memory _) _ _) = Unit\n")], "InCode"),
+    ("a system may add an atomic access of its own", [("    → arm64_chip.MayRun image (Processor.atomic access) cpu\n\nmod", "    → cpu ≡ cpu\n\nmod")], "InCode"),
 ]
 
 
@@ -1218,9 +1223,16 @@ WRONG_MACOS = [
     ("the looser kernel may answer another call so", "darwin/lemmas/Loosest.antt", [
         ("× (s.pc ≡ address_of (symbol_of call)) ×", "× (s.pc ≡ address_of (symbol_of maps_pages)) ×")], "Loosest"),
     ("the second step of a mapping stands at an unmapping", "darwin/lemmas/Chosen.antt", [("to_give (cond (eqb first to_take) to_clear 0)", "to_give (cond (eqb first to_take) to_give 0)")], "Chosen"),
-    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a % 2 ^ 32) 0)))\n", "(word_there a % 2 ^ 32) 0xD503201F)))\n")], "Chosen"),
+    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a % 2 ^ 32) 0))))\n", "(word_there a % 2 ^ 32) 0xD503201F))))\n")], "Chosen"),
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
         ("      cond (is_unmap a) to_spoil", "      cond (is_unmap a) 0xD503201F"), ("unmaps_here : chosen a ≡ to_spoil", "unmaps_here : chosen a ≡ 0xD503201F")], "Chosen"),
+    ("a function that shows nothing may make an atomic access", "darwin/specs/Chip.antt", [("IsPlain (atomic _) = ⊥", "IsPlain (atomic _) = Unit")], "Silent"),
+    ("a barrier in the image may stand for a call", "darwin/lemmas/Chosen.antt", [
+        ("  is_barrier a = has_code a && eqb (word_there a) 0xD50339BF\n", "  is_barrier _ = false\n"),
+        ("""          let (has, same) = both_true _ _ is in
+          let word : word_there a ≡ 0xD50339BF = grind_qf only same in
+          word_here has (rw (low, is, word) refl))
+""", "          absurd (false≢true is))\n")], "Chosen"),
 ]
 
 
@@ -1239,7 +1251,9 @@ def wrong_macos(tree, proof):
             print(f"accepted: control, {name}", flush=True)
         elif not code: raise Surprise(f"accepted, but wrong: {name}")
         elif not re.search(rf"--> \S*arm64/darwin/lemmas/{module}\.antt", said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
-        else: print(f"refused in {module}: {name}", flush=True)
+        else:
+            refused.keep(OUT + "/said", name, said)
+            print(f"refused in {module}: {name}", flush=True)
     shutil.rmtree(keep)
     return sum(1 for *_, module in WRONG_MACOS if module)
 
