@@ -9,3 +9,9 @@ __asm__(".globl _keeps\n.p2align 2\n_keeps:\nstp x29, x30, [sp, #-96]!\nmov x29,
   "ldp d8, d9, [sp, #16]\nldp d10, d11, [sp, #32]\nldp d12, d13, [sp, #48]\nldp d14, d15, [sp, #64]\nldp x29, x30, [sp], #96\nret\n");
 
 uint64_t call(uint64_t (*f)(uint64_t), uint64_t x) { return f(x); }
+
+struct pair { unsigned first; double second; };
+struct order { struct pair pair; unsigned long (*function)(unsigned long); };
+struct pair carry(struct order order, unsigned long x) {
+    return (struct pair){ order.pair.first + (unsigned)order.function(x), order.pair.second * 2 };
+}
