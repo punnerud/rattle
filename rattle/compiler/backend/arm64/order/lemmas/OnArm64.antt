@@ -3,9 +3,9 @@
 -- The ARM64 model as one of the machines of `Stepped`. What a word touches is `access_of`, and how the thread goes on and what is
 -- left in memory is `execute`. Only the kind is said here, and `is_as_said` holds it to the events of `Words`.
 
-from Prim.Native.Nat use ℕ
-from Arm64.Decode use Instr, decode, decode_more, richer
-from Arm64.Execute use Access, Machine, access_of, reads, updates, writes
+from Prim.Native.Nat use ℕ, ◌+◌
+from Arm64.Decode use Instr, casal, decode, decode_more, richer
+from Arm64.Execute use Access, Machine, access_of, reads, updates, wrap, writes
 use Arm64.Richer
 from Arm64.Richer use load_acquire, store_release
 from Arm64.State use Registers
@@ -18,7 +18,7 @@ from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Steps, loads, is_order, i
 from Rattle.arm64_order.specs.Lemmas.Words use Event, drops_result, events, events_of, loads_as, stores_as, stores_too
 from native.Bool use eqb
 from native.Decide use ℕ_discrete
-from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌||◌
 from std.List use List, [], ◌∷◌
 use std.Option
 from std.Option use Option, none, some
@@ -102,6 +102,48 @@ in_calls word s = go (eqb word call_of_others) refl (is_for_pages word) refl
     go false one true two orders = rw (one, two) (of_pages (sizes_of word) (page_step word) (sym (rw (one, two) refl) ∙ orders))
     go false one false two _ = rw (one, two) (by_word (decode word))
 
+-- Only a CASAL may leave its store out.
+abbrev pub is_casal : Option Op → Bool
+is_casal (some (chip (casal _ _ _ _))) = true
+is_casal _ = false
+
+-- **`DMB ISHLD` is the word after a CASAL**, whether or not that stores.
+abbrev pub is_fenced_at : (word_at : (address : ℕ) → ℕ) (pc : ℕ) → Bool
+is_fenced_at word_at pc = not (is_casal (op_of (word_at pc))) || eqb (word_at (wrap (pc + 4))) 0xD50339BF
+
+pub isn't_exchange : (word_at : (address : ℕ) → ℕ) (pc word : ℕ) → word_at pc ≡ word → is_casal (op_of word) ≡ false → is_fenced_at word_at pc ≡ true
+isn't_exchange word_at pc word is other = rw (ap (λ w. is_casal (op_of w)) is ∙ other) refl
+
+-- For a program that is written down, one address at a time.
+pub at_or_past : (word_at : (address : ℕ) → ℕ) (pc at : ℕ) → is_fenced_at word_at at ≡ true → (¬ (pc ≡ at) → is_fenced_at word_at pc ≡ true)
+    → is_fenced_at word_at pc ≡ true
+at_or_past word_at pc at here others = elim (ℕ_discrete pc at) [
+  | yes is ↦ subst⁻¹ (λ p. is_fenced_at word_at p ≡ true) is here
+  | no other ↦ others other
+]
+
+pub goes_to_fence : (word_at : (address : ℕ) → ℕ) (s : Registers) (bytes : ℕ → ℕ) → is_casal (op_of (word_at s.pc)) ≡ true
+    → is_fenced_at word_at s.pc ≡ true
+    → let next = (after (op_of (word_at s.pc)) s bytes).registers in
+      (barrier_of (word_at next.pc) ≡ some load_fence) × (does (op_of (word_at next.pc)) next ≡ quiet)
+unfolding decode decode_more Richer.decode_richer
+goes_to_fence word_at s bytes is_one fenced = go (op_of (word_at s.pc)) is_one fenced
+  where
+    is_quiet : (now : Registers) → does (op_of 0xD50339BF) now ≡ quiet
+    is_quiet _ = refl
+
+    is_word : {word : ℕ} → eqb word 0xD50339BF ≡ true → word ≡ 0xD50339BF
+    is_word it = grind only it
+
+    go : (op : Option Op) → is_casal op ≡ true → not (is_casal op) || eqb (word_at (wrap (s.pc + 4))) 0xD50339BF ≡ true
+        → (barrier_of (word_at (after op s bytes).registers.pc) ≡ some load_fence)
+          × (does (op_of (word_at (after op s bytes).registers.pc)) (after op s bytes).registers ≡ quiet)
+    go (some (chip (casal size own t n))) _ it =
+        let next = (after (some (chip (casal size own t n))) s bytes).registers in
+        (subst⁻¹ (λ w. barrier_of w ≡ some load_fence) (is_word it) refl,
+          subst⁻¹ (λ w. does (op_of w) next ≡ quiet) (is_word it) (is_quiet next))
+    go _ wrong _ = grind only wrong
+
 -- No thread writes the program's words, so they are the same to all and all the time.
 abbrev pub arm64 : (word_at : (address : ℕ) → ℕ) → Steps Registers
 arm64 word_at = record {
@@ -112,6 +154,9 @@ arm64 word_at = record {
   calls = λ s. is_memory_call (word_at s.pc);
   in_calls = λ s. in_calls (word_at s.pc) s;
   knows = λ s. is_known (op_of (word_at s.pc));
+  may_fail = λ s. is_casal (op_of (word_at s.pc));
+  is_fenced = λ s. is_fenced_at word_at s.pc;
+  next_is_fence = λ s bytes. goes_to_fence word_at s bytes;
 }
 
 -- ## The kinds are those of `Words`

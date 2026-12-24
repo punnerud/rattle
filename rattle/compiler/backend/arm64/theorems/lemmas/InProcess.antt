@@ -6,16 +6,16 @@
 -- A thread may stand inside an instruction, with some of its pieces done. Then its log in the process has those pieces.
 
 from Arm64.Decode use Instr, casal, decode, ldaddal, richer, swpal
-from Arm64.Execute use Access, access_of, execute, reads, set_bytes, updates, writes
+from Arm64.Execute use Access, access_of, execute, reads, set_bytes, updates, wrap, writes
 from Arm64.Richer use load_acquire, store_release
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_order.specs.Lemmas.Calls use
     Op, answer, call_of_others, chip, clears, gives as gives_pages, granted, has_entry, is_for_call, is_for_pages, is_granted, macos, next_in_call, no_pages, op_of, page_access,
     page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, to_clear, to_give, to_spoil, to_take
-from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, does, in_kind, is_known
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, does, in_kind, is_casal, is_fenced_at, is_known, isn't_exchange
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
-from Rattle.arm64_order.specs.Lemmas.Paired use Loose, NoRaces
+from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces
 from Rattle.arm64_order.specs.Lemmas.Stepped use
     Does, Parts, all_below, both_true, not_both, code, does_load, does_order, each_true, finds, first_rises, fits_all, fits_alone, quiet,
     fits_step, found, in_all, in_the_step as in_whole_step, is_put, knows_it, own, loads as loads_does, puts, remakes, same_state, state, state_next,
@@ -26,7 +26,7 @@ from Rattle.arm64_order.specs.Lemmas.Threads use
 from Rattle.arm64_order.specs.Lemmas.Touched use
     SameLoaded, Spares, Stores, Updates, goes_on_by_loads, leaves_bytes, leaves_the_rest, stores_the_same, updates_the_same
 from Rattle.arm64_theorems.specs.Lemmas.Acting use AreAll, IsPiece, last_retires, piece_acts, same_instr, stores_to
-from Rattle.arm64_processor.specs.Chip use Allows, HasWord, IsNext, MayAccess, Orders, arm64_chip, wanted
+from Rattle.arm64_processor.specs.Chip use Allows, HasWord, IsFollowed, IsNext, MayAccess, Orders, arm64_chip, wanted
 from Rattle.arm64_theorems.specs.Lemmas.AtOnce use IsLow, in_one, in_one_retires, allows, is_low, may_access, one_holds, one_leaves, one_of
 from Rattle.arm64_theorems.specs.Lemmas.Asking use
     HasWholePages, IsGiven, IsGood, MayMap, asked_for, clear_all, clear_touches, cleared, does_give, does_take, entry_is_there, entry_number, entry_out,
@@ -496,6 +496,9 @@ pub record HasPageCalls (more : More) (abi : Abi (wider more)) (host : Host (pro
   pub taking : (a : ℕ) → word_at a ≡ to_take → word_at (a + 2 ^ 64) ≡ to_clear
   pub spoiling : (a : ℕ) → word_at a ≡ to_spoil → word_at (a + 2 ^ 64) ≡ to_give
   pub no_others : (a : ℕ) → is_for_pages (word_at a) ≡ true → (word_at a ≡ to_spoil) ⊎ ((word_at a ≡ to_take) ⊎ IsSecond (word_at a))
+  -- No place that stands for a call has `DMB ISHLD` as the image's word: a stub of the linker's begins with another. So where a thread is to
+  -- meet that barrier, it does.
+  pub isn't_barrier : (a : ℕ) → is_for_call (word_at a) ≡ true → HasWord host.image a 0xD50339BF → ⊥
   pub not_in_image : (a : ℕ) → IsSecond (word_at a) → host.image.bytes a ≡ none
   pub asks_nothing : (s : Registers) → IsSecond (word_at s.pc) → host.kernel.service_at s ≡ none
   pub isn't_run : (rights : Rights) (cpu : Processor.Cpu Registers) → more.MayRun host.image rights cpu → IsSecond (word_at cpu.registers.pc) → ⊥
@@ -609,14 +612,39 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     is_next {s} {log} {i} is_at here =
         let (labels, steps) = from_origin in
         let it = (races labels now steps landed.goes_on).reach t s log is_at in
-        let (j, next, may) = in_a_word s i here it.rights it.bytes it.is_alone.may_run in
+        let (j, next, follows, may) = in_a_word s i here it.rights it.bytes it.is_alone.may_run in
         let same : j ≡ i = elim (is_image s.pc next.word next.has_word) [
           | inl word_is ↦ grind only (next.means, here.1, word_is)
           | inr is_call ↦ absurd (is_no_call s.pc here.0 is_call)
         ] in
         let mine : IsNext host.image s i = subst (IsNext host.image s) same next in
         (mine, is_low (access_of i s) it.rights
-          (may_access {bytes = RattleThreads.Buffers.replayed log it.bytes} it.rights mine (j, next, may)))
+          (may_access {bytes = RattleThreads.Buffers.replayed log it.bytes} it.rights mine (j, next, follows, may)))
+
+    -- That it can go on says of a CASAL that its barrier is the next word.
+    word_is_fenced : {s : Registers} {log : Log} {i : Instr} → now.tasks t ≡ executing s log → Here s i → is_fenced_at word_at s.pc ≡ true
+    word_is_fenced {s} {log} {i} is_at here =
+        let (labels, steps) = from_origin in
+        let it = (races labels now steps landed.goes_on).reach t s log is_at in
+        let (j, next, follows, _) = in_a_word s i here it.rights it.bytes it.is_alone.may_run in
+        let word_is : word_at s.pc ≡ next.word = elim (is_image s.pc next.word next.has_word) [
+          | inl is ↦ is
+          | inr is_call ↦ absurd (is_no_call s.pc here.0 is_call)
+        ] in
+        by_instr j (op_is s j (here.0, ap decode word_is ∙ next.means)) follows
+      where
+        whatever : (b : Bool) → b || true ≡ true
+        whatever true = refl
+        whatever false = refl
+
+        by_instr : (j : Instr) → op_of (word_at s.pc) ≡ some (chip j) → IsFollowed host.image s j → is_fenced_at word_at s.pc ≡ true
+        by_instr (casal _ _ _ _) _ has =
+            let is_there : word_at (wrap (s.pc + 4)) ≡ 0xD50339BF = elim (is_image (wrap (s.pc + 4)) 0xD50339BF has) [
+              | inl is ↦ is
+              | inr is_call ↦ absurd (calls.isn't_barrier (wrap (s.pc + 4)) is_call has)
+            ] in
+            ap (λ w. not (is_casal (op_of (word_at s.pc))) || eqb w 0xD50339BF) is_there ∙ whatever (not (is_casal (op_of (word_at s.pc))))
+        by_instr _ is _ = isn't_exchange word_at s.pc (word_at s.pc) refl (ap is_casal is)
 
     -- A whole step in one piece.
     whole_step : {s : Registers} {i : Instr} → now.tasks t ≡ executing s [] → Here s i
@@ -717,7 +745,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       let (labels, steps) = goes_twice host from_origin begins_it.goes in
       let it = (races labels next steps begins_it.is_landed.goes_on).reach t s [] begins_it.here in
       elim it.is_alone.may_run [
-        | inl (_, is_there, _) ↦
+        | inl (_, is_there, _, _) ↦
             none-ne-some _ (sym (calls.not_in_image s.pc second) ∙ ap host.image.bytes (the (s.pc ≡ s.pc + 0) omega) ∙ is_there.has_word.byte 0 omega)
         | inr outside ↦ calls.isn't_run it.rights _ outside second
       ]
@@ -2414,6 +2442,40 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       same_run _ (then {turns = turns} {thread = t} allowed can) =
           let (now, same) = same_run turns allowed in
           turn t same can (λ n. answers_fit turns allowed t n can)
+
+      -- ### The barriers
+
+      -- **In each run in turns, a thread that comes to a CASAL has `DMB ISHLD` as its next word.** The generators' code keeps to it: it's in
+      -- what a word may do (`MayRun`), and the original's theorem says that each thread's word may do it.
+      pub keeps_barriers : KeepsBarriers turns_code ram_first
+      keeps_barriers turns allowed t can =
+          let (now, same) = same_run turns allowed in
+          let came = come t same can (λ n. answers_fit turns allowed t n can) in
+          go came.next came.same_then came.is_within
+        where
+          s : State
+          s = run turns_code ram_first turns
+
+          at_step : (n : ℕ) → parts.first t n ≤ s.slot t → s.slot t < parts.first t (suc n) → is_fenced_at word_at (at t n (s.gave t)).pc ≡ true
+              → turns_code.is_fenced t (s.slot t) (s.gave t) ≡ true
+          at_step n from to it = subst⁻¹ (λ n. is_fenced_at word_at (at t n (s.gave t)).pc ≡ true) (parts.is_in t n (s.slot t) from to) it
+
+          no_exchange : (n word : ℕ) → word_at (at t n (s.gave t)).pc ≡ word → is_casal (op_of word) ≡ false
+              → is_fenced_at word_at (at t n (s.gave t)).pc ≡ true
+          no_exchange n = isn't_exchange word_at (at t n (s.gave t)).pc
+
+          at_rest : (n : ℕ) {task : Task (processor_of (wider more) abi)} {owed : Owed} → Rests task t (s.slot t) n (at t n (s.gave t)) owed
+              → is_fenced_at word_at (at t n (s.gave t)).pc ≡ true
+          at_rest n (waits is _ _) = no_exchange n call_of_others is refl
+          at_rest n (asks_for is _ _) = no_exchange n to_take is refl
+          at_rest n (marks_free it) = no_exchange n to_give (gives_word it) refl
+          at_rest n (stores_zeros it _) = no_exchange n to_clear (clears_word it) refl
+
+          go : (next : The) (there : IsSame s next) → IsWithin (next.tasks t) t (s.slot t) (s.gave t) (there.owed t)
+              → turns_code.is_fenced t (s.slot t) (s.gave t) ≡ true
+          go next there (inside it _) = at_step it.n it.from it.to (word_is_fenced next there.from_origin there.landed t it.is_at it.is_here)
+          go _ _ (calling it _) = at_step it.n it.from it.to (no_exchange it.n to_spoil it.is_call refl)
+          go _ _ (resting it) = at_step it.n it.from it.to (at_rest it.n it.rests)
 
       -- ### No race
 

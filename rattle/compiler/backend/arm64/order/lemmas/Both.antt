@@ -4,19 +4,19 @@
 --
 --     ldurb  w1, [x8]        loads byte 4, which has 7
 --     stlrb  w1, [x0]        stores it in byte 0
---     ldurb  w3, [x0]        finds what the other thread's CASALB left there, which is 7 too
+--     ldurb  w3, [x0]        finds what the other thread's LDADDALB left there, which is 7 too
 --     sturb  w3, [x6]        stores that in byte 2
 --
 -- and the second
 --
---     casalb w19, w2, [x21]  finds the 7 in byte 0 and stores 7
+--     ldaddalb w2, w19, [x21]  finds the 7 in byte 0 and adds 0 to it
 --     dmb    ish
 --     bl     munmap          of byte 1, in two steps: anything is left there, and then the table shows the page as free
 --     dmb    ish
---     sturb  w19, [x20]      stores in byte 3 what CASALB found
+--     sturb  w19, [x20]      stores in byte 3 what LDADDALB found
 --
 -- So the first thread's last store needs its first load only by way of the other thread's update, for which Arm has no dependency. And
--- the second's last store needs its CASALB across a call of the system. The kernel here is the small one of `Calls`, `tiny`, with a page of one
+-- the second's last store needs its LDADDALB across a call of the system. The kernel here is the small one of `Calls`, `tiny`, with a page of one
 -- byte and a table of two. So this graph has all that `HasEvents` asks of a call: its two steps, the order between them and the barriers around.
 
 from Prim.Native.Nat use ◌^◌, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌*◌
@@ -41,8 +41,8 @@ from Rattle.arm64_order.specs.Lemmas.Needs use
     loaded, negative, not_q, not_x1, overflow, place_of, q, stack, stored_at, x as gp, zeroed
 from Rattle.arm64_order.specs.Lemmas.OfRun use
     HasEvents, IsRun, Run, SameCall, gave, got, in_all, is_update, load_kind, may_store, state_is, store_kind, table_and_page
-from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
-from Rattle.arm64_order.specs.Lemmas.Paired use Loose, NoRaces
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, at_or_past, is_fenced_at, isn't_exchange
+from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces
 from Rattle.arm64_order.specs.Lemmas.Places use
     accesses, acquires, all_three, apart, before, both, dec_in, either, fences, gives as shows, holds, is, is_not_so, is_true, kind_of, load_fences,
     loads as loads_test, negated, number_of, observed, overwrites, pairs, reads_from, releases, some_below, steps, stores as stores_test
@@ -63,7 +63,7 @@ from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 abbrev pub word_at : (address : ℕ) → ℕ
 word_at pc =
     cond (eqb pc 0) 0x38400101 (cond (eqb pc 4) 0x089FFC01 (cond (eqb pc 8) 0x38400003 (cond (eqb pc 12) 0x380000C3
-      (cond (eqb pc 16) 0x14000000 (cond (eqb pc 20) 0x08F3FEA2 (cond (eqb pc 24) 0xD5033BBF (cond (eqb pc 28) 0x94000004
+      (cond (eqb pc 16) 0x14000000 (cond (eqb pc 20) 0x38E202B3 (cond (eqb pc 24) 0xD5033BBF (cond (eqb pc 28) 0x94000004
         (cond (eqb pc 32) 0xD5033BBF (cond (eqb pc 36) 0x38000293 (cond (eqb pc 40) 0x14000000 (cond (eqb pc 44) 0x100000014
           (cond (eqb pc (2 ^ 64 + 44)) 0x100000015 0))))))))))))
 
@@ -72,7 +72,7 @@ abbrev pub start : (thread : ℕ) → Registers
 start zero = record blank { x = λ n. cond (eqb n 6) 2 (cond (eqb n 8) 4 0) }
 start (suc zero) = record blank {
   pc = 20;
-  x = λ n. cond (eqb n 0) 1 (cond (eqb n 1) 1 (cond (eqb n 2) 7 (cond (eqb n 19) 7 (cond (eqb n 20) 3 0))));
+  x = λ n. cond (eqb n 0) 1 (cond (eqb n 1) 1 (cond (eqb n 19) 7 (cond (eqb n 20) 3 0)));
 }
 start (suc (suc _)) = record blank { pc = 16 }
 
@@ -592,6 +592,10 @@ both_at : (P : (a b : ℕ) → Type 0) → P 8 8 → P 8 9 → P 9 8 → P 9 9 �
     → in_all 10 (remakes 8 2) b ≡ true → P a b
 both_at P one two three four a b at_a at_b = at_table (λ a. P a b) (at_table (P 8) one two b at_b) (at_table (P 9) three four b at_b) a at_a
 
+stores_or : (b : Bool) → (b ≡ false → ⊥) → b ≡ true
+stores_or true _ = refl
+stores_or false wrong = absurd (wrong refl)
+
 pub has_events : HasEvents (arm64 word_at) start parts graph the_run first
 has_events = record {
   loads_it = λ t n a ran.
@@ -638,8 +642,7 @@ has_events = record {
         | inr is_5 ↦ (19, omega, it.0, ap suc (sym it.1), sym is_5)
       ];
   fenced_by = λ f low is_one. (in_graph f low).1 is_one;
-  is_fenced = λ t n later _ ran less _ is_one fails.
-      nothing (sym fails ∙ fails_not t n (omega only (ran, less)) is_one);
+  always_stores = λ t n ran is_one _. stores_or (does_store t n) (λ fails. nothing (sym fails ∙ fails_not t n ran is_one));
   is_fenced_before = λ t n call a ran less is_call has_it.
       let is_it = only_calls t call ran is_call in
       let other = has_byte t n (omega only (ran, less)) a has_it in
@@ -800,16 +803,12 @@ writes_what : (t j a n : ℕ) (now : History) → is_store_of (what t j) ≡ fal
 writes_what t j a n now isn't wrote =
     grind only (sym (loads_write _ (its_code.covers t j now a) _ _ (ap is_store_of (is_what now t j) ∙ isn't)) ∙ wrote)
 
--- CASALB expects 7 and stores 7, so it never changes a byte.
+-- LDADDALB adds 0, so it never changes a byte.
 swap_here : (now : History) → now 0 0 < 256 → its_code.writes 1 0 now 0 ≡ none
 unfolding state found decode decode_more Richer.decode_richer Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
-swap_here now low = elim (ℕ_discrete (now 0 0) 7) [
-  | yes is_7 ↦ rw is_7 refl
-  | no other ↦
-      let fails : eqb (now 0 0 % 256 + 0) 7 ≡ false = grind_qf only (low, other) in
-      let alike : eqb (now 0 0) (now 0 0) ≡ true = grind_qf in
-      rw (fails, alike) refl
-]
+swap_here now low =
+    let same : ((now 0 0 % 256 + 0) % 18446744073709551616 + 0) % 256 ≡ now 0 0 = omega only low in
+    grind_qf only (low, same)
 
 swap_changes_nothing : (a : ℕ) (now : History) → now 0 0 < 256 → its_code.writes 1 0 now a ≡ none
 swap_changes_nothing a now low = go (its_code.writes 1 0 now a) refl
@@ -937,6 +936,23 @@ both_order s one other j k first_orders second_orders alike (inr (inl it)) = not
 both_order s one other j k first_orders second_orders alike (inr (inr (b, it))) =
     it (ap (λ d. touches 10 d 0 (parts.size one j) b) (is_what (s.gave one) one j) ∙ alike b
       ∙ sym (ap (λ d. touches 10 d 0 (parts.size other k) b) (is_what (s.gave other) other k)))
+
+-- No word here is a compare-exchange.
+pub barriers : KeepsBarriers its_code first
+unfolding decode decode_more Richer.decode_richer
+barriers turns _ t _ = fenced (state_pc turns t)
+  where
+    state_pc : List ℕ → ℕ → ℕ
+    state_pc turns t =
+        (state (arm64 word_at) start parts t (parts.number t ((run its_code first turns).slot t)) ((run its_code first turns).gave t)).pc
+
+    fenced : (pc : ℕ) → is_fenced_at word_at pc ≡ true
+    fenced pc =
+        at_or_past word_at pc 0 refl λ n0. at_or_past word_at pc 4 refl λ n1. at_or_past word_at pc 8 refl λ n2. at_or_past word_at pc 12 refl λ n3.
+        at_or_past word_at pc 16 refl λ n4. at_or_past word_at pc 20 refl λ n5. at_or_past word_at pc 24 refl λ n6. at_or_past word_at pc 28 refl λ n7.
+        at_or_past word_at pc 32 refl λ n8. at_or_past word_at pc 36 refl λ n9. at_or_past word_at pc 40 refl λ n10. at_or_past word_at pc 44 refl λ n11.
+        at_or_past word_at pc (2 ^ 64 + 44) refl λ n12.
+        isn't_exchange word_at pc 0 (grind_qf only (n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12)) refl
 
 pub no_races : NoRaces its_code first
 no_races turns _ race = go race.one race.other race.differ race.writes race.touches race.loose
@@ -1193,7 +1209,7 @@ is_said load store it =
     only_loads_b (suc (suc (suc zero))) wrong = nothing wrong
     only_loads_b (suc (suc (suc (suc _)))) wrong = nothing wrong
 
-    -- The second thread's stores that come after its CASALB come after the call too, or are the call.
+    -- The second thread's stores that come after its LDADDALB come after the call too, or are the call.
     past_call : (j : ℕ) → does_store 1 (step_b j) ≡ true → does_order (what 1 j) ≡ false → 3 ≤ step_b j
     past_call zero _ wrong = nothing (sym wrong)
     past_call (suc zero) _ _ = omega
@@ -1268,7 +1284,7 @@ allowed_by_words =
 
 -- **What the two threads do on ARM64, they can do in turns.**
 pub both_in_turns : WordsInTurns word_at start parts graph the_run is_run first has_events is_known is_dependency formed_by_words
-    allowed_by_words (ends_ordered graph_of_words formed_by_words allowed_by_words 21 refl) no_races
+    allowed_by_words (ends_ordered graph_of_words formed_by_words allowed_by_words 21 refl) no_races barriers
 both_in_turns =
     words_in_turns word_at start parts graph the_run is_run first has_events is_known is_dependency formed_by_words allowed_by_words
-      (ends_ordered graph_of_words formed_by_words allowed_by_words 21 refl) no_races
+      (ends_ordered graph_of_words formed_by_words allowed_by_words 21 refl) no_races barriers

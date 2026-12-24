@@ -31,12 +31,12 @@ from Rattle.arm64_order.specs.Lemmas.Followed use HasDependencies, Keeps, is_its
 from Rattle.arm64_order.specs.Lemmas.InTurns use InTurns
 from Rattle.arm64_order.specs.Lemmas.Machine use There, from_the_start
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, gave, got, in_all, is_update, load_kind, may_store, state_is, store_kind
-from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, at_or_past, is_fenced_at, isn't_exchange
 from Rattle.arm64_order.specs.Lemmas.Places use
     accesses, acquires, all_three, apart, before, both, dec_in, either, fences, gives as shows, holds, is, is_not_so, is_true, kind_of, load_fences, loads as loads_test,
     negated, number_of, observed, overwrites, pairs, reads_from, releases, some_below, steps, stores as stores_test
 from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts, code, does_load, does_order, loads, finds, laws, quiet, state, state_first, state_next, stores, touches, updates
-from Rattle.arm64_order.specs.Lemmas.Paired use NoRaces
+from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, NoRaces
 from Rattle.arm64_order.specs.Lemmas.Threads use Code, History, State, and_next, run
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
 from Rattle.arm64_order.specs.Lemmas.Whole use Ordered, ends_ordered, on_arm64
@@ -469,6 +469,10 @@ the_barrier : (arm64 word_at).orders (state_of 0 1) ≡ some load_fence
 unfolding decode decode_more Richer.decode_richer state_of
 the_barrier = refl
 
+may_fail_here : (arm64 word_at).may_fail (state_of 0 0) ≡ true
+unfolding decode decode_more Richer.decode_richer state_of
+may_fail_here = refl
+
 only_barrier : (t n : ℕ) → Ran t n → (kind : Kind) → (arm64 word_at).orders (state_of t n) ≡ some kind
     → (load_fence ≡ kind) × (1 ≡ suc t) × (1 ≡ n)
 unfolding decode decode_more Richer.decode_richer state_of
@@ -534,14 +538,10 @@ has_events = record {
       let it = subst⁻¹ (λ f. (graph.thread f ≡ 1) × (graph.slot f ≡ 1) × ((arm64 word_at).orders (state_of 0 1) ≡ some (graph.kind f)))
           is_last (refl, refl, the_barrier) in
       (0, 1, (refl, omega), it.0, it.1, it.2);
-  is_fenced = λ t n later a ran less some_byte is_one _.
-      let is_first = by_word FencedOf (λ _. refl) (λ it. no_byte it) (λ it. no_byte it) (λ it. no_byte it) t n
-          (ran.0, omega only (ran.1, less)) is_one in
-      (1, omega only is_first,
-        after_fence later (omega only less)
-          (by_word (λ n d. in_all 64 d a ≡ true → ¬ (n ≡ 1)) (λ _ it. omega only it) (λ it _. no_byte it) (λ _ it. omega only it)
-            (λ _ it. omega only it) t later ran some_byte),
-        subst⁻¹ (λ t. (arm64 word_at).orders (state_of t 1) ≡ some load_fence) ran.0 the_barrier);
+  always_stores = λ t n ran is_one never.
+      let is_first = by_word (λ n d. is_update d ≡ true → n ≡ 0) (λ _. refl) (λ it. no_byte it) (λ it. no_byte it) (λ it. no_byte it) t n ran is_one in
+      no_byte (sym never ∙ subst⁻¹ (λ n. (arm64 word_at).may_fail (state_of t n) ≡ true) is_first
+        (subst⁻¹ (λ t. (arm64 word_at).may_fail (state_of t 0) ≡ true) ran.0 may_fail_here));
   is_fenced_before = λ t _ call _ ran _ is_call _. no_byte (sym (never_calls t call ran) ∙ is_call);
   is_fenced_after = λ t call _ _ ran less is_call _. no_byte (sym (never_calls t call (ran.0, omega only (ran.1, less))) ∙ is_call);
 }
@@ -905,6 +905,18 @@ covers_none : (t j a : ℕ) (now : History) → its_code.covers (suc t) j now a 
 covers_none t j a now it =
     no_byte (subst (λ d. touches 64 d (parts.offset (suc t) j) (parts.size (suc t) j) a ≡ true) (is_quiet t j now) it)
 
+-- The CASAL at 0 has its barrier at 4.
+pub barriers : KeepsBarriers its_code (λ _. 7)
+unfolding decode decode_more Richer.decode_richer
+barriers turns _ t _ = fenced
+    (state (arm64 word_at) start parts t (parts.number t ((run its_code (λ _. 7) turns).slot t)) ((run its_code (λ _. 7) turns).gave t)).pc
+  where
+    fenced : (pc : ℕ) → is_fenced_at word_at pc ≡ true
+    fenced pc =
+        at_or_past word_at pc 0 refl λ n0. at_or_past word_at pc 4 refl λ n1. at_or_past word_at pc 8 refl λ n2. at_or_past word_at pc 12 refl λ n3.
+        at_or_past word_at pc 16 refl λ n4.
+        isn't_exchange word_at pc 0 (grind_qf only (n0, n1, n2, n3, n4)) refl
+
 pub no_races : NoRaces its_code (λ _. 7)
 no_races turns _ race = go race.one race.other race.differ race.writes race.touches
   where
@@ -927,10 +939,10 @@ no_races turns _ race = go race.one race.other race.differ race.writes race.touc
 pub meets_all : InTurns (on_arm64
     (its_drawing word_at start parts graph the_run is_run (λ _. 7) has_events is_known) (λ _. 7)
     (is_its_drawing word_at start parts graph the_run is_run (λ _. 7) has_events is_known) is_a_run.0 is_a_run.1 64
-    (laws (arm64 word_at) start parts) no_races
+    (laws (arm64 word_at) start parts) no_races barriers
     (its_needs word_at start parts graph the_run is_run (λ _. 7) has_events is_known is_a_run.0 is_a_run.1 order) order)
 meets_all =
-    model_in_turns word_at start parts graph the_run is_run (λ _. 7) has_events is_known is_a_run.0 is_a_run.1 order no_races
+    model_in_turns word_at start parts graph the_run is_run (λ _. 7) has_events is_known is_a_run.0 is_a_run.1 order no_races barriers
       has_dependencies
 
 -- ## The same with the dependencies from the words
@@ -1030,7 +1042,7 @@ allowed_by_words =
 
 -- **And the theorem that asks nothing of the dependencies applies to it.**
 pub meets_by_words : WordsInTurns word_at start parts graph the_run is_run (λ _. 7) has_events is_known is_dependency formed_by_words allowed_by_words
-    (ends_ordered graph_of_words formed_by_words allowed_by_words 37 refl) no_races
+    (ends_ordered graph_of_words formed_by_words allowed_by_words 37 refl) no_races barriers
 meets_by_words =
     words_in_turns word_at start parts graph the_run is_run (λ _. 7) has_events is_known is_dependency formed_by_words allowed_by_words
-      (ends_ordered graph_of_words formed_by_words allowed_by_words 37 refl) no_races
+      (ends_ordered graph_of_words formed_by_words allowed_by_words 37 refl) no_races barriers

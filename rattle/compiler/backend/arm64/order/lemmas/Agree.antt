@@ -13,7 +13,7 @@ from Rattle.arm64_order.specs.Lemmas.Near use
     Extends, FromRight, Near, Right, SyncsRight, clash_place, extends_none, extends_step, extends_twice, joined_place, near_step,
     newer, syncs_right, writes_back, writes_too, written
 from Rattle.arm64_order.specs.Lemmas.Paired use
-    NoRaces, clash_later, next_is_joined, not_true, same_bool, search, sources_are_joined, true_isn't_false
+    KeepsBarriers, NoRaces, clash_later, next_is_joined, not_true, same_bool, search, sources_are_joined, true_isn't_false
 from Rattle.arm64_order.specs.Lemmas.Threads use
     Code, Done, History, SameBelow, State, and_next, reads_at, atomic_before, done_or_new, from_before, gave_below,
     gave_here, gives_here, giving, not_new, reads_before, run, slot_here, slot_there, step, time_before, time_here,
@@ -106,6 +106,13 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
           let it =
             (kept.settled t i is writes (mix t (suc c) h) (λ k b need. mix_right t (suc c) h k b (right k b need))).0 c low in
           ap writes_it (sym (code.same_writes t c a _ _ (mix_below t (suc c) h))) ∙ it.3 nothing a
+
+    -- Whether it has its barrier is settled too, as the thread's place in the program is.
+    settle_fence : (c : ℕ) (h : History) → c ≤ i → NeedsRight c h → code.is_fenced t c h ≡ code.is_fenced t c (weak.gave t)
+    unfolding NeedsRight
+    settle_fence c h low right =
+        sym (code.same_fenced t c _ _ (mix_below t c h))
+          ∙ ((kept.settled t i is writes (mix t c h) (λ k a need. mix_right t c h k a (right k a need))).0 c low).5
 
     settle_value : (h : History) → NeedsRight (suc i) h → (a : ℕ) → code.writes t i h a ≡ writes_byte weak t i a
     unfolding NeedsRight
@@ -339,7 +346,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
                   (omega only (under, gone))
           ])
 
-  mod _ (no_races : NoRaces code first) where
+  mod _ (no_races : NoRaces code first) (barriers : KeepsBarriers code first) where
     -- ## A plain write can be made next
 
     record Ready (base turns : List ℕ) (u i : ℕ) : Type 0 where
@@ -877,8 +884,18 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
                     let under = kept.needed t z i is writes need_z less in (omega only (under, here), omega only (under, here)))
                   l b (omega only (gone, it.before, low)) need done)
 
-          before_right : HasNeeds weak t k → (l b : ℕ) → l < k → l < c → mid.gave t l b ≡ weak.gave t l b
-          before_right needs l b less gone =
+          the_way : SameWay code first weak kept limit laws t c (mid.gave t)
+          the_way = way t it.mid i is writes (omega only (it.before, low)) needed_right
+
+          -- The run in turns has come to the access, so it has its barrier there, and then on ARM64 too.
+          has_fence : c ≡ k → code.is_fenced t k (weak.gave t) ≡ true
+          has_fence same =
+              subst (λ c. code.is_fenced t c (weak.gave t) ≡ true) same
+                (sym (settle_fence t i is writes c (mid.gave t) (omega only (it.before, low)) needed_right)
+                  ∙ barriers it.mid it.base.near.allowed t the_way.can)
+
+          before_right : c ≡ k → HasNeeds weak t k → (l b : ℕ) → l < k → l < c → mid.gave t l b ≡ weak.gave t l b
+          before_right at_it needs l b less gone =
               at_top t l b gone (λ done.
                 loaded_right m (suc m) below.loads top top (extends_none code first (run code first top)) near_top (omega) t k
                   (λ z z_less reads. elim (ℕ_discrete k i) [
@@ -887,12 +904,9 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
                           kept.before_release t z i is (omega only (z_less, same)) (ap (atomic weak t) (sym same) ∙ kind) writes)
                     | no differs ↦
                         omega only (here,
-                          kept.after_compare t z k i is z_less (omega only (low, differs)) reads kind needs writes)
+                          kept.after_compare t z k i is z_less (omega only (low, differs)) reads kind needs (has_fence at_it) writes)
                   ])
                   l b less done)
-
-          the_way : SameWay code first weak kept limit laws t c (mid.gave t)
-          the_way = way t it.mid i is writes (omega only (it.before, low)) needed_right
 
           none_there : c < k → atomic weak t c ≡ true → ⊥
           none_there less kind_c = omega only (it.above.done t c (earlier c less kind_c))
@@ -912,7 +926,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
                 elim (ℕ_discrete u t) [
                   | yes own ↦
                       let before : l < c = omega only (under, gone, ap mid.slot own) in
-                      ap (λ w. mid.gave w l b) own ∙ before_right needs l b (omega only (before, same)) before
+                      ap (λ w. mid.gave w l b) own ∙ before_right same needs l b (omega only (before, same)) before
                         ∙ ap (λ w. weak.gave w l b) (sym own)
                   | no other ↦
                       let wrote = kept.from_write t c a (u, j) is_c reads from in
@@ -939,7 +953,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
                     elim (ℕ_discrete l c) [
                       | no other ↦
                           next_history t it.mid l b (omega only (less, other))
-                            ∙ before_right (not_one, reads) l b (omega only (less, other, same)) (omega only (less, other))
+                            ∙ before_right same (not_one, reads) l b (omega only (less, other, same)) (omega only (less, other))
                       | yes at ↦
                           ap (λ n. and_next code first t mid n b) at ∙ next_value t it.mid b ∙ value (not_one, reads) same b
                             ∙ ap (λ n. weak.gave t n b) (sym (at ∙ same))
@@ -951,7 +965,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
           go (other_source same _ a reads wrong) =
               wrong (source same a (ap (λ z. reads_byte weak t z a) same ∙ reads) ∙ ap (λ z. weak.from t z a) same)
           go (other_value same _ needs a wrong) = wrong (value needs same a)
-          go (other_before same needs l b less wrong) = wrong (before_right needs l b less (omega only (less, same)))
+          go (other_before same needs l b less wrong) = wrong (before_right same needs l b less (omega only (less, same)))
           go (other_writes _ _ wrong) = elim (ℕ_discrete c k) [
             | yes same ↦ wrong (last_writes same)
             | no differs ↦ by_kind (atomic weak t c) refl differs

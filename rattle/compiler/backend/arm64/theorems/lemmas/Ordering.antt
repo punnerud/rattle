@@ -10,25 +10,27 @@ use Arm64.Execute
 from Arm64.Execute use Access, access_of, reads, writes
 from Arm64.Richer use load_acquire, store_release
 from Arm64.State use Registers
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use
-    is_add, is_add_update, is_compare_swap, is_expected, is_load_acquire, is_load_barrier, is_movk, is_movz, is_store_release, is_subs, is_swap,
+    is_add, is_add_update, is_compare_swap, is_expected, is_load_acquire, is_load_barrier, is_movk, is_movn, is_movz, is_short_add, is_short_sub, is_store_release, is_subs, is_swap,
     number-lt
 from Rattle.arm64_order.specs.Lemmas.Calls use chip
-from Rattle.arm64_order.specs.Lemmas.Once use Once, by_code, later, no_access, no_more, now, one_more
+from Rattle.arm64_order.specs.Lemmas.Once use AreQuiet, IsQuiet, Once, by_code, later, no_access, no_more, now, once_after, one_more
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use does
 from Rattle.arm64_order.specs.Lemmas.Stepped use Does, loads, quiet, stores, updates
 from Rattle.arm64_processor.specs.Chip use IsNext, Orders, arm64_chip
 from Rattle.arm64_theory.specs.Lemmas.Memory use same_count
 from Rattle.arm64_theory.specs.Lemmas.Ordered use same_bytes
-from Rattle.assembler.specs.Encoding use address_words, atomic_word, last_bit, number, place_word, sign_extended, words_of
+from Rattle.assembler.specs.Encoding use
+    address_words, atomic_word, constant_words, last_bit, number, part_word, place_word, short_sum, sign_extended, three_registers, words_of
 from Rattle.assembler.specs.Instructions use
     Address, Bits16, Bits32, Bits64, Bits8, Instruction, LoadAcquire, Locked, LockedOp, Register, StoreRelease, Width
 use Rattle.assembler.specs.Machine as Small
 use RattleFunction.Processor
 from RattleFunction.Processor use Cpu, Image, atomic
-from native.Bool use eqb
-from std.Bool use false, true
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
@@ -40,15 +42,64 @@ ordered_as (StoreRelease w _ _) = some (λ s. stores true (s.x 16 % 2 ^ 64) (Sma
 ordered_as (Locked _ w _ _) = some (λ s. updates (s.x 16 % 2 ^ 64) (Small.byte_count w))
 ordered_as _ = none
 
+-- The words that put the address in X16 touch no memory, whichever of their forms it takes.
+constant_is_quiet : (n : ℕ) → AreQuiet (constant_words 16 n)
+constant_is_quiet n = go (ltb n (2 ^ 16)) (ltb n (2 ^ 32)) (leb (2 ^ 64 - 2 ^ 16) n) (leb (2 ^ 64 - 2 ^ 32) n)
+  where
+    zeros : IsQuiet (part_word 0xD2800000 16 n 0)
+    zeros = no_access (omega) (is_movz 16 n (omega)) (λ _. refl)
+
+    ones : IsQuiet (part_word 0x92800000 16 (2 ^ 64 - 1 - n) 0)
+    ones = no_access (omega) (is_movn 16 (2 ^ 64 - 1 - n) (omega)) (λ _. refl)
+
+    second : IsQuiet (part_word 0xF2800000 16 n 1)
+    second = no_access (omega) (is_movk 16 n 1 (omega) (omega)) (λ _. refl)
+
+    go : (a b c d : Bool)
+        → AreQuiet (cond a [ part_word 0xD2800000 16 n 0 ] (
+            cond b [ part_word 0xD2800000 16 n 0, part_word 0xF2800000 16 n 1 ] (
+              cond c [ part_word 0x92800000 16 (2 ^ 64 - 1 - n) 0 ] (
+                cond d [ part_word 0x92800000 16 (2 ^ 64 - 1 - n) 0, part_word 0xF2800000 16 n 1 ]
+                  [ part_word 0xD2800000 16 n 0, part_word 0xF2800000 16 n 1, part_word 0xF2800000 16 n 2, part_word 0xF2800000 16 n 3 ]))))
+    go true _ _ _ = one_more zeros no_more
+    go false true _ _ = one_more zeros (one_more second no_more)
+    go false false true _ = one_more ones no_more
+    go false false false true = one_more ones (one_more second no_more)
+    go false false false false =
+        one_more zeros (one_more second (
+          one_more (no_access (omega) (is_movk 16 n 2 (omega) (omega)) (λ _. refl)) (
+            one_more (no_access (omega) (is_movk 16 n 3 (omega) (omega)) (λ _. refl)) no_more)))
+
+both_quiet : {first rest : List ℕ} → AreQuiet first → AreQuiet rest → AreQuiet (first ++ rest)
+both_quiet no_more it = it
+both_quiet (one_more is more) it = one_more is (both_quiet more it)
+
+address_is_quiet : (a : Address) → AreQuiet (address_words a)
+address_is_quiet a = go (ltb n 4096) refl (ltb (2 ^ 64 - 4096) n) refl
+  where
+    n : ℕ
+    n = sign_extended a.offset
+
+    b : ℕ
+    b = number a.base
+
+    low : b < 16
+    low = number-lt a.base
+
+    go : (up : Bool) → ltb n 4096 ≡ up → (down : Bool) → ltb (2 ^ 64 - 4096) n ≡ down
+        → AreQuiet (cond up [ short_sum 0x91000000 16 b n ] (
+            cond down [ short_sum 0xD1000000 16 b (2 ^ 64 - n) ] (constant_words 16 n ++ [ three_registers 0x8B000000 16 b 16 ])))
+    go true is _ _ =
+        let small : n < 4096 = lt_of_ltb n 4096 is in
+        one_more (no_access (omega only (small, low)) (is_short_add 16 b n (omega only, omega only low, small)) (λ _. refl)) no_more
+    go false _ true is =
+        let high : 2 ^ 64 - 4096 < n = lt_of_ltb (2 ^ 64 - 4096) n is in
+        one_more (no_access (omega only (high, low)) (is_short_sub 16 b (2 ^ 64 - n) (omega only, omega only low, omega only high)) (λ _. refl)) no_more
+    go false _ false _ =
+        both_quiet (constant_is_quiet n) (one_more (no_access (omega only low) (is_add 16 b 16 (omega only low)) (λ _. refl)) no_more)
+
 after_address : {what : Registers → Does} (a : Address) {rest : List ℕ} → Once Orders what rest → Once Orders what (address_words a ++ rest)
-after_address a it =
-    let n = sign_extended a.offset in
-    let low = number-lt a.base in
-    later (no_access (omega) (is_movz 16 n (omega)) (λ _. refl)) (
-      later (no_access (omega) (is_movk 16 n 1 (omega) (omega)) (λ _. refl)) (
-        later (no_access (omega) (is_movk 16 n 2 (omega) (omega)) (λ _. refl)) (
-          later (no_access (omega) (is_movk 16 n 3 (omega) (omega)) (λ _. refl)) (
-            later (no_access (omega only low) (is_add 16 (number a.base) 16 (omega only low)) (λ _. refl)) it))))
+after_address a = once_after (address_is_quiet a)
 
 small_ordered : (w : Width) (t : ℕ) → t < 32 → (place_word 0x08DFFC00 w t < 2 ^ 32) × (place_word 0x089FFC00 w t < 2 ^ 32)
 small_ordered Bits8 t fits = omega only fits
