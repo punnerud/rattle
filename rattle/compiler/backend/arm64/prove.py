@@ -464,6 +464,10 @@ WRONG_MODEL = [
      "set_bytes (swpal size own _ n) s bytes = bytes", "Atomic"),
     ("UMULH gives the low half", "with_reg d (reg s n * reg s m / 2 ^ 64) s", "with_reg d (wrap (reg s n * reg s m)) s", "More"),
 ]
+# The lemma of that module that says what the instruction does, which has to refuse it. The words and the lemmas are the right ones there, so nothing
+# but the meaning differs.
+MODEL_CLAIMS = {"CFINV does nothing": "by_words", "CSEL swaps its sources": "does_choose", "a post-index load moves first": "by_words",
+                "SBFM forgets the sign": "does_sign_extend", "SWPAL doesn't store": "makes_access", "UMULH gives the low half": "does_multiply"}
 
 # The same for what no proof here uses yet, so only this Mac refuses it. The last says which of `richer.py`'s kinds has it.
 # The runs of compare.py. Those after the fourth are of what Quick writes most, and of the stack pointer.
@@ -895,7 +899,10 @@ def first_value(tree, proof):
             elif not said: raise Surprise("accepted, but wrong: a thread local's first value")
             elif not said.startswith(f"{crate} typing was refused") or not re.search("COUNT.*type and first value", said):
                 raise Surprise(f"a thread local's first value: refused, but not by `typing` for that:\n{said[:3000]}")
-            else: print("refused in typing: a thread local's first value", flush=True)
+            else:
+                # The control has the same text but for the value, so nothing else can be what is refused.
+                refused.keep(OUT + "/said", "a thread local's first value", said)
+                print("refused in typing: a thread local's first value", flush=True)
     finally:
         del CRATES[crate]
         shutil.rmtree(f"{tree}/rattle/{folder}", ignore_errors=True)
@@ -949,11 +956,20 @@ def wrong_model(slow):
             proof.interface(crate)
             code, said = proof.contracts(crate)
             if code and crate != "arm64_theory": raise Surprise(f"{crate} was refused:\n{said[:3000]}")
-        missing = {m for *_, m in WRONG_MODEL} - refused_in(said) if code else {"all"}
-        if missing: raise Surprise(f"the wrong model wasn't refused in {missing}")
+        refused.keep(OUT + "/said", "the wrong model", said)
+        missing = not_in_claim(tree, said)
+        if missing: raise Surprise(f"the wrong model wasn't refused in {', '.join(missing)}")
         print(f"refused by the proofs: all {len(WRONG_MODEL)}, in {', '.join(sorted(refused_in(said)))}", flush=True)
         shutil.rmtree(tree); shutil.rmtree(OUT + "/wrong")
     return len(WRONG_MODEL) + len(WRONG_RICHER)
+
+
+def not_in_claim(tree, said):
+    """The errors in the model that no error is about in the lemma that MODEL_CLAIMS names, each with that lemma."""
+    text_of, found = text_in(tree), set()
+    for at, line in re.findall(r"--> (\S*arm64/theory/lemmas/\w+\.antt):(\d+)", said):
+        found.add((os.path.basename(at)[:-5], refused.named_at(text_of(at), int(line))))
+    return [f"{name}: {module}'s {MODEL_CLAIMS[name]}" for name, *_, module in WRONG_MODEL if (module, MODEL_CLAIMS[name]) not in found]
 
 
 def lay_model(tree):
