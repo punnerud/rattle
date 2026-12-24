@@ -32,8 +32,8 @@ A module only says what a proof uses. It says nothing about any other use of the
 | 13 | `pthread_create` | Either it gives 0 and there is one new thread, which calls the routine once with the argument, or it gives another number and there is none. It writes the thread's name, of 8 bytes, at any time from the call on. |
 | 14 | `mprotect` | With no rights, for whole pages: either it gives 0 and any access there ends the process, or it gives -1 and nothing is said about them. |
 
-A call changes nothing else of the program's memory but `errno`, and nothing here says what `errno` holds. The modules
-state the numbers. What happens to memory and to other threads is stated where the services are, in
+A call changes nothing else of the program's memory but `errno`, and nothing here says what `errno` holds. For `read` and
+`write`, `compiler/backend/arm64/darwin/specs/System.antt` does (`tells`). The modules state the numbers. What happens to memory and to other threads is stated where the services are, in
 `refinement/threads/src/Machine.antt`.
 
 **`__ulock_wait2` and `__ulock_wake` aren't public API.** Apple's headers don't declare them, and Apple may change them.

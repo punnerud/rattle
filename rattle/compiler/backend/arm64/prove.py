@@ -571,10 +571,10 @@ WRONG_ROUTINES = [
     ("an `unmap_pages` that takes the start of its first page", "../specs/Freed",
      [("inner_start address = (address + 16383) / 16384", "inner_start address = address / 16384")], "Unmapping"),
     ("a C that keeps 16 bytes of the stack", "../specs/Threads", [("      → after.sp ≡ before.sp\n  pub new_stack", "      → after.sp + 16 ≡ before.sp\n  pub new_stack")], "Promise"),
-    ("a new thread that may begin without room", "../specs/Threads", [("      → HasRoom may_call child.sp", "      → HasRoom may_call parent.sp")], "Promise"),
+    ("a new thread that may begin without room", "../specs/Threads", [("→ HasRoom may_call child.sp", "→ HasRoom may_call parent.sp")], "Promise"),
     ("a check that takes `MOV SP, X12`", "Scanned", [("leaves_sp word = elim (decode word) [ some i ↦ not (writes_sp i) |", "leaves_sp word = elim (decode word) [ some i ↦ true |")], "Scanned"),
     ("a check of every other word", "Scanned", [("= leaves_sp (word_of a b c d) && all_leave_sp rest", "= all_leave_sp rest")], "Scanned"),
-    ("a promise that an instruction may break", "Promise", [("    → writes_sp i ≡ false\n\n-- Whatever", "    → writes_sp i ≡ writes_sp i\n\n-- Whatever")], "Promise"),
+    ("a promise that an instruction may break", "Promise", [("    → writes_sp i ≡ false\n\n-- Nor does", "    → writes_sp i ≡ writes_sp i\n\n-- Nor does")], "Promise"),
 ]
 
 
