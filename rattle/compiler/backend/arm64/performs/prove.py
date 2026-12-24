@@ -51,6 +51,59 @@ x64_machine {O}x86/target core equation ids wide_low low_func low_pairs support 
 x64_layout {O}x86/layout core ids ids_func wide_low low_func refusal block_order wide_run support abi_theory x64_asm wide_x64_low x64_machine x64_layout_theory parts x64_encode x64 machine x64_support goal_lemmas std_lemmas std
 hooks {B}hooks core goal_lemmas std
 o3_emit {O}emit core arm64_performs x64_refinement o3_graph o3_interface o3_bytes o3_emission ids image wide_low low_func refusal wide_run support image_theory abi_theory x64_asm x64_assemble x64_layout wide_x64_low x64_machine x64_assemble_theory x64_layout_theory hooks object x64 machine base stack goal_lemmas std
+o3_refinement {B}codegen/common/refinement core layout recipes x64_refinement x64_backend o3_graph o3_interface mid wide_run object assembler machine mir std
+o3_tracking {B}codegen/common/tracking core layout x64_refinement o3_interface mid wide_run object assembler machine mir std
+o3_rules {B}codegen/common/rules core layout x64_refinement x64_backend o3_graph o3_interface o3_refinement o3_tracking mid wide_run object assembler assembler_theory machine mir std
+lanes_theory {O}theory/lanes core mid wide_run machine std
+o3_lanes {B}codegen/common/lanes core x64_refinement o3_rules o3_tracking mid wide_run lanes_theory assembler_theory machine std
+o3_words {B}codegen/common/words core x64_refinement o3_rules o3_tracking mid machine goal_lemmas mir std
+o3_homes {O}homes core layout goal_lemmas mir std
+to_mid {O}lowering core layout tables recipes x64_refinement x64_backend o3_graph o3_interface o3_lanes o3_rules o3_tracking o3_words o3_homes ids mid wide_run lanes_theory hooks object assembler assembler_theory machine base stack goal_lemmas std_lemmas limits mir access std
+equation_func {O}ir/equation_func core equation ids wide_low support machine goal_lemmas wide_limits std
+mid_func {O}ir/mid_func core ids mid support lanes_theory machine goal_lemmas std_lemmas std
+mid_flow {O}ir/mid_flow core ids mid mid_func support bits_theory goal_lemmas wide_limits std
+simplify_theory {O}theory/middle/simplify core ids mid wide_run machine std
+mid_pairs {O}ir/mid_pairs core mid mid_func simplify_theory machine goal_lemmas std
+check_rename {O}passes/check_rename core equation equation_func ids wide_low mid mid_pairs support simplify_theory machine goal_lemmas std_lemmas std
+check_reshape {O}passes/check_reshape core ids mid mid_func mid_pairs support bits_theory simplify_theory machine goal_lemmas std_lemmas std
+lower_build {O}theory/lowering/building core ids mid std
+lower_theory {O}theory/lowering/rules core mid wide_run std
+lower_kit {O}theory/lowering/kit core mid wide_run lower_theory machine std
+lower_ops {O}theory/lowering/ops core mid lower_kit machine std
+walk_theory {O}theory/middle/walk core ids mid wide_run simplify_theory machine std
+walk_rules {O}theory/middle/walk_rules core mid wide_run simplify_theory walk_theory machine std_lemmas std
+expand_theory {O}theory/middle/expand core ids mid wide_run bits_theory lower_build simplify_theory walk_theory walk_rules machine std
+shallow compiler/base/shallow core stack goal_lemmas std
+expand {O}passes/expand core ids mid mid_func refusal wide_run support lanes_theory lower_build lower_kit lower_ops expand_theory simplify_theory walk_theory machine shallow stack goal_lemmas std_lemmas std
+idle_theory {O}theory/middle/idle core mid wide_run simplify_theory std
+counted_theory {O}theory/middle/counted core mid wide_run idle_theory simplify_theory machine std
+loops {O}passes/loops core ids mid mid_flow mid_func support counted_theory idle_theory simplify_theory machine shallow stack goal_lemmas std_lemmas std
+selected {O}theory/back/selected core ids wide_low mid wide_run cells_theory lanes_theory lower_ops machine std
+select_base {O}passes/select_base core ids ids_func wide_low low_func mid mid_flow mid_func mid_pairs refusal wide_run support selected bits_theory lanes_theory simplify_theory abi_theory machine goal_lemmas std_lemmas std
+lower_wordwise {O}theory/lowering/wordwise core lanes_theory lower_ops std
+vector_theory {O}theory/middle/vector core ids mid wide_run bits_theory cells_theory lanes_theory lower_build lower_theory expand_theory simplify_theory walk_theory machine std
+vector {O}passes/vector core ids mid mid_flow mid_func expand wide_run support bits_theory lanes_theory lower_build lower_kit lower_ops lower_theory lower_wordwise expand_theory simplify_theory vector_theory walk_theory walk_rules machine shallow stack goal_lemmas std_lemmas std
+packs_theory {O}theory/middle/packs core mid wide_run lanes_theory lower_theory expand_theory simplify_theory walk_theory machine std
+versions_theory {O}theory/middle/versions core mid wide_run simplify_theory walk_theory machine std
+pipeline_theory {O}theory/pipeline core mid wide_run expand_theory idle_theory packs_theory simplify_theory versions_theory walk_theory std
+simplify {O}passes/simplify core equation_func ids mid mid_flow mid_func refusal check_rename check_reshape expand loops select_base vector wide_run support bits_theory cells_theory lanes_theory lower_build lower_ops expand_theory packs_theory simplify_theory versions_theory walk_theory walk_rules pipeline_theory hooks machine shallow stack goal_lemmas std_lemmas limits wide_limits std
+assumed {O}assumed core wide_run simplify_theory std
+o3_given {O}emission/given core o3_interface assumed o3_bytes o3_emission wide_low wide_run simplify_theory wide_x64_low object std
+register_alloc {O}passes/alloc core ids wide_low low_func refusal support machine goal_lemmas wide_limits std
+columns_theory {O}theory/middle/columns core mid wide_run simplify_theory machine std
+columns {O}passes/columns core ids mid mid_func check_reshape expand simplify wide_run support columns_theory simplify_theory machine goal_lemmas std
+check_alloc {O}passes/check_alloc core equation equation_func ids wide_low low_func low_pairs wide_run support alloc_theory bits_theory abi_theory machine goal_lemmas std
+tails {O}passes/tails core equation_func ids wide_low low_func low_pairs support alloc_theory selected machine goal_lemmas std
+share {O}passes/share core equation_func ids wide_low low_func low_pairs refusal check_alloc tails wide_run alloc_theory abi_theory machine goal_lemmas std
+x64_halves {O}x86/halves core x64 machine goal_lemmas std
+x64_double_theory {O}x86/theory/double core equation ids wide_low wide_run alloc_theory x64_halves wide_x64_low x64 machine x64_support x64_theory std
+x64_double {O}x86/double core equation equation_func ids wide_low low_func low_pairs refusal check_alloc wide_run support alloc_theory bits_theory abi_theory x64_halves wide_x64_low x64_machine x64_double_theory x64 machine x64_support goal_lemmas wide_limits std
+x64_select_theory {O}x86/theory/select core ids wide_low mid wide_run selected bits_theory cells_theory lanes_theory lower_ops wide_x64_low x64 machine x64_theory std
+x64_select {O}x86/select core ids wide_low low_func mid mid_flow mid_func refusal select_base wide_run support selected lanes_theory abi_theory x64_convention wide_x64_low x64_machine x64_select_theory x64 machine x64_support x64_theory goal_lemmas std_lemmas std
+o3_passes {O}passes core o3_graph assumed equation_func ids wide_low mid mid_func mid_pairs refusal register_alloc columns expand share simplify tails wide_run selected expand_theory simplify_theory abi_theory x64_double x64_layout wide_x64_low x64_select x64_machine x64_double_theory x64_select_theory hooks object x64 machine base goal_lemmas pool std
+o3_pipeline {O}pipeline core o3_graph o3_given o3_emit o3_passes x64_layout x64_select_theory object goal_lemmas std
+fallback {B}fallback core base goal_lemmas std
+o3 {B}codegen/optimizing core layout x64_backend o3_graph o3_interface o3_refinement o3_emit refusal to_mid simplify o3_pipeline fallback object assembler base goal_lemmas limits mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -343,18 +396,18 @@ WRONG = [
     ("the loop's branch isn't told that ZF is read", LOOPING, "flags at Flag.zf = eqb at 4", "flags at Flag.zf = eqb at 5", "o3_bytes contracts"),
     ("a line isn't held against what the next one reads", PASS, "if !plan.read[end / 4].is_in(next)", "if !next.is_in(next)", "o3_emit theorem"),
     ("a jump isn't held against what is read where it goes", PASS, "if !plan.read[to / 4].is_in(here) {", "if !here.is_in(here) {", "o3_emit theorem"),
-    ("a branch isn't held against the flags that it tests", PASS, "if !flags::tested(cond).is_in(here) || ", "if ", "o3_emit theorem"),
-    ("a branch isn't held against the line after it", PASS, " || !next.is_in(here) {", " {", "o3_emit theorem"),
+    ("a branch isn't held against the flags that it tests", PASS, "if !flags::tested(cond).is_in(here) || ", "if !flags::tested(cond).is_in(next) || ", "o3_emit theorem"),
+    ("a branch isn't held against the line after it", PASS, " || !next.is_in(here) {", " || !next.is_in(next) {", "o3_emit theorem"),
     ("a branch to another function isn't held against its flags", PASS, "if !are_carried(it, here, next)", "if !are_carried(it, next, next)", "o3_emit theorem"),
     ("a jump through a register isn't held against any line", PASS, "&& !anywhere.is_in(here)", "&& !here.is_in(here)", "o3_emit theorem"),
-    ("flags read somewhere needn't be among those read anywhere", PASS, "        && are_anywhere(&plan.read, plan.read_anywhere)\n", "", "o3_emit theorem"),
-    ("a label may be after the code", PASS, "        && are_before(&plan.labels, plan.end)\n", "", "o3_emit theorem"),
+    ("flags read somewhere needn't be among those read anywhere", PASS, "!read[index].is_in(anywhere)", "!anywhere.is_in(anywhere)", "o3_emit theorem"),
+    ("a label may be after the code", PASS, "labels[index] > end", "labels[index] > end + 1", "o3_emit theorem"),
     ("a label may be before where the plan has it", PASS, "plan.labels[label.id as usize] == at {", "plan.labels[label.id as usize] >= at {", "o3_emit theorem"),
     ("the code may end before the plan's end", PASS, "if at != plan.end {", "if at > plan.end {", "o3_emit theorem"),
     ("the constants' address is the code's end", PASS, "near(dst, plan.pool, here", "near(dst, plan.end, here", "o3_emit theorem"),
     ("a table's entry counts from itself", PASS, "put_entry(bytes, at, table, plan", "put_entry(bytes, at, at, plan", "o3_emit theorem"),
     ("a relocation is a byte late", LISTING, "ends[position] - 4", "ends[position] - 3", "o3_emit theorem"),
-    ("a line may name constants that aren't there", LISTING, "if pool.is_empty() {", "if pool.len() == 1 {", "o3_emit theorem"),
+    ("a line may name constants that aren't there", LISTING, "if pool.is_empty() {", "if !pool.is_empty() {", "o3_emit theorem"),
     ("the constants may reach past 31 bits", LISTING, "bytes.len() >= 1 << 31", "bytes.len() >= 1 << 32", "o3_emit theorem"),
 ]
 
