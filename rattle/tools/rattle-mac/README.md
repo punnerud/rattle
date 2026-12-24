@@ -31,6 +31,8 @@ Rust crates need a Rust whose standard library is built for that macOS. Homebrew
 installed on, and rustup's for 11.0, so build.sh takes rustup's stable one if Homebrew's is too new. With only
 Homebrew's, the program needs the newer macOS, and build.sh says so.
 
+To swap changes into a program while it runs, see the experimental [`rattle-live`](../trace-back/README.md#write-your-own-program).
+
 ## A crates file
 
 One crate per line, dependencies first: `NAME ROOT [DEPENDENCY...]`. Paths are relative to the file, and

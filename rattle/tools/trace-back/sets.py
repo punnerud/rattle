@@ -13,7 +13,7 @@ import time
 
 import build
 
-GRAPH = Path(os.environ.get("RATTLE_MERGE_CHECK") or build.TREE / "tools/arm64-port/graph")
+GRAPH = Path(os.environ.get("RATTLE_MERGE_CHECK") or build.HERE.parent / "arm64-port/graph")
 try:
     if not (GRAPH / "merge_check.py").is_file():
         raise ImportError(f"there is no merge_check.py in {GRAPH}")

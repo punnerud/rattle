@@ -62,15 +62,37 @@ Our changes:
 It first sees, in seconds, whether `over/` still fits the rest of the compiler, and names the files that don't.
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
-- the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved,
+- the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved. Two of them
+  pass [without some of their modules](#what-is-left-out),
+- each of those theorems then passes `typing`: its MIR has the types that it says, and its statics and thread locals start as
+  described. `theorem` only assumes this, and a crate that isn't a program gets no verdict that would check it,
+- the modules left out are those in `left_out.tsv`,
+- the library's crates have their theorems accepted for `x86_64-linux` and for `aarch64-macos`, as `rattle-prove` checks them
+  for a program on each,
+- `targets.tsv` names every crate with a theorem that depends on the target, by `cfg`, `#![targets]` or its specs,
 - those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
+- a thread local whose description has the wrong first value is refused by `typing`, after `theorem` has accepted it,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
 - the model agrees with this Mac on 6,000 random instructions, 1,500 of them for the optimizer's code,
 - this Mac disagrees with each of 6 wrong models.
 
 With `--slow` it also puts those six errors in the model at once, and sees the proofs refuse each.
+
+### What is left out
+
+`accepted` says nothing about a module that the compiler isn't given. `prove.py` and `quick.py` therefore name each one, with
+the crates that it needs and that aren't here, and say `accepted in part: N of M modules of` its crate. They read this from
+what they give the compiler (`parts.py`), so it doesn't matter why a module is missing. A run fails if the list isn't
+`left_out.tsv`'s.
+
+| Crate | Checked | Left out | Why |
+| --- | --- | --- | --- |
+| `codegen/common/linking` (`x64_linking`) | 14 of 28 modules | `lemmas/`: `Compiled`, `Functions`, `Holes`, `Loads`, `Locals`, `Recipes`, `Runtime`, `Serving`, `Statics`, `Stubs`, `Tables`, `Theorem`, `Values`, `Words` | All need `runtime_theory`. Five also need `assembler_theory` and `x86_processor`, and `Theorem` needs `linux` too |
+| `x86/assembler` (`assembler`) | 31 of 32 modules | `lemmas/Stubs`, about the linker's x86 code for a far call | It is in `over/absent`, because it is about x86's bytes |
+
+All modules of the other crates in `THEOREMS` are checked. Of the crates that only pass `contracts`, the modules in `proofs/` aren't read, except `Impls`.
 
 The logic is checked in upstream's three layers and a fourth with our ARM64 model, and a crate gets the lowest that its `BUILD.bazel` and the crates it uses allow (`layers.py`).
 So an edit to `model/` doesn't change what the library's steps read. This matters only with a store of results, such as
@@ -84,7 +106,7 @@ So an edit to `model/` doesn't change what the library's steps read. This matter
 `python3 quick.py OUT [CRATE or THEOREM...]` is for daily work. It takes the same settings, with 2 `THREADS` unless set, and a store in `RATTLE_STORE`
 (`OUT/store` unless set), and runs only the steps for which the store has no result. It tries no wrong variant and trusts
 the store, so it is no full check: it ends with 10 when all that was asked for is accepted, never with 0. A refusal gives 1,
-and a fault of the store 2.
+and a fault of the store 2. Each theorem needs a `typing` result too, also one from the store: that is kept by the theorem's own hash.
 
 `RATTLE` may also be `rattle-store.py`, with the compiler in `RATTLE_REAL`: the key has that compiler.
 
@@ -224,12 +246,15 @@ compiler's:
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
   no start routine, which `CanStart` asks for.
 - **The functions of the 16 crates that get only `contracts` here**, such as `core`, `std`, `mir` and `base`. That step
-  doesn't read their proofs. Their theorems are the ones that the x86 build runs, on the same files. Those of `core`,
-  `alloc` and `std` leave out the modules that their `BUILD.bazel` lists as `unproved`.
-- **The sources as for `aarch64-macos`.** All steps take `--target x86_64-linux`. The next section lists the differences.
+  doesn't read their proofs. For those in `library/`, `check.sh` then runs `targets.py`, which proves them. The others' theorems
+  are the ones that the x86 build runs, on the same files. Those of `core`, `alloc` and `std` leave out the modules that their
+  `BUILD.bazel` lists as `unproved`.
+- **The compiler's sources as for `aarch64-macos`.** `prove.py` takes `--target x86_64-linux` in all steps. The next section
+  lists the differences. `targets.tsv` lists every crate whose theorem depends on the target, and for which targets
+  `check.sh` proves it. The library is proved for both.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
-- The original's proofs about a process of x86's Linux: 14 modules of `codegen/common/linking` are left out
-  (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
+- The original's proofs about a process of x86's Linux: 14 of the 28 modules of `codegen/common/linking` are
+  [left out](#what-is-left-out), and nothing here uses them. `runtime/theory` isn't here at all.
 - **That `codegen` puts programs together rightly on ARM64.** It isn't in `prove.py`. Its theorem for x86 is about a
   process of x86's Linux.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
@@ -256,6 +281,7 @@ By `cfg`:
 | --- | --- |
 | `library/std/src/sys.rs` | libSystem (`darwin`, `macos`) in place of Linux's system calls, unless std has the feature `linux-calls` |
 | `library/std/src/os.rs` | also `os::darwin`, on the same condition |
+| `library/heap/src/host.rs` | large blocks aren't mapped 4 KiB longer than whole units |
 | `library/std/src/env/consts.rs` | other values of `ARCH`, `OS`, `DLL_EXTENSION` and `DLL_SUFFIX` |
 | `compiler/backend/macho/image/src/sign/digest.rs` | Apple's `CC_SHA256` in place of our SHA-256 |
 

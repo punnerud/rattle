@@ -23,6 +23,7 @@ const L_UTIME_NOW: u64 = 0x3fff_ffff;
 const L_UTIME_OMIT: u64 = 0x3fff_fffe;
 const L_RENAME_NOREPLACE: u32 = 1;
 const L_RENAME_EXCHANGE: u32 = 2;
+const L_EBADF: isize = 9;
 const L_RWF_HIPRI: u32 = 1;
 const L_RWF_DSYNC: u32 = 2;
 const L_RWF_SYNC: u32 = 4;
@@ -138,11 +139,16 @@ fn nofollow(linux: u32) -> i32 {
 }
 
 /// Both a full sync, as Rust's std does it on macOS: F_FULLFSYNC asks the drive to write its cache too, which
-/// a plain fsync on Darwin doesn't. A file system that refuses it gets fsync.
+/// a plain fsync on Darwin doesn't. A file system that has no F_FULLFSYNC gets fsync: XNU takes these three
+/// numbers to mean that (F_BARRIERFSYNC in kern_descrip.c). Any other is a sync that failed.
 #[partial]
 fn full_sync(file: i32) -> isize {
     if unsafe { darwin::fcntl_set(file, F_FULLFSYNC, (), 0) } == 0 {
         return 0;
+    }
+    let error = darwin::errno();
+    if error != darwin::ENOTSUP && error != darwin::ENOTTY && error != darwin::EINVAL {
+        return -(darwin::linux_errno(error) as isize);
     }
     answer(unsafe { darwin_fsync(file) } as isize)
 }
@@ -151,9 +157,13 @@ fn full_sync(file: i32) -> isize {
 pub(crate) mod raw {
     use super::{IOV_MAX, L_EINVAL, L_EOPNOTSUPP, L_RENAME_EXCHANGE, L_RENAME_NOREPLACE, L_RWF_APPEND, L_RWF_DSYNC, L_RWF_HIPRI, L_RWF_SYNC};
     use super::{AT_REMOVEDIR, L_AT_REMOVEDIR, RENAME_EXCL, RENAME_SWAP};
-    use super::{MOST_BYTES, answer, at, at_most, full_sync, origin};
+    use super::{L_EBADF, MOST_BYTES, answer, at, at_most, full_sync, origin};
+    use super::super::failed;
 
-    const SEEK_END: i32 = 2;
+    const S_IFMT: u16 = 0o170000;
+    const S_IFREG: u16 = 0o100000;
+    const S_IFBLK: u16 = 0o060000;
+    const AGAIN: i32 = 1 | darwin::O_APPEND | darwin::O_NONBLOCK | darwin::O_NOFOLLOW | darwin::O_CLOEXEC;
     use crate::io::{IoSlice, IoSliceMut};
     use crate::sys::darwin;
 
@@ -256,38 +266,82 @@ pub(crate) mod raw {
         }
     }
 
-    /// Offset -1 means the file's position: writev. DSYNC and SYNC sync after the write. APPEND writes at the end,
-    /// as O_APPEND would for this one call: from the position (which moves to the end) if the offset is -1,
-    /// else at the end's offset, leaving the position, as Linux does.
+    /// Linux's RWF_APPEND: it writes at the end, and moves the position there only if `moves`.
+    ///
+    /// Finding the end and then writing there would lose what another writer adds in between. Only O_APPEND makes that
+    /// one step, and it belongs to the open file, which others may share. So this opens the file again, with it. That
+    /// takes a path, so a file that has none, or that this process may not open, is refused, as by a Linux without the
+    /// flag. `pwritev` can't do it: on Darwin it writes at its offset, O_APPEND or not. Closing the second descriptor
+    /// gives up this process's `fcntl` record locks on the file. std makes none, and `flock`'s stay.
+    #[partial]
+    unsafe fn append(file: i32, buffers: *const IoSlice<'_>, count: usize, moves: bool) -> isize {
+        let flags = unsafe { darwin::fcntl_get(file, darwin::F_GETFL) };
+        if flags < 0 {
+            return failed();
+        }
+        if flags & darwin::O_ACCMODE == 0 {
+            return -L_EBADF;
+        }
+        if flags & darwin::O_APPEND != 0 && moves {
+            return unsafe { writev(file.cast_unsigned(), buffers, count) };
+        }
+        let mut first = darwin::NO_STAT;
+        if unsafe { darwin::fstat(file, &raw mut first) } < 0 {
+            return failed();
+        }
+        let mut path = [0u8; 1024];
+        if unsafe { darwin::fcntl_text(file, darwin::F_GETPATH, (), path.as_mut_ptr()) } < 0 {
+            return -L_EOPNOTSUPP;
+        }
+        let wanted = AGAIN | flags & (darwin::O_SYNC | darwin::O_DSYNC);
+        let again = unsafe { darwin::openat(darwin::AT_FDCWD, path.as_ptr(), wanted, (), 0) };
+        if again < 0 {
+            return -L_EOPNOTSUPP;
+        }
+        let mut second = darwin::NO_STAT;
+        let found = unsafe { darwin::fstat(again, &raw mut second) } == 0;
+        let mut result = -L_EOPNOTSUPP;
+        if found && first.device == second.device && first.inode == second.inode {
+            result = unsafe { writev(again.cast_unsigned(), buffers, count) };
+            if result >= 0 && moves {
+                let end = unsafe { darwin::lseek(again, 0, darwin::SEEK_CUR) };
+                unsafe { darwin::lseek(file, end, darwin::SEEK_SET) };
+            }
+        }
+        unsafe { darwin::close(again) };
+        result
+    }
+
+    /// Offset -1 means the file's position: writev. APPEND is `append` for a regular file, and anything else has no
+    /// end. DSYNC and SYNC sync a file or a disk after the write, and the answer is the sync's error if that fails, as
+    /// on Linux. Nothing is kept of a pipe or a socket, so Linux doesn't sync those.
     #[partial]
     pub(crate) unsafe fn pwritev2(file: u32, buffers: *const IoSlice<'_>, count: usize, offset: usize, zero: usize, flags: u32) -> isize {
         let _ = zero;
         if flags & !(L_RWF_HIPRI | L_RWF_DSYNC | L_RWF_SYNC | L_RWF_APPEND) != 0 {
             return -L_EOPNOTSUPP;
         }
-        let mut offset = offset;
-        if flags & L_RWF_APPEND != 0 {
-            if offset.cast_signed() == -1 {
-                let end = unsafe { darwin::lseek(file.cast_signed(), 0, SEEK_END) };
-                if end < 0 {
-                    return answer(end as isize);
-                }
-            } else {
-                let mut found = darwin::NO_STAT;
-                let result = unsafe { darwin::fstat(file.cast_signed(), &raw mut found) };
-                if result < 0 {
-                    return answer(result as isize);
-                }
-                offset = found.size.cast_unsigned() as usize;
+        let syncs = flags & (L_RWF_DSYNC | L_RWF_SYNC) != 0;
+        let mut kind = 0;
+        if syncs || flags & L_RWF_APPEND != 0 {
+            let mut found = darwin::NO_STAT;
+            if unsafe { darwin::fstat(file.cast_signed(), &raw mut found) } < 0 {
+                return failed();
             }
+            kind = found.mode & S_IFMT;
         }
-        let result = if offset.cast_signed() == -1 {
+        let result = if flags & L_RWF_APPEND != 0 && kind == S_IFREG {
+            unsafe { append(file.cast_signed(), buffers, count, offset.cast_signed() == -1) }
+        } else if offset.cast_signed() == -1 {
             unsafe { writev(file, buffers, count) }
         } else {
             unsafe { pwritev(file, buffers, count, offset) }
         };
-        if result >= 0 && flags & (L_RWF_DSYNC | L_RWF_SYNC) != 0 {
-            full_sync(file.cast_signed());
+        if result >= 0 && syncs && (kind == S_IFREG || kind == S_IFBLK) {
+            let synced = full_sync(file.cast_signed());
+            if synced < 0 {
+                return synced;
+            }
         }
         result
     }

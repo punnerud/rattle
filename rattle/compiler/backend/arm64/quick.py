@@ -107,8 +107,8 @@ class Quick(prove.Proof):
                 key, lines, outputs, entry, is_kept = self.find(words, started)
             if is_kept: return 0, ""
             placed = []
-            for _, _, path in store.read(words)[0]:
-                if path is None: continue
+            inputs, _, root = store.read(words)
+            for path in [path for _, _, path in inputs if path] + [root] * (step == "typing"):
                 placed += [path, *(os.path.dirname(os.path.abspath(path)) + "/" + n for n in self.known.beside(path))]
             for path in placed: self.known.put(path)
             for to in outputs.values():
@@ -152,9 +152,11 @@ def main():
     proof = Quick(tree, prove.OUT + "/quick", os.path.realpath(os.environ.get("RATTLE_STORE") or prove.OUT + "/store"))
     try:
         proof.logic(proof.layer)
-        prove.prove(proof, crates)
+        found = prove.prove(proof, crates)
     finally:
         print(f"{len(proof.ran)} steps run, {proof.found} taken from the store, {time.time() - start:.1f} s", flush=True)
+    in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
+    if in_part: print(f"ACCEPTED IN PART: {', '.join(in_part)}. The modules left out are listed above.")
     print(f"ACCEPTED, BUT THIS IS NO FULL CHECK: {', '.join(crates or prove.THEOREMS)}. Results came from a store, and no wrong "
           "variant was tried. Run check.sh in a new folder before a push to main or a release.")
     sys.exit(ACCEPTED)
