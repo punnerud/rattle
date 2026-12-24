@@ -158,7 +158,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     through library stubs to the named imports. The system supplies the addresses.
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
-    So far a program can only end; other calls, C's calling convention and errors are left.
+    One program that calls C is proved too: `getpid()`, then its exit. The call takes no arguments and doesn't call back,
+    and its words are written out in the proof. The words that the opt-in compiler links are others, and are refused there.
+    Open: arguments to C, in registers and above all **on the stack**, where the routine moves SP; **callbacks**, from C into
+    the program; C functions that read or write the program's memory; `errno`; and other calls and errors.
     Open: the thread attributes, `pthread_attr_init`, `_setdetachstate`, `_setstacksize` and `_destroy`. They
     count as libSystem's behaviour, as number 12 of [`logic/darwin`](../logic/darwin/README.md), but no proof
     uses that number yet. It would take a service in the thread model for a call that writes only bytes of
