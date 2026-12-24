@@ -63,7 +63,7 @@ def stand_in(prove, seen, out):
     prove.EVERY_WORD, prove.EVERY_THEOREM = list(prove.WRONG_WORDS), list(prove.WRONG_THEOREMS)
     prove.EVERY_ROUTINE = list(prove.WRONG_ROUTINES)
     def check_library(folder):
-        for file, _, old, new, module in prove.WRONG_THREADS:
+        for file, _, old, new, module, *_ in prove.WRONG_THREADS:
             if module and text_of(f"{folder}/src/{file}.antt") == text_of(f"{prove.REPO}/{prove.REFINEMENT}/threads/src/{file}.antt").replace(old, new):
                 return 1, "".join(f"threads/src/{m}.antt: 3 declaration(s) admitted, 1 rejected\n" for m in (module, "Proofs/Theorem"))
         return 0, ""
