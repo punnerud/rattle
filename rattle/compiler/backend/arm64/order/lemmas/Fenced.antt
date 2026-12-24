@@ -13,9 +13,9 @@ from Arm64.Execute use Bytes, byte_count, load, wrap
 use Arm64.Richer
 from Arm64.State use Registers, base, reg
 from Rattle.arm64_order.specs.Graph use Graph, Kind, fence, load_fence
-from Rattle.arm64_order.specs.Lemmas.Calls use call_of_munmap, call_of_others, chip, op_of
+from Rattle.arm64_order.specs.Lemmas.Calls use call_of_munmap, call_of_others, chip, is_for_pages, op_of
 from Rattle.arm64_order.specs.Lemmas.OfRun use IsRun, Run, got, in_all, is_update
-from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, barrier_of, does
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, barrier_of, does, is_memory_call
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, not_both, quiet
 from Rattle.arm64_order.specs.Lemmas.Words use stores_too
 from native.Bits use zero-bit_or
@@ -212,8 +212,11 @@ isn't_call word small = grind_qf only small
 isn't_other : (word : ℕ) → word < 2 ^ 32 → eqb word call_of_others ≡ false
 isn't_other word small = grind_qf only small
 
+isn't_pages : (word : ℕ) → word < 2 ^ 32 → is_for_pages word ≡ false
+isn't_pages word small = grind_qf only small
+
 is_op : (word : ℕ) (i : Instr) → word < 2 ^ 32 → decode word ≡ some i → op_of word ≡ some (chip i)
-is_op word i small it = rw (isn't_call word small, isn't_other word small, it) refl
+is_op word i small it = rw (isn't_call word small, isn't_other word small, isn't_pages word small, it) refl
 
 -- Only a CASAL can be an update that stores nothing.
 is_a_casal : (i : Instr) (s : Registers) (bytes : Bytes) → is_update (does (some (chip i)) s) ≡ true
@@ -360,7 +363,7 @@ mod _ {word_at : (address : ℕ) → ℕ} {start : (thread : ℕ) → Registers}
         go : word_at (at_step t n).pc < 2 ^ 32 → (it : Option Instr) → decode (word_at (at_step t n).pc) ≡ it → its
         go small none is =
             absurd (not_both updates
-              (rw (isn't_call (word_at (at_step t n).pc) small, isn't_other (word_at (at_step t n).pc) small, is) refl))
+              (rw (isn't_call (word_at (at_step t n).pc) small, isn't_other (word_at (at_step t n).pc) small, isn't_pages (word_at (at_step t n).pc) small, is) refl))
         go small (some i) is =
             let updates_it = subst (λ op. is_update (does op (at_step t n)) ≡ true) (is_op _ i small is) updates in
             let ran_n = is_run.from_the_start t later n ran (omega only low) in
@@ -369,12 +372,20 @@ mod _ {word_at : (address : ℕ) → ℕ} {start : (thread : ℕ) → Registers}
             let (at, here, form, comes) = compiled.exchanges (at_step t n).pc (t, n, ran_n, refl) size own t' b (is ∙ ap some same) in
             by_form at here form comes
 
+    is_munmap : (t call : ℕ) → r.ran t call → is_memory_call (word_at (at_step t call).pc) ≡ true → word_at (at_step t call).pc ≡ call_of_munmap
+    is_munmap t call ran is_call = elim (compiled.are_words (at_step t call).pc (t, call, ran, refl)) [
+      | inl small ↦
+          absurd (grind only (is_call, isn't_call (word_at (at_step t call).pc) small, isn't_pages (word_at (at_step t call).pc) small))
+      | inr (inl it) ↦ it
+      | inr (inr other) ↦ grind only (subst (λ w. is_memory_call w ≡ true) other is_call)
+    ]
+
     -- `HasEvents.is_fenced_before`.
-    pub is_fenced_before : (t n call a : ℕ) → r.ran t call → n < call → eqb (word_at (at_step t call).pc) call_of_munmap ≡ true
+    pub is_fenced_before : (t n call a : ℕ) → r.ran t call → n < call → is_memory_call (word_at (at_step t call).pc) ≡ true
         → touched t n a ≡ true
         → (m : ℕ) × (n < m) × (m < call) × (barrier_of (word_at (at_step t m).pc) ≡ some fence)
     is_fenced_before t n call a ran low is_call touches =
-        let (at, form, to_call, to_link) = compiled.calls (at_step t call).pc (t, call, ran, refl) (is_same is_call) in
+        let (at, form, to_call, to_link) = compiled.calls (at_step t call).pc (t, call, ran, refl) (is_munmap t call ran is_call) in
         let (k, is_k, at_link) = to_call t call ran refl in
         let ran_k = is_run.from_the_start t call k ran (omega only is_k) in
         let (m, is_m, at_barrier) = to_link t k ran_k at_link in
@@ -386,12 +397,12 @@ mod _ {word_at : (address : ℕ) → ℕ} {start : (thread : ℕ) → Registers}
         (m, omega only (low, is_k, is_m, not_k, not_m), omega only (is_k, is_m), first.1)
 
     -- `HasEvents.is_fenced_after`.
-    pub is_fenced_after : (t call n a : ℕ) → r.ran t n → call < n → eqb (word_at (at_step t call).pc) call_of_munmap ≡ true
+    pub is_fenced_after : (t call n a : ℕ) → r.ran t n → call < n → is_memory_call (word_at (at_step t call).pc) ≡ true
         → touched t n a ≡ true
         → (m : ℕ) × (call < m) × (m < n) × (barrier_of (word_at (at_step t m).pc) ≡ some fence)
     is_fenced_after t call n a ran low is_call touches =
-        let is = is_same is_call in
         let ran_call = is_run.from_the_start t n call ran (omega only low) in
+        let is = is_munmap t call ran_call is_call in
         let (at, form, to_call, _) = compiled.calls (at_step t call).pc (t, call, ran_call, refl) is in
         let (k, is_k, at_link) = to_call t call ran_call refl in
         let ran_k = is_run.from_the_start t n k ran (omega only (low, is_k)) in

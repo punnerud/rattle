@@ -9,18 +9,20 @@ from Arm64.Execute use Access, Machine, access_of, reads, updates, writes
 use Arm64.Richer
 from Arm64.Richer use load_acquire, store_release
 from Arm64.State use Registers
-from Rattle.arm64_order.specs.Lemmas.Calls use Op, accesses_of, call_of_munmap, call_of_others, carries_out, chip, only_returns, op_of
+from Rattle.arm64_order.specs.Lemmas.Calls use
+    Op, PageStep, accesses_of, answer, call_of_munmap, call_of_others, carries_out, chip, clears, gives, is_for_pages, op_of, page_access, page_step,
+    pages, spoils, table_at, table_size, takes
 from Rattle.arm64_order.specs.Graph use Kind, acquire_load, fence, load_fence, plain_load, plain_store, release_store, swap_load, swap_store
 from Rattle.arm64_order.specs.Lemmas.Feels use blank
 from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Steps, loads, is_order, is_remake, quiet, remakes, stores, updates as updates_it
 from Rattle.arm64_order.specs.Lemmas.Words use Event, drops_result, events, events_of, loads_as, stores_as, stores_too
 from native.Bool use eqb
 from native.Decide use ℕ_discrete
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, [], ◌∷◌
 use std.Option
 from std.Option use Option, none, some
-from std.Path use ap, refl, subst⁻¹, ◌≡◌
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 abbrev pub is_ldar : Op → Bool
 is_ldar (chip (richer (load_acquire _ _ _))) = true
@@ -30,11 +32,16 @@ abbrev pub is_stlr : Op → Bool
 is_stlr (chip (richer (store_release _ _ _))) = true
 is_stlr _ = false
 
+-- An update in a call is of the kernel's table.
+abbrev pub is_kernels : Op → Bool
+is_kernels (pages _) = true
+is_kernels _ = false
+
 abbrev pub in_kind : Op → Option Access → Does
 in_kind _ none = quiet
 in_kind i (some (reads address size)) = loads (is_ldar i) address size
 in_kind i (some (writes address size)) = stores (is_stlr i) address size
-in_kind i (some (updates address size)) = updates_it address size
+in_kind i (some (updates address size)) = cond (is_kernels i) (remakes address size) (updates_it address size)
 
 abbrev pub does : Option Op → Registers → Does
 does none _ = quiet
@@ -53,9 +60,13 @@ abbrev pub is_known : Option Op → Bool
 is_known none = false
 is_known (some _) = true
 
+-- One that touches the program's memory or the table.
+abbrev pub is_memory_call : (word : ℕ) → Bool
+is_memory_call word = eqb word call_of_munmap || is_for_pages word
+
 -- The other atomic accesses are a word's.
-pub in_calls : (word : ℕ) (s : Registers) → is_order (does (op_of word) s) ≡ true → eqb word call_of_munmap ≡ is_remake (does (op_of word) s)
-in_calls word s = go (eqb word call_of_munmap) refl
+pub in_calls : (word : ℕ) (s : Registers) → is_order (does (op_of word) s) ≡ true → is_memory_call word ≡ is_remake (does (op_of word) s)
+in_calls word s = go (eqb word call_of_munmap) refl (eqb word call_of_others) refl (is_for_pages word) refl
   where
     by_kind : (i : Instr) (access : Option Access) → false ≡ is_remake (in_kind (chip i) access)
     by_kind _ none = refl
@@ -67,15 +78,31 @@ in_calls word s = go (eqb word call_of_munmap) refl
     by_word none = refl
     by_word (some i) = by_kind i (access_of i s)
 
-    go : (is_it : Bool) → eqb word call_of_munmap ≡ is_it → is_order (does (op_of word) s) ≡ true
-        → eqb word call_of_munmap ≡ is_remake (does (op_of word) s)
-    go true it orders = grind only (it, orders)
-    go false it _ = rw it (others (eqb word call_of_others))
+    of_pages : (it : PageStep) → is_order (in_kind (pages it) (page_access it s)) ≡ true
+        → true ≡ is_remake (in_kind (pages it) (page_access it s))
+    of_pages takes orders = by_answer (eqb (answer s 0) 0) orders
       where
-        others : (other : Bool) → false ≡ is_remake (does (cond other (some only_returns)
-            (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])) s)
-        others true = refl
-        others false = by_word (decode word)
+        by_answer : (b : Bool) → is_order (in_kind (pages takes) (cond b none (some (updates table_at table_size)))) ≡ true
+            → true ≡ is_remake (in_kind (pages takes) (cond b none (some (updates table_at table_size))))
+        by_answer true wrong = grind only wrong
+        by_answer false _ = refl
+    of_pages clears wrong = grind only wrong
+    of_pages spoils wrong = grind only wrong
+    of_pages gives orders = by_answer (eqb (answer s 0) 0) orders
+      where
+        by_answer : (b : Bool) → is_order (in_kind (pages gives) (cond b (some (updates table_at table_size)) none)) ≡ true
+            → true ≡ is_remake (in_kind (pages gives) (cond b (some (updates table_at table_size)) none))
+        by_answer true _ = refl
+        by_answer false wrong = grind only wrong
+
+    go : (munmap : Bool) → eqb word call_of_munmap ≡ munmap → (other : Bool) → eqb word call_of_others ≡ other
+        → (of_page : Bool) → is_for_pages word ≡ of_page → is_order (does (op_of word) s) ≡ true
+        → is_memory_call word ≡ is_remake (does (op_of word) s)
+    go true one _ _ _ _ orders = grind only (one, orders)
+    go false one true two _ _ orders = grind only (one, two, orders)
+    go false one false two true three orders =
+        rw (one, two, three) (of_pages (page_step word) (sym (rw (one, two, three) refl) ∙ orders))
+    go false one false two false three _ = rw (one, two, three) (by_word (decode word))
 
 -- No thread writes the program's words, so they are the same to all and all the time.
 abbrev pub arm64 : (word_at : (address : ℕ) → ℕ) → Steps Registers
@@ -84,7 +111,7 @@ arm64 word_at = record {
   next = λ s bytes. (after (op_of (word_at s.pc)) s bytes).registers;
   leaves = λ s bytes. (after (op_of (word_at s.pc)) s bytes).bytes;
   orders = λ s. barrier_of (word_at s.pc);
-  calls = λ s. eqb (word_at s.pc) call_of_munmap;
+  calls = λ s. is_memory_call (word_at s.pc);
   in_calls = λ s. in_calls (word_at s.pc) s;
   knows = λ s. is_known (op_of (word_at s.pc));
 }
