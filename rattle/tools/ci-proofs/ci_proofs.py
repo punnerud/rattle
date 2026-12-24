@@ -399,7 +399,15 @@ class Kept:
         return found
 
     def take(self, name, found):
-        """The run that the result is from, or nothing."""
+        """The run that the result is from, or nothing. After a fault nothing of it is left, as a step could trust what it finds."""
+        try: return self.placed(name, found)
+        except Exception as e:
+            print(f"::warning::{name}: the earlier result couldn't be put in place, so the step runs: {e}", flush=True)
+            for to in found[2].values():
+                for n in self.old[name]["files"]: self.store.remove(f"{os.path.dirname(os.path.abspath(to))}/{n}")
+            return None
+
+    def placed(self, name, found):
         old = self.old.get(name)
         if not old or not found or old["key"] != found[0] or (old["said"] and old["exact"] != found[1]): return None
         at = {os.path.dirname(os.path.abspath(to)) for to in found[2].values()}
@@ -415,6 +423,11 @@ class Kept:
         return old["run"]
 
     def keep(self, name, words, cwd, before, said):
+        """Notes an accepted step for later runs. A fault here only means that they run it again."""
+        try: self.noted(name, words, cwd, before, said)
+        except Exception as e: print(f"::warning::{name} isn't kept for later runs: {e}", flush=True)
+
+    def noted(self, name, words, cwd, before, said):
         if not before or self.key(words, cwd, before[3]) != before: return  # a file changed while it ran
         with self.lock: sums = {n: self.hashes.any(p) for n, p in self.written(before[2]).items()}
         self.note(name, {"run": self.result.has["run"], "key": before[0], "exact": before[1], "said": bool(said), "files": sums})
@@ -704,7 +717,9 @@ def pack(job, out, archive):
     subprocess.run(["tar", "--create", "--use-compress-program", "zstd -T0 -3", "--file", archive, "--directory", out, *(f"proved/{n}" for n in names)], check=True)
     result["made"][os.path.basename(archive)] = sum_of(archive)
     with open(f"{out}/{job}.json", "w") as f: json.dump(result, f, indent=1)
-    print(f"sum={result['made'][os.path.basename(archive)]}" if result["finished"] else f"{job} didn't finish, so no job of this run may use this")
+    # GitHub reads what is printed here as outputs, and takes no other lines.
+    if result["finished"]: print(f"sum={result['made'][os.path.basename(archive)]}")
+    else: print(f"{job} didn't finish, so no job of this run may use this", file=sys.stderr)
 
 
 def earlier(job, folder):
@@ -725,7 +740,7 @@ def earlier(job, folder):
             shutil.move(f"{folder}/said/{job}.json", folder + "/result.json")
             print(f"{job}: run {run} has {len(said['kept'])} steps by the same compiler, of commit {said['commit']}")
             return
-    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, SystemExit) as e:
+    except (Exception, SystemExit) as e:
         print(f"::warning::{job}: an earlier run couldn't be read, so every step runs: {e} {getattr(e, 'stderr', '') or ''}")
     shutil.rmtree(folder, ignore_errors=True)
     print(f"{job}: no earlier run with this compiler has steps to take")
