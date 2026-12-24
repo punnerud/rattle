@@ -7,10 +7,14 @@ Every text that is replaced has to be there exactly once."""
 
 ENCODING = "over/compiler/backend/x86/assembler/specs/Encoding.antt"
 LENGTHS = "over/compiler/backend/x86/assembler/lemmas/Words.antt"
+ENCODER = "over/compiler/backend/x86/assembler/src/encode.rt"
+ENCODER_ANSWERS = "over/compiler/backend/x86/assembler/proofs/Answers/Encode.antt"
 DECODING, THEORY = "decoding/lemmas/Decoding.antt", "theory/lemmas/"
 TO_THEORY = ["assembler contracts", "arm64_decoding contracts", "arm64_processor contracts", "arm64_theory contracts"]
 TO_PROGRAMS = ["arm64_theorems contracts", "codegen contracts"]
 TO_THEOREMS = ["arm64_theorems contracts"]
+ASSEMBLER = ["assembler contracts", "assembler theorem"]
+TABLES = ["tables contracts", "tables theorem"]
 RUNTIME = ["runtime contracts", "runtime theorem"]
 ADAPTERS = ["adapters contracts", "adapters theorem"]
 
@@ -253,6 +257,149 @@ carries_in : (registers"""),
          "(one_more before known.bits-2.ensures.is_word) in",
          "(one_more {w = 1} before (is_udf (omega only))) in"),
     ]),
+    ("the encoder puts 4096 in ADD's twelve bits", "encode-sum-short_sum-requires", ASSEMBLER, [
+        (ENCODER,
+         "if n < 4096 {",
+         "if n <= 4096 {"),
+        (ENCODER_ANSWERS,
+         """pub encode-encode-returns-clause-bytes : goal.encode-encode-returns-clause-bytes-goal
+""",
+         """pub encode-sum-short_sum-requires : goal.encode-sum-short_sum-requires-goal
+encode-sum-short_sum-requires known =
+    let fits : known.args.n < 4096 = omega only known.if-n-le4096.is in
+    grind_qf
+
+pub encode-encode-returns-clause-bytes : goal.encode-encode-returns-clause-bytes-goal
+"""),
+    ]),
+    ("the encoder puts 4096 in SUB's twelve bits", "encode-sum-short_sum-then-n-ge18446744073709547520-requires", ASSEMBLER, [
+        (ENCODER,
+         "n > 0xFFFF_FFFF_FFFF_F000",
+         "n >= 0xFFFF_FFFF_FFFF_F000"),
+        (ENCODER_ANSWERS,
+         """pub encode-encode-returns-clause-bytes : goal.encode-encode-returns-clause-bytes-goal
+""",
+         """pub encode-sum-short_sum-then-n-ge18446744073709547520-requires : goal.encode-sum-short_sum-then-n-ge18446744073709547520-requires-goal
+encode-sum-short_sum-then-n-ge18446744073709547520-requires known =
+    let fits : 2 ^ 64 - 1 - known.args.n + 1 < 4096 = omega only known.if-n-ge18446744073709547520.is in
+    grind_qf
+
+pub encode-encode-returns-clause-bytes : goal.encode-encode-returns-clause-bytes-goal
+"""),
+    ]),
+    ("the encoder takes MOVZ alone for 2 ^ 16", "encode-constant-returns", ASSEMBLER, [
+        (ENCODER,
+         "if n < 1 << 16 {",
+         "if n <= 1 << 16 {"),
+        (ENCODER_ANSWERS,
+         "encode-constant-returns known = grind (usual, encoding, code_bytes-append)",
+         """encode-constant-returns known = elim known.if-n.branch [
+  | inl way ↦
+    let fits : known.args.n < 2 ^ 16 = omega only way.if-n.is in
+    grind (usual, encoding, code_bytes-append)
+  | inr way ↦ grind (usual, encoding, code_bytes-append)
+]"""),
+        (ENCODER_ANSWERS,
+         """from std.List use append-nil
+""",
+         """from std.List use append-nil
+from std.Logic use inl, inr
+"""),
+    ]),
+    ("the encoder takes MOVN alone for one number more", "encode-constant-returns", ASSEMBLER, [
+        (ENCODER,
+         "n >= 0xFFFF_FFFF_FFFF_0000",
+         "n >= 0xFFFF_FFFF_FFFE_FFFF"),
+        (ENCODER_ANSWERS,
+         "encode-constant-returns known = grind (usual, encoding, code_bytes-append)",
+         """encode-constant-returns known = elim known.if-n.branch [
+  | inl one ↦ grind (usual, encoding, code_bytes-append)
+  | inr one ↦ elim one.if-n-else-n.branch [
+    | inl two ↦ grind (usual, encoding, code_bytes-append)
+    | inr two ↦ elim two.if-n-ge18446744073709486079.branch [
+      | inl way ↦
+        let fits : 2 ^ 64 - 2 ^ 16 ≤ known.args.n = omega only way.if-n-ge18446744073709486079.is in
+        grind (usual, encoding, code_bytes-append)
+      | inr way ↦ grind (usual, encoding, code_bytes-append)
+    ]
+  ]
+]"""),
+        (ENCODER_ANSWERS,
+         "use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌",
+         "use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌"),
+        (ENCODER_ANSWERS,
+         """from std.List use append-nil
+""",
+         """from std.List use append-nil
+from std.Logic use inl, inr
+"""),
+    ]),
+    ("a short jump over a branch with the same condition", "skips_if_not", TO_THEORY, [
+        (ENCODING,
+         "[ 0x54000040 + inverted_code c ]",
+         "[ 0x54000040 + condition_code c ]"),
+        (DECODING,
+         "decode (0x54000040 + inverted_code c) ≡ some (branch_if (inverted_code c) 2)",
+         "decode (0x54000040 + condition_code c) ≡ some (branch_if (condition_code c) 2)"),
+        (THEORY + "Control.antt",
+         "pub arrives_at : {image",
+         """skips_if_not : (c : Condition) (registers : Registers)
+    → holds (condition_code c) registers ≡ not (holds (condition_code c) registers)
+skips_if_not Equal registers = refl
+skips_if_not _ registers = grind_qf only
+
+pub arrives_at : {image"""),
+        (THEORY + "Control.antt",
+         """      by_test true holds words =
+          on (one_jump (Relative (JumpIf c) distance) (JumpIf c) (pc + 4) to distance tt refl (rw holds refl) refl
+            (fits.1, fits.0) site.can_execute.0 (omega only sizes) words
+            (goes_to (pc + 4) next
+              (rw (inverts c now.registers, is_held, holds) (omega only (here, sizes))) site.stands))
+      by_test false fails _ =
+          arrives_at (Relative (JumpIf c) distance) to s tt refl
+            (goes_to (Small.destination (Relative (JumpIf c) distance) to s) next
+              (rw (inverts c now.registers, is_held, fails) (grind_qf only (here, sizes))) site.stands)
+
+      by_words : HasWords image pc (words_of (Relative (JumpIf c) distance))
+          → Does (Relative (JumpIf c) distance) to s now
+      by_words (then first rest) =
+          first_step (word_at here first) (omega only (here, sizes)) """,
+         """      by_test true holds words =
+          on (one_jump (Relative (JumpIf c) distance) (JumpIf c) (pc + 4) to distance tt refl (rw holds refl) refl
+            (fits.1, fits.0) site.can_execute.0 (omega only sizes) words
+            (goes_to (pc + 4) next
+              (rw (skips_if_not c now.registers, is_held, holds) (omega only (here, sizes))) site.stands))
+      by_test false fails _ =
+          arrives_at (Relative (JumpIf c) distance) to s tt refl
+            (goes_to (Small.destination (Relative (JumpIf c) distance) to s) next
+              (rw (skips_if_not c now.registers, is_held, fails) (grind_qf only (here, sizes))) site.stands)
+
+      by_words : HasWords image pc (words_of (Relative (JumpIf c) distance))
+          → Does (Relative (JumpIf c) distance) to s now
+      by_words (then first rest) =
+          first_step (word_at here first) (omega only (here, sizes)) """),
+    ]),
+    ("a short jump that nobody notes", "assembler-impl-Assembler-jump_as-invariant_of-self", ASSEMBLER, [
+        ("over/compiler/backend/x86/assembler/src/assembler.rt",
+         "self.has_near = self.has_near | is_near_form(op);",
+         "self.has_near = self.has_near | is_near_form(op) & false;"),
+    ]),
+    ("a plain load of a shared word", "line-add-returns-clause-appends", TABLES, [
+        ("../abi/tables/src/line.rt",
+         "asm.emit(Instruction::load_shared(to, from))",
+         "asm.emit(Instruction::Mov(to, assembler::Source::Mem(from)))"),
+        ("../abi/tables/proofs/Answers/Line.antt",
+         "line-add-returns-clause-appends known = grind (usual, elements)",
+         """line-add-returns-clause-appends known = elim known.match-line.branch [
+  | inl way ↦ grind (usual, elements)
+  | inr rest ↦ elim rest [
+    | inl way ↦
+      let same : known.args.asm.old ≡ known.not-then.asm = grind usual in
+      rw (way.in-LoadShared.is, same) way.emit-in-LoadShared.ensures.appends
+    | inr way ↦ grind (usual, elements)
+  ]
+]"""),
+    ]),
 ]
 
 # With one thread these give the same as the right words, and `Follows` is about one thread. It says nothing of order between
@@ -438,5 +585,21 @@ other_are_words : (registers : Registers) (r : Register) → other_chip.register
 other_are_words registers r = omega only
 
 mod _ (source"""),
+    ]),
+    ("control, the same with the load that the listing asks for", TABLES, [
+        ("../abi/tables/src/line.rt",
+         "asm.emit(Instruction::load_shared(to, from))",
+         "asm.emit(Instruction::LoadAcquire(to, assembler::Width::Bits64, from))"),
+        ("../abi/tables/proofs/Answers/Line.antt",
+         "line-add-returns-clause-appends known = grind (usual, elements)",
+         """line-add-returns-clause-appends known = elim known.match-line.branch [
+  | inl way ↦ grind (usual, elements)
+  | inr rest ↦ elim rest [
+    | inl way ↦
+      let same : known.args.asm.old ≡ known.not-then.asm = grind usual in
+      rw (way.in-LoadShared.is, same) way.emit-in-LoadShared.ensures.appends
+    | inr way ↦ grind (usual, elements)
+  ]
+]"""),
     ]),
 ]
