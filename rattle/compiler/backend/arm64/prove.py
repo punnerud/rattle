@@ -599,8 +599,16 @@ WRONG_THREADS = [
     ("Stubs", "a thread that starts though the pages below it couldn't be closed", "        ((error : ℕ) → OnResult build scratch_of (negsuc error) (GivesBack new) cpu)\n        × ((number : ℕ)\n",
      "        ((error : ℕ) → OnResult build scratch_of (negsuc error) (HandsOver build.host.handed invocation new) cpu)\n        × ((number : ℕ)\n", "Proofs/Solo/Routines"),
     ("Stubs", "a thread that starts with the pages below it open", "  Closes (suc n) invocation new =\n      Requests build scratch_of (closes (range (new.start - suc n) (suc n))) λ cpu.\n        ((error : ℕ) → OnResult build scratch_of (negsuc error) (GivesBack new) cpu)\n        × ((number : ℕ)\n            → OnResult build scratch_of (pos number) (HandsOver build.host.handed invocation new) cpu)\n",
-     "  Closes (suc _) invocation new = HandsOver build.host.handed invocation new\n", "Proofs/Solo/Routines"),
-    ("Stubs", "closed pages that reach into the new stack", "(closes (range (new.start - suc n) (suc n)))", "(closes (range (new.start - suc n) (suc n + 4096)))", "Proofs/Solo/Routines"),
+     "  Closes (suc _) invocation new = HandsOver build.host.handed invocation new\n", "Proofs/Solo/Routines",
+     # The proof starts the thread too, so what refuses it is that the pages were never closed.
+     [("Proofs/Solo/Routines", ("      closing_below (suc n) pages has_guard", "      mapping : {has_moved : Bool} (first"),
+       "      closing_below (suc _) pages _ is_region _ first j before hands =\n          handing build.host.handed (fresh pages) is_region (λ _ _. (refl, refl)) first j before hands\n\n")]),
+    ("Stubs", "closed pages that reach into the new stack", "(closes (range (new.start - suc n) (suc n)))", "(closes (range (new.start - suc n) (suc n + 4096)))", "Proofs/Guards",
+     # The rule and the routine's proof ask for the same pages, so what refuses it is that they aren't apart from the region.
+     [("Proofs/Solo/Routines", "closes (range (pages.start - suc n) (suc n)) in", "closes (range (pages.start - suc n) (suc n + 4096)) in"),
+      ("Proofs/Solo/Routines", "(closes (range (pages.start - guard) guard)))", "(closes (range (pages.start - guard) (guard + 4096))))"),
+      ("Proofs/Protocol", "(closes (range (pages.start - build.host.guard) build.host.guard))", "(closes (range (pages.start - build.host.guard) (build.host.guard + 4096)))"),
+      ("Proofs/Guards", "(whole_pages (range (pages.start - guard) guard)) address ≡ false", "(whole_pages (range (pages.start - guard) (guard + 4096))) address ≡ false")]),
     ("Stubs", "a region that goes back without the pages below it", "      Requests build scratch_of (unmaps (guarded build new))\n", "      Requests build scratch_of (unmaps new)\n", "Proofs/Solo/Routines"),
 ]
 
@@ -620,11 +628,17 @@ def wrong_threads():
     for name in sorted(os.listdir(f"{REPO}/{REFINEMENT}")):
         if name != "threads": os.symlink(f"{REPO}/{REFINEMENT}/{name}", f"{tree}/{REFINEMENT}/{name}")
     shutil.copytree(f"{REPO}/{REFINEMENT}/threads", f"{tree}/{REFINEMENT}/threads")
-    for file, name, old, new, module in WRONG_THREADS:
-        at = f"{tree}/{REFINEMENT}/threads/src/{file}.antt"
-        whole = open(at).read()
-        if whole.count(old) != 1: raise Surprise(f"no such text for: {name}")
-        with open(at, "w") as out: out.write(whole.replace(old, new))
+    for file, name, old, new, module, *follows in WRONG_THREADS:
+        was = {}
+        for file, old, new in [(file, old, new)] + sum(follows, []):
+            at = f"{tree}/{REFINEMENT}/threads/src/{file}.antt"
+            whole = open(at).read()
+            was.setdefault(at, whole)
+            if isinstance(old, tuple):  # from the first text up to the second
+                if any(whole.count(end) != 1 for end in old): raise Surprise(f"no such text for: {name}")
+                old = whole[whole.index(old[0]):whole.index(old[1])]
+            if not old or whole.count(old) != 1: raise Surprise(f"no such text for: {name}")
+            with open(at, "w") as out: out.write(whole.replace(old, new))
         code, said = check_library(f"{tree}/{REFINEMENT}/threads")
         refused = re.findall(r"threads/src/([\w/]+)\.antt: \d+ declaration\(s\) admitted, [1-9]\d* rejected", said)
         if module is None:
@@ -632,9 +646,10 @@ def wrong_threads():
             print(f"accepted: control, {name}", flush=True)
         elif module not in refused or "Proofs/Theorem" not in refused: raise Surprise(f"{name}: refused in {refused}, not in {module} and the theorem")
         else: print(f"refused in {module} and the theorem: {name}", flush=True)
-        with open(at, "w") as out: out.write(whole)
+        for at, whole in was.items():
+            with open(at, "w") as out: out.write(whole)
     shutil.rmtree(tree)
-    return sum(1 for *_, module in WRONG_THREADS if module)
+    return sum(1 for it in WRONG_THREADS if it[4])
 
 
 def wrong_theorems(tree, proof):
