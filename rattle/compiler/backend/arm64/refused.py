@@ -53,6 +53,11 @@ def shows(error):
     # The words come last. If they are the same, the two differ in what the words do.
     if re.match(r"Sound\b|Synced\b|Acts\b|LaneRun\b", want): return last_part(want) == last_part(got)
     decoded = [re.search(r"\bdecode (.*?) ≡ ", it) for it in (want, got)]
+    # `refl` where `decode` stays folded: no two values differ, so nothing says what the word is. Where it was computed, the
+    # text names both.
+    computed = re.search(r"the two types are `(.*?)` \(expected\) and `(.*?)` \(found\)", flat)
+    named = computed and computed[1] != computed[2] and "decode" not in computed[0]
+    if any(decoded) and first.startswith("expected type") and re.match(r"(.*) ≡ \1$", got) and not named: return False
     if any(decoded): return all(decoded) and decoded[0][1] == decoded[1][1]
     return not re.match(OF_WORDS, want)
 
