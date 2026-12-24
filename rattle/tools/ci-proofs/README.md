@@ -128,6 +128,10 @@ the same compiler, also if that run had refused steps, and takes those with the 
 - such a run ends with exit code 10 and `ACCEPTED, N OF M STEPS REUSED from runs ...`, never as a full check. The verdict refuses reused
   steps in any other run.
 
+**What the run says about it.** The summary counts the steps that were taken and those that ran, with the runs and commits that first proved the taken ones, and
+whether those were from nothing. Its list has each taken step with its key, and for each other step the inputs that have changed since the earlier run. A taken step is
+"accepted with the store". An entry from before origins or inputs were noted says so, and nothing is guessed for it.
+
 **Where it is kept.** In the runs' artifacts, and not in GitHub's cache of 10 GB: the tools for 90 days, and what the jobs
 hand on for 14. When it has expired, it is made again, and that costs only time.
 

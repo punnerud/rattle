@@ -517,6 +517,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 return len(text_of(at + "/ran").splitlines()) - before == 1, result.has
             ran, seed = go(earlier=False, FROM_NOTHING=True)
             self.assertTrue(ran)
+            self.assertEqual(seed["anew"], {"one theorem": "there is no earlier run to take from"})
             entry = seed["kept"]["one theorem"]
             self.assertEqual((entry["run"], entry["commit"], entry["from_nothing"], entry["step"]), ("1", "c" * 40, True, ci_proofs.STEP))
             self.assertEqual(set(entry["reads"]), {"low.interface", "low.contracts", "logic"})
@@ -531,15 +532,19 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertFalse(go(more=("--threads", "2"))[0])  # it only changes the time
             to = lambda n, text: lambda: put(f"{at}/{n}", text)
             here = lambda n, text: lambda: put(f"{at}/{count}/proved/{n}", text)
-            for what, change in {"source": to("tree/crate/src/lib.rt", "fn 2"), "proof": to("tree/proofs/P.antt", "p = 2"), "a lemma": to("tree/Lemmas/L.antt", "-- said\nl = 2"),
-                                 "a comment": to("tree/Lemmas/L.antt", "-- more\nl = 1"), "interface below": here("low.interface", "2"), "contracts below": here("low.contracts", "2"),
-                                 "beside the contracts": here("low.contracts.records", "2"), "logic": here("logic", "2")}.items():
-                with self.subTest(what): self.assertTrue(go(change)[0])
+            def runs_for(why, its):
+                self.assertEqual((its[0], its[1]["anew"], its[1]["reused"]), (True, {"one theorem": why}, {}))
+            for what, change, why in (("source", to("tree/crate/src/lib.rt", "fn 2"), "root crate/src/lib.rt has changed"), ("proof", to("tree/proofs/P.antt", "p = 2"), "--antt Proofs/P.antt proofs/P.antt has changed"),
+                                      ("a lemma", to("tree/Lemmas/L.antt", "-- said\nl = 2"), "--antt Lemmas/L.antt has changed"),
+                                      ("a comment", to("tree/Lemmas/L.antt", "-- more\nl = 1"), "a comment has changed in a proof"),
+                                      ("interface below", here("low.interface", "2"), "--interface low.interface has changed"), ("contracts below", here("low.contracts", "2"), "--contracts low.contracts has changed"),
+                                      ("beside the contracts", here("low.contracts.records", "2"), "beside low.contracts.records has changed"), ("logic", here("logic", "2"), "--checked-logic logic has changed")):
+                with self.subTest(what): runs_for(why, go(change))
             for flag in (("--sliced",), ("--max-type-depth", "9"), ("--processor", "avx512")):
-                with self.subTest(flag): self.assertTrue(go(more=flag)[0])
+                with self.subTest(flag): runs_for(" ".join(flag) + " is new", go(more=flag))
             for name in ("RATTLE_ANY", "ANTT_ANY"):
-                with self.subTest(name), unittest.mock.patch.dict(os.environ, {name: "1"}): self.assertTrue(go()[0])
-            with self.subTest("another way to run a step"): self.assertTrue(go(STEP="0" * 64)[0])
+                with self.subTest(name), unittest.mock.patch.dict(os.environ, {name: "1"}): runs_for(f"env {name}=1 is new", go())
+            with self.subTest("another way to run a step"): runs_for("one_step.py, which runs a step, has changed", go(STEP="0" * 64))
             with self.subTest("another compiler"), self.assertRaisesRegex(SystemExit, "another compiler"): go(lambda: put(at + "/rattle", files["rattle"] + "# 2\n"))
             put(at + "/rattle", files["rattle"])
             for what, more in {"a run that wasn't from nothing": {"from_nothing": False}, "an unknown origin": {"from_nothing": None}, "another key": {"key": "0" * 64}}.items():
@@ -551,8 +556,11 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             named = ci_proofs.pin.pin() | {"run": "1", "seed_step": ci_proofs.STEP}
             with unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: named): self.assertFalse(go()[0])
             with unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: named | {"seed_step": "0" * 64}): self.assertTrue(go()[0])
+            its["kept"]["one theorem"] |= {"key": "0" * 64}; del its["kept"]["one theorem"]["inputs"]
+            put(at + "/seed/result.json", json.dumps(its))
+            runs_for("an input has changed, and the earlier run didn't record which inputs it had", go())
             said(); put(at + "/seed/proved/one.theorem", "damaged")
-            self.assertTrue(go()[0])
+            runs_for("the earlier one.theorem is missing or damaged", go())
             put(at + "/seed/proved/one.theorem", text_of(at + "/1/proved/one.theorem"))
             # A wrong source or proof is refused, though the right one is there to take, and nothing is kept of it.
             for n in ("tree/crate/src/lib.rt", "tree/proofs/P.antt"):
@@ -589,6 +597,20 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 self.assertEqual(end.exception.code, code)
             self.assertTrue(heard.getvalue().startswith("## ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: 1 of 2 steps ran now, and 1 are from runs 1"), heard.getvalue()[:300])
             self.assertIn("Whether the new one accepts them is said by the next full run", heard.getvalue())
+
+    def test_what_the_report_says(self):
+        """Each origin is told as the entry has it. An old entry says nothing about it, and neither does the report, unless pin.json names its run."""
+        new = {"run": "5", "commit": "a" * 40, "from_nothing": True, "key": "k1"}
+        results = [{"job": "x86-ground", "commands": [["s", 0, 1, 1, 1]] * 7, "kept": {"a theorem": new, "b theorem": new | {"from_nothing": False, "run": "6"}, "c theorem": {"run": "7", "key": "k3"}, "d theorem": {"run": "8", "key": "k4"}},
+                    "reused": {"a theorem": "5", "b theorem": "6", "c theorem": "7", "d theorem": "8"}, "anew": {"e theorem": "x has changed; y is new", "f theorem": "x has changed"}}]
+        with unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: {"run": "8", "seed_step": ci_proofs.STEP}): short, each = map("\n".join, ci_proofs.reuse(results))
+        self.assertIn("4 steps are accepted with the store", short)
+        self.assertIn("2 that could have been taken ran now, and 1 more are never taken", short)
+        for its in ("run 5, commit aaaaaaaaa, from nothing", "run 6, commit aaaaaaaaa, not from nothing", "run 7, origin not recorded", "run 8, from nothing, as pin.json says of that run"): self.assertIn(f"- 1 from {its}\n", short + "\n")
+        self.assertIn("- 2: x has changed\n- 1: y is new", short)
+        self.assertIn("| x86-ground | c theorem | k3 | run 7, origin not recorded |", each)
+        self.assertIn("| x86-ground | e theorem | | ran now: x has changed; y is new |", each)
+        self.assertNotIn("proved from nothing", short + each)
 
     def test_whose_steps_count(self):
         """To put a check together, `earlier` takes the run with the most steps that count: the pin's own, or one that was started on main."""

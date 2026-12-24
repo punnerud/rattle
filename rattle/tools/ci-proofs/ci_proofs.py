@@ -421,7 +421,7 @@ class Result:
     """A job's result, written after each step, so that a job that is ended leaves what it had."""
     def __init__(self, job, at):
         self.at, self.lock = f"{os.path.abspath(at)}/{job}.json", threading.RLock()  # a ground job runs several steps at once
-        self.has = {"job": job, "commit": os.environ["COMMIT"], "run": os.environ["RUN"], "finished": False, "steps": {}, "commands": [], "used": {}, "made": {}, "kept": {}, "reused": {}}
+        self.has = {"job": job, "commit": os.environ["COMMIT"], "run": os.environ["RUN"], "finished": False, "steps": {}, "commands": [], "used": {}, "made": {}, "kept": {}, "reused": {}, "anew": {}}
         for tool in ("RATTLE", "ANTT", "ANTT_CORE"):
             if os.path.isfile(os.environ.get(tool, "")): self.has["used"][tool.lower()] = sum_of(os.environ[tool])
         self.write()
@@ -443,6 +443,26 @@ class Result:
         with self.lock: self.has["commands"].append([name, code, round(seconds, 1), round(usage.ru_utime + usage.ru_stime, 1), peak]); self.write()
 
 
+def inputs_of(lines):
+    """What a step's key is made from, by name, with the start of each sum. They only tell what has changed: the key itself decides."""
+    found = {}
+    for line in lines:
+        name, _, sum = line.rpartition(" ")
+        if re.fullmatch("[0-9a-f]{64}", sum): name, sum = name.strip(), sum[:16]
+        else: name, sum = line.strip(), ""
+        name = re.sub(r"(\S+) \1$", r"\1", name)  # a file is often named as what it is given for
+        while name in found: name += " again"
+        found[name] = sum
+    return found
+
+
+def changed_in(old, new):
+    """Which inputs differ. An entry from before they were noted can't tell."""
+    if old is None: return "an input has changed, and the earlier run didn't record which inputs it had"
+    said = [f"{n} has changed" for n in new if n in old and old[n] != new[n]] + [f"{n} is new" for n in new if n not in old] + [f"{n} is gone" for n in old if n not in new]
+    return "; ".join(said) or "the order of its inputs has changed"
+
+
 def counts(it):
     """Whether a step counts as proved from nothing: a run from nothing ran it, which takes no step from another. The run that pin.json
     names didn't note that itself, nor how it ran its steps."""
@@ -461,10 +481,12 @@ class Kept:
         self.store = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.store)
         self.folder = tempfile.TemporaryDirectory()
         self.hashes, self.lock, self.result, self.earlier, self.old = self.store.Hashes(self.folder.name), threading.Lock(), result, earlier, {}
+        self.all, self.damaged = {}, {}
         if earlier:
             with open(earlier + "/result.json") as f: said = json.load(f)
             if said["used"]["rattle"] != result.has["used"]["rattle"]: raise SystemExit("the earlier run had another compiler")
             self.old = {name: {"run": said["run"], **it} for name, it in said["kept"].items()}
+            self.all = self.old
             if TOGETHER: self.old = {name: it for name, it in self.old.items() if counts(it)}
 
     def key(self, words, cwd, started=None):
@@ -473,7 +495,7 @@ class Kept:
             os.chdir(cwd)  # a step names its sources from there, and all of a job's steps have the same
             try: key, lines, outputs = self.store.key_of(words[0], words[1:], self.hashes, started)
             except (self.store.Unknown, OSError, self.store.sqlite3.Error) as e: print(f"  no key: {e}", flush=True); return None
-        return key, lines[-1], outputs, next(l for l in lines if l.startswith("started from "))
+        return key, lines[-1], outputs, next(l for l in lines if l.startswith("started from ")), inputs_of(lines[:-1])
 
     def written(self, outputs):
         """Every file and folder of the step by its name. The prover's own cache too, as recheck.py reads the terms in it."""
@@ -500,12 +522,24 @@ class Kept:
         with self.lock:
             for n, sum in old["files"].items():
                 path = f"{self.earlier}/proved/{n}"
-                if not os.path.exists(path) or self.hashes.any(path) != sum: print(f"  {name}: {n} isn't what the earlier run made, so the step runs", flush=True); return None
+                if not os.path.exists(path) or self.hashes.any(path) != sum: self.damaged[name] = n; print(f"  {name}: {n} isn't what the earlier run made, so the step runs", flush=True); return None
             to, = at
             for n in old["files"]:
                 self.store.remove(f"{to}/{n}"); self.store.clone(f"{self.earlier}/proved/{n}", f"{to}/{n}")
         self.note(name, old)
         return old["run"]
+
+    def why(self, name, found):
+        """Why a step runs, though there may be a result of an earlier run."""
+        if not self.earlier: return "there is no earlier run to take from"
+        if not found: return "it has no key"
+        if not (old := self.all.get(name)): return "the earlier run has no result of it"
+        if old["key"] != found[0]: return changed_in(old.get("inputs"), found[4])
+        if name not in self.old: return "the earlier result doesn't count as proved from nothing"
+        if old.get("step", STEP) != STEP: return "one_step.py, which runs a step, has changed"
+        if name in self.damaged: return f"the earlier {self.damaged[name]} is missing or damaged"
+        if old["exact"] != found[1]: return "a comment has changed in a proof"
+        return "the earlier result couldn't be put in place"
 
     def keep(self, name, words, cwd, before, said):
         """Notes an accepted step for later runs. A fault here only means that they run it again."""
@@ -519,7 +553,7 @@ class Kept:
         own = {os.path.dirname(os.path.abspath(to)) for to in before[2].values()}
         with self.lock: reads = {os.path.basename(p): self.hashes.any(p) for _, _, p in self.store.read(words[1:])[0] if p and os.path.dirname(os.path.abspath(p)) in own}
         self.note(name, {"run": self.result.has["run"], "commit": self.result.has["commit"], "from_nothing": FROM_NOTHING, "step": STEP,
-                         "key": before[0], "exact": before[1], "said": bool(said), "files": sums, "reads": reads})
+                         "key": before[0], "exact": before[1], "said": bool(said), "files": sums, "reads": reads, "inputs": before[4]})
 
     def note(self, name, it):
         with self.result.lock: self.result.has["kept"][name] = it
@@ -536,6 +570,8 @@ def measured(result, note=lambda crate, step, code: None, kept=None):
             print(f"  {name}: from run {origin}", flush=True)
             result.step_from(name, time.time() - start); note(*name.split(), 0)
             return 0, ""
+        if kept:
+            with result.lock: result.has["anew"][name] = kept.why(name, before)
         code, text, usage = one_step.run(words, cwd)
         step, crate = words[1], words[words.index("--crate-name") + 1]
         if kept and one_step.accepted(code): kept.keep(name, words, cwd, before, text)
@@ -940,6 +976,33 @@ def behind_the_variants(results):
     return found
 
 
+def origin(it):
+    """Where a step that was taken comes from, as its entry says and no more."""
+    if counts(it): said = "from nothing" if "from_nothing" in it else "from nothing, as pin.json says of that run"
+    else: said = "not from nothing" if "from_nothing" in it else "origin not recorded"
+    return f"run {it['run']}, " + (f"commit {it['commit'][:9]}, " if it.get("commit") else "") + said
+
+
+def reuse(results):
+    """What was taken from earlier runs and what ran, in short, and then each step."""
+    from collections import Counter
+    taken = [(r["job"], name, r.get("kept", {}).get(name)) for r in results for name in r.get("reused", {})]
+    ran = [(r["job"], name, why) for r in results for name, why in r.get("anew", {}).items()]
+    always = sum(len(r["commands"]) for r in results) - len(taken) - len(ran)
+    where = Counter(origin(it) if it else "origin not recorded" for _, _, it in taken)
+    whys = Counter(part for _, _, why in ran for part in why.split("; "))
+    said = ["### Taken from earlier runs, and run now", "",
+            f"{len(taken)} steps are accepted with the store: an earlier run proved them with the same key, and nothing proved them again here. "
+            f"{len(ran)} that could have been taken ran now, and {always} more are never taken.", ""]
+    said += [f"- {n} from {it}" for it, n in where.most_common()] + ([""] if where else [])
+    said += ["Why steps ran, most common first:", "", *(f"- {n}: {it}" for it, n in whys.most_common(20))] if ran else []
+    if len(whys) > 20: said += [f"- and {len(whys) - 20} more reasons, in the list below"]
+    each = ["", "<details><summary>Each step</summary>", "", "| Job | Step | Key | Where from, or why it ran |", "| --- | --- | --- | --- |"]
+    each += [f"| {job} | {name} | {it['key'] if it else ''} | {origin(it) if it else 'origin not recorded'} |" for job, name, it in sorted(taken, key=lambda t: t[:2])]
+    each += [f"| {job} | {name} | | ran now: {why[:600]} |" for job, name, why in sorted(ran)]
+    return said + [""], each + ["", "</details>", ""]
+
+
 def broken(results, tools, lists={}):
     """Where a check that is put together has something of unknown origin: another checker, a step taken that doesn't count, or one that
     read a file which no step here made or took, and which isn't the list in `lists` for its side."""
@@ -1041,9 +1104,11 @@ def verdict(parts, folder, needs):
     if behind := behind_the_variants(results):
         said += ["The scripts that the jobs with wrong variants loaded:", "", *(f"- `{part}`: " + ", ".join(f"{p.removeprefix('rattle/compiler/')} ({sum[:16]})" for p, sum in sorted(its.items())) for part, its in sorted(behind.items())), ""]
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
+    short, each = reuse(results)
+    if reused: said += short
     print("\n".join(said))
-    if to := os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(to, "a") as f: f.write("\n".join(said) + "\n" + table(results)[:900_000] + "\n")
+    if to := os.environ.get("GITHUB_STEP_SUMMARY"):  # GitHub takes 1 MiB of it at most
+        with open(to, "a") as f: f.write("\n".join(said + (each if reused and len("\n".join(each)) < 500_000 else [])) + "\n" + table(results)[:400_000] + "\n")
     # 10 as in quick.py: only parts, or steps of an earlier run. One that is put together is an answer for the whole commit, and its first line says what it is.
     sys.exit(1 if found else 0 if is_full or (TOGETHER and set(parts) >= set(PARTS)) else 10)
 
