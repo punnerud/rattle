@@ -141,10 +141,12 @@ WRONG = [
     ("plain code may load any address, and not only the image's", SCENE, "scene.host.setting.image.bytes address ≡ some n → readable", "some n ≡ some n → readable", "o3_refinement/Running"),
     ("a distance is loaded with no right to read the image", SHOWN, "image.bytes address ≡ some n → readable address ≡ true", "image.bytes address ≡ some n → true ≡ true", "o3_bytes/Naming"),
     ("a distance is loaded though memory may not hold it", SHOWN, "image.bytes address ≡ some n → bytes address ≡ n", "image.bytes address ≡ some n → n ≡ n", "o3_bytes/Naming"),
-    ("a table that starts one word late", OWN, "table_word = 0x1000008B", "table_word = 0x1000006B", "Own"),
-    ("an address counted from the distance's own word", SYMBOLS, [(SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 4"),
-        (NAMING, "is_far_word = refl\n", "is_far_word = refl\n\nis_near_word : decode (next_word 4) ≡ some (adr 16 16)\nunfolding decode\nis_near_word = refl\n"),
-        (NAMING, "here 20 3 r distance target (next_word 5) 0x98000071 given is_next_word.1", "here 16 3 r distance target (next_word 4) 0x98000071 given is_near_word")], None, "o3_bytes/Naming"),
+    ("a table that starts one word late", OWN, [(OWN, "table_word = 0x1000008B", "table_word = 0x1000006B"),
+        (OWN, "is_table : decode table_word ≡ some (adr 11 16)", "is_table : decode table_word ≡ some (adr 11 12)"),
+        (OWN, "goes (adr 11 16) only_one is_table", "goes (adr 11 12) only_one is_table"),
+        (OWN, "wrap (cpu.registers.pc + signed 21 16)", "wrap (cpu.registers.pc + signed 21 12)")], None, "Own"),
+    ("an address counted from the word after the line", SYMBOLS, [(SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6"),
+        (NAMING, "here 20 3 r distance target (next_word 5) 0x98000071 given is_next_word.1", "here 24 3 r distance target (next_word 6) 0x98000071 given is_far_word")], None, "o3_bytes/Naming"),
     ("a stack check that skips one word less", SYMBOLS, [(SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5"),
         (NAMING, "goes (branch_if (opposite_code c) 6) first (is_branch 6 _", "goes (branch_if (opposite_code c) 5) first (is_branch 5 _"),
         (NAMING, "signed 21 (4 * 6)", "signed 21 (4 * 5)")], None, "o3_bytes/Naming"),
@@ -255,11 +257,13 @@ def one_wrong(tree, proof, variant):
             if os.path.lexists(f"{tree}/rattle/{at}"): os.remove(f"{tree}/rattle/{at}")
             os.symlink(source, f"{tree}/rattle/{at}")
         shutil.rmtree(keep, ignore_errors=True)
+    performs.refused.keep(OUT + "/said", name, said)
     found = [m[0].upper() + m[1:] for m in re.findall(r"--> \S*?(\w+)\.(?:antt|rt):\d+", said or "")]
     if bool(said) != bool(want) or (want and want != (crate, step, want[2])) or (want and want[2] not in found):
         raise Surprise(f"{name}: {f'refused by {crate} {step} in {found}' if said else 'accepted'}, not {want or 'accepted'}\n{said or ''}")
     if not want: print(f"accepted: {name}", flush=True); return
-    place, reason, shown = performs.refusal(said, file)
+    def text_of(at): return texts.get(at) or (open(f"{tree}/rattle/{at}").read() if os.path.exists(f"{tree}/rattle/{at}") else "")
+    place, reason, shown = performs.refusal(said, file, text_of)
     whole = said.strip().replace("\n", "\n    | ")  # so that whoever has only the log can read it and judge as well
     # A fact that the changed code no longer gives is only a name that is gone. That says nothing of the claim.
     if not shown or "has no field" in reason: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}\n    | {whole}")
