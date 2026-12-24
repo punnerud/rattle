@@ -2,17 +2,21 @@
 
 -- Loads and stores.
 
-from Arm64.Decode use bits16, bits32, bits64, bits8, decode, ldr, str, unscaled, Size as Access-Size
+from Arm64.Decode use bits16, bits32, bits64, bits8, decode, ldr, richer, str, unscaled, Size as Access-Size
 from Arm64.Execute use access_address, byte_count
 use Arm64.Execute
+use Arm64.Richer as Richer
+use Arm64.RicherRuns as RicherRuns
 from Arm64.State use Registers, reg
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_performs.specs.Forms.Common use is_ours
-from Rattle.arm64_performs.specs.Forms.Memory use Way, access_word, access_words, by_way, extend_words, load_words, narrow_log,
-    size_log, store_words, way_to, width_log
+from Rattle.arm64_performs.specs.Forms.Memory use Way, access_word, access_words, by_way, extend_words, has_one_word, indexed_word, load_words,
+    narrow_log, plain_words, scale_bits, size_log, store_words, way_to, width_log
+from Rattle.arm64_performs.specs.Lemmas.IndexWords use is_indexed
 from Rattle.arm64_performs.specs.Lemmas.Places use Between, is_no_stack, reaches, way_usable
-from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, refused
 from Rattle.arm64_performs.specs.Lemmas.Returns use loads_alike
+from Rattle.arm64_performs.specs.Lemmas.RicherBytes use richer_loads, richer_stores
+from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, refused
 from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, put, sets as sets_register, shows, stands
 from Rattle.arm64_performs.specs.Shown use
     AreLow, Host, Shows, is_code, permissions, reads_allowed, shown_flag, writes_allowed
@@ -21,7 +25,7 @@ from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.arm64_theory.specs.Lemmas.Steps use
     AreWords, Goes, HasWords, and_word, ends, first_step, no_words, then, word_at
 from Rattle.assembler.specs.Follows use Allows, Runs, arrives
-from Rattle.machine.types use Reg, Size, Width
+from Rattle.machine.types use Reg, Scale, Size, Width
 from Rattle.x64.specs.Exec use exec, meaning
 from Rattle.x64.specs.Flags use Is, flag
 from Rattle.x64.specs.State use Core, State, address
@@ -32,15 +36,16 @@ from RattleLemmas.Instructions use perform
 from RattleLemmas.Memory use Permission, allowed, can_read, can_write, load_bytes, store_bytes, update
 from RattleLemmas.Processor use IsWellFormed, at, set_gpr, set_mem
 from RattleLemmas.Proofs.Memory use allowed_at, load_bytes-lt
-from RattleLemmas.Proofs.Tests use lt_of_ltb, true_of_Passes
-from RattleLemmas.Words use low_part
-from Rattle.machine.specs.Sizes use width
+from RattleLemmas.Proofs.Tests use eq_of_eqb, lt_of_ltb, true_of_Passes
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from RattleLemmas.Words use displace, low_part
+from Rattle.machine.specs.Sizes use factor, width
 from RattleLists.Cases use by_test, guarded, same_some
 from native.Bool use eqb, leb, ltb
 from native.List use length
 from native.Nat use div-div-eq-div-mul, pow-succ'
 from package.X86.State.Control use Flag
-from std.Bool use Bool, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, none-ne-some, some
 from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -206,6 +211,104 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
             }))
       ]
 
+-- ## The access in one word
+
+-- What has room for one word has the address that x86 has.
+one_address : (w : Width) (scale : Scale) (by : ℤ) (n m : ℕ)
+    → has_one_word (width_log w) (scale_bits scale) by ≡ true
+    → (n + m * 2 ^ cond (eqb (scale_bits scale) 0) 0 (width_log w)) % 2 ^ 64 ≡ displace (n + m * factor scale) by
+one_address w scale (negsuc by) n m never = absurd (cc only never)
+one_address w scale (pos by) n m has =
+    let (none_added, fits) : (eqb by 0 ≡ true) × (eqb (scale_bits scale) 0 || eqb (scale_bits scale) (width_log w) ≡ true) =
+      both (eqb by 0) _ has in
+    rw (eq_of_eqb by 0 none_added) (by_scale scale w fits)
+  where
+    both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+    both true b is = (refl, is)
+    both false b never = absurd (cc only never)
+
+    by_scale : (scale : Scale) (w : Width)
+        → eqb (scale_bits scale) 0 || eqb (scale_bits scale) (width_log w) ≡ true
+        → (n + m * 2 ^ cond (eqb (scale_bits scale) 0) 0 (width_log w)) % 2 ^ 64 ≡ displace (n + m * factor scale) (pos 0)
+    by_scale Scale.X1 w _ = omega
+    by_scale Scale.X2 Width.W16 _ = omega
+    by_scale Scale.X4 Width.W32 _ = omega
+    by_scale Scale.X8 Width.W64 _ = omega
+    by_scale Scale.X2 Width.W8 never = absurd (cc only never)
+    by_scale Scale.X2 Width.W32 never = absurd (cc only never)
+    by_scale Scale.X2 Width.W64 never = absurd (cc only never)
+    by_scale Scale.X4 Width.W8 never = absurd (cc only never)
+    by_scale Scale.X4 Width.W16 never = absurd (cc only never)
+    by_scale Scale.X4 Width.W64 never = absurd (cc only never)
+    by_scale Scale.X8 Width.W8 never = absurd (cc only never)
+    by_scale Scale.X8 Width.W16 never = absurd (cc only never)
+    by_scale Scale.X8 Width.W32 never = absurd (cc only never)
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (well : IsWellFormed core) (low : AreLow (plain readable writable)) (w : Width)
+    (t : ℕ) (base index : Reg) (scale : Scale) (by : ℤ) (pc : ℕ) (are_small : (t < 16) × (base.n < 16) × (index.n < 16))
+    (has : has_one_word (width_log w) (scale_bits scale) by ≡ true)
+    (it : Between core start start pc) (sizes : (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)) where
+  abbrev one_target : ℕ
+  one_target = address core.gpr (Mem.Indexed base index scale by)
+
+  abbrev one_place : Richer.Place
+  one_place = Richer.indexed base.n index.n (cond (eqb (scale_bits scale) 0) 0 (width_log w))
+
+  is_there : RicherRuns.address_of one_place start.registers ≡ one_target
+  is_there =
+      let no_base : eqb base.n 31 ≡ false = grind_qf only are_small in
+      let no_index : eqb index.n 31 ≡ false = grind_qf only are_small in
+      rw (no_base, no_index, it.stands_for.gpr base.n are_small.1, it.stands_for.gpr index.n are_small.2)
+        (one_address w scale by (core.gpr base.n) (core.gpr index.n) has)
+
+  abbrev One_lands : Core → Type 0
+  One_lands own =
+      (later : Cpu Registers) → Between own start later (pc + 4) → Runs arm64_chip image (plain readable writable) Then later
+
+  pub loads_in_one : HasWords image pc [ indexed_word 0x38400000 (width_log w) t base.n index.n (scale_bits scale) ]
+      → allowed can_read (permissions image (plain readable writable)) (byte_size w) one_target ≡ true
+      → One_lands (set_gpr core t (load_bytes core.mem (byte_size w) one_target))
+      → Goes image (plain readable writable) Then start
+  loads_in_one (then word ends) may rest =
+      let loaded : RicherRuns.load_bytes (byte_size w) (RicherRuns.address_of one_place start.registers) start.bytes
+          ≡ load_bytes core.mem (byte_size w) one_target =
+        rw is_there (richer_loads start.bytes core.mem it.stands_for.same_bytes well.2 (byte_size w) one_target) in
+      first_step (word_at it.is_at word) (omega only (it.is_at, sizes))
+        (is_indexed true w t base.n index.n (scale_bits scale) (omega only are_small))
+        (is_no_stack base.n (omega only are_small))
+        (rw is_there (reads_at image readable writable low (byte_size w) one_target (counts w).1 may))
+        (rest _ (record {
+          is_at = omega only (it.is_at, sizes);
+          stands_for = sets_register t _ _ (ap (◌% 2 ^ 64) loaded ∙ is_whole core.mem well.2 w one_target) it.stands_for;
+          flags =
+              let apart : eqb 17 t ≡ false = grind_qf only are_small in
+              (refl, refl, refl, refl, rw apart refl);
+        }))
+
+  pub stores_in_one : HasWords image pc [ indexed_word 0x38000000 (width_log w) t base.n index.n (scale_bits scale) ]
+      → allowed can_write (permissions image (plain readable writable)) (byte_size w) one_target ≡ true
+      → One_lands (set_mem core (store_bytes core.mem (byte_size w) one_target (core.gpr t)))
+      → Goes image (plain readable writable) Then start
+  stores_in_one (then word ends) may rest =
+      let is_no_zero : eqb t 31 ≡ false = grind_qf only are_small in
+      let value : reg start.registers t ≡ core.gpr t = rw is_no_zero (it.stands_for.gpr t are_small.0) in
+      first_step (word_at it.is_at word) (omega only (it.is_at, sizes))
+        (is_indexed false w t base.n index.n (scale_bits scale) (omega only are_small))
+        (is_no_stack base.n (omega only are_small))
+        (rw is_there (writes_at image readable writable low (byte_size w) one_target (counts w).1 may))
+        (rest _ (record {
+          is_at = omega only (it.is_at, sizes);
+          stands_for = record {
+            gpr = it.stands_for.gpr;
+            vec = it.stands_for.vec;
+            same_bytes = λ a.
+                rw (is_there, value, richer_stores (byte_size w) one_target (core.gpr t) start.bytes a)
+                  (stores_alike (byte_size w) one_target (core.gpr t) start.bytes core.mem it.stands_for.same_bytes a);
+          };
+          flags = (refl, refl, refl, refl, refl);
+        }))
+
 -- ## The instructions
 
 pub all_words : (before : List ℕ) (last : ℕ) → AreWords before → last < 2 ^ 32 → AreWords (before ++ [ last ])
@@ -332,17 +435,105 @@ mod _ (sets : Bool) (it : Inst) (is_quiet : Quiet sets it) (w : Width) (t : Reg)
             rw is_after (ends_well readable writable core _ cpu later refl shown
               (record { is_at = done.is_at ∙ sym end; stands_for = record { gpr = done.stands_for.gpr; vec = done.stands_for.vec; same_bytes = done.stands_for.same_bytes }; flags = done.flags })))
 
-  load_is_sound : Loads → Sound sets it (access_words 0x38400000 (width_log w) t place)
-  load_is_sound loads_it = record {
+  load_by_way : Loads → Sound sets it (access_words 0x38400000 (width_log w) t place)
+  load_by_way loads_it = record {
     does = λ host image here next code same site. does_load host image here next code site loads_it same;
     fits = fits 0x38400000 omega;
   }
 
-  store_is_sound : Stores → Sound sets it (access_words 0x38000000 (width_log w) t place)
-  store_is_sound stores_it = record {
+  store_by_way : Stores → Sound sets it (access_words 0x38000000 (width_log w) t place)
+  store_by_way stores_it = record {
     does = λ host image here next code same site. does_store host image here next code site stores_it same;
     fits = fits 0x38000000 omega;
   }
+
+-- Either form.
+by_form : {sets : Bool} {it : Inst} (test : Bool) {one other : Option (List ℕ)}
+    → (test ≡ true → Sound sets it one) → Sound sets it other → Sound sets it (cond test one other)
+by_form true one _ = one refl
+by_form false _ other = other
+
+mod _ (sets : Bool) (it : Inst) (is_quiet : Quiet sets it) (w : Width) (t base index : Reg) (scale : Scale) (by : ℤ) where
+  abbrev one_test : Bool
+  one_test = (is_ours t.n && (is_ours base.n && is_ours index.n)) && has_one_word (width_log w) (scale_bits scale) by
+
+  has_all : one_test ≡ true
+      → ((t.n < 16) × (base.n < 16) × (index.n < 16)) × (has_one_word (width_log w) (scale_bits scale) by ≡ true)
+  has_all is = (grind_qf only is, grind_qf only is)
+
+  one_fits : (is_load : Bool) → one_test ≡ true
+      → (code : List ℕ)
+      → some [ indexed_word (cond is_load 0x38400000 0x38000000) (width_log w) t.n base.n index.n (scale_bits scale) ] ≡ some code
+      → AreWords code
+  one_fits is_load is code same =
+      rw (← same_some same) (and_word (by_test (eqb (scale_bits scale) 0)
+        (λ none_shifted. rw none_shifted (all_fit is_load w 0 (omega only (has_all is).0)))
+        λ shifted. rw shifted (all_fit is_load w 0x1000 (omega only (has_all is).0))) no_words)
+    where
+      all_fit : (is_load : Bool) (w : Width) (scaled : ℕ)
+          → (t.n < 16) × (base.n < 16) × (index.n < 16) × (scaled ≤ 0x1000)
+          → cond is_load 0x38400000 0x38000000 + width_log w * 2 ^ 30 + 0x206800 + scaled + index.n * 2 ^ 16 + base.n * 2 ^ 5 + t.n < 2 ^ 32
+      all_fit true Width.W8 scaled small = omega only small
+      all_fit true Width.W16 scaled small = omega only small
+      all_fit true Width.W32 scaled small = omega only small
+      all_fit true Width.W64 scaled small = omega only small
+      all_fit false Width.W8 scaled small = omega only small
+      all_fit false Width.W16 scaled small = omega only small
+      all_fit false Width.W32 scaled small = omega only small
+      all_fit false Width.W64 scaled small = omega only small
+
+  load_in_one : Loads sets it is_quiet w t (Mem.Indexed base index scale by)
+      → one_test ≡ true
+      → Sound sets it (some [ indexed_word 0x38400000 (width_log w) t.n base.n index.n (scale_bits scale) ])
+  load_in_one loads_it is = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (small, has) = has_all is in
+        let end : next ≡ here + 4 = rw (site.ends_at, ← same_some same) refl in
+        let (may, is_after) = loads_it (record core { perm = permissions image (plain readable writable) }) next after well ran in
+        loads_in_one {core = core} well low w t.n base index scale by here small has
+          (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+          (omega only (site.is_aligned, site.is_low, end))
+          (subst (HasWords image here) (sym (same_some same)) site.has_words) may
+          λ later done. arrives (
+            rw is_after (ends_well sets it is_quiet w t (Mem.Indexed base index scale by) host image here next code site
+              readable writable core _ cpu later refl shown
+              (record { is_at = done.is_at ∙ sym end; stands_for = record { gpr = done.stands_for.gpr; vec = done.stands_for.vec; same_bytes = done.stands_for.same_bytes }; flags = done.flags })));
+    fits = one_fits true is;
+  }
+
+  store_in_one : Stores sets it is_quiet w t (Mem.Indexed base index scale by)
+      → one_test ≡ true
+      → Sound sets it (some [ indexed_word 0x38000000 (width_log w) t.n base.n index.n (scale_bits scale) ])
+  store_in_one stores_it is = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (small, has) = has_all is in
+        let end : next ≡ here + 4 = rw (site.ends_at, ← same_some same) refl in
+        let (may, is_after) = stores_it (record core { perm = permissions image (plain readable writable) }) next after well ran in
+        stores_in_one {core = core} well low w t.n base index scale by here small has
+          (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+          (omega only (site.is_aligned, site.is_low, end))
+          (subst (HasWords image here) (sym (same_some same)) site.has_words) may
+          λ later done. arrives (
+            rw is_after (ends_well sets it is_quiet w t (Mem.Indexed base index scale by) host image here next code site
+              readable writable core _ cpu later refl shown
+              (record { is_at = done.is_at ∙ sym end; stands_for = record { gpr = done.stands_for.gpr; vec = done.stands_for.vec; same_bytes = done.stands_for.same_bytes }; flags = done.flags })));
+    fits = one_fits false is;
+  }
+
+mod _ (sets : Bool) (it : Inst) (is_quiet : Quiet sets it) (w : Width) (t : Reg) where
+  load_is_sound : (place : Mem) → Loads sets it is_quiet w t place → Sound sets it (plain_words 0x38400000 (width_log w) t place)
+  load_is_sound (Mem.Base base by) loads_it = load_by_way sets it is_quiet w t (Mem.Base base by) loads_it
+  load_is_sound (Mem.Scaled index scale by) loads_it = load_by_way sets it is_quiet w t (Mem.Scaled index scale by) loads_it
+  load_is_sound (Mem.Indexed base index scale by) loads_it =
+      by_form _ (load_in_one sets it is_quiet w t base index scale by loads_it)
+        (load_by_way sets it is_quiet w t (Mem.Indexed base index scale by) loads_it)
+
+  store_is_sound : (place : Mem) → Stores sets it is_quiet w t place → Sound sets it (plain_words 0x38000000 (width_log w) t place)
+  store_is_sound (Mem.Base base by) stores_it = store_by_way sets it is_quiet w t (Mem.Base base by) stores_it
+  store_is_sound (Mem.Scaled index scale by) stores_it = store_by_way sets it is_quiet w t (Mem.Scaled index scale by) stores_it
+  store_is_sound (Mem.Indexed base index scale by) stores_it =
+      by_form _ (store_in_one sets it is_quiet w t base index scale by stores_it)
+        (store_by_way sets it is_quiet w t (Mem.Indexed base index scale by) stores_it)
 
 mod _ where
   unfolding exec perform meaning

@@ -173,6 +173,8 @@ SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
 BITS_LEMMA, SHIFTS_BY_LEMMA = A + "performs/lemmas/Bits.antt", A + "performs/lemmas/ShiftsBy.antt"
 COMPARING = A + "performs/lemmas/Comparing.antt"
 ADC_ASKS = "_ false = record { runs = λ _ _ _ is. rw is refl; needs = λ _ _ is. rw is refl; origins = λ _ _. refl; asks = λ _ _ read. read"
+MEMORY, MEMORY_CODE = A + "performs/specs/Forms/Memory.antt", A + "performs/src/memory.rt"
+MEMORY_LEMMA, INDEX_WORDS = A + "performs/lemmas/Memory.antt", A + "performs/lemmas/IndexWords.antt"
 COMPILE = O + "src/lib.rt"
 WRAPPER = O + "lowering/src/shared/wrapper.rt"
 WRONG = [
@@ -597,6 +599,30 @@ WRONG = [
         (SCALARS, "compare_word f 7 5", "compare_word f 6 5"), (COMPARING, " 7 5 ", " 6 5 "), (COMPARING, "holds 7", "holds 6")],
         None, "arm64_performs contracts"),
     ("a comparison of floats leaves SF as x86 does", SCALARS, "after_comparison Flag.zf = Origin.set\n", "after_comparison Flag.zf = Origin.set\nafter_comparison Flag.sf = Origin.set\n", "arm64_performs contracts"),
+    # Where the word changes, so does what the lemma says that it does, and the address that x86 has refuses it.
+    ("an index in the access isn't scaled", MEMORY, [
+        (MEMORY, "base.n index.n (scale_bits scale) ]", "base.n index.n 0 ]"),
+        (MEMORY_LEMMA, "base.n index.n (scale_bits scale)", "base.n index.n 0"),
+        (MEMORY_LEMMA, "cond (eqb (scale_bits scale) 0) 0 (width_log w)", "0"),
+    ], None, "arm64_performs contracts"),
+    ("an index is scaled by the access's size where x86 has another", MEMORY, "eqb shift log)", "ltb 0 shift)", "arm64_performs contracts"),
+    ("an index has 32 bits and a sign", MEMORY, [
+        (MEMORY, "0x206800", "0x20C800"), (INDEX_WORDS, "0x206800", "0x20C800"), (INDEX_WORDS, "(26 + 4 * s)", "(50 + 4 * s)"),
+        (MEMORY_LEMMA, "0x206800", "0x20C800"),
+    ], None, "arm64_performs contracts"),
+    ("the index is the base in the access", MEMORY, [
+        (MEMORY, "t.n base.n index.n (scale_bits scale) ]", "t.n index.n base.n (scale_bits scale) ]"),
+        (MEMORY_LEMMA, "base.n index.n (scale_bits scale)", "index.n base.n (scale_bits scale)"),
+        (MEMORY_LEMMA, "Richer.indexed base.n index.n", "Richer.indexed index.n base.n"),
+    ], None, "arm64_performs contracts"),
+    ("an access with an index leaves out its offset", MEMORY, "eqb by 0 && (", "true && (", "arm64_performs contracts"),
+    ("an access takes an index that isn't the program's", MEMORY, "is_ours index.n)) && has_one_word", "true)) && has_one_word", "arm64_performs contracts"),
+    ("an access with an index sets the flags", MEMORY, "(some [ indexed_word opcode log t.n base.n index.n (scale_bits scale) ])", "(some [ indexed_word opcode log t.n base.n index.n (scale_bits scale), three_registers 0xEB000000 31 base.n index.n ])", "arm64_performs contracts"),
+    ("the sum before an access sets the flags", MEMORY, "three_registers 0x8B000000 16 n m + by", "three_registers 0xAB000000 16 n m + by", "arm64_performs contracts"),
+    ("the encoder scales an index by the access's size for a scale of one", MEMORY_CODE, "if shift == 0 { 0 } else { 0x1000 }", "if log == 0 { 0 } else { 0x1000 }", "arm64_performs theorem"),
+    ("the encoder takes the index for the base", MEMORY_CODE, "index.n * 0x10000 + base.n * 32", "base.n * 0x10000 + index.n * 32", "arm64_performs theorem"),
+    ("the encoder extends the lower half of the index", MEMORY_CODE, "0x206800", "0x204800", "arm64_performs theorem"),
+    ("the encoder forgets the offset beside an index", MEMORY_CODE, " && *disp == 0", "", "arm64_performs theorem"),
     ("the encoder compares two floats the other way round", SCALAR_CODE, "xmm.n * 0x10000 + a.n * 0x20", "a.n * 0x10000 + xmm.n * 0x20", "arm64_performs theorem"),
 ]
 
