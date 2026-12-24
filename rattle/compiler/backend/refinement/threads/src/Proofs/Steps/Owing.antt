@@ -14,7 +14,8 @@ from RattleThreads.Kernel use whole_pages
 from RattleThreads.Proofs.Guards use guard_and_pages
 from RattleThreads.Proofs.Protocol use Spare, discarded, left_over, reserved
 from RattleThreads.Proofs.SharingLaws use without_pages
-from std.Bool use Bool, false, false≢true, not, true, ◌&&◌, ◌||◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -43,6 +44,16 @@ owed_by _ _ = none
 abbrev pub owed_for_own : (guard : ℕ) → ThreadId → (start : Option ℕ) → Option Owed
 owed_for_own guard (suc _) (some start) = closed_below guard start
 owed_for_own _ _ _ = none
+
+pub owes_for_own : (guard : ℕ) (id : ThreadId) (start : ℕ)
+    → ¬ (id ≡ 0)
+    → owed_for_own guard id (some start) ≡ closed_below guard start
+owes_for_own _ zero _ not_main = absurd (not_main refl)
+owes_for_own _ (suc _) _ _ = refl
+
+pub owes_without_region : (guard : ℕ) (id : ThreadId) → owed_for_own guard id none ≡ none
+owes_without_region _ zero = refl
+owes_without_region _ (suc _) = refl
 
 abbrev pub OwesNoMore : (old new : Option Owed) → Type 0
 OwesNoMore old new = (it : Owed) → new ≡ some it → old ≡ some it
@@ -260,7 +271,7 @@ mod _ (guard : ℕ) where
                   (was_owed other other_side address differs it)) in
               stays address (grind_qf only elsewhere)
 
-stays_away : (mapped leaving : ℕ → Bool) (removes : Bool) (part : Range) (address : ℕ)
+pub stays_away : (mapped leaving : ℕ → Bool) (removes : Bool) (part : Range) (address : ℕ)
     → in_range (whole_pages part) address ≡ false
     → IsAway mapped leaving address
     → IsAway (without_pages removes part mapped) (without_pages removes part leaving) address
@@ -336,3 +347,103 @@ owes_unmapped build (suc n) {mapped} {leaving} whole owes id side pages new othe
           (λ closed. rw (are_gone address closed) (grind_qf only tt))
           λ outside. grind_qf only (split address, outside)
     same_without false _ _ _ = refl
+
+-- A new thread's region was the parent's spare one, and the child owes what is closed below it.
+mod _ (guard : ℕ) {mapped leaving : ℕ → Bool} {owed : Table} (owes : Owes guard mapped leaving owed)
+    (id child : ThreadId) (new : Table) (is_other : ¬ (child ≡ id)) where
+  abbrev owed_from : ThreadId → Side → ThreadId
+  owed_from other for_own = cond (eqb other child) id other
+  owed_from other for_spare = other
+
+  abbrev owed_as : ThreadId → Side → Side
+  owed_as other for_own = cond (eqb other child) for_spare for_own
+  owed_as _ for_spare = for_spare
+
+  pub owes_handed_over :
+      new child for_own ≡ owed id for_spare
+      → new child for_spare ≡ none
+      → new id for_spare ≡ none
+      → OwesNoMore (owed id for_own) (new id for_own)
+      → ((other : ThreadId) (side : Side)
+          → ¬ (other ≡ child)
+          → ¬ (other ≡ id)
+          → OwesNoMore (owed other side) (new other side))
+      → Owes guard mapped leaving new
+  owes_handed_over takes_over child_has_none has_none mine others =
+      owes_moved guard owes mapped leaving new owed_from owed_as fewer once λ _ _ _ _ away. away
+    where
+      at_least : (other : ThreadId) (side : Side)
+          → ¬ (other ≡ child)
+          → OwesNoMore (owed other side) (new other side)
+      at_least other side not_child =
+          by_equality other id
+            (λ same.
+              subst (λ it. OwesNoMore (owed it side) (new it side)) (sym same)
+                (elim side as (λ side. OwesNoMore (owed id side) (new id side)) [
+                  | for_own ↦ mine
+                  | for_spare ↦ owes_nothing has_none
+                ]))
+            (others other side not_child)
+
+      is_from_child : (other : ThreadId)
+          → other ≡ child
+          → (owed_from other for_own ≡ id) × (owed_as other for_own ≡ for_spare)
+      is_from_child other same =
+          let is_child = (eqb-eq-true_iff other child).1 same in (rw is_child refl, rw is_child refl)
+
+      is_from_same : (other : ThreadId)
+          → ¬ (other ≡ child)
+          → (owed_from other for_own ≡ other) × (owed_as other for_own ≡ for_own)
+      is_from_same other differs =
+          let not_child = (eqb-eq-false_iff other child).1 differs in
+          (rw not_child refl, rw not_child refl)
+
+      fewer : (other : ThreadId) (side : Side)
+          → OwesNoMore (owed (owed_from other side) (owed_as other side)) (new other side)
+      fewer other for_own =
+          by_equality other child
+            (λ same.
+              rw ((eqb-eq-true_iff other child).1 same)
+                (λ _ found. sym takes_over ∙ ap (λ it. new it for_own) (sym same) ∙ found))
+            λ differs. rw ((eqb-eq-false_iff other child).1 differs) (at_least other for_own differs)
+      fewer other for_spare =
+          by_equality other child
+            (λ same.
+              owes_nothing (ap (λ it. new it for_spare) same ∙ child_has_none))
+            (at_least other for_spare)
+
+      once : (one : ThreadId) (side : Side) (other : ThreadId) (other_side : Side)
+          → (it : Owed) → new one side ≡ some it
+          → (theirs : Owed) → new other other_side ≡ some theirs
+          → owed_from other other_side ≡ owed_from one side
+          → owed_as other other_side ≡ owed_as one side
+          → (other ≡ one) × (other_side ≡ side)
+      once _ for_spare _ for_spare _ _ _ _ same _ = (same, refl)
+      once one for_own other for_spare _ _ theirs found same as_same =
+          by_equality one child
+            (λ is_child.
+              absurd (none-ne-some theirs (
+                sym has_none
+                ∙ ap (λ it. new it for_spare) (sym (same ∙ (is_from_child one is_child).0))
+                ∙ found)))
+            λ differs. absurd (cc only (as_same, (is_from_same one differs).1))
+      once one for_spare other for_own it found _ _ same as_same =
+          by_equality other child
+            (λ is_child.
+              absurd (none-ne-some it (
+                sym has_none
+                ∙ ap (λ it. new it for_spare) (sym (sym same ∙ (is_from_child other is_child).0))
+                ∙ found)))
+            λ differs. absurd (cc only (as_same, (is_from_same other differs).1))
+      once one for_own other for_own _ _ _ _ same as_same =
+          by_equality one child
+            (λ is_child.
+              by_equality other child (λ also. (also ∙ sym is_child, refl))
+                λ differs. absurd (
+                  cc only (as_same, (is_from_same other differs).1, (is_from_child one is_child).1)))
+            λ not_one.
+              by_equality other child
+                (λ is_child. absurd (
+                  cc only (as_same, (is_from_same one not_one).1, (is_from_child other is_child).1)))
+                λ differs.
+                  (sym (is_from_same other differs).0 ∙ same ∙ (is_from_same one not_one).0, refl)

@@ -220,6 +220,43 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
           })
 
     -- The thread asks for something while its MIR stands still.
+    pub spends :
+        {thread : Thread} {spare : Spare} (new_spare : Option Spare) (kept : ℕ → Bool)
+        → get_elem? ghost.threads id ≡ some thread
+        → ghost.spares id ≡ some spare
+        → (new_ledger : Ledger) → Excuses given.build.source.config new_ledger ghost.world.trace
+        → ((resource : Resource)
+            → new_ledger.asked resource
+                + owed_for kept resource
+                + in_arrears id new_spare resource
+                + in_advance given.build.source.config (some thread) (some spare) resource
+              ≤ ledger.asked resource
+                + owed_for ghost.kept resource
+                + in_arrears id (some spare) resource
+                + in_advance given.build.source.config (some thread) new_spare resource)
+        → leftovers new_spare ≤ length ghost.threads - 1
+        → ((index : ℕ) → kept index ≡ true → 1 < length ghost.threads)
+        → Books given count trace new_ledger (record ghost {
+          spares = assigned ghost.spares id new_spare;
+          kept = kept;
+        })
+    spends {thread} {spare} new_spare kept found had new_ledger excused affords few_left
+          has_spawned =
+        record {
+          is_safe = books.is_safe;
+          same_count = books.same_count;
+          same_trace = books.same_trace;
+          few_failures = excused;
+          balances =
+              still_balances given.build.source.config books.balances id thread (some spare)
+                new_spare new_ledger ghost.threads ghost.used kept found had refl (λ _ _. refl)
+                (λ resource. omega (affords resource,
+                  ap (λ it. in_advance given.build.source.config it new_spare resource) found))
+                omega (omega only few_left) has_spawned;
+          tables_built = books.tables_built;
+          own_tables_built = books.own_tables_built;
+        }
+
     pub sets_spare :
         (tags : Tags) {thread : Thread} {spare : Spare} (new_spare : Option Spare) (kept : ℕ → Bool)
         → get_elem? ghost.threads id ≡ some thread
@@ -242,20 +279,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
           Books given count trace new_ledger after × Moves tags false ghost after
     sets_spare tags {thread} {spare} new_spare kept found had new_ledger excused affords few_left
           has_spawned no_more =
-        (record {
-          is_safe = books.is_safe;
-          same_count = books.same_count;
-          same_trace = books.same_trace;
-          few_failures = excused;
-          balances =
-              still_balances given.build.source.config books.balances id thread (some spare)
-                new_spare new_ledger ghost.threads ghost.used kept found had refl (λ _ _. refl)
-                (λ resource. omega (affords resource,
-                  ap (λ it. in_advance given.build.source.config it new_spare resource) found))
-                omega (omega only few_left) has_spawned;
-          tables_built = books.tables_built;
-          own_tables_built = books.own_tables_built;
-        },
+        (spends new_spare kept found had new_ledger excused affords few_left has_spawned,
           record {
             leads = ([], no_stretch, λ never. never);
             others = λ other differs i. record (slice_of ghost other) {
@@ -272,14 +296,14 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
             ];
           })
 
-    pub sets_local : (tags : Tags) (new : Option (Local processor)) (tables : processor.Tables)
+    -- Whatever it owes then.
+    pub sets_own : (new : Option (Local processor)) (tables : processor.Tables)
         → WereBuilt given tables
         → ((own : Local processor) → new ≡ some own → WereBuilt given own.tables)
-        → OwesNoMore (owed_for_own given.build.host.guard id (starts_at (ghost.locals id)))
-            (owed_for_own given.build.host.guard id (starts_at new))
         → let after = record ghost { locals = assigned ghost.locals id new; tables = tables } in
-          Books given count trace ledger after × Moves tags false ghost after
-    sets_local tags new tables built own_built no_more =
+          Books given count trace ledger after
+          × ((other : ThreadId) → ¬ (other ≡ id) → slice_of after other ≡ slice_of ghost other)
+    sets_own new tables built own_built =
         (record {
           is_safe = books.is_safe;
           same_count = books.same_count;
@@ -297,11 +321,23 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
                   books.own_tables_built other own
                     (sym (assigned_elsewhere ghost.locals id new other differs) ∙ found);
         },
+          λ other differs.
+            ap (λ own. record (slice_of ghost other) { own = own })
+              (assigned_elsewhere ghost.locals id new other differs))
+
+    pub sets_local : (tags : Tags) (new : Option (Local processor)) (tables : processor.Tables)
+        → WereBuilt given tables
+        → ((own : Local processor) → new ≡ some own → WereBuilt given own.tables)
+        → OwesNoMore (owed_for_own given.build.host.guard id (starts_at (ghost.locals id)))
+            (owed_for_own given.build.host.guard id (starts_at new))
+        → let after = record ghost { locals = assigned ghost.locals id new; tables = tables } in
+          Books given count trace ledger after × Moves tags false ghost after
+    sets_local tags new tables built own_built no_more =
+        let stored = sets_own new tables built own_built in
+        (stored.0,
           record {
             leads = ([], no_stretch, λ never. never);
-            others = λ other differs.
-                ap (λ own. record (slice_of ghost other) { own = own })
-                  (assigned_elsewhere ghost.locals id new other differs);
+            others = stored.1;
             owes = elim [
               | for_own ↦ λ it found.
                   no_more it (
@@ -672,6 +708,59 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
           };
           gets_on = gets_on;
         }
+
+    -- What is owed for anything but this.
+    pub owes_beside : (later : Ghost processor)
+        → ((other : ThreadId) → ¬ (other ≡ id) → slice_of later other ≡ slice_of ghost other)
+        → (beside : Side)
+        → ((side : Side) → OwesNoMore (owed ghost side) (owed later side))
+        → (other : ThreadId) (side : Side) → ¬ ((other ≡ id) × (side ≡ beside))
+        → OwesNoMore
+            (owed_in given.build.host.guard ghost other side)
+            (owed_in given.build.host.guard later other side)
+    owes_beside later others _ mine other side _ =
+        by_equality other id
+          (λ same.
+            subst
+              (λ it.
+                OwesNoMore (owed_in given.build.host.guard ghost it side)
+                  (owed_in given.build.host.guard later it side))
+              (sym same) (mine side))
+          λ differs _ found.
+            ap (λ slice. owed_of given.build.host.guard other slice side)
+                (sym (others other differs))
+            ∙ found
+
+    pub owes_elsewhere : (later : Ghost processor)
+        → ((other : ThreadId) → ¬ (other ≡ id) → slice_of later other ≡ slice_of ghost other)
+        → OwesNoMore (owed ghost for_own) (owed later for_own)
+        → (other : ThreadId) (side : Side) → ¬ ((other ≡ id) × (side ≡ for_spare))
+        → OwesNoMore
+            (owed_in given.build.host.guard ghost other side)
+            (owed_in given.build.host.guard later other side)
+    owes_elsewhere later others mine other side differs =
+        by_equality other id
+          (λ same.
+            let is_own : for_own ≡ side = elim side
+                as (λ side. ¬ ((other ≡ id) × (side ≡ for_spare)) → for_own ≡ side) [
+                  | for_own ↦ λ _. refl
+                  | for_spare ↦ λ never. absurd (never (same, refl))
+                ]
+              differs in
+            subst
+              (λ side.
+                OwesNoMore (owed_in given.build.host.guard ghost other side)
+                  (owed_in given.build.host.guard later other side))
+              is_own
+              (subst
+                (λ it.
+                  OwesNoMore (owed_in given.build.host.guard ghost it for_own)
+                    (owed_in given.build.host.guard later it for_own))
+                (sym same) mine))
+          λ apart _ found.
+            ap (λ slice. owed_of given.build.host.guard other slice side)
+                (sym (others other apart))
+            ∙ found
 
     pub still_owes : (mapped leaving : ℕ → Bool) (later : Ghost processor)
         → ((other : ThreadId) → ¬ (other ≡ id) → slice_of later other ≡ slice_of ghost other)
