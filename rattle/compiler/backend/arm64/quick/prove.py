@@ -107,6 +107,7 @@ SCENE, SHOWN = C + "interface/specs/Scene.antt", A + "performs/specs/Shown.antt"
 LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "Internal/Selected", "Allocated"))
 SPELLING, SYMBOLS = Q + "machine/specs/Internal/Spelling.antt", A + "performs/specs/Symbols.antt"
 COVERED = Q + "emission/lemmas/Encoding/Covered.antt"
+SPREAD = Q + "emission/lemmas/Encoding/Spread.antt"
 TARGET, OWN, WITNESS, ENTRIES = (Q + f for f in (
     "machine/specs/Target.antt", "emission/lemmas/Own.antt", "emission/lemmas/Witness.antt", "emission/lemmas/Entries.antt"))
 # What, the file, its text, the replacement, and the module that refuses it, after its crate if more than one has that name. The first is a control.
@@ -141,10 +142,17 @@ WRONG = [
     ("ordinary instructions may lose a flag too", COVERED, "counts (Inst.Sync _ _ _ _) _ = false", "counts (Inst.Sync _ _ _ _) _ = false\ncounts (Inst.Op _ _) _ = false", "flat_emission/Covered"),
     ("the marker counts as words", SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])", "Covered"),
     ("an entry that lands one word late", WITNESS, "branch_word 2", "branch_word 3", "Witness"),
+    ("a constant that goes to the lanes from X1", SPREAD, "0x9E670000 + register", "0x9E670020 + register", "flat_emission/Spread"),
+    ("a constant of 64 bits in lanes of 32", SPREAD, "0x4E080400 + register * 33", "0x4E040400 + register * 33", "flat_emission/Spread"),
+    ("a repeat that goes to V0", SPREAD, "to_all _ register = 0x4E040400 + register * 33", "to_all _ register = 0x4E040400 + register * 32", "flat_emission/Spread"),
+    ("a spread's line that says X0 is kept", LINES, "set_vec (set_gpr core 0 (bits % 2 ^ 64)) register", "set_vec core register", "flat_emission/Spread"),
     # The encoder's own code. Its functions are refused by `theorem`, or where their contracts are used.
     ("a store of another register", Q + "src/encode/words.rt", "src: reg(from),\n    });\n}\n\n#[inline(always)]\npub fn store_constant", "src: reg(from ^ 1),\n    });\n}\n\n#[inline(always)]\npub fn store_constant", "Words"),
     ("a set byte that may test a parity", Q + "src/encode/words.rt", "condition == 10 || condition == 11", "condition == 11", "Words"),
     ("lanes with their operands swapped", Q + "src/encode/vectors.rt", "let (by, dst, src) = (whole(code, width), xmm(to), Xm::Xmm { xmm: xmm(from) });", "let (by, dst, src) = (whole(code, width), xmm(from), Xm::Xmm { xmm: xmm(to) });", "Vectors"),
+    ("a constant put in another register than X0", Q + "src/encode/vectors.rt", "dst: Reg { n: 0 },\n            value: bits,", "dst: Reg { n: 1 },\n            value: bits,", "Vectors"),
+    ("lanes of 32 bits where the line says 64", Q + "src/encode/vectors.rt", "if width == 8 { 0x4E080400 } else { 0x4E040400 }", "if width == 4 { 0x4E080400 } else { 0x4E040400 }", "Vectors"),
+    ("a constant without words that isn't refused", Q + "src/encode/vectors.rt", "    if !out.tried(&constant) {\n        out.refuse();\n        return;\n    }", "    if !out.tried(&constant) {\n        return;\n    }", "Vectors"),
     ("a push through X17", Q + "src/encode/control.rt", "out.word(MOVE + SPARE + (own % 16) as u32 * SECOND);", "out.word(MOVE + 17 + (own % 16) as u32 * SECOND);", "Control"),
     ("a jump that is short a little too far", Q + "src/encode/finish.rt", "distance + 4 < SHORT_REACH", "distance < SHORT_REACH + 8", "Finish"),
     ("a condition turned the wrong way", Q + "src/encode/finish.rt", "        4 => 0,\n        5 => 1,", "        4 => 1,\n        5 => 0,", "Finish"),
