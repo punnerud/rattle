@@ -5,7 +5,8 @@
 # Builds threads.c, the shim and the twins of the macOS runtime's routines with clang for arm64, and
 # runs their tests. The argument is a directory for the build (by default under $TMPDIR). With
 # SANITIZE=1 it builds with AddressSanitizer and UndefinedBehaviorSanitizer instead; then a guard
-# fault ends a child with ASan's abort, not SIGBUS. test_pages.c has the call that maps pages.
+# fault ends a child with ASan's abort, not SIGBUS. test_pages.c has the call that maps pages, and
+# test_attributes.c what the proofs take of `pthread_attr_t`.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-${TMPDIR:-/tmp}/rattle-threads-tests}
@@ -24,6 +25,8 @@ clang "${flags[@]}" "$here/test_threads.c" "$out/twins.o" "$out/threads.o" "$out
 "$out/test_threads"
 clang "${flags[@]}" "$here/test_pages.c" -o "$out/test_pages"
 "$out/test_pages"
+clang "${flags[@]}" "$here/test_attributes.c" -o "$out/test_attributes"
+"$out/test_attributes"
 # Until it is refused, under a limit. AddressSanitizer maps more than that itself.
 if [ "${SANITIZE:-}" != 1 ]; then
   if (ulimit -v 450000000) 2> /dev/null; then
