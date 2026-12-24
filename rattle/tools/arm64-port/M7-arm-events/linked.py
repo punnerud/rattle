@@ -119,12 +119,12 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
     for name, pc in (("direct", start+0x13c), ("retry", start+0x18c)):
         emit("launch_" + name, f"Calls {text+pc} {code(pc, 1)[0]} {text+spawn}",
              "(refl, omega, refl)")
-    for name, delta in (("create", 0xf0), ("self", 0x19c), ("detach", 0x1a8),
-                        ("setspecific", 0x280)):
+    for name, delta in (("create", 0x100), ("self", 0x1b4), ("detach", 0x1c0),
+                        ("setspecific", 0x298)):
         external("pthread_" + name, spawn+delta, "_pthread_" + name)
     keep, req, cb, inv = ("[ " + ", ".join(map(str, code(spawn+off, n))) + " ]" for off, n in
-                          ((0x24, 2), (0xd0, 8), (0x174, 10), (0x298, 4)))
-    emit("linked_bootstrap", f"Bootstrap {text+spawn+0xe4} {text+spawn+0x174} "
+                          ((0x24, 2), (0xe0, 8), (0x18c, 10), (0x2b0, 4)))
+    emit("linked_bootstrap", f"Bootstrap {text+spawn+0xf4} {text+spawn+0x18c} "
          f"{keep} {req} {cb} {inv}", "(refl, refl, refl, refl, refl)")
     block("linked_job_stores", start+0xfc, """F94007E8 F9000268 F9400BE8 F9000668
           F9400FE8 F9000A68 F94013E8 F9000E68 F9001274 D2800030 F9001670""")

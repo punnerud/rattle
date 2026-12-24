@@ -15,8 +15,6 @@ on:
       - '.github/workflows/arm64-darwin.yml'
       - 'rattle/tools/release/ci-cache.py'
       - 'rattle/tools/release/ci-macs.sh'
-      - 'rattle/tools/ci-proofs/mac-library.sh'
-      - 'rattle/tools/ci-proofs/build.sh'
       - 'rattle/library/**'
       - 'rattle/tests/rattle-mac/darwin/**'
       - 'rattle/tools/arm64-port/M7-darwin/**'
@@ -46,11 +44,6 @@ concurrency:
   group: arm64-darwin-${{ github.event_name == 'schedule' && 'night' || github.ref }}
   cancel-in-progress: false
 
-env:
-  SEED_RELEASE: stage2-x86_64-linux-2026-12-19
-  SEED: rattle-stage2-x86_64-linux
-  SEED_SHA256: 94eab04dea98b954ae70ff6ef045d3c500146c768eff7264323b5bdd5325187b
-
 jobs:
   # Which Macs to use, since GitHub has few: one for a push, and both at night and by hand. The night's run is
   # skipped if its last pass was of the same commit.
@@ -72,78 +65,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash rattle/tools/release/ci-macs.sh arm64-darwin.yml | tee -a "$GITHUB_OUTPUT"
 
-  # The library's proofs for aarch64-macos took most of this workflow's time on a Mac. They don't depend on the machine that
-  # checks them, so Linux does it, with the same --target. The Mac jobs refuse to start without them.
-  library:
+  native:
     needs: macs
     if: needs.macs.outputs.os != '[]'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    outputs:
-      sum: ${{ steps.pack.outputs.sum }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      # Everything in the repository but the documents and the tests of other things.
-      - name: Name the proofs by what they are made from
-        id: name
-        run: |
-          key=$( (git ls-tree HEAD antt x86-model; git ls-tree HEAD:rattle | grep -vE '\s(docs|examples|tests|tools|[^ ]*\.md)$'
-            git ls-tree HEAD:rattle/tools prove ci-proofs; git ls-tree HEAD:rattle/tools/arm64-port M4.2 M5-quick
-            git ls-tree HEAD:rattle/tests/rattle-mac darwin; echo "$SEED_SHA256") | sha256sum | cut -c 1-24)
-          echo "key=mac-library-$key" | tee -a "$GITHUB_OUTPUT"
-      - name: Restore them
-        id: restored
-        if: github.event_name != 'schedule' && !inputs.from_nothing
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/mac-library.tar.zst
-          key: ${{ steps.name.outputs.key }}
-      - name: Fetch the seed and check its sha256
-        if: steps.restored.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download "$SEED_RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "$SEED" --dir "$RUNNER_TEMP"
-          echo "$SEED_SHA256  $RUNNER_TEMP/$SEED" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/$SEED"
-      - name: Rust, as antt/rust-toolchain.toml names it
-        if: steps.restored.outputs.cache-hit != 'true'
-        run: |
-          cd antt
-          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
-          rustup target add x86_64-unknown-linux-musl
-          nproc; free -m; df -h /
-      - name: Build the compiler and prove the library with it
-        if: steps.restored.outputs.cache-hit != 'true'
-        run: |
-          rattle/tools/ci-proofs/mac-library.sh "$RUNNER_TEMP/$SEED" "$RUNNER_TEMP/work" "$RUNNER_TEMP/mac-library"
-          tar --create --use-compress-program 'zstd -T0 -3' --file "$RUNNER_TEMP/mac-library.tar.zst" -C "$RUNNER_TEMP/mac-library" key cache
-      - name: Note the archive's sum
-        id: pack
-        run: |
-          cd "$RUNNER_TEMP"
-          ls -l mac-library.tar.zst
-          echo "sum=$(sha256sum mac-library.tar.zst | cut -d ' ' -f 1)" | tee -a "$GITHUB_OUTPUT"
-      # Only main writes it, so that a pull request can't leave proofs for main to read.
-      - name: Save them
-        if: steps.restored.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/mac-library.tar.zst
-          key: ${{ steps.name.outputs.key }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac-library
-          path: ${{ runner.temp }}/mac-library.tar.zst
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-          overwrite: true
-
-  native:
-    needs: [macs, library]
     strategy:
       fail-fast: false
       matrix:
@@ -197,6 +121,8 @@ jobs:
             --jobs 3 --no-bundle
           echo "RATTLE_BIN=$RUNNER_TEMP/native/dist/rattle-aarch64-macos" >> "$GITHUB_ENV"
           echo "ANTT=$RUNNER_TEMP/native/tree/rattle/build/cargo-mac/release/antt" >> "$GITHUB_ENV"
+          # Proved here, and not taken from Linux: AnTT refuses what another build of it wrote.
+          echo "RATTLE_PROVE_CACHE=$RUNNER_TEMP/proofs" >> "$GITHUB_ENV"
           echo "RATTLE_PROVE_ARGS=--threads 3" >> "$GITHUB_ENV"
       - name: Pack the build cache
         run: |
@@ -225,26 +151,6 @@ jobs:
         if: steps.compared.outputs.cache-matched-key != ''
         run: |
           python3 -B rattle/tools/release/ci-cache.py compare "$RUNNER_TEMP/build-store" "$RUNNER_TEMP/fresh-store"
-      - name: Fetch the library's proofs
-        uses: actions/download-artifact@v4
-        with:
-          name: mac-library
-          path: ${{ runner.temp }}/in
-      # They hold for this compiler if it has the sources of the one that made them.
-      - name: Check their sum and their compiler's sources, and unpack them
-        env:
-          SUM: ${{ needs.library.outputs.sum }}
-        run: |
-          set -euo pipefail
-          echo "$SUM  $RUNNER_TEMP/in/mac-library.tar.zst" | shasum -a 256 -c -
-          mkdir "$RUNNER_TEMP/proofs"
-          zstd -dc "$RUNNER_TEMP/in/mac-library.tar.zst" | tar -x -C "$RUNNER_TEMP/proofs"
-          rm "$RUNNER_TEMP/in/mac-library.tar.zst"
-          key=$(rattle/tools/ci-proofs/mac-library.sh key "$(sed -n 's/^compiler_source //p' "$RUNNER_TEMP/native/dist/BUILDINFO")")
-          echo "$key" | diff "$RUNNER_TEMP/proofs/key" -
-          { echo "RATTLE_PROVE_CACHE=$RUNNER_TEMP/proofs/cache"; echo "RATTLE_PROVE_KEY_RATTLE=$key"
-            echo "RATTLE_PROVE_KEY_CACHE=/cache"; echo "RATTLE_PROVE_KEY_SOURCE=/source"
-            echo "RATTLE_PROVE_LIBRARY_CACHED=1"; } >> "$GITHUB_ENV"
       - name: Generate AnTT mounts
         run: |
           test -x "$ANTT"
