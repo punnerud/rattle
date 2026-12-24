@@ -24,7 +24,7 @@ functions of `runtime` and of the tables also write what their specifications as
 its MIR says, in an image of less than 2 GiB. That says nothing about the process.
 
 **This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that O3 or `--compact` write
-what their MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). O3 and `--compact` use the older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and
+what their MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). O3 without `--proved-quick`, and `--compact`, use the older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and
 no proof here covers those. [What isn't shown](#what-isnt-shown) has the rest.
 
 ## Where it is from
@@ -124,7 +124,7 @@ All modules of the other crates in `THEOREMS` are checked. Of the crates that on
 | `flat`: the answers `AddressOf`, `CallSymbol`, `JumpToSymbol`, `Shift`, `Shuffle`, `Signs`, `Spread` | Answers for the same functions, in `Encode/Control` and `Encode/Vectors` in `over/`. `read_back` isn't in ARM64's encoder | No |
 | `flat_emission`: `Forms`, `Forms/Decoding`, `Forms/Near`, `Forms/Rows`, `Spreading` | `Encoding/` and `Own` in `over/`. Code doesn't read its own constants here | No |
 | `o3_bytes`: `Items`, `Loading`, `Offsets`, `Ordinary`, `Patched`, `Stubs`, `Unpatched`, `Waiting`, about O3's lines in x86's bytes | Quick has its own lines, and uses only `o3_bytes`' statements about one instruction | No |
-| `assembler`: `Stubs`. `assembler_theory`: `Chip` (twice), `Encodes`, `Executes`, `Text`, about x86's processor and linker stubs | `arm64_theory`, `arm64_performs`. A `NearWord` can't get a stub | No |
+| `assembler`: `Stubs`. `assembler_theory`: `Chip` (twice), `Executes`, `Text`, about x86's processor and linker stubs | `arm64_theory`, `arm64_performs`. A `NearWord` can't get a stub | No |
 | `x64_linking`: the 14 modules above | `arm64_linking`, `arm64_loading` and `arm64_theorems`, about each function of a program that `codegen` links | **Yes, for the whole program** |
 | `codegen`: `AnyClaim` | Nothing | **Yes, for the whole program** |
 | `folded`: `Crates`, `Theorem`, that a build of the program with loads of constant statics folded is a build of the original | Nothing. That the pass folds only what it may is proved | **Yes, for the whole program** |
@@ -136,6 +136,25 @@ the passes before Quick keep a program's meaning as a whole, and that statics an
 
 The theorems of `flat_ir`, `static_loads`, `mir_library`, `specializer` and `flat` also have premises about hidden fields of library types. A
 program's verdict supplies such premises. There is none for the compiler on ARM64, so here they are assumed.
+
+### What O3 leaves out
+
+`performs/prove.py` leaves out 13 modules, those in `performs/left_out.tsv`. All are about x86's bytes, x86's processor or a linker stub in
+x86 code. None is a proof that is missing, and no module that it checks names one of them, as the compiler would then refuse that module.
+
+| Left out | What it says of x86-64 | What ARM64 has instead | Does a word that O3 writes rest on it? |
+| --- | --- | --- | --- |
+| `o3_bytes`: `Items` | The processor does what a line says, at the line's bytes | `Theorem` in `over/`, line by line, with `Single`, `Atomic`, `Pushing`, `Near` and `Tables` | No |
+| `Ordinary` | Each instruction of x86-64-v3 is one that the processor's rule covers | `arm64_performs`: what has words does what they say, and the rest is refused | No |
+| `Offsets`, `Waiting` | Where lines lie, and that a line which waits for a distance ends with it | `Theorem` and `Kept`. The distance is in the last word | No |
+| `Loading`, `Unpatched` | The image has the linked bytes, and a line that waits for nothing stays as it was | `Linking` (`keeps_byte`) and `Theorem` (`stays_written`) | No |
+| `Patched` | A line that waits gets the distance to its symbol, or to its stub | `Linking` (`fills`) and `Naming` | No |
+| `Stubs` | What the processor does at a stub | `Linking` (`no_stub`): there is none on the way | No |
+| `assembler`: `Stubs` | Code that was given stubs does what it did before | The same: O3's references all have the field `NearWord`, for which `suits_stub` is false | No |
+| `assembler_theory`: `Chip` (the statement and the lemma), `Executes`, `Text` | x86-64 is a `Chip` that does what the assembler's instructions say | `arm64_theory`, for the chip and the baseline's instructions, and `arm64_performs`, for O3's | No |
+
+Two wrong variants of `performs/prove.py` give a reference a field that may get a stub, and allow the stub in the proof. Both are refused.
+`x64_linking` isn't among O3's crates. What the table above says of whole programs holds for a program compiled with O3 too.
 
 ### Where code comes from
 
@@ -260,11 +279,17 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.
 - **How far code can refer.** In code from the encoder in `over/`, every jump, call and address holds a signed 32-bit
-  distance, so 2 GiB is the real limit, and an image with such code can't be larger. In the older encoder's code, BL and B
+  distance, so 2 GiB is the real limit, and an image with such code can't be larger. The exception is a call: it is a BL, which
+  reaches 128 MiB. The Mac linker refuses one that doesn't reach and names the function. Then build with `--far-calls`, which
+  gives every function the long form of a call that a function above 128 MiB always has: ADR, LDRSW, ADD, a push and BLR
+  X17, with the distance as the last word. The option may be used for some crates only.
+  The long form takes 24 bytes where ADR, a push and BL take 12, and has two instructions more. It also
+  costs one mispredicted return: the address that is pushed is after the distance, one word past the one that BLR gives
+  the processor to predict from. A program that links without the option shouldn't have it. In the older encoder's code, BL and B
   reach 128 MiB and a conditional branch 1 MiB. ADRP reaches 4 GiB.
 - Foreign functions have to come with a proof.
 - **C that a program calls** keeps x19 to x29 and `sp`: Arm's AAPCS64 promises that under "General-purpose Registers",
-  and Apple's rules follow it. `_call_c` finds `sp` again through x29, and what C calls or starts
+  and Apple's rules follow it. `_call_c` finds `sp` again through x21, and what C calls or starts
   (`_enter`, `_end_thread`, the program's start and a thread's) through x21 and x22. All five put `sp` back, and no other
   code changes it. [M7-apple-abi](../../../tools/arm64-port/M7-apple-abi/) has the rules and how C's compiler was compared.
 - The target in the MIR is still `x86_64`, as its layouts and rules for pointers are.

@@ -11,21 +11,26 @@ from Arm64.Decode use
     extr, fmov_from_d, fmov_from_s, fmov_to_d, hint, ldaddal, ldr, ldrsw_literal, ldur_q, logic, lslv, lsrv,
     madd, movk, movz, msub, orr, post, pre, rbit, richer, rorv, sbcs, sbfm, sdiv, shift_by, str, stur_q, subs,
     sum, swpal, ubfm, umov_d, umulh, unscaled
-from Arm64.Richer use barrier, decode_richer, load_acquire, store_release
+from Arm64.Richer use Richer, barrier, call_register, decode_richer, return, load_acquire, move_wide, movn, store_release, sum_constant
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+pub from Rattle.arm64_runtime_words.specs.Lemmas.Others use is_call
 from Rattle.assembler.specs.Machine use format_of
 from RattleIeee.Float use binary32, binary64
 from Rattle.assembler.specs.Encoding use
     place_word, wide_place, double_bit, float_words, limit_word,
     atomic_word,    condition_code, extension_word, inverted_code, jump_word, last_bit, load_word, low_bits,
-    memory_word, move_word, next_word, number, part_word, pop_word, push_word, shift_opcode,
-    size_code, store_word, three_registers, wide_word
+    memory_word, move_word, next_word, number, part_word, pop_word, push_word, return_word, shift_opcode,
+    size_code, short_sum, store_word, three_registers, wide_word
 from Rattle.assembler.specs.Instructions use
     Address, Bits16, Bits32, Bits64, Bits8, Condition, Equal, Rax, Register, Sar, Shl, ShiftOp, Shr, Width,
     Double, FloatOp, Precision, Single, TiesEven, TowardNegative, TowardPositive, TowardZero
 from std.List use [], ◌∷◌
 from std.Option use some
-from std.Path use refl, ◌≡◌
+from native.Bool use eqb, leb
+from RattleLists.Cases use by_test
+from RattleLemmas.Proofs.Tests use le_of_leb
+from std.Bool use cond, false, true
+from std.Path use refl, ◌∙◌, ◌≡◌
 
 pub number-lt : (r : Register) → number r < 16
 number-lt Rax = omega
@@ -160,6 +165,14 @@ mod _ where
   pub is_br : (n : ℕ) → n < 32 → decode (0xD61F0000 + n * 2 ^ 5) ≡ some (br n)
   is_br n is_number = grind_qf only is_number
 
+  pub is_call_to : decode 0xD63F0220 ≡ some (richer (call_register 17))
+  unfolding decode_richer decode_more
+  is_call_to = refl
+
+  pub is_return : decode return_word ≡ some (richer (return 16))
+  unfolding decode_richer decode_more
+  is_return = refl
+
   pub is_skip : decode 0x14000002 ≡ some (branch 2)
   is_skip = refl
 
@@ -170,6 +183,16 @@ mod _ where
       → decode (0x540000C0 + inverted_code c) ≡ some (branch_if (inverted_code c) 6)
   is_branch_if Equal = refl
   is_branch_if _ = refl
+
+  -- Over one word, which is a `B`.
+  pub is_branch_over : (c : Condition)
+      → decode (0x54000040 + inverted_code c) ≡ some (branch_if (inverted_code c) 2)
+  is_branch_over Equal = refl
+  is_branch_over _ = refl
+
+  pub is_branch : (n : ℕ) → n < 2 ^ 26 → decode (0x14000000 + n) ≡ some (branch n)
+  unfolding decode
+  is_branch n is_small = grind_qf only is_small
 
 -- ## More words
 --
@@ -499,3 +522,100 @@ mod _ where
   is_store_release Bits32 _ = refl
   is_store_release Bits64 Rax = refl
   is_store_release Bits64 _ = refl
+
+-- ## A constant's ones, and sums with twelve bits
+
+-- `decode` first refuses every other form, then `decode_more` does, and `decode_richer` knows it. Each is unfolded by
+-- itself, as all three at once take long.
+mod _ (d bits : ℕ) (small : d < 31) where
+  abbrev ones_word : ℕ
+  ones_word = part_word 0x92800000 d bits 0
+
+  mod _ where
+    unfolding decode
+
+    ones_pass : decode ones_word ≡ decode_more ones_word
+    ones_pass = grind_qf only small
+
+  mod _ where
+    unfolding decode_richer
+
+    is_ones_by : (w value : ℕ)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b10010) × (w / 2 ^ 21 % 2 ^ 8 ≡ 0b10010100) × (w / 2 ^ 23 % 2 ^ 6 ≡ 0b100101)
+        → (w / 2 ^ 31 % 2 ^ 1 ≡ 1) × (w / 2 ^ 29 % 2 ^ 2 ≡ 0) × (w / 2 ^ 21 % 2 ^ 2 ≡ 0)
+        → (w / 2 ^ 5 % 2 ^ 16 ≡ value) × (w / 2 ^ 0 % 2 ^ 5 ≡ d)
+        → decode_richer w ≡ some (move_wide true movn value 0 d)
+    is_ones_by w value kind flags fields =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, fields.0, fields.1) refl
+
+  mod _ where
+    unfolding decode_more
+
+    ones_follow : (it : Richer) → decode_richer ones_word ≡ some it → decode_more ones_word ≡ some (richer it)
+    ones_follow it is = grind_qf only (small, is)
+
+  pub is_movn : decode (part_word 0x92800000 d bits 0) ≡ some (richer (move_wide true movn (bits % 2 ^ 16) 0 d))
+  is_movn =
+      ones_pass ∙ ones_follow _ (
+        is_ones_by ones_word (bits % 2 ^ 16) (omega only small, omega only small, omega only small)
+          (omega only small, omega only small, omega only small) (omega only small, omega only small))
+
+mod _ (d n bits : ℕ) (small : (d < 31) × (n < 31) × (bits < 4096)) where
+  abbrev sum_word : ℕ
+  sum_word = short_sum 0x91000000 d n bits
+
+  mod _ where
+    unfolding decode
+
+    sum_passes : decode sum_word ≡ decode_more sum_word
+    sum_passes = grind_qf only small
+
+    less_passes : decode (short_sum 0xD1000000 d n bits) ≡ decode_more (short_sum 0xD1000000 d n bits)
+    less_passes = grind_qf only small
+
+  mod _ where
+    unfolding decode_richer
+
+    is_sum_by : (w : ℕ) (high : _)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b10001) × (w / 2 ^ 21 % 2 ^ 8 ≡ cond high 0b10001001 0b10001000)
+          × (w / 2 ^ 23 % 2 ^ 6 ≡ 0b100010)
+        → (w / 2 ^ 31 % 2 ^ 1 ≡ 1) × (w / 2 ^ 30 % 2 ^ 1 ≡ 0) × (w / 2 ^ 29 % 2 ^ 1 ≡ 0)
+        → (w / 2 ^ 10 % 2 ^ 12 ≡ bits) × (w / 2 ^ 22 % 2 ^ 1 ≡ 0)
+        → (w / 2 ^ 0 % 2 ^ 5 ≡ d) × (w / 2 ^ 5 % 2 ^ 5 ≡ n) × (eqb n 31 ≡ false) × (eqb d 31 ≡ false)
+        → decode_richer w ≡ some (sum_constant true false false (bits * 1) d n)
+    is_sum_by w true kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, by.0, by.1, registers.0, registers.1, registers.2, registers.3) refl
+    is_sum_by w false kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, by.0, by.1, registers.0, registers.1, registers.2, registers.3) refl
+
+  times_one : bits * 1 ≡ bits
+  times_one = omega
+
+  mod _ where
+    unfolding decode_more
+
+    sum_follows : decode_richer sum_word ≡ some (sum_constant true false false (bits * 1) d n)
+        → decode_more sum_word ≡ some (richer (sum_constant true false false bits d n))
+    sum_follows is = grind_qf only (small, times_one, is)
+
+    -- The model has this one by itself.
+    less_follows : decode_more (short_sum 0xD1000000 d n bits) ≡ some (sub_immediate d n bits)
+    less_follows = grind_qf only small
+
+  by_high : sum_word / 2 ^ 21 % 2 ^ 8 ≡ cond (leb 2048 bits) 0b10001001 0b10001000
+  by_high = by_test (leb 2048 bits)
+    (λ is. rw is (omega only (small, le_of_leb 2048 bits is)))
+    λ is. rw is (omega only (small, lt_of_leb_false 2048 bits is))
+    where
+      lt_of_leb_false : (a b : ℕ) → leb a b ≡ false → b < a
+      lt_of_leb_false a b is = grind_qf only is
+
+  pub is_short_add : decode (short_sum 0x91000000 d n bits) ≡ some (richer (sum_constant true false false bits d n))
+  is_short_add =
+      sum_passes ∙ sum_follows (
+        is_sum_by sum_word (leb 2048 bits) (omega only small, by_high, omega only small)
+          (omega only small, omega only small, omega only small) (omega only small, omega only small)
+          (omega only small, omega only small, grind_qf only small, grind_qf only small))
+
+  pub is_short_sub : decode (short_sum 0xD1000000 d n bits) ≡ some (sub_immediate d n bits)
+  is_short_sub = less_passes ∙ less_follows

@@ -11,15 +11,25 @@
 mod addresses;
 mod arithmetic;
 mod branches;
+mod carrying;
+mod changed;
 mod conditional;
+pub mod flags;
 mod integers;
 mod kinds;
+mod lane_shifts;
+mod lanes;
+mod masks;
 mod memory;
 mod moves;
 mod narrow;
 mod operands;
+mod packing;
 mod shifts;
 mod shifts_by;
+mod bits;
+mod quietly;
+mod scalars;
 mod division;
 mod products;
 mod signs;
@@ -41,7 +51,7 @@ ghost { from Rattle.assembler.specs.Encoding use code_bytes };
 
 use spell::{Long, Twice, Words, alone, once, one, three, two};
 use machine::Reg;
-use x64::{Coding, Cond, Inst, Op};
+use x64::{Cond, Inst, Op};
 
 pub use spell::MOST_WORDS;
 pub use symbols::Naming;
@@ -50,14 +60,15 @@ fn all_words(sets: bool, inst: &Inst) -> Option<Twice>
     ensures { AreAll result (words sets inst.now) }
 {
     match inst {
-        Inst::Op { coding: Coding::Plain, op: Op::Wide { op, s, src } } => division::wide(*op, *s, src),
-        Inst::Op { coding: Coding::Plain, op: Op::ImulImm { s, dst, src, imm } } => {
+        Inst::Op { op: Op::Wide { op, s, src }, .. } => division::wide(*op, *s, src),
+        Inst::Op { op: Op::ImulImm { s, dst, src, imm }, .. } => {
             products::multiply_by(*s, *dst, src, *imm)
         }
-        Inst::Op { coding: Coding::Plain, op } => once(op_words(sets, op)),
-        Inst::Op { coding: Coding::Vex, op: Op::Vector { by, dst, first, src } } => {
-            once(alone(vectors::operation(*by, *dst, *first, src)))
-        }
+        Inst::Op { op: Op::AluTo { op, w, dst, src }, .. } => arithmetic::to(sets, *op, *w, dst, *src),
+        Inst::Op { op: Op::AluImm { op, dst, imm }, .. } => arithmetic::constant(sets, *op, dst, imm),
+        Inst::Op { op: Op::Shift { op, s, dst, count }, .. } => changed::any_shift(sets, *op, *s, dst, *count),
+        Inst::Op { op: Op::Signs { w, dst, src }, .. } => masks::words(*w, *dst, *src),
+        Inst::Op { op, .. } => once(op_words(sets, op)),
         Inst::Sync { op, w, mem, reg } => syncing::words(*op, *w, mem, *reg),
         _ => once(alone(jump_words(inst))),
     }
@@ -78,7 +89,7 @@ fn jump_words(inst: &Inst) -> Option<Words>
         Inst::Pop { dst } if dst.n < 16 => two(0xF8408490, 0xAA1003E0 + dst.n),
         Inst::Ud2 => one(0),
         Inst::Pause => one(0xD503203F),
-        Inst::Ret => two(0xF8408490, 0xD65F0200),
+        Inst::Ret => two(0xF8408490, 0xD61F0200),
         _ => None,
     }
 }
@@ -89,8 +100,6 @@ fn op_words(sets: bool, op: &Op) -> Option<Long>
 {
     match op {
         Op::Alu { op, w, dst, src } => arithmetic::into(sets, *op, *w, *dst, src),
-        Op::AluTo { op, w, dst, src } => arithmetic::to(sets, *op, *w, dst, *src),
-        Op::AluImm { op, dst, imm } => arithmetic::constant(sets, *op, dst, imm),
         Op::Test { w, a, b } => arithmetic::test(*w, a, *b),
         Op::TestImm { a, imm } => arithmetic::test_constant(a, imm),
         Op::Cmov { cond, s, dst, src } => conditional::cmov(*cond, *s, *dst, src),
@@ -98,8 +107,16 @@ fn op_words(sets: bool, op: &Op) -> Option<Long>
         Op::Movsxd { dst, src } => signs::word(*dst, src),
         Op::StoreImm { dst, imm } => stored::words(dst, imm),
         Op::Imul { s, dst, src } => products::multiply(*s, *dst, src),
-        Op::Shift { op, s, dst, count } => shifts::words(sets, *op, *s, dst, *count),
+        Op::Mulx { s, high, low, src } => quietly::two_halves(*s, *high, *low, src),
         Op::Unary { op, w, dst } => written::words(sets, *op, *w, dst),
+        Op::Three { op, s, dst, src, by } => bits::of_three(sets, *op, *s, *dst, src, *by),
+        Op::Bits { op, s, dst, src } => bits::counted(sets, *op, *s, *dst, src),
+        Op::FloatArith { op, f, dst, first, src } => scalars::operation(*op, *f, *dst, *first, src),
+        Op::Ucomis { f, a, b } => scalars::compared(*f, *a, b),
+        Op::Fma { f, dst, first, src } => scalars::fused(*f, *dst, *first, src),
+        Op::Vector { by, dst, first, src } => vectors::operation(*by, *dst, *first, src),
+        Op::MixLanes { f, dst, first, src } => vectors::mixed(*f, *dst, *first, src),
+        Op::Pshufd { dst, src, order } => vectors::shuffled(*dst, *src, *order),
         _ => alone(words(sets, op)),
     }
 }
@@ -115,12 +132,16 @@ fn words(sets: bool, op: &Op) -> Option<Words>
         Op::Movzx { from, dst, src } => zeros::extended(*from, *dst, src),
         Op::Lea { s, dst, src } => addresses::words(*s, *dst, src),
         Op::Set { cond, dst } => conditional::set(*cond, dst),
+        Op::FloatLoad { f, dst, src } => vectors::float_load(*f, *dst, src),
+        Op::FloatStore { f, dst, src } => vectors::float_store(*f, dst, *src),
+        Op::IntToFloat { f, s, dst, first, src } => scalars::from_integer(*f, *s, *dst, *first, src),
+        Op::FloatToFloat { to, dst, first, src } => scalars::to_format(*to, *dst, *first, src),
         Op::Movaps { dst, src } => vectors::moved(*dst, *src),
         Op::VecLoad { dst, src } => vectors::load(*dst, src),
         Op::VecStore { dst, src } => vectors::store(dst, *src),
-        Op::Pshufd { dst, src, order } => vectors::shuffled(*dst, *src, *order),
-        Op::Vector { by, dst, first, src } => vectors::operation(*by, *dst, *first, src),
-        Op::Three { op, s, dst, src, by } => shifts_by::words(*op, *s, *dst, src, *by),
+        Op::ShiftLanes { op, w, dst, src, count } => lane_shifts::words(*op, *w, *dst, *src, *count),
+        Op::Rorx { s, dst, src, count } => quietly::turned_down(*s, *dst, src, *count),
+        Op::Bit { op, s, dst, at } => bits::tested(*op, *s, *dst, *at),
         Op::ToXmm { s, dst, src } => kinds::to_vector(*s, *dst, *src),
         Op::FromXmm { s, dst, src } => kinds::from_vector(*s, *dst, *src),
         _ => None,

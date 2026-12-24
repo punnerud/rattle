@@ -1,0 +1,249 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The loop of `relocate`: what is listed for the lines so far. After the original's, which also fills in the pool's distances. On
+-- ARM64 `encode` has written those, so no byte of the code changes here.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.image_theory.specs.Image use Assembled
+from Rattle.image_theory.specs.Lemmas.Spots use found_below
+from Rattle.o3_bytes.specs.Lemmas.Kept use has_room, still_written
+from Rattle.o3_bytes.specs.Lemmas.Lists use get_elem?-append
+from Rattle.o3_bytes.specs.Lines use Line, Referent, pool, pool_byte, referent_of, symbol
+from Rattle.o3_bytes.specs.Relocated use Relocated, Waits, Written, reference
+from Rattle.o3_emit.specs.Internal use IsEncoded, line_of, pool_of
+from Rattle.o3_emit.types use line-Line as Source-Line
+from Rattle.object.specs.Code use AreInside, width
+from Rattle.object.types use relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, length-map
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} (last : A) where
+  last_is_found : (list : List A) → get_elem? (list ++ [ last ]) (length list) ≡ some last
+  last_is_found [] = refl
+  last_is_found (_ ∷ rest) = last_is_found rest
+
+  earlier_or_last : (list : List A) (i : ℕ) (it : A)
+      → get_elem? (list ++ [ last ]) i ≡ some it
+      → (get_elem? list i ≡ some it) ⊎ (last ≡ it)
+  earlier_or_last [] zero it is_found = inr (some-injective last it is_found)
+  earlier_or_last [] (suc _) it is_found = absurd (none-ne-some it is_found)
+  earlier_or_last (_ ∷ _) zero _ is_found = inl is_found
+  earlier_or_last (_ ∷ rest) (suc i) it is_found = earlier_or_last rest i it is_found
+
+mod _ (lines : List Line) (ends : List ℕ) where
+  -- One of the first `count` lines waits for this, and ends there.
+  pub record WaitsBelow (count : ℕ) (referent : Referent) (end : ℕ) : Type 0 where
+    pub index : ℕ
+    pub line : Line
+    pub is_below : index < count
+    pub is_line : get_elem? lines index ≡ some line
+    pub refers : referent_of line ≡ some referent
+    pub ends_there : get_or ends index 0 ≡ end
+
+  pub record Filled (count constants : ℕ) (relocations : List (Relocation Symbol)) : Type 0 where
+    pub has_pool : (end : ℕ) → WaitsBelow count pool end → 0 < constants
+    pub lists_each : (it : Symbol) (end : ℕ)
+        → WaitsBelow count (symbol it) end
+        → (i : ℕ) × (get_elem? relocations i ≡ some (reference it end))
+    pub lists_only : (i : ℕ) (it : Relocation Symbol)
+        → get_elem? relocations i ≡ some it
+        → (end : ℕ) × WaitsBelow count (symbol it.target) end × (it ≡ reference it.target end)
+
+  pub none_yet : (constants : ℕ) → Filled 0 constants []
+  none_yet _ = record {
+    has_pool = λ _ it. absurd (omega only it.is_below);
+    lists_each = λ _ _ it. absurd (omega only it.is_below);
+    lists_only = λ _ it never. absurd (none-ne-some it never);
+  }
+
+-- ## One more line
+
+abbrev below_other :
+    {lines : List Line} {ends : List ℕ} {count other : ℕ} {referent : Referent} {end : ℕ}
+    (it : WaitsBelow lines ends count referent end)
+    → it.index < other
+    → WaitsBelow lines ends other referent end
+below_other it is_below = record {
+  index = it.index;
+  line = it.line;
+  is_below = is_below;
+  is_line = it.is_line;
+  refers = it.refers;
+  ends_there = it.ends_there;
+}
+
+mod _ {lines : List Line} {ends : List ℕ} {count : ℕ} where
+  abbrev still_waits : {referent : Referent} {end : ℕ}
+      → WaitsBelow lines ends count referent end
+      → WaitsBelow lines ends (suc count) referent end
+  still_waits it = below_other it (omega only it.is_below)
+
+  mod _ (line : Line) (is_line : get_elem? lines count ≡ some line) where
+    abbrev waits_now : {referent : Referent}
+        → referent_of line ≡ some referent
+        → WaitsBelow lines ends (suc count) referent (get_or ends count 0)
+    waits_now refers = record {
+      index = count;
+      line = line;
+      is_below = omega;
+      is_line = is_line;
+      refers = refers;
+      ends_there = refl;
+    }
+
+    before_or_now :
+        {referent : Referent} {end : ℕ} (it : WaitsBelow lines ends (suc count) referent end)
+        → (it.index < count) ⊎ ((line ≡ it.line) × (get_or ends count 0 ≡ end))
+    before_or_now it = elim (dec_lt it.index count) [
+      | yes earlier ↦ inl earlier
+      | no later ↦
+          let is_now : it.index ≡ count = omega only (later, it.is_below) in
+          inr (some-injective line it.line (sym is_line ∙ rw is_now at it.is_line),
+            rw is_now at it.ends_there)
+    ]
+
+    abbrev waited_before : {referent : Referent} {end : ℕ}
+        → ¬ (referent_of line ≡ some referent)
+        → WaitsBelow lines ends (suc count) referent end
+        → WaitsBelow lines ends count referent end
+    waited_before other it = below_other it (elim (before_or_now it) [
+      | inl earlier ↦ earlier
+      | inr now ↦ absurd (other (ap referent_of now.0 ∙ it.refers))
+    ])
+
+    mod _ {constants : ℕ} {relocations : List (Relocation Symbol)}
+        (filled : Filled lines ends count constants relocations) where
+      pub passes : referent_of line ≡ none → Filled lines ends (suc count) constants relocations
+      passes is_plain = record {
+        has_pool = λ end it. filled.has_pool end (waited_before (λ same. cc) it);
+        lists_each = λ own end it. filled.lists_each own end (waited_before (λ same. cc) it);
+        lists_only = λ i it listed.
+            let (end, own, same) = filled.lists_only i it listed in (end, still_waits own, same);
+      }
+
+      pub lists : (own : Symbol)
+          → referent_of line ≡ some (symbol own)
+          → Filled lines ends (suc count) constants (relocations ++ [ reference own (get_or ends count 0) ])
+      lists own refers = record {
+        has_pool = λ end it. filled.has_pool end (waited_before (λ same. cc) it);
+        lists_each = λ other end it. elim (before_or_now it) [
+          | inl earlier ↦
+              let (i, listed) = filled.lists_each other end (below_other it earlier) in
+              (i, get_elem?-append relocations _ i _ listed)
+          | inr now ↦
+              let same : own ≡ other = cc only (refers, ap referent_of now.0 ∙ it.refers) in
+              (length relocations, rw (← same, ← now.1) (last_is_found _ relocations))
+        ];
+        lists_only = λ i it listed. elim (earlier_or_last _ relocations i it listed) [
+          | inl earlier ↦
+              let (end, old, same) = filled.lists_only i it earlier in (end, still_waits old, same)
+          | inr is_last ↦ rw (← is_last) (_, waits_now refers, refl)
+        ];
+      }
+
+      pub needs_pool : referent_of line ≡ some pool → 0 < constants
+          → Filled lines ends (suc count) constants relocations
+      needs_pool refers has_constants = record {
+        has_pool = λ _ _. has_constants;
+        lists_each = λ own end it. filled.lists_each own end (waited_before (λ same. cc) it);
+        lists_only = λ i it listed.
+            let (end, own, same) = filled.lists_only i it listed in (end, still_waits own, same);
+      }
+
+-- ## The lines that were encoded
+
+mod _ {source : List Source-Line} {encoded ends : List ℕ} (it : IsEncoded source encoded ends) where
+  abbrev lines : List Line
+  lines = map line_of source
+
+  is_index : (count : ℕ) (line : Line) → get_elem? lines count ≡ some line → count < length source
+  is_index count line is_line = omega only (found_below lines count line is_line, length-map source line_of)
+
+  is_written : (count : ℕ) (line : Line) → get_elem? lines count ≡ some line
+      → Written it.flags (pool_of (length encoded)) encoded it.piece.label
+          (it.piece.offset count) (it.piece.offset (suc count)) line
+  is_written count line is_line = it.is_assembled.each count line (rw it.has_items is_line)
+
+  -- The bytes that wait lie in the code.
+  pub is_inside : (count : ℕ) (line : Line) (own : Symbol)
+      → get_elem? lines count ≡ some line
+      → referent_of line ≡ some (symbol own)
+      → (4 ≤ get_or ends count 0) × (get_or ends count 0 ≤ length encoded)
+  is_inside count line own is_line refers =
+      let room = has_room encoded line _ _ own refers (is_written count line is_line) in
+      omega only (room, it.has_ends.1 count (is_index count line is_line), it.is_whole.0,
+        it.is_assembled.inside (suc count))
+
+  abbrev waits_below : {own : Symbol} {end : ℕ}
+      → Waits lines it.piece own end
+      → WaitsBelow lines ends (length source) (symbol own) end
+  waits_below (i, line, is_line, refers, ends_there) = record {
+    index = i;
+    line = line;
+    is_below = is_index i line is_line;
+    is_line = is_line;
+    refers = refers;
+    ends_there = it.has_ends.1 i (is_index i line is_line) ∙ sym ends_there;
+  }
+
+  abbrev waits : {own : Symbol} {end : ℕ}
+      → WaitsBelow lines ends (length source) (symbol own) end
+      → Waits lines it.piece own end
+  waits own = (own.index, own.line, own.is_line, own.refers,
+      sym own.ends_there ∙ it.has_ends.1 own.index own.is_below)
+
+  pub are_inside : {count constants size : ℕ} {relocations : List (Relocation Symbol)}
+      → Filled lines ends count constants relocations
+      → length encoded ≤ size
+      → AreInside relocations size
+  are_inside {relocations = relocations} filled is_longer i default is_index =
+      let (_, own, same) = filled.lists_only i _ (get_elem?-eq-get_or relocations default is_index) in
+      omega only (is_inside own.index own.line _ own.is_line own.refers, own.ends_there, is_longer,
+        ap (λ r. r.offset + width r.field) same)
+
+  abbrev start : ℕ
+  start = (length encoded + 15) / 16 * 16
+
+  stays_assembled : (after : List ℕ)
+      → ((i : ℕ) → i < length encoded → get_or after i 0 ≡ get_or encoded i 0)
+      → Assembled it.piece after
+  stays_assembled after keeps = record {
+    first = it.is_assembled.first;
+    last = it.is_assembled.last;
+    each = λ i line is_line.
+        still_written encoded after _ _
+          (λ byte _ inside. keeps byte (omega only (inside, it.is_assembled.inside (suc i), it.is_whole.0)))
+          it.flags (pool_of (length encoded)) it.piece.label line (it.is_assembled.each i line is_line);
+    inside = it.is_assembled.inside;
+    labels = it.is_assembled.labels;
+  }
+
+  -- `after` is the code with the constants after it.
+  pub is_relocated : (constants after : List ℕ) (relocations : List (Relocation Symbol))
+      → length after ≡ start + 8 * length constants
+      → length after < 2 ^ 31
+      → ((i : ℕ) → i < length encoded → get_or after i 0 ≡ get_or encoded i 0)
+      → ((i : ℕ) → i < 8 * length constants → get_or after (start + i) 0 ≡ pool_byte constants i)
+      → Filled lines ends (length source) (length constants) relocations
+      → Relocated lines constants (record { bytes = after; relocations = relocations })
+  is_relocated constants after relocations is_last is_small keeps has_pool filled = record {
+    flags = it.flags;
+    pool_start = start;
+    piece = it.piece;
+    has_items = it.has_items;
+    is_assembled = stays_assembled after keeps;
+    starts = it.starts;
+    is_small = is_small;
+    pool_follows = omega only it.is_whole.0;
+    pool_fits = omega only is_last;
+    has_header = inl (omega only it.is_whole.1);
+    has_pool = has_pool;
+    lists_each = λ own end waiting. filled.lists_each own end (waits_below waiting);
+    lists_only = λ i own listed.
+        let (end, waiting, same) = filled.lists_only i own listed in (end, waits waiting, same);
+  }

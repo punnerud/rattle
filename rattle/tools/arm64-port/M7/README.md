@@ -44,7 +44,8 @@ wrapper](../M7-startup/) to the caller and callee. It follows X6 into
 the status byte in W0, verifies the saved registers on the C stack and
 checks the [writable data ranges](../M7-startup-data/). A recognized
 [Darwin helper suffix](../M7-startup-helper/) supplies the stack top and
-limit under explicit mapping and protection assumptions. The [launch
+limit under explicit mapping and protection assumptions. Today's clang
+writes another sequence, so the helper's full contract is assumed. The [launch
 proof](../M7-validate/Joined.antt) includes the retained
 [object indexes and branch relocations](../M7-rto-call/).
 
@@ -63,6 +64,7 @@ the startup helper together on the supported profile. It tracks the
 [named imports and data pointers](../M7-bound-world/) before and after
 the [register saves](../M7-startup-saves/), input copies and settings writes.
 The loader, external services and the actual mapping of memory remain assumptions.
+This profile isn't checked today, since clang's helper has another layout.
 The [text slide proof](../M7-validate-leaf/FetchSlide.antt) checks both
 function bodies and the trap on the ARM64 side.
 
@@ -88,6 +90,7 @@ function bodies and the trap on the ARM64 side.
   service results. [Byte-level input copying](../M7-startup-copy/) checks
   both pointer lists and the strings after the settings writes. It assumes
   readable sources, separate destination ranges and the specified copy effect.
+  Neither is checked today, and the startup calls above aren't: clang's helper has another layout.
 
 The [native trace](../M7-path/) also checks that 33 instruction words
 agree before and after linking. The [execution proof](../M7-execution/)

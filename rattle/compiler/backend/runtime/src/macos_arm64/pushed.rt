@@ -50,7 +50,7 @@ fn put_return(w: &mut Words)
     ensures { view w.new ≡ parts.return_pushed (view w.old) }
 {
     w.put(runtime_words::ldr_post(16, STACK, 8));
-    w.put(runtime_words::br(16));
+    w.put(runtime_words::RET_X16);
 }
 
 /// Saves what C may change and the caller needs, and moves the arguments to C's registers. x19, which C
@@ -280,23 +280,29 @@ fn enter_code(w: &mut Words, through: Option<Target>)
     start::close_c_frame(w);
 }
 
-/// Jumps to that routine, or to the entry in x17.
+/// Calls that routine, or the entry in x17. What follows is the address that was pushed.
 fn go_to_entry(w: &mut Words, through: Option<Target>)
     ensures { view w.new ≡ parts.last_of_enter through (view w.old) }
 {
     match through {
-        Some(routine) => w.branch(routine),
-        None => w.put(runtime_words::br(17)),
+        Some(routine) => w.call(routine),
+        None => w.put(runtime_words::blr(17)),
     }
 }
 
 // ---- Calls between C and Rattle. The adapters (compiler/backend/abi/ffi/adapters) work on a block, whose
 // ---- layout `runtime_words::block` has, and these move it to and from C's registers.
 
+/// What `_call_c` saves. An adapter checks that the stack has room for it.
+const CALL_BYTES: u32 = block::CALL_BYTES;
+
 /// `_call_c`: calls C with the block at x10, whose stack arguments follow it, and writes x0, x1 and q0 to q3
 /// back there. C may change x3, x5 and x12 to x15, which this keeps, as it does x4 and x19 to x21.
 ///
-/// While C runs, the note `reserve` bytes below the limit has x4. hosted's `beside.rt` says what that is for, and
+/// It saves them below x4, where x29 then points, and writes nothing on C's stack but the arguments that C takes
+/// there. C can walk its frames up to this one.
+///
+/// While C runs, the note `reserve` bytes below the limit has x29. hosted's `beside.rt` says what that is for, and
 /// what may be in it when C returns.
 pub fn call_c(reserve: u64) -> Words
     ensures { IsWhole result }
@@ -307,31 +313,71 @@ pub fn call_c(reserve: u64) -> Words
     w
 }
 
+/// `_call_c_in_registers`: the same for a C function that takes nothing on the stack, by the plan of its arguments
+/// (`adapters::pushed`). It never writes sp, which the proof about a whole program asks of all the code in it.
+pub fn call_c_in_registers(reserve: u64) -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    write_short_call(&mut w, reserve);
+    w.finish();
+    w
+}
+
+fn write_short_call(w: &mut Words, reserve: u64)
+    ensures { view w.new ≡ parts.write_short_call (view w.old) }
+{
+    let fine = w.label();
+    open_call(w);
+    w.put(runtime_words::mov_reg(FP, STACK));
+    w.put(runtime_words::mov_reg(19, 10));
+    w.constant(9, reserve);
+    w.put(runtime_words::sub_reg(20, LIMIT, 9));
+    load_and_call(w);
+    take_result(w, fine);
+    close_call(w);
+}
+
 fn write_call(w: &mut Words, reserve: u64)
     ensures { view w.new ≡ parts.write_call (view w.old) }
 {
     let next = w.label();
     let done = w.label();
     let fine = w.label();
-    w.put(runtime_words::sub_imm(SP, SP, 96));
-    w.put(runtime_words::stp(FP, LR, SP, 0));
-    w.put(runtime_words::stp(3, 5, SP, 16));
-    w.put(runtime_words::stp(12, 13, SP, 32));
-    w.put(runtime_words::stp(14, 15, SP, 48));
-    w.put(runtime_words::stp(STACK, 19, SP, 64));
-    w.put(runtime_words::stp(20, 21, SP, 80));
-    w.put(runtime_words::mov_sp(FP, SP));
+    open_call(w);
+    w.put(runtime_words::mov_sp(21, SP));
+    w.put(runtime_words::mov_reg(FP, STACK));
     copy_stack_arguments(w, next, done);
     w.constant(9, reserve);
     w.put(runtime_words::sub_reg(20, LIMIT, 9));
-    w.put(runtime_words::mov_reg(21, STACK));
     load_and_call(w);
+    take_result(w, fine);
+    w.put(runtime_words::mov_sp(SP, 21));
+    close_call(w);
+}
 
-    // If the note is neither x4 nor 0, a call is suspended on frames that this one is about to use again.
+/// Saves what C may change and the caller needs, and the registers that these routines use themselves.
+fn open_call(w: &mut Words)
+    ensures { view w.new ≡ puts 7 (view w.old) }
+{
+    w.put(runtime_words::sub_imm(STACK, STACK, CALL_BYTES));
+    w.put(runtime_words::stp(FP, LR, STACK, 0));
+    w.put(runtime_words::stp(3, 5, STACK, 16));
+    w.put(runtime_words::stp(12, 13, STACK, 32));
+    w.put(runtime_words::stp(14, 15, STACK, 48));
+    w.put(runtime_words::stp(19, 20, STACK, 64));
+    w.put(runtime_words::stp(21, 22, STACK, 80));
+}
+
+/// After the call: takes the note back, and writes the result to the block.
+fn take_result(w: &mut Words, fine: Label)
+    ensures { view w.new ≡ parts.take_result fine.index (view w.old) }
+{
+    // If the note is neither what this wrote nor 0, a call is suspended on frames that this one is about to use again.
     w.put(runtime_words::ldr_x(9, 20, 0));
     w.put(runtime_words::str_x(ZERO, 20, 0));
     w.jump(Jump::Cbz(9), fine);
-    w.put(runtime_words::sub_reg(9, 9, 21));
+    w.put(runtime_words::sub_reg(9, 9, FP));
     w.jump(Jump::Cbz(9), fine);
     w.branch(Target::Panic);
     w.bind(fine);
@@ -340,14 +386,19 @@ fn write_call(w: &mut Words, reserve: u64)
     w.put(runtime_words::stp(0, 1, 19, 0));
     w.put(runtime_words::stp_q(0, 1, 19, floats));
     w.put(runtime_words::stp_q(2, 3, 19, floats + 32));
-    w.put(runtime_words::mov_sp(SP, FP));
-    w.put(runtime_words::ldp(3, 5, SP, 16));
-    w.put(runtime_words::ldp(12, 13, SP, 32));
-    w.put(runtime_words::ldp(14, 15, SP, 48));
-    w.put(runtime_words::ldp(STACK, 19, SP, 64));
-    w.put(runtime_words::ldp(20, 21, SP, 80));
-    w.put(runtime_words::ldp(FP, LR, SP, 0));
-    w.put(runtime_words::add_imm(SP, SP, 96));
+}
+
+fn close_call(w: &mut Words)
+    ensures { view w.new ≡ parts.return_pushed (puts 8 (view w.old)) }
+{
+    w.put(runtime_words::mov_reg(STACK, FP));
+    w.put(runtime_words::ldp(3, 5, STACK, 16));
+    w.put(runtime_words::ldp(12, 13, STACK, 32));
+    w.put(runtime_words::ldp(14, 15, STACK, 48));
+    w.put(runtime_words::ldp(19, 20, STACK, 64));
+    w.put(runtime_words::ldp(21, 22, STACK, 80));
+    w.put(runtime_words::ldp(FP, LR, STACK, 0));
+    w.put(runtime_words::add_imm(STACK, STACK, CALL_BYTES));
     put_return(w);
 }
 
@@ -371,7 +422,8 @@ fn copy_stack_arguments(w: &mut Words, next: Label, done: Label)
     w.bind(done);
 }
 
-/// Leaves the block at x19, which C keeps. The note is written last, and nothing here is below x4.
+/// Leaves the block at x19, which C keeps. The note is written last. From then on nothing of
+/// ours is below the address in it.
 fn load_and_call(w: &mut Words)
     ensures { view w.new ≡ puts 12 (view w.old) }
 {
@@ -386,7 +438,7 @@ fn load_and_call(w: &mut Words)
     w.put(runtime_words::ldp(2, 3, 19, 16));
     w.put(runtime_words::ldp(4, 5, 19, 32));
     w.put(runtime_words::ldp(6, 7, 19, 48));
-    w.put(runtime_words::str_x(21, 20, 0));
+    w.put(runtime_words::str_x(FP, 20, 0));
     w.put(runtime_words::blr(16));
 }
 
@@ -440,7 +492,7 @@ fn write_enter(w: &mut Words, lend: Target, take_back: Target)
     w.put(runtime_words::ldr_x(17, 21, GOES_ON));
     w.jump(Jump::Adr(16), back);
     w.put(runtime_words::str_pre(16, STACK, -8));
-    w.put(runtime_words::br(17));
+    w.put(runtime_words::blr(17));
     w.bind(back);
 
     w.put(runtime_words::mov_sp(SP, 21));
@@ -464,13 +516,13 @@ fn open_scratch(w: &mut Words, top: u32)
     w.put(runtime_words::sub_imm(LIMIT, top, SCRATCH_BYTES - ROUTINE_BYTES as u32));
 }
 
-/// A call as the encoder has it.
+/// A call as the encoder has it: `bl` leaves in x30 what was pushed, so the processor foresees the return.
 fn call_pushed(w: &mut Words, target: Target, back: Label)
     ensures { view w.new ≡ parts.call_pushed target back.index (view w.old) }
 {
     w.jump(Jump::Adr(16), back);
     w.put(runtime_words::str_pre(16, STACK, -8));
-    w.branch(target);
+    w.call(target);
     w.bind(back);
 }
 

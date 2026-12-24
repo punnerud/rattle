@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+wrappers=
 for mode in direct proved; do
   args=()
   if [ "$mode" = proved ]; then args+=(--prove); fi
@@ -18,6 +19,10 @@ for mode in direct proved; do
      echo "$mode exited with $status, expected 37" >&2
      exit 1
    fi)
+  # It reads the direct program's object, so it needn't wait for the library's proof. The rest runs also if it fails.
+  if [ "$mode" = direct ]; then
+    if python3 -B ../../../tools/arm64-port/M7-darwin/native.py "$work/direct.build/parity.linked.o" --prove; then wrappers=ok; fi
+  fi
 done
 printf 'file ok\nprocess ok\nthread ok\nsocket ok\n' > "$work/expected"
 cmp "$work/expected" "$work/direct.out"
@@ -29,4 +34,7 @@ for call in openat unlinkat getpid pipe2 socket bind accept4 connect; do
   if grep -q "^rattle-shim: $call(" "$work/direct.log"; then exit 1; fi
 done
 echo "Darwin direct and proved programs agree"
-python3 -B ../../../tools/arm64-port/M7-darwin/native.py "$work/direct.build/parity.linked.o" --prove
+if [ "$wrappers" != ok ]; then
+  echo "M7-darwin/native.py failed. What it found is above, before the proof." >&2
+  exit 1
+fi

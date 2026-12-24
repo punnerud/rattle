@@ -14,6 +14,7 @@ on:
       - '.github/workflows/arm64-quick.yml'
       - 'rattle/tools/release/ci-cache.py'
       - 'rattle/tools/release/ci-macs.sh'
+      - 'rattle/tools/release/ci-steps.py'
       - 'rattle/tools/arm64-port/M5-quick/**'
       - 'rattle/tools/arm64-port/M6-o3/**'
       - 'rattle/tools/arm64-port/M6-mir/**'
@@ -94,7 +95,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          sparse-checkout: rattle/tools/release
+      # Names and numbers that a file gives of another. It takes seconds here, and a Mac's build would fail on some of them.
+      - name: Look for stale references
+        run: python3 -B rattle/tools/ci-proofs/preflight.py
+      - name: Test the script that says how each test ended
+        run: python3 -B rattle/tools/release/test-ci-steps.py
       - id: macs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -121,10 +126,6 @@ jobs:
           command -v rustc cargo
           cargo fetch --locked
           rustc -V
-      - name: Test the build cache's script
-        run: python3 -B rattle/tools/release/test-ci-cache.py
-      - name: Apply the native O3 scripts, which no workflow builds
-        run: rattle/tools/arm64-port/M6-native/stage-check.sh
       - name: Verify the stage 1b bootstrap compiler
         env:
           GH_TOKEN: ${{ github.token }}
@@ -153,6 +154,7 @@ jobs:
       - name: Check the build cache
         run: python3 -B rattle/tools/release/ci-cache.py unpack "$RUNNER_TEMP/build-store" "$RUNNER_TEMP/quick-cache"
       - name: Build the experimental Quick compiler
+        id: quick
         run: python3 rattle/tools/arm64-port/M5-quick/ci-build.py clean
       - name: Pack the build cache
         run: |
@@ -181,80 +183,153 @@ jobs:
         if: steps.compared.outputs.cache-matched-key != ''
         run: |
           python3 -B rattle/tools/release/ci-cache.py compare "$RUNNER_TEMP/build-store" "$RUNNER_TEMP/fresh-store"
+      # Each test runs also after a fault in another, so that one run shows them all, if what it needs is there. The last step
+      # says how each ended. One that was skipped is no pass.
       - name: Compare Quick with baseline
+        id: regression
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export ANTT="$RUNNER_TEMP/clean/tree/rattle/build/cargo-mac/release/antt"
           rattle/tools/arm64-port/M5-quick/regression.sh "$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
-      # The validator reads the older encoder's code, which only this compiler still writes.
-      - name: Validate the entry and library, reproduce the signed executable and replay MIR
-        run: |
-          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
-          export ANTT="$RUNNER_TEMP/clean/tree/rattle/build/cargo-mac/release/antt"
-          export RATTLE_PROVE_CACHE="$RUNNER_TEMP/proofs" RATTLE_PROVE_ARGS="--threads 3"
-          (cd rattle; source bootstrap/mac-env.sh; bash bootstrap/mounts/generate.sh)
-          python3 -B rattle/tools/arm64-port/M7-path/check.py --typed
       - name: Check the macOS target and reject unsupported native O3
+        id: target
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: rattle/tools/arm64-port/M5-quick/target.sh "$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
-      - name: Check integer narrowing and experimental O3 Mid leaves
+      - name: Check integer narrowing
+        id: narrow
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           python3 -B rattle/tools/arm64-port/M6-narrow/check.py
+      - name: Check experimental O3 Mid leaves
+        id: o3-leaves
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           export ANTT="$RUNNER_TEMP/clean/tree/rattle/build/cargo-mac/release/antt"
           export M6_O3_OBJECT="$RUNNER_TEMP/o3-leaves.o"
           python3 -B rattle/tools/arm64-port/M6-o3/check.py
+      # These two read the object that the check above leaves.
+      - name: Check the shifts in those leaves
+        id: shifts
+        if: ${{ !cancelled() && steps.o3-leaves.outcome == 'success' }}
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          export ANTT="$RUNNER_TEMP/clean/tree/rattle/build/cargo-mac/release/antt"
+          export M6_O3_OBJECT="$RUNNER_TEMP/o3-leaves.o"
           python3 -B rattle/tools/arm64-port/M7-shifts/check.py
+      - name: Check the immediates in those leaves
+        id: immediate
+        if: ${{ !cancelled() && steps.o3-leaves.outcome == 'success' }}
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          export ANTT="$RUNNER_TEMP/clean/tree/rattle/build/cargo-mac/release/antt"
+          export M6_O3_OBJECT="$RUNNER_TEMP/o3-leaves.o"
           python3 -B rattle/tools/arm64-port/M7-immediate/check.py
       - name: Link C and Rust against single- and multi-crate Rattle archives
+        id: archives
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/library/check.sh
       - name: Install Quick and compare a Rattle program calling C
+        id: install
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           prefix="$RUNNER_TEMP/quick-install"
           rattle/tools/release/install.sh --quick --no-lib --from "$RUNNER_TEMP/clean/dist" --prefix "$prefix"
           export RATTLE_BIN="$prefix/bin/rattle"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/quick-c/check.sh
       - name: Check that a table's ready slot is read before its other slots
+        id: ready-slot
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/ready-slot.sh "$RUNNER_TEMP/ready-slot"
       - name: Check that ld keeps the names that start with l or L
+        id: linker-names
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/linker-names.sh "$RUNNER_TEMP/linker-names"
       - name: Check that each retry loop starts with an acquire
+        id: retry-loop
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/retry-loop.sh "$RUNNER_TEMP/retry-loop"
       - name: Give C functions of ours to call
+        id: callbacks
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/callbacks.sh "$RUNNER_TEMP/callbacks"
       - name: Show the arguments and variables when the system has removed some
+        id: inputs
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           python3 -B rattle/tests/rattle-mac/inputs.py "$RUNNER_TEMP/inputs"
       - name: Build several programs at once, and kill a build
+        id: locks
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos" BUILD_BASH=/opt/homebrew/bin/bash
           python3 -B rattle/tests/rattle-mac/locks.py
       - name: Compare our Mach-O linker with ld, and give it damaged objects
+        id: macho-link
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           python3 -B rattle/tests/rattle-mac/macho_link.py "$RUNNER_TEMP/macho-link"
       - name: Link programs with C objects with the compiler itself
+        id: self-link
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/run.sh "$RUNNER_TEMP/self-link" self-link-addend \
             self-link-environment-cleared self-link-environment-replaced
+      - name: Refuse imports that are missing, unless they may be
+        id: imports
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           python3 -B rattle/tests/rattle-mac/self-link/imports.py
-      - name: Compare clean, incremental and watch builds with a C callback
+      - name: Compare clean, incremental and watch builds with a C callback, by the baseline
+        id: development-baseline
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           python3 -B rattle/tests/rattle-mac/development/callbacks.py --baseline
+      - name: The same with Quick
+        id: development
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           python3 -B rattle/tests/rattle-mac/development/callbacks.py
       - name: Measure incremental rebuild with unchanged sources
+        id: incremental
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
         run: python3 rattle/tools/arm64-port/M5-quick/ci-build.py incremental
+      - name: Test the build cache's script
+        id: cache-script
+        if: ${{ !cancelled() }}
+        run: python3 -B rattle/tools/release/test-ci-cache.py
+      - name: Apply the native O3 scripts, which no workflow builds
+        id: o3-scripts
+        if: ${{ !cancelled() }}
+        run: rattle/tools/arm64-port/M6-native/stage-check.sh
+      # Last, since it proves the library, which takes longer than all the others together.
+      # The validator reads the older encoder's code, which only this compiler still writes.
+      - name: Validate the entry and library, reproduce the signed executable and replay MIR
+        id: validate
+        if: ${{ !cancelled() && steps.quick.outcome == 'success' }}
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          export ANTT="$RUNNER_TEMP/clean/tree/rattle/build/cargo-mac/release/antt"
+          export RATTLE_PROVE_CACHE="$RUNNER_TEMP/proofs" RATTLE_PROVE_ARGS="--threads 3"
+          (cd rattle; source bootstrap/mac-env.sh; bash bootstrap/mounts/generate.sh)
+          python3 -B rattle/tools/arm64-port/M7-path/check.py --typed
       - name: Collect native build diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
@@ -264,3 +339,11 @@ jobs:
             ${{ runner.temp }}/clean/*.log
             ${{ runner.temp }}/clean/*.err
           if-no-files-found: ignore
+      - name: Say how each test ended
+        if: ${{ !cancelled() }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: |
+          python3 -B rattle/tools/release/ci-steps.py regression target narrow o3-leaves shifts immediate \
+            archives install ready-slot linker-names retry-loop callbacks inputs locks macho-link self-link \
+            imports development-baseline development incremental cache-script o3-scripts validate

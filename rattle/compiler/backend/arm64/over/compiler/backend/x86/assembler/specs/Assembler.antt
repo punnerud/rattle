@@ -4,15 +4,15 @@
 -- What an assembler has written, in terms of where its code ends up.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Encoding use InRange, encode, number
+from Rattle.assembler.specs.Encoding use InRange, encode, far, number
 from Rattle.assembler.specs.Instructions use
-    Instruction, Jump, JumpIndirect, LeaWide, LoadAddress, Rax, Register, Relative, RelativeOp, Rorx
+    Call, FarCall, Instruction, Jump, JumpIf, JumpIndirect, LeaWide, LoadAddress, Rax, Register, Relative, RelativeOp, Rorx
 from Rattle.assembler.specs.Loaded use
     HasText, IsLoaded, IsUserAddress, Linked, displace, rotate_right
 from Rattle.base.specs.Text use Bytes
 from Rattle.object.specs.Code use AreInside, Code, relocate
 from Rattle.object.types use
-    Address, Near, NearWord, relocation-Field as Field, relocation-Relocation as Relocation,
+    Address, Branch26, Near, NearWord, relocation-Field as Field, relocation-Relocation as Relocation,
     symbol-Symbol as Symbol
 from native.List use get_elem?, length
 from std.Bool use Bool, false, true
@@ -29,18 +29,20 @@ pub record Draft : Type 0 where
   pub jumps : List (Relocation Label)
   pub labels : List (Option ℕ)  -- the offset of each label that is bound
   pub is_supported : Bool  -- whether each instruction has an encoding
+  pub has_near : Bool  -- whether there may be a jump of one word
 
 abbrev pub draft :
-    Bytes → List (Relocation Symbol) → List (Relocation Label) → List (Option ℕ) → Bool → Draft
-draft bytes relocations jumps labels is_supported = record {
+    Bytes → List (Relocation Symbol) → List (Relocation Label) → List (Option ℕ) → Bool → Bool → Draft
+draft bytes relocations jumps labels is_supported has_near = record {
   code = record { bytes = bytes; relocations = relocations };
   jumps = jumps;
   labels = labels;
   is_supported = is_supported;
+  has_near = has_near;
 }
 
 abbrev pub empty : Draft
-empty = draft [] [] [] [] true
+empty = draft [] [] [] [] true false
 
 pub record IsValid (draft : Draft) : Type 0 where
   pub relocations : AreInside draft.code.relocations (length draft.code.bytes)
@@ -48,11 +50,15 @@ pub record IsValid (draft : Draft) : Type 0 where
   pub is_whole : length draft.code.bytes % 4 ≡ 0  -- in words
   pub labels : (label : Label) (offset : ℕ)
       → get_elem? draft.labels label ≡ Some (Some offset)
-      → (offset ≤ length draft.code.bytes) × (offset < 2 ^ 31)
+      → (offset ≤ length draft.code.bytes) × (offset < 2 ^ 31) × (offset % 4 ≡ 0)
 
 abbrev pub HasLabels : Linked → (base : ℕ) (offset : Label → ℕ) → Type 0
 HasLabels image base offset =
     (label : Label) → (base + offset label ≤ image.end) × (offset label < 2 ^ 31)
+
+-- How far a `B` reaches.
+abbrev pub near_limit : ℕ
+near_limit = 2 ^ 27
 
 -- Where the finished code is loaded, and where its labels are.
 pub record Placement : Type 0 where
@@ -71,6 +77,10 @@ pub record IsPlaced (at : Placement) (draft : Draft) : Type 0 where
   pub is_short : length draft.code.bytes < 2 ^ 31  -- longer code can't be finished
   -- Nor can code with an instruction that has no encoding.
   pub is_supported : 0 < length draft.code.bytes → draft.is_supported ≡ true
+  pub labels_are_whole : (label : Label) → at.offset label % 4 ≡ 0
+  -- Nor can code with a jump of one word, if that may not reach.
+  pub is_reached : draft.has_near ≡ true
+      → (length draft.code.bytes < near_limit) × ((label : Label) → at.offset label < near_limit)
 
 -- ## Fragments
 
@@ -117,8 +127,34 @@ pub record Is (i : Instruction) (at : Placement) (from to : ℕ) : Type 0 where
   pub in_range : InRange i
   pub is_aligned : from % 4 ≡ 0
 
+abbrev pub form : (is_far : Bool) → RelativeOp → RelativeOp
+form true Call = FarCall
+form true op = far op
+form false op = op
+
+-- For a symbol, a jump is long already.
+abbrev pub symbol_form : (is_far : Bool) → RelativeOp → RelativeOp
+symbol_form true Call = FarCall
+symbol_form _ op = op
+
+-- A jump or a call may have either form, and does the same.
+pub record InAForm (op : RelativeOp) (distance : ℕ) (at : Placement) (from to : ℕ) : Type 0 where
+  pub is_far : Bool
+  pub code : Is (Relative (form is_far op) distance) at from to
+
+abbrev pub Refers : RelativeOp → (distance : ℕ) → Fragment
+Refers Jump distance = InAForm Jump distance
+Refers (JumpIf c) distance = InAForm (JumpIf c) distance
+Refers Call distance = InAForm Call distance
+Refers op distance = Is (Relative op distance)
+
 abbrev pub RefersTo : RelativeOp → (address : ℕ) → Fragment
 RefersTo op address at from to =
+    (distance : ℕ) × Refers op distance at from to × (displace to distance ≡ address)
+
+-- In this very form.
+abbrev pub RefersAs : RelativeOp → (address : ℕ) → Fragment
+RefersAs op address at from to =
     (distance : ℕ) × Is (Relative op distance) at from to × (displace to distance ≡ address)
 
 abbrev pub label_address : Placement → Label → ℕ
@@ -126,6 +162,10 @@ label_address at label = at.base + at.offset label
 
 abbrev pub RefersToLabel : RelativeOp → Label → Fragment
 RefersToLabel op label at = RefersTo op (label_address at label) at
+
+-- An entry of a table of jumps, each of `jump_bytes`.
+abbrev pub TableJump : Label → Fragment
+TableJump label at = RefersAs Jump (label_address at label) at
 
 abbrev pub Binds : Label → Fragment
 Binds label at from to = (to ≡ from) × (label_address at label ≡ from)
@@ -191,7 +231,21 @@ abbrev pub RefersToSymbol : RelativeOp → Symbol → Fragment
 RefersToSymbol op symbol at = RefersToAddress op (at.image.address symbol) at
 
 abbrev pub field_for : RelativeOp → Field
+field_for Call = Branch26
 field_for _ = NearWord
+
+abbrev pub label_field : RelativeOp → Field
+label_field Jump = Branch26
+label_field (JumpIf _) = Branch26
+label_field Call = Branch26
+label_field _ = Near
+
+-- Whether its last word is a `B` or a `BL`, which reaches less far.
+abbrev pub is_near_form : RelativeOp → Bool
+is_near_form Jump = true
+is_near_form (JumpIf _) = true
+is_near_form Call = true
+is_near_form _ = false
 
 -- ## Joining two assemblers
 

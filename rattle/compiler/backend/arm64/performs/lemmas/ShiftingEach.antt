@@ -1,0 +1,296 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Shifts with a count for each lane.
+
+from Arm64.Decode use richer
+use Arm64.Richer as Richer
+from Arm64.Richer use Alone, Lanewise
+from Arm64.RicherRuns use gathered, lane_at, shifted, shifted_lane
+from Arm64.State use vector
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Packed use shift_32_words, shift_64_words
+from Rattle.arm64_performs.specs.Lemmas.Gathered use are_lanes
+from Rattle.arm64_performs.specs.Lemmas.LaneDecoding use is_umin_32, is_uqsub_64
+from Rattle.arm64_performs.specs.Lemmas.LaneRuns use by_lanes, seen
+from Rattle.arm64_performs.specs.Lemmas.PackedLanes use alike, fits_32, fits_64, gathered_at, lands_at
+from Rattle.arm64_performs.specs.Lemmas.PackedWords use
+    is_above, is_most, is_negated, is_negated_32, is_negated_from, is_sign, is_ushl_32, is_ushl_64
+from Rattle.arm64_performs.specs.Lemmas.Several use LaneRuns
+from Rattle.machine.types use Width
+from Rattle.x64.specs.Packed use shift_by, whole_val
+from Rattle.x64.types use ShiftOp, vector-Whole as Whole
+from Rattle.x64_theory.specs.Lemmas.Packed use shl_by_law, shr_by_law, whole-lt
+from RattleLemmas.Lanes use lanewise
+from RattleLemmas.Widths use w32, w64
+from RattleLists.Cases use by_test
+from RattleLemmas.Proofs.Tests use le_of_not-ltb, lt_of_ltb
+from native.Bits use two-pow-pos
+from native.Bool use eqb, ltb
+from native.Nat use div-eq_of_lt, mul-mod_right, pow-add, pow-le-pow_right
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## One lane
+
+abbrev pub op_of : (left : Bool) → ShiftOp
+op_of true = ShiftOp.Shl
+op_of false = ShiftOp.Shr
+
+-- What x86 gives.
+abbrev given : (left : Bool) → (count x by : ℕ) → ℕ
+given true count x by = x * 2 ^ by % 2 ^ count
+given false _ x by = x / 2 ^ by
+
+given_is_64 : (left : Bool) (x by : ℕ) → x < 2 ^ 64 → given left 64 x by ≡ shift_by (op_of left) w64 x by
+given_is_64 true x by small = sym (shl_by_law w64 x by small)
+given_is_64 false x by small = sym (shr_by_law w64 x by small)
+
+given_is_32 : (left : Bool) (x by : ℕ) → x < 2 ^ 32 → given left 32 x by ≡ shift_by (op_of left) w32 x by
+given_is_32 true x by small = sym (shl_by_law w32 x by small)
+given_is_32 false x by small = sym (shr_by_law w32 x by small)
+
+-- Nothing is left where the count is the lane's size or more.
+all_gone : (left : Bool) (count x by : ℕ) → x < 2 ^ count → count ≤ by → given left count x by ≡ 0
+all_gone true count x by small far =
+    let apart : by ≡ count + (by - count) = omega only far in
+    let split : 2 ^ by ≡ 2 ^ count * 2 ^ (by - count) = ap (2 ^◌) apart ∙ pow-add 2 count (by - count) in
+    rw split (multiple x (2 ^ count) (2 ^ (by - count)))
+  where
+    multiple : (a p q : ℕ) → a * (p * q) % p ≡ 0
+    multiple a p q = let same : a * (p * q) ≡ p * (a * q) = grind_qf in rw same (mul-mod_right p (a * q))
+all_gone false count x by small far =
+    div-eq_of_lt (let more : 2 ^ count ≤ 2 ^ by = pow-le-pow_right (omega only []) far in omega only (small, more))
+
+-- `USHL` by a count that has been made at most the lane's size, or by its opposite.
+abbrev turned : (left : Bool) → (count by : ℕ) → ℕ
+turned true _ by = by
+turned false count by = (2 ^ count - by) % 2 ^ count
+
+nothing_64 : (by : ℕ) → shifted_lane false 64 0 by ≡ 0
+nothing_64 by = let two = two-pow-pos (by % 256) in let other = two-pow-pos (256 - by % 256) in grind_qf only (two, other)
+
+low_64 : (left : Bool) (x by : ℕ) → x < 2 ^ 64 → by < 64 → shifted_lane false 64 x (turned left 64 by) ≡ given left 64 x by
+low_64 true x by small near =
+    let same : by % 256 ≡ by = omega only near in
+    let one : ltb by 128 ≡ true = grind_qf only near in
+    let two : ltb by 64 ≡ true = grind_qf only near in
+    rw (same, one, two) refl
+low_64 false x by small near = by_test (eqb by 0)
+  (λ zero_. let is : by ≡ 0 = grind_qf only zero_ in rw is (omega only small))
+  λ some_.
+    let back : 256 - (2 ^ 64 - by) % 2 ^ 64 % 256 ≡ by = grind_qf only (near, some_) in
+    let one : ltb ((2 ^ 64 - by) % 2 ^ 64 % 256) 128 ≡ false = grind_qf only (near, some_) in
+    let two : ltb by 64 ≡ true = grind_qf only near in
+    rw (one, back, two) refl
+
+low_32 : (left : Bool) (x by : ℕ) → x < 2 ^ 32 → by < 32 → shifted_lane false 32 x (turned left 32 by) ≡ given left 32 x by
+low_32 true x by small near =
+    let same : by % 256 ≡ by = omega only near in
+    let one : ltb by 128 ≡ true = grind_qf only near in
+    let two : ltb by 32 ≡ true = grind_qf only near in
+    rw (same, one, two) refl
+low_32 false x by small near = by_test (eqb by 0)
+  (λ zero_. let is : by ≡ 0 = grind_qf only zero_ in rw is (omega only small))
+  λ some_.
+    let back : 256 - (2 ^ 32 - by) % 2 ^ 32 % 256 ≡ by = grind_qf only (near, some_) in
+    let one : ltb ((2 ^ 32 - by) % 2 ^ 32 % 256) 128 ≡ false = grind_qf only (near, some_) in
+    let two : ltb by 32 ≡ true = grind_qf only near in
+    rw (one, back, two) refl
+
+-- By 32, all is gone too.
+full_32 : (left : Bool) (x : ℕ) → shifted_lane false 32 x (turned left 32 32) ≡ 0
+full_32 true x = refl
+full_32 false x = refl
+
+abbrev at_most : (by : ℕ) → ℕ
+at_most by = cond (ltb by 32) by 32
+
+one_32 : (left : Bool) (x by : ℕ) → x < 2 ^ 32 → shifted_lane false 32 x (turned left 32 (at_most by)) ≡ given left 32 x by
+one_32 left x by small = by_test (ltb by 32)
+  (λ is. rw is (low_32 left x by small (lt_of_ltb by 32 is)))
+  λ is. rw is (full_32 left x ∙ sym (all_gone left 32 x by small (le_of_not-ltb by 32 is)))
+
+-- All ones where the count is 64 or more.
+abbrev sign_of : (by : ℕ) → ℕ
+sign_of by = shifted Richer.asr 64 ((2 ^ 64 - by / 2 ^ 6 % 2 ^ 64) % 2 ^ 64) 63 % 2 ^ 64
+
+sign_is : (by : ℕ) → by < 2 ^ 64 → sign_of by ≡ cond (ltb by 64) 0 (2 ^ 64 - 1)
+sign_is by small = by_test (ltb by 64)
+  (λ is. let nil_ : by / 2 ^ 6 ≡ 0 = omega only (lt_of_ltb by 64 is) in rw (is, nil_) refl)
+  λ is. let some_ : (0 < by / 2 ^ 6) × (by / 2 ^ 6 < 2 ^ 58) = omega only (le_of_not-ltb by 64 is, small) in
+    rw is (all_ones (by / 2 ^ 6) some_)
+  where
+    all_ones : (t : ℕ) → (0 < t) × (t < 2 ^ 58) → shifted Richer.asr 64 ((2 ^ 64 - t % 2 ^ 64) % 2 ^ 64) 63 % 2 ^ 64 ≡ 2 ^ 64 - 1
+    all_ones t some_ =
+        let whole : (2 ^ 64 - t % 2 ^ 64) % 2 ^ 64 ≡ 2 ^ 64 - t = omega only some_ in
+        rw whole (grind_qf only some_)
+
+one_64 : (left : Bool) (x by : ℕ) → x < 2 ^ 64 → by < 2 ^ 64
+    → shifted_lane false 64 ((x - sign_of by) % 2 ^ 64) (turned left 64 by) ≡ given left 64 x by
+one_64 left x by small fits = by_test (ltb by 64)
+  (λ is. rw (sign_is by fits, is)
+    (let whole : (x - 0) % 2 ^ 64 ≡ x = omega only small in
+      ap (λ v. shifted_lane false 64 v (turned left 64 by)) {x = (x - 0) % 2 ^ 64} {y = x} whole ∙ low_64 left x by small (lt_of_ltb by 64 is)))
+  λ is. rw (sign_is by fits, is)
+    (let nil_ : (x - (2 ^ 64 - 1)) % 2 ^ 64 ≡ 0 = omega only small in
+      ap (λ v. shifted_lane false 64 v (turned left 64 by)) nil_ ∙ nothing_64 (turned left 64 by)
+      ∙ sym (all_gone left 64 x by small (le_of_not-ltb by 64 is)))
+
+-- ## All lanes, of 32 bits
+
+abbrev four : (f : ℕ → ℕ) → ℕ
+four f = gathered 32 4 f % 2 ^ 128
+
+at_four : (f : ℕ → ℕ) (i : ℕ) → i < 4 → lane_at 32 (four f) i ≡ f i % 2 ^ 32
+at_four f i below = ap (λ v. lane_at 32 v i) (fits_32 f) ∙ gathered_at 32 4 f i below
+
+abbrev limits : (b : ℕ) → ℕ
+limits b = four λ i. cond (ltb (lane_at 32 b i) (lane_at 32 (four λ _. 32) i)) (lane_at 32 b i) (lane_at 32 (four λ _. 32) i)
+
+abbrev counts_32 : (left : Bool) → (b : ℕ) → ℕ
+counts_32 true b = limits b
+counts_32 false b = four λ i. 2 ^ 32 - lane_at 32 (limits b) i
+
+limits_are : (b i : ℕ) → i < 4 → lane_at 32 (limits b) i ≡ at_most (lane_at 32 b i)
+limits_are b i below =
+    at_four (λ i. cond (ltb (lane_at 32 b i) (lane_at 32 (four λ _. 32) i)) (lane_at 32 b i) (lane_at 32 (four λ _. 32) i)) i below
+    ∙ ap (λ most. cond (ltb (lane_at 32 b i) most) (lane_at 32 b i) most % 2 ^ 32) (at_four (λ _. 32) i below)
+    ∙ fit (lane_at 32 b i) (omega only [])
+  where
+    fit : (by : ℕ) → by < 2 ^ 32 → at_most by % 2 ^ 32 ≡ at_most by
+    fit by small = grind_qf only small
+
+counts_32_are : (left : Bool) (b i : ℕ) → i < 4 → lane_at 32 (counts_32 left b) i ≡ turned left 32 (at_most (lane_at 32 b i))
+counts_32_are true b i below = limits_are b i below
+counts_32_are false b i below =
+    at_four (λ i. 2 ^ 32 - lane_at 32 (limits b) i) i below ∙ ap (λ by. (2 ^ 32 - by) % 2 ^ 32) (limits_are b i below)
+
+shifts_32 : (left : Bool) (a b : ℕ)
+    → four (λ i. shifted_lane false 32 (lane_at 32 a i) (lane_at 32 (counts_32 left b) i))
+      ≡ whole_val (Whole.ShiftBy (op_of left) Width.W32) (a % 2 ^ 128) (b % 2 ^ 128)
+shifts_32 left a b =
+    fits_32 _
+    ∙ alike 32 4 _ (λ i. given left 32 (lane_at 32 a i) (lane_at 32 b i))
+        (λ i below. ap (◌% 2 ^ 32) (ap (shifted_lane false 32 (lane_at 32 a i)) (counts_32_are left b i below)
+          ∙ one_32 left (lane_at 32 a i) (lane_at 32 b i) (omega only [])))
+    ∙ are_lanes Width.W32 (given left 32) (shift_by (op_of left) w32) a b (λ x y small _. ap (◌% 2 ^ 32) (given_is_32 left x y small))
+
+-- ## All lanes, of 64 bits
+
+abbrev two : (f : ℕ → ℕ) → ℕ
+two f = gathered 64 2 f % 2 ^ 128
+
+at_two : (f : ℕ → ℕ) (i : ℕ) → i < 2 → lane_at 64 (two f) i ≡ f i % 2 ^ 64
+at_two f i below = ap (λ v. lane_at 64 v i) (fits_64 f) ∙ gathered_at 64 2 f i below
+
+abbrev above : (b : ℕ) → ℕ
+above b = two λ i. lane_at 64 b i / 2 ^ 6
+
+abbrev opposite : (b : ℕ) → ℕ
+opposite b = two λ i. 2 ^ 64 - lane_at 64 b i
+
+abbrev signs : (b : ℕ) → ℕ
+signs b = two λ i. shifted Richer.asr 64 (lane_at 64 (opposite (above b)) i) 63
+
+abbrev emptied : (a b : ℕ) → ℕ
+emptied a b = two λ i. lane_at 64 a i - lane_at 64 (signs b) i
+
+abbrev counts_64 : (left : Bool) → (b : ℕ) → ℕ
+counts_64 true b = b
+counts_64 false b = opposite b
+
+signs_are : (b i : ℕ) → i < 2 → lane_at 64 (signs b) i ≡ sign_of (lane_at 64 b i)
+signs_are b i below =
+    at_two (λ i. shifted Richer.asr 64 (lane_at 64 (opposite (above b)) i) 63) i below
+    ∙ ap (λ v. shifted Richer.asr 64 v 63 % 2 ^ 64)
+        (at_two (λ i. 2 ^ 64 - lane_at 64 (above b) i) i below
+          ∙ ap (λ v. (2 ^ 64 - v) % 2 ^ 64) (at_two (λ i. lane_at 64 b i / 2 ^ 6) i below))
+
+emptied_is : (a b i : ℕ) → i < 2 → lane_at 64 (emptied a b) i ≡ (lane_at 64 a i - sign_of (lane_at 64 b i)) % 2 ^ 64
+emptied_is a b i below =
+    at_two (λ i. lane_at 64 a i - lane_at 64 (signs b) i) i below ∙ ap (λ v. (lane_at 64 a i - v) % 2 ^ 64) (signs_are b i below)
+
+counts_64_are : (left : Bool) (b i : ℕ) → i < 2 → lane_at 64 (counts_64 left b) i ≡ turned left 64 (lane_at 64 b i)
+counts_64_are true b i below = refl
+counts_64_are false b i below = at_two (λ i. 2 ^ 64 - lane_at 64 b i) i below
+
+shifts_64 : (left : Bool) (a b : ℕ)
+    → two (λ i. shifted_lane false 64 (lane_at 64 (emptied a b) i) (lane_at 64 (counts_64 left b) i))
+      ≡ whole_val (Whole.ShiftBy (op_of left) Width.W64) (a % 2 ^ 128) (b % 2 ^ 128)
+shifts_64 left a b =
+    fits_64 _
+    ∙ alike 64 2 _ (λ i. given left 64 (lane_at 64 a i) (lane_at 64 b i))
+        (λ i below. ap (◌% 2 ^ 64) (ap₂ (shifted_lane false 64) (emptied_is a b i below) (counts_64_are left b i below)
+          ∙ one_64 left (lane_at 64 a i) (lane_at 64 b i) (omega only []) (omega only [])))
+    ∙ are_lanes Width.W64 (given left 64) (shift_by (op_of left) w64) a b (λ x y small _. ap (◌% 2 ^ 64) (given_is_64 left x y small))
+
+-- ## The words
+
+no_scratch : (n : ℕ) → n < 16 → (eqb n 16 ≡ false) × (eqb n 17 ≡ false)
+no_scratch n small = (grind_qf only small, grind_qf only small)
+
+second_is : (b : ℕ) → b < 17 → eqb b 17 ≡ false
+second_is b small = grind_qf only small
+
+pub shift_32_runs : (left : Bool) (d a b : ℕ) → LaneRuns (by_lanes (Whole.ShiftBy (op_of left) Width.W32) a) d a b (shift_32_words left d a b)
+shift_32_runs true d a b = record {
+  first = richer (Richer.fill true 2 32 17);
+  others = [ richer (Richer.lanewise true Lanewise.umin 2 17 b 17), richer (Richer.lanewise true Lanewise.ushl 2 d a 17) ];
+  quiet = ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)),
+    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt)));
+  means = λ small. ((is_most, omega only []), ((is_umin_32 17 b 17 (omega only small), omega only small), ((is_ushl_32 d a 17 (omega only small), omega only small), tt)));
+  lands = λ core cpu second small fits stands is_second.
+      let itself : eqb d d ≡ true = grind_qf in
+      lands_at d _ (λ n is_ours other. rw (other, (no_scratch n is_ours).1) refl)
+        (rw (itself, (no_scratch a small.1).1, second_is b fits) (shifts_32 true (vector cpu.registers a) (vector cpu.registers b)
+          ∙ ap₂ (whole_val (Whole.ShiftBy ShiftOp.Shl Width.W32)) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second))) stands;
+}
+shift_32_runs false d a b = record {
+  first = richer (Richer.fill true 2 32 17);
+  others = [ richer (Richer.lanewise true Lanewise.umin 2 17 b 17), richer (Richer.alone Alone.neg 2 17 17), richer (Richer.lanewise true Lanewise.ushl 2 d a 17) ];
+  quiet = ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)),
+    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt))));
+  means = λ small. ((is_most, omega only []), ((is_umin_32 17 b 17 (omega only small), omega only small), ((is_negated_32, omega only []),
+    ((is_ushl_32 d a 17 (omega only small), omega only small), tt))));
+  lands = λ core cpu second small fits stands is_second.
+      let itself : eqb d d ≡ true = grind_qf in
+      lands_at d _ (λ n is_ours other. rw (other, (no_scratch n is_ours).1) refl)
+        (rw (itself, (no_scratch a small.1).1, second_is b fits) (shifts_32 false (vector cpu.registers a) (vector cpu.registers b)
+          ∙ ap₂ (whole_val (Whole.ShiftBy ShiftOp.Shr Width.W32)) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second))) stands;
+}
+
+-- `b` is a register of x86's here, as V16 is needed on the way.
+pub shift_64_runs : (left : Bool) (d a b : ℕ) → b < 16
+    → LaneRuns (by_lanes (Whole.ShiftBy (op_of left) Width.W64) a) d a b (shift_64_words left d a b)
+shift_64_runs true d a b own = record {
+  first = richer (Richer.shift_right 3 6 17 b);
+  others = [ richer (Richer.alone Alone.neg 3 17 17), richer (Richer.shift_right_signed 3 63 17 17), richer (Richer.lanewise true Lanewise.uqsub 3 17 a 17),
+    richer (Richer.lanewise true Lanewise.ushl 3 d 17 b) ];
+  quiet = ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)),
+    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)),
+      ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt)))));
+  means = λ small. ((is_above b own, omega only small), ((is_negated, omega only []), ((is_sign, omega only []),
+    ((is_uqsub_64 17 a 17 (omega only small), omega only small), ((is_ushl_64 d 17 b (omega only small), omega only small), tt)))));
+  lands = λ core cpu second small fits stands is_second.
+      let itself : eqb d d ≡ true = grind_qf in
+      lands_at d _ (λ n is_ours other. rw (other, (no_scratch n is_ours).1) refl)
+        (rw (itself, (no_scratch a small.1).1, second_is b fits) (shifts_64 true (vector cpu.registers a) (vector cpu.registers b)
+          ∙ ap₂ (whole_val (Whole.ShiftBy ShiftOp.Shl Width.W64)) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second))) stands;
+}
+shift_64_runs false d a b own = record {
+  first = richer (Richer.shift_right 3 6 17 b);
+  others = [ richer (Richer.alone Alone.neg 3 17 17), richer (Richer.shift_right_signed 3 63 17 17), richer (Richer.lanewise true Lanewise.uqsub 3 17 a 17),
+    richer (Richer.alone Alone.neg 3 16 b), richer (Richer.lanewise true Lanewise.ushl 3 d 17 16) ];
+  quiet = ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)),
+    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)),
+      ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt))))));
+  means = λ small. ((is_above b own, omega only small), ((is_negated, omega only []), ((is_sign, omega only []),
+    ((is_uqsub_64 17 a 17 (omega only small), omega only small), ((is_negated_from b own, omega only small),
+      ((is_ushl_64 d 17 16 (omega only small), omega only small), tt))))));
+  lands = λ core cpu second small fits stands is_second.
+      let itself : eqb d d ≡ true = grind_qf in
+      lands_at d _ (λ n is_ours other. rw (other, (no_scratch n is_ours).0, (no_scratch n is_ours).1) refl)
+        (rw (itself, (no_scratch a small.1).1, second_is b fits) (shifts_64 false (vector cpu.registers a) (vector cpu.registers b)
+          ∙ ap₂ (whole_val (Whole.ShiftBy ShiftOp.Shr Width.W64)) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second))) stands;
+}

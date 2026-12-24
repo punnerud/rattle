@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ("post-index SP by 8", "sp = fp + 16", "sp = fp + 8", "restore"),
         ("overwrite saved X30", "put input (fp - 32)", "put input (fp + 8)", "restore"),
         ("replace breakpoint with NOP", "trap-word = 0xD4200000", "trap-word = 0xD503201F", "trap-encoding"),
-        ("wrong overflow target", "handler = 0x1000041A0", "handler = 0x1000041A4", "overflow-edge"),
+        ("wrong overflow target", "handler = 0x1000041C0", "handler = 0x1000041C4", "overflow-edge"),
     ]:
         if body.count(old) != 1:
             raise ValueError(f"review mutation: {label}")

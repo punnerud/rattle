@@ -184,6 +184,8 @@ not given to the driver.
 - `tests/rattle-mac/llvm-c.sh WORK` and `tests/rattle-mac/llvm-constants.sh WORK` compare the LLVM lowering of
   `extern "C"` and of constants with the baseline.
 - `RATTLE_BIN=... tests/rattle-mac/verdict-target.sh` checks that a verdict for aarch64-macos needs `--mir`.
+- `RATTLE_BIN=... tests/rattle-mac/near-jumps.sh WORK` checks the encoder's jumps in a function of 128 MiB less four bytes, where one word reaches from end to end, and that 128 MiB takes the long form. It also runs programs with calls over 128 MiB: the linker refuses a short call by the function's name, and with `--far-calls` the same program is right.
+- `RATTLE_BIN=... tests/rattle-mac/call-kinds.sh WORK [baseline|far|mixed|quick|o3]...` builds a program that calls C, is called by it and starts threads with each part of the compiler, and checks that every call in it is `BL` or `BLR` and every return is `RET`. Other branches give right answers, but the processor mispredicts the returns, so no other test finds them. `far` has `--far-calls` everywhere, and `mixed` in the program's own crates but not in the library. `call_kinds.py PROGRAM...` checks programs that are built.
 - `RATTLE_BIN=... tests/rattle-mac/large-memory.sh WORK` checks that a program of 2 GiB or more of memory is refused, and that one from 2.04 GB gets a warning ([why](../../tests/rattle-mac/large-programs.md)).
 - `RATTLE_BIN=... tests/rattle-mac/large-data.sh WORK` builds and runs programs with up to 1.76 GB of data in the file, below and above the 1 GiB where Apple's `ld` needs an option that build.sh gives it (about an hour).
 - `RATTLE_BIN=... tests/rattle-mac/large-link.sh WORK` checks what happens above that limit if a later `ld` refuses the option.
@@ -212,6 +214,15 @@ not given to the driver.
 - **C files** are trusted in the same way.
 - **The machine code is trusted too.** The arm64 baseline generator, `cc`/ld, rustc and LLVM have no proof
   (Rattle's backend proofs are about x86-64). `--check-with-rustc` is a test, not a proof.
+
+### Native O3 source builds
+
+`--native-o3` runs `rattle build -O3` on all the sources: the original's optimizer, not LLVM as with `--o3`. It writes one
+object per crate, as `object -O3` does, or with `--whole-program` one for all. A function that O3 declines gets Quick's code, or the one-pass generator's if Quick
+declines it too, and the build names each in crates of yours. It needs a compiler from tools/release/build-native.sh with
+`--proved-quick`; others refuse `-O3`. No proof is checked in such a build. C files and refused options are as with `--quick`.
+
+    bash tools/rattle-mac/build.sh tests/rattle-mac/sync.crates --native-o3 -o /tmp/sync-o3
 
 ### Experimental Quick source builds
 

@@ -1,0 +1,240 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `PSHUFD` by any order: the source is copied to V16, and each lane is taken from there.
+
+from Arm64.Decode use richer
+use Arm64.Richer as Richer
+from Arm64.RicherRuns use gathered, lane_at
+from Arm64.State use Registers, vector
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Vectors use place_word, placing_words, shuffle_words, takes_upper, upper_twice_word
+from Rattle.arm64_performs.specs.Lemmas.Ending use ends_well
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Memory use Quiet
+from Rattle.arm64_performs.specs.Lemmas.Places use Between
+from Rattle.arm64_performs.specs.Lemmas.Placing use is_place
+from Rattle.arm64_performs.specs.Lemmas.Reading use is_whole_or
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, goes, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, stands
+from Rattle.arm64_performs.specs.Lemmas.Vectors use upper_twice_is_sound
+from Rattle.arm64_performs.specs.Shown use permissions
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words, on, then
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.machine.types use Vreg
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.State use Core
+from Rattle.x64.specs.Vectors use four
+from Rattle.x64.types use Op-Type as Op
+from Rattle.x64_theory.specs.Lemmas.Shuffles use pshufd_law
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Lanes use join_lanes, lanes
+from RattleLemmas.Memory use update
+from RattleLemmas.Processor use at
+from RattleLemmas.Proofs.Tests use eq_of_eqb, lt_of_ltb
+from RattleLemmas.Widths use w32
+from RattleLists.Cases use both_true, by_test, same_some
+from native.Bits use bit_or_self
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The number
+
+abbrev piece : (own from : ℕ) → ℕ
+piece own from = own / 2 ^ (32 * from) % 2 ^ 32
+
+abbrev placed : (to value old : ℕ) → ℕ
+placed to value old = gathered 32 4 λ i. cond (eqb i to) value (lane_at 32 old i)
+
+-- The lanes below stay, and the new one is above them.
+is_placed : (to value old : ℕ) → to < 4 → value < 2 ^ 32
+    → placed to value old % 2 ^ (32 * suc to) ≡ old % 2 ^ (32 * to) + 2 ^ (32 * to) * value
+unfolding gathered
+is_placed zero value old _ less = omega only less
+is_placed (suc zero) value old _ less = omega only less
+is_placed (suc (suc zero)) value old _ less = omega only less
+is_placed (suc (suc (suc zero))) value old _ less = omega only less
+is_placed (suc (suc (suc (suc _)))) _ _ small _ = absurd (omega only small)
+
+is_lane : (own from : ℕ) → from < 4 → lane_at 32 own from ≡ piece own from
+is_lane _ _ _ = refl
+
+taken : (own from : ℕ) → from < 4 → get_or (lanes 16 w32 own) from 0 ≡ piece own from
+unfolding lanes
+taken own zero _ = omega
+taken own (suc zero) _ = omega
+taken own (suc (suc zero)) _ = omega
+taken own (suc (suc (suc zero))) _ = omega
+taken _ (suc (suc (suc (suc _)))) small = absurd (omega only small)
+
+abbrev all_four : (own order : ℕ) → ℕ
+all_four own order =
+    piece own (order % 4) + 2 ^ 32 * piece own (order / 4 % 4) + 2 ^ 64 * piece own (order / 4 / 4 % 4)
+      + 2 ^ 96 * piece own (order / 4 / 4 / 4 % 4)
+
+joins : (a b c d : ℕ) → (a < 2 ^ 32) × (b < 2 ^ 32) × (c < 2 ^ 32) × (d < 2 ^ 32)
+    → join_lanes w32 [ a, b, c, d ] ≡ a + 2 ^ 32 * b + 2 ^ 64 * c + 2 ^ 96 * d
+unfolding join_lanes
+joins a b c d small = omega only small
+
+is_four : (own order : ℕ) → all_four own order ≡ four order own
+is_four own order = sym (pshufd_law order own
+    ∙ rw (taken own (order % 4) omega, taken own (order / 4 % 4) omega, taken own (order / 4 / 4 % 4) omega,
+        taken own (order / 4 / 4 / 4 % 4) omega) (joins _ _ _ _ (omega, omega, omega, omega)))
+
+-- ## The words
+
+-- V16 has the source, and the target the lanes so far.
+record Held (core : Core) (start now : Cpu Registers) (d own count low pc : ℕ) : Type 0 where
+  is_at : now.registers.pc ≡ pc
+  gpr : (n : ℕ) → n < 16 → now.registers.x n % 2 ^ 64 ≡ core.gpr n
+  others : (n : ℕ) → n < 16 → eqb n d ≡ false → now.registers.q n % 2 ^ 128 ≡ core.vec n
+  source : now.registers.q 16 % 2 ^ 128 ≡ own
+  so_far : now.registers.q d % 2 ^ 128 % 2 ^ (32 * count) ≡ low
+  same_bytes : (address : ℕ) → now.bytes address ≡ core.mem address
+  flags :
+      (now.registers.n ≡ start.registers.n) × (now.registers.z ≡ start.registers.z)
+      × (now.registers.c ≡ start.registers.c) × (now.registers.v ≡ start.registers.v)
+      × (now.registers.x 17 ≡ start.registers.x 17)
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (d own : ℕ) (small : d < 16) where
+  places : (to from low pc : ℕ) (now : Cpu Registers) (more : List ℕ)
+      → (to < 4) × (from < 4)
+      → Held core start now d own to low pc
+      → (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+      → HasWords image pc (place_word to from d ∷ more)
+      → ((later : Cpu Registers) → Held core start later d own (suc to) (low + 2 ^ (32 * to) * piece own from) (pc + 4)
+          → HasWords image (pc + 4) more
+          → Runs arm64_chip image (plain readable writable) Then later)
+      → Goes image (plain readable writable) Then now
+  places to from low pc now more known it room words rest = elim words [
+      | then word more ↦
+        let not_sixteen : eqb 16 d ≡ false = grind_qf only small in
+        goes (richer (Richer.put_lane 2 to from d 16)) word (is_place to from d (known.0, known.1, small)) refl refl it.is_at room.0
+          (rest _ (record {
+            is_at = omega only (it.is_at, room);
+            gpr = it.gpr;
+            others = λ n is_ours is_other. rw is_other (it.others n is_ours is_other);
+            source = rw not_sixteen it.source;
+            so_far = is_so_far;
+            same_bytes = it.same_bytes;
+            flags = it.flags;
+          }) more)
+    ]
+    where
+      below : (a : ℕ) → a % 2 ^ 128 % 2 ^ (32 * suc to) ≡ a % 2 ^ (32 * suc to)
+      below a = within to known.0 a
+        where
+          within : (to : ℕ) → to < 4 → (a : ℕ) → a % 2 ^ 128 % 2 ^ (32 * suc to) ≡ a % 2 ^ (32 * suc to)
+          within zero _ a = omega
+          within (suc zero) _ a = omega
+          within (suc (suc zero)) _ a = omega
+          within (suc (suc (suc zero))) _ a = omega
+          within (suc (suc (suc (suc _)))) small _ = absurd (omega only small)
+
+      is_so_far : cond (eqb d d) (placed to (lane_at 32 (vector now.registers 16) from) (vector now.registers d)) (now.registers.q d) % 2 ^ 128 % 2 ^ (32 * suc to) ≡ low + 2 ^ (32 * to) * piece own from
+      is_so_far =
+          let itself : eqb d d ≡ true = grind_qf only in
+          rw itself (below _
+            ∙ is_placed to (lane_at 32 (vector now.registers 16) from) (vector now.registers d) known.0 omega
+            ∙ ap₂ (λ (low source : ℕ). low + 2 ^ (32 * to) * piece source from) it.so_far it.source)
+
+abbrev given : Core → (d value : ℕ) → Core
+given core d value = record core { vec = update core.vec d value }
+
+mod _ where
+  unfolding exec perform meaning
+  shuffles : (d x : Vreg) (order : ℕ) (core : Core) (next : ℕ)
+      → exec (plain_op (Op.Pshufd d x order)) next core ≡ some (at next (given core d.n (four order (core.vec x.n))))
+  shuffles _ _ _ _ _ = refl
+
+quiet : (sets : Bool) (d x : Vreg) (order : ℕ) → Quiet sets (plain_op (Op.Pshufd d x order))
+quiet _ _ _ _ _ = refl
+
+place_fits : (to from d : ℕ) → (to < 4) × (from < 4) × (d < 16) → place_word to from d < 2 ^ 32
+place_fits _ _ _ small = omega only small
+
+aside : (n here value old : ℕ) → n < 16 → here % 2 ^ 128 ≡ old → cond (eqb n 16) value here % 2 ^ 128 ≡ old
+aside n here value old small is = let differs : eqb n 16 ≡ false = grind_qf only small in rw differs is
+
+copied : (now own : ℕ) → now % 2 ^ 128 ≡ own → bit_or now now % 2 ^ 128 ≡ own
+copied now own is = rw (bit_or_self now) is
+
+by_same : (core : Core) (d value : ℕ) (q : ℕ → ℕ) (n : ℕ) → n < 16 → (same : Bool) → eqb n d ≡ same
+    → ((n : ℕ) → n < 16 → eqb n d ≡ false → q n % 2 ^ 128 ≡ core.vec n)
+    → q d % 2 ^ 128 ≡ value
+    → q n % 2 ^ 128 ≡ (given core d value).vec n
+unfolding update
+by_same core d value q n is_ours true is others own = rw is (ap (λ (n : ℕ). q n % 2 ^ 128) (eq_of_eqb n d is) ∙ own)
+by_same core d value q n is_ours false is others own = rw is (others n is_ours is)
+
+pub places_are_sound : (sets : Bool) (d x : Vreg) (order : ℕ)
+    → (d.n < 16) × (x.n < 16)
+    → Sound sets (plain_op (Op.Pshufd d x order)) (some (placing_words order d.n x.n))
+places_are_sound sets d x order small = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let is = same_some same in
+      let end : next ≡ here + 20 = omega only (site.ends_at, ap length is) in
+      let own = core.vec x.n in
+      let first = stands shown in
+      let is_after = sym (same_some (sym (shuffles d x order (record core { perm = permissions image (plain readable writable) }) next) ∙ ran)) in
+      elim (subst (HasWords image here) (sym is) site.has_words) [
+        | then word more ↦
+          goes (richer (Richer.whole true Richer.Whole.orr 16 x.n x.n)) word (is_whole_or 16 x.n (omega only small)) refl refl
+            shown.rip site.is_aligned
+            (on (places {core = core} {start = cpu} d.n own small.0 0 (order % 4) 0 (here + 4) _ _ (omega, omega) (record {
+                is_at = omega only (shown.rip, end, site.is_low);
+                gpr = first.gpr;
+                others = λ n is_ours _. aside n (cpu.registers.q n) _ (core.vec n) is_ours (first.vec n is_ours);
+                source = copied (vector cpu.registers x.n % 2 ^ 128) own (omega only (first.vec x.n small.1));
+                so_far = omega;
+                same_bytes = first.same_bytes;
+                flags = (refl, refl, refl, refl, refl);
+              }) (omega only (site.is_aligned, site.is_low, end)) more
+              λ one is_one more. on (
+                places {core = core} {start = cpu} d.n own small.0 1 (order / 4 % 4) _ (here + 4 + 4) one _ (omega, omega) is_one (omega only (site.is_aligned, site.is_low, end)) more
+                  λ two is_two more. on (
+                    places {core = core} {start = cpu} d.n own small.0 2 (order / 4 / 4 % 4) _ (here + 4 + 4 + 4) two _ (omega, omega) is_two
+                      (omega only (site.is_aligned, site.is_low, end)) more
+                      λ three is_three more. on (
+                        places {core = core} {start = cpu} d.n own small.0 3 (order / 4 / 4 / 4 % 4) _ (here + 4 + 4 + 4 + 4) three _ (omega, omega) is_three
+                          (omega only (site.is_aligned, site.is_low, end)) more
+                          λ last done _.
+                            arrives (rw is_after (ends_well (quiet sets d x order) site core _ cpu last refl shown (record {
+                              is_at = omega only (done.is_at, end);
+                              stands_for = record {
+                                gpr = done.gpr;
+                                vec = λ n is_ours. by_same core d.n _ last.registers.q n is_ours (eqb n d.n) refl done.others (omega only done.so_far ∙ is_four own order);
+                                same_bytes = done.same_bytes;
+                              };
+                              flags = done.flags;
+                            }))))))))
+      ];
+  fits = λ code same. subst AreWords (same_some same)
+      (and_word (omega only small) (and_word (place_fits 0 _ d.n (omega, omega, small.0)) (and_word (place_fits 1 _ d.n (omega, omega, small.0))
+        (and_word (place_fits 2 _ d.n (omega, omega, small.0)) (and_word (place_fits 3 _ d.n (omega, omega, small.0)) no_words)))));
+}
+
+if_ours : {sets : Bool} {d x : Vreg} {order : ℕ} (ours : Bool) (code : List ℕ)
+    → (ours ≡ true → Sound sets (plain_op (Op.Pshufd d x order)) (some code))
+    → Sound sets (plain_op (Op.Pshufd d x order)) (cond ours (some code) none)
+if_ours true code sound = sound refl
+if_ours false _ _ = refused
+
+pub shuffles_are_sound : (sets : Bool) (d x : Vreg) (order : ℕ)
+    → Sound sets (plain_op (Op.Pshufd d x order)) (shuffle_words d x order)
+shuffles_are_sound sets d x order = by_test (takes_upper order)
+    (λ is. rw is (subst (λ (order : ℕ). Sound sets (plain_op (Op.Pshufd d x order))
+        (cond (is_ours d.n && is_ours x.n) (some [ upper_twice_word d.n x.n ]) none))
+      (sym (eq_of_eqb _ _ is)) (upper_twice_is_sound sets d x)))
+    λ is. rw is (if_ours (is_ours d.n && is_ours x.n) (placing_words order d.n x.n) λ ours.
+      let (one, two) = both_true (is_ours d.n) _ ours in
+      places_are_sound sets d x order (lt_of_ltb d.n 16 one, lt_of_ltb x.n 16 two))

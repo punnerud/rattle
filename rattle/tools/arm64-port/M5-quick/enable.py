@@ -126,6 +126,7 @@ supported = {
     ("words", "multiply_by"): "out.product_by(width, to, from, word);",
     ("words", "multiply"): "out.product(width, to, from);",
     ("words", "wide"): "out.wide_word(operator, width, from);",
+    ("words", "release"): "out.atomic_word(flat_ir::ATOMIC_STORE, width, to, from);",
     ("words", "sync"): "out.atomic_word(which, width, word, own);",
     ("words", "spread_sign"): "out.native.emit(assembler::Instruction::Cqo);",
     ("words", "extend"): "out.extend_word(to, from, width, is_signed);",
@@ -143,7 +144,7 @@ for module in ("control", "words", "floats", "vectors"):
         return match[1] + "\n    out.bytes.push(0);\n    " + body + "\n}"
     result = re.sub(r"^(pub fn (\w+)<level l>\(out: &mut Encoder.*?^\{).*?^\}", lower, source, flags=re.M | re.S)
     file.write_text(result)
-if len(seen) != 55 or not supported.keys() <= seen:
+if len(seen) != 56 or not supported.keys() <= seen:
     raise ValueError("review Quick encoder entry points")
 
 asm = tree / "rattle/compiler/backend/arm64/assembler/src"
@@ -214,24 +215,26 @@ pub fn ordinary_divide(out: &mut Encoder, width: u8, signed: bool) {
 }
 """)
 
-# x86 can implement a release store with MOV. Preserve its identity on ARM64.
-accesses = src / "emit/accesses.rt"
-body = accesses.read_text()
-store = "ATOMIC_STORE => words::store(out, op.width, word, RAX),"
-if body.count(store) != 1:
+# A release store has an entry point of its own, which is STLR here. A plain store must never stand in for it.
+body = (src / "emit/accesses.rt").read_text()
+if body.count("ATOMIC_STORE => words::release(out, op.width, word, RAX),") != 1 or "words::store(" in body:
     raise ValueError("review Quick atomic stores")
-accesses.write_text(body.replace(store, "ATOMIC_STORE => words::sync(out, ATOMIC_STORE, op.width, word, RAX),"))
 
 # Keep the unsigned clamp, but leave the entry number unscaled. ARM64
 # branches occupy four bytes and quick_table scales the index itself.
-tables = src / "emit/tables.rt"
-body = tables.read_text()
-start = body.index("    let five_times = Rm {")
-stop = body.index("    words::constant(out, R11, count as u64);", start)
-scale = "    words::lea(out, 8, RAX, five_times);"
-if body.count(scale) != 1:
+scaling = src / "emit/scaling.rt"
+body = scaling.read_text()
+scale = """    let five_times = Rm {
+        base: RAX,
+        index: RAX,
+        scale: 2,
+        offset: 0,
+    };
+    words::lea(out, 8, RAX, five_times);
+"""
+if body.count(scale) != 1 or (src / "emit/tables.rt").read_text().count("    scale(out);\n") != 1:
     raise ValueError("review Quick jump table stride")
-tables.write_text((body[:start] + body[stop:]).replace(scale, ""))
+scaling.write_text(body.replace(scale, "    let _ = out;\n"))
 
 # The native prologue never emits individual x86 register pushes.
 body = frame.read_text()

@@ -19,9 +19,9 @@ from frames import frame_proof, link_proof, branch_proof
 prefix = [0xa9bf7bfd, 0x910003fd, None, 0xeb1b00df, 0x5400004a]
 suffix = [0x910003bf, 0xa8c17bfd, 0xd65f03c0]
 templates = {
-    "mylib::next.thunk": (prefix + [0x1400005f, 0x910000df, 0xaa0003e6, 0xd3401cc6,
+    "mylib::next.thunk": (prefix + [0x14000067, 0x910000df, 0xaa0003e6, 0xd3401cc6,
                                     None, None, 0xb10004c6, None, None] + suffix, [9, 12]),
-    "app::main.thunk": (prefix + [0x14000047, 0x910000df, 0xd2800520, 0x97ffffe0,
+    "app::main.thunk": (prefix + [0x1400004f, 0x910000df, 0xd2800520, 0x97ffffe0,
                                   0xd3401cc6, None, None] + suffix, [10]),
 }
 

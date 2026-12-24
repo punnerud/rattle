@@ -1,5 +1,9 @@
 # Darwin input copies and stack selection
 
+**Not checked today:** clang's helper has another layout, and [M7-validate](../M7-validate/) then assumes the full helper
+contract.
+
+
 The optional [StartupPolicy certificate](StartupPolicy.antt) covers the
 remaining 139 instructions between the [helper prefix](../M7-startup-prefix)
 and [mapping and return](../M7-startup-helper). Use a retained portable

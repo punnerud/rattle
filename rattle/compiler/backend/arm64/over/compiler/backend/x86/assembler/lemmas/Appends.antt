@@ -3,27 +3,34 @@
 
 -- What each of the assembler's operations appends, and how appends combine.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use
     Appends, Binds, Draft, ForEach, Fragment, Given, HasLabels, Is, IsPlaced, IsValid, Label, Meets,
-    Nothing, Placement, RefersToLabel, RefersToSymbol, WithLabel, empty, from_far, from_near,
+    InAForm, Nothing, Placement, Refers, RefersAs, RefersTo, RefersToLabel, RefersToSymbol, form, is_near_form,
+    label_address, label_field, near_limit, WithLabel, empty, from_far, from_near,
     label_offset, offset_or_zero, ◌▹◌
 from Rattle.assembler.specs.Encoding use
-    FitsTypes, code_bytes, encode, relative_opcode, relative_words, supports, words_of
-from Rattle.assembler.specs.Instructions use Instruction, Jump, Relative, RelativeOp
+    FitsTypes, branch_opcode, call_opcode, code_bytes, encode, far, is_near_jump, last_word, near_opcode, near_words, relative_opcode,
+    relative_words, supports, waiting_word, words_of
+from Rattle.assembler.specs.Instructions use
+    Call, FarCall, FarJump, FarJumpIf, Instruction, Jump, JumpIf, LoadAddress, Relative, RelativeOp
 from Rattle.assembler.specs.Lemmas.Detours use arrive_apart, inside_routed, nothing_fits
 use Rattle.assembler.specs.Lemmas.Words
 from Rattle.assembler.specs.Loaded use
     Arrives, Detours, HasText, Text, displace, routed, sign_extend
-from Rattle.object.specs.Code use AreInside, distance, little_endian, relocate
+from Rattle.object.specs.Code use
+    AreInside, distance, fill, little_endian, long_distance, overwrite, relocate, set_bits, width, word_at
+from Rattle.object.specs.Lemmas.Fields use word_at-after
 from Rattle.object.specs.Lemmas.Relocate use
     inside_larger, inside_with, length-little_endian, length-relocate, relocate-append,
-    relocate-placeholder
-from Rattle.object.types use Near, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+    overwrite-last, relocate-more
+from Rattle.object.types use Branch26, Near, relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from RattleLemmas.Quantifiers use All
 from RattleLemmas.Tests use if◌then◌else◌
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_or-div-two-pow, bit_or-mod-two-pow, bit_or-zero, zero-bit_or
 from native.Bool use eqb
-from std.Bool use Bool, true, ◌&&◌
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from native.List use get_elem?, get_or, length, length-append, set
 from native.Nat use add-zero, add_assoc, suc-add, zero-add
 from native.Numerals use add-one
@@ -56,6 +63,10 @@ is_in_words i = length-code_bytes (words_of i)
 pub opcode_is_in_words : (op : RelativeOp) → length (relative_opcode op) % 4 ≡ 0
 unfolding relative_opcode
 opcode_is_in_words op = length-code_bytes (relative_words op)
+
+pub near_opcode_is_in_words : (op : RelativeOp) → length (near_opcode op) % 4 ≡ 0
+unfolding near_opcode
+near_opcode_is_in_words op = length-code_bytes (near_words op)
 
 infixr 20 ◌▸◌
 pub ◌▸◌ : {a b c : Draft} {First Rest : Fragment}
@@ -197,12 +208,13 @@ pub grows :
     → IsValid old
     → IsValid new
     → (new.is_supported ≡ true → old.is_supported ≡ true)
+    → (old.has_near ≡ true → new.has_near ≡ true)
     → new.labels ≡ old.labels
     → new.code.relocations ≡ old.code.relocations ++ added
     → ((at : Placement) (detours : Detours)
         → text at detours new ≡ text at detours old ++ more at detours)
     → Appends old new (HasAdded added more)
-grows {old} {new} added more old_valid new_valid supports same_labels adds has_grown = record {
+grows {old} {new} added more old_valid new_valid supports nears same_labels adds has_grown = record {
   keeps = λ at placed.
       let loaded = placed.is_loaded in
       record {
@@ -219,6 +231,10 @@ grows {old} {new} added more old_valid new_valid supports same_labels adds has_g
         is_short = omega only (placed.is_short, size at loaded.detours);
         is_supported = λ has_some.
             supports (placed.is_supported (omega only (size at loaded.detours, has_some)));
+        labels_are_whole = placed.labels_are_whole;
+        is_reached = λ has_near.
+            let (fits, labels) = placed.is_reached (nears has_near) in
+            (omega only (fits, size at loaded.detours), labels);
       };
   adds = λ at placed.
       let loaded = placed.is_loaded in
@@ -311,7 +327,7 @@ pub appends_instruction : {draft : Draft} (i : Instruction)
 appends_instruction {draft} i fits valid =
     let grown =
       grows {new = with_instruction draft i} [] (λ _ _. encode i) valid (valid_with_instruction i valid)
-        (λ both. grind_qf only both) refl (sym (append-nil _))
+        (λ both. grind_qf only both) (λ near. near) refl (sym (append-nil _))
         λ at detours. text-with_bytes at detours (encode i) valid in
     record {
       keeps = grown.keeps;
@@ -366,6 +382,8 @@ has_some_bytes {old} {new} appends valid takes_room =
       labels_agree =
           λ label offset is_bound. omega only (is_empty, valid.labels label offset is_bound);
       is_short = omega only is_empty;
+      labels_are_whole = λ _. refl;
+      is_reached = λ _. (omega only is_empty, λ _. omega);
       is_supported = λ has_some. absurd (omega only (has_some, is_empty));
     } in
     let ends : length new.code.bytes ≤ 0 → 0 + length old.code.bytes < 0 + length new.code.bytes =
@@ -388,101 +406,258 @@ pub displace-distance : (base from to : ℕ)
 unfolding sign_extend
 displace-distance base from to are_near = grind_qf
 
+-- Its last word is the distance, as a linker or `Assembler` fills it in.
+pub encode-near :
+    (op : RelativeOp) (n : ℕ)
+    → near_opcode op ++ little_endian 4 (last_word op n) ≡ encode (Relative op n)
+unfolding code_bytes encode near_opcode
+encode-near op n =
+    ap (near_opcode op ++◌) (sym (append-nil (little_endian 4 (last_word op n))))
+    ∙ sym (code_bytes-append (near_words op) [ last_word op n ])
+
+-- What a symbol's distance goes in is the long form.
 pub encode-Relative :
-    (op : RelativeOp) (n : ℕ) → relative_opcode op ++ little_endian 4 n ≡ encode (Relative op n)
-unfolding code_bytes encode relative_opcode
-encode-Relative op n =
-    ap (relative_opcode op ++◌) (sym (append-nil (little_endian 4 n)))
-    ∙ sym (code_bytes-append (relative_words op) [ n ])
+    (op : RelativeOp) (n : ℕ)
+    → relative_opcode op ++ little_endian 4 (last_word (far op) n) ≡ encode (Relative (far op) n)
+unfolding near_opcode relative_opcode
+encode-Relative Jump n = encode-near FarJump n
+encode-Relative (JumpIf c) n = encode-near (FarJumpIf c) n
+encode-Relative Call n = encode-near Call n
+encode-Relative FarCall n = encode-near FarCall n
+encode-Relative (LoadAddress r) n = encode-near (LoadAddress r) n
+encode-Relative FarJump n = encode-near FarJump n
+encode-Relative (FarJumpIf c) n = encode-near (FarJumpIf c) n
+
+-- A reference in either form.
+pub in_a_form : (is_far : Bool) (op : RelativeOp) (address : ℕ) (at : Placement) (from to : ℕ)
+    → RefersAs (form is_far op) address at from to
+    → RefersTo op address at from to
+in_a_form is_far Jump _ _ _ _ (n, code, lands) = (n, record { is_far = is_far; code = code }, lands)
+in_a_form is_far (JumpIf c) _ _ _ _ (n, code, lands) =
+    (n, record { is_far = is_far; code = code }, lands)
+in_a_form true Call _ _ _ _ (n, code, lands) = (n, record { is_far = true; code = code }, lands)
+in_a_form false Call _ _ _ _ (n, code, lands) = (n, record { is_far = false; code = code }, lands)
+in_a_form true FarCall _ _ _ _ it = it
+in_a_form false FarCall _ _ _ _ it = it
+in_a_form true (LoadAddress _) _ _ _ _ it = it
+in_a_form false (LoadAddress _) _ _ _ _ it = it
+in_a_form true FarJump _ _ _ _ it = it
+in_a_form false FarJump _ _ _ _ it = it
+in_a_form true (FarJumpIf _) _ _ _ _ it = it
+in_a_form false (FarJumpIf _) _ _ _ _ it = it
 
 pub has_jump : {old new : Draft} {symbol : Symbol}
     → Appends old new (RefersToSymbol Jump symbol)
     → IsValid new
     → 0 < length new.code.bytes
 has_jump appends valid =
-    let takes_room : (n : ℕ) → 0 < length (encode (Relative Jump n)) = λ n.
-      rw (← encode-Relative Jump n) (
-        omega only
-          (length-append (relative_opcode Jump) (little_endian 4 n), length-little_endian 4 n)) in
     has_some_bytes appends valid λ _ _ _. elim [
-      | from_near (n, line, _) ↦ omega only (line.ends, takes_room n)
-      | from_far far ↦ omega only (far.leaves.1.ends, takes_room far.leaves.0)
+      | from_near (n, line, _) ↦ omega only (line.code.ends, Words.has_bytes (Relative (form line.is_far Jump) n))
+      | from_far far ↦
+          let (n, line, _) = far.leaves in
+          omega only (line.code.ends, Words.has_bytes (Relative (form line.is_far Jump) n))
     ]
+
+-- ## The distance to a label
+
+-- An opcode with 26 bits of zeros at the end, where the distance goes.
+abbrev IsOpcode : ℕ → Type 0
+IsOpcode opcode =
+    (bit_and opcode 0xFC000000 ≡ opcode) × (opcode % 2 ^ 26 ≡ 0)
+    × (word_at 0 (little_endian 4 opcode) ≡ opcode)
+
+is_branch : IsOpcode branch_opcode
+unfolding word_at little_endian
+is_branch = (refl, refl, refl)
+
+is_call : IsOpcode call_opcode
+unfolding word_at little_endian
+is_call = (refl, refl, refl)
+
+branch_bits : {opcode : ℕ}
+    → IsOpcode opcode
+    → (n : ℕ)
+    → bit_or (bit_and opcode 0xFC000000) (bit_and (n % 2 ^ 26) (2 ^ 32 - 1 - 0xFC000000))
+      ≡ opcode + n % 2 ^ 26
+branch_bits {opcode} is n =
+    let low = n % 2 ^ 26 in
+    let kept : bit_and low (2 ^ 26 - 1) ≡ low = bit_and-two-pow-sub-one 26 low ∙ omega only [] in
+    let is_low : low / 2 ^ 26 ≡ 0 = omega only [] in
+    let high : bit_or opcode low / 2 ^ 26 ≡ opcode / 2 ^ 26 =
+      bit_or-div-two-pow 26 opcode low
+      ∙ ap (bit_or (opcode / 2 ^ 26)) is_low ∙ bit_or-zero (opcode / 2 ^ 26) in
+    let rest : bit_or opcode low % 2 ^ 26 ≡ low =
+      bit_or-mod-two-pow 26 opcode low ∙ ap (λ a. bit_or a (low % 2 ^ 26)) is.1
+      ∙ zero-bit_or (low % 2 ^ 26) ∙ omega only [] in
+    ap (λ a. bit_or a (bit_and low (2 ^ 26 - 1))) is.0
+    ∙ ap (bit_or opcode) kept ∙ omega only (high, rest, is.1)
+
+waits : {opcode : ℕ} (front : List ℕ)
+    → IsOpcode opcode
+    → word_at (length front) (front ++ little_endian 4 opcode) ≡ opcode
+waits {opcode} front is =
+    ap (λ at. word_at at (front ++ little_endian 4 opcode)) (sym (add-zero (length front)))
+    ∙ word_at-after front (little_endian 4 opcode) 0 ∙ is.2
+
+same_words : (place target : ℕ)
+    → long_distance place target / 4 % 2 ^ 26 ≡ (distance (place + 4) target + 4) / 4 % 2 ^ 26
+same_words place target = omega only
+
+fills_branch : {opcode : ℕ} (front : List ℕ) (place target : ℕ)
+    → IsOpcode opcode
+    → fill Branch26 (length front) place target (front ++ little_endian 4 opcode)
+      ≡ front ++ little_endian 4 (opcode + (distance (place + 4) target + 4) / 4 % 2 ^ 26)
+unfolding set_bits
+fills_branch {opcode} front place target is =
+    let bits = long_distance place target / 4 % 2 ^ 26 in
+    let word : bit_or (bit_and (word_at (length front) (front ++ little_endian 4 opcode)) 0xFC000000)
+          (bit_and bits (2 ^ 32 - 1 - 0xFC000000))
+        ≡ opcode + (distance (place + 4) target + 4) / 4 % 2 ^ 26 =
+      rw (waits front is) (
+        branch_bits is (long_distance place target / 4)
+        ∙ ap (opcode +◌) (same_words place target)) in
+    ap (λ n. overwrite (length front) n (front ++ little_endian 4 opcode)) word
+    ∙ overwrite-last (length front) _ front opcode refl
+
+fills_distance : (front : List ℕ) (place target : ℕ)
+    → fill Near (length front) place target (front ++ little_endian 4 0)
+      ≡ front ++ little_endian 4 (distance (place + 4) target)
+fills_distance front place target = overwrite-last (length front) _ front 0 refl
+
+pub fills_label : (op : RelativeOp) (place target : ℕ)
+    → fill (label_field op) (length (near_opcode op)) place target
+        (near_opcode op ++ little_endian 4 (waiting_word op))
+      ≡ encode (Relative op (distance (place + 4) target))
+fills_label Jump place target =
+    fills_branch (near_opcode Jump) place target is_branch ∙ encode-near Jump _
+fills_label (JumpIf c) place target =
+    fills_branch (near_opcode (JumpIf c)) place target is_branch ∙ encode-near (JumpIf c) _
+fills_label Call place target =
+    fills_branch (near_opcode Call) place target is_call ∙ encode-near Call _
+fills_label FarCall place target =
+    fills_distance (near_opcode FarCall) place target ∙ encode-near FarCall _
+fills_label (LoadAddress r) place target =
+    fills_distance (near_opcode (LoadAddress r)) place target ∙ encode-near (LoadAddress r) _
+fills_label FarJump place target =
+    fills_distance (near_opcode FarJump) place target ∙ encode-near FarJump _
+fills_label (FarJumpIf c) place target =
+    fills_distance (near_opcode (FarJumpIf c)) place target ∙ encode-near (FarJumpIf c) _
+
+-- Within the limit, each whole word is reached.
+pub reaches_label : (op : RelativeOp) (here target : ℕ)
+    → (here % 4 ≡ 0) × (target % 4 ≡ 0)
+    → (is_near_form op ≡ true → (here + 4 < near_limit) × (target < near_limit))
+    → supports (Relative op (distance (here + 4) target)) ≡ true
+reaches_label Jump here target are_whole near = grind_qf only (are_whole, near refl)
+reaches_label (JumpIf _) here target are_whole near = grind_qf only (are_whole, near refl)
+reaches_label Call here target are_whole near = grind_qf only (are_whole, near refl)
+reaches_label FarCall _ _ _ _ = refl
+reaches_label (LoadAddress _) _ _ _ _ = refl
+reaches_label FarJump _ _ _ _ = refl
+reaches_label (FarJumpIf _) _ _ _ _ = refl
+
+label_width : (op : RelativeOp) → width (label_field op) ≡ 4
+label_width Jump = refl
+label_width Call = refl
+label_width _ = refl
+
+-- ## Placeholders
 
 mod _ (draft : Draft) (opcode : List ℕ) where
   abbrev pub with_opcode : Draft
   with_opcode = with_bytes draft opcode
 
-  abbrev pub with_placeholder : Draft
-  with_placeholder = with_bytes with_opcode (little_endian 4 0)
+  -- The word that waits for the symbol.
+  abbrev pub with_placeholder : (word : ℕ) → Draft
+  with_placeholder word = with_bytes with_opcode (little_endian 4 word)
+
+  pub length-with_placeholder : (word : ℕ)
+      → length (with_placeholder word).code.bytes ≡ length with_opcode.code.bytes + 4
+  length-with_placeholder word =
+      omega (length-append with_opcode.code.bytes (little_endian 4 word), length-little_endian 4 word)
+
+mod _ (draft : Draft) (op : RelativeOp) where
+  abbrev pub waiting : List ℕ
+  waiting = near_opcode op ++ little_endian 4 (waiting_word op)
 
   abbrev pub jump_to : Label → Relocation Label
-  jump_to label = record { offset = length with_opcode.code.bytes; field = Near; target = label }
+  jump_to label = record {
+    offset = length draft.code.bytes + length (near_opcode op);
+    field = label_field op;
+    target = label;
+  }
 
   abbrev pub with_jump : Label → Draft
-  with_jump label = record with_placeholder { jumps = draft.jumps ++ [ jump_to label ] }
+  with_jump label = record draft {
+    code.bytes = draft.code.bytes ++ waiting;
+    jumps = draft.jumps ++ [ jump_to label ];
+    has_near = draft.has_near || is_near_form op;
+  }
 
-  pub length-with_placeholder :
-      length with_placeholder.code.bytes ≡ length with_opcode.code.bytes + 4
-  length-with_placeholder =
-      omega (length-append with_opcode.code.bytes (little_endian 4 0), length-little_endian 4 0)
+  pub length-waiting : length waiting ≡ length (near_opcode op) + 4
+  length-waiting = omega only (length-append (near_opcode op) (little_endian 4 (waiting_word op)),
+      length-little_endian 4 (waiting_word op))
 
-mod _ {draft : Draft} (opcode : List ℕ) (is_whole : length opcode % 4 ≡ 0) (valid : IsValid draft) where
-  valid_with_opcode : IsValid (with_opcode draft opcode)
-  valid_with_opcode = valid_with_bytes _ is_whole valid
-
-  pub valid_with_jump : (label : Label) → IsValid (with_jump draft opcode label)
-  valid_with_jump label =
-      let longer =
-        valid_with_bytes (little_endian 4 0) (ap (◌% 4) (length-little_endian 4 0)) valid_with_opcode in
-      record {
-        is_whole = longer.is_whole;
-        relocations = longer.relocations;
-        jumps =
-            inside_with draft.jumps (jump_to draft opcode label) _ longer.jumps
-              (omega only (length-with_placeholder draft opcode));
-        labels = longer.labels;
-      }
+pub valid_with_jump : {draft : Draft} (op : RelativeOp)
+    → IsValid draft
+    → (label : Label) → IsValid (with_jump draft op label)
+valid_with_jump {draft} op valid label =
+    let size = length-waiting draft op in
+    let longer =
+      valid_with_bytes (waiting draft op) (omega only (size, near_opcode_is_in_words op)) valid in
+    record {
+      is_whole = longer.is_whole;
+      relocations = longer.relocations;
+      jumps =
+          inside_with draft.jumps (jump_to draft op label) _ longer.jumps
+            (omega only (size, label_width op, length-append draft.code.bytes (waiting draft op)));
+      labels = longer.labels;
+    }
 
 pub appends_jump : {draft : Draft} (op : RelativeOp)
     → IsValid draft
-    → (label : Label) → length (with_opcode draft (relative_opcode op)).code.bytes + 4 < 2 ^ 31
-    → Appends draft (with_jump draft (relative_opcode op) label) (RefersToLabel op label)
+    → (label : Label) → length (with_jump draft op label).code.bytes < 2 ^ 31
+    → Appends draft (with_jump draft op label) (λ at. RefersAs op (label_address at label) at)
 appends_jump {draft} op valid label is_near =
-    let opcode = relative_opcode op in
-    let is_whole = opcode_is_in_words op in
-    let longer = valid_with_opcode opcode is_whole valid in
-    let offset = length (with_opcode draft opcode).code.bytes in
+    let offset = length draft.code.bytes + length (near_opcode op) in
+    let size = length-waiting draft op in
+    let whole = near_opcode_is_in_words op in
+    let grown_size = length-append draft.code.bytes (waiting draft op) in
     let gap = λ (at : Placement). distance (0 + offset + 4) (at.offset label) in
     let grown =
-      grows [] (λ at _. encode (Relative op (gap at))) valid
-        (valid_with_jump opcode is_whole valid label) (λ supported. supported) refl (sym (append-nil _))
+      grows [] (λ at _. encode (Relative op (gap at))) valid (valid_with_jump op valid label)
+        (λ supported. supported) (λ near. grind_qf only near) refl (sym (append-nil _))
         λ at detours.
           ap (link at detours draft.code.relocations) (
-            relocate-placeholder at.offset 0 draft.jumps offset label
-              (with_opcode draft opcode).code.bytes longer.jumps refl)
-          ∙ text-append at longer detours (little_endian 4 (gap at))
-          ∙ ap (◌++ little_endian 4 (gap at)) (text-with_bytes at detours opcode valid)
-          ∙ append_assoc (text at detours draft) _ _
-          ∙ ap (text at detours draft ++◌) (encode-Relative op (gap at)) in
+            relocate-more at.offset 0 draft.jumps (jump_to draft op label) draft.code.bytes
+              (waiting draft op) (length (near_opcode op)) valid.jumps refl
+            ∙ ap (resolved at draft ++◌) (fills_label op (0 + offset) (at.offset label)))
+          ∙ text-append at valid detours (encode (Relative op (gap at))) in
     record {
       keeps = grown.keeps;
       adds = λ at placed.
           let code = grown.adds at placed in
-          let size = length-with_placeholder draft opcode in
-          let ends : at.base + length (with_placeholder draft opcode).code.bytes
+          let ends : at.base + length (with_jump draft op label).code.bytes
               ≡ at.base + (0 + offset + 4) =
-            omega only size in
+            omega only (size, grown_size) in
+          let near : is_near_form op ≡ true
+              → (0 + offset + 4 < near_limit) × (at.offset label < near_limit) =
+            λ is_it.
+              let (fits, labels) = placed.is_reached (grind_qf only is_it) in
+              (omega only (fits, size, grown_size), labels label) in
           (gap at, record {
             has_text = code.has_text;
             ends = code.ends;
-            in_range = (omega only, refl);
+            in_range = (omega only,
+                reaches_label op (0 + offset) (at.offset label)
+                  (omega only (whole, valid.is_whole), placed.labels_are_whole label) near);
             is_aligned = code.is_aligned;
           },
             ap (λ a. displace a (gap at)) ends
               ∙ displace-distance at.base (0 + offset + 4) (at.offset label) (
                   omega only
-                    (size, code.is_inside, is_near, at.has_label label, at.image.in_user_space)));
+                    (size, grown_size, code.is_inside, is_near, at.has_label label,
+                      at.image.in_user_space)));
     }
 
 -- ## Labels
@@ -532,6 +707,8 @@ mod _ {draft : Draft} (valid : IsValid draft) where
           placed.labels_agree label offset ((bound-push draft.labels label offset).1 is_bound);
       is_short = placed.is_short;
       is_supported = placed.is_supported;
+      labels_are_whole = placed.labels_are_whole;
+      is_reached = placed.is_reached;
     };
     adds = λ at placed. refl;
   }
@@ -552,7 +729,7 @@ mod _ {draft : Draft} (valid : IsValid draft) (label : Label)
   lookup other = slice_get-set draft.labels label other None _ is_unbound
 
   pub valid_bound_at : (here : ℕ)
-      → (here ≤ length draft.code.bytes) × (here < 2 ^ 31)
+      → (here ≤ length draft.code.bytes) × (here < 2 ^ 31) × (here % 4 ≡ 0)
       → IsValid (bound_at draft label here)
   valid_bound_at here is_inside = record {
     relocations = valid.relocations;
@@ -571,6 +748,8 @@ mod _ {draft : Draft} (valid : IsValid draft) (label : Label)
           placed.labels_agree other offset (grind_qf only (lookup other, is_bound, is_unbound));
       is_short = placed.is_short;
       is_supported = placed.is_supported;
+      labels_are_whole = placed.labels_are_whole;
+      is_reached = placed.is_reached;
     };
     adds = λ at placed. (refl,
         ap (at.base +◌)
@@ -595,7 +774,7 @@ made_and_bound draft offset = set-last draft.labels None (Some offset)
 
 mod _ {draft : Draft} (valid : IsValid draft) (here : ℕ) where
   pub valid_with_label_at :
-      (here ≤ length draft.code.bytes) × (here < 2 ^ 31) → IsValid (with_label_at draft here)
+      (here ≤ length draft.code.bytes) × (here < 2 ^ 31) × (here % 4 ≡ 0) → IsValid (with_label_at draft here)
   valid_with_label_at is_inside =
       subst⁻¹ (λ labels. IsValid (record draft { labels = labels })) (made_and_bound draft here)
         (valid_bound_at (valid_with_label valid) _ (slice_get-last draft.labels None) here
@@ -621,13 +800,14 @@ pub finished_meets : {draft : Draft} (fragment : Fragment)
     → IsValid draft
     → length draft.code.bytes < 2 ^ 31
     → draft.is_supported ≡ true
+    → (draft.has_near ≡ true → length draft.code.bytes < near_limit)
     → Appends empty draft fragment
     → Meets
         (record draft.code {
           bytes = relocate (label_offset draft.labels) 0 draft.jumps draft.code.bytes;
         })
         fragment
-finished_meets {draft} fragment valid is_short supported appends image base loaded =
+finished_meets {draft} fragment valid is_short supported near appends image base loaded =
     let offset = label_offset draft.labels in
     let size = length-relocate offset 0 draft.jumps draft.code.bytes valid.jumps in
     let has_label : HasLabels image base offset = λ label.
@@ -644,6 +824,11 @@ finished_meets {draft} fragment valid is_short supported appends image base load
       labels_agree = λ label _ is_bound. ap offset_or_zero is_bound;
       is_short = is_short;
       is_supported = λ _. supported;
+      labels_are_whole = λ label. (is_inside (get_elem? draft.labels label) (valid.labels label)).2;
+      is_reached = λ has_near.
+          (near has_near,
+            λ label. omega only
+              (near has_near, is_inside (get_elem? draft.labels label) (valid.labels label)));
     } in
     record {
       offset = offset;
@@ -657,9 +842,10 @@ finished_meets {draft} fragment valid is_short supported appends image base load
     is_inside : (entry : Option (Option ℕ))
         → ((offset : ℕ)
             → entry ≡ Some (Some offset)
-            → (offset ≤ length draft.code.bytes) × (offset < 2 ^ 31))
-        → (offset_or_zero entry ≤ length draft.code.bytes) × (offset_or_zero entry < 2 ^ 31)
+            → (offset ≤ length draft.code.bytes) × (offset < 2 ^ 31) × (offset % 4 ≡ 0))
+        → (offset_or_zero entry ≤ length draft.code.bytes)
+          × (offset_or_zero entry < 2 ^ 31) × (offset_or_zero entry % 4 ≡ 0)
     is_inside (Some (Some offset)) if_bound = if_bound offset refl
-    is_inside _ if_bound = omega
+    is_inside _ if_bound = (omega, omega, refl)
 
 -- ## Lists that the code generator walks

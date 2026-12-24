@@ -10,7 +10,7 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<�
 from Rattle.assembler.specs.Instructions use
     Above, AboveOrEqual, Adc, Add, Address, Alu, AluOp, And, Below, BelowOrEqual, Bits, Bits16,
     Bits32, Bits64, Bits8, BitsOp, Call, CallIndirect, ClearHighHalves, Cmov, Cmp, Condition, Cqo,
-    Div, Double, Equal, EqualWide, Float, FloatOp, FloatToFloat, FloatToInt, FromXmm, Greater,
+    Div, Double, Equal, EqualWide, FarCall, FarJump, FarJumpIf, Float, FloatOp, FloatToFloat, FloatToInt, FromXmm, Greater,
     GreaterOrEqual, Idiv, Imm, Imul, Instruction, IntToFloat, Jump, JumpIf, JumpIndirect, Lea,
     LeaWide, Less, LessOrEqual, Load, LoadAcquire, LoadAddress, LoadWide, Locked, LockedOp, Lzcnt, Mem, Mov,
     MovAbs, Mul, MulAdd, NoParity, NotEqual, Or, Parity, Pause, Popcnt, Precision, R10, R11, R12,
@@ -78,9 +78,28 @@ move_word d m = three_registers 0xAA000000 d 31 m
 abbrev pub part_word : (opcode d n part : ℕ) → ℕ
 part_word opcode d n part = opcode + part * 2 ^ 21 + n / 2 ^ (16 * part) % 2 ^ 16 * 2 ^ 5 + d
 
+-- `MOVZ`, and `MOVK` for the next 16 bits. `MOVN` leaves ones above, as a small negative number has them. Any other
+-- number takes all four.
 abbrev pub constant_words : (d n : ℕ) → List ℕ
-constant_words d n = [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1,
-    part_word 0xF2800000 d n 2, part_word 0xF2800000 d n 3 ]
+constant_words d n =
+    cond (ltb n (2 ^ 16)) [ part_word 0xD2800000 d n 0 ] (
+      cond (ltb n (2 ^ 32)) [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1 ] (
+        cond (leb (2 ^ 64 - 2 ^ 16) n) [ part_word 0x92800000 d (2 ^ 64 - 1 - n) 0 ] (
+          cond (leb (2 ^ 64 - 2 ^ 32) n)
+            [ part_word 0x92800000 d (2 ^ 64 - 1 - n) 0, part_word 0xF2800000 d n 1 ]
+            [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1, part_word 0xF2800000 d n 2,
+              part_word 0xF2800000 d n 3 ])))
+
+-- `ADD` or `SUB` with twelve bits in the word.
+abbrev pub short_sum : (opcode d base bits : ℕ) → ℕ
+short_sum opcode d base bits = opcode + bits * 2 ^ 10 + base * 2 ^ 5 + d
+
+-- Adds a constant to a register. One that has no room in the word is put in X16 first.
+abbrev pub sum_words : (d base n : ℕ) → List ℕ
+sum_words d base n =
+    cond (ltb n 4096) [ short_sum 0x91000000 d base n ] (
+      cond (ltb (2 ^ 64 - 4096) n) [ short_sum 0xD1000000 d base (2 ^ 64 - n) ]
+        (constant_words 16 n ++ [ three_registers 0x8B000000 d base 16 ]))
 
 abbrev pub size_code : Width → ℕ
 size_code Bits8 = 0
@@ -166,8 +185,7 @@ atomic_word opcode width own t = opcode + size_code width * 2 ^ 30 + own * 2 ^ 1
 
 -- Puts an address in X16.
 abbrev pub address_words : Address → List ℕ
-address_words a =
-    constant_words 16 (sign_extended a.offset) ++ [ three_registers 0x8B000000 16 (number a.base) 16 ]
+address_words a = sum_words 16 (number a.base) (sign_extended a.offset)
 
 abbrev pub is_near_base : Address → Bool
 is_near_base a = ltb (low_bits a.offset) 256 || leb (2 ^ 32 - 256) (low_bits a.offset)
@@ -261,25 +279,73 @@ push_word = 0xF81F8C90
 abbrev pub pop_word : ℕ
 pop_word = 0xF8408490
 
+-- `RET X16`. It goes where `BR X16` does, and a processor expects it to answer the last `BL` or `BLR`.
+abbrev pub return_word : ℕ
+return_word = 0xD65F0200
+
 -- All but its last word, which is the distance from the end. A linker fills that in, so it is data, which the code
 -- loads.
 abbrev pub relative_words : RelativeOp → List ℕ
 relative_words Jump = next_word 5 ∷ distance_words 16 ++ [ jump_word ]
 relative_words (JumpIf c) =
     (0x540000C0 + inverted_code c) ∷ next_word 5 ∷ distance_words 16 ++ [ jump_word ]
--- The distance is loaded before the push, which could be thought to change it.
-relative_words Call =
-    [ next_word 6, 0x98000091, three_registers 0x8B000000 17 16 17, push_word, 0xD61F0220 ]
+relative_words Call = [ next_word 3, push_word ]
 relative_words (LoadAddress r) = next_word 5 ∷ distance_words (number r) ++ [ 0x14000002 ]
+-- The distance is loaded before the push, which could be thought to change it. The word after `BLR` is the distance, so
+-- the address that is pushed isn't the one in X30, but one word on. A processor expects the `RET` one word too early.
+relative_words FarCall =
+    [ next_word 6, 0x98000091, three_registers 0x8B000000 17 16 17, push_word, 0xD63F0220 ]
+relative_words FarJump = next_word 5 ∷ distance_words 16 ++ [ jump_word ]
+relative_words (FarJumpIf c) =
+    (0x540000C0 + inverted_code c) ∷ next_word 5 ∷ distance_words 16 ++ [ jump_word ]
+
+-- The form that a symbol's distance goes in. Those above are of this form, whichever name the jump has. A call to a
+-- symbol has the form that its name says.
+abbrev pub far : RelativeOp → RelativeOp
+far Jump = FarJump
+far (JumpIf c) = FarJumpIf c
+far op = op
+
+-- `B` of nowhere yet. A label's distance goes in its low 26 bits.
+abbrev pub branch_opcode : ℕ
+branch_opcode = 0x14000000
+
+-- A jump within a function is one `B`, and one with a condition passes over it where the condition fails. This is
+-- all but the last word.
+abbrev pub near_words : RelativeOp → List ℕ
+near_words Jump = []
+near_words (JumpIf c) = [ 0x54000040 + inverted_code c ]
+near_words op = relative_words op
+
+-- `BL` of nowhere yet. It leaves the address after it in X30, which nothing here reads. A processor expects the `RET`
+-- that answers it to go there, so it has to be the address that the call pushes, and the call's last word.
+abbrev pub call_opcode : ℕ
+call_opcode = 0x94000000
+
+-- `B` counts from itself, and the distance from the end of it.
+abbrev pub last_word : RelativeOp → (distance : ℕ) → ℕ
+last_word Jump distance = branch_opcode + (distance + 4) / 4 % 2 ^ 26
+last_word (JumpIf _) distance = branch_opcode + (distance + 4) / 4 % 2 ^ 26
+last_word Call distance = call_opcode + (distance + 4) / 4 % 2 ^ 26
+last_word _ distance = distance
+
+-- The last word while the distance isn't known.
+abbrev pub waiting_word : RelativeOp → ℕ
+waiting_word Jump = branch_opcode
+waiting_word (JumpIf _) = branch_opcode
+waiting_word Call = call_opcode
+waiting_word _ = 0
+
+-- `B` and `BL` reach 128 MiB either way, to whole words.
+abbrev pub is_near_jump : (distance : ℕ) → Bool
+is_near_jump distance = eqb (distance % 4) 0 && ltb ((distance + 4 + 2 ^ 27) % 2 ^ 32) (2 ^ 28)
 
 abbrev pub words_of : Instruction → List ℕ
 words_of (Mov r (Reg from)) = [ move_word (number r) (number from) ]
 words_of (Mov r (Mem a)) = access_words 0x38400000 Bits64 (number r) a
 words_of (Mov r (Imm n)) = constant_words (number r) (sign_extended n)
 words_of (MovAbs r n) = constant_words (number r) n
-words_of (Lea r a) =
-    constant_words 16 (sign_extended a.offset)
-    ++ [ three_registers 0x8B000000 (number r) (number a.base) 16 ]
+words_of (Lea r a) = sum_words (number r) (number a.base) (sign_extended a.offset)
 words_of (Load r w a) = access_words 0x38400000 w (number r) a
 words_of (Store w a r) = access_words 0x38000000 w (number r) a
 words_of (LoadAcquire r w a) = ordered_words 0x08DFFC00 w (number r) a
@@ -292,8 +358,7 @@ words_of (Shift op r) = [ three_registers (shift_opcode op) (number r) (number r
 words_of (Cmov c r from) =
     [ three_registers 0x9A800000 (number r) (number from) (number r) + condition_code c * 2 ^ 12 ]
 words_of (LeaWide r n) =
-    constant_words 16 (if ltb n (2 ^ 31) then n else n + (2 ^ 64 - 2 ^ 32))
-    ++ [ three_registers 0x8B000000 (number r) (number r) 16 ]
+    sum_words (number r) (number r) (if ltb n (2 ^ 31) then n else n + (2 ^ 64 - 2 ^ 32))
 words_of (ShiftImm op r count) =
     [ small_word count, three_registers (shift_opcode op) (number r) (number r) 17 ]
 words_of (Rorx r count) =
@@ -362,10 +427,10 @@ words_of (Div r) =
       0xCB110042, 0xD1000610, 0xB5FFFF50, 0xBA000000 ]
 words_of (Bits Popcnt r from) =
     [ three_registers 0x9E670000 18 (number from) 0, 0x0E205A52, 0x0E31BA52, three_registers 0x9E660000 (number r) 18 0 ]
-words_of (Relative op distance) = relative_words op ++ [ distance ]
-words_of (CallIndirect r) = [ move_word 17 (number r), next_word 3, push_word, 0xD61F0220 ]
+words_of (Relative op distance) = near_words op ++ [ last_word op distance ]
+words_of (CallIndirect r) = [ move_word 17 (number r), next_word 3, push_word, 0xD63F0220 ]
 words_of (JumpIndirect r) = [ 0xD61F0000 + number r * 2 ^ 5 ]
-words_of Ret = [ pop_word, jump_word ]
+words_of Ret = [ pop_word, return_word ]
 -- `BLR X28`. Whoever starts the program or a thread leaves the kernel's address there, or that of what stands in
 -- for it. No other instruction has this register.
 words_of Syscall = [ 0xD63F0380 ]
@@ -377,6 +442,14 @@ code_bytes (word ∷ rest) = little_endian 4 word ++ code_bytes rest
 
 unfoldable pub relative_opcode : RelativeOp → Bytes
 relative_opcode op = code_bytes (relative_words op)
+
+-- The last word of a reference to a symbol until the linker fills it in.
+abbrev pub symbol_word : RelativeOp → ℕ
+symbol_word op = waiting_word (far op)
+
+-- What comes before the last word of a jump to a label.
+unfoldable pub near_opcode : RelativeOp → Bytes
+near_opcode op = code_bytes (near_words op)
 
 abbrev pub relative : RelativeOp → (distance : ℕ) → Bytes
 relative op distance = relative_opcode op ++ little_endian 4 distance
@@ -427,6 +500,9 @@ supports (Ucomis _ _ _) = true
 supports (IntToFloat _ _ _) = true
 supports (FloatToInt _ _ _) = true
 supports (FloatToFloat _ _ _) = true
+supports (Relative Jump distance) = is_near_jump distance
+supports (Relative (JumpIf _) distance) = is_near_jump distance
+supports (Relative Call distance) = is_near_jump distance
 supports (Relative _ _) = true
 supports (CallIndirect _) = true
 supports (JumpIndirect _) = true

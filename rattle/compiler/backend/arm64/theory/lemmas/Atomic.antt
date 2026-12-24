@@ -11,38 +11,29 @@ from Rattle.arm64_processor.specs.Chip use HasWord, Orders, arm64_chip, cpu_of, 
 from Rattle.arm64_theory.specs.Lemmas.Arithmetic use has_flags
 from Rattle.arm64_theory.specs.Lemmas.Vectors use at_end
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use
-    is_add, is_add_update, is_barrier_if_not, is_compare_swap, is_expected, is_movk, is_movz, is_subs, is_swap, number-lt, size_for
+    is_add, is_add_update, is_barrier_if_not, is_compare_swap, is_expected, is_movk, is_movn, is_movz, is_short_add, is_short_sub, is_subs, is_swap, number-lt, size_for
 from Rattle.arm64_theory.specs.Lemmas.Memory use
     DoesAtOnce, same_count
 from Rattle.arm64_theory.specs.Lemmas.Ordered use
-    IsOrdered, by_acquire, by_release, does_ordered, ordered_words_are
+    IsOrdered, by_acquire, by_release, does_ordered, ordered_code, ordered_words_are
 from Rattle.arm64_theory.specs.Lemmas.Registers use sets
-from Rattle.arm64_processor.specs.Lemmas.Operands use added, immediate_is, moves_on, same_load, same_store, scratch_isn't_ours
+from Rattle.arm64_processor.specs.Lemmas.Operands use immediate_is, moves_on, same_load, same_store, scratch_isn't_ours
 use Rattle.arm64_processor.specs.Lemmas.Steps
 from Rattle.arm64_processor.specs.Lemmas.Steps use HasWords, Stands, ends, forgets_flags, goes_one_way, is_no_hole, may_run, no_hole, reads_register, register-lt, shows, stands, word_at
-from Rattle.assembler.specs.Encoding use FitsTypes, InRange, IsI32, address_words, atomic_word, condition_code, last_bit, number, sign_extended, three_registers, words_of
+from Rattle.assembler.specs.Encoding use FitsTypes, InRange, IsI32, address_words, atomic_word, condition_code, constant_words, last_bit, number, part_word, short_sum, sign_extended, three_registers, words_of
 from Rattle.assembler.specs.Follows use Allows, HasExecuted, HasImage, MakesAccess, Quietly, Shows, Suits, settles, waits
 from Rattle.assembler.specs.Instructions use Address, Condition, Equal, NotEqual, Rax, Bits16, Bits32, Bits64, Bits8, Instruction, LoadAcquire, Locked, LockedOp, Register, StoreRelease, Width
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 use Rattle.assembler.specs.Machine as Small
 from Rattle.assembler.specs.Machine use CanExecute, Core, effective, exchanged, is_known, test
 from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain
-from native.Bool use eqb
-from native.List use length
+from RattleLemmas.Proofs.Tests use le_of_leb, lt_of_ltb
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
 from std.Option use none, some
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
-
-built : (n : ℕ)
-    → n < 2 ^ 64
-    → Execute.keep_rest
-        (Execute.keep_rest
-          (Execute.keep_rest (n % 2 ^ 16 * 2 ^ (16 * 0) % 2 ^ 64) (n / 2 ^ (16 * 1) % 2 ^ 16) 1 % 2 ^ 64)
-          (n / 2 ^ (16 * 2) % 2 ^ 16) 2 % 2 ^ 64)
-        (n / 2 ^ (16 * 3) % 2 ^ 16) 3
-      ≡ n
-built n fits = grind_qf only fits
 
 small_again : {m n : ℕ} → m ≡ n → n < 2 ^ 64 → m % 2 ^ 64 ≡ m
 small_again same fits = omega only (same, fits)
@@ -156,34 +147,147 @@ mod _ {image : Image} where
               is_barrier_if_not.1 (refl, refl) (λ _. refl)
               (rest _ (stays (omega only (here, sizes)))))
 
+  -- Puts a constant in X16.
+  quiet_constant : {Then : Registers → Type 0} {s : Core} {now : Registers} {pc : ℕ} {rest : List ℕ} (n : ℕ)
+      → (n < 2 ^ 64) × (pc % 4 ≡ 0) × (pc + 4 * length (constant_words 16 n) < 2 ^ 47)
+      → HasWords image pc (constant_words 16 n ++ rest)
+      → Stands no_hole s pc (record { registers = now; bytes = s.bytes })
+      → ((next : Registers) (last : ℕ)
+          → last ≡ pc + 4 * length (constant_words 16 n)
+          → HasWords image last rest
+          → Stands no_hole s last (record { registers = next; bytes = s.bytes })
+          → next.x 16 ≡ n
+          → Quietly arm64_chip image Then next)
+      → Quietly arm64_chip image Then now
+  quiet_constant {Then} {s} {now} {pc} {rest} n sizes words old goes =
+      by_size (ltb n (2 ^ 16)) (ltb n (2 ^ 32)) (leb (2 ^ 64 - 2 ^ 16) n) (leb (2 ^ 64 - 2 ^ 32) n)
+        refl refl refl refl sizes.2 words goes
+    where
+      chosen : (a b c e : Bool) → List ℕ
+      chosen a b c e =
+          cond a [ part_word 0xD2800000 16 n 0 ] (
+            cond b [ part_word 0xD2800000 16 n 0, part_word 0xF2800000 16 n 1 ] (
+              cond c [ part_word 0x92800000 16 (2 ^ 64 - 1 - n) 0 ] (
+                cond e [ part_word 0x92800000 16 (2 ^ 64 - 1 - n) 0, part_word 0xF2800000 16 n 1 ]
+                  [ part_word 0xD2800000 16 n 0, part_word 0xF2800000 16 n 1, part_word 0xF2800000 16 n 2,
+                    part_word 0xF2800000 16 n 3 ])))
+
+      Goes : List ℕ → Type 0
+      Goes own =
+          (next : Registers) (last : ℕ)
+          → last ≡ pc + 4 * length own
+          → HasWords image last rest
+          → Stands no_hole s last (record { registers = next; bytes = s.bytes })
+          → next.x 16 ≡ n
+          → Quietly arm64_chip image Then next
+
+      by_size : (a b c e : Bool)
+          → ltb n (2 ^ 16) ≡ a
+          → ltb n (2 ^ 32) ≡ b
+          → leb (2 ^ 64 - 2 ^ 16) n ≡ c
+          → leb (2 ^ 64 - 2 ^ 32) n ≡ e
+          → pc + 4 * length (chosen a b c e) < 2 ^ 47
+          → HasWords image pc (chosen a b c e ++ rest)
+          → Goes (chosen a b c e)
+          → Quietly arm64_chip image Then now
+      by_size true _ _ _ is _ _ _ low words goes =
+          quiet_aside 16 _ (omega only) (is_movz 16 n (omega only)) (refl, refl) (λ _. refl) (omega only (low, sizes)) words old
+            λ words one. goes _ _ (omega only) words one (grind_qf only (lt_of_ltb n (2 ^ 16) is))
+      by_size false true _ _ _ is _ _ low words goes =
+          quiet_aside 16 _ (omega only) (is_movz 16 n (omega only)) (refl, refl) (λ _. refl) (omega only (low, sizes)) words old
+            λ words one.
+          quiet_aside 16 _ (omega only) (is_movk 16 n 1 (omega only) (omega only)) (refl, refl) (λ _. refl)
+            (omega only (low, sizes)) words one λ words two.
+          goes _ _ (omega only) words two (grind_qf only (lt_of_ltb n (2 ^ 32) is))
+      by_size false false true _ _ _ is _ low words goes =
+          quiet_aside 16 _ (omega only) (is_movn 16 (2 ^ 64 - 1 - n) (omega only)) (refl, refl) (λ _. refl)
+            (omega only (low, sizes)) words old λ words one.
+          goes _ _ (omega only) words one (grind_qf only (sizes, le_of_leb (2 ^ 64 - 2 ^ 16) n is))
+      by_size false false false true _ _ _ is low words goes =
+          quiet_aside 16 _ (omega only) (is_movn 16 (2 ^ 64 - 1 - n) (omega only)) (refl, refl) (λ _. refl)
+            (omega only (low, sizes)) words old λ words one.
+          quiet_aside 16 _ (omega only) (is_movk 16 n 1 (omega only) (omega only)) (refl, refl) (λ _. refl)
+            (omega only (low, sizes)) words one λ words two.
+          goes _ _ (omega only) words two (grind_qf only (sizes, le_of_leb (2 ^ 64 - 2 ^ 32) n is))
+      by_size false false false false _ _ _ _ low words goes =
+          quiet_aside 16 _ (omega only) (is_movz 16 n (omega only)) (refl, refl) (λ _. refl) (omega only (low, sizes)) words old
+            λ words one.
+          quiet_aside 16 _ (omega only) (is_movk 16 n 1 (omega only) (omega only)) (refl, refl) (λ _. refl)
+            (omega only (low, sizes)) words one λ words two.
+          quiet_aside 16 _ (omega only) (is_movk 16 n 2 (omega only) (omega only)) (refl, refl) (λ _. refl)
+            (omega only (low, sizes)) words two λ words three.
+          quiet_aside 16 _ (omega only) (is_movk 16 n 3 (omega only) (omega only)) (refl, refl) (λ _. refl)
+            (omega only (low, sizes)) words three λ words four.
+          goes _ _ (omega only) words four (grind_qf only sizes)
+
   -- Puts an address in X16.
   quiet_address : {Then : Registers → Type 0} {s : Core} {now : Registers} {pc : ℕ} {rest : List ℕ} (a : Address)
       → IsI32 a.offset
-      → (pc % 4 ≡ 0) × (pc + 20 < 2 ^ 47)
+      → (pc % 4 ≡ 0) × (pc + 4 * length (address_words a) < 2 ^ 47)
       → HasWords image pc (address_words a ++ rest)
       → Stands no_hole s pc (record { registers = now; bytes = s.bytes })
       → ((next : Registers) (last : ℕ)
-          → last ≡ pc + 20
+          → last ≡ pc + 4 * length (address_words a)
           → HasWords image last rest
           → Stands no_hole s last (record { registers = next; bytes = s.bytes })
           → next.x 16 % 2 ^ 64 ≡ effective a s
           → Quietly arm64_chip image Then next)
       → Quietly arm64_chip image Then now
-  quiet_address {s = s} {now} {pc} a fits sizes words old rest =
-      let n = sign_extended a.offset in
-      let (same, is_word) = immediate_is a.offset fits in
-      quiet_aside 16 _ (omega only) (is_movz 16 n (omega only)) (refl, refl) (λ _. refl) (omega only sizes) words old
-        λ words one.
-      quiet_aside 16 _ (omega only) (is_movk 16 n 1 (omega only) (omega only)) (refl, refl) (λ _. refl)
-        (omega only sizes) words one λ words two.
-      quiet_aside 16 _ (omega only) (is_movk 16 n 2 (omega only) (omega only)) (refl, refl) (λ _. refl)
-        (omega only sizes) words two λ words three.
-      quiet_aside 16 _ (omega only) (is_movk 16 n 3 (omega only) (omega only)) (refl, refl) (λ _. refl)
-        (omega only sizes) words three λ words four.
-      quiet_aside 16 _ (omega only) (is_add 16 (number a.base) 16 (omega only (number-lt a.base))) (refl, refl)
-        (λ _. refl) (omega only sizes) words four λ words five.
-      rest _ _ (omega only) words five
-        (added (reads_register a.base (is_no_hole a.base) four) (built n (rw same is_word)) same)
+  quiet_address {Then} {s} {now} {pc} {rest} a fits sizes words old goes =
+      by_size (ltb n 4096) (ltb (2 ^ 64 - 4096) n) refl refl sizes.1 words
+        (λ next last is_last words there has.
+          goes next last is_last words there (has ∙ ap (λ it. Small.wrap (s.register a.base + it)) (immediate_is a.offset fits).0))
+    where
+      n : ℕ
+      n = sign_extended a.offset
+
+      is_word : n < 2 ^ 64
+      is_word = rw (immediate_is a.offset fits).0 (immediate_is a.offset fits).1
+
+      sum : ℕ
+      sum = three_registers 0x8B000000 16 (number a.base) 16
+
+      chosen : (a b : Bool) → List ℕ
+      chosen is_up is_down =
+          cond is_up [ short_sum 0x91000000 16 (number a.base) n ] (
+            cond is_down [ short_sum 0xD1000000 16 (number a.base) (2 ^ 64 - n) ] (constant_words 16 n ++ [ sum ]))
+
+      Goes : List ℕ → Type 0
+      Goes own =
+          (next : Registers) (last : ℕ)
+          → last ≡ pc + 4 * length own
+          → HasWords image last rest
+          → Stands no_hole s last (record { registers = next; bytes = s.bytes })
+          → next.x 16 % 2 ^ 64 ≡ Small.wrap (s.register a.base + n)
+          → Quietly arm64_chip image Then next
+
+      by_size : (b c : Bool)
+          → ltb n 4096 ≡ b
+          → ltb (2 ^ 64 - 4096) n ≡ c
+          → pc + 4 * length (chosen b c) < 2 ^ 47
+          → HasWords image pc (chosen b c ++ rest)
+          → Goes (chosen b c)
+          → Quietly arm64_chip image Then now
+      by_size true _ is _ low words goes =
+          quiet_aside 16 _ (omega only)
+            (is_short_add 16 (number a.base) n (omega only, omega only (number-lt a.base), lt_of_ltb n 4096 is))
+            (refl, refl) (λ _. refl) (omega only (low, sizes)) words old λ words one.
+          goes _ _ (omega only) words one (rw (reads_register a.base (is_no_hole a.base) old) (grind_qf only))
+      by_size false true _ is low words goes =
+          let high = lt_of_ltb (2 ^ 64 - 4096) n is in
+          quiet_aside 16 _ (omega only)
+            (is_short_sub 16 (number a.base) (2 ^ 64 - n) (omega only, omega only (number-lt a.base), omega only high))
+            (refl, refl) (λ _. refl) (omega only (low, sizes)) words old λ words one.
+          goes _ _ (omega only) words one
+            (rw (reads_register a.base (is_no_hole a.base) old) (grind_qf only (high, is_word)))
+      by_size false false _ _ low words goes =
+          quiet_constant n (is_word, sizes.0, omega only (low, length-append (constant_words 16 n) [ sum ]))
+            (subst (HasWords image pc) (append_assoc (constant_words 16 n) [ sum ] rest) words) old
+            λ next last is_last words four has.
+          quiet_aside 16 _ (omega only) (is_add 16 (number a.base) 16 (omega only (number-lt a.base))) (refl, refl)
+            (λ _. refl) (omega only (is_last, low, length-append (constant_words 16 n) [ sum ], sizes)) words four λ words five.
+          goes _ _ (omega only (is_last, length-append (constant_words 16 n) [ sum ])) words five
+            (rw (reads_register a.base (is_no_hole a.base) four, has) (grind_qf only))
 
 -- ## The access
 
@@ -405,8 +509,9 @@ makes_ordered : (image : Image) (access : Access) (i : Instruction) (a : Address
     → Shows arm64_chip registers pc s
     → Quietly arm64_chip image (MakesAccess arm64_chip image access i to s) registers
 makes_ordered image access i a pc to s registers ordered fits words is_end sizes shown =
-    let ends : to ≡ pc + 24 = is_end ∙ ap (λ words. pc + 4 * length words) (ordered_words_are ordered) in
-    quiet_address a fits (omega only (ends, sizes)) (subst (HasWords image pc) (ordered_words_are ordered) words)
+    let ends : to ≡ pc + 4 * length (address_words a) + 4 =
+      omega only (is_end, ap length (ordered_words_are ordered), length-append (address_words a) [ ordered_code i ]) in
+    quiet_address a fits (sizes.0, omega only (ends, sizes)) (subst (HasWords image pc) (ordered_words_are ordered) words)
       (stands shown) λ next last is_last words old address.
       at_once i to s λ bytes allowed.
         does_ordered {rights = atomic access} last to (record s { bytes = bytes }) (record { registers = next; bytes = bytes })
@@ -429,10 +534,12 @@ makes_access image access (LoadAcquire r w a) pc to s registers fits words is_en
 makes_access image access (StoreRelease w a r) pc to s registers fits words is_end sizes shown _ =
     makes_ordered image access (StoreRelease w a r) a pc to s registers (by_release w a r) fits.0 words is_end sizes shown
 makes_access image access (Locked LockedOp.Swap w a r) pc to s registers fits words is_end sizes shown _ =
-    quiet_address a fits.0 (omega only (is_end, sizes)) words (stands shown)
+    let ends : to ≡ pc + 4 * length (address_words a) + 4 =
+      omega only (is_end, length-append (address_words a) [ atomic_word 0x38E08000 w (number r) (number r) ]) in
+    quiet_address a fits.0 (sizes.0, omega only (ends, sizes)) words (stands shown)
       λ next last is_last words old address.
         settles (updates_one image access w a r to s LockedOp.Swap {next = next}
-          (omega only (is_last, is_end, sizes)) words
+          (omega only (is_last, ends, sizes)) words
           (is_swap w (number r) (number r) (omega only (number-lt r))) refl (isn't_zero r) refl old address
           λ bytes.
             (refl,
@@ -440,10 +547,12 @@ makes_access image access (Locked LockedOp.Swap w a r) pc to s registers fits wo
                 (same_store (Small.byte_count w) (effective a s) (s.register r) bytes),
               λ _. refl))
 makes_access image access (Locked LockedOp.Add w a r) pc to s registers fits words is_end sizes shown _ =
-    quiet_address a fits.0 (omega only (is_end, sizes)) words (stands shown)
+    let ends : to ≡ pc + 4 * length (address_words a) + 4 =
+      omega only (is_end, length-append (address_words a) [ atomic_word 0x38E00000 w (number r) (number r) ]) in
+    quiet_address a fits.0 (sizes.0, omega only (ends, sizes)) words (stands shown)
       λ next last is_last words old address.
         settles (updates_one image access w a r to s LockedOp.Add {next = next}
-          (omega only (is_last, is_end, sizes)) words
+          (omega only (is_last, ends, sizes)) words
           (is_add_update w (number r) (number r) (omega only (number-lt r))) refl (isn't_zero r) refl old address
           λ bytes.
             (refl,
@@ -452,10 +561,13 @@ makes_access image access (Locked LockedOp.Add w a r) pc to s registers fits wor
                 (same_store (Small.byte_count w) (effective a s) _ bytes),
               λ _. refl))
 makes_access image access (Locked LockedOp.CompareSwap w a r) pc to s registers fits words is_end sizes shown _ =
-    quiet_address a fits.0 (omega only (is_end, sizes)) words (stands shown)
+    let ends : to ≡ pc + 4 * length (address_words a) + 20 =
+      omega only (is_end, length-append (address_words a) [ 0xD3400011 + last_bit w * 2 ^ 10, atomic_word 0x08E0FC00 w 0 (number r), three_registers 0xEB000000 31 0 17,
+        0x54000040, 0xD50339BF ]) in
+    quiet_address a fits.0 (sizes.0, omega only (ends, sizes)) words (stands shown)
       λ next last is_last words before address.
         quiet_aside 17 (reg next 0 % 2 ^ (last_bit w + 1)) (omega only) (is_expected w) (refl, refl) (λ _. refl)
-          (omega only (is_last, is_end, sizes)) words before λ words old.
-          settles (exchanges image access w a r to s (omega only (is_last, is_end, sizes)) words old address
+          (omega only (is_last, ends, sizes)) words before λ words old.
+          settles (exchanges image access w a r to s (omega only (is_last, ends, sizes)) words old address
             (kept w (reads_register Rax refl before)))
 makes_access image access _ pc to s registers _ _ _ _ _ never = absurd never

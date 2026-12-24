@@ -17,6 +17,8 @@ on:
       - 'rattle/tools/release/ci-macs.sh'
       - 'rattle/library/**'
       - 'rattle/tests/rattle-mac/darwin/**'
+      - 'rattle/tests/rattle-mac/call-kinds.sh'
+      - 'rattle/tests/rattle-mac/call_kinds.py'
       - 'rattle/tools/arm64-port/M7-darwin/**'
       - 'rattle/tools/arm64-port/M7-execution/**'
       - 'rattle/tools/rattle-mac/build.sh'
@@ -45,7 +47,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          sparse-checkout: rattle/tools/release
+      # Names and numbers that a file gives of another. It takes seconds here, and a Mac's build would fail on some of them.
+      - name: Look for stale references
+        run: python3 -B rattle/tools/ci-proofs/preflight.py
+      - name: Test the script that says how each test ended
+        run: python3 -B rattle/tools/release/test-ci-steps.py
       - id: macs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,6 +106,7 @@ jobs:
       - name: Check the build cache
         run: python3 -B rattle/tools/release/ci-cache.py unpack "$RUNNER_TEMP/build-store" "$RUNNER_TEMP/build-cache"
       - name: Build baseline compiler and AnTT from the checkout
+        id: baseline
         run: |
           /opt/homebrew/bin/bash rattle/tools/release/build-native.sh \
             --compiler "$RUNNER_TEMP/stage1b-bootstrap-arm64-macos" \
@@ -137,7 +144,25 @@ jobs:
         if: steps.compared.outputs.cache-matched-key != ''
         run: |
           python3 -B rattle/tools/release/ci-cache.py compare "$RUNNER_TEMP/build-store" "$RUNNER_TEMP/fresh-store"
+      # The tests below run also after a fault in another, if what they need is there. The last step says how each ended.
+      - name: Build the compiler that releases have, with the proved Quick
+        id: proved-quick
+        if: ${{ !cancelled() && steps.baseline.outcome == 'success' }}
+        run: |
+          /opt/homebrew/bin/bash rattle/tools/release/build-native.sh \
+            --compiler "$RUNNER_TEMP/stage1b-bootstrap-arm64-macos" \
+            --work "$RUNNER_TEMP/release" --cache "$RUNNER_TEMP/build-cache" \
+            --proved-quick --jobs 3 --no-bundle
+      - name: Check that calls and returns are of one kind, by the baseline, Quick and O3
+        id: call-kinds
+        if: ${{ !cancelled() && steps.proved-quick.outcome == 'success' }}
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/release/dist/rattle-aarch64-macos" STORE="$RUNNER_TEMP/call-kinds-store" JOBS=3
+          cd rattle
+          /opt/homebrew/bin/bash tests/rattle-mac/call-kinds.sh "$RUNNER_TEMP/call-kinds"
       - name: Generate AnTT mounts
+        id: mounts
+        if: ${{ !cancelled() && steps.baseline.outcome == 'success' }}
         run: |
           test -x "$ANTT"
           test -x "$RATTLE_BIN"
@@ -145,4 +170,12 @@ jobs:
           source bootstrap/mac-env.sh
           bash bootstrap/mounts/generate.sh
       - name: Compare direct and proved file, process, thread and socket behavior
+        id: parity
+        if: ${{ !cancelled() && steps.mounts.outcome == 'success' }}
         run: /opt/homebrew/bin/bash rattle/tests/rattle-mac/darwin/check.sh
+      - name: Say how each test ended
+        if: ${{ !cancelled() }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: |
+          python3 -B rattle/tools/release/ci-steps.py proved-quick call-kinds mounts parity

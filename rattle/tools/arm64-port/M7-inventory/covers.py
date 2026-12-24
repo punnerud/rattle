@@ -191,12 +191,14 @@ THEOREMS = [
     ("is_orr", 0xAA000000, D | N | M, None), ("is_eor", 0xCA000000, D | N | M, None), ("is_ands", 0xEA000000, D | N | M, None),
     ("is_add", 0x8B000000, D | N | M, None), ("is_adds", 0xAB000000, D | N | M, None), ("is_subs", 0xEB000000, D | N | M, None),
     ("is_mul", 0x9B007C00, D | N | M, None), ("is_csel", 0x9A800000, D | N | M | COND, None), ("is_movz", 0xD2800000, D | IMM16, None),
+    ("is_movn", 0x92800000, D | IMM16, lambda w: at(w, 0, 5) != 31),
+    *[(name, op, D | N | 4095 << 10, lambda w: 31 not in (at(w, 0, 5), at(w, 5, 5))) for name, op in (("is_short_add", 0x91000000), ("is_short_sub", 0xD1000000))],
     ("is_movk", 0xF2800000, D | IMM16 | 3 << 21, None), ("is_load", 0x38400000, SIZE | D | N | IMM9, ours), ("is_store", 0x38000000, SIZE | D | N | IMM9, ours),
     ("is_ubfm", 0xD3400000, D | N | 63 << 10, lambda w: same(w) and last(w)), ("is_sbfm", 0x93400000, D | N | 63 << 10, lambda w: same(w) and last(w)),
     ("is_shift", 0x9AC02000, D | N | M | 3 << 10, lambda w: at(w, 10, 2) < 3), ("is_next_word", 0x10000070, 0, None), ("is_next_word", 0x100000B0, 0, None),
     ("is_next_word", 0x100000D0, 0, None), ("is_distance_load", 0x98000071, 0, None), ("is_call_load", 0x98000091, 0, None), ("is_push", 0xF81F8C90, 0, None),
-    ("is_pop", 0xF8408490, 0, None), ("is_br", 0xD61F0000, N, None), ("is_skip", 0x14000002, 0, None), ("is_cfinv", 0xD500401F, 0, None),
-    ("is_branch_if", 0x540000C0, 15, lambda w: at(w, 0, 4) not in (4, 5, 14, 15)), ("is_adcs", 0xBA000000, D | N | M, None), ("is_sbcs", 0xFA000000, D | N | M, None),
+    ("is_pop", 0xF8408490, 0, None), ("is_br", 0xD61F0000, N, None), ("is_skip", 0x14000002, 0, None), ("is_branch", 0x14000000, 2 ** 26 - 1, None), ("is_cfinv", 0xD500401F, 0, None),
+    ("is_branch_if", 0x540000C0, 15, lambda w: at(w, 0, 4) not in (4, 5, 14, 15)), ("is_branch_over", 0x54000040, 15, lambda w: at(w, 0, 4) not in (4, 5, 14, 15)), ("is_adcs", 0xBA000000, D | N | M, None), ("is_sbcs", 0xFA000000, D | N | M, None),
     ("is_rorv", 0x9AC02C00, D | N | M, None), ("is_umulh", 0x9BC07C00, D | N | M, None), ("is_sdiv", 0x9AC00C00, D | N | M, None), ("is_msub", 0x9B008000, D | N | M, None),
     ("is_extr", 0x93C0FC00, D | N | M, None), ("is_csinc", 0x9A800400, D | N | M | COND, None), ("is_cmeq", 0x6EE08C00, D | N | M, None), ("is_bfm", 0xB3401C00, D | N, None),
     ("is_clz", 0xDAC01000, D | N, None), ("is_rbit", 0xDAC00000, D | N, None), ("is_dup", 0x4E080400, D | N, None), ("is_umov", 0x4E083C00, D | N | 1 << 20, None),
@@ -229,7 +231,7 @@ def _given():
     three = lambda op, d, n, m: op + (m << 16) + (n << 5) + d
     yield from (0, 0xD503201F, 0xD503203F, 0xD63F0380, 0xD61F0200, 0xD61F0220, 0xF81F8C90, 0xF8408490, 0xD500401F, 0x98000071, 0x98000091, 0x14000002, 0x54000040, 0xD50339BF)
     yield from (0x10000010 + n * 32 for n in (3, 5, 6))
-    yield from (0x540000C0 + c for c in (0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13))
+    yield from (op + c for op in (0x540000C0, 0x54000040) for c in (0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13))
     yield from (0xB50000A2, 0xAA1003E0, 0x1400000B, 0xD2800810, 0xBA000000, 0xBA020042, 0xFA513042, 0x54000043, 0xCB110042, 0xD1000610, 0xB5FFFF50)
     yield from (0x0E205A52, 0x0E31BA52, 0xD53B4210, 0xD53B4211, 0xD51B4210, 0xD51B4211, 0xD2BA0011, 0xD2F00010, 0xD2ABE010, 0xD2E87C10, 0x9E670214)
     yield from (three(0x9A804000, 16, 31, 16), three(0x9A806000, 16, 17, 16), three(0x9AC02800, 2, 0, 17), 0xAA1103E2, 0xAA1103E0)
@@ -283,8 +285,12 @@ def runtime(w):
 def given(w):
     """Is this one of the proved encoder's words? Those with a constant or an offset are told by their fields."""
     if w in GIVEN: return True
+    # A jump within a function.
+    if w >> 26 == 0x14000000 >> 26: return True
     d, n = at(w, 0, 5), at(w, 5, 5)
-    if w >> 21 in (0xD2800000 >> 21, *(0xF2800000 + (p << 21) >> 21 for p in range(1, 4))): return d < 18
+    if w >> 21 in (0xD2800000 >> 21, 0x92800000 >> 21, *(0xF2800000 + (p << 21) >> 21 for p in range(1, 4))): return d < 18
+    # `sum_words`. It writes no `SUB` of 0.
+    if w >> 22 in (0x91000000 >> 22, 0xD1000000 >> 22): return d < 17 and n < 16 and (w >> 30 & 1 == 0 or at(w, 10, 12) > 0)
     if w & 0x3FE00C00 in (0x38400000, 0x38000000): return n < 16 and (d < 16 or d == 17 and w >> 21 == 0xF8400000 >> 21)
     # The first of two has offsets below 240, and the second has 16 more.
     if w & 0xFFE00C00 in (0x3CC00000, 0x3C800000):

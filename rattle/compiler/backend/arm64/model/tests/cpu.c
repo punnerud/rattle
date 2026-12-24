@@ -33,7 +33,14 @@ static void on_fault(int signal, siginfo_t *info, void *context) {
   fault_pc = (uint64_t)((ucontext_t *)context)->uc_mcontext->__ss.__pc; faulted = signal; siglongjmp(out, 1);
 }
 static uint64_t place(const char *t) { return t[0] == 'D' ? (uint64_t)data + atoi(t + 2) : strtoull(t, 0, 16); }
+// The model has no FPCR, and takes it to be zero: nearest even, subnormals kept, and a NaN operand's own payload.
+static uint64_t control(void) { uint64_t fpcr; __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr)); return fpcr; }
+static void *of_thread(void *to) { *(uint64_t *)to = control(); return 0; }
 int main(void) {
+  uint64_t own = control(), other = 1; pthread_t thread;
+  if (pthread_create(&thread, 0, of_thread, &other) || pthread_join(thread, 0) || own || other) {
+    fprintf(stderr, "FPCR is %llx, and %llx in a new thread\n", own, other); return 1;
+  }
   uint32_t *code = mmap((void *)0x300000000, 16384, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
   if (code == MAP_FAILED) { perror("mmap"); return 1; }
   char line[4096]; static char other_stack[65536];
