@@ -5,7 +5,8 @@
     RATTLE=... ANTT=... wrong.py OUT [NAME...]     (or `alarms`)
 
 OUT is where ../../check.sh has passed. The changes are made in its tree, and taken back. Each line ends with the
-first error, for a reader to see that the change was refused for what it says."""
+first error, and the whole text is in OUT/said, for a reader to see that the change was refused for what it says. A refusal
+shows nothing if a lemma only spells the old word, or a type or a name no longer fits."""
 import os, re, sys
 sys.dont_write_bytecode = True
 crate = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -265,6 +266,17 @@ wrong |= {
     "a routine that writes SP": (LU2, ("0xCB000021, 0xD5033BBF,", "{i = richer barrier} a.at", "    add, branch, branch_if,"),
                                  ("0xCB000021, 0x910003FF,", "{i = add_stack 31 31 0} a.at", "    add, add_stack, branch, branch_if,"),
                                  "asks_from"),
+    # What each routine promises of threads. The word, its instruction and the step's own reason change together, so
+    # that what is refused is the claim: the solver has to find where it fails.
+    "a wait that is given 0 for the value": ("lemmas/Sleeping.antt lemmas/ShortCode.antt",
+        ("0x2A0603E2", "lsl 0 2 31 6)}", "(word_moved _ _ c.has.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0)"),
+        ("0x2A1F03E2", "lsl 0 2 31 31)}", "(grind_qf only c.has)"), "waits_for"),
+    "a thread that reads its stack after it is unmapped": ("lemmas/Ending.antt lemmas/Child.antt lemmas/SpawnCode.antt",
+        ("0xD5033BBF, 0, 0xD2800000, 0 ]", "fixed 0x94000018, fixed 0xD2800000,",
+         "leaves_one (movz 0 0 0) (word_at at (code 41 omega refl)) (rw at (omega only is_aligned)) refl\n            refl tt\n"),
+        ("0xD5033BBF, 0, 0xF8400260, 0 ]", "fixed 0x94000018, fixed 0xF8400260,",
+         "leaves_one (ldr bits64 unscaled 0 19 0) (word_at at (code 41 omega refl)) (rw at (omega only is_aligned)) refl\n"
+         "            refl (record { each = λ _ above below. grind_qf only (above, below); is_low = grind_qf only tt })\n"), "leaves"),
     "a threaded program that ends with 41": (W2, "      → code ≡ 42\n", "      → code ≡ 41\n", "threaded_ends_with_42"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
@@ -355,6 +367,7 @@ for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not na
         good = code != 0 and any(f == step[0] or path.endswith(".rt") and f.startswith(step[0]) for f in found) and errors and not unread
         text = f"refused in {', '.join(found)}: {(unread or errors or [said])[0][:120]}" if code else "ACCEPTED"
         if unread: text = "NOT READ, " + text
+    os.makedirs(f"{prove.OUT}/said", exist_ok=True); open(f"{prove.OUT}/said/{name.replace('/', '-')}.txt", "w").write(said)
     bad += not good; print(f"{'ok ' if good else 'BAD'} {name}: {text}", flush=True)
 if not names or "alarms" in names:
     code, said, found = check({"lemmas/Alarm.antt": read("tests/Alarm.antt"), "specs/Lemmas.antt": read("specs/Lemmas.antt") + "pub mod Alarm\n"})

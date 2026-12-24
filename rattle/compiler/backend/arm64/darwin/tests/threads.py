@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """threads.py: changes to `refinement/threads` that have to be refused, and where; and the alarm in Threads.antt.
 
-    ANTT=... threads.py OUT     (OUT is a new folder, for a copy)"""
+    ANTT=... threads.py OUT     (OUT is a new folder, for a copy and, in OUT/said, the whole text of each refusal)"""
 import os, re, shutil, subprocess, sys
 here = os.path.dirname(os.path.realpath(__file__)); rattle = here.split("/compiler/backend/")[0]; out = os.path.abspath(sys.argv[1])
 part = "compiler/backend/refinement/threads"
@@ -55,6 +55,7 @@ for name, (changes, *rest) in wrong.items():
         texts[f] = read(f).replace(old, new)
         if "range 0 0" in new: texts[f] = texts[f].replace("use none\n", "use none, some\n").replace("use in_range\n", "use in_range, range\n")
     code, said, found = check(texts)
+    os.makedirs(f"{out}/said", exist_ok=True); open(f"{out}/said/{name}.txt", "w").write(said)
     tell(code == 1 and found and found <= set(steps.split()), f"{name}: " + (f"refused in {', '.join(sorted(found))}" if code else "ACCEPTED"))
 lib = read("src/Lib.antt") + "pub mod Alarm\n"
 code, said, found = check({"src/Alarm.antt": open(f"{here}/Threads.antt").read(), "src/Lib.antt": lib})
