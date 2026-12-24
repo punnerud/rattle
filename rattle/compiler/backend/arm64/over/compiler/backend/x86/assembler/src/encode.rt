@@ -4,6 +4,7 @@
 //! Turns an instruction into A64 words, as `specs/Encoding.antt` defines.
 
 ghost { use Rattle.assembler.specs.Encoding as spec };
+ghost { from Rattle.assembler.types use Relative };
 ghost { from Rattle.object.specs.Code use little_endian };
 
 use crate::fields::*;
@@ -19,6 +20,9 @@ const X17: u8 = 17;
 /// The zero register.
 const XZR: u8 = 31;
 
+/// `B`, before its distance is filled in.
+const BRANCH: u32 = 0x1400_0000;
+
 /// `BR X16`
 const JUMP: u32 = 0xD61F_0200;
 
@@ -28,7 +32,8 @@ const PUSH: u32 = 0xF81F_8C90;
 /// `LDR X16, [X4], #8`
 const POP: u32 = 0xF840_8490;
 
-/// Returns whether the instruction has an encoding, and they all do.
+/// Returns whether the instruction has an encoding. They all do, but for a jump of one
+/// word that doesn't reach.
 pub fn encode(out: &mut Vec<u8>, instruction: Instruction) -> bool
     ensures bytes { out.new ≡ out.old ++ spec.encode instruction }
     ensures fits { spec.FitsTypes instruction }
@@ -170,8 +175,9 @@ pub fn encode(out: &mut Vec<u8>, instruction: Instruction) -> bool
         Pause => word(out, 0xD503_203F),
 
         Relative(op, distance) => {
-            relative_words(out, op);
-            word(out, distance);
+            near_words(out, op);
+            word(out, last_word(op, distance));
+            return is_reached(op, distance);
         }
         CallIndirect(r) => {
             move_word(out, X17, number(r));
@@ -499,12 +505,12 @@ fn relative_words(out: &mut Vec<u8>, op: RelativeOp)
     ensures { out.new ≡ out.old ++ spec.code_bytes (spec.relative_words op) }
 {
     match op {
-        RelativeOp::Jump => {
+        RelativeOp::Jump | RelativeOp::FarJump => {
             next_word(out, 5);
             distance(out, X16);
             word(out, JUMP);
         }
-        RelativeOp::JumpIf(condition) => {
+        RelativeOp::JumpIf(condition) | RelativeOp::FarJumpIf(condition) => {
             word(out, 0x5400_00C0 + inverted_code(condition) as u32);
             next_word(out, 5);
             distance(out, X16);
@@ -523,6 +529,61 @@ fn relative_words(out: &mut Vec<u8>, op: RelativeOp)
             word(out, 0x1400_0002);
         }
     }
+}
+
+/// Writes the part of a jump to a label that comes before its last word.
+pub fn near_opcode(out: &mut Vec<u8>, op: RelativeOp)
+    ensures { out.new ≡ out.old ++ spec.near_opcode op }
+{
+    near_words(out, op);
+}
+
+/// The last word until its label is known.
+pub fn waiting_word(op: RelativeOp) -> u32
+    ensures { result ≡ spec.waiting_word op }
+{
+    match op {
+        RelativeOp::Jump | RelativeOp::JumpIf(_) => BRANCH,
+        _ => 0,
+    }
+}
+
+fn near_words(out: &mut Vec<u8>, op: RelativeOp)
+    ensures { out.new ≡ out.old ++ spec.code_bytes (spec.near_words op) }
+{
+    match op {
+        RelativeOp::Jump => {}
+        RelativeOp::JumpIf(condition) => {
+            word(out, 0x5400_0040 + inverted_code(condition) as u32);
+        }
+        _ => relative_words(out, op),
+    }
+}
+
+fn last_word(op: RelativeOp, distance: u32) -> u32
+    ensures { result ≡ spec.last_word op distance }
+{
+    match op {
+        RelativeOp::Jump | RelativeOp::JumpIf(_) => {
+            BRANCH + distance.wrapping_add(4) / 4 % (1 << 26)
+        }
+        _ => distance,
+    }
+}
+
+fn is_reached(op: RelativeOp, distance: u32) -> bool
+    ensures { result ≡ spec.supports (Relative op distance) }
+{
+    match op {
+        RelativeOp::Jump | RelativeOp::JumpIf(_) => is_near_jump(distance),
+        _ => true,
+    }
+}
+
+fn is_near_jump(distance: u32) -> bool
+    ensures { result ≡ spec.is_near_jump distance }
+{
+    distance % 4 == 0 && distance.wrapping_add(4 + (1 << 27)) < 1 << 28
 }
 
 #[inline(always)]

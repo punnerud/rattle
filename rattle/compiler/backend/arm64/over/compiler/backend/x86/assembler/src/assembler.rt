@@ -4,7 +4,8 @@
 //! Turns instructions and labels into code.
 
 ghost {
-  from Rattle.assembler.specs.Assembler use Draft, IsValid, draft, field_for, label_offset, shifted
+  from Rattle.assembler.specs.Assembler use Draft, IsValid, draft, field_for, form, is_near_form,
+    label_field, label_offset, near_limit, shifted
 };
 ghost { from Rattle.assembler.specs.Assembler use Fragment, Meets };
 ghost { from Rattle.assembler.specs.Labels use AreAimed, IsBoundIn };
@@ -13,7 +14,7 @@ ghost { from RattleLemmas.Quantifiers use All };
 ghost { from native.List use get_elem? as slice_get };
 ghost { from std.List use map };
 
-use crate::instruction::{Instruction, RelativeOp};
+use crate::instruction::{Instruction, RelativeOp, NEAR_LIMIT};
 use crate::encode;
 use limits::MAX_OFFSET;
 use object::{Code, Field, Relocation, Runtime, Symbol};
@@ -58,7 +59,8 @@ impl Unbound {
     }
 }
 
-/// There are more than `MAX_OFFSET` bytes of code, or an instruction has no encoding.
+/// There are more than `MAX_OFFSET` bytes of code, or an instruction has no encoding, or a jump of one
+/// word may not reach: see `use_far`.
 #[derive(Clone, Copy, Debug)]
 pub struct TooLarge {}
 
@@ -70,8 +72,12 @@ pub struct Assembler {
     labels: Vec<Option<u32>>,
     /// Whether each instruction so far has an encoding.
     is_supported: bool,
+    /// Whether there may be a jump of one word.
+    has_near: bool,
+    /// Whether jumps take their long form. What the code does is the same.
+    is_far: bool,
     ghost invariant: {
-        let it = draft bytes relocations jumps labels is_supported in
+        let it = draft bytes relocations jumps labels is_supported has_near in
           IsValid it × AreAimed it
     },
 }
@@ -80,7 +86,8 @@ impl Model for Assembler {
     ghost Value = { Draft };
 
     ghost Assembler = {
-        λ bytes relocations jumps labels is_supported. draft bytes relocations jumps labels is_supported
+        λ bytes relocations jumps labels is_supported has_near _.
+          draft bytes relocations jumps labels is_supported has_near
     };
 }
 
@@ -90,7 +97,7 @@ impl Assembler {
     ghost {
       from Rattle.assembler.specs.Assembler use
         AddsAtMost, Appends, Binds, Contains, Is, IsValid, Nothing, RefersToLabel,
-        RefersToSymbol, Separately, empty, ◌▹◌
+        RefersAs, RefersToSymbol, Separately, TableJump, empty, label_address, ◌▹◌
     };
     ghost {
       from Rattle.assembler.specs.Labels use Closes, IsComplete, IsMade, IsOpen, Opens, Settles
@@ -107,7 +114,22 @@ impl Assembler {
             jumps: Vec::with_capacity(16),
             labels: Vec::with_capacity(16),
             is_supported: true,
+            has_near: false,
+            is_far: false,
         }
+    }
+
+    /// Whether jumps from here on take their long form. The short one reaches 128 MiB, so code that
+    /// is too large with it can be written again with the long one.
+    pub fn use_far(&mut self, is_far: bool)
+        ensures { self.new ≡ self.old }
+    {
+        self.is_far = is_far;
+    }
+
+    /// Whether they do. Then a table of `jump_entry` may not reach.
+    pub fn is_far(&self) -> bool {
+        self.is_far
     }
 
     #[inline(always)]
@@ -144,12 +166,34 @@ impl Assembler {
         ensures labels { Settles self.old self.new }
         ensures size { AddsAtMost self.old self.new 60 }
     {
-        encode::relative_opcode(&mut self.bytes, op);
+        self.jump_as(in_form(self.is_far, op), label);
+    }
+
+    /// A jump of `JUMP_BYTES`, for a table that is entered by the size of its entries.
+    pub fn jump_entry(&mut self, label: Label)
+        requires { IsMade self.old label }
+        ensures appends { Appends self.old self.new (TableJump label) }
+        ensures labels { Settles self.old self.new }
+        ensures size { AddsAtMost self.old self.new 60 }
+    {
+        self.jump_as(RelativeOp::Jump, label);
+    }
+
+    fn jump_as(&mut self, op: RelativeOp, label: Label)
+        requires { IsMade self.old label }
+        ensures appends {
+            Appends self.old self.new (λ at. RefersAs op (label_address at label) at)
+        }
+        ensures labels { Settles self.old self.new }
+        ensures size { AddsAtMost self.old self.new 60 }
+    {
+        encode::near_opcode(&mut self.bytes, op);
         let offset = self.bytes.len();
-        encode::four_bytes(&mut self.bytes, 0);
+        encode::four_bytes(&mut self.bytes, encode::waiting_word(op));
+        self.has_near = self.has_near | is_near_form(op);
 
         if is_short(self.bytes.len()) {
-            self.jumps.push(relocation_at(offset, Field::Near, label));
+            self.jumps.push(relocation_at(offset, label_field(op), label));
         }
     }
 
@@ -204,6 +248,8 @@ impl Assembler {
         self.jumps.clear();
         self.labels.clear();
         self.is_supported = true;
+        self.has_near = false;
+        self.is_far = false;
     }
 
     /// Copies the code out and fills in its jumps.
@@ -221,13 +267,18 @@ impl Assembler {
         ensures whole { IfOk result λ code. length code.bytes % 4 ≡ 0 }
         ensures fits {
             IsOk result
-            ↔ (length self.now.code.bytes ≤ MAX_OFFSET) × (self.now.is_supported ≡ true)
+            ↔ (length self.now.code.bytes ≤ MAX_OFFSET)
+              × (self.now.is_supported ≡ true)
+              × (self.now.has_near ≡ true → length self.now.code.bytes < near_limit)
         }
     {
         if !is_short(self.bytes.len()) {
             return Err(TooLarge {});
         }
         if !self.is_supported {
+            return Err(TooLarge {});
+        }
+        if self.has_near && self.bytes.len() >= NEAR_LIMIT as usize {
             return Err(TooLarge {});
         }
         let _ = &self.jumps;
@@ -241,7 +292,7 @@ impl Assembler {
         l >= 1,
         logic l
         requires complete { IsComplete self.now }
-        requires short { length self.now.code.bytes ≤ MAX_OFFSET }
+        requires short { length self.now.code.bytes < near_limit }
         ensures meets {
             (fragment : Fragment) → Appends empty self.now fragment → Meets result fragment
         }
@@ -266,6 +317,7 @@ impl Assembler {
         requires bound { All (λ jump. IsBoundIn self.now.labels jump.target) self.now.jumps }
         requires short { length self.now.code.bytes < 2 ^ 31 }
         requires supported { self.now.is_supported ≡ true }
+        requires near { self.now.has_near ≡ true → length self.now.code.bytes < near_limit }
         ensures meets {
             (fragment : Fragment) → Appends empty self.now fragment → Meets result fragment
         }
@@ -298,6 +350,9 @@ impl Assembler {
             IsOk result
             ↔ (length self.old.code.bytes + length rest.now.code.bytes ≤ MAX_OFFSET)
               × (self.old.is_supported ≡ true) × (rest.now.is_supported ≡ true)
+              × (rest.now.has_near ≡ true → length rest.now.code.bytes < near_limit)
+              × (self.old.has_near ≡ true
+                → length self.old.code.bytes + length rest.now.code.bytes < near_limit)
         }
     {
         self.append(&rest.finish()?);
@@ -308,6 +363,7 @@ impl Assembler {
     pub fn append(&mut self, code: &Code)
         requires { length code.now.bytes % 4 ≡ 0 }
         ensures supported { self.new.is_supported ≡ self.old.is_supported }
+        ensures near { self.new.has_near ≡ self.old.has_near }
         ensures appends { Appends self.old self.new (Contains code.now) }
         ensures labels { Settles self.old self.new }
         ensures size {
@@ -372,6 +428,35 @@ fn field_for(op: RelativeOp) -> Field
 }
 
 #[inline(always)]
+fn label_field(op: RelativeOp) -> Field
+    ensures { result ≡ label_field op }
+{
+    match op {
+        RelativeOp::Jump | RelativeOp::JumpIf(_) => Field::Branch26,
+        _ => Field::Near,
+    }
+}
+
+fn is_near_form(op: RelativeOp) -> bool
+    ensures { result ≡ is_near_form op }
+{
+    matches!(op, RelativeOp::Jump | RelativeOp::JumpIf(_))
+}
+
+fn in_form(is_far: bool, op: RelativeOp) -> RelativeOp
+    ensures { result ≡ form is_far op }
+{
+    if !is_far {
+        return op;
+    }
+    match op {
+        RelativeOp::Jump => RelativeOp::FarJump,
+        RelativeOp::JumpIf(condition) => RelativeOp::FarJumpIf(condition),
+        _ => op,
+    }
+}
+
+#[inline(always)]
 fn relocation_at<T: Copy>(offset: usize, field: Field, target: T) -> Relocation<T>
     requires { offset < 2 ^ 32 }
     ensures { result ≡ record { offset = offset; field = field; target = target } }
@@ -399,11 +484,13 @@ fn is_short(len: usize) -> bool
 
 fn nearest_offset(len: usize) -> u32
     ensures inside { (result ≤ len) × (result < 2 ^ 31) }
+    ensures whole { len % 4 ≡ 0 → result % 4 ≡ 0 }
     ensures exact { len < 2 ^ 31 → result ≡ len }
 {
     if is_short(len) {
         len as u32
     } else {
-        MAX_OFFSET
+        // The last word that a label can have.
+        MAX_OFFSET - 3
     }
 }
