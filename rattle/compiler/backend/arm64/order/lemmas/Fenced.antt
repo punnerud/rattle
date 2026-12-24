@@ -222,8 +222,70 @@ isn't_other word small = grind_qf only small
 isn't_pages : (word : ℕ) → word < 2 ^ 32 → is_for_pages word ≡ false
 isn't_pages word small = grind_qf only small
 
-is_op : (word : ℕ) (i : Instr) → word < 2 ^ 32 → decode word ≡ some i → op_of word ≡ some (chip i)
+pub is_op : (word : ℕ) (i : Instr) → word < 2 ^ 32 → decode word ≡ some i → op_of word ≡ some (chip i)
 is_op word i small it = rw (isn't_other word small, isn't_pages word small, it) refl
+
+-- ## Without a run
+
+-- What a thread does next, by the words where it stands.
+abbrev pub next_at : (word_at : (address : ℕ) → ℕ) → Registers → Bytes → Registers
+next_at word_at s bytes = next_by (word_at s.pc) s bytes
+
+-- The word is an instruction that may store, and here it stores nothing.
+abbrev pub StoresNothing : (word : ℕ) → Registers → Bytes → Type 0
+StoresNothing word s bytes = elim (decode word) [
+  | none ↦ ⊥
+  | some i ↦ stores_too i (record { registers = s; bytes = bytes }) ≡ false
+]
+
+mod _ (word_at : (address : ℕ) → ℕ) (at : ℕ) (s : Registers) (first found second third : Bytes) where
+  abbrev ready : Registers
+  ready = next_at word_at s first
+
+  abbrev exchanged : Registers
+  exchanged = next_at word_at ready found
+
+  abbrev compared : Registers
+  compared = next_at word_at exchanged second
+
+  -- **A CASAL that stores nothing is followed by the barrier**, three words on, whatever other threads store in between.
+  abbrev pub MeetsBarrier : Type 0
+  MeetsBarrier = s.pc ≡ at → StoresNothing (word_at (at + 4)) ready found
+      → barrier_of (word_at (next_at word_at compared third).pc) ≡ some load_fence
+
+  meets_by : (size : Size) (own t aside compare branch : ℕ) → Compares size own aside compare branch
+      → IsExchange word_at at size own t aside compare branch → MeetsBarrier
+  meets_by size own t aside compare branch does_it form here nothing =
+      let is_ready : ready ≡ next_by aside s first = ap (λ w. next_by w s first) (ap word_at here ∙ form.has_aside) in
+      let pc_0 : ready.pc ≡ at + 4 =
+        ap (λ (r : Registers). r.pc) is_ready ∙ does_it.asides s first ∙ ap (λ p. wrap (p + 4)) here ∙ omega only form.is_low in
+      let no_store : stores_too (casal size own t 16) (record { registers = ready; bytes = found }) ≡ false =
+        subst (λ (it : Option Instr). elim it [ none ↦ ⊥ | some i ↦ stores_too i (record { registers = ready; bytes = found }) ≡ false ])
+          form.is_casal nothing in
+      let is_exchanged : exchanged ≡ (after (some (chip (casal size own t 16))) ready found).registers =
+        ap (λ w. next_by w ready found) (ap word_at pc_0)
+        ∙ ap (λ op. (after op ready found).registers) (is_op _ _ form.is_word form.is_casal) in
+      let pc_1 : exchanged.pc ≡ at + 8 =
+        ap (λ (r : Registers). r.pc) is_exchanged ∙ ap (λ p. wrap (p + 4)) pc_0 ∙ omega only form.is_low in
+      let is_compared : compared ≡ next_by compare exchanged second =
+        ap (λ w. next_by w exchanged second) (ap word_at pc_1 ∙ form.has_compare) in
+      let pc_2 : compared.pc ≡ at + 12 =
+        ap (λ (r : Registers). r.pc) is_compared ∙ does_it.goes_on exchanged second ∙ ap (λ p. wrap (p + 4)) pc_1 ∙ omega only form.is_low in
+      let clear : compared.z ≡ false =
+        ap (λ (r : Registers). r.z) is_compared
+        ∙ does_it.differs s exchanged first found second
+            (subst (λ (q : Registers). eqb (load (byte_count size) (base q 16) found) (reg q own % 256 ^ byte_count size) ≡ false) is_ready no_store)
+            (subst (λ (q : Registers). exchanged.x ≡ (λ other. cond (eqb other own) (load (byte_count size) (base q 16) found) (q.x other)))
+              is_ready (ap (λ (r : Registers). r.x) is_exchanged)) in
+      let pc_3 : (next_at word_at compared third).pc ≡ at + 16 =
+        ap (λ w. (next_by w compared third).pc) (ap word_at pc_2 ∙ form.has_branch)
+        ∙ does_it.falls compared third clear ∙ ap (λ p. wrap (p + 4)) pc_2 ∙ omega only form.is_low in
+      ap barrier_of (ap word_at pc_3 ∙ form.has_barrier)
+
+  pub meets_barrier : Exchange word_at at → MeetsBarrier
+  meets_barrier (by_encoder size t form) = meets_by size 0 t _ _ _ (encodes size) form
+  meets_barrier (by_optimizer t form) = meets_by bits64 17 t _ _ _ optimizes form
+  meets_barrier (by_optimizer_32 t form) = meets_by bits32 17 t _ _ _ optimizes_32 form
 
 -- ## The two steps of a call
 

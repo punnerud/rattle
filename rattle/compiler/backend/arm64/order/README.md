@@ -159,7 +159,19 @@ encoder and two of the optimizer. Each is a copy of what is expected, CASAL, a c
 `DMB ISH; BL; DMB ISH`. In a program where each CASAL stands in such a form, the three conditions of `HasEvents` about barriers hold in every
 run (`is_fenced`, `is_fenced_before`, `is_fenced_after`). `Compiled` has a program with both, whose every run qualifies.
 `../theorems/lemmas/Formed.antt` shows the first part of every program that the proved encoder writes (`has_barriers`), one instruction at
-a time. Still asked for, not shown of a compiled program:
+a time.
+
+**From the encoder's words to the events.** This crate takes whatever words there are and classes them by `decode`. By itself it says nothing of
+what the encoder writes. `../theorems/lemmas/Ordering.antt` does:
+- `is_ordered`: each atomic instruction of the assembler gives just one event, an acquire for LDAR, a release for STLR, and a swap for the
+  others, of the right bytes. Its other words touch nothing.
+- `meets_its_barrier`: a CASAL of the assembler's that stores nothing goes on to `DMB ISHLD`, whatever other threads store meanwhile.
+- `atomic_is_ordered`: whatever wrote a word, `MayRun` lets it make an atomic access only if it's an acquire, a release or a swap.
+
+One thread can't tell LDUR from LDAR, STUR from STLR, or where the barrier is, so the baseline's own theorem takes all four errors once
+everything that names the words is changed along and `Orders` is gone. `WRONG_ORDERS` in `../prove.py` has them, and here they are refused.
+
+Still asked for, not shown of a compiled program:
 - that a thread never reaches a jump's distance, which is data and could look like a CASAL,
 - that no jump leads in between a form's words (`ComesFrom`),
 - that the runtime's call of `munmap` has its form, and that the optimizer's code consists of the forms,

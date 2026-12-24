@@ -728,6 +728,98 @@ def wrong_theorems(tree, proof):
     return sum(1 for *_, module in WRONG_THEOREMS if module)
 
 
+# Four encodings that do the same to one thread. Everything that names the word is changed along, and `Orders` lets any word make an atomic
+# access, so the baseline's own theorem takes each of them. What the other threads see is another thing, and only `Ordering` and
+# `Fenced` say it. Each pair is changed wherever it stands in the file.
+FENCED, LISTED, FORMED, ORDERING = "order/lemmas/Fenced.antt", "order/lemmas/Listed.antt", "theorems/lemmas/Formed.antt", "theorems/lemmas/Ordering.antt"
+ATOMIC, DECODING = "theory/lemmas/Atomic.antt", "decoding/lemmas/Decoding.antt"
+# STUR for STLR, as PLAIN_ALONG is LDUR for LDAR.
+PLAIN_STORE = "words_of (StoreRelease w a r) = ordered_words 0x089FFC00", "words_of (StoreRelease w a r) = ordered_words 0x38000000"
+STORE_ALONG = [
+    (DECODING, "decode (place_word 0x089FFC00 w (number r)) ≡ some (richer (store_release (log_of w) (number r) 16))",
+     "decode (place_word 0x38000000 w (number r)) ≡ some (str (size_for w) unscaled (number r) 16 0)"),
+    ("theory/lemmas/Follows.antt", "(opcode ≤ 0x08DFFC00)", "(opcode ≤ 0x38000000)"),
+    ("theory/lemmas/Follows.antt", "ordered_accesses 0x089FFC00 w", "ordered_accesses 0x38000000 w"),
+    (ORDERED, "ordered_code (StoreRelease w _ r) = place_word 0x089FFC00", "ordered_code (StoreRelease w _ r) = place_word 0x38000000"),
+    PLAIN_ALONG[4],
+    (ORDERED, "(is_store_release w r) refl\n      (may_access rights tt (rw (same_bytes w, address) allowed))",
+     "(is_store_release w r) refl\n      (may_access rights tt (rw (same_count w, Operands.there now.registers address) allowed))"),
+    (ORDERED, "rw (same_bytes w, address, reads_register r (is_no_hole r) stands, stands.bytes)\n              (same_store",
+     "rw (same_count w, Operands.there now.registers address, reads_register r (is_no_hole r) stands, stands.bytes)\n              (Operands.same_store"),
+]
+# `Formed` and `Ordering` name the word too. The last pair leaves nothing to refuse but the event itself.
+ALONG["STUR for STLR, where any word may make an atomic access"] = [*STORE_ALONG, ANY_WORD]
+ALONG["STUR for STLR, in all that names it"] = STORE_ALONG
+WRONG_WORDS += [
+    ("STUR for STLR, where any word may make an atomic access", *PLAIN_STORE, None),
+    ("STUR for STLR, in all that names it", *PLAIN_STORE, "Ordered"),
+]
+def named_along(old, new, kind, code):
+    return [(FORMED, old, new), (ORDERING, old, new),
+            (ORDERING, "use same_count\n", "use same_count\nfrom Rattle.arm64_processor.specs.Lemmas.Operands use there\n"),
+            (ORDERING, f"(is_{code} w r)\n        λ s. ap ({kind} true (s.x 16 % 2 ^ 64)) (same_bytes w))",
+             f"(is_{code} w r)\n        λ s. rw (there s refl, same_count w) refl)")]
+def respelled(old, new, more): return [(file, old, new) for file in (ENCODING, FORMED, LISTED, FENCED, ATOMIC, DECODING)] + more
+def weaker(kind, code): return [(ORDERING, f"ordered_as ({code}) = some (λ s. {kind} true", f"ordered_as ({code}) = some (λ s. {kind} false")]
+LOAD_FOR_ACQUIRE = [(ENCODING, *PLAIN), *PLAIN_ALONG, ANY_WORD, *named_along("0x08DFFC00", "0x38400000", "loads", "load_acquire")]
+STORE_FOR_RELEASE = [(ENCODING, *PLAIN_STORE), *STORE_ALONG, ANY_WORD, *named_along("0x089FFC00", "0x38000000", "stores", "store_release")]
+# Name, edits, the module and the lemmas where it has to be refused. `ORDERS_LOST` are refused as any word may make an atomic access.
+ORDERS_LOST = {"not_orders", "atomic_is_ordered"}
+WRONG_ORDERS = [
+    ("any word may make an atomic access", [ANY_WORD], ORDERS_LOST),
+    ("LDUR for LDAR, and the claim is a plain load", LOAD_FOR_ACQUIRE + weaker("loads", "LoadAcquire _ w _"), ORDERS_LOST),
+    ("LDUR for LDAR", LOAD_FOR_ACQUIRE, ORDERS_LOST | {"is_ordered"}),
+    ("STUR for STLR, and the claim is a plain store", STORE_FOR_RELEASE + weaker("stores", "StoreRelease w _ _"), ORDERS_LOST),
+    ("STUR for STLR", STORE_FOR_RELEASE, ORDERS_LOST | {"is_ordered"}),
+    ("the barrier after a CASAL that stores, and not after one that fails", respelled("0x54000040", "0x54000041", [
+        (DECODING, "≡ some (branch_if 0 2)", "≡ some (branch_if 1 2)"), (ATOMIC, "holds 0 now", "holds 1 now")]), {"encodes"}),
+    ("a NOP for the barrier after a CASAL that fails", respelled("0xD50339BF", "0xD503201F", [
+        (DECODING, "≡ some (richer barrier)", "≡ some hint")]), {"leads_to_barrier", "meets_by"}),
+]
+
+
+def refused_lemmas(tree, said):
+    """The lemmas that the errors are in. A lemma of a file stands at its edge, or two in if it's in a `mod`, and its helpers further in."""
+    found = set()
+    for file, line in re.findall(r"^ *--> (\S+\.antt):(\d+):", said, re.M):
+        above = open(f"{tree}/rattle/{file}").read().split("\n")[:int(line)]
+        found.add(next((m[1] for l in reversed(above) if (m := re.match(r"(?:  )?(?:pub )?(?:abbrev )?([\w'-]+) :(?: |$)", l))), f"{file}:{line}"))
+    return found
+
+
+def wrong_orders(tree, proof):
+    keep = OUT + "/wrong"
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    wrong = Proof(tree, keep)
+    crates = []  # those that the edits may reach, with what `arm64_order` needs first
+    for last in ("arm64_theory", "arm64_order", "arm64_theorems"):
+        crates += [c for c in below(last) + [last] if c not in crates and ("assembler" in [c, *below(c)] or c.startswith("arm64_"))]
+    for name, pairs, lemmas in WRONG_ORDERS:
+        texts, ats = {}, []
+        for file, old, new in pairs:
+            text = texts.get(file) or open(f"{HERE}/{file}").read()
+            if old not in text: raise Surprise(f"{file} has no: {old}")
+            texts[file] = text.replace(old, new)
+        for file, text in texts.items():
+            at = f"{tree}/rattle/{file[5:] if file.startswith('over/') else A + file}"
+            os.remove(at); open(at, "w").write(text); ats.append((at, file))
+        try:
+            for crate in crates:
+                code, said = wrong.contracts(crate)
+                if code and crate not in ("arm64_order", "arm64_theorems"): raise Surprise(f"{name}: {crate} refused it, so nothing is said of the order:\n{said[:3000]}")
+                if code: break
+            refused = refused_lemmas(tree, said)
+        finally:
+            for at, file in ats: os.remove(at); os.symlink(f"{HERE}/{file}", at)
+        if not code: raise Surprise(f"accepted, but wrong: {name}")
+        if refused != lemmas: raise Surprise(f"{name}: refused in {refused}, and not in {lemmas}:\n{said[:6000]}")
+        print(f"refused in {', '.join(sorted(lemmas))}: {name}", flush=True)
+        if os.environ.get("KEEP_TEXTS"): open(os.environ["KEEP_TEXTS"], "a").write(f"== {name}\n{said}\n")
+    shutil.rmtree(keep)
+    return len(WRONG_ORDERS)
+
+
 def odd_code(tree, proof):
     """Code of one byte has to be refused where it is made, as neither the linker nor the last theorem asks for whole words."""
     keep = OUT + "/wrong"
@@ -1079,6 +1171,7 @@ def main():
     found = prove(proof)
     words = wrong_words(tree, proof)
     theorems = wrong_theorems(tree, proof)
+    orders = wrong_orders(tree, proof)
     odd_code(tree, proof)
     word_with_stub(tree, proof)
     field_with_stub(tree, proof)
@@ -1093,7 +1186,7 @@ def main():
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
     print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, {variants} wrong variants of order/, {macos} of what is said of macOS's answers, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
+          f"{words} wrong encodings, {theorems} wrong last theorems, {orders} that only other threads could tell, {variants} wrong variants of order/, {macos} of what is said of macOS's answers, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "
