@@ -1,8 +1,8 @@
 # A proved ARM64 baseline
 
-`assembler/` and `encode/` are what the compiler uses. **No released compiler uses anything else here.** A build of the
-compiler by default ([build-native.sh](../../../tools/release/build-native.sh)) takes the encoder in `over/` instead,
-so its programs have the proved generator and encoder. What nothing here covers in such a program:
+A build of the compiler ([build-native.sh](../../../tools/release/build-native.sh)) takes the encoder in `over/`, so its
+programs have the proved generator and encoder. **No released compiler has it yet.** `assembler/` and `encode/` are the older
+encoder, which isn't proved. Only the script's experimental options use it. What nothing here covers in such a program:
 
 - what its start code and the runtime's other routines do. That their words are the intended instructions is proved
   ([`runtime_words/`](runtime_words)),
