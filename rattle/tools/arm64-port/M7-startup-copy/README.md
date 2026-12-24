@@ -1,5 +1,10 @@
 # Darwin input contents after the two copy loops
 
+**Not checked today:** these proofs import those of [M7-startup-helper](../M7-startup-helper/), [-prefix](../M7-startup-prefix/) and
+[-policy](../M7-startup-policy/), which nothing checks, and M7-validate leaves this out when
+clang's helper has another layout, as it has now.
+
+
 [StartupCopy.antt](StartupCopy.antt) executes the [checked
 requests](../M7-startup-policy) over the existing
 [DarwinMemory](../M7-memory) byte model. Run against a retained portable

@@ -102,12 +102,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   model has a meaning for. `codegen`, which puts whole programs together, has an accepted theorem for ARM64 too, about each function in an
   image of less than 2 GiB. **It isn't a proved program yet**: what the runtime's routines do isn't proved (M7.6).
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
-  baseline. O3, `--compact` and `--quick-arm64` still use the older encoder, which isn't proved, and a compiler built with one of those
-  has it for the baseline too.
+  baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the older O3 builds (`--m6-…`) still use
+  the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
-  - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
-    backend emits and prove that its encoding implements those semantics. It's done when all three are:
+  - [x] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
+    backend emits and prove that its encoding implements those semantics. It says nothing of whole programs, which is what M7.2 to
+    M7.8 are about. All three generators are done:
     - [x] **Baseline generator.** Each ARM64 word that it writes comes from a proved encoder.
       [One theorem](../tools/arm64-port/M7-follows/README.md) shows that the words for the integer, float, vector, memory and call
       forms keep the original's processor contract. The compiler uses that encoder, which is roscopeco's with our changes, unless
@@ -168,7 +169,66 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - That folding reads of constant statics keeps what a program does, and that the finished program joins the right functions (M7.8).
       - The order that other threads see (M7.4). Of an atomic access it's shown what it does for one thread. The processor's model is
         trusted, as for the baseline.
-    - [ ] **O3.** Its own forms aren't proved for ARM64 yet.
+    - [x] **O3.** The original's O3 passes choose the instructions, and each ARM64 word that comes out of them is from a proved encoder: the
+      words of an instruction do what the passes' own proofs take it to do. The pass that puts the function together is proved too: each
+      branch, table entry and address reaches its place, and no flag that is read later is lost. This holds for native O3 (`object -O3` and
+      `build -O3`) in a compiler built with `--proved-quick`. In `build.sh --o3` LLVM writes the code, and no proof here covers it.
+      An instruction without proved words refuses its whole function, which then gets Quick's code, or the baseline's if Quick refuses it too.
+      - **How much gets O3's code.** The library and zlib have about 35,650 functions. O3 writes about 33,000 of them, Quick 539 and the
+        baseline 2,096. That says little of a finished program, as most of those functions aren't in it. zlib's `compress` has 658:
+        16 are the baseline's and 25 Quick's. But the 16 are the large ones that do the compressing. They are **57 % of its code**, and at
+        level 6 they take 98.6 % of its time (one profile, on an M3 Pro).
+      - **Size: programs are much larger than with the released Quick.** `compress` has 752,176 bytes of code, against 204,576 from the
+        released Quick, 760,896 from the proved one and 1,567,792 from the proved baseline.
+      - **Speed: in most programs O3's are still much slower than the released Quick's**, which isn't proved. In `numbers` they are slower than the
+        proved Quick's too. Millions of cycles on an Apple M1, the median of 15 rounds, with two or three other jobs
+        beside ([measured](../compiler/backend/arm64/performs/o3-times.measured.json)):
+
+        | Program | O3 | Proved Quick | Released Quick | O3 against the proved Quick | O3 against the released Quick |
+        | --- | --- | --- | --- | --- | --- |
+        | `numbers` | 2,642 | 1,069 | 545 | **2.47** | **4.8** |
+        | `compress`, level 6 | 2,861 | 3,275 | 202 | 0.87 | **14.2** |
+        | `decompress` | 251 | 312 | 37 | 0.80 | **6.8** |
+        | `trees` | 341 | 474 | 148 | 0.72 | **2.3** |
+        | `compress`, level 1 | 75.5 | 630 | 72.4 | 0.12 | 1.04 |
+        | `atomics` | 1,772 | 1,773 | 1,774 | 1.00 | 1.00 |
+
+        `atomics` takes the same time with each, so it says little. The cause: one instruction without proved words sends the whole function,
+        with all that is inlined in it, to Quick or the baseline. In `numbers` that is all of `main`. The next release waits until this is better.
+      - **Checked from nothing on GitHub**, 24 December, commit `5f1f21c37`, which has the baseline, Quick and O3 together, for ARM64 and x86-64:
+        [run 51574876837](https://github.com/punnerud/rattle-mpe/actions/runs/51574876837). All 2013 steps in 46 jobs were accepted,
+        and none was reused. 637 of them are O3's: contracts, the theorem and typing of its 15 crates, and what the next two points say.
+        Seven of the 15 have code. The other eight are lemmas that those rest on.
+        28 of the steps compare the processor's model with a real processor. No Mac was free for them at first, so GitHub ran those again. The model
+        agrees with GitHub's Mac and with an M3 Pro here (macOS 26.7.2) in all 13500 cases, and each refuses 27 wrong models. That is a test,
+        not a proof. The verdict names the crates that are accepted in part, and what is left out of them.
+        O3's and Quick's steps were also compared with an earlier run that had a store: 713 have a counterpart there, and it had taken 704 of
+        those from its store. The other 337 were accepted on GitHub all the same, and only the comparison lacks them.
+      - **239 wrong variants** were refused on GitHub, and two controls accepted, as in our own runs before O3 was joined with Quick. In those we
+        read each refusal by hand. GitHub's were compared by name.
+      - **AnTT's second checker** read O3's theorems on GitHub too, with two kernels: 23 theorems, none of them on an axiom.
+      - **Tests.** Of 921 of the original's tests with native O3, 900 pass and 21 fail. 19 of these fail with the baseline too. The other two,
+        `ffi/reserve` and `ffi/chosen_reserve`, differ from the baseline: they recurse without end and have to run out of stack, and O3 makes
+        that recursion a loop, so they never end. The pass that does it is the original's, for x86-64 too. The original doesn't run these
+        two at O3, and we haven't on x86-64.
+
+      Not in this box:
+      - 13 modules of the original's proofs, all about x86's bytes, processor and linker stubs. No word that O3 writes rests on one, and
+        [each is named, with what stands in for it](../compiler/backend/arm64/README.md#what-o3-leaves-out).
+      - The theorems of the six crates `arm64_performs`, `o3_emit`, `to_mid`, `o3_passes`, `o3_pipeline` and `o3` have premises about hidden fields
+        of library types, as Quick's have. No verdict has been made for the compiler on ARM64, so there they are assumed.
+      - What the program means as a whole: that the passes on MIR keep it, and that the finished program joins the right functions (M7.7, M7.8).
+        27 crates of the compiler have code, rest on a file of ours, and have a theorem that is checked for x86-64 only. They are
+        [named here](../tools/arm64-port/M7/UNCHECKED.md), and the step that sends a refused function to Quick is in one of them.
+      - The order that other threads see (M7.4). Of an atomic access it's shown what it does for one thread. The processor's model is
+        trusted, as for the baseline.
+      - Loads, stores and arithmetic with memory haven't been compared with C on as many inputs as the rest.
+      - O3 uses no vectors of 256 bits, as on an x86-64 processor without AVX2. A constant takes four words, for now.
+
+      **The proof found a fault.** The wrapper of a shared generic function read the first slot of a table that another thread may be filling, with a
+      plain load. On ARM64 a later slot could then be read as empty. It is `LDAR` now. A C program with those instructions saw it 36,234
+      times in 1,018,310,656 reads with the plain load, and not once in 911,753,260 with the new one. No test had shown it. The original
+      is right on x86-64, which keeps loads in order.
 
     [Encoder inventory](../tools/arm64-port/M7-inventory/) and [instruction proofs](../tools/arm64-port/M7-steps/README.md)
   - [ ] **M7.2 — MIR lowering.** Prove that each MIR operation and control-flow edge
@@ -186,7 +246,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
     The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence that
-    the compiler writes. O3's register allocation isn't covered.
+    the compiler writes. For native O3, `o3_passes`' theorem is accepted
+    for ARM64: a function of Low with its registers allocated refines the graph that the passes were given. The search for registers
+    isn't trusted, and `check_alloc` checks what it finds.
     [Two linked calls](../tools/arm64-port/M7-arguments/) exercise integer
     and mixed arguments across registers and the stack.
   - [ ] **M7.4 — Memory and concurrency.** Prove loads, stores and bounds checks.
@@ -230,6 +292,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     covers shared symbols and thread cleanup dependencies.
     [Startup calls](../tools/arm64-port/M7-startup-stubs/) follow 27 call sites
     through library stubs to the named imports. The system supplies the addresses.
+    That proof and those about the start's C helper aren't checked today: clang's helper has another layout, and
+    [M7-validate](../tools/arm64-port/M7-validate/) then assumes the full helper contract.
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     So far a program can only end; other calls, C's calling convention and errors are left.
@@ -252,7 +316,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     and fallback paths preserve behavior. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
     for the original's O3 passes reuses their proofs unchanged, up to the checked register
     allocation, for integer sums, comparisons and branches. Two small functions are [proved down to their
-    ARM64 words](../tools/arm64-port/M7-o3-target/). Nothing proves the emitter yet.
+    ARM64 words](../tools/arm64-port/M7-o3-target/). The native emitter is proved now too, as M7.1's O3 box says. Open:
+    the passes on MIR that come first, and the way from a function's code to a whole program.
     Extend the [arithmetic proofs](../tools/arm64-port/M6-proof/README.md)
     to the emitted instructions. [Assembler examples](../tools/arm64-port/M6-lookup/#finding-field-insertion-in-the-original-assembler)
     show how to find a candidate in Clang output and check the corresponding
@@ -283,7 +348,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   19 fail and 28 are skipped with each, nearly all because they need Linux or more than 2 GiB of memory.
   The interpreter has six of libSystem's functions, enough for all 726 upstream programs that it can run with macOS's std.
   A program that calls any other stops with that function's name.
-  Native `-O3` hasn't been run.
+  Of 921 of those tests with native `-O3`, 900 pass and 21 fail, 19 of them with the baseline too.
 - [x] **Everyday development**. [60 local checks](../tests/rattle-mac/development/)
   covered clean, incremental and watch builds, dependency and contract edits,
   compiler changes, diagnostics and rejected proofs.

@@ -24,7 +24,7 @@ functions of `runtime` and of the tables also write what their specifications as
 its MIR says, in an image of less than 2 GiB. That says nothing about the process.
 
 **This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that O3 or `--compact` write
-what their MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). O3 and `--compact` use the older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and
+what their MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). O3 without `--proved-quick`, and `--compact`, use the older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and
 no proof here covers those. [What isn't shown](#what-isnt-shown) has the rest.
 
 ## Where it is from

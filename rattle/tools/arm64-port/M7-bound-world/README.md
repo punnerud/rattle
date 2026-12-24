@@ -1,5 +1,10 @@
 # Startup memory with resolved pointers
 
+**Not checked today:** this proof imports those of [M7-startup-prefix](../M7-startup-prefix/) and
+[-live](../M7-startup-live/), which nothing checks, and M7-validate leaves this out when
+clang's helper has another layout, as it has now.
+
+
 Use a portable validator project generated for the same signed executable
 and retain its proof directory and mounted dependencies.
 
