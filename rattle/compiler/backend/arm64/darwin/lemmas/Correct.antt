@@ -8,7 +8,7 @@
 
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Called use Called, KeepsRoom, calling, room_for, suiting
+from Rattle.arm64_darwin.specs.Called use AreApart, Called, KeepsRoom, calling, room_for, suiting
 from Rattle.arm64_darwin.specs.Chip use Quiet, add_symbol, darwin_chip, error_symbol
 from Rattle.arm64_darwin.specs.Dyld use HasStrings, IsLoaded, Process, strings_size, user_end
 from Rattle.arm64_darwin.specs.LastError use told_with
@@ -29,8 +29,8 @@ from Rattle.arm64_darwin.specs.Lemmas.Kept use
     own_build as kept_build
 from Rattle.arm64_darwin.specs.Lemmas.Lifting use Keeps
 from Rattle.arm64_darwin.specs.Lemmas.Linked use
-    image_is_low, import_is_bound, linked_at, linked_image, linked_ram, stack_is_above,
-    stack_is_large, starts_at_start
+    image_is_low, import_is_bound, library_is_past, linked_at, linked_image, linked_ram,
+    no_byte_outside, stack_is_above, stack_is_large, starts_at_start
 from Rattle.arm64_darwin.specs.Lemmas.Listed use HasList
 from Rattle.arm64_darwin.specs.Lemmas.Noting use HasGiven
 use Rattle.arm64_darwin.specs.Lemmas.Opened
@@ -68,8 +68,8 @@ from Rattle.object.specs.Contents use pointers_of, size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
-    FirstLocal, LocalsEnd, LocalsStart, Marker, Overflow, Panic, Runtime, Settings, Start,
-    contents-Contents as Kinds, symbol-Symbol as Symbol
+    FirstLocal, LocalsEnd, LocalsStart, Marker, Overflow, Panic, PointersEnd, Runtime, Settings,
+    Start, contents-Contents as Kinds, symbol-Symbol as Symbol
 from Rattle.runtime.specs.Inputs use bounds_symbol
 from Rattle.runtime.specs.Routines use Hole
 from Rattle.runtime_theory.specs.Lemmas.Bounds use Bounds, HoldsEach, addresses_from, bounds_from
@@ -255,6 +255,9 @@ is_some_byte : (byte : Option ℕ) → is_some byte ≡ true → (it : ℕ) × (
 is_some_byte none never = cc only never
 is_some_byte (some it) _ = (it, refl)
 
+pub none_called : {address_of : Name → ℕ} → AreApart address_of []
+none_called = record { does = λ _ never. absurd never; differs = λ _ never. absurd never }
+
 has_quiet_room : (may_call : Name → (sp : ℕ) → Bool) (called : List Called) (sp : ℕ)
     → ((name : Name) → may_call name sp ≡ true)
     → room_for may_call called sp ≡ true
@@ -269,6 +272,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
     (covers : Covers linked.layout source.config) (has_names : HasNames suits.uses called names)
     (gives : GivesInputs source process
       (process.slide + first_address + address_of linked.layout (Marker LocalsEnd)))
+    (are_apart : AreApart process.address_of called)
     (may_call : Name → (stack_pointer : ℕ) → Bool) where
   -- Where the process has the two functions that show nothing, and with room below SP as for the others.
   abbrev pub quiet : Quiet
@@ -445,10 +449,19 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
           is_address = omega only (loaded.has_library it.name);
         } in
         let symbols = symbols_in suits.choices there in
+        let past = library_is_past linked loaded small it.name in
         record {
-          is_low = omega only (fits.is_above, fits.is_low, is_slot, few);
-          is_seen = λ i small. ap is_some (slot_is_seen there space symbols imported i small);
-          is_held = λ ram holds. slot_is_held there space symbols ram imported holds;
+          slot_is_small = omega only (is_slot, few);
+          has_address = record {
+            is_low = omega only (fits.is_above, fits.is_low, is_slot, few);
+            is_seen = λ i small. ap is_some (slot_is_seen there space symbols imported i small);
+            is_held = λ ram holds. slot_is_held there space symbols ram imported holds;
+          };
+          is_outside =
+              no_byte_outside there space symbols (process.address_of it.name) (grind_qf only past)
+                (grind_qf only (past, the_image.program.has_bounds.last (Marker PointersEnd) refl));
+          does = are_apart.does it inside;
+          differs = are_apart.differs it inside;
         }
 
     abbrev pub compiled : IsCompiled source the_chip there [] (holes_of (definitions_of objects))
@@ -737,6 +750,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
             record {
               of_call = λ call. gives (symbol_for_call call);
               quietly = has_quiet_room may_call called sp gives;
+              fits = omega only stack_is_known;
             }
 
         mod _ (given : Option Range) where
