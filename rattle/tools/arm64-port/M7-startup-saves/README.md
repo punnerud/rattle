@@ -20,8 +20,8 @@ after the live declarations.
   from StartupPrefix. `pairs` checks all six STP instructions, their
   corresponding LDPs in reverse order, both register fields, SP as the
   base and each pair's byte offset. The first pair starts at incoming
-  SP minus 192, above 64 bytes of temporary storage. The last pair
-  ends immediately below the outer wrapper's 96-byte save area.
+  SP minus 320, above 64 bytes of temporary storage. The last pair
+  ends immediately below the outer wrapper's 224-byte save area.
 * `pushed` applies DarwinMemory stores to the incoming byte function.
   This represents the state after the helper prologue by initializing
   only its save range before the loader overlay. `lower` proves the
