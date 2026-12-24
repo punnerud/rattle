@@ -166,6 +166,7 @@ QUIETLY = A + "performs/specs/Forms/Quietly.antt"
 QUIET_CODE = A + "performs/src/quietly.rt"
 BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
+ADC_ASKS = "_ false = record { runs = λ _ _ _ is. rw is refl; needs = λ _ _ is. rw is refl; origins = λ _ _. refl; asks = λ _ _ read. read"
 COMPILE = O + "src/lib.rt"
 WRAPPER = O + "lowering/src/shared/wrapper.rt"
 WRONG = [
@@ -183,7 +184,11 @@ WRONG = [
     ("SBCS is SUBS", CARRYING, "0xFA000000 0xBA000000", "0xEB000000 0xBA000000", "arm64_performs contracts"),
     ("SBCS takes CF itself, not its opposite", CARRIED, "(cond subtracts c (not c)) a b % 2 ^ 64", "(not c) a b % 2 ^ 64", "arm64_performs contracts"),
     ("ADCS leaves CF's opposite", CARRIED, "IsRight (flipped (with_flags a b (cond c 1 0) s))", "IsRight (with_flags a b (cond c 1 0) s)", "arm64_performs contracts"),
-    ("ADC of a constant needs no flag before it", STEPPING, "(Op.AluImm AluOp.Adc _ _) = [ Flag.cf ]", "(Op.AluImm AluOp.Adc _ _) = []", "arm64_performs contracts"),
+    ("ADC of a constant needs no flag before it", STEPPING, [
+        (STEPPING, "(Op.AluImm AluOp.Adc _ _) = [ Flag.cf ]", "(Op.AluImm AluOp.Adc _ _) = []"),
+        # or it would be refused for a field that is gone; so what is known about the flag, now nothing, meets the claim
+        *((CARRIED, f"{by} {ADC_ASKS}.0", f"{by} {ADC_ASKS}") for by in ("by_64", "by_32")),
+    ], None, "arm64_performs contracts"),
     ("the encoder leaves out the last CFINV of ADC", CARRY_CODE, "(false, true) => three(FLIP, word, FLIP)", "(false, true) => two(FLIP, word)", "arm64_performs theorem"),
     ("the encoder writes SBCS of 64 bits for one of 32", CARRY_CODE, "(false, true) => 0x7A000000", "(false, true) => 0xFA000000", "arm64_performs theorem"),
     ("RET X17", RETURNS, "[ pop_word, 0xD65F0200 ]", "[ pop_word, 0xD65F0220 ]", "arm64_performs contracts"),
