@@ -137,9 +137,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         crates, and theorem and typing for the 41 with code that ours reaches. x86-64's proofs of the four crates of Quick that we
         changed were accepted too, with a store of earlier results.
       - **Checked on GitHub too**, on the same commit, in [run 51555847911](https://github.com/punnerud/rattle-mpe/actions/runs/51555847911):
-        accepted, 678 steps and no faults. All of Quick's own steps ran there. The 219 that it took from the baseline's run are the
-        baseline's. GitHub shows it as red, as it does each run of only some parts.
-      - **35 wrong variants** were refused, each at the claim that it breaks, and a control was accepted. These ran with a store.
+        accepted, 678 steps in 25 jobs and no faults. None of Quick's own steps was reused. The baseline's part took 219 steps from
+        the baseline's run above, and the compiler and AnTT came from there too. GitHub shows it as failed, as it does each run of
+        only some parts.
+      - **35 wrong variants** were refused, each at the claim that it breaks, and a control was accepted, on GitHub without reuse. Four
+        of them were made sharper after that commit, and those versions ran on an M3 Pro with a store.
       - **AnTT's second checker** read the terms of the M1's check again with two kernels: 32 theorems, 23 of Quick's and 9 that it
         shares with O3. None of them rests on an axiom.
       - **Tests.** With the compiler built from `98afe3731`, the original's series gives the recorded result in all 960 rows: 913 pass, 28 are skipped and 19 fail. Four of the 19
