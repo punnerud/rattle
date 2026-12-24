@@ -9,10 +9,13 @@
 from Prim.Native.Nat use ℕ
 from Rattle.arm64_loading.specs.Image use Image
 from Rattle.arm64_loading.specs.Lemmas.Linux use image_from
-from Rattle.arm64_loading.specs.Lemmas.Mapping use is_space, mapped, space_in
-from Rattle.arm64_loading.specs.Started use CanStart
-from Rattle.arm64_theorems.specs.Lemmas.Linking use arm64_implements
-from Rattle.arm64_theorems.specs.Runs use AllImplement, WheneverLoaded
+from Rattle.arm64_loading.specs.Lemmas.Mapping use all_fit, all_land, is_space, mapped, space_in
+from Rattle.arm64_loading.specs.Mapping use mapped_with
+from Rattle.arm64_loading.specs.Started use CanStart, Started
+from Rattle.arm64_theorems.specs.Lemmas.Linking use arm64_host, implements_with
+from Rattle.arm64_processor.specs.Chip use arm64_chip
+from Rattle.arm64_theorems.specs.Runs use AllImplement, IsSound, WheneverLoaded
+from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.base.specs.Text use Bytes
 from Rattle.link.specs.Link use definitions_of
 from Rattle.link.specs.Loading use WhenLoaded
@@ -20,12 +23,66 @@ from Rattle.link.specs.Memory use HasProgram
 from Rattle.o3_interface.specs.Compiled use not_extended
 from Rattle.object.specs.Object use Object
 from Rattle.x64_linking.specs.Foreign use HoldsForeign, on_chip
+from Rattle.x64_linking.specs.Lemmas.Serving use recipes_are_chosen, tables_are_linked
 from Rattle.x64_linking.specs.Objects use Choices, FitsBackend, HoldsCode
+from Rattle.x64_linking.specs.Tables use setting_at
+from Rattle.x64_refinement.specs.Linking use abi_of
 use RattleBehavior.Behavior
+from RattleFunction.Function use Implements
+from RattleLanguage.Syntax use FunctionId
 from RattleThreads.Build use Region
 from std.List use List
 from std.Path use refl
 
+mod _ (source : Behavior.Source) (choices : Choices) {objects : List Object}
+    (holds : HoldsCode source.program choices (definitions_of objects)) (fits : FitsBackend source)
+    (can : CanStart objects) (region : Region) where
+  -- The facts that the statement speaks of are there, with the recipes that the compiler wrote.
+  abbrev pub is_sound : (image : Image objects) (ram : ℕ → ℕ)
+      → Started can image ram
+      → IsSound source choices holds fits can region image ram
+  is_sound image ram started =
+      let copies = choices.tables.copies in
+      let there = mapped can image copies in
+      let space = space_in can image ram in
+      let is_there = is_space can image ram started copies in
+      record {
+        pointers_fit = all_fit can image;
+        all_land = all_land can image;
+        are_linked = record {
+          is_linked = tables_are_linked source choices there space is_there fits holds refl;
+          are_recipes = recipes_are_chosen source choices there space is_there fits holds refl;
+        };
+      }
+
+  -- What the statement said before, of these proofs alone. It follows from what it says now. That today's follows from it
+  -- isn't shown.
+  abbrev pub ImplementedBefore : Image objects → Type 1
+  ImplementedBefore image =
+      (ram : ℕ → ℕ) (started : Started can image ram) (id : FunctionId)
+      → let copies = choices.tables.copies in
+        let there = mapped can image copies in
+        let space = space_in can image ram in
+        let is_there = is_space can image ram started copies in
+        Implements
+          (processor_of arm64_chip (
+            abi_of arm64_chip
+              (arm64_host source choices there space is_there holds fits refl region).linking))
+          (setting_at source choices there space region) id
+
+  pub says_no_less : (image : Image objects)
+      → AllImplement source choices holds fits can region image
+      → ImplementedBefore image
+  says_no_less image all ram started = (all ram started).1 (is_sound image ram started)
+
+  -- It speaks of something: the facts are among what it promises.
+  pub says_of_something : (image : Image objects) (ram : ℕ → ℕ)
+      → AllImplement source choices holds fits can region image
+      → Started can image ram
+      → IsSound source choices holds fits can region image ram
+  says_of_something _ ram all started = (all ram started).0
+
+-- What the linker promises of foreign code is needed only here.
 mod _ (source : Behavior.Source) (choices : Choices) {objects : List Object}
     (holds : HoldsCode source.program choices (definitions_of objects)) (fits : FitsBackend source)
     (foreign : HoldsForeign (on_chip not_extended) source.program.foreign (definitions_of objects))
@@ -34,9 +91,20 @@ mod _ (source : Behavior.Source) (choices : Choices) {objects : List Object}
   pub image_implements :
       (image : Image objects) → AllImplement source choices holds fits can region image
   image_implements image ram started =
-      let copies = choices.tables.copies in
-      arm64_implements source choices (mapped can image copies) (space_in can image ram)
-        (is_space can image ram started copies) holds fits refl region foreign
+      (is_sound source choices holds fits can region image ram started,
+        λ sound.
+          let there = is_space can image ram started choices.tables.copies in
+          implements_with source choices
+            (mapped_with can image sound.pointers_fit sound.all_land choices.tables.copies)
+            (space_in can image ram)
+            (record {
+              has_tables = there.has_tables;
+              has_size = there.has_size;
+              is_inside = there.is_inside;
+              is_apart = λ _ never. absurd (grind_qf only never);
+              has_bytes = there.has_bytes;
+            })
+            holds fits refl region sound.are_linked.is_linked foreign)
 
   pub linked_implements : (bytes : Bytes)
       → WhenLoaded bytes (HasProgram objects)

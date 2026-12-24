@@ -1,0 +1,122 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A linked program in memory, before its first instruction.
+--
+-- It doesn't say which system loaded it.
+-- Moved word for word from `runtime/theory/lemmas/Memory/Mapped.antt`, which passes on what it had.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.link.specs.Link use IsComplete, definitions_of, is_cache, is_code, is_from_linux
+from Rattle.link.specs.Memory use initial_bytes, pointer_entries
+from Rattle.link.specs.Placement use
+    AreTogether, FitsEachCopy, HasBounds, IsInRange, Labels, end_of_item, start_of_item
+from Rattle.object.specs.Code use has_near
+from Rattle.object.specs.Contents use align_of, pointers_of, relocations_of, size_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use
+    LocalsEnd, LocalsStart, PointersEnd, PointersStart, symbol-Symbol as Symbol,
+    symbol-Symbol as Symbols
+from Rattle.runtime.specs.Inputs use IsInputBounds
+from Rattle.runtime.specs.Object use IsSettings
+from Rattle.runtime_theory.specs.Bounds use Bounds
+from Rattle.runtime_theory.specs.Listed use IsIn
+from Rattle.runtime_theory.specs.Landing use TargetsLand
+from Rattle.runtime_theory.specs.Fitting use PointerFits, Spans
+from RattleInstances.Program use Instances
+from RattleLanguage.Bytes use Range, end_of, in_range
+from RattleLemmas.Lists use flat_map
+from RattleLemmas.Quantifiers use All, AllPairs
+from native.List use get_or, length, replicate
+from std.Bool use Bool, true
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- `HasItem` and `HasProgram` of the linker, of the bytes alone.
+pub record HoldsItem (offset : Symbol → ℕ) (ram : (address : ℕ) → ℕ) (base : ℕ) (it : Definition)
+    : Type 0 where
+  pub has_bytes : Spans ram (base + start_of_item offset it) (initial_bytes offset it)
+  pub has_size : length (initial_bytes offset it) ≡ size_of it.contents
+  pub is_aligned : start_of_item offset it % align_of it.contents ≡ 0
+  pub starts_a_slot :
+      ((id : ℕ) × (symbol_of it ≡ Symbols.ThreadLocal id)) ⊎ (start_of_item offset it % 16 ≡ 0)
+  pub base_is_aligned : base % align_of it.contents ≡ 0
+  pub fits_each_copy : FitsEachCopy offset (start_of_item offset it) it.contents
+  pub is_in_range : IsInRange offset (start_of_item offset it) (end_of_item offset it) it.contents
+  pub reaches :
+      has_near (relocations_of it.contents) ≡ true → offset (Symbols.Marker LocalsEnd) < 2 ^ 31
+
+pub record HoldsAll (objects : List Object) (ram : (address : ℕ) → ℕ) : Type 0 where
+  pub base : ℕ  -- the load address
+  pub offset : Symbol → ℕ
+  pub has_bounds : HasBounds offset base
+  pub has_items : All (HoldsItem offset ram base) (definitions_of objects)
+  pub are_disjoint :
+      AllPairs
+        (λ a b.
+          (end_of_item offset a ≤ start_of_item offset b)
+          ⊎ (end_of_item offset b ≤ start_of_item offset a))
+        (definitions_of objects)
+  pub has_labels :
+      let all = definitions_of objects in
+      (k : ℕ) (default : Definition)
+      → k + 1 < length all
+      → Labels offset (get_or all k default) (get_or all (k + 1) default)
+  pub has_text : AreTogether is_code offset (definitions_of objects)
+  pub has_cache : AreTogether is_cache offset (definitions_of objects)
+  pub cache_is_zeros :
+      Spans ram (base + has_cache.start) (replicate (has_cache.end - has_cache.start) 0)
+  pub locals_are_zeros :
+      let start = offset (Symbols.Marker LocalsStart) in
+      Spans ram (base + start) (replicate (offset (Symbols.Marker LocalsEnd) - start) 0)
+  pub has_pointers :
+      let entries = flat_map (pointer_entries offset) (definitions_of objects) in
+      let start = offset (Symbols.Marker PointersStart) in
+      Spans ram (base + start) entries
+      × (offset (Symbols.Marker PointersEnd) ≡ start + length entries)
+
+pub record Mapped : Type 0 where
+  pub objects : List Object
+  pub ram : (address : ℕ) → ℕ
+  pub are_bytes : (address : ℕ) → ram address < 256
+  pub program : HoldsAll objects ram
+  pub can_link : IsComplete objects
+  pub pointers_fit :
+      All
+        (λ it. All (PointerFits (size_of it.contents)) (pointers_of it.contents))
+        (definitions_of objects)
+  pub tables : ℕ
+  pub settings : Definition
+  pub has_settings : IsIn (definitions_of objects) settings × IsSettings tables settings
+  pub input_bounds : (it : Definition) × IsIn (definitions_of objects) it × IsInputBounds it
+  pub instances : Instances
+  -- What the system put on its own stack, which starts where `main`'s stack ends.
+  pub first_stack : Range
+  pub stack_is_above :
+      (program.base + program.offset (Symbols.Marker LocalsEnd) ≤ first_stack.start)
+      × (0 < first_stack.size)
+      × (end_of first_stack + 4096 ≤ 2 ^ 47)
+  pub stack_limit : ℕ
+  pub bounds : Bounds  -- of the inputs, for the start code to record
+  -- What else the system mapped for the program to read.
+  pub is_beside : (address : ℕ) → Bool
+  pub beside_is_low :
+      (address : ℕ) → is_beside address ≡ true → (4096 ≤ address) × (address + 4096 < 2 ^ 47)
+  -- Those of them that never change, for the runtime to read. A system may have none.
+  pub constants : Range
+  pub constants_are_beside :
+      (address : ℕ) → in_range constants address ≡ true → is_beside address ≡ true
+  pub constants_are_apart :
+      (program.base + program.offset (Symbols.Marker LocalsEnd) ≤ constants.start)
+      × (end_of constants ≤ first_stack.start)
+  -- No symbol is above this address. The linker doesn't place the system's own symbols.
+  pub top : ℕ
+  pub top_is_above :
+      (program.base + program.offset (Symbols.Marker LocalsEnd) ≤ top) × (top + 4096 ≤ 2 ^ 47)
+  pub places_system :
+      (symbol : Symbol) → is_from_linux symbol ≡ true → program.base + program.offset symbol ≤ top
+  pub targets_land :
+      let address : Symbol → ℕ = λ symbol. program.base + program.offset symbol in
+      All (λ it. TargetsLand address top (address (symbol_of it)) (relocations_of it.contents))
+        (definitions_of objects)
