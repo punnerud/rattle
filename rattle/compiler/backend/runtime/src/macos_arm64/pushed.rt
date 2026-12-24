@@ -15,7 +15,9 @@
 //! x86 one does, and x30, which that code never uses.
 
 ghost { use Rattle.runtime.specs.Darwin as parts };
-ghost { from Rattle.runtime.specs.Words use IsWhole, puts, view };
+ghost { from Rattle.runtime.specs.Words use IsWhole, view };
+ghost { from Rattle.runtime.types use Foreign };
+ghost { from RattleLemmas.Text use codes };
 
 use super::routines::LINUX_CALL;
 use super::start::{self, STACK_SIZE};
@@ -116,13 +118,13 @@ pub fn system_call(number: u16, narrow: u8) -> Words
 
 /// As `routines::calling`, for `map_pages` and the others.
 pub fn calling(name: &'static str) -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.calling_pushed (Foreign name)) }
 {
     calling_target(Target::Foreign(name))
 }
 
 pub fn calling_target(target: Target) -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.calling_pushed target) }
 {
     let mut w = Words::new();
     open_frame(&mut w);
@@ -146,7 +148,10 @@ pub fn remap_pages() -> Words
 /// `macos_arm64.rt` calls `main` through the encoder.
 pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -> Words
     requires { tables_offset < 4096 }
-    ensures { IsWhole result }
+    ensures {
+        IsWhole result
+        × (view result ≡ parts.pushed_head (parts.c_function (codes "rattle_darwin_start")) default_stack tables reserve tables_offset)
+    }
 {
     let mut w = Words::new();
     let mapped = w.label();
@@ -179,7 +184,7 @@ pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -
 
 /// After `main`, whose `u8` is in x0.
 pub fn tail() -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.pushed_tail) }
 {
     let mut w = Words::new();
     w.put(runtime_words::and_low_byte(0, 0));
@@ -195,7 +200,10 @@ pub const SPAWN: &str = "rattle_darwin_spawn_beside";
 /// routine that the thread runs instead of its entry, with the entry's descriptor in x10. C then has
 /// at least the size that the thread asks for, too.
 pub fn spawn(reserve: u64, c_bytes: u64, through: Option<Target>) -> Words
-    ensures { IsWhole result }
+    ensures {
+        IsWhole result
+        × (view result ≡ parts.pushed_spawn (parts.c_function (codes "rattle_darwin_spawn_beside")) reserve c_bytes through)
+    }
 {
     let mut w = Words::new();
     let enter = w.label();
@@ -305,7 +313,7 @@ const CALL_BYTES: u32 = block::CALL_BYTES;
 /// While C runs, the note `reserve` bytes below the limit has x29. hosted's `beside.rt` says what that is for, and
 /// what may be in it when C returns.
 pub fn call_c(reserve: u64) -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.call_c reserve) }
 {
     let mut w = Words::new();
     write_call(&mut w, reserve);
@@ -316,7 +324,7 @@ pub fn call_c(reserve: u64) -> Words
 /// `_call_c_in_registers`: the same for a C function that takes nothing on the stack, by the plan of its arguments
 /// (`adapters::pushed`). It never writes sp, which the proof about a whole program asks of all the code in it.
 pub fn call_c_in_registers(reserve: u64) -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.call_c_in_registers reserve) }
 {
     let mut w = Words::new();
     write_short_call(&mut w, reserve);
@@ -325,7 +333,7 @@ pub fn call_c_in_registers(reserve: u64) -> Words
 }
 
 fn write_short_call(w: &mut Words, reserve: u64)
-    ensures { view w.new ≡ parts.write_short_call (view w.old) }
+    ensures { view w.new ≡ parts.write_short_call reserve (view w.old) }
 {
     let fine = w.label();
     open_call(w);
@@ -339,7 +347,7 @@ fn write_short_call(w: &mut Words, reserve: u64)
 }
 
 fn write_call(w: &mut Words, reserve: u64)
-    ensures { view w.new ≡ parts.write_call (view w.old) }
+    ensures { view w.new ≡ parts.write_call reserve (view w.old) }
 {
     let next = w.label();
     let done = w.label();
@@ -358,7 +366,7 @@ fn write_call(w: &mut Words, reserve: u64)
 
 /// Saves what C may change and the caller needs, and the registers that these routines use themselves.
 fn open_call(w: &mut Words)
-    ensures { view w.new ≡ puts 7 (view w.old) }
+    ensures { view w.new ≡ parts.open_call (view w.old) }
 {
     w.put(runtime_words::sub_imm(STACK, STACK, CALL_BYTES));
     w.put(runtime_words::stp(FP, LR, STACK, 0));
@@ -389,7 +397,7 @@ fn take_result(w: &mut Words, fine: Label)
 }
 
 fn close_call(w: &mut Words)
-    ensures { view w.new ≡ parts.return_pushed (puts 8 (view w.old)) }
+    ensures { view w.new ≡ parts.close_call (view w.old) }
 {
     w.put(runtime_words::mov_reg(STACK, FP));
     w.put(runtime_words::ldp(3, 5, STACK, 16));
@@ -425,7 +433,7 @@ fn copy_stack_arguments(w: &mut Words, next: Label, done: Label)
 /// Leaves the block at x19, which C keeps. The note is written last. From then on nothing of
 /// ours is below the address in it.
 fn load_and_call(w: &mut Words)
-    ensures { view w.new ≡ puts 12 (view w.old) }
+    ensures { view w.new ≡ parts.load_and_call (view w.old) }
 {
     let floats = i64::from(block::FLOATS);
     w.put(runtime_words::ldp_q(0, 1, 19, floats));
@@ -457,7 +465,7 @@ const SCRATCH_BYTES: u32 = 4080;
 /// `_enter`: C has called an entry, which left x16 at what follows and everything else as it was. This calls
 /// that on a stack from `_lend`, as code of ours whose block is at x10, and returns to C.
 pub fn enter() -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.enter (parts.of_hosted (codes "_lend")) (parts.of_hosted (codes "_take_back"))) }
 {
     let mut w = Words::new();
     write_enter(&mut w, Target::Hosted("_lend"), Target::Hosted("_take_back"));
@@ -509,7 +517,7 @@ fn write_enter(w: &mut Words, lend: Target, take_back: Target)
 /// Puts x4 at sp, which this register has too, and sp below the scratch room.
 fn open_scratch(w: &mut Words, top: u32)
     requires { top < 32 }
-    ensures { view w.new ≡ puts 3 (view w.old) }
+    ensures { view w.new ≡ parts.open_scratch top (view w.old) }
 {
     w.put(runtime_words::mov_reg(STACK, top));
     w.put(runtime_words::sub_imm(SP, SP, SCRATCH_BYTES));
@@ -528,7 +536,7 @@ fn call_pushed(w: &mut Words, target: Target, back: Label)
 
 /// A C function of one argument that runs this routine of hosted's with it in x7, on the scratch room.
 pub fn from_c(target: Target) -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.from_c target) }
 {
     let mut w = Words::new();
     let back = w.label();
@@ -546,7 +554,7 @@ pub fn from_c(target: Target) -> Words
 /// Leaves C's sp less the saved registers in x22. Of C's registers, only x21, x22 and x28 are
 /// kept by each routine of ours, so `_enter` keeps nothing in the others.
 fn make_block(w: &mut Words)
-    ensures { view w.new ≡ puts 14 (view w.old) }
+    ensures { view w.new ≡ parts.make_block (view w.old) }
 {
     w.put(runtime_words::mov_sp(22, SP));
     w.put(runtime_words::sub_imm(SP, SP, ENTER_BYTES));
