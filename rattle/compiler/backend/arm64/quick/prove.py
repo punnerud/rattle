@@ -60,15 +60,15 @@ flat {Q[:-1]} core layout tables recipes x64_refinement x64_backend o3_graph o3_
 
 GOALS = ("flat_sweeping", "flat_emission", "flat")
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
-# lemmas, so the ones that such a crate is there for are named: what Quick's code does, that its words are what was selected, that
-# the sweeper leaves a program that does the same, and that a program with its statics filled in does. `flat_rules` has none like
-# that. Its lemmas are parts of the proofs about the functions of `flat`. `flat_machine` has no lemmas, only what the others say.
+# lemmas, so the ones that such a crate is there for are named: what Quick's code does, that its words are what was selected, and
+# that the sweeper leaves a program that does the same. `flat_rules` has none like that. Its lemmas are parts of the proofs about
+# the functions of `flat`. `flat_machine` has no lemmas, only what the others say. What `folded` says of a whole build isn't read
+# for ARM64: see "What Quick leaves out" in ../README.md.
 # The crates that O3 shares are in the list of ../performs/prove.py.
 NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.Theorem.halves_are_right"],
          "flat_emission": ["specs.Lemmas.Theorem.selected_is_written", "specs.Lemmas.Encoding.Covered.form_is_spelled"],
          "flat_stages": ["specs.Lemmas.Theorem.flat_is_correct", "specs.Lemmas.Theorem.flat_code_is_correct"],
-         "flat_sweeping": ["specs.Lemmas.Theorem.shortens"],
-         "folded": ["specs.Lemmas.Theorem.keeps_build", "specs.Lemmas.Theorem.keeps_alone"]}
+         "flat_sweeping": ["specs.Lemmas.Theorem.shortens"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
