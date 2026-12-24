@@ -54,7 +54,7 @@ from RattleTableAssembly.Listings use listings, number_of
 from RattleTables.BuiltIn use built_in_bytes
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, get_or, length, length-replicate
-from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -79,6 +79,9 @@ has_slot _ = false
 abbrev is_code_here : Symbol → Bool
 is_code_here (Symbol.Function id) = eqb id 0 || eqb id 1
 is_code_here (Runtime Overflow) = true
+is_code_here (Runtime (Table index)) = ltb index 256 && not (eqb index 253)  -- a slot in between has constants
+is_code_here (Runtime (SystemCall id)) =
+    eqb id (call_id "write") || (eqb id (call_id "exit_group") || eqb id (call_id "read"))
 is_code_here _ = false
 
 abbrev is_call : Field → Bool
@@ -998,11 +1001,46 @@ mod _ (tables : ℕ) (are_tables : tables ≤ 2 ^ 28) (first : Extra room_symbol
         (suc (suc (suc (suc (suc (suc (suc (suc (suc k)))))))), at_slot slot, omega only (inside, number_of_items),
           item_at k (at_slot slot) (omega only inside) ∙ ap at_slot same, (is, is_its))
 
+    is_table_symbol : (index : ℕ) → index < 256 → symbol_in (5 + index) ≡ Runtime (Table index)
+    is_table_symbol index inside =
+        let slot = 5 + index in
+        let (a, b, c, d, e, f, g) : (eqb slot 1 ≡ false)
+            × (eqb slot 2 ≡ false)
+            × (eqb slot 3 ≡ false)
+            × (eqb slot 4 ≡ false)
+            × (eqb slot function_slot ≡ false)
+            × (eqb slot trap_slot ≡ false)
+            × (eqb slot settings_slot ≡ false) =
+          grind_qf only inside in
+        rw (a, b, c, d, e, f, g)
+          (ap (λ (n : ℕ). Runtime (Table n)) {x = 5 + index - 5} {y = index} (omega only))
+
+    is_table_code : (index : ℕ)
+        → (index < 256) × ¬ (index ≡ 253)
+        → is_code (at_slot (5 + index)).contents ≡ true
+    is_table_code index inside =
+        let not_constants : eqb (5 + index) constants_slot ≡ false = grind_qf only inside in
+        let not_settings : eqb (5 + index) settings_slot ≡ false = grind_qf only inside in
+        rw (not_constants, not_settings) refl
+
     goes_to_code : (symbol : Symbol)
         → is_code_here symbol ≡ true
         → Any (λ (it : Definition). (symbol_of it ≡ symbol) × (is_code it.contents ≡ true))
             (definitions_of program)
     goes_to_code (Runtime Overflow) _ = code_at_slot trap_slot _ (omega only) refl refl
+    goes_to_code (Runtime (Table index)) good =
+        let inside : (index < 256) × ¬ (index ≡ 253) = grind_qf only good in
+        code_at_slot (5 + index) _ (omega only inside) (is_table_symbol index inside.0)
+          (is_table_code index inside)
+    goes_to_code (Runtime (SystemCall id)) good =
+        let cases : (id ≡ call_id "write") ⊎ (id ≡ call_id "exit_group") ⊎ (id ≡ call_id "read") =
+          grind_qf only good in
+        let as_call = λ (n : ℕ). Runtime (SystemCall n) in
+        elim cases [
+          | inl is ↦ (5, write_item, omega only number_of_items, refl, (ap as_call (sym is), refl))
+          | inr (inl is) ↦ (6, leave_item, omega only number_of_items, refl, (ap as_call (sym is), refl))
+          | inr (inr is) ↦ (7, read_item, omega only number_of_items, refl, (ap as_call (sym is), refl))
+        ]
     goes_to_code (Symbol.Function id) good =
         let cases : (0 ≡ id) ⊎ (1 ≡ id) = grind_qf only good in
         elim cases [
