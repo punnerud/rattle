@@ -37,10 +37,14 @@ def shows(error):
     if at and at[1].endswith(".rt"): return "has goals that its tactic doesn't prove" in first
     if re.search(NO_NAME, first): return False
     # What a signature leaves folded is no claim yet.
-    if re.match(r"`rw`|this `and_word`", first) or "does not unfold here" in flat: return False
+    if re.match(r"`rw`|this `and_word`", first): return False
+    if first.startswith("expected type") and "does not unfold here" in flat: return False
     if "the two indices" in first: return "right after `record {registers = " in first
     if re.search(NOT_PROVED, first): return True
     want, got = re.search(r"expected type `(.*?)`(?: |,|\.|$)", flat), re.search(r"but this has type `(.*?)`(?: |\.|$)", flat)
+    # Two values, as the solver compared them.
+    sides = re.search(r"`([^`]*)` ≟ `([^`]*)` does not hold", flat) or re.search(r"error: `([^`]*)` --> .*? ≟ `([^`]*)` does not hold", "error: " + flat)
+    if sides and not (want and got): return not any(re.match(OF_WORDS + r"|decode\b|HasWords?\b|AreWords\b", it) for it in sides.groups())
     if not (want and got): return any(f"{it} `" in first for it in ("the two sides are", "the two types are", "one side reads"))
     want, got = want[1], got[1]
     if re.match(r"HasWords?\b|AreWords\b|Site\b", want): return False
