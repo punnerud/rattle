@@ -5,17 +5,17 @@
 -- What the routine needs again after a call is in the registers that C keeps, `saved`, and in the bytes below the
 -- return address, which are its own.
 
-from Arm64.Decode use Instr, branch_if, decode, movk, movz, richer, subs, sum
+from Arm64.Decode use Instr, branch_if, branch_nonzero, decode, movk, movz, richer, subs, sum
 use Arm64.Execute
-from Arm64.Execute use access_of, execute, holds, invert, is_predictable, with_flags
-from Arm64.Richer use ahead, branch_zero, page_address, pair, sum_constant
+from Arm64.Execute use access_of, execute, holds, invert, is_predictable, signed, total, with_flags
+from Arm64.Richer use ahead, page_address, pair, sum_constant
 use Arm64.RicherRuns
 from Arm64.RicherRuns use extended, load_bytes
 from Arm64.State use Registers, reg, with_pc, with_reg
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 use Rattle.arm64_darwin.specs.Lemmas.Entering
-from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows, is_free
 use Rattle.arm64_darwin.specs.Lemmas.Library
 from Rattle.arm64_darwin.specs.Lemmas.Library use
     either_way, find, found, is_without, is_zero_or, saved, without
@@ -65,8 +65,40 @@ same_stored_bytes count address word bytes = fun_ext (stored_byte count address 
 small_word : {n word : ℕ} → n < 256 ^ 8 → n ≡ word → word % 2 ^ 64 ≡ word
 small_word fits same = omega only (fits, same)
 
-up_to : (a b : ℕ) → (a ≤ b) ⊎ (b < a)
+same_number : (n : ℕ) → eqb n n ≡ true
+same_number n = grind_qf
+
+isn't_zero : (n : ℕ) → ¬ (n ≡ 0) → eqb n 0 ≡ false
+isn't_zero n is_other = grind_qf only is_other
+
+pub up_to : (a b : ℕ) → (a ≤ b) ⊎ (b < a)
 up_to a b = omega
+
+-- ## Some of what is known
+
+abbrev pub AreFound : (kept known : List (ℕ × ℕ)) → Type 0
+AreFound [] _ = Unit
+AreFound ((number, word) ∷ rest) known = (find number known ≡ some word) × AreFound rest known
+
+pub picks : (kept known : List (ℕ × ℕ)) (x : ℕ → ℕ)
+    → AreFound kept known
+    → AllOf known x
+    → AllOf kept x
+picks [] _ _ _ _ = tt
+picks ((number, _) ∷ rest) known x (first, others) has =
+    (found number known x first has, picks rest known x others has)
+
+pub narrows :
+    (kept known : List (ℕ × ℕ)) {pc sp : ℕ} {ram : ℕ → ℕ} {now : Cpu Registers}
+    → AreFound kept known
+    → Knows pc sp known ram now
+    → Knows pc sp kept ram now
+narrows kept known {now = now} are_found knows = record {
+  at = knows.at;
+  has_sp = knows.has_sp;
+  has = picks kept known now.registers.x are_found knows.has;
+  has_ram = knows.has_ram;
+}
 
 -- ## The address of a symbol
 
@@ -159,7 +191,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       → eqb d 31 ≡ false
       → Spells k d a0 a1 a2 a3
       → ((after : Cpu Registers)
-          → At (4 + k)
+          → At (suc (suc (suc (suc k))))
               ((d, a0 + 65536 * a1 + 2 ^ 32 * a2 + 2 ^ 48 * a3) ∷ without d known) ram after
           → Goes after)
       → Goes now
@@ -188,10 +220,10 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       → At k known ram now
       → k < 1000
       → HasWord image (base + 4 * k) word
-      → decode word ≡ some (richer (branch_zero false imm19 t))
+      → decode word ≡ some (branch_nonzero t imm19)
       → eqb t 31 ≡ false
       → find t known ≡ some value
-      → (base + 4 * k + extended 21 64 (4 * imm19)) % 2 ^ 64 ≡ base + 4 * target
+      → (base + 4 * k + signed 21 (4 * imm19)) % 2 ^ 64 ≡ base + 4 * target
       → (¬ (value ≡ 0) → (after : Cpu Registers) → At target known ram after → Goes after)
       → (value ≡ 0 → (after : Cpu Registers) → At (suc k) known ram after → Goes after)
       → Goes now
@@ -200,16 +232,16 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       let has : now.registers.x t % 2 ^ 64 ≡ value =
         found t known now.registers.x is_there knows.has in
       Entering.step {readable = readable} {writable = writable} Goal base sp
-        {i = richer (branch_zero false imm19 t)} knows.at (omega only is_aligned) word means refl tt (
+        {i = branch_nonzero t imm19} knows.at (omega only is_aligned) word means refl tt (
         either_way (is_zero_or value)
           (λ is_zero. if_zero is_zero _ (record {
-            at = grind_qf only (is_plain, has, is_zero, knows.at, is_low, is_near);
+            at = rw (is_plain, has, is_zero, knows.at) (omega only (is_low, is_near));
             has_sp = knows.has_sp;
             has = knows.has;
             has_ram = knows.has_ram;
           }))
           λ is_other. otherwise is_other _ (record {
-            at = grind_qf only (is_plain, has, is_other, knows.at, lands);
+            at = rw (is_plain, has, isn't_zero value is_other, knows.at) lands;
             has_sp = knows.has_sp;
             has = knows.has;
             has_ram = knows.has_ram;
@@ -225,10 +257,10 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       → decode word ≡ some (sum subs 31 n m)
       → HasWord image (base + 4 * suc k) next
       → decode next ≡ some (branch_if 9 imm19)
-      → (eqb n 31 ≡ false) × (eqb m 31 ≡ false)
+      → (eqb n 31 ≡ false) × (eqb m 31 ≡ false) × (is_free 31 known ≡ true)
       → (find n known ≡ some a) × (find m known ≡ some b)
       → (a < 2 ^ 64) × (b < 2 ^ 64)
-      → (base + 4 * suc k + extended 21 64 (4 * imm19)) % 2 ^ 64 ≡ base + 4 * target
+      → (base + 4 * suc k + signed 21 (4 * imm19)) % 2 ^ 64 ≡ base + 4 * target
       → (a ≤ b → (after : Cpu Registers) → At target known ram after → Goes after)
       → (b < a → (after : Cpu Registers) → At (suc (suc k)) known ram after → Goes after)
       → Goes now
@@ -236,6 +268,9 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
         next_means are_plain are_there are_small lands if_not_above if_above =
       let has_a = found n known now.registers.x are_there.0 knows.has in
       let has_b = found m known now.registers.x are_there.1 knows.has in
+      let still_has =
+        Entering.still 31 (total (reg now.registers n) (invert (reg now.registers m)) 1 % 2 ^ 64)
+          known now.registers.x are_plain.2 knows.has in
       let flags =
         with_flags (reg now.registers n) (invert (reg now.registers m)) 1 now.registers in
       Entering.step {readable = readable} {writable = writable} Goal base sp {i = sum subs 31 n m}
@@ -249,9 +284,12 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
                 rw (are_plain.0, are_plain.1, has_a, has_b)
                   (grind_qf only (are_small, is_left)) in
               if_not_above is_left _ (record {
-                at = rw (taken, knows.at) (grind_qf only (lands, is_low, is_near));
+                at =
+                    let next : (base + 4 * k + 4) % 2 ^ 64 ≡ base + 4 * suc k =
+                      omega only (is_low, is_near) in
+                    rw (taken, knows.at, next) lands;
                 has_sp = knows.has_sp;
-                has = knows.has;
+                has = still_has;
                 has_ram = knows.has_ram;
               }))
             λ is_over.
@@ -261,7 +299,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
               if_above is_over _ (record {
                 at = rw (falls, knows.at) (omega only (is_low, is_near));
                 has_sp = knows.has_sp;
-                has = knows.has;
+                has = still_has;
                 has_ram = knows.has_ram;
               })))
 
@@ -291,16 +329,16 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       let second_word = same_load_bytes 8 (place + 8) ram ∙ are_words.1 in
       Entering.step {readable = readable} {writable = writable} Goal base sp
         {i = richer (pair true (ahead n offset) t u)} knows.at (omega only is_aligned) word means
-        (rw are_plain.1.1.1 refl) (rw (are_plain.0, place_is) can_read)
+        (rw (are_plain.0, are_plain.3) refl) (rw (are_plain.0, place_is) can_read)
         (rest _ (record {
           at = rw knows.at (omega only (is_low, is_near));
           has_sp = knows.has_sp;
-          has = (rw (are_plain.0, place_is, second, knows.has_ram, second_word)
+          has = (rw (same_number u, are_plain.0, place_is, second, knows.has_ram, second_word)
                 (small_word (load-lt 8 (place + 8) ram) are_words.1),
-              rw (are_plain.0, place_is, are_plain.1.1.1, knows.has_ram, first_word)
+              (rw (same_number t, are_plain.3, are_plain.0, place_is, knows.has_ram, first_word)
                 (small_word (load-lt 8 place ram) are_words.0),
               Library.still_without u _ (without t known) _
-                (Library.still_without t _ known now.registers.x knows.has));
+                (Library.still_without t _ known now.registers.x knows.has)));
           has_ram = knows.has_ram;
         }))
 
@@ -322,21 +360,21 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       → Goes now
   stores_two {a = a} {b = b} {place = place} {offset = offset} {known} {ram} {now = now} k t u n
         knows is_near word means are_plain are_there is_place can_write rest =
-      let has = λ (number : ℕ) {value : ℕ} (is_there : find number known ≡ some value).
-        found number known now.registers.x is_there knows.has in
+      let has_t = found t known now.registers.x are_there.1 knows.has in
+      let has_u = found u known now.registers.x are_there.2 knows.has in
       let place_is : (now.registers.x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ place =
-        rw (has n are_there.0) is_place in
+        rw (found n known now.registers.x are_there.0 knows.has) is_place in
       let second : (place + 8) % 2 ^ 64 ≡ place + 8 = omega only can_write.is_low in
       Entering.step {readable = readable} {writable = writable} Goal base sp
         {i = richer (pair false (ahead n offset) t u)} knows.at (omega only is_aligned) word means
-        refl (rw (are_plain.0, place_is) can_write)
+        (rw are_plain.0 refl) (rw (are_plain.0, place_is) can_write)
         (rest _ (record {
           at = rw knows.at (omega only (is_low, is_near));
           has_sp = knows.has_sp;
           has = knows.has;
           has_ram =
-              rw (are_plain.0, are_plain.1.0, are_plain.1.1, place_is, second, has t are_there.1.0,
-                  has u are_there.1.1, knows.has_ram)
+              rw (are_plain.0, are_plain.1, are_plain.2, place_is, second, has_t, has_u,
+                  knows.has_ram)
                 (same_stored_bytes 8 (place + 8) b _
                   ∙ ap (stored 8 (place + 8) b) (same_stored_bytes 8 place a ram));
         }))
