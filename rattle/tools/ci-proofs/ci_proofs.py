@@ -659,6 +659,7 @@ def hardware(prove, result):
     def see(line):
         if m := re.fullmatch(r"refused by this Mac in \d+ of \d+ cases: (.*)", line): result.step(f"hardware wrong model refused: {m[1]}")
         elif line.startswith("the model agrees with this Mac"): result.step("hardware model agrees")
+        elif line.startswith("refused"): raise prove.Surprise(f"a line that no step comes from: {line}")
     with contextlib.redirect_stdout(Lines(sys.stdout, see)):
         prove.hardware(); prove.wrong_model(False)
 
@@ -710,7 +711,9 @@ def run(job, out):
                 prove.parts.left_out = kept
                 prove.run = measured(result, lambda crate, step, code: result.step(f"{side} {crate} {step}", "refused" if code else outcome(prove, crate, step, found)), result.keeps)
                 prove.prove(given(Proof, prove)(tree, prove.OUT + "/proved"), group(prove, job))
-        missing = [s for s in fresh("steps", job).splitlines() if not result.has["steps"].get(s, "").startswith("accepted")]
+        planned = fresh("steps", job).splitlines()
+        if more := [s for s in result.has["steps"] if s not in planned]: raise prove.Surprise(f"not in the plan, so `expected` lacks them: {', '.join(more)}")
+        missing = [s for s in planned if not result.has["steps"].get(s, "").startswith("accepted")]
         if missing: raise prove.Surprise(f"no result for {', '.join(missing)}")
     except prove.Surprise as e:
         result.has["fault"] = str(e)[:20000]; result.write()
@@ -775,6 +778,21 @@ def unpack(archive, out, sum=None):
     used = json.load(open(out + "/used.json")) if os.path.exists(out + "/used.json") else {}
     with open(out + "/used.json", "w") as f: json.dump(used | {os.path.basename(archive): found}, f)
     os.remove(archive)
+
+
+def unpack_or_fetch(archive, out, sum=None):
+    """`unpack`, but on GitHub a damaged download is fetched again from this run, at most twice. Then it is refused. An archive
+    without a sum has only zstd's own check here."""
+    import tools
+    for left in (2, 1, 0):
+        try: return unpack(archive, out, sum)
+        except (SystemExit, subprocess.CalledProcessError, OSError) as e:
+            if not left or sum == "" or "GITHUB_RUN_ID" not in os.environ: raise
+            folder, file = os.path.split(archive)
+            print(f"::warning::{file} is damaged, so it is fetched again: {e}", file=sys.stderr, flush=True)
+            if os.path.exists(archive): os.remove(archive)
+            try: tools.download(os.environ["GITHUB_RUN_ID"], file.removesuffix(".tar.zst"), folder, os.environ["GITHUB_REPOSITORY"])
+            except subprocess.CalledProcessError as gone: print(f"::warning::{gone} {gone.stderr or ''}", file=sys.stderr, flush=True)
 
 
 # ---------------------------------------------------------------------------------------------------- the verdict
@@ -870,7 +888,7 @@ def main():
                 for step in steps: print(f"{job}\t{step}")
         case ["run", job, out]: run(job, out)
         case ["pack", job, out, archive]: pack(job, out, archive)
-        case ["unpack", archive, out, *sum] if len(sum) < 2: unpack(archive, out, *sum)
+        case ["unpack", archive, out, *sum] if len(sum) < 2: unpack_or_fetch(archive, out, *sum)
         case ["earlier", job, folder]: earlier(job, folder)
         case ["verdict", parts, folder, needs]: verdict(asked(parts), folder, needs)
         case _: sys.exit(__doc__)
