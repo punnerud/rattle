@@ -56,6 +56,7 @@ INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/spe
 STEPPING = A + "performs/lemmas/Stepping.antt"
 BEHAVES, CLOBBERING = O + "emission/bytes/specs/Behaves.antt", O + "emission/theory/lemmas/Calls/Clobbering.antt"
 RELOCATED, PROCESSOR = O + "emission/bytes/specs/Relocated.antt", O + "emission/bytes/specs/Processor.antt"
+LINKING = O + "emission/bytes/lemmas/Linking.antt"
 WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
 PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
@@ -219,6 +220,9 @@ WRONG = [
     ("ANDN leaves out the wrong register", BITS, "0x8A200000) d n m", "0x8A200000) d m n", "arm64_performs contracts"),
     ("ANDN is AND", BITS, "0x8A200000) d n m", "0x8A000000) d n m", "arm64_performs contracts"),
     ("ANDN keeps the flags", BITS, "after_three ThreeOp.Andn _ = Origin.lost", "after_three ThreeOp.Andn _ = Origin.kept", "arm64_performs contracts"),
+    # The specification and the lemma both allow it here, and what is left to refuse is that a stub is x86-64 code.
+    ("the linker may lead a distance to a symbol through a stub", LINKING, [(RELOCATED, "NearWord", "Near"), (LINKING, "NearWord", "Near")],
+     None, "o3_bytes contracts"),
     # The lemma says these words too, so each changes both. What memory or a flag then holds is what is left to refuse.
     ("a change of memory stores X16", CHANGED, [
         (CHANGED, "0x38000000 log 17", "0x38000000 log 16"), (CHANGED_LEMMA, "0x38000000 log 17", "0x38000000 log 16"),
@@ -289,7 +293,7 @@ WRONG = [
     ("a branch to a symbol skips one word less", SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5", "o3_bytes contracts"),
     ("the linker fills in the word before the last", RELOCATED, "offset = end - 4; target", "offset = end - 8; target", "o3_bytes contracts"),
     ("a line without a symbol may have a relocation", RELOCATED, "× (it ≡ reference it.target end)", "× (it ≡ it)", "o3_bytes contracts"),
-    ("a relocation to an address, and not a distance", RELOCATED, "field = Near;", "field = Rattle.object.types.Abs64;", "o3_bytes contracts"),
+    ("a relocation to an address, and not a distance", RELOCATED, "field = NearWord;", "field = Rattle.object.types.Abs64;", "o3_bytes contracts"),
     ("a flag stays alive across a call", CLOBBERING, "AreResumed (clobber registers (junk_of (layout it) after))", "AreResumed (record (clobber registers (junk_of (layout it) after)) { flags = registers.flags })", "o3_emission contracts"),
     ("a called symbol gets the caller's flags", BEHAVES, "record (outside core) {", "record core {", "o3_bytes contracts"),
     ("a function called by its address gets the caller's flags", BEHAVES, "leaves (Inst.CallTo _) = true", "leaves (Inst.CallTo _) = false", "o3_bytes contracts"),
