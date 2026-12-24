@@ -16,7 +16,7 @@ use Arm64.Richer
 use Arm64.RicherRuns
 from Arm64.State use Registers
 from Rattle.arm64_order.specs.Graph use
-    Graph, IsAllowed, IsFormed, Kind, Loads, Stores, initial, load_fence, plain_load, plain_store, release_store, swap_load, swap_store, up_to
+    Graph, IsAllowed, IsFormed, Kind, Loads, Stores, fence, initial, load_fence, plain_load, plain_store, release_store, swap_load, swap_store, up_to
 from Rattle.arm64_order.specs.Lemmas.Example use
     all_below, allowed, apart_first_test, distinct_test, first_first_test, formed, implied, no_later_test, none_between_test,
     none_missed_test, none_reversed_test, once_test, one_more, paired_test, rises_test, same, sources_test, test, with_load_test
@@ -43,7 +43,7 @@ from native.Bool use eqb, ltb
 from native.Decide use dec_le, dec_lt, ℕ_discrete
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use some
+from std.Option use some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## The program
@@ -453,6 +453,38 @@ halves_are_one a b _ in_a in_b alike = go (ltb a 8) refl (ltb b 8) refl alike
     go true one false other it = absurd (apart_halves _ _ (half_of a true one) (half_of b false other) it)
     go false one true other it = absurd (apart_halves _ _ (half_of b true other) (half_of a false one) (sym it))
 
+-- DMB is the second word, and no other is a barrier.
+the_barrier : (arm64 word_at).orders (state_of 0 1) ≡ some load_fence
+unfolding decode decode_more Richer.decode_richer state_of
+the_barrier = refl
+
+only_barrier : (t n : ℕ) → Ran t n → (kind : Kind) → (arm64 word_at).orders (state_of t n) ≡ some kind
+    → (load_fence ≡ kind) × (1 ≡ suc t) × (1 ≡ n)
+unfolding decode decode_more Richer.decode_richer state_of
+only_barrier = four (λ t n. (kind : Kind) → (arm64 word_at).orders (state_of t n) ≡ some kind → (load_fence ≡ kind) × (1 ≡ suc t) × (1 ≡ n))
+    (λ _ it. grind only it) (λ _ it. (some-injective _ _ it, refl, refl)) (λ _ it. grind only it) (λ _ it. grind only it)
+
+abbrev is_barrier : Kind → Bool
+is_barrier fence = true
+is_barrier load_fence = true
+is_barrier _ = false
+
+none_of : {A : Type 0} (f : ℕ) (k : Kind) → graph.kind f ≡ k → is_barrier (graph.kind f) ≡ true → is_barrier k ≡ false → A
+none_of f k is_k one other = grind only (subst (λ k. is_barrier k ≡ true) is_k one, other)
+
+last_event : (f : ℕ) → f < 37 → (graph.kind f ≡ fence) ⊎ (graph.kind f ≡ load_fence) → f ≡ 36
+last_event f low it = go (ltb f 18) refl (ltb f 34) refl (eqb f 34) refl (eqb f 35) refl
+  where
+    is_one : is_barrier (graph.kind f) ≡ true
+    is_one = elim it [ | inl full ↦ rw full refl | inr loads_only ↦ rw loads_only refl ]
+
+    go : (a : Bool) → ltb f 18 ≡ a → (b : Bool) → ltb f 34 ≡ b → (c : Bool) → eqb f 34 ≡ c → (d : Bool) → eqb f 35 ≡ d → f ≡ 36
+    go true one _ _ _ _ _ _ = none_of f initial (rw one refl) is_one refl
+    go false one true two _ _ _ _ = none_of f plain_load (rw (one, two) refl) is_one refl
+    go false one false two true three _ _ = none_of f swap_load (rw (one, two, three) refl) is_one refl
+    go false one false two false three true at_35 = none_of f plain_store (rw (one, two, three, at_35) refl) is_one refl
+    go false _ false two false three false past = grind_qf only (two, three, past, low)
+
 pub has_events : HasEvents (arm64 word_at) start parts graph the_run (λ _. 7)
 has_events = record {
   loads_it = λ t n a ran.
@@ -478,13 +510,21 @@ has_events = record {
   starts_with = λ _ _ _. refl;
   one_load = λ t n a b ran. by_word OneOf (λ _ _ _ _ _ _. refl) (λ _ _ it. no_byte it) halves_are_one (λ _ _ it. no_byte it) t n ran a b;
   one_store = λ _ _ _ _ _ _ _ _ _. refl;
+  fences_it = λ t n kind ran it. 
+      let is_dmb = only_barrier t n ran kind it in (36, omega, is_dmb.0, is_dmb.1, is_dmb.2);
+  fenced_by = λ f low is_barrier.
+      let is_last = last_event f low is_barrier in
+      let it = subst⁻¹ (λ f. (graph.thread f ≡ 1) × (graph.slot f ≡ 1) × ((arm64 word_at).orders (state_of 0 1) ≡ some (graph.kind f)))
+          is_last (refl, refl, the_barrier) in
+      (0, 1, (refl, omega), it.0, it.1, it.2);
   is_fenced = λ t n later a ran less some_byte is_one _.
       let is_first = by_word FencedOf (λ _. refl) (λ it. no_byte it) (λ it. no_byte it) (λ it. no_byte it) t n
           (ran.0, omega only (ran.1, less)) is_one in
-      (36, (omega, refl), sym (ap suc ran.0), omega only is_first,
+      (1, omega only is_first,
         after_fence later (omega only less)
           (by_word (λ n d. in_all 64 d a ≡ true → ¬ (n ≡ 1)) (λ _ it. omega only it) (λ it _. no_byte it) (λ _ it. omega only it)
-            (λ _ it. omega only it) t later ran some_byte));
+            (λ _ it. omega only it) t later ran some_byte),
+        subst⁻¹ (λ t. (arm64 word_at).orders (state_of t 1) ≡ some load_fence) ran.0 the_barrier);
 }
   where
     after_fence : (n : ℕ) → 0 < n → ¬ (n ≡ 1) → 1 < n
