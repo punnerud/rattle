@@ -20,7 +20,7 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
         if own != ["0"] * 4: raise SystemExit(f"not UDF #0: {line}")
         continue
     narrow = bits < 32 and name not in ("cmp", "test", "sext", "mov")
-    formless = name in ("sext32", "sar") or name in ("shl", "shr", "rol") and int(value) % bits == 0
+    formless = name == "sext32" or name == "sar" and sets == "1" or name in ("shl", "shr", "sar", "rol") and int(value) % bits == 0
     formless |= name == "rol" and sets == "1" and int(value) % bits == 1
     formless |= name == "rorx" and int(value) % bits == 0 or name == "mulx" and bits == 32
     formless |= name in ("blsi", "blsr", "andn") and sets == "1"
@@ -52,7 +52,7 @@ source.write_text('''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint64_t W;
-enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, adc_, sbb_, shl_, shr_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_, imul_, imulby_, mul_, div_, shlx_, shrx_, rol_, tzcnt_, lzcnt_, blsi_, blsr_, andn_, bt_, rorx_, mulx_, bswap_ };
+enum { add_, or_, and_, sub_, xor_, cmp_, test_, inc_, dec_, adc_, sbb_, shl_, shr_, neg_, not_, mov_, const_, ret_, jcc_, jmp_, jmpto_, callto_, cmov_, setcc_, sext_, push_, pop_, imul_, imulby_, mul_, div_, shlx_, shrx_, rol_, tzcnt_, lzcnt_, blsi_, blsr_, andn_, bt_, rorx_, mulx_, bswap_, sar_ };
 ''' + "".join(asm) + "static struct { const char *name; int op, d, n, sets, bits, by; W value; void (*run)(W *); } all[] = {\n"
     + "".join(table) + '''};
 /* x86-64's flags: n z !cf of, as NZCV has them. */
@@ -112,6 +112,7 @@ int main(void) {
     case not_: r = ~a & low; break;
     case shl_: { int by = b % bits; r = a << by & low; cf = a >> (bits - by) & 1; of = (r >> (bits - 1) & 1) ^ cf; break; }
     case shr_: { int by = b % bits; r = a >> by; cf = a >> (by - 1) & 1; of = a >> (bits - 1) & 1; break; }
+    case sar_: r = (W)(sa >> b % bits) & low; break;
     case mov_: r = b; break;
     case bswap_: r = __builtin_bswap64(a) >> up; break;
     case rol_: { int by = b % bits; r = (a << by | a >> (bits - by)) & low; cf = r & 1; break; }
