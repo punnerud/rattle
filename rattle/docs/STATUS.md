@@ -180,6 +180,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     from the bytes of the Mach-O file, through loading and start, to the exit status that their MIR gives.
     The proof is about every file that our linker and `macho_image` make of them. The encoder that the compiler uses isn't in it,
     and neither are programs that call the system for anything but their end.
+    For Quick and O3, the crates that turn proved functions into a program (`specializing`, `specialized` and `backend`)
+    aren't checked for ARM64: their statements are about an x86 process on Linux. So it isn't shown yet that the right
+    functions are joined, also where one generator hands over to the next, or that statics and thread locals start right.
 
 ### Before calling the Apple Silicon port complete
 
