@@ -36,6 +36,9 @@ o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission")
+# Theorems that ../recheck.py also looks up by name: every instruction's words, and what an assembled function does.
+NAMED = {"arm64_performs": ["specs.Lemmas.Encodes.words_are_sound", "specs.Lemmas.Encodes.syncs_are_sound"],
+         "o3_emission": ["specs.Lemmas.Theorem.assembled_is_emitted"]}
 EXAMPLES = tuple(f"emission/bytes/lemmas/{name}.antt" for name in ("Witness", "Looping", "Calling", "Tables"))
 OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"

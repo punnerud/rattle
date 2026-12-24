@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""recheck.py OUT [--wrong] [--write]: AnTT's checker with no elaborator checks the final theorems again.
+"""recheck.py OUT [--of performs|quick] [--wrong] [--write]: AnTT's checker with no elaborator checks the final theorems again.
 
 It is a second check for a release, after `prove.py OUT` has run from nothing. It reads the terms that the compiler left
 in OUT/proved, and $ANTT_CORE checks all of them, from the logic up: by both kernels, or by the one that $KERNEL names
@@ -10,27 +10,50 @@ compare it with the last release's.
 
 It does not say that the terms are of today's sources. That is why prove.py has to run first, with no store.
 
+--of takes the theorems of performs/prove.py or quick/prove.py, the statements.tsv beside it, and an OUT that it has filled.
+
 --wrong also sees wrong ones refused: a changed statement, another theorem's term, and damaged files.
---write writes statements.tsv anew. Read what changed."""
-import os, re, struct, subprocess, sys, tempfile, time
-if len(sys.argv) < 2 or sys.argv[1].startswith("-") or set(sys.argv[2:]) - {"--wrong", "--write"}:
-    sys.exit("usage: ANTT_CORE=... recheck.py OUT [--wrong] [--write]")
+--write writes statements.tsv anew, with a row for each theorem that lacks one. Read what changed."""
+import importlib.util, os, re, struct, subprocess, sys, tempfile, time
+USAGE = "usage: ANTT_CORE=... recheck.py OUT [--of performs|quick] [--wrong] [--write]"
+if len(sys.argv) < 2 or sys.argv[1].startswith("-"): sys.exit(USAGE)
 OPTIONS, sys.argv[2:] = sys.argv[2:], []
+OF = ""  # the folder whose prove.py says which theorems, or none for the one beside this file
+if "--of" in OPTIONS:
+    at = OPTIONS.index("--of")
+    OF = (OPTIONS[at + 1:] or [""])[0]
+    if OF not in ("performs", "quick"): sys.exit(USAGE)
+    del OPTIONS[at:at + 2]
+if set(OPTIONS) - {"--wrong", "--write"} or OF and "--wrong" in OPTIONS: sys.exit(USAGE)  # --wrong changes theorems of ../prove.py
 for name in ("RATTLE", "ANTT"): os.environ.setdefault(name, "/none")  # prove.py asks for them, and nothing here runs them
 sys.dont_write_bytecode = True
 import layers, prove
 
 PROVED = prove.OUT + "/proved"
-LIST = prove.HERE + "/statements.tsv"
+
+
+def theorems(of):
+    """Each crate whose theorem is checked again, with the theorems in it that have a name: where they are, or that alone."""
+    if not of: return prove.THEOREMS
+    found = importlib.util.spec_from_file_location(of, f"{prove.HERE}/{of}/prove.py")
+    script = importlib.util.module_from_spec(found)
+    found.loader.exec_module(script)  # it adds its crates to prove.CRATES, and quick's a layer to layers.LAYERS
+    return {c: getattr(script, "NAMED", {}).get(c, []) for c in script.GOALS}
+
+
+def list_of(of): return f"{prove.HERE}/{of}/statements.tsv" if of else prove.HERE + "/statements.tsv"
+
+
+THEOREMS, LIST = theorems(OF), list_of(OF)
 KERNEL = os.environ.get("KERNEL", "both")
 AXIOMS = "Prim.Axiom.ac,Prim.Axiom.lem"  # AnTT's library declares them. No theorem of ours may rest on one.
 
 
 def inputs(crates):
     """The folders of terms for these crates, each after those that it uses."""
-    below = {d for c in crates for d in prove.below(c) + [c]}
-    its = [layers.folder(PROVED, "whole")] + [f"{PROVED}/{c}.contracts.cache" for c in prove.CRATES if c in below]
-    its += [f"{PROVED}/{c}.theorem.cache" for c in prove.CRATES if c in crates]
+    below = list(dict.fromkeys(d for c in crates for d in prove.below(c) + [c]))
+    its = [layers.folder(PROVED, layers.LAYERS[-1])] + [f"{PROVED}/{c}.contracts.cache" for c in below]
+    its += [f"{PROVED}/{c}.theorem.cache" for c in below if c in crates]
     gone = [i for i in its if not os.path.isdir(i)]
     if gone: sys.exit(f"there is no {gone[0]}: run prove.py first")
     return its
@@ -59,11 +82,27 @@ def faults(listed, code, said):
     return wrong + [f"{n} has another statement" for n in listed if n in found and listed[n] != found[n][0]]
 
 
-def left_out(names):
+def wanted(of_all):
+    return [(c, n) for c, all in of_all.items() for n in ["theorem", *(n for n in all if " " not in n)]]
+
+
+def is_it(row, crate, name):
+    """Whether this row of the list is the theorem of the crate, or the one in it with this name."""
+    start = f"Rattle-{crate}-" + "crate-link." * (name == "theorem")
+    return row.startswith(start) and (row.endswith("." + name) or row == start + name)
+
+
+def left_out(names, of_all=None):
     """The theorems of prove.py that the list lacks: each one that has a name, and each crate's own."""
-    wanted = [(c, n) for c, all in prove.THEOREMS.items() for n in ["theorem", *(n for n in all if " " not in n)]]
-    return [f"{c}: {n}" for c, n in wanted
-            if not any(m.startswith(f"Rattle-{c}-{'crate-link.' * (n == 'theorem')}") and m.endswith("." + n) for m in names)]
+    return [f"{c}: {n}" for c, n in wanted(of_all or THEOREMS) if not any(is_it(m, c, n) for m in names)]
+
+
+def full_name(crate, name):
+    """A theorem's name in AnTT. In a crate of many pieces the last one has the crate's theorem."""
+    if name != "theorem": return f"Rattle-{crate}-{name}"
+    pieces = [m[1] for f in os.listdir(f"{PROVED}/{crate}.theorem.cache") if (m := re.fullmatch(rf"(Rattle-{crate}-crate-link\.piece'(\d+))\.oantt", f))]
+    last = max(pieces, key=lambda p: int(p.rsplit("'", 1)[1]), default=f"Rattle-{crate}-crate-link")
+    return last + ".theorem"
 
 
 def crate_of(name): return name.split("-")[1]
@@ -176,14 +215,19 @@ def wrong(listed):
 
 
 def main():
-    listed = dict(l.split("\t") for l in open(LIST).read().splitlines() if not l.startswith("#"))
+    text = open(LIST).read() if os.path.exists(LIST) else ""
+    listed = dict(l.split("\t") for l in text.splitlines() if not l.startswith("#"))
+    if "--write" in OPTIONS:
+        listed.update({full_name(c, n): "" for c, n in wanted(THEOREMS) if not any(is_it(m, c, n) for m in listed)})
     if gone := left_out(listed): raise prove.Surprise(f"statements.tsv lacks {', '.join(gone)}")
     start = time.time()
-    code, said = core(inputs(list(prove.THEOREMS)), list(listed), "--hashes")
-    open(prove.OUT + "/recheck.txt", "w").write(said)
+    code, said = core(inputs(list(THEOREMS)), list(listed), "--hashes")
+    open(f"{prove.OUT}/recheck{OF and '-' + OF}.txt", "w").write(said)
     if "--write" in OPTIONS and not code:
-        head = "".join(l for l in open(LIST) if l.startswith("#"))
-        listed = {n: statements(said)[n][0] for n in listed}
+        head = "".join(l + "\n" for l in text.splitlines() if l.startswith("#")) or "# SPDX-License-Identifier: Apache-2.0\n"
+        found = statements(said)
+        if gone := [n for n in listed if n not in found]: raise prove.Surprise(f"not shown: {', '.join(gone)}")
+        listed = {n: found[n][0] for n in listed}
         open(LIST, "w").write(head + "".join(f"{n}\t{h}\n" for n, h in listed.items()))
     if its := faults(listed, code, said): raise prove.Surprise("\n".join(its))
     print(f"accepted by the kernel ({KERNEL}): {len(listed)} statements, {re.search(r'^checked: (.*)$', said, re.M)[1]}, {time.time() - start:.0f} s", flush=True)
