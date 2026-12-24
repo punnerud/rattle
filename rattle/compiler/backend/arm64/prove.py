@@ -491,6 +491,72 @@ def changed(tree, file, pairs):
     return at
 
 
+# Some variants bring a proof for what the wrong code really does, so that only the claim that it makes false is left to fail. The proof in the repository
+# would be refused too, but only since it names what the right code does. Those of the stub and the body are accepted with the right code. The plain load
+# has a lemma that its words are others than those that the listing asks for. It has to be accepted, so the function's refusal is the only error.
+PROOFS = {
+    "a plain load of a shared word": ("../abi/tables/proofs/Answers/Line.antt", [
+        ("""pub line-add-bind-requires : goal""",
+         """here : Address
+here = record { base = Rcx; offset = pos 0 }
+
+length_of_shared : length (encode (load_shared Rax here)) ≡ 24
+unfolding encode code_bytes here Rattle.object.specs.Code.little_endian
+length_of_shared = refl
+
+length_of_plain : length (encode (Mov Rax (Mem here))) ≡ 4
+unfolding encode code_bytes here Rattle.object.specs.Code.little_endian
+length_of_plain = refl
+
+a_plain_load_is_another : encode (load_shared Rax here) ≡ encode (Mov Rax (Mem here)) → ⊥
+a_plain_load_is_another same =
+    let lengths : 24 ≡ 4 = sym length_of_shared ∙ ap length same ∙ length_of_plain in
+    absurd (cc only lengths)
+
+pub line-add-bind-requires : goal"""),
+        ("""from Rattle.assembler.specs.Lemmas.Appends use appends_nothing
+""",
+         """from Rattle.assembler.specs.Encoding use code_bytes, encode
+from Rattle.assembler.specs.Instructions use Address, Mem, Mov, Rax, Rcx
+from Rattle.assembler.specs.Lemmas.Appends use appends_nothing
+from Rattle.assembler.specs.Targets use load_shared
+from RattleIntegers.Integer use pos
+"""),
+        ("""from native.List use drop, drop_of_length-le, take
+""",
+         """from native.List use drop, drop_of_length-le, length, take
+"""),
+        ('from std.Path use subst,', 'from std.Path use ap, refl, subst,'),
+    ]),
+    "a stub with a number that is no Word": ("../abi/ffi/adapters/proofs/Answers/Pushed.antt", [
+        ("""    let is : known.borrow-extend_from_slice-2.new ≡ start.bytes ++ little_endian 4 known.bits-2.result =
+      appended known.extend_from_slice-2.ensures.value ∙ grind_qf only known.to_le_bytes-2.ensures.value in
+    let all : AreWords known.borrow-extend_from_slice-2.new =
+      subst AreWords (sym is) (one_more before known.bits-2.ensures.is_word) in""",
+         """    let is = appended known.extend_from_slice-2.ensures.value ∙ ap (λ more. start.bytes ++ more) known.to_le_bytes-2.ensures.value in
+    let all : AreWords known.borrow-extend_from_slice-2.new =
+      subst AreWords (sym is) (one_more before known.bits-2.ensures.is_word) in"""),
+    ]),
+    "a body with its thunk's symbol": ("../codegen/proofs/Answers/Output.antt", [
+        ("""output-define_body-returns known = elim known.match-thunk.branch [
+  | inl way ↦ grind usual
+""",
+         """output-define_body-returns known = elim known.match-thunk.branch [
+  | inl way ↦ rw way.in-Some.is (adds_less way.define.ensures.value λ _ defined. record { body = defined; label = tt })
+"""),
+    ]),
+}
+
+
+def with_proof(tree, name):
+    """Puts the variant's own proof in the tree, if it has one, and gives what takes it out again."""
+    if name not in PROOFS: return lambda: None
+    file, pairs = PROOFS[name]
+    at = changed(tree, file, pairs)
+    def back(): os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{file}"), at)
+    return back
+
+
 def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems)/lemmas/(\w+)\.antt", said))
 
 
@@ -624,7 +690,7 @@ WRONG_ROUTINES = [
     ("a frame for C without q14 and q15", "runtime", START, "for pair in 0..4u32 {\n        w.put(runtime_words::stp_q(", "for pair in 0..3u32 {\n        w.put(runtime_words::stp_q(",
      "macos_arm64-start-open_c_frame-returns-goal"),
     ("a stub with a number that is no Word", "adapters", PUSHED, "&runtime_words::b(0).bits().to_le_bytes()",
-     "&(runtime_words::b(0).bits() + 1).to_le_bytes()", "little_endian 4 known.bits-2.result"),
+     "&(runtime_words::b(0).bits() % 4 + 1).to_le_bytes()", "but the expected type `AreWords (known.after-match-before.bytes ++ little_endian (natural 4) (known.bits-2.result % 4 + 1))`"),
 ]
 
 
@@ -634,7 +700,7 @@ def wrong_routines(tree, proof):
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         wrong = Proof(tree, keep)
-        at = changed(tree, file, [(old, new)])
+        at, back = changed(tree, file, [(old, new)]), with_proof(tree, name)
         try:
             wrong.interface(crate)
             code, said = wrong.contracts(crate)
@@ -642,7 +708,7 @@ def wrong_routines(tree, proof):
             try: wrong.theorem(crate)
             except Surprise as e: said = str(e)
             else: said = ""
-        finally: os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{file}"), at)
+        finally: os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{file}"), at); back()
         if why is None:
             if said: raise Surprise(f"the control was refused:\n{said[:3000]}")
             print(f"accepted: control, {name}", flush=True)
@@ -659,14 +725,14 @@ def plain_load(tree, proof):
     shutil.rmtree(keep, ignore_errors=True)
     subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
     wrong = Proof(tree, keep)
-    at = changed(tree, LINES, [PLAIN_LOAD])
+    at, back = changed(tree, LINES, [PLAIN_LOAD]), with_proof(tree, "a plain load of a shared word")
     code, said = wrong.contracts("tables")
     if code: raise Surprise(f"the plain load was refused too early:\n{said[:3000]}")
     try: wrong.theorem("tables")
     except Surprise as e: said = str(e)
     else: raise Surprise("accepted, but wrong: a plain load of a shared word")
-    os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{LINES}"), at)
-    if "line-add-returns" not in said: raise Surprise(f"a plain load of a shared word: refused, but not in `add`:\n{said[:3000]}")
+    os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{LINES}"), at); back()
+    if "line-add-returns" not in said or "found 1 error" not in said: raise Surprise(f"a plain load of a shared word: refused, but not in `add`:\n{said[:3000]}")
     print("refused in `add`: a plain load of a shared word", flush=True)
     shutil.rmtree(keep)
 
@@ -683,7 +749,8 @@ WRONG_PROGRAMS = [
 # itself where the original needs no answer. No two are about the same function or answer.
 WRONG_CODE = [
     ("a body with its thunk's symbol", "../codegen/src/output.rt", "Some(_) => define(declared, Symbol::Function(id),",
-     "Some(_) => define(declared, Symbol::Thunk(id),", "define_body", "codegen/proofs/Answers/Output.antt"),
+     "Some(_) => define(declared, Symbol::Thunk(id),", "define_body",
+     "error: expected type `Defines whole (Function known.args.id) (Code known.args.body)`, but this has type `HasPart (symbol-Symbol-make-Thunk known.args.id"),
     ("pieces that use one copy are said to use none", "../codegen/src/copies/used.rt", "if used.len() > 0 {", "if used.len() > 1 {", "check_none", "codegen/proofs/Answers/Copies/Used.antt"),
     ("a program that starts at main's thunk", "../codegen/src/linked.rt", "Ok(declared.with_symbol(Symbol::Function(main)))",
      "Ok(declared.with_symbol(Symbol::Thunk(main)))", "entry_point", "`linked-entry_point` has goals"),
@@ -717,12 +784,14 @@ def wrong_programs(tree, proof):
         else: print(f"refused in {module}: {name}\n    {said.strip().splitlines()[0][:300]}", flush=True)
     wrong = fresh()
     ats = [(changed(tree, file, [(old, new)]), file) for _, file, old, new, *_ in WRONG_CODE]
+    proofs = [with_proof(tree, name) for name, *_ in WRONG_CODE]
     code, said = wrong.contracts("codegen")
     if code: raise Surprise(f"the wrong code was refused too early:\n{said[:3000]}")
     try: wrong.theorem("codegen")
     except Surprise as e: said = str(e)
     else: raise Surprise("accepted, but wrong: " + ", ".join(name for name, *_ in WRONG_CODE))
     for at, file in ats: back(at, file)
+    for own in proofs: own()
     if said.count("\nerror: ") != len(WRONG_CODE): raise Surprise(f"the wrong code has another number of errors:\n{said[:6000]}")
     for name, *_, function, claim in WRONG_CODE:
         if claim not in said: raise Surprise(f"{name}: not refused in {claim}:\n{said[:6000]}")

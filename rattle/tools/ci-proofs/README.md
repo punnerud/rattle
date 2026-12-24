@@ -39,6 +39,7 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
 | `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10 | What `performs/prove.py OUT --wrong` does, only if the part `o3` is named | `build`, then `o3-ground` |
+| `quick-ground`, `quick-theorems` 1 to 4, `quick-wrong` 1 to 10 | What `quick/prove.py OUT --wrong` does, only if the part `quick` is named | `build`, then `quick-ground` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
 | `hardware` | The model against a Mac's processor. It checks no proof, and Linux can't do it | |
 | `verdict` | Fails unless every step has its result | all |
@@ -60,6 +61,14 @@ wasn't checked. **It hasn't been run yet.** The tests see that the jobs run the 
 
 A wrong variant that is accepted, or refused for another reason than its claim, is a fault by its own name, and the others in its job are
 still tried.
+
+## The part `quick`
+
+`arm64/quick/prove.py` proves the encoder of Quick on ARM64, and `quick` runs it as `o3` runs its script: the contracts of every crate below,
+the theorems of the crates that have code and that a file of ours reaches, and every wrong variant in `WRONG`. `flat` has a job to itself. A
+variant that breaks `flat`'s code goes through its whole theorem, so those are spread over the 10 jobs. The split is a guess. `quick` has a
+ground of its own, as its logic has one layer more. **It hasn't been run yet.** The tests compare the commands with the script's, with a
+stand-in for the compiler, and not their order: a job proves theorems after all contracts, and the script crate by crate.
 
 ## The part `x86-all`
 
