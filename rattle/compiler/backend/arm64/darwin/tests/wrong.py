@@ -285,8 +285,11 @@ controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the six
 PR, TF = "lemmas/Promise.antt", "lemmas/Transferring.antt"
 solved = {
     "a callee that changes SP": (TF, "has_sp = back.keeps_stack ∙ there.has_sp;", "has_sp = grind_qf only (back.keeps_stack, there.has_sp);"),
-    "`__error` at the address of `OSAtomicAdd32`": (TF, "absurd (cc only (darwin_finds.among asks_error adds_zero (sym is_error ∙ is_add)))",
-        "absurd (grind_qf only (darwin_finds.among asks_error adds_zero (sym is_error ∙ is_add)))"),
+    "`__error` at the address of `OSAtomicAdd32`": (TF, """      finds_place (gets_number is_add _ _ _) is_error =
+          absurd (cc only (darwin_finds.among asks_error adds_zero (sym is_error ∙ is_add)))
+""", """      finds_place (gets_number is_add _ leaves is) is_error =
+          (leaves, grind_qf only (is, darwin_finds.among asks_error adds_zero (sym is_error ∙ is_add)))
+"""),
     "a stack of more than macOS promises": (LC1, "suits.size suits.size_fits.1 high", "suits.size (omega only suits.size_fits) high"),
     "a new thread without room": (LC1, "(is_darwin.new_stack_has_room parent child forks,",
         "(record {\n                    of_call = λ call. grind_qf only ((is_darwin.new_stack_has_room parent child forks).of_call call);"
