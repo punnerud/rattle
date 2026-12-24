@@ -108,7 +108,7 @@ An LLM gets the same commands from the MCP server `python3 tool.py --folder ~/sh
 
 **The marks are only in development builds**, under the feature `traceable/dev`. The tests check that an ordinary build has the same code as one whose source has no marks.
 
-**Development builds use `--baseline`.** Quick also keeps frame pointers, symbols and line constants, but it inlines, and inlined functions are missing from the chain. The frames are the baseline's own: a chain at x5, on a stack of our code's own at x4. With a compiler whose baseline has the older encoder (`build-native.sh --quick-arm64`), it refuses to build.
+**Development builds use `--baseline`.** Only the baseline keeps a chain of frame records of its own, at x5. Quick's and O3's code has none, so nothing there can be traced back this way (`tests/rattle-mac/deep-calls.sh`), and it inlines. No compiled function writes x29. The baseline's chain is on a stack of our code's own at x4. With a compiler whose baseline has the older encoder (`build-native.sh --quick-arm64`), it refuses to build.
 
 ## A world that goes on by itself
 

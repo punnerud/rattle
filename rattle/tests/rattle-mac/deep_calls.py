@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""deep_calls.py PROGRAM: reads what deep-calls.crates printed, and checks that the chain has every call and no other."""
+"""deep_calls.py PROGRAM [--only-c]: reads what deep-calls.crates printed, and checks that the chain has every call and no other.
+
+With --only-c the program followed x29 alone, since its Rattle code keeps no chain at x5. Then the chain has C's functions, and
+nothing else in the program."""
 from itertools import groupby
 from pathlib import Path
 import sys
@@ -30,6 +33,11 @@ def main():
     for name, called, times in chain:
         print(f"{times:6} {name}" + (f" calling {called}" if called else ""))
     order = [name.split("::")[-1] for name, _, _ in chain]
+    if sys.argv[2:] == ["--only-c"]:
+        want = ["_by_rattle", "outside the program", "_sort", "outside the program"]
+        is_right = order == want
+        print("deep_calls: " + ("PASS (only C's own frames: this code keeps no chain at x5)" if is_right else f"FAIL: the chain at x29 isn't {', '.join(want)}"))
+        return not is_right
     counts = {}
     for name, _ in rows:
         counts[name.split("::")[-1]] = counts.get(name.split("::")[-1], 0) + 1
