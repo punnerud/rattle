@@ -127,10 +127,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         contract, 4 at a claim and 1 at what the word means. The other 18 show nothing, most of them because a lemma still spells the old
         word. The refusals of the 6 processor models haven't been read by this rule yet. We found that on 24 December, after the box was
         ticked, from the same versions' texts on an M1, and are rewriting the 18.
-        **Two of the rewritten ones are accepted, so these theorems don't catch them**: a plain load (`LDUR`) in the place of an atomic one
-        (`LDAR`), and a barrier that runs when a compare-exchange succeeds instead of when it fails. We expect the same of a missing barrier
-        there and of a plain store for `STLR`. For one thread they give the same values, and one thread is all that these theorems are about.
-        The code has the right instructions. That they are needed is for M7.4 to prove, and until then a mistake there would get past the proof.
+        **Two of the rewritten ones were accepted then**: a plain load (`LDUR`) in the place of an atomic one (`LDAR`), and a barrier that ran
+        when a compare-exchange succeeded instead of when it failed. For one thread they give the same values. Now the processor's model
+        lets a thread make an atomic access only with an instruction that orders it, and run a `CASAL` only if the next word is `DMB ISHLD`. So
+        the proof refuses `LDUR`, a plain store (`STUR`) for `STLR`, and a `CASAL` with no barrier, with another word there, or with the
+        barrier only where it fails. All were tried with stored results, not yet from nothing. That this is enough between threads is for M7.4.
       - **AnTT's second checker**, which has no elaborator, then read those proofs again with two kernels: 42 theorems, and none of
         them rests on an axiom. GitHub's [run 51534220886](https://github.com/punnerud/rattle-mpe/actions/runs/51534220886) on
         `50a023d8d` accepted all the proofs and stopped at two rows of our list, since M7.1 had changed what `runtime` and `hosted`
@@ -239,8 +240,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         27 crates of the compiler have code, rest on a file of ours, and have a theorem that is checked for x86-64 only. They are
         [named here](../tools/arm64-port/M7/UNCHECKED.md), and the step that sends a refused function to Quick is in one of them.
       - The order that other threads see. O3's theorems are about one thread, and of an atomic access they show what it does for that thread.
-        **So they don't catch a compare-exchange without its barrier:** we tried that variant, and it's accepted. The code has the barrier.
-        That it's needed, and enough, takes a proof of its own, M7.4, which is open. The processor's model is trusted, as for the baseline.
+        The processor's model asks for the barrier after a `CASAL`, so a compare-exchange without it is refused. It was accepted before the model
+        asked. That the barrier is enough takes a proof of its own, M7.4, which is open. The processor's model is trusted, as for the baseline.
       - Loads, stores and arithmetic with memory haven't been compared with C on as many inputs as the rest.
       - O3 uses no vectors of 256 bits, as on an x86-64 processor without AVX2. A constant takes four words, for now.
 

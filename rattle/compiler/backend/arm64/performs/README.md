@@ -179,7 +179,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
   threads see accesses. So what is
   proved of an atomic instruction is that it makes the one indivisible access that `exec` makes, with the same result. That
   `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier are ordered too is said in [`Ordered.antt`](lemmas/Ordered.antt), by the
-  rules in [`../order`](../order): the words give one acquire, release or swap. That the barrier is the word after each `CASAL` is asked by the processor's model.
+  rules in [`../order`](../order): the words give one acquire, release or swap. That the barrier is the word after each `CASAL` is asked by the
+  processor's model, so an exchange without it is refused. We haven't tried a plain load in the place of `LDAR` here, only in the baseline, which refuses it.
   These five are all that `sync_words` has, and any other atomic form refuses its function. A new one needs a place in the
   memory model first. The order between threads needs a proof of its own, which is M7.4 and isn't done.
   A wrapper of a shared generic function reads the slot that says whether its table is filled with `LDAR` too. `to_mid`'s
@@ -192,8 +193,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 364 wrong variants refused and three others
-accepted: two controls, and the exchange without its barrier, which is wrong but which these theorems don't catch. The newer ones haven't all run on GitHub. The 239 that there were first were refused on 24 December 2026, at `184664777` and
+This proves everything that these theorems need, with no axiom, and has to see 365 wrong variants refused and two
+controls accepted. An exchange without its barrier was accepted until the processor's model asked for it, and is refused now. The newer ones haven't all run on GitHub. The 239 that there were first were refused on 24 December 2026, at `184664777` and
 `3d5c580ae`, and on GitHub at `5f1f21c37`. **But only 151 of the
 refusals show that the variant is wrong**: 63 at the changed function's postcondition, 70 at a claim about what the
 instruction does or needs, and 18 at which instruction the word is. The other 88 change a specification or a lemma, and were
