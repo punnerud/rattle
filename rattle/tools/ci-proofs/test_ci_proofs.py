@@ -649,7 +649,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             taken = []
             def download(run, name, folder, repo):
                 os.makedirs(folder, exist_ok=True)
-                if name.startswith("result-"): put(f"{folder}/x86-ground.json", json.dumps({"job": "x86-ground", "run": run, "commit": "c", "used": {"rattle": own}, "made": {"x86-ground.tar.zst": "s"}, "kept": {n: {"run": run, **it} for n, it in has[run].items()}}))
+                if name.startswith("result-"): put(f"{folder}/x86-ground.json", json.dumps({"job": "x86-ground", "run": run, "commit": "c", "used": {"rattle": own}, "made": {"x86-ground.tar.zst": "s"}, "finished": True, "kept": {n: {"run": run, **it} for n, it in has[run].items()}}))
                 else: taken.append(run)
             def which(runs):
                 taken.clear()
@@ -722,6 +722,39 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertEqual(ci_proofs.pin.changed("a", "b"), [there, link])
         its = ci_proofs.pin.pin()
         self.assertEqual([len(its[k]) for k in ("rattle", "antt", "antt_core", "commit")], [64, 64, 64, 40])
+
+    def test_a_pin_at_a_run_with_red_jobs(self):
+        pin = ci_proofs.pin
+        def ended(red, said, status="completed", commit="c"):
+            jobs = [{"name": "arm64-ground", "conclusion": "success"}, {"name": "hardware", "conclusion": "skipped"}, {"name": "verdict", "conclusion": "failure"}] + [{"name": n, "conclusion": c} for n, c in red]
+            answers = [json.dumps({"status": status, "head_sha": commit}), json.dumps({"total_count": len(jobs), "jobs": jobs})]
+            with unittest.mock.patch.object(pin, "pin", lambda: {"run": "7", "commit": "c", "red": said}), unittest.mock.patch.object(pin.tools, "gh", lambda *w: answers["/jobs" in w[1]]), \
+                    unittest.mock.patch.dict(os.environ, GITHUB_REPOSITORY="a/b"), contextlib.redirect_stdout(io.StringIO()) as heard:
+                pin.same_red()
+            return heard.getvalue()
+        self.assertEqual(ended([], {}), "the pin's run is green\n")
+        self.assertIn("but for arm64-wrong-3, o3-wrong-10", ended([("arm64-wrong (3)", "failure"), ("o3-wrong (10)", "cancelled")], {"arm64-wrong-3": "a", "o3-wrong-10": "b"}))
+        for red, said, more, why in (([("arm64-wrong (3)", "failure")], {}, {}, "red in arm64-wrong-3, and pin.json names none"),
+                                     ([], {"arm64-wrong-3": "a"}, {}, "red in no job, and pin.json names arm64-wrong-3"),
+                                     ([("arm64-theorems (1)", "failure")], {"arm64-theorems-1": "a"}, {}, "only jobs with wrong variants"),
+                                     ([("hardware", "cancelled")], {"hardware": "a"}, {}, "only jobs with wrong variants"),
+                                     ([("hardware", "cancelled")], {}, {}, "red in hardware, and"),
+                                     ([("arm64-wrong (3)", "failure")], {"arm64-wrong-3": " "}, {}, "each with a reason"),
+                                     ([], {}, {"status": "in_progress"}, "hasn't ended"), ([], {}, {"commit": "d"}, "is of commit d")):
+            with self.subTest(why), self.assertRaisesRegex(SystemExit, why): ended(red, said, **more)
+
+    def test_no_step_of_a_job_that_failed(self):
+        with tempfile.TemporaryDirectory() as at:
+            put(at + "/rattle", "r"); own = ci_proofs.sum_of(at + "/rattle")
+            for finished in (True, False):
+                def download(run, name, folder, repo):
+                    os.makedirs(folder)
+                    put(f"{folder}/{'j.json' if name.startswith('result-') else 'j.tar.zst'}", json.dumps({"job": "j", "run": run, "commit": "c", "used": {"rattle": own}, "kept": {"a": {}}, "made": {"j.tar.zst": "s"}, "finished": finished}))
+                with unittest.mock.patch.multiple(tools, runs_with=lambda *_: ["7"], download=download), unittest.mock.patch.object(ci_proofs, "unpack", lambda *_: None), \
+                        unittest.mock.patch.dict(os.environ, GITHUB_REPOSITORY="a/b", RATTLE=at + "/rattle"), contextlib.redirect_stdout(io.StringIO()) as heard:
+                    ci_proofs.earlier("j", at + "/earlier")
+                self.assertEqual(os.path.exists(at + "/earlier"), finished)
+                self.assertEqual("nothing is taken from it" in heard.getvalue(), not finished)
 
     def test_the_input_of_the_tools(self):
         for path, part, is_in in (("rattle/compiler/mir/src/lib.rt", "tools", True), ("rattle/compiler/mir/src/lib.rt", "image", False), ("antt/crates/antt/src/main.rs", "antt", True),
