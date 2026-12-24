@@ -406,6 +406,11 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             ci_proofs.X86 = [*kept, "macho"]
             with self.assertRaisesRegex(SystemExit, "macho is in X86"): ci_proofs.for_x86(ci_proofs.load())
         finally: ci_proofs.X86 = kept
+        kept = ci_proofs.theorem_tests
+        try:
+            ci_proofs.theorem_tests = lambda: ([*kept()[0], "compiler/backend/macho:macho"], kept()[1])
+            with self.assertRaisesRegex(SystemExit, "macho is in UNPROVED, and has a theorem_test now"): ci_proofs.for_x86(ci_proofs.load())
+        finally: ci_proofs.theorem_tests = kept
 
     def test_the_verdict_says_what_is_unproved(self):
         with tempfile.TemporaryDirectory() as at:

@@ -142,8 +142,9 @@ crate say `accepted in part: N of M modules`, and the verdict names the crates i
 x86-64 nothing may be left out.
 
 **`macho` has no theorem**, and `cli` and `rattle` call it. It claims that its public functions never panic, and the theorems of those
-two rest on that claim. The verdict says so in its first line. Only `macho`'s contracts step runs here. `plan` fails if a crate in `X86` has no
-`proofs/`, or if `macho` gets one.
+two rest on that claim. The verdict says so in its first line. Only `macho`'s contracts step runs here: some of its modules have
+proofs, which `compiler/backend/macho/check.py` checks. `plan` fails if a crate in `X86` has no theorem, or if `macho` gets a
+`theorem_test`.
 
 With fewer parts than all, it ends with exit code 10 even if all that was asked for was accepted, as `quick.py` does.
 So such a run is red, and its summary says that it was no full check.
