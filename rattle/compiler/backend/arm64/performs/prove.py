@@ -537,6 +537,8 @@ WRONG = [
     ("a floor is a ceiling", SCALARS, "unary_opcode FloatUn.Floor = some 0x1E254000", "unary_opcode FloatUn.Floor = some 0x1E24C000", "arm64_performs contracts"),
     ("the encoder multiplies where it should divide", SCALAR_CODE, "registers(0x1E201800 + double", "registers(0x1E200800 + double", "arm64_performs theorem"),
     ("a fused sum adds the first operand", SCALARS, "if_double f + d * 2 ^ 10) 16 x y", "if_double f + x * 2 ^ 10) 16 x y", "arm64_performs contracts"),
+    ("a double from memory is loaded as a single", VECTORS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 2 16", "arm64_performs contracts"),
+    ("a float from memory is loaded where the sum doesn't look", VECTORS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17", "arm64_performs contracts"),
     ("a fused sum takes the product away", SCALARS, "three_registers (0x1F000000 + if_double f", "three_registers (0x1F008000 + if_double f", "arm64_performs contracts"),
     ("a double is made where a single is asked for", SCALARS, "to_format_opcode Float.F32 = 0x1E624000", "to_format_opcode Float.F32 = 0x1E22C000", "arm64_performs contracts"),
     ("a fused sum keeps the first operand's other bits", SCALAR_CODE, "xmm.n), f, dst, dst)", "xmm.n), f, dst, first)", "arm64_performs theorem"),
