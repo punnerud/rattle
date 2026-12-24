@@ -5,7 +5,9 @@
 -- What the routine needs again after a call is in the registers that C keeps, `saved`, and in the bytes below the
 -- return address, which are its own.
 
-from Arm64.Decode use Instr, branch, branch_if, branch_nonzero, decode, movk, movz, richer, subs, sum
+from Arm64.Decode use
+    Instr, bits64, branch, branch_if, branch_nonzero, decode, ldr, movk, movz, richer, subs, sum,
+    unscaled
 use Arm64.Execute
 from Arm64.Execute use access_of, execute, holds, invert, is_predictable, signed, total, with_flags
 from Arm64.Richer use Transfer, ahead, barrier, moves, page_address, pair, sum_constant
@@ -25,6 +27,7 @@ from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use Gives
 from Rattle.arm64_darwin.specs.Threads use ComesBack, HasRoom, HasThreads, comes_back
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
+from Rattle.arm64_theory.specs.Lemmas.Operands use same_load
 from Rattle.arm64_theory.specs.Lemmas.Steps use word_at
 from Rattle.assembler.specs.Follows use AllPass, Allows, Runs, arrives
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
@@ -410,6 +413,65 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
               rw (are_plain.0, are_plain.1, place_is, has_t, knows.has_ram)
                 (same_stored_bytes 8 place a ram);
         }))
+
+  -- `STR XZR, [XN, #]`.
+  pub stores_none :
+      {word start place offset : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k n : ℕ)
+      → At k known ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (richer (moves Transfer.store 3 (ahead n offset) 31))
+      → eqb n 31 ≡ false
+      → find n known ≡ some start
+      → (start + offset) % 2 ^ 64 ≡ place
+      → AllPass writable (range place 8)
+      → ((after : Cpu Registers) → At (suc k) known (stored 8 place 0 ram) after → Goes after)
+      → Goes now
+  stores_none {place = place} {offset = offset} {known} {ram} {now = now} k n knows is_near word
+        means is_plain is_there is_place can_write rest =
+      let place_is : (now.registers.x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ place =
+        rw (found n known now.registers.x is_there knows.has) is_place in
+      Entering.step {readable = readable} {writable = writable} Goal base sp
+        {i = richer (moves Transfer.store 3 (ahead n offset) 31)} knows.at (omega only is_aligned)
+        word means (rw is_plain refl) (rw (is_plain, place_is) can_write)
+        (rest _ (record {
+          at = rw knows.at (omega only (is_low, is_near));
+          has_sp = knows.has_sp;
+          has = knows.has;
+          has_ram = rw (is_plain, place_is, knows.has_ram) (same_stored_bytes 8 place 0 ram);
+        }))
+
+  -- `LDUR XD, [XN, #]`, whose offset has a sign.
+  pub loads_near :
+      {word value start place : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k d n imm9 : ℕ)
+      → At k known ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (ldr bits64 unscaled d n imm9)
+      → eqb n 31 ≡ false
+      → find n known ≡ some start
+      → (start + signed 9 imm9) % 2 ^ 64 ≡ place
+      → AllPass readable (range place 8)
+      → load 8 place ram ≡ value
+      → ((after : Cpu Registers) → At (suc k) ((d, value) ∷ without d known) ram after → Goes after)
+      → Goes now
+  loads_near {value = value} {place = place} {known} {ram} {now = now} k d n imm9 knows is_near word
+        means is_plain is_there is_place can_read is rest =
+      let place_is : (now.registers.x n % 2 ^ 64 + signed 9 imm9) % 2 ^ 64 ≡ place =
+        rw (found n known now.registers.x is_there knows.has) is_place in
+      let is_word : value < 2 ^ 64 = omega only (load-lt 8 place ram, is) in
+      Entering.sets {readable = readable} {writable = writable} Goal base sp {value = value}
+        {i = ldr bits64 unscaled d n imm9} {known = without d known} (4 * k) (4 * suc k) d
+        (Execute.load 8 ((now.registers.x n % 2 ^ 64 + signed 9 imm9) % 2 ^ 64) now.bytes)
+        (Entering.keeping {image = image} {readable = readable} {writable = writable} Goal base sp
+          (Library.fewer d known now.registers.x) knows)
+        (is_aligned, omega only, omega only (is_low, is_near), omega only) word means
+        (rw is_plain refl)
+        (rw (is_plain, place_is) can_read) (rw is_plain refl)
+        (rw (place_is, knows.has_ram, same_load 8 place ram, is) (omega only is_word))
+        (is_without d known) rest
 
   -- `B` to word `target`.
   pub jumps : {word : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}

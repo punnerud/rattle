@@ -228,6 +228,18 @@ wrong |= {
     "a build with a guard of 32 KiB": (HO, "cond spawns 16384 0;\n            guard_is_pages = elim spawns as (λ b. cond b 16384 0",
         "cond spawns 32768 0;\n            guard_is_pages = elim spawns as (λ b. cond b 32768 0", "has_spawn"),
 }
+# `map_pages`: the rule for its request, and the routine's words.
+MP, CH = "lemmas/Mapping.antt", "specs/Chip.antt"
+wrong |= {
+    "a start that the mask isn't clear of": (TH, "(start % suc mask ≡ 0)", "(start % 16384 ≡ 0)", "runs_map"),
+    "pages for the mask instead of the size": (TH, "→ kernel.service_at registers ≡ some (maps (x 2))", "→ kernel.service_at registers ≡ some (maps (x 3))", "maps_one_aligned"),
+    "an answer in the upper half of X0": (TH, "    (int (after.x 0) ≡ 0) × (after.x map_start ≡ start)", "    (after.x 0 / 2 ^ 32 ≡ 0) × (after.x map_start ≡ start)", "after_mapping"),
+    "a start that is there before the call": (CH, "→ load 8 (before.registers.x map_place) after.bytes ≡", "→ load 8 (before.registers.x map_place) before.bytes ≡", "after_mapping"),
+    "a mapping call that wants a 1 in its bytes": (CH, "× (load 8 place cpu.bytes ≡ 0))", "× (load 8 place cpu.bytes ≡ 1))", "runs_map"),
+    "a size read from the bytes for the start": (MP, "0, 0xF85F0262, 0xD2A00408", "0, 0xF85F8262, 0xD2A00408", "gets_ready"),
+    "a page's mask for every size": (MP, "0xD2A00408, 0xD1000503,", "0xD2A00408, 0xD287FFE3,", "gets_ready"),
+    "a start read before the call": (MP, "0xD2800065, 0, 0x2A0003E8, 0xD2800000,\n    0xB5000048, 0xF85F8260,", "0xD2800065, 0, 0x2A0003E8, 0xF85F8260,\n    0xB5000048, 0xD2800000,", "reads_answer"),
+}
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]
 

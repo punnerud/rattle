@@ -40,7 +40,8 @@ c = ctypes.CDLL(None, use_errno=True)
 for name, result, *arguments in [("mmap", "Q", *"QQIIIQ"), ("munmap", "I", *"QQ"), ("read", "Q", *"IQQ"), ("write", "Q", *"IQQ"), ("sigaction", "I", *"IQQ"),
                                  ("os_sync_wait_on_address", "I", *"QQQI"), ("os_sync_wake_by_address_any", "I", *"QQI"), ("os_sync_wake_by_address_all", "I", *"QQI"),
                                  ("mprotect", "I", *"QQI"), ("__ulock_wait2", "I", *"IQQQQ"), ("__ulock_wake", "I", *"IQQ"), ("pthread_self", "Q"), ("pthread_detach", "I", "Q"),
-                                 ("pthread_exit", "I", "Q"), ("pthread_join", "I", *"QQ"), ("pthread_create", "I", *"QQQQ"), ("_exit", "I", "I"), ("sched_yield", "I")]:
+                                 ("pthread_exit", "I", "Q"), ("pthread_join", "I", *"QQ"), ("pthread_create", "I", *"QQQQ"), ("_exit", "I", "I"), ("sched_yield", "I"),
+                                 ("task_self_trap", "I"), ("_kernelrpc_mach_vm_map_trap", "I", *"IQQQII")]:
     kinds = {"Q": ctypes.c_uint64, "I": ctypes.c_uint32}; f = getattr(c, name); f.restype = kinds[result]; f.argtypes = [kinds[a] for a in arguments]
 
 def in_child(run):
@@ -64,6 +65,20 @@ def maps(it):
         if at == failed or at % page or ctypes.string_at(at, 50000) != bytes(50000): return False
         ctypes.memset(at, 7, 50000); return c.mmap(0, 2**60, protection, flags, 2**32 - 1, 0) == failed
     return good and not elsewhere and not nothing and in_child(run) == 1
+
+def maps_aligned(it):
+    flags, protection = it.ask((N, "MachVmMap.anywhere"), (N, "MachVmMap.protection_wanted")); own = c.task_self_trap(); masks = 2**14 - 1, 2**21 - 1
+    good = it.ask(*((B, f"MachVmMap.asks {own} {own} 5000000 {mask} {flags} {protection}") for mask in masks))
+    never = it.ask(*((B, f"MachVmMap.asks {task} {own} {size} {mask} {how} {protection}") for task, size, mask, how in [(own + 1, 5000000, masks[0], flags), (own, 0, masks[0], flags), (own, 5000000, 0, flags), (own, 5000000, masks[0], 0)]))
+    def run():
+        mine = c.task_self_trap()  # a child's own name may be another number than its parent's
+        for mask in masks * 20:
+            place = ctypes.c_uint64(0); at = ctypes.addressof(place)
+            if c._kernelrpc_mach_vm_map_trap(mine, at, 5000000, mask, flags, protection) or not place.value or place.value & mask: return False
+            if ctypes.string_at(place.value, 5000000) != bytes(5000000): return False
+            ctypes.memset(place.value, 7, 5000000)
+        return c.task_self_trap() == mine and c._kernelrpc_mach_vm_map_trap(mine, at, 2**60, masks[1], flags, protection) != 0
+    return all(good) and not any(never) and in_child(run) == 1
 
 def unmaps(it):
     start = c.mmap(0, 2**16, 3, 0x1002, 2**32 - 1, 0); places = [(start, 2**14), (start + 2**14 + 4096, 4096), (start, 0)]
@@ -207,11 +222,12 @@ def protects(it):
     def after(at): c.mprotect(start, 2**14, 0); return len(ctypes.string_at(at, 1))
     return fine and in_child(lambda: after(start)) in (-signal.SIGSEGV, -signal.SIGBUS) and in_child(lambda: after(start + 2**14)) == 1
 
-trials = {"Exit": exits, "Mmap": maps, "Munmap": unmaps, "Read": reads, "Write": writes, "Yield": yields, "WaitOnAddress": waits, "WakeByAddress": wakes, "Sigaction": ignores,
+trials = {"Exit": exits, "Mmap": maps, "MachVmMap": maps_aligned, "Munmap": unmaps, "Read": reads, "Write": writes, "Yield": yields, "WaitOnAddress": waits, "WakeByAddress": wakes, "Sigaction": ignores,
           "UlockWait": ulock_waits, "UlockWake": ulock_wakes, "PthreadDetach": detaches, "PthreadExit": ends, "PthreadCreate": creates, "Mprotect": protects}
 wrong = {
     "Exit": [("a status of 7 bits", "status % 256", "status % 128")],
     "Mmap": [("pages of a file", "flags_wanted = 0x1002", "flags_wanted = 0x0002"), ("pages to read only", "protection_wanted = 3", "protection_wanted = 1")],
+    "MachVmMap": [("a fixed place", "anywhere = 1", "anywhere = 0"), ("pages to read only", "protection_wanted = 3", "protection_wanted = 1"), ("no mask", "eqb mask 16383", "eqb mask 0")],
     "Munmap": [("pages of 4 KiB", "(start % page) 0 && eqb (size % page)", "(start % 4096) 0 && eqb (size % 4096)"), ("no bytes at all, unmapped", "may_succeed size = ltb 0 size", "may_succeed size = eqb 0 0")],
     "Read": [("2 GiB", "(2 ^ 31)", "(2 ^ 32)")],
     "Write": [("2 GiB", "(2 ^ 31)", "(2 ^ 32)")],

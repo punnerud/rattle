@@ -64,7 +64,7 @@ was refused. The model counts it with the threads that the system refused (`clos
 claim says that a refused spawn was refused a thread or memory, on macOS "a thread" includes this. Linux closes
 nothing, and there the words mean what they did.
 
-Numbers 10 to 17 are used by `compiler/backend/arm64/darwin/specs/Threads.antt`, or will be. No proof rests on them yet.
+Numbers 10 to 17 are used by `compiler/backend/arm64/darwin/specs/Threads.antt`, or will be. The proofs of the runtime's routines rest on them, and no program's theorem yet.
 None of them says anything about memory order.
 
 ## Checking

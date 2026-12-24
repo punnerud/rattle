@@ -8,13 +8,16 @@
 -- kernel that is as this and `IsDarwin` say, and `Lemmas.ThreadExample` a thread that starts another with it.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip, detach_symbol, id_place, self_symbol
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use
+    Quiet, darwin_chip, detach_symbol, id_place, map_place, map_start, mapping_symbol, own_task, self_symbol,
+    task_symbol
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
     Returns, argument, gives_way, is_kept, maps_pages, symbol_of, unmaps_pages
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
+use RattleDarwin.MachVmMap
 use RattleDarwin.Mmap
 use RattleDarwin.Mprotect
 use RattleDarwin.Munmap
@@ -78,6 +81,8 @@ pub data NeedsRoom : Name → Type 0 where
   to_know_self : NeedsRoom self_symbol
   to_detach : NeedsRoom detach_symbol
   to_exit : NeedsRoom exit_symbol
+  to_know_task : NeedsRoom task_symbol
+  to_map : NeedsRoom mapping_symbol
 
 -- X0 once a thread has started, or hasn't: 0, or the error's number.
 abbrev pub IsAnswer : (result : ℤ) (word : ℕ) → Type 0
@@ -89,6 +94,23 @@ pub record Created (quiet : Quiet) (before : Registers) (result : ℤ) (after : 
   pub to_write : after.pc ≡ quiet.writes_id
   pub place : after.x id_place ≡ argument before 0
   pub gives : IsAnswer result (after.x 0)
+  pub returns_later : after.x 30 % 2 ^ 64 ≡ before.x 30 % 2 ^ 64
+  pub keeps_stack : after.sp ≡ before.sp
+  pub keeps : (number : ℕ) → is_kept number ≡ true → after.x number ≡ before.x number
+  pub keeps_doubles :
+      (number : ℕ) → 8 ≤ number → number < 16 → after.q number % 2 ^ 64 ≡ before.q number % 2 ^ 64
+
+-- The mapping call once the kernel has answered: 0 and a start that the mask is clear of, or another number. It has still
+-- to write the start and to return.
+abbrev pub IsMapped : (mask : ℕ) (result : ℤ) → Registers → Type 0
+IsMapped mask (pos start) after =
+    (int (after.x 0) ≡ 0) × (after.x map_start ≡ start) × (start % suc mask ≡ 0)
+IsMapped _ (negsuc _) after = ¬ (int (after.x 0) ≡ 0)
+
+pub record Mapped (quiet : Quiet) (before : Registers) (result : ℤ) (after : Registers) : Type 0 where
+  pub to_write : after.pc ≡ quiet.tells_map
+  pub place : after.x map_place ≡ argument before 1
+  pub gives : IsMapped (argument before 3) result after
   pub returns_later : after.x 30 % 2 ^ 64 ≡ before.x 30 % 2 ^ 64
   pub keeps_stack : after.sp ≡ before.sp
   pub keeps : (number : ℕ) → is_kept number ≡ true → after.x number ≡ before.x number
@@ -151,6 +173,19 @@ pub record HasThreads {quiet : Quiet} (abi : Running.Abi (darwin_chip quiet))
       → let x = argument registers in
         Mmap.asks (x 0) (x 1) (x 2) (x 3) (x 4) (x 5) ≡ true
         → kernel.service_at registers ≡ some (maps (x 1))
+  -- At the place in the mapping call that asks. A thread comes there only by the step that wants the 8 bytes (`MayMap`).
+  pub serves_mapping : (registers : Registers)
+      → registers.pc ≡ quiet.asks_map
+      → may_call mapping_symbol registers.sp ≡ true
+      → let x = argument registers in
+        MachVmMap.asks (x 0) (x own_task) (x 2) (x 3) (x 4) (x 5) ≡ true
+        → kernel.service_at registers ≡ some (maps (x 2))
+  pub is_mapped : (before after : Registers) (result : ℤ)
+      → before.pc ≡ quiet.asks_map
+      → may_call mapping_symbol before.sp ≡ true
+      → kernel.service_at before ≡ some (maps (argument before 2))
+      → kernel.Resumes before result after
+      → Mapped quiet before result after
   pub serves_close : (registers : Registers)
       → registers.pc ≡ address_of close_symbol
       → may_call close_symbol registers.sp ≡ true

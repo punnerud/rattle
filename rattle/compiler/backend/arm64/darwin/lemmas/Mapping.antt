@@ -1,0 +1,707 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `map_pages` does on macOS: one request for fresh pages, by the call that takes a mask. A mapping of 2 MiB or more
+-- starts at a multiple of 2 MiB, as the heap's segments have to, and any other at a page.
+--
+-- Two calls of libSystem ask the kernel for nothing that shows: `task_self_trap`, and the mapping call's own two steps on
+-- each side of its request (`Maps` in `Chip.antt`). The size waits below the return address meanwhile.
+
+from Arm64.Decode use
+    branch_if, branch_nonzero, decode, decode_more, movz, richer, sub_immediate, subs, sum
+from Arm64.Richer use Bitwise, bitwise, decode_richer, lsl
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use
+    Calls, Leaves, Quiet, Silent, WritesStart, adds_zero, asks_error, closes_map, darwin_chip,
+    detaches, detaches_itself, gets_number, gets_place, gets_self, gets_task, gives_start,
+    goes_to_ask, is_quiet_call, map_place, map_start, mapping_symbol, opens_map, own_task, place_of,
+    stays, tells_id, tells_self, tells_task
+from Rattle.arm64_darwin.specs.Lemmas.Answering use widens
+use Rattle.arm64_darwin.specs.Lemmas.Asking
+from Rattle.arm64_darwin.specs.Lemmas.Asking use narrows
+from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use back_words, found, move, saved, without
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets, gets
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine, begins, each, word_moved
+from Rattle.arm64_darwin.specs.Lemmas.Stub use HasFrame, as_asked, can_pop, first, goes_on, scratch, v
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use FindsError, argument, is_kept
+from Rattle.arm64_darwin.specs.Threads use HasRoom, HasThreads, IsMapped, Mapped, to_map
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.assembler.specs.Follows use AllPass, Runs, arrives, core_of
+from Rattle.assembler.specs.Lemmas.Bytes use Writes, load-lt, load-stored, load_unchanged, stored_writes
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.runtime_theory.specs.Lemmas.Requests use same_word
+from Rattle.runtime_theory.specs.Lemmas.Words use write_pointer
+from Rattle.x64_refinement.specs.Convention use HasReturned, Passing, in_word
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+use RattleDarwin.MachVmMap
+from RattleFunction.Processor use Cpu, Rights, plain
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Pointer, ptr
+from RattleThreads.Build use Build, Region, setting_of
+from RattleThreads.Kernel use maps
+from RattleThreads.Stubs use
+    HasImage, IsPublicIn, Knowledge, OnResult, Requests, RunsTo, RunsWithin, encoding_in, has_run, knows_image,
+    provenance_of, runs_one
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The two that call have 0 here.
+abbrev pub map_words : List ℕ
+map_words = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15,
+    0xB5000047, 0xD2800027, 0xD1004088, 0xF9000107, 0xF900051F, 0, 0xF85F0262, 0xD2A00408, 0xD1000503,
+    0xEB02011F, 0x54000049, 0xD287FFE3, 0xD1002261, 0xD2800024, 0xD2800065, 0, 0x2A0003E8, 0xD2800000,
+    0xB5000048, 0xF85F8260, move 4 19, move 3 20, move 5 23, move 12 24, move 13 25, move 14 26,
+    move 15 27, 0xF8408490, 0xD61F0200 ]
+
+-- The mask that goes with a size.
+pub record Fits (size mask : ℕ) : Type 0 where
+  pub is_mask : MachVmMap.is_mask mask ≡ true
+  pub is_segment : 2 ^ 21 ≤ size → mask ≡ 2 ^ 21 - 1
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (start : Cpu Registers) (base : ℕ) (is_aligned : base % 4 ≡ 0)
+    (is_low : base + 4096 < 2 ^ 47)
+    (frame : HasFrame {quiet = quiet} {interface = interface} build region start)
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64)
+    -- The convention keeps 4,104 bytes below the return address, of which the routine uses 16.
+    (has_space : region.stack.start + 16 ≤ v {quiet = quiet} {interface = interface} build region start 4)
+    (code : HasRoutine build.host.image base map_words) (address_of : Name → ℕ)
+    (may_call : Name → ℕ → Bool)
+    (has_threads : HasThreads
+      (abi_for (darwin_chip quiet) interface)
+      build.host.kernel address_of may_call)
+    (has_room : HasRoom may_call start.registers.sp)
+    (has_map_room : quiet.has_map_room start.registers.sp ≡ true)
+    (finds : FindsError quiet build.host.image)
+    (to_task : (ram : ℕ → ℕ)
+      → HasImage build ram
+      → Gets build.host.image ram (base + 4 * 12) quiet.knows_task)
+    (to_mapping : (ram : ℕ → ℕ)
+      → HasImage build ram
+      → Gets build.host.image ram (base + 4 * 22) quiet.takes_map) where
+  abbrev pub w : ℕ → ℕ
+  w = v {quiet = quiet} {interface = interface} build region start
+
+  abbrev pub own : ℕ → Bool
+  own = scratch {quiet = quiet} {interface = interface} build region start
+
+  abbrev sp : ℕ
+  sp = start.registers.sp
+
+  abbrev At : (k : ℕ) → List (ℕ × ℕ) → (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  At k = Knows (base + 4 * k) sp
+
+  fits_all : (number : ℕ) → w number < 2 ^ 64
+  fits_all _ = omega
+
+  may_use : (from size : ℕ)
+      → w 4 - 16 ≤ from
+      → from + size ≤ w 4 + 8
+      → AllPass own (range from size)
+  may_use from size above below = record {
+    each = λ _ high low. grind_qf only (above, below, high, low, has_space, frame.is_inside);
+    is_low = omega only (below, frame.is_low);
+  }
+
+  widely : {allowed : ℕ → Bool} {from size : ℕ}
+      → ((a : ℕ) → own a ≡ true → allowed a ≡ true)
+      → AllPass own (range from size)
+      → AllPass allowed (range from size)
+  widely more mine = record {
+    each = λ a above below. more a (mine.each a above below);
+    is_low = mine.is_low;
+  }
+
+  -- ## The end
+
+  -- The word in X0 is any pointer with this address that the caller may have.
+  abbrev pub HasPointed : (word : ℕ) → List Passing → Cpu Registers → Type 0
+  HasPointed word parameters last =
+      (p : Pointer)
+      → word ≡ p.address
+      → (after : Knowledge build)
+      → IsPublicIn build after (provenance_of (ptr p))
+      → HasReturned (setting_of build region) (record { parameters = parameters; result = in_word })
+          (first {quiet = quiet} {interface = interface} build region start) (encoding_in build after)
+          (ptr p) last.registers.pc (core_of (darwin_chip quiet) last)
+
+  abbrev EndsAt : (word : ℕ) → List Passing → (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  EndsAt word parameters ram last =
+      ((a : ℕ) → own a ≡ false → last.bytes a ≡ ram a) × HasPointed word parameters last
+
+  -- From word 27, with the answer in X0.
+  returns_from : (parameters : List Passing) (word : ℕ) → word < 2 ^ 64
+      → {readable writable : (address : ℕ) → Bool}
+      → ((a : ℕ) → own a ≡ true → readable a ≡ true)
+      → {ram : ℕ → ℕ} {now : Cpu Registers} → load 8 (w 4) ram ≡ load 8 (w 4) start.bytes
+      → At 27 ((0, word) ∷ saved w) ram now
+      → Runs arm64_chip build.host.image (plain readable writable) (EndsAt word parameters ram) now
+  returns_from parameters word is_word {readable} {writable} may_pop {ram} same knows =
+      Library.returns_with {readable = readable} {writable = writable} (EndsAt word parameters ram)
+        base sp is_aligned is_low w fits_all word 27 omega
+        (each 9 _ (code 27 omega refl, (code 28 omega refl, (code 29 omega refl, (code 30 omega refl,
+          (code 31 omega refl, (code 32 omega refl, (code 33 omega refl, (code 34 omega refl,
+          (code 35 omega refl, tt))))))))))
+        (omega only frame.is_low) (rw same (omega only frame.can_return))
+        (widely may_pop (can_pop {quiet = quiet} {interface = interface} build region start frame))
+        knows
+        λ last back has_answer. arrives (λ _ _. rw back.has_ram,
+          λ p is_address after is_public. record {
+            has_result =
+                write_pointer
+                  (((abi_for (darwin_chip quiet) interface).cache build.source.program
+                      build.host.image).Describes
+                    after.tables)
+                  after.memory _ is_for_x86 p _ (omega only (has_answer, is_word)) is_public
+                  (has_answer ∙ is_address);
+            is_back = (back.is_there ∙ same, back.has_popped);
+            keeps_registers = rw (back.has_kept.0, back.has_kept.1.0, back.has_kept.1.1.0,
+                back.has_kept.1.1.1.0, back.has_kept.1.1.1.1.0, back.has_kept.1.1.1.1.1.0);
+          })
+
+  -- ## Up to the first call
+
+  -- What waits below the return address.
+  record Waits (size : ℕ) (bytes : ℕ → ℕ) : Type 0 where
+    has_top : load 8 (w 4) bytes ≡ load 8 (w 4) start.bytes
+    has_size : load 8 (w 4 - 16) bytes ≡ size
+    is_empty : load 8 (w 4 - 8) bytes ≡ 0
+    others : (a : ℕ) → own a ≡ false → bytes a ≡ start.bytes a
+
+  abbrev laid_out : (size : ℕ) → ℕ → ℕ
+  laid_out size = stored 8 (w 4 - 8) 0 (stored 8 (w 4 - 16) size start.bytes)
+
+  waits_there : (size : ℕ) → size < 2 ^ 64 → Waits size (laid_out size)
+  waits_there size is_word =
+      let one = stored 8 (w 4 - 16) size start.bytes in
+      let first_write = stored_writes 8 (w 4 - 16) size start.bytes in
+      let second_write = stored_writes 8 (w 4 - 8) 0 one in
+      record {
+        has_top =
+            load_unchanged 8 (w 4) second_write (inr (omega only has_space))
+            ∙ load_unchanged 8 (w 4) first_write (inr (omega only has_space));
+        has_size =
+            load_unchanged 8 (w 4 - 16) second_write (inl (omega only has_space))
+            ∙ load-stored 8 (w 4 - 16) size start.bytes
+            ∙ omega only is_word;
+        is_empty = load-stored 8 (w 4 - 8) 0 one;
+        others = λ a apart.
+            second_write.keeps a (grind_qf only (apart, has_space, frame.is_inside))
+            ∙ first_write.keeps a (grind_qf only (apart, has_space, frame.is_inside));
+      }
+
+  sets_up : (size : ℕ) → (w 7 ≡ 0 → size ≡ 1) → (¬ (w 7 ≡ 0) → size ≡ w 7)
+      → start.registers.pc ≡ base
+      → {readable writable : (address : ℕ) → Bool} → ((a : ℕ) → own a ≡ true → writable a ≡ true)
+      → Runs arm64_chip build.host.image (plain readable writable) (At 12 (saved w) (laid_out size))
+          start
+  unfolding decode decode_more decode_richer
+  sets_up size if_none if_some is_there {readable} {writable} may_write =
+      let Goal = At 12 (saved w) (laid_out size) in
+      let known : List (ℕ × ℕ) = (7, size) ∷ (4, w 4) ∷ saved w in
+      let lays : (now : Cpu Registers)
+          → At 9 known start.bytes now
+          → Runs arm64_chip build.host.image (plain readable writable) Goal now =
+        λ now knows.
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+            {value = w 4 - 16} {i = sub_immediate 8 4 16} 9 8 _ knows omega (code 9 omega refl) refl
+            refl refl refl (rw knows.has.1.0 (omega only (has_space, fits_all 4)))
+            λ _ a.
+              Asking.stores_one {readable = readable} {writable = writable} Goal base sp is_aligned
+                is_low {place = w 4 - 16} {offset = 0} 10 7 8 a omega (code 10 omega refl) refl
+                (refl, refl) (refl, refl) (omega only (has_space, fits_all 4))
+                (widely may_write (may_use (w 4 - 16) 8 omega (omega only has_space)))
+                λ _ b.
+                  Asking.stores_none {readable = readable} {writable = writable} Goal base sp
+                    is_aligned is_low {place = w 4 - 8} {offset = 8} 11 8 b omega
+                    (code 11 omega refl) refl refl refl (omega only (has_space, fits_all 4))
+                    (widely may_write
+                      (may_use (w 4 - 8) 8 (omega only has_space) (omega only has_space)))
+                    λ _ c.
+                      arrives (
+                        narrows (saved w) ((8, w 4 - 16) ∷ known)
+                          (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))) c) in
+      Library.keeps {readable = readable} {writable = writable} Goal base sp is_aligned is_low w
+        fits_all
+        (each 7 _ (code 0 omega refl, (code 1 omega refl, (code 2 omega refl, (code 3 omega refl,
+          (code 4 omega refl, (code 5 omega refl, (code 6 omega refl, tt))))))))
+        (begins {quiet = quiet} {interface = interface} build region start base is_aligned is_low
+          frame is_for_x86 address_of may_call has_threads has_room is_there)
+        λ _ a.
+          Asking.branches_unless {readable = readable} {writable = writable} Goal base sp is_aligned
+            is_low 7 7 2 9 a omega (code 7 omega refl) refl refl refl (omega only is_low)
+            (λ is_other now b.
+              lays now
+                (narrows known (saved w ++ Library.given w)
+                  (ap (λ n. some n) (sym (if_some is_other)), (refl, (refl, (refl, (refl, (refl, (refl,
+                    (refl, (refl, tt)))))))))
+                  b))
+            λ is_zero _ b.
+              Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                is_low {value = size} {i = movz 7 1 0} 8 7 _ b omega (code 8 omega refl) refl refl
+                refl refl (sym (if_none is_zero))
+                λ now c.
+                  lays now
+                    (narrows known ((7, size) ∷ without 7 (saved w ++ Library.given w))
+                      (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))))) c)
+
+  -- ## The steps that no instruction makes
+
+  is_one_of : {before after : Registers}
+      → Calls quiet before after
+      → (which : Silent) × (is_quiet_call which ≡ true) × (before.pc ≡ place_of quiet which)
+  is_one_of (gets_place is _ _) = (asks_error, refl, is)
+  is_one_of (gets_number is _ _ _) = (adds_zero, refl, is)
+  is_one_of (gets_self is _ _ _) = (tells_self, refl, is)
+  is_one_of (detaches is _) = (detaches_itself, refl, is)
+
+  isn't_that : {Goal : Type 0} {before after : Registers} (which : Silent)
+      → is_quiet_call which ≡ false
+      → before.pc ≡ place_of quiet which
+      → Calls quiet before after
+      → Goal
+  isn't_that which isnt at calls =
+      let (other, is, there) = is_one_of calls in
+      let same = finds.among other which (sym there ∙ at) in
+      absurd (false≢true (sym isnt ∙ sym (ap is_quiet_call same) ∙ is))
+
+  knows_task : {rights : Rights} {before after : Cpu Registers}
+      → before.registers.pc ≡ quiet.knows_task
+      → (darwin_chip quiet).Step build.host.image rights before after
+      → (after.bytes ≡ before.bytes)
+        × Leaves before.registers after.registers
+        × (after.registers.x 0 ≡ before.registers.x own_task)
+        × (after.registers.x own_task ≡ before.registers.x own_task)
+  knows_task at (inl (_, next, _)) =
+      absurd (no_function quiet build.host.image next.has_word (rw at (finds.outside tells_task)))
+  knows_task at (inr (inl (_, calls, _))) = isn't_that tells_task refl at calls
+  knows_task at (inr (inr (inl (_, writes)))) =
+      absurd (cc only (finds.among tells_id tells_task (sym writes.is_there ∙ at)))
+  knows_task _ (inr (inr (inr (_, gets_task _ same leaves is still)))) = (same, leaves, is, still)
+  knows_task at (inr (inr (inr (_, goes_to_ask is _)))) =
+      absurd (cc only (finds.among opens_map tells_task (sym is ∙ at)))
+  knows_task at (inr (inr (inr (_, gives_start writes)))) =
+      absurd (cc only (finds.among closes_map tells_task (sym writes.is_there ∙ at)))
+
+  goes_in : {rights : Rights} {before after : Cpu Registers}
+      → before.registers.pc ≡ quiet.takes_map
+      → (darwin_chip quiet).Step build.host.image rights before after
+      → after
+        ≡ record before { registers = record before.registers { pc = quiet.asks_map } }
+  goes_in at (inl (_, next, _)) =
+      absurd (no_function quiet build.host.image next.has_word (rw at (finds.outside opens_map)))
+  goes_in at (inr (inl (_, calls, _))) = isn't_that opens_map refl at calls
+  goes_in at (inr (inr (inl (_, writes)))) =
+      absurd (cc only (finds.among tells_id opens_map (sym writes.is_there ∙ at)))
+  goes_in at (inr (inr (inr (_, gets_task is _ _ _ _)))) =
+      absurd (cc only (finds.among tells_task opens_map (sym is ∙ at)))
+  goes_in _ (inr (inr (inr (_, goes_to_ask _ same)))) = same
+  goes_in at (inr (inr (inr (_, gives_start writes)))) =
+      absurd (cc only (finds.among closes_map opens_map (sym writes.is_there ∙ at)))
+
+  comes_out : {rights : Rights} {before after : Cpu Registers}
+      → before.registers.pc ≡ quiet.tells_map
+      → (darwin_chip quiet).Step build.host.image rights before after
+      → WritesStart quiet before after
+  comes_out at (inl (_, next, _)) =
+      absurd (no_function quiet build.host.image next.has_word (rw at (finds.outside closes_map)))
+  comes_out at (inr (inl (_, calls, _))) = isn't_that closes_map refl at calls
+  comes_out at (inr (inr (inl (_, writes)))) =
+      absurd (cc only (finds.among tells_id closes_map (sym writes.is_there ∙ at)))
+  comes_out at (inr (inr (inr (_, gets_task is _ _ _ _)))) =
+      absurd (cc only (finds.among tells_task closes_map (sym is ∙ at)))
+  comes_out at (inr (inr (inr (_, goes_to_ask is _)))) =
+      absurd (cc only (finds.among opens_map closes_map (sym is ∙ at)))
+  comes_out _ (inr (inr (inr (_, gives_start writes)))) = writes
+
+  -- ## From one call to the next
+
+  abbrev told : (task : ℕ) → List (ℕ × ℕ)
+  told task = (0, task) ∷ (own_task, task) ∷ saved w
+
+  abbrev ready : (task size mask : ℕ) → List (ℕ × ℕ)
+  ready task size mask =
+      (30, base + 4 * 22 + 4)
+      ∷ (5, 3)
+      ∷ (4, 1)
+      ∷ (1, w 4 - 8)
+      ∷ (3, mask)
+      ∷ (8, 2 ^ 21)
+      ∷ (2, size)
+      ∷ told task
+
+  IsReady : (task size : ℕ) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  IsReady task size ram cpu =
+      (mask : ℕ) × Fits size mask × Knows quiet.takes_map sp (ready task size mask) ram cpu
+
+  gets_ready : (task size : ℕ) (ram : ℕ → ℕ) → size < 2 ^ 64
+      → Waits size ram
+      → Gets build.host.image ram (base + 4 * 22) quiet.takes_map
+      → {readable writable : (address : ℕ) → Bool} → ((a : ℕ) → own a ≡ true → readable a ≡ true)
+      → ImageIsRead build.host.image readable
+      → {now : Cpu Registers} → At 13 (told task) ram now
+      → Runs arm64_chip build.host.image (plain readable writable) (IsReady task size ram) now
+  unfolding IsReady decode decode_more decode_richer
+  gets_ready task size ram is_word waits reaches {readable} {writable} may_read is_read knows =
+      let Goal = IsReady task size ram in
+      let rest : (mask : ℕ) → Fits size mask → mask < 2 ^ 64
+          → (now : Cpu Registers)
+          → At 19 ((3, mask) ∷ (8, 2 ^ 21) ∷ (2, size) ∷ told task) ram now
+          → Runs arm64_chip build.host.image (plain readable writable) Goal now =
+        λ mask fits _ now a.
+          let has_place : now.registers.x 19 % 2 ^ 64 ≡ w 4 =
+            found 19 ((3, mask) ∷ (8, 2 ^ 21) ∷ (2, size) ∷ told task) now.registers.x refl a.has in
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+            {value = w 4 - 8} {i = sub_immediate 1 19 8} 19 1 _ a omega (code 19 omega refl) refl
+            refl refl refl (rw has_place (omega only (has_space, fits_all 4)))
+            λ _ b.
+              Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                is_low {value = 1} {i = movz 4 1 0} 20 4 _ b omega (code 20 omega refl) refl refl
+                refl refl refl
+                λ _ c.
+                  Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                    is_low {value = 3} {i = movz 5 3 0} 21 5 _ c omega (code 21 omega refl) refl
+                    refl refl refl refl
+                    λ _ d.
+                      gets {readable = readable} {writable = writable} Goal sp is_read reaches
+                        (omega only is_aligned) (omega only is_low) refl d
+                        λ _ there. arrives (mask, fits, there) in
+      Asking.loads_near {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+        {value = size} {place = w 4 - 16} 13 2 19 496 knows omega (code 13 omega refl) refl refl refl
+        (omega only (has_space, fits_all 4))
+        (widely may_read (may_use (w 4 - 16) 8 omega (omega only has_space))) waits.has_size
+        λ _ a.
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+            {value = 2 ^ 21} {i = movz 8 32 1} 14 8 _ a omega (code 14 omega refl) refl refl refl
+            refl refl
+            λ _ b.
+              Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                is_low {value = 2 ^ 21 - 1} {i = sub_immediate 3 8 1} 15 3 _ b omega
+                (code 15 omega refl) refl refl refl refl (rw b.has.0 refl)
+                λ _ c.
+                  Asking.compares {readable = readable} {writable = writable} Goal base sp
+                    is_aligned is_low {a = 2 ^ 21} {b = size} 16 8 2 2 19 c omega
+                    (code 16 omega refl) refl (code 17 omega refl) refl (refl, refl, refl)
+                    (refl, refl) (omega, is_word) (omega only is_low)
+                    (λ is_large now d.
+                      rest (2 ^ 21 - 1) (record { is_mask = refl; is_segment = λ _. refl }) omega now
+                        d)
+                    λ is_small _ d.
+                      Library.gives {readable = readable} {writable = writable} Goal base sp
+                        is_aligned is_low {value = 16383} {i = movz 3 16383 0} 18 3 _ d omega
+                        (code 18 omega refl) refl refl refl refl refl
+                        λ now e.
+                          rest 16383 (record {
+                              is_mask = refl;
+                              is_segment = λ is_large. absurd (omega only (is_small, is_large));
+                            })
+                            omega now e
+
+  -- ## After the answer
+
+  -- The word that the routine returns: the start, or 0 after a refusal.
+  abbrev pub answer_of : ℤ → ℕ
+  answer_of (pos address) = address
+  answer_of (negsuc _) = 0
+
+  through : {asking now later : Registers} {result : ℤ}
+      → Leaves now later
+      → Mapped quiet asking result now
+      → (number : ℕ) → stays number ≡ true → is_kept number ≡ true
+      → {word : ℕ} → asking.x number % 2 ^ 64 ≡ word
+      → later.x number % 2 ^ 64 ≡ word
+  through leaves made number one other is =
+      rw (leaves.registers number one, made.keeps number other) is
+
+  -- X0 from the low half of the answer, and from the 8 bytes if that is 0.
+  reads_answer : (parameters : List Passing) (word answer : ℕ) (ram : ℕ → ℕ) → word < 2 ^ 64
+      → (word % 2 ^ 32 ≡ 0 → load 8 (w 4 - 8) ram ≡ answer)
+      → (¬ (word % 2 ^ 32 ≡ 0) → answer ≡ 0)
+      → load 8 (w 4) ram ≡ load 8 (w 4) start.bytes
+      → {readable writable : (address : ℕ) → Bool} → ((a : ℕ) → own a ≡ true → readable a ≡ true)
+      → {now : Cpu Registers} → At 23 ((0, word) ∷ saved w) ram now
+      → Runs arm64_chip build.host.image (plain readable writable) (EndsAt answer parameters ram) now
+  unfolding decode decode_more decode_richer
+  reads_answer parameters word answer ram is_word if_zero if_not has_top {readable} {writable}
+        may_read knows =
+      let Goal = EndsAt answer parameters ram in
+      let low = word % 2 ^ 32 in
+      Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+        {value = low} {i = richer (bitwise false Bitwise.orr false lsl 0 8 31 0)} 23 8 _ knows omega (code 23 omega refl) refl
+        refl refl refl (word_moved _ _ knows.has.0)
+        λ _ a.
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+            {value = 0} {i = movz 0 0 0} 24 0 _ a omega (code 24 omega refl) refl refl refl refl
+            refl
+            λ _ b.
+              Asking.branches_unless {readable = readable} {writable = writable} Goal base sp
+                is_aligned is_low 25 8 2 27 b omega (code 25 omega refl) refl refl refl
+                (omega only is_low)
+                (λ is_other _ c.
+                  returns_from parameters answer (omega only (if_not is_other)) {readable = readable}
+                    {writable = writable} may_read has_top
+                    (narrows ((0, answer) ∷ saved w) ((0, 0) ∷ (8, low) ∷ saved w)
+                      (ap (λ n. some n) (sym (if_not is_other)), (refl, (refl, (refl, (refl, (refl,
+                        (refl, (refl, tt))))))))
+                      c))
+                λ is_zero _ c.
+                  Asking.loads_near {readable = readable} {writable = writable} Goal base sp
+                    is_aligned is_low {value = answer} {place = w 4 - 8} 26 0 19 504 c omega
+                    (code 26 omega refl) refl refl refl (omega only (has_space, fits_all 4))
+                    (widely may_read
+                      (may_use (w 4 - 8) 8 (omega only has_space) (omega only has_space)))
+                    (if_zero is_zero)
+                    λ _ d.
+                      returns_from parameters answer
+                        (omega only (if_zero is_zero, load-lt 8 (w 4 - 8) ram)) {readable = readable}
+                        {writable = writable} may_read has_top
+                        (narrows ((0, answer) ∷ saved w) ((0, answer) ∷ (8, low) ∷ saved w)
+                          (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt)))))))) d)
+
+  -- What it is when the routine asks, beside the service.
+  record Asked (size : ℕ) (asking : Cpu Registers) : Type 0 where
+    is_there : asking.registers.pc ≡ quiet.asks_map
+    has_sp : asking.registers.sp ≡ sp
+    mask : ℕ
+    is_right : Fits size mask
+    has_mask : argument asking.registers 3 ≡ mask
+    has_place : argument asking.registers 1 ≡ w 4 - 8
+    has_link : asking.registers.x 30 % 2 ^ 64 ≡ base + 4 * 23
+    has_saved : AllOf (saved w) asking.registers.x
+    it_waits : Waits size asking.bytes
+
+  same_before : (from : ℕ) (old new : ℕ → ℕ)
+      → w 4 - 16 ≤ from
+      → from ≤ w 4
+      → ((a : ℕ) → own a ≡ true → new a ≡ old a)
+      → load 8 from new ≡ load 8 from old
+  same_before from old new above below same =
+      same_word {scratch = own} old new same (may_use from 8 above (omega only below))
+
+  after_mapping : (parameters : List Passing) {size : ℕ} {result : ℤ} {asking now : Cpu Registers}
+      → Asked size asking
+      → Mapped quiet asking.registers result now.registers
+      → ((a : ℕ) → own a ≡ true → now.bytes a ≡ asking.bytes a)
+      → RunsWithin build own (λ _. false) (HasPointed (answer_of result) parameters) now
+  after_mapping parameters {size} {result} {asking} {now} asked made same readable writable may_write
+        may_read =
+      let place : now.registers.x map_place ≡ w 4 - 8 = made.place ∙ asked.has_place in
+      let outside : build.host.image.bytes now.registers.pc ≡ none =
+        rw made.to_write (finds.outside closes_map) in
+      let can_read : (a : ℕ) → own a ≡ true → readable a ≡ true =
+        λ a inside. may_read a (rw (may_write a inside) refl) in
+      runs_one
+        (inr (inr (inr (outside, inr (inr (made.to_write,
+          λ a inside. may_write a (grind_qf only (inside, place, has_space, frame.is_inside))))))))
+        λ later step.
+          let did = comes_out {rights = plain readable writable} made.to_write step in
+          let others : (a : ℕ) → in_range (range (w 4 - 8) 8) a ≡ false → later.bytes a ≡ now.bytes a =
+            λ a apart. did.others a (rw place apart) in
+          let changes : Writes (w 4 - 8) 8 now.bytes later.bytes =
+            record { keeps = λ a apart. others a (grind_qf only apart) } in
+          let has_top : load 8 (w 4) later.bytes ≡ load 8 (w 4) start.bytes =
+            load_unchanged 8 (w 4)
+              changes
+              (inr (omega only has_space))
+            ∙ same_before (w 4) asking.bytes now.bytes omega omega same
+            ∙ asked.it_waits.has_top in
+          let word = later.registers.x 0 % 2 ^ 64 in
+          let is_low_half : word % 2 ^ 32 ≡ now.registers.x 0 % 2 ^ 32 = rw did.answer omega in
+          let kept = asked.has_saved in
+          widens
+            (λ last (rest, there).
+              (λ a apart.
+                  rest a apart ∙ others a (grind_qf only (apart, has_space, frame.is_inside)),
+                there))
+            (as_asked {quiet = quiet} {interface = interface} build region start (
+              reads_answer parameters word (answer_of result) later.bytes omega
+                (λ is_zero. by_answer result {mask = argument asking.registers 3} made.gives (did.start (sym is_low_half ∙ is_zero)) place
+                  (sym is_low_half ∙ is_zero))
+                (λ is_other. by_refusal result {mask = argument asking.registers 3} made.gives (λ is_zero. is_other (is_low_half ∙ is_zero)))
+                has_top {readable = readable} {writable = writable} can_read
+                (record {
+                  at = did.leaves.to_caller ∙ made.returns_later ∙ asked.has_link;
+                  has_sp = did.leaves.stack ∙ made.keeps_stack ∙ asked.has_sp;
+                  has = (refl, (through did.leaves made 27 refl refl kept.0,
+                    (through did.leaves made 26 refl refl kept.1.0,
+                    (through did.leaves made 25 refl refl kept.1.1.0,
+                    (through did.leaves made 24 refl refl kept.1.1.1.0,
+                    (through did.leaves made 23 refl refl kept.1.1.1.1.0,
+                    (through did.leaves made 20 refl refl kept.1.1.1.1.1.0,
+                    (through did.leaves made 19 refl refl kept.1.1.1.1.1.1.0, tt))))))));
+                  has_ram = refl;
+                })))
+    where
+      by_answer : (result : ℤ) {mask : ℕ} {later : ℕ → ℕ}
+          → IsMapped mask result now.registers
+          → load 8 (now.registers.x map_place) later ≡ now.registers.x map_start
+          → now.registers.x map_place ≡ w 4 - 8
+          → now.registers.x 0 % 2 ^ 32 ≡ 0
+          → load 8 (w 4 - 8) later ≡ answer_of result
+      by_answer (pos _) (_, is_start, _) wrote place _ = rw place at wrote ∙ is_start
+      by_answer (negsuc _) isnt _ _ is = absurd (isnt is)
+
+      by_refusal : (result : ℤ) {mask : ℕ}
+          → IsMapped mask result now.registers
+          → ¬ (now.registers.x 0 % 2 ^ 32 ≡ 0)
+          → answer_of result ≡ 0
+      by_refusal (pos _) (is, _, _) isnt = absurd (isnt is)
+      by_refusal (negsuc _) _ _ = refl
+
+  -- ## The whole routine
+
+  -- For any result. A start is at a multiple of 2 MiB if that much was asked for.
+  abbrev pub GivesPages : (parameters : List Passing) (size : ℕ) → Cpu Registers → Type 0
+  GivesPages parameters size asking =
+      (result : ℤ)
+      → OnResult build own result
+          (λ now.
+            RunsWithin build own (λ _. false) (HasPointed (answer_of result) parameters) now
+            × (2 ^ 21 ≤ size → answer_of result % 2 ^ 21 ≡ 0))
+          asking
+
+  pub runs_map : (parameters : List Passing) (size : ℕ) → (0 < size) × (size < 2 ^ 64)
+      → (w 7 ≡ 0 → size ≡ 1)
+      → (¬ (w 7 ≡ 0) → size ≡ w 7)
+      → start.registers.pc ≡ base
+      → Requests build own (maps size) (GivesPages parameters size) start
+  unfolding IsReady
+  runs_map parameters size (is_some_size, is_word) if_none if_some is_there readable writable may_write
+        may_read =
+      let image = build.host.image in
+      let can_read : (a : ℕ) → own a ≡ true → readable a ≡ true =
+        λ a inside. may_read a (rw (may_write a inside) refl) in
+      let is_read : ImageIsRead image readable = λ a inside. may_read a (grind_qf only inside) in
+      goes_on {quiet = quiet} {interface = interface} build region start
+        (sets_up size if_none if_some is_there {readable = readable} {writable = writable} may_write)
+        λ laid at_task. knows_image λ has_image.
+          let ram = laid.bytes in
+          let waits : Waits size ram = rw at_task.has_ram (waits_there size is_word) in
+          let AtTask : Cpu Registers → Type 0 =
+            Knows quiet.knows_task sp ((30, base + 4 * 12 + 4) ∷ saved w) ram in
+          goes_on {quiet = quiet} {interface = interface} build region start
+            (gets {readable = readable} {writable = writable} AtTask sp {known = saved w} is_read (to_task ram has_image)
+              (omega only is_aligned) (omega only is_low) refl
+              (record {
+                at = at_task.at;
+                has_sp = at_task.has_sp;
+                has = at_task.has;
+                has_ram = refl;
+              })
+              λ _ there. arrives there)
+            λ before there.
+              runs_one
+                (inr (inr (inr (rw there.at (finds.outside tells_task),
+                  inl (there.at, tt, rw there.has_sp has_map_room)))))
+                λ after step.
+                  let (same, leaves, is_task, task_stays) =
+                    knows_task {rights = plain readable writable} there.at step in
+                  let task = before.registers.x own_task % 2 ^ 64 in
+                  let kept = there.has.1 in
+                  let same_ram : after.bytes ≡ ram = same ∙ there.has_ram in
+                  goes_on {quiet = quiet} {interface = interface} build region start
+                    (gets_ready task size ram is_word waits (to_mapping ram has_image)
+                      {readable = readable} {writable = writable} can_read is_read
+                      (record {
+                        at = leaves.to_caller ∙ there.has.0 ∙ omega only;
+                        has_sp = leaves.stack ∙ there.has_sp;
+                        has = (rw is_task refl, (rw task_stays refl,
+                          (rw (leaves.registers 27 refl) kept.0,
+                          (rw (leaves.registers 26 refl) kept.1.0,
+                          (rw (leaves.registers 25 refl) kept.1.1.0,
+                          (rw (leaves.registers 24 refl) kept.1.1.1.0,
+                          (rw (leaves.registers 23 refl) kept.1.1.1.1.0,
+                          (rw (leaves.registers 20 refl) kept.1.1.1.1.1.0,
+                          (rw (leaves.registers 19 refl) kept.1.1.1.1.1.1.0, tt)))))))));
+                        has_ram = same_ram;
+                      }))
+                    λ calling (mask, fits, called).
+                      asks parameters size readable writable is_some_size may_write can_read ram waits
+                        task mask fits calling called
+    where
+      asks : (parameters : List Passing) (size : ℕ) (readable writable : ℕ → Bool)
+          → 0 < size
+          → ((a : ℕ) → own a ≡ true → writable a ≡ true)
+          → ((a : ℕ) → own a ≡ true → readable a ≡ true)
+          → (ram : ℕ → ℕ) → Waits size ram
+          → (task mask : ℕ) → Fits size mask
+          → (calling : Cpu Registers)
+          → Knows quiet.takes_map sp (ready task size mask) ram calling
+          → RunsTo build (plain readable writable)
+              (λ last.
+                ((a : ℕ) → own a ≡ false → last.bytes a ≡ start.bytes a)
+                × ((build.host.kernel.service_at last.registers ≡ some (maps size))
+                  × GivesPages parameters size last))
+              calling
+      asks parameters size readable writable is_some_size may_write can_read ram waits task mask fits
+            calling called =
+          let has = called.has in
+          let has_place = has.1.1.1.0 in
+          let mine = may_use (w 4 - 8) 8 (omega only has_space) (omega only has_space) in
+          runs_one
+            (inr (inr (inr (rw called.at (finds.outside opens_map),
+              inr (inl (called.at,
+                λ a inside.
+                  let is_own : own a ≡ true =
+                    grind_qf only (inside, has_place, has_space, frame.is_inside) in
+                  (can_read a is_own, may_write a is_own),
+                rw called.has_sp has_map_room,
+                rw (has_place, called.has_ram) waits.is_empty))))))
+            λ last step.
+              let is = goes_in {rights = plain readable writable} called.at step in
+              let at : last.registers.pc ≡ quiet.asks_map = ap (λ (cpu : Cpu Registers). cpu.registers.pc) is in
+              let same_sp : last.registers.sp ≡ sp =
+                ap (λ (cpu : Cpu Registers). cpu.registers.sp) is ∙ called.has_sp in
+              let same_x : last.registers.x ≡ calling.registers.x =
+                ap (λ (cpu : Cpu Registers). cpu.registers.x) is in
+              let same_ram : last.bytes ≡ ram =
+                ap (λ (cpu : Cpu Registers). cpu.bytes) is ∙ called.has_ram in
+              let can : may_call mapping_symbol last.registers.sp ≡ true =
+                rw same_sp (has_room mapping_symbol to_map) in
+              let is_mask = fits.is_mask in
+              let is_asked : MachVmMap.asks task task size mask 1 3 ≡ true =
+                grind_qf only (is_some_size, is_mask) in
+              let is_size : argument last.registers 2 ≡ size = rw same_x has.1.1.1.1.1.1.0 in
+              let due : build.host.kernel.service_at last.registers ≡ some (maps (argument last.registers 2)) =
+                has_threads.serves_mapping last.registers at can
+                  (rw (same_x, has.1.1.1.1.1.1.1.0, has.1.1.1.1.1.1.1.1.0, has.1.1.1.1.1.1.0,
+                      has.1.1.1.1.0, has.1.1.0, has.1.0)
+                    is_asked) in
+              let asked : Asked size last = record {
+                is_there = at;
+                has_sp = same_sp;
+                mask = mask;
+                is_right = fits;
+                has_mask = rw same_x has.1.1.1.1.0;
+                has_place = rw same_x has_place;
+                has_link = rw (same_x, has.0) (omega only);
+                has_saved = rw same_x has.1.1.1.1.1.1.1.1.1;
+                it_waits = rw same_ram waits;
+              } in
+              has_run (λ a apart. rw same_ram (waits.others a apart), (due ∙ ap (λ n. some (maps n)) is_size,
+                λ result after resumes same.
+                  let made = has_threads.is_mapped last.registers after.registers result at can due resumes in
+                  (after_mapping parameters asked made same,
+                    λ is_large.
+                      by_start result (rw (asked.has_mask, fits.is_segment is_large) at made.gives))))
+        where
+          by_start : (result : ℤ) {after : Registers}
+              → IsMapped (2 ^ 21 - 1) result after
+              → answer_of result % 2 ^ 21 ≡ 0
+          by_start (pos _) (_, _, is) = is
+          by_start (negsuc _) _ = refl

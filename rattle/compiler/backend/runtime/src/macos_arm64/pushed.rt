@@ -12,7 +12,7 @@
 //!
 //! MIR's arguments are in x7, x6, x2, x1, x8 and x9 (`rdi`, `rsi`, `rdx`, `rcx`, `r8` and `r9`), and a
 //! result is in x0, as C's is. A routine may change x0, x1, x10, x11, x16, x17 and the flags, as the
-//! x86 one does, and x30, which that code never uses. `unmap_pages`, `wait`, `wake` and `spawn_itself`
+//! x86 one does, and x30, which that code never uses. `map_pages`, `unmap_pages`, `wait`, `wake` and `spawn_itself`
 //! keep only what the convention asks of every call: x3 to x5 and x12 to x15.
 
 ghost { use Rattle.runtime.specs.Darwin as parts };
@@ -109,7 +109,7 @@ pub fn system_call(number: u16, narrow: u8) -> Words
     w
 }
 
-/// As `routines::calling`, for `map_pages` and the others.
+/// As `routines::calling`.
 pub fn calling(name: &'static str) -> Words
     ensures { IsWhole result }
 {
@@ -148,6 +148,51 @@ fn put_back(w: &mut Words)
     w.put(runtime_words::mov_reg(LOCALS, 26));
     w.put(runtime_words::mov_reg(LIMIT, 27));
     put_return(w);
+}
+
+/// `routines::map_pages`, by the one call that `mach_vm_map` itself makes for plain memory. The heap needs its segments at
+/// multiples of 2 MiB, and `mmap` can't be asked for that. This call takes a mask that the start is clear of, so a mapping of
+/// 2 MiB or more starts at such a multiple, and a smaller one at a page.
+///
+/// The size waits below the encoder's stack pointer while `task_self_trap` runs. The start comes back in the 8 bytes
+/// above it, which hold 0 before the call. A size of 0 is taken as 1. The answer is 0 if the system refuses.
+pub fn map_pages() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    let sized = w.label();
+    let aligned = w.label();
+    let done = w.label();
+    keep(&mut w);
+    w.jump(Jump::Cbnz(7), sized);
+    w.put(runtime_words::movz(7, 1, 0));
+    w.bind(sized);
+    w.put(runtime_words::sub_imm(8, STACK, 16));
+    w.put(runtime_words::str_x(7, 8, 0));
+    w.put(runtime_words::str_x(31, 8, 8));
+    w.call(Target::Foreign("task_self_trap"));
+
+    w.put(runtime_words::ldur_x(2, 19, -16));
+    w.put(runtime_words::movz(8, 0x20, 16));
+    w.put(runtime_words::sub_imm(3, 8, 1));
+    w.put(runtime_words::cmp_reg(8, 2));
+    w.jump(Jump::BCond(NOT_HIGHER), aligned);
+    w.put(runtime_words::movz(3, PAGE_BYTES - 1, 0));
+    w.bind(aligned);
+    w.put(runtime_words::sub_imm(1, 19, 8));
+    w.put(runtime_words::movz(4, VM_FLAGS_ANYWHERE, 0));
+    w.put(runtime_words::movz(5, READ_WRITE, 0));
+    w.call(Target::Foreign("_kernelrpc_mach_vm_map_trap"));
+
+    // The answer is 32 bits.
+    w.put(runtime_words::mov_w(8, 0));
+    w.put(runtime_words::movz(0, 0, 0));
+    w.jump(Jump::Cbnz(8), done);
+    w.put(runtime_words::ldur_x(0, 19, -8));
+    w.bind(done);
+    put_back(&mut w);
+    w.finish();
+    w
 }
 
 /// `routines::unmap_pages`, by libSystem's `munmap` itself. That takes every page of 16 KiB that a range touches, and
@@ -264,6 +309,10 @@ const PAGE_BYTES: u32 = 16384;
 
 const HIGHER: u32 = 8;
 
+const VM_FLAGS_ANYWHERE: u32 = 1;
+
+const READ_WRITE: u32 = 3;
+
 /// `UL_COMPARE_AND_WAIT`: four bytes of this process.
 const WAIT_OR_WAKE: u32 = 1;
 
@@ -278,8 +327,10 @@ fn put_operation(w: &mut Words, operation: u32)
     w.put(runtime_words::movk(0, 0x100, 16));
 }
 
-/// What those three and `spawn_itself` call.
-pub const LIBRARY: [&str; 10] = [
+/// What those four and `spawn_itself` call.
+pub const LIBRARY: [&str; 12] = [
+    "task_self_trap",
+    "_kernelrpc_mach_vm_map_trap",
     "munmap",
     "__ulock_wait2",
     "sched_yield",

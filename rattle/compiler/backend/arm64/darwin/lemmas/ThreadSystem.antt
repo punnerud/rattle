@@ -7,18 +7,20 @@
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
 from Rattle.arm64_darwin.specs.Chip use
-    Silent, adds_zero, asks_error, darwin_chip, detaches_itself, quiet_of, silent_symbol, tells_id,
-    tells_self
+    Silent, adds_zero, asks_error, closes_map, darwin_chip, detaches_itself, mapping_place,
+    opens_map, own_task, quiet_of, silent_symbol, tells_id, tells_self, tells_task
 from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct, AreOutside, darwin_kernel, is_darwin
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
     Call, IsDarwin, MayCall, Returns, argument, gives_way, maps_pages, symbol_of, unmaps_pages
 from Rattle.arm64_darwin.specs.Threads use
-    Begins, ComesBack, Created, HasRoom, HasThreads, close_symbol, create_symbol, exit_symbol,
-    from_close, from_map, from_unmap, from_wait, from_wake, from_yield, wait_symbol, wake_symbol
+    Begins, ComesBack, Created, HasRoom, HasThreads, Mapped, close_symbol, create_symbol,
+    exit_symbol, from_close, from_map, from_unmap, from_wait, from_wake, from_yield, wait_symbol,
+    wake_symbol
 from Rattle.arm64_theory.specs.Chip use HasWord
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
+use RattleDarwin.MachVmMap
 use RattleDarwin.Mprotect
 use RattleDarwin.PthreadCreate
 use RattleDarwin.UlockWait
@@ -28,7 +30,7 @@ from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use find, only_if
 from RattleLists.Cases use by_test
 from RattleThreads.Kernel use
-    Kernel, Service, closes, ends_thread, starts_thread, waits, wakes
+    Kernel, Service, closes, ends_thread, maps, starts_thread, waits, wakes
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
@@ -36,9 +38,9 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
--- What only threads call, beside `Call`.
+-- Where only threads ask, beside `Call`. The last is a place in the mapping call.
 pub data ThreadCall : Type 0 where
-  sleeps_there wakes_there creates closes_pages ends : ThreadCall
+  sleeps_there wakes_there creates closes_pages ends maps_aligned : ThreadCall
 
 abbrev pub thread_symbol : ThreadCall → Name
 thread_symbol sleeps_there = wait_symbol
@@ -46,9 +48,10 @@ thread_symbol wakes_there = wake_symbol
 thread_symbol creates = create_symbol
 thread_symbol closes_pages = close_symbol
 thread_symbol ends = exit_symbol
+thread_symbol maps_aligned = mapping_place
 
 abbrev pub thread_calls : List ThreadCall
-thread_calls = [ sleeps_there, wakes_there, creates, closes_pages, ends ]
+thread_calls = [ sleeps_there, wakes_there, creates, closes_pages, ends, maps_aligned ]
 
 abbrev pub thread_service : ThreadCall → (x : ℕ → ℕ) → Option Service
 thread_service sleeps_there x =
@@ -61,6 +64,8 @@ thread_service creates x = only_if (PthreadCreate.asks (x 0) (x 1) (x 2)) starts
 thread_service closes_pages x =
     only_if (Mprotect.asks (x 0) (x 1) (x 2)) (closes (range (x 0) (x 1)))
 thread_service ends _ = some ends_thread
+thread_service maps_aligned x =
+    only_if (MachVmMap.asks (x 0) (x own_task) (x 2) (x 3) (x 4) (x 5)) (maps (x 2))
 
 -- `dyld` finds each of these somewhere else too, and not in the program.
 pub record ThreadsAreDistinct (address_of : Name → ℕ) (image : Image) : Type 0 where
@@ -94,7 +99,11 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
         ((before.pc ≡ address_of create_symbol)
           × (serves_at before ≡ some starts_thread)
           × Created (quiet_of address_of may_call) before result after)
+        ⊎ ((before.pc ≡ address_of mapping_place)
+          × (serves_at before ≡ some (maps (argument before 2)))
+          × Mapped (quiet_of address_of may_call) before result after)
         ⊎ ((¬ (before.pc ≡ address_of create_symbol))
+          × (¬ (before.pc ≡ address_of mapping_place))
           × (service : Service) × (serves_at before ≡ some service)
           × Returns service before result after);
     Forks = λ parent child.
@@ -123,6 +132,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
   always_found _ creates is never = grind_qf only (is, never)
   always_found _ closes_pages is never = grind_qf only (is, never)
   always_found _ ends is never = grind_qf only (is, never)
+  always_found _ maps_aligned is never = grind_qf only (is, never)
 
   mod _ (distinct : AreDistinct address_of) (outside : AreOutside address_of image)
       (apart : ThreadsAreDistinct address_of image) where
@@ -180,7 +190,10 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
             | inr (inl (_, _, inr (_, inl at))) ↦ at_silent cpu.registers.pc tells_self at
             | inr (inl (_, _, inr (_, inr (at, _)))) ↦
                 at_silent cpu.registers.pc detaches_itself at
-            | inr (inr (_, at, _)) ↦ at_silent cpu.registers.pc tells_id at
+            | inr (inr (inl (_, at, _))) ↦ at_silent cpu.registers.pc tells_id at
+            | inr (inr (inr (_, inl (at, _, _)))) ↦ at_silent cpu.registers.pc tells_task at
+            | inr (inr (inr (_, inr (inl (at, _, _, _))))) ↦ at_silent cpu.registers.pc opens_map at
+            | inr (inr (inr (_, inr (inr (at, _))))) ↦ at_silent cpu.registers.pc closes_map at
           ] in
           rw nobody (old.is_not_run rights cpu may);
       panics = λ registers has. rw (in_code has) (old.panics registers has);
@@ -189,16 +202,31 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
           rw (at_call registers.pc call at) (old.serves registers call service at room asks);
       resumes = λ before after call service result at asks has. elim has [
         | inl (is, _, _) ↦ absurd (apart.no_call creates call (sym is ∙ at))
-        | inr (_, found, serves, returns) ↦
+        | inr (inl (is, _, _)) ↦ absurd (apart.no_call maps_aligned call (sym is ∙ at))
+        | inr (inr (_, _, found, serves, returns)) ↦
             old.resumes before after call service result at asks
               (found, rw (at_call before.pc call at) at serves, returns)
       ];
       keeps_stack = λ _ _ _ has. elim has [
         | inl (_, _, created) ↦ created.keeps_stack
-        | inr (_, _, _, returns) ↦ returns.keeps_stack
+        | inr (inl (_, _, mapped)) ↦ mapped.keeps_stack
+        | inr (inr (_, _, _, _, returns)) ↦ returns.keeps_stack
       ];
       new_stack_has_room = λ _ _ forks. forks.2;
     }
+
+    comes_back_from_none : {symbol : Name}
+        → ComesBack symbol
+        → ¬ (address_of symbol ≡ address_of mapping_place)
+    comes_back_from_none from_wait same =
+        absurd (cc only (apart.among sleeps_there maps_aligned same))
+    comes_back_from_none from_wake same =
+        absurd (cc only (apart.among wakes_there maps_aligned same))
+    comes_back_from_none from_close same =
+        absurd (cc only (apart.among closes_pages maps_aligned same))
+    comes_back_from_none from_yield same = apart.no_call maps_aligned gives_way (sym same)
+    comes_back_from_none from_unmap same = apart.no_call maps_aligned unmaps_pages (sym same)
+    comes_back_from_none from_map same = apart.no_call maps_aligned maps_pages (sym same)
 
     comes_back_elsewhere : {symbol : Name}
         → ComesBack symbol
@@ -222,7 +250,16 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
       serves_create = λ registers at _ asks. rw (finds registers.pc creates at, asks) refl;
       is_created = λ before after result at _ _ has. elim has [
         | inl (_, _, created) ↦ created
-        | inr (isnt, _, _, _) ↦ absurd (isnt at)
+        | inr (inl (is, _, _)) ↦
+            absurd (cc only (apart.among creates maps_aligned (sym at ∙ is)))
+        | inr (inr (isnt, _, _, _, _)) ↦ absurd (isnt at)
+      ];
+      serves_mapping = λ registers at _ asks.
+          rw (finds registers.pc maps_aligned at, asks) refl;
+      is_mapped = λ before after result at _ _ has. elim has [
+        | inl (is, _, _) ↦ absurd (cc only (apart.among creates maps_aligned (sym is ∙ at)))
+        | inr (inl (_, _, mapped)) ↦ mapped
+        | inr (inr (_, isnt, _, _, _)) ↦ absurd (isnt at)
       ];
       serves_map = λ registers at room asks.
           both_darwin.serves registers maps_pages _ at room (rw asks refl);
@@ -234,7 +271,8 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
           both_darwin.serves registers unmaps_pages _ at room (rw asks refl);
       returns = λ before after service result comes at _ asked has. elim has [
         | inl (is, _, _) ↦ absurd (comes_back_elsewhere comes (sym at ∙ is))
-        | inr (_, found, serves, returns) ↦
+        | inr (inl (is, _, _)) ↦ absurd (comes_back_from_none comes (sym at ∙ is))
+        | inr (inr (_, _, found, serves, returns)) ↦
             subst (λ service. Returns service before result after)
               (some-injective _ _ (sym serves ∙ asked)) returns
       ];
