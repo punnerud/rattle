@@ -151,6 +151,7 @@ ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
 STORED = A + "performs/specs/Forms/Stored.antt"
 SHIFTS = A + "performs/specs/Forms/Shifts.antt"
 LANE_SHIFTS, LANE_SHIFT_CODE = A + "performs/specs/Forms/LaneShifts.antt", A + "performs/src/lane_shifts.rt"
+PACKING, PACKING_CODE = A + "performs/specs/Forms/Packing.antt", A + "performs/src/packing.rt"
 LANES, LANE_LEMMAS = A + "performs/specs/Forms/Lanes.antt", A + "performs/lemmas/Lanes.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
 SCALARS, SCALAR_CODE = A + "performs/specs/Forms/Scalars.antt", A + "performs/src/scalars.rt"
@@ -364,6 +365,18 @@ WRONG = [
     ("the encoder shifts lanes the other way", LANE_SHIFT_CODE, "ShiftOp::Shr => (0x6F000400, 2 * lane - count)", "ShiftOp::Shr => (0x4F005400, lane + count)", "arm64_performs theorem"),
     ("the encoder shifts the lanes of its target", LANE_SHIFT_CODE, "src.n * 32 + dst.n", "dst.n * 32 + dst.n", "arm64_performs theorem"),
     ("the encoder shifts lanes by their whole width", LANE_SHIFT_CODE, "count >= lane", "count > lane", "arm64_performs theorem"),
+    ("a pack begins with the second source", PACKING, "opcode + first * 32 + 16, opcode + 0x40000000 + second * 32 + 16", "opcode + second * 32 + 16, opcode + 0x40000000 + first * 32 + 16", "arm64_performs contracts"),
+    ("a pack's second half clears the first", PACKING, "opcode + 0x40000000 + second", "opcode + second", "arm64_performs contracts"),
+    ("a pack without a sign keeps one", PACKING, [
+        (PACKING, "PackedOp.Packuswb = 0x2E212800", "PackedOp.Packuswb = 0x0E214800"),
+        (A + "performs/lemmas/Packing.antt", "Cuts PackedOp.Packuswb Cut.sqxtun 0", "Cuts PackedOp.Packuswb Cut.sqxtn 0"),
+        (A + "performs/lemmas/Packing.antt", "low_half = is_sqxtun_8", "low_half = is_sqxtn_8"),
+        (A + "performs/lemmas/Packing.antt", "upper_half = is_sqxtun2_8", "upper_half = is_sqxtn2_8"),
+        (A + "performs/lemmas/Packing.antt", "packs_8 Cut.sqxtun", "packs_8 Cut.sqxtn"),
+    ], None, "arm64_performs contracts"),
+    ("a pack to 16 bits makes bytes", PACKING, "PackedOp.Packssdw = 0x0E614800", "PackedOp.Packssdw = 0x0E214800", "arm64_performs contracts"),
+    ("the encoder packs its first source twice", PACKING_CODE, "second.n * 32", "first.n * 32", "arm64_performs theorem"),
+    ("the encoder's pack with a sign has none", PACKING_CODE, "PackedOp::Packssdw => 0x0E614800", "PackedOp::Packssdw => 0x2E612800", "arm64_performs theorem"),
     ("the lower lanes in turn are the upper", LANES, [
         (LANES, "some (0x4E003800", "some (0x4E007800"),
         (LANE_LEMMAS, "0x4E003800 omega Shuffle.zip1 Width.W8 is_zip1_8", "0x4E007800 omega Shuffle.zip2 Width.W8 is_zip2_8"),

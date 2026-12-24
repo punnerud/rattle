@@ -1,0 +1,274 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Two vectors put into one, with lanes of half the width.
+
+from Arm64.Decode use richer
+use Arm64.Richer as Richer
+from Arm64.Richer use Cut
+from Arm64.RicherRuns use cut_lane, gathered, lane_at
+from Arm64.State use vector
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Packing use cut_opcode, pack_words
+from Rattle.arm64_performs.specs.Lemmas.Ending use ends_well
+from Rattle.arm64_performs.specs.Lemmas.Gathered use first_lane, next_lane, split
+from Rattle.arm64_performs.specs.Lemmas.PackingWords use
+    IsCut, is_sqxtn2_16, is_sqxtn2_8, is_sqxtn_16, is_sqxtn_8, is_sqxtun2_16, is_sqxtun2_8, is_sqxtun_16, is_sqxtun_8
+from Rattle.arm64_performs.specs.Lemmas.Reading use is_whole_or
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, sets_vector, stands
+from Rattle.arm64_performs.specs.Shown use permissions, shown_under
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words, on, then
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.machine.types use Vreg
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Packed use packed_val
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use Coding, Inst, Op-Type as Op, Xm, vector-PackedOp as PackedOp, vector-Whole as Whole
+from Rattle.x64_theory.specs.Lemmas.Packed use packssdw_law, packsswb_law, packusdw_law, packuswb_law
+from RattleFunction.Processor use plain
+from RattleLemmas.Digits use of_digits, to_digits
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Lanes use join_lanes, lanes, pack, saturate_signed, saturate_unsigned
+from RattleLemmas.Memory use update
+from RattleLemmas.Processor use at
+from RattleLemmas.Proofs.Lanes.Joining use join_lanes-append, length-lanes
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Widths use bits, w16, w8
+from RattleLemmas.Words use twice
+from RattleLists.Cases use both_true, guarded, same_some
+from native.Bits use bit_or_self, two-pow-pos
+from native.Bool use eqb
+from native.List use length, length-map
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The number
+
+-- The lower half that `cut` makes of `a`.
+abbrev half : Cut → (count number a : ℕ) → ℕ
+half cut count number a = gathered count number λ i. cut_lane cut count (lane_at (2 * count) a i)
+
+cuts_lanes : (count number : ℕ) (one other : ℕ → ℕ) (a : ℕ)
+    → ((x : ℕ) → x < 2 ^ (2 * count) → one x % 2 ^ count ≡ other x % 2 ^ count)
+    → gathered count number (λ i. one (lane_at (2 * count) a i))
+      ≡ of_digits (2 ^ count) (map (λ v. v % 2 ^ count) (map other (to_digits (2 ^ (2 * count)) number a)))
+unfolding gathered
+cuts_lanes _ zero _ _ _ _ = refl
+cuts_lanes count (suc number) one other a agree =
+    split count number (λ i. one (lane_at (2 * count) a i))
+    ∙ ap₂ (λ (low high : ℕ). low + 2 ^ count * high)
+        (rw (first_lane (2 * count) a) (agree (a % 2 ^ (2 * count)) (mod-lt a (two-pow-pos (2 * count)))))
+        (ap (gathered count number) (λ i index. one (next_lane (2 * count) a index i))
+          ∙ cuts_lanes count number one other (a / 2 ^ (2 * count)) agree)
+
+mod _ where
+  unfolding gathered
+  eight_fit : (f : ℕ → ℕ) → gathered 8 8 f < 2 ^ 64
+  eight_fit f = omega
+
+  four_fit : (f : ℕ → ℕ) → gathered 16 4 f < 2 ^ 64
+  four_fit f = omega
+
+signed_8 : (x : ℕ) → x < 2 ^ 16 → cut_lane Cut.sqxtn 8 x % 2 ^ 8 ≡ saturate_signed w8 x % 2 ^ 8
+signed_8 x small = grind_qf
+
+signed_16 : (x : ℕ) → x < 2 ^ 32 → cut_lane Cut.sqxtn 16 x % 2 ^ 16 ≡ saturate_signed w16 x % 2 ^ 16
+signed_16 x small = grind_qf
+
+unsigned_8 : (x : ℕ) → x < 2 ^ 16 → cut_lane Cut.sqxtun 8 x % 2 ^ 8 ≡ saturate_unsigned w8 x % 2 ^ 8
+unsigned_8 x small = grind_qf
+
+unsigned_16 : (x : ℕ) → x < 2 ^ 32 → cut_lane Cut.sqxtun 16 x % 2 ^ 16 ≡ saturate_unsigned w16 x % 2 ^ 16
+unsigned_16 x small = grind_qf
+
+abbrev halves : Cut → (count number a b : ℕ) → ℕ
+halves cut count number a b = half cut count number a + 2 ^ 64 * half cut count number b
+
+mod _ where
+  unfolding join_lanes lanes
+  packs_8 : (cut : Cut) (narrow : ℕ → ℕ) (a b : ℕ)
+      → ((x : ℕ) → x < 2 ^ 16 → cut_lane cut 8 x % 2 ^ 8 ≡ narrow x % 2 ^ 8)
+      → halves cut 8 8 a b ≡ pack 16 w8 narrow a b
+  packs_8 cut narrow a b agree =
+      ap₂ (λ (low high : ℕ). low + 2 ^ 64 * high) (cuts_lanes 8 8 (cut_lane cut 8) narrow a agree) (cuts_lanes 8 8 (cut_lane cut 8) narrow b agree)
+      ∙ sym (ap (join_lanes w8) (map-append narrow (lanes 16 w16 a) (lanes 16 w16 b))
+        ∙ join_lanes-append 8 w8 (map narrow (lanes 16 w16 a)) (map narrow (lanes 16 w16 b)) refl
+            (length-map (lanes 16 w16 a) narrow ∙ length-lanes 16 w16 a))
+
+  packs_16 : (cut : Cut) (narrow : ℕ → ℕ) (a b : ℕ)
+      → ((x : ℕ) → x < 2 ^ 32 → cut_lane cut 16 x % 2 ^ 16 ≡ narrow x % 2 ^ 16)
+      → halves cut 16 4 a b ≡ pack 16 w16 narrow a b
+  packs_16 cut narrow a b agree =
+      ap₂ (λ (low high : ℕ). low + 2 ^ 64 * high) (cuts_lanes 16 4 (cut_lane cut 16) narrow a agree) (cuts_lanes 16 4 (cut_lane cut 16) narrow b agree)
+      ∙ sym (ap (join_lanes w16) (map-append narrow (lanes 16 (twice w16) a) (lanes 16 (twice w16) b))
+        ∙ join_lanes-append 8 w16 (map narrow (lanes 16 (twice w16) a)) (map narrow (lanes 16 (twice w16) b)) refl
+            (length-map (lanes 16 (twice w16) a) narrow ∙ length-lanes 16 (twice w16) a))
+
+-- ## Each of the four
+
+-- What the words of one need: the instruction, how it is read, and that both halves are x86's value.
+record Cuts (op : PackedOp) (cut : Cut) (log : ℕ) : Type 0 where
+  low_half : IsCut (cut_opcode op) false cut log
+  upper_half : IsCut (cut_opcode op + 0x40000000) true cut log
+  opcode_fits : cut_opcode op < 2 ^ 30
+  half_fits : (a : ℕ) → half cut (8 * 2 ^ log) (64 / (8 * 2 ^ log)) a < 2 ^ 64
+  is_value : (a b : ℕ) → halves cut (8 * 2 ^ log) (64 / (8 * 2 ^ log)) a b ≡ packed_val op a b
+
+pub data Pack : PackedOp → Type 0 where
+  packsswb : Pack PackedOp.Packsswb
+  packssdw : Pack PackedOp.Packssdw
+  packuswb : Pack PackedOp.Packuswb
+  packusdw : Pack PackedOp.Packusdw
+
+cuts_packsswb : Cuts PackedOp.Packsswb Cut.sqxtn 0
+cuts_packsswb = record {
+  low_half = is_sqxtn_8;
+  upper_half = is_sqxtn2_8;
+  opcode_fits = omega;
+  half_fits = λ a. eight_fit _;
+  is_value = λ a b. packs_8 Cut.sqxtn (saturate_signed w8) a b signed_8 ∙ sym (packsswb_law a b);
+}
+
+cuts_packssdw : Cuts PackedOp.Packssdw Cut.sqxtn 1
+cuts_packssdw = record {
+  low_half = is_sqxtn_16;
+  upper_half = is_sqxtn2_16;
+  opcode_fits = omega;
+  half_fits = λ a. four_fit _;
+  is_value = λ a b. packs_16 Cut.sqxtn (saturate_signed w16) a b signed_16 ∙ sym (packssdw_law a b);
+}
+
+cuts_packuswb : Cuts PackedOp.Packuswb Cut.sqxtun 0
+cuts_packuswb = record {
+  low_half = is_sqxtun_8;
+  upper_half = is_sqxtun2_8;
+  opcode_fits = omega;
+  half_fits = λ a. eight_fit _;
+  is_value = λ a b. packs_8 Cut.sqxtun (saturate_unsigned w8) a b unsigned_8 ∙ sym (packuswb_law a b);
+}
+
+cuts_packusdw : Cuts PackedOp.Packusdw Cut.sqxtun 1
+cuts_packusdw = record {
+  low_half = is_sqxtun_16;
+  upper_half = is_sqxtun2_16;
+  opcode_fits = omega;
+  half_fits = λ a. four_fit _;
+  is_value = λ a b. packs_16 Cut.sqxtun (saturate_unsigned w16) a b unsigned_16 ∙ sym (packusdw_law a b);
+}
+
+-- ## The words
+
+abbrev operated : PackedOp → Coding → (d first second : Vreg) → Inst
+operated op coding d first second = Inst.Op coding (Op.Vector (Whole.Packed op) d first (Xm.Xmm second))
+
+-- Only VEX reaches the bits above 128, which A64 doesn't have.
+abbrev becoming : Coding → (d value : ℕ) → Core → Core
+becoming Coding.Plain d value core = record core { vec = update core.vec d value }
+becoming Coding.Vex d value core = record core { vec = update core.vec d value; high = update core.high d 0 }
+
+any_coding : (coding : Coding) (d : ℕ) (core : Core) (value : ℕ) {x q bytes : ℕ → ℕ}
+    → Stands (record core { vec = update core.vec d value }) x q bytes
+    → Stands (becoming coding d value core) x q bytes
+any_coding Coding.Plain _ _ _ it = it
+any_coding Coding.Vex _ _ _ it = record { gpr = it.gpr; vec = it.vec; same_bytes = it.same_bytes }
+
+same_flags : (coding : Coding) (d value : ℕ) (core : Core) → (becoming coding d value core).flags ≡ core.flags
+same_flags Coding.Plain _ _ _ = refl
+same_flags Coding.Vex _ _ _ = refl
+
+mod _ where
+  unfolding exec perform meaning
+  runs : (op : PackedOp) (coding : Coding) (d first second : Vreg) (core : Core) (next : ℕ)
+      → exec (operated op coding d first second) next core
+        ≡ some (at next (becoming coding d.n (packed_val op (core.vec first.n) (core.vec second.n)) core))
+  runs _ Coding.Plain _ _ _ _ _ = refl
+  runs _ Coding.Vex _ _ _ _ _ = refl
+
+aside : (n here value old : ℕ) → n < 16 → here % 2 ^ 128 ≡ old → cond (eqb n 16) value here % 2 ^ 128 ≡ old
+aside n here value old small is = let differs : eqb n 16 ≡ false = grind_qf only small in rw differs is
+
+sets_aside : {core : Core} {x q bytes : ℕ → ℕ} (value : ℕ)
+    → Stands core x q bytes
+    → Stands core x (λ n. cond (eqb n 16) value (q n)) bytes
+sets_aside {core} {x} {q} value it = record {
+  gpr = it.gpr;
+  vec = λ n is_ours. aside n (q n) value (core.vec n) is_ours (it.vec n is_ours);
+  same_bytes = it.same_bytes;
+}
+
+joined : (low high : ℕ) → low < 2 ^ 64 → (low % 2 ^ 128 % 2 ^ 64 + 2 ^ 64 * high) ≡ low + 2 ^ 64 * high
+joined low high small = omega
+
+-- `ORR` cuts its operands to 128 bits once more.
+copied : (now value : ℕ) → now ≡ value → now < 2 ^ 128 → bit_or (now % 2 ^ 128 % 2 ^ 128) (now % 2 ^ 128 % 2 ^ 128) % 2 ^ 128 ≡ value
+copied now value is small = rw (bit_or_self (now % 2 ^ 128 % 2 ^ 128)) (omega only (is, small))
+
+three_ours : (d n m : Vreg) → is_ours d.n && (is_ours n.n && is_ours m.n) ≡ true → (d.n < 16) × (n.n < 16) × (m.n < 16)
+three_ours d n m all =
+    let (own, others) = both_true (is_ours d.n) _ all in
+    let (one, two) = both_true (is_ours n.n) _ others in
+    (lt_of_ltb d.n 16 own, lt_of_ltb n.n 16 one, lt_of_ltb m.n 16 two)
+
+mod _ (op : PackedOp) (cut : Cut) (log : ℕ) (it : Cuts op cut log) where
+  abbrev made : (a : ℕ) → ℕ
+  made a = half cut (8 * 2 ^ log) (64 / (8 * 2 ^ log)) a
+
+  packing_is_sound : (sets : Bool) (coding : Coding) (d first second : Vreg)
+      → Sound sets (operated op coding d first second) (pack_words op d first second)
+  packing_is_sound sets coding d first second = record {
+    does = λ host image here next code same site readable writable low core cpu after well shown ran.
+        let (ours, is) = guarded (is_ours d.n && (is_ours first.n && is_ours second.n)) _ code same in
+        let small = three_ours d first second ours in
+        let end : next ≡ here + 12 = omega only (site.ends_at, ap length (same_some is)) in
+        let a = core.vec first.n in
+        let b = core.vec second.n in
+        let own = record core { perm = permissions image (plain readable writable) } in
+        let start = stands (shown_under shown (permissions image (plain readable writable))) in
+        let is_after = sym (same_some (sym (runs op coding d first second own next) ∙ ran)) in
+        elim (subst (HasWords image here) (sym (same_some is)) site.has_words) [
+          | then one more ↦
+            goes (richer (Richer.cut false cut log 16 first.n)) one (it.low_half first.n small.1) refl refl shown.rip site.is_aligned
+              (elim more [
+                | then two more ↦
+                  on (goes (richer (Richer.cut true cut log 16 second.n)) two (it.upper_half second.n small.2) refl refl
+                    (omega only (shown.rip, end, site.is_low)) (omega only site.is_aligned)
+                    (elim more [
+                      | then three _ ↦
+                        on (goes (richer (Richer.whole true Richer.Whole.orr d.n 16 16)) three (is_whole_or d.n 16 (omega only small)) refl refl
+                          (omega only (shown.rip, end, site.is_low)) (omega only site.is_aligned)
+                          (arrives (rw is_after (ends_well (λ _. refl) site core _ cpu _ (same_flags coding d.n _ own) shown (record {
+                            is_at = omega only (shown.rip, end, site.is_low);
+                            stands_for = any_coding coding d.n own _ (sets_vector d.n _ _
+                              (is_made (vector cpu.registers first.n) _ a b (start.vec first.n small.1)
+                                (aside second.n (cpu.registers.q second.n) _ b small.2 (start.vec second.n small.2)))
+                              (sets_aside _ (sets_aside _ start)));
+                            flags = (refl, refl, refl, refl, refl);
+                          })))))
+                    ]))
+              ])
+        ];
+    fits = λ code same.
+        let (ours, is) = guarded (is_ours d.n && (is_ours first.n && is_ours second.n)) _ code same in
+        let small = three_ours d first second ours in
+        subst AreWords (same_some is)
+          (and_word (omega only (small, it.opcode_fits)) (and_word (omega only (small, it.opcode_fits)) (and_word (omega only small) no_words)));
+  }
+    where
+      is_made : (x y a b : ℕ) → x ≡ a → y ≡ b
+          → bit_or ((made x % 2 ^ 128 % 2 ^ 64 + 2 ^ 64 * made y) % 2 ^ 128 % 2 ^ 128)
+              ((made x % 2 ^ 128 % 2 ^ 64 + 2 ^ 64 * made y) % 2 ^ 128 % 2 ^ 128) % 2 ^ 128
+            ≡ packed_val op a b
+      is_made x y a b first second =
+          copied _ _ (joined (made x) (made y) (it.half_fits x) ∙ it.is_value x y ∙ ap₂ (packed_val op) first second)
+            (omega only (it.half_fits x, it.half_fits y))
+
+pub packs_are_sound : {op : PackedOp} (sets : Bool) (coding : Coding) (d first second : Vreg) → Pack op
+    → Sound sets (operated op coding d first second) (pack_words op d first second)
+packs_are_sound sets coding d first second Pack.packsswb = packing_is_sound _ _ _ cuts_packsswb sets coding d first second
+packs_are_sound sets coding d first second Pack.packssdw = packing_is_sound _ _ _ cuts_packssdw sets coding d first second
+packs_are_sound sets coding d first second Pack.packuswb = packing_is_sound _ _ _ cuts_packuswb sets coding d first second
+packs_are_sound sets coding d first second Pack.packusdw = packing_is_sound _ _ _ cuts_packusdw sets coding d first second
