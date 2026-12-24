@@ -1,0 +1,164 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Each instruction of ours may also act in one piece, and one that makes an atomic access does.** It loads all that it loads and
+-- stores all that it stores in one action of the original's machine, and retires with it.
+
+from Arm64.Decode use Instr
+from Arm64.Execute use Access, access_of, execute, next_pc, reads, set_bytes, updates, writes
+from Arm64.State use Registers, with_pc
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Touched use
+    SameLoaded, Spares, Stores, Updates, goes_on_by_loads, leaves_the_rest, stores_the_same, updates_the_same
+from Rattle.arm64_processor.specs.Chip use Allows, IsNext, MayAccess, arm64_chip, wanted
+from Rattle.arm64_theorems.specs.Lemmas.Acting use part_of, same_instr
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from RattleFunction.Processor use Image, Rights, atomic, plain
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleThreads.Buffers use Action, Holds, Permits, loads, locks, no_patch, patched, read_by, stores, written_by
+from RattleThreads.Machine use Host, MayRetire
+from std.Bool use Bool, cond, false, true
+from std.List use []
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The action
+
+abbrev pub one_of : Option Access → (seen left : ℕ → ℕ) → Action
+one_of none _ _ = loads no_patch
+one_of (some (reads address size)) seen _ = loads (part_of seen address size)
+one_of (some (writes address size)) _ left = stores (record { patch = part_of left address size; is_unordered = false })
+one_of (some (updates address size)) seen left = locks (part_of seen address size) (part_of left address size)
+
+abbrev pub in_one : Instr → Registers → (seen : ℕ → ℕ) → Action
+in_one i s seen = one_of (access_of i s) seen (set_bytes i s seen)
+
+-- ## It is allowed
+
+covers : (bytes : ℕ → ℕ) (from count a : ℕ) → is_some (part_of bytes from count a) ≡ in_range (range from count) a
+covers bytes from count a = go (in_range (range from count) a)
+  where
+    go : (b : Bool) → is_some (cond b (some (bytes a)) none) ≡ b
+    go true = refl
+    go false = refl
+
+is_within : (bytes : ℕ → ℕ) (from count : ℕ) {area : ℕ → Bool}
+    → ((a : ℕ) → in_range (range from count) a ≡ true → area a ≡ true)
+    → (a : ℕ) → is_some (part_of bytes from count a) ≡ true → area a ≡ true
+is_within bytes from count each a is = each a (sym (covers bytes from count a) ∙ is)
+
+nothing_there : {area : ℕ → Bool} (a : ℕ) → is_some (no_patch a) ≡ true → area a ≡ true
+nothing_there _ never = grind only never
+
+mod _ (seen left : ℕ → ℕ) where
+  is_permitted : (access : Option Access) (rights : Rights) → Allows rights (wanted access) → Permits rights (one_of access seen left)
+  is_permitted none (plain _ _) _ = (nothing_there, nothing_there)
+  is_permitted (some (reads address size)) (plain _ _) allowed =
+      (is_within seen address size (λ a here. allowed.each a (grind_qf only here) (grind_qf only here)), nothing_there)
+  is_permitted (some (writes address size)) (plain _ _) allowed =
+      (nothing_there, is_within left address size (λ a here. allowed.each a (grind_qf only here) (grind_qf only here)))
+  is_permitted (some (updates _ _)) (plain _ _) never = absurd never
+  is_permitted none (atomic _) never = absurd never
+  is_permitted (some (reads address size)) (atomic only) allowed =
+      subst (λ it. Permits (atomic it) (loads (part_of seen address size))) allowed.0 (covers seen address size)
+  is_permitted (some (writes address size)) (atomic only) allowed =
+      subst (λ it. Permits (atomic it) (stores (record { patch = part_of left address size; is_unordered = false })))
+        allowed.0 (covers left address size, refl)
+  is_permitted (some (updates address size)) (atomic only) allowed =
+      subst (λ it. Permits (atomic it) (locks (part_of seen address size) (part_of left address size)))
+        allowed.0 (covers seen address size, covers left address size)
+
+allows : (i : Instr) (s : Registers) (rights : Rights) → MayAccess rights i s → Allows rights (wanted (access_of i s))
+allows _ _ (plain _ _) may = may
+allows _ _ (atomic _) may = may.1
+
+-- ## It is the step
+
+-- It doesn't go round the end of memory.
+abbrev IsLow : Option Access → Type 0
+IsLow none = Unit
+IsLow (some (reads address size)) = address + size ≤ 2 ^ 64
+IsLow (some (writes address size)) = address + size ≤ 2 ^ 64
+IsLow (some (updates address size)) = address + size ≤ 2 ^ 64
+
+is_low : (access : Option Access) (rights : Rights) → Allows rights (wanted access) → IsLow access
+is_low none _ _ = tt
+is_low (some (reads _ _)) (plain _ _) allowed = omega only allowed.is_low
+is_low (some (writes _ _)) (plain _ _) allowed = omega only allowed.is_low
+is_low (some (updates _ _)) (plain _ _) never = absurd never
+is_low (some (reads _ _)) (atomic _) allowed = omega only allowed.2
+is_low (some (writes _ _)) (atomic _) allowed = omega only allowed.2
+is_low (some (updates _ _)) (atomic _) allowed = omega only allowed.2
+
+mod _ (seen bytes : ℕ → ℕ) where
+  there : (address size a : ℕ) → Holds bytes (part_of seen address size) → address ≤ a → a < address + size → seen a ≡ bytes a
+  there address size a holds from to =
+      let inside : in_range (range address size) a ≡ true = grind_qf only (from, to) in
+      sym (holds a (seen a) (rw inside refl))
+
+  has_loaded : (access : Option Access) (left : ℕ → ℕ) → IsLow access → Holds bytes (read_by (one_of access seen left))
+      → SameLoaded access seen bytes
+  has_loaded none _ _ _ = tt
+  has_loaded (some (reads address size)) _ low holds = (low, λ a from to. there address size a holds from to)
+  has_loaded (some (writes _ _)) _ _ _ = tt
+  has_loaded (some (updates address size)) _ low holds = (low, λ a from to. there address size a holds from to)
+
+  has_left : (access : Option Access) (left alone : ℕ → ℕ) → IsLow access → (a : ℕ)
+      → (Spares access a → alone a ≡ bytes a)
+      → (Stores access a → left a ≡ alone a)
+      → (Updates access a → left a ≡ alone a)
+      → patched (written_by (one_of access seen left)) bytes a ≡ alone a
+  has_left none _ _ _ _ spares _ _ = sym (spares tt)
+  has_left (some (reads _ _)) _ _ _ _ spares _ _ = sym (spares tt)
+  has_left (some (writes address size)) left alone low a spares stores_it _ = go (in_range (range address size) a) refl
+    where
+      go : (b : Bool) → in_range (range address size) a ≡ b
+          → (elim (cond b (some (left a)) none) [ some n ↦ n | none ↦ bytes a ]) ≡ alone a
+      go true here = stores_it (low, grind_qf only here, grind_qf only here)
+      go false out = sym (spares (low, λ it. grind_qf only (out, it.0, it.1)))
+  has_left (some (updates address size)) left alone low a spares _ updates_it = go (in_range (range address size) a) refl
+    where
+      go : (b : Bool) → in_range (range address size) a ≡ b
+          → (elim (cond b (some (left a)) none) [ some n ↦ n | none ↦ bytes a ]) ≡ alone a
+      go true here = updates_it (grind_qf only here, grind_qf only here)
+      go false out = sym (spares (low, λ it. grind_qf only (out, it.0, it.1)))
+
+pub in_one_is_a_step : {image : Image} {i : Instr} {s : Registers} {seen bytes : ℕ → ℕ} (rights : Rights)
+    → IsNext image s i
+    → arm64_chip.MayRun image rights (record { registers = s; bytes = bytes })
+    → Holds bytes (read_by (in_one i s seen))
+    → arm64_chip.Step image rights (record { registers = s; bytes = bytes })
+        (record {
+          registers = (execute i (record { registers = s; bytes = seen })).registers;
+          bytes = patched (written_by (in_one i s seen)) bytes;
+        })
+in_one_is_a_step {i = i} {s} {seen} {bytes} rights next (j, its, may) holds =
+    (i, next, λ at. record { registers = same_registers at; bytes = same_bytes at })
+  where
+    low : IsLow (access_of i s)
+    low = is_low (access_of i s) rights
+        (allows i s rights (subst (λ j. MayAccess rights j s) (same_instr next its) may))
+
+    same : SameLoaded (access_of i s) seen bytes
+    same = has_loaded seen bytes (access_of i s) (set_bytes i s seen) low holds
+
+    same_registers : (execute i (record { registers = s; bytes = seen })).registers
+        ≡ (execute i (record { registers = s; bytes = bytes })).registers
+    same_registers = ap (λ then. with_pc (next_pc i s) then) (goes_on_by_loads i s seen bytes same)
+
+    same_bytes : patched (written_by (in_one i s seen)) bytes ≡ set_bytes i s bytes
+    same_bytes = fun_ext λ a.
+        has_left seen bytes (access_of i s) (set_bytes i s seen) (set_bytes i s bytes) low a
+          (leaves_the_rest i s bytes a) (stores_the_same i s seen bytes a) (updates_the_same i s seen bytes a same)
+
+-- ## As the original says it
+
+pub in_one_retires : (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (stable : (address : ℕ) → Bool)
+    {i : Instr} {s : Registers} (seen : ℕ → ℕ)
+    → IsNext host.image s i
+    → MayRetire host stable s [] (in_one i s seen) (execute i (record { registers = s; bytes = seen })).registers
+in_one_retires abi host stable {i} {s} seen next rights bytes alone =
+    let (j, its, may) = alone.may_run in
+    (is_permitted seen (set_bytes i s seen) (access_of i s) rights
+        (allows i s rights (subst (λ j. MayAccess rights j s) (same_instr next its) may)),
+      λ replays. in_one_is_a_step rights next alone.may_run replays.0)

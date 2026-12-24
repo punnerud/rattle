@@ -141,9 +141,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [x] The original's invariant also says that no two threads' next accesses race, all along a run (`threads_never_race`), and that what
       one may read plainly stays whatever the others do. Two atomics are left to the box below on sizes. x86's final statements stay as
       they are.
-    - [ ] Our accesses, of which LDP has two, are actions of the original's instructions. Shown for plain loads and stores, however one is cut
-      into pieces: each piece is allowed, and all of them together are the processor's one step (`piece_acts` and `last_retires` in
-      [`Acting.antt`](../compiler/backend/arm64/theorems/lemmas/Acting.antt)). Open: atomic accesses, and that a run's accesses are such pieces.
+    - [ ] Our accesses, of which LDP has two, are actions of the original's instructions. Shown however a plain load or store is cut into
+      pieces: each piece is allowed, and all of them together are the processor's one step (`piece_acts` and `last_retires` in
+      [`Acting.antt`](../compiler/backend/arm64/theorems/lemmas/Acting.antt)). An atomic access is one action (`in_one_retires` in
+      [`AtOnce.antt`](../compiler/backend/arm64/theorems/lemmas/AtOnce.antt)). Open: that a run's accesses are such pieces.
     - [ ] Each run in turns is a run of the original's process in which every store lands at once.
     - [ ] Two atomics of different sizes on the same bytes, which are a race in MIR.
     - [ ] Thread starts, and system calls other than `munmap`.

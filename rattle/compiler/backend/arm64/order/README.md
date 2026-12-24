@@ -79,6 +79,9 @@ no two threads' next plain accesses then race, all along a run of its process. T
 is for the proof that joins the threads, here as there. Atomic accesses of two sizes to the same bytes count as a race, as MIR's
 `conflict` in `logic/semantics/machine/src/History.antt` says.
 
+Only runs that threads can really have count (`can` in `Threads`). How each step falls into accesses is given for the one run on ARM64, so
+in a run that comes to other steps the pieces may not fit. Then `Stepped` says something of no thread, and no race there is asked about.
+
 `Drawn` goes from Arm's rules to what the proof for threads asks (`IsKept` in `Weak`). `IsDrawn` says which events each access has, and nothing
 of their order. These rules are used, at the revision above:
 
@@ -216,7 +219,7 @@ are of aligned words.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 154 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 158 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
 already assume. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
 work, nor in 90 million of each dependency on the M3 Pro before. Without the rule, the result does show: on the M3 Pro 786,711 times with

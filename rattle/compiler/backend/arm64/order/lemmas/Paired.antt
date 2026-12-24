@@ -11,7 +11,7 @@ from Rattle.arm64_order.specs.Lemmas.Kept use
     then_written, was_written
 from Rattle.arm64_order.specs.Lemmas.Threads use
     Allowed, Code, Done, History, SameBelow, State, and_next, at_first, atomic_at, atomic_before, begins, covers_at,
-    covers_before, done_or_new, from_before, from_here, gave_before, gave_here, gives_here, giving, not_new, now_after,
+    covers_before, done_or_new, from_before, from_here, gave_before, gave_below, gave_here, gives_here, giving, not_new, now_after,
     put, put_other, put_same, reads_at, reads_before, run, step, then, time_before, time_here, writes_at, writes_before,
     writes_here
 from Rattle.arm64_order.specs.Lemmas.Traced use IsTraced, not_none, some_same, traced
@@ -71,9 +71,26 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
     pub writes : next_writes code first one s address ≡ some value
     pub touches : NextTouches code first other s address
     pub loose : Loose s one (s.slot one) other (s.slot other)
+    pub one_can : code.can one (s.slot one) (s.gave one) ≡ true
+    pub other_can : code.can other (s.slot other) (s.gave other) ≡ true
 
   abbrev pub NoRaces : Type 0
   NoRaces = (turns : List ℕ) → Allowed code first turns → Races (run code first turns) → ⊥
+
+  -- Each access that was done could be.
+  pub could : (turns : List ℕ) → Allowed code first turns → (u j : ℕ) → Done code first (run code first turns) u j
+      → code.can u j ((run code first turns).gave u) ≡ true
+  unfolding run begins
+  could _ at_first u j done = absurd (omega only done)
+  could _ (then {turns = turns} {thread = thread} allowed can) u j done =
+      elim (done_or_new code first thread (run code first turns) u j done) [
+        | inl gone ↦
+            code.same_can u j _ _ (gave_below code first thread (run code first turns) u j (omega only gone)) ∙ could turns allowed u j gone
+        | inr (same, last) ↦
+            subst (λ w. code.can w j ((step code first thread (run code first turns)).gave w) ≡ true) (sym same)
+              (subst (λ n. code.can thread n ((step code first thread (run code first turns)).gave thread) ≡ true) (sym last)
+                (code.same_can thread _ _ _ (gave_below code first thread (run code first turns) thread _ (omega)) ∙ can))
+      ]
 
   -- Two accesses that were done have a byte in common, and the second writes it.
   pub data Clash (s : State) (u j v i : ℕ) : Type 0 where
@@ -165,7 +182,8 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
     mod _ (turns : List ℕ) (allowed : Allowed code first turns)
         (cuts : (wanted : ℕ → ℕ) → Cut code first (run code first turns) wanted)
         (paired : Paired (run code first turns))
-        (u j t : ℕ) (done : Done code first (run code first turns) u j) (other : ¬ (u ≡ t)) where
+        (u j t : ℕ) (done : Done code first (run code first turns) u j) (other : ¬ (u ≡ t))
+        (can : code.can t ((run code first turns).slot t) ((run code first turns).gave t) ≡ true) where
       abbrev s : State
       s = run code first turns
 
@@ -329,14 +347,24 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
                 ∙ ap (λ h. code.covers t (s.slot t) h b) (sym (gave_here code first t s))
                 ∙ covers_before code first t s t (s.slot t) b (omega)
 
-          race : (one two a n : ℕ) → ¬ (one ≡ two) → next_writes code first one r a ≡ some n
+          u_can : code.can u (r.slot u) (r.gave u) ≡ true
+          u_can =
+              ap (λ n. code.can u n (r.gave u)) slot_u ∙ code.same_can u j _ _ same_u ∙ could turns allowed u j done
+
+          t_can : code.can t (r.slot t) (r.gave t) ≡ true
+          t_can =
+              ap (λ n. code.can t n (r.gave t)) slot_t
+                ∙ code.same_can t (s.slot t) _ _ (λ i a low. cut.gave t i a (omega only (low, slot_t))) ∙ can
+
+          race : (one two a n : ℕ) → code.can one (r.slot one) (r.gave one) ≡ true
+              → code.can two (r.slot two) (r.gave two) ≡ true → ¬ (one ≡ two) → next_writes code first one r a ≡ some n
               → NextTouches code first two r a
               → Loose r one (r.slot one) two (r.slot two)
               → Goal
-          race one two a n differ writes touches loose =
+          race one two a n one_can other_can differ writes touches loose =
               absurd (no_races cut.turns cut.allowed (record {
                 one = one; other = two; differ = differ; address = a; value = n; writes = writes; touches = touches;
-                loose = loose;
+                loose = loose; one_can = one_can; other_can = other_can;
               }))
 
           -- What the access read is still there, or it is joined.
@@ -445,23 +473,23 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
           meets : ((b : ℕ) (w : ℕ × ℕ) → reads_at code first s u j b ≡ true → s.from u j b ≡ some w → source b ≡ some w)
               → Meets code first s u j t → Goal
           meets _ (then_written a n touches plain writes) =
-              race t u a n (λ same. other (sym same))
+              race t u a n t_can u_can (λ same. other (sym same))
                 (plain_writes r t (s.slot t) (and_next code first t s) slot_t same_t zero_t (t_atomic ∙ plain) a n writes)
                 (x_touches a touches) (inl (t_plain plain))
           meets _ (was_written a n plain writes touches) =
-              race u t a n other (plain_writes r u j (s.gave u) slot_u same_u zero_u plain a n writes)
+              race u t a n u_can t_can other (plain_writes r u j (s.gave u) slot_u same_u zero_u plain a n writes)
                 (t_touches a touches) (inl (x_atomic ∙ plain))
           meets has_x (reads_from a plain reads last) = go (atomic_at code first s u j) refl
             where
               go : (kind : Bool) → atomic_at code first s u j ≡ kind → Goal
               go false too =
-                  race u t a (s.memory a) other
+                  race u t a (s.memory a) u_can t_can other
                     (plain_writes r u j (s.gave u) slot_u same_u zero_u too a (s.memory a)
                       (is_traced.has_writer a (u, j) last).1)
                     (t_touches a (inl reads)) (inr (inl (t_plain plain)))
               go true atomic = elim (still_writes has_x atomic a last) [
                 | inr goal ↦ goal
-                | inl writes ↦ race u t a (s.memory a) other writes (t_touches a (inl reads)) (inr (inl (t_plain plain)))
+                | inl writes ↦ race u t a (s.memory a) u_can t_can other writes (t_touches a (inl reads)) (inr (inl (t_plain plain)))
               ]
 
           -- The thread's next access writes a byte of it.
@@ -470,7 +498,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
               → (a n : ℕ) → Loose s u j t (s.slot t) → Touches code first s u j a
               → next_writes code first t s a ≡ some n → Goal
           meets_read has_y a n loose touches writes =
-              race t u a n (λ same. other (sym same))
+              race t u a n t_can u_can (λ same. other (sym same))
                 (next_writes_it r t (s.slot t) (and_next code first t s) slot_t same_t zero_t memory a ∙ writes)
                 (x_touches a touches) (turned r u (r.slot u) t (r.slot t) (still_loose loose))
             where
@@ -506,7 +534,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
             elim (comes_twice code first (step code first t s) u j v i t (s.slot t)
               (comes_still code first t s is_traced u j v i
                 (comes_twice code first s u j v k v i comes (inl (refl, high))))
-              (source_comes code first limit is_low t s is_traced joins cuts base b v i is)) [
+              (source_comes code first limit is_low t s is_traced joins can cuts base b v i is)) [
               | inl (same, _) ↦ absurd (other same)
               | inr it ↦ it
             ]
@@ -525,13 +553,14 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
       pub paired : Paired (run code first turns)
 
     joins : (turns : List ℕ) (allowed : Allowed code first turns) → Known turns → JoinsNext code first (run code first turns)
-    joins turns allowed known u j t done other = joins_it turns allowed known.cuts known.paired u j t done other
+    joins turns allowed known u j t done other can = joins_it turns allowed known.cuts known.paired u j t done other can
 
     -- One more access: whatever it clashes with is joined to it.
     one_more_pair : (turns : List ℕ) (allowed : Allowed code first turns) → Known turns → (thread : ℕ)
+        → code.can thread ((run code first turns).slot thread) ((run code first turns).gave thread) ≡ true
         → Paired (step code first thread (run code first turns))
     unfolding step run
-    one_more_pair turns allowed known thread = pairs
+    one_more_pair turns allowed known thread can = pairs
       where
         s : State
         s = run code first turns
@@ -569,7 +598,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
           | no other ↦
               let writes_next : next_writes code first thread s a ≡ some n =
                 writes_here code first thread s a ∙ writes in
-              inr (joins_read turns allowed known.cuts known.paired u j thread gone other (joins turns allowed known) a n
+              inr (joins_read turns allowed known.cuts known.paired u j thread gone other can (joins turns allowed known) a n
                 (old_loose u j thread (s.slot thread) (omega only gone) (omega) plain) (old_touches u j a gone touches) writes_next)
         ]
 
@@ -614,8 +643,8 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
         record {
           cuts = λ wanted.
               one_more code first limit is_low thread (run code first turns) (traced code first turns)
-                (joins turns allowed before) before.cuts wanted can;
-          paired = one_more_pair turns allowed before thread;
+                (joins turns allowed before) can before.cuts wanted;
+          paired = one_more_pair turns allowed before thread can;
         }
 
     -- In a program without races, what clashes is joined.
@@ -651,7 +680,7 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
               subst (λ w. Comes code first (step code first thread s) u j w i) (sym same)
                 (subst (λ n. Comes code first (step code first thread s) u j thread n) (sym last)
                   (source_comes code first limit is_low thread s (traced code first turns)
-                    (joins turns allowed (known turns allowed)) (known turns allowed).cuts (λ _. 0) a u j
+                    (joins turns allowed (known turns allowed)) can (known turns allowed).cuts (λ _. 0) a u j
                     (ap (λ b. cond b (s.writer a) none) too
                       ∙ sym (ap (λ it. it a) (from_here code first thread s)) ∙ here)))
         ]

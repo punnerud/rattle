@@ -244,6 +244,10 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a store leaves its own last byte", TOUCHED, "Spares (some (writes address size)) a = (address + size ≤ 2 ^ 64) × ¬ ((address ≤ a) × (a < address + size))", "Spares (some (writes address size)) a = (address + size ≤ 2 ^ 64) × ¬ ((address ≤ a) × (suc a < address + size))", "leaves_the_rest"),
     ("an STP may go round the end of memory", TOUCHED, "Stores (some (writes address size)) a = (address + size ≤ 2 ^ 64)", "Stores (some (writes address size)) a = (address ≤ address)", "stores_the_same"),
     ("what an update stores doesn't depend on memory", TOUCHED, "Stores _ _ = ⊥", "Stores _ _ = Unit", "stores_the_same"),
+    ("what an update leaves doesn't depend on what it loaded", TOUCHED, "→ SameLoaded (access_of i s) one other\n    → Updates", "→ SameLoaded (access_of i s) one one\n    → Updates", "updates_the_same"),
+    ("the steps after an access have to fit too", STEPPED, "can = λ t j now. all_below (suc (parts.number t j))", "can = λ t j now. all_below (suc (suc (parts.number t j)))", "code"),
+    ("a step that orders may have several pieces", STEPPED, "→ (does_order d ≡ true → parts.first t (suc n) ≡ suc (parts.first t n))\n    → ((a", "→ (does_order d ≡ true → d ≡ d)\n    → ((a", "fits_it"),
+    ("a race may be between accesses that no thread can come to", PAIRED, "    pub other_can : code.can other (s.slot other) (s.gave other) ≡ true\n", "    pub other_can : code.can other (suc (s.slot other)) (s.gave other) ≡ true\n", "race"),
 ]
 
 

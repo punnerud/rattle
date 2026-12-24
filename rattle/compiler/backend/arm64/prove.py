@@ -531,7 +531,7 @@ def wrong_words(tree, proof):
     return sum(1 for *_, module in WRONG_WORDS if module)
 
 
-LINKING, ACTING = "theorems/lemmas/Linking.antt", "theorems/lemmas/Acting.antt"
+LINKING = "theorems/lemmas/Linking.antt"
 OTHER_CHIP = ("\nmod _ (source", """
 from Rattle.assembler.specs.Follows use Chip, Follows
 from Prim.Native.Nat use ◌%◌, ◌^◌
@@ -558,6 +558,8 @@ WRONG_THEOREMS = [
     ("a piece that loads something else than what is there", [("× (n ≡ seen a)\n    pub", "× (n ≡ n)\n    pub")], "Acting"),
     ("a store of which a piece may be missing", [("≡ true → HasWritten log a\n\nsame", "≡ true → stores_to (access_of i s) a ≡ true\n\nsame")], "Acting"),
     ("a load of which a piece may be missing", [("≡ true → HasRead log a\n  pub", "≡ true → loads_from (access_of i s) a ≡ true\n  pub")], "Acting"),
+    ("an update that loads nothing", [("seen left = locks (part_of seen address size)", "seen left = locks no_patch")], "AtOnce"),
+    ("an STLR that later stores may pass", [("patch = part_of left address size; is_unordered = false })\none_of", "patch = part_of left address size; is_unordered = true })\none_of")], "AtOnce"),
 ]
 
 
@@ -566,7 +568,7 @@ def wrong_theorems(tree, proof):
     for name, edits, module in WRONG_THEOREMS:
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        file = ACTING if module == "Acting" else LINKING
+        file = f"theorems/lemmas/{module}.antt" if module in ("Acting", "AtOnce") else LINKING
         at = changed(tree, file, edits)
         code, said = Proof(tree, keep).contracts("arm64_theorems")
         os.remove(at); os.symlink(f"{HERE}/{file}", at)
