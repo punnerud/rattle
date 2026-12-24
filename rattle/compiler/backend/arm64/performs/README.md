@@ -85,13 +85,16 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - `cmov` of a register or memory, on 64 and 32 bits, and `set` of a register, with all 16 conditions.
 - `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
   word more than `LDRSW` would.
-- `shlx` and `shrx` of a register or memory by a register, on 64 and 32 bits: `LSLV` and `LSRV`.
+- `shlx`, `shrx` and `sarx` of a register or memory by a register, on 64 and 32 bits: `LSLV`, `LSRV` and `ASRV`. And `sar` by a constant,
+  `ASR`, where no later code reads a flag.
 - `bswap` of a register, on 64 and 32 bits: `REV`.
 - `lzcnt` and `tzcnt` of a register or memory, on 64 and 32 bits: `CLZ`, and `RBIT` before it. Where later code may read a flag,
   a `CMP` of the source with zero stands before them and a `CCMP` of the count after, for CF and ZF. x86 leaves the other flags undefined.
+- `popcnt` of a register or memory, on 64 and 32 bits, where no later code reads a flag. A64 counts ones in a vector register, so the
+  number goes by way of V16: `FMOV`, `CNT`, `ADDV` and `FMOV`.
 - `blsi`, `blsr` and `andn` of registers, on 64 and 32 bits: `SUB` or `NEG` and then `AND`, and `BIC`. ARM64's words leave the
   flags alone, so these are refused where later code reads one.
-- `mulx` of a register, on 64 bits: `UMULH`, `MUL` and a move. `rorx` of a register, on 64 and 32 bits, by some places: `EXTR`.
+- `mulx` of a register or memory, on 64 bits: `UMULH`, `MUL` and a move. `rorx` of a register, on 64 and 32 bits, by some places: `EXTR`.
 - `bt` of registers, on 64 and 32 bits: `LSRV`, `RMIF` and `CFINV`. It sets CF, and the other flags are lost, as on x86-64.
 - All of these leave the flags alone.
 - `lea`, on 64 and 32 bits, with every form of address that loads have. An `ADD` or `SUB` stands where the access would.
@@ -105,6 +108,11 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - Sums, differences, products, the lesser, the greater and equality, each by lanes of two vector registers, and `AND`, `ORR`,
   `EOR` and `BIC` of all their bits. Also the lanes of both in turn, `ZIP1` and
   `ZIP2`, and four lanes of 32 bits in any order. A64 has no product and no lesser or greater of 64-bit lanes, and they are refused.
+- Shifts of lanes of 32 and 64 bits, each by its own count, left and right without the sign: `USHL`, which looks at a count's lowest
+  byte only. Where a count is the lane's size or more, x86 gives zero. So 32-bit lanes take `UMIN` of the count with 32 first, and 64-bit lanes
+  are emptied by `UQSUB` with all ones. 64-bit lanes take their counts from a register only.
+- `psadbw`, the sums of eight distances between bytes: `UABD` and `UADDLP` three times. `pmuludq`: two `XTN` and `UMULL`. `cvtdq2ps`: `SCVTF`.
+- `pmovmskb`: each byte's highest bit, brought together in X16 and X17. And `vpblendvb` where the target is neither source: `SSHR` and `BSL`.
 - `movd` and `movq` between a general register and a vector register: `FMOV`.
 - Loads and stores of one float, single or double, with every form of address: `LDUR` and `STUR` of S and D registers.
 - What gives one float and keeps the first operand's other bits, single and double, from a register: `addss`, `mulss`, `subss`, `divss`,
@@ -135,7 +143,7 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   addition and a jump through a register, which are above. The constants follow the code.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, `adc` and `sbb` with memory, `neg` and `not` of memory, `set` of memory,
-`movsx` to 32 bits, other shifts, `sar` and `sarx` among them, `rol` by one place where flags are kept, other multiplication, `div` by memory, `idiv`, operations
+`movsx` to 32 bits, `sar` where a flag is read later, `rol` by one place where flags are kept, other multiplication, `div` by memory, `idiv`, operations
 of one float from memory, a float as an integer, rounding halves away from zero, other operations on vectors, and atomic updates of 8 and 16 bits.
 
 ## How the state is shown
@@ -182,9 +190,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 332 wrong variants refused and two controls
-accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
-contracts and theorem, with each new family. All of them run next.
+This proves everything that these theorems need, with no axiom, and has to see 348 wrong variants refused and two controls
+accepted. **All 239 that there were at `5f1f21c37` were refused there on GitHub.** Those that came later, for the newer forms, haven't all run.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
 `runs/memory.py` do the same for loads, stores, addresses and arithmetic with memory, and `runs/symbols.rt` and
