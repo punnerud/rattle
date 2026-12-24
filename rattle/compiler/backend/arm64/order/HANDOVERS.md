@@ -15,7 +15,7 @@ than its own last store to the same word. That is `not_missed` in `Graph`, and n
 - that each way out of a heap goes through `give_up`, or ends the heap so that its id is never compared again
 - that the word is still the same one: a page whose memory went back to the system and came again has a new `owner`, and no block of the old one is still live
 
-The words on ARM64: `swap` is SWPAL, `compare_exchange` is CASAL with `DMB ISHLD` where it fails, `fetch_add` is LDADDAL, `atomic_store` is STLR and
+The words on ARM64: `swap` is SWPAL, `compare_exchange` is CASAL and then `DMB ISHLD`, `fetch_add` is LDADDAL, `atomic_store` is STLR and
 `atomic_load` is LDAR.
 
 | What is handed over | Where | The giver's word | The taker's word |

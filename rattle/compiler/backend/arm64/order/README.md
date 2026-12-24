@@ -150,46 +150,83 @@ word that it stores could still land after a later load of the same thread. The 
 assumption about macOS in both cases. A call that maps or unmaps a page is two steps, and those are ordered by `in_the_call`.
 
 **A CASAL that fails isn't a release.** Without a barrier, `LDR; CASAL; STR` leaves the load and the last store unordered if the CASAL stores
-nothing. `Failing` has a run with a wrong end that the rules allow, and forbid with `DMB ISHLD` on the failing path. This is a gap by Arm's
+nothing. `Failing` has a run with a wrong end that the rules allow, and forbid with `DMB ISHLD` after the CASAL. This is a gap by Arm's
 rules, and we haven't seen it happen: `control: LDR, failed CASAL, STR` in `tests/litmus.c` never had the bad end, in 98 million tries on an
 Apple M1 and 49 million on an M3 Pro. That proves nothing, as plain `LDR; STR` never had it either, and Arm allows both.
 
-**The compiler's words have these barriers.** An atomic of ours is one of a few forms, listed in `lemmas/Fenced.antt`: one of the proved
-encoder and two of the optimizer. Each is a copy of what is expected, CASAL, a comparison, B.EQ and `DMB ISHLD`. A call of `munmap` is
-`DMB ISH; BL; DMB ISH`. In a program where each CASAL stands in such a form, the three conditions of `HasEvents` about barriers hold in every
-run (`is_fenced`, `is_fenced_before`, `is_fenced_after`). `Compiled` has a program with both, whose every run qualifies.
-`../theorems/lemmas/Formed.antt` shows the first part of every program that the proved encoder writes (`has_barriers`), one instruction at
-a time.
+**So `DMB ISHLD` is the word right after every CASAL, whether or not it stores.** We first had it only where the CASAL fails, after a comparison and
+a B.EQ. That is right for each of the generators' forms by itself, but we found no condition on one word that gives it. The best we had was that X17,
+which has the expected value, and X0 agree when a B.EQ skips the barrier. This program keeps to that in every run in turns, and still goes wrong on
+ARM64. All words start as 0, and the first thread's comparison is with an X17 that isn't what the CASAL gave:
+
+```
+thread 1                                  thread 2
+X0  := load A                             compare-exchange of B, 0 to 6
+X17 := 0                                  if it stored: r := load C
+CASAL of B, expects X0, stores 9              if r is 1: store 1 in A
+if X17 is 0: store 1 in C, no barrier
+else: DMB ISHLD, store 1 in C
+```
+
+- In turns, A is always 0 when thread 1 loads it. If the CASAL fails there, thread 2 has stored already, and the two registers agree.
+- On ARM64 nothing orders the load of A before the store in C if the CASAL fails. So thread 2 may see the 1 in C and store 1 in A, and thread 1 then
+  loads that 1. This is the graph that `allowed_as_it_is` in `Failing` shows to be allowed.
+- We listed the runs in turns by a program (7 runs, no race, the condition kept in all). That list isn't a proof. The graph's part is.
+
+With the barrier right after the CASAL there is nothing to compare, and the condition is about one word. It costs nothing that we could measure where the
+CASAL stores, which is the usual case: 9.25 against 9.36 ns on an Apple M1, and 2.41 against 2.49 on a busy M3 Pro. Where it fails, it was 23.9 against 22.3 ns
+on the M1. The assembler's code is one word shorter.
+
+**That the barrier is there is a condition on each word that runs, and the generators' code is shown to keep it.** `MayRun` in
+`../processor/specs/Chip.antt` lets a thread run a CASAL only if the image has `DMB ISHLD` as the next word (`IsFollowed`). So:
+- the baseline (`../theory/lemmas/Atomic.antt`), and Quick and O3 (`../performs/lemmas/Exchanging.antt`) have to show it of their code, wherever that stands,
+- the original's theorem says that each thread's word may run, in every state that a run in turns reaches. So the barrier is there in each of them
+  (`keeps_barriers` in `../theorems/lemmas/InProcess.antt`), as there is no race in any (`no_races`),
+- `Whole` and `ByWords` take both as premises about runs in turns (`NoRaces`, `KeepsBarriers`), and `Safe` proves both.
+
+One thing is asked of the finished image: no place that stands for a call begins with `DMB ISHLD` (`isn't_barrier` in `HasPageCalls`). A stub of the linker's
+begins with another word. A call of `munmap` is `DMB ISH; BL; DMB ISH`, and `Fenced` has that form.
+
+**Why this doesn't go in a circle.** The run on ARM64 is a graph. What a thread does in it is known only once we know that it goes as in turns, and the barrier
+is part of why it does. The original's proof for x86-64 has the same question, and we looked at how it answers it:
+- *Its answer.* The machine takes one step at a time and has store buffers. One invariant holds in each state that is reached, and what a thread may do comes from
+  the state before its step. x86's memory order is this machine, so there is no theorem of its own for it.
+- *What we take from it.* Its theorems about runs in turns: that each thread's word may run (`IsSound`), and that no two accesses race (`NeverRaces`).
+- *What we can't take.* Its induction. A run on ARM64 has no state after n steps, as a load can come after a later store. So ours goes by the places of
+  the graph's events in `ob` (`below_all` in `Agree`), and never by steps.
+- *Where the barrier comes in.* The rule for a failed CASAL (`after_compare` in `Weak`) asks for it as a premise. `Agree` uses the rule in one place only, where the
+  run in turns has come to that same CASAL (`has_fence`). There `KeepsBarriers` gives the barrier in the run in turns, and `settled` says that the thread is at the
+  same word in the graph. The case where the run in turns hasn't come so far never uses the rule.
 
 **From the encoder's words to the events.** This crate takes whatever words there are and classes them by `decode`. By itself it says nothing of
 what the encoder writes. `../theorems/lemmas/Ordering.antt` does:
 - `is_ordered`: each atomic instruction of the assembler gives just one event, an acquire for LDAR, a release for STLR, and a swap for the
   others, of the right bytes. Its other words touch nothing.
-- `meets_its_barrier`: a CASAL of the assembler's that stores nothing goes on to `DMB ISHLD`, whatever other threads store meanwhile.
 - `atomic_is_ordered`: whatever wrote a word, `MayRun` lets it make an atomic access only if it's an acquire, a release or a swap.
 
-One thread can't tell LDUR from LDAR, STUR from STLR, or where the barrier is, so the baseline's own theorem takes all four errors once
-everything that names the words is changed along and `Orders` is gone. `WRONG_ORDERS` in `../prove.py` has them, and here they are refused.
+One thread can't tell LDUR from LDAR, or STUR from STLR, so the baseline's own theorem takes both errors once everything that names the words is
+changed along and `Orders` is gone. `WRONG_ORDERS` in `../prove.py` has them, and here they are refused. A CASAL with no barrier, with another word there, or
+with the barrier only where it fails is refused in each generator's own proof.
 
 Still asked for, not shown of a compiled program:
 - that a thread never reaches a jump's distance, which is data and could look like a CASAL,
-- that no jump leads in between a form's words (`ComesFrom`),
-- that the runtime's call of `munmap` has its form, and that the optimizer's code consists of the forms,
-- that the drawing leaves out a CASAL's store only where the model has none (`StoresAsSaid`). It may have one more: Arm lets a CASAL that
-  fails store what it found, and the theorem holds of such a run too. The source is Arm's A64 instruction set as XML, release 2026-06
-  (`ISA_A64_xml_A_profile-2026-06.tar.gz`, SHA-256 `63a01a1696483bbe2edfef9e0f0cd053d6c1c619ec0587876cb7a60bb344f354`). `cas.xml` has "If the
-  comparison is not equal, the architecture permits writing the value read from the location to memory", and `MemAtomic` in
-  `shared_pseudocode.xml` stores if `!cmpfail`, or if a failed one is let to (`Unpredictable_WRITEFAILEDCAS`). It never asks whether the
-  value changes, so an update that stores has a store event for each of its bytes (`stores_it` in `OfRun`).
+- that no jump leads in between the words of a call's form (`ComesFrom`), and that the runtime's call of `munmap` has its form.
+
+**The graph may have a store that the model hasn't.** Arm lets a CASAL that fails store what it found, and the theorem holds of such a run too. The source is
+Arm's A64 instruction set as XML, release 2026-06 (`ISA_A64_xml_A_profile-2026-06.tar.gz`, SHA-256
+`63a01a1696483bbe2edfef9e0f0cd053d6c1c619ec0587876cb7a60bb344f354`). `cas.xml` has "If the comparison is not equal, the architecture permits writing the
+value read from the location to memory", and `MemAtomic` in `shared_pseudocode.xml` stores if `!cmpfail`, or if a failed one is let to
+(`Unpredictable_WRITEFAILEDCAS`). It never asks whether the value changes, so an update that stores has a store event for each of its bytes (`stores_it` in
+`OfRun`). LDADDAL and SWPAL always store (`always_stores`), and only a CASAL may leave it out.
 
 **Quick and O3 have another emitter.** With `--proved-quick` both take their atomic words from `../performs/src/syncing.rt`, not from the
-assembler. `../performs/lemmas/Ordered.antt` says the same of these words as `Ordering.antt` does of the assembler's (`is_ordered`, `is_exchange`,
-`meets_its_barrier`), whatever the instruction, its width, its address and its register are. It is about the words where they stand. That they stand
-so in a finished program isn't joined to it yet.
+assembler. `../performs/lemmas/Ordered.antt` says the same of these words as `Ordering.antt` does of the assembler's (`is_ordered`), whatever the instruction, its width, its address and its register are. It is about the words where they stand. That they stand
+so in a finished program isn't joined to it yet. The barrier is another matter: `Exchanging.antt` shows it of the image, as `MayRun` asks.
 
-**The older encoder has no barrier here.** `../assembler/src/machine.rt`, which `--compact` and O3 without `--proved-quick` use, writes nothing
-after a CASAL that fails. The change that adds a barrier isn't in this branch. It moves the result before B.EQ, which is a form that `Exchange` lacks,
-and nothing is proved about it.
+**Two kinds of our own code aren't covered.**
+- *The older encoder*, `../assembler/src/machine.rt`, which `--compact` and O3 without `--proved-quick` use. It writes nothing after a CASAL that fails. The branch
+  `m7-cas-fence` (f71aab77d) adds a barrier, after the comparison, but nothing is proved about it.
+- *The C code* with atomics, such as `threads.c`. The C compiler chooses its words, and no theorem of ours says anything about them.
 
 **Two things that Arm doesn't promise,** which an earlier version of `IsKept` said:
 - a load that finds its own thread's store isn't ordered after what that store needed, if it needed it for a branch or a choice,
@@ -227,7 +264,7 @@ only, `M7-arm-events`.
 | `ByWords` | The same where the graph has the words' own dependencies and no others, so nothing is asked of them (`words_in_turns`) |
 | `Meets` | A run that meets all of it (`meets_all`, `meets_by_words`): a CASALB that fails, its barrier, an LDP, and a store of one of the LDP's registers |
 | `Mapped`, `Reused` | A page that one thread unmaps and another then gets, by the kernel's table of pages |
-| `Both` | A run where two threads do something and the theorem holds (`both_in_turns`). One finds its own store by way of the other's CASALB, and the other calls `munmap`, in two steps by a small kernel |
+| `Both` | A run where two threads do something and the theorem holds (`both_in_turns`). One finds its own store by way of the other's LDADDALB, and the other calls `munmap`, in two steps by a small kernel |
 
 A store needs an access and not a whole step. The second half of an LDP gives the second register only, and the second half
 of an STP stores the second register only, so Arm promises no dependency by way of the other half. `Needs` first went by the
@@ -367,7 +404,7 @@ What the allocator hands from thread to thread without a call is listed in [`HAN
 Thread starts aren't here, nor are values through other calls.
 
 `OfRun` is trusted in the same way as `Graph`: it says what we take a run to be. Three of its conditions are about the code
-and not about the processor. A failed CASAL has the word `DMB ISHLD` after it, before the thread's next access, a call lies between two `DMB ISH`, and LDAR, STLR and the updates
+and not about the processor. A call lies between two `DMB ISH`, and LDAR, STLR and the updates
 are of aligned words.
 
 ## What is still open
