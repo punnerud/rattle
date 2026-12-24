@@ -180,7 +180,7 @@ WRONG = [
     ("a target that counts from 0", "rebases it.place (address - base) 0", "rebases it.place address 0", "files"),
     ("no DONE is asked for", "rebases_from (suc fuel) at end is_pointer index offset = do\n    _ ← only_if (ltb at end) tt",
      "rebases_from (suc fuel) at end is_pointer index offset = cond (leb end at) (some []) do", "refused"),
-    ("pointers that overlap", "_ ← only_if (all_apart (moved ++ found)) tt\n", "", "refused"),
+    ("pointers that overlap", "_ ← only_if (all_apart (moved ++ found)) tt", "_ ← only_if true tt", "refused"),
     ("a weak import as any other", "eqb (byte at) 0x40", "eqb code 4", "refused"),
     ("a segment that isn't writable", " && eqb s.first 3) tt", ") tt", "refused"),
 ]
