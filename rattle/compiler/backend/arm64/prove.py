@@ -69,13 +69,6 @@ arm64_loading {A}loading core layout tables table_linking table_listings x64_ref
 arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_linking base mir std
 arm64_theorems {A}theorems core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
 macho_image {B}macho/image core link object base goal_lemmas pool std
-memo compiler/base/memo core goal_lemmas std
-walk compiler/base/walk core base goal_lemmas limits std
-parallel compiler/pool/parallel core base goal_lemmas std_lemmas limits pool std
-types compiler/types core base memo walk encoding goal_lemmas std_lemmas limits pool parallel std
-foreign {B}abi/ffi/foreign core base encoding goal_lemmas limits mir types std
-adapters {B}abi/ffi/adapters core foreign layout object assembler base encoding goal_lemmas limits mir std
-hosted {B}abi/ffi/hosted core adapters object runtime assembler base goal_lemmas limits std
 machine {B}x86/machine core std_lemmas std
 ids {B}codegen/optimizing/ir/ids core machine goal_lemmas std_lemmas std
 wide_limits compiler/limits/optimizing core goal_lemmas std
