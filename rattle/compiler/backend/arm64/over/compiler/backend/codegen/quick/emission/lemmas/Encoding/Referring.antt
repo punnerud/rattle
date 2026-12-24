@@ -5,18 +5,19 @@
 from Arm64.Execute use signed, wrap
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words
-from Rattle.assembler.specs.Encoding use code_bytes
-from Rattle.assembler.specs.Lemmas.Appends use code_bytes-append, length-code_bytes
+from Rattle.assembler.specs.Encoding use code_bytes, encode, is_near_jump, last_word, near_opcode, relative_words
+from Rattle.assembler.specs.Instructions use Call
+from Rattle.assembler.specs.Lemmas.Appends use code_bytes-append, fills_label, length-code_bytes
 from Rattle.assembler.specs.Lemmas.Words use length-words
 from Rattle.assembler.specs.Loaded use Linked, Reaches, through
 from Rattle.flat_emission.specs.Lemmas.Encoding.Reaching use Has
 from Rattle.flat_emission.specs.Lemmas.Encoding.Words use has_words
-from Rattle.flat_machine.specs.Internal.Spelling use claiming, field_of, prefix_of, referent_of, words_before
+from Rattle.flat_machine.specs.Internal.Spelling use claiming, field_of, prefix_of, referent_of, waiting, words_before
 from Rattle.flat_machine.specs.Lines use Line, LineBehaves, address_of, branch_to, call_to, jump_to
 from Rattle.o3_bytes.specs.Lemmas.Naming use address_of_acts, branch_to_acts, call_to_acts, jump_to_acts, lands_at
 from Rattle.object.specs.Code use distance, fill, is_near, little_endian, overwrite, width
 from Rattle.object.specs.Lemmas.Relocate use overwrite-last
-from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.object.types use Branch26, NearWord, symbol-Symbol as Symbol
 from Rattle.x64.types use Cond
 from RattleFunction.Processor use Image
 from RattleLists.Cases use same_some
@@ -31,10 +32,16 @@ abbrev pub lead_of : Line → ℕ
 lead_of line = length (prefix_of line) + 4 - width (field_of line)
 
 pub field_fits : (line : Line) → width (field_of line) ≤ length (prefix_of line) + 4
+field_fits (call_to _) = omega only
 field_fits _ = omega only
 
 pub field_is_near : (line : Line) → is_near (field_of line) ≡ true
+field_is_near (call_to _) = refl
 field_is_near _ = refl
+
+pub length-waiting : (line : Line) → length (waiting (field_of line)) ≡ 4
+length-waiting (call_to _) = refl
+length-waiting _ = refl
 
 -- The words before it are words, so it starts at one.
 pub prefix_is_words : (line : Line) → length (prefix_of line) % 4 ≡ 0
@@ -44,8 +51,7 @@ are_words : (line : Line) (symbol : Symbol) (last : ℕ)
     → referent_of line ≡ some symbol
     → last < 2 ^ 32
     → AreWords (words_before line ++ [ last ])
-are_words (call_to _) _ last _ small =
-    and_word omega (and_word omega (and_word omega (and_word omega (and_word omega (and_word small no_words)))))
+are_words (call_to _) _ last _ small = and_word omega (and_word omega (and_word small no_words))
 are_words (jump_to _) _ last _ small =
     and_word omega (and_word omega (and_word omega (and_word omega (and_word small no_words))))
 are_words (branch_to Cond.L _) _ last _ small =
@@ -54,6 +60,14 @@ are_words (address_of r _) _ last names small =
     let is_ours : r < 16 = grind_qf only names in
     and_word omega (and_word omega (and_word (omega only is_ours) (and_word omega (and_word small no_words))))
 are_words _ _ _ names _ = absurd (cc only names)
+
+-- The linker leaves the opcode, and `BL`'s own field gets the distance.
+filled_call : (place target : ℕ)
+    → fill Branch26 (length (code_bytes (relative_words Call)) + 4 - 4) place target
+        (code_bytes (relative_words Call) ++ waiting Branch26)
+      ≡ code_bytes (relative_words Call ++ [ last_word Call (distance (place + 4) target) ])
+unfolding code_bytes encode little_endian near_opcode
+filled_call place target = fills_label Call place target
 
 filled : (words : List ℕ) (last : ℕ)
     → overwrite (length (code_bytes words) + 4 - 4) last (code_bytes words ++ [ 0, 0, 0, 0 ])
@@ -72,32 +86,63 @@ mod _ (label : ℕ → ℕ) (IsAhead : ℕ → Type 0) (image : Image) (linked :
   is_low = omega only (linked.has_symbol symbol, linked.in_user_space)
 
   by_words : (line : Line) (next : ℕ)
+      → field_of line ≡ NearWord
       → referent_of line ≡ some symbol
       → HasWords image start (words_before line ++ [ distance next target ])
       → next ≡ start + 4 * (length (words_before line) + 1)
       → next < 2 ^ 47
       → wrap (next + signed 32 (distance next target)) ≡ target
       → LineBehaves label linked.address IsAhead claiming image start next line
-  by_words (call_to it) next names words ends low lands =
-      let same : it ≡ symbol = same_some names in
-      rw same (false,
-        call_to_acts claiming image start is_aligned (omega only (ends, low)) target _ next words ends low lands)
-  by_words (jump_to it) next names words ends low lands =
+  by_words (jump_to it) next _ names words ends low lands =
       let same : it ≡ symbol = same_some names in
       let is_there : next ≡ start + 20 = ends in
       rw same (false,
         jump_to_acts claiming image start is_aligned (omega only (ends, low)) target _ words (omega only (lands, is_there)))
-  by_words (branch_to Cond.L it) next names words ends low lands =
+  by_words (branch_to Cond.L it) next _ names words ends low lands =
       let same : it ≡ symbol = same_some names in
       rw same (false,
         branch_to_acts claiming image start is_aligned (omega only (ends, low)) Cond.L target _ next words ends low lands
           (refl, (refl, tt)))
-  by_words (address_of r it) next names words ends low lands =
+  by_words (address_of r it) next _ names words ends low lands =
       let (is_ours, same) : (r < 16) × (it ≡ symbol) = grind_qf only names in
       rw same (
         address_of_acts claiming image start is_aligned (omega only (ends, low)) r target _ next is_ours words ends lands
           λ _ is_read. is_read)
-  by_words _ _ names _ _ _ _ = absurd (cc only names)
+  by_words (call_to _) _ never _ _ _ _ _ = absurd (cc only never)
+  by_words _ _ _ names _ _ _ _ = absurd (cc only names)
+
+  -- The code loads the distance, which is the last word.
+  by_distance : (line : Line) (gap : Option ℕ) (place : ℕ)
+      → field_of line ≡ NearWord
+      → referent_of line ≡ some symbol
+      → Reaches linked gap (field_of line) place target
+      → place + width (field_of line) ≤ linked.end
+      → Has claiming image start
+          (fill (through gap (field_of line)) (lead_of line) place target (prefix_of line ++ waiting (field_of line)))
+      → start + (length (prefix_of line) + 4) ≡ place + width (field_of line)
+      → LineBehaves label linked.address IsAhead claiming image start (place + width (field_of line)) line
+  by_distance line gap place is_word = rw is_word (by_gap gap)
+    where
+      by_gap : (gap : Option ℕ)
+          → referent_of line ≡ some symbol
+          → Reaches linked gap NearWord place target
+          → place + 4 ≤ linked.end
+          → Has claiming image start
+              (fill (through gap NearWord) (length (prefix_of line) + 4 - 4) place target (prefix_of line ++ [ 0, 0, 0, 0 ]))
+          → start + (length (prefix_of line) + 4) ≡ place + 4
+          → LineBehaves label linked.address IsAhead claiming image start (place + 4) line
+      by_gap (some _) _ stub _ _ _ = absurd (cc only stub)
+      by_gap none names reaches inside has ends =
+          let next = place + 4 in
+          let low : next < 2 ^ 47 = omega only (inside, linked.in_user_space) in
+          let near = reaches inside in
+          by_words line next is_word names
+            (has_words image (words_before line ++ [ distance next target ]) start
+              (are_words line symbol _ names (omega only))
+              (rw (filled (words_before line) (distance next target)) at has))
+            (omega only (ends, length-words (words_before line)))
+            low
+            (lands_at next target (low, is_low) (near.1, near.0))
 
   pub reference_behaves : (line : Line) (gap : Option ℕ) (place : ℕ)
       → let next = place + width (field_of line) in
@@ -105,18 +150,23 @@ mod _ (label : ℕ → ℕ) (IsAhead : ℕ → Type 0) (image : Image) (linked :
         → Reaches linked gap (field_of line) place target
         → next ≤ linked.end
         → Has claiming image start
-            (fill (through gap (field_of line)) (lead_of line) place target (prefix_of line ++ [ 0, 0, 0, 0 ]))
+            (fill (through gap (field_of line)) (lead_of line) place target (prefix_of line ++ waiting (field_of line)))
         → start + (length (prefix_of line) + 4) ≡ next
         → LineBehaves label linked.address IsAhead claiming image start next line
-  reference_behaves _ (some _) _ _ stub _ _ _ = absurd (cc only stub)
-  reference_behaves line none place names reaches inside has ends =
+  reference_behaves (call_to it) (some _) _ _ stub _ _ _ = absurd (cc only stub)
+  reference_behaves (call_to it) none place names reaches inside has ends =
+      let same : it ≡ symbol = same_some names in
       let next = place + 4 in
       let low : next < 2 ^ 47 = omega only (inside, linked.in_user_space) in
       let near = reaches inside in
-      by_words line next names
-        (has_words image (words_before line ++ [ distance next target ]) start
-          (are_words line symbol _ names (omega only))
-          (rw (filled (words_before line) (distance next target)) at has))
-        (omega only (ends, length-words (words_before line)))
-        low
-        (lands_at next target (low, is_low) (near.1, near.0))
+      let is_near_by : is_near_jump (distance next target) ≡ true = grind_qf only near.2 in
+      rw same (false,
+        call_to_acts claiming image start is_aligned (omega only (ends, low, is_aligned)) target (distance next target) next
+          (has_words image (relative_words Call ++ [ last_word Call (distance next target) ]) start
+            (and_word omega (and_word omega (and_word (omega only []) no_words)))
+            (rw (filled_call place target) at has))
+          (is_near_by, omega only) (omega only ends) (low, is_low) (lands_at next target (low, is_low) (near.1, near.0)))
+  reference_behaves (jump_to it) gap place names = by_distance (jump_to it) gap place refl names
+  reference_behaves (branch_to c it) gap place names = by_distance (branch_to c it) gap place refl names
+  reference_behaves (address_of r it) gap place names = by_distance (address_of r it) gap place refl names
+  reference_behaves _ _ _ names _ _ _ _ = absurd (cc only names)
