@@ -111,6 +111,10 @@ class Quick(prove.Proof):
             for path in [path for _, _, path in inputs if path] + [root] * (step == "typing"):
                 placed += [path, *(os.path.dirname(os.path.abspath(path)) + "/" + n for n in self.known.beside(path))]
             for path in placed: self.known.put(path)
+            # What this step wrote before is forgotten, or its hash would stand for what it writes now, and a wrong
+            # version run after the right one would look accepted.
+            for to in map(os.path.abspath, outputs.values()):
+                for path in [p for p in self.known.outputs if p == to or p.startswith(to + ".")]: del self.known.outputs[path]
             for to in outputs.values():
                 for n in store.beside(to): store.remove(os.path.dirname(to) + "/" + n)
                 store.remove(to); store.remove(to + ".cache")
