@@ -70,7 +70,7 @@ def opened():
     table, begin = 8 * PAGE, 444
     start = open_words(3 * PAGE, table, begin)
     if len(start) != 108: sys.exit(f"the start has {len(start)} words")
-    back = [0xF8408490, 0xD61F0200]  # LDR X16, [X4], #8; BR X16
+    back = [0xF8408490, 0xD65F0200]  # LDR X16, [X4], #8; RET X16
     def file(main, changes=()):
         code = list(start)
         for i, old, new in changes:
@@ -152,7 +152,7 @@ def main():
     # first of the zeros, 4 pages after the code, and there the files with a `main` have 6 more pages of them.
     room, settings, begin = 4 * PAGE, 3 * PAGE, 272
     def started(main, entries=0): return words(*start_words(settings, 8 * PAGE, room, begin, entries), *main)
-    back = [0xF8408490, 0xD61F0200]  # LDR X16, [X4], #8; BR X16
+    back = [0xF8408490, 0xD65F0200]  # LDR X16, [X4], #8; RET X16
     plain = started([0xD2800540, *back])  # MOV X0, #42
     # It uses its stack down to the limit in X15, fills the registers that it needn't keep, and gives 300 % 256.
     busy = started([0xAA0403E9, 0xF81F8D3F, 0xEB0F013F, 0x54FFFFC8, *[0xAA3F03E0 | r for r in (1, 2, 6, 7, 8, 10, 11, 17)], 0xD2802580, *back])
