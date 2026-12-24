@@ -925,6 +925,27 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertTrue(its(text.replace("`apply`", "`apply`, `link`"))[1].startswith("link is in UNCHECKED.md, but it is checked"))
             self.assertEqual(its(text.replace("`apply`", "`apply`, `rewrite`"))[1], "rewrite is in UNCHECKED.md twice")
 
+    def test_the_list_of_what_the_original_checks(self):
+        import original
+        self.assertEqual(original.compare(), [])
+        its, rows = original.targets(), list(original.rows())
+        def found(targets=its, rows=rows):
+            with unittest.mock.patch.multiple(original, targets=lambda: targets, rows=lambda: iter(rows)): return " ".join(original.compare())
+        self.assertIn("new_kind_of_test tests/some:one is in no row", found(its + [("new_kind_of_test", "tests/some:one")]))
+        self.assertRegex(found(its + [("program_test", "tests/some:one")]), r"program_test tests/\* has \d+ now, and not \d+")
+        self.assertRegex(found([t for t in its if t[0] != "trusted_test"]), "trusted_test .* has 0 now, and not 1")
+        self.assertIn("is no state", found(rows=[(*r[:4], "soon", r[5]) if r[1] == "trusted_test" else r for r in rows]))
+        # Theorems that a part proves can't be called open, and the other way round.
+        self.assertIn("the parts prove", found(rows=[(*r[:4], "open", r[5]) if r[1] == "theorem_test" else r for r in rows]))
+        self.assertIn("the parts prove", found(rows=[(*r[:4], "part:x86", r[5]) if r[1] == "theorem_test" else r for r in rows]))
+
+    def test_the_rules_of_a_build_file(self):
+        import original
+        with tempfile.TemporaryDirectory() as at, unittest.mock.patch.object(original, "ROOT", at):
+            with open(at + "/BUILD.bazel", "w") as f:
+                f.write('load("a", "b")\nsh_test(name = "short")\n[program_test(\n    name = "it_" + n,\n    proofs = [],\n) for n in "ab"]\nrattle_library(\n    name = "last",\n)\n')
+            self.assertEqual({(rule, words["name"]) for rule, words in original.calls("BUILD.bazel")}, {("sh_test", "short"), ("program_test", "'it_' + n"), ("rattle_library", "last")})
+
     def test_preflight_reads_the_paths_of_the_ports_checks(self):
         import preflight
         lines = ["from pathlib import Path", "import os", "HERE = os.path.dirname(os.path.realpath(__file__))", "def main(folder):",
