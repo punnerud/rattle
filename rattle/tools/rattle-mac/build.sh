@@ -214,6 +214,7 @@ if [ "$quick" = 1 ] || [ "$native_o3" = 1 ]; then
     fi
   done
   [ "$found" = 1 ] || die "--quick needs a matching Quick compiler and BUILDINFO (install.sh --quick)"
+  grep -qx 'proved_quick 1' "$meta/BUILDINFO" || say "note: this compiler has Quick with the older encoder, which isn't proved"
   python3 "$here/quick.py" "$RATTLE_BIN" "$plan" "$jobs" "$out" || die "Quick build failed"
   codesign -v "$out" || die "codesign rejected $out"
   say "Quick source build finished in $(since "$t_all") s"

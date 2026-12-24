@@ -31,7 +31,7 @@ def verify(rows, data):
 from Fixups.Entries use ordered, ptr, perform, replay, raw, Contents, Pointer
 from std.Bool use true
 from std.List use List, [], ◌∷◌
-from Fixups.Entries use Safe, safe-run, fixed-entries, child-pointer, caller-pointer, pointer-end, adjust
+from Fixups.Entries use Safe, safe-run, SafeData, safe-data, fixed-entries, child-pointer, caller-pointer, pointer-end, adjust
 from DarwinMemory use load, Bytes
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌^◌, ◌%◌
 from std.Path use ◌≡◌, refl
@@ -58,6 +58,13 @@ entries m z fits aligned = (child-pointer m z fits aligned, caller-pointer m z f
             row = list(rows[0])
             row[index] = value
             mutants[label] = theorem(label, row)
+        variables = [row for row in rows if row[3] != row[11]]
+        for label, index, move in [("outside-data", 1, lambda row: row[3]),
+                                   ("before-data", 1, lambda row: row[2]-8)]:
+            for row in variables[:1]:
+                row = list(row)
+                row[index] = move(row)
+                mutants[label] = theorem(label, row)
         mutants["swapped"] = """
 pub swapped : (m : Bytes) (z : ℕ) → pointer-end + z ≤ 2 ^ 64 → z % 8 ≡ 0 →
     load 8 (fixed-entries m z) (0x100028000 + z) ≡ 0x100004070 + z
@@ -103,7 +110,8 @@ def main(exe):
         raise ValueError("bad stream accepted")
     # A different valid text target still violates the specific trace.
     bad = bytearray(data)
-    bad[rows[-1][-1]:rows[-1][-1]+8] = rows[-2][1].to_bytes(8, "little")
+    where = rows[-1][10]
+    bad[where:where+8] = rows[-2][1].to_bytes(8, "little")
     try:
         fixup_source(bad)
     except ValueError as err:
@@ -111,7 +119,7 @@ def main(exe):
     else:
         raise ValueError("wrong caller target accepted")
     verify(rows, data)
-    print(f"{len(rows)} rebases match dyld_info and pass AnTT, rejected six streams, wrong caller and ten claims")
+    print(f"{len(rows)} rebases match dyld_info and pass AnTT, rejected six streams, wrong caller and the wrong claims")
 
 
 if __name__ == "__main__":

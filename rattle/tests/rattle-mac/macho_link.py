@@ -255,6 +255,7 @@ def make(symbols=(MAIN,), sections=(), relocations=(), text=RET * 4, strings=b"\
 DATA = b"__DATA"
 BAD = {
     "GOT load of a debug symbol": (make([MAIN, (1, 0x24, 1, 0, 0)], text=LOADS, relocations=[(0, 1, 2, 1, GOT_PAGE21), (4, 1, 2, 1, GOT_PAGEOFF12)]), "a GOT load of a symbol of an unknown kind"),
+    "GOT load of a debug symbol beside the header's": (make([MAIN, (7, 1, 0, 0, 0), (1, 0x24, 1, 0, 0)], text=LOADS + LOADS, strings=b"\0_main\0__mh_execute_header\0", relocations=[(0, 1, 2, 1, GOT_PAGE21), (4, 1, 2, 1, GOT_PAGEOFF12), (16, 2, 2, 1, GOT_PAGE21), (20, 2, 2, 1, GOT_PAGEOFF12)]), "a GOT load of a symbol of an unknown kind"),
     "GOT load of a local undefined symbol": (make([MAIN, (1, 0, 0, 0, 0)], text=LOADS, relocations=[(0, 1, 2, 1, GOT_PAGE21)]), "a GOT load of a symbol of an unknown kind"),
     "ADDEND at the end": (make(relocations=[(0, 8, 2, 0, ADDEND)]), "with nothing after it"),
     "two ADDENDs": (make(relocations=[(0, 8, 2, 0, ADDEND), (0, 8, 2, 0, ADDEND), (0, 0, 2, 1, BRANCH26)]), "an ADDEND of a relocation that takes none"),
@@ -374,6 +375,44 @@ def check_bad(work):
             faults.append(f"{name}: exit {code}, {megabytes} MB, {said.strip()!r}, expected {message!r}")
 
 
+HALVES = """#![targets("aarch64-macos", "x86_64-linux")]
+use base::{ItemId, Name};
+use object::{Code, Contents, Data, Declaration, Definition, Field, Object, Relocation, Runtime, Symbol};
+
+fn define(symbol: Symbol, name: &str, contents: Contents) -> Definition {
+    Definition::new(Declaration::new(symbol, Name::new(name), Vec::new()), contents)
+}
+
+#[unconfined]
+fn main() {
+    for size in [8usize, 4] {
+        let variable = Symbol::Static(ItemId::root("variable"));
+        let code = Code::new(vec![0; size], vec![Relocation::new(0, Field::WordLow, variable)]);
+        let objects = vec![Object::new(vec![
+            define(Symbol::Runtime(Runtime::Start), "start", Contents::Code(code)),
+            define(variable, "variable", Contents::Variable(Data::new(vec![1; 8], Vec::new(), 8))),
+        ], Vec::new())];
+        match macho::link_macho_object(&objects, &pool::Pool::new(1)) {
+            Ok(_) => println!("{} linked", size),
+            Err(error) => println!("{} {:?}", size, error),
+        }
+    }
+}
+"""
+
+
+def check_halves(work):
+    """A `WordLow` to another section fills 8 bytes. In code with room for only its own 4 it is refused: the other 4 would land outside the code."""
+    at = work / "halves"
+    at.mkdir()
+    (at / "main.rt").write_text(HALVES)
+    build_driver(at, at / "main.rt", {"compiler/base": "base", "compiler/backend/object": "object", "compiler/pool": "pool", "compiler/backend/macho": "macho"})
+    result = run([at / "driver"])
+    said = result.stdout.splitlines()
+    if result.returncode or len(said) != 2 or said[0] != "8 linked" or not said[1].startswith("4 Malformed("):
+        faults.append(f"half a distance: exit {result.returncode}, {result.stdout!r} {result.stderr[:300]!r}")
+
+
 def check_damaged(work):
     """Real objects, cut short or with a number changed: linked or refused, never a crash."""
     chance = random.Random(1)
@@ -410,6 +449,7 @@ if __name__ == "__main__":
     check_control(work)
     check_warnings(work)
     check_bad(work)
+    check_halves(work)
     check_damaged(work)
     for it in faults:
         print("FAULT", it)

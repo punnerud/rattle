@@ -224,7 +224,8 @@ declines it too, and the build names each in crates of yours. It needs a compile
 
 ### Experimental Quick source builds
 
-Build a native compiler using tools/release/build-native.sh with --quick-arm64.
+Build a native compiler using tools/release/build-native.sh with --proved-quick. Quick's encoder is then the
+proved one. With --quick-arm64 both Quick and the baseline have the older encoder, which isn't proved.
 Keep BUILDINFO and SHA256SUMS beside the binary and set RATTLE_BIN to it.
 Alternatively, for a release that explicitly includes ARM64 Quick, add `--quick`
 to the installer command. It verifies BUILDINFO and installs it with SHA256SUMS
