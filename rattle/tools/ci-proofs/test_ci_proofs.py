@@ -7,6 +7,8 @@ wrong variants, which it refuses where prove.py asks for that. Then the commands
 with those of the jobs, word for word."""
 import collections, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, unittest, unittest.mock
 sys.dont_write_bytecode = True
+# The workflow sets these for all of its steps, and ci_proofs.py reads the first two when it is loaded. A test chooses its mode itself.
+for name in ("PUT_TOGETHER", "FROM_NOTHING", "REUSE", "GITHUB_STEP_SUMMARY"): os.environ.pop(name, None)
 import ci_proofs, tools
 
 os.environ |= {"COMMIT": "c" * 40, "RUN": "1"}
