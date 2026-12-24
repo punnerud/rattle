@@ -41,6 +41,9 @@
 #   --run-args "ARGS"      the arguments of both runs of --check-with-rustc
 #   --run-timeout S        seconds that each of those runs may take (default 120; SIGALRM, 142, after)
 #   --quick                experimental ARM64 Quick source build (Rattle with optional C, unproved)
+#   --native-o3            the same with `rattle build -O3`: the original's O3 passes, and Quick or the one-pass
+#                          generator for what they decline. The compiler has to have the proved encoder
+#   --whole-program        with --native-o3, optimize all the crates as one
 #   --prove                prove the Rattle crates with the proof driver (RATTLE_PROVE, default this tree's
 #                          tools/prove/rattle-prove; RATTLE_PROVE_ARGS adds words, e.g. "--threads 4"), and build OUT
 #                          from what it proved; it refuses --axiom and another --library, and exits 5 if a proof fails
@@ -76,7 +79,7 @@ export MACOSX_DEPLOYMENT_TARGET
 LIBS=core,os,access,heap,global,alloc,std
 
 usage() { sed -n '5,/^#   RATTLE_PROVE\./p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-crates= out= jobs=2 store= lib=${RATTLE_LIB:-} work= library=$tree/library slot=none self_link=0 check=0 prove=0 quick=0 o3=0 unproved_o3=0 run_args= run_timeout=120
+crates= out= jobs=2 store= lib=${RATTLE_LIB:-} work= library=$tree/library slot=none self_link=0 check=0 prove=0 quick=0 native_o3=0 whole_program= o3=0 unproved_o3=0 run_args= run_timeout=120
 axioms=() link_options=() validate_leaves=() validate_crates=() validate_options=() validate=0 typed=0
 while [ $# -gt 0 ]; do
   case $1 in
@@ -94,6 +97,8 @@ while [ $# -gt 0 ]; do
     --run-args) run_args=$2; shift 2 ;;
     --run-timeout) run_timeout=$2; shift 2 ;;
     --quick) quick=1; shift ;;
+    --native-o3) native_o3=1; shift ;;
+    --whole-program) whole_program=--whole-program; shift ;;
     --prove) prove=1; shift ;;
     --validate-typed)
       typed=1; prove=1; validate=1; shift ;;
@@ -113,6 +118,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$crates" ] && [ -n "$out" ] || usage
+[ -z "$whole_program" ] || [ "$native_o3" = 1 ] || { echo "error: --whole-program needs --native-o3" >&2; exit 2; }
 if [ "$typed" = 1 ] && [ ${#validate_leaves[@]} = 0 ] && [ ${#validate_crates[@]} = 0 ]; then validate_options=(--validate-entry); fi
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || { echo "error: build.sh is for arm64 macOS" >&2; exit 2; }
 [ -f "$crates" ] || { echo "error: no crates file $crates" >&2; exit 2; }
@@ -184,12 +190,20 @@ n_rust=$(q 'print(len(p["rust"]))')
 n_c=$(q 'print(len(p["c"]))')
 say "program $program: $(q 'print(len(p["rattle"]))') Rattle crates, $n_rust Rust, $n_c C"
 
-if [ "$quick" = 1 ]; then
-  [ "$prove" = 0 ] || die "--quick cannot be combined with --prove or --o3"
-  [ "$unproved_o3" = 0 ] || die "--quick cannot be combined with --unproved-o3"
-  [ "$n_rust" = 0 ] || die "--quick does not support Rust crates"
+if [ "$quick" = 1 ] || [ "$native_o3" = 1 ]; then
+  whole=--quick; [ "$native_o3" = 0 ] || whole=--native-o3
+  [ "$quick$native_o3" != 11 ] || die "--quick cannot be combined with --native-o3"
+  [ "$prove" = 0 ] || die "$whole cannot be combined with --prove or --o3"
+  [ "$unproved_o3" = 0 ] || die "$whole cannot be combined with --unproved-o3"
+  [ "$n_rust" = 0 ] || die "$whole does not support Rust crates"
   [ "$self_link" = 0 ] && [ "$check" = 0 ] && [ "$slot" = none ] &&
-    [ ${#axioms[@]} = 0 ] && [ ${#link_options[@]} = 0 ] || die "unsupported option with --quick"
+    [ ${#axioms[@]} = 0 ] && [ ${#link_options[@]} = 0 ] || die "unsupported option with $whole"
+  if [ "$native_o3" = 1 ]; then
+    python3 "$here/quick.py" "$RATTLE_BIN" "$plan" "$jobs" "$out" -O3 $whole_program || die "native O3 build failed"
+    codesign -v "$out" || die "codesign rejected $out"
+    say "native O3 build finished in $(since "$t_all") s"
+    exit 0
+  fi
   bindir=$(dirname "$RATTLE_BIN")
   found=0
   for meta in "$bindir" "$bindir/../share/rattle/quick"; do
