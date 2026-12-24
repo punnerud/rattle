@@ -7,7 +7,8 @@ may put nothing else in x29. Compiled Rattle has no use for x29, so there it sta
 runtime's routine that called the code. Six of those routines write it, each to a record that it made itself.
 
 A function counts as ours if it returns by the address at x4, or pushes one there, or has `::` in its name. Whatever else
-names x29 has to save it beside x30 first, as C's compiler does.
+names x29 has to save it beside x30 first, as C's compiler does. A word that `ldrsw` reads is a distance, which the code goes
+around. It may look like any instruction, so it isn't counted.
 """
 import re
 import subprocess
@@ -20,13 +21,14 @@ NAMES = re.compile(r"\b(?:x29|w29|fp)\b")
 
 def functions(program):
     said = subprocess.run(["xcrun", "llvm-objdump", "-d", "--no-show-raw-insn", program], capture_output=True, text=True, check=True).stdout
+    distances = {int(at, 16) for at in re.findall(r"\tldrsw\tx17, (0x[0-9a-f]+)", said)}
     found, lines = [], []
     for line in said.splitlines():
         if start := re.match(r"[0-9a-f]+ <(.*)>:$", line):
             lines = []
             found.append((start[1], lines))
-        elif word := re.match(r"\s*[0-9a-f]+:\s+(.*)$", line):
-            lines.append(" ".join(re.sub(r"<.*?>|;.*", "", word[1]).split()))
+        elif (word := re.match(r"\s*([0-9a-f]+):\s+(.*)$", line)) and int(word[1], 16) not in distances:
+            lines.append(" ".join(re.sub(r"<.*?>|;.*", "", word[2]).split()))
     return found
 
 
