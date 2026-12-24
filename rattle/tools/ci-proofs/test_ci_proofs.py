@@ -47,7 +47,9 @@ def stand_in(prove, seen, out):
             if its: return f"--> x/arm64/theory/lemmas/{its[0]}.antt"
         if differs(tree, prove.EXECUTE) and (crate, step) == ("arm64_theory", "contracts"):
             return "\n".join(f"--> x/arm64/theory/lemmas/{m}.antt" for *_, m in prove.WRONG_MODEL)
-        if differs(tree, prove.WRITER) and (crate, step) == ("assembler", "theorem"): return "assembler-not_loadable"
+        if (text := differs(tree, prove.WRITER)) and (crate, step) == ("assembler", "theorem"):
+            own = [why for _, old, new, why in getattr(prove, "WRONG_WRITER", ()) if text == edited(prove.WRITER, [(old, new)])]
+            return f"assembler-impl-Assembler-{own[0]}-returns" if own else "assembler-not_loadable"
         if differs(tree, prove.FIELDS) and (crate, step) == ("object", "contracts"): return "--> x/object/lemmas/Stubs.antt"
         if differs(tree, prove.REFERENCES) and (crate, step) == ("assembler", "contracts"): return "--> x/assembler/lemmas/Symbols.antt"
         if differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns\nfound 1 error"
@@ -96,7 +98,7 @@ def play(what, out):
         its = ci_proofs.load_script(part, out)
         ci_proofs.load_script = lambda *_: its
         if part == "o3": prove.O3_WRONG = its.WRONG
-        else: prove.QUICK_WRONG = [([(v[1], *edit) for edit in ([v[2:4]] if isinstance(v[2], str) else zip(v[2], v[3]))], its.refused_by(v)) for v in its.WRONG]
+        else: prove.QUICK_WRONG = [(its.edits_of(v), its.refused_by(v)) for v in its.WRONG]
     prove.parts.RECORD = os.environ.get("RECORD", prove.parts.RECORD)
     seen, said = [], io.StringIO()
     run = stand_in(prove, seen, os.path.realpath(out))
