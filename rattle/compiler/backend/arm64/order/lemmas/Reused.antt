@@ -1,0 +1,284 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `Mapped` rests on besides the kernel's table: an order inside each call, `in_the_call`, and the program's barriers around it. The
+-- first graphs are without the order inside, and show what goes wrong then. In them a call's two steps aren't neighbours, so `in_the_call`
+-- says nothing. The last ones have it, and lack one of the program's `DMB ISH`.
+--
+-- The kernel's updates of its table order nothing themselves. Here are the
+-- events of that program at one byte of the page and at the page's entry, once with no barrier at all and once with one on each side of
+-- the table's updates.
+--
+--     one:    P := 7;  P := 9 (what the unmapping leaves);   [barrier]   the entry := 0
+--     other:  the entry, which is 0, := 1;   [barrier]   P := 0 (the new page's zeros);   l := P
+--
+-- 0 and 1 are what P and the entry have first. 2 and 3 are the stores of `one`, and 4 and 5 its update. 6 and 7 are the update of `other`,
+-- 8 is its zero and 9 is `l`. 10 and 11 are the barriers.
+--
+-- With none, 7 may land after the zero, and `l` is 7: the new owner reads what the old one had there. That holds even if the zero
+-- depends on the update, as its address does.
+
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_order.specs.Graph use
+    up_to, Graph, IsAllowed, IsFormed, Ob, acquire_load, after_fence, before_fence, fence, initial, missed, overwritten, plain_load, plain_store,
+    release_store, seen, swap_load, swap_store, then_ob
+from Rattle.arm64_order.specs.Lemmas.Example use
+    all_below, allowed, apart_first_test, distinct_test, first_first_test, formed, implied, no_later_test,
+    none_between_test, none_missed_test, none_reversed_test, once_test, one_more, paired_test, rises_test, same,
+    sources_test, test, with_load_test
+from Rattle.arm64_order.specs.Lemmas.Failing use row10
+from Rattle.arm64_order.specs.Lemmas.Places use
+    dec_in, accesses, acquires, all_three, apart, before, both, either, fences, load_fences, holds, is, is_not_so, is_true, kind_of, loads,
+    negated, number_of, observed, overwrites, pairs, reads_from, releases, some_below, steps, stores
+from native.Bool use eqb, ltb
+from native.Decide use dec_le, dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, ◌&&◌, ◌||◌, true
+from std.Logic use inl, inr
+from std.Path use refl
+
+abbrev pub hands_over : (fenced : Bool) → Graph
+hands_over fenced = record {
+  size = up_to (cond fenced 12 10);
+  kind = λ n. cond (ltb 9 n) fence
+      (row10 initial initial plain_store plain_store swap_load swap_store swap_load swap_store plain_store plain_load n);
+  thread = λ n. cond (ltb 9 n) (cond (eqb n 10) 1 2) (row10 0 0 1 1 1 1 2 2 2 2 n);
+  slot = λ n. cond (ltb 9 n) (cond (eqb n 10) 3 2) (row10 0 1 1 2 4 4 1 1 3 4 n);
+  location = row10 64 128 64 64 128 128 128 128 64 64;
+  source = row10 0 0 0 0 1 0 5 0 0 2;
+  version = row10 0 0 2 3 0 1 0 2 1 0;
+  value = row10 5 1 7 9 0 0 0 1 0 0;
+  depends = λ load store. eqb load 6 && eqb store 8;
+  is_one = λ _ _. false;
+  by_system = λ n. ltb 2 n && ltb n 9;
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+pub old_value_without_barriers : IsFormed (hands_over false) × IsAllowed (hands_over false)
+unfolding implied one_more all_below both either negated number_of kind_of is is_true is_not_so all_three stores loads
+    accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
+old_value_without_barriers = (formed _ 10 refl late refl, allowed _ 10 refl late refl)
+  where
+    -- Both updates, the zero, 7, `l`, and 9 at last.
+    late : ℕ → ℕ
+    late = row10 0 1 7 9 2 3 4 5 6 8
+
+pub never_with_barriers : IsAllowed (hands_over true) → ⊥
+never_with_barriers allowed =
+    let g = hands_over true in
+    let stored : Ob g 2 10 = before_fence (inr (omega, inr (inl refl))) (refl, omega) (omega, refl) in
+    let given : Ob g 10 5 = after_fence (omega, refl) (refl, omega) (inr (omega, inr (inr (inr refl)))) in
+    let told : Ob g 5 6 = seen ((omega, inr (inr (inr refl))), (omega, inr (inr refl)), refl, refl) (λ same. omega only same) in
+    let taken : Ob g 6 11 = before_fence (inl (omega, inr (inr refl))) (refl, omega) (omega, refl) in
+    let zeroed : Ob g 11 8 = after_fence (omega, refl) (refl, omega) (inr (omega, inr (inl refl))) in
+    let lands_after : Ob g 8 2 =
+      overwritten ((omega, inr (inl refl)), (omega, inr (inl refl)), refl, omega) (λ same. omega only same) in
+    allowed.external 2 (then_ob stored (then_ob given (then_ob told (then_ob taken (then_ob zeroed lands_after)))))
+
+-- ## Without an order inside the calls
+
+-- The same events with the `DMB ISH` that the program has before its unmapping (10) and after its mapping (11). 12 is an order inside one
+-- of the calls: in the unmapping, between what it leaves in the page and the table, or in the mapping, between the table and the zeros.
+-- **Each of the two is needed**, so `in_the_call` has both. With only one of them the new owner may load the 9 that the unmapping left,
+-- and with none the old 7.
+abbrev pub outside_only : (unmapping mapping : Bool) → Graph
+outside_only unmapping mapping = record {
+  size = up_to (cond (unmapping || mapping) 13 12);
+  kind = λ n. cond (ltb 9 n) fence
+      (row10 initial initial plain_store plain_store swap_load swap_store swap_load swap_store plain_store plain_load n);
+  thread = λ n. cond (ltb 9 n) (cond (eqb n 10) 1 (cond (eqb n 11) 2 (cond unmapping 1 2))) (row10 0 0 1 1 1 1 2 2 2 2 n);
+  slot = λ n. cond (ltb 9 n) (cond (eqb n 10) 2 (cond (eqb n 11) 4 (cond unmapping 4 2))) (row10 0 1 1 3 5 5 1 1 3 5 n);
+  location = row10 64 128 64 64 128 128 128 128 64 64;
+  source = row10 0 0 0 0 1 0 5 0 0 (cond (unmapping || mapping) 3 2);
+  version = row10 0 0 (cond mapping 1 2) 3 0 1 0 2 (cond mapping 2 1) 0;
+  value = row10 5 1 7 9 0 0 0 1 0 0;
+  depends = λ _ _. false;
+  is_one = λ _ _. false;
+  by_system = λ n. ltb 2 n && ltb n 9;
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+places : (a b c d e f g h i j k l m : ℕ) → ℕ → ℕ
+places a b c d e f g h i j k l m n = cond (ltb n 10) (row10 a b c d e f g h i j n) (cond (eqb n 10) k (cond (eqb n 11) l m))
+
+pub old_value_with_outer_barriers : IsFormed (outside_only false false) × IsAllowed (outside_only false false)
+unfolding implied one_more all_below both either negated number_of kind_of is is_true is_not_so all_three stores loads
+    accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test places
+old_value_with_outer_barriers = (formed _ 12 refl late refl, allowed _ 12 refl late refl)
+  where
+    late : ℕ → ℕ
+    late = places 0 1 3 11 5 6 7 8 2 10 4 9 12
+
+pub left_value_without_order_in_mapping : IsFormed (outside_only true false) × IsAllowed (outside_only true false)
+unfolding implied one_more all_below both either negated number_of kind_of is is_true is_not_so all_three stores loads
+    accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test places
+left_value_without_order_in_mapping = (formed _ 13 refl late refl, allowed _ 13 refl late refl)
+  where
+    late : ℕ → ℕ
+    late = places 0 1 3 5 7 8 9 10 2 12 4 11 6
+
+pub left_value_without_order_in_unmapping : IsFormed (outside_only false true) × IsAllowed (outside_only false true)
+unfolding implied one_more all_below both either negated number_of kind_of is is_true is_not_so all_three stores loads
+    accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test places
+left_value_without_order_in_unmapping = (formed _ 13 refl late refl, allowed _ 13 refl late refl)
+  where
+    late : ℕ → ℕ
+    late = places 0 1 2 11 4 5 6 7 9 12 3 10 8
+
+-- ## Without one of the program's barriers
+
+-- Here the steps of a call are neighbours, and `in_the_call` orders them. It orders no access of the program's, and each of the four barriers
+-- is still needed.
+--
+-- **The one before an unmapping.** The first owner loads from the page before it gives it back, and the new owner stores 3 in it.
+--
+--     one:    l := P;  [10];  P := 9 (what the unmapping leaves);  the entry := 0
+--     other:  the entry, which is 0, := 1;  P := 0 (the zeros);  [11];  P := 3
+--
+-- 2 is `l`, 3 is the 9, and 4 and 5 are the update of `one`. 6 and 7 are the update of `other`, 8 is its zero and 9 its 3. Without 10
+-- `l` may be 3, which the new owner stored: the load is done after the page has gone over.
+abbrev pub loads_late : (before : Bool) → Graph
+loads_late before = record {
+  size = up_to (cond before 12 11);
+  kind = λ n. cond (ltb 9 n) fence
+      (row10 initial initial plain_load plain_store swap_load swap_store swap_load swap_store plain_store plain_store n);
+  thread = λ n. cond (ltb 9 n) (cond (eqb n 10 && before) 1 2) (row10 0 0 1 1 1 1 2 2 2 2 n);
+  slot = λ n. cond (ltb 9 n) (cond (eqb n 10 && before) 2 3) (row10 0 1 1 3 4 4 1 1 2 4 n);
+  location = row10 64 128 64 64 128 128 128 128 64 64;
+  source = row10 0 0 9 0 1 0 5 0 0 0;
+  version = row10 0 0 0 1 0 1 0 2 2 3;
+  value = row10 5 1 0 9 0 0 0 1 0 3;
+  depends = λ _ _. false;
+  is_one = λ _ _. false;
+  by_system = λ n. ltb 2 n && ltb n 9;
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+pub without_the_one_before_unmapping : IsFormed (loads_late false) × IsAllowed (loads_late false)
+unfolding implied one_more all_below both either negated number_of kind_of is is_true is_not_so all_three stores loads
+    accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test places
+without_the_one_before_unmapping = (formed _ 11 refl late refl, allowed _ 11 refl late refl)
+  where
+    late : ℕ → ℕ
+    late = places 0 1 10 2 3 4 5 6 7 9 8 11 12
+
+pub never_loads_late : IsAllowed (loads_late true) → ⊥
+never_loads_late allowed =
+    let g = loads_late true in
+    let loaded : Ob g 2 10 = before_fence (inl (omega, inl refl)) (refl, omega) (omega, refl) in
+    let given : Ob g 10 5 = after_fence (omega, refl) (refl, omega) (inr (omega, inr (inr (inr refl)))) in
+    let told : Ob g 5 6 = seen ((omega, inr (inr (inr refl))), (omega, inr (inr refl)), refl, refl) (λ same. omega only same) in
+    let taken : Ob g 6 11 = before_fence (inl (omega, inr (inr refl))) (refl, omega) (omega, refl) in
+    let stored : Ob g 11 9 = after_fence (omega, refl) (refl, omega) (inr (omega, inr (inl refl))) in
+    let found : Ob g 9 2 = seen ((omega, inr (inl refl)), (omega, inl refl), refl, refl) (λ same. omega only same) in
+    allowed.external 2 (then_ob loaded (then_ob given (then_ob told (then_ob taken (then_ob stored found)))))
+
+-- **The one after a mapping.** One thread stores 1 to X and gives a page back. The other asks for the same page, and only if it gets it does it load
+-- from X. That is no race, as in every order of turns the page is given back first.
+--
+--     one:    X := 1;  [10];  P := 9 (what the unmapping leaves);  the entry := 0
+--     other:  the entry, which is 0, := 1;  P := 0 (the zeros);  [11];  l := X
+--
+-- 2 is the store to X and 9 is `l`, and the others are as above. Without 11 `l` may be 0: the load is done before the mapping.
+abbrev pub tells_by_the_table : (after : Bool) → Graph
+tells_by_the_table after = record {
+  size = up_to (cond after 12 11);
+  kind = λ n. cond (ltb 9 n) fence
+      (row10 initial initial plain_store plain_store swap_load swap_store swap_load swap_store plain_store plain_load n);
+  thread = λ n. cond (ltb 9 n) (cond (eqb n 10) 1 2) (row10 0 0 1 1 1 1 2 2 2 2 n);
+  slot = λ n. cond (ltb 9 n) (cond (eqb n 10) 2 3) (row10 0 1 1 3 4 4 1 1 2 4 n);
+  location = row10 192 128 192 64 128 128 128 128 64 192;
+  source = row10 0 0 0 0 1 0 5 0 0 0;
+  version = row10 0 0 1 0 0 1 0 2 1 0;
+  value = row10 0 1 1 9 0 0 0 1 0 0;
+  depends = λ _ _. false;
+  is_one = λ _ _. false;
+  by_system = λ n. ltb 2 n && ltb n 9;
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+pub without_the_one_after_mapping : IsFormed (tells_by_the_table false) × IsAllowed (tells_by_the_table false)
+unfolding implied one_more all_below both either negated number_of kind_of is is_true is_not_so all_three stores loads
+    accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test places
+without_the_one_after_mapping = (formed _ 11 refl late refl, allowed _ 11 refl late refl)
+  where
+    late : ℕ → ℕ
+    late = places 0 1 3 5 6 7 8 9 10 2 4 11 12
+
+pub never_misses_what_was_told : IsAllowed (tells_by_the_table true) → ⊥
+never_misses_what_was_told allowed =
+    let g = tells_by_the_table true in
+    let stored : Ob g 2 10 = before_fence (inr (omega, inr (inl refl))) (refl, omega) (omega, refl) in
+    let given : Ob g 10 5 = after_fence (omega, refl) (refl, omega) (inr (omega, inr (inr (inr refl)))) in
+    let told : Ob g 5 6 = seen ((omega, inr (inr (inr refl))), (omega, inr (inr refl)), refl, refl) (λ same. omega only same) in
+    let taken : Ob g 6 11 = before_fence (inl (omega, inr (inr refl))) (refl, omega) (omega, refl) in
+    let loaded : Ob g 11 9 = after_fence (omega, refl) (refl, omega) (inl (omega, inl refl)) in
+    let too_early : Ob g 9 2 =
+      missed (((omega, inl refl), (omega, inl refl), refl, refl), ((omega, inl refl), (omega, inr (inl refl)), refl, omega)) (λ same. omega only same) in
+    allowed.external 2 (then_ob stored (then_ob given (then_ob told (then_ob taken (then_ob loaded too_early)))))
+
+-- **The one after an unmapping and the one before a mapping.** One thread gives a page back and then loads X, and the other stores 1 to X and
+-- then maps.
+--
+--     one:    the entry := 0;  [8];  l := X (LDAR)
+--     other:  X := 1 (STLR);  [9];  the entry, which is still 1, := 1
+--
+-- 2 and 3 are the update of `other`, 4 and 5 that of `one`, 6 is `l` and 7 the store to X. Without either barrier `l` may be 0, though the
+-- mapping found the table as it was before the unmapping. No order of turns gives that, and the theorem says that there is one. **This is
+-- about the table, which no program sees.** A mapping may get another page than the one it would like, so we have no program that
+-- computes something wrong without these two.
+abbrev pub looks_early : (after before : Bool) → Graph
+looks_early after before = record {
+  size = up_to (cond (after && before) 10 9);
+  kind = row10 initial initial swap_load swap_store swap_load swap_store acquire_load release_store fence fence;
+  thread = λ n. row10 0 0 2 2 1 1 1 2 (cond after 1 2) 2 n;
+  slot = λ n. row10 0 1 3 3 1 1 3 1 2 2 n;
+  location = row10 64 128 128 128 128 128 64 64 0 0;
+  source = row10 0 0 1 0 3 0 0 0 0 0;
+  version = row10 0 0 0 1 0 2 0 1 0 0;
+  value = row10 0 1 0 1 0 0 0 1 0 0;
+  depends = λ _ _. false;
+  is_one = λ _ _. false;
+  by_system = λ n. ltb 1 n && ltb n 6;
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+pub without_the_one_after_unmapping : IsFormed (looks_early false true) × IsAllowed (looks_early false true)
+unfolding implied one_more all_below both either negated number_of kind_of is is_true is_not_so all_three stores loads
+    accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
+without_the_one_after_unmapping = (formed _ 9 refl late refl, allowed _ 9 refl late refl)
+  where
+    late : ℕ → ℕ
+    late = row10 0 1 5 6 7 8 2 3 4 9
+
+pub without_the_one_before_mapping : IsFormed (looks_early true false) × IsAllowed (looks_early true false)
+unfolding implied one_more all_below both either negated number_of kind_of is is_true is_not_so all_three stores loads
+    accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
+without_the_one_before_mapping = (formed _ 9 refl late refl, allowed _ 9 refl late refl)
+  where
+    late : ℕ → ℕ
+    late = row10 0 1 2 3 4 5 7 8 6 9
+
+pub never_with_these : IsAllowed (looks_early true true) → ⊥
+never_with_these allowed =
+    let g = looks_early true true in
+    let stored : Ob g 7 9 = before_fence (inr (omega, inr (inr (inl refl)))) (refl, omega) (omega, refl) in
+    let mapped : Ob g 9 3 = after_fence (omega, refl) (refl, omega) (inr (omega, inr (inr (inr refl)))) in
+    let told : Ob g 3 4 = seen ((omega, inr (inr (inr refl))), (omega, inr (inr refl)), refl, refl) (λ same. omega only same) in
+    let given : Ob g 4 8 = before_fence (inl (omega, inr (inr refl))) (refl, omega) (omega, refl) in
+    let looked : Ob g 8 6 = after_fence (omega, refl) (refl, omega) (inl (omega, inr (inl refl))) in
+    let too_early : Ob g 6 7 =
+      missed (((omega, inl refl), (omega, inr (inl refl)), refl, refl), ((omega, inl refl), (omega, inr (inr (inl refl))), refl, omega))
+        (λ same. omega only same) in
+    allowed.external 7 (then_ob stored (then_ob mapped (then_ob told (then_ob given (then_ob looked too_early)))))

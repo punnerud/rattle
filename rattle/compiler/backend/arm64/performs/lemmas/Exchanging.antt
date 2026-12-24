@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- `CASAL`, with the address in X16 and the expected number in X17. Where the numbers differ, a barrier follows and RAX gets
--- the number that was there. That the words are also ordered isn't said here, since the chip's model runs one thread.
+-- `CASAL`, with the address in X16 and the expected number in X17. A barrier follows, and where the numbers differ
+-- RAX gets the number that was there. What the barrier orders is said in `order`, since the chip's model runs one thread.
 
 from Arm64.Decode use Instr, branch_if, casal, decode, decode_more, logic, orr, richer
 use Arm64.Execute
-from Arm64.Execute use access_of, byte_count, execute, wrap
+from Arm64.Execute use byte_count, execute, wrap
 use Arm64.Richer as Richer
 from Arm64.State use Registers, reg, with_pc, with_reg
 from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
@@ -25,10 +25,12 @@ from Rattle.arm64_performs.specs.Lemmas.Sites use Site
 from Rattle.arm64_performs.specs.Lemmas.Stepping use put as put_in
 from Rattle.arm64_performs.specs.Lemmas.Updating use is_update, put_wide, same_size, sized, stores_low
 from Rattle.arm64_performs.specs.Shown use AreLow, Host, Shows, permissions, shown_flag
-from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
-from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, goes_one_way, may_run, no_words, then
+from Rattle.arm64_processor.specs.Chip use IsFollowed, MayAccess
+from Rattle.arm64_processor.specs.Lemmas.Steps use goes_one_way_there, may_run_there
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words, then
 from Rattle.assembler.specs.Encoding use three_registers
-from Rattle.assembler.specs.Follows use Allows, Quietly, settles
+from Rattle.assembler.specs.Follows use Quietly, settles
 from Rattle.machine.specs.Sizes use width
 from Rattle.machine.types use Reg, Width
 from Rattle.x64.specs.Exec use exec
@@ -57,23 +59,23 @@ from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## The words
 
-moves_in : decode 0xAA0003F1 ≡ some (logic orr 17 31 0)
+pub moves_in : decode 0xAA0003F1 ≡ some (logic orr 17 31 0)
 unfolding decode
 moves_in = refl
 
-moves_out : decode 0xAA1103E0 ≡ some (logic orr 0 31 17)
+pub moves_out : decode 0xAA1103E0 ≡ some (logic orr 0 31 17)
 unfolding decode
 moves_out = refl
 
-branches : decode 0x54000060 ≡ some (branch_if 0 3)
+pub branches : decode 0x54000040 ≡ some (branch_if 0 2)
 unfolding decode
 branches = refl
 
-bars : decode 0xD50339BF ≡ some (richer Richer.barrier)
+pub bars : decode 0xD50339BF ≡ some (richer Richer.barrier)
 unfolding decode decode_more Richer.decode_richer
 bars = refl
 
-exchanges_word : (wide : Bool) (t : ℕ) → t < 16
+pub exchanges_word : (wide : Bool) (t : ℕ) → t < 16
     → decode (exchange_word wide t) ≡ some (casal (size_for (sized wide)) 17 t 16)
 unfolding decode decode_more
 exchanges_word true t small = grind_qf only small
@@ -159,7 +161,15 @@ mod _ (wide : Bool) (place : Mem) (r : Reg) (next : ℕ) (core : Core) (after : 
 
 -- What follows the access.
 abbrev judging : (wide : Bool) → List ℕ
-judging wide = [ three_registers (at_width wide 0xEB000000) 31 0 17, 0x54000060, 0xD50339BF, 0xAA1103E0 ]
+judging wide = [ 0xD50339BF, three_registers (at_width wide 0xEB000000) 31 0 17, 0x54000040, 0xAA1103E0 ]
+
+stands_there : {image : Image} {word at_ pc : ℕ} → HasWord image pc word → at_ ≡ pc → HasWord image at_ word
+stands_there {image} {word} has is = subst⁻¹ (λ at. HasWord image at word) is has
+
+-- The `CASAL` has its barrier.
+follows_it : {image : Image} {pc : ℕ} (wide : Bool) (t : ℕ) (now : Registers) → wrap (now.pc + 4) ≡ pc → HasWords image pc (judging wide)
+    → IsFollowed image now (casal (size_for (sized wide)) 17 t 16)
+follows_it _ _ _ is (then next _) = stands_there next is
 
 moved : (d n : ℕ) → Registers → Registers
 moved d n s = with_pc (wrap (s.pc + 4)) (with_reg d (bit_or 0 (reg s n)) s)
@@ -170,46 +180,60 @@ judged wide s = record (with_nzcv (flags_after wide true (reg s 0) (reg s 17) s)
   pc = wrap (s.pc + 4);
 }
 
+-- The comparison doesn't read where it stands.
+judged_anywhere : (wide : Bool) (now : Registers) (from to : ℕ) → with_pc to (judged wide (with_pc from now)) ≡ with_pc to (judged wide now)
+unfolding judged
+judged_anywhere true _ _ _ = refl
+judged_anywhere false _ _ _ = refl
+
 mod _ {image : Image} {Then : Registers → Type 0} (now : Registers) (wide : Bool) (same : Bool)
-    (words : HasWords image now.pc
-      (judging wide))
+    (words : HasWords image now.pc (judging wide))
     (sizes : (now.pc % 4 ≡ 0) × (now.pc + 16 < 2 ^ 47))
     (is_same : (judged wide now).z ≡ same) where
   unfolding judged moved
 
-  -- After the access: two steps where the numbers were equal, and four where they weren't.
+  -- After the access: the barrier, and then two steps where the numbers were equal and three where they weren't.
   settles_either_way :
       (same ≡ true → Then (with_pc (now.pc + 16) (judged wide now)))
       → (same ≡ false → Then (with_pc (now.pc + 16) (moved 0 17 (judged wide now))))
       → Quietly arm64_chip image Then now
   settles_either_way made failed = elim words [
-    | then compare (then branch (then bar (then move _))) ↦
+    | then bar (then compare (then branch (then move _))) ↦
       let plain = loud_is_plain 31 0 17 wide true in
-      waits_once image Then now s (loud wide true 31 0 17) compare sizes.0 (is_loud 31 0 17 wide true omega) plain.0
-        (plain.1 now) (λ bytes. loud_runs 31 0 17 wide true (record { registers = now; bytes = bytes }))
-        (by_test same
-          (λ equal.
-            waits_once image Then s (with_pc (now.pc + 16) s) (branch_if 0 3) (here branch s_at) (omega only (s_at, sizes))
-              branches refl refl
-              (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_same, equal, s_at, sizes)))
-              (settles (made equal)))
-          λ differs.
-            waits_once image Then s (with_pc (now.pc + 8) s) (branch_if 0 3) (here branch s_at) (omega only (s_at, sizes))
-              branches refl refl
-              (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_same, differs, s_at, sizes)))
-              (waits_once image Then (with_pc (now.pc + 8) s) (with_pc (now.pc + 12) s) (richer Richer.barrier)
-                (here bar (omega only [])) (omega only sizes) bars refl refl
-                (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (omega only sizes))
+      waits_once image Then now held (richer Richer.barrier) bar sizes.0 bars refl refl
+        (λ bytes. ap (λ pc. record { registers = with_pc pc now; bytes = bytes }) (omega only sizes))
+        (waits_once image Then held s (loud wide true 31 0 17) (here compare (omega only [])) (omega only sizes)
+          (is_loud 31 0 17 wide true omega) plain.0
+          (plain.1 held) (λ bytes. loud_runs 31 0 17 wide true (record { registers = held; bytes = bytes }))
+          (by_test same
+            (λ equal.
+              waits_once image Then s (with_pc (now.pc + 16) s) (branch_if 0 2) (here branch (omega only s_at)) (omega only (s_at, sizes))
+                branches refl refl
+                (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_here, equal, s_at, sizes)))
+                (settles (subst⁻¹ Then as_before (made equal))))
+            λ differs.
+              waits_once image Then s (with_pc (now.pc + 12) s) (branch_if 0 2) (here branch (omega only s_at)) (omega only (s_at, sizes))
+                branches refl refl
+                (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_here, differs, s_at, sizes)))
                 (waits_once image Then (with_pc (now.pc + 12) s) (with_pc (now.pc + 16) (moved 0 17 s)) (logic orr 0 31 17)
                   (here move (omega only [])) (omega only sizes) moves_out refl refl
                   (λ bytes. ap (λ pc. record { registers = with_pc pc (moved 0 17 s); bytes = bytes }) (omega only sizes))
-                  (settles (failed differs)))))
+                  (settles (subst⁻¹ (λ s. Then (with_pc (now.pc + 16) (moved 0 17 s))) as_before (failed differs))))))
   ]
     where
-      s : Registers
-      s = judged wide now
+      held : Registers
+      held = with_pc (now.pc + 4) now
 
-      s_at : s.pc ≡ now.pc + 4
+      s : Registers
+      s = judged wide held
+
+      as_before : with_pc (now.pc + 16) s ≡ with_pc (now.pc + 16) (judged wide now)
+      as_before = judged_anywhere wide now (now.pc + 4) (now.pc + 16)
+
+      is_here : s.z ≡ same
+      is_here = ap (λ (s : Registers). s.z) as_before ∙ is_same
+
+      s_at : s.pc ≡ now.pc + 8
       s_at = omega only sizes
 
       here : {word a b : ℕ} → HasWord image a word → b ≡ a → HasWord image b word
@@ -274,6 +298,7 @@ exchanges sets wide place r host image here next code listed site core registers
         let here_word = subst⁻¹ (λ at. HasWord image at (exchange_word wide r.n)) is_at word in
         let is_aligned : now.pc % 4 ≡ 0 = omega only (is_at, sizes) in
         let means = exchanges_word wide r.n small in
+        let after_it : wrap (now.pc + 4) ≡ pc + 4 = omega only (is_at, sizes) in
         let size = (counts w).0 in
         let is = is_update core.gpr SyncOp.CompareSwap w place r access (λ never. absurd (cc only never)) made in
         let a_fits : a < 2 ^ 64 = omega only (gpr 0 omega) in
@@ -287,12 +312,12 @@ exchanges sets wide place r host image here next code listed site core registers
         let last : Registers = with_pc (wrap (now.pc + 4)) (with_reg 17 was now) in
         let last_at : last.pc ≡ pc + 4 = omega only (is_at, sizes) in
         let z_is : (judged wide last).z ≡ same = is_z last a_fits was_fits (gpr 0 omega) refl was_small in
-        let allowed_here : AreLow (atomic access) → Allows (atomic access) (wanted (access_of i now)) =
-          rw (names, is, same_size w, size) λ low. (refl, low.0, low.1) in
-        (may_run {rights = atomic access} {now = cpu} here_word is_aligned means refl
-            (allowed_here low),
+        let allowed_here : AreLow (atomic access) → MayAccess (atomic access) i now =
+          rw (names, is, same_size w, size) λ low. (refl, (refl, low.0, low.1)) in
+        (may_run_there {rights = atomic access} {now = cpu} here_word is_aligned means refl refl
+            (follows_it wide r.n now after_it words) (allowed_here low),
           λ later went.
-            let there = goes_one_way {rights = atomic access} {now = cpu} here_word is_aligned means refl later went in
+            let there = goes_one_way_there {rights = atomic access} {now = cpu} here_word is_aligned means refl refl later went in
             rw (there, left, loaded)
               (stored_alike bytes are_bytes small names expected a_fits (gpr r.n small),
                 settles_either_way last wide same (subst⁻¹ (λ at. HasWords image at (judging wide)) last_at words)

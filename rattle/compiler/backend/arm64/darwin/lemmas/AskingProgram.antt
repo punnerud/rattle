@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A program that calls C's `getpid`, and that it is safe.
+--
+--     extern "C" { fn getpid() -> i32; }
+--
+--     fn main() -> u8 { getpid() as u8 }
+--
+-- What it gives is a number that stands here, as MIR has to say what its answer is. `adapter_runs` is for any.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.arm64_darwin.specs.Called use Called
+from Rattle.arm64_darwin.specs.Lemmas.Adapted use gives_number
+from Rattle.arm64_darwin.specs.Lemmas.HandedWhole use the_inputs
+from Rattle.arm64_darwin.specs.Lemmas.Program use given, plain, program_of, with_foreign
+from Rattle.arm64_darwin.specs.Lemmas.Reading use Reads, ends_well, entered
+use RattleBehavior.Behavior
+from RattleBehaviorTests.Starting use starts_fresh
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program, enter, no_foreign_code
+from RattleGuarantees.Guarantee use main_call
+from RattleInstances.Proofs.Calls.Trees use Foreign
+from RattleIntegers.Integer use pos
+use RattleLanguage.Syntax as Mir
+from RattleLanguage.Syntax use Body, Function, Ty, copy, i32, int, skip, u8, ◌⨾◌
+from RattleLanguage.Types use Concrete, scalar
+use RattleLanguage.Value
+from RattleLanguage.Value use from_bits
+from RattleMachine.History use empty_history
+from RattleMachine.Machine use Steps, halted, running
+from RattleMachine.Thread use new_thread
+from RattleMemory.Memory use Memory
+from RattleScripts.Script use
+    ForeignScripts, Scripted, exactly, no_scripts, ret_script, scripted_enter
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub answer : ℕ
+answer = 4242
+
+-- In the twentieth place of the page, after what the routines call.
+abbrev pub getpid : Called
+getpid = record {
+  name = [ 95, 103, 101, 116, 112, 105, 100 ];  -- _getpid
+  slot = 152;
+  does = record { bits = 32; gives = λ _. answer };
+}
+
+abbrev pub foreign : Foreign
+foreign (suc (suc zero)) = gives_number getpid.does
+foreign id = no_foreign_code id
+
+-- Local 0 is the status, and 1 is what C gave.
+abbrev pub variables : List Ty
+variables = [ int u8, int i32 ]
+
+abbrev pub body : Body
+body =
+    Mir.call 1 (Mir.function 2 []) []
+    ⨾ (Mir.assign 0 (Mir.truncating_cast (int i32) (int u8) (copy 1))
+        ⨾ (Mir.return (copy 0) ⨾ skip))
+
+abbrev pub main : Function
+main = plain [] (int u8) variables body
+
+abbrev pub asking_program : Program
+asking_program = with_foreign foreign (program_of main false [])
+
+foreign_scripts : ForeignScripts asking_program
+foreign_scripts (suc (suc zero)) _ (scalar (Ty.int i32)) =
+    exactly (ret_script (Value.int i32 (from_bits i32 answer)))
+foreign_scripts id arguments result = no_scripts asking_program id arguments result
+
+abbrev pub status : ℕ
+status = 146
+
+abbrev scripts : (invocation : Invocation) → Scripted (enter asking_program invocation)
+scripts = scripted_enter asking_program foreign_scripts
+
+reads : (memory : Memory)
+    → Reads
+        (enter asking_program)
+        asking_program.declarations.target memory
+        (Value.int u8 (pos status))
+        200
+        (new_thread (main_call 0))
+unfolding foreign_scripts
+reads memory =
+    entered (enter asking_program) scripts asking_program.declarations.target memory
+      (Value.int u8 (pos status)) 199 (main_call 0) [ ret_script ] refl
+
+pub is_safe : Behavior.IsSafe (given (some the_inputs) asking_program)
+is_safe outcome trace (state, starts, steps) =
+    let (world, same, (is_new, clean)) =
+      starts_fresh asking_program the_inputs refl (main_call 0) state starts in
+    ∣ ends_well asking_program world.memory status (λ id. sym (clean id)) 200 0 empty_history
+      outcome trace refl (reads world.memory)
+      (subst⁻¹ (λ it. Steps asking_program it (halted outcome trace))
+        (ap (running [ new_thread (main_call 0) ]) is_new ∙ same) steps) ∣₁

@@ -1,0 +1,183 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What follows for words that only atomic instructions write: they behave as if one access came after the other.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Apart, Graph, In, IsAllowed, IsFormed, Loads, Misses, Ob, Overwrites, Pair, Stores, after_swap,
+    before_release, initial, missed, overwritten, seen, swap_store, swaps
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Every thread's accesses have a place in one order that keeps to `Ob`. `Places.antt` shows that there is one.
+pub record Placed (g : Graph) : Type 0 where
+  pub place : (event : ℕ) → ℕ
+  pub are_apart : (x y : ℕ) → In x g.size → In y g.size → place x ≡ place y → x ≡ y
+  pub keeps : {x y : ℕ} → Ob g x y → place x < place y
+
+-- After the start, only LDADDAL, SWPAL and CASAL write the word.
+abbrev pub OnlySwaps : Graph → (location : ℕ) → Type 0
+OnlySwaps g l =
+    (w : ℕ) → Stores g w → g.location w ≡ l → (g.kind w ≡ initial) ⊎ ((g.kind w ≡ swap_store) × (g.by_system w ≡ false))
+
+mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) where
+  -- Two events with the same thread, where one is of an initial value, are both of thread 0.
+  first_alone : (w r : ℕ) → Stores g w → g.kind w ≡ initial → Loads g r → Apart g w r
+  first_alone w r stores is_first (low, loads) same =
+      let zero = (formed.initial_apart w stores.0).0 is_first in
+      let also = (formed.initial_apart r low).1 (sym same ∙ zero) in
+      elim loads [
+        | inl is ↦ grind only (is, also)
+        | inr (inl is) ↦ grind only (is, also)
+        | inr (inr is) ↦ grind only (is, also)
+      ]
+
+  mod _ (l : ℕ) (only : OnlySwaps g l) where
+    -- Of two stores to the word, the one that comes first in the word's own order has the earlier place.
+    pub stores_in_order : (v w : ℕ)
+        → Overwrites g v w → g.location w ≡ l → at.place v < at.place w
+    stores_in_order v w over is_l = elim (ℕ_discrete (g.thread v) (g.thread w)) [
+      | no apart ↦ at.keeps (overwritten over apart)
+      | yes same ↦ elim (only w over.1 is_l) [
+          | inl is_first ↦ absurd (formed.initial_first w v over.1 is_first over)
+          | inr is_swap ↦ elim (dec_lt (g.slot v) (g.slot w)) [
+              | yes before ↦ at.keeps (before_release (inr over.0) (same, before) (over.1.0, inr is_swap))
+              | no after ↦ elim (dec_lt (g.slot w) (g.slot v)) [
+                  | yes before ↦ absurd (allowed.not_reversed w v (sym same, before) over)
+                  | no equal ↦ absurd (never_itself v w over same (omega only (after, equal)))
+                ]
+            ]
+        ]
+    ]
+      where
+        never_itself : (v w : ℕ)
+            → Overwrites g v w → g.thread v ≡ g.thread w → g.slot v ≡ g.slot w → ⊥
+        never_itself v w over same slot =
+            let not_first : ¬ (g.kind w ≡ initial) = λ is. formed.initial_first w v over.1 is over in
+            let one : w ≡ v =
+              formed.stores_once w v over.1 over.0 not_first (sym same) (sym slot) (sym over.2) in
+            omega only (over.3, subst (λ x. g.version x ≡ g.version v) (sym one) refl)
+
+    -- A load that misses a store comes before it.
+    pub misses_before : (r w : ℕ) → Misses g r w → g.location w ≡ l → at.place r < at.place w
+    misses_before r w miss is_l = elim (ℕ_discrete (g.thread r) (g.thread w)) [
+      | no apart ↦ at.keeps (missed miss apart)
+      | yes same ↦ elim (only w miss.1.1 is_l) [
+          | inl is_first ↦ absurd (formed.initial_first w _ miss.1.1 is_first miss.1)
+          | inr is_swap ↦ elim (dec_lt (g.slot r) (g.slot w)) [
+              | yes before ↦ at.keeps (before_release (inl miss.0.1) (same, before) (miss.1.1.0, inr is_swap))
+              | no after ↦ elim (dec_lt (g.slot w) (g.slot r)) [
+                  | yes before ↦ absurd (allowed.not_missed w r (sym same, before) miss)
+                  | no equal ↦
+                      at.keeps (swaps (formed.are_paired r w miss.0.1 miss.1.1 same
+                        (omega only (after, equal)) (sym miss.0.3 ∙ miss.1.2)))
+                ]
+            ]
+        ]
+    ]
+
+    -- 1. A load reads a store with an earlier place, and no other store has a place between them. This is so even of a
+    -- plain load, but only an acquire or a fence keeps what comes after it from having an earlier place.
+    pub reads_after : (r : ℕ) → Loads g r → g.location r ≡ l → at.place (g.source r) < at.place r
+    reads_after r loads is_l =
+        let from = formed.has_source r loads in
+        elim (ℕ_discrete (g.thread (g.source r)) (g.thread r)) [
+          | no apart ↦ at.keeps (seen from apart)
+          | yes same ↦ elim (only (g.source r) from.0 (from.3 ∙ is_l)) [
+              | inl is_first ↦ absurd (first_alone _ r from.0 is_first loads same)
+              | inr is_swap ↦ elim (dec_lt (g.slot (g.source r)) (g.slot r)) [
+                  | yes before ↦
+                      at.keeps
+                        (after_swap (formed.has_load _ from.0.0 is_swap.0).1 is_swap.1 (same, before) (inl loads))
+                  | no after ↦ absurd (allowed.not_later r _ from (sym same) (omega only after))
+                ]
+            ]
+        ]
+
+    pub reads_latest : (r w : ℕ)
+        → Loads g r → g.location r ≡ l
+        → Stores g w → g.location w ≡ l
+        → at.place w < at.place r
+        → g.version w ≤ g.version (g.source r)
+    reads_latest r w loads is_l stores also earlier =
+        let from = formed.has_source r loads in
+        elim (dec_lt (g.version (g.source r)) (g.version w)) [
+          | no fine ↦ omega only fine
+          | yes older ↦
+              let miss : Misses g r w =
+                (from, (from.0, stores, from.3 ∙ is_l ∙ sym also, older)) in
+              absurd (omega only (misses_before r w miss also, earlier))
+        ]
+
+    -- 2. One that loads and stores acts at one point: no store to the word has a place between what it reads and
+    -- its own store.
+    pub acts_at_once : (r v w : ℕ)
+        → Pair g r w → g.location w ≡ l
+        → Stores g v → g.location v ≡ l
+        → at.place v < at.place w
+        → g.version v ≤ g.version (g.source r)
+    acts_at_once r v w pair is_l stores also earlier =
+        let loads : Loads g r = (pair.0, inr (inr pair.2)) in
+        let from = formed.has_source r loads in
+        elim (dec_lt (g.version (g.source r)) (g.version v)) [
+          | no fine ↦ omega only fine
+          | yes older ↦
+              let writes : Stores g w = (pair.1, inr (inr (inr pair.3))) in
+              let same : g.location r ≡ l = pair.6 ∙ is_l in
+              let miss : Misses g r v = (from, (from.0, stores, from.3 ∙ same ∙ sym also, older)) in
+              let over : Overwrites g v w = earlier_first v w stores writes also is_l earlier in
+              absurd (allowed.atomic r v w pair miss over λ own missed_own under same_thread.
+                never_own r own w pair missed_own under same_thread)
+        ]
+      where
+        earlier_first : (v w : ℕ) → Stores g v → Stores g w → g.location v ≡ l → g.location w ≡ l
+            → at.place v < at.place w → Overwrites g v w
+        earlier_first v w first second is_l also before = elim (dec_lt (g.version v) (g.version w)) [
+          | yes less ↦ (first, second, is_l ∙ sym also, less)
+          | no more ↦ elim (dec_lt (g.version w) (g.version v)) [
+              | yes less ↦ absurd (omega only (before,
+                  stores_in_order w v (second, first, also ∙ sym is_l, less) is_l))
+              | no equal ↦
+                  let one = formed.are_distinct v w first second (is_l ∙ sym also)
+                    (omega only (more, equal)) in
+                  absurd (omega only (before, subst (λ x. at.place x ≡ at.place v) one refl))
+            ]
+        ]
+
+        never_own : (r own w : ℕ) → Pair g r w → Misses g r own → Overwrites g own w
+            → g.thread r ≡ g.thread own → ⊥
+        never_own r own w pair miss over same =
+            let with_w : g.thread own ≡ g.thread w = sym same ∙ pair.4 in
+            let slot : g.slot r ≡ g.slot w = pair.5 in
+            elim (dec_lt (g.slot own) (g.slot r)) [
+              | yes before ↦ allowed.not_missed own r (sym same, before) miss
+              | no after ↦ elim (dec_lt (g.slot r) (g.slot own)) [
+                  | yes before ↦
+                      allowed.not_reversed w own (sym with_w, omega only (slot, before)) over
+                  | no equal ↦
+                      let not_first : ¬ (g.kind own ≡ initial) =
+                        λ is. formed.initial_first own _ miss.1.1 is miss.1 in
+                      let one = formed.stores_once own w over.0 over.1 not_first with_w
+                        (omega only (slot, after, equal)) over.2 in
+                      omega only (over.3, subst (λ x. g.version x ≡ g.version own) one refl)
+                ]
+            ]
+
+    -- 3. A load of any kind that comes after `known` gives nothing older than what the word had there.
+    pub sees_what_is_known : (known q w : ℕ)
+        → Ob g known q
+        → Loads g q → g.location q ≡ l
+        → Stores g w → g.location w ≡ l
+        → at.place w ≤ at.place known
+        → g.version w ≤ g.version (g.source q)
+    sees_what_is_known known q w after loads is_l stores also earlier =
+        let from = formed.has_source q loads in
+        elim (dec_lt (g.version (g.source q)) (g.version w)) [
+          | no fine ↦ omega only fine
+          | yes older ↦
+              let miss : Misses g q w =
+                (from, (from.0, stores, from.3 ∙ is_l ∙ sym also, older)) in
+              absurd (omega only (misses_before q w miss also, earlier, at.keeps after))
+        ]

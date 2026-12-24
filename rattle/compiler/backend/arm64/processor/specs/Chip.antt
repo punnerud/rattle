@@ -4,20 +4,21 @@
 --
 -- X0 to X15 are `rax` to `r15`, and V0 to V7 have `xmm0` to `xmm7`. V16 and V17 stand for `ymm15`.
 
-from Arm64.Decode use Instr, add_stack, decode, ldr, richer, str, unscaled
+from Arm64.Decode use Instr, add_stack, casal, decode, ldaddal, ldr, richer, str, swpal, unscaled
 from Arm64.Execute use
-    Access, Machine, access_of, execute, holds, is_predictable, reads, runs, updates, writes
+    Access, Machine, access_of, execute, holds, is_predictable, reads, runs, updates, wrap, writes
 from Arm64.Richer use
-    Place, Richer, after_moving, before_moving, moves, moves_vector, pair, pair_vector,
-    sum_constant_at, sum_extended
+    Place, Richer, after_moving, before_moving, load_acquire, moves, moves_vector, pair, pair_vector,
+    store_release, sum_constant_at, sum_extended
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.assembler.specs.Encoding use condition_code, number, xmm_number
-from Rattle.assembler.specs.Follows use Allows, Chip
+pub from Rattle.assembler.specs.Follows use Allows
+from Rattle.assembler.specs.Follows use Chip
 from Rattle.assembler.specs.Machine use Flags, is_known, test
 from Rattle.assembler.types use instruction-Condition as Condition
 use RattleFunction.Processor as Processor
-from RattleFunction.Processor use Cpu, Image, Rights
+from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
 from RattleLanguage.Bytes use in_range, range
 from native.Bool use eqb
 from std.Bool use Bool, false, not, true, ◌&&◌
@@ -69,17 +70,46 @@ writes_sp _ = false
 pub record KeepsSp (i : Instr) : Type 0 where
   pub leaves : writes_sp i ≡ false
 
--- It runs whatever SP is, and leaves it.
-abbrev pub is_ordinary : Instr → Bool
-is_ordinary i = not (writes_sp i) && is_predictable i
-
--- ## A step
+-- ## The access that an instruction makes
 
 abbrev pub wanted : Option Access → Option Processor.Access
 wanted none = none
 wanted (some (reads address size)) = some (Processor.reads (range address size))
 wanted (some (writes address size)) = some (Processor.writes (range address size))
 wanted (some (updates address size)) = some (Processor.updates (range address size))
+
+-- What may make an atomic access: LDAR, STLR, and the updates that acquire and release. They acquire nothing if what they load
+-- goes to XZR, so that isn't among them. A plain LDR or STR is one access too, but Arm lets others pass it.
+abbrev pub Orders : Instr → Type 0
+Orders (richer (load_acquire _ _ _)) = Unit
+Orders (richer (store_release _ _ _)) = Unit
+Orders (swpal _ _ t _) = eqb t 31 ≡ false
+Orders (ldaddal _ _ t _) = eqb t 31 ≡ false
+Orders (casal _ own _ _) = eqb own 31 ≡ false
+Orders _ = ⊥
+
+abbrev pub MayAccess : Rights → Instr → Registers → Type 0
+MayAccess (plain readable writable) i registers = Allows (plain readable writable) (wanted (access_of i registers))
+MayAccess (atomic only) i registers = Orders i × Allows (atomic only) (wanted (access_of i registers))
+
+-- ## What follows a CASAL
+
+-- One that fails stores nothing, and then nothing says that a load before it comes before what the thread does later. So the
+-- next word is `DMB ISHLD`, whatever rights it runs with. This is said of the words alone, not of the registers: a thread on ARM64
+-- may come to the CASAL with a number that it has in no run where the threads take turns. See `order/README.md`.
+abbrev pub IsFollowed : Image → Registers → Instr → Type 0
+IsFollowed image registers (casal _ _ _ _) = HasWord image (wrap (registers.pc + 4)) 0xD50339BF
+IsFollowed _ _ _ = Unit
+
+abbrev pub is_exchange : Instr → Bool
+is_exchange (casal _ _ _ _) = true
+is_exchange _ = false
+
+-- It runs whatever SP is, leaves it, and asks nothing of the next word.
+abbrev pub is_ordinary : Instr → Bool
+is_ordinary i = not (writes_sp i) && not (is_exchange i) && is_predictable i
+
+-- ## A step
 
 abbrev pub machine_of : Cpu Registers → Machine
 machine_of cpu = record { registers = cpu.registers; bytes = cpu.bytes }
@@ -90,7 +120,7 @@ cpu_of now = record { registers = now.registers; bytes = now.bytes }
 -- All that it takes to run an instruction, but for what it does to SP.
 abbrev pub MayRunBut : Image → Rights → Cpu Registers → Instr → Type 0
 MayRunBut image rights cpu i =
-    IsNext image cpu.registers i × Allows rights (wanted (access_of i cpu.registers))
+    IsNext image cpu.registers i × IsFollowed image cpu.registers i × MayAccess rights i cpu.registers
 
 abbrev pub arm64_chip : Chip
 arm64_chip = record {

@@ -4,10 +4,10 @@
 
 from Arm64.Decode use Instr, decode, ldr, str, unscaled
 use Arm64.Execute
-from Arm64.Execute use access_of, byte_count, execute, wrap
+from Arm64.Execute use byte_count, execute, wrap
 from Arm64.State use Registers, reg, with_pc, with_reg
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_processor.specs.Chip use HasWord, arm64_chip, cpu_of, is_ordinary, machine_of, wanted
+from Rattle.arm64_processor.specs.Chip use HasWord, MayAccess, arm64_chip, cpu_of, is_ordinary, machine_of
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use
     is_load, is_load_there, is_store, is_store_there, number-lt, size_for
 from Rattle.arm64_processor.specs.Lemmas.Operands use near_address, run_address, same_load, same_store, there
@@ -48,7 +48,7 @@ pub at_once : {image : Image} {rights : Rights} {i : Instruction} {to : ℕ} {s 
     → now.registers.pc % 4 ≡ 0
     → decode word ≡ some j
     → is_ordinary j ≡ true
-    → Allows rights (wanted (access_of j now.registers))
+    → MayAccess rights j now.registers
     → HasExecuted arm64_chip i to s (cpu_of (execute j (machine_of now)))
     → DoesAtOnce image rights i to s now
 at_once {rights = rights} {i = i} {to} {s} {now} has_word is_aligned means can_predict allowed done =
@@ -80,16 +80,16 @@ fitting Bits32 address bytes = omega only (load-lt 4 address bytes)
 fitting Bits64 address bytes = omega only (load-lt 8 address bytes)
 
 -- A load or a store in one word, from wherever its address is.
-pub record Reached (image : Image) (rights : Rights) (i : Instruction) (a : Address) (n imm9 code pc to : ℕ) (s : Core)
+pub record Reached (image : Image) (readable writable : (address : ℕ) → Bool) (i : Instruction) (a : Address) (n imm9 code pc to : ℕ) (s : Core)
     (now : Cpu Registers) : Type 0 where
   pub word : HasWord image pc code
   pub sizes : (to ≡ pc + 4) × (pc % 4 ≡ 0) × (to < 2 ^ 47)
   pub is_general : n < 31  -- so not the stack pointer
   pub address : Execute.access_address unscaled n imm9 now.registers ≡ effective a s
-  pub allowed : Allows rights (Small.access_of i s)
+  pub allowed : Allows (plain readable writable) (Small.access_of i s)
   pub stands : Stands no_hole s pc now
 
-mod _ {image : Image} {rights : Rights} where
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
   loads_there : (i : Instruction) (r : Register) (w : Width) (a : Address) (n imm9 code : ℕ) {pc to : ℕ} {s : Core}
       {now : Cpu Registers}
       → decode code ≡ some (ldr (size_for w) unscaled (number r) n imm9)
@@ -97,12 +97,12 @@ mod _ {image : Image} {rights : Rights} where
       → Small.MayGive i s 0
       → (Small.destination i to s ≡ to)
         × (Small.execute i to 0 s ≡ set_register r (Small.load (Small.byte_count w) (effective a s) s.bytes) s)
-      → Reached image rights i a n imm9 code pc to s now
-      → DoesAtOnce image rights i to s now
+      → Reached image readable writable i a n imm9 code pc to s now
+      → DoesAtOnce image (plain readable writable) i to s now
   loads_there i r w a n imm9 code {pc} {to} {s} {now} means accesses gives goes place =
-      at_once {i = i} {to = to} {s = s} (word_at place.stands.is_at place.word)
+      at_once {rights = plain readable writable} {i = i} {to = to} {s = s} (word_at place.stands.is_at place.word)
         (omega only (place.stands.is_at, place.sizes)) means (no_stack n place.is_general)
-        (rw (same_count w, place.address) (subst (Allows rights) accesses place.allowed))
+        (rw (same_count w, place.address) (subst (Allows (plain readable writable)) accesses place.allowed))
         (finished i to s _ gives goes.1
           (subst⁻¹ (λ at. Stands no_hole (set_register r word s) at loaded_to) goes.0
             (sets {now = now} r word _ place.sizes.0 place.sizes.2
@@ -123,10 +123,10 @@ mod _ {image : Image} {rights : Rights} where
 
   stores_there : (w : Width) (a : Address) (r : Register) (n imm9 code : ℕ) {pc to : ℕ} {s : Core} {now : Cpu Registers}
       → decode code ≡ some (str (size_for w) unscaled (number r) n imm9)
-      → Reached image rights (Store w a r) a n imm9 code pc to s now
-      → DoesAtOnce image rights (Store w a r) to s now
+      → Reached image readable writable (Store w a r) a n imm9 code pc to s now
+      → DoesAtOnce image (plain readable writable) (Store w a r) to s now
   stores_there w a r n imm9 code {pc} {to} {s} {now} means place =
-      at_once {i = Store w a r} {to = to} {s = s} (word_at place.stands.is_at place.word)
+      at_once {rights = plain readable writable} {i = Store w a r} {to = to} {s = s} (word_at place.stands.is_at place.word)
         (omega only (place.stands.is_at, place.sizes)) means (no_stack n place.is_general)
         (rw (same_count w, place.address) place.allowed)
         (finished (Store w a r) to s _ tt refl (record {
@@ -158,15 +158,15 @@ far_code (Load r w a) = place_word 0x38400000 w (number r)
 far_code (Store w a r) = place_word 0x38000000 w (number r)
 far_code _ = 0
 
-mod _ {image : Image} {rights : Rights} where
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
   pub does_near : {i : Instruction} {a : Address} {words : List ℕ} (pc to : ℕ) (s : Core) (now : Cpu Registers)
       → IsAccess i a words
       → IsI32 a.offset × (is_near_base a ≡ true)
       → HasWord image pc (near_code i)
       → (to ≡ pc + 4) × (pc % 4 ≡ 0) × (to < 2 ^ 47)
-      → Allows rights (Small.access_of i s)
+      → Allows (plain readable writable) (Small.access_of i s)
       → Stands no_hole s pc now
-      → DoesAtOnce image rights i to s now
+      → DoesAtOnce image (plain readable writable) i to s now
   does_near pc to s now (by_move r a) fits word sizes allowed stands =
       loads_there (Mov r (Mem a)) r Bits64 a (number a.base) (low_bits a.offset % 2 ^ 9) _
         (is_load Bits64 (number r) a (omega only (number-lt r))) refl tt (refl, refl)
@@ -206,10 +206,10 @@ mod _ {image : Image} {rights : Rights} where
       → IsAccess i a words
       → HasWord image pc (far_code i)
       → (to ≡ pc + 4) × (pc % 4 ≡ 0) × (to < 2 ^ 47)
-      → Allows rights (Small.access_of i s)
+      → Allows (plain readable writable) (Small.access_of i s)
       → Stands no_hole s pc now
       → now.registers.x 16 % 2 ^ 64 ≡ effective a s
-      → DoesAtOnce image rights i to s now
+      → DoesAtOnce image (plain readable writable) i to s now
   does_there pc to s now (by_move r a) word sizes allowed stands address =
       loads_there (Mov r (Mem a)) r Bits64 a 16 0 _ (is_load_there (number r) (omega only (number-lt r)) Bits64) refl tt
         (refl, refl)
@@ -257,7 +257,7 @@ pub does_access : {image : Image} {readable writable : (address : ℕ) → Bool}
 does_access {image} {readable} {writable} i a pc to s now access fits site =
     elim (near_or_far access site.words site.ends) [
       | inl (is_near, word, is_end) ↦
-        in_one (does_near {rights = plain readable writable} pc to s now access (fits, is_near) word (omega only (is_end, site.sizes)) site.allowed site.stands)
+        in_one (does_near {readable = readable} {writable = writable} pc to s now access (fits, is_near) word (omega only (is_end, site.sizes)) site.allowed site.stands)
       | inr (words, is_end) ↦ run_address a pc fits (site.sizes.0, omega only (is_end, few_address a, site.sizes)) words site.stands (lands is_end)
     ]
   where
@@ -274,4 +274,4 @@ does_access {image} {readable} {writable} i a pc to s now access fits site =
         → HasWords image last [ far_code i ]
         → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip i to s) after
     lands is_end after last is_last stands address (then word _) =
-        on (in_one (does_there {rights = plain readable writable} last to s after access word (omega only (is_end, is_last, site.sizes)) site.allowed stands address))
+        on (in_one (does_there {readable = readable} {writable = writable} last to s after access word (omega only (is_end, is_last, site.sizes)) site.allowed stands address))

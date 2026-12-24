@@ -1,0 +1,211 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **From a run of the ARM64 model to the drawing that the theorem is about.** `Runs` is what a run on several processors is: each
+-- thread steps by the model, from what its loads found, and `Graph` has an event for each byte that a step loads or
+-- stores. Nothing in it is about `Code` or about accesses.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Graph, In, Loads, Stores, acquire_load, plain_load, plain_store, release_store, swap_load, swap_store, Kind, fence, initial, load_fence
+pub from Rattle.arm64_order.specs.Lemmas.Stepped use in_all, in_the_step, size_of
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, Steps, all_true, both_true, code, covered, fits_it, fits_step, knows_it, does_load, does_order, finds, found_value, loads, not_both, quiet, remakes, state, state_first, state_next, stores, touches, updates
+from Rattle.arm64_order.specs.Lemmas.Threads use History
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, fun_ext, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub load_kind : Does → Kind
+load_kind (loads true _ _) = acquire_load
+load_kind (loads false _ _) = plain_load
+load_kind _ = swap_load
+
+abbrev pub store_kind : Does → Kind
+store_kind (stores true _ _) = release_store
+store_kind (stores false _ _) = plain_store
+store_kind _ = swap_store
+
+abbrev pub is_update : Does → Bool
+is_update (updates _ _) = true
+is_update (remakes _ _) = true
+is_update _ = false
+
+abbrev pub may_store : Does → Bool → Type 0
+may_store quiet it = it ≡ false
+may_store (loads _ _ _) it = it ≡ false
+may_store (stores _ _ _) it = it ≡ true
+may_store (updates _ _) _ = Unit
+may_store (remakes _ _) it = it ≡ true
+
+-- Of two steps, whether one changes the kernel's table and the other what is in a page.
+abbrev pub table_and_page : Does → Does → Bool
+table_and_page (remakes _ _) (stores false _ _) = true
+table_and_page (stores false _ _) (remakes _ _) = true
+table_and_page _ _ = false
+
+mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) (parts : Parts) (g : Graph) where
+  -- One thread's steps, and the events of each by the byte.
+  pub record Run : Type 1 where
+    pub ran : (thread step : ℕ) → Type 0
+    pub before : (thread step : ℕ) → State
+    pub load : (thread step address : ℕ) → ℕ
+    pub store : (thread step address : ℕ) → ℕ
+    pub piece_of : (thread step address : ℕ) → ℕ  -- the access that has the byte
+    pub stores_too : (thread step : ℕ) → Bool  -- A CASAL that fails needn't, but may store what it found.
+
+  mod _ (r : Run) where
+    abbrev pub does_here : (thread step : ℕ) → Does
+    does_here t n = steps.does (r.before t n)
+
+    -- What the step found in memory: for each byte that it loads, the value of the store that the load reads from.
+    abbrev pub got : (thread step address : ℕ) → ℕ
+    got t n a = cond (does_load (does_here t n) && in_all parts.limit (does_here t n) a) (g.value (g.source (r.load t n a))) 0
+
+    pub record IsRun : Type 0 where
+      pub begins : (t : ℕ) → r.before t 0 ≡ start t
+      pub goes_on : (t n : ℕ) → r.ran t n → r.before t (suc n) ≡ steps.next (r.before t n) (got t n)
+      pub from_the_start : (t n low : ℕ) → r.ran t n → low ≤ n → r.ran t low
+      pub is_known : (t n : ℕ) → r.ran t n → steps.knows (r.before t n) ≡ true
+      -- The pieces of a step have all its bytes, each byte once, and none is without any.
+      pub has_all : (t n a : ℕ) → r.ran t n → in_all parts.limit (does_here t n) a ≡ true
+          → (parts.first t n ≤ r.piece_of t n a) × (r.piece_of t n a < parts.first t (suc n))
+            × (touches parts.limit (does_here t n) (parts.offset t (r.piece_of t n a)) (parts.size t (r.piece_of t n a)) a ≡ true)
+      pub has_once : (t n slot a : ℕ) → r.ran t n → parts.first t n ≤ slot → slot < parts.first t (suc n)
+          → touches parts.limit (does_here t n) (parts.offset t slot) (parts.size t slot) a ≡ true
+          → slot ≡ r.piece_of t n a
+      pub not_empty : (t n slot : ℕ) → r.ran t n → parts.first t n ≤ slot → slot < parts.first t (suc n)
+          → (a : ℕ) × (touches parts.limit (does_here t n) (parts.offset t slot) (parts.size t slot) a ≡ true)
+      -- LDAR, STLR and the updates are of an aligned word, and the processor faults or tears otherwise.
+      pub orders_alone : (t n : ℕ) → r.ran t n → does_order (does_here t n) ≡ true → parts.first t (suc n) ≡ suc (parts.first t n)
+
+    abbrev pub IsAt : (t n a event : ℕ) → Type 0
+    IsAt t n a x = (g.thread x ≡ suc t) × (g.slot x ≡ n) × (g.location x ≡ a)
+
+    -- Two neighbouring steps of the kernel's that are in one call.
+    abbrev pub SameCall : (t n next : ℕ) → Type 0
+    SameCall t n m =
+        (m ≡ suc n) × (steps.calls (r.before t n) ≡ true) × (steps.calls (r.before t m) ≡ true)
+        × (table_and_page (does_here t n) (does_here t m) ≡ true)
+
+    -- What lies between two steps when one of them is the kernel's.
+    abbrev pub Kept : (t n later : ℕ) → Type 0
+    Kept t n later = ((m : ℕ) × (n < m) × (m < later) × (steps.orders (r.before t m) ≡ some fence)) ⊎ SameCall t n later
+
+    -- The graph has the steps' accesses.
+    pub record HasEvents (first : (address : ℕ) → ℕ) : Type 0 where
+      pub loads_it : (t n a : ℕ) → r.ran t n → does_load (does_here t n) ≡ true → in_all parts.limit (does_here t n) a ≡ true
+          → Loads g (r.load t n a) × (g.kind (r.load t n a) ≡ load_kind (does_here t n)) × IsAt t n a (r.load t n a)
+      pub stores_it : (t n a : ℕ) → r.ran t n → r.stores_too t n ≡ true → in_all parts.limit (does_here t n) a ≡ true
+          → Stores g (r.store t n a) × (g.kind (r.store t n a) ≡ store_kind (does_here t n)) × IsAt t n a (r.store t n a)
+            × (g.value (r.store t n a) ≡ steps.leaves (r.before t n) (got t n) a)
+      -- Whose it is: a call's, or a word's. The kernel's own updates are in calls alone.
+      pub loads_by : (t n a : ℕ) → r.ran t n → does_load (does_here t n) ≡ true → in_all parts.limit (does_here t n) a ≡ true
+          → g.by_system (r.load t n a) ≡ steps.calls (r.before t n)
+      pub stores_by : (t n a : ℕ) → r.ran t n → r.stores_too t n ≡ true → in_all parts.limit (does_here t n) a ≡ true
+          → g.by_system (r.store t n a) ≡ steps.calls (r.before t n)
+      pub which_store : (t n : ℕ) → r.ran t n → may_store (does_here t n) (r.stores_too t n)
+      -- An update that stores nothing leaves all as it was.
+      pub leaves_it : (t n a : ℕ) → r.ran t n → r.stores_too t n ≡ false → does_load (does_here t n) ≡ true
+          → in_all parts.limit (does_here t n) a ≡ true → steps.leaves (r.before t n) (got t n) a ≡ got t n a
+      pub belongs : (x : ℕ) → Stores g x → ¬ (g.kind x ≡ initial)
+          → (t n : ℕ) × r.ran t n × (r.stores_too t n ≡ true) × (in_all parts.limit (does_here t n) (g.location x) ≡ true)
+            × (r.store t n (g.location x) ≡ x)
+      pub starts_with : (x : ℕ) → Stores g x → g.kind x ≡ initial → g.value x ≡ first (g.location x)
+      -- What one access has is single-copy atomic.
+      pub one_load : (t n a b : ℕ) → r.ran t n → does_load (does_here t n) ≡ true
+          → in_all parts.limit (does_here t n) a ≡ true → in_all parts.limit (does_here t n) b ≡ true
+          → r.piece_of t n a ≡ r.piece_of t n b → g.is_one (r.load t n a) (r.load t n b) ≡ true
+      pub one_store : (t n a b : ℕ) → r.ran t n → r.stores_too t n ≡ true
+          → in_all parts.limit (does_here t n) a ≡ true → in_all parts.limit (does_here t n) b ≡ true
+          → r.piece_of t n a ≡ r.piece_of t n b → g.is_one (r.store t n a) (r.store t n b) ≡ true
+      -- A barrier has its event, and there is no other event of a barrier.
+      pub fences_it : (t n : ℕ) (kind : Kind) → r.ran t n → steps.orders (r.before t n) ≡ some kind
+          → (f : ℕ) × In f g.size × (g.kind f ≡ kind) × (g.thread f ≡ suc t) × (g.slot f ≡ n)
+      pub fenced_by : (f : ℕ) → In f g.size → (g.kind f ≡ fence) ⊎ (g.kind f ≡ load_fence)
+          → (t n : ℕ) × r.ran t n × (g.thread f ≡ suc t) × (g.slot f ≡ n) × (steps.orders (r.before t n) ≡ some (g.kind f))
+      -- An update stores, also if the value stays the same: SWPAL and LDADDAL do. Only a compare-exchange may leave it out.
+      pub always_stores : (t n : ℕ) → r.ran t n → is_update (does_here t n) ≡ true → steps.may_fail (r.before t n) ≡ false
+          → r.stores_too t n ≡ true
+      -- A call of the system lies between two `DMB ISH` of the program's, with no access between either and the call. A call that maps or
+      -- unmaps a page has two steps, with nothing of the program's between them.
+      pub is_fenced_before : (t n call a : ℕ) → r.ran t call → n < call → steps.calls (r.before t call) ≡ true
+          → in_all parts.limit (does_here t n) a ≡ true
+          → Kept t n call
+      pub is_fenced_after : (t call n a : ℕ) → r.ran t n → call < n → steps.calls (r.before t call) ≡ true
+          → in_all parts.limit (does_here t n) a ≡ true
+          → Kept t call n
+
+    -- What each access gave.
+    abbrev pub gave : (thread : ℕ) → History
+    gave t j a =
+        let n = parts.number t j in
+        cond (does_load (does_here t n) && covered steps start parts t j (does_here t n) a) (g.value (g.source (r.load t n a))) 0
+
+    -- So the state that `Stepped` computes from those is the machine's own.
+    pub state_is : (is_run : IsRun) (t n : ℕ) → ((m : ℕ) → m < n → r.ran t m) → state steps start parts t n (gave t) ≡ r.before t n
+    state_is is_run t zero _ = state_first steps start parts t (gave t) ∙ sym (is_run.begins t)
+    state_is is_run t (suc n) all =
+        state_next steps start parts t n (gave t)
+        ∙ ap (λ s. steps.next s (finds steps start parts t n s (gave t))) (state_is is_run t n (λ m less. all m (omega only less)))
+        ∙ ap (steps.next (r.before t n)) (fun_ext finds_it)
+        ∙ sym (is_run.goes_on t n (all n omega))
+      where
+        value : (a : ℕ) → ℕ
+        value a = g.value (g.source (r.load t n a))
+
+        finds_it : (a : ℕ) → finds steps start parts t n (r.before t n) (gave t) a ≡ got t n a
+        finds_it a = go (does_load (does_here t n) && in_all parts.limit (does_here t n) a) refl
+          where
+            here : (piece : ℕ) → parts.first t n ≤ piece → piece < parts.first t n + (parts.first t (suc n) - parts.first t n)
+                → parts.number t piece ≡ n
+            here piece low high = parts.is_in t n piece low (omega only (low, high))
+
+            Has : (piece m : ℕ) → Bool
+            Has piece m = does_load (does_here t m) && covered steps start parts t piece (does_here t m) a
+
+            gave_value : (piece : ℕ) → parts.number t piece ≡ n → Has piece n ≡ true → gave t piece a ≡ value a
+            gave_value piece is_n it =
+                subst⁻¹ (λ m. cond (Has piece m) (g.value (g.source (r.load t m a))) 0 ≡ value a) is_n
+                  (ap (λ c. cond c (value a) 0) it)
+
+            go : (all_of_it : Bool) → does_load (does_here t n) && in_all parts.limit (does_here t n) a ≡ all_of_it
+                → finds steps start parts t n (r.before t n) (gave t) a ≡ cond all_of_it (value a) 0
+            go true it =
+                let two = both_true (does_load (does_here t n)) (in_all parts.limit (does_here t n) a) it in
+                let has = is_run.has_all t n a (all n omega) two.1 in
+                found_value steps start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) (does_here t n) (gave t) a (value a)
+                  (λ piece low high touched. gave_value piece (here piece low high) touched)
+                  (inl (r.piece_of t n a, has.0, omega only (has.0, has.1), rw (two.0, has.2) refl))
+            go false nothing =
+                found_value steps start parts t (parts.first t n) (parts.first t (suc n) - parts.first t n) (does_here t n) (gave t) a 0
+                  (λ piece low high touched.
+                    let two = both_true (does_load (does_here t n))
+                        (touches parts.limit (does_here t n) (parts.offset t piece) (parts.size t piece) a) touched in
+                    absurd (not_both (rw (two.0, in_the_step parts.limit (does_here t n) (parts.offset t piece) (parts.size t piece) a two.1) refl) nothing))
+                  (inr refl)
+
+    -- The pieces of the run on ARM64 fit its steps.
+    pub each_fits : (is_run : IsRun) (t n : ℕ) → r.ran t n → fits_step parts t n (does_here t n) ≡ true
+    each_fits is_run t n ran =
+        fits_it parts t n (does_here t n) (λ orders. is_run.orders_alone t n ran orders) (λ a has.
+          let it = is_run.has_all t n a ran has in
+          (r.piece_of t n a, it.0, it.1, it.2))
+
+    -- So the thread really came there.
+    pub it_can : (is_run : IsRun) (t j : ℕ) → j < parts.first t (suc (parts.number t j)) → r.ran t (parts.number t j)
+        → (code steps start parts).can t j (gave t) ≡ true
+    it_can is_run t j is_one ran =
+        rw (all_true (suc (parts.number t j)) (λ n. knows_it steps start parts t n (state steps start parts t n (gave t)))
+              (λ n low. fits n (is_run.from_the_start t (parts.number t j) n ran (omega only low))),
+            is_below j (parts.first t (suc (parts.number t j))) is_one) refl
+      where
+        is_below : (a b : ℕ) → a < b → ltb a b ≡ true
+        is_below a b less = grind_qf only less
+
+        fits : (n : ℕ) → r.ran t n → knows_it steps start parts t n (state steps start parts t n (gave t)) ≡ true
+        fits n ran_it =
+            subst⁻¹ (λ s. knows_it steps start parts t n s ≡ true)
+              (state_is is_run t n (λ m less. is_run.from_the_start t n m ran_it (omega only less)))
+              (rw (is_run.is_known t n ran_it, each_fits is_run t n ran_it) refl)

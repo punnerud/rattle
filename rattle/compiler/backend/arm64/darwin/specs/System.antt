@@ -11,8 +11,9 @@
 -- `IsDarwin` of a kernel. See `../README.md` for the assumptions in words.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Chip use Quiet, Silent, add_symbol, darwin_chip, error_symbol, place_of, quiet_of
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use
+    Quiet, Silent, add_symbol, darwin_chip, error_symbol, place_of, quiet_of
 from Rattle.arm64_darwin.specs.LastError use error_number
 from Rattle.arm64_darwin.specs.MachO use Name, page
 from Rattle.arm64_theory.specs.Chip use HasWord
@@ -22,6 +23,7 @@ from RattleBehavior.Behavior use exited, overflowed, panicked
 use RattleDarwin.Exit
 use RattleDarwin.Mmap
 use RattleDarwin.Munmap
+use RattleDarwin.Pread
 use RattleDarwin.Read
 use RattleDarwin.Sigaction
 use RattleDarwin.WaitOnAddress
@@ -30,8 +32,8 @@ from RattleDarwin.Words use failed, failed_long, int
 use RattleDarwin.Write
 from RattleFunction.Processor use Cpu, Image, Rights
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Bytes use Range, end_of, range
-from RattleLanguage.Options use only_if
+from RattleLanguage.Bytes use Range, end_of
+from RattleLanguage.Options use is_some, only_if
 from RattleThreads.Kernel use
     Kernel, Service, closes, ends_process, finds_transfer, maps, sets_up, unmaps, waits, wakes, yields
 from native.Bool use eqb, leb, ltb
@@ -41,7 +43,7 @@ from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 pub data Call : Type 0 where
-  exits maps_pages unmaps_pages reads_file writes_file : Call
+  exits maps_pages unmaps_pages reads_file reads_nothing writes_file : Call
   waits_on wakes_one wakes_all gives_way sets_action : Call
 
 -- The names in the file have C's underscore in front.
@@ -54,6 +56,8 @@ symbol_of unmaps_pages =  -- munmap
     [ 95, 109, 117, 110, 109, 97, 112 ]
 symbol_of reads_file =  -- read
     [ 95, 114, 101, 97, 100 ]
+symbol_of reads_nothing =  -- pread
+    [ 95, 112, 114, 101, 97, 100 ]
 symbol_of writes_file =  -- write
     [ 95, 119, 114, 105, 116, 101 ]
 symbol_of waits_on =  -- os_sync_wait_on_address
@@ -77,6 +81,16 @@ service_for _ exits x = some (ends_process (exited (Exit.code_of (x 0))))
 service_for _ maps_pages x = only_if (Mmap.asks (x 0) (x 1) (x 2) (x 3) (x 4) (x 5)) (maps (x 1))
 service_for _ unmaps_pages x = only_if (Munmap.asks (x 0) (x 1)) (unmaps (Munmap.takes (x 0) (x 1)))
 service_for _ reads_file x = some (
+    finds_transfer λ _. some (record {
+      name = "read";
+      arguments = [ int (x 0), x 2 ];
+      sent = [];
+      unshown = 0;
+      filled = [ Read.writes (x 1) (x 2) ];
+      lent = none;
+    }))
+-- A read with no room. `read` itself would take a datagram, which Linux's leaves.
+service_for _ reads_nothing x = only_if (Pread.asks (x 2) (x 3)) (
     finds_transfer λ _. some (record {
       name = "read";
       arguments = [ int (x 0), x 2 ];
@@ -117,11 +131,11 @@ on_stack stack _ sp =
     eqb (sp % 16) 0 && leb (stack.start + library_room) sp && leb sp (end_of stack)
 
 -- There is room for each of them.
-pub record MayCall (may_call : Name → (sp : ℕ) → Bool) (sp : ℕ) : Type 0 where
+pub record MayCall (quiet : Quiet) (may_call : Name → (sp : ℕ) → Bool) (sp : ℕ) : Type 0 where
   pub of_call : (call : Call) → may_call (symbol_of call) sp ≡ true
-  -- And for the two that find a failure's number.
-  pub to_find : may_call error_symbol sp ≡ true
-  pub to_add : may_call add_symbol sp ≡ true
+  -- And for those that show nothing: the two that find a failure's number, and the C functions that compute.
+  pub quietly : quiet.has_room sp ≡ true
+  pub fits : sp < 2 ^ 64
 
 -- X0 once `read` or `write` has moved this many bytes, or failed with any number at all.
 abbrev pub moves_bytes : (result : ℤ) (word : ℕ) → Type 0
@@ -174,11 +188,22 @@ break_word = 0xD4200020
 pub record FindsError (quiet : Quiet) (image : Image) : Type 0 where
   pub outside : (which : Silent) → image.bytes (place_of quiet which) ≡ none
   pub among : (a b : Silent) → place_of quiet a ≡ place_of quiet b → a ≡ b
+  -- So are the functions that compute a number.
+  pub are_others : (address : ℕ)
+      → is_some (quiet.computes address) ≡ true
+      → (image.bytes address ≡ none) × ((which : Silent) → ¬ (address ≡ place_of quiet which))
 
 pub record IsDarwin {quiet : Quiet} (abi : Running.Abi (darwin_chip quiet))
     (kernel : Kernel (processor_of (darwin_chip quiet) abi)) (image : Image) (address_of : Name → ℕ)
     (may_call : Name → (sp : ℕ) → Bool) : Type 0 where
-  pub is_quiet : quiet ≡ quiet_of address_of may_call
+  -- Which functions compute, and what, is another matter, and so is the room that they need.
+  pub is_quiet : quiet ≡ record (quiet_of address_of may_call) {
+    computes = quiet.computes;
+    has_room = quiet.has_room;
+  }
+  pub asks_room : (sp : ℕ)
+      → quiet.has_room sp ≡ true
+      → (may_call error_symbol sp ≡ true) × (may_call add_symbol sp ≡ true)
   pub finds_error : FindsError quiet image
   pub is_not_run : (rights : Rights) (cpu : Cpu Registers)
       → (darwin_chip quiet).MayRun image rights cpu
@@ -205,4 +230,4 @@ pub record IsDarwin {quiet : Quiet} (abi : Running.Abi (darwin_chip quiet))
       → after.sp ≡ before.sp
   -- A new thread has a stack with room.
   pub new_stack_has_room :
-      (parent child : Registers) → kernel.Forks parent child → MayCall may_call child.sp
+      (parent child : Registers) → kernel.Forks parent child → MayCall quiet may_call child.sp

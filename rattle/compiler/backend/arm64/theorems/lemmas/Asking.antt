@@ -1,0 +1,208 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What the two steps of a call that maps or unmaps say of bytes**, by the kernel's table of `Calls`. No process is in this.
+
+from Arm64.Execute use Bytes
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Calls use
+    answer, are_free, clears, entry_of, gives, granted, has_entry, is_granted, macos, no_pages, page_access, page_sets, pages, pages_in,
+    size_asked, spoils, table_at, table_size, takes
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use in_kind
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, both_true, in_all, quiet, remakes, stores, touches
+from Rattle.arm64_theorems.specs.Lemmas.Tabled use entry
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleThreads.Kernel use whole_pages
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- X0 and X1 as they are at the call.
+abbrev pub asked_for : Registers → Range
+asked_for s = range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 64)
+
+-- macOS unmaps whole pages of 16 KiB, from the start of one.
+abbrev pub HasWholePages : Registers → Type 0
+HasWholePages s = (s.x 0 % 2 ^ 64 % 2 ^ 14 ≡ 0) × (s.x 1 % 2 ^ 64 % 2 ^ 14 ≡ 0)
+
+-- Where the table may say that new pages are.
+pub record IsGood (word size : ℕ) : Type 0 where
+  pub is_page : word % 2 ^ 14 ≡ 0
+  pub isnt_0 : 1 ≤ word
+  pub is_low : word + pages_in macos size * 2 ^ 14 + 2 ^ 14 ≤ 2 ^ 47
+
+abbrev pub MayMap : (word size : ℕ) → Type 0
+MayMap word size = (word ≡ no_pages) ⊎ IsGood word size
+
+-- All the bytes that the second step of a mapping has zeros for.
+abbrev pub new_bytes : (word size : ℕ) → Range
+new_bytes word size = range (word % 2 ^ 64) (cond (eqb word no_pages) 0 (pages_in macos size * 2 ^ 14))
+
+abbrev pub cleared : Registers → Range
+cleared s = new_bytes (s.x 0) (size_asked s)
+
+mod _ where
+  unfolding are_free
+
+  each_free : (bytes : ℕ → ℕ) (from count n : ℕ) → n < count → are_free bytes from count ≡ true → bytes (from + n) ≡ 0
+  each_free _ _ zero _ low _ = absurd (omega only low)
+  each_free bytes from (suc count) n low all =
+      let two = both_true (eqb (bytes (from + count)) 0) (are_free bytes from count) all in
+      elim (ℕ_discrete n count) [
+        | yes same ↦ ap (λ n. bytes (from + n)) same ∙ (grind_qf only two.0)
+        | no other ↦ each_free bytes from count n (omega only (low, other)) two.1
+      ]
+
+-- **What the kernel gave.**
+pub data IsGiven (s : Registers) (bytes : Bytes) : Type 0 where
+  refused : is_granted macos s bytes ≡ false → granted macos s bytes ≡ no_pages → IsGiven s bytes
+  given : is_granted macos s bytes ≡ true → granted macos s bytes ≡ answer s 0 → IsGood (answer s 0) (size_asked s)
+      → ((n : ℕ) → n < pages_in macos (size_asked s) → bytes (entry_of macos (answer s 0) + n) ≡ 0)
+      → IsGiven s bytes
+
+pub is_given : (s : Registers) (bytes : Bytes) → IsGiven s bytes
+is_given s bytes = go (is_granted macos s bytes) refl
+  where
+    go : (b : Bool) → is_granted macos s bytes ≡ b → IsGiven s bytes
+    go false is = refused is (ap (λ b. cond b (answer s 0) no_pages) is)
+    go true is =
+        let outer = both_true (ltb 0 (answer s 0) && eqb (answer s 0 % 2 ^ 14) 0) _ is in
+        let front = both_true (ltb 0 (answer s 0)) (eqb (answer s 0 % 2 ^ 14) 0) outer.0 in
+        let back = both_true (not (ltb (2 ^ 47) (answer s 0 + pages_in macos (size_asked s) * 2 ^ 14 + 2 ^ 14)))
+          (are_free bytes (entry_of macos (answer s 0)) (pages_in macos (size_asked s))) outer.1 in
+        given is (ap (λ b. cond b (answer s 0) no_pages) is)
+          (record { is_page = grind_qf only front.1; isnt_0 = grind_qf only front.0; is_low = grind_qf only back.0 })
+          (λ n low. each_free bytes (entry_of macos (answer s 0)) (pages_in macos (size_asked s)) n low back.1)
+
+pub given_may : (s : Registers) (bytes : Bytes) → MayMap (granted macos s bytes) (size_asked s)
+given_may s bytes = elim (is_given s bytes) [
+  | refused _ is ↦ inl is
+  | given _ is good _ ↦ inr (subst (λ word. IsGood word (size_asked s)) (sym is) good)
+]
+
+-- ## The entries of whole pages
+
+pub entry_in : (start size a : ℕ) → start % 2 ^ 14 ≡ 0 → has_entry macos start size (entry a) ≡ true
+    → in_range (range start (pages_in macos size * 2 ^ 14)) a ≡ true
+entry_in start size a aligned here = grind_qf only (aligned, here)
+
+pub entry_out : (start size a : ℕ) → start % 2 ^ 14 ≡ 0 → in_range (range start (pages_in macos size * 2 ^ 14)) a ≡ true
+    → has_entry macos start size (entry a) ≡ true
+entry_out start size a aligned here = grind_qf only (aligned, here)
+
+-- The number of the page among those that are asked for.
+pub entry_number : (start size a : ℕ) → start % 2 ^ 14 ≡ 0 → in_range (range start (pages_in macos size * 2 ^ 14)) a ≡ true
+    → (n : ℕ) × (n < pages_in macos size) × (entry_of macos start + n ≡ entry a)
+entry_number start size a aligned here =
+    (a / 2 ^ 14 - start / 2 ^ 14, grind_qf only (aligned, here), grind_qf only (aligned, here))
+
+pub entry_is_there : (limit a : ℕ) → table_at macos + table_size macos ≤ limit → a < 2 ^ 47
+    → in_all limit (remakes (table_at macos) (table_size macos)) (entry a) ≡ true
+entry_is_there limit a wide low = grind_qf only (wide, low)
+
+-- What is new lies low, and the system's pages of 4 KiB are among it.
+pub new_is_low : (word size a : ℕ) → MayMap word size → in_range (new_bytes word size) a ≡ true → a < 2 ^ 47
+new_is_low word size a (inl is) here = absurd (grind_qf only (here, is))
+new_is_low word size a (inr good) here = by_answer (eqb word no_pages) here
+  where
+    by_answer : (b : Bool) → in_range (range (word % 2 ^ 64) (cond b 0 (pages_in macos size * 2 ^ 14))) a ≡ true → a < 2 ^ 47
+    by_answer true wrong = absurd (grind_qf only wrong)
+    by_answer false it = grind_qf only (it, good.is_low)
+
+pub isnt_none : (word size : ℕ) → IsGood word size → eqb word no_pages ≡ false
+isnt_none word size good = grind_qf only good.is_low
+
+pub good_bytes : (word size a : ℕ) → IsGood word size
+    → in_range (new_bytes word size) a ≡ in_range (range word (pages_in macos size * 2 ^ 14)) a
+good_bytes word size a good =
+    let its_own : word % 2 ^ 64 ≡ word = omega only good.is_low in
+    rw (isnt_none word size good, its_own) refl
+
+pub small_pages_too : (word size a : ℕ) → IsGood word size → in_range (whole_pages (range word size)) a ≡ true → in_range (new_bytes word size) a ≡ true
+small_pages_too word size a good here = good_bytes word size a good ∙ larger here
+  where
+    larger : in_range (whole_pages (range word size)) a ≡ true → in_range (range word (pages_in macos size * 2 ^ 14)) a ≡ true
+    larger it = grind_qf only it
+
+-- ## What each step touches
+
+pub does_take : (s : Registers) → (in_kind (pages macos takes) (page_access macos takes s) ≡ quiet) × (eqb (answer s 0) 0 ≡ true)
+    ⊎ (in_kind (pages macos takes) (page_access macos takes s) ≡ remakes (table_at macos) (table_size macos))
+does_take s = go (eqb (answer s 0) 0) refl
+  where
+    go : (b : Bool) → eqb (answer s 0) 0 ≡ b → (in_kind (pages macos takes) (page_access macos takes s) ≡ quiet) × (eqb (answer s 0) 0 ≡ true)
+        ⊎ (in_kind (pages macos takes) (page_access macos takes s) ≡ remakes (table_at macos) (table_size macos))
+    go true is = inl (rw is refl, is)
+    go false is = inr (rw is refl)
+
+pub does_give : (s : Registers) → (in_kind (pages macos gives) (page_access macos gives s) ≡ quiet)
+    ⊎ (in_kind (pages macos gives) (page_access macos gives s) ≡ remakes (table_at macos) (table_size macos))
+does_give s = go (eqb (answer s 0) 0) refl
+  where
+    go : (b : Bool) → eqb (answer s 0) 0 ≡ b → (in_kind (pages macos gives) (page_access macos gives s) ≡ quiet)
+        ⊎ (in_kind (pages macos gives) (page_access macos gives s) ≡ remakes (table_at macos) (table_size macos))
+    go true is = inr (rw is refl)
+    go false is = inl (rw is refl)
+
+-- Without an answer to look at, no page is given.
+pub none_without : (s : Registers) (bytes : Bytes) → eqb (answer s 0) 0 ≡ true → granted macos s bytes ≡ no_pages
+none_without s bytes is_0 =
+    let not_there : ltb 0 (answer s 0) ≡ false = grind_qf only is_0 in
+    rw not_there refl
+
+pub clear_touches : (limit offset part a : ℕ) (s : Registers)
+    → touches limit (in_kind (pages macos clears) (page_access macos clears s)) offset part a ≡ true → in_range (cleared s) a ≡ true
+clear_touches limit offset part a s here = grind_qf only here
+
+pub clear_all : (limit a : ℕ) (s : Registers) → a < limit → in_range (cleared s) a ≡ true
+    → in_all limit (in_kind (pages macos clears) (page_access macos clears s)) a ≡ true
+clear_all limit a s low here = grind_qf only (low, here)
+
+pub spoil_touches : (limit offset part a : ℕ) (s : Registers)
+    → touches limit (in_kind (pages macos spoils) (page_access macos spoils s)) offset part a ≡ true
+    → HasWholePages s → in_range (whole_pages (asked_for s)) a ≡ true
+spoil_touches limit offset part a s here whole = go (eqb (answer s 0) 0) here
+  where
+    go : (b : Bool) → touches limit (stores false (s.x 0 % 2 ^ 64) (cond b (pages_in macos (size_asked s) * 2 ^ 14) 0)) offset part a ≡ true
+        → in_range (whole_pages (asked_for s)) a ≡ true
+    go true it = grind_qf only (it, whole.1)
+    go false it = absurd (grind_qf only it)
+
+-- The program's addresses, rounded up to a page, still end before the table.
+pub spoil_is_low : (s : Registers) (a : ℕ) → in_range (whole_pages (asked_for s)) a ≡ true → a < 2 ^ 65
+spoil_is_low s a here = grind_qf only here
+
+-- What a call gives back has the entries that it marks as free.
+pub give_marks : (s : Registers) (a : ℕ) → HasWholePages s → has_entry macos (s.x 0 % 2 ^ 64) (size_asked s) (entry a) ≡ true
+    → in_range (whole_pages (asked_for s)) a ≡ true
+give_marks s a whole here = same_range (entry_in (s.x 0 % 2 ^ 64) (size_asked s) a whole.0 here)
+  where
+    same_range : in_range (range (s.x 0 % 2 ^ 64) (pages_in macos (size_asked s) * 2 ^ 14)) a ≡ true → in_range (whole_pages (asked_for s)) a ≡ true
+    same_range it = grind_qf only (it, whole.1)
+
+pub in_table : (limit offset part a : ℕ) → touches limit (remakes (table_at macos) (table_size macos)) offset part a ≡ true → 2 ^ 65 ≤ a
+in_table limit offset part a here = grind_qf only here
+
+-- What a give leaves in the table.
+pub give_leaves : (s : Registers) (bytes : Bytes) (a : ℕ) → page_sets macos gives s bytes a ≡ 0
+    → (bytes a ≡ 0) ⊎ (has_entry macos (s.x 0 % 2 ^ 64) (size_asked s) a ≡ true)
+give_leaves s bytes a is = go (has_entry macos (s.x 0 % 2 ^ 64) (size_asked s) a) refl is
+  where
+    go : (b : Bool) → has_entry macos (s.x 0 % 2 ^ 64) (size_asked s) a ≡ b → cond b 0 (bytes a) ≡ 0
+        → (bytes a ≡ 0) ⊎ (has_entry macos (s.x 0 % 2 ^ 64) (size_asked s) a ≡ true)
+    go true here _ = inr here
+    go false _ same = inl same
+
+pub take_leaves : (s : Registers) (bytes : Bytes) (a : ℕ) → page_sets macos takes s bytes a ≡ 0 → bytes a ≡ 0
+take_leaves s bytes a is = go (is_granted macos s bytes && has_entry macos (answer s 0) (size_asked s) a) is
+  where
+    go : (b : Bool) → cond b 1 (bytes a) ≡ 0 → bytes a ≡ 0
+    go true wrong = absurd (omega only wrong)
+    go false same = same
+
+pub take_marks : (s : Registers) (bytes : Bytes) (a : ℕ) → is_granted macos s bytes ≡ true
+    → has_entry macos (answer s 0) (size_asked s) a ≡ true → page_sets macos takes s bytes a ≡ 1
+take_marks s bytes a is here = rw (is, here) refl

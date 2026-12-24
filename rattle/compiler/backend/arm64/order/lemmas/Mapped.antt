@@ -1,0 +1,970 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A page goes from one thread to another by way of the kernel.** The first thread has page 2, and runs
+--
+--     sturb  w2, [x0]        stores 7 in it
+--     dmb    ish
+--     bl     munmap          leaves anything in it; marks it as no one's
+--     dmb    ish
+--
+-- and the second
+--
+--     dmb    ish
+--     bl     mmap            takes the page if no one has it; stores zeros to it
+--     dmb    ish
+--     ldurb  w3, [x0]        loads from it
+--
+-- The second gets the page only in the orders where the first has given it back, as its answer comes from the table that it finds. So no
+-- order has a race (`no_races`), nothing is assumed of the order between the two calls, and the load gives 0 (`new_page_is_zero`). There
+-- is an order in which it does get the page (`goes_over`). Else all of this would hold of a kernel that gives no one anything.
+--
+-- The kernel's part of a call is where its stub is, so a BL goes straight to it. It has two steps, and `in_the_call` has their order. The four `DMB ISH` are the program's own. `Reused` has what goes wrong without them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌*◌, ◌^◌
+from Arm64.Decode use decode, decode_more
+use Arm64.Execute
+use Arm64.Richer
+use Arm64.RicherRuns
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, fence
+from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, of_words, words_in_turns
+from Rattle.arm64_order.specs.Lemmas.Calls use
+    are_free, entry_of, granted, has_entry, is_granted, macos, no_pages, page_bytes, page_sets, pages_in, size_asked, table_at, table_size, takes
+from Rattle.arm64_order.specs.Lemmas.Drawn use drawn_weak
+from Rattle.arm64_order.specs.Lemmas.Feels use blank
+from Rattle.arm64_order.specs.Lemmas.Followed use gives
+from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
+from Rattle.arm64_order.specs.Lemmas.Machine use There
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, table_and_page
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, at_or_past, is_fenced_at, isn't_exchange
+from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces
+from Rattle.arm64_order.specs.Lemmas.Whole use Ordered
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, all_true, both_true, code, covered, does_load, does_order, fits_it, fits_step, found, in_all, knows_it, loads, not_both, own, puts, quiet, remakes, state, stores, touches, written
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Allowed, Code, History, State, and_next, at_first, begins, giving, or_else, put, put_other, put_same, run, step, then
+from native.Bool use eqb, ltb
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## A mapping is given whole or not at all
+
+mod _ where
+  unfolding are_free
+
+  one_is_taken : (bytes : ℕ → ℕ) (entry count n : ℕ) → n < count → ¬ (bytes (entry + n) ≡ 0) → are_free bytes entry count ≡ false
+  one_is_taken _ _ zero _ low _ = absurd (omega only low)
+  one_is_taken bytes entry (suc count) n low taken = elim (ℕ_discrete n count) [
+    | yes last ↦
+        let isn't : eqb (bytes (entry + count)) 0 ≡ false =
+          subst (λ n. eqb (bytes (entry + n)) 0 ≡ false) last (grind_qf only taken) in
+        rw isn't refl
+    | no other ↦ no_matter (eqb (bytes (entry + count)) 0) (one_is_taken bytes entry count n (omega only (low, other)) taken)
+  ]
+    where
+      no_matter : (one : Bool) {two : Bool} → two ≡ false → one && two ≡ false
+      no_matter true it = it
+      no_matter false _ = refl
+
+-- **If someone has one of the pages, none is given, and the table stays as it was.**
+pub refused_whole : (s : Registers) (bytes : ℕ → ℕ) (n : ℕ) → n < (pages_in macos) (size_asked s)
+    → ¬ (bytes ((entry_of macos) (Rattle.arm64_order.specs.Lemmas.Calls.answer s 0) + n) ≡ 0)
+    → ((granted macos) s bytes ≡ no_pages) × ((a : ℕ) → page_sets macos takes s bytes a ≡ bytes a)
+refused_whole s bytes n low taken =
+    let isn't : (is_granted macos) s bytes ≡ false = never _ _ (one_is_taken bytes _ _ n low taken) in
+    (rw isn't refl, λ a. rw isn't refl)
+  where
+    never : (one two : Bool) {three : Bool} → three ≡ false → one && (two && three) ≡ false
+    never true true it = it
+    never true false _ = refl
+    never false _ _ = refl
+
+-- ## The program
+
+abbrev pub page : ℕ
+page = 0x8000
+
+abbrev pub its_entry : ℕ
+its_entry = (table_at macos) + 2
+
+abbrev pub word_at : (address : ℕ) → ℕ
+word_at pc =
+    cond (eqb pc 0) 0x38000002 (cond (eqb pc 4) 0xD5033BBF (cond (eqb pc 8) 0x100000004 (cond (eqb pc (2 ^ 64 + 8)) 0x100000005
+      (cond (eqb pc 16) 0xD5033BBF (cond (eqb pc 20) 0x14000000
+        (cond (eqb pc 32) 0xD5033BBF (cond (eqb pc 36) 0x100000002 (cond (eqb pc (2 ^ 64 + 36)) 0x100000003 (cond (eqb pc 44) 0xD5033BBF
+          (cond (eqb pc 48) 0x38400003 (cond (eqb pc 52) 0x14000000 0)))))))))))
+
+-- The unmapping answers 0 and leaves `left` in the page. The mapping would like to have page 2.
+mod _ (left : ℕ) where
+  abbrev pub start : (thread : ℕ) → Registers
+  start zero = record blank {
+    x = λ n. cond (eqb n 0) page (cond (eqb n 1) (page_bytes macos) (cond (eqb n 2) 7 (cond (eqb n 30) 16 (cond (eqb n 101) left 0))));
+  }
+  start (suc zero) = record blank {
+    pc = 32;
+    x = λ n. cond (eqb n 1) (page_bytes macos) (cond (eqb n 30) 44 (cond (eqb n 32) page 0));
+  }
+  start (suc (suc _)) = record blank { pc = 20 }
+
+-- The first thread has page 2, and no one has the others.
+abbrev pub first : (address : ℕ) → ℕ
+first a = cond (eqb a its_entry) 1 5
+
+-- ## The accesses
+
+abbrev of_thread : {A : Type 0} → (one other rest : A) → (thread : ℕ) → A
+of_thread one _ _ zero = one
+of_thread _ other _ (suc zero) = other
+of_thread _ _ rest (suc (suc _)) = rest
+
+-- The first has one in the steps 0, 2 and 3, and the second in 1, 2 and 4.
+abbrev first_a : (step : ℕ) → ℕ
+first_a n = cond (eqb n 0) 0 (cond (ltb n 3) 1 (n - 1))
+
+abbrev first_b : (step : ℕ) → ℕ
+first_b n = cond (ltb n 2) 0 (cond (ltb n 4) (n - 1) (n - 2))
+
+abbrev step_a : (slot : ℕ) → ℕ
+step_a j = cond (eqb j 0) 0 (j + 1)
+
+abbrev step_b : (slot : ℕ) → ℕ
+step_b j = cond (ltb j 2) (j + 1) (j + 2)
+
+abbrev size_a : (slot : ℕ) → ℕ
+size_a j = cond (eqb j 0) 1 (cond (eqb j 1) (page_bytes macos) (table_size macos))
+
+abbrev size_b : (slot : ℕ) → ℕ
+size_b j = cond (eqb j 0) (table_size macos) (cond (eqb j 1) (page_bytes macos) 1)
+
+abbrev pub parts : Parts
+parts = record {
+  first = λ t n. of_thread (first_a n) (first_b n) 0 t;
+  number = λ t j. of_thread (step_a j) (step_b j) 0 t;
+  offset = λ _ _. 0;
+  size = λ t j. of_thread (size_a j) (size_b j) 0 t;
+  limit = (table_at macos) + (table_size macos);
+  is_first = begins_at;
+  numbers_rise = rising;
+  rises = first_rises;
+  is_begun = begun;
+  is_in = inside;
+  apart = one_by_one;
+}
+  where
+    begins_at : (t : ℕ) → of_thread (first_a 0) (first_b 0) 0 t ≡ 0
+    begins_at zero = refl
+    begins_at (suc zero) = refl
+    begins_at (suc (suc _)) = refl
+
+    rising : (t i j : ℕ) → i ≤ j → of_thread (step_a i) (step_b i) 0 t ≤ of_thread (step_a j) (step_b j) 0 t
+    rising zero _ _ low = grind_qf only low
+    rising (suc zero) _ _ low = grind_qf only low
+    rising (suc (suc _)) _ _ _ = omega
+
+    first_rises : (t n : ℕ) → of_thread (first_a n) (first_b n) 0 t ≤ of_thread (first_a (suc n)) (first_b (suc n)) 0 t
+    first_rises zero _ = grind_qf
+    first_rises (suc zero) _ = grind_qf
+    first_rises (suc (suc _)) _ = omega
+
+    begun : (t j : ℕ) → of_thread (first_a (of_thread (step_a j) (step_b j) 0 t)) (first_b (of_thread (step_a j) (step_b j) 0 t)) 0 t ≤ j
+    begun zero _ = grind_qf
+    begun (suc zero) _ = grind_qf
+    begun (suc (suc _)) _ = omega
+
+    inside : (t n j : ℕ) → of_thread (first_a n) (first_b n) 0 t ≤ j → j < of_thread (first_a (suc n)) (first_b (suc n)) 0 t
+        → of_thread (step_a j) (step_b j) 0 t ≡ n
+    inside zero _ _ from to = grind_qf only (from, to)
+    inside (suc zero) _ _ from to = grind_qf only (from, to)
+    inside (suc (suc _)) _ _ _ to = absurd (omega only to)
+
+    one_by_one : (t j later : ℕ) → j < later → of_thread (step_a j) (step_b j) 0 t ≡ of_thread (step_a later) (step_b later) 0 t
+        → 0 + of_thread (size_a j) (size_b j) 0 t ≤ 0
+    one_by_one zero _ _ less alike = absurd (grind_qf only (less, alike))
+    one_by_one (suc zero) _ _ less alike = absurd (grind_qf only (less, alike))
+    one_by_one (suc (suc _)) _ _ _ _ = omega
+
+-- ## What each access does
+
+-- Whether the second thread's update found that no one has the page.
+abbrev pub is_free_in : History → Bool
+is_free_in now = eqb (now 0 its_entry) 0
+
+abbrev pub what : (thread slot : ℕ) → History → Does
+what zero zero _ = stores false page 1
+what zero (suc zero) _ = stores false page (page_bytes macos)
+what zero (suc (suc zero)) _ = remakes (table_at macos) (table_size macos)
+what (suc zero) zero _ = remakes (table_at macos) (table_size macos)
+what (suc zero) (suc zero) now = stores false (cond (is_free_in now) page no_pages) (cond (is_free_in now) (page_bytes macos) 0)
+what (suc zero) (suc (suc zero)) now = loads false (cond (is_free_in now) page no_pages) 1
+what _ _ _ = quiet
+
+with_pc : (s : Registers) (pc : ℕ) → s.pc ≡ pc → s ≡ record s { pc = pc }
+with_pc s pc it = λ i. record s { pc = it i }
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer
+
+  stands : (pc : ℕ) → ((pc ≡ 20) ⊎ (pc ≡ 52)) → (s : Registers) (bytes : ℕ → ℕ) → s.pc ≡ pc → ((arm64 word_at).next s bytes).pc ≡ pc
+  stands pc (inl is) s bytes it =
+      subst⁻¹ (λ pc. ((arm64 word_at).next s bytes).pc ≡ pc) is
+        (subst⁻¹ (λ (s : Registers). ((arm64 word_at).next s bytes).pc ≡ 20) (with_pc s 20 (it ∙ is)) refl)
+  stands pc (inr is) s bytes it =
+      subst⁻¹ (λ pc. ((arm64 word_at).next s bytes).pc ≡ pc) is
+        (subst⁻¹ (λ (s : Registers). ((arm64 word_at).next s bytes).pc ≡ 52) (with_pc s 52 (it ∙ is)) refl)
+
+  quiet_20 : (s : Registers) → s.pc ≡ 20 → (arm64 word_at).does s ≡ quiet
+  quiet_20 s it = subst⁻¹ (λ (s : Registers). (arm64 word_at).does s ≡ quiet) (with_pc s 20 it) refl
+
+  quiet_52 : (s : Registers) → s.pc ≡ 52 → (arm64 word_at).does s ≡ quiet
+  quiet_52 s it = subst⁻¹ (λ (s : Registers). (arm64 word_at).does s ≡ quiet) (with_pc s 52 it) refl
+
+mod _ (left : ℕ) where
+  abbrev pub its_code : Code
+  its_code = code (arm64 word_at) (start left) parts
+
+  abbrev at_step : (thread step : ℕ) → History → Registers
+  at_step = state (arm64 word_at) (start left) parts
+
+  mod _ (now : History) where
+    unfolding state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes
+
+    ends_a : (more : ℕ) → (at_step 0 (suc (suc (suc (suc (suc more))))) now).pc ≡ 20
+    ends_a zero = refl
+    ends_a (suc more) = stands 20 (inl refl) (at_step 0 (suc (suc (suc (suc (suc more))))) now) _ (ends_a more)
+
+    ends_b : (more : ℕ) → (at_step 1 (suc (suc (suc (suc (suc more))))) now).pc ≡ 52
+    ends_b zero = refl
+    ends_b (suc more) = stands 52 (inr refl) (at_step 1 (suc (suc (suc (suc (suc more))))) now) _ (ends_b more)
+
+    ends_rest : (t step : ℕ) → (at_step (suc (suc t)) step now).pc ≡ 20
+    ends_rest _ zero = refl
+    ends_rest t (suc step) = stands 20 (inl refl) (at_step (suc (suc t)) step now) _ (ends_rest t step)
+
+    -- The first thread's barrier after the call touches nothing either.
+    quiet_a : (more : ℕ) → (arm64 word_at).does (at_step 0 (suc (suc (suc (suc more)))) now) ≡ quiet
+    quiet_a zero = refl
+    quiet_a (suc more) = quiet_20 (at_step 0 (suc (suc (suc (suc (suc more))))) now) (ends_a more)
+
+    is_what : (t j : ℕ) → (arm64 word_at).does (at_step t (parts.number t j) now) ≡ what t j now
+    is_what zero zero = refl
+    is_what zero (suc zero) = refl
+    is_what zero (suc (suc zero)) = refl
+    is_what zero (suc (suc (suc more))) =
+        subst (λ n. (arm64 word_at).does (at_step 0 n now) ≡ quiet) (past_end more) (quiet_a more)
+      where
+        past_end : (more : ℕ) → suc (suc (suc (suc more))) ≡ parts.number 0 (suc (suc (suc more)))
+        past_end _ = grind_qf
+    is_what (suc zero) zero = refl
+    is_what (suc zero) (suc zero) = go (is_free_in now) refl
+      where
+        go : (b : Bool) → is_free_in now ≡ b → (arm64 word_at).does (at_step 1 2 now) ≡ what 1 1 now
+        go true it = rw it refl
+        go false it = rw it refl
+    is_what (suc zero) (suc (suc zero)) = go (is_free_in now) refl
+      where
+        go : (b : Bool) → is_free_in now ≡ b → (arm64 word_at).does (at_step 1 4 now) ≡ what 1 2 now
+        go true it = rw it refl
+        go false it = rw it refl
+    is_what (suc zero) (suc (suc (suc more))) =
+        subst (λ n. (arm64 word_at).does (at_step 1 n now) ≡ quiet) (past_end more)
+          (quiet_52 (at_step 1 (suc (suc (suc (suc (suc more))))) now) (ends_b more))
+      where
+        past_end : (more : ℕ) → suc (suc (suc (suc (suc more)))) ≡ parts.number 1 (suc (suc (suc more)))
+        past_end _ = grind_qf
+    is_what (suc (suc t)) j = quiet_20 (at_step (suc (suc t)) (parts.number (suc (suc t)) j) now) (ends_rest t (parts.number (suc (suc t)) j))
+
+  abbrev Touched : (t j a : ℕ) → History → Type 0
+  Touched t j a now = touches parts.limit (what t j now) 0 (parts.size t j) a ≡ true
+
+  covers_what : (t j a : ℕ) (now : History) → its_code.covers t j now a ≡ true → Touched t j a now
+  covers_what t j a now it = subst (λ d. touches parts.limit d 0 (parts.size t j) a ≡ true) (is_what now t j) it
+
+  what_covers : (t j a : ℕ) (now : History) → Touched t j a now → its_code.covers t j now a ≡ true
+  what_covers t j a now it = subst⁻¹ (λ d. touches parts.limit d 0 (parts.size t j) a ≡ true) (is_what now t j) it
+
+  orders_what : (t j : ℕ) (now : History) → its_code.is_atomic t j now ≡ does_order (what t j now)
+  orders_what t j now = ap does_order (is_what now t j)
+
+  -- An access writes only what it covers, and a load nothing.
+  no_write : (t j a : ℕ) (now : History) → (Touched t j a now → ⊥) → its_code.writes t j now a ≡ none
+  no_write t j a now never = go (its_code.writes t j now a) refl
+    where
+      go : (it : Option ℕ) → its_code.writes t j now a ≡ it → it ≡ none
+      go none _ = refl
+      go (some n) wrote = absurd (never (covers_what t j a now (its_code.writes_covered t j a n now wrote)))
+
+  mod _ (now : History) where
+    unfolding state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes
+
+    -- The mapping leaves a page that someone has as it is.
+    stays_taken : now 0 its_entry ≡ 1 → its_code.writes 1 0 now its_entry ≡ some 1
+    stays_taken it = rw it refl
+
+    writes_zeros : is_free_in now ≡ true → (a : ℕ) → Touched 1 1 a now → its_code.writes 1 1 now a ≡ some 0
+    writes_zeros is_free a it = ap (λ c. cond c (some 0) none) (what_covers 1 1 a now it)
+
+  -- ## Who has the page, in any order of turns
+
+  record Holds (s : State) : Type 0 where
+    held : s.slot 0 ≤ 2 → s.memory its_entry ≡ 1
+    given_back : 1 ≤ s.slot 1 → is_free_in (s.gave 1) ≡ true → 3 ≤ s.slot 0
+    zeroed : 2 ≤ s.slot 1 → is_free_in (s.gave 1) ≡ true → (a : ℕ) → Touched 1 1 a (s.gave 1) → s.memory a ≡ 0
+    read : 3 ≤ s.slot 1 → is_free_in (s.gave 1) ≡ true → s.gave 1 2 page ≡ 0
+
+  -- Memory after a step that leaves the byte alone.
+  leaves_be : (t : ℕ) (s : State) (a : ℕ) → its_code.writes t (s.slot t) (and_next its_code first t s) a ≡ none
+      → (step its_code first t s).memory a ≡ s.memory a
+  unfolding step
+  leaves_be t s a nothing = ap (λ it. or_else it (s.memory a)) nothing
+
+  puts_it : (t n : ℕ) (s : State) (a : ℕ) → its_code.writes t (s.slot t) (and_next its_code first t s) a ≡ some n
+      → (step its_code first t s).memory a ≡ n
+  unfolding step
+  puts_it t n s a wrote = ap (λ it. or_else it (s.memory a)) wrote
+
+  slot_same : (t u : ℕ) (s : State) → ¬ (u ≡ t) → (step its_code first t s).slot u ≡ s.slot u
+  unfolding step
+  slot_same t u s other = put_other s.slot t (suc (s.slot t)) u other
+
+  slot_next : (t : ℕ) (s : State) → (step its_code first t s).slot t ≡ suc (s.slot t)
+  unfolding step
+  slot_next t s = put_same s.slot t (suc (s.slot t))
+
+  gave_same : (t u : ℕ) (s : State) → ¬ (u ≡ t) → (step its_code first t s).gave u ≡ s.gave u
+  unfolding step
+  gave_same t u s other = put_other s.gave t (and_next its_code first t s) u other
+
+  gave_next : (t : ℕ) (s : State) → (step its_code first t s).gave t ≡ and_next its_code first t s
+  unfolding step
+  gave_next t s = put_same s.gave t (and_next its_code first t s)
+
+  -- What the thread's next access finds where it reads, and what the earlier ones found.
+  finds_next : (t j : ℕ) (s : State) → s.slot t ≡ j → (a : ℕ) → its_code.reads t j (s.gave t) a ≡ true
+      → and_next its_code first t s j a ≡ s.memory a
+  unfolding and_next giving
+  finds_next t j s is_j a reads =
+      ap (λ (row : ℕ → ℕ). row a) (subst (λ j. put (s.gave t) (s.slot t) (giving its_code first t s) j ≡ giving its_code first t s) is_j
+        (put_same (s.gave t) (s.slot t) (giving its_code first t s)))
+      ∙ ap (λ c. cond c (s.memory a) 0) (subst⁻¹ (λ j. its_code.reads t j (s.gave t) a ≡ true) is_j reads)
+
+  found_before : (t j : ℕ) (s : State) → ¬ (j ≡ s.slot t) → and_next its_code first t s j ≡ s.gave t j
+  unfolding and_next
+  found_before t j s other = put_other (s.gave t) (s.slot t) (giving its_code first t s) j other
+
+  still_free : (s : State) → 1 ≤ s.slot 1 → is_free_in (and_next its_code first 1 s) ≡ is_free_in (s.gave 1)
+  still_free s past = ap (λ (row : ℕ → ℕ). eqb (row its_entry) 0) (found_before 1 0 s (λ is. omega only (is, past)))
+
+  -- What the second thread's update finds is the table.
+  finds_table : (s : State) → s.slot 1 ≡ 0 → and_next its_code first 1 s 0 its_entry ≡ s.memory its_entry
+  finds_table s is_0 = finds_next 1 0 s is_0 its_entry (rw (is_what (s.gave 1) 1 0) refl)
+
+  -- The page and the table lie apart, and the update's bytes are the table's.
+  mod _ where
+    not_the_table : (j : ℕ) (now : History) → ¬ (j ≡ 2) → Touched 0 j its_entry now → ⊥
+    not_the_table zero _ _ it = grind only it
+    not_the_table (suc zero) _ _ it = grind only it
+    not_the_table (suc (suc zero)) _ other _ = other refl
+    not_the_table (suc (suc (suc _))) _ _ it = grind only it
+
+    nor_does_it : (j : ℕ) (now : History) → 1 ≤ j → Touched 1 j its_entry now → ⊥
+    nor_does_it zero _ low _ = omega only low
+    nor_does_it (suc zero) now _ it = go (is_free_in now) it
+      where
+        go : (b : Bool) → touches parts.limit (stores false (cond b page no_pages) (cond b (page_bytes macos) 0)) 0 (page_bytes macos) its_entry ≡ true → ⊥
+        go true it = grind only it
+        go false it = grind only it
+    nor_does_it (suc (suc zero)) now _ it = go (is_free_in now) it
+      where
+        go : (b : Bool) → touches parts.limit (loads false (cond b page no_pages) 1) 0 1 its_entry ≡ true → ⊥
+        go true it = grind only it
+        go false it = grind only it
+    nor_does_it (suc (suc (suc _))) _ _ it = grind only it
+
+    nothing_left : (j a : ℕ) (now : History) → 3 ≤ j → Touched 0 j a now → ⊥
+    nothing_left zero _ _ low _ = omega only low
+    nothing_left (suc zero) _ _ low _ = omega only low
+    nothing_left (suc (suc zero)) _ _ low _ = omega only low
+    nothing_left (suc (suc (suc _))) _ _ _ it = grind only it
+
+  -- A load writes nothing.
+  puts_none : (d : Does) (has : Bool) (new old : ℕ) (b : Bool) → d ≡ loads false (cond b page no_pages) 1 → puts d has new old ≡ none
+  puts_none d has new old b is = subst⁻¹ (λ d. puts d has new old ≡ none) is refl
+
+  load_writes : (now : History) (a : ℕ) → its_code.writes 1 2 now a ≡ none
+  load_writes now a = go (at_step 1 4 now) (is_what now 1 2)
+    where
+      go : (s : Registers) → (arm64 word_at).does s ≡ what 1 2 now → written (arm64 word_at) (start left) parts 1 2 s now a ≡ none
+      go s is =
+          puts_none ((arm64 word_at).does s) (covered (arm64 word_at) (start left) parts 1 2 ((arm64 word_at).does s) a)
+            ((arm64 word_at).leaves s (own (arm64 word_at) (start left) parts 1 2 ((arm64 word_at).does s) now) a)
+            (own (arm64 word_at) (start left) parts 1 2 ((arm64 word_at).does s) now a) (is_free_in now) is
+
+  holds_first : Holds (begins its_code first)
+  unfolding begins
+  holds_first = record {
+    held = λ _. refl;
+    given_back = λ low. absurd (omega only low);
+    zeroed = λ low. absurd (omega only low);
+    read = λ low. absurd (omega only low);
+  }
+
+  by_owner : (s : State) → Holds s → Holds (step its_code first 0 s)
+  by_owner s it = record {
+    held = λ low.
+        let before : s.slot 0 ≤ 1 = omega only (low, slot_next 0 s) in
+        leaves_be 0 s its_entry (no_write 0 (s.slot 0) its_entry _ (not_the_table (s.slot 0) _ (λ is. omega only (is, before))))
+        ∙ it.held (omega only before);
+    given_back = λ past is_free. omega only (it.given_back (past_one past) (free is_free), slot_next 0 s);
+    zeroed = λ past is_free a here.
+        let gone = it.given_back (omega only (past_one (omega only past))) (free is_free) in
+        leaves_be 0 s a (no_write 0 (s.slot 0) a _ (nothing_left (s.slot 0) a _ gone))
+        ∙ it.zeroed (omega only (past, other)) (free is_free) a (subst (Touched 1 1 a) same here);
+    read = λ past is_free. ap (λ (h : History). h 2 page) same ∙ it.read (omega only (past, other)) (free is_free);
+  }
+    where
+      other : (step its_code first 0 s).slot 1 ≡ s.slot 1
+      other = slot_same 0 1 s omega
+
+      same : (step its_code first 0 s).gave 1 ≡ s.gave 1
+      same = gave_same 0 1 s omega
+
+      past_one : 1 ≤ (step its_code first 0 s).slot 1 → 1 ≤ s.slot 1
+      past_one past = omega only (past, other)
+
+      free : is_free_in ((step its_code first 0 s).gave 1) ≡ true → is_free_in (s.gave 1) ≡ true
+      free it = ap is_free_in (sym same) ∙ it
+
+  -- The second thread's turn, by which access it is.
+  by_taker : (s : State) → Holds s → Holds (step its_code first 1 s)
+  by_taker s it = by_slot (s.slot 1) refl
+    where
+      after : State
+      after = step its_code first 1 s
+
+      found_now : History
+      found_now = and_next its_code first 1 s
+
+      other : after.slot 0 ≡ s.slot 0
+      other = slot_same 1 0 s omega
+
+      next : after.slot 1 ≡ suc (s.slot 1)
+      next = slot_next 1 s
+
+      gave_it : after.gave 1 ≡ found_now
+      gave_it = gave_next 1 s
+
+      -- Past the update nothing of the table is touched, and what it found stays.
+      Later : Type 0
+      Later = 1 ≤ s.slot 1
+
+      free : Later → is_free_in (after.gave 1) ≡ true → is_free_in (s.gave 1) ≡ true
+      free past is_free = sym (still_free s past) ∙ ap is_free_in (sym gave_it) ∙ is_free
+
+      held_later : Later → after.slot 0 ≤ 2 → after.memory its_entry ≡ 1
+      held_later past low =
+          leaves_be 1 s its_entry (no_write 1 (s.slot 1) its_entry found_now (nor_does_it (s.slot 1) found_now past))
+          ∙ it.held (omega only (low, other))
+
+      back_later : Later → is_free_in (after.gave 1) ≡ true → 3 ≤ after.slot 0
+      back_later past is_free = omega only (it.given_back past (free past is_free), other)
+
+      -- Where the zeros go doesn't change.
+      where_zeros : Later → (a : ℕ) → Touched 1 1 a (after.gave 1) → Touched 1 1 a (s.gave 1)
+      where_zeros past a = subst (λ b. touches parts.limit (stores false (cond b page no_pages) (cond b (page_bytes macos) 0)) 0 (page_bytes macos) a ≡ true)
+          (ap is_free_in gave_it ∙ still_free s past)
+
+      has_page : (now : History) → is_free_in now ≡ true → Touched 1 1 page now
+      has_page now is = rw is refl
+
+      reads_page : (now : History) → is_free_in now ≡ true → its_code.reads 1 2 now page ≡ true
+      reads_page now is =
+          subst⁻¹ (λ d. does_load d && touches parts.limit d 0 (parts.size 1 2) page ≡ true) (is_what now 1 2) (rw is refl)
+
+      none_late : (j a : ℕ) (now : History) → 3 ≤ j → Touched 1 j a now → ⊥
+      none_late zero _ _ low _ = omega only low
+      none_late (suc zero) _ _ low _ = omega only low
+      none_late (suc (suc zero)) _ _ low _ = omega only low
+      none_late (suc (suc (suc _))) _ _ _ it = grind only it
+
+      by_slot : (j : ℕ) → s.slot 1 ≡ j → Holds after
+      by_slot zero is_0 = record {
+        held = λ low.
+            let table = it.held (omega only (low, other)) in
+            puts_it 1 1 s its_entry (subst⁻¹ (λ j. its_code.writes 1 j found_now its_entry ≡ some 1) is_0
+              (stays_taken found_now (finds_table s is_0 ∙ table)));
+        given_back = λ _ is_free. elim (dec_lt (s.slot 0) 3) [
+          | no gone ↦ omega only (gone, other)
+          | yes low ↦
+              let table = finds_table s is_0 ∙ it.held (omega only low) in
+              let free_now : is_free_in found_now ≡ true = ap is_free_in (sym gave_it) ∙ is_free in
+              absurd (not_free table free_now)
+        ];
+        zeroed = λ past. absurd (omega only (past, next, is_0));
+        read = λ past. absurd (omega only (past, next, is_0));
+      }
+        where
+          not_free : {n : ℕ} → n ≡ 1 → eqb n 0 ≡ true → ⊥
+          not_free is wrong = grind_qf only (is, wrong)
+      by_slot (suc zero) is_1 =
+          let past : Later = omega only is_1 in
+          record {
+            held = held_later past;
+            given_back = λ _. back_later past;
+            zeroed = λ _ is_free a here.
+                puts_it 1 0 s a (subst⁻¹ (λ j. its_code.writes 1 j found_now a ≡ some 0) is_1
+                  (writes_zeros found_now (ap is_free_in (sym gave_it) ∙ is_free) a (subst (Touched 1 1 a) gave_it here)));
+            read = λ late. absurd (omega only (late, next, is_1));
+          }
+      by_slot (suc (suc zero)) is_2 =
+          let past : Later = omega only is_2 in
+          record {
+            held = held_later past;
+            given_back = λ _. back_later past;
+            zeroed = λ _ is_free a here.
+                leaves_be 1 s a (subst⁻¹ (λ j. its_code.writes 1 j found_now a ≡ none) is_2 (load_writes found_now a))
+                ∙ it.zeroed (omega only is_2) (free past is_free) a (where_zeros past a here);
+            read = λ _ is_free.
+                let is = free past is_free in
+                ap (λ (h : History). h 2 page) gave_it
+                ∙ finds_next 1 2 s is_2 page (reads_page (s.gave 1) is)
+                ∙ it.zeroed (omega only is_2) is page (has_page (s.gave 1) is);
+          }
+      by_slot (suc (suc (suc more))) is =
+          let past : Later = omega only is in
+          let late : 3 ≤ s.slot 1 = omega only is in
+          record {
+            held = held_later past;
+            given_back = λ _. back_later past;
+            zeroed = λ _ is_free a here.
+                leaves_be 1 s a (no_write 1 (s.slot 1) a found_now (none_late (s.slot 1) a found_now late))
+                ∙ it.zeroed (omega only late) (free past is_free) a (where_zeros past a here);
+            read = λ _ is_free.
+                ap (λ (h : History). h 2 page) gave_it
+                ∙ ap (λ (row : ℕ → ℕ). row page) (found_before 1 2 s (λ same. omega only (same, late)))
+                ∙ it.read late (free past is_free);
+          }
+
+  -- The other threads have nothing to do.
+  by_rest : (t : ℕ) (s : State) → Holds s → Holds (step its_code first (suc (suc t)) s)
+  by_rest t s it =
+      record {
+        held = λ low. same_memory its_entry ∙ it.held (omega only (low, slot_0));
+        given_back = λ past is_free. omega only (it.given_back (omega only (past, slot_1)) (free is_free), slot_0);
+        zeroed = λ past is_free a here.
+            same_memory a ∙ it.zeroed (omega only (past, slot_1)) (free is_free) a (subst (Touched 1 1 a) same here);
+        read = λ past is_free. ap (λ (h : History). h 2 page) same ∙ it.read (omega only (past, slot_1)) (free is_free);
+      }
+    where
+      slot_0 : (step its_code first (suc (suc t)) s).slot 0 ≡ s.slot 0
+      slot_0 = slot_same (suc (suc t)) 0 s omega
+
+      slot_1 : (step its_code first (suc (suc t)) s).slot 1 ≡ s.slot 1
+      slot_1 = slot_same (suc (suc t)) 1 s omega
+
+      same : (step its_code first (suc (suc t)) s).gave 1 ≡ s.gave 1
+      same = gave_same (suc (suc t)) 1 s omega
+
+      free : is_free_in ((step its_code first (suc (suc t)) s).gave 1) ≡ true → is_free_in (s.gave 1) ≡ true
+      free it = ap is_free_in (sym same) ∙ it
+
+      same_memory : (a : ℕ) → (step its_code first (suc (suc t)) s).memory a ≡ s.memory a
+      same_memory a = leaves_be (suc (suc t)) s a (no_write (suc (suc t)) (s.slot (suc (suc t))) a _ (λ wrong. grind only wrong))
+
+  -- **In every order.** Nothing is asked of the order between the unmapping and the mapping.
+  holds : (turns : List ℕ) → Holds (run its_code first turns)
+  unfolding run
+  holds [] = holds_first
+  holds (zero ∷ turns) = by_owner (run its_code first turns) (holds turns)
+  holds (suc zero ∷ turns) = by_taker (run its_code first turns) (holds turns)
+  holds (suc (suc t) ∷ turns) = by_rest t (run its_code first turns) (holds turns)
+
+  -- ## No race
+
+  -- Where both touch a byte, both are at the kernel's table.
+  only_the_table : (s : State) → Holds s → (now : History) → ((1 ≤ s.slot 1) → is_free_in now ≡ is_free_in (s.gave 1)) → (a : ℕ) (then_a : History)
+      → Touched 0 (s.slot 0) a then_a → Touched 1 (s.slot 1) a now → (s.slot 0 ≡ 2) × (s.slot 1 ≡ 0)
+  only_the_table s it now same a then_a one two = go (s.slot 0) refl (s.slot 1) refl one two
+    where
+      apart : (i j : ℕ) (free : Bool) → (i ≡ 0) ⊎ (i ≡ 1) ⊎ (i ≡ 2) → (free ≡ true → ⊥)
+          → Touched 0 i a then_a → touches parts.limit (cond (eqb j 1) (stores false (cond free page no_pages) (cond free (page_bytes macos) 0)) (loads false (cond free page no_pages) 1))
+              0 (parts.size 1 j) a ≡ true → ⊥
+      apart _ _ true _ isn't _ _ = isn't refl
+      apart i j false which _ one two = by_j (eqb j 1) two
+        where
+          at_page : (i : ℕ) → (i ≡ 0) ⊎ (i ≡ 1) ⊎ (i ≡ 2) → Touched 0 i a then_a → ¬ (a ≡ no_pages)
+          at_page zero _ it = grind_qf only it
+          at_page (suc zero) _ it = grind_qf only it
+          at_page (suc (suc zero)) _ it = grind_qf only it
+          at_page (suc (suc (suc _))) _ it = grind only it
+
+          by_j : (b : Bool) → touches parts.limit (cond b (stores false no_pages 0) (loads false no_pages 1)) 0 (parts.size 1 j) a ≡ true → ⊥
+          by_j true it = grind_qf only it
+          by_j false it = grind_qf only (it, at_page i which one)
+
+      -- If the mapping got the page, the first thread is done.
+      still_there : 1 ≤ s.slot 1 → (i : ℕ) → s.slot 0 ≡ i → i < 3 → is_free_in now ≡ true → ⊥
+      still_there past i is low free = omega only (it.given_back past (sym (same past) ∙ free), is, low)
+
+      go : (i : ℕ) → s.slot 0 ≡ i → (j : ℕ) → s.slot 1 ≡ j → Touched 0 i a then_a → Touched 1 j a now → (i ≡ 2) × (j ≡ 0)
+      go (suc (suc (suc _))) _ _ _ wrong _ = grind only wrong
+      go _ _ (suc (suc (suc _))) _ _ wrong = grind only wrong
+      go zero _ zero _ one two = absurd (grind_qf only (one, two))
+      go (suc zero) _ zero _ one two = absurd (grind_qf only (one, two))
+      go (suc (suc zero)) _ zero _ _ _ = (refl, refl)
+      go zero is (suc zero) at_1 one two = absurd (apart 0 1 (is_free_in now) (inl refl) (still_there (omega only at_1) 0 is omega) one two)
+      go (suc zero) is (suc zero) at_1 one two = absurd (apart 1 1 (is_free_in now) (inr (inl refl)) (still_there (omega only at_1) 1 is omega) one two)
+      go (suc (suc zero)) is (suc zero) at_1 one two = absurd (apart 2 1 (is_free_in now) (inr (inr refl)) (still_there (omega only at_1) 2 is omega) one two)
+      go zero is (suc (suc zero)) at_2 one two = absurd (apart 0 2 (is_free_in now) (inl refl) (still_there (omega only at_2) 0 is omega) one two)
+      go (suc zero) is (suc (suc zero)) at_2 one two = absurd (apart 1 2 (is_free_in now) (inr (inl refl)) (still_there (omega only at_2) 1 is omega) one two)
+      go (suc (suc zero)) is (suc (suc zero)) at_2 one two = absurd (apart 2 2 (is_free_in now) (inr (inr refl)) (still_there (omega only at_2) 2 is omega) one two)
+
+  -- Two updates of the table don't race: both are the kernel's, and of all of it.
+  both_order : (s : State) (one other j k : ℕ) → what one j (s.gave one) ≡ remakes (table_at macos) (table_size macos) → what other k (s.gave other) ≡ remakes (table_at macos) (table_size macos)
+      → parts.size one j ≡ parts.size other k → Loose its_code first s one j other k → ⊥
+  both_order s one other j k is_one is_other _ (inl it) = not_both (orders_what one j (s.gave one) ∙ ap does_order is_one) it
+  both_order s one other j k is_one is_other _ (inr (inl it)) = not_both (orders_what other k (s.gave other) ∙ ap does_order is_other) it
+  both_order s one other j k is_one is_other sizes (inr (inr (b, it))) =
+      it (ap (λ d. touches parts.limit d 0 (parts.size one j) b) (is_what (s.gave one) one j ∙ is_one)
+        ∙ ap (λ n. touches parts.limit (remakes (table_at macos) (table_size macos)) 0 n b) sizes
+        ∙ sym (ap (λ d. touches parts.limit d 0 (parts.size other k) b) (is_what (s.gave other) other k ∙ is_other)))
+
+  -- No word here is a compare-exchange.
+  pub barriers : KeepsBarriers its_code first
+  unfolding decode decode_more Richer.decode_richer
+  barriers turns _ t _ = fenced
+      (state (arm64 word_at) (start left) parts t (parts.number t ((run its_code first turns).slot t)) ((run its_code first turns).gave t)).pc
+    where
+      fenced : (pc : ℕ) → is_fenced_at word_at pc ≡ true
+      fenced pc =
+          at_or_past word_at pc 0 refl λ n0. at_or_past word_at pc 4 refl λ n1. at_or_past word_at pc 8 refl λ n2. at_or_past word_at pc (2 ^ 64 + 8) refl λ n3.
+          at_or_past word_at pc 16 refl λ n4. at_or_past word_at pc 20 refl λ n5. at_or_past word_at pc 32 refl λ n6. at_or_past word_at pc 36 refl λ n7.
+          at_or_past word_at pc (2 ^ 64 + 36) refl λ n8. at_or_past word_at pc 44 refl λ n9. at_or_past word_at pc 48 refl λ n10. at_or_past word_at pc 52 refl λ n11.
+          isn't_exchange word_at pc 0 (grind_qf only (n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11)) refl
+
+  pub no_races : NoRaces its_code first
+  no_races turns _ race = go race.one race.other race.differ race.writes race.touches race.loose
+    where
+      s : State
+      s = run its_code first turns
+
+      it : Holds s
+      it = holds turns
+
+      wrote_there : (t n : ℕ) → next_writes its_code first t s race.address ≡ some n → Touched t (s.slot t) race.address (and_next its_code first t s)
+      wrote_there t n wrote =
+          covers_what t (s.slot t) race.address _ (its_code.writes_covered t (s.slot t) race.address n (and_next its_code first t s) wrote)
+
+      -- With what its loads gave before, or with what this access finds too.
+      Touch : (t : ℕ) → Type 0
+      Touch t = (now : History) × ((1 ≤ s.slot 1) → is_free_in now ≡ is_free_in (s.gave 1)) × Touched t (s.slot t) race.address now
+
+      by_1 : NextTouches its_code first 1 s race.address → Touch 1
+      by_1 (inl reads) = (s.gave 1, (λ _. refl), covers_what 1 (s.slot 1) race.address (s.gave 1) (its_code.reads_covered 1 (s.slot 1) race.address (s.gave 1) reads))
+      by_1 (inr (n, wrote)) = (and_next its_code first 1 s, still_free s, wrote_there 1 n wrote)
+
+      by_0 : NextTouches its_code first 0 s race.address → (now : History) × Touched 0 (s.slot 0) race.address now
+      by_0 (inl reads) = (s.gave 0, covers_what 0 (s.slot 0) race.address (s.gave 0) (its_code.reads_covered 0 (s.slot 0) race.address (s.gave 0) reads))
+      by_0 (inr (n, wrote)) = (and_next its_code first 0 s, wrote_there 0 n wrote)
+
+      rest_not : (t : ℕ) → NextTouches its_code first (suc (suc t)) s race.address → ⊥
+      rest_not t (inl reads) =
+          grind only (covers_what (suc (suc t)) (s.slot (suc (suc t))) race.address _ (its_code.reads_covered (suc (suc t)) _ race.address _ reads))
+      rest_not t (inr (n, wrote)) = grind only (wrote_there (suc (suc t)) n wrote)
+
+      both_at : ((now : History) × Touched 0 (s.slot 0) race.address now) → Touch 1 → (s.slot 0 ≡ 2) × (s.slot 1 ≡ 0)
+      both_at (then_a, one) (now, same, two) = only_the_table s it now same race.address then_a one two
+
+      go : (one other : ℕ) → ¬ (one ≡ other) → next_writes its_code first one s race.address ≡ some race.value
+          → NextTouches its_code first other s race.address → Loose its_code first s one (s.slot one) other (s.slot other) → ⊥
+      go zero zero differ _ _ _ = differ refl
+      go (suc zero) (suc zero) differ _ _ _ = differ refl
+      go (suc (suc t)) _ _ writes _ _ = rest_not t (inr (race.value, writes))
+      go zero (suc (suc t)) _ _ touched _ = rest_not t touched
+      go (suc zero) (suc (suc t)) _ _ touched _ = rest_not t touched
+      go zero (suc zero) _ writes touched loose =
+          let (is_2, is_0) = both_at (_, wrote_there 0 race.value writes) (by_1 touched) in
+          both_order s 0 1 2 0 refl refl refl
+            (subst (λ i. Loose its_code first s 0 i 1 0) is_2 (subst (λ j. Loose its_code first s 0 (s.slot 0) 1 j) is_0 loose))
+      go (suc zero) zero _ writes touched loose =
+          let (is_2, is_0) = both_at (by_0 touched) (_, still_free s, wrote_there 1 race.value writes) in
+          both_order s 1 0 0 2 refl refl refl
+            (subst (λ j. Loose its_code first s 1 j 0 2) is_0 (subst (λ i. Loose its_code first s 1 (s.slot 1) 0 i) is_2 loose))
+
+  -- **What the new owner loads is 0**, in each order in which the kernel gave it the page. The first thread left 7 there, and then anything.
+  pub new_page_is_zero : (turns : List ℕ) → 3 ≤ (run its_code first turns).slot 1
+      → is_free_in ((run its_code first turns).gave 1) ≡ true → (run its_code first turns).gave 1 2 page ≡ 0
+  new_page_is_zero turns done free = (holds turns).read done free
+
+  -- ## The barriers are there
+
+  abbrev IsWall : (t step : ℕ) → History → Type 0
+  IsWall t step now = (arm64 word_at).orders (at_step t step now) ≡ some fence
+
+  abbrev Asks : (t step : ℕ) → History → Type 0
+  Asks t step now = (arm64 word_at).calls (at_step t step now) ≡ true
+
+  abbrev Reaches : (t step a : ℕ) → History → Type 0
+  Reaches t step a now = in_all parts.limit ((arm64 word_at).does (at_step t step now)) a ≡ true
+
+  mod _ (now : History) where
+    unfolding state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes
+
+    walls_a : (IsWall 0 1 now) × (IsWall 0 4 now)
+    walls_a = (refl, refl)
+
+    walls_b : (IsWall 1 0 now) × (IsWall 1 3 now)
+    walls_b = (refl, refl)
+
+    still_20 : (s : Registers) → s.pc ≡ 20 → (arm64 word_at).calls s ≡ false
+    still_20 s it = subst⁻¹ (λ (s : Registers). (arm64 word_at).calls s ≡ false) (with_pc s 20 it) refl
+
+    still_52 : (s : Registers) → s.pc ≡ 52 → (arm64 word_at).calls s ≡ false
+    still_52 s it = subst⁻¹ (λ (s : Registers). (arm64 word_at).calls s ≡ false) (with_pc s 52 it) refl
+
+    -- Which steps are the kernel's.
+    asks_a : (Asks 0 2 now) × (Asks 0 3 now)
+    asks_a = (refl, refl)
+
+    asks_b : (Asks 1 1 now) × (Asks 1 2 now)
+    asks_b = (refl, refl)
+
+    calls_a : (step : ℕ) → Asks 0 step now → (step ≡ 2) ⊎ (step ≡ 3)
+    calls_a zero it = grind only it
+    calls_a (suc zero) it = grind only it
+    calls_a (suc (suc zero)) _ = inl refl
+    calls_a (suc (suc (suc zero))) _ = inr refl
+    calls_a (suc (suc (suc (suc zero)))) it = grind only it
+    calls_a (suc (suc (suc (suc (suc more))))) it = grind only (still_20 (at_step 0 (suc (suc (suc (suc (suc more))))) now) (ends_a now more), it)
+
+    calls_b : (step : ℕ) → Asks 1 step now → (step ≡ 1) ⊎ (step ≡ 2)
+    calls_b zero it = grind only it
+    calls_b (suc zero) _ = inl refl
+    calls_b (suc (suc zero)) _ = inr refl
+    calls_b (suc (suc (suc zero))) it = grind only it
+    calls_b (suc (suc (suc (suc zero)))) it = grind only it
+    calls_b (suc (suc (suc (suc (suc more))))) it = grind only (still_52 (at_step 1 (suc (suc (suc (suc (suc more))))) now) (ends_b now more), it)
+
+    calls_rest : (t step : ℕ) → Asks (suc (suc t)) step now → ⊥
+    calls_rest t step it = grind only (still_20 (at_step (suc (suc t)) step now) (ends_rest now t step), it)
+
+    -- A barrier reaches no byte.
+    no_bytes_a : (step a : ℕ) → (step ≡ 1) ⊎ (step ≡ 4) → Reaches 0 step a now → ⊥
+    no_bytes_a step a (inl is) it = grind only (subst (λ step. Reaches 0 step a now) is it)
+    no_bytes_a step a (inr is) it = grind only (subst (λ step. Reaches 0 step a now) is it)
+
+    no_bytes_b : (step a : ℕ) → (step ≡ 0) ⊎ (step ≡ 3) → Reaches 1 step a now → ⊥
+    no_bytes_b step a (inl is) it = grind only (subst (λ step. Reaches 1 step a now) is it)
+    no_bytes_b step a (inr is) it = grind only (subst (λ step. Reaches 1 step a now) is it)
+
+  abbrev AreOne : (t n next : ℕ) → History → Type 0
+  AreOne t n m now =
+      (m ≡ suc n) × Asks t n now × Asks t m now
+      × (table_and_page ((arm64 word_at).does (at_step t n now)) ((arm64 word_at).does (at_step t m now)) ≡ true)
+
+  one_unmapping : (now : History) (n call : ℕ) → n ≡ 2 → call ≡ 3 → AreOne 0 n call now
+  one_unmapping now n call is_2 is_3 =
+      subst⁻¹ (λ n. AreOne 0 n call now) is_2 (subst⁻¹ (λ call. AreOne 0 2 call now) is_3
+        (refl, (asks_a now).0, (asks_a now).1, rw (is_what now 0 1, is_what now 0 2) refl))
+
+  one_mapping : (now : History) (n call : ℕ) → n ≡ 1 → call ≡ 2 → AreOne 1 n call now
+  one_mapping now n call is_1 is_2 =
+      subst⁻¹ (λ n. AreOne 1 n call now) is_1 (subst⁻¹ (λ call. AreOne 1 1 call now) is_2
+        (refl, (asks_b now).0, (asks_b now).1, rw (is_what now 1 0, is_what now 1 1) refl))
+
+  -- **What `HasEvents` asks of the words around a call holds of these.** Without it the theorem below would say nothing of them.
+  pub is_fenced_before : (now : History) (t n call a : ℕ) → n < call → Asks t call now → Reaches t n a now
+      → ((m : ℕ) × (n < m) × (m < call) × IsWall t m now) ⊎ AreOne t n call now
+  is_fenced_before now zero n call a low asks reaches = elim (ℕ_discrete n 1) [
+    | yes is ↦ absurd (no_bytes_a now n a (inl is) reaches)
+    | no other ↦ elim (ℕ_discrete n 2) [
+      | yes is_2 ↦ elim (calls_a now call asks) [
+        | inl is ↦ absurd (omega only (is, is_2, low))
+        | inr is_3 ↦ inr (one_unmapping now n call is_2 is_3)
+      ]
+      | no nor ↦ elim (calls_a now call asks) [
+        | inl is ↦ inl (1, omega only (is, low, other), omega only is, (walls_a now).0)
+        | inr is ↦ inl (1, omega only (is, low, other, nor), omega only is, (walls_a now).0)
+      ]
+    ]
+  ]
+  is_fenced_before now (suc zero) n call a low asks reaches = elim (ℕ_discrete n 0) [
+    | yes is ↦ absurd (no_bytes_b now n a (inl is) reaches)
+    | no other ↦ elim (calls_b now call asks) [
+      | inl is ↦ absurd (omega only (is, low, other))
+      | inr is ↦ inr (one_mapping now n call (omega only (is, low, other)) is)
+    ]
+  ]
+  is_fenced_before now (suc (suc t)) _ call _ _ asks _ = absurd (calls_rest now t call asks)
+
+  pub is_fenced_after : (now : History) (t call n a : ℕ) → call < n → Asks t call now → Reaches t n a now
+      → ((m : ℕ) × (call < m) × (m < n) × IsWall t m now) ⊎ AreOne t call n now
+  is_fenced_after now zero call n a low asks reaches = elim (ℕ_discrete n 4) [
+    | yes is ↦ absurd (no_bytes_a now n a (inr is) reaches)
+    | no other ↦ elim (calls_a now call asks) [
+      | inl is_2 ↦ elim (ℕ_discrete n 3) [
+        | yes is_3 ↦ inr (one_unmapping now call n is_2 is_3)
+        | no nor ↦ inl (4, omega only is_2, omega only (low, is_2, other, nor), (walls_a now).1)
+      ]
+      | inr is_3 ↦ inl (4, omega only is_3, omega only (low, is_3, other), (walls_a now).1)
+    ]
+  ]
+  is_fenced_after now (suc zero) call n a low asks reaches = elim (ℕ_discrete n 3) [
+    | yes is ↦ absurd (no_bytes_b now n a (inr is) reaches)
+    | no other ↦ elim (calls_b now call asks) [
+      | inl is_1 ↦ elim (ℕ_discrete n 2) [
+        | yes is_2 ↦ inr (one_mapping now call n is_1 is_2)
+        | no nor ↦ inl (3, omega only is_1, omega only (low, is_1, other, nor), (walls_b now).1)
+      ]
+      | inr is_2 ↦ inl (3, omega only is_2, omega only (low, is_2, other), (walls_b now).1)
+    ]
+  ]
+  is_fenced_after now (suc (suc t)) call _ _ _ asks _ = absurd (calls_rest now t call asks)
+
+  -- ## On ARM64
+
+  mod _ (g : Graph) (r : Run (arm64 word_at) (start left) parts g) (is_run : IsRun (arm64 word_at) (start left) parts g r)
+      (has : HasEvents (arm64 word_at) (start left) parts g r first)
+      (is_known : (t j : ℕ) → Dec (There (arm64 word_at) (start left) parts g r is_run first has t j))
+      (is_dependency : (load store : ℕ) → Dec (ByWords word_at (start left) parts g r is_run first has is_known load store)) where
+    abbrev its_graph : Graph
+    its_graph = of_words word_at (start left) parts g r is_run first has is_known is_dependency
+
+    abbrev its_gives : (thread : ℕ) → History
+    its_gives = gives word_at (start left) parts g r is_run first has is_known
+
+    -- **So it is in every run that Arm's rules allow**: if the kernel gave the second thread the page, it loads 0 from it.
+    pub new_page_on_arm64 : IsFormed its_graph → IsAllowed its_graph → Ordered its_graph
+        → There (arm64 word_at) (start left) parts g r is_run first has 1 2 → is_free_in (its_gives 1) ≡ true → its_gives 1 2 page ≡ 0
+    unfolding drawn_weak
+    new_page_on_arm64 formed allowed ordered is_there free =
+        let it = words_in_turns word_at (start left) parts g r is_run first has is_known is_dependency formed allowed ordered no_races barriers in
+        let (n, done) = it.gets_done 1 2 is_there in
+        sym (it.gave n 1 2 page done)
+        ∙ new_page_is_zero (it.turns n) done (ap (λ found. eqb found 0) (it.gave n 1 0 its_entry (omega only done)) ∙ free)
+
+  -- ## Each thread may always go on
+
+  Fits : (t step : ℕ) → History → Type 0
+  Fits t step now = knows_it (arm64 word_at) (start left) parts t step (at_step t step now) ≡ true
+
+  fits_quiet : (t step : ℕ) → fits_step parts t step quiet ≡ true
+  fits_quiet t step = fits_it parts t step quiet (λ wrong. grind only wrong) (λ _ wrong. grind only wrong)
+
+  mod _ (now : History) where
+    unfolding Fits state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes
+
+    is_ok : (t step : ℕ) (d : Does) → (arm64 word_at).knows (at_step t step now) ≡ true → (arm64 word_at).does (at_step t step now) ≡ d
+        → fits_step parts t step d ≡ true → Fits t step now
+    is_ok t step d knows does fits = rw (knows, does, fits) refl
+
+    knows_20 : (s : Registers) → s.pc ≡ 20 → (arm64 word_at).knows s ≡ true
+    knows_20 s it = subst⁻¹ (λ (s : Registers). (arm64 word_at).knows s ≡ true) (with_pc s 20 it) refl
+
+    knows_52 : (s : Registers) → s.pc ≡ 52 → (arm64 word_at).knows s ≡ true
+    knows_52 s it = subst⁻¹ (λ (s : Registers). (arm64 word_at).knows s ≡ true) (with_pc s 52 it) refl
+
+    fits_a : (step : ℕ) → Fits 0 step now
+    fits_a zero = is_ok 0 0 (what 0 0 now) refl refl (fits_it parts 0 0 (what 0 0 now) (λ wrong. grind only wrong) (λ a it. (0, omega, omega, it)))
+    fits_a (suc zero) = is_ok 0 1 quiet refl refl (fits_quiet 0 1)
+    fits_a (suc (suc zero)) =
+        is_ok 0 2 (what 0 1 now) refl refl (fits_it parts 0 2 (what 0 1 now) (λ wrong. grind only wrong) (λ a it. (1, omega, omega, it)))
+    fits_a (suc (suc (suc zero))) =
+        is_ok 0 3 (what 0 2 now) refl refl (fits_it parts 0 3 (what 0 2 now) (λ _. refl) (λ a it. (2, omega, omega, it)))
+    fits_a (suc (suc (suc (suc zero)))) = is_ok 0 4 quiet refl refl (fits_quiet 0 4)
+    fits_a (suc (suc (suc (suc (suc more))))) =
+        is_ok 0 (suc (suc (suc (suc (suc more))))) quiet (knows_20 (at_step 0 (suc (suc (suc (suc (suc more))))) now) (ends_a now more))
+          (quiet_20 (at_step 0 (suc (suc (suc (suc (suc more))))) now) (ends_a now more)) (fits_quiet 0 (suc (suc (suc (suc (suc more))))))
+
+    zeros_fit : (free : Bool) → fits_step parts 1 2 (stores false (cond free page no_pages) (cond free (page_bytes macos) 0)) ≡ true
+    zeros_fit true = fits_it parts 1 2 (stores false page (page_bytes macos)) (λ wrong. grind only wrong) (λ a it. (1, omega, omega, it))
+    zeros_fit false = fits_it parts 1 2 (stores false no_pages 0) (λ wrong. grind only wrong) (λ a wrong. grind_qf only wrong)
+
+    load_fits : (free : Bool) → fits_step parts 1 4 (loads false (cond free page no_pages) 1) ≡ true
+    load_fits true = fits_it parts 1 4 (loads false page 1) (λ wrong. grind only wrong) (λ a it. (2, omega, omega, it))
+    load_fits false = fits_it parts 1 4 (loads false no_pages 1) (λ wrong. grind only wrong) (λ a it. (2, omega, omega, it))
+
+    fits_b : (step : ℕ) → Fits 1 step now
+    fits_b zero = is_ok 1 0 quiet refl refl (fits_quiet 1 0)
+    fits_b (suc zero) = is_ok 1 1 (what 1 0 now) refl refl (fits_it parts 1 1 (what 1 0 now) (λ _. refl) (λ a it. (0, omega, omega, it)))
+    fits_b (suc (suc zero)) = is_ok 1 2 (what 1 1 now) refl (is_what now 1 1) (zeros_fit (is_free_in now))
+    fits_b (suc (suc (suc zero))) = is_ok 1 3 quiet refl refl (fits_quiet 1 3)
+    fits_b (suc (suc (suc (suc zero)))) = is_ok 1 4 (what 1 2 now) refl (is_what now 1 2) (load_fits (is_free_in now))
+    fits_b (suc (suc (suc (suc (suc more))))) =
+        is_ok 1 (suc (suc (suc (suc (suc more))))) quiet (knows_52 (at_step 1 (suc (suc (suc (suc (suc more))))) now) (ends_b now more))
+          (quiet_52 (at_step 1 (suc (suc (suc (suc (suc more))))) now) (ends_b now more)) (fits_quiet 1 (suc (suc (suc (suc (suc more))))))
+
+  can_a : (j : ℕ) (now : History) → j < 3 → its_code.can 0 j now ≡ true
+  unfolding Fits
+  can_a j now low = rw (all_true (suc (parts.number 0 j)) _ (λ n _. fits_a now n)) (grind_qf only low)
+
+  can_b : (j : ℕ) (now : History) → j < 3 → its_code.can 1 j now ≡ true
+  unfolding Fits
+  can_b j now low = rw (all_true (suc (parts.number 1 j)) _ (λ n _. fits_b now n)) (grind_qf only low)
+
+  -- ## An order in which the page goes over
+
+  abbrev pub one_order : List ℕ
+  one_order = [ 1, 1, 1, 0, 0, 0 ]
+
+  -- The first thread is done before the second begins.
+  pub goes_over : Allowed its_code first one_order
+  unfolding run begins step and_next giving put state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load
+      Arm64.Execute.stored Arm64.RicherRuns.load_bytes ℕ_discrete
+  goes_over =
+      then {thread = 1} (then {thread = 1} (then {thread = 1} (then {thread = 0} (then {thread = 0} (then {thread = 0} at_first (can_a 0 _ omega)) (can_a 1 _ omega)) (can_a 2 _ omega)) (can_b 0 _ omega)) (can_b 1 _ omega)) (can_b 2 _ omega)
+
+  -- The second gets page 2 and loads 0 from there.
+  pub is_given_there : (is_free_in ((run its_code first one_order).gave 1) ≡ true)
+      × ((at_step 1 2 ((run its_code first one_order).gave 1)).x 0 ≡ page) × ((run its_code first one_order).memory its_entry ≡ 1)
+  unfolding run begins step and_next giving put state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load
+      Arm64.Execute.stored Arm64.RicherRuns.load_bytes ℕ_discrete
+  is_given_there = (refl, refl, refl)
+
+  pub loads_zero_there : (run its_code first one_order).gave 1 2 page ≡ 0
+  unfolding run begins step and_next giving put state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load
+      Arm64.Execute.stored Arm64.RicherRuns.load_bytes ℕ_discrete
+  loads_zero_there = refl
+
+  -- What was there before: the first thread's 7, and then whatever the kernel left.
+  pub was_something_else : ((run its_code first [ 0 ]).memory page ≡ 7) × ((run its_code first [ 0, 0, 0 ]).memory page ≡ left % 256)
+  unfolding run begins step and_next giving put state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load
+      Arm64.Execute.stored Arm64.RicherRuns.load_bytes ℕ_discrete
+  was_something_else = (refl, refl)
+
+  -- And one in which it doesn't: the second thread comes too early, and has no page.
+  abbrev pub too_early : List ℕ
+  too_early = [ 0, 0, 0, 1, 1, 1 ]
+
+  pub is_refused : Allowed its_code first too_early
+  unfolding run begins step and_next giving put state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load
+      Arm64.Execute.stored Arm64.RicherRuns.load_bytes ℕ_discrete
+  is_refused =
+      then {thread = 0} (then {thread = 0} (then {thread = 0} (then {thread = 1} (then {thread = 1} (then {thread = 1} at_first (can_b 0 _ omega)) (can_b 1 _ omega)) (can_b 2 _ omega)) (can_a 0 _ omega)) (can_a 1 _ omega)) (can_a 2 _ omega)
+
+  pub gets_nothing : ((at_step 1 2 ((run its_code first too_early).gave 1)).x 0 ≡ no_pages) × ((run its_code first [ 0, 1, 1, 1 ]).memory page ≡ 7)
+  unfolding run begins step and_next giving put state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load
+      Arm64.Execute.stored Arm64.RicherRuns.load_bytes ℕ_discrete
+  gets_nothing = (refl, refl)
+
+-- ## Several pages, and someone has one of them
+
+-- It would like to have the pages 4, 5 and 6.
+abbrev pub wants_three : Registers
+wants_three = record blank { x = λ n. cond (eqb n 1) (3 * (page_bytes macos)) (cond (eqb n 32) (4 * (page_bytes macos)) 0) }
+
+abbrev pub with_taken : (which : ℕ) → (address : ℕ) → ℕ
+with_taken which a = cond (eqb a ((table_at macos) + which)) 1 0
+
+pub none_of_three : ((granted macos) wants_three (with_taken 5) ≡ no_pages) × ((a : ℕ) → page_sets macos takes wants_three (with_taken 5) a ≡ with_taken 5 a)
+none_of_three = refused_whole wants_three (with_taken 5) 1 omega (λ wrong. grind only wrong)
+
+-- If it's page 7 that is taken, all three are given, and 7 stays as it was.
+pub all_three_given : ((granted macos) wants_three (with_taken 7) ≡ 4 * (page_bytes macos))
+    × (page_sets macos takes wants_three (with_taken 7) ((table_at macos) + 4) ≡ 1) × (page_sets macos takes wants_three (with_taken 7) ((table_at macos) + 5) ≡ 1)
+    × (page_sets macos takes wants_three (with_taken 7) ((table_at macos) + 6) ≡ 1) × (page_sets macos takes wants_three (with_taken 7) ((table_at macos) + 8) ≡ 0)
+unfolding are_free
+all_three_given = (refl, refl, refl, refl, refl)

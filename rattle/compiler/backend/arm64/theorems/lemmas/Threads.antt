@@ -1,0 +1,99 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The original's theorem about threads, `refinement/threads`, takes any processor. This is what it says of ours: one processor for
+-- all of the program's threads, whose functions do what their MIR does. What it asks for besides is listed in `follows`.
+--
+-- Its processes have x86's store buffers. That the threads of an arm64 processor behave as one of those is what `order` is about.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from Prim.Native.String use String
+from Rattle.arm64_processor.specs.Chip use arm64_chip
+from Rattle.arm64_theorems.specs.Lemmas.Linking use arm64_host, arm64_implements
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, items, linked_of
+from Rattle.runtime_theory.specs.Lemmas.Memory.Space use IsSpace
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from Rattle.runtime_theory.specs.Sizes use first_local
+from Rattle.x64_linking.specs.Foreign use HoldsForeign
+from Rattle.x64_linking.specs.Lemmas.Tables use image_in
+from Rattle.x64_linking.specs.Objects use Choices, FitsBackend, HoldsCode
+from Rattle.x64_refinement.specs.Linking use abi_of
+use RattleBehavior.Behavior
+from RattleDenotation.Platform use SystemCall
+from RattleFunction.Function use Implements
+from RattleFunction.Processor use Processor
+use RattleInstances.Behavior as Declared
+from RattleLanguage.Bytes use Range, in_range
+from RattleLanguage.Syntax use FunctionId
+from RattleThreads.Build use Build, Region, setting_of
+from RattleThreads.Kernel use Kernel, whole_pages
+from RattleThreads.Machine use Host, Process
+from RattleThreads.Proofs.Theorem use threads_are_correct
+from RattleThreads.Runs use FollowsSource
+from RattleThreads.Start use IsStart, Layouts
+from RattleThreads.Theorem use IsLinked
+from RattleInstances.Behavior use IsSafe
+from std.Bool use Bool, true
+from std.Option use Option
+from std.Path use ◌≡◌
+
+mod _ (source : Behavior.Source) (choices : Choices) (mapped : Mapped) (space : Space)
+    (is_space : IsSpace mapped space) (holds : HoldsCode source.program choices (items mapped))
+    (fits : FitsBackend source) (has_copies : choices.tables.copies ≡ mapped.instances) (first : Region) where
+  -- It is the same for each thread: `first` is any region at all.
+  abbrev pub our_processor : Processor
+  our_processor =
+      processor_of arm64_chip
+        (abi_of arm64_chip (arm64_host source choices mapped space is_space holds fits has_copies first).linking)
+
+  mod _ (kernel : Kernel our_processor) (system_calls : (name : String) → Option SystemCall)
+      (is_loaded is_loaded_writable : (address : ℕ) → Bool) (stack_limit : ℕ) (stack_room : Range)
+      (freed : Range → Range)
+      (freed_is_inside : (part : Range)
+          → part.start % 4096 ≡ 0
+          → (address : ℕ)
+          → in_range (whole_pages (freed part)) address ≡ true
+          → in_range (whole_pages part) address ≡ true)
+      (handed guard : ℕ) (guard_is_pages : guard % 4096 ≡ 0)
+      (region_size : (asked : ℕ) → ℕ) (least_region_size locals_size locals_align slots : ℕ) where
+    abbrev pub our_build : Build our_processor
+    our_build = record {
+      source = source;
+      host = record {
+        kernel = kernel;
+        image = image_in choices mapped space;
+        system_calls = system_calls;
+        is_loaded = is_loaded;
+        is_loaded_writable = is_loaded_writable;
+        stack_limit = stack_limit;
+        stack_room = stack_room;
+        freed = freed;
+        freed_is_inside = freed_is_inside;
+        handed = handed;
+        guard = guard;
+        guard_is_pages = guard_is_pages;
+      };
+      region_size = region_size;
+      least_region_size = least_region_size;
+      locals_size = locals_size;
+      locals_align = locals_align;
+      thread_pointer_offset = 2 ^ 64 - first_local (linked_of mapped);
+      slots = slots;
+    }
+
+    -- What `IsLinked` asks for first.
+    pub on_each_thread : {uses_avx512 : Bool}
+        → HoldsForeign uses_avx512 source.program.foreign (items mapped)
+        → (region : Region) (id : FunctionId)
+        → Implements our_processor (setting_of our_build region) id
+    on_each_thread foreign region =
+        arm64_implements source choices mapped space is_space holds fits has_copies region foreign
+
+  pub follows :
+      (host : Host our_processor) (declared : Declared.Source) (layouts : Layouts host declared)
+      (at_start : Process our_processor)
+      → ((place : layouts.Place) → IsLinked (layouts.build place))
+      → IsStart host layouts at_start
+      → IsSafe declared
+      → FollowsSource host declared at_start
+  follows = threads_are_correct our_processor
