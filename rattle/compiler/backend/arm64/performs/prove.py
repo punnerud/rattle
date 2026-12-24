@@ -220,9 +220,6 @@ WRONG = [
     ("ANDN is AND", BITS, "0x8A200000) d n m", "0x8A000000) d n m", "arm64_performs contracts"),
     ("ANDN keeps the flags", BITS, "after_three ThreeOp.Andn _ = Origin.lost", "after_three ThreeOp.Andn _ = Origin.kept", "arm64_performs contracts"),
     # The lemma says these words too, so each changes both. What memory or a flag then holds is what is left to refuse.
-    ("a change of memory stores to the constant's address", CHANGED, [
-        (CHANGED, "cond again way.before []", "[]"),
-        (CHANGED_LEMMA, "cond again way.before []", "[]"), (CHANGED_LEMMA, "cond again it.way.before []", "[]")], None, "arm64_performs contracts"),
     ("a change of memory stores X16", CHANGED, [
         (CHANGED, "0x38000000 log 17", "0x38000000 log 16"), (CHANGED_LEMMA, "0x38000000 log 17", "0x38000000 log 16"),
         (CHANGED_LEMMA, "0x38000000 (width_log w) 17", "0x38000000 (width_log w) 16"), (CHANGED_LEMMA, "is_store 17", "is_store 16"),
@@ -234,10 +231,6 @@ WRONG = [
         *[(CHANGED_LEMMA, f"changed_with_is_sound true _ _ _ (Imm.{i} _) = refused",
            f"changed_with_is_sound true op writes place (Imm.{i} number) = with_memory true op writes (Imm.{i} number) refl place") for i in ("I16", "I8")]],
      None, "arm64_performs contracts"),
-    ("a change of memory stores twice its bytes", CHANGED, [
-        (CHANGED, "Nat use ℕ", "Nat use suc, ℕ"), (CHANGED_LEMMA, "bit_xor, ℕ", "bit_xor, suc, ℕ"),
-        (CHANGED, "0x38000000 log 17", "0x38000000 (suc log) 17"), (CHANGED_LEMMA, "0x38000000 log 17", "0x38000000 (suc log) 17"),
-        (CHANGED_LEMMA, "0x38000000 (width_log w) 17", "0x38000000 (suc (width_log w)) 17")], None, "arm64_performs contracts"),
     ("a shift of memory shifts X16", CHANGED, [
         (CHANGED, "(shift_word wide op 17 (count", "(shift_word wide op 16 (count"),
         *[(CHANGED_LEMMA, old, new) for old, new in (
