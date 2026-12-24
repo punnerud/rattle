@@ -40,8 +40,7 @@ pub fn encode(out: &mut Vec<u8>, instruction: Instruction) -> bool
         Mov(r, Imm(n)) => constant(out, number(r), sign_extended(n)),
         MovAbs(r, n) => constant(out, number(r), n),
         Lea(r, address) => {
-            constant(out, X16, sign_extended(address.offset));
-            word(out, three_registers(0x8B00_0000, number(r), number(address.base), X16));
+            sum(out, number(r), number(address.base), sign_extended(address.offset));
         }
         Load(r, width, from) => access(out, 0x3840_0000, width, number(r), from),
         Store(width, to, r) => access(out, 0x3800_0000, width, number(r), to),
@@ -70,8 +69,7 @@ pub fn encode(out: &mut Vec<u8>, instruction: Instruction) -> bool
             } else {
                 n as u64 + 0xFFFF_FFFF_0000_0000
             };
-            constant(out, X16, distance);
-            word(out, three_registers(0x8B00_0000, number(r), number(r), X16));
+            sum(out, number(r), number(r), distance);
         }
         ShiftImm(op, r, count) => {
             small(out, count);
@@ -270,8 +268,7 @@ fn alu(out: &mut Vec<u8>, op: AluOp, r: u8)
 fn address(out: &mut Vec<u8>, address: Address)
     ensures { out.new ≡ out.old ++ spec.code_bytes (spec.address_words address) }
 {
-    constant(out, X16, sign_extended(address.offset));
-    word(out, three_registers(0x8B00_0000, X16, number(address.base), X16));
+    sum(out, X16, number(address.base), sign_extended(address.offset));
 }
 
 /// `CASAL` at the address in X16, then the comparison of what was there with what `rax` had.
@@ -420,10 +417,46 @@ fn constant(out: &mut Vec<u8>, d: u8, n: u64)
     requires { d < 32 }
     ensures { out.new ≡ out.old ++ spec.code_bytes (spec.constant_words d n) }
 {
-    part(out, 0xD280_0000, d, (n % 65536) as u32);
-    part(out, 0xF2A0_0000, d, (n / 65536 % 65536) as u32);
-    part(out, 0xF2C0_0000, d, (n / (1 << 32) % 65536) as u32);
-    part(out, 0xF2E0_0000, d, (n / (1 << 48) % 65536) as u32);
+    let next = (n / 65536 % 65536) as u32;
+    if n < 1 << 16 {
+        part(out, 0xD280_0000, d, (n % 65536) as u32);
+    } else if n < 1 << 32 {
+        part(out, 0xD280_0000, d, (n % 65536) as u32);
+        part(out, 0xF2A0_0000, d, next);
+    } else if n >= 0xFFFF_FFFF_FFFF_0000 {
+        part(out, 0x9280_0000, d, ((u64::MAX - n) % 65536) as u32);
+    } else if n >= 0xFFFF_FFFF_0000_0000 {
+        part(out, 0x9280_0000, d, ((u64::MAX - n) % 65536) as u32);
+        part(out, 0xF2A0_0000, d, next);
+    } else {
+        part(out, 0xD280_0000, d, (n % 65536) as u32);
+        part(out, 0xF2A0_0000, d, next);
+        part(out, 0xF2C0_0000, d, (n / (1 << 32) % 65536) as u32);
+        part(out, 0xF2E0_0000, d, (n / (1 << 48) % 65536) as u32);
+    }
+}
+
+/// Adds a constant to a register, through X16 if the constant has no room in the word.
+fn sum(out: &mut Vec<u8>, d: u8, base: u8, n: u64)
+    requires { (d < 32) × (base < 32) }
+    ensures { out.new ≡ out.old ++ spec.code_bytes (spec.sum_words d base n) }
+{
+    if n < 4096 {
+        word(out, short_sum(0x9100_0000, d, base, n as u32));
+    } else if n > 0xFFFF_FFFF_FFFF_F000 {
+        word(out, short_sum(0xD100_0000, d, base, (u64::MAX - n) as u32 + 1));
+    } else {
+        constant(out, X16, n);
+        word(out, three_registers(0x8B00_0000, d, base, X16));
+    }
+}
+
+/// `ADD` or `SUB` with twelve bits in the word.
+fn short_sum(opcode: u32, d: u8, base: u8, bits: u32) -> u32
+    requires { (opcode ≤ 0xD1000000) × (d < 32) × (base < 32) × (bits < 4096) }
+    ensures { result ≡ spec.short_sum opcode d base bits }
+{
+    opcode + bits * 1024 + base as u32 * 32 + d as u32
 }
 
 fn part(out: &mut Vec<u8>, opcode: u32, d: u8, bits: u32)

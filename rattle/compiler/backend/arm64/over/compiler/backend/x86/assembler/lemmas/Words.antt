@@ -3,15 +3,17 @@
 
 -- Every instruction has at least one word, and at most 15.
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Encoding use
-    access_words, address_words, alu_words, code_bytes, is_near_base, is_near_wide, memory_word, place_word, wide_access,
+    access_words, address_words, alu_words, atomic_word, code_bytes, constant_words, last_bit, part_word, short_sum, sign_extended, sum_words, is_near_base, is_near_wide, memory_word, place_word, wide_access,
     wide_place, wide_word, double_bit, float_words, xmm_number, encode, number, relative_opcode, relative_words, source_words,
     three_registers, words_of
 from Rattle.assembler.specs.Instructions use
-    Address, Alu, AluOp, Bits, Bits64, EqualWide, Load, LoadAcquire, LoadWide, Mem, Store, StoreRelease, StoreWide, Width, Float, FloatOp, FloatToFloat, FromXmm, Imul, Instruction, Jump, Locked, LockedOp, Mov, Or, Popcnt, Reg, Relative, RelativeOp, Single, Source, TiesEven
+    Address, Alu, AluOp, Bits, Bits64, EqualWide, Imm, Lea, LeaWide, Load, LoadAcquire, LoadWide, Mem, MovAbs, Register, Store, StoreRelease, StoreWide, Width, Float, FloatOp, FloatToFloat, FromXmm, Imul, Instruction, Jump, Locked, LockedOp, Mov, Or, Popcnt, Reg, Relative, RelativeOp, Single, Source, TiesEven
 from Rattle.object.specs.Code use little_endian
 from Rattle.object.specs.Lemmas.Relocate use length-little_endian
+from RattleLemmas.Tests use if◌then◌else◌
+from native.Bool use leb, ltb
 from native.List use length, length-append
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -24,6 +26,41 @@ length-words (word ∷ rest) =
     omega only (length-words rest, length-append (little_endian 4 word) (code_bytes rest),
       length-little_endian 4 word)
 
+pub few_constant : (d n : ℕ) → (0 < length (constant_words d n)) × (length (constant_words d n) ≤ 4)
+few_constant d n = by_size (ltb n (2 ^ 16)) (ltb n (2 ^ 32)) (leb (2 ^ 64 - 2 ^ 16) n) (leb (2 ^ 64 - 2 ^ 32) n)
+  where
+    by_size : (a b c e : Bool)
+        → let words =
+            cond a [ part_word 0xD2800000 d n 0 ] (
+              cond b [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1 ] (
+                cond c [ part_word 0x92800000 d (2 ^ 64 - 1 - n) 0 ] (
+                  cond e [ part_word 0x92800000 d (2 ^ 64 - 1 - n) 0, part_word 0xF2800000 d n 1 ]
+                    [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1, part_word 0xF2800000 d n 2,
+                      part_word 0xF2800000 d n 3 ]))) in
+          (0 < length words) × (length words ≤ 4)
+    by_size true _ _ _ = (omega, omega)
+    by_size false true _ _ = (omega, omega)
+    by_size false false true _ = (omega, omega)
+    by_size false false false true = (omega, omega)
+    by_size false false false false = (omega, omega)
+
+pub few_sum : (d base n : ℕ) → (0 < length (sum_words d base n)) × (length (sum_words d base n) ≤ 5)
+few_sum d base n = by_size (ltb n 4096) (ltb (2 ^ 64 - 4096) n)
+  where
+    by_size : (a b : Bool)
+        → let words =
+            cond a [ short_sum 0x91000000 d base n ] (
+              cond b [ short_sum 0xD1000000 d base (2 ^ 64 - n) ]
+                (constant_words 16 n ++ [ three_registers 0x8B000000 d base 16 ])) in
+          (0 < length words) × (length words ≤ 5)
+    by_size true _ = (omega, omega)
+    by_size false true = (omega, omega)
+    by_size false false =
+        omega only (few_constant 16 n, length-append (constant_words 16 n) [ three_registers 0x8B000000 d base 16 ])
+
+few_address : (a : Address) → (0 < length (address_words a)) × (length (address_words a) ≤ 5)
+few_address a = few_sum 16 (number a.base) (sign_extended a.offset)
+
 pub few_access : (opcode : ℕ) (w : Width) (t : ℕ) (a : Address)
     → (0 < length (access_words opcode w t a)) × (length (access_words opcode w t a) ≤ 6)
 few_access opcode w t a = by_near (is_near_base a)
@@ -32,7 +69,7 @@ few_access opcode w t a = by_near (is_near_base a)
         → let words = cond b [ memory_word opcode w t a ] (address_words a ++ [ place_word opcode w t ]) in
           (0 < length words) × (length words ≤ 6)
     by_near true = (omega, omega)
-    by_near false = (omega, omega)
+    by_near false = omega only (few_address a, length-append (address_words a) [ place_word opcode w t ])
 
 few_wide : (opcode first second : ℕ) (a : Address)
     → (0 < length (wide_access opcode first second a)) × (length (wide_access opcode first second a) ≤ 7)
@@ -44,12 +81,14 @@ few_wide opcode first second a = by_near (is_near_wide a)
               (address_words a ++ [ wide_place opcode first 0, wide_place opcode second 16 ]) in
           (0 < length words) × (length words ≤ 7)
     by_near true = (omega, omega)
-    by_near false = (omega, omega)
+    by_near false =
+        omega only (few_address a,
+          length-append (address_words a) [ wide_place opcode first 0, wide_place opcode second 16 ])
 
 few_source : (from : Source) → length (source_words from) ≤ 6
 few_source (Reg _) = omega
 few_source (Mem a) = (few_access 0x38400000 Bits64 17 a).1
-few_source _ = omega
+few_source (Imm n) = omega only (few_constant 17 (sign_extended n))
 
 few_relative : (op : RelativeOp) → length (relative_words op) ≤ 5
 few_relative Jump = omega
@@ -66,13 +105,31 @@ one_float (FloatOp.Round TiesEven) _ _ _ = (omega, omega)
 one_float (FloatOp.Round _) _ _ _ = (omega, omega)
 one_float _ _ _ _ = (omega, omega)
 
+few_locked : (op : LockedOp) (w : Width) (a : Address) (r : Register)
+    → (0 < length (words_of (Locked op w a r))) × (length (words_of (Locked op w a r)) ≤ 15)
+few_locked LockedOp.Swap w a r =
+    omega only (few_address a, length-append (address_words a) [ atomic_word 0x38E08000 w (number r) (number r) ])
+few_locked LockedOp.Add w a r =
+    omega only (few_address a, length-append (address_words a) [ atomic_word 0x38E00000 w (number r) (number r) ])
+few_locked LockedOp.CompareSwap w a r =
+    omega only (few_address a,
+      length-append (address_words a) [ 0xD3400011 + last_bit w * 2 ^ 10, atomic_word 0x08E0FC00 w 0 (number r),
+        three_registers 0xEB000000 31 0 17, 0x54000040, 0xD50339BF ])
+
 pub few_words : (i : Instruction) → (0 < length (words_of i)) × (length (words_of i) ≤ 15)
 few_words (Mov _ (Reg _)) = (omega, omega)
 few_words (Mov r (Mem a)) = omega only (few_access 0x38400000 Bits64 (number r) a)
+few_words (Mov r (Imm n)) = omega only (few_constant (number r) (sign_extended n))
+few_words (MovAbs r n) = omega only (few_constant (number r) n)
+few_words (Lea r a) = omega only (few_sum (number r) (number a.base) (sign_extended a.offset))
+few_words (LeaWide r n) =
+    omega only (few_sum (number r) (number r) (if ltb n (2 ^ 31) then n else n + (2 ^ 64 - 2 ^ 32)))
 few_words (Load r w a) = omega only (few_access 0x38400000 w (number r) a)
 few_words (Store w a r) = omega only (few_access 0x38000000 w (number r) a)
-few_words (LoadAcquire _ _ _) = (omega, omega)
-few_words (StoreRelease _ _ _) = (omega, omega)
+few_words (LoadAcquire r w a) =
+    omega only (few_address a, length-append (address_words a) [ place_word 0x08DFFC00 w (number r) ])
+few_words (StoreRelease w a r) =
+    omega only (few_address a, length-append (address_words a) [ place_word 0x089FFC00 w (number r) ])
 few_words (LoadWide a) = omega only (few_wide 0x3CC00000 16 17 a)
 few_words (StoreWide a) = omega only (few_wide 0x3C800000 16 17 a)
 few_words (EqualWide a) = omega only (few_wide 0x3CC00000 18 19 a,
@@ -83,8 +140,7 @@ few_words (Alu op r from) = omega only (few_alu op (number r), few_source from,
     length-append (source_words from) (alu_words op (number r)))
 few_words (Imul r from) = omega only (few_source from,
     length-append (source_words from) [ three_registers 0x9B007C00 (number r) (number r) 17 ])
-few_words (Locked LockedOp.Swap _ _ _) = (omega, omega)
-few_words (Locked _ _ _ _) = (omega, omega)
+few_words (Locked op w a r) = few_locked op w a r
 few_words (Float op p x y) = one_float op (double_bit p) (xmm_number x) (xmm_number y)
 few_words (FloatToFloat Single _ _) = (omega, omega)
 few_words (FloatToFloat _ _ _) = (omega, omega)
