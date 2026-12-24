@@ -170,6 +170,13 @@ the answer away, so it shows nothing of what a program can read from it.
 static, and the program is safe with any bytes and any answer. It doesn't look at them, so it shows nothing of a program
 that computes with what it has read.
 
+`HandedWhole.antt` is for `gives_these`: the program of `Sum.antt`, whose MIR is given one argument, `p`, and one variable,
+`A=1`. `handed_program_follows` is about any process with those two whose stack is above the program, and
+`handed_program_runs` about one that there is, without a premise. **The program doesn't look at what it's given**, so this
+shows that the premises hold together, and nothing of a program that reads its arguments. That no placement of the three
+statics is a fault, and that they leave nothing to clean up, is the original's own test (`starts_fresh` in
+`refinement/behavior/tests`, and `starts_defined` beside it).
+
 `Checked.antt` shows what stays outside. A function that checks something, writes a message and aborts is refused
 (`panics_is_refused`), and a program with it can't have `Suits` without a routine for `write`, because of the field
 `keeps` alone (`panics_is_outside`). With one it passes the check (`panics_is_taken`). The same function without the
@@ -204,6 +211,10 @@ theorem above.
   of 16 KiB there may be no room for the larger alignment. `write` accepts such a program, and then nothing here is about it.
 - The first two programs are without variables, thread locals and arguments, and neither `main` reads the constant.
   `Starts.antt` is about any program with that start code and no thread locals.
+- **That the strings lie one after another is assumed** (10 below), not checked. The start code could compare each pointer
+  with the end of the string before it, and give up before `main` where they differ, as it does without room for a stack.
+  Then it would be a refusal and no assumption. What it takes is a loop inside the scan's loop, and MIR's first memory for
+  a process that gives up, whose strings then lie anywhere: `IsLaunched` has their places and their bytes in one record.
 - That the first program returns 42 isn't stated by itself. Of the second, the status is stated.
 - Nothing ties this to the source language yet, as `FollowsSource` does for x86. That needs the runtime's other
   calls of libSystem: memory, threads and waiting.

@@ -106,9 +106,9 @@ def symbols(data):
 def definitions():
     """The files that the app reads, one for each program."""
     wanted = {"outline": ("Objects", "outline", "unfolding outline items built_in_bytes child_id"),
-              "table outline": ("Objects", "table_outline", "unfolding table_outline items built_in_bytes child_id table_compiled"),
-              "saying outline": ("Objects", "saying_outline", "unfolding saying_outline items built_in_bytes child_id saying_compiled"),
-              "hearing outline": ("Objects", "hearing_outline", "unfolding hearing_outline items built_in_bytes child_id hearing_compiled"),
+              "table outline": ("Objects", "table_outline", "unfolding table_outline items built_in_bytes child_id table_compiled table_case"),
+              "saying outline": ("Objects", "saying_outline", "unfolding saying_outline items built_in_bytes child_id saying_compiled saying_case"),
+              "hearing outline": ("Objects", "hearing_outline", "unfolding hearing_outline items built_in_bytes child_id hearing_compiled hearing_case"),
               "write": ("Objects", "written_code (moving_code loads_write)", "unfolding code_bytes little_endian"),
               "read": ("Objects", "written_code asking_code", "unfolding code_bytes little_endian"),
               "exit": ("Objects", "written_code (leaving_code loads_exit)", "unfolding code_bytes little_endian"),

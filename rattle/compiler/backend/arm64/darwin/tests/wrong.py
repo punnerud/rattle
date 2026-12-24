@@ -205,6 +205,7 @@ wrong |= {
     "strings past the stack": (D, "(variables + strings_size process.environment < end_of process.stack)", "(variables + strings_size process.environment < user_end)", "given_is_known"),
     "arguments and variables swapped": (LC1, "arguments = process.arguments; environment = process.environment", "arguments = process.environment; environment = process.arguments", "is_launched"),
     "a stack below a program with arguments": (LC1, "→ end + 65536 ≤ process.registers.sp", "→ end ≤ process.registers.sp", "none_below"),
+    "a variable that isn't the one in memory": ("lemmas/Loads.antt", "the_environment = [ [ 65, 61, 49 ] ]", "the_environment = [ [ 65, 61, 50 ] ]", "variable_there"),
     # Programs with these routines.
     "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
     "a new thread without room": (S, "→ MayCall may_call child.sp", "→ MayCall may_call parent.sp", "keeps_good"),

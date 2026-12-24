@@ -14,7 +14,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Complete use
     IsSample, file_there, linked_there, loaded_there, process_there
 use Rattle.arm64_darwin.specs.Lemmas.Correct
 from Rattle.arm64_darwin.specs.Lemmas.Correct use
-    Covers, GivesInputs, HasNames, Suits, first_process, gives_none
+    Covers, GivesInputs, HasNames, Suits, first_process
 from Rattle.arm64_darwin.specs.Lemmas.Entering use main_symbol, room_symbol
 from Rattle.arm64_darwin.specs.Lemmas.Example use are_distinct
 use Rattle.arm64_darwin.specs.Lemmas.Hosted
@@ -25,7 +25,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Loose use IsLoose, code_is_loose, loose_co
 from Rattle.arm64_darwin.specs.Lemmas.Opening use opening_code
 from Rattle.arm64_darwin.specs.Lemmas.Placed use Fits
 from Rattle.arm64_darwin.specs.Lemmas.Program use
-    Compiled, choices, holds, program, program_of, source_of
+    Compiled, choices, given, holds, program, program_of
 from Rattle.arm64_darwin.specs.Lemmas.Promise use NeverWrites
 from Rattle.arm64_darwin.specs.Lemmas.Quiet use AreAll, Uses, allowed, keeps_to
 from Rattle.arm64_darwin.specs.Lemmas.Routed use
@@ -67,10 +67,11 @@ from Rattle.object.types use
     contents-Contents as Kinds, contents-Pointer as Pointer, symbol-Symbol as Symbol
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, items as items_of
 from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each
 from Rattle.x64_linking.specs.Fills use holes_at, holes_of
 from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
 from Rattle.x64_linking.specs.Objects use HoldsCode
-from Rattle.x64_linking.specs.Statics use HoldsStatics
+from Rattle.x64_linking.specs.Statics use HoldsStatic, HoldsStatics
 from Rattle.x64_refinement.specs.Internal.Statics use tables_in
 from Rattle.x64_refinement.specs.Linking use Linking, abi_of
 use RattleBehavior.Behavior
@@ -82,19 +83,20 @@ from RattleInstances.Proofs.ToMir use was_safe
 from RattleLanguage.Bytes use range
 from RattleLanguage.Options use all
 from RattleLanguage.Proofs.Options use only_if_found
-from RattleLanguage.Syntax use Function
+from RattleLanguage.Syntax use Function, Static
 from RattleLemmas.Lists use sum_by
 from RattleLemmas.Proofs.Quantifiers use All-tail
 from RattleLemmas.Quantifiers use All
+from RattleLinuxInputs.Inputs use Inputs, input_bounds_id
 use RattleTables.Table
 from RattleThreads.Kernel use Kernel
 from RattleThreads.Runs use FollowsSource
 from native.Bool use eqb, leb
-from native.List use get_or, length
+from native.List use get_elem?, get_or, length
 from std.Bool use Bool, cond, false, false≢true, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
-from std.Option use none, some, some-injective
+from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ## The items beside those of every program
@@ -237,14 +239,19 @@ leave_is_loose = refl
 
 -- ## A program
 
+abbrev pub statics_in : (has_static writable : Bool) → List Static
+statics_in has_static writable = cond has_static [ static_of writable ] []
+
 -- Its `main`, compiled, and what the theorem needs to know of it.
 pub record Case : Type 1 where
   pub main : Function
   pub has_callee : Bool
-  -- Whether the static may be written.
+  -- Whether it has the static, and whether that may be written.
+  pub has_static : Bool
   pub is_writable : Bool
   pub compiled : Compiled
-  pub is_compiled : program compiled ≡ program_of main has_callee [ static_of is_writable ]
+  pub is_compiled :
+      program compiled ≡ program_of main has_callee (statics_in has_static is_writable)
   pub is_loose : code_is_loose compiled.code ≡ true
   -- It asks the system for no more than this.
   pub uses : Uses
@@ -255,7 +262,11 @@ pub record Case : Type 1 where
   pub are_few : length names ≤ 2048
   pub are_names : all is_name names ≡ true
   pub names_fit : length (name_bytes names) < 2 ^ 22
-  pub is_safe : Behavior.IsSafe (source_of (program_of main has_callee [ static_of is_writable ]))
+  -- What it's given, if it knows of that.
+  pub inputs : Option Inputs
+  pub is_safe :
+      Behavior.IsSafe
+        (given inputs (program_of main has_callee (statics_in has_static is_writable)))
 
 -- No thread starts, and none of its items is a thread local.
 no_room : (all : List Definition)
@@ -377,10 +388,10 @@ mod _ (case : Case) where
   no_holes = without_pointers all_items no_pointers
 
   abbrev pub the_program : Program
-  the_program = program_of case.main case.has_callee [ static_of case.is_writable ]
+  the_program = program_of case.main case.has_callee (statics_in case.has_static case.is_writable)
 
   abbrev pub the_source : Behavior.Source
-  the_source = source_of the_program
+  the_source = given case.inputs the_program
 
   pub has_code : HoldsCode the_program (choices case.compiled) all_items
   has_code =
@@ -391,12 +402,39 @@ mod _ (case : Case) where
         ])
 
   pub has_statics : HoldsStatics the_program all_items
-  has_statics = holds_static case.is_writable case.main case.has_callee all_items (record {
-    it = item_of (the_static case.is_writable);
-    is_listed = inr (inl refl);
-    has_symbol = refl;
-    has_contents = static_contents case.is_writable;
-  })
+  unfolding holds_static
+  has_statics = record {
+    compiled = λ _. compiled_static;
+    each = each_static case.has_static;
+    ids_differ = ids_differ case.has_static;
+  }
+    where
+      with_it :
+          HoldsStatics
+            (program_of case.main case.has_callee [ static_of case.is_writable ])
+            all_items
+      with_it = holds_static case.is_writable case.main case.has_callee all_items (record {
+        it = item_of (the_static case.is_writable);
+        is_listed = inr (inl refl);
+        has_symbol = refl;
+        has_contents = static_contents case.is_writable;
+      })
+
+      each_static : (has_static : Bool) (item : Static)
+          → Table.IsIn item (statics_in has_static case.is_writable)
+          → HoldsStatic
+              (program_of case.main case.has_callee (statics_in has_static case.is_writable))
+              all_items item compiled_static
+      each_static true item inside = with_it.each item inside
+      each_static false _ never = absurd never
+
+      ids_differ : (has_static : Bool) (i j : ℕ) (a b : Static)
+          → get_elem? (statics_in has_static case.is_writable) i ≡ some a
+          → get_elem? (statics_in has_static case.is_writable) j ≡ some b
+          → a.id ≡ b.id
+          → i ≡ j
+      ids_differ true i j a b first second same = with_it.ids_differ i j a b first second same
+      ids_differ false _ _ a _ never _ _ = absurd (none-ne-some a never)
 
   abbrev pub functions : List Function
   functions = [ case.main, add_checked ]
@@ -412,6 +450,13 @@ mod _ (case : Case) where
 
   no_tables : tables_in compiled_static.written ≡ []
   no_tables = refl
+
+  no_bounds : (has_static : Bool)
+      → Each
+          (λ (item : Static). ¬ (item.id ≡ input_bounds_id))
+          (statics_in has_static case.is_writable)
+  no_bounds true = (λ never. cc only never, tt)
+  no_bounds false = tt
 
   pub suits_there : Suits the_source objects
   unfolding code_bytes little_endian has_statics holds_static can_start
@@ -444,7 +489,7 @@ mod _ (case : Case) where
         refl, trap_code, refl, refl, omega only, λ _ _. refl);
     panic = (item_of the_panic, as_indexed _ all_items (inr (inr (inr (inl refl)))), refl,
         panic_code, refl, refl, omega only, λ _ _. refl);
-    no_bounds = (λ never. cc only never, tt);
+    no_bounds = no_bounds case.has_static;
     no_foreign = refl;
     functions = functions;
     has_all = are_all;
@@ -468,19 +513,9 @@ mod _ (case : Case) where
   -- ## The theorem, for any file and process of it
 
   mod _ {file : Bytes} {process : Process} (linked : IsLinked objects case.names file)
-      (loaded : IsLoaded (file_of file) process)
-      (may_call : Name → (stack_pointer : ℕ) → Bool) where
-    abbrev pub quiet : Quiet
-    quiet = quiet_of process.address_of may_call
-
+      (loaded : IsLoaded (file_of file) process) where
     pub small : HasSmallLocals linked.layout all_items
     small k d inside is_local = absurd (cc only (is_local, no_locals k d inside))
-
-    -- No case here has inputs that it knows of.
-    pub gives_none_there :
-        GivesInputs the_source process
-          (process.slide + first_address + address_of linked.layout (Marker LocalsEnd))
-    gives_none_there = gives_none refl
 
     pub covers : Covers linked.layout the_source.config
     unfolding address_of
@@ -489,88 +524,108 @@ mod _ (case : Case) where
         let its = linked.is_layout.sizes_of.each ThreadLocals in
         omega only (none_there, its, linked.has_pages)
 
+    -- What it's given, by the case and by the process.
+    abbrev pub Gives : Type 0
+    Gives =
+        GivesInputs the_source process
+          (process.slide + first_address + address_of linked.layout (Marker LocalsEnd))
+
+  mod _ {file : Bytes} {process : Process} (linked : IsLinked objects case.names file)
+      (loaded : IsLoaded (file_of file) process) (gives : Gives linked loaded)
+      (may_call : Name → (stack_pointer : ℕ) → Bool) where
+    abbrev pub quiet : Quiet
+    quiet = quiet_of process.address_of may_call
+
     abbrev pub the_image : Image objects
     the_image =
-        Correct.the_image the_source suits_there linked loaded small covers are_names_there
-          gives_none_there may_call
+        Correct.the_image the_source suits_there linked loaded (small linked loaded)
+          (covers linked loaded) are_names_there gives may_call
 
     abbrev pub floor : ℕ
     floor =
-        Correct.stack_end the_source suits_there linked loaded small covers are_names_there
-          gives_none_there may_call
+        Correct.stack_end the_source suits_there linked loaded (small linked loaded)
+          (covers linked loaded) are_names_there gives may_call
 
     abbrev pub floor_fits :
         Fits suits_there.can the_image
-          (Correct.its_inputs the_source suits_there linked loaded small covers are_names_there
-            gives_none_there may_call)
-          (Correct.noted the_source suits_there linked loaded small covers are_names_there
-            gives_none_there may_call)
+          (Correct.its_inputs the_source suits_there linked loaded
+            (small linked loaded)
+            (covers linked loaded)
+            are_names_there gives may_call)
+          (Correct.noted the_source suits_there linked loaded
+            (small linked loaded)
+            (covers linked loaded)
+            are_names_there gives may_call)
           floor
     floor_fits =
-        Correct.stack_end_fits the_source suits_there linked loaded small covers are_names_there
-          gives_none_there may_call
+        Correct.stack_end_fits the_source suits_there linked loaded (small linked loaded)
+          (covers linked loaded) are_names_there gives may_call
 
     -- What macOS runs, and what the source says, for a kernel that is as `IsDarwin` says.
     abbrev pub the_linking : Linking
     the_linking =
         Hosted.linking quiet the_source
-          (Correct.there the_source suits_there linked loaded small covers are_names_there
-            gives_none_there may_call floor floor_fits)
-          (Correct.no_space the_source suits_there linked loaded small covers are_names_there
-            gives_none_there may_call floor floor_fits)
-          (Correct.no_space_is the_source suits_there linked loaded small covers are_names_there
-            gives_none_there may_call floor floor_fits)
-          (Correct.compiled the_source suits_there linked loaded small covers are_names_there
-            gives_none_there may_call floor floor_fits)
+          (Correct.there the_source suits_there linked loaded (small linked loaded)
+            (covers linked loaded) are_names_there gives may_call floor floor_fits)
+          (Correct.no_space the_source suits_there linked loaded (small linked loaded)
+            (covers linked loaded) are_names_there gives may_call floor floor_fits)
+          (Correct.no_space_is the_source suits_there linked loaded (small linked loaded)
+            (covers linked loaded) are_names_there gives may_call floor floor_fits)
+          (Correct.compiled the_source suits_there linked loaded (small linked loaded)
+            (covers linked loaded) are_names_there gives may_call floor floor_fits)
 
     abbrev pub the_processor : Processor
     the_processor =
-        Correct.at_first the_source suits_there linked loaded small covers are_names_there
-          gives_none_there may_call floor floor_fits
+        Correct.at_first the_source suits_there linked loaded (small linked loaded)
+          (covers linked loaded) are_names_there gives may_call floor floor_fits
 
     abbrev pub its_code : Seen
     its_code =
-        Correct.image the_source suits_there linked loaded small covers are_names_there
-          gives_none_there may_call floor floor_fits
+        Correct.image the_source suits_there linked loaded (small linked loaded)
+          (covers linked loaded) are_names_there gives may_call floor floor_fits
 
     abbrev pub the_items : Mapped
     the_items =
-        Correct.there the_source suits_there linked loaded small covers are_names_there
-          gives_none_there may_call floor floor_fits
+        Correct.there the_source suits_there linked loaded (small linked loaded)
+          (covers linked loaded) are_names_there gives may_call floor floor_fits
 
     -- The linker puts all of it within 32 MiB, so a distance in it is no instruction.
     is_small_image : the_items.program.offset (Marker LocalsEnd) ≤ 2 ^ 25
     unfolding address_of
     is_small_image =
-        let first = linked_at linked loaded small (Marker LoadAddress) 0 in
-        let last = linked_at linked loaded small (Marker LocalsEnd) 0 in
+        let first = linked_at linked loaded (small linked loaded) (Marker LoadAddress) 0 in
+        let last = linked_at linked loaded (small linked loaded) (Marker LocalsEnd) 0 in
         omega only (first, last, the_image.program.has_bounds.first,
           linked.is_layout.sizes_of.in_total, linked.has_pages, items_are_few)
 
     pub leaves_sp_alone : NeverWrites its_code
     leaves_sp_alone =
         never_writes the_items
-          (Correct.no_space the_source suits_there linked loaded small covers are_names_there
-            gives_none_there may_call floor floor_fits)
+          (Correct.no_space the_source suits_there linked loaded (small linked loaded)
+            (covers linked loaded) are_names_there gives may_call floor floor_fits)
           (Hosted.symbol_for quiet the_source the_items
-            (Correct.no_space the_source suits_there linked loaded small covers are_names_there
-              gives_none_there may_call floor floor_fits)
-            (Correct.no_space_is the_source suits_there linked loaded small covers are_names_there
-              gives_none_there may_call floor floor_fits)
-            (Correct.compiled the_source suits_there linked loaded small covers are_names_there
-              gives_none_there may_call floor floor_fits))
+            (Correct.no_space the_source suits_there linked loaded (small linked loaded)
+              (covers linked loaded) are_names_there gives may_call floor floor_fits)
+            (Correct.no_space_is the_source suits_there linked loaded (small linked loaded)
+              (covers linked loaded) are_names_there gives may_call floor floor_fits)
+            (Correct.compiled the_source suits_there linked loaded (small linked loaded)
+              (covers linked loaded) are_names_there gives may_call floor floor_fits))
           (loose_code_leaves_sp the_items is_small_image are_loose)
 
     -- The result, for the whole of what macOS runs.
     pub record Follows (kernel : Kernel the_processor) : Type 1 where
       pub follows :
           FollowsSource
-            (Correct.the_host the_source suits_there linked loaded small covers are_names_there
-              gives_none_there may_call floor floor_fits kernel)
+            (Correct.the_host the_source suits_there linked loaded
+              (small linked loaded)
+              (covers linked loaded)
+              are_names_there gives may_call floor floor_fits kernel)
             (declaring the_source no_instances)
             (first_process the_processor process.registers process.bytes (
-              Correct.given_stack the_source suits_there linked loaded small covers are_names_there
-                gives_none_there may_call))
+              Correct.given_stack the_source suits_there linked loaded
+                (small linked loaded)
+                (covers linked loaded)
+                are_names_there gives may_call))
 
     pub program_follows_there : (kernel : Kernel the_processor)
         → IsDarwin
@@ -583,9 +638,9 @@ mod _ (case : Case) where
     unfolding suits_there
     program_follows_there kernel is_as_said gives_room = record {
       follows =
-          Correct.program_follows the_source suits_there linked loaded small covers are_names_there
-            gives_none_there may_call kernel is_as_said gives_room leaves_sp_alone
-            (was_safe the_source case.is_safe);
+          Correct.program_follows the_source suits_there linked loaded (small linked loaded)
+            (covers linked loaded) are_names_there gives may_call kernel is_as_said gives_room
+            leaves_sp_alone (was_safe the_source case.is_safe);
     }
 
     -- And there is such a kernel, if `dyld` gives each function an address of its own.
@@ -598,22 +653,23 @@ mod _ (case : Case) where
         let text = the_image.program.has_text in
         let bounds = the_image.program.has_bounds in
         let no_space =
-          Correct.no_space the_source suits_there linked loaded small covers are_names_there
-            gives_none_there may_call floor floor_fits in
+          Correct.no_space the_source suits_there linked loaded (small linked loaded)
+            (covers linked loaded) are_names_there gives may_call floor floor_fits in
         let no_byte = λ (name : Name).
-          let past = library_is_past linked loaded small name in
+          let past = library_is_past linked loaded (small linked loaded) name in
           no_byte_outside the_items no_space
             (Hosted.symbol_for quiet the_source the_items no_space
-              (Correct.no_space_is the_source suits_there linked loaded small covers are_names_there
-                gives_none_there may_call floor floor_fits)
-              (Correct.compiled the_source suits_there linked loaded small covers are_names_there
-                gives_none_there may_call floor floor_fits))
+              (Correct.no_space_is the_source suits_there linked loaded (small linked loaded)
+                (covers linked loaded) are_names_there gives may_call floor floor_fits)
+              (Correct.compiled the_source suits_there linked loaded (small linked loaded)
+                (covers linked loaded) are_names_there gives may_call floor floor_fits))
             (process.address_of name) (grind_qf only past)
             (grind_qf only (past, bounds.last (Marker PointersEnd) refl)) in
         record {
           calls = λ call.
-              grind_qf only (library_is_apart linked loaded small (symbol_for_call call),
-                text.is_in_range, bounds.last (Marker LocalsStart) refl);
+              grind_qf only
+                (library_is_apart linked loaded (small linked loaded) (symbol_for_call call),
+                  text.is_in_range, bounds.last (Marker LocalsStart) refl);
           error = no_byte error_symbol;
           add = no_byte add_symbol;
         }
@@ -652,21 +708,25 @@ mod _ (case : Case) where
       loaded_there objects the_sample case.names (omega only case.has_names.are_enough) case.are_few
         case.are_names case.names_fit 0 refl (omega only)
 
-  -- That process has room for its stack, so it doesn't just give up.
-  pub has_its_stack :
-      Correct.given_stack the_source suits_there is_linked is_loaded
-        (small is_linked is_loaded (on_stack a_process.stack))
-        (covers is_linked is_loaded (on_stack a_process.stack))
-        are_names_there
-        (gives_none refl)
-        (on_stack a_process.stack)
-      ≡ some (range (a_process.registers.sp - 65536 - 61440) 61440)
+  -- That process's stack is above its program, as macOS has it.
+  pub ends_low :
+      a_process.slide + first_address + address_of is_linked.layout (Marker LocalsEnd) + 65536
+      ≤ a_process.registers.sp
+  unfolding address_of
+  ends_low = omega only (is_linked.layout.sizes.fits, is_linked.has_pages)
+
+  -- So it has room for its stack, and doesn't just give up.
+  pub has_its_stack : (gives : Gives is_linked is_loaded)
+      → Correct.given_stack the_source suits_there is_linked is_loaded
+          (small is_linked is_loaded)
+          (covers is_linked is_loaded)
+          are_names_there gives
+          (on_stack a_process.stack)
+        ≡ some (range (a_process.registers.sp - 65536 - 61440) 61440)
   unfolding address_of suits_there
-  has_its_stack =
-      let there = the_image is_linked is_loaded (on_stack a_process.stack) in
-      let ends =
-        linked_at is_linked is_loaded (small is_linked is_loaded (on_stack a_process.stack))
-          (Marker LocalsEnd) 0 in
+  has_its_stack gives =
+      let there = the_image is_linked is_loaded gives (on_stack a_process.stack) in
+      let ends = linked_at is_linked is_loaded (small is_linked is_loaded) (Marker LocalsEnd) 0 in
       let low : address_in there (Marker LocalsEnd) ≤ a_process.registers.sp - 65536 =
         omega only (ends, is_linked.layout.sizes.fits, is_linked.has_pages) in
       let above : leb (address_in there (Marker LocalsEnd)) (a_process.registers.sp - 65536)
@@ -683,9 +743,10 @@ mod _ (case : Case) where
   }
 
   -- Every premise holds of these.
-  pub it_runs :
-      Follows is_linked is_loaded
-        (on_stack a_process.stack)
-        (a_kernel is_linked is_loaded (on_stack a_process.stack))
-  it_runs =
-      follows_there is_linked is_loaded (on_stack a_process.stack) are_distinct_there λ _ _ is. is
+  pub it_runs : (gives : Gives is_linked is_loaded)
+      → Follows is_linked is_loaded gives
+          (on_stack a_process.stack)
+          (a_kernel is_linked is_loaded gives (on_stack a_process.stack))
+  it_runs gives =
+      follows_there is_linked is_loaded gives (on_stack a_process.stack) are_distinct_there
+        λ _ _ is. is
