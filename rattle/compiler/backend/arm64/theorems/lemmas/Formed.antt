@@ -1,0 +1,317 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Each CASAL that the assembler writes stands between a copy of what is expected and a barrier for when it fails.** This holds of every
+-- instruction, so it holds of every program: `append_formed` puts lists together. The cases are those of `are_words`, which shows
+-- that each word fits in 32 bits.
+
+from Arm64.Decode use Size, bits16, bits32, bits64, bits8, casal, decode
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use float_word, is_compare_swap, number-lt, one_float_word
+from Rattle.arm64_order.specs.Lemmas.Fenced use Exchange
+from Rattle.arm64_order.specs.Lemmas.Listed use
+    ArePlaced, Formed, IsData, IsOther, append_formed, data_word, encoded, in_form, no_more, plain
+from Rattle.assembler.specs.Encoding use
+    FitsTypes, InRange, access_words, ordered_words, address_words, is_near_base, is_near_wide, place_word, wide_access, wide_place, wide_word, alu_words, atomic_word, last_bit, code_bytes, condition_code, double_bit, limit_word, constant_words, encode, extension_word, inverted_code,
+    memory_word, number, relative_words, sign_extended, source_words, supports, three_registers, words_of, xmm_number
+from Rattle.assembler.specs.Instructions use
+    Adc, Add, Address, Alu, AluOp, And, Bits16, Bits32, Bits64, Bits8, Call, CallIndirect, Cmov, Cmp,
+    Condition, Equal, Imm, Imul, Instruction, Jump, JumpIf, JumpIndirect, Lea, Load, LoadAcquire, LoadAddress, Mem,
+    Mov, MovAbs, Or, Reg, Register, Relative, Ret, Sar, Sbb, Shift, Shl, Shr, SignExtend, Source, Store, StoreRelease,
+    Div, Popcnt, Float, FloatOp, FloatToFloat, FloatToInt, IntToFloat, MulAdd, Precision, TiesEven, TowardNegative, TowardPositive,
+    TowardZero, Ucomis,
+    ClearHighHalves, Locked, LockedOp, Pause, Sub, Syscall, Ud2, Width, Xor, ZeroExtend, Bits, Cqo, Double, EqualWide, FromXmm, Idiv, LeaWide, LoadWide,
+    Lzcnt, Mul, Rorx, Set, ShiftImm, SignsWide, Single, SpreadWide, StoreWide, ToXmm, Tzcnt, Xmm, Xmm0
+from RattleLemmas.Tests use if◌then◌else◌
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use subst⁻¹, ◌≡◌
+
+-- ## One word
+
+constants : (d n : ℕ) → d < 32 → Formed (constant_words d n)
+constants d n is_number =
+    plain (omega only is_number)
+      (plain (omega only is_number) (plain (omega only is_number) (plain (omega only is_number) no_more)))
+
+memories : (which : Bool) (w : Width) (t : ℕ) (a : Address)
+    → t < 32
+    → IsOther (memory_word (cond which 0x38400000 0x38000000) w t a)
+memories true Bits8 t a fits = omega only (fits, number-lt a.base)
+memories false Bits8 t a fits = omega only (fits, number-lt a.base)
+memories true Bits16 t a fits = omega only (fits, number-lt a.base)
+memories false Bits16 t a fits = omega only (fits, number-lt a.base)
+memories true Bits32 t a fits = omega only (fits, number-lt a.base)
+memories false Bits32 t a fits = omega only (fits, number-lt a.base)
+memories true Bits64 t a fits = omega only (fits, number-lt a.base)
+memories false Bits64 t a fits = omega only (fits, number-lt a.base)
+
+extensions : (which : Bool) (w : Width) (r : Register)
+    → IsOther (extension_word (cond which 0xD3400000 0x93400000) w (number r))
+extensions true Bits8 r = omega only (number-lt r)
+extensions false Bits8 r = omega only (number-lt r)
+extensions true Bits16 r = omega only (number-lt r)
+extensions false Bits16 r = omega only (number-lt r)
+extensions true Bits32 r = omega only (number-lt r)
+extensions false Bits32 r = omega only (number-lt r)
+extensions true Bits64 r = omega only (number-lt r)
+extensions false Bits64 r = omega only (number-lt r)
+
+operators : (op : AluOp) (r : Register) → Formed (alu_words op (number r))
+operators Add r = plain (omega only (number-lt r)) (plain (omega only) no_more)
+operators Sub r = plain (omega only (number-lt r)) no_more
+operators Cmp r = plain (omega only (number-lt r)) no_more
+operators And r = plain (omega only (number-lt r)) no_more
+operators Or r =
+    plain (omega only (number-lt r))
+      (plain (omega only (number-lt r)) no_more)
+operators Xor r = plain (omega only (number-lt r)) no_more
+operators Adc r = plain (omega only) (plain (omega only (number-lt r)) (plain (omega only) no_more))
+operators Sbb r = plain (omega only (number-lt r)) no_more
+
+inverted-lt : (c : Condition) → inverted_code c < 14
+inverted-lt Equal = omega
+inverted-lt _ = omega
+
+condition-lt : (c : Condition) → condition_code c < 14
+condition-lt Equal = omega
+condition-lt _ = omega
+
+tail_words : (distance : ℕ) → Formed (relative_words Jump ++ [ distance ])
+tail_words distance =
+    plain (omega only) (plain (omega only) (plain (omega only) (plain (omega only) (data_word distance no_more))))
+
+xmm-lt : (x : Xmm) → xmm_number x < 8
+xmm-lt Xmm0 = omega
+xmm-lt _ = omega
+
+addresses : (a : Address) → Formed (address_words a)
+addresses a =
+    append_formed (constants 16 (sign_extended a.offset) (omega only))
+      (plain (omega only (number-lt a.base)) no_more)
+
+places : (which : Bool) (w : Width) (t : ℕ)
+    → t < 32
+    → IsOther (place_word (cond which 0x38400000 0x38000000) w t)
+places true Bits8 t fits = omega only fits
+places false Bits8 t fits = omega only fits
+places true Bits16 t fits = omega only fits
+places false Bits16 t fits = omega only fits
+places true Bits32 t fits = omega only fits
+places false Bits32 t fits = omega only fits
+places true Bits64 t fits = omega only fits
+places false Bits64 t fits = omega only fits
+
+ordered_places : (which : Bool) (w : Width) (t : ℕ)
+    → t < 32
+    → IsOther (place_word (cond which 0x08DFFC00 0x089FFC00) w t)
+ordered_places true Bits8 t fits = omega only fits
+ordered_places false Bits8 t fits = omega only fits
+ordered_places true Bits16 t fits = omega only fits
+ordered_places false Bits16 t fits = omega only fits
+ordered_places true Bits32 t fits = omega only fits
+ordered_places false Bits32 t fits = omega only fits
+ordered_places true Bits64 t fits = omega only fits
+ordered_places false Bits64 t fits = omega only fits
+
+ordered_accesses : (which : Bool) (w : Width) (t : ℕ) (a : Address)
+    → t < 32
+    → Formed (ordered_words (cond which 0x08DFFC00 0x089FFC00) w t a)
+ordered_accesses which w t a fits =
+    append_formed (addresses a) (plain (ordered_places which w t fits) no_more)
+
+accesses : (which : Bool) (w : Width) (t : ℕ) (a : Address)
+    → t < 32
+    → Formed (access_words (cond which 0x38400000 0x38000000) w t a)
+accesses which w t a fits = by_near (is_near_base a)
+  where
+    by_near : (b : Bool)
+        → Formed (cond b [ memory_word (cond which 0x38400000 0x38000000) w t a ] (address_words a ++ [ place_word (cond which 0x38400000 0x38000000) w t ]))
+    by_near true = plain (memories which w t a fits) no_more
+    by_near false = append_formed (addresses a) (plain (places which w t fits) no_more)
+
+near : (which : Bool) (t ahead : ℕ) (a : Address) → t < 32 → IsOther (wide_word (cond which 0x3CC00000 0x3C800000) t ahead a)
+near true t ahead a fits = omega only (fits, number-lt a.base)
+near false t ahead a fits = omega only (fits, number-lt a.base)
+
+far : (which : Bool) (t ahead : ℕ) → (t < 32) × (ahead < 32) → IsOther (wide_place (cond which 0x3CC00000 0x3C800000) t ahead)
+far true t ahead fits = omega only fits
+far false t ahead fits = omega only fits
+
+wide_accesses : (which : Bool) (first second : ℕ) (a : Address)
+    → (first < 32) × (second < 32)
+    → Formed (wide_access (cond which 0x3CC00000 0x3C800000) first second a)
+wide_accesses which first second a fits = by_near (is_near_wide a)
+  where
+    by_near : (b : Bool)
+        → Formed (
+          cond b [ wide_word (cond which 0x3CC00000 0x3C800000) first 0 a, wide_word (cond which 0x3CC00000 0x3C800000) second 16 a ]
+            (address_words a ++ [ wide_place (cond which 0x3CC00000 0x3C800000) first 0, wide_place (cond which 0x3CC00000 0x3C800000) second 16 ]))
+    by_near true = plain (near which first 0 a fits.0) (plain (near which second 16 a fits.1) no_more)
+    by_near false = append_formed (addresses a) (plain (far which first 0 (fits.0, omega only)) (plain (far which second 16 (fits.1, omega only)) no_more))
+
+sources : (from : Source) → Formed (source_words from)
+sources (Reg r) = plain (omega only (number-lt r)) no_more
+sources (Mem a) = accesses true Bits64 17 a (omega only)
+sources (Imm n) = constants 17 (sign_extended n) (omega only)
+
+updates : (which : Bool) (w : Width) (own t : ℕ)
+    → (own < 32) × (t < 32)
+    → IsOther (atomic_word (cond which 0x38E08000 0x38E00000) w own t)
+updates true Bits8 own t fits = omega only fits
+updates false Bits8 own t fits = omega only fits
+updates true Bits16 own t fits = omega only fits
+updates false Bits16 own t fits = omega only fits
+updates true Bits32 own t fits = omega only fits
+updates false Bits32 own t fits = omega only fits
+updates true Bits64 own t fits = omega only fits
+updates false Bits64 own t fits = omega only fits
+
+-- The form: X17 keeps what is expected, and a CASAL that stores nothing goes on to the barrier.
+exchanges : (w : Width) (t : ℕ) → t < 32
+    → Formed [ 0xD3400011 + last_bit w * 2 ^ 10, atomic_word 0x08E0FC00 w 0 t, three_registers 0xEB000000 31 0 17, 0x54000040, 0xD50339BF ]
+exchanges Bits8 t fits = encoded bits8 t (omega only fits, is_compare_swap Bits8 t fits) no_more
+exchanges Bits16 t fits = encoded bits16 t (omega only fits, is_compare_swap Bits16 t fits) no_more
+exchanges Bits32 t fits = encoded bits32 t (omega only fits, is_compare_swap Bits32 t fits) no_more
+exchanges Bits64 t fits = encoded bits64 t (omega only fits, is_compare_swap Bits64 t fits) no_more
+
+double-lt : (p : Precision) → double_bit p ≤ 2 ^ 22
+double-lt Single = omega
+double-lt Double = omega
+
+limit-lt : (p : Precision) → IsOther (limit_word p)
+limit-lt Single = omega
+limit-lt Double = omega
+
+operations : (op : FloatOp) (p : Precision) (d m : ℕ)
+    → (d < 32) × (m < 32)
+    → IsOther (float_word op (double_bit p) d m)
+operations FloatOp.Add p d m fits = omega only (double-lt p, fits)
+operations FloatOp.Sub p d m fits = omega only (double-lt p, fits)
+operations FloatOp.Mul p d m fits = omega only (double-lt p, fits)
+operations FloatOp.Div p d m fits = omega only (double-lt p, fits)
+operations FloatOp.Sqrt p d m fits = omega only (double-lt p, fits)
+operations (FloatOp.Round TiesEven) p d m fits = omega only (double-lt p, fits)
+operations (FloatOp.Round TowardNegative) p d m fits = omega only (double-lt p, fits)
+operations (FloatOp.Round TowardPositive) p d m fits = omega only (double-lt p, fits)
+operations (FloatOp.Round TowardZero) p d m fits = omega only (double-lt p, fits)
+
+pub are_formed : (i : Instruction) → Formed (words_of i)
+are_formed (Mov r (Reg from)) =
+    plain (omega only (number-lt r, number-lt from)) no_more
+are_formed (Mov r (Mem a)) = accesses true Bits64 (number r) a (omega only (number-lt r))
+are_formed (Mov r (Imm n)) = constants (number r) (sign_extended n) (omega only (number-lt r))
+are_formed (MovAbs r n) = constants (number r) n (omega only (number-lt r))
+are_formed (Lea r a) =
+    append_formed (constants 16 (sign_extended a.offset) (omega only))
+      (plain (omega only (number-lt r, number-lt a.base)) no_more)
+are_formed (Load r w a) = accesses true w (number r) a (omega only (number-lt r))
+are_formed (Store w a r) = accesses false w (number r) a (omega only (number-lt r))
+are_formed (LoadAcquire r w a) = ordered_accesses true w (number r) a (omega only (number-lt r))
+are_formed (StoreRelease w a r) = ordered_accesses false w (number r) a (omega only (number-lt r))
+are_formed (ZeroExtend r w) = plain (extensions true w r) no_more
+are_formed (SignExtend r w) = plain (extensions false w r) no_more
+are_formed (Alu op r from) = append_formed (sources from) (operators op r)
+are_formed (Imul r from) =
+    append_formed (sources from) (plain (omega only (number-lt r)) no_more)
+are_formed (Shift Shl r) = plain (omega only (number-lt r)) no_more
+are_formed (Shift Shr r) = plain (omega only (number-lt r)) no_more
+are_formed (Shift Sar r) = plain (omega only (number-lt r)) no_more
+are_formed (Cmov c r from) =
+    plain (omega only (number-lt r, number-lt from, condition-lt c)) no_more
+are_formed (Relative Jump distance) = tail_words distance
+are_formed (Relative (JumpIf c) distance) = plain (omega only (inverted-lt c)) (tail_words distance)
+are_formed (Relative Call distance) =
+    plain (omega only) (plain (omega only) (plain (omega only) (plain (omega only) (
+      plain (omega only) (data_word distance no_more)))))
+are_formed (Relative (LoadAddress r) distance) =
+    plain (omega only) (plain (omega only) (
+      plain (omega only (number-lt r))
+        (plain (omega only) (data_word distance no_more))))
+are_formed (CallIndirect r) =
+    plain (omega only (number-lt r))
+      (plain (omega only) (plain (omega only) (plain (omega only) no_more)))
+are_formed (JumpIndirect r) = plain (omega only (number-lt r)) no_more
+are_formed Ret = plain (omega only) (plain (omega only) no_more)
+are_formed (LeaWide r n) =
+    append_formed (constants 16 (if ltb n (2 ^ 31) then n else n + (2 ^ 64 - 2 ^ 32)) (omega only))
+      (plain (omega only (number-lt r)) no_more)
+are_formed (ShiftImm Shl r _) = plain (omega only) (plain (omega only (number-lt r)) no_more)
+are_formed (ShiftImm Shr r _) = plain (omega only) (plain (omega only (number-lt r)) no_more)
+are_formed (ShiftImm Sar r _) = plain (omega only) (plain (omega only (number-lt r)) no_more)
+are_formed (Rorx r _) = plain (omega only) (plain (omega only (number-lt r)) no_more)
+are_formed (Set c r) =
+    plain (omega only (inverted-lt c)) (plain (omega only (number-lt r)) no_more)
+are_formed Cqo = plain (omega only) (plain (omega only) no_more)
+are_formed (Mul r) =
+    plain (omega only (number-lt r)) (plain (omega only (number-lt r)) (plain (omega only) no_more))
+are_formed (Idiv r) =
+    plain (omega only (number-lt r)) (plain (omega only (number-lt r)) (plain (omega only) no_more))
+are_formed (Bits Lzcnt r from) = plain (omega only (number-lt r, number-lt from)) no_more
+are_formed (Bits Tzcnt r from) =
+    plain (omega only (number-lt from)) (plain (omega only (number-lt r)) no_more)
+are_formed (ToXmm x r) = plain (omega only (number-lt r, xmm-lt x)) no_more
+are_formed (FromXmm Single r x) = plain (omega only (number-lt r, xmm-lt x)) no_more
+are_formed (FromXmm Double r x) = plain (omega only (number-lt r, xmm-lt x)) no_more
+are_formed (LoadWide a) = wide_accesses true 16 17 a (omega only)
+are_formed (StoreWide a) = wide_accesses false 16 17 a (omega only)
+are_formed (EqualWide a) =
+    append_formed (wide_accesses true 18 19 a (omega only)) (plain (omega only) (plain (omega only) no_more))
+are_formed (SignsWide r) =
+    let n = number-lt r in
+    plain (omega only n) (plain (omega only) (plain (omega only n) (plain (omega only) (
+      plain (omega only n) (plain (omega only) (plain (omega only n) (plain (omega only) (
+        plain (omega only n) no_more))))))))
+are_formed (Locked LockedOp.Swap w a r) =
+    append_formed (addresses a) (plain (updates true w (number r) (number r) (omega only (number-lt r))) no_more)
+are_formed (Locked LockedOp.Add w a r) =
+    append_formed (addresses a) (plain (updates false w (number r) (number r) (omega only (number-lt r))) no_more)
+are_formed (Locked LockedOp.CompareSwap w a r) =
+    append_formed (addresses a) (exchanges w (number r) (omega only (number-lt r)))
+are_formed (SpreadWide x) = plain (omega only (xmm-lt x)) (plain (omega only (xmm-lt x)) no_more)
+are_formed (Div r) =
+    let n = number-lt r in
+    plain (omega only) (plain (omega only n) (plain (omega only n) (plain (omega only) (
+      plain (omega only) (plain (omega only n) (plain (omega only) (plain (omega only) (
+        plain (omega only) (plain (omega only) (plain (omega only) (plain (omega only) (
+          plain (omega only) (plain (omega only) (plain (omega only) no_more))))))))))))))
+are_formed (Bits Popcnt r from) =
+    plain (omega only (number-lt from)) (plain (omega only) (plain (omega only) (
+      plain (omega only (number-lt r)) no_more)))
+are_formed (Float op p x y) =
+    subst⁻¹ Formed (one_float_word op (double_bit p) (xmm_number x) (xmm_number y))
+      (plain (operations op p (xmm_number x) (xmm_number y) (omega only (xmm-lt x, xmm-lt y))) no_more)
+are_formed (MulAdd p sum x y) =
+    plain (omega only (double-lt p, xmm-lt sum, xmm-lt x, xmm-lt y)) no_more
+are_formed (Ucomis p x y) =
+    plain (omega only (double-lt p, xmm-lt x, xmm-lt y)) (plain (omega only) (plain (omega only) (
+      plain (omega only) (plain (omega only) (plain (omega only) no_more)))))
+are_formed (IntToFloat p x r) = plain (omega only (double-lt p, xmm-lt x, number-lt r)) no_more
+are_formed (FloatToInt p r x) =
+    plain (omega only) (plain (omega only (double-lt p, xmm-lt x, number-lt r)) (plain (limit-lt p) (
+      plain (omega only) (plain (omega only (double-lt p, xmm-lt x)) (plain (omega only) (
+        plain (omega only (number-lt r)) (plain (omega only) no_more)))))))
+are_formed (FloatToFloat Single x y) = plain (omega only (xmm-lt x, xmm-lt y)) no_more
+are_formed (FloatToFloat Double x y) = plain (omega only (xmm-lt x, xmm-lt y)) no_more
+are_formed _ = plain (omega only) no_more
+
+-- ## A whole program
+
+abbrev pub words_of_all : List Instruction → List ℕ
+words_of_all [] = []
+words_of_all (i ∷ rest) = words_of i ++ words_of_all rest
+
+pub is_formed : (program : List Instruction) → Formed (words_of_all program)
+is_formed [] = no_more
+is_formed (i ∷ rest) = append_formed (are_formed i) (is_formed rest)
+
+-- Wherever a program stands, a CASAL in it that isn't a jump's distance has its barrier.
+pub has_barriers : (program : List Instruction) (word_at : (address : ℕ) → ℕ) (base : ℕ)
+    → ArePlaced word_at base (words_of_all program) → base + 4 * length (words_of_all program) < 2 ^ 47
+    → (place : ℕ) → place < length (words_of_all program) → ¬ IsData (is_formed program) place
+    → (size : Size) (own t n : ℕ) → decode (word_at (base + 4 * place)) ≡ some (casal size own t n)
+    → (at : ℕ) × (base + 4 * place ≡ at + 4) × Exchange word_at at
+has_barriers program word_at base placed fits place low is_code size own t n =
+    in_form word_at size own t n (is_formed program) base placed fits place low is_code
