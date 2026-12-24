@@ -1321,11 +1321,8 @@ WRONG = [
     ("a mask of signs folds by fifteen places", MASKS, [(form("Masks"), "0xAA503A10", "0xAA503E10"),
         (lemma("Masks"), "0xAA503A10 ≡ some (folded 16 14)", "0xAA503E10 ≡ some (folded 16 15)"),
         (lemma("Masks"), "goes (folded 16 14)", "goes (folded 16 15)"),
-        (lemma("Masks"), "abbrev folds : ℕ → ℕ",
-         "abbrev folds_low : ℕ → ℕ\n"
-         "folds_low word = down 28 (down 15 (down 7 word))\n"
-         "\n"
-         "abbrev folds : ℕ → ℕ"), (lemma("Masks"), "folds (tops % 2 ^ 128 % 2 ^ 64)", "folds_low (tops % 2 ^ 128 % 2 ^ 64)")], None,
+        # In what the lemmas say of a folded byte too, so that this is what fails.
+        (lemma("Masks"), "down 28 (down 14 (down 7 word))", "down 28 (down 15 (down 7 word))")], None,
         "arm64_performs contracts"),
     ("a mask of signs takes each byte's second bit", MASKS, [(form("Masks"), "0x6F090410 + n * 32", "0x6F0A0410 + n * 32"),
         (lemma("Masks"), "0x6F090410 + n * 32", "0x6F0A0410 + n * 32"), (lemma("Masks"), "Richer.shift_right 0 7 16", "Richer.shift_right 0 6 16"),
