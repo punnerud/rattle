@@ -1,0 +1,81 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where the object writer puts what `link` has laid out.
+
+mod Placing where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.link.specs.Internal.Layout use IsAt, IsLayoutOf, IsPlaced, address_in
+from Rattle.link.specs.Internal.Measure use definitions_in
+from Rattle.link.specs.Internal.Sections use end_of, section_of, size_in, start_of
+from Rattle.link.specs.Placement use end_of_item
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.link.specs.Types.SectionSizes use Sizes
+from Rattle.link.types use Data, Text, layout-measure-Placed as Placed, section-Section as Section
+from Rattle.macho.specs.Relocating use HasPointers
+from Rattle.macho.types use
+    symbols-Addresses as Addresses, symbols-Resolver as Resolver, symbols-SymbolTable as SymbolTable
+from Rattle.object.specs.Contents use pointers_of, size_of
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.types use LoadAddress, LocalsAlign, Marker, symbol-Symbol as Symbol
+from RattleLemmas.Quantifiers use All
+from native.List use get_or, length
+from std.List use List
+from std.Path use ◌≡◌
+
+-- The layout knows its own items.
+abbrev pub IsWhole : Layout → Type 0
+IsWhole layout = IsLayoutOf layout (definitions_in layout.items)
+
+-- An address of the layout that is in this section, or after it.
+abbrev pub IsFrom : Sizes → Section → (address : ℕ) → Type 0
+IsFrom sizes section address = (start_of sizes section ≤ address) × (address ≤ 2 ^ 46)
+
+abbrev pub AreSmall : (starts : List ℕ) → Type 0
+AreSmall starts = All (λ start. start < 2 ^ 31) starts
+
+-- The item lies in its section, and its pointers in it.
+pub record IsHome (layout : Layout) (it : Definition) : Type 0 where
+  pub is_from : IsFrom layout.sizes (section_of it.contents) (address_in layout (symbol_of it))
+  pub ends : end_of_item (address_in layout) it ≤ end_of layout.sizes (section_of it.contents)
+  pub has_pointers : HasPointers (size_of it.contents) (pointers_of it.contents)
+
+-- What the writer needs of an item: its slot, and that it lies in its section.
+abbrev pub IsReady : Layout → Placed → Type 0
+IsReady layout item = IsAt layout item × IsHome layout item.definition.now
+
+abbrev pub AreReady : Layout → List Placed → Type 0
+AreReady layout items = All (λ item. IsReady layout item × IsPlaced layout item.definition.now) items
+
+-- The markers that are local symbols of the object, which are all in the thread locals or at their ends.
+abbrev pub IsLocal : Symbol → Type 0
+IsLocal (Marker LoadAddress) = ⊥
+IsLocal (Marker LocalsAlign) = ⊥
+IsLocal (Marker _) = Unit
+IsLocal _ = ⊥
+
+-- Code and data get relocations, whose offsets have 32 bits.
+pub record HasRoom (sizes : Sizes) (starts : List ℕ) : Type 0 where
+  pub are_small : AreSmall starts
+  pub text : get_or starts 0 0 + size_in sizes Text < 2 ^ 31
+  pub statics : size_in sizes Data < 2 ^ 31
+
+-- The table before its external symbols.
+abbrev pub HasLocals : (items : ℕ) → SymbolTable → Type 0
+HasLocals items table = (table.item_count ≡ items) × (table.locals ≡ items + 5) × (table.undefined ≡ 0)
+
+-- What is written of the sections so far.
+abbrev pub AreShort : (text rodata statics : List ℕ) → Type 0
+AreShort text rodata statics =
+    (length text ≤ 2 ^ 44) × (length rodata ≤ 2 ^ 44) × (length statics ≤ 2 ^ 44)
+
+pub record IsCounted (items : ℕ) (table : SymbolTable) : Type 0 where
+  pub items_are : table.item_count ≡ items
+  pub few : items + 5 < 2 ^ 32
+  pub in_all : table.locals + table.defined + table.undefined < 2 ^ 32
+
+pub record IsResolver (resolver : Resolver) : Type 0 where
+  pub is_whole : IsWhole resolver.layout.now
+  pub same_sizes : resolver.addresses.sizes ≡ resolver.layout.now.sizes
+  pub are_small : AreSmall resolver.addresses.starts
+  pub is_counted : IsCounted (length resolver.layout.now.items) resolver.table.now

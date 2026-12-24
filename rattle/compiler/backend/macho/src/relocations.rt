@@ -23,10 +23,19 @@
 //! The rest can't be written as a Mach-O object, and are `Error::Malformed`, or `Error::TooFar` for
 //! a branch that doesn't reach.
 
+ghost { from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.object.specs.Code use AreInside };
+ghost { from Rattle.object.specs.Contents use pointers_of };
+ghost { from Rattle.macho.specs.Placing use IsResolver };
+ghost { from Rattle.macho.specs.Relocating use HasPointers };
+ghost { from native.List use length };
+ghost { from std.Path use ◌≡◌ };
+ghost { from std.Logic use ◌⊎◌ };
+
 use super::format::*;
 use super::symbols::{Resolver, Scope, Target};
 use link::{Error, Section};
-use object::{Definition, Field};
+use object::{Definition, Field, Relocation, Symbol};
 
 /// The bits of each instruction that a relocation leaves as they are.
 const BRANCH_KEEP: u32 = 0xfc00_0000;
@@ -45,15 +54,15 @@ pub struct Relocator {
     /// The section's address in the object.
     start: u64,
     pub(crate) entries: Vec<u8>,
-    pub(crate) count: u32,
 }
 
 impl Relocator {
-    pub fn new(start: u64) -> Self {
+    pub fn new(start: u64) -> Self
+        ensures { result.start ≡ start }
+    {
         Relocator {
             start,
             entries: Vec::new(),
-            count: 0,
         }
     }
 
@@ -64,10 +73,16 @@ impl Relocator {
         resolver: &Resolver<'_, '_>,
         scope: &Scope,
         definition: &Definition,
+        relocations: &[Relocation<Symbol>],
         code: &mut [u8],
         place: u64,
-    ) -> Result<(), Error> {
-        for relocation in definition.contents().relocations() {
+    ) -> Result<(), Error>
+        requires resolver { IsResolver resolver.now }
+        requires inside { AreInside relocations.now (length code.old) }
+        requires is_small { (self.old.start + place + length code.old < 2 ^ 32) × (length code.old < 2 ^ 32) }
+        ensures start { self.new.start ≡ self.old.start }
+    {
+        for relocation in relocations {
             let target = resolver.resolve(scope, definition, relocation.target())?;
             let offset = relocation.offset() as usize;
             let at = place + relocation.offset() as u64;
@@ -100,7 +115,7 @@ impl Relocator {
                     let Target::Base { addend, .. } = target else {
                         return Err(malformed(definition));
                     };
-                    code[offset..offset + 8].copy_from_slice(&addend.to_le_bytes());
+                    put_at(code, offset, &addend.to_le_bytes());
                 }
                 // The two halves of a recipe's 64-bit distance to its target, from the `WordLow`'s start.
                 // A target in `__text`, which `ld` keeps as one piece, is filled in as the ELF linker does.
@@ -121,7 +136,7 @@ impl Relocator {
                         }
                         let own = self.own_symbol(resolver, scope, definition)?;
                         let addend = 0u64.wrapping_sub(relocation.offset() as u64);
-                        code[offset..offset + 8].copy_from_slice(&addend.to_le_bytes());
+                        put_at(code, offset, &addend.to_le_bytes());
                         self.add(at, own, false, 3, ARM64_RELOC_SUBTRACTOR);
                         self.add(at, symbol, false, 3, ARM64_RELOC_UNSIGNED);
                     }
@@ -153,7 +168,7 @@ impl Relocator {
                     let Ok(stored) = i32::try_from(addend) else {
                         return Err(too_far(definition));
                     };
-                    code[offset..offset + 4].copy_from_slice(&stored.to_le_bytes());
+                    put_at(code, offset, &stored.to_le_bytes());
                     self.add(at, own, false, 2, ARM64_RELOC_SUBTRACTOR);
                     self.add(at, symbol, false, 2, ARM64_RELOC_UNSIGNED);
                 }
@@ -169,7 +184,9 @@ impl Relocator {
         resolver: &Resolver<'_, '_>,
         scope: &Scope,
         definition: &Definition,
-    ) -> Result<u32, Error> {
+    ) -> Result<u32, Error>
+        requires { IsResolver resolver.now }
+    {
         match resolver.resolve(scope, definition, definition.symbol())? {
             Target::Local { symbol, section, .. } if section as u8 == Section::Text as u8 => Ok(symbol),
             _ => Err(malformed(definition)),
@@ -184,7 +201,12 @@ impl Relocator {
         definition: &Definition,
         data: &mut [u8],
         place: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+        requires resolver { IsResolver resolver.now }
+        requires inside { HasPointers (length data.old) (pointers_of definition.now.contents) }
+        requires is_small { place + length data.old < 2 ^ 32 }
+        ensures start { self.new.start ≡ self.old.start }
+    {
         for pointer in definition.contents().pointers() {
             let (symbol, addend) = match resolver.resolve(scope, definition, pointer.target())? {
                 Target::Local { symbol, .. } => (symbol, 0),
@@ -193,7 +215,7 @@ impl Relocator {
             };
             let offset = pointer.offset() as usize;
             let value = addend.wrapping_add(pointer.addend());
-            data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+            put_at(data, offset, &value.to_le_bytes());
             self.add(place + pointer.offset(), symbol, false, 3, ARM64_RELOC_UNSIGNED);
         }
         Ok(())
@@ -208,7 +230,13 @@ impl Relocator {
         target: Target,
         bits: u32,
         user: &Definition,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+        requires inside { offset + 4 ≤ length code.old }
+        requires is_small { self.old.start + at + 4 < 2 ^ 32 }
+        requires bits { (bits ≡ 26) ⊎ (bits ≡ 19) }
+        ensures code { length code.new ≡ length code.old }
+        ensures start { self.new.start ≡ self.old.start }
+    {
         let symbol = match target {
             Target::Local {
                 section, address, ..
@@ -241,7 +269,12 @@ impl Relocator {
         at: u64,
         target: Target,
         user: &Definition,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+        requires inside { offset + 8 ≤ length code.old }
+        requires is_small { at + 8 < 2 ^ 32 }
+        ensures code { length code.new ≡ length code.old }
+        ensures start { self.new.start ≡ self.old.start }
+    {
         let (symbol, addend, page, low) = match target {
             Target::Foreign(symbol) => {
                 // A foreign function's address is in its entry of the GOT.
@@ -266,16 +299,19 @@ impl Relocator {
         Ok(())
     }
 
-    /// `at` is below `MEMORY_LIMIT`, which the caller checks.
-    fn add(&mut self, at: u64, symbol: u32, pc_relative: bool, length: u32, kind: u32) {
+    fn add(&mut self, at: u64, symbol: u32, pc_relative: bool, length: u32, kind: u32)
+        requires { at < 2 ^ 32 }
+        ensures { self.new.start ≡ self.old.start }
+    {
         write_relocation(&mut self.entries, at as u32, symbol, pc_relative, length, kind);
-        self.count += 1;
     }
 
-    fn add_addend(&mut self, at: u64, addend: u64) {
+    fn add_addend(&mut self, at: u64, addend: u64)
+        requires { (at < 2 ^ 32) × (addend < 2 ^ 24) }
+        ensures { self.new.start ≡ self.old.start }
+    {
         if addend != 0 {
             write_addend(&mut self.entries, at as u32, addend);
-            self.count += 1;
         }
     }
 }
@@ -290,7 +326,9 @@ fn too_far(definition: &Definition) -> Error {
 
 /// The branch `word` with this distance, if it reaches: `bits` is 26 for `b` and `bl`, at bit 0, or
 /// 19 for the others, at bit 5. The distance is from the instruction's start.
-fn branch_to(word: u32, distance: u64, bits: u32) -> Option<u32> {
+fn branch_to(word: u32, distance: u64, bits: u32) -> Option<u32>
+    requires { (bits ≡ 26) ⊎ (bits ≡ 19) }
+{
     let half = 1u64 << (bits + 1);
     if distance % 4 != 0 || distance.wrapping_add(half) >= 2 * half {
         return None;
@@ -305,17 +343,25 @@ fn branch_to(word: u32, distance: u64, bits: u32) -> Option<u32> {
 
 /// Sets the bits of the instruction at `offset` outside `keep`.
 #[inline]
-fn patch(code: &mut [u8], offset: usize, keep: u32, bits: u32) {
+fn patch(code: &mut [u8], offset: usize, keep: u32, bits: u32)
+    requires { offset + 4 ≤ length code.old }
+    ensures { length code.new ≡ length code.old }
+{
     let word = read(code, offset);
     overwrite(code, offset, (word & keep) | (bits & !keep));
 }
 
 #[inline]
-fn read(code: &[u8], offset: usize) -> u32 {
+fn read(code: &[u8], offset: usize) -> u32
+    requires { offset + 4 ≤ length code.now }
+{
     u32::from_le_bytes([code[offset], code[offset + 1], code[offset + 2], code[offset + 3]])
 }
 
 #[inline]
-fn overwrite(code: &mut [u8], offset: usize, word: u32) {
-    code[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+fn overwrite(code: &mut [u8], offset: usize, word: u32)
+    requires { offset + 4 ≤ length code.old }
+    ensures { length code.new ≡ length code.old }
+{
+    put_at(code, offset, &word.to_le_bytes());
 }

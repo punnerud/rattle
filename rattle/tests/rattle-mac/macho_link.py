@@ -287,6 +287,8 @@ BAD = {
     "shared relocations": (make(sections=[(DATA, b"__data", 0, 0, 0, 0, None, None, 0)], relocations=[(0, 0, 2, 1, BRANCH26)]), "parts that overlap"),
     "zeros over 4 GiB": (make(sections=[(DATA, b"b%d" % it, 0, 2**32 - 1, 0, 0, 0, 0, 1) for it in range(2)]), "and macOS only starts one that takes fewer than 2147483648 (2 GiB)"),
     "two symbol tables": (make(tables=2), "two symbol tables"),
+    # The linker's own `__got` is the 256th.
+    "255 sections and a GOT": (make([MAIN, (7, 1, 0, 0, 0)], text=LOADS, sections=[(DATA, b"s%d" % it, 0, 1, 0, 0, 0, 0, 1) for it in range(254)], relocations=[(0, 1, 2, 1, GOT_PAGE21), (4, 1, 2, 1, GOT_PAGEOFF12)]), "more than 255 sections"),
     "300 sections": (make(sections=[(DATA, b"s%d" % it, 0, 1, 0, 0, 0, 0, 1) for it in range(300)]), "more than 255 sections"),
     "40000 symbols of one long name": (make([MAIN] + [(7, 0x24, 0, 0, 0)] * 40000, strings=b"\0_main\0" + b"a" * 40000 + b"\0"), "names share too much"),
     "4000 sections of one relocation list": (make(sections=[(b"__DWARF", b"x", 0, 0, 0, 0, None, None, 0)] * 4000, relocations=[(0, 8, 2, 0, ADDEND)] * 16000), "parts that overlap"),
@@ -448,6 +450,98 @@ def check_sizes(work):
         faults.append(f"the common symbols' sizes: exit {result.returncode}, {result.stdout!r}")
 
 
+TABLE = """
+/// The symbol table of a program with no objects and these imports, whose names have so many bytes.
+pub fn table_of(count: usize, bytes: usize, limit: u64) -> Result<(usize, usize), String> {
+    let got_of_local: HashMap<u64, usize> = HashMap::new();
+    let world = World {
+        inputs: &[], parsed: &[], places: &[], starts: &[], resolutions: &[], got_address: 0, got_of_import: &[],
+        got_of_local: &got_of_local, stubs_address: 0, stub_of_import: &[], first_local_slot: 0, tlv_start: 0, tlv_end: 0,
+    };
+    let imports: Vec<Vec<u8>> = vec![vec![b'x'; bytes]; count];
+    let is_weak = vec![false; count];
+    let table = symbol_table(&world, &[], &[], imports.as_slice(), is_weak.as_slice(), limit)?;
+    Ok((table.names.len(), table.entries.len()))
+}
+
+/// Where the file goes on after so many bytes at `at`.
+pub fn end_of(at: u64, bytes: usize) -> Result<u64, String> {
+    let part = vec![0u8; bytes];
+    after(at, part.as_slice())
+}
+"""
+TABLES = """#![targets("aarch64-macos", "x86_64-linux")]
+use macho::MachInput;
+use macho::executable::{end_of, table_of};
+use pool::Pool;
+
+fn said(inputs: Vec<MachInput>, identifier: &[u8]) -> String {
+    let pool = Pool::new(1);
+    match macho::link_macho_executable(inputs, identifier, "_main".as_bytes(), &pool) {
+        Ok(_) => String::from("linked"),
+        Err(message) => message,
+    }
+}
+
+#[unconfined]
+fn main() {
+    for (count, bytes, limit) in [(2usize, 277usize, 299u64), (2, 277, 300), (2, 277, 301), (20, 1, 319), (20, 1, 320), (20, 1, 321)] {
+        match table_of(count, bytes, limit) {
+            Ok((names, entries)) => println!("{} {} {}", limit, names, entries),
+            Err(message) => println!("{} {}", limit, message),
+        }
+    }
+    for (at, bytes) in [(0xffff_fffeu64, 1usize), (0xffff_fffe, 2), (0xffff_fffe, 3), (0x1_0000_0000, 0)] {
+        match end_of(at, bytes) {
+            Ok(end) => println!("{} {} {}", at, bytes, end),
+            Err(message) => println!("{} {} {}", at, bytes, message),
+        }
+    }
+    for bytes in [65536usize, 65537] {
+        let identifier = vec![b'n'; bytes];
+        println!("{} {}", bytes, said(Vec::new(), identifier.as_slice()));
+    }
+    let Ok(arguments) = std::env::try_args() else { return; };
+    for path in arguments.skip(1) {
+        let Ok(bytes) = std::fs::read(path.as_str()) else { return; };
+        println!("{}", said(vec![MachInput { name: String::from("slots.o"), bytes }], "slots".as_bytes()));
+    }
+}
+"""
+
+
+def check_table(work):
+    """Limits that take GiB of input to reach, in a copy of the crate, as in `check_sizes`. The symbol table's, 4 GiB in the linker, is a
+    small argument to the same code: before the last symbol there are 300 bytes of names in the first three calls, and 320 of entries
+    in the others. The end of the file's other parts is called by itself. The number of GOT slots and stubs is a constant, which is 3
+    in the copy and nothing else. And the executable's name, which no file system lets grow so long."""
+    at = work / "table"
+    shutil.copytree(ROOT / "compiler/backend/macho/src", at / "src")
+    text = (at / "src/lib.rt").read_text()
+    if text.count("\nmod executable;") != 1:
+        sys.exit("lib.rt has no `mod executable;`")
+    (at / "src/lib.rt").write_text(text.replace("\nmod executable;", "\npub mod executable;"))
+    text = (at / "src/executable.rt").read_text()
+    if text.count("const MOST_SLOTS: usize = 1 << 28;") != 1:
+        sys.exit("executable.rt has no MOST_SLOTS")
+    (at / "src/executable.rt").write_text(text.replace("const MOST_SLOTS: usize = 1 << 28;", "const MOST_SLOTS: usize = 3;") + TABLE)
+    for count in (2, 3):
+        loads = [it for k in range(count) for it in ((16 * k, k + 1, 2, 1, GOT_PAGE21), (16 * k + 4, k + 1, 2, 1, GOT_PAGEOFF12))]
+        (at / f"{count}.o").write_bytes(make([MAIN, *((7 + 2 * k, 1, 0, 0, 0) for k in range(count))], text=LOADS * count, strings=b"\0_main\0a\0b\0c\0", relocations=loads))
+    (at / "main.rt").write_text(TABLES)
+    build_driver(at, at / "main.rt", {"compiler/backend/macho": "macho", "compiler/pool": "pool"}, {"macho": at / "src/lib.rt"})
+    refused = "the executable's symbols would take {0} bytes or more"
+    expected = [f"{it} " + refused.format(it) for it in (299, 300)] + ["301 584 48"] + [f"{it} " + refused.format(it) for it in (319, 320)] + ["321 64 336"]
+    most = 2**32
+    larger = "the executable would take {} bytes or more, and it has to take fewer than 4294967296 (4 GiB)"
+    expected += [f"{most - 2} 1 {most - 1}"] + [f"{at_} {bytes_} " + larger.format(at_ + bytes_) for at_, bytes_ in ((most - 2, 2), (most - 2, 3), (most, 0))]
+    expected += ["65536 no object defines `_main`", "65537 the executable's name takes more than 65536 bytes"]
+    expected += ["linked", "the executable would have 268435456 or more stubs or GOT slots, which take 2 GiB or more"]
+    result = run([at / "driver", at / "2.o", at / "3.o"])
+    if result.returncode or result.stdout.splitlines() != expected:
+        faults.append(f"the late limits: exit {result.returncode}, {result.stdout!r} {result.stderr[:300]!r}")
+
+
 def check_damaged(work):
     """Real objects, cut short or with a number changed: linked or refused, never a crash."""
     chance = random.Random(1)
@@ -486,6 +580,7 @@ if __name__ == "__main__":
     check_bad(work)
     check_halves(work)
     check_sizes(work)
+    check_table(work)
     check_damaged(work)
     for it in faults:
         print("FAULT", it)

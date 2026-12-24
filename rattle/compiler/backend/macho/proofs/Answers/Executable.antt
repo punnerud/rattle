@@ -1,0 +1,2264 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod Executable {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use element_is, element_is_inside
+use Rattle.macho.crate.needs {𝓁} as goal
+from Rattle.macho.crate.proofs.Answers.Commons {𝓁} use found_in, read_at, small_alignment
+from Rattle.macho.crate.proofs.Answers.Filling {𝓁} use bytes_of, goes_there, keeps, set_bytes, with_data
+from Rattle.macho.crate.proofs.Answers.Gathering {𝓁} use
+    all_stay, next_is, objects_stay, push_grows, push_object, push_place, rest_is, same_grows, set_grows, then_grows
+from Rattle.macho.crate.proofs.Answers.Slots {𝓁} use IsStep, no_section, one_section
+from Rattle.macho.specs.Filling use AreFixups, HasBytes, HaveBytes, Keeps
+from Rattle.macho.specs.Gathering use GoesTo, Grows, HaveAllPlaces, IsGathered, IsOutput
+from Rattle.macho.specs.Laying use AreStarts, HasOffset, HasRoom, IsLaidOut, IsPart, IsPlaced, IsUpTo, KeepSizes
+from Rattle.macho.specs.Linking use HasSymbol, IsExternal, IsInOutput, IsKept, IsResolved, IsTarget, IsWorld
+from Rattle.macho.specs.Resolving use AreChecked, HaveResolutions
+from Rattle.macho.specs.Slots use HasSlotSection, HasSlots, HaveSizes
+from Rattle.macho.specs.Reading use
+    HasName, HasPlace, HasSection, HasTarget, HasTargets, IsChecked, IsDefined, is_stab, relocation_at,
+    type_bits, zerofill
+from Rattle.macho.types use
+    executable-LinkEdit as LinkEdit, executable-MachInput as MachInput, executable-Output as Output, executable-Place as Place, executable-Resolution as Resolution,
+    executable-Target as Target, executable-World as World, reader-Parsed as Parsed, reader-Relocation as Relocation, reader-Section as Section,
+    reader-Symbol as Symbol
+from RattleLemmas.Proofs.Quantifiers use All-head, All-push, All-set, All-tail_of_eq
+from RattleLemmas.Proofs.Sorting use All-permutation, length-permutation
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Target use address_space
+from RattleLemmas.Quantifiers use All
+from RattleLists.Cases use same_or_not
+from native.Bool use eqb
+from RattleLemmas.Proofs.Lists.Edits use get_or-set_other
+from native.List use drop, get_elem?, get_or, get_or-set_same, length, get_or-append, get_or-append_right, length-append, length-drop, length-set, length-take, set
+from native.Nat use pow-le-pow_right
+from std.Bool use Bool, false, true, true≢false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+element : {A : Type 0} (xs : List A) (index : ℕ) → index < length xs → A
+element [] _ never = absurd (omega only never)
+element (first ∷ _) zero _ = first
+element (_ ∷ rest) (suc index) inside = element rest index (omega only inside)
+
+found_at : {A : Type 0} (xs : List A) (index : ℕ) (inside : index < length xs) → get_elem? xs index ≡ some (element xs index inside)
+unfolding element
+found_at [] _ never = absurd (omega only never)
+found_at (_ ∷ _) zero _ = refl
+found_at (_ ∷ rest) (suc index) inside = found_at rest index (omega only inside)
+
+-- What holds of each at its place still does with one more.
+push_each : {A : Type 0} (P : ℕ → A → Type 0) (xs : List A) (last : A)
+    → ((index : ℕ) (default : A) → index < length xs → P index (get_or xs index default))
+    → P (length xs) last
+    → (index : ℕ) (default : A) → index < length (xs ++ [ last ]) → P index (get_or (xs ++ [ last ]) index default)
+push_each P xs last each holds index default inside =
+    let none_left : length xs - length xs ≡ 0 = omega in
+    elim (same_or_not index (length xs)) [
+      | inl same ↦
+          let its : get_or (xs ++ [ last ]) index default ≡ last =
+            ap (λ it. get_or (xs ++ [ last ]) it default) same
+            ∙ get_or-append_right xs [ last ] default (length xs) omega
+            ∙ ap (λ k. get_or [ last ] k default) none_left in
+          rw (its, same) holds
+      | inr other ↦
+          let within : index < length xs = omega only (inside, other, length-append xs [ last ]) in
+          rw (get_or-append xs [ last ] default index within) (each index default within)
+    ]
+
+at_element : {A : Type 0} (P : A → Type 0) (xs : List A) (index : ℕ) (x : A)
+    → get_elem? xs index ≡ some x → All P xs → P x
+at_element P xs index x is each =
+    subst P (element_is xs index x x is) (each index x (element_is_inside xs index x is))
+
+checked : (world : World) (number : ℕ) (input : MachInput) (parsed : Parsed)
+    → IsWorld world
+    → get_elem? world.inputs.now number ≡ some input
+    → get_elem? world.parsed.now number ≡ some parsed
+    → IsChecked input.bytes parsed
+checked world number input parsed is_world input_is parsed_is =
+    rw (element_is world.inputs.now number input input input_is,
+        element_is world.parsed.now number parsed parsed parsed_is) at
+      (is_world.is_checked number input parsed (element_is_inside world.parsed.now number parsed parsed_is))
+
+-- What a relocation fills in and names.
+filled : (world : World) (number index count : ℕ) (input : MachInput) (parsed : Parsed) (section : Section)
+    (relocation : Relocation)
+    → IsWorld world
+    → get_elem? world.inputs.now number ≡ some input
+    → get_elem? world.parsed.now number ≡ some parsed
+    → get_elem? parsed.sections index ≡ some section
+    → count < section.relocation_count
+    → relocation ≡ relocation_at input.bytes section count
+    → HasTarget (length parsed.sections) (length parsed.symbols) section.size relocation
+filled world number index count input parsed section relocation is_world input_is parsed_is section_is inside is =
+    let sections = length parsed.sections in
+    let symbols = length parsed.symbols in
+    let all = (checked world number input parsed is_world input_is parsed_is).has_targets in
+    subst (HasTarget sections symbols section.size) (sym is)
+      (at_element (HasTargets input.bytes sections symbols) parsed.sections index section section_is all count inside)
+
+names : (world : World) (number : ℕ) (parsed : Parsed) (size : ℕ) (relocation : Relocation)
+    → get_elem? world.parsed.now number ≡ some parsed
+    → HasTarget (length parsed.sections) (length parsed.symbols) size relocation
+    → eqb relocation.kind 10 ≡ false
+    → relocation.is_extern ≡ true
+    → HasSymbol world number relocation.symbol
+names world number parsed _ relocation parsed_is target kind is_extern =
+    (element_is_inside world.parsed.now number parsed parsed_is,
+      λ default. rw (element_is world.parsed.now number parsed default parsed_is) (target.has_symbol kind is_extern))
+
+room : (world : World) (number index address size : ℕ) (parsed : Parsed) (section : Section)
+    (places : List Place) (place : Place)
+    → IsInOutput world number index address size
+    → get_elem? world.parsed.now number ≡ some parsed
+    → get_elem? parsed.sections index ≡ some section
+    → get_elem? world.places.now number ≡ some places
+    → get_elem? places index ≡ some place
+    → place.offset + section.size ≤ size
+room world number index address size parsed section places place is parsed_is section_is places_is place_is =
+    rw (element_is world.places.now number places places places_is,
+        element_is world.parsed.now number parsed parsed parsed_is,
+        element_is places index place place place_is,
+        element_is parsed.sections index section section section_is) at
+      (is.is_inside places parsed place section)
+
+as_many_places : (world : World) (number : ℕ) (parsed : Parsed) (places : List Place)
+    → IsWorld world
+    → get_elem? world.parsed.now number ≡ some parsed
+    → get_elem? world.places.now number ≡ some places
+    → length places ≡ length parsed.sections
+as_many_places world number parsed places is_world parsed_is places_is =
+    rw (element_is world.places.now number places places places_is,
+        element_is world.parsed.now number parsed parsed parsed_is) at
+      (is_world.has_places number places parsed (element_is_inside world.parsed.now number parsed parsed_is))
+
+pub executable-relocate-relocation-relocation-requires : goal.executable-relocate-relocation-relocation-requires-goal
+executable-relocate-relocation-relocation-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let is_read = (checked world number input parsed known.requires.world
+      known.element-world-inputs.is known.element-world-parsed.is).is_read in
+    (rw known.as_slice-bytes.ensures.value
+        (at_element (HasSection (length input.bytes)) parsed.sections known.args.index section section_is
+          is_read.sections),
+      known.loop-count-test.is)
+
+pub executable-relocate-target-requires-clause-has_symbol : goal.executable-relocate-target-requires-clause-has_symbol-goal
+executable-relocate-target-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-target-then-is_extern-requires-clause-has_symbol : goal.executable-relocate-target-then-is_extern-requires-clause-has_symbol-goal
+executable-relocate-target-then-is_extern-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-target-then-kind-eq2-requires-clause-has_symbol : goal.executable-relocate-target-then-kind-eq2-requires-clause-has_symbol-goal
+executable-relocate-target-then-kind-eq2-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-got_slot-destination-requires-clause-has_symbol : goal.executable-relocate-got_slot-destination-requires-clause-has_symbol-goal
+executable-relocate-got_slot-destination-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-target-else-kind-eq5-requires-clause-has_symbol : goal.executable-relocate-target-else-kind-eq5-requires-clause-has_symbol-goal
+executable-relocate-target-else-kind-eq5-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-got_slot-destination-then-kind-eq6-requires-clause-has_symbol : goal.executable-relocate-got_slot-destination-then-kind-eq6-requires-clause-has_symbol-goal
+executable-relocate-got_slot-destination-then-kind-eq6-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-target-else-kind-eq6-requires-clause-has_symbol : goal.executable-relocate-target-else-kind-eq6-requires-clause-has_symbol-goal
+executable-relocate-target-else-kind-eq6-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-overflow_sub-other : goal.executable-relocate-overflow_sub-other-goal
+executable-relocate-overflow_sub-other known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ false = grind_qf in
+    let names_section = target.has_section kind is_extern in
+    names_section.0
+
+pub executable-relocate-in_bounds-value-3 : goal.executable-relocate-in_bounds-value-3-goal
+executable-relocate-in_bounds-value-3 known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ false = grind_qf in
+    let names_section = target.has_section kind is_extern in
+    let places = known.element-world-places.value in
+    let many = as_many_places world number parsed places known.requires.world known.element-world-parsed.is
+      known.element-world-places.is in
+    rw known.deref.ensures.value
+      (omega only (names_section.0, names_section.1, many, known.other.is))
+
+pub executable-relocate-u64_at-stored-requires : goal.executable-relocate-u64_at-stored-requires-goal
+executable-relocate-u64_at-stored-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    rw known.as_slice.ensures.value ends
+
+pub executable-relocate-u32_at-requires : goal.executable-relocate-u32_at-requires-goal
+executable-relocate-u32_at-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 2 = grind_qf in
+    let inside : relocation.offset + 4 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 4 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    rw known.as_slice-else-width-eq8.ensures.value ends
+
+pub executable-relocate-u32_at-word-requires : goal.executable-relocate-u32_at-word-requires-goal
+executable-relocate-u32_at-word-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 2 = grind_qf in
+    let inside : relocation.offset + 4 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 4 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    rw known.as_slice-2.ensures.value ends
+
+pub executable-relocate-put_at-requires : goal.executable-relocate-put_at-requires-goal
+executable-relocate-put_at-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    grind (ends, known.as_mut_slice.ensures.before, known.to_le_bytes.ensures.value)
+
+pub executable-relocate-put_at-else-width-eq8-requires : goal.executable-relocate-put_at-else-width-eq8-requires-goal
+executable-relocate-put_at-else-width-eq8-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 2 = grind_qf in
+    let inside : relocation.offset + 4 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 4 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    grind (ends, known.as_mut_slice-else-width-eq8.ensures.before, known.to_le_bytes-else-width-eq8.ensures.value)
+
+pub executable-relocate-put_at-then-value-tlv_end-requires : goal.executable-relocate-put_at-then-value-tlv_end-requires-goal
+executable-relocate-put_at-then-value-tlv_end-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    grind (ends, known.as_mut_slice-then-value-tlv_end.ensures.before, known.to_le_bytes-then-value-tlv_end.ensures.value)
+
+pub executable-relocate-put_at-else-kind-eq19-requires : goal.executable-relocate-put_at-else-kind-eq19-requires-goal
+executable-relocate-put_at-else-kind-eq19-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    grind (ends, known.as_mut_slice-else-kind-eq19.ensures.before, known.to_le_bytes-else-kind-eq19.ensures.value)
+
+pub executable-relocate-put_at-in-Fixed-requires : goal.executable-relocate-put_at-in-Fixed-requires-goal
+executable-relocate-put_at-in-Fixed-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    grind (ends, known.as_mut_slice-in-Fixed.ensures.before, known.to_le_bytes-in-Fixed.ensures.value)
+
+pub executable-relocate-put_at-in-Import-requires : goal.executable-relocate-put_at-in-Import-requires-goal
+executable-relocate-put_at-in-Import-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    grind (ends, known.as_mut_slice-in-Import.ensures.before, known.to_le_bytes-in-Import.ensures.value)
+
+pub executable-relocate-put_at-2-requires : goal.executable-relocate-put_at-2-requires-goal
+executable-relocate-put_at-2-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 2 = grind_qf in
+    let inside : relocation.offset + 4 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 4 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    grind (ends, known.as_mut_slice-2.ensures.before, known.to_le_bytes-2.ensures.value)
+
+pub executable-impl-World-a-target_of-overflow_sub-section : goal.executable-impl-World-a-target_of-overflow_sub-section-goal
+executable-impl-World-a-target_of-overflow_sub-section known =
+    let world = known.args.self.now in
+    let number = known.in-Defined.field-0 in
+    let index = known.in-Defined.field-1 in
+    let parsed = known.element-self-parsed.value in
+    let symbol = known.element-value.value in
+    let is_world = known.requires.world in
+    let inside = element_is_inside world.parsed.now number parsed known.element-self-parsed.is in
+    let symbol_is : get_elem? parsed.symbols index ≡ some symbol =
+      rw known.deref-symbol.ensures.value at known.element-value.is in
+    let resolved : IsResolved world.parsed.now (length world.got_of_import.now)
+        (Resolution.Defined number index) =
+      rw known.in-Defined.is at known.requires.resolved in
+    let kinds = rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is,
+        element_is parsed.symbols index symbol symbol symbol_is) at (resolved.2 parsed symbol) in
+    let input = element world.inputs.now number (omega only (inside, is_world.same_inputs)) in
+    let is_checked : IsChecked (get_or world.inputs.now number input).bytes parsed =
+      rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is) at
+        (is_world.is_checked number input parsed inside) in
+    let place : HasPlace parsed.sections symbol =
+      at_element (HasPlace parsed.sections) parsed.symbols index symbol symbol_is is_checked.has_places in
+    let bits : type_bits symbol.kind ≡ 0x0e =
+      grind_qf only (kinds.1, known.if-type_bits-eq2.is, known.type_bits.ensures.value) in
+    let defined = place kinds.0 bits in
+    defined.has_section
+
+pub executable-impl-World-a-target_of-in_bounds-value-2 : goal.executable-impl-World-a-target_of-in_bounds-value-2-goal
+executable-impl-World-a-target_of-in_bounds-value-2 known =
+    let world = known.args.self.now in
+    let number = known.in-Defined.field-0 in
+    let index = known.in-Defined.field-1 in
+    let parsed = known.element-self-parsed.value in
+    let symbol = known.element-value.value in
+    let is_world = known.requires.world in
+    let inside = element_is_inside world.parsed.now number parsed known.element-self-parsed.is in
+    let symbol_is : get_elem? parsed.symbols index ≡ some symbol =
+      rw known.deref-symbol.ensures.value at known.element-value.is in
+    let resolved : IsResolved world.parsed.now (length world.got_of_import.now)
+        (Resolution.Defined number index) =
+      rw known.in-Defined.is at known.requires.resolved in
+    let kinds = rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is,
+        element_is parsed.symbols index symbol symbol symbol_is) at (resolved.2 parsed symbol) in
+    let input = element world.inputs.now number (omega only (inside, is_world.same_inputs)) in
+    let is_checked : IsChecked (get_or world.inputs.now number input).bytes parsed =
+      rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is) at
+        (is_world.is_checked number input parsed inside) in
+    let place : HasPlace parsed.sections symbol =
+      at_element (HasPlace parsed.sections) parsed.symbols index symbol symbol_is is_checked.has_places in
+    let bits : type_bits symbol.kind ≡ 0x0e =
+      grind_qf only (kinds.1, known.if-type_bits-eq2.is, known.type_bits.ensures.value) in
+    let defined = place kinds.0 bits in
+    let many = as_many_places world number parsed known.element-self-places.value is_world
+      known.element-self-parsed.is known.element-self-places.is in
+    rw known.deref.ensures.value
+      (omega only (defined.has_section, defined.is_section, many, known.section.is))
+
+pub executable-impl-World-a-target_of-format!symbol_name-requires : goal.executable-impl-World-a-target_of-format!symbol_name-requires-goal
+executable-impl-World-a-target_of-format!symbol_name-requires known =
+    let world = known.args.self.now in
+    let number = known.in-Defined.field-0 in
+    let parsed = known.element-self-parsed.value in
+    let input = known.element-self-inputs.value in
+    let symbol_is : get_elem? parsed.symbols known.in-Defined.field-1 ≡ some known.element-value.value =
+      rw known.deref-symbol.ensures.value at known.element-value.is in
+    let is_read = (checked world number input parsed known.requires.world known.element-self-inputs.is
+      known.element-self-parsed.is).is_read in
+    rw known.format!as_slice.ensures.value
+      (at_element (HasName (length input.bytes)) parsed.symbols known.in-Defined.field-1 known.element-value.value
+        symbol_is is_read.symbols)
+
+pub executable-impl-World-a-target_of-overflow_sub-offset : goal.executable-impl-World-a-target_of-overflow_sub-offset-goal
+executable-impl-World-a-target_of-overflow_sub-offset known =
+    let world = known.args.self.now in
+    let number = known.in-Defined.field-0 in
+    let index = known.in-Defined.field-1 in
+    let parsed = known.element-self-parsed.value in
+    let symbol = known.element-value.value in
+    let is_world = known.requires.world in
+    let inside = element_is_inside world.parsed.now number parsed known.element-self-parsed.is in
+    let symbol_is : get_elem? parsed.symbols index ≡ some symbol =
+      rw known.deref-symbol.ensures.value at known.element-value.is in
+    let resolved : IsResolved world.parsed.now (length world.got_of_import.now)
+        (Resolution.Defined number index) =
+      rw known.in-Defined.is at known.requires.resolved in
+    let kinds = rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is,
+        element_is parsed.symbols index symbol symbol symbol_is) at (resolved.2 parsed symbol) in
+    let input = element world.inputs.now number (omega only (inside, is_world.same_inputs)) in
+    let is_checked : IsChecked (get_or world.inputs.now number input).bytes parsed =
+      rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is) at
+        (is_world.is_checked number input parsed inside) in
+    let place : HasPlace parsed.sections symbol =
+      at_element (HasPlace parsed.sections) parsed.symbols index symbol symbol_is is_checked.has_places in
+    let bits : type_bits symbol.kind ≡ 0x0e =
+      grind_qf only (kinds.1, known.if-type_bits-eq2.is, known.type_bits.ensures.value) in
+    let defined = place kinds.0 bits in
+    let section = known.element-value-3.value in
+    let section_is : get_elem? parsed.sections (symbol.section - 1) ≡ some section =
+      rw (known.deref-in-Defined.ensures.value, known.section.is) at known.element-value-3.is in
+    let same = element_is parsed.sections (symbol.section - 1) section section section_is in
+    rw same at (defined.is_after section)
+
+pub executable-impl-World-a-target_of-overflow_add-result : goal.executable-impl-World-a-target_of-overflow_add-result-goal
+executable-impl-World-a-target_of-overflow_add-result known =
+    let world = known.args.self.now in
+    let number = known.in-Defined.field-0 in
+    let index = known.in-Defined.field-1 in
+    let parsed = known.element-self-parsed.value in
+    let symbol = known.element-value.value in
+    let is_world = known.requires.world in
+    let inside = element_is_inside world.parsed.now number parsed known.element-self-parsed.is in
+    let symbol_is : get_elem? parsed.symbols index ≡ some symbol =
+      rw known.deref-symbol.ensures.value at known.element-value.is in
+    let resolved : IsResolved world.parsed.now (length world.got_of_import.now)
+        (Resolution.Defined number index) =
+      rw known.in-Defined.is at known.requires.resolved in
+    let kinds = rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is,
+        element_is parsed.symbols index symbol symbol symbol_is) at (resolved.2 parsed symbol) in
+    let input = element world.inputs.now number (omega only (inside, is_world.same_inputs)) in
+    let is_checked : IsChecked (get_or world.inputs.now number input).bytes parsed =
+      rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is) at
+        (is_world.is_checked number input parsed inside) in
+    let place : HasPlace parsed.sections symbol =
+      at_element (HasPlace parsed.sections) parsed.symbols index symbol symbol_is is_checked.has_places in
+    let bits : type_bits symbol.kind ≡ 0x0e =
+      grind_qf only (kinds.1, known.if-type_bits-eq2.is, known.type_bits.ensures.value) in
+    let defined = place kinds.0 bits in
+    let section = known.element-value-3.value in
+    let section_is : get_elem? parsed.sections (symbol.section - 1) ≡ some section =
+      rw (known.deref-in-Defined.ensures.value, known.section.is) at known.element-value-3.is in
+    let same = element_is parsed.sections (symbol.section - 1) section section section_is in
+    let inside_section : symbol.value - section.address ≤ section.size = rw same at (defined.is_inside section) in
+    let small = (at_element (HasSection _) parsed.sections (symbol.section - 1) section section_is
+      is_checked.is_read.sections).is_small in
+    let starts = known.element-self-starts.value in
+    let start_is : get_elem? starts known.section.result ≡ some known.element-value-4.value =
+      rw known.deref-in-Defined-2.ensures.value at known.element-value-4.is in
+    let each : All (λ start. start < 2 ^ 34) starts =
+      rw (element_is world.starts.now number starts starts known.element-self-starts.is) at
+        (is_world.has_starts number starts parsed inside).1 in
+    let start = at_element (λ start. start < 2 ^ 34) starts known.section.result known.element-value-4.value
+      start_is each in
+    omega only (inside_section, small, start, known.offset.is)
+
+pub executable-impl-World-a-target_of-returns : goal.executable-impl-World-a-target_of-returns-goal
+executable-impl-World-a-target_of-returns known =
+    let world = known.args.self.now in
+    elim known.match-resolution.branch [
+      | inl way ↦
+          let number = way.in-Defined.field-0 in
+          let parsed = way.element-self-parsed.value in
+          let places = way.element-self-places.value in
+          let starts = way.element-self-starts.value in
+          let place = way.element-value-2.value in
+          let index = way.section.result in
+          let place_is : get_elem? places index ≡ some place =
+            rw way.deref.ensures.value at way.element-value-2.is in
+          let start_is : get_elem? starts index ≡ some way.element-value-4.value =
+            rw way.deref-in-Defined-2.ensures.value at way.element-value-4.is in
+          let kept : IsKept place = grind_qf only way.if-output-eq18446744073709551615.is in
+          let high = rw (element_is world.places.now number places places way.element-self-places.is,
+              element_is world.starts.now number starts starts way.element-self-starts.is,
+              element_is places index place place place_is,
+              element_is starts index way.element-value-4.value 0 start_is) at
+            (known.requires.world.is_placed number index places starts place
+              (element_is_inside world.parsed.now number parsed way.element-self-parsed.is)) in
+          rw way.value-is (omega only (high (element_is_inside places index place place_is) kept))
+      | inr (inl way) ↦ rw way.value-is (rw way.in-Import.is at known.requires.resolved)
+      | inr (inr (inl way)) ↦ rw way.value-is (omega only)
+      | inr (inr (inr way)) ↦ rw way.value-is tt
+    ]
+
+-- ## The symbol table
+
+-- A symbol in a section has one.
+defined : (world : World) (number index : ℕ) (input : MachInput) (parsed : Parsed) (symbol : Symbol)
+    → IsWorld world
+    → get_elem? world.inputs.now number ≡ some input
+    → get_elem? world.parsed.now number ≡ some parsed
+    → get_elem? parsed.symbols index ≡ some symbol
+    → is_stab symbol.kind ≡ false
+    → type_bits symbol.kind ≡ 0x0e
+    → IsDefined parsed.sections symbol
+defined world number index input parsed symbol is_world input_is parsed_is symbol_is =
+    at_element (HasPlace parsed.sections) parsed.symbols index symbol symbol_is
+      (checked world number input parsed is_world input_is parsed_is).has_places
+
+pub executable-symbol_table-overflow_sub-section : goal.executable-symbol_table-overflow_sub-section-goal
+executable-symbol_table-overflow_sub-section known =
+    (defined known.args.world.now known.loop-number.number known.loop-index.index known.element-world-inputs.value
+      known.element-world-parsed.value known.element-value.value known.requires.world known.element-world-inputs.is
+      known.element-world-parsed.is (rw known.deref-symbol.ensures.value at known.element-value.is)
+      (grind_qf only (known.if-is_stab.is, known.is_stab.ensures.value))
+      (grind_qf only (known.if-kind-eq14.is, known.type_bits-kind.ensures.value))).has_section
+
+pub executable-symbol_table-in_bounds-value-2 : goal.executable-symbol_table-in_bounds-value-2-goal
+executable-symbol_table-in_bounds-value-2 known =
+    let symbol = defined known.args.world.now known.loop-number.number known.loop-index.index
+      known.element-world-inputs.value known.element-world-parsed.value known.element-value.value
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is
+      (rw known.deref-symbol.ensures.value at known.element-value.is)
+      (grind_qf only (known.if-is_stab.is, known.is_stab.ensures.value))
+      (grind_qf only (known.if-kind-eq14.is, known.type_bits-kind.ensures.value)) in
+    let many = as_many_places known.args.world.now known.loop-number.number known.element-world-parsed.value
+      known.element-world-places.value known.requires.world known.element-world-parsed.is
+      known.element-world-places.is in
+    rw known.deref-place.ensures.value (omega only (symbol.has_section, symbol.is_section, many))
+
+pub executable-symbol_table-symbol_name-name-requires : goal.executable-symbol_table-symbol_name-name-requires-goal
+executable-symbol_table-symbol_name-name-requires known =
+    let input = known.element-world-inputs.value in
+    let parsed = known.element-world-parsed.value in
+    let is_read = (checked known.args.world.now known.loop-number.number input parsed known.requires.world
+      known.element-world-inputs.is known.element-world-parsed.is).is_read in
+    rw known.as_slice-bytes.ensures.value
+      (found_in (HasName (length input.bytes)) parsed.symbols known.loop-index.index
+        (rw known.deref-symbol.ensures.value at known.element-value.is) is_read.symbols)
+
+pub executable-symbol_table-loop-index-preserved-4 : goal.executable-symbol_table-loop-index-preserved-4-goal
+executable-symbol_table-loop-index-preserved-4 known =
+    let loop = known.loop-index.invariant in
+    let kind = known.type_bits-kind.result in
+    let value = known.if-kind-eq14.value-field-1 in
+    let high : kind ≡ 14 → 2 ^ 32 ≤ value =
+      λ is_section. elim known.if-kind-eq14.branch [
+        | inl way ↦ rw way.value-field-1-is
+            (rw (way.in-Ok.is, way.in-At.is) at way.target_of-value.ensures.value)
+        | inr way ↦ absurd (way.if-kind-eq14.is is_section)
+      ] in
+    let is_external : eqb (bit_and (bit_or kind 1) 0x0e) 0x0e ≡ true → 2 ^ 32 ≤ value =
+      elim known.not-then-kind-ne14.branch [
+        | inl way ↦ λ _. high way.if-kind-ne14.is
+        | inr way ↦ λ is. absurd (grind_qf only (rw way.if-kind-ne2.is at is))
+      ] in
+    elim known.if-is_exported.branch [
+      | inl way ↦ rw (way.entries-is, way.locals-is, way.externals-is, way.push.ensures.value)
+          (loop.0, All-push IsExternal known.loop-index.externals _ loop.1 is_external)
+      | inr way ↦
+          let put = rw way.in_ok-put_symbol.is at way.put_symbol.ensures.value in
+          rw (way.entries-is, way.locals-is, way.externals-is)
+            ((omega only (put.1, loop.0.0, way.locals.is), omega only (put.0, put.1)), loop.1)
+    ]
+
+pub executable-symbol_table-loop-output-preserved : goal.executable-symbol_table-loop-output-preserved-goal
+executable-symbol_table-loop-output-preserved known =
+    All-tail_of_eq (λ (it : Output). (it.address < 2 ^ 34) × (it.size < 2 ^ 32)) _ _ _
+      (rw known.in-Some.is at known.next.ensures.value.lower) known.loop-output.invariant
+
+pub executable-symbol_table-overflow_sub-value : goal.executable-symbol_table-overflow_sub-value-goal
+executable-symbol_table-overflow_sub-value known =
+    let all : All IsExternal known.borrow-push-2.new =
+      rw known.push-2.ensures.value
+        (All-push IsExternal known.loop-number.externals _ known.loop-number.invariant.1 (λ _. omega only)) in
+    let sorted : All IsExternal known.borrow-deref_mut.new =
+      rw (← known.deref_mut.ensures.after)
+        (All-permutation IsExternal _ _ known.sort_unstable_by.ensures.moves (rw known.deref_mut.ensures.before all)) in
+    found_in IsExternal known.borrow-deref_mut.new known.loop-index-2.index
+      (rw known.deref-entry.ensures.value at known.element-value.is) sorted
+      (grind_qf only known.if-entry-eq14.is)
+
+-- ## gather, definitions, imports_of and resolutions_of
+
+small_power : (align : ℕ) → align ≤ 14 → 1 * 2 ^ align % 2 ^ 64 ≤ 2 ^ 14
+small_power align small =
+    let most : 2 ^ align ≤ 2 ^ 14 = pow-le-pow_right omega small in
+    omega only most
+
+pub executable-imports_of-loop-symbol-init : goal.executable-imports_of-loop-symbol-init-goal
+executable-imports_of-loop-symbol-init known =
+    let read = read_at known.args.inputs.now known.args.parsed.now known.loop-number.number
+        known.requires.each known.element-inputs.is known.element-parsed.is in
+    (rw (known.iter.ensures.value, known.deref.ensures.value, known.as_slice-bytes.ensures.value) read.symbols,
+      known.loop-number.invariant)
+
+pub executable-gather-padding_at-requires : goal.executable-gather-padding_at-requires-goal
+executable-gather-padding_at-requires known =
+    let loop = known.loop-section.invariant in
+    let section = known.in-Some.field-0.now in
+    let steps : known.loop-section.section-iterator ≡ section ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let has = All-head (HasSection loop.0.0) section known.borrow-next.new
+      (subst (All (HasSection loop.0.0)) steps loop.0.1) in
+    small_alignment section.align (omega only has.is_aligned)
+
+pub executable-gather-overflow_add-size : goal.executable-gather-overflow_add-size-goal
+executable-gather-overflow_add-size known =
+    let loop = known.loop-section.invariant in
+    let section = known.in-Some.field-0.now in
+    let steps : known.loop-section.section-iterator ≡ section ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let has = All-head (HasSection loop.0.0) section known.borrow-next.new
+      (subst (All (HasSection loop.0.0)) steps loop.0.1) in
+    let Small = λ (it : Output). it.size < 2 ^ 32 in
+    let outputs = known.if-found-eq18446744073709551615.outputs in
+    let small : All Small outputs =
+      elim known.if-found-eq18446744073709551615.branch [
+        | inl way ↦ rw (way.outputs-is, way.push-then-found-eq18446744073709551615.ensures.value)
+            (All-push Small known.loop-section.outputs way.new.result loop.1 (omega only way.new.ensures.value.0))
+        | inr way ↦ rw way.outputs-is loop.1
+      ] in
+    let output = known.element-value.value in
+    let output_is : get_elem? outputs known.if-found-eq18446744073709551615.found ≡ some output =
+      rw known.deref_mut-output.ensures.before at known.element-value.is in
+    let output_small = found_in Small outputs known.if-found-eq18446744073709551615.found output_is small in
+    let power = small_power section.align has.is_aligned in
+    omega only (output_small, power, known.padding_at.ensures.is_small.0)
+
+pub executable-gather-overflow_add-size-2 : goal.executable-gather-overflow_add-size-2-goal
+executable-gather-overflow_add-size-2 known =
+    let loop = known.loop-section.invariant in
+    let section = known.in-Some.field-0.now in
+    let steps : known.loop-section.section-iterator ≡ section ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let has = All-head (HasSection loop.0.0) section known.borrow-next.new
+      (subst (All (HasSection loop.0.0)) steps loop.0.1) in
+    let Small = λ (it : Output). it.size < 2 ^ 32 in
+    let outputs = known.if-found-eq18446744073709551615.outputs in
+    let small : All Small outputs =
+      elim known.if-found-eq18446744073709551615.branch [
+        | inl way ↦ rw (way.outputs-is, way.push-then-found-eq18446744073709551615.ensures.value)
+            (All-push Small known.loop-section.outputs way.new.result loop.1 (omega only way.new.ensures.value.0))
+        | inr way ↦ rw way.outputs-is loop.1
+      ] in
+    let output = known.element-value.value in
+    let output_is : get_elem? outputs known.if-found-eq18446744073709551615.found ≡ some output =
+      rw known.deref_mut-output.ensures.before at known.element-value.is in
+    let output_small = found_in Small outputs known.if-found-eq18446744073709551615.found output_is small in
+    let power = small_power section.align has.is_aligned in
+    omega only (output_small, power, known.padding_at.ensures.is_small.0, has.is_small)
+
+pub executable-definitions-symbol_name-name-requires : goal.executable-definitions-symbol_name-name-requires-goal
+executable-definitions-symbol_name-name-requires known =
+    let read = read_at known.args.inputs.now known.args.parsed.now known.loop-number.number
+        known.requires.each known.element-inputs.is known.element-parsed.is in
+    rw known.as_slice-bytes.ensures.value
+      (found_in (HasName (length known.element-inputs.value.bytes)) known.element-parsed.value.symbols
+        known.loop-index.index (rw known.deref-symbol.ensures.value at known.element-value.is) read.symbols)
+
+pub executable-resolutions_of-symbol_name-name-requires : goal.executable-resolutions_of-symbol_name-name-requires-goal
+executable-resolutions_of-symbol_name-name-requires known =
+    let read = read_at known.args.inputs.now known.args.parsed.now known.loop-number.number
+        known.requires.each known.element-inputs.is known.element-parsed.is in
+    rw known.as_slice-bytes.ensures.value
+      (found_in (HasName (length known.element-inputs.value.bytes)) known.element-parsed.value.symbols
+        known.loop-index.index (rw known.deref-symbol.ensures.value at known.element-value.is) read.symbols)
+
+pub executable-imports_of-loop-symbol-preserved : goal.executable-imports_of-loop-symbol-preserved-goal
+executable-imports_of-loop-symbol-preserved known =
+    (All-tail_of_eq (HasName (length known.as_slice-bytes.result.now)) _ _ _
+        (rw known.in-Some.is at known.next.ensures.value.lower) known.loop-symbol.invariant.0,
+      known.loop-symbol.invariant.1)
+
+pub executable-imports_of-loop-symbol-preserved-2 : goal.executable-imports_of-loop-symbol-preserved-2-goal
+executable-imports_of-loop-symbol-preserved-2 known =
+    (All-tail_of_eq (HasName (length known.as_slice-bytes.result.now)) _ _ _
+        (rw known.in-Some.is at known.next.ensures.value.lower) known.loop-symbol.invariant.0,
+      known.loop-symbol.invariant.1)
+
+pub executable-imports_of-loop-symbol-preserved-3 : goal.executable-imports_of-loop-symbol-preserved-3-goal
+executable-imports_of-loop-symbol-preserved-3 known =
+    (All-tail_of_eq (HasName (length known.as_slice-bytes.result.now)) _ _ _
+        (rw known.in-Some.is at known.next.ensures.value.lower) known.loop-symbol.invariant.0,
+      elim known.if-not-contains_key.branch [
+        | inl way ↦ rw (way.names-is, way.push.ensures.value)
+            (All-push (λ (it : List ℕ × Bool × ℕ). it.2 < length known.args.inputs.now) known.loop-symbol.names _
+              known.loop-symbol.invariant.1 (element_is_inside known.args.inputs.now known.loop-number.number _ known.element-inputs.is))
+        | inr way ↦ rw way.names-is known.loop-symbol.invariant.1
+      ])
+
+-- ## The fixups' opcodes
+
+pub executable-rebase_opcodes-loop-index-init : goal.executable-rebase_opcodes-loop-index-init-goal
+executable-rebase_opcodes-loop-index-init known =
+    rw (← known.deref_mut.ensures.after)
+      (All-permutation (λ (address : ℕ). address < 2 ^ 34) _ _ known.sort_unstable_by.ensures.moves
+        (rw known.deref_mut.ensures.before known.requires.0))
+
+pub executable-rebase_opcodes-overflow_mul-run : goal.executable-rebase_opcodes-overflow_mul-run-goal
+executable-rebase_opcodes-overflow_mul-run known = omega only known.loop-index-2.invariant.1
+
+pub executable-rebase_opcodes-overflow_add-deref : goal.executable-rebase_opcodes-overflow_add-deref-goal
+executable-rebase_opcodes-overflow_add-deref known =
+    let small : known.element-value-3.value < 2 ^ 34 =
+      found_in (λ (address : ℕ). address < 2 ^ 34) known.borrow-deref_mut.new known.loop-index.index
+        (rw known.deref-then-index-len-2.ensures.value at known.element-value-3.is) known.loop-index.invariant in
+    omega only (small, known.loop-index-2.invariant.1)
+
+pub executable-rebase_opcodes-loop-index-2-preserved : goal.executable-rebase_opcodes-loop-index-2-preserved-goal
+executable-rebase_opcodes-loop-index-2-preserved known =
+    let small : known.element-value-2.value < 2 ^ 34 =
+      found_in (λ (address : ℕ). address < 2 ^ 34) known.borrow-deref_mut.new (known.loop-index.index + known.loop-index-2.run)
+        (rw known.deref-then-index-len.ensures.value at known.element-value-2.is) known.loop-index.invariant in
+    (omega only (known.if-index-len.is, known.len-2.ensures.value, known.run.is),
+      omega only (small, known.if-deref-deref.is, known.run.is))
+
+pub executable-rebase_opcodes-overflow_mul-current : goal.executable-rebase_opcodes-overflow_mul-current-goal
+executable-rebase_opcodes-overflow_mul-current known = omega only known.loop-index-2.invariant.1
+
+pub executable-rebase_opcodes-overflow_add-current : goal.executable-rebase_opcodes-overflow_add-current-goal
+executable-rebase_opcodes-overflow_add-current known =
+    let small : known.element-value.value < 2 ^ 34 =
+      found_in (λ (address : ℕ). address < 2 ^ 34) known.borrow-deref_mut.new known.loop-index.index
+        (rw known.deref.ensures.value at known.element-value.is) known.loop-index.invariant in
+    let offset : known.in_ok-segment.field-0.1 ≤ known.element-value.value =
+      rw known.in_ok-segment.is at known.segment_of-segment.ensures.value in
+    omega only (small, offset, known.loop-index-2.invariant.1)
+
+pub executable-bind_opcodes-loop-import-init : goal.executable-bind_opcodes-loop-import-init-goal
+executable-bind_opcodes-loop-import-init known =
+    let holds = λ (bind : ℕ × ℕ × ℤ). bind.0 < length known.args.imports.now in
+    rw (known.iter.ensures.value, known.deref.ensures.value, ← known.deref_mut.ensures.after)
+      (All-permutation holds _ _ known.sort_unstable_by.ensures.moves
+        (rw known.deref_mut.ensures.before known.requires.binds))
+
+pub executable-bind_opcodes-loop-import-preserved : goal.executable-bind_opcodes-loop-import-preserved-goal
+executable-bind_opcodes-loop-import-preserved known =
+    All-tail_of_eq (λ (bind : ℕ × ℕ × ℤ). bind.0 < length known.args.imports.now) _ _ _
+      (rw known.in-Some.is at known.next.ensures.value.lower) known.loop-import.invariant
+
+-- ## gather's loops
+
+pub executable-gather-loop-section-init : goal.executable-gather-loop-section-init-goal
+executable-gather-loop-section-init known =
+    let within : known.loop-number.number < length known.args.inputs.now = grind_qf in
+    let input = element known.args.inputs.now known.loop-number.number within in
+    let read = read_at known.args.inputs.now known.args.parsed.now known.loop-number.number
+        known.requires.each (found_at known.args.inputs.now known.loop-number.number within) known.element-parsed.is in
+    let loop = known.loop-number.invariant in
+    let iterator : known.iter.result ≡ known.element-parsed.value.sections =
+      known.iter.ensures.value ∙ known.deref.ensures.value in
+    let empty : known.with_capacity-own.result ≡ [] = known.with_capacity-own.ensures.value in
+    ((length input.bytes, rw iterator read.sections),
+      loop.0, loop.1, loop.2, loop.3, loop.4,
+      omega only (ap length iterator, ap length empty),
+      rw (iterator, empty) refl,
+      λ index section place inside. absurd (omega only (inside, ap length empty)))
+
+pub executable-gather-loop-section-preserved : goal.executable-gather-loop-section-preserved-goal
+executable-gather-loop-section-preserved known =
+    let loop = known.loop-section.invariant in
+    let section = known.in-Some.field-0.now in
+    let sections = known.element-parsed.value.sections in
+    let steps : known.loop-section.section-iterator ≡ section ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let at = length known.loop-section.own in
+    let from : section ∷ known.borrow-next.new ≡ drop at sections = sym steps ∙ loop.7 in
+    let left = All-tail_of_eq (HasSection loop.0.0) _ _ _ steps loop.0.1 in
+    let pushed = known.push.ensures.value in
+    let longer = ap length pushed ∙ length-append known.loop-section.own [ _ ] in
+    ((loop.0.0, left), loop.1, loop.2, loop.3, loop.4, loop.5,
+      omega only (loop.6, ap length steps, longer),
+      rest_is sections at section known.borrow-next.new from ∙ ap (λ it. drop it sections) (sym longer),
+      rw pushed (push_place sections known.loop-section.own section _ loop.8
+        (next_is sections at section known.borrow-next.new from) λ kept. absurd (true≢false kept)))
+
+pub executable-gather-loop-section-preserved-2 : goal.executable-gather-loop-section-preserved-2-goal
+executable-gather-loop-section-preserved-2 known =
+    let loop = known.loop-section.invariant in
+    let section = known.in-Some.field-0.now in
+    let sections = known.element-parsed.value.sections in
+    let steps : known.loop-section.section-iterator ≡ section ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let at = length known.loop-section.own in
+    let from : section ∷ known.borrow-next.new ≡ drop at sections = sym steps ∙ loop.7 in
+    let left = All-tail_of_eq (HasSection loop.0.0) _ _ _ steps loop.0.1 in
+    let has = All-head (HasSection loop.0.0) section known.borrow-next.new
+      (subst (All (HasSection loop.0.0)) steps loop.0.1) in
+    let before = known.loop-section.outputs in
+    let outputs = known.if-found-eq18446744073709551615.outputs in
+    let found = known.if-found-eq18446744073709551615.found in
+    let segment : known.if-is_named.segment < 3 = grind_qf only known.if-is_named.branch in
+    let (grown, few, good) : Grows before outputs × (length outputs ≤ 255) × All IsOutput outputs =
+      elim known.if-found-eq18446744073709551615.branch [
+        | inl way ↦
+            let is = way.outputs-is ∙ way.push-then-found-eq18446744073709551615.ensures.value in
+            let made = way.new.ensures.value in
+            rw is (push_grows before way.new.result,
+              omega only (length-append before [ way.new.result ], loop.2, way.if-found-eq255.is, way.len-found.ensures.value),
+              All-push IsOutput before way.new.result loop.3 (record {
+                is_small = omega only made.0; is_aligned = omega only made.1; has_segment = omega only (made.2, segment);
+                is_first = made.4; has_no_offset = made.5;
+              }))
+        | inr way ↦ rw way.outputs-is (same_grows before, loop.2, loop.3)
+      ] in
+    let old = known.element-value.value in
+    let old_is : get_elem? outputs found ≡ some old = rw known.deref_mut-output.ensures.before at known.element-value.is in
+    let old_good = found_in IsOutput outputs found old_is good in
+    let inside : found < length outputs = element_is_inside outputs found old old_is in
+    let new = known.borrow-output.new in
+    let new_is : known.borrow-deref_mut.new ≡ set outputs found new =
+      sym known.deref_mut-output.ensures.after ∙ known.end-value ∙ ap (λ it. set it found new) known.deref_mut-output.ensures.before in
+    let size : new.size ≡ old.size + known.padding_at.result + section.size = ap (λ (it : Output). it.size) known.end-output in
+    let kind : new.kind ≡ old.kind = ap (λ (it : Output). it.kind) known.end-output in
+    let sizes : new.size < 2 ^ 32 = omega only (size, known.if-size.is) in
+    let align : new.align ≤ 14 =
+      grind_qf only (ap (λ (it : Output). it.align) known.end-output, known.if-align-align.branch, old_good.is_aligned, has.is_aligned) in
+    let grows : Grows before known.borrow-deref_mut.new =
+      rw new_is (then_grows grown (set_grows outputs found old new inside (λ default. element_is outputs found old default old_is)
+        (omega only size) (sym kind))) in
+    let now_is : (default : Output) → get_or known.borrow-deref_mut.new found default ≡ new =
+      λ default. rw new_is (get_or-set_same outputs found new default inside) in
+    let long : length known.borrow-deref_mut.new ≡ length outputs = ap length new_is ∙ length-set outputs found new in
+    let pushed = known.push-2.ensures.value in
+    let longer = ap length pushed ∙ length-append known.loop-section.own [ _ ] in
+    let same_kind : zerofill new.kind ≡ zerofill (section.flags % 256) =
+      ap zerofill (kind ∙ known.if-kind-kind.is ∙ known.kind-2.ensures.value) in
+    ((loop.0.0, left),
+      rw new_is (All-set (λ (it : Output). it.size < 2 ^ 32) outputs found new sizes
+        (λ k d within. (good k d within).is_small)),
+      omega only (long, few),
+      rw new_is (All-set IsOutput outputs found new (record {
+        is_small = sizes; is_aligned = align;
+        has_segment = omega only (ap (λ (it : Output). it.segment) known.end-output, old_good.has_segment);
+        is_first = ap (λ (it : Output). it.address) known.end-output ∙ old_good.is_first;
+        has_no_offset = ap (λ (it : Output). it.offset) known.end-output ∙ old_good.has_no_offset;
+      }) good),
+      loop.4,
+      objects_stay grows loop.5,
+      omega only (loop.6, ap length steps, longer),
+      rest_is sections at section known.borrow-next.new from ∙ ap (λ it. drop it sections) (sym longer),
+      rw pushed (push_place sections known.loop-section.own section _ (all_stay grows loop.8)
+        (next_is sections at section known.borrow-next.new from) λ _. record {
+          is_output = omega only (inside, long);
+          is_inside = λ default. omega only (ap (λ (it : Output). it.size) (now_is default), size);
+          same_kind = λ default. ap (λ (it : Output). zerofill it.kind) (now_is default) ∙ same_kind;
+        }))
+
+pub executable-gather-loop-number-preserved : goal.executable-gather-loop-number-preserved-goal
+executable-gather-loop-number-preserved known =
+    let loop = known.loop-section.invariant in
+    let number = known.loop-number.number in
+    let places = known.loop-number.places in
+    let own = known.loop-section.own in
+    let parsed = known.args.parsed.now in
+    let none_left : length known.loop-section.section-iterator ≡ 0 = grind_qf in
+    let all : length own ≡ length known.element-parsed.value.sections = omega only (loop.6, none_left) in
+    let next : (number + 1) % address_space known.target ≡ number + 1 = grind_qf in
+    let pushed = known.push-3.ensures.value in
+    let longer = ap length pushed ∙ length-append places [ own ] in
+    (loop.1, loop.2, loop.3, omega only (longer, loop.4, next),
+      rw pushed (push_object places own known.element-parsed.value loop.5
+        (λ default. rw loop.4 (element_is parsed number known.element-parsed.value default known.element-parsed.is))
+        all loop.8))
+
+-- ## What is read, and what its symbols stand for
+
+pub executable-read_all-loop-number-preserved : goal.executable-read_all-loop-number-preserved-goal
+executable-read_all-loop-number-preserved known =
+    let loop = known.loop-number.invariant in
+    let inputs = known.args.inputs.now in
+    let number = known.loop-number.number in
+    let pushed = known.push-in-Ok.ensures.value in
+    let next : (number + 1) % address_space known.target ≡ number + 1 = grind_qf in
+    let checked : IsChecked known.as_slice-bytes.result.now known.in-Ok.field-0 = rw known.in-Ok.is at known.read.ensures.value in
+    let its : (input : MachInput) → IsChecked (get_or inputs (length known.loop-number.parsed) input).bytes known.in-Ok.field-0 =
+      λ input. rw (loop.0, element_is inputs number known.element-inputs.value input known.element-inputs.is)
+        (rw known.as_slice-bytes.ensures.value at checked) in
+    (omega only (ap length pushed, length-append known.loop-number.parsed [ known.in-Ok.field-0 ], loop.0, next),
+      rw pushed (λ index input default inside.
+        push_each (λ at it. (input : MachInput) → IsChecked (get_or inputs at input).bytes it) known.loop-number.parsed known.in-Ok.field-0
+          (λ at it within input. loop.1 at input it within) its index default inside input))
+
+pub executable-add_commons-returns : goal.executable-add_commons-returns-goal
+executable-add_commons-returns known =
+    let inputs = known.args.inputs.old in
+    let parsed = known.args.parsed.old in
+    let object = known.in-Some.field-0 in
+    let it = known.in_ok-it.field-0 in
+    let checked : IsChecked object.bytes it = rw known.as_slice-3.ensures.value at (rw known.in_ok-it.is at known.read-it.ensures.value) in
+    let none_left : length inputs - length inputs ≡ 0 = omega in
+    let last : (input : MachInput) → IsChecked (get_or (inputs ++ [ object ]) (length parsed) input).bytes it = λ input.
+      rw (← known.requires.same, get_or-append_right inputs [ object ] input (length inputs) omega, none_left) checked in
+    rw (known.push.ensures.value, known.push-2.ensures.value) (record {
+      same = omega only (length-append inputs [ object ], length-append parsed [ it ], known.requires.same);
+      each = λ index input default inside.
+        push_each (λ at own. (input : MachInput) → IsChecked (get_or (inputs ++ [ object ]) at input).bytes own) parsed it
+          (λ at own within input.
+            rw (get_or-append inputs [ object ] input at (omega only (within, known.requires.same))) (known.requires.each at input own within))
+          last index default inside input;
+    })
+
+pub executable-imports_of-loop-name-init : goal.executable-imports_of-loop-name-init-goal
+executable-imports_of-loop-name-init known =
+    (rw (known.into_iter.ensures.value, ← known.deref_mut.ensures.after)
+        (All-permutation (λ (it : List ℕ × Bool × ℕ). it.2 < length known.args.inputs.now) _ _ known.sort_unstable_by.ensures.moves
+          (rw known.deref_mut.ensures.before known.loop-number.invariant)),
+      rw (known.with_capacity-unique.ensures.value, known.with_capacity-is_weak.ensures.value, known.with_capacity-importers.ensures.value)
+        (refl, refl, λ i default inside. absurd (omega only inside)))
+
+pub executable-imports_of-loop-name-preserved : goal.executable-imports_of-loop-name-preserved-goal
+executable-imports_of-loop-name-preserved known =
+    let loop = known.loop-name.invariant in
+    let IsInput = λ (it : List ℕ × Bool × ℕ). it.2 < length known.args.inputs.now in
+    let step = rw known.in-Some-next.is at known.next-2.ensures.value.lower in
+    let first = All-head IsInput _ _ (subst (All IsInput) step loop.0) in
+    (All-tail_of_eq IsInput _ _ _ step loop.0,
+      elim known.if-is_new.branch [
+        | inl way ↦
+            let names = way.unique-is ∙ way.push-then-is_new.ensures.value in
+            let weak = way.is_weak-is ∙ way.push-then-is_new-2.ensures.value in
+            let importers = way.importers-is ∙ way.push-then-is_new-3.ensures.value in
+            (omega only (ap length names, ap length weak, length-append known.loop-name.unique [ _ ], length-append known.loop-name.is_weak [ _ ], loop.1.0),
+              omega only (ap length names, ap length importers, length-append known.loop-name.unique [ _ ], length-append known.loop-name.importers [ _ ], loop.1.1),
+              rw importers (All-push (λ (number : ℕ). number < length known.args.inputs.now) known.loop-name.importers _ loop.1.2 first))
+        | inr way ↦ rw (way.unique-is, way.is_weak-is, way.importers-is) loop.1
+      ])
+
+pub executable-resolutions_of-loop-index-preserved : goal.executable-resolutions_of-loop-index-preserved-goal
+executable-resolutions_of-loop-index-preserved known =
+    let loop = known.loop-index.invariant in
+    let parsed = known.args.parsed.now in
+    let number = known.loop-number.number in
+    let index = known.loop-index.index in
+    let object = known.element-parsed.value in
+    let symbol = known.element-value.value in
+    let Resolves = IsResolved parsed known.args.imports in
+    let next : (index + 1) % address_space known.target ≡ index + 1 = grind_qf in
+    let symbol_is : get_elem? object.symbols index ≡ some symbol = rw known.deref-symbol.ensures.value at known.element-value.is in
+    let object_at : (default : Parsed) → get_or parsed number default ≡ object =
+      λ default. element_is parsed number object default known.element-parsed.is in
+    let resolves : Resolves known.if-is_stab.resolution =
+      elim known.if-is_stab.branch [
+        | inl way ↦ rw way.resolution-is tt
+        | inr way ↦ rw way.resolution-is (elim way.after-if-kind-eq14.branch [
+            | inl own ↦ rw own.resolution-is
+                (element_is_inside parsed number object known.element-parsed.is,
+                  (λ default. rw (object_at default) (element_is_inside object.symbols index symbol symbol_is)),
+                  λ default other. rw (object_at default, element_is object.symbols index symbol other symbol_is)
+                    (sym known.is_stab.ensures.value ∙ way.if-is_stab.is,
+                      elim own.after-if-kind-eq14-else-is_stab.branch [
+                        | inl it ↦ inl (sym known.type_bits-kind.ensures.value ∙ it.if-kind-eq14.is)
+                        | inr it ↦ inr (sym known.type_bits-kind.ensures.value ∙ it.if-kind-eq2.is)
+                      ]))
+            | inr own ↦ rw own.resolution-is (elim own.after-if-kind-eq0.branch [
+                | inl it ↦ rw it.resolution-is (elim it.after-match-get.branch [
+                    | inl found ↦ rw found.resolution-is
+                        ((rw found.in_ok-resolution.is at found.definition_at-resolution.ensures.value) known.args.imports)
+                    | inr found ↦ rw found.resolution-is (elim found.after-if-eq.branch [
+                        | inl header ↦ rw header.resolution-is tt
+                        | inr import ↦ rw import.resolution-is import.if-get-imports.is
+                      ])
+                  ])
+                | inr it ↦ rw it.resolution-is tt
+              ])
+          ])
+      ] in
+    let pushed = known.push.ensures.value in
+    (loop.0, loop.1,
+      omega only (ap length pushed, length-append known.loop-index.own [ known.if-is_stab.resolution ], loop.2, next),
+      rw pushed (All-push Resolves known.loop-index.own known.if-is_stab.resolution loop.3 resolves))
+
+pub executable-resolutions_of-loop-number-preserved : goal.executable-resolutions_of-loop-number-preserved-goal
+executable-resolutions_of-loop-number-preserved known =
+    let loop = known.loop-index.invariant in
+    let parsed = known.args.parsed.now in
+    let number = known.loop-number.number in
+    let all = known.loop-number.all in
+    let own = known.loop-index.own in
+    let object = known.element-parsed.value in
+    let next : (number + 1) % address_space known.target ≡ number + 1 = grind_qf in
+    let long : length own ≡ length object.symbols = grind_qf only (loop.2, known.loop-index-test.is, known.len-4.ensures.value, known.loop-index.is-between) in
+    let pushed = known.push-2.ensures.value in
+    (omega only (ap length pushed, length-append all [ own ], loop.0, next),
+      rw pushed (λ at default_own default inside.
+        push_each (λ at (its : List Resolution). (default : Parsed)
+            → (length its ≡ length (get_or parsed at default).symbols) × All (IsResolved parsed known.args.imports) its) all own
+          (λ at default_own within default. loop.1 at default_own default within)
+          (λ default. rw (loop.0, element_is parsed number object default known.element-parsed.is) (long, loop.3))
+          at default_own inside default))
+
+-- ## slots_of and add_slots
+
+zerofill-8 : zerofill 8 ≡ false
+unfolding zerofill
+zerofill-8 = refl
+
+zerofill-6 : zerofill 6 ≡ false
+unfolding zerofill
+zerofill-6 = refl
+
+-- What was checked of the object at a place.
+checked_at : (inputs : List MachInput) (parsed : List Parsed) (at : ℕ) {input : MachInput} {it : Parsed}
+    → AreChecked inputs parsed
+    → get_elem? inputs at ≡ some input
+    → get_elem? parsed at ≡ some it
+    → IsChecked input.bytes it
+checked_at inputs parsed at {input} {it} are input_is it_is =
+    rw (element_is inputs at input input input_is, element_is parsed at it it it_is) at
+      (are.each at input it (element_is_inside parsed at it it_is))
+
+pub executable-add_slots-returns : goal.executable-add_slots-returns-goal
+executable-add_slots-returns known =
+    let old = known.args.outputs.old in
+    let stubbed = known.args.stubbed in
+    let got_slots = known.args.got_slots in
+    let few = known.requires.few in
+    let middle = known.if-stubbed-eq0.outputs in
+    let first : IsStep old middle known.if-stubbed-eq0.stubs_output stubbed (12 * stubbed) =
+      elim known.if-stubbed-eq0.branch [
+        | inl way ↦ rw way.outputs-is (no_section old _ stubbed _ way.if-stubbed-eq0.is way.stubs_output-is)
+        | inr way ↦
+            let made = way.new-stubs.ensures.value in
+            rw (way.outputs-is, way.push.ensures.value)
+              (one_section old _ _ stubbed _ (omega only way.if-stubbed-eq0.is) (way.stubs_output-is ∙ way.len-index.ensures.value)
+                refl (ap zerofill made.3 ∙ zerofill-8)
+                (record { is_small = omega only few.0; is_aligned = omega; has_segment = omega only made.2; is_first = made.4; has_no_offset = made.5 }))
+      ] in
+    let second : IsStep middle known.args.outputs.new known.if-got_slots-eq0.got_output got_slots (8 * got_slots) =
+      elim known.if-got_slots-eq0.branch [
+        | inl way ↦ rw way.end-outputs (no_section middle _ got_slots _ way.if-got_slots-eq0.is way.got_output-is)
+        | inr way ↦
+            let made = way.new-got.ensures.value in
+            rw way.push-else-got_slots-eq0.ensures.value
+              (one_section middle _ _ got_slots _ (omega only way.if-got_slots-eq0.is)
+                (way.got_output-is ∙ way.len-index-else-got_slots-eq0.ensures.value)
+                refl (ap zerofill made.3 ∙ zerofill-6)
+                (record { is_small = omega only few.1; is_aligned = omega; has_segment = omega only made.2; is_first = made.4; has_no_offset = made.5 }))
+      ] in
+    (omega only (known.requires.outputs.0, first.longer, second.longer),
+      second.are_outputs (first.are_outputs known.requires.outputs.1),
+      then_grows first.grows second.grows,
+      second.keeps _ stubbed _ first.has,
+      second.has)
+
+pub executable-slots_of-relocation-relocation-requires : goal.executable-slots_of-relocation-relocation-requires-goal
+executable-slots_of-relocation-relocation-requires known =
+    let read = (checked_at known.args.inputs.now known.args.parsed.now known.loop-number.number
+        known.requires.checked known.element-inputs.is known.element-parsed.is).is_read in
+    (rw known.as_slice-bytes.ensures.value
+        (found_in (HasSection (length known.element-inputs.value.bytes)) known.element-parsed.value.sections
+          known.loop-index.index (rw known.deref-section.ensures.value at known.element-value.is) read.sections),
+      known.loop-count-test.is)
+
+pub executable-slots_of-in_bounds-value-3 : goal.executable-slots_of-in_bounds-value-3-goal
+executable-slots_of-in_bounds-value-3 known =
+    let parsed = known.args.parsed.now in
+    let number = known.loop-number.number in
+    let object = known.element-parsed.value in
+    let section = known.element-value.value in
+    let own = known.element-resolutions.value in
+    let relocation = known.relocation-relocation.result in
+    let is_checked = checked_at known.args.inputs.now parsed number
+        known.requires.checked known.element-inputs.is known.element-parsed.is in
+    let targets = found_in (HasTargets known.element-inputs.value.bytes (length object.sections) (length object.symbols))
+        object.sections known.loop-index.index (rw known.deref-section.ensures.value at known.element-value.is) is_checked.has_targets in
+    let is : relocation ≡ relocation_at known.element-inputs.value.bytes section known.loop-count.count =
+      known.relocation-relocation.ensures.value
+      ∙ ap (λ bytes. relocation_at bytes section known.loop-count.count) known.as_slice-bytes.ensures.value in
+    let target : HasTarget (length object.sections) (length object.symbols) section.size relocation =
+      subst (HasTarget (length object.sections) (length object.symbols) section.size) (sym is)
+        (targets known.loop-count.count known.loop-count-test.is) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let has = known.requires.resolutions.1 number own object (element_is_inside known.args.resolutions.now number own known.element-resolutions.is) in
+    let long : length own ≡ length object.symbols =
+      rw (element_is known.args.resolutions.now number own own known.element-resolutions.is,
+        element_is parsed number object object known.element-parsed.is) at has.0 in
+    rw known.deref-resolution.ensures.value
+      (omega only (long, target.has_symbol kind known.if-not-is_extern.is))
+
+pub executable-slots_of-loop-count-preserved-3 : goal.executable-slots_of-loop-count-preserved-3-goal
+executable-slots_of-loop-count-preserved-3 known =
+    let loop = known.loop-count.invariant in
+    let imports = known.args.imports in
+    let number = known.loop-number.number in
+    let own = known.element-resolutions.value in
+    let Resolves = IsResolved known.args.parsed.now imports in
+    let has = known.requires.resolutions.1 number own known.element-parsed.value
+        (element_is_inside known.args.resolutions.now number own known.element-resolutions.is) in
+    let resolved : Resolves known.element-value-3.value =
+      found_in Resolves own known.relocation-relocation.result.symbol
+        (rw known.deref-resolution.ensures.value at known.element-value-3.is)
+        (rw (element_is known.args.resolutions.now number own own known.element-resolutions.is) at has.1) in
+    elim known.match-resolution.branch [
+      | inl way ↦
+          let flags : (length way.if-is_got-in-Import.needs_got ≡ imports) × (length way.if-is_got-in-Import.needs_stub ≡ imports) =
+            elim way.if-is_got-in-Import.branch [
+              | inl got ↦
+                  (omega only (ap length got.needs_got-is, ap length got.deref_mut.ensures.after, ap length got.end-value,
+                      length-set got.deref_mut.result.old way.in-Import.field-0 true, ap length got.deref_mut.ensures.before, loop.0),
+                    ap length got.needs_stub-is ∙ loop.1)
+              | inr stub ↦
+                  (ap length stub.needs_got-is ∙ loop.0,
+                    omega only (ap length stub.needs_stub-is, ap length stub.deref_mut-else-is_got.ensures.after, ap length stub.end-value,
+                      length-set stub.deref_mut-else-is_got.result.old way.in-Import.field-0 true,
+                      ap length stub.deref_mut-else-is_got.ensures.before, loop.1))
+            ] in
+          (ap length way.needs_got-is ∙ flags.0, ap length way.needs_stub-is ∙ flags.1, rw way.locals-is loop.2)
+      | inr (inl way) ↦
+          (ap length way.needs_got-is ∙ loop.0, ap length way.needs_stub-is ∙ loop.1,
+            elim way.after-if-is_got.branch [
+              | inl new ↦ rw (way.locals-is, new.locals-is, new.push.ensures.value)
+                  (All-push Resolves known.loop-count.locals known.element-value-3.value loop.2 resolved)
+              | inr old ↦ rw (way.locals-is, old.locals-is) loop.2
+            ])
+      | inr (inr way) ↦
+          (ap length way.needs_got-is ∙ loop.0, ap length way.needs_stub-is ∙ loop.1, rw way.locals-is loop.2)
+    ]
+
+pub executable-slots_of-loop-import-preserved : goal.executable-slots_of-loop-import-preserved-goal
+executable-slots_of-loop-import-preserved known =
+    let loop = known.loop-import.invariant in
+    let imports = known.args.imports in
+    let import = known.loop-import.import in
+    let before = known.loop-import.got_of_import in
+    let slots = known.after-if-deref.got_of_import in
+    let with_slot = known.after-if-deref.got_imports in
+    let inside = known.loop-import-test.is in
+    let next : (import + 1) % address_space known.target ≡ import + 1 = grind_qf in
+    let stub_is : get_or known.loop-number.needs_stub import false ≡ known.element-value-2.value =
+      element_is known.loop-number.needs_stub import known.element-value-2.value false
+        (rw known.deref-3.ensures.value at known.element-value-2.is) in
+    -- The slots after this import: as before, and one for it if it has a stub.
+    let after : (length slots ≡ imports) × (length with_slot ≤ import + 1) × All (λ it. it < imports) with_slot
+        × ((other : ℕ) → other < import → get_or before other 0 < length known.loop-import.got_imports → get_or slots other 0 < length with_slot)
+        × (known.element-value-2.value ≡ true → get_or slots import 0 < length with_slot) =
+      elim known.after-if-deref.branch [
+        | inl way ↦
+            let set_is : slots ≡ set before import (length known.loop-import.got_imports) =
+              way.got_of_import-is ∙ sym way.deref_mut-then-deref.ensures.after ∙ way.end-value
+              ∙ ap (λ it. set it import way.len-deref_mut.result) way.deref_mut-then-deref.ensures.before
+              ∙ ap (set before import) way.len-deref_mut.ensures.value in
+            let pushed = way.got_imports-is ∙ way.push-then-deref.ensures.value in
+            let long = ap length pushed ∙ length-append known.loop-import.got_imports [ import ] in
+            (ap length set_is ∙ length-set before import _ ∙ loop.0,
+              omega only (long, loop.2),
+              rw pushed (All-push (λ (it : ℕ). it < imports) known.loop-import.got_imports import loop.4 inside),
+              λ other earlier small.
+                let same = ap (λ it. get_or it other 0) set_is
+                    ∙ get_or-set_other before import other (length known.loop-import.got_imports) 0 (λ is. absurd (omega only (is, earlier))) in
+                omega only (same, small, long),
+              λ _.
+                let here = ap (λ it. get_or it import 0) set_is
+                    ∙ get_or-set_same before import (length known.loop-import.got_imports) 0 (omega only (loop.0, inside)) in
+                omega only (here, long))
+        | inr way ↦
+            let none : known.element-value-2.value ≡ false =
+              sym stub_is ∙ element_is known.loop-number.needs_stub import way.element-value-2.value false
+                (rw way.deref-else-deref.ensures.value at way.element-value-2.is) ∙ way.if-deref-else-deref.is in
+            rw (way.got_of_import-is, way.got_imports-is)
+              (loop.0, omega only loop.2, loop.4, λ other earlier small. small, λ is. absurd (true≢false (sym is ∙ none)))
+      ] in
+    let HasOne = λ (it : ℕ). (it < import + 1) × (get_or slots it 0 < length with_slot) in
+    let earlier : All HasOne known.loop-import.stubbed =
+      λ at default within.
+        let its = loop.5 at default within in
+        (omega only its.0, after.3 _ its.0 its.1) in
+    elim known.if-deref-2.branch [
+      | inl way ↦
+          let stubs = known.loop-import.stub_of_import in
+          let set_is : known.if-deref-2.stub_of_import ≡ set stubs import way.len-deref_mut-then-deref.result =
+            way.stub_of_import-is ∙ sym way.deref_mut-then-deref-2.ensures.after ∙ way.end-value
+            ∙ ap (λ it. set it import way.len-deref_mut-then-deref.result) way.deref_mut-then-deref-2.ensures.before in
+          let pushed = way.stubbed-is ∙ way.push-then-deref-2.ensures.value in
+          let long = ap length pushed ∙ length-append known.loop-import.stubbed [ import ] in
+          rw next
+            (after.0, ap length set_is ∙ length-set stubs import _ ∙ loop.1, after.1, omega only (long, loop.3), after.2,
+              rw pushed (All-push HasOne known.loop-import.stubbed import earlier (omega, after.4 way.if-deref-2.is)))
+      | inr way ↦
+          rw next
+            (after.0, ap length way.stub_of_import-is ∙ loop.1, after.1, omega only (ap length way.stubbed-is, loop.3), after.2,
+              rw way.stubbed-is earlier)
+    ]
+
+-- ## The layout
+
+pub executable-order_of-loop-index-preserved : goal.executable-order_of-loop-index-preserved-goal
+executable-order_of-loop-index-preserved known =
+    let loop = known.loop-index.invariant in
+    let index = known.loop-index.index in
+    let next : (index + 1) % address_space known.target ≡ index + 1 = grind_qf in
+    let pushed = known.push.ensures.value in
+    (omega only (ap length pushed, length-append known.loop-index.ranked [ (known.element-outputs.value.rank, index) ], loop.0, next),
+      rw pushed (All-push (λ (it : ℕ × ℕ). it.1 < length known.args.outputs.now) known.loop-index.ranked _ loop.1
+        (element_is_inside known.args.outputs.now index _ known.element-outputs.is)))
+
+pub executable-order_of-loop-index-2-init : goal.executable-order_of-loop-index-2-init-goal
+executable-order_of-loop-index-2-init known =
+    let loop = known.loop-index.invariant in
+    let ranked = known.loop-index.ranked in
+    let moves = rw (known.deref_mut.ensures.before, known.deref_mut.ensures.after) at known.sort_unstable_by.ensures.moves in
+    let iterator : known.iter.result ≡ known.borrow-deref_mut.new = known.iter.ensures.value ∙ known.deref.ensures.value in
+    let empty : known.with_capacity-order.result ≡ [] = known.with_capacity-order.ensures.value in
+    (omega only (ap length empty, ap length iterator, length-permutation ranked known.borrow-deref_mut.new moves,
+        loop.0, known.loop-index-test.is, known.loop-index.is-between, known.len-2.ensures.value),
+      rw iterator (All-permutation (λ (it : ℕ × ℕ). it.1 < length known.args.outputs.now) ranked known.borrow-deref_mut.new moves loop.1),
+      rw empty (λ i default inside. absurd (omega only inside)))
+
+pub executable-order_of-loop-index-2-preserved : goal.executable-order_of-loop-index-2-preserved-goal
+executable-order_of-loop-index-2-preserved known =
+    let loop = known.loop-index-2.invariant in
+    let IsRanked = λ (it : ℕ × ℕ). it.1 < length known.args.outputs.now in
+    let step : known.loop-index-2.index-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let pushed = known.push-2.ensures.value in
+    (omega only (ap length pushed, length-append known.loop-index-2.order [ known.in-Some.field-0.now.1 ], ap length step, loop.0),
+      All-tail_of_eq IsRanked _ _ _ step loop.1,
+      rw pushed (All-push (λ (index : ℕ). index < length known.args.outputs.now) known.loop-index-2.order _ loop.2
+        (All-head IsRanked _ _ (subst (All IsRanked) step loop.1))))
+
+raised : {low high : ℕ} {it : Output} → low ≤ high → IsUpTo low it → IsUpTo high it
+raised most is = record {
+  is_small = is.is_small; is_aligned = is.is_aligned; is_after = is.is_after; is_before = omega only (is.is_before, most);
+  has_offset = is.has_offset;
+}
+
+pub executable-lay_out-padding_at-requires : goal.executable-lay_out-padding_at-requires-goal
+executable-lay_out-padding_at-requires known =
+    small_alignment known.element-outputs.value.align
+      (omega only (found_in (IsUpTo known.loop-position.at) known.loop-position.outputs known.element-order.value known.element-outputs.is
+        known.loop-position.invariant.2).is_aligned)
+
+pub executable-lay_out-loop-position-preserved : goal.executable-lay_out-loop-position-preserved-goal
+executable-lay_out-loop-position-preserved known =
+    let loop = known.loop-position.invariant in
+    let outer = known.loop-kind.invariant in
+    let outputs = known.loop-position.outputs in
+    let index = known.element-order.value in
+    let old = known.element-outputs.value in
+    let new = known.borrow-output.new in
+    let good = found_in (IsUpTo known.loop-position.at) outputs index known.element-outputs.is loop.2 in
+    let inside = element_is_inside outputs index old known.element-outputs.is in
+    let power = small_power old.align good.is_aligned in
+    let (size, align, kind, address, offset) :
+        (new.size ≡ old.size) × (new.align ≡ old.align) × (new.kind ≡ old.kind) × (new.address ≡ known.at.result) × HasOffset new =
+      elim known.if-is_zerofill.branch [
+        | inl way ↦ (ap (λ (it : Output). it.size) way.end-output, ap (λ (it : Output). it.align) way.end-output,
+            ap (λ (it : Output). it.kind) way.end-output, ap (λ (it : Output). it.address) way.end-output,
+            omega only (ap (λ (it : Output). it.address) way.end-output, ap (λ (it : Output). it.offset) way.end-output,
+              known.at.is, loop.5, outer.3, outer.5, known.loop-kind-test.is))
+        | inr way ↦ (ap (λ (it : Output). it.size) way.end-output, ap (λ (it : Output). it.align) way.end-output,
+            ap (λ (it : Output). it.kind) way.end-output, ap (λ (it : Output). it.address) way.end-output,
+            omega only (ap (λ (it : Output). it.address) way.end-output, ap (λ (it : Output). it.offset) way.end-output,
+              known.at.is, loop.5, outer.3, outer.5, known.loop-kind-test.is))
+      ] in
+    let file : (known.loop-kind.file_at ≤ known.if-is_zerofill.file_end)
+        × (known.if-is_zerofill.file_end + known.loop-kind.address ≤ known.loop-kind.file_at + known.at-2.result) =
+      elim known.if-is_zerofill.branch [
+        | inl way ↦ (omega only (way.file_end-is, loop.7), omega only (way.file_end-is, loop.8, known.at.is, known.at-2.is))
+        | inr way ↦ (omega only (way.file_end-is, way.file_end-2.is),
+            omega only (way.file_end-is, way.file_end-2.is, known.at.is, known.at-2.is, loop.5))
+      ] in
+    (omega only (length-set outputs index new, loop.0),
+      λ k default within. elim (same_or_not k index) [
+        | inl same ↦
+            let here : get_or (set outputs index new) k default ≡ new =
+              ap (λ it. get_or (set outputs index new) it default) same ∙ get_or-set_same outputs index new default inside in
+            let before : get_or outputs k default ≡ old =
+              ap (λ it. get_or outputs it default) same ∙ element_is outputs index old default known.element-outputs.is in
+            let its = rw before at (loop.1 k default within) in
+            rw here (size ∙ its.0, kind ∙ its.1)
+        | inr other ↦ rw (get_or-set_other outputs index k new default other) (loop.1 k default within)
+      ],
+      All-set (IsUpTo known.at-2.result) outputs index new (record {
+        is_small = omega only (size, good.is_small);
+        is_aligned = omega only (align, good.is_aligned);
+        is_after = omega only (address, known.at.is, good.is_after, good.is_before);
+        is_before = omega only (address, known.at-2.is);
+        has_offset = offset;
+      }) (λ k default within. raised (omega only (known.at.is, known.at-2.is)) (loop.2 k default within)),
+      omega only (loop.3, known.position.is),
+      omega only (known.position.is, known.if-position-len.is, known.len-3.ensures.value),
+      omega only (loop.5, known.at.is, known.at-2.is),
+      omega only (loop.6, known.at.is, known.at-2.is, known.position.is, power, known.padding_at.ensures.is_small.0, good.is_small),
+      file.0, file.1,
+      λ same. absurd (omega only (same, known.position.is, loop.3)))
+
+pub executable-lay_out-loop-kind-preserved : goal.executable-lay_out-loop-kind-preserved-goal
+executable-lay_out-loop-kind-preserved known =
+    let loop = known.loop-kind.invariant in
+    let inner = known.loop-position.invariant in
+    let next : (known.loop-kind.kind + 1) % address_space known.target ≡ known.loop-kind.kind + 1 = grind_qf in
+    rw next
+      (inner.0, inner.1, inner.9 (omega only (known.if-count-eq0.is, known.count.is, inner.3)), loop.3, loop.4,
+        omega only loop.5, loop.6, loop.7, omega only loop.8,
+        λ _. loop.9 (omega only known.if-kind-ne0.is))
+
+pub executable-lay_out-loop-kind-preserved-2 : goal.executable-lay_out-loop-kind-preserved-2-goal
+executable-lay_out-loop-kind-preserved-2 known =
+    let loop = known.loop-kind.invariant in
+    let inner = known.loop-position.invariant in
+    let next : (known.loop-kind.kind + 1) % address_space known.target ≡ known.loop-kind.kind + 1 = grind_qf in
+    let vm = known.rounded-vm_size.ensures.value in
+    let file = known.rounded-file_size.ensures.value in
+    let pushed = known.push.ensures.value in
+    let longer = ap length pushed ∙ length-append known.loop-kind.segments [ _ ] in
+    rw next
+      (inner.0, inner.1,
+        λ k default within. raised (omega only (known.address.is, vm.0, inner.5)) (inner.2 k default within),
+        omega only (known.address.is, loop.3),
+        omega only known.if-address-ge2147483648.is,
+        omega only (known.address.is, known.file_at.is, vm.0, file.1, inner.7, inner.8, inner.5, loop.5),
+        inner.4,
+        rw pushed (All-push (IsPart (length known.args.order.now)) known.loop-kind.segments _ loop.7
+          (omega only (known.count.is, inner.3, inner.4))),
+        omega only (longer, loop.8),
+        λ _. omega only longer)
+
+pub executable-own_starts-loop-index-preserved : goal.executable-own_starts-loop-index-preserved-goal
+executable-own_starts-loop-index-preserved known =
+    let loop = known.loop-index.invariant in
+    let outputs = known.args.outputs.now in
+    let places = known.args.places.now in
+    let starts = known.loop-index.starts in
+    let index = known.loop-index.index in
+    let own = known.element-places.value in
+    let start = known.if-output-eq18446744073709551615.value in
+    let next : (index + 1) % address_space known.target ≡ index + 1 = grind_qf in
+    let place_is : (default : Place) → get_or places index default ≡ own =
+      λ default. element_is places index own default known.element-places.is in
+    let good : (start < 2 ^ 34) × (IsKept own → 2 ^ 32 ≤ start) =
+      elim known.if-output-eq18446744073709551615.branch [
+        | inl way ↦
+            let left_out = way.if-output-eq18446744073709551615.is in
+            (omega only way.value-is, λ kept. absurd (true≢false (sym (ap (λ it. eqb it 18446744073709551615) left_out) ∙ kept)))
+        | inr way ↦
+            let output = way.element-outputs.value in
+            let is_there = way.if-output-eq18446744073709551615.is in
+            let kept : IsKept own = grind_qf only is_there in
+            let placed = found_in IsPlaced outputs own.output way.element-outputs.is known.requires.outputs in
+            let room = rw (place_is own) at
+              (known.requires.places index own (element_is_inside places index own known.element-places.is) (rw (place_is own) kept)) in
+            let offset = rw (element_is outputs own.output output output way.element-outputs.is) at (room.1 output) in
+            (omega only (way.value-is, placed.is_before, placed.is_small, offset), λ _. omega only (way.value-is, placed.is_after))
+      ] in
+    let pushed = known.push.ensures.value in
+    (omega only (ap length pushed, length-append starts [ start ], loop.0, next),
+      rw pushed (All-push (λ (start : ℕ). start < 2 ^ 34) starts start loop.1 good.0),
+      rw pushed (push_each (λ at (start : ℕ). (place : Place) → IsKept (get_or places at place) → 2 ^ 32 ≤ start) starts start
+        loop.2 (λ place kept. good.1 (rw (loop.0, place_is place) at kept))))
+
+pub executable-starts_of-loop-number-preserved : goal.executable-starts_of-loop-number-preserved-goal
+executable-starts_of-loop-number-preserved known =
+    let loop = known.loop-number.invariant in
+    let places = known.args.places.now in
+    let starts = known.loop-number.starts in
+    let number = known.loop-number.number in
+    let own = known.own_starts.result in
+    let next : (number + 1) % address_space known.target ≡ number + 1 = grind_qf in
+    let pushed = known.push.ensures.value in
+    (omega only (ap length pushed, length-append starts [ own ], loop.0, next),
+      rw pushed (push_each (λ at (own : List ℕ). (its : List Place) → AreStarts (get_or places at its) own) starts own
+        loop.1 (λ its. rw (loop.0, element_is places number known.element-places.value its known.element-places.is)
+          (rw known.as_slice.ensures.value at known.own_starts.ensures.value))))
+
+-- ## The sections' bytes
+
+pub executable-fill_sections-loop-index-preserved : goal.executable-fill_sections-loop-index-preserved-goal
+executable-fill_sections-loop-index-preserved known =
+    let loop = known.loop-index.invariant in
+    let old = known.args.outputs.old in
+    let now = known.loop-index.outputs in
+    let index = known.loop-index.index in
+    let it = known.element-outputs.value in
+    let it_is = known.element-outputs.is in
+    let next : (index + 1) % address_space known.target ≡ index + 1 = grind_qf in
+    rw next (elim known.if-not-is_zerofill.branch [
+      | inl way ↦
+          let bytes = way.vec!from_zero-data.result in
+          rw way.outputs-is
+            (length-set now index (with_data it bytes) ∙ loop.0,
+              λ at default inside. elim (same_or_not at index) [
+                | inl same ↦
+                    let here : get_or (set now index (with_data it bytes)) at default ≡ with_data it bytes =
+                      ap (λ k. get_or (set now index (with_data it bytes)) k default) same
+                      ∙ get_or-set_same now index (with_data it bytes) default (element_is_inside now index it it_is) in
+                    let before : get_or now at default ≡ it =
+                      ap (λ k. get_or now k default) same ∙ element_is now index it default it_is in
+                    let kept : Keeps (get_or old at default) it = rw before at (loop.1 at default inside).0 in
+                    rw here (keeps kept (record { address = refl; size = refl; kind = refl; offset = refl }),
+                      λ _ _. way.vec!from_zero-data.ensures.len)
+                | inr other ↦
+                    let its = loop.1 at default inside in
+                    rw (get_or-set_other now index at (with_data it bytes) default other)
+                      (its.0, λ earlier. its.1 (omega only (earlier, other)))
+              ])
+      | inr way ↦
+          rw way.outputs-is (loop.0, λ at default inside.
+            let its = loop.1 at default inside in
+            (its.0, λ earlier. elim (same_or_not at index) [
+              | inl same ↦
+                  let before : get_or now at default ≡ it =
+                    ap (λ k. get_or now k default) same ∙ element_is now index it default it_is in
+                  λ has_some. absurd (true≢false (sym way.if-not-is_zerofill.is ∙ known.is_zerofill.ensures.value
+                    ∙ ap (λ (it : Output). zerofill it.kind) (sym before) ∙ has_some))
+              | inr other ↦ its.1 (omega only (earlier, other))
+            ]))
+    ])
+
+pub executable-fill_sections-in_bounds-outputs-2 : goal.executable-fill_sections-in_bounds-outputs-2-goal
+executable-fill_sections-in_bounds-outputs-2 known =
+    let world = known.args.world.now in
+    let old = known.args.outputs.old in
+    let loop = known.loop-index-2.invariant in
+    let index = known.loop-index-2.index in
+    let object = known.element-world-parsed.value in
+    let section = known.element-value-2.value in
+    let place = known.element-value.value in
+    let section_is : get_elem? object.sections index ≡ some section = rw known.deref-section.ensures.value at known.element-value-2.is in
+    let place_is : get_elem? known.element-world-places.value index ≡ some place = rw known.deref-place.ensures.value at known.element-value.is in
+    let kept : IsKept place = grind_qf only known.if-output-eq18446744073709551615.is in
+    let goes = goes_there old world.parsed.now world.places.now known.loop-number.number index object known.element-world-places.value
+        section place known.requires.places known.element-world-parsed.is known.element-world-places.is section_is place_is kept in
+    omega only (loop.same, goes.is_output)
+
+pub executable-fill_sections-overflow_add-from : goal.executable-fill_sections-overflow_add-from-goal
+executable-fill_sections-overflow_add-from known =
+    let world = known.args.world.now in
+    let old = known.args.outputs.old in
+    let loop = known.loop-index-2.invariant in
+    let index = known.loop-index-2.index in
+    let object = known.element-world-parsed.value in
+    let section = known.element-value-2.value in
+    let place = known.element-value.value in
+    let section_is : get_elem? object.sections index ≡ some section = rw known.deref-section.ensures.value at known.element-value-2.is in
+    let place_is : get_elem? known.element-world-places.value index ≡ some place = rw known.deref-place.ensures.value at known.element-value.is in
+    let kept : IsKept place = grind_qf only known.if-output-eq18446744073709551615.is in
+    let goes = goes_there old world.parsed.now world.places.now known.loop-number.number index object known.element-world-places.value
+        section place known.requires.places known.element-world-parsed.is known.element-world-places.is section_is place_is kept in
+    let input = known.element-world-inputs.value in
+    let has_some : zerofill (section.flags % 256) ≡ false =
+      sym known.is_zerofill-else-output-eq18446744073709551615.ensures.value ∙ known.if-is_zerofill.is in
+    let is_checked = checked world known.loop-number.number input object known.requires.world known.element-world-inputs.is known.element-world-parsed.is in
+    let has = found_in (HasSection (length input.bytes)) object.sections index section_is is_checked.is_read.sections in
+    let from_inside : section.offset + section.size ≤ length input.bytes = has.has_bytes has_some in
+    omega only (from_inside, known.from.is, known.size.is, ap length known.as_slice-bytes.ensures.value, known.as_slice-bytes.range-length)
+
+pub executable-fill_sections-index-requires : goal.executable-fill_sections-index-requires-goal
+executable-fill_sections-index-requires known =
+    let world = known.args.world.now in
+    let old = known.args.outputs.old in
+    let loop = known.loop-index-2.invariant in
+    let index = known.loop-index-2.index in
+    let object = known.element-world-parsed.value in
+    let section = known.element-value-2.value in
+    let place = known.element-value.value in
+    let section_is : get_elem? object.sections index ≡ some section = rw known.deref-section.ensures.value at known.element-value-2.is in
+    let place_is : get_elem? known.element-world-places.value index ≡ some place = rw known.deref-place.ensures.value at known.element-value.is in
+    let kept : IsKept place = grind_qf only known.if-output-eq18446744073709551615.is in
+    let goes = goes_there old world.parsed.now world.places.now known.loop-number.number index object known.element-world-places.value
+        section place known.requires.places known.element-world-parsed.is known.element-world-places.is section_is place_is kept in
+    let input = known.element-world-inputs.value in
+    let has_some : zerofill (section.flags % 256) ≡ false =
+      sym known.is_zerofill-else-output-eq18446744073709551615.ensures.value ∙ known.if-is_zerofill.is in
+    let is_checked = checked world known.loop-number.number input object known.requires.world known.element-world-inputs.is known.element-world-parsed.is in
+    let has = found_in (HasSection (length input.bytes)) object.sections index section_is is_checked.is_read.sections in
+    let from_inside : section.offset + section.size ≤ length input.bytes = has.has_bytes has_some in
+    (omega, omega only (from_inside, known.from.is, known.size.is, ap length known.as_slice-bytes.ensures.value))
+
+pub executable-fill_sections-put_at-requires : goal.executable-fill_sections-put_at-requires-goal
+executable-fill_sections-put_at-requires known =
+    let world = known.args.world.now in
+    let old = known.args.outputs.old in
+    let loop = known.loop-index-2.invariant in
+    let index = known.loop-index-2.index in
+    let object = known.element-world-parsed.value in
+    let section = known.element-value-2.value in
+    let place = known.element-value.value in
+    let section_is : get_elem? object.sections index ≡ some section = rw known.deref-section.ensures.value at known.element-value-2.is in
+    let place_is : get_elem? known.element-world-places.value index ≡ some place = rw known.deref-place.ensures.value at known.element-value.is in
+    let kept : IsKept place = grind_qf only known.if-output-eq18446744073709551615.is in
+    let goes = goes_there old world.parsed.now world.places.now known.loop-number.number index object known.element-world-places.value
+        section place known.requires.places known.element-world-parsed.is known.element-world-places.is section_is place_is kept in
+    let input = known.element-world-inputs.value in
+    let has_some : zerofill (section.flags % 256) ≡ false =
+      sym known.is_zerofill-else-output-eq18446744073709551615.ensures.value ∙ known.if-is_zerofill.is in
+    let is_checked = checked world known.loop-number.number input object known.requires.world known.element-world-inputs.is known.element-world-parsed.is in
+    let has = found_in (HasSection (length input.bytes)) object.sections index section_is is_checked.is_read.sections in
+    let from_inside : section.offset + section.size ≤ length input.bytes = has.has_bytes has_some in
+    let its = bytes_of old known.loop-index-2.outputs section place known.element-outputs.value loop goes has_some known.element-outputs.is in
+    let fits : place.offset + known.size.result ≤ length known.as_mut_slice.result.old =
+      omega only (its.2, known.size.is, ap length known.as_mut_slice.ensures.before) in
+    let taken : length known.index.result.now ≡ known.size.result =
+      grind (length-drop, length-take, known.index.ensures.value, from_inside, known.from.is, known.size.is, known.as_slice-bytes.ensures.value) in
+    omega only (fits, taken)
+
+pub executable-fill_sections-loop-index-2-preserved-2 : goal.executable-fill_sections-loop-index-2-preserved-2-goal
+executable-fill_sections-loop-index-2-preserved-2 known =
+    let it = known.element-outputs.value in
+    let bytes = known.borrow-as_mut_slice.new in
+    let long : length bytes ≡ length it.data =
+      omega only (ap length known.as_mut_slice.ensures.after, ap length known.end-value, known.put_at.ensures.value,
+        ap length known.as_mut_slice.ensures.before) in
+    set_bytes known.args.outputs.old known.loop-index-2.outputs known.element-value.value.output it (with_data it bytes)
+      known.loop-index-2.invariant known.element-outputs.is (record { address = refl; size = refl; kind = refl; offset = refl })
+      (λ has is_some. long ∙ has is_some)
+
+pub executable-fill-fill_stubs-requires-clause-stubs : goal.executable-fill-fill_stubs-requires-clause-stubs-goal
+executable-fill-fill_stubs-requires-clause-stubs known =
+    let old = known.args.outputs.old in
+    let imports = length known.args.world.now.got_of_import.now in
+    let sections = known.borrow-fill_sections.new in
+    let middle = known.if-got_output-ne18446744073709551615.outputs in
+    let with_got : HaveBytes old middle =
+      elim known.if-got_output-ne18446744073709551615.branch [
+        | inl way ↦
+            let its = way.fill_got.ensures.got in
+            rw way.outputs-is (set_bytes old sections known.args.got_output way.element-outputs.value way.borrow-fill_got.new
+              known.fill_sections.ensures.value way.element-outputs.is its.0
+              (λ has is_some. its.1 ∙ has (sym (ap zerofill its.0.kind) ∙ is_some) ∙ sym its.0.size))
+        | inr way ↦ rw way.outputs-is known.fill_sections.ensures.value
+      ] in
+    let place = known.args.stubs_output in
+    let stubs = known.element-outputs.value in
+    let there : (place < length old)
+        × ((default : Output) → ((get_or old place default).size ≡ 12 * length known.args.stubbed.now)
+          × (zerofill (get_or old place default).kind ≡ false)) =
+      elim known.requires.stubs [
+        | inl none ↦ absurd (known.if-stubs_output-ne18446744073709551615.is none.1)
+        | inr there ↦ (there.1, there.2)
+      ] in
+    let its = with_got.each place stubs there.0 in
+    let (stays, has) : Keeps (get_or old place stubs) stubs × HasBytes stubs =
+      rw (element_is middle place stubs stubs known.element-outputs.is) at its in
+    let placed = known.requires.outputs.0 place stubs there.0 in
+    let was = there.1 stubs in
+    let long = has (ap zerofill stays.kind ∙ was.1) in
+    (omega only (stays.address, placed.is_before), omega only (long, stays.size, was.0), omega only (long, stays.size, placed.is_small))
+
+pub executable-fill-loop-number-init : goal.executable-fill-loop-number-init-goal
+executable-fill-loop-number-init known =
+    let old = known.args.outputs.old in
+    let imports = length known.args.world.now.got_of_import.now in
+    let sections = known.borrow-fill_sections.new in
+    let middle = known.if-got_output-ne18446744073709551615.outputs in
+    let with_got : HaveBytes old middle =
+      elim known.if-got_output-ne18446744073709551615.branch [
+        | inl way ↦
+            let its = way.fill_got.ensures.got in
+            rw way.outputs-is (set_bytes old sections known.args.got_output way.element-outputs.value way.borrow-fill_got.new
+              known.fill_sections.ensures.value way.element-outputs.is its.0
+              (λ has is_some. its.1 ∙ has (sym (ap zerofill its.0.kind) ∙ is_some) ∙ sym its.0.size))
+        | inr way ↦ rw way.outputs-is known.fill_sections.ensures.value
+      ] in
+    (elim known.if-stubs_output-ne18446744073709551615.branch [
+        | inl way ↦
+            let its = way.fill_stubs.ensures.value in
+            rw way.outputs-is (set_bytes old middle known.args.stubs_output way.element-outputs.value way.borrow-fill_stubs.new
+              with_got way.element-outputs.is its.0
+              (λ has is_some. its.1 ∙ has (sym (ap zerofill its.0.kind) ∙ is_some) ∙ sym its.0.size))
+        | inr way ↦ rw way.outputs-is with_got
+      ],
+      elim known.if-got_output-ne18446744073709551615.branch [
+        | inl way ↦ rw way.fixups-is way.fill_got.ensures.fixups
+        | inr way ↦ rw (way.fixups-is, known.new.ensures.value, known.new-2.ensures.value)
+            (λ i default inside. absurd (omega only inside), λ i default inside. absurd (omega only inside))
+      ])
+
+pub executable-fill-in_bounds-outputs-3 : goal.executable-fill-in_bounds-outputs-3-goal
+executable-fill-in_bounds-outputs-3 known =
+    let world = known.args.world.now in
+    let old = known.args.outputs.old in
+    let loop = known.loop-index.invariant in
+    let index = known.loop-index.index in
+    let object = known.element-world-parsed.value in
+    let section = known.element-value-2.value in
+    let place = known.element-value.value in
+    let section_is : get_elem? object.sections index ≡ some section = rw known.deref-section.ensures.value at known.element-value-2.is in
+    let place_is : get_elem? known.element-world-places.value index ≡ some place = rw known.deref-place.ensures.value at known.element-value.is in
+    let kept : IsKept place = grind_qf only known.if-output-eq18446744073709551615.is in
+    let goes = goes_there old world.parsed.now world.places.now known.loop-number.number index object known.element-world-places.value
+        section place known.requires.outputs.1 known.element-world-parsed.is known.element-world-places.is section_is place_is kept in
+    omega only (loop.0.same, goes.is_output)
+
+pub executable-fill-relocate-requires-clause-section : goal.executable-fill-relocate-requires-clause-section-goal
+executable-fill-relocate-requires-clause-section known =
+    let world = known.args.world.now in
+    let old = known.args.outputs.old in
+    let loop = known.loop-index.invariant in
+    let index = known.loop-index.index in
+    let object = known.element-world-parsed.value in
+    let section = known.element-value-2.value in
+    let place = known.element-value.value in
+    let section_is : get_elem? object.sections index ≡ some section = rw known.deref-section.ensures.value at known.element-value-2.is in
+    let place_is : get_elem? known.element-world-places.value index ≡ some place = rw known.deref-place.ensures.value at known.element-value.is in
+    let kept : IsKept place = grind_qf only known.if-output-eq18446744073709551615.is in
+    let goes = goes_there old world.parsed.now world.places.now known.loop-number.number index object known.element-world-places.value
+        section place known.requires.outputs.1 known.element-world-parsed.is known.element-world-places.is section_is place_is kept in
+    let has_some : zerofill (section.flags % 256) ≡ false = sym known.is_zerofill.ensures.value ∙ known.if-is_zerofill.is in
+    let its = bytes_of old known.loop-index.outputs section place known.element-outputs.value loop.0 goes has_some known.element-outputs.is in
+    let placed = known.requires.outputs.0 place.output known.element-outputs.value goes.is_output in
+    let number = known.loop-number.number in
+    record {
+      is_object = element_is_inside world.parsed.now number object known.element-world-parsed.is;
+      is_section = λ default. rw (element_is world.parsed.now number object default known.element-world-parsed.is)
+          (element_is_inside object.sections index section section_is);
+      is_inside = λ places default some_place some_section.
+          rw (element_is world.parsed.now number object default known.element-world-parsed.is,
+            element_is world.places.now number known.element-world-places.value places known.element-world-places.is,
+            element_is known.element-world-places.value index place some_place place_is,
+            element_is object.sections index section some_section section_is) its.2;
+      is_small = (omega only (its.0.address, placed.is_before), omega only (its.1, its.0.size, placed.is_small));
+    }
+
+pub executable-fill-loop-index-preserved-2 : goal.executable-fill-loop-index-preserved-2-goal
+executable-fill-loop-index-preserved-2 known =
+    let its = known.relocate.ensures.output in
+    (set_bytes known.args.outputs.old known.loop-index.outputs known.element-value.value.output known.element-outputs.value
+        known.borrow-relocate.new known.loop-index.invariant.0 known.element-outputs.is its.0
+        (λ has is_some. its.1 ∙ has (sym (ap zerofill its.0.kind) ∙ is_some) ∙ sym its.0.size),
+      known.relocate.ensures.fixups)
+
+pub executable-fill_got-loop-slot-preserved : goal.executable-fill_got-loop-slot-preserved-goal
+executable-fill_got-loop-slot-preserved known =
+    let imports = length known.args.world.now.got_of_import.now in
+    let loop = known.loop-slot.invariant in
+    (loop.0, rw known.push.ensures.value
+      (All-push (λ (bind : ℕ × ℕ × ℤ). bind.0 < imports) known.loop-slot.fixups-binds _ loop.1
+        (found_in (λ (import : ℕ). import < imports) known.args.got_imports.now known.loop-slot.slot known.element-got_imports.is known.requires.imports)))
+
+pub executable-fill_got-loop-local-preserved : goal.executable-fill_got-loop-local-preserved-goal
+executable-fill_got-loop-local-preserved known =
+    let loop = known.loop-local.invariant in
+    let inside : known.at.result < 2 ^ 32 =
+      omega only (known.at.is, known.slot.is, known.len-3.ensures.value, known.loop-local-test.is, known.len-2.ensures.value,
+        known.requires.got.1, known.requires.got.2) in
+    (record { address = refl; size = refl; kind = refl; offset = refl },
+      omega only (ap length known.as_mut_slice.ensures.after, ap length known.end-value, known.put_at.ensures.value,
+        ap length known.as_mut_slice.ensures.before, loop.1),
+      (elim known.match-target_of.branch [
+        | inl way ↦ rw (way.fixups-rebases-is, way.push-in-At.ensures.value)
+            (All-push (λ (address : ℕ). address < 2 ^ 34) known.loop-local.fixups-rebases _ loop.2.0
+              (omega only (inside, known.requires.got.0)))
+        | inr way ↦ rw way.fixups-rebases-is loop.2.0
+      ],
+      loop.2.1))
+
+-- An import of a target is one of the table's.
+IsBound : (imports : ℕ) → Target → Type 0
+IsBound imports (Target.Import import) = import < imports
+IsBound _ _ = Unit
+
+pub executable-relocate-loop-count-preserved-4 : goal.executable-relocate-loop-count-preserved-4-goal
+unfolding IsBound
+executable-relocate-loop-count-preserved-4 known =
+    let world = known.args.world.now in
+    let imports = length world.got_of_import.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let loop = known.loop-count.invariant in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let small : known.here.result < 2 ^ 34 =
+      omega only (known.here.is, fits, target.is_inside, known.requires.section.is_small, loop.0) in
+    let bound : IsBound imports known.if-is_extern.target =
+      elim known.if-is_extern.branch [
+        | inl way ↦
+            let its : IsTarget imports way.in_ok-target-2.field-0 =
+              rw way.in_ok-target-2.is at way.target-then-is_extern.ensures.value in
+            elim way.match-target-then-is_extern.branch [
+              | inl one ↦ rw (way.target-is, one.target-is) tt
+              | inr (inl one) ↦ rw (way.target-is, one.target-is) tt
+              | inr (inr one) ↦ rw (way.target-is, one.target-is, one.in-Import-target.is) (rw one.in-Import-target.is at its)
+            ]
+        | inr way ↦ rw way.target-is tt
+      ] in
+    let long : length known.match-target-then-kind-eq0.output-data ≡ length known.args.output.old.data =
+      elim known.match-target-then-kind-eq0.branch [
+        | inl way ↦ elim way.after-if-kind-eq19.branch [
+            | inl one ↦ omega only (ap length way.output-data-is, ap length one.output-data-is,
+                ap length one.as_mut_slice-then-value-tlv_end.ensures.after, ap length one.end-value,
+                one.put_at-then-value-tlv_end.ensures.value, ap length one.as_mut_slice-then-value-tlv_end.ensures.before, loop.1)
+            | inr one ↦ omega only (ap length way.output-data-is, ap length one.output-data-is,
+                ap length one.as_mut_slice-else-kind-eq19.ensures.after, ap length one.end-value,
+                one.put_at-else-kind-eq19.ensures.value, ap length one.as_mut_slice-else-kind-eq19.ensures.before, loop.1)
+          ]
+        | inr (inl way) ↦ omega only (ap length way.output-data-is, ap length way.as_mut_slice-in-Fixed.ensures.after, ap length way.end-value,
+            way.put_at-in-Fixed.ensures.value, ap length way.as_mut_slice-in-Fixed.ensures.before, loop.1)
+        | inr (inr way) ↦ omega only (ap length way.output-data-is, ap length way.as_mut_slice-in-Import.ensures.after, ap length way.end-value,
+            way.put_at-in-Import.ensures.value, ap length way.as_mut_slice-in-Import.ensures.before, loop.1)
+      ] in
+    let fixups : AreFixups imports (record {
+          rebases = known.match-target-then-kind-eq0.fixups-rebases; binds = known.match-target-then-kind-eq0.fixups-binds;
+        }) =
+      elim known.match-target-then-kind-eq0.branch [
+        | inl way ↦ (elim way.after-if-kind-eq19.branch [
+              | inl one ↦ rw (way.fixups-rebases-is, one.fixups-rebases-is) loop.5.0
+              | inr one ↦ rw (way.fixups-rebases-is, one.fixups-rebases-is, one.push-else-kind-eq19.ensures.value)
+                  (All-push (λ (address : ℕ). address < 2 ^ 34) known.loop-count.fixups-rebases known.here.result loop.5.0 small)
+            ], rw way.fixups-binds-is loop.5.1)
+        | inr (inl way) ↦ (rw way.fixups-rebases-is loop.5.0, rw way.fixups-binds-is loop.5.1)
+        | inr (inr way) ↦ (rw way.fixups-rebases-is loop.5.0, rw (way.fixups-binds-is, way.push-in-Import.ensures.value)
+            (All-push (λ (bind : ℕ × ℕ × ℤ). bind.0 < imports) known.loop-count.fixups-binds _ loop.5.1 (rw way.in-Import-target-2.is at bound)))
+      ] in
+    (loop.0, long, loop.2, loop.3, loop.4, fixups)
+
+-- ## write
+
+sizes_grow : {old new : List Output} → KeepSizes old new → Grows old new
+sizes_grow keeps = record {
+  longer = omega only keeps.0;
+  each = λ index default inside. let its = keeps.1 index default inside in (omega only its.0, sym its.1);
+}
+
+slots_stay : (old new : List Output) (place count bytes : ℕ)
+    → KeepSizes old new → HasSlotSection old place count bytes → HasSlotSection new place count bytes
+slots_stay old new place count bytes keeps it = elim it [
+  | inl none ↦ inl none
+  | inr there ↦ inr (there.0, omega only (there.1, keeps.0), λ default.
+      let its = keeps.1 place default there.1 in
+      let was = there.2 default in
+      (its.0 ∙ was.0, ap zerofill its.1 ∙ was.1))
+]
+
+have_room : (outputs : List Output) (parsed : List Parsed) (places : List (List Place))
+    → length places ≡ length parsed
+    → HaveAllPlaces outputs parsed places
+    → All (HasRoom outputs) places
+have_room outputs parsed places same all number own inside index place within kept =
+    let object = element parsed number (omega only (inside, same)) in
+    let its = all number object own inside in
+    let section = element (get_or parsed number object).sections index (omega only (within, its.0)) in
+    let goes = its.1 index section place within kept in
+    (goes.is_output, λ default. omega only (goes.is_inside default))
+
+is_a_world : {world : World}
+    → AreChecked world.inputs.now world.parsed.now
+    → (length world.places.now ≡ length world.parsed.now)
+      × ((outputs : List Output) × HaveAllPlaces outputs world.parsed.now world.places.now)
+    → (length world.starts.now ≡ length world.places.now)
+      × ((number : ℕ) (own : List ℕ) (its : List Place)
+        → number < length world.starts.now → AreStarts (get_or world.places.now number its) (get_or world.starts.now number own))
+    → HaveResolutions world.parsed.now (length world.got_of_import.now) world.resolutions.now
+    → length world.stub_of_import.now ≡ length world.got_of_import.now
+    → (world.got_address < 2 ^ 34) × (world.stubs_address < 2 ^ 34) × (world.first_local_slot < 2 ^ 32)
+    → IsWorld world
+is_a_world checked placed started resolved stubs small = record {
+  same_inputs = checked.same;
+  same_places = placed.0;
+  same_starts = started.0 ∙ placed.0;
+  same_resolutions = resolved.0;
+  same_stubs = stubs;
+  is_checked = λ number input default inside. checked.each number input default inside;
+  has_places = λ number places default inside. (placed.1.1 number default places (omega only (inside, placed.0))).0;
+  has_starts = λ number starts default inside.
+      let its = started.1 number starts [] (omega only (inside, started.0, placed.0)) in
+      (its.same ∙ (placed.1.1 number default [] (omega only (inside, placed.0))).0, its.are_small);
+  is_placed = λ number index places starts place inside within kept.
+      let its = started.1 number starts places (omega only (inside, started.0, placed.0)) in
+      its.are_after index place (omega only (within, its.same)) kept;
+  has_resolutions = λ number resolutions default inside. resolved.1 number resolutions default (omega only (inside, resolved.0));
+  is_small = small;
+}
+
+pub executable-write-starts_of-starts-requires-clause-places : goal.executable-write-starts_of-starts-requires-clause-places-goal
+executable-write-starts_of-starts-requires-clause-places known =
+    let parsed = known.borrow-add_commons-2.new in
+    let places = known.in_ok-outputs.field-0.1 in
+    let first = known.borrow-add_slots.new in
+    let outputs = known.borrow-as_mut_slice.new in
+    let layout = known.in_ok-layout.field-0 in
+    let slots = known.in_ok-slots.field-0 in
+    let gathered : IsGathered parsed known.in_ok-outputs.field-0.0 places =
+      rw (known.in_ok-outputs.is, known.as_slice-4.ensures.value) at known.gather-outputs.ensures.value in
+    let added = rw (known.len-4.ensures.value, known.len-5.ensures.value, known.len-6.ensures.value) at known.add_slots-stubs_output.ensures.value in
+    let after : outputs ≡ known.borrow.new = known.as_mut_slice.ensures.after ∙ known.end-value in
+    let laid : IsLaidOut first outputs (length known.order_of-order.result) layout =
+      rw (known.in_ok-layout.is, known.as_mut_slice.ensures.before, ← after, known.as_slice-13.ensures.value) at known.lay_out-layout.ensures.value in
+    let there : HaveAllPlaces outputs parsed places =
+      objects_stay (then_grows added.2 (sizes_grow laid.keeps)) gathered.have_places in
+    rw (known.as_slice-14.ensures.value, known.as_slice-15.ensures.value) (have_room outputs parsed places gathered.same there)
+
+pub executable-write-fill-fixups-requires-clause-world : goal.executable-write-fill-fixups-requires-clause-world-goal
+executable-write-fill-fixups-requires-clause-world known =
+    let parsed = known.borrow-add_commons-2.new in
+    let places = known.in_ok-outputs.field-0.1 in
+    let first = known.borrow-add_slots.new in
+    let outputs = known.borrow-as_mut_slice.new in
+    let layout = known.in_ok-layout.field-0 in
+    let slots = known.in_ok-slots.field-0 in
+    let gathered : IsGathered parsed known.in_ok-outputs.field-0.0 places =
+      rw (known.in_ok-outputs.is, known.as_slice-4.ensures.value) at known.gather-outputs.ensures.value in
+    let added = rw (known.len-4.ensures.value, known.len-5.ensures.value, known.len-6.ensures.value) at known.add_slots-stubs_output.ensures.value in
+    let after : outputs ≡ known.borrow.new = known.as_mut_slice.ensures.after ∙ known.end-value in
+    let laid : IsLaidOut first outputs (length known.order_of-order.result) layout =
+      rw (known.in_ok-layout.is, known.as_mut_slice.ensures.before, ← after, known.as_slice-13.ensures.value) at known.lay_out-layout.ensures.value in
+    let there : HaveAllPlaces outputs parsed places =
+      objects_stay (then_grows added.2 (sizes_grow laid.keeps)) gathered.have_places in
+    let checked : AreChecked known.borrow-add_commons.new parsed = known.add_commons.ensures.value in
+    let starts = rw known.as_slice-15.ensures.value at known.starts_of-starts.ensures.value in
+    let imports = length known.in_ok-imports.field-0.0 in
+    let resolved : HaveResolutions parsed imports known.in_ok-resolutions.field-0 =
+      rw (known.in_ok-resolutions.is, known.as_slice-7.ensures.value, known.len-2.ensures.value) at known.resolutions_of-resolutions.ensures.value in
+    let has_slots : HasSlots parsed imports slots =
+      rw (known.in_ok-slots.is, known.as_slice-9.ensures.value, known.len-3.ensures.value) at known.slots_of-slots.ensures.value in
+    let got : known.if-got_output-eq18446744073709551615.got_address < 2 ^ 34 =
+      elim known.if-got_output-eq18446744073709551615.branch [
+        | inl way ↦ omega only way.got_address-is
+        | inr way ↦ omega only (way.got_address-is, (found_in IsPlaced outputs _ (rw way.deref-got_address.ensures.value at way.element-value.is) laid.are_placed).is_before)
+      ] in
+    let stubs : known.if-stubs_output-eq18446744073709551615.stubs_address < 2 ^ 34 =
+      elim known.if-stubs_output-eq18446744073709551615.branch [
+        | inl way ↦ omega only way.stubs_address-is
+        | inr way ↦ omega only (way.stubs_address-is, (found_in IsPlaced outputs _ (rw way.deref-stubs_address.ensures.value at way.element-value.is) laid.are_placed).is_before)
+      ] in
+    is_a_world
+      (rw (known.as_slice-inputs.ensures.value, known.as_slice-17.ensures.value) checked)
+      (rw (known.as_slice-17.ensures.value, known.as_slice-18.ensures.value) (gathered.same, (outputs, there)))
+      (rw (known.as_slice-18.ensures.value, known.as_slice-19.ensures.value) starts)
+      (rw (known.as_slice-17.ensures.value, known.as_slice-20.ensures.value, known.as_slice-21.ensures.value, has_slots.same_slots) resolved)
+      (rw (known.as_slice-21.ensures.value, known.as_slice-22.ensures.value) (has_slots.same_stubs ∙ sym has_slots.same_slots))
+      (got, stubs, omega only (known.len-7.ensures.value, has_slots.few))
+
+pub executable-write-link_edit-edit-requires-clause-world : goal.executable-write-link_edit-edit-requires-clause-world-goal
+executable-write-link_edit-edit-requires-clause-world known =
+    let parsed = known.borrow-add_commons-2.new in
+    let places = known.in_ok-outputs.field-0.1 in
+    let first = known.borrow-add_slots.new in
+    let outputs = known.borrow-as_mut_slice.new in
+    let layout = known.in_ok-layout.field-0 in
+    let slots = known.in_ok-slots.field-0 in
+    let gathered : IsGathered parsed known.in_ok-outputs.field-0.0 places =
+      rw (known.in_ok-outputs.is, known.as_slice-4.ensures.value) at known.gather-outputs.ensures.value in
+    let added = rw (known.len-4.ensures.value, known.len-5.ensures.value, known.len-6.ensures.value) at known.add_slots-stubs_output.ensures.value in
+    let after : outputs ≡ known.borrow.new = known.as_mut_slice.ensures.after ∙ known.end-value in
+    let laid : IsLaidOut first outputs (length known.order_of-order.result) layout =
+      rw (known.in_ok-layout.is, known.as_mut_slice.ensures.before, ← after, known.as_slice-13.ensures.value) at known.lay_out-layout.ensures.value in
+    let there : HaveAllPlaces outputs parsed places =
+      objects_stay (then_grows added.2 (sizes_grow laid.keeps)) gathered.have_places in
+    let checked : AreChecked known.borrow-add_commons.new parsed = known.add_commons.ensures.value in
+    let starts = rw known.as_slice-15.ensures.value at known.starts_of-starts.ensures.value in
+    let imports = length known.in_ok-imports.field-0.0 in
+    let resolved : HaveResolutions parsed imports known.in_ok-resolutions.field-0 =
+      rw (known.in_ok-resolutions.is, known.as_slice-7.ensures.value, known.len-2.ensures.value) at known.resolutions_of-resolutions.ensures.value in
+    let has_slots : HasSlots parsed imports slots =
+      rw (known.in_ok-slots.is, known.as_slice-9.ensures.value, known.len-3.ensures.value) at known.slots_of-slots.ensures.value in
+    let got : known.if-got_output-eq18446744073709551615.got_address < 2 ^ 34 =
+      elim known.if-got_output-eq18446744073709551615.branch [
+        | inl way ↦ omega only way.got_address-is
+        | inr way ↦ omega only (way.got_address-is, (found_in IsPlaced outputs _ (rw way.deref-got_address.ensures.value at way.element-value.is) laid.are_placed).is_before)
+      ] in
+    let stubs : known.if-stubs_output-eq18446744073709551615.stubs_address < 2 ^ 34 =
+      elim known.if-stubs_output-eq18446744073709551615.branch [
+        | inl way ↦ omega only way.stubs_address-is
+        | inr way ↦ omega only (way.stubs_address-is, (found_in IsPlaced outputs _ (rw way.deref-stubs_address.ensures.value at way.element-value.is) laid.are_placed).is_before)
+      ] in
+    is_a_world
+      (rw (known.as_slice-inputs.ensures.value, known.as_slice-17.ensures.value) checked)
+      (rw (known.as_slice-17.ensures.value, known.as_slice-18.ensures.value) (gathered.same, (outputs, there)))
+      (rw (known.as_slice-18.ensures.value, known.as_slice-19.ensures.value) starts)
+      (rw (known.as_slice-17.ensures.value, known.as_slice-20.ensures.value, known.as_slice-21.ensures.value, has_slots.same_slots) resolved)
+      (rw (known.as_slice-21.ensures.value, known.as_slice-22.ensures.value) (has_slots.same_stubs ∙ sym has_slots.same_slots))
+      (got, stubs, omega only (known.len-7.ensures.value, has_slots.few))
+
+pub executable-write-target_of-requires-clause-world : goal.executable-write-target_of-requires-clause-world-goal
+executable-write-target_of-requires-clause-world known =
+    let parsed = known.borrow-add_commons-2.new in
+    let places = known.in_ok-outputs.field-0.1 in
+    let first = known.borrow-add_slots.new in
+    let outputs = known.borrow-as_mut_slice.new in
+    let layout = known.in_ok-layout.field-0 in
+    let slots = known.in_ok-slots.field-0 in
+    let gathered : IsGathered parsed known.in_ok-outputs.field-0.0 places =
+      rw (known.in_ok-outputs.is, known.as_slice-4.ensures.value) at known.gather-outputs.ensures.value in
+    let added = rw (known.len-4.ensures.value, known.len-5.ensures.value, known.len-6.ensures.value) at known.add_slots-stubs_output.ensures.value in
+    let after : outputs ≡ known.borrow.new = known.as_mut_slice.ensures.after ∙ known.end-value in
+    let laid : IsLaidOut first outputs (length known.order_of-order.result) layout =
+      rw (known.in_ok-layout.is, known.as_mut_slice.ensures.before, ← after, known.as_slice-13.ensures.value) at known.lay_out-layout.ensures.value in
+    let there : HaveAllPlaces outputs parsed places =
+      objects_stay (then_grows added.2 (sizes_grow laid.keeps)) gathered.have_places in
+    let checked : AreChecked known.borrow-add_commons.new parsed = known.add_commons.ensures.value in
+    let starts = rw known.as_slice-15.ensures.value at known.starts_of-starts.ensures.value in
+    let imports = length known.in_ok-imports.field-0.0 in
+    let resolved : HaveResolutions parsed imports known.in_ok-resolutions.field-0 =
+      rw (known.in_ok-resolutions.is, known.as_slice-7.ensures.value, known.len-2.ensures.value) at known.resolutions_of-resolutions.ensures.value in
+    let has_slots : HasSlots parsed imports slots =
+      rw (known.in_ok-slots.is, known.as_slice-9.ensures.value, known.len-3.ensures.value) at known.slots_of-slots.ensures.value in
+    let got : known.if-got_output-eq18446744073709551615.got_address < 2 ^ 34 =
+      elim known.if-got_output-eq18446744073709551615.branch [
+        | inl way ↦ omega only way.got_address-is
+        | inr way ↦ omega only (way.got_address-is, (found_in IsPlaced outputs _ (rw way.deref-got_address.ensures.value at way.element-value.is) laid.are_placed).is_before)
+      ] in
+    let stubs : known.if-stubs_output-eq18446744073709551615.stubs_address < 2 ^ 34 =
+      elim known.if-stubs_output-eq18446744073709551615.branch [
+        | inl way ↦ omega only way.stubs_address-is
+        | inr way ↦ omega only (way.stubs_address-is, (found_in IsPlaced outputs _ (rw way.deref-stubs_address.ensures.value at way.element-value.is) laid.are_placed).is_before)
+      ] in
+    is_a_world
+      (rw (known.as_slice-inputs.ensures.value, known.as_slice-17.ensures.value) checked)
+      (rw (known.as_slice-17.ensures.value, known.as_slice-18.ensures.value) (gathered.same, (outputs, there)))
+      (rw (known.as_slice-18.ensures.value, known.as_slice-19.ensures.value) starts)
+      (rw (known.as_slice-17.ensures.value, known.as_slice-20.ensures.value, known.as_slice-21.ensures.value, has_slots.same_slots) resolved)
+      (rw (known.as_slice-21.ensures.value, known.as_slice-22.ensures.value) (has_slots.same_stubs ∙ sym has_slots.same_slots))
+      (got, stubs, omega only (known.len-7.ensures.value, has_slots.few))
+
+pub executable-write-fill-fixups-requires-clause-outputs : goal.executable-write-fill-fixups-requires-clause-outputs-goal
+executable-write-fill-fixups-requires-clause-outputs known =
+    let parsed = known.borrow-add_commons-2.new in
+    let places = known.in_ok-outputs.field-0.1 in
+    let first = known.borrow-add_slots.new in
+    let outputs = known.borrow-as_mut_slice.new in
+    let layout = known.in_ok-layout.field-0 in
+    let slots = known.in_ok-slots.field-0 in
+    let gathered : IsGathered parsed known.in_ok-outputs.field-0.0 places =
+      rw (known.in_ok-outputs.is, known.as_slice-4.ensures.value) at known.gather-outputs.ensures.value in
+    let added = rw (known.len-4.ensures.value, known.len-5.ensures.value, known.len-6.ensures.value) at known.add_slots-stubs_output.ensures.value in
+    let after : outputs ≡ known.borrow.new = known.as_mut_slice.ensures.after ∙ known.end-value in
+    let laid : IsLaidOut first outputs (length known.order_of-order.result) layout =
+      rw (known.in_ok-layout.is, known.as_mut_slice.ensures.before, ← after, known.as_slice-13.ensures.value) at known.lay_out-layout.ensures.value in
+    let there : HaveAllPlaces outputs parsed places =
+      objects_stay (then_grows added.2 (sizes_grow laid.keeps)) gathered.have_places in
+    rw (known.as_mut_slice-2.ensures.before, known.as_slice-17.ensures.value, known.as_slice-18.ensures.value) (laid.are_placed, there)
+
+pub executable-write-fill-fixups-requires-clause-stubs : goal.executable-write-fill-fixups-requires-clause-stubs-goal
+executable-write-fill-fixups-requires-clause-stubs known =
+    let parsed = known.borrow-add_commons-2.new in
+    let places = known.in_ok-outputs.field-0.1 in
+    let first = known.borrow-add_slots.new in
+    let outputs = known.borrow-as_mut_slice.new in
+    let layout = known.in_ok-layout.field-0 in
+    let slots = known.in_ok-slots.field-0 in
+    let gathered : IsGathered parsed known.in_ok-outputs.field-0.0 places =
+      rw (known.in_ok-outputs.is, known.as_slice-4.ensures.value) at known.gather-outputs.ensures.value in
+    let added = rw (known.len-4.ensures.value, known.len-5.ensures.value, known.len-6.ensures.value) at known.add_slots-stubs_output.ensures.value in
+    let after : outputs ≡ known.borrow.new = known.as_mut_slice.ensures.after ∙ known.end-value in
+    let laid : IsLaidOut first outputs (length known.order_of-order.result) layout =
+      rw (known.in_ok-layout.is, known.as_mut_slice.ensures.before, ← after, known.as_slice-13.ensures.value) at known.lay_out-layout.ensures.value in
+    let there : HaveAllPlaces outputs parsed places =
+      objects_stay (then_grows added.2 (sizes_grow laid.keeps)) gathered.have_places in
+    rw (known.as_mut_slice-2.ensures.before, known.as_slice-23.ensures.value)
+      (slots_stay first outputs known.add_slots-stubs_output.result.0 (length slots.stubbed) (12 * length slots.stubbed) laid.keeps added.3)
+
+pub executable-write-fill-fixups-requires-clause-got : goal.executable-write-fill-fixups-requires-clause-got-goal
+executable-write-fill-fixups-requires-clause-got known =
+    let parsed = known.borrow-add_commons-2.new in
+    let places = known.in_ok-outputs.field-0.1 in
+    let first = known.borrow-add_slots.new in
+    let outputs = known.borrow-as_mut_slice.new in
+    let layout = known.in_ok-layout.field-0 in
+    let slots = known.in_ok-slots.field-0 in
+    let gathered : IsGathered parsed known.in_ok-outputs.field-0.0 places =
+      rw (known.in_ok-outputs.is, known.as_slice-4.ensures.value) at known.gather-outputs.ensures.value in
+    let added = rw (known.len-4.ensures.value, known.len-5.ensures.value, known.len-6.ensures.value) at known.add_slots-stubs_output.ensures.value in
+    let after : outputs ≡ known.borrow.new = known.as_mut_slice.ensures.after ∙ known.end-value in
+    let laid : IsLaidOut first outputs (length known.order_of-order.result) layout =
+      rw (known.in_ok-layout.is, known.as_mut_slice.ensures.before, ← after, known.as_slice-13.ensures.value) at known.lay_out-layout.ensures.value in
+    let there : HaveAllPlaces outputs parsed places =
+      objects_stay (then_grows added.2 (sizes_grow laid.keeps)) gathered.have_places in
+    let count = length slots.got_imports + length slots.locals in
+    rw (known.as_mut_slice-2.ensures.before, known.as_slice-24.ensures.value, known.as_slice-25.ensures.value)
+      (slots_stay first outputs known.add_slots-stubs_output.result.1 count (8 * count) laid.keeps added.4)
+
+pub executable-write-link_edit-edit-requires-clause-outputs : goal.executable-write-link_edit-edit-requires-clause-outputs-goal
+executable-write-link_edit-edit-requires-clause-outputs known =
+    let parsed = known.borrow-add_commons-2.new in
+    let places = known.in_ok-outputs.field-0.1 in
+    let first = known.borrow-add_slots.new in
+    let outputs = known.borrow-as_mut_slice.new in
+    let layout = known.in_ok-layout.field-0 in
+    let slots = known.in_ok-slots.field-0 in
+    let gathered : IsGathered parsed known.in_ok-outputs.field-0.0 places =
+      rw (known.in_ok-outputs.is, known.as_slice-4.ensures.value) at known.gather-outputs.ensures.value in
+    let added = rw (known.len-4.ensures.value, known.len-5.ensures.value, known.len-6.ensures.value) at known.add_slots-stubs_output.ensures.value in
+    let after : outputs ≡ known.borrow.new = known.as_mut_slice.ensures.after ∙ known.end-value in
+    let laid : IsLaidOut first outputs (length known.order_of-order.result) layout =
+      rw (known.in_ok-layout.is, known.as_mut_slice.ensures.before, ← after, known.as_slice-13.ensures.value) at known.lay_out-layout.ensures.value in
+    let there : HaveAllPlaces outputs parsed places =
+      objects_stay (then_grows added.2 (sizes_grow laid.keeps)) gathered.have_places in
+    let done = rw known.in_ok-fixups.is at known.fill-fixups.ensures.value in
+    let filled : HaveBytes outputs known.borrow-as_mut_slice-2.new =
+      rw (known.as_mut_slice-2.ensures.before, ← known.end-value-2, ← known.as_mut_slice-2.ensures.after) at done.0 in
+    let room = have_room outputs parsed places gathered.same there in
+    rw (known.as_slice-26.ensures.value, known.as_slice-18.ensures.value)
+      (λ index default inside.
+          let within : index < length outputs = omega only (inside, filled.same) in
+          let stays = (filled.each index default within).0 in
+          let was = laid.are_placed index default within in
+          (omega only (stays.address, was.is_before), omega only (stays.size, was.is_small)),
+        λ number own inside index place within kept.
+          omega only ((room number own inside index place within kept).0, filled.same))
