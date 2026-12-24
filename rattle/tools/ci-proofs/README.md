@@ -60,7 +60,8 @@ A commit without that script has no such part, and `plan` says so. If a commit h
 wasn't checked. **It hasn't been run yet.** The tests see that the jobs run the script's own commands, with a stand-in for the compiler.
 
 A wrong variant that is accepted, or refused for another reason than its claim, is a fault by its own name, and the others in its job are
-still tried.
+still tried. Some change only the order in which threads see something, and the theorems say nothing of that. The scripts list those, and ask that they are
+accepted. The verdict names them. The whole text of each refusal that the scripts keep is in the job's result, in the folder `said`.
 
 ## The part `quick`
 
@@ -87,11 +88,23 @@ with exit code 10 even if all is accepted, since it is no full check.
 **`typing` comes after each theorem**, in all parts. It checks the types of the theorem's MIR and how its statics and thread locals
 start, and a library isn't proved without it. Upstream's `theorem_test` waits for it too. A run from before 469960107 didn't have it.
 
+## Before a push
+
+`python3 rattle/tools/ci-proofs/preflight.py` takes some seconds and needs no compiler. It is also the first step of `plan`. It only compares references:
+
+- **results.** A script that measures writes a `*.measured.json` with `preflight.py note`: the commit, git's id of each file and folder that it read, the compiler's sha256 and the
+  log's name. With the same ids in HEAD the result holds, and otherwise it is old. A text that uses a result links to that file,
+- **lists.** The text of each wrong variant is in its file, and what has to refuse it exists. The lists of theorems name crates that are proved. The encoder's entry points are those
+  that `enable.py` was written for. `targets.tsv` and `UNCHECKED.md` are right.
+
+It says nothing about whether a proof holds. No result has such a file yet.
+
 ## What is reused
 
 | Run | The tools | Proof steps |
 | --- | --- | --- |
 | `from_nothing`, and the weekly one | built again, and compared with the kept ones | all run |
+| `put_together` | as below, and then the pinned checker takes the compiler's place | from runs from nothing, if the whole input is the same |
 | Others of a commit on main | from an earlier run, if the input is the same | all run |
 | Others, of a work branch | from an earlier run, if the input is the same | from an earlier run, if the whole input is the same |
 
@@ -109,12 +122,16 @@ A run from nothing fails if the same key gives other bytes. For that, `build.sh`
 
 **Proof steps.** A ground or theorem job notes the key of each accepted step, as `rattle-store` makes it, with the sums of what the step wrote.
 The key covers the compiler, which has AnTT in it, the options, the logic, the interfaces and contracts, and the crate's own files. The next run looks at the newest one with
-the same compiler, also if that run had refused steps, and takes those with the same key whose files still have their sums. So
+the same compiler, also if that run had refused steps, and takes those with the same key whose files still have their sums, if they were run by the same `one_step.py`. So
 
 - **a branch that changes the compiler's own code gains nothing here**, because its compiler is another one,
-- the wrong variants, the wrong models, `recheck` and `hardware` always run,
+- the wrong variants, the wrong models, `recheck` and `hardware` always run ([one exception](#put-together-from-steps-proved-from-nothing) for `hardware`),
 - such a run ends with exit code 10 and `ACCEPTED, N OF M STEPS REUSED from runs ...`, never as a full check. The verdict refuses reused
   steps in any other run.
+
+**What the run says about it.** The summary counts the steps that were taken and those that ran, with the runs and commits that first proved the taken ones, and
+whether those were from nothing. Its list has each taken step with its key, and for each other step the inputs that have changed since the earlier run. A taken step is
+"accepted with the store". An entry from before origins or inputs were noted says so, and nothing is guessed for it.
 
 **Where it is kept.** In the runs' artifacts, and not in GitHub's cache of 10 GB: the tools for 90 days, and what the jobs
 hand on for 14. When it has expired, it is made again, and that costs only time.
@@ -134,6 +151,54 @@ was ended. **No run has been measured with three yet.**
 
 One thing differs from `check.sh`. There a wrong variant's `theorem` step finds the cache of the right one, and here it
 has none.
+
+## Put together from steps proved from nothing
+
+`put_together` gives the answer for a commit without running every step. Its verdict says `ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM
+NOTHING`, with how many steps ran now and which runs the others are from. It never says that the check was from nothing. With all the parts and no fault it ends with exit code 0, as it is an answer for the whole
+commit. With fewer parts it ends with 10.
+
+**Which steps count.** One that a run with `from_nothing` ran. Such a run takes no step from another, so all that the step read was made there
+too. Each entry in a job's result has the run and the commit that first ran the step, whether that run was from nothing, the sum of
+`one_step.py`, and the sum of each file of the check that the step read. A step is taken if
+
+- it counts, and its key is the same, comments too,
+- it was run by the same `one_step.py`, which runs a step with a fixed list of environment variables and reads its exit code,
+- each file that it wrote still has its sha256.
+
+All else runs, and the verdict fails if a step was taken that doesn't count, or read a file that no step of the run made or took. What such a run itself runs
+doesn't count for the next one. The lists of the logic's sums, `hashes-*`, are made by no step. The verdict works them out itself from the commit's sources, and compares. Only runs that were started on main are looked at, and the one that `pin.json` names: a branch's run is
+made by the branch's own workflow. A Mac's store is never read.
+
+**The test on a Mac.** `hardware` compares the ARM64 model with a Mac's processor. It rests on the model, the test, AnTT and the logic, and not on the
+compiler. `hardware.py` makes a key of those, at this commit and at the one of `pin.json`. If they are the same, and the pin's run has a whole result, no Mac is
+asked for: the verdict takes that result, and its first line names the run. If not, the test runs. The key doesn't have the Mac or its C compiler. A
+run that isn't put together always runs the test.
+
+**The pinned checker.** The key has the compiler's bytes, and those change with each edit of its sources. So the check is done by one fixed compiler, with AnTT and
+`antt-core`, whose sums are in `pin.json`. The commit's own compiler is built in the same run, but it checks nothing. **So a pass says that the pinned compiler
+accepts the new sources. Whether the new one accepts them is said by the next full run.** The sources that the build computes are the new ones.
+
+The pin has to move, after a run with `from_nothing`,
+
+- when AnTT, the logic, the bootstrap, or code of the compiler that a check's answer may rest on changes. `plan` finds this with `pin.py guard`, and stops. Not
+  counted are the backend's crates that no proving step rests on, the files of `cli` that only build programs, and the Mac's runtime. A file that it doesn't know counts, and so does one that a counted link leads to,
+- when the pinned checker can't read the new sources,
+- before each release, where the release's own compiler does the checking.
+
+To move it, set `run`, `commit` and the three sums in `pin.json` to those of that run, and leave out `seed_step`. That is for a run that didn't note how it ran its steps, as the first pin's.
+We compared the two by reading: the same command, folder and exit code, but it gave the steps the runner's whole environment. The verdict says this while it is so.
+
+**The scripts.** Each job lists the `.py` files of the repository that it opened, with their sums. The verdict compares them with the commit's, and names those below
+`compiler/` that the jobs with wrong variants loaded. `recheck.py` runs in a process of its own, so it isn't in the list.
+
+**What isn't in the key**, and why: `prove.py` and `ci_proofs.py`, as the command they give is in it, and the list of steps and the verdict are made anew; `--threads`; the limit on
+memory and the runner's image, which can only make a step fail.
+
+**Where it is kept.** As the other artifacts. A run on main that takes a step hands it on again, and keeps the checker for 90 days more. What the jobs hand on is
+kept for 14 days, so after two weeks without such a run a new one from nothing is needed.
+
+This hasn't run on GitHub yet, only in the tests below.
 
 ## When it is a pass
 
@@ -195,7 +260,7 @@ outputs are a few GB. How much is free without it isn't known until the next run
   on a Mac with one thread, and its contracts 2.2 GB, sampled every ten seconds. What `rattle`'s theorem takes isn't measured yet.
 - **A theorem isn't split.** `--only` proves some of a crate's functions, but no step joins such results into the
   crate's theorem.
-- **No Mac is free.** Then `hardware` fails. Run the failed jobs again.
+- **No Mac is free.** Then `hardware` fails. Run the failed jobs again. A run that is put together needs a Mac only if the model or its test has changed.
 
 ## The library's proofs for macOS
 
@@ -220,6 +285,10 @@ proof. It sees that
 - it refuses `accepted` for a crate with modules left out, and `arm64-ground` stops if the list differs from the recorded one,
 - an archive with another sum is refused,
 - a second ground job takes all steps of the first, and runs again one whose key or files have changed, and a compiler with another sum gets none,
+- to put a check together, a step runs again when a source, a proof, a lemma or its comment, an interface, the contracts or a file beside them, the logic,
+  an option, a `RATTLE_` or `ANTT_` variable or `one_step.py` changes, and when its entry has an unknown origin, is of a run that wasn't from nothing, or has a damaged file,
+- a wrong source or proof is then refused, though the right one is there to take,
+- the pin has to move for AnTT, the logic and the crates that a check rests on, and for a file that isn't known,
 - the tools' key changes with a file, its mode, the target of a link and the runner's image, and not with a proof,
 - tools from another workflow, a fork or a pull request are passed over, and so are damaged ones,
 - a job that gets a damaged archive from this run fetches it again, at most twice, and stops if it is still damaged,

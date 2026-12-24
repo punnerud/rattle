@@ -732,6 +732,10 @@ pub arrives_at : {image"""),
     ]),
 ]
 
+# Those that do the same to one thread, and that no theorem refuses. There are none now.
+# (name, the steps, what to change)
+ORDER_ONLY = []
+
 # The same as one that is refused, but right.
 CONTROLS = [
     ("control, the same words for a processor whose registers are read as words", TO_THEOREMS, [

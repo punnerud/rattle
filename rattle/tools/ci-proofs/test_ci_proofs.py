@@ -5,8 +5,10 @@
 It takes a stand-in for the compiler, so it needs no prover and checks no proof. The stand-in accepts every step, but for the
 wrong variants, which it refuses where prove.py asks for that. Then the commands of `prove.py OUT --slow` are compared
 with those of the jobs, word for word."""
-import collections, contextlib, io, json, os, re, subprocess, sys, tempfile, unittest, unittest.mock
+import collections, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, unittest, unittest.mock
 sys.dont_write_bytecode = True
+# The workflow sets these for all of its steps, and ci_proofs.py reads the first two when it is loaded. A test chooses its mode itself.
+for name in ("PUT_TOGETHER", "FROM_NOTHING", "REUSE", "GITHUB_STEP_SUMMARY"): os.environ.pop(name, None)
 import ci_proofs, tools
 
 os.environ |= {"COMMIT": "c" * 40, "RUN": "1"}
@@ -32,6 +34,11 @@ def stand_in(prove, seen, out):
         text = text_of(f"{prove.HERE}/{file}")
         for old, new in pairs: text = text.replace(old, new)
         return text
+    def has_steps(tree, edits):
+        """Whether the tree has these edits, made one after another."""
+        texts = {}
+        for file, old, new in edits: texts[file] = (texts.get(file) or text_of(f"{prove.HERE}/{file}")).replace(old, new)
+        return all(differs(tree, file) == text for file, text in texts.items())
     def has_edits(tree, edits, count=-1):
         """Whether the tree has these edits, each with its file, and in all of those files no more."""
         texts = {}
@@ -40,7 +47,27 @@ def stand_in(prove, seen, out):
             text = texts.get(file) or text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}")
             texts[file] = text.replace(old, new, count)
         return all(differs(tree, "over/" + file) == text for file, text in texts.items())
+    def in_lemma(tree, claim, edits):
+        """An error past the statement of the lemma, where refused.py lets it count."""
+        its = prove.refused
+        def at(path):
+            text = text_of(path)
+            for n in range(1, text.count("\n") + 2):
+                if its.named_at(text, n) == claim and not its.in_signature(text, n, claim): return f"error: the goal fails\n --> {os.path.relpath(path, tree)}:{n}:1"
+        changed = [os.path.normpath(f"{tree}/{file[5:] if file.startswith('over/') else prove.A + file}") for file in dict.fromkeys(f for f, *_ in edits)]
+        # Else in another file of the same crate: its folders are src, specs, lemmas and proofs.
+        crates = dict.fromkeys(re.sub(r"/(src|specs|lemmas|proofs)/.*", "", path) for path in changed)
+        near = [f"{f}/{n}" for c in crates for f, folders, names in os.walk(c, followlinks=True) if not folders.sort() for n in sorted(names) if n.endswith((".antt", ".rt"))]
+        return next(filter(None, map(at, [*changed, *near])), None) or f"error: no lemma {claim} is in the crates that the variant changes"
     def answer(tree, crate, step):
+        said = answered(tree, crate, step)
+        if not said or said.startswith("error:") or "\nerror:" in said: return said
+        # refused.py reads why a step was refused, so the text has to be one that counts.
+        place = re.search(r"--> (\S+)", said)
+        return f"error: the goal fails, {' '.join(said.split())}\n --> {place[1] if place else 'x/another/Claim.antt'}:1:1\n"
+    def answered(tree, crate, step):
+        for _, its, claim in prove.EVERY_THEOREM:
+            if isinstance(its, tuple) and has_steps(tree, its[1]): return in_lemma(tree, claim, its[1]) if claim and f"{crate} {step}" == its[0][-1] else ""
         text = differs(tree, prove.ENCODING)
         if text and (crate, step) == ("arm64_theory", "contracts"):
             # A control changes the same word as a wrong one, and more besides. So the one with most changes is meant.
@@ -52,20 +79,21 @@ def stand_in(prove, seen, out):
             module = max(its, key=lambda it: it[0])[1] if its else None
             if module: return f"--> x/arm64/theory/lemmas/{module}.antt"
         if differs(tree, prove.EXECUTE) and (crate, step) == ("arm64_theory", "contracts"):
+            if hasattr(prove, "MODEL_CLAIMS"): return "\n".join(in_lemma(tree, prove.MODEL_CLAIMS[name], [(f"theory/lemmas/{m}.antt",)]) for name, *_, m in prove.WRONG_MODEL)
             return "\n".join(f"--> x/arm64/theory/lemmas/{m}.antt" for *_, m in prove.WRONG_MODEL)
         if (text := differs(tree, prove.WRITER)) and (crate, step) == ("assembler", "theorem"):
             own = [why for _, old, new, why in getattr(prove, "WRONG_WRITER", ()) if text == edited(prove.WRITER, [(old, new)])]
             return f"assembler-impl-Assembler-{own[0]}-returns" if own else "assembler-not_loadable"
         if differs(tree, prove.FIELDS) and (crate, step) == ("object", "contracts"): return "--> x/object/lemmas/Stubs.antt"
         if differs(tree, prove.REFERENCES) and (crate, step) == ("assembler", "contracts"): return "--> x/assembler/lemmas/Symbols.antt"
-        if differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns\nfound 1 error"
+        if hasattr(prove, "LINES") and differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns\nfound 1 error"
         if (crate, step) == ("first_value", "typing") and "pos 1" in text_of(f"{tree}/{prove.CRATES[crate][0]}/proofs/Invariants.antt"):
             return "COUNT doesn't have the type and first value"
         if (crate, step) == ("arm64_theorems", "contracts"):
             for file in ["theorems/lemmas/" + f for f in os.listdir(f"{prove.HERE}/theorems/lemmas")]:
                 text = differs(tree, file)
                 if not text: continue
-                module = next((m for _, edits, m in prove.EVERY_THEOREM
+                module = next((m for _, edits, m in getattr(prove, "WRONG_THREADS", ())
                                if all(a in text_of(f"{prove.HERE}/{file}") for a, _ in edits) and text == edited(file, edits)), None)
                 if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
         for _, file, edits, module in getattr(prove, "WRONG_MACOS", ()):
@@ -79,14 +107,15 @@ def stand_in(prove, seen, out):
             for _, file, edits, module in prove.WRONG_PROGRAMS:
                 if step == "contracts" and module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"
             if step == "theorem" and all(differs(tree, file) for _, file, *_ in prove.WRONG_CODE):
-                return "".join(f"\nerror: {claim}" for *_, claim in prove.WRONG_CODE)
+                return "".join(f"\nerror: the goal fails, {claim}\n --> x/another/Claim.antt:1:1" for *_, claim in prove.WRONG_CODE)
         for _, its, file, old, new, why in getattr(prove, "WRONG_ROUTINES", ()):
-            if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: {why}"
-        for _, file, old, new, where in prove.O3_WRONG:
+            if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: the goal fails, {why}\n --> x/another/Claim.antt:1:1"
+        for _, file, old, new, where, *lemma in prove.O3_WRONG:
             if where == f"{crate} {step}" and (has_edits(tree, [(file, old, new)], 1) if isinstance(old, str) else has_edits(tree, old)):
-                return "error: the goal is false\n --> x/another/Claim.antt:1"
+                if lemma and lemma[0]: return in_lemma(tree, lemma[0], [(f"over/{f}", *_) for f, *_ in ([(file, old, new)] if isinstance(old, str) else old)])
+                return "error: the goal fails\n --> x/another/Claim.antt:1:1"
         for edits, want in prove.QUICK_WRONG:
-            if want and want[:2] == (crate, step) and has_edits(tree, edits): return f"error: the goal is false\n --> x/another/{want[2]}.antt:1"
+            if want and want[:2] == (crate, step) and has_edits(tree, edits): return f"error: the goal fails\n --> x/another/{want[2]}.antt:1:1"
     prove.EVERY_WORD, prove.EVERY_THEOREM = list(prove.WRONG_WORDS), list(prove.WRONG_THEOREMS)
     def run(words, cwd):
         step, crate = words[1], words[words.index("--crate-name") + 1]
@@ -454,6 +483,261 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertIn(f"ACCEPTED, {ran} OF {ran} STEPS REUSED from runs 1, BUT THIS IS NO FULL CHECK FROM NOTHING", said.getvalue().splitlines()[0])
             print(f"\n{ran} steps of a ground job, all taken by a second run")
 
+    def test_the_verdict_works_out_the_lists_of_the_logic(self):
+        with tempfile.TemporaryDirectory() as at:
+            read = lambda job: {"job": job, "kept": {"one contracts": {"reads": {"hashes-whole": "5"}}}}
+            its = ci_proofs.lists_read([read("arm64-ground"), read("x86-theorems-1"), {"job": "recheck"}])
+            self.assertEqual({side: set(l) for side, l in its.items()}, {side: {f"hashes-{l}" for l in ("base", "front", "backend", "whole")} for side in ("arm64", "x86")})
+            self.assertNotEqual(its["arm64"]["hashes-whole"], its["x86"]["hashes-whole"])  # only one has the ARM64 model
+            self.assertEqual(its["arm64"]["hashes-base"], its["x86"]["hashes-base"])
+            self.assertEqual(ci_proofs.lists_read([{"job": "arm64-ground", "kept": {"one contracts": {"reads": {"one.interface": "5"}}}}]), {})
+
+    def test_the_result_from_a_mac(self):
+        import hardware
+        text = text_of(f"{ci_proofs.REPO}/{hardware.TEST}")
+        parts, modules = hardware.parts_of_test(text)
+        self.assertNotIn("layers", modules)
+        for what, old, new, same in (("a comment", "def lay_model(tree):", "# more\ndef lay_model(tree):", True), ("a crate", "\ndef libraries():", "\ndef libraries():\n    print()", True), ("a case count", "count=1500", "count=1", False),
+                                     ("a helper", 'shutil.copytree(HERE + "/model"', 'shutil.copytree(HERE + "/other"', False), ("a seed", "RUNS_HERE = [(1, [])", "RUNS_HERE = [(9, [])", False),
+                                     ("a wrong model", '("CFINV does nothing"', '("CFINV does little"', False), ("another reading of the logic", "\ndef compare(", "\nEXECUTE = 'other'\ndef compare(", False)):
+            with self.subTest(what):
+                self.assertEqual(text.count(old), 1)
+                self.assertEqual(hardware.parts_of_test(text.replace(old, new))[0] == parts, same)
+        with self.assertRaisesRegex(ValueError, "another form"): hardware.parts_of_test(text.replace("    if slow:\n", "    if slow or 1:\n"))
+        # The key has what a link leads to, and changes with it.
+        all, found = hardware.files_of("HEAD")
+        there = os.path.relpath(os.path.realpath(f"{ci_proofs.REPO}/rattle/logic/semantics/integers/src/Integer.antt"), ci_proofs.REPO)
+        self.assertTrue(there.startswith("rattle/third_party/") and there in found)
+        self.assertFalse({p for p in found if p.startswith("rattle/compiler/") and not p.startswith("rattle/compiler/backend/arm64/model/")})
+        before = hardware.key("HEAD")
+        with unittest.mock.patch.object(hardware, "files_of", lambda commit: (all | {there: "another"}, found)): self.assertNotEqual(hardware.key("HEAD"), before)
+        with unittest.mock.patch.object(hardware, "files_of", lambda commit: (all | {"README.md": "another"}, found)): self.assertEqual(hardware.key("HEAD"), before)
+        steps, its = ci_proofs.steps_of("hardware"), hardware.pin.pin()
+        good = {"job": "hardware", "commit": its["commit"], "run": its["run"], "finished": True, "reused": {}, "steps": {s: "accepted" for s in steps}, "commands": [], "used": {}, "made": {}, "kept": {}}
+        self.assertEqual(hardware.fault(good, steps), "")
+        for what, more in {"another run": {"run": "1"}, "another commit": {"commit": "0"}, "not finished": {"finished": False}, "taken itself": {"reused": {"a": "1"}}, "a step less": {"steps": {s: "accepted" for s in steps[1:]}},
+                           "a step more": {"steps": good["steps"] | {"more": "accepted"}}, "a wrong model accepted": {"steps": good["steps"] | {steps[1]: "refused"}}}.items():
+            with self.subTest(what): self.assertNotEqual(hardware.fault(good | more, steps), "")
+        with unittest.mock.patch.object(hardware, "key", lambda commit: commit), self.assertRaisesRegex(ValueError, "has changed since"): hardware.take(steps)
+        # The verdict takes it itself, and a job that was skipped without that is a fault.
+        with tempfile.TemporaryDirectory() as at:
+            os.makedirs(at + "/results"); put(at + "/needs", json.dumps({"plan": {"result": "success"}, "hardware": {"result": "skipped"}}))
+            def gone(steps): raise ValueError("no such artifact")
+            for take, together, code in (lambda steps: json.loads(json.dumps(good)), True, 0), (gone, True, 1), (lambda steps: good, False, 1):
+                said = io.StringIO()
+                with unittest.mock.patch.object(hardware, "take", take), unittest.mock.patch.multiple(ci_proofs, TOGETHER=together, broken=lambda *_: []), contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as end:
+                    ci_proofs.verdict(["hardware"], at + "/results", at + "/needs")
+                self.assertEqual(end.exception.code, code or 10, said.getvalue()[:900])
+                self.assertEqual(f"is from run {its['run']}, as nothing that it rests on has changed" in said.getvalue().splitlines()[0], not code)
+
+    def test_what_makes_a_step_run_again(self):
+        """Each kind of input is changed once, and the step has to run again. The compiler is a stand-in that refuses a source with the word `wrong`."""
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            for d in ("tree/crate/src", "tree/proofs", "tree/Lemmas", "seed/proved"): os.makedirs(f"{at}/{d}")
+            files = {"tree/crate/src/lib.rt": "fn", "tree/proofs/P.antt": "p = 1", "tree/Lemmas/L.antt": "-- said\nl = 1", "seed/proved/low.interface": "i", "seed/proved/low.contracts": "c",
+                     "seed/proved/low.contracts.records": "r", "seed/proved/logic": "g",
+                     "rattle": "#!/bin/sh\nwhile [ \"$1\" != --output ]; do shift; done\necho ran >> " + at + "/ran\ngrep -q wrong crate/src/lib.rt proofs/P.antt && exit 1\nenv | cut -d = -f 1 > " + at + "/env\necho out > \"$2\"\n"}
+            for n, text in files.items(): put(f"{at}/{n}", text)
+            os.chmod(at + "/rattle", 0o755); put(at + "/ran")
+            def words(out): return [at + "/rattle", "theorem", "--target", "x86_64-linux", "--crate-name", "one", "--output", out + "/one.theorem", "--threads", "1", "--checked-logic", out + "/logic",
+                "--interface", out + "/low.interface", "--contracts", out + "/low.contracts", "--antt", "Proofs/P.antt=proofs/P.antt", "--antt", "Lemmas/L.antt=Lemmas/L.antt", "--untracked", "crate/src/lib.rt"]
+            count = 0
+            def go(change=lambda: None, more=(), earlier=True, code=0, **patches):
+                """Whether the step ran, in a new job that has the seed's result beside it."""
+                nonlocal count
+                count += 1; out = f"{at}/{count}"
+                for n in ("low.interface", "low.contracts", "low.contracts.records", "logic"): os.makedirs(out + "/proved", exist_ok=True); put(f"{out}/proved/{n}", text_of(f"{at}/seed/proved/{n}"))
+                change()
+                before, here = len(text_of(at + "/ran").splitlines()), os.getcwd()
+                with unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, **patches), unittest.mock.patch.dict(os.environ, {"RATTLE": at + "/rattle", "RUN": str(count)}), contextlib.redirect_stdout(io.StringIO()):
+                    result = ci_proofs.Result("x86-theorems-1", out)
+                    ran = ci_proofs.measured(result, kept=ci_proofs.Kept(result, at + "/seed" if earlier else None))([*words(out + "/proved"), *more], at + "/tree")
+                os.chdir(here)
+                self.assertEqual(ran[0], code)
+                for n, text in files.items(): put(f"{at}/{n}", text)
+                return len(text_of(at + "/ran").splitlines()) - before == 1, result.has
+            ran, seed = go(earlier=False, FROM_NOTHING=True)
+            self.assertTrue(ran)
+            self.assertEqual(seed["anew"], {"one theorem": "there is no earlier run to take from"})
+            entry = seed["kept"]["one theorem"]
+            self.assertEqual((entry["run"], entry["commit"], entry["from_nothing"], entry["step"]), ("1", "c" * 40, True, ci_proofs.STEP))
+            self.assertEqual(set(entry["reads"]), {"low.interface", "low.contracts", "logic"})
+            put(at + "/seed/proved/one.theorem", text_of(at + "/1/proved/one.theorem"))
+            def said(**more):
+                its = json.loads(json.dumps(seed)); its["kept"]["one theorem"] |= more
+                put(at + "/seed/result.json", json.dumps({k: v for k, v in its.items()}))
+            said()
+            os.environ["ANOTHER_VARIABLE"] = "x"
+            ran, again = go()
+            self.assertEqual((ran, again["reused"], again["kept"]["one theorem"]), (False, {"one theorem": "1"}, entry))
+            self.assertFalse(go(more=("--threads", "2"))[0])  # it only changes the time
+            to = lambda n, text: lambda: put(f"{at}/{n}", text)
+            here = lambda n, text: lambda: put(f"{at}/{count}/proved/{n}", text)
+            def runs_for(why, its):
+                self.assertEqual((its[0], its[1]["anew"], its[1]["reused"]), (True, {"one theorem": why}, {}))
+            for what, change, why in (("source", to("tree/crate/src/lib.rt", "fn 2"), "root crate/src/lib.rt has changed"), ("proof", to("tree/proofs/P.antt", "p = 2"), "--antt Proofs/P.antt proofs/P.antt has changed"),
+                                      ("a lemma", to("tree/Lemmas/L.antt", "-- said\nl = 2"), "--antt Lemmas/L.antt has changed"),
+                                      ("a comment", to("tree/Lemmas/L.antt", "-- more\nl = 1"), "a comment has changed in a proof"),
+                                      ("interface below", here("low.interface", "2"), "--interface low.interface has changed"), ("contracts below", here("low.contracts", "2"), "--contracts low.contracts has changed"),
+                                      ("beside the contracts", here("low.contracts.records", "2"), "beside low.contracts.records has changed"), ("logic", here("logic", "2"), "--checked-logic logic has changed")):
+                with self.subTest(what): runs_for(why, go(change))
+            for flag in (("--sliced",), ("--max-type-depth", "9"), ("--processor", "avx512")):
+                with self.subTest(flag): runs_for(" ".join(flag) + " is new", go(more=flag))
+            for name in ("RATTLE_ANY", "ANTT_ANY"):
+                with self.subTest(name), unittest.mock.patch.dict(os.environ, {name: "1"}): runs_for(f"env {name}=1 is new", go())
+            with self.subTest("another way to run a step"): runs_for("one_step.py, which runs a step, has changed", go(STEP="0" * 64))
+            with self.subTest("another compiler"), self.assertRaisesRegex(SystemExit, "another compiler"): go(lambda: put(at + "/rattle", files["rattle"] + "# 2\n"))
+            put(at + "/rattle", files["rattle"])
+            for what, more in {"a run that wasn't from nothing": {"from_nothing": False}, "an unknown origin": {"from_nothing": None}, "another key": {"key": "0" * 64}}.items():
+                said(**more)
+                with self.subTest(what): self.assertTrue(go()[0])
+            its = json.loads(json.dumps(seed)); del its["kept"]["one theorem"]["from_nothing"], its["kept"]["one theorem"]["step"]
+            put(at + "/seed/result.json", json.dumps(its))
+            self.assertTrue(go()[0])  # as entries were before: only the pin's own run counts then
+            named = ci_proofs.pin.pin() | {"run": "1", "seed_step": ci_proofs.STEP}
+            with unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: named): self.assertFalse(go()[0])
+            with unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: named | {"seed_step": "0" * 64}): self.assertTrue(go()[0])
+            its["kept"]["one theorem"] |= {"key": "0" * 64}; del its["kept"]["one theorem"]["inputs"]
+            put(at + "/seed/result.json", json.dumps(its))
+            runs_for("an input has changed, and the earlier run didn't record which inputs it had", go())
+            said(); put(at + "/seed/proved/one.theorem", "damaged")
+            runs_for("the earlier one.theorem is missing or damaged", go())
+            put(at + "/seed/proved/one.theorem", text_of(at + "/1/proved/one.theorem"))
+            # A wrong source or proof is refused, though the right one is there to take, and nothing is kept of it.
+            for n in ("tree/crate/src/lib.rt", "tree/proofs/P.antt"):
+                ran, its = go(to(n, "wrong"), code=1)
+                self.assertEqual((ran, its["kept"], its["reused"]), (True, {}, {}))
+            self.assertFalse(go()[0])
+            self.assertNotIn("ANOTHER_VARIABLE", text_of(at + "/env").split())  # a step doesn't see what the key doesn't have
+            # The verdict of a run that is put together.
+            sums = {k: named[k] for k in ("rattle", "antt", "antt_core")}
+            low = {"job": "x86-ground", "run": "2", "reused": {}, "kept": {"low contracts": {"run": "2", "files": entry["reads"], "reads": {}}}}
+            top = {"job": "x86-theorems-1", "run": "2", "reused": {"one theorem": "1"}, "kept": {"one theorem": entry}}
+            of = lambda **more: [low, top | {"kept": {"one theorem": entry | more}}]
+            self.assertEqual(ci_proofs.broken([low, top], sums), [])
+            self.assertIn("doesn't count", ci_proofs.broken(of(from_nothing=False), sums)[0])
+            self.assertIn("doesn't count", ci_proofs.broken(of(run="3"), sums)[0])
+            self.assertIn("nothing says from where", ci_proofs.broken([low, top | {"kept": {}}], sums)[0])
+            self.assertIn("that no step here made or took", ci_proofs.broken([top], sums)[0])
+            # No step makes the lists of the logic's sums. The verdict's own sums decide, for the side that read one, and no job's word does.
+            read = top | {"kept": {"one theorem": entry | {"reads": entry["reads"] | {"hashes-whole": "5"}}}}
+            for what, lists, more in (("the same", {"x86": {"hashes-whole": "5"}}, {}), ("another sum", {"x86": {"hashes-whole": "6"}}, {}), ("another list", {"x86": {"hashes-base": "5"}}, {}),
+                                      ("another side's", {"arm64": {"hashes-whole": "5"}}, {}), ("none", {}, {}), ("only a job's word", {}, {"lists": {"hashes-whole": "5"}})):
+                with self.subTest(what):
+                    self.assertEqual(ci_proofs.broken([low | more, read], sums, lists), [] if what == "the same" else ["x86-theorems-1: one theorem read a hashes-whole that no step here made or took"])
+            self.assertIn("pin.json says", ci_proofs.broken([low, top], sums | {"rattle": "0"})[0])
+            put(at + "/r.json", json.dumps(again | {"commands": [["one theorem (reused)", 0, 0, 0, 0], ["two theorem", 0, 1, 1, 1]]})); put(at + "/needs", "{}"); os.makedirs(at + "/results"); os.replace(at + "/r.json", at + "/results/r.json")
+            heard = io.StringIO()
+            with unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: []), contextlib.redirect_stdout(heard), self.assertRaises(SystemExit) as end:
+                ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
+            self.assertEqual(end.exception.code, 0)
+            self.assertIn("its steps saw the runner's whole environment", heard.getvalue())
+            for parts, fault, code in (["arm64"], [], 10), (list(ci_proofs.PARTS), ["one"], 1):
+                with unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: fault), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as end:
+                    ci_proofs.verdict(parts, at + "/results", at + "/needs")
+                self.assertEqual(end.exception.code, code)
+            self.assertTrue(heard.getvalue().startswith("## ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: 1 of 2 steps ran now, and 1 are from runs 1"), heard.getvalue()[:300])
+            self.assertIn("Whether the new one accepts them is said by the next full run", heard.getvalue())
+
+    def test_what_the_report_says(self):
+        """Each origin is told as the entry has it. An old entry says nothing about it, and neither does the report, unless pin.json names its run."""
+        new = {"run": "5", "commit": "a" * 40, "from_nothing": True, "key": "k1"}
+        results = [{"job": "x86-ground", "commands": [["s", 0, 1, 1, 1]] * 7, "kept": {"a theorem": new, "b theorem": new | {"from_nothing": False, "run": "6"}, "c theorem": {"run": "7", "key": "k3"}, "d theorem": {"run": "8", "key": "k4"}},
+                    "reused": {"a theorem": "5", "b theorem": "6", "c theorem": "7", "d theorem": "8"}, "anew": {"e theorem": "x has changed; y is new", "f theorem": "x has changed"}}]
+        with unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: {"run": "8", "seed_step": ci_proofs.STEP}): short, each = map("\n".join, ci_proofs.reuse(results))
+        self.assertIn("4 steps are accepted with the store", short)
+        self.assertIn("2 that could have been taken ran now, and 1 more are never taken", short)
+        for its in ("run 5, commit aaaaaaaaa, from nothing", "run 6, commit aaaaaaaaa, not from nothing", "run 7, origin not recorded", "run 8, from nothing, as pin.json says of that run"): self.assertIn(f"- 1 from {its}\n", short + "\n")
+        self.assertIn("- 2: x has changed\n- 1: y is new", short)
+        self.assertIn("| x86-ground | c theorem | k3 | run 7, origin not recorded |", each)
+        self.assertIn("| x86-ground | e theorem | | ran now: x has changed; y is new |", each)
+        self.assertNotIn("proved from nothing", short + each)
+
+    def test_whose_steps_count(self):
+        """To put a check together, `earlier` takes the run with the most steps that count: the pin's own, or one that was started on main."""
+        with tempfile.TemporaryDirectory() as at:
+            put(at + "/rattle", "r"); own = ci_proofs.sum_of(at + "/rattle")
+            entry = {"key": "k", "exact": "e", "said": False, "files": {}, "from_nothing": True}
+            branch = {"1": "work", "2": "work", "3": "main", "4": "main"}
+            has = {"1": {"a": entry}, "2": dict.fromkeys("abcd", entry), "3": dict.fromkeys("ab", entry), "4": {n: entry | {"from_nothing": n == "a"} for n in "abc"}}
+            taken = []
+            def download(run, name, folder, repo):
+                os.makedirs(folder, exist_ok=True)
+                if name.startswith("result-"): put(f"{folder}/x86-ground.json", json.dumps({"job": "x86-ground", "run": run, "commit": "c", "used": {"rattle": own}, "made": {"x86-ground.tar.zst": "s"}, "kept": {n: {"run": run, **it} for n, it in has[run].items()}}))
+                else: taken.append(run)
+            def which(runs):
+                taken.clear()
+                with (unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, unpack=lambda *_: None), unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: {"run": "1", "seed_step": ""}),
+                      unittest.mock.patch.multiple(tools, download=download, runs_with=lambda *_: iter(runs), gh=lambda _, path: json.dumps({"head_branch": branch[path.split("/")[-1]]})),
+                      unittest.mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "a/b", "RATTLE": at + "/rattle", "RUN": "9"}), contextlib.redirect_stdout(io.StringIO())): ci_proofs.earlier("x86-ground", at + "/earlier")
+                return taken
+            self.assertEqual(which(["4", "3", "2"]), ["3"])
+            self.assertEqual(which(["2"]), ["1"])  # the pin's own is on a branch here, and pin.json names it
+
+    def test_preflight(self):
+        """Each kind of reference is broken once, in the texts that it reads and not on the disk. Then a result in a small repository of its own."""
+        import preflight
+        def told(change=lambda path, text: text, **more):
+            for f in (preflight.text_of, preflight.declared): f.cache_clear()
+            read, own = preflight.text_of, functools.cache(lambda path: change(path, read(path)))
+            preflight.faults.clear()
+            with unittest.mock.patch.dict(sys.modules), unittest.mock.patch.multiple(preflight, text_of=own, by_itself=lambda *_: None, **more):
+                for name in ("prove", "layers", "parts"): sys.modules.pop(name, None)  # another test may have made it x86's
+                preflight.look()
+            preflight.declared.cache_clear()
+            return list(preflight.faults)
+        self.assertEqual(told(), [])
+        line = 1 + text_of(f"{ci_proofs.ARM64}/prove.py").split('"a return that pops 16 bytes"')[0].count("\n")
+        self.assertTrue(told(lambda path, text: text.replace("pop_word = 0xF8408490", "p") if path.endswith("specs/Encoding.antt") else text)[0].startswith(f"rattle/compiler/backend/arm64/prove.py:{line}: "))
+        for end, old, new, said in (("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn let_go<level l>", "names words.release"),
+                                    ("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn more<level l>(out: &mut Encoder) {}\npub fn release<level l>", "is written for"),
+                                    ("specs/Encoding.antt", "pop_word = 0xF8408490", "popping = 0xF8408490", "a return that pops 16 bytes"),
+                                    ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares are_outside"),
+                                    ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove")):
+            with self.subTest(said): self.assertIn(said, "\n".join(told(lambda path, text: text.replace(old, new) if path.endswith(end) else text)))
+        load = ci_proofs.load
+        def with_another(out="/none"): its = load(out); its.WRONG_ANOTHER = [("one", 2)]; return its
+        with unittest.mock.patch.object(ci_proofs, "load", with_another): self.assertIn("doesn't know the shape of WRONG_ANOTHER", told()[0])
+        with tempfile.TemporaryDirectory() as at:
+            git = lambda *words: subprocess.run(["git", "-C", at, "-c", "user.name=a", "-c", "user.email=a", *words], check=True, capture_output=True, text=True).stdout
+            os.makedirs(at + "/read"); put(at + "/read/a", "1"); put(at + "/another", "1"); put(at + "/program", "p")
+            git("init", "-q"); git("add", "."); git("commit", "-q", "-m", "one")
+            def found():
+                for f in (preflight.text_of, preflight.files): f.cache_clear()
+                preflight.faults.clear(); preflight.results(); return list(preflight.faults)
+            with unittest.mock.patch.object(preflight, "ROOT", at):
+                preflight.note(at + "/o.measured.json", "HEAD", at + "/program", "/any/where/o.log", ["read", "another"])
+                its = json.loads(text_of(at + "/o.measured.json"))
+                with self.assertRaisesRegex(SystemExit, "as soon as it is added"): preflight.note(at + "/read/o.measured.json", "HEAD", at + "/program", "o.log", ["read"])
+                with self.assertRaisesRegex(SystemExit, "doesn't have gone"): preflight.note(at + "/p.measured.json", "HEAD", at + "/program", "o.log", ["gone"])
+                self.assertEqual((its["log"], its["read"]["read"], len(its["compiler"])), ("o.log", git("rev-parse", "HEAD:read").strip(), 64))
+                put(at + "/README.md", "[here](o.measured.json)\n"); put(at + "/other", "1"); git("add", "."); git("commit", "-q", "-m", "two")
+                self.assertEqual(found(), [])  # nothing that it read has changed
+                put(at + "/read/a", "2"); put(at + "/README.md", "[here](gone.measured.json)\n"); git("add", "."); git("commit", "-q", "-m", "three")
+                self.assertIn("read is now", found()[0]); self.assertIn("names the result gone.measured.json", found()[1])
+                put(at + "/o.measured.json", json.dumps(its | {"old": "for history"})); self.assertEqual(len(found()), 1)
+            for f in (preflight.text_of, preflight.files): f.cache_clear()
+
+    def test_the_pin(self):
+        folders, used = ci_proofs.pin.crates()
+        counts = lambda path: ci_proofs.pin.is_guarded(path, folders, used)
+        for path in ("antt/crates/antt-elab/src/lib.rs", "rattle/logic/semantics/integers/src/Any.antt", "rattle/bootstrap/steps.sh", "rattle/compiler/lower/src/lib.rt", "rattle/compiler/cli/rattle/src/proofs.rt",
+                     "rattle/compiler/cli/src/disk.rt", "rattle/compiler/proving/prover/src/contracts.rt", "rattle/compiler/backend/x86/assembler/src/lib.rt", "rattle/compiler/backend/object/src/lib.rt",
+                     "rattle/compiler/backend/a_new_crate/src/lib.rt", "rattle/compiler/a_new_crate/src/lib.rt"): self.assertTrue(counts(path), path)
+        for path in ("rattle/library/std/src/lib.rt", "rattle/compiler/backend/macho/src/lib.rt", "rattle/compiler/backend/runtime/darwin/shim.c", "rattle/compiler/backend/arm64/prove.py", "rattle/compiler/lower/proofs/Any.antt",
+                     "rattle/compiler/cli/rattle/src/build.rt", "rattle/tools/ci-proofs/ci_proofs.py", "README.md"): self.assertFalse(counts(path), path)
+        # A guarded link leads to a file of third_party, and that one counts as well. Its neighbours that no such link names don't.
+        behind, link = ci_proofs.pin.behind_links(folders, used), "rattle/logic/semantics/integers/src/Integer.antt"
+        there = os.path.relpath(os.path.realpath(f"{ci_proofs.REPO}/{link}"), ci_proofs.REPO)
+        self.assertTrue(there.startswith("rattle/third_party/") and there in behind)
+        names = [there, "rattle/third_party/a_new_one/LICENSE", "README.md", link]
+        with unittest.mock.patch.object(ci_proofs.pin, "behind_links", lambda *_: behind), unittest.mock.patch.object(ci_proofs.pin.subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], 0, "\0".join(names) + "\0", "")), \
+                unittest.mock.patch.object(ci_proofs.pin, "crates", lambda: (folders, used)):
+            self.assertEqual(ci_proofs.pin.changed("a", "b"), [there, link])
+        its = ci_proofs.pin.pin()
+        self.assertEqual([len(its[k]) for k in ("rattle", "antt", "antt_core", "commit")], [64, 64, 64, 40])
+
     def test_the_input_of_the_tools(self):
         for path, part, is_in in (("rattle/compiler/mir/src/lib.rt", "tools", True), ("rattle/compiler/mir/src/lib.rt", "image", False), ("antt/crates/antt/src/main.rs", "antt", True),
                                   ("rattle/compiler/mir/lemmas/A.antt", "tools", False), ("rattle/compiler/mir/tests/src/lib.rt", "tools", False), ("rattle/compiler/resolve/src/tests/a.rt", "tools", True),
@@ -523,6 +807,41 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             ci_proofs.theorem_tests = lambda: ([*kept()[0], "compiler/backend/macho:macho"], kept()[1])
             with self.assertRaisesRegex(SystemExit, "macho is in UNPROVED, and has a theorem_test now"): ci_proofs.for_x86(ci_proofs.load())
         finally: ci_proofs.theorem_tests = kept
+
+    def test_the_scripts_that_a_job_loaded(self):
+        """One that a script loads in its own way is noted too, and the verdict names it and sees another version of it."""
+        base = "rattle/compiler/backend/arm64/"
+        with tempfile.TemporaryDirectory() as at:
+            code = ("import sys, importlib.util as u; sys.dont_write_bytecode = True; import ci_proofs; ci_proofs.load_script('o3', sys.argv[1]); "
+                    "s = u.spec_from_file_location('any', ci_proofs.ARM64 + '/targets.py'); u.module_from_spec(s); s.loader.get_code('any'); print(ci_proofs.json.dumps(ci_proofs.scripts()))")
+            its = json.loads(subprocess.run([sys.executable, "-B", "-c", code, at], cwd=os.path.dirname(os.path.abspath(ci_proofs.__file__)), check=True, capture_output=True, text=True).stdout.splitlines()[-1])
+        self.assertLessEqual({base + "prove.py", base + "performs/prove.py", base + "targets.py", "rattle/tools/ci-proofs/ci_proofs.py"}, set(its))
+        self.assertNotIn(base + "quick/prove.py", its)
+        job = {"job": "o3-wrong-1", "finished": True, "scripts": its}
+        self.assertEqual(ci_proofs.other_scripts([job]), [])
+        self.assertIn("doesn't say", ci_proofs.other_scripts([job | {"scripts": {}}])[0])
+        self.assertIn("and the commit has", ci_proofs.other_scripts([job | {"scripts": its | {base + "prove.py": "0"}}])[0])
+        self.assertIn("no such file", ci_proofs.other_scripts([job | {"scripts": {base + "gone.py": "0"}}])[0])
+        named = ci_proofs.behind_the_variants([job, {"job": "o3-ground", "scripts": {base + "other.py": "0"}}])
+        self.assertEqual((set(named), base + "targets.py" in named["o3"], base + "other.py" in named["o3"]), ({"o3"}, True, False))
+
+    def test_a_variant_with_a_proof_of_its_own(self):
+        import preflight
+        class Its: CRATES, WRONG_THEOREMS = {"arm64_theory": []}, [("x, as the theorem says nothing of order", (["arm64_theory contracts"], []), None), ("y", (["arm64_theory contracts"], []), None)]
+        self.assertEqual([ci_proofs.said_accepted(Its, n) for n, *_ in Its.WRONG_THEOREMS], ["arm64 wrong one accepted: x, as the theorem says nothing of order", "arm64 control accepted: y"])
+        self.assertEqual([ci_proofs.weight_of(Its, c) for c in (("theorem", "y"), ("word", "z"))], [150, 150])
+        row = ["p", "f.antt", "a", "b", None]
+        self.assertEqual([ci_proofs.variant_name("o3", r, [row]) for r in (row, ["q", *row[1:]], ["r", *row[1:4], "c contracts", None])], ["o3 wrong one accepted: p", "o3 control accepted: q", "o3 wrong one refused: r"])
+        def told(steps, edits, claim):
+            preflight.faults.clear(); preflight.of_theorem(Its, "a row", steps, edits, claim); return " ".join(preflight.faults)
+        with unittest.mock.patch.multiple(preflight, text_of=lambda path: "old : A\n", place=lambda name: name, row=lambda *_: "here", declared=lambda _: {"known"}):
+            both = [("f", "old", "new"), ("f", "new", "newer")]  # the second fits only after the first
+            self.assertEqual(told(["arm64_theory contracts"], both, "newer"), "")
+            self.assertEqual(told(["arm64_theory contracts"], both, "known"), "")
+            self.assertIn("nothing declares old", told(["arm64_theory contracts"], both, "old"))
+            self.assertIn("f has 0 of: 'new'", told(["arm64_theory contracts"], both[1:], None))
+            self.assertIn("gone contracts isn't a crate and a step", told(["gone contracts"], [], None))
+        preflight.faults.clear()
 
     def test_the_verdict_says_what_is_unproved(self):
         with tempfile.TemporaryDirectory() as at:

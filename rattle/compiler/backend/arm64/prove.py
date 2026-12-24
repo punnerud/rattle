@@ -581,7 +581,8 @@ def try_steps(tree, proof, edits, steps, then):
 
 # (name, (the steps, what to change), the lemma or function that has to refuse it, or None if it has to be accepted). variants.py says why.
 WRONG_THEOREMS = [(name, (steps, edits), claim) for name, claim, steps, edits in variants.REFUSED] + [
-    (name, (steps, edits), None) for name, steps, edits in variants.CONTROLS]
+    (name, (steps, edits), None) for name, steps, edits in variants.CONTROLS] + [
+    (f"{name}, as the theorem says nothing of order", (steps, edits), None) for name, steps, edits in variants.ORDER_ONLY]
 
 
 def wrong_theorems(tree, proof):
@@ -656,18 +657,16 @@ def wrong_threads(tree, proof):
     for name, edits, module in WRONG_THREADS:
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        file = f"theorems/lemmas/{module}.antt" if module in ("Acting", "Asking", "AtOnce", "Freed", "Granted", "InProcess", "Landed", "Looser", "Moving", "Others", "Pieces", "Safe", "Tabled", "Unmapped") else LINKING
+        file = f"theorems/lemmas/{module}.antt"
         at = changed(tree, file, edits)
         code, said = Proof(tree, keep).contracts("arm64_theorems")
         os.remove(at); os.symlink(f"{HERE}/{file}", at)
-        if module is None:
-            if code: raise Surprise(f"the control was refused: {name}:\n{said[:3000]}")
-            print(f"accepted: control, {name}", flush=True)
-        elif not code: raise Surprise(f"accepted, but wrong: {name}")
-        elif module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
-        else: print(f"refused in {module}: {name}", flush=True)
+        if not code: raise Surprise(f"accepted, but wrong: {name}")
+        if module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
+        refused.keep(OUT + "/said", name, said)
+        print(f"refused in {module}: {name}", flush=True)
     shutil.rmtree(keep)
-    return sum(1 for *_, module in WRONG_THREADS if module)
+    return len(WRONG_THREADS)
 
 
 def wrong_words(tree, proof):
