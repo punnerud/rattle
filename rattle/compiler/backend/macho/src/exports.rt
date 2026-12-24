@@ -10,6 +10,10 @@
 //! offsets, so the layout is repeated until it stays the same; each round can only push nodes
 //! further, so this ends.
 
+ghost { from Rattle.macho.specs.Exporting use NodeFits };
+ghost { from RattleLemmas.Quantifiers use All };
+ghost { from RattleLemmas.Results use IfOk };
+
 pub fn put_uleb(out: &mut Vec<u8>, value: u64) {
     let mut rest = value;
     loop {
@@ -26,7 +30,7 @@ pub fn put_uleb(out: &mut Vec<u8>, value: u64) {
 pub fn put_sleb(out: &mut Vec<u8>, value: i64) {
     let mut rest = value;
     loop {
-        let low = (rest & 0x7f) as u8;
+        let low = (rest.cast_unsigned() & 0x7f) as u8;
         rest >>= 7;
         if (rest == 0 && low & 0x40 == 0) || (rest == -1 && low & 0x40 != 0) {
             out.push(low);
@@ -36,14 +40,11 @@ pub fn put_sleb(out: &mut Vec<u8>, value: i64) {
     }
 }
 
-pub fn uleb_bytes(value: u64) -> u64 {
-    let mut rest = value >> 7;
-    let mut count = 1;
-    while rest != 0 {
-        rest >>= 7;
-        count += 1;
-    }
-    count
+/// How many bytes `put_uleb` makes of it. Each has seven bits.
+pub fn uleb_bytes(value: u64) -> u64
+    ensures { result ≤ 10 }
+{
+    ((64 - (value | 1).leading_zeros()) as u64).div_ceil(7)
 }
 
 /// A name that the image exports, with its flags (0, or 1 for a thread-local) and its offset from
@@ -75,7 +76,10 @@ pub fn trie(exports: &[Export]) -> Result<Vec<u8>, String> {
                 offsets[index] = at;
                 moved = true;
             }
-            at += node_bytes(&nodes[index], exports, offsets.as_slice());
+            at = match at.checked_add(node_bytes(&nodes[index], exports, offsets.as_slice())) {
+                Some(next) => next,
+                None => return Err(String::from("the export trie is too large")),
+            };
         }
         if !moved {
             break;
@@ -93,19 +97,25 @@ pub fn trie(exports: &[Export]) -> Result<Vec<u8>, String> {
             }
             None => out.push(0),
         }
-        out.push(node.children.len() as u8);
+        match u8::try_from(node.children.len()) {
+            Ok(count) => out.push(count),
+            Err(_) => return Err(String::from("an export trie node has more than 255 children")),
+        }
         for &(byte, child) in node.children.iter() {
             out.push(byte);
             out.push(0);
             put_uleb(&mut out, offsets[child]);
         }
     }
-    let padded = (out.len() + 7) / 8 * 8;
-    out.resize(padded, 0);
+    while out.len() % 8 != 0 {
+        out.push(0);
+    }
     Ok(out)
 }
 
-fn node_bytes(node: &Node, exports: &[Export], offsets: &[u64]) -> u64 {
+fn node_bytes(node: &Node, exports: &[Export], offsets: &[u64]) -> u64
+    requires { NodeFits (length exports.now) (length offsets.now) node.now }
+{
     let mut bytes = match node.terminal {
         Some(index) => {
             let export = &exports[index];
@@ -116,17 +126,19 @@ fn node_bytes(node: &Node, exports: &[Export], offsets: &[u64]) -> u64 {
     };
     bytes += 1;
     for &(_, child) in node.children.iter() {
-        bytes += 2 + uleb_bytes(offsets[child]);
+        bytes = bytes.saturating_add(2 + uleb_bytes(offsets[child]));
     }
     bytes
 }
 
 /// The nodes in preorder. A node is the prefix of `depth` bytes that the names in `low..high`
 /// share; since they are sorted, only the first may end there.
-fn build(exports: &[Export]) -> Result<Vec<Node>, String> {
+fn build(exports: &[Export]) -> Result<Vec<Node>, String>
+    ensures { IfOk result λ nodes. All (NodeFits (length exports.now) (length nodes)) nodes }
+{
     let mut nodes: Vec<Node> = Vec::new();
-    // What is left to place: the names' range, the depth, and the parent's edge (node, edge).
-    let mut stack: Vec<(usize, usize, usize, Option<(usize, usize)>)> = Vec::new();
+    // What is left to place: the names' range, the depth, and the parent with the edge's byte.
+    let mut stack: Vec<(usize, usize, usize, Option<(usize, u8)>)> = Vec::new();
     if !exports.is_empty() {
         stack.push((0, exports.len(), 0, None));
     } else {
@@ -137,8 +149,9 @@ fn build(exports: &[Export]) -> Result<Vec<Node>, String> {
     }
     while let Some((low, high, depth, parent)) = stack.pop() {
         let index = nodes.len();
-        if let Some((node, edge)) = parent {
-            nodes[node].children[edge].1 = index;
+        // A node's children come here in the order of their bytes.
+        if let Some((node, byte)) = parent {
+            nodes[node].children.push((byte, index));
         }
         let mut first = low;
         let mut terminal = None;
@@ -162,20 +175,10 @@ fn build(exports: &[Export]) -> Result<Vec<Node>, String> {
             runs.push((byte, start, end));
             start = end;
         }
-        if runs.len() > 255 {
-            return Err(String::from("an export trie node has more than 255 children"));
-        }
-        let mut children = Vec::with_capacity(runs.len());
-        for &(byte, _, _) in runs.iter() {
-            children.push((byte, 0usize));
-        }
-        nodes.push(Node { terminal, children });
+        nodes.push(Node { terminal, children: Vec::with_capacity(runs.len()) });
         // The first child is placed next, so it is pushed last.
-        let mut edge = runs.len();
-        while edge > 0 {
-            edge -= 1;
-            let (_, run_low, run_high) = runs[edge];
-            stack.push((run_low, run_high, depth + 1, Some((index, edge))));
+        while let Some((byte, run_low, run_high)) = runs.pop() {
+            stack.push((run_low, run_high, depth + 1, Some((index, byte))));
         }
     }
     Ok(nodes)
