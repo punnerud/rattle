@@ -959,7 +959,12 @@ WRONG = [
          "        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))\n"
          "\n"
          "  sign_goes : (h d : ℕ)"), (lemma("Products"), "from Prim.Native.Nat use ℕ", "from Prim.Native.Nat use bit_or, ℕ"),
-        (lemma("Division"), "clears_goes", "keeps_goes")], None, "arm64_performs contracts"),
+        (lemma("Division"), "clears_goes", "keeps_goes"),
+        (lemma("Division"), "Lemmas.Integers use plain_op", "Lemmas.Integers use plain_op, reg_fits\nfrom native.Bits use zero-bit_or"),
+        # The register's value as it is, so that only the upper half can differ.
+        (lemma("Division"), "wrote_here wrote (omega only []) ∙ ap (◌% 2 ^ 32) (reads {s = now.registers} m small stands_for)",
+         "wrote_here wrote (omega only [], rw (zero-bit_or (reg now.registers m)) (reg_fits now.registers m)) ∙ zero-bit_or (reg now.registers m)\n"
+         "          ∙ reads {s = now.registers} m small stands_for ∙ omega only")], None, "arm64_performs contracts"),
     ("the dividend's lower half is RDX", DIVISION, [(form("Division"), "0x93DF8010", "0x93DF8050"), (lemma("Division"), "0x93DF8010", "0x93DF8050"),
         (lemma("Division"), "(extr 16 0 31 32)", "(extr 16 2 31 32)")], None, "arm64_performs contracts"),
     ("a division has signs", DIVISION, [(form("Division"), "0x9AD10A00", "0x9AD10E00"), (lemma("Division"), "0x9AD10A00", "0x9AD10E00")], None,
