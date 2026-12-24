@@ -15,6 +15,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,6 +146,38 @@ static void test_errno_map(void) {
     EQ(L(close, 12345), -9);
 }
 
+// These stand in for libSystem's, in the shim too: they count the syncs, and can make them fail.
+int __fcntl(int file, int command, long argument);
+static int full_syncs, plain_syncs;
+static int full_error, plain_error;  // 0 if the sync works
+
+int fcntl(int file, int command, ...) {
+    va_list rest;
+    va_start(rest, command);
+    long argument = va_arg(rest, long);
+    va_end(rest);
+    if (command == F_FULLFSYNC) {
+        full_syncs++;
+        if (full_error) return errno = full_error, -1;
+    }
+    return __fcntl(file, command, argument);
+}
+
+int fsync(int file) {
+    plain_syncs++;
+    if (plain_error) return errno = plain_error, -1;
+    return __fcntl(file, F_FULLFSYNC, 0);
+}
+
+struct appender { int file; long offset; _Atomic int bad; };
+
+static void *append_lines(void *argument) {
+    struct appender *it = argument;
+    struct iovec line[2] = {{"abc", 3}, {"\n", 1}};
+    for (int i = 0; i < 5000; i++) it->bad += L(pwritev2, it->file, A(line), 2, it->offset, 0, 16) != 4;
+    return NULL;
+}
+
 static void test_files(void) {
     const char *file = path_of("file.txt");
     long fd = L(openat, AT_FDCWD_, A(file), O_WRONLY_ | O_CREAT_ | O_TRUNC_ | O_CLOEXEC_, 0644);
@@ -227,6 +260,75 @@ static void test_files(void) {
     EQ(L(fsync, fd), 0);
     EQ(L(fdatasync, fd), 0);
     EQ(L(close, fd), 0);
+
+    // RWF_APPEND to files that aren't opened to append: two threads lose no line, and the position follows only at -1.
+    for (int at_offset = 0; at_offset < 2; at_offset++) {
+        fd = L(openat, AT_FDCWD_, A(path_of("append.txt")), O_RDWR_ | O_CREAT_, 0644);
+        EQ(L(ftruncate, fd, 0), 0);
+        struct appender it = {fd, at_offset ? 0 : -1, 0};
+        pthread_t other;
+        REQUIRE_EQ(pthread_create(&other, NULL, append_lines, &it), 0);
+        append_lines(&it);
+        pthread_join(other, NULL);
+        EQ(it.bad, 0);
+        EQ(L(lseek, fd, 0, SEEK_CUR) == 0, at_offset);
+        EQ(L(lseek, fd, 0, SEEK_END), 2 * 5000 * 4);
+        int reader = open(path_of("append.txt"), O_RDONLY);
+        EQ(L(pwritev2, reader, A(parts), 2, 0, 0, 16), -9);
+        close(reader);
+        unlink(path_of("append.txt"));
+        EQ(L(pwritev2, fd, A(parts), 2, 0, 0, 16), -95);
+        EQ(L(lseek, fd, 0, SEEK_END), 2 * 5000 * 4);
+        close(fd);
+    }
+
+    // A write that can't be synced fails, but for a pipe, which Linux doesn't sync.
+    fd = L(openat, AT_FDCWD_, A(path_of("sync.txt")), O_RDWR_ | O_CREAT_, 0644);
+    int unsynced[2];
+    REQUIRE_EQ(pipe(unsynced), 0);
+    for (int flag = 2; flag <= 4; flag += 2) {
+        EQ(L(pwritev2, fd, A(parts), 2, -1, 0, flag), 4);
+        full_error = flag == 2 ? EIO : ENOTSUP;
+        plain_error = EIO;
+        EQ(L(pwritev2, fd, A(parts), 2, -1, 0, flag), -5);
+        EQ(L(pwritev2, fd, A(parts), 2, 0, 0, flag | 16), -5);
+        EQ(L(pwritev2, fd, A(parts), 2, -1, 0, 0), 4);
+        EQ(L(pwritev2, unsynced[1], A(parts), 2, -1, 0, flag), 4);
+        full_error = plain_error = 0;
+    }
+    // Each sync asks for the drive's cache too, and falls back on fsync only where the file system has no such call.
+    full_syncs = plain_syncs = 0;
+    EQ(L(fsync, fd), 0);
+    EQ(L(fdatasync, fd), 0);
+    EQ(L(pwritev2, fd, A(parts), 2, -1, 0, 2), 4);
+    EQ(L(pwritev2, fd, A(parts), 2, -1, 0, 4), 4);
+    EQ(full_syncs, 4);
+    EQ(plain_syncs, 0);
+    const int lacks[] = {ENOTSUP, ENOTTY, EINVAL};
+    for (int i = 0; i < 3; i++) {
+        full_error = lacks[i];
+        plain_syncs = 0;
+        EQ(L(fsync, fd), 0);
+        EQ(L(fdatasync, fd), 0);
+        EQ(plain_syncs, 2);
+        plain_error = EIO;
+        EQ(L(fsync, fd), -5);
+        plain_error = 0;
+    }
+    // fsync would work here, and hide that the drive failed.
+    plain_syncs = 0;
+    full_error = EIO;
+    EQ(L(fsync, fd), -5);
+    EQ(L(fdatasync, fd), -5);
+    EQ(L(pwritev2, fd, A(parts), 2, -1, 0, 4), -5);
+    full_error = ENOSPC;
+    EQ(L(fsync, fd), -28);
+    EQ(plain_syncs, 0);
+    full_error = 0;
+    EQ(L(fsync, 999), -9);
+    close(unsynced[0]);
+    close(unsynced[1]);
+    close(fd);
 
     // A pipe: a write, then pread64 on it is ESPIPE.
     int fds[2];
@@ -809,6 +911,80 @@ static void send_rights(int fd, struct msghdr *msg, int *count) {
     }
 }
 
+// Receives with no room. On Linux they wait for a datagram and take it, and reads leave it.
+static void test_no_room(void) {
+    puts("# receives with no room");
+    enum { PEEK = 2, TRUNC = 0x20, DONTWAIT = 0x40, AGAIN = 11 };
+    unsigned char address[2][28], from[28], got[8];
+    uint32_t size;
+    struct iovec none[2] = {{got, 0}, {got, 0}};
+    struct { uint64_t name; uint32_t name_size, pad; uint64_t iov, iov_count, control, control_size;
+             int32_t flags, pad2; } message = {0, 0, 0, A(none), 2, 0, 0, 0, 0};
+    for (int is_unix = 0; is_unix < 2; is_unix++) {
+        int s[2];
+        if (is_unix) {
+            REQUIRE_EQ(L(socketpair, 1, 2, 0, A(s)), 0);
+        } else {
+            for (int i = 0; i < 2; i++) {
+                s[i] = (int)L(socket, 2, 2, 0);
+                memset(address[i], 0, sizeof address[i]);
+                address[i][0] = 2;
+                memcpy(address[i] + 4, (unsigned char[]){127, 0, 0, 1}, 4);
+                REQUIRE_EQ(L(bind, s[i], A(address[i]), 16), 0);
+                size = sizeof address[i];
+                REQUIRE_EQ(L(getsockname, s[i], A(address[i]), A(&size)), 0);
+            }
+            for (int i = 0; i < 2; i++) REQUIRE_EQ(L(connect, s[i], A(address[1 - i]), 16), 0);
+        }
+        EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT, 0, 0), -AGAIN);
+        EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT | PEEK, 0, 0), -AGAIN);
+        EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT | TRUNC, 0, 0), -AGAIN);
+        EQ(L(recvmsg, s[0], A(&message), DONTWAIT), -AGAIN);
+        EQ(L(read, s[0], A(got), 0), 0);
+        EQ(L(readv, s[0], A(none), 2), 0);
+
+        // Each datagram has its own length, so the next answer tells which ones were taken.
+        for (int length = 1; length < 7; length++) REQUIRE_EQ(L(sendto, s[1], A("123456"), length, 0, 0, 0), length);
+        EQ(L(read, s[0], A(got), 0), 0);
+        EQ(L(readv, s[0], A(none), 2), 0);
+        EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT | PEEK, 0, 0), 0);
+        EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT | PEEK | TRUNC, 0, 0), 1);
+        size = sizeof from;
+        memset(from, 0, sizeof from);
+        EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT, A(from), A(&size)), 0);
+        if (!is_unix) {
+            EQ(size, 16);
+            EQ(memcmp(from, address[1], 8), 0);
+        }
+        EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT | TRUNC, 0, 0), 2);
+        message.flags = 0;
+        EQ(L(recvmsg, s[0], A(&message), DONTWAIT), 0);
+        EQ(message.flags & TRUNC, TRUNC);
+        message.flags = 0;
+        EQ(L(recvmsg, s[0], A(&message), DONTWAIT | TRUNC), 4);
+        EQ(message.flags & TRUNC, TRUNC);
+        // With room for a part, MSG_TRUNC answers with the whole length, and only that room is written.
+        memset(got, 'x', sizeof got);
+        EQ(L(recvfrom, s[0], A(got), 2, DONTWAIT | TRUNC, 0, 0), 5);
+        EQ(memcmp(got, "12xxxxxx", 8), 0);
+        EQ(L(recvfrom, s[0], A(got), sizeof got, DONTWAIT, 0, 0), 6);
+        EQ(L(recvfrom, s[0], A(got), sizeof got, DONTWAIT, 0, 0), -AGAIN);
+        L(close, s[0]);
+        L(close, s[1]);
+    }
+    // A stream answers 0 at once, and keeps its bytes.
+    int s[2];
+    REQUIRE_EQ(L(socketpair, 1, 1, 0, A(s)), 0);
+    REQUIRE_EQ(L(sendto, s[1], A("text"), 4, 0, 0, 0), 4);
+    EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT, 0, 0), 0);
+    EQ(L(recvmsg, s[0], A(&message), DONTWAIT), 0);
+    EQ(L(read, s[0], A(got), 0), 0);
+    EQ(L(readv, s[0], A(none), 2), 0);
+    EQ(L(recvfrom, s[0], A(got), sizeof got, DONTWAIT, 0, 0), 4);
+    L(close, s[0]);
+    L(close, s[1]);
+}
+
 static void test_sockets(void) {
     puts("# TCP loopback");
     long server = L(socket, 2 /* AF_INET */, 1 | 02000000 /* STREAM | CLOEXEC */, 0);
@@ -946,6 +1122,8 @@ static void test_sockets(void) {
     EQ(L(getsockopt, u, 41, 26 /* IPV6_V6ONLY */, A(option), A(&size)), 0);
     (void)ttl;
     L(close, u);
+
+    test_no_room();
 
     // IPv4 options that std sets.
     long v4 = L(socket, 2, 2, 0);

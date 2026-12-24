@@ -595,7 +595,7 @@ def word_with_stub(tree, proof):
 # of `Word`s, so a word that is none has to be refused where it gets in. The first is a control.
 MACOS, START, WORDS, PUSHED = "../runtime/src/macos_arm64.rt", "../runtime/src/macos_arm64/start.rt", "../runtime/words/src/others.rt", "../abi/ffi/adapters/src/pushed.rt"
 WRONG_ROUTINES = [
-    ("only a comment", "runtime_words", WORDS, "/// `br xn`.", "/// `br xn`, to an address.", None),
+    ("only a comment in the words", "runtime_words", WORDS, "/// `br xn`.", "/// `br xn`, to an address.", None),
     ("a Word that is of no form", "runtime_words", WORDS, "/// `br xn`.",
      "/// No form's.\npub fn odd() -> Word {\n    Word { bits: 1 }\n}\n\n/// `br xn`.", "IsWord 1"),
     ("a routine with a number that is no Word", "runtime", MACOS, "&words.word(index).bits().to_le_bytes()",
@@ -632,7 +632,7 @@ def wrong_routines(tree, proof):
             print(f"accepted: control, {name}", flush=True)
         elif not said: raise Surprise(f"accepted, but wrong: {name}")
         elif why not in said: raise Surprise(f"{name}: refused, but not for {why}:\n{said[:3000]}")
-        else: print(f"refused for `{why}`: {name}", flush=True)
+        else: print(f"refused in the claim `{why}`: {name}", flush=True)
     shutil.rmtree(keep)
     return sum(1 for *_, why in WRONG_ROUTINES if why)
 
