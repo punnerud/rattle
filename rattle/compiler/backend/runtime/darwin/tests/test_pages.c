@@ -9,6 +9,7 @@
 #include <mach/mach.h>
 #include <mach/mach_traps.h>
 #include <mach/mach_vm.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
@@ -19,7 +20,7 @@
 static int bad;
 #define CHECK(c, ...) do { if (!(c)) { bad++; printf("  WRONG line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 
-static int last_error;
+static _Thread_local int last_error;
 static char *trap_map(uint64_t size) {
   mach_vm_offset_t at = 0;
   last_error = _kernelrpc_mach_vm_map_trap(task_self_trap(), &at, size, size >= BIG ? BIG - 1 : PG - 1,
@@ -120,6 +121,40 @@ static void refusals(void) {
     CHECK(!p && last_error && !plain(sizes[i]), "size %#llx gave %p", sizes[i], p);
   }
 }
+// `task_self_trap` gives a send right each time, so each call adds a user reference to the same name. The kernel counts
+// them up to MACH_PORT_UREFS_MAX and leaves the count there. Mapping has to work before that, at it and past it.
+static uint32_t references(void) {
+  mach_port_urefs_t n = 0;
+  CHECK(!mach_port_get_refs(mach_task_self(), mach_task_self(), MACH_PORT_RIGHT_SEND, &n), "no count");
+  return n;
+}
+// The SDK's headers don't have the limit. It is XNU's MACH_PORT_UREFS_MAX.
+enum { THREADS = 4, EACH = 60000, MOST = 65535 };
+static void *maps_often(void *failures) {
+  for (int i = 0; i < EACH; i++) {
+    uint64_t size = i % 2 ? BIG : PG;
+    char *p = trap_map(size);
+    if (!p || (uint64_t)p % size || p[0] || task_self_trap() != mach_task_self()) { ++*(long *)failures; continue; }
+    p[0] = 1;
+    if (munmap(p, size)) ++*(long *)failures;
+  }
+  return 0;
+}
+static void often(void) {
+  uint32_t first = references();
+  for (int i = 0; i < 1000; i++) CHECK(task_self_trap() == mach_task_self(), "another name");
+  uint32_t second = references();
+  pthread_t threads[THREADS]; long failures[THREADS] = {0};
+  for (int i = 0; i < THREADS; i++) CHECK(!pthread_create(&threads[i], 0, maps_often, &failures[i]), "no thread");
+  for (int i = 0; i < THREADS; i++) { pthread_join(threads[i], 0); CHECK(!failures[i], "%ld failures", failures[i]); }
+  uint32_t third = references();
+  long alone = 0; maps_often(&alone);
+  uint32_t last = references();
+  CHECK(!alone, "%ld failures past the limit", alone);
+  CHECK(third == MOST && last == third, "the count is %u and then %u", third, last);
+  printf("  often: %d maps by %d threads, then %d; references %u, %u after 1000 calls, %u, %u\n", THREADS * EACH, THREADS,
+         EACH, first, second, third, last);
+}
 // Under the address limit that the caller has set, until it is refused.
 static void runs_out(void) {
   long counts[2] = {0, 0};
@@ -132,7 +167,7 @@ static void runs_out(void) {
 }
 int main(int argc, char **argv) {
   if (argc > 1) runs_out();
-  else { shape(); churn(); forks(); refusals(); }
+  else { shape(); churn(); forks(); refusals(); often(); shape(); forks(); }
   printf("test_pages: %d wrong\n", bad);
   return bad != 0;
 }

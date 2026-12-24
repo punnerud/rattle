@@ -32,6 +32,8 @@ A module only says what a proof uses. It says nothing about any other use of the
 | 13 | `pthread_create` | Without attributes, either it gives 0 and there is one new thread, which calls the routine once with the argument, or it gives another number and there is none. It writes at most the 8 bytes for the thread's ID, and only before it returns, whichever it gives. The new thread may have begun by then. POSIX says so, and it's the last statement of `_pthread_create` in Apple's [`pthread.c`](https://github.com/apple-oss-distributions/libpthread/blob/main/src/pthread.c). The thread's stack has room for what it calls of libSystem: macOS gives it 512 KiB. Measured once: 1,600 waiting threads reserved 875 MiB for these stacks with their guard pages, 560 KiB each, and used 25 MiB. |
 | 14 | `mprotect` | With no rights, for whole pages: either it gives 0 and any access there ends the process, or it gives -1 and nothing is said about them. |
 | 15 | `pthread_exit` | It doesn't come back, and the thread ends. |
+| 16 | `task_self_trap` | It gives the name of the process's task port, the same each time, and changes nothing of the program's memory. |
+| 17 | `_kernelrpc_mach_vm_map_trap` | For the caller's own task, a size above 0, a mask of 16 KiB - 1 or 2 MiB - 1, `VM_FLAGS_ANYWHERE`, read and write, and 8 bytes that hold 0 for the address: either it gives 0, those 8 bytes hold a multiple of the mask + 1, and whole pages for the size are new there and zero, or it gives another number and nothing is mapped. |
 
 A call changes nothing else of the program's memory but `errno`, and nothing here says what `errno` holds. For `read` and
 `write`, `compiler/backend/arm64/darwin/specs/System.antt` does (`tells`). The modules state the numbers. What happens to memory and to other threads is stated where the services are, in
@@ -44,13 +46,25 @@ where the look at the word and the sleep are under the lock that a wake takes. T
 so the assumption rests on that reading and on the trials in `tests/run.py`, and on no promise from Apple.
 The public functions of 7 and 8 could replace them once macOS 14.4 is the oldest supported.
 
+**`_kernelrpc_mach_vm_map_trap` is a lower-level call.** Apple's `mach_traps.h` declares it and `task_self_trap`, without a
+version, and the SDK's list for libSystem exports both. `mach_vm_map` makes this call itself for plain memory, but has arguments at SP,
+which the runtime's routines never move. Both calls are in the published XNU of macOS 11 to 15 and 26.
+`compiler/backend/runtime/darwin/tests/test_pages.c` compares the call with `mmap`. It has passed on macOS 26.7.1 (M1) and
+26.7.2 (M3 Pro). It's part of the ordinary run on GitHub's macOS 15 and 26, and hasn't run there yet.
+
+**`task_self_trap` counts its callers.** Each call adds a user reference to the same name. The count stops at 65,535 and
+the call doesn't fail: in XNU's `ipc_right_copyout` the count stays at the most and the extra right is given
+back. That was read in one source each of macOS 11, 12, 13, 14, 26 and two of 15. The test maps 240,000 times from
+four threads and then 60,000 times past the limit: the name stayed the same, the count stayed at 65,535 and no mapping failed.
+A process has one such count, so nothing more is kept for each call. A program that reads it with `mach_port_get_refs` sees it.
+
 **On macOS a spawn may also be refused because the system wouldn't close the guard.** The runtime closes the pages
 below a new thread's stack with `mprotect`. If that fails it starts no thread, and the program is told that the spawn
 was refused. The model counts it with the threads that the system refused (`closes` in `Machine.antt`). So where the
 claim says that a refused spawn was refused a thread or memory, on macOS "a thread" includes this. Linux closes
 nothing, and there the words mean what they did.
 
-Numbers 10 to 15 are used by `compiler/backend/arm64/darwin/specs/Threads.antt`, or will be. No proof rests on them yet.
+Numbers 10 to 17 are used by `compiler/backend/arm64/darwin/specs/Threads.antt`, or will be. No proof rests on them yet.
 None of them says anything about memory order.
 
 ## Checking
