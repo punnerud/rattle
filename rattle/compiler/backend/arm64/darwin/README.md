@@ -266,6 +266,14 @@ for a program that has them. What that takes for granted:
   SP, where `main`'s stack ends. No theorem about a program takes it: it is what makes "C changes none of the program's memory"
   fair to assume. `tests/rattle-mac/spawns/stacks.c` compares SP with what is mapped while a program runs, which is a
   measurement and no proof.
+- **A new thread sees what was stored before it was started.** Two barriers here are ours: a `DMB ISH` right before the
+  call of `pthread_create`, and another as the new thread's first word. For them to order anything, the new
+  thread must begin because of the call, by something that it gets from memory which the call wrote, such as its argument.
+  That happens in libSystem and the kernel, so it is assumed. POSIX says it outright: `pthread_create` is on the list of
+  functions that synchronize memory (XBD 4.12). A program that C starts its threads for, by `../../runtime/darwin/threads.c`,
+  has no barrier of ours and rests on that promise alone. In `order`, `starts` is this assumption.
+  The three words that the spawning thread leaves are stored by `STLR`. With the barrier, `STR` would do as well, but the
+  original's thread model asks for each as an atomic write, and on ARM64 the proof takes only an ordered access for that (`Orders`).
 - **These premises don't contradict each other**: `ThreadExample.antt` has one kernel that is as `IsDarwin` and `HasThreads`
   say, with a thread that starts another, maps pages in both ways, waits and wakes. That macOS is like it stays an assumption.
 - **The import's address is in the image** (`slot_is_fixed`), as bytes that never change. The original's image doesn't

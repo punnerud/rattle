@@ -815,6 +815,10 @@ WRONG_SYSTEM = [
     ("an `unmap_pages` that takes the start of its first page", "../specs/Freed",
      [("inner_start address = (address + 16383) / 16384", "inner_start address = address / 16384")], "Unmapping"),
     ("a C that keeps 16 bytes of the stack", "../specs/Threads", [("      → after.sp ≡ before.sp\n  pub new_stack", "      → after.sp + 16 ≡ before.sp\n  pub new_stack")], "Promise"),
+    ("a spawn that leaves the function by a plain STR", "Spawning", [("0xC89FFC6A,", "0xF900006A,")], "Handing"),
+    ("a spawn that leaves the argument by a plain STR", "Spawning", [("0xC89FFD2B,", "0xF900012B,")], "Handing"),
+    ("a spawn that leaves the mapping's start by a plain STR", "Spawning", [("0xC89FFD28,", "0xF9000128,")], "Handing"),
+    ("a spawn that leaves the mapping's start where the argument is", "Spawning", [("0x91004069,", "0x91002069,")], "Handing"),
     ("a new thread that may begin without room", "../specs/Threads", [("→ HasRoom may_call child.sp", "→ HasRoom may_call parent.sp")], "Promise"),
 ]
 

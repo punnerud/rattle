@@ -5,26 +5,29 @@
 
 from Arm64.Decode use Instr, decode, decode_more, richer
 from Arm64.Execute use execute
-from Arm64.Richer use Transfer, ahead, decode_richer, moves
+from Arm64.Richer use decode_richer, store_release, sum_constant
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
-from Rattle.arm64_darwin.specs.Lemmas.Asking use same_stored_bytes
+from Rattle.arm64_darwin.specs.Lemmas.Asking use narrows, same_stored_bytes
 from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_code
 from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
-from Rattle.arm64_darwin.specs.Lemmas.Library use find, found, saved
+from Rattle.arm64_darwin.specs.Lemmas.Library use find, found, saved, without
+use Rattle.arm64_darwin.specs.Lemmas.Library
 from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
 from Rattle.arm64_darwin.specs.Lemmas.Spawning use spawn_words
+from Rattle.arm64_darwin.specs.Lemmas.Stub use goes_on
 from Rattle.arm64_theory.specs.Chip use HasWord, cpu_of, machine_of
 from Rattle.arm64_theory.specs.Lemmas.Steps use goes_one_way, may_run, word_at
+from Rattle.assembler.specs.Follows use arrives
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Lemmas.Bytes use stored_writes
 from Rattle.assembler.specs.Machine use stored
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleFunction.Processor use Cpu, atomic, writes
 from RattleLanguage.Bytes use in_range, range
-from RattleThreads.Build use Build
-from RattleThreads.Stubs use HasImage, RunsOnce, Stores, has_run
+from RattleThreads.Build use Build, Region
+from RattleThreads.Stubs use HasImage, RunsOnce, RunsWithin, Stores, has_run
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -58,17 +61,16 @@ mod _ {quiet : Quiet} {interface : Interface}
     (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
     (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47)
     (scratch : ℕ → Bool) where
-  -- `STR XT, [XN, #]`, as one access of a whole word that lies on 8 bytes.
+  -- `STLR XT, [XN]`, as one access of a whole word that lies on 8 bytes.
   store_once :
-      {word value start place offset : ℕ} {known : List (ℕ × ℕ)} (k t n : ℕ)
+      {word value place : ℕ} {known : List (ℕ × ℕ)} (k t n : ℕ)
       (contents : ℕ → ℕ) {Rest : Cpu Registers → Type 0} (cpu : Cpu Registers)
       → Knows (base + 4 * k) sp known cpu.bytes cpu
       → k < 1000
       → HasWord build.host.image (base + 4 * k) word
-      → decode word ≡ some (richer (moves Transfer.store 3 (ahead n offset) t))
+      → decode word ≡ some (richer (store_release 3 t n))
       → (eqb n 31 ≡ false) × (eqb t 31 ≡ false)
-      → (find n known ≡ some start) × (find t known ≡ some value)
-      → (start + offset) % 2 ^ 64 ≡ place
+      → (find n known ≡ some place) × (find t known ≡ some value)
       → (place % 8 ≡ 0) × (place + 8 < 2 ^ 47)
       → ((a : ℕ)
           → in_range (range place 8) a ≡ true
@@ -81,18 +83,17 @@ mod _ {quiet : Quiet} {interface : Interface}
           (λ after next.
             ((a : ℕ) → in_range (range place 8) a ≡ true → after a ≡ contents a) × Rest next)
           cpu
-  store_once {word} {value} {place = place} {offset = offset} {known} k t n contents {Rest} cpu
-        knows is_near has_word means are_plain are_there is_place is_whole same rest =
-      let i : Instr = richer (moves Transfer.store 3 (ahead n offset) t) in
+  store_once {word} {value} {place} {known} k t n contents {Rest} cpu
+        knows is_near has_word means are_plain are_there is_whole same rest =
+      let i : Instr = richer (store_release 3 t n) in
       let has_t = found t known cpu.registers.x are_there.1 knows.has in
-      let place_is : (cpu.registers.x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ place =
-        rw (found n known cpu.registers.x are_there.0 knows.has) is_place in
+      let place_is : cpu.registers.x n % 2 ^ 64 ≡ place = found n known cpu.registers.x are_there.0 knows.has in
       let at_word = word_at knows.at has_word in
       let whole : cpu.registers.pc % 4 ≡ 0 = rw knows.at (omega only is_aligned) in
       let rights = atomic (writes (range place 8)) in
       let may =
         may_run {rights = rights} {now = cpu} at_word whole means (rw are_plain.0 refl)
-          (rw (are_plain.0, place_is) (refl, is_whole.0, is_whole.1)) in
+          (tt, rw (are_plain.0, place_is) (refl, is_whole.0, is_whole.1)) in
       (inl may,
         λ after step.
           let is : after ≡ cpu_of (execute i (machine_of cpu)) =
@@ -114,14 +115,43 @@ mod _ {quiet : Quiet} {interface : Interface}
                 has_ram = refl;
               })))
 
-  -- The three, from word 60: the first of them at once.
-  pub hands_words : (v : ℕ → ℕ) (from function argument mapping : ℕ)
+  -- `ADD X9, X3, #`, between two of them: where the next one goes.
+  finds_next :
+      {word from value : ℕ} {rest_known : List (ℕ × ℕ)} (region : Region) (start : Cpu Registers)
+      (k offset : ℕ) {Then : Cpu Registers → Type 0} (cpu : Cpu Registers)
+      → let known = rest_known in
+        Knows (base + 4 * k) sp known cpu.bytes cpu
+      → k < 1000
+      → HasWord build.host.image (base + 4 * k) word
+      → decode word ≡ some (richer (sum_constant true false false offset 9 3))
+      → find 3 known ≡ some from
+      → (from + offset ≡ value) × (value < 2 ^ 64)
+      → ((next : Cpu Registers)
+          → next.bytes ≡ cpu.bytes
+          → Knows (base + 4 * suc k) sp ((9, value) ∷ without 9 known) next.bytes next
+          → Then next)
+      → RunsWithin build scratch (λ _. false) Then cpu
+  finds_next {value} {rest_known} region start k offset cpu knows is_near has_word means is_there is_value rest
+        readable writable _ _ =
+      goes_on {quiet = quiet} {interface = interface} build region start
+        (Library.gives {readable = readable} {writable = writable}
+          (Knows (base + 4 * suc k) sp ((9, value) ∷ without 9 rest_known) cpu.bytes) base sp is_aligned is_low
+          {value = value} {i = richer (sum_constant true false false offset 9 3)} k 9 _ knows is_near has_word means refl
+          refl refl
+          (rw (found 3 rest_known cpu.registers.x is_there knows.has) (omega only is_value))
+          λ _ there. arrives there)
+        λ next there. has_run (λ a _. ap (λ (bytes : ℕ → ℕ). bytes a) there.has_ram,
+          rest next there.has_ram
+            (record { at = there.at; has_sp = there.has_sp; has = there.has; has_ram = refl }))
+
+  -- The three, from word 58: the first of them at once.
+  pub hands_words : (region : Region) (start : Cpu Registers) (v : ℕ → ℕ) (from function argument mapping : ℕ)
       {Then : Cpu Registers → Type 0} (cpu : Cpu Registers)
       → HasRoutine build.host.image base spawn_words
       → (from % 8 ≡ 0) × (from + 24 < 2 ^ 47)
       → let known =
           (3, from) ∷ (10, function) ∷ (11, argument) ∷ (8, mapping) ∷ saved v in
-        Knows (base + 4 * 60) sp known cpu.bytes cpu
+        Knows (base + 4 * 58) sp known cpu.bytes cpu
         → ((last : Cpu Registers)
             → last.bytes ≡ cpu.bytes
             → Knows (base + 4 * 63) sp known last.bytes last
@@ -136,22 +166,31 @@ mod _ {quiet : Quiet} {interface : Interface}
                   next)
             cpu
   unfolding decode decode_more decode_richer
-  hands_words v from function argument mapping {Then} cpu code is_whole knows rest =
+  hands_words region start v from function argument mapping {Then} cpu code is_whole knows rest =
       let contents = handed_words from function argument mapping in
       let known = (3, from) ∷ (10, function) ∷ (11, argument) ∷ (8, mapping) ∷ saved v in
       λ _.
-        store_once {value = function} {offset = 0} {known = known} 60 10 3 contents {Rest = Stores build scratch contents 2 (from + 8) Then} cpu knows omega
-          (code 60 omega refl) refl (refl, refl) (refl, refl) (omega only is_whole)
+        store_once {value = function} {known = known} 58 10 3 contents {Rest = Stores build scratch contents 2 (from + 8) Then} cpu knows omega
+          (code 58 omega refl) refl (refl, refl) (refl, refl)
           (omega only is_whole) (first cpu.bytes)
-          λ second same b. λ _ _ _ _. has_run (λ _ _. refl, λ _.
-            store_once {value = argument} {offset = 8} {known = known} 61 11 3 contents {Rest = Stores build scratch contents 1 (from + 8 + 8) Then} second b
-              omega (code 61 omega refl) refl (refl, refl) (refl, refl) (omega only is_whole)
-              (omega only is_whole) (middle second.bytes)
-              λ third same_too c. λ _ _ _ _. has_run (λ _ _. refl, λ _.
-                store_once {value = mapping} {offset = 16} {known = known} 62 8 3 contents {Rest = Then} third c
-                  omega (code 62 omega refl) refl (refl, refl) (refl, refl) (omega only is_whole)
-                  (omega only is_whole) (final third.bytes)
-                  λ last at_last d. rest last (at_last ∙ same_too ∙ same) d))
+          λ second same b.
+            finds_next {from = from} {value = from + 8} {rest_known = known} region start 59 8 second b omega
+              (code 59 omega refl) refl refl (refl, omega only is_whole)
+            λ third same_b c _.
+              store_once {value = argument} {known = (9, from + 8) ∷ known} 60 11 9 contents {Rest = Stores build scratch contents 1 (from + 8 + 8) Then} third c
+                omega (code 60 omega refl) refl (refl, refl) (refl, refl)
+                (omega only is_whole) (middle third.bytes)
+                λ fourth same_c d.
+                  finds_next {from = from} {value = from + 8 + 8} {rest_known = (9, from + 8) ∷ known} region start 61 16 fourth d
+                    omega (code 61 omega refl) refl refl (omega only tt, omega only is_whole)
+                  λ fifth same_d e _.
+                    store_once {value = mapping} {known = (9, from + 8 + 8) ∷ known} 62 8 9 contents {Rest = Then} fifth e
+                      omega (code 62 omega refl) refl (refl, refl) (refl, refl)
+                      (omega only is_whole) (final fifth.bytes)
+                      λ last same_e f.
+                        rest last (same_e ∙ same_d ∙ same_c ∙ same_b ∙ same)
+                          (narrows known ((9, from + 8 + 8) ∷ known)
+                            (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))))))) f)
     where
       first : (bytes : ℕ → ℕ) (a : ℕ)
           → in_range (range from 8) a ≡ true

@@ -74,7 +74,7 @@ def stand_in(prove, seen, out):
             its = []
             for name, old, new, module in prove.EVERY_WORD:
                 edits = {}
-                for file, a, b in [(prove.ENCODING, old, new), *prove.ALONG.get(name, [])]: edits.setdefault(file, []).append((a, b))
+                for file, a, b in [(prove.ENCODING, old, new), *getattr(prove, "ALONG", {}).get(name, [])]: edits.setdefault(file, []).append((a, b))
                 if all(differs(tree, file) == edited(file, pairs) for file, pairs in edits.items()): its.append((len(edits), module))
             module = max(its, key=lambda it: it[0])[1] if its else None
             if module: return f"--> x/arm64/theory/lemmas/{module}.antt"
@@ -288,7 +288,7 @@ class Steps(unittest.TestCase):
             # Each job reports the steps that the plan has for it. The real jobs take hours, and the verdict comes after all of them.
             self.assertEqual({r["job"]: sorted(r["steps"]) for r in results_of(at + "/out")}, {j: sorted(s) for j, s in ci_proofs.expected(["x86", "x86-all"]).items()})
             tested = [label.split(":")[-1] for label in ci_proofs.theorem_tests()[0]]
-            self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source", "runtime_words"]))
+            self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source"]))
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])
             self.assertFalse([c for c in more if c[0] == "logic"])
             print(f"\nx86-all: theorems of {len(proved)} crates")
