@@ -8,7 +8,8 @@
 //! `runtime_words::block` says, and two routines of the runtime move that to and from the registers:
 //!
 //! - `_call_c` (see [`crate::call_c`]) takes the block at `r10`, whose stack arguments follow it. It calls C
-//!   with them and writes C's result back.
+//!   with them and writes C's result back. A call with nothing on C's stack goes to `_call_c_in_registers`
+//!   instead, which does the same and never writes sp.
 //! - `_enter` ([`crate::enter`]) is what an `extern "C" fn` jumps to, with x16 at what follows. It makes the
 //!   block from C's registers, calls what follows on a Rattle stack with the block at `r10`, and gives C the
 //!   result that this wrote back.
@@ -18,6 +19,7 @@
 use crate::classes::Value;
 use crate::code::{DANGLING, Step, assemble_after, at, xmm};
 ghost { from Rattle.adapters.specs.Made use PutsWord };
+ghost { from Rattle.adapters.types use InRegisters };
 ghost { from Rattle.runtime_words.specs.Words use AreWords };
 ghost { from std.Bool use false, true };
 
@@ -74,6 +76,19 @@ struct Adapter<'a> {
     size: u64,
 }
 
+/// Which routine calls C. The one for `InRegisters` copies no arguments to C's stack.
+#[derive(Clone, Copy)]
+enum Passing {
+    InRegisters,
+    OnStack,
+}
+
+fn passing(stack_bytes: u64) -> Passing
+    ensures { result ≡ InRegisters → stack_bytes ≡ 0 }
+{
+    if stack_bytes == 0 { Passing::InRegisters } else { Passing::OnStack }
+}
+
 /// Rattle calls this, and it calls a C function through its stub, or else its own first argument.
 pub(crate) fn call(plan: &Plan, stub: Option<ItemId>) -> Option<Code> {
     let mut adapter = Adapter::new(plan, Direction::ToC)?;
@@ -90,7 +105,11 @@ pub(crate) fn call(plan: &Plan, stub: Option<ItemId>) -> Option<Code> {
     adapter.emit(Mov(Rax, Imm(near(aligned(theirs)))));
     adapter.store(Rax, at(Rsp, block::STACK as i32));
     adapter.emit(Mov(R10, Reg(Rsp)));
-    adapter.refer(Call, crate::call_c().symbol());
+    let routine = match passing(theirs) {
+        Passing::InRegisters => crate::call_c_in_registers(),
+        Passing::OnStack => crate::call_c(),
+    };
+    adapter.refer(Call, routine.symbol());
 
     adapter.give_to_rattle()?;
     adapter.close_frame();
@@ -212,10 +231,18 @@ impl<'a> Adapter<'a> {
     /// Checks the frame against the stack's limit in `r15`. This is signed, so it also catches a frame that
     /// would start below address 0. It changes `rax`.
     fn open_frame(&mut self) {
-        self.emit(MovAbs(Rax, self.size.wrapping_neg()));
+        // `_call_c` saves registers below the frame and its own return address.
+        let below: u32 = match self.direction {
+            Direction::ToC => block::CALL_BYTES + 16,
+            Direction::FromC => 0,
+        };
+        self.emit(MovAbs(Rax, self.size.saturating_add(below as u64).wrapping_neg()));
         self.emit(Alu(Add, Rax, Reg(Rsp)));
         self.emit(Alu(Cmp, Rax, Reg(R15)));
         self.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
+        if below > 0 {
+            self.emit(Alu(Add, Rax, Imm(below as i32)));
+        }
         self.emit(Mov(Rsp, Reg(Rax)));
     }
 
