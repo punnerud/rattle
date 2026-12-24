@@ -171,7 +171,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a step may need the access after it", STEPPED, "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ slot\n",
      "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ suc slot\n", "same_at"),
     ("a step finds what a later access gave", STEPPED, "        (now slot address)\n", "        (now (suc slot) address)\n", "same_found"),
-    ("an access may be of another step than the one it lies in", STEPPED, "slot < first thread (suc step) → number thread slot ≡ step", "slot < first thread (suc step) → step ≡ step", "settled"),
+    ("an access may be of another step than the one it lies in", STEPPED, "slot < first thread (suc step) → number thread slot ≡ step", "slot < first thread (suc step) → step ≡ step", "alike_by_access"),
     ("LDAR is a plain load", ON_ARM64, "is_ldar (richer (load_acquire _ _ _)) = true", "is_ldar (richer (load_acquire _ _ _)) = false", "load_kind"),
     ("a plain store is STLR", ON_ARM64, "is_stlr _ = false", "is_stlr _ = true", "store_kind"),
     ("a load counts as a store", ON_ARM64, "in_kind i (some (reads address size)) = loads (is_ldar i) address size",

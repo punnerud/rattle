@@ -172,7 +172,7 @@ and not about the processor. A failed CASAL has a `DMB ISHLD` after it, and LDAR
   [below](#from-a-run-of-the-model). What is left is:
   - that the graph's fences are the program's `DMB` words. `is_fenced` asks for a `DMB ISHLD` event after a failed CASAL, but
     nothing ties that event to a word of the program.
-  - a run of several threads that meets it all. in `Meets` the others stand still, and no load finds a
+  - a run of several threads that meets it all. In `Meets` the others stand still, and no load finds a
     store by way of an update.
   - system calls, as updates of words of the system, which macOS doesn't promise.
 - The model has no LDXR or STXR, no DMB of other kinds, and no LDADDAL or SWPAL whose result goes to XZR, which isn't an acquire. Neither encoder writes those.
