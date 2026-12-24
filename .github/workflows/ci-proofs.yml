@@ -9,7 +9,7 @@ on:
         description: 'the commit to check (empty: the head of the branch that this is started on)'
         default: ''
       parts:
-        description: 'all, or some of: arm64 x86 recheck hardware x86-all. Only `all` can end in a pass, and it is without x86-all'
+        description: 'some of: arm64 x86 recheck hardware x86-all o3. `all` is the first four, and `all o3` adds one. Only with `all` can it end in a pass'
         default: 'all'
 
 permissions:
@@ -41,6 +41,8 @@ jobs:
       x86-theorems: ${{ steps.plan.outputs.x86-theorems }}
       x86-all: ${{ steps.plan.outputs.x86-all }}
       x86-all-groups: ${{ steps.plan.outputs.x86-all-groups }}
+      o3: ${{ steps.plan.outputs.o3 }}
+      o3-wrong: ${{ steps.plan.outputs.o3-wrong }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,7 +64,7 @@ jobs:
 
   build:
     needs: plan
-    if: needs.plan.outputs.arm64 == 'yes' || needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes'
+    if: needs.plan.outputs.arm64 == 'yes' || needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes' || needs.plan.outputs.o3 == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
@@ -267,6 +269,71 @@ jobs:
           ground: x86-ground
           ground-sum: ${{ needs.x86-ground.outputs.sum }}
 
+  # What performs/prove.py proves of the optimizer on ARM64. Its crates below the goals aren't quite arm64-ground's.
+  o3-ground:
+    needs: [plan, build]
+    if: needs.plan.outputs.o3 == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    outputs:
+      sum: ${{ steps.part.outputs.sum }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        id: part
+        with:
+          job: o3-ground
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          pack: 'yes'
+
+  o3-theorems:
+    needs: [plan, build, o3-ground]
+    if: needs.plan.outputs.o3 == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        with:
+          job: o3-theorems
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          ground: o3-ground
+          ground-sum: ${{ needs.o3-ground.outputs.sum }}
+
+  o3-wrong:
+    needs: [plan, build, o3-ground]
+    if: needs.plan.outputs.o3 == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.o3-wrong) }}
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        with:
+          job: o3-wrong-${{ matrix.group }}
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          ground: o3-ground
+          ground-sum: ${{ needs.o3-ground.outputs.sum }}
+
   # AnTT's checker with no elaborator reads all the terms again, from the logic up.
   recheck:
     needs: [plan, build, arm64-ground, arm64-theorems]
@@ -321,7 +388,7 @@ jobs:
 
   # It always runs, and fails unless every expected step has a result from this run. A skipped job is a fault too.
   verdict:
-    needs: [plan, build, arm64-ground, arm64-theorems, arm64-wrong, arm64-model, x86-ground, x86-theorems, x86-all, recheck, hardware]
+    needs: [plan, build, arm64-ground, arm64-theorems, arm64-wrong, arm64-model, x86-ground, x86-theorems, x86-all, o3-ground, o3-theorems, o3-wrong, recheck, hardware]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 20
