@@ -85,7 +85,9 @@ wording was needed for it: a byte that one thread is about to read plainly may o
   `logic/semantics/machine/src/History.antt` agrees but for two cases (`MayMix` in `refinement/threads/src/Mixing.antt`): two `SeqCst` updates, and a
   compare-exchange as the only one that may write. The theorem says nothing of a source that does either. All other pairs are
   proved to be on the same bytes, the runtime's own words among them: tables, slots and spare pages (`atomics_match`).
-- **`no_unmap`: a program that unmaps memory.** `order` has `munmap`, but the step from the original's process doesn't.
+- **`to_system`: the way from the program's call to `munmap` itself.** The theorem takes a program that gives pages back. It asks that the import's
+  words reach `munmap` with the same request, and that is still to be proved. A call also has to lie between two `DMB ISH`, which only
+  `unmap_pages` does so far: a thread's end and a start that fails have the first alone.
 
 It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started later. A
 program that starts a thread in the middle of its run isn't covered. And it takes that only a word outside the model asks the system (`asks`).

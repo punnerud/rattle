@@ -214,7 +214,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       sizes in one of the two ways that MIR allows: two `SeqCst` updates, or a compare-exchange as the only one that may write. This is a premise
       of the theorem (`never_mixes`) and not one of our assumptions, so M7.4 isn't done while it stands. For all other atomics, and for the
       runtime's own words, it is proved that they are on the same bytes. We searched the library, the runtime and the compiler and found no such use.
-    - [ ] **Gap: unmapping.** The same theorem says nothing of a program that calls `munmap` (`no_unmap`).
+    - [ ] **Gap: unmapping.** The same theorem takes a program that calls `munmap`, but only on the premise that the import's words reach it with
+      the same request (`to_system`), and not where the call has a barrier on one side alone, as at a thread's end.
     - [ ] Thread starts, and system calls other than `munmap`. The theorem takes one point of the run where all threads exist already, so it says nothing
       yet of a program that starts a thread later.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
