@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- From the simulation of single steps to `NeverRaces`, which is about finite runs. The last step is part of the timeline, so the
+-- simulation has foreseen it.
+
+from Prim.Native.Nat use suc
+from RattleFunction.Processor use Processor
+from RattleInstances.Behavior use Source
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Machine use Host, Label, Process, ProcessStep
+from RattleThreads.Proofs.Endless.Dues use next_dues
+from RattleThreads.Proofs.Endless.Ghost use ghost_at
+from RattleThreads.Proofs.Endless.Retries use next_retries
+from RattleThreads.Proofs.Endless.Timeline use path_timeline, step_timeline, summary_of
+from RattleThreads.Proofs.Forward use Forward, history_length
+from RattleThreads.Races use HasNoRace, KeepsReads, NeverRaces
+from RattleThreads.Runs use ProcessSteps
+from std.List use List
+from std.Option use none
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} {host : Host processor} {source : Source} {first : Process processor}
+    (forward : Forward host source first) where
+  no_race_after : {labels : List Label} {now : Process processor}
+      → ProcessSteps host first labels now
+      → now.ended ≡ none
+      → HasNoRace host now
+  no_race_after path goes_on =
+      let (line, starts, end, reaches) = path_timeline host path in
+      let it = ghost_at forward line starts end in
+      subst (HasNoRace host) reaches (
+        forward.never_races (line.state end) it.foresight it.state it.used it.measures it.related
+          (ap (λ (it : Process processor). it.ended) reaches ∙ goes_on))
+
+  reads_kept_after : {labels : List Label} {now : Process processor}
+      → ProcessSteps host first labels now
+      → now.ended ≡ none
+      → (mover : ThreadId) (label : Label) (after : Process processor)
+      → ProcessStep host now mover label after
+      → after.ended ≡ none
+      → (races : HasNoRace host now) × KeepsReads host now races mover after
+  reads_kept_after {now} path goes_on mover label after step still_goes_on =
+      let (line, starts, time, here, marked, next) =
+        step_timeline host path mover label goes_on step in
+      let it = ghost_at forward line starts time in
+      let goes_on_here : (line.state time).ended ≡ none =
+        ap (λ (it : Process processor). it.ended) here ∙ goes_on in
+      let went : ProcessStep host (line.state time) mover label (line.state (suc time)) =
+        subst (ProcessStep host (line.state time) mover label) (sym next)
+          (subst (λ it. ProcessStep host it mover label after) (sym here) step) in
+      let (_, tags, retags, _) =
+        next_dues host line time it.bound it.foresight.tags it.dues mover label
+          (history_length it.state) marked (summary_of host (line.state time) mover went) in
+      let (will_retry, _, kept) = next_retries host line time it.foresight.will_retry it.retries in
+      let keeps =
+        forward.keeps_reads (line.state time) (line.state (suc time)) it.foresight
+          (record { tags = tags; will_retry = will_retry }) it.state it.used it.measures mover label
+          it.related goes_on_here went (record { retags = retags; retries = kept })
+          (ap (λ (it : Process processor). it.ended) next ∙ still_goes_on) in
+      subst (λ now. (races : HasNoRace host now) × KeepsReads host now races mover after) here
+        (subst
+          (λ after.
+            (races : HasNoRace host (line.state time)) × KeepsReads host (line.state time) races
+              mover after)
+          next
+          (forward.never_races (line.state time) it.foresight it.state it.used it.measures
+              it.related goes_on_here,
+            keeps))
+
+  pub never_races : NeverRaces host first
+  never_races = record { has_no_race = λ _ _. no_race_after; keeps_reads = λ _ _. reads_kept_after }

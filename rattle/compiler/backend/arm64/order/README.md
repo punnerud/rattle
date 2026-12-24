@@ -74,7 +74,8 @@ does on ARM64 what it can do in turns.** There is one run in turns (`InTurns`), 
 
 What has to hold is about turns only (`NoRaces`). The original asks the same of x86, but of the source: `ThreadsAreCorrect` in
 `refinement/threads/src/Theorem.antt` takes `IsSafe source`, and a race stops MIR's machine with an outcome that isn't safe (`record_access` in
-`logic/semantics/machine/src/History.antt`). The prover shows that of each program. That the compiled words then have no race
+`logic/semantics/machine/src/History.antt`). The prover shows that of each program, and `threads_never_race` there says that
+no two threads' next plain accesses then race, all along a run of its process. That the compiled words then have no race
 is for the proof that joins the threads, here as there. Atomic accesses of two sizes to the same bytes count as a race, as MIR's
 `conflict` in `logic/semantics/machine/src/History.antt` says.
 

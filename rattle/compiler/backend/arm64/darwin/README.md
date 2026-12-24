@@ -146,6 +146,8 @@ A change that can't even be read counts as a surprise, and each line ends with t
 It also lets `grind` look for a contradiction in the premises, and in one case where there is one.
 `tests/threads.py OUT` does the same for a change to `refinement/threads`: a process may now start with a stack, as on
 macOS, while Linux's claims one (`IsStartWith`, `threads_are_correct_with`). No process here is shown to start so yet.
+It also has eight changes to what `threads_never_race` says: that a step leaves the other threads' pictures as they are, and that no two
+threads race along a run.
 
 The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. On x86 they
 have only had a trial: 46 of 47 crates checked with `--trial`, with these changes and without them, on a tree that was

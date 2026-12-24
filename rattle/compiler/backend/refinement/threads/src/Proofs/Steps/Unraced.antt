@@ -1,0 +1,260 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- From the invariant to `HasNoRace` and `KeepsReads`, which are about the process itself.
+
+from Prim.Native.Nat use ℕ
+from RattleFunction.Processor use Processor
+from RattleLanguage.Options use is_some
+from RattleMachine.Proofs.Progress use by_option
+from RattleMachine.Thread use Thread
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use IsPlain, Log, lets_read, lets_write, seen_by
+from RattleThreads.Kernel use Service
+from RattleThreads.Machine use
+    Host, KernelStep, Label, Phase, Process, ProcessStep, Task, UserStep, by_kernel, by_user,
+    executing, flushes, flushes_early, grants_thread, wakes_some, woken_up
+from RattleThreads.Proofs.Foresight use Foresight
+from RattleThreads.Proofs.SharingLaws use rights_of
+from RattleThreads.Proofs.Steps.Alone use own_rights, runs_alone
+from RattleThreads.Proofs.Steps.Invariant use
+    Delay, Ghost, IsLeaving, IsLiving, Premises, leaving, leaving_rights, living, scene_of,
+    slice_of, unborn, whole_of
+from RattleThreads.Proofs.Steps.Moves use assigned_elsewhere
+from RattleThreads.Proofs.Steps.Races use Runs, plain_is_own, plain_read_stays, plain_write_is_alone
+from RattleThreads.Proofs.Steps.Sound use image_is_readable, picture_is_readable, runs_or_leaves
+from RattleThreads.Proofs.Steps.Tidied use HasCore, veiled_of
+from RattleThreads.Proofs.Steps.Tidy use tidied
+from RattleThreads.Proofs.Steps.Unveil use read_is_unspoiled, tidy_at
+from RattleThreads.Proofs.Steps.User use leaves_alone, may_be_alone
+from RattleThreads.Proofs.Steps.Veil use seen_alike
+from RattleThreads.Races use HasNoRace, KeepsReads, UnderWay
+from RattleThreads.Runs use MayRead
+from native.List use get_elem?, get_elem?-eq-none
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## A step leaves the other threads' instructions as they are
+
+mod _ {processor : Processor} (host : Host processor) (now : Process processor)
+    (mover id : ThreadId) (differs : ¬ (id ≡ mover)) {start : processor.Registers} {log : Log}
+    (is_at : now.tasks id ≡ executing start log) where
+  after_user : {task : Task processor} {label : Label} {after : Process processor}
+      → UserStep host now mover task label after
+      → after.tasks id ≡ executing start log
+  after_user (UserStep.begins _) = assigned_elsewhere now.tasks mover _ id differs ∙ is_at
+  after_user (UserStep.acts _ _ _) = assigned_elsewhere now.tasks mover _ id differs ∙ is_at
+  after_user (UserStep.retires _ _ _ _) = assigned_elsewhere now.tasks mover _ id differs ∙ is_at
+  after_user (UserStep.enters _) = assigned_elsewhere now.tasks mover _ id differs ∙ is_at
+  after_user (UserStep.resumes _) = assigned_elsewhere now.tasks mover _ id differs ∙ is_at
+  after_user UserStep.leaves = assigned_elsewhere now.tasks mover _ id differs ∙ is_at
+
+  woken_or_not :
+      (wakes : Bool) → cond wakes (woken_up (now.tasks id)) (now.tasks id) ≡ executing start log
+  woken_or_not true = ap woken_up is_at
+  woken_or_not false = is_at
+
+  mod _ (has_started : ¬ (id ≡ now.task_count)) where
+    after_kernel :
+        {registers : processor.Registers} {service : Service} {phase next : Phase}
+        {after : Process processor}
+        → KernelStep host now mover registers service phase next after
+        → after.tasks id ≡ executing start log
+    after_kernel (grants_thread _ _ _ _) =
+        assigned_elsewhere now.tasks now.task_count _ id has_started ∙ is_at
+    after_kernel (wakes_some is_woken _ _ _ _) = woken_or_not (is_woken id)
+    after_kernel _ = is_at
+
+    pub still_executing : {label : Label} {after : Process processor}
+        → ProcessStep host now mover label after
+        → after.tasks id ≡ executing start log
+    still_executing (by_user _ went) = after_user went
+    still_executing (by_kernel {after} _ went) =
+        assigned_elsewhere after.tasks mover _ id differs ∙ after_kernel went
+    still_executing (flushes _ _ _) = is_at
+    still_executing (flushes_early _ _ _ _ _ _) = is_at
+
+mod _ {processor : Processor} (given : Premises processor) {now : Process processor}
+    {old : Foresight} {delays : ThreadId → Delay given.protocol.Rank} {ghost : Ghost processor}
+    (has : HasCore given now old delays ghost) where
+  abbrev IsUnderWay : (id : ThreadId) (start : processor.Registers) (log : Log) → Type 0
+  IsUnderWay id start log = Runs given has.core id start log ⊎ IsLeaving given (executing start log)
+
+  how : (id : ThreadId) (start : processor.Registers) (log : Log)
+      → now.tasks id ≡ executing start log
+      → IsUnderWay id start log
+  how id start log is_at =
+      runs_or_leaves given has.core id start log
+        (tidy_at given.build.host (veiled_of given has) id _ is_at)
+
+  under_way : (id : ThreadId) (start : processor.Registers) (log : Log)
+      → IsUnderWay id start log
+      → UnderWay given.build.host now id start log
+  under_way id start log (inl it) =
+      let alone =
+        runs_alone given id it (scene_of (tidied now old.will_retry has.clean) old.tags) ghost
+          has.core.books has.core.shared refl in
+      record {
+        rights = own_rights given id it;
+        bytes = alone.bytes;
+        is_alone = may_be_alone given id alone (now.stable id) it.is_stable;
+      }
+  under_way id start log (inr it) = record {
+    rights = leaving_rights given;
+    bytes = _;
+    is_alone =
+        (leaves_alone given id
+          (whole_of (scene_of (tidied now old.will_retry has.clean) old.tags) ghost) has.core.shared
+          (now.stable id) start log it).0;
+  }
+
+  -- No thread may write what the image holds.
+  image_is_kept :
+      (one two : ThreadId) {start : processor.Registers} {log : Log}
+      (it : Runs given has.core one start log)
+      → IsPlain (own_rights given one it)
+      → (address : ℕ) → is_some (given.build.host.image.bytes address) ≡ true
+      → lets_write (own_rights given one it) address ≡ true
+      → one ≡ two
+  image_is_kept one two it is_plain address in_image may =
+      let own = plain_is_own given has.core one it is_plain in
+      by_option (given.build.host.image.bytes address)
+        (λ is_none. absurd (false≢true (sym (ap is_some is_none) ∙ in_image)))
+        λ n found.
+          (given.laws.has_image
+              (whole_of (scene_of (tidied now old.will_retry has.clean) old.tags) ghost) two address
+              n has.core.shared found).3.1
+            one own.own own.found (ap (λ rights. lets_write rights address) (sym own.is_its) ∙ may)
+
+  mod _ (one two : ThreadId) (differs : ¬ (one ≡ two)) (start other_start : processor.Registers)
+      (log other_log : Log) where
+    write_is_alone :
+        (first : IsUnderWay one start log) (second : IsUnderWay two other_start other_log)
+        → IsPlain (under_way one start log first).rights
+        → (address : ℕ) → lets_write (under_way one start log first).rights address ≡ true
+        → (lets_read (under_way two other_start other_log second).rights address ≡ false)
+          × (lets_write (under_way two other_start other_log second).rights address ≡ false)
+    unfolding under_way
+    write_is_alone (inl first) (inl second) is_plain address may =
+        plain_write_is_alone given has.core one two differs first second is_plain address may
+    write_is_alone (inl first) (inr _) is_plain address may =
+        (by_option (given.build.host.image.bytes address) (ap is_some) λ n found.
+            absurd (differs (image_is_kept one two first is_plain address (ap is_some found) may)),
+          refl)
+    write_is_alone (inr _) _ _ _ never = absurd (false≢true never)
+
+  read_is_alone :
+      (one two : ThreadId) (differs : ¬ (one ≡ two)) (start other_start : processor.Registers)
+      (log other_log : Log) (first : IsUnderWay one start log)
+      (second : IsUnderWay two other_start other_log)
+      → IsPlain (under_way one start log first).rights
+      → (address : ℕ) → lets_read (under_way one start log first).rights address ≡ true
+      → lets_write (under_way two other_start other_log second).rights address ≡ true
+      → ¬ IsPlain (under_way two other_start other_log second).rights
+  read_is_alone one two differs start other_start log other_log first second _ address reads writes
+        is_plain =
+      let unread =
+        (write_is_alone two one (λ same. differs (sym same)) other_start start other_log log second
+          first is_plain address writes).0 in
+      false≢true (sym unread ∙ reads)
+
+  pub core_has_no_race : HasNoRace given.build.host now
+  core_has_no_race = record {
+    reach = λ id start log is_at. under_way id start log (how id start log is_at);
+    writes_alone = λ one two differs start other_start log other_log first second.
+        write_is_alone one two differs start other_start log other_log (how one start log first)
+          (how two other_start other_log second);
+    reads_alone = λ one two differs start other_start log other_log first second.
+        read_is_alone one two differs start other_start log other_log (how one start log first)
+          (how two other_start other_log second);
+  }
+
+  -- ## What one may read plainly stays
+
+  -- A byte that the invariant lets the thread read holds none of the kernel's junk.
+  sees_cleanly : (id : ThreadId) (start : processor.Registers) (log : Log)
+      → now.tasks id ≡ executing start log
+      → (address : ℕ) → MayRead given.build.host (tidied now old.will_retry has.clean) id address
+      → seen_by now.memory id address ≡ seen_by has.clean id address
+  sees_cleanly id start log is_at address may =
+      seen_alike has.veils id address
+        (read_is_unspoiled given.build.host (veiled_of given has) id _ is_at address refl may)
+
+  pub started : (id : ThreadId) (start : processor.Registers) (log : Log)
+      → now.tasks id ≡ executing start log
+      → (thread : Thread) × (get_elem? ghost.threads id ≡ some thread)
+  started id start log is_at =
+      let tidy = tidy_at given.build.host (veiled_of given has) id _ is_at in
+      elim (has.core.behaves id) [
+        | living it ↦
+            let runs =
+              subst (IsLiving given id (delays id) (slice_of ghost id) (now.stable id)) tidy it in
+            (_, runs.is_in.thread)
+        | leaving _ _ found _ _ ↦ (_, found)
+        | unborn _ _ _ _ is_absent _ ↦ absurd (grind_qf only (tidy, is_absent))
+      ]
+
+  pub is_old : (id : ThreadId) (start : processor.Registers) (log : Log)
+      → now.tasks id ≡ executing start log
+      → ¬ (id ≡ now.task_count)
+  is_old id start log is_at same =
+      let (thread, found) = started id start log is_at in
+      none-ne-some thread (
+        sym (get_elem?-eq-none ghost.threads {n = id} (omega (same, has.core.books.same_count)))
+        ∙ found)
+
+mod _ {processor : Processor} (given : Premises processor) {now after : Process processor}
+    {old new : Foresight} {delays later_delays : ThreadId → Delay given.protocol.Rank}
+    {ghost later : Ghost processor} (has : HasCore given now old delays ghost)
+    (still : HasCore given after new later_delays later) (mover : ThreadId)
+    (others : (other : ThreadId) (thread : Thread)
+      → ¬ (other ≡ mover)
+      → get_elem? ghost.threads other ≡ some thread
+      → later.locals other ≡ ghost.locals other)
+    {label : Label} (went : ProcessStep given.build.host now mover label after) where
+  mod _ (id : ThreadId) (differs : ¬ (id ≡ mover)) (start : processor.Registers) (log : Log)
+      (is_at : now.tasks id ≡ executing start log) (address : ℕ) where
+    still_at : after.tasks id ≡ executing start log
+    still_at =
+        still_executing given.build.host now mover id differs is_at
+          (is_old given has id start log is_at) went
+
+    byte_stays : (it : IsUnderWay given has id start log)
+        → IsPlain (under_way given has id start log it).rights
+        → lets_read (under_way given has id start log it).rights address ≡ true
+        → seen_by after.memory id address ≡ seen_by now.memory id address
+    unfolding under_way
+    byte_stays (inl it) is_plain may =
+        let own = plain_is_own given has.core id it is_plain in
+        let may_own : lets_read (rights_of given.build id own.own) address ≡ true =
+          ap (λ rights. lets_read rights address) (sym own.is_its) ∙ may in
+        let (thread, found) = started given has id start log is_at in
+        let same = others id thread differs found in
+        sees_cleanly given still id start log still_at address
+          (picture_is_readable given still.core id own.own (same ∙ own.found) address may_own)
+        ∙ plain_read_stays given has.core still.core id same it is_plain address may
+        ∙ sym (
+            sees_cleanly given has id start log is_at address
+              (picture_is_readable given has.core id own.own own.found address may_own))
+    byte_stays (inr _) _ may =
+        by_option (given.build.host.image.bytes address)
+          (λ is_none. absurd (false≢true (sym (ap is_some is_none) ∙ may)))
+          λ n found.
+            sees_cleanly given still id start log still_at address
+              (image_is_readable given still.core id address n found)
+            ∙ (given.laws.has_image
+                (whole_of (scene_of (tidied after new.will_retry still.clean) new.tags) later) id
+                address n still.core.shared found).2
+            ∙ sym
+                (given.laws.has_image
+                  (whole_of (scene_of (tidied now old.will_retry has.clean) old.tags) ghost) id
+                  address n has.core.shared found).2
+            ∙ sym (
+                sees_cleanly given has id start log is_at address
+                  (image_is_readable given has.core id address n found))
+
+  pub step_keeps_reads : KeepsReads given.build.host now (core_has_no_race given has) mover after
+  unfolding core_has_no_race
+  step_keeps_reads id differs start log is_at is_plain address may =
+      byte_stays id differs start log is_at address (how given has id start log is_at) is_plain may

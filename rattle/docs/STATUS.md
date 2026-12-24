@@ -137,7 +137,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     (`refinement/threads`), and its proofs take any processor. We reuse its invariant, and what it says of two plain accesses, of a
     plain one and an atomic one, and of unmapping. Still open:
     - [ ] The compiler's own words meet what `order` asks of a program, by the few forms that its atomics have.
-    - [ ] The original's invariant also says that no two threads' next accesses race. x86's final statements stay as they are.
+    - [x] The original's invariant also says that no two threads' next accesses race, all along a run (`threads_never_race`), and that what
+      one may read plainly stays whatever the others do. Two atomics are left to the box below on sizes. x86's final statements stay as
+      they are.
     - [ ] Our accesses, of which LDP has two, are actions of the original's instructions.
     - [ ] Each run in turns is a run of the original's process in which every store lands at once.
     - [ ] Two atomics of different sizes on the same bytes, which are a race in MIR.

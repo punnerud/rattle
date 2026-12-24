@@ -9,15 +9,16 @@ from RattleFunction.Processor use Processor
 from RattleFunction.Simulation use State
 from RattleInstances.Behavior use IsSafe, Source, as_loaded
 from RattleInstances.Program use initial_memory
-from RattleLanguage.Bytes use in_range
+from RattleLanguage.Bytes use Range, in_range
 from RattleMachine.Machine use start
 from RattleMachine.Statics use Placement
 from RattleMachine.Thread use new_thread
 from RattleMemory.Memory use Memory, ThreadId
 from RattleMemory.Result use done
 from RattleThreads.Build use Build, Region, source_in
-from RattleThreads.Machine use Process, ready
+from RattleThreads.Machine use Host, Process, ready
 use RattleThreads.Proofs.Endless.Explain
+from RattleThreads.Proofs.Endless.Unraced use never_races
 from RattleThreads.Proofs.Forward use Forward
 from RattleThreads.Proofs.Rehost use ViewOf, converted, is_executing, rehosted, viewed
 from RattleThreads.Proofs.Sharing.Invariant use Shared
@@ -25,14 +26,18 @@ from RattleThreads.Proofs.Sharing.Laws use sharing_laws
 from RattleThreads.Proofs.Sharing.Space use pages_hold_region
 from RattleThreads.Proofs.Sharing.Start use main_owns_nothing, shared_at_start
 from RattleThreads.Proofs.Solo.Beginning use follows_from_start
+from RattleThreads.Proofs.Solo.Boot use can_boot
+from RattleThreads.Proofs.Solo.Booting use HasBooted
 from RattleThreads.Proofs.Solo.Obeys use has_protocol
+from RattleThreads.Proofs.Solo.Unraced use never_races_from_start
 from RattleThreads.Proofs.Steps.Forward use IsFirst, forward_from
 from RattleThreads.Proofs.Steps.Invariant use IsSetUp, Premises
-from RattleThreads.Start use IsNew, IsPrepared, starts_with_none
+from RattleThreads.Races use ThreadsNeverRace
+from RattleThreads.Start use IsNew, IsPrepared, IsStartWith, Layouts, starts_with_none
 from RattleThreads.Theorem use IsLinked, ThreadsAreCorrect, ThreadsAreCorrectWith
 from std.Bool use false, false≢true
 from std.List use []
-from std.Option use none
+from std.Option use Option, none
 from std.Path use ap, refl, subst, sym, transport, ◌∙◌, ◌≡◌
 
 abbrev MayBegin : {processor : Processor} → Source → Memory → Process processor → Type 0
@@ -117,52 +122,67 @@ once_prepared {processor} build main_region statics now registers linked
     } in
     forward_from given now main_region statics tables safe main is_first drained
 
+-- MIR follows the process from wherever it has prepared its memory.
+once_booted :
+    {processor : Processor} {host : Host processor} {source : Source}
+    {layouts : Layouts host source} {given : Option Range} (first : Process processor)
+    → ((place : layouts.Place) → IsLinked (layouts.build place))
+    → (it : IsStartWith host layouts given first) → IsSafe source
+    → (now : Process processor) → HasBooted (can_boot it) now
+    → Forward host source now
+once_booted {host} {source} {layouts} first linked it safe now booted =
+    let (place, has_pages, placement, statics, is_initial, prepared) = booted.holds in
+    let early = booted.is_early in
+    let cache = layouts.cache place in
+    let pages = layouts.pages place in
+    let build = layouts.build place in
+    let is_idle : (id : ThreadId) → is_executing (now.tasks id) ≡ false = elim [
+      | zero ↦ ap is_executing booted.is_ready
+      | suc n ↦ ap is_executing (early.no_others n)
+    ] in
+    let claimed =
+      λ (address : ℕ). early.has_pages address (sym early.has_stack ∙ booted.is_set_up.1) in
+    let view : ViewOf cache pages now = record {
+      own_tasks = λ id. converted cache (now.tasks id);
+      own_mapped = λ _. false;
+      own_stable = λ _ _. false;
+      same_tasks = λ _. refl;
+      has_pages = λ address.
+          grind_qf only ((claimed address).0, ap (λ own. in_range own address) has_pages);
+      are_apart = λ _ never. absurd (false≢true never);
+      are_stable = λ id _ never _. absurd (false≢true (sym (is_idle id) ∙ never));
+    } in
+    let seen = viewed cache pages now view in
+    let is_new : IsNew seen = record {
+      one_task = early.one_task;
+      no_others = λ n. ap (converted cache) (early.no_others n);
+      no_other_stores = early.no_other_stores;
+      no_trace = early.no_trace;
+      is_running = early.is_running;
+      asks_nothing = early.asks_nothing;
+    } in
+    let inner =
+      transport (λ i. Forward (layouts.has_host place i) (layouts.has_source place i) seen)
+        (once_prepared build (layouts.main_region place) statics seen booted.registers
+          (linked place)
+          (subst (λ own. MayBegin own statics seen) (sym (layouts.has_source place))
+            (placement, is_initial, safe, is_new))
+          (λ _. refl) booted.no_stores (booted.is_set_up.0, booted.is_set_up.1, refl)
+          (ap (converted cache) booted.is_ready) prepared) in
+    rehosted host cache build.host.image pages (layouts.has_same_code place) now view
+      (λ address. grind_qf only ((claimed address).1, ap (λ own. in_range own address) has_pages))
+      inner
+
 pub threads_are_correct_with : ThreadsAreCorrectWith
-threads_are_correct_with processor host source layouts _ first linked it safe =
-    follows_from_start first it λ now booted.
-      let (place, has_pages, placement, statics, is_initial, prepared) = booted.holds in
-      let early = booted.is_early in
-      let cache = layouts.cache place in
-      let pages = layouts.pages place in
-      let build = layouts.build place in
-      let is_idle : (id : ThreadId) → is_executing (now.tasks id) ≡ false = elim [
-        | zero ↦ ap is_executing booted.is_ready
-        | suc n ↦ ap is_executing (early.no_others n)
-      ] in
-      let claimed =
-        λ (address : ℕ). early.has_pages address (sym early.has_stack ∙ booted.is_set_up.1) in
-      let view : ViewOf cache pages now = record {
-        own_tasks = λ id. converted cache (now.tasks id);
-        own_mapped = λ _. false;
-        own_stable = λ _ _. false;
-        same_tasks = λ _. refl;
-        has_pages = λ address.
-            grind_qf only ((claimed address).0, ap (λ own. in_range own address) has_pages);
-        are_apart = λ _ never. absurd (false≢true never);
-        are_stable = λ id _ never _. absurd (false≢true (sym (is_idle id) ∙ never));
-      } in
-      let seen = viewed cache pages now view in
-      let is_new : IsNew seen = record {
-        one_task = early.one_task;
-        no_others = λ n. ap (converted cache) (early.no_others n);
-        no_other_stores = early.no_other_stores;
-        no_trace = early.no_trace;
-        is_running = early.is_running;
-        asks_nothing = early.asks_nothing;
-      } in
-      let inner =
-        transport (λ i. Forward (layouts.has_host place i) (layouts.has_source place i) seen)
-          (once_prepared build (layouts.main_region place) statics seen booted.registers
-            (linked place)
-            (subst (λ own. MayBegin own statics seen) (sym (layouts.has_source place))
-              (placement, is_initial, safe, is_new))
-            (λ _. refl) booted.no_stores (booted.is_set_up.0, booted.is_set_up.1, refl)
-            (ap (converted cache) booted.is_ready) prepared) in
-      Explain.follows_source (
-        rehosted host cache build.host.image pages (layouts.has_same_code place) now view
-          (λ address.
-            grind_qf only ((claimed address).1, ap (λ own. in_range own address) has_pages))
-          inner)
+threads_are_correct_with _ _ _ _ _ first linked it safe =
+    follows_from_start first it
+      λ now booted. Explain.follows_source (once_booted first linked it safe now booted)
+
+-- Nor do any two threads' instructions race on the way.
+pub threads_never_race : ThreadsNeverRace
+threads_never_race _ _ _ _ _ first linked it safe =
+    never_races_from_start first it
+      λ now booted. never_races (once_booted first linked it safe now booted)
 
 pub threads_are_correct : ThreadsAreCorrect
 threads_are_correct processor host source layouts first linked it =

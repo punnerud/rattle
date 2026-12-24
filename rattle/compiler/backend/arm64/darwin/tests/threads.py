@@ -7,6 +7,7 @@ import os, re, shutil, subprocess, sys
 here = os.path.dirname(os.path.realpath(__file__)); rattle = here.split("/compiler/backend/")[0]; out = os.path.abspath(sys.argv[1])
 part = "compiler/backend/refinement/threads"
 S, B, M, T = "src/Start.antt", "src/Proofs/Solo/Beginning.antt", "src/Machine.antt", "src/Proofs/Theorem.antt"
+P, R = "src/Proofs/Steps/Moves.antt", "src/Races.antt"
 with_none = "(first.mapped address ≡ in_range (get_or given no_pages) address)\n            × "
 wrong = {
     "a stack that nothing says is there": (S, "      pub has_stack : first.has_stack ≡ is_some given\n", "      pub has_stack : is_some given ≡ is_some given\n", "starts_with_none starts_booting"),
@@ -15,6 +16,15 @@ wrong = {
     "a stack in the program's own memory": (S, "          → host.is_loaded address ≡ false\n      pub none", "          → in_range (get_or given no_pages) address ≡ true\n      pub none", "starts_with_none starts_booting"),
     "a stack that the process may claim again": (B, "    given = given;", "    given = none;", "starts_booting"),
     "a stack for a process that has none": (T, "source layouts none first linked", "source layouts (some (range 0 0)) first linked", "threads_are_correct"),
+    # `threads_never_race`: the other threads' pictures stay, and no two threads race along a run.
+    "a step that keeps its own thread's picture too": (P, "    pub others : (other : ThreadId) (thread : Thread)\n        → ¬ (other ≡ id)", "    pub others : (other : ThreadId) (thread : Thread)\n        → other ≡ other", "followed_owing follows_spawn follows_wake"),
+    "pictures that stay, of threads that haven't started": (P, "        → get_elem? ghost.threads other ≡ some thread\n        → later.locals", "        → some thread ≡ some thread\n        → later.locals", "follows_spawn"),
+    "a thread that doesn't race with itself": (R, "    pub writes_alone : (one two : ThreadId)\n        → ¬ (one ≡ two)", "    pub writes_alone : (one two : ThreadId)\n        → one ≡ one", "booting_has_no_race core_has_no_race next_accesses_are_apart"),
+    "an atomic write that nobody meets": (R, "        → IsPlain (reach one start log first).rights\n        → (address : ℕ) → lets_write", "        → start ≡ start\n        → (address : ℕ) → lets_write", "core_has_no_race next_accesses_are_apart"),
+    "a plain read that no atomic write meets": (R, "        → ¬ IsPlain (reach two", "        → IsPlain (reach two", "core_has_no_race"),
+    "bytes that stay though the thread itself moves": (R, "(id : ThreadId)\n      → ¬ (id ≡ mover)", "(id : ThreadId)\n      → id ≡ id", "booting_keeps_reads step_keeps_reads"),
+    "bytes that stay though the thread may not read them": (R, "lets_read (races.reach id start log is_at).rights address ≡ true\n      → seen_by", "address ≡ address\n      → seen_by", "step_keeps_reads"),
+    "bytes that stay though the thread reads them by an atomic": (R, "      → IsPlain (races.reach id start log is_at).rights\n", "      → start ≡ start\n", "step_keeps_reads"),
 }
 os.makedirs(f"{out}/compiler/backend/refinement")
 for d in ["antt", "logic", "compiler/lemmas"]: os.symlink(f"{rattle}/{d}", f"{out}/{d}")
@@ -31,7 +41,7 @@ def check(texts):
     said = r.stdout + r.stderr; found = set()
     for p, text in kept.items(): os.remove(p) if text is None else open(p, "w").write(text)
     # `in` is the declaration; those that only rest on a refused one don't count.
-    for m in re.finditer(r"(?m)^\./src/[^:\n]*:\d+:\d+: (?!note|warning|DependsOn)\w+: (?:in `([\w-]+)`)?(.*)", said): found.add(m[1] or m[2][:80])
+    for m in re.finditer(r"(?m)^\./src/[^:\n]*:\d+:\d+: (?!note|warning|DependsOn)\w+: (?:in `([\w-]+)`)?(.*)", said): found.add(m[1] or (re.search(r"\(in `([\w-]+)`\)", m[2]) or [0, m[2][:80]])[1])
     return r.returncode, said, found
 
 def read(f): return open(f"{rattle}/{part}/{f}").read()
