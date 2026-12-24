@@ -591,6 +591,17 @@ WRONG_THREADS = [
      "        → bytes address ≡ suc (words address))\n      → Then", "Proofs/Solo/Routines"),
     ("Stubs", "words that the caller leaves outside the new stack", "      (words : ℕ → ℕ) × 8 * suc n ≤ region.stack.size\n      × Stores build scratch_of words (suc n) (handed_from build (suc n) region)",
      "      (words : ℕ → ℕ) × 8 * suc n ≤ region.stack.size\n      × Stores build scratch_of words (suc n) (end_of region.stack)", "Proofs/Solo/Routines"),
+    # The pages that a system closes below a new thread's region.
+    ("Machine", "a system that won't close the pages, with no thread counted as refused", " (record now {\n            ledger.refused_threads = suc now.ledger.refused_threads;\n          })\n      grants_thread",
+     " now\n      grants_thread", "Proofs/Steps/Services"),
+    ("Machine", "closed pages that the system may hand out again", "      starts_closing : {part : Range}\n          → now.memory.buffers id ≡ []\n          → KernelStep registers (closes part) entered working (record now {\n            mapped = λ address. not (in_range (whole_pages part) address) && now.mapped address;\n            leaving = λ address. in_range (whole_pages part) address || now.leaving address;",
+     "      starts_closing : {part : Range}\n          → now.memory.buffers id ≡ []\n          → KernelStep registers (closes part) entered working (record now {\n            mapped = λ address. not (in_range (whole_pages part) address) && now.mapped address;", "Proofs/Steps/Services"),
+    ("Stubs", "a thread that starts though the pages below it couldn't be closed", "        ((error : ℕ) → OnResult build scratch_of (negsuc error) (GivesBack new) cpu)\n        × ((number : ℕ)\n",
+     "        ((error : ℕ) → OnResult build scratch_of (negsuc error) (HandsOver build.host.handed invocation new) cpu)\n        × ((number : ℕ)\n", "Proofs/Solo/Routines"),
+    ("Stubs", "a thread that starts with the pages below it open", "  Closes (suc n) invocation new =\n      Requests build scratch_of (closes (range (new.start - suc n) (suc n))) λ cpu.\n        ((error : ℕ) → OnResult build scratch_of (negsuc error) (GivesBack new) cpu)\n        × ((number : ℕ)\n            → OnResult build scratch_of (pos number) (HandsOver build.host.handed invocation new) cpu)\n",
+     "  Closes (suc _) invocation new = HandsOver build.host.handed invocation new\n", "Proofs/Solo/Routines"),
+    ("Stubs", "closed pages that reach into the new stack", "(closes (range (new.start - suc n) (suc n)))", "(closes (range (new.start - suc n) (suc n + 4096)))", "Proofs/Solo/Routines"),
+    ("Stubs", "a region that goes back without the pages below it", "      Requests build scratch_of (unmaps (guarded build new))\n", "      Requests build scratch_of (unmaps new)\n", "Proofs/Solo/Routines"),
 ]
 
 
