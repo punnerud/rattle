@@ -129,6 +129,9 @@ following.
    it, at a multiple of 16.
 10. The entry point gets `argc`, `argv` and `envp` in X0 to X2. Both lists end in a null pointer, `envp` starts
     where `argv` ends, and the strings end in a zero.
+    The control register of floats, FPCR, is 0, here and in a new thread, and libSystem leaves it so: rounding to
+    nearest even, subnormals kept, and no default NaN. `../model` has no such register, and its floats assume this.
+    `../model/tests/compare.py` reads it in a process and in a new thread.
 
 **libSystem** (`System.antt`)
 
