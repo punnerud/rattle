@@ -202,23 +202,32 @@ wrong |= {
     "a block that has the return address in it": (CW, "(v 4 + 8 ≤ v 10)", "(v 4 ≤ v 10)", "has_places"),
     "a call that gives back another X30": (CB, "(30, v 30),", "(30, v 29),", "comes_back"),
     "a call that doesn't save X22": (CO, "v 19, v 20, v 21, v 22 ]", "v 19, v 20, v 21, v 21 ]", "calls"),
-    "a call that reads X12 where X3 is": (CB, "0xA942348C", "0xA941348C", "comes_back"),
-    "a call that leaves its note": (CB, "0xF900029F,  -- STR XZR", "0xF900029D,  -- STR X29", "comes_back"),
-    "a C function that gives a number of its own": (CW, "is_answer : answer % 2 ^ function.bits ≡ function.gives given", "is_answer : answer % 2 ^ function.bits ≡ function.gives v", "calls_c"),
-    "the block with another address": (CE, "code_start getpid_at getpid_at 0", "code_start (getpid_at + 4) getpid_at 0", "gets_its_number"),
-    "a function at another address than the call goes to": (CE, "code_start getpid_at getpid_at 0", "code_start getpid_at (getpid_at + 4) 0", "gets_its_number"),
+    # The word, its instruction and the step's reasons change together, so what is refused is the claim.
+    "a call that reads X12 where X3 is": (CB,
+        ("0xA9411483,", "5 4 16 (save + 8 * 2) (save + 8 * 3) g_10 omega", "(may_restore 1 omega)",
+         "(has_saved changed 2 omega, has_saved changed 3 omega)", "(places.fits_all 3, places.fits_all 5)"),
+        ("0xA9421483,", "5 4 32 (save + 8 * 4) (save + 8 * 5) g_10 omega", "(may_restore 2 omega)",
+         "(has_saved changed 4 omega, has_saved changed 5 omega)", "(places.fits_all 12, places.fits_all 13)"),
+        "comes_back"),
+    # Nothing here is about the note that `_call_c` clears: `IsBack` leaves that place out.
+    "a C function that is given the second word for the first": (CW, "(0, load 8 (v 10) ram),", "(0, load 8 (v 10 + 8) ram),", "calls_c"),
+    "the block with another address": (CE, ("code_start getpid_at getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at λ _. 0)"),
+        ("code_start (getpid_at + 4) getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
+    "a function at another address than the call goes to": (CE, ("code_start getpid_at getpid_at 0", "(λ _ there. arrives there)"),
+        ("code_start getpid_at (getpid_at + 4) 0", "(λ _ there. arrives (record there { at = there.at ∙ omega only }))"), "gets_its_number"),
     "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "gets_its_number"),
     # A program that calls C.
-    "a `_call_c` that moves SP": (AW, "from Rattle.arm64_darwin.specs.Lemmas.CallingCode use call_code, stub_code",
-                                  "from Rattle.arm64_darwin.specs.Lemmas.CallingCode use stub_code\nfrom Rattle.arm64_darwin.specs.Lemmas.Copying use copying_code as call_code", "are_loose"),
-    "a stub that loads another place of the page": (AC, "load_word = 0xF8438210", "load_word = 0xF8430210", "load_means"),
+    # That a program with the `_call_c` that moves SP isn't covered is a theorem, `copying_is_not_covered`.
+    "a stub that loads another place of the page": (AC, ("load_word = 0xF8438210", "unscaled 16 16 56)"),
+        ("load_word = 0xF8430210", "unscaled 16 16 48)"), "each_foreign"),
     "a C function with another's place in the page": (AK, "slot = 56", "slot = 48", "its_slot"),
-    "a stub for the adapter's `_call_c`": (AW, "adapter_id\n              call_id stub_id", "adapter_id\n              stub_id call_id", "each"),
-    "a C function whose result changes": ("lemmas/Adapted.antt", "function.gives x ≡ number_of function", "function.gives x ≡ function.gives x", "gives_back"),
-    "a C function without room": (CA, "may_call it.name sp && room_for may_call rest sp", "room_for may_call rest sp", "has_quiet_room"),
+    "a stub for the adapter's `_call_c`": (AW, ("adapter_id\n              call_id stub_id", "HasHelpers definitions getpid call_id stub_id"),
+        ("adapter_id\n              stub_id call_id", "HasHelpers definitions getpid stub_id call_id"), "each_foreign"),
+    "a C function whose result depends on what it is given": (AK, "gives = λ _. answer }", "gives = λ x. answer + x 0 }", "is_constant"),
+    "a C function without room": (CE, "calling example_address (λ _ _. true)", "calling example_address (λ _ sp. ltb sp (2 ^ 42))", "gets_its_number"),
     "a chip that doesn't know the C function": (CA, "computes = computes_at address_of called;", "computes = λ _. none;", "calls_c_inside"),
-    "a C function at `OSAtomicAdd32`": (CA, "        × ¬ (address_of it.name ≡ address_of add_symbol)", "        × ¬ (address_of it.name ≡ address_of error_symbol)", "is_darwin"),
-    "a C function in the program's code": (CA, "is_outside : image.bytes (address_of it.name) ≡ none", "is_outside : image.bytes (address_of it.name) ≡ image.bytes (address_of it.name)", "calls_c_inside"),
+    "a C function at `OSAtomicAdd32`": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 79, 83, 65, 116, 111, 109, 105, 99, 65, 100, 100, 51, 50 ]", "gets_its_number"),
+    "a C function in the program's code": (CE, "getpid_at = example_address getpid.name", "getpid_at = code_start + 4", "gets_its_number"),
     "an exit with the buffer as code": (LL2 + " " + LS2, "(move 0 7)", "(move 0 6)", "runs_exit"),
     # The arguments and the environment.
     "a scan that takes the null for the last variable": (LX, "0xF85F012B", "0xF85F812B", "finds_variable"),
@@ -313,6 +322,10 @@ def refused(said, texts):
 
 def read(file): return open(source(file)).read()
 
+def changed(text, old, new):
+    for a, b in zip(old, new) if isinstance(old, tuple) else [(old, new)]: text = text.replace(a, b)
+    return text
+
 def keep(name, said):
     """The whole text of a refusal, to be read: it shows something only where it's about what the code does, or what a word
     means, and not where a lemma spells the old word, a name is missing or types no longer fit."""
@@ -320,12 +333,16 @@ def keep(name, said):
     open(f"{prove.OUT}/refusals/{re.sub(r'[^A-Za-z0-9]+', '-', name).strip('-')}.txt", "w").write(said)
 
 for name, (path, old, *_) in {**wrong, **controls}.items():
+    if isinstance(old, tuple):
+        for text in old:
+            if not any(text in read(file) for file in path.split()): sys.exit(f"{name}: not found in {path}: {text!r}")
+        continue
     for file in path.split():
         if old not in read(file): sys.exit(f"{name}: not found in {file}: {old!r}")
 bad = 0
 for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not names else [])]:
     path, old, new, *step = controls.get(name) or wrong[name]
-    code, said, found = check({file: read(file).replace(old, new) for file in path.split()})
+    code, said, found = check({file: changed(read(file), old, new) for file in path.split()})
     keep(name, said)
     if name in controls: good = code == 0; text = "accepted" if good else "REFUSED"
     else:
