@@ -109,6 +109,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   rules another thread may then see an earlier load as if it came after what follows the exchange, which Rattle's memory model doesn't allow for a
   sequentially consistent exchange. We tried the case on an M1 and an M3 Pro and never saw it, which doesn't show that it can't happen. The
   repair is written and is being checked. The proved encoders write the barrier.
+  **More to read than in the original:** there, a reader can skip every crate's `lemmas/`, and a test (`compiler/lemmas_test.sh`) checks that no spec
+  or contract uses a definition from there. It passes in the original and fails on our port, for ARM64 and x86-64. No proof is wrong because of it. But some definitions
+  under `lemmas/` are part of what our theorems and contracts say, for whole programs, O3, Quick and the assembler. Whoever reads the specs must read
+  [these](../compiler/backend/arm64/README.md#definitions-to-read-under-lemmas) too, with the definitions that they use. It is to be fixed before the next release.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [x] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
