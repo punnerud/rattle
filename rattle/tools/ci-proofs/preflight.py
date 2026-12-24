@@ -135,7 +135,9 @@ def edits_of(prove, name, it):
         case "WRONG_WORDS", (_, old, new, module):
             along = getattr(prove, "ALONG", {}).get(it[0], [])  # one edit, or a list of them
             return [(prove.ENCODING, [(old, new)]), *((f, [(a, b)]) for f, a, b in (along if isinstance(along, list) else [along]))], module
-        case "WRONG_MODEL", (_, old, new, module): return [(prove.EXECUTE, [(old, new)])], module
+        case "WRONG_MODEL", (_, old, new, module):
+            along = getattr(prove, "MODEL_ALONG", {}).get(it[0])
+            return [(prove.EXECUTE, [(old, new)]), *([along] if along else [])], module
         case "WRONG_RICHER", (_, file, old, new, _): return [(file, [(old, new)])], None
         case "WRONG_THEOREMS", (_, ([str(), *_] as steps, edits), claim): of_theorem(prove, it[0], steps, edits, claim); return [], None
         case "WRONG_THEOREMS", (_, pairs, module):  # the script changes the module's own file, or Linking.antt
