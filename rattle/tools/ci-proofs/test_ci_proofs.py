@@ -115,8 +115,10 @@ def stand_in(prove, seen, out):
                 return "".join(f"\nerror: the goal fails, {claim}\n --> x/another/Claim.antt:1:1" for *_, claim in prove.WRONG_CODE)
         for _, its, file, old, new, why in getattr(prove, "WRONG_ROUTINES", ()):
             if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: the goal fails, {why}\n --> x/another/Claim.antt:1:1"
-        # One that has to be accepted may hold all of another's changes, and more besides.
-        if any(has_edits(tree, [(file, old, new)], 1) if isinstance(old, str) else has_edits(tree, old) for _, file, old, new, where, *_ in prove.O3_WRONG if not where): return ""
+        # One variant may hold all of another's changes, and more besides. So the one with most changes is meant, and it may be one that has to be accepted.
+        fits = [(len(old) if isinstance(old, list) else 1, where) for _, file, old, new, where, *_ in prove.O3_WRONG
+                if (has_edits(tree, old) if isinstance(old, list) else has_edits(tree, [(file, old, new)], 1))]
+        if fits and not max(fits, key=lambda it: it[0])[1]: return ""
         for _, file, old, new, where, *lemma in prove.O3_WRONG:
             if where == f"{crate} {step}" and (has_edits(tree, [(file, old, new)], 1) if isinstance(old, str) else has_edits(tree, old)):
                 if lemma and lemma[0]: return in_lemma(tree, lemma[0], [(f"over/{f}", *_) for f, *_ in ([(file, old, new)] if isinstance(old, str) else old)])
