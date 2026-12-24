@@ -186,6 +186,7 @@ class Unsupported(Exception):
 
 class Runner:
     def __init__(self, out, top, targets, rattle, linux_calls=False):
+        self.timeout = 1200  # seconds for one step of the compiler, as `main`'s option has it
         self.out, self.top, self.targets, self.rattle = out, top, dict(targets), rattle
         targets = self.targets
         self.store = out / ("crates-linux-calls" if linux_calls else "crates")
