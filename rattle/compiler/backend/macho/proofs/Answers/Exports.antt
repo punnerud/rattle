@@ -1,0 +1,180 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod Exports {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use element_is, element_is_inside, popped
+use Rattle.macho.crate.needs {𝓁} as goal
+from Rattle.macho.specs.Exporting use NodeFits, PlaceFits, RunFits
+from Rattle.macho.types use exports-Node as Node
+from RattleLemmas.Options use IfSome, option_to_list
+from RattleLemmas.Proofs.Quantifiers use
+    All-head, All-nil, All-push, All-set, All-tail_of_eq, All_split, All_weaken
+from RattleLemmas.Quantifiers use All
+from native.List use get_elem?, length, length-append, length-set, set, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What `pop` takes, and what it leaves.
+popped_all : {A : Type 0} (P : A → Type 0) (old : List A) {new : List A} {top : Option A} {last : A}
+    → top ≡ get_elem? old (length old - 1)
+    → new ≡ take (length old - 1) old
+    → top ≡ some last
+    → All P old
+    → All P new × P last
+popped_all P old {new} {last} top rest is each =
+    let whole : old ≡ new ++ [ last ] = popped old top rest ∙ rw is refl in
+    let (left, right) = All_split P new [ last ] (subst (All P) whole each) in
+    (left, All-head P last [] right)
+
+found_in : {A : Type 0} (P : A → Type 0) (xs : List A) (at : ℕ) {x : A}
+    → get_elem? xs at ≡ some x
+    → All P xs
+    → P x
+found_in P xs at {x} found each =
+    subst P (element_is xs at x x found) (each at x (element_is_inside xs at x found))
+
+if_some : {A : Type 0} {P Q : A → Type 0} (it : Option A)
+    → ((x : A) → P x → Q x)
+    → IfSome it P
+    → IfSome it Q
+if_some none _ holds = holds
+if_some (some x) implies holds = implies x holds
+
+more_nodes : (names less more : ℕ) → less ≤ more → (node : Node) → NodeFits names less node
+    → NodeFits names more node
+more_nodes _ less more fewer node it = record {
+  terminal = it.terminal;
+  children =
+    All_weaken (λ child. child.1 < less) (λ child. child.1 < more)
+      (λ _ inside. omega only (inside, fewer)) node.children it.children;
+}
+
+more_places : (names less more : ℕ) → less ≤ more → (place : ℕ × ℕ × ℕ × Option (ℕ × ℕ))
+    → PlaceFits names less place
+    → PlaceFits names more place
+more_places _ _ _ fewer place it = record {
+  low = it.low;
+  high = it.high;
+  parent = if_some place.3 (λ _ inside. omega only (inside, fewer)) it.parent;
+}
+
+pub exports-uleb_bytes-returns : goal.exports-uleb_bytes-returns-goal
+exports-uleb_bytes-returns known = omega only known.div_ceil.ensures.value
+
+pub exports-trie-loop-byte-preserved : goal.exports-trie-loop-byte-preserved-goal
+exports-trie-loop-byte-preserved known =
+    All-tail_of_eq (λ child. child.1 < length known.in_ok-nodes.field-0) _ _ _
+      (rw known.in-Some-next-2.is at known.next-2.ensures.value.lower) known.loop-byte.invariant
+
+pub exports-trie-loop-node-preserved : goal.exports-trie-loop-node-preserved-goal
+exports-trie-loop-node-preserved known =
+    All-tail_of_eq
+      (NodeFits (length known.args.exports.now) (length known.in_ok-nodes.field-0)) _ _ _
+      (rw known.in-Some-next.is at known.next.ensures.value.lower) known.loop-node.invariant
+
+pub exports-node_bytes-loop-child-preserved : goal.exports-node_bytes-loop-child-preserved-goal
+exports-node_bytes-loop-child-preserved known =
+    All-tail_of_eq (λ child. child.1 < length known.args.offsets.now) _ _ _
+      (rw known.in-Some-next.is at known.next.ensures.value.lower) known.loop-child.invariant
+
+pub exports-build-loop-start-preserved : goal.exports-build-loop-start-preserved-goal
+exports-build-loop-start-preserved known =
+    let (_, place) = popped_all
+        (PlaceFits (length known.args.exports.now) (length known.loop-stack.nodes))
+        known.loop-stack.stack known.pop.ensures.last known.pop.ensures.rest known.in-Some.is
+        known.loop-stack.invariant.1 in
+    rw known.push-in-Some-2.ensures.value
+      (All-push (RunFits (length known.args.exports.now) known.in-Some.field-0.2)
+        known.loop-start.runs _ known.loop-start.invariant
+        (record {
+          starts = known.loop-end.invariant.0;
+          ends = omega only (known.loop-end.invariant.1, place.high);
+          has_more =
+            omega only (known.if-len-depth-in-Some.is, known.len-in-Some-2.range,
+              known.wide_words.address_space);
+        }))
+
+mod _ {names : ℕ} {old : List Node} (each : All (NodeFits names (length old)) old)
+    where
+  -- The parent gets a child, which has the next place.
+  pub linked : (at byte : ℕ) {node : Node} {children : List (ℕ × ℕ)}
+      → get_elem? old at ≡ some node
+      → children ≡ node.children ++ [ (byte, length old) ]
+      → All (NodeFits names (length old + 1))
+        (set old at (record { terminal = node.terminal; children = children }))
+  linked at byte {node} found is =
+      let grown = All_weaken (NodeFits names (length old)) (NodeFits names (length old + 1))
+          (more_nodes names (length old) (length old + 1) omega) old each in
+      let parent = found_in (NodeFits names (length old + 1)) old at found grown in
+      All-set (NodeFits names (length old + 1)) old at _
+        (record {
+          terminal = parent.terminal;
+          children = rw is
+            (All-push (λ child. child.1 < length old + 1) node.children (byte, length old)
+              parent.children omega);
+        })
+        grown
+
+pub exports-build-loop-runs-init : goal.exports-build-loop-runs-init-goal
+exports-build-loop-runs-init known =
+    let (rest, _) = popped_all
+        (PlaceFits (length known.args.exports.now) (length known.loop-stack.nodes))
+        known.loop-stack.stack known.pop.ensures.last known.pop.ensures.rest known.in-Some.is
+        known.loop-stack.invariant.1 in
+    let more : length known.loop-stack.nodes ≤ length known.borrow-push-in-Some-3.new =
+      grind (length-append, length-set, known.push-in-Some-3.ensures.value, known.after-match-parent.branch) in
+    (All_weaken (PlaceFits (length known.args.exports.now) (length known.loop-stack.nodes))
+        (PlaceFits (length known.args.exports.now) (length known.borrow-push-in-Some-3.new))
+        (more_places _ _ _ more) known.borrow-pop.new rest,
+      known.loop-start.invariant)
+
+pub exports-build-loop-runs-preserved : goal.exports-build-loop-runs-preserved-goal
+exports-build-loop-runs-preserved known =
+    let (rest, run) = popped_all (RunFits (length known.args.exports.now) known.in-Some.field-0.2)
+        known.loop-runs.runs known.pop-in-Some.ensures.last known.pop-in-Some.ensures.rest
+        known.in-Some-pop.is known.loop-runs.invariant.1 in
+    let inside : known.len-index.result < length known.borrow-push-in-Some-3.new =
+      grind (length-append, length-set, known.push-in-Some-3.ensures.value, known.after-match-parent.branch,
+        known.len-index.ensures.value) in
+    (rw known.push-in-Some-4.ensures.value
+        (All-push
+          (PlaceFits (length known.args.exports.now) (length known.borrow-push-in-Some-3.new))
+          known.loop-runs.stack _ known.loop-runs.invariant.0
+          (record { low = run.starts; high = run.ends; parent = inside })),
+      rest)
+
+pub exports-build-loop-stack-preserved : goal.exports-build-loop-stack-preserved-goal
+exports-build-loop-stack-preserved known =
+    let names = length known.args.exports.now in
+    let count = length known.loop-stack.nodes in
+    let (_, place) = popped_all (PlaceFits names count) known.loop-stack.stack
+        known.pop.ensures.last known.pop.ensures.rest known.in-Some.is
+        known.loop-stack.invariant.1 in
+    let after : All (NodeFits names (count + 1)) known.after-match-parent.nodes =
+      elim known.after-match-parent.branch [
+        | inl way ↦ rw (way.nodes-is, ← way.deref_mut.ensures.after, way.end-value, way.deref_mut.ensures.before)
+            (linked known.loop-stack.invariant.0 way.in-Some-parent.field-0.0 way.in-Some-parent.field-0.1
+              (rw way.deref_mut.ensures.before at way.element-value.is)
+              (rw known.len-index.ensures.value at way.push-in-Some.ensures.value))
+        | inr way ↦ rw way.nodes-is
+            (All_weaken (NodeFits names count) (NodeFits names (count + 1))
+              (more_nodes names count (count + 1) omega) known.loop-stack.nodes known.loop-stack.invariant.0)
+      ] in
+    let more : length known.borrow-push-in-Some-3.new ≡ count + 1 =
+      grind (length-append, length-set, known.push-in-Some-3.ensures.value, known.after-match-parent.branch) in
+    let terminal : IfSome known.if-len-depth.terminal (λ index. index < names) =
+      elim known.if-len-depth.branch [
+        | inl way ↦ rw way.terminal-is (omega only (place.low, place.high))
+        | inr way ↦ rw way.terminal-is tt
+      ] in
+    (subst (λ total. All (NodeFits names total) known.borrow-push-in-Some-3.new) (sym more)
+        (rw known.push-in-Some-3.ensures.value
+          (All-push (NodeFits names (count + 1)) known.after-match-parent.nodes _ after
+            (record {
+              terminal = terminal;
+              children = rw known.with_capacity.ensures.value (All-nil (λ child. child.1 < count + 1));
+            }))),
+      known.loop-runs.invariant.0)

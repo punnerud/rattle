@@ -10,6 +10,10 @@
 //! No two parts of the file overlap, and the names together take at most `NAME_BYTES_PER_BYTE` times
 //! the file's size, so reading an object takes time and memory in proportion to its size.
 
+ghost { from Rattle.macho.specs.Reading use HasName, HasSection, IsRead, zerofill };
+ghost { from RattleLemmas.Quantifiers use All };
+ghost { from RattleLemmas.Results use IfOk };
+
 use super::format::{CPU_TYPE_ARM64, LC_BUILD_VERSION, LC_SEGMENT_64, LC_SYMTAB, MH_MAGIC_64, MH_OBJECT};
 
 pub const N_STAB: u8 = 0xe0;
@@ -58,11 +62,15 @@ pub struct Section {
 }
 
 impl Section {
-    pub fn kind(&self) -> u32 {
+    pub fn kind(&self) -> u32
+        ensures { result ≡ self.now.flags % 256 }
+    {
         self.flags & 0xff
     }
 
-    pub fn is_zerofill(&self) -> bool {
+    pub fn is_zerofill(&self) -> bool
+        ensures { result ≡ zerofill (self.now.flags % 256) }
+    {
         is_zerofill(self.kind())
     }
 
@@ -79,7 +87,9 @@ impl Section {
     }
 }
 
-pub fn is_zerofill(kind: u32) -> bool {
+pub fn is_zerofill(kind: u32) -> bool
+    ensures { result ≡ zerofill kind }
+{
     kind == S_ZEROFILL || kind == S_GB_ZEROFILL || kind == S_THREAD_LOCAL_ZEROFILL
 }
 
@@ -161,7 +171,10 @@ pub struct Parsed {
 }
 
 /// The relocation `index` of `section`, which `read` checked.
-pub fn relocation(bytes: &[u8], section: &Section, index: u32) -> Relocation {
+pub fn relocation(bytes: &[u8], section: &Section, index: u32) -> Relocation
+    requires { HasSection (length bytes.now) section.now × (index < section.now.relocation_count) }
+    ensures { (result.offset < 2 ^ 32) × (result.length < 4) }
+{
     let at = section.relocations as usize + 8 * index as usize;
     let address = u32_at(bytes, at);
     let info = u32_at(bytes, at + 4);
@@ -174,12 +187,16 @@ pub fn relocation(bytes: &[u8], section: &Section, index: u32) -> Relocation {
     }
 }
 
-pub fn symbol_name<'a>(bytes: &'a [u8], symbol: &Symbol) -> &'a [u8] {
+pub fn symbol_name<'a>(bytes: &'a [u8], symbol: &Symbol) -> &'a [u8]
+    requires { HasName (length bytes.now) symbol.now }
+{
     &bytes[symbol.name_start..symbol.name_end]
 }
 
 /// Reads and checks the object.
-pub fn read(bytes: &[u8]) -> Result<Parsed, String> {
+pub fn read(bytes: &[u8]) -> Result<Parsed, String>
+    ensures { IfOk result (IsRead (length bytes.now)) }
+{
     if bytes.len() < 32 {
         return Err(String::from("is too short for a Mach-O header"));
     }
@@ -241,7 +258,11 @@ pub fn read(bytes: &[u8]) -> Result<Parsed, String> {
     Ok(parsed)
 }
 
-fn read_sections(bytes: &[u8], at: u64, size: u64, parsed: &mut Parsed) -> Result<(), String> {
+fn read_sections(bytes: &[u8], at: u64, size: u64, parsed: &mut Parsed) -> Result<(), String>
+    requires inside { at + size ≤ length bytes.now }
+    requires read { IsRead (length bytes.now) parsed.old }
+    ensures { IsRead (length bytes.now) parsed.new }
+{
     if size < 72 {
         return Err(String::from("has a short LC_SEGMENT_64"));
     }
@@ -297,7 +318,11 @@ fn read_sections(bytes: &[u8], at: u64, size: u64, parsed: &mut Parsed) -> Resul
     Ok(())
 }
 
-fn read_symbols(bytes: &[u8], at: usize, parsed: &mut Parsed) -> Result<(), String> {
+fn read_symbols(bytes: &[u8], at: usize, parsed: &mut Parsed) -> Result<(), String>
+    requires inside { at + 24 ≤ length bytes.now }
+    requires read { IsRead (length bytes.now) parsed.old }
+    ensures { IsRead (length bytes.now) parsed.new }
+{
     let symbols = u32_at(bytes, at + 8) as u64;
     let count = u32_at(bytes, at + 12) as u64;
     let strings = u32_at(bytes, at + 16) as u64;
@@ -326,8 +351,8 @@ fn read_symbols(bytes: &[u8], at: usize, parsed: &mut Parsed) -> Result<(), Stri
         if end == limit && strings_size > 0 {
             return Err(String::from("has a symbol name with no end"));
         }
-        named += (end - start) as u64;
-        if named > NAME_BYTES_PER_BYTE * length {
+        named = named.saturating_add((end - start) as u64);
+        if named.div_ceil(NAME_BYTES_PER_BYTE) > length {
             return Err(String::from("has symbols whose names share too much of the strings"));
         }
         parsed.symbols.push(Symbol {
@@ -378,7 +403,9 @@ fn check_symbols(parsed: &Parsed) -> Result<(), String> {
 }
 
 /// Each relocation's field lies in its section, and its symbol or section exists.
-fn check_relocations(bytes: &[u8], parsed: &Parsed) -> Result<(), String> {
+fn check_relocations(bytes: &[u8], parsed: &Parsed) -> Result<(), String>
+    requires { IsRead (length bytes.now) parsed.now }
+{
     for section in parsed.sections.iter() {
         let mut index = 0;
         while index < section.relocation_count {
@@ -410,7 +437,9 @@ fn check_relocations(bytes: &[u8], parsed: &Parsed) -> Result<(), String> {
 /// Whether a function catches or cleans up as the stack unwinds, which the executable leaves out: an
 /// entry of the compact unwind table names a personality or its data, or a CIE of `__eh_frame` a
 /// personality. Every C object has entries that name neither.
-pub fn has_handlers(bytes: &[u8], parsed: &Parsed) -> bool {
+pub fn has_handlers(bytes: &[u8], parsed: &Parsed) -> bool
+    requires { IsRead (length bytes.now) parsed.now }
+{
     for section in parsed.sections.iter() {
         if section.is_zerofill() {
             continue;
@@ -468,10 +497,14 @@ pub fn text(bytes: &[u8]) -> String {
     out
 }
 
-pub fn u32_at(bytes: &[u8], at: usize) -> u32 {
+pub fn u32_at(bytes: &[u8], at: usize) -> u32
+    requires { at + 4 ≤ length bytes.now }
+{
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-pub fn u64_at(bytes: &[u8], at: usize) -> u64 {
+pub fn u64_at(bytes: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length bytes.now }
+{
     u32_at(bytes, at) as u64 | (u32_at(bytes, at + 4) as u64) << 32
 }
