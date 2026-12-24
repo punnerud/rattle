@@ -87,6 +87,17 @@ with exit code 10 even if all is accepted, since it is no full check.
 **`typing` comes after each theorem**, in all parts. It checks the types of the theorem's MIR and how its statics and thread locals
 start, and a library isn't proved without it. Upstream's `theorem_test` waits for it too. A run from before 469960107 didn't have it.
 
+## Before a push
+
+`python3 rattle/tools/ci-proofs/preflight.py` takes some seconds and needs no compiler. It is also the first step of `plan`. It only compares references:
+
+- **results.** A script that measures writes a `*.measured.json` with `preflight.py note`: the commit, git's id of each file and folder that it read, the compiler's sha256 and the
+  log's name. With the same ids in HEAD the result holds, and otherwise it is old. A text that uses a result links to that file,
+- **lists.** The text of each wrong variant is in its file, and what has to refuse it exists. The lists of theorems name crates that are proved. The encoder's entry points are those
+  that `enable.py` was written for. `targets.tsv` and `UNCHECKED.md` are right.
+
+It says nothing about whether a proof holds. No result has such a file yet.
+
 ## What is reused
 
 | Run | The tools | Proof steps |

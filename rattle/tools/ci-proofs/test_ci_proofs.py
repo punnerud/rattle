@@ -5,7 +5,7 @@
 It takes a stand-in for the compiler, so it needs no prover and checks no proof. The stand-in accepts every step, but for the
 wrong variants, which it refuses where prove.py asks for that. Then the commands of `prove.py OUT --slow` are compared
 with those of the jobs, word for word."""
-import collections, contextlib, io, json, os, re, subprocess, sys, tempfile, unittest, unittest.mock
+import collections, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, unittest, unittest.mock
 sys.dont_write_bytecode = True
 import ci_proofs, tools
 
@@ -495,6 +495,43 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 self.assertEqual(end.exception.code, code)
             self.assertTrue(heard.getvalue().startswith("## ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: 1 of 2 steps ran now, and 1 are from runs 1"), heard.getvalue()[:300])
             self.assertIn("Whether the new one accepts them is said by the next full run", heard.getvalue())
+
+    def test_preflight(self):
+        """Each kind of reference is broken once, in the texts that it reads and not on the disk. Then a result in a small repository of its own."""
+        import preflight
+        def told(change=lambda path, text: text, **more):
+            for f in (preflight.text_of, preflight.declared): f.cache_clear()
+            read, own = preflight.text_of, functools.cache(lambda path: change(path, read(path)))
+            preflight.faults.clear(); preflight.declared.cache_clear()
+            with unittest.mock.patch.multiple(preflight, text_of=own, by_itself=lambda *_: None, **more): preflight.look()
+            preflight.declared.cache_clear()
+            return list(preflight.faults)
+        self.assertEqual(told(), [])
+        for end, old, new, said in (("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn let_go<level l>", "names words.release"),
+                                    ("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn more<level l>(out: &mut Encoder) {}\npub fn release<level l>", "is written for"),
+                                    ("specs/Encoding.antt", "pop_word = 0xF8408490", "popping = 0xF8408490", "a return that pops 16 bytes"),
+                                    ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares are_outside"),
+                                    ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove")):
+            with self.subTest(said): self.assertIn(said, "\n".join(told(lambda path, text: text.replace(old, new) if path.endswith(end) else text)))
+        prove = ci_proofs.load()
+        with unittest.mock.patch.object(prove, "WRONG_ANOTHER", [("one", 2)], create=True): self.assertIn("doesn't know its shape", told()[0])
+        with tempfile.TemporaryDirectory() as at:
+            git = lambda *words: subprocess.run(["git", "-C", at, "-c", "user.name=a", "-c", "user.email=a", *words], check=True, capture_output=True, text=True).stdout
+            os.makedirs(at + "/read"); put(at + "/read/a", "1"); put(at + "/another", "1"); put(at + "/program", "p")
+            git("init", "-q"); git("add", "."); git("commit", "-q", "-m", "one")
+            def found():
+                for f in (preflight.text_of, preflight.files): f.cache_clear()
+                preflight.faults.clear(); preflight.results(); return list(preflight.faults)
+            with unittest.mock.patch.object(preflight, "ROOT", at):
+                preflight.note(at + "/o.measured.json", "HEAD", at + "/program", "/any/where/o.log", ["read", "another"])
+                its = json.loads(text_of(at + "/o.measured.json"))
+                self.assertEqual((its["log"], its["read"]["read"], len(its["compiler"])), ("o.log", git("rev-parse", "HEAD:read").strip(), 64))
+                put(at + "/README.md", "[here](o.measured.json)\n"); put(at + "/other", "1"); git("add", "."); git("commit", "-q", "-m", "two")
+                self.assertEqual(found(), [])  # nothing that it read has changed
+                put(at + "/read/a", "2"); put(at + "/README.md", "[here](gone.measured.json)\n"); git("add", "."); git("commit", "-q", "-m", "three")
+                self.assertIn("read is now", found()[0]); self.assertIn("names the result gone.measured.json", found()[1])
+                put(at + "/o.measured.json", json.dumps(its | {"old": "for history"})); self.assertEqual(len(found()), 1)
+            for f in (preflight.text_of, preflight.files): f.cache_clear()
 
     def test_the_pin(self):
         folders, used = ci_proofs.pin.crates()
