@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The end of a routine that answers with a `bool` in X0.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use back_words, saved
+from Rattle.arm64_darwin.specs.Lemmas.Stub use HasFrame, can_pop, first, scratch, v
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.assembler.specs.Follows use Runs, arrives, core_of
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use load
+from Rattle.runtime_theory.specs.Lemmas.Words use write_bool
+from Rattle.x64_refinement.specs.Convention use HasReturned, Passing, in_word
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleFunction.Processor use Cpu, plain
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use bool, no_provenance
+from RattleThreads.Build use Build, Region, setting_of
+from RattleThreads.Stubs use IsPublicIn, Knowledge, encoding_in
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List, ◌∷◌
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (start : Cpu Registers) where
+  abbrev pub HasAnswered : Bool → List Passing → Cpu Registers → Type 0
+  HasAnswered answer parameters last =
+      (after : Knowledge build)
+      → IsPublicIn build after no_provenance
+      → HasReturned (setting_of build region) (record { parameters = parameters; result = in_word })
+          (first {quiet = quiet} {interface = interface} build region start) (encoding_in build after) (bool answer) last.registers.pc
+          (core_of (darwin_chip quiet) last)
+
+  -- At the end the memory is as it was at the first of `back_words`.
+  abbrev pub EndsWith : Bool → List Passing → (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  EndsWith answer parameters ram last =
+      ((address : ℕ) → scratch {quiet = quiet} {interface = interface} build region start address ≡ false → last.bytes address ≡ ram address)
+      × HasAnswered answer parameters last
+
+  -- From `back_words` at word `k`, to the caller.
+  pub answers :
+      (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47)
+      (frame : HasFrame {quiet = quiet} {interface = interface} build region start)
+      (is_for_x86 : build.source.program.declarations.target ≡ x86_64) (answer : Bool)
+      (parameters : List Passing) {readable writable : (address : ℕ) → Bool}
+      (may_pop : (address : ℕ) → scratch {quiet = quiet} {interface = interface} build region start address ≡ true → readable address ≡ true)
+      {ram : ℕ → ℕ} {now : Cpu Registers} (k : ℕ)
+      → k < 900
+      → ((j : ℕ) → j < 9 → HasWord build.host.image (base + 4 * (j + k)) (get_or back_words j 0))
+      → load 8 (v {quiet = quiet} {interface = interface} build region start 4) ram ≡ load 8 (v {quiet = quiet} {interface = interface} build region start 4) start.bytes
+      → Knows (base + 4 * k) start.registers.sp
+          ((0, cond answer 1 0) ∷ saved (v {quiet = quiet} {interface = interface} build region start))
+          ram now
+      → Runs arm64_chip build.host.image (plain readable writable)
+          (EndsWith answer parameters ram) now
+  answers base is_aligned is_low frame is_for_x86 answer parameters {readable} {writable} may_pop
+        {ram} k is_near word same knows =
+      let top = v {quiet = quiet} {interface = interface} build region start 4 in
+      Library.returns_with {readable = readable} {writable = writable}
+        (EndsWith answer parameters ram) base start.registers.sp is_aligned is_low
+        (v {quiet = quiet} {interface = interface} build region start) (λ _. omega) (cond answer 1 0) k is_near word
+        (omega only frame.is_low) (rw same (omega only frame.can_return))
+        (record {
+          each = λ address above below.
+              may_pop address ((can_pop {quiet = quiet} {interface = interface} build region start frame).each address above below);
+          is_low = omega only frame.is_low;
+        })
+        knows
+        λ last back has_answer. arrives (λ address _. rw back.has_ram, λ after _. record {
+          has_result =
+              write_bool
+                (((abi_for (darwin_chip quiet) interface).cache build.source.program
+                    build.host.image).Describes
+                  after.tables)
+                after.memory _ is_for_x86 answer _ has_answer;
+          is_back = (back.is_there ∙ same, back.has_popped);
+          keeps_registers = rw (back.has_kept.0, back.has_kept.1.0, back.has_kept.1.1.0,
+              back.has_kept.1.1.1.0, back.has_kept.1.1.1.1.0, back.has_kept.1.1.1.1.1.0);
+        })

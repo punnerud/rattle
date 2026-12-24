@@ -1,0 +1,667 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The thread that spawns, from one request to the next, as the thread model wants it (`MapsRegion`). From the end
+-- backwards: each part is what remains once the kernel has answered.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use
+    Calls, Leaves, Quiet, WritesId, adds_zero, asks_error, darwin_chip, detaches, detaches_itself, gets_number,
+    gets_place, gets_self, id_place, stays, tells_id, tells_self
+from Rattle.arm64_darwin.specs.Lemmas.Answering use widens
+from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function
+from Rattle.arm64_darwin.specs.Lemmas.Answered use EndsWith, HasAnswered, answers
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Answered, Points, narrows, requests
+use Rattle.arm64_darwin.specs.Lemmas.Between
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
+from Rattle.arm64_darwin.specs.Lemmas.Handing use handed_words, hands_words
+from Rattle.arm64_darwin.specs.Lemmas.Library use back_words, saved, without
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine, each
+from Rattle.arm64_darwin.specs.Lemmas.Spawning use noted, spawn_words
+from Rattle.arm64_darwin.specs.Lemmas.Stub use
+    HasFrame, ImageIsRead, Reaches, as_asked, calls, goes_on, scratch, v
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use FindsError, argument, is_kept
+from Rattle.arm64_darwin.specs.Threads use
+    Created, HasRoom, HasThreads, IsAnswer, close_symbol, create_symbol, from_close, from_unmap,
+    unmap_symbol
+from Rattle.arm64_darwin.specs.Threads use to_create as to_create_thread
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.assembler.specs.Follows use AllPass, Runs, arrives
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_unchanged, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.runtime_theory.specs.Lemmas.Requests use same_word
+from Rattle.x64_refinement.specs.Convention use in_word
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+use RattleDarwin.Mprotect
+use RattleDarwin.Munmap
+use RattleDarwin.PthreadCreate
+from RattleFunction.Processor use Cpu, Rights, plain
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use end_of, in_range, range
+from RattleLanguage.Options use is_some
+from RattleLanguage.Target use x86_64
+from RattleThreads.Build use Build, Region
+from RattleThreads.Kernel use closes, starts_thread, unmaps
+from RattleThreads.Stubs use
+    Condition, HasImage, OnResult, Requests, RunsTo, RunsWithin, Stores, has_run, knows_image, runs_one
+from native.Bool use leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (start : Cpu Registers) (base : ℕ) (is_aligned : base % 4 ≡ 0)
+    (is_low : base + 4096 < 2 ^ 47) (frame : HasFrame {quiet = quiet} {interface = interface} build region start)
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64)
+    -- The convention keeps 4,104 bytes below the return address, of which the routine uses 40.
+    (has_space : (0 < region.stack.start) × region.stack.start + 40 ≤ v {quiet = quiet} {interface = interface} build region start 4)
+    (code : HasRoutine build.host.image base spawn_words) (address_of : Name → ℕ)
+    (may_call : Name → ℕ → Bool)
+    (has_threads : HasThreads
+      (abi_for (darwin_chip quiet) interface)
+      build.host.kernel address_of may_call)
+    (has_room : HasRoom may_call start.registers.sp)
+    (to_unmap : (ram : ℕ → ℕ)
+      → HasImage build ram
+      → Reaches build.host.image ram (base + 4 * 74) (address_of unmap_symbol))
+    (to_create : (ram : ℕ → ℕ)
+      → HasImage build ram
+      → Reaches build.host.image ram (base + 4 * 67) (address_of create_symbol))
+    (to_close : (ram : ℕ → ℕ)
+      → HasImage build ram
+      → Reaches build.host.image ram (base + 4 * 47) (address_of close_symbol))
+    (finds : FindsError quiet build.host.image) (is_whole : v {quiet = quiet} {interface = interface} build region start 4 % 8 ≡ 0) where
+  abbrev w : ℕ → ℕ
+  w = v {quiet = quiet} {interface = interface} build region start
+
+  abbrev own : ℕ → Bool
+  own = scratch {quiet = quiet} {interface = interface} build region start
+
+  fits_all : (number : ℕ) → w number < 2 ^ 64
+  fits_all _ = omega
+
+  may_use : (from size : ℕ)
+      → region.stack.start ≤ from
+      → from + size ≤ w 4 + 8
+      → AllPass own (range from size)
+  may_use from size above below = record {
+    each = λ _ high low. grind_qf only (above, below, high, low, frame.is_inside);
+    is_low = omega only (below, frame.is_low);
+  }
+
+  -- What waits below the return address while it asks: the mapping and the arguments.
+  pub record Waits (address size : ℕ) (bytes : ℕ → ℕ) : Type 0 where
+    pub has_top : load 8 (w 4) bytes ≡ load 8 (w 4) start.bytes
+    pub has_address : load 8 (w 4 - 32) bytes ≡ address
+    pub has_size : load 8 (w 4 - 32 + 8) bytes ≡ size
+    pub has_function : load 8 (w 4 - 16) bytes ≡ w 7
+    pub has_argument : load 8 (w 4 - 16 + 8) bytes ≡ w 6
+
+  -- Nothing but this routine changes the 40 bytes from there up.
+  pub still_waits : {address size : ℕ} (old new : ℕ → ℕ)
+      → ((a : ℕ) → w 4 - 32 ≤ a → a < w 4 + 8 → new a ≡ old a)
+      → Waits address size old
+      → Waits address size new
+  still_waits old new same it =
+      let above : ℕ → Bool = λ a. leb (w 4 - 32) a && ltb a (w 4 + 8) in
+      let is_same : (a : ℕ) → above a ≡ true → new a ≡ old a =
+        λ a inside. same a (grind_qf only inside) (grind_qf only inside) in
+      let word : (from : ℕ) → w 4 - 32 ≤ from → from ≤ w 4 → load 8 from new ≡ load 8 from old =
+        λ from low high.
+          same_word {scratch = above} old new is_same (record {
+            each = λ _ one other. grind_qf only (one, other, low, high);
+            is_low = omega only (high, frame.is_low);
+          }) in
+      record {
+        has_top = word (w 4) (omega only) (omega only) ∙ it.has_top;
+        has_address = word (w 4 - 32) (omega only) (omega only) ∙ it.has_address;
+        has_size = word (w 4 - 32 + 8) (omega only) (omega only has_space) ∙ it.has_size;
+        has_function = word (w 4 - 16) (omega only) (omega only) ∙ it.has_function;
+        has_argument = word (w 4 - 16 + 8) (omega only) (omega only has_space) ∙ it.has_argument;
+      }
+
+  is_own : (a : ℕ) → w 4 - 32 ≤ a → a < w 4 + 8 → own a ≡ true
+  is_own a above below = grind_qf only (above, below, has_space, frame.is_inside)
+
+  as_own : (k : ℕ) {ram : ℕ → ℕ} {known : List (ℕ × ℕ)} {now : Cpu Registers}
+      → Knows (base + 4 * k) start.registers.sp known ram now
+      → Knows (base + 4 * k) start.registers.sp known now.bytes now
+  as_own _ it = record { at = it.at; has_sp = it.has_sp; has = it.has; has_ram = refl }
+
+  with_answer : (k : ℕ) {ram : ℕ → ℕ} {known : List (ℕ × ℕ)} {now : Cpu Registers}
+      → Knows (base + 4 * k) start.registers.sp known ram now
+      → Knows (base + 4 * k) start.registers.sp ((0, now.registers.x 0 % 2 ^ 64) ∷ known) ram now
+  with_answer _ it =
+      record { at = it.at; has_sp = it.has_sp; has = (refl, it.has); has_ram = it.has_ram }
+
+  -- A run from a state with the same memory as one before it.
+  from_same : {Then : Condition build} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → now.bytes ≡ ram
+      → RunsWithin build own (λ _. false) Then now
+      → (readable writable : ℕ → Bool)
+      → ((a : ℕ) → own a ≡ true → writable a ≡ true)
+      → ((a : ℕ)
+          → writable a || is_some (build.host.image.bytes a) || false ≡ true
+          → readable a ≡ true)
+      → RunsTo build (plain readable writable)
+          (λ last. ((a : ℕ) → own a ≡ false → last.bytes a ≡ ram a) × Then last)
+          now
+  from_same same run readable writable may_write may_read =
+      widens (λ last (others, there). (λ a apart. others a apart ∙ rw same, there))
+        (run readable writable may_write may_read)
+
+  abbrev pub Says : Bool → Condition build
+  Says answer =
+      RunsWithin build own (λ _. false)
+        (HasAnswered {quiet = quiet} {interface = interface} build region start answer [ in_word, in_word, in_word ])
+
+  back : (j : ℕ) → j < 9 → HasWord build.host.image (base + 4 * (j + 76)) (get_or back_words j 0)
+  back = each 9 _ (code 76 omega refl, (code 77 omega refl, (code 78 omega refl, (code 79 omega refl, (code 80 omega refl, (code 81 omega refl, (code 82 omega refl, (code 83 omega refl, (code 84 omega refl, tt)))))))))
+
+  -- From word 76, with the answer in X0.
+  returns_from : (answer : Bool) {readable writable : (address : ℕ) → Bool}
+      → ((address : ℕ) → own address ≡ true → readable address ≡ true)
+      → {ram : ℕ → ℕ} {now : Cpu Registers} → load 8 (w 4) ram ≡ load 8 (w 4) start.bytes
+      → Knows (base + 4 * 76) start.registers.sp ((0, cond answer 1 0) ∷ saved w) ram now
+      → Runs arm64_chip build.host.image (plain readable writable)
+          (EndsWith {quiet = quiet} {interface = interface} build region start answer [ in_word, in_word, in_word ] ram)
+          now
+  returns_from answer {readable} {writable} may_pop same knows =
+      answers {quiet = quiet} {interface = interface} build region start base is_aligned is_low frame is_for_x86 answer
+        [ in_word, in_word, in_word ] {readable = readable} {writable = writable} may_pop 76 omega
+        back same knows
+
+  -- From word 70: a thread has started.
+  pub says_true : {address size : ℕ} {now : Cpu Registers}
+      → Waits address size now.bytes
+      → Knows (base + 4 * 70) start.registers.sp (saved w) now.bytes now
+      → Says true now
+  says_true {now = now} it knows readable writable may_write may_read =
+      as_asked {quiet = quiet} {interface = interface} build region start (
+        Between.says_true {readable = readable} {writable = writable}
+          (EndsWith {quiet = quiet} {interface = interface} build region start true [ in_word, in_word, in_word ] now.bytes) base
+          start.registers.sp is_aligned is_low w (fits_all) now.bytes code
+          (λ _ there.
+            returns_from true {readable = readable} {writable = writable}
+              (λ address inside. may_read address (rw (may_write address inside) refl))
+              it.has_top there)
+          knows)
+
+  -- From word 75: none has.
+  pub says_false : {now : Cpu Registers}
+      → load 8 (w 4) now.bytes ≡ load 8 (w 4) start.bytes
+      → Knows (base + 4 * 75) start.registers.sp (saved w) now.bytes now
+      → Says false now
+  says_false {now = now} same knows readable writable may_write may_read =
+      as_asked {quiet = quiet} {interface = interface} build region start (
+        Between.says_false {readable = readable} {writable = writable}
+          (EndsWith {quiet = quiet} {interface = interface} build region start false [ in_word, in_word, in_word ] now.bytes) base
+          start.registers.sp is_aligned is_low w (fits_all) now.bytes code
+          (λ _ there.
+            returns_from false {readable = readable} {writable = writable}
+              (λ address inside. may_read address (rw (may_write address inside) refl)) same there)
+          knows)
+
+  -- From word 72: the whole mapping goes, and whatever the answer, no thread has started.
+  pub gives_pages_back : {address size : ℕ} {now : Cpu Registers}
+      → (address % 16384 ≡ 0) × (size % 16384 ≡ 0)
+      → Waits address size now.bytes
+      → Knows (base + 4 * 72) start.registers.sp (saved w) now.bytes now
+      → Requests build own
+          (unmaps (range address size))
+          (λ cpu. (result : ℤ) → OnResult build own result (Says false) cpu)
+          now
+  gives_pages_back {address} {size} {now} are_pages it knows readable writable may_write may_read =
+      let service = unmaps (range address size) in
+      let sp = start.registers.sp in
+      let Asks : Cpu Registers → Type 0 = λ asking.
+        (asking.bytes ≡ now.bytes)
+        × ((result : ℤ) (after : Cpu Registers)
+          → build.host.kernel.Resumes asking.registers result after.registers
+          → Answered {quiet = quiet} {interface = interface} build start base is_aligned is_low w address_of may_call has_threads has_room
+              service 75 result after) in
+      let Ends : Cpu Registers → Type 0 = λ cpu.
+        (build.host.kernel.service_at cpu.registers ≡ some service) × Asks cpu in
+      let is_read : ImageIsRead build.host.image readable =
+        λ a inside. may_read a (grind_qf only inside) in
+      let can_read : (from count : ℕ) → AllPass own (range from count) → AllPass readable (range from count) =
+        λ from count mine. record {
+          each = λ a above below. may_read a (rw (may_write a (mine.each a above below)) refl);
+          is_low = mine.is_low;
+        } in
+      knows_image λ has_image.
+        goes_on {quiet = quiet} {interface = interface} build region start (
+          Between.asks_to_unmap {readable = readable} {writable = writable} Ends base sp is_aligned
+            is_low w (fits_all) now.bytes code address size (omega only has_space)
+            (can_read _ _ (may_use (w 4 - 32) 16 (omega only has_space) (omega only has_space)))
+            (it.has_address, it.has_size)
+            (λ _ asked.
+              requests {quiet = quiet} {interface = interface} build start base is_aligned is_low w address_of may_call has_threads has_room
+                {readable = readable} {writable = writable} Asks is_read 74 service omega from_unmap
+                (to_unmap now.bytes has_image) asked
+                (λ registers at can has.
+                  let are_whole : Munmap.asks address size ≡ true = grind_qf only are_pages in
+                  (has_threads.serves_unmap registers at can
+                      (rw (has.1.1.0, has.1.0) are_whole)
+                    ∙ rw (has.1.1.0, has.1.0) refl,
+                    has.1.1.1, has.0))
+                λ _ same later. (same, later))
+            knows)
+          λ asking (is_due, (same_bytes, later)). has_run (λ a _. rw same_bytes,
+            (is_due, λ result after resumes same.
+              let it_waits =
+                still_waits now.bytes after.bytes
+                  (λ a above below. same a (is_own a above below) ∙ rw same_bytes) it in
+              says_false it_waits.has_top (later result after resumes).knows))
+
+  abbrev pub GivesPages : (address size : ℕ) → Condition build
+  GivesPages address size =
+      Requests build own
+        (unmaps (range address size))
+        (λ cpu. (result : ℤ) → OnResult build own result (Says false) cpu)
+
+  as_word : (result : ℤ) (word : ℕ) → IsAnswer result word → IsAnswer result (word % 2 ^ 64)
+  as_word (pos _) word is = omega only is
+  as_word (negsuc _) word is = λ same. is (omega only same)
+
+  -- What C keeps is kept by its two parts.
+  through : {result : ℤ} {asking now later : Registers}
+      → Leaves now later
+      → Created quiet asking result now
+      → (number : ℕ) → stays number ≡ true → is_kept number ≡ true
+      → {word : ℕ} → asking.x number % 2 ^ 64 ≡ word
+      → later.x number % 2 ^ 64 ≡ word
+  through leaves made number one other is =
+      rw (leaves.registers number one, made.keeps number other) is
+
+  -- `pthread_create` once the kernel has answered: it writes the thread's ID, below everything that waits, and
+  -- returns.
+  after_creating :
+      {Then : Condition build} {address size : ℕ} {result : ℤ} {asking now : Cpu Registers}
+      → Created quiet asking.registers result now.registers
+      → (asking.registers.sp ≡ start.registers.sp)
+        × (argument asking.registers 0 ≡ w 4 - 40)
+        × (asking.registers.x 30 % 2 ^ 64 ≡ base + 4 * 68)
+        × AllOf (saved w) asking.registers.x
+      → Waits address size now.bytes
+      → ((later : Cpu Registers) (word : ℕ)
+          → IsAnswer result word
+          → Waits address size later.bytes
+          → Knows (base + 4 * 68) start.registers.sp ((0, word) ∷ saved w) later.bytes later
+          → RunsWithin build own (λ _. false) Then later)
+      → RunsWithin build own (λ _. false) Then now
+  after_creating {Then} {address} {size} {result} {now = now} made (has_sp, has_place, has_link, kept)
+        it rest readable writable may_write may_read =
+      let place : now.registers.x id_place ≡ w 4 - 40 = made.place ∙ has_place in
+      let outside : build.host.image.bytes now.registers.pc ≡ none =
+        rw made.to_write (finds.outside tells_id) in
+      runs_one
+        (inr (inr (outside, made.to_write,
+          λ a inside. may_write a (
+            grind_qf only (inside, place, has_space, frame.is_inside)))))
+        λ later step.
+          let did = wrote {rights = plain readable writable} outside made.to_write step in
+          let others : (a : ℕ) → in_range (range (w 4 - 40) 8) a ≡ false → later.bytes a ≡ now.bytes a =
+            λ a apart. did.others a (rw place apart) in
+          let waits =
+            still_waits now.bytes later.bytes
+              (λ a above _. others a (grind_qf only (above, has_space))) it in
+          widens
+            (λ last (same, there).
+              (λ a apart.
+                  same a apart ∙ others a (grind_qf only (apart, has_space, frame.is_inside)),
+                there))
+            (rest later (later.registers.x 0 % 2 ^ 64)
+              (as_word result _ (subst⁻¹ (IsAnswer result) did.answer made.gives)) waits
+              (record {
+                at = did.leaves.to_caller ∙ made.returns_later ∙ has_link;
+                has_sp = did.leaves.stack ∙ made.keeps_stack ∙ has_sp;
+                has = (refl, (through did.leaves made 27 refl refl kept.0, (through did.leaves made 26 refl refl kept.1.0,
+                    (through did.leaves made 25 refl refl kept.1.1.0, (through did.leaves made 24 refl refl kept.1.1.1.0,
+                    (through did.leaves made 23 refl refl kept.1.1.1.1.0, (through did.leaves made 20 refl refl kept.1.1.1.1.1.0,
+                    (through did.leaves made 19 refl refl kept.1.1.1.1.1.1.0, tt))))))));
+                has_ram = refl;
+              })
+              readable writable may_write may_read)
+    where
+      wrote : {rights : Rights} {before after : Cpu Registers}
+          → build.host.image.bytes before.registers.pc ≡ none
+          → before.registers.pc ≡ quiet.writes_id
+          → (darwin_chip quiet).Step build.host.image rights before after
+          → WritesId quiet before after
+      wrote outside _ (inl (_, next, _)) =
+          absurd (no_function quiet build.host.image next.has_word outside)
+      wrote _ at (inr (inl (_, calls, _))) = absurd (isnt calls at)
+        where
+          isnt : {before after : Registers}
+              → Calls quiet before after
+              → before.pc ≡ quiet.writes_id
+              → ⊥
+          isnt (gets_place is _ _) at = cc only (finds.among asks_error tells_id (sym is ∙ at))
+          isnt (gets_number is _ _ _) at = cc only (finds.among adds_zero tells_id (sym is ∙ at))
+          isnt (gets_self is _ _ _) at = cc only (finds.among tells_self tells_id (sym is ∙ at))
+          isnt (detaches is _) at = cc only (finds.among detaches_itself tells_id (sym is ∙ at))
+      wrote _ _ (inr (inr (_, writes))) = writes
+
+  -- What the new thread's registers come from.
+  pub record Asked (words : ℕ) (asking : Cpu Registers) : Type 0 where
+    pub at_create : asking.registers.pc ≡ address_of create_symbol
+    pub has_routine : argument asking.registers 2 ≡ base + 340
+    pub has_words : argument asking.registers 3 ≡ words
+
+  -- From word 63, with the words in place.
+  pub starts :
+      (Child : Condition build) (words : ℕ) {address size : ℕ} {now : Cpu Registers}
+      → ((asking : Cpu Registers)
+          → Asked words asking
+          → asking.bytes ≡ now.bytes
+          → Child asking)
+      → (address % 16384 ≡ 0) × (size % 16384 ≡ 0)
+      → Waits address size now.bytes
+      → Knows (base + 4 * 63) start.registers.sp ((3, words) ∷ saved w) now.bytes now
+      → Requests build own starts_thread
+          (λ cpu.
+            ((number : ℕ) → OnResult build own (pos (suc number)) (Says true) cpu)
+            × ((error : ℕ) → OnResult build own (negsuc error) (GivesPages address size) cpu)
+            × Child cpu)
+          now
+  starts Child words {address} {size} {now} child are_pages it knows readable writable may_write
+        may_read =
+      let sp = start.registers.sp in
+      let linked =
+        without 16 (
+          (30, base + 4 * 67 + 4)
+          ∷ without 30 ((2, base + 340) ∷ (1, 0) ∷ (0, w 4 - 40) ∷ (3, words) ∷ saved w)) in
+      let Ends : Cpu Registers → Type 0 = Knows (address_of create_symbol) sp linked now.bytes in
+      let is_read : ImageIsRead build.host.image readable =
+        λ a inside. may_read a (grind_qf only inside) in
+      knows_image λ has_image.
+        goes_on {quiet = quiet} {interface = interface} build region start (
+          Between.asks_for_thread {readable = readable} {writable = writable} Ends base sp
+            is_aligned is_low w (fits_all) now.bytes code words
+            (omega only has_space)
+            (λ _ asked.
+              calls {readable = readable} {writable = writable} Ends sp is_read
+                (to_create now.bytes has_image) (omega only is_aligned) (omega only is_low) asked
+                λ _ there. arrives there)
+            knows)
+          λ asking there.
+            let has = there.has in
+            let can : may_call create_symbol asking.registers.sp ≡ true =
+              rw there.has_sp (has_room create_symbol to_create_thread) in
+            let is_asked : PthreadCreate.asks (w 4 - 40) 0 (base + 340) ≡ true =
+              grind_qf only (is_whole, is_aligned, has_space, is_in_stack) in
+            let due : build.host.kernel.service_at asking.registers ≡ some starts_thread =
+              has_threads.serves_create asking.registers there.at can
+                (rw (has.1.1.1.0, has.1.1.0, has.1.0) is_asked) in
+            let facts : (asking.registers.sp ≡ sp)
+                × (argument asking.registers 0 ≡ w 4 - 40)
+                × (asking.registers.x 30 % 2 ^ 64 ≡ base + 4 * 68)
+                × AllOf (saved w) asking.registers.x =
+              (there.has_sp, has.1.1.1.0, has.0 ∙ omega only, has.1.1.1.1.1) in
+            let waits : (after : Cpu Registers)
+                → ((a : ℕ) → own a ≡ true → after.bytes a ≡ asking.bytes a)
+                → Waits address size after.bytes =
+              λ after same.
+                still_waits now.bytes after.bytes
+                  (λ a above below. same a (is_own a above below) ∙ rw there.has_ram) it in
+            has_run (λ a _. rw there.has_ram,
+              (due,
+                (λ number after resumes same.
+                    after_creating {Then = HasAnswered {quiet = quiet} {interface = interface} build region start true [ in_word, in_word, in_word ]} {asking = asking}
+                      (has_threads.is_created asking.registers after.registers _ there.at can due
+                        resumes)
+                      facts (waits after same)
+                      λ later word is_zero waiting at_answer readable writable may_write may_read.
+                        goes_on {quiet = quiet} {interface = interface} build region start (
+                          Between.looks_at_thread {readable = readable} {writable = writable}
+                            (Knows (base + 4 * 70) sp (saved w) later.bytes) base sp is_aligned
+                            is_low w (fits_all) later.bytes code word
+                            (λ isnt _ _. absurd (isnt is_zero)) (λ _ _ to. arrives to) at_answer)
+                          λ last to.
+                            from_same to.has_ram
+                              (says_true {address = address} {size = size} (rw to.has_ram waiting) (as_own 70 to))
+                              readable writable may_write may_read,
+                  λ error after resumes same.
+                    after_creating
+                      {Then = λ cpu.
+                        (build.host.kernel.service_at cpu.registers
+                            ≡ some (unmaps (range address size)))
+                        × ((result : ℤ) → OnResult build own result (Says false) cpu)}
+                      {asking = asking}
+                      (has_threads.is_created asking.registers after.registers _ there.at can due
+                        resumes)
+                      facts (waits after same)
+                      λ later word isnt_zero waiting at_answer readable writable may_write may_read.
+                        goes_on {quiet = quiet} {interface = interface} build region start (
+                          Between.looks_at_thread {readable = readable} {writable = writable}
+                            (Knows (base + 4 * 72) sp (saved w) later.bytes) base sp is_aligned
+                            is_low w (fits_all) later.bytes code word
+                            (λ _ _ to. arrives to) (λ is _ _. absurd (isnt_zero is)) at_answer)
+                          λ last to.
+                            from_same to.has_ram
+                              (gives_pages_back are_pages (rw to.has_ram waiting) (as_own 72 to))
+                              readable writable may_write may_read,
+                  child asking
+                    (record {
+                      at_create = there.at;
+                      has_routine = has.1.0;
+                      has_words = has.1.1.1.1.0;
+                    })
+                    there.has_ram)))
+    where
+      is_in_stack : 40 < w 4
+      is_in_stack = omega only has_space
+
+  abbrev pub Starts : (Child : Condition build) (address size : ℕ) → Condition build
+  Starts Child address size =
+      Requests build own starts_thread λ cpu.
+        ((number : ℕ) → OnResult build own (pos (suc number)) (Says true) cpu)
+        × ((error : ℕ) → OnResult build own (negsuc error) (GivesPages address size) cpu)
+        × Child cpu
+
+  -- From word 50: it leaves the three words at the end of the region's stack, and asks for the thread.
+  pub hands_over :
+      (Child : Condition build) (locals_start locals_end address size from : ℕ)
+      {now : Cpu Registers}
+      → from ≡ size + address - (locals_end - locals_start) - 24
+      → Points build.host.image (base + 4 * 50) 9 locals_end
+        × Points build.host.image (base + 4 * 52) 10 locals_start
+      → (locals_start ≤ locals_end) × (locals_end < 2 ^ 47)
+      → (size + address < 2 ^ 47) × (locals_end - locals_start + 24 ≤ size)
+      → from % 8 ≡ 0
+      → ((asking : Cpu Registers) → Asked from asking → Child asking)
+      → (address % 16384 ≡ 0) × (size % 16384 ≡ 0)
+      → Waits address size now.bytes
+      → Knows (base + 4 * 50) start.registers.sp (saved w) now.bytes now
+      → Stores build own (handed_words from (w 7) (w 6) address) 3 from (Starts Child address size)
+          now
+  hands_over Child locals_start locals_end address size from {now} is_from (to_end, to_start)
+        are_locals is_mapped is_word child are_pages it knows readable writable may_write may_read =
+      let sp = start.registers.sp in
+      let known = (3, from) ∷ (10, w 7) ∷ (11, w 6) ∷ (8, address) ∷ saved w in
+      let can_read : (from count : ℕ)
+          → AllPass own (range from count)
+          → AllPass readable (range from count) =
+        λ from count mine. record {
+          each = λ a above below. may_read a (rw (may_write a (mine.each a above below)) refl);
+          is_low = mine.is_low;
+        } in
+      goes_on {quiet = quiet} {interface = interface} build region start (
+        Between.finds_words {readable = readable} {writable = writable}
+          (Knows (base + 4 * 60) sp known now.bytes) base sp is_aligned is_low w
+          (fits_all) now.bytes code locals_start locals_end address size to_end
+          to_start are_locals (omega only is_mapped, is_mapped.1) (omega only has_space)
+          (can_read _ _ (may_use (w 4 - 32) 16 (omega only has_space) (omega only has_space)))
+          (can_read _ _ (may_use (w 4 - 16) 16 (omega only has_space) (omega only has_space)))
+          (it.has_address, it.has_size) (it.has_function, it.has_argument)
+          (λ _ found. arrives (rw is_from found)) knows)
+        λ ready at_words. has_run (λ a _. rw at_words.has_ram,
+          hands_words {quiet = quiet} {interface = interface} build base sp is_aligned is_low own w from (w 7) (w 6) address
+            {Then = Starts Child address size} ready code
+            (is_word, omega only (is_from, is_mapped, are_locals))
+            (as_own 60 at_words)
+            λ last same after.
+              let same_ram : last.bytes ≡ now.bytes = same ∙ at_words.has_ram in
+              starts Child from (λ asking asked _. child asking asked) are_pages
+                (rw same_ram it)
+                (narrows ((3, from) ∷ saved w) known
+                  (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt)))))))) after))
+
+  -- From word 48, with the answer about the guard's pages.
+  pub closed :
+      (Child : Condition build) (locals_start locals_end address size from : ℕ)
+      {now : Cpu Registers}
+      → from ≡ size + address - (locals_end - locals_start) - 24
+      → Points build.host.image (base + 4 * 50) 9 locals_end
+        × Points build.host.image (base + 4 * 52) 10 locals_start
+      → (locals_start ≤ locals_end) × (locals_end < 2 ^ 47)
+      → (size + address < 2 ^ 47) × (locals_end - locals_start + 24 ≤ size)
+      → from % 8 ≡ 0
+      → ((asking : Cpu Registers) → Asked from asking → Child asking)
+      → (address % 16384 ≡ 0) × (size % 16384 ≡ 0)
+      → Waits address size now.bytes
+      → Knows (base + 4 * 47) start.registers.sp ((2, 0) ∷ (1, 16384) ∷ (0, address) ∷ saved w)
+          now.bytes now
+      → Requests build own
+          (closes (range address 16384))
+          (λ cpu.
+            ((error : ℕ) → OnResult build own (negsuc error) (GivesPages address size) cpu)
+            × ((number : ℕ)
+                → OnResult build own (pos number)
+                    (Stores build own (handed_words from (w 7) (w 6) address) 3 from
+                      (Starts Child address size))
+                    cpu))
+          now
+  closed Child locals_start locals_end address size from {now} is_from points are_locals is_mapped
+        is_word child are_pages it knows readable writable may_write may_read =
+      let service = closes (range address 16384) in
+      let sp = start.registers.sp in
+      let Asks : Cpu Registers → Type 0 = λ asking.
+        (asking.bytes ≡ now.bytes)
+        × ((result : ℤ) (after : Cpu Registers)
+          → build.host.kernel.Resumes asking.registers result after.registers
+          → Answered {quiet = quiet} {interface = interface} build start base is_aligned is_low w address_of may_call has_threads has_room
+              service 48 result after) in
+      let is_read : ImageIsRead build.host.image readable =
+        λ a inside. may_read a (grind_qf only inside) in
+      knows_image λ has_image.
+        goes_on {quiet = quiet} {interface = interface} build region start (
+          requests {quiet = quiet} {interface = interface} build start base is_aligned is_low w address_of may_call has_threads has_room
+            {readable = readable} {writable = writable} Asks is_read 47 service omega from_close
+            (to_close now.bytes has_image) knows
+            (λ registers at can has.
+              let are_whole : Mprotect.asks address 16384 0 ≡ true = grind_qf only are_pages in
+              (has_threads.serves_close registers at can
+                  (rw (has.1.1.1.0, has.1.1.0, has.1.0) are_whole)
+                ∙ rw (has.1.1.1.0, has.1.1.0) refl,
+                has.1.1.1.1, has.0))
+            λ _ same later. (same, later))
+          λ asking (is_due, (same_bytes, later)).
+            let waits : (after : Cpu Registers)
+                → ((a : ℕ) → own a ≡ true → after.bytes a ≡ asking.bytes a)
+                → Waits address size after.bytes =
+              λ after same.
+                still_waits now.bytes after.bytes
+                  (λ a above below. same a (is_own a above below) ∙ rw same_bytes) it in
+            has_run (λ a _. rw same_bytes,
+              (is_due,
+                (λ error after resumes same readable writable may_write may_read.
+                    let answer = later (negsuc error) after resumes in
+                    goes_on {quiet = quiet} {interface = interface} build region start (
+                      Between.looks_at_closing {readable = readable} {writable = writable}
+                        (Knows (base + 4 * 72) sp (saved w) after.bytes) base sp is_aligned is_low w
+                        (fits_all) after.bytes code (after.registers.x 0 % 2 ^ 64)
+                        (λ _ _ to. arrives to)
+                        (λ is_zero _ _. absurd (omega only (is_zero, answer.gives)))
+                        (with_answer 48 answer.knows))
+                      λ last to.
+                        from_same to.has_ram
+                          (gives_pages_back are_pages (rw to.has_ram (waits after same)) (as_own 72 to))
+                          readable writable may_write may_read,
+                  λ number after resumes same readable writable may_write may_read.
+                    let answer = later (pos number) after resumes in
+                    goes_on {quiet = quiet} {interface = interface} build region start (
+                      Between.looks_at_closing {readable = readable} {writable = writable}
+                        (Knows (base + 4 * 50) sp (saved w) after.bytes) base sp is_aligned is_low w
+                        (fits_all) after.bytes code (after.registers.x 0 % 2 ^ 64)
+                        (λ isnt _ _. absurd (isnt (omega only answer.gives))) (λ _ _ to. arrives to)
+                        (with_answer 48 answer.knows))
+                      λ last to.
+                        from_same to.has_ram
+                          (hands_over Child locals_start locals_end address size from is_from points
+                            are_locals is_mapped is_word child are_pages
+                            (rw to.has_ram (waits after same)) (as_own 50 to))
+                          readable writable may_write may_read)))
+
+  -- ## The first part
+
+  past : (from place word : ℕ) (ram : ℕ → ℕ)
+      → (from + 8 ≤ place) ⊎ (place + 8 ≤ from)
+      → load 8 from (stored 8 place word ram) ≡ load 8 from ram
+  past from place word ram apart = load_unchanged 8 from (stored_writes 8 place word ram) apart
+
+  there : (place word : ℕ) (ram : ℕ → ℕ) → word < 2 ^ 64 → load 8 place (stored 8 place word ram) ≡ word
+  there place word ram fits = load-stored 8 place word ram ∙ omega only fits
+
+  -- What it has stored before it asks: the size twice, of which the first is where the address comes.
+  noted_waits : (size : ℕ) → size < 2 ^ 64 → Waits size size (noted w start.bytes size)
+  noted_waits size is_word =
+      let one = stored 8 (w 4 - 16) (w 7) start.bytes in
+      let two = stored 8 (w 4 - 8) (w 6) one in
+      let three = stored 8 (w 4 - 32) size two in
+      let is_second : w 4 - 32 + 8 ≡ w 4 - 24 = omega only has_space in
+      let is_fourth : w 4 - 16 + 8 ≡ w 4 - 8 = omega only has_space in
+      record {
+        has_top =
+            past (w 4) (w 4 - 24) size three (inr (omega only has_space))
+            ∙ past (w 4) (w 4 - 32) size two (inr (omega only has_space))
+            ∙ past (w 4) (w 4 - 8) (w 6) one (inr (omega only has_space))
+            ∙ past (w 4) (w 4 - 16) (w 7) start.bytes (inr (omega only has_space));
+        has_address =
+            past (w 4 - 32) (w 4 - 24) size three (inl (omega only has_space))
+            ∙ there (w 4 - 32) size two is_word;
+        has_size = rw is_second (there (w 4 - 24) size three is_word);
+        has_function =
+            past (w 4 - 16) (w 4 - 24) size three (inr (omega only has_space))
+            ∙ past (w 4 - 16) (w 4 - 32) size two (inr (omega only has_space))
+            ∙ past (w 4 - 16) (w 4 - 8) (w 6) one (inl (omega only has_space))
+            ∙ there (w 4 - 16) (w 7) start.bytes (fits_all 7);
+        has_argument =
+            rw is_fourth (
+              past (w 4 - 8) (w 4 - 24) size three (inr (omega only has_space))
+              ∙ past (w 4 - 8) (w 4 - 32) size two (inr (omega only has_space))
+              ∙ there (w 4 - 8) (w 6) one (fits_all 6));
+      }
+
+  noted_outside : (size a : ℕ) → own a ≡ false → noted w start.bytes size a ≡ start.bytes a
+  noted_outside size a apart =
+      let one = stored 8 (w 4 - 16) (w 7) start.bytes in
+      let two = stored 8 (w 4 - 8) (w 6) one in
+      let three = stored 8 (w 4 - 32) size two in
+      let is_out : (a < w 4 - 32) ⊎ (w 4 ≤ a) =
+        grind_qf only (apart, has_space, frame.is_inside) in
+      (stored_writes 8 (w 4 - 24) size three).keeps a (omega only (is_out, has_space))
+      ∙ (stored_writes 8 (w 4 - 32) size two).keeps a (omega only (is_out, has_space))
+      ∙ (stored_writes 8 (w 4 - 8) (w 6) one).keeps a (omega only (is_out, has_space))
+      ∙ (stored_writes 8 (w 4 - 16) (w 7) start.bytes).keeps a (omega only (is_out, has_space))
+
+  -- The address takes the first size's place.
+  with_address : {size : ℕ} (address : ℕ) (ram : ℕ → ℕ) → address < 2 ^ 64
+      → Waits size size ram
+      → Waits address size (stored 8 (w 4 - 32) address ram)
+  with_address address ram is_word it = record {
+    has_top = past (w 4) (w 4 - 32) address ram (inr (omega only has_space)) ∙ it.has_top;
+    has_address = there (w 4 - 32) address ram is_word;
+    has_size = past (w 4 - 32 + 8) (w 4 - 32) address ram (inr (omega only)) ∙ it.has_size;
+    has_function =
+        past (w 4 - 16) (w 4 - 32) address ram (inr (omega only has_space)) ∙ it.has_function;
+    has_argument =
+        past (w 4 - 16 + 8) (w 4 - 32) address ram (inr (omega only has_space)) ∙ it.has_argument;
+  }

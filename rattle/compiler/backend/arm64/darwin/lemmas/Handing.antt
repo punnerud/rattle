@@ -1,0 +1,185 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The three words that the spawning thread leaves for the new one: the function, its argument, and where the mapping
+-- starts. Another thread will read them, so each is stored by one access of 8 bytes, which is the whole of its word.
+
+from Arm64.Decode use Instr, decode, decode_more, richer
+from Arm64.Execute use execute
+from Arm64.Richer use Transfer, ahead, decode_richer, moves
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Asking use same_stored_bytes
+from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_code
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+from Rattle.arm64_darwin.specs.Lemmas.Library use find, found, saved
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.Spawning use spawn_words
+from Rattle.arm64_theory.specs.Chip use HasWord, cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.Steps use goes_one_way, may_run, word_at
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Lemmas.Bytes use stored_writes
+from Rattle.assembler.specs.Machine use stored
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleFunction.Processor use Cpu, atomic, writes
+from RattleLanguage.Bytes use in_range, range
+from RattleThreads.Build use Build
+from RattleThreads.Stubs use HasImage, RunsOnce, Stores, has_run
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What is stored doesn't depend on what was there.
+pub same_inside : (count address word : ℕ) (one other : ℕ → ℕ) (a : ℕ)
+    → address ≤ a → a < address + count
+    → stored count address word one a ≡ stored count address word other a
+unfolding stored
+same_inside zero address _ _ _ a above below = absurd (omega only (above, below))
+same_inside (suc count) address word one other a above below =
+    (elim (eqb a address)
+        as (λ b. eqb a address ≡ b
+          → cond b (word % 256) (stored count (address + 1) (word / 256) one a)
+            ≡ cond b (word % 256) (stored count (address + 1) (word / 256) other a)) [
+            | true ↦ λ _. refl
+            | false ↦ λ differs.
+                same_inside count (address + 1) (word / 256) one other a
+                  (grind_qf only (differs, above)) (omega only below)
+          ])
+      refl
+
+abbrev pub handed_words : (from function argument mapping : ℕ) → (ℕ → ℕ)
+handed_words from function argument mapping =
+    stored 8 (from + 16) mapping (stored 8 (from + 8) argument (stored 8 from function λ _. 0))
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47)
+    (scratch : ℕ → Bool) where
+  -- `STR XT, [XN, #]`, as one access of a whole word that lies on 8 bytes.
+  store_once :
+      {word value start place offset : ℕ} {known : List (ℕ × ℕ)} (k t n : ℕ)
+      (contents : ℕ → ℕ) {Rest : Cpu Registers → Type 0} (cpu : Cpu Registers)
+      → Knows (base + 4 * k) sp known cpu.bytes cpu
+      → k < 1000
+      → HasWord build.host.image (base + 4 * k) word
+      → decode word ≡ some (richer (moves Transfer.store 3 (ahead n offset) t))
+      → (eqb n 31 ≡ false) × (eqb t 31 ≡ false)
+      → (find n known ≡ some start) × (find t known ≡ some value)
+      → (start + offset) % 2 ^ 64 ≡ place
+      → (place % 8 ≡ 0) × (place + 8 < 2 ^ 47)
+      → ((a : ℕ)
+          → in_range (range place 8) a ≡ true
+          → stored 8 place value cpu.bytes a ≡ contents a)
+      → ((next : Cpu Registers)
+          → next.bytes ≡ cpu.bytes
+          → Knows (base + 4 * suc k) sp known next.bytes next
+          → Rest next)
+      → RunsOnce build (atomic (writes (range place 8))) cpu.bytes
+          (λ after next.
+            ((a : ℕ) → in_range (range place 8) a ≡ true → after a ≡ contents a) × Rest next)
+          cpu
+  store_once {word} {value} {place = place} {offset = offset} {known} k t n contents {Rest} cpu
+        knows is_near has_word means are_plain are_there is_place is_whole same rest =
+      let i : Instr = richer (moves Transfer.store 3 (ahead n offset) t) in
+      let has_t = found t known cpu.registers.x are_there.1 knows.has in
+      let place_is : (cpu.registers.x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ place =
+        rw (found n known cpu.registers.x are_there.0 knows.has) is_place in
+      let at_word = word_at knows.at has_word in
+      let whole : cpu.registers.pc % 4 ≡ 0 = rw knows.at (omega only is_aligned) in
+      let rights = atomic (writes (range place 8)) in
+      let may =
+        may_run {rights = rights} {now = cpu} at_word whole means (rw are_plain.0 refl)
+          (rw (are_plain.0, place_is) (refl, is_whole.0, is_whole.1)) in
+      (inl may,
+        λ after step.
+          let is : after ≡ cpu_of (execute i (machine_of cpu)) =
+            goes_one_way {rights = rights} {now = cpu} at_word whole means (rw are_plain.0 refl)
+              after (runs_code quiet build.host.image {rights = rights} may step) in
+          subst⁻¹
+            (λ (after : Cpu Registers).
+              ((a : ℕ) → in_range (range place 8) a ≡ true → after.bytes a ≡ contents a)
+              × Rest (record cpu { registers = after.registers }))
+            is
+            (λ a inside.
+              rw (are_plain.0, are_plain.1, place_is, has_t)
+                (ap (λ (bytes : ℕ → ℕ). bytes a) (same_stored_bytes 8 place value cpu.bytes)
+                  ∙ same a inside),
+              rest _ refl (record {
+                at = rw knows.at (omega only (is_low, is_near));
+                has_sp = knows.has_sp;
+                has = knows.has;
+                has_ram = refl;
+              })))
+
+  -- The three, from word 60: the first of them at once.
+  pub hands_words : (v : ℕ → ℕ) (from function argument mapping : ℕ)
+      {Then : Cpu Registers → Type 0} (cpu : Cpu Registers)
+      → HasRoutine build.host.image base spawn_words
+      → (from % 8 ≡ 0) × (from + 24 < 2 ^ 47)
+      → let known =
+          (3, from) ∷ (10, function) ∷ (11, argument) ∷ (8, mapping) ∷ saved v in
+        Knows (base + 4 * 60) sp known cpu.bytes cpu
+        → ((last : Cpu Registers)
+            → last.bytes ≡ cpu.bytes
+            → Knows (base + 4 * 63) sp known last.bytes last
+            → Then last)
+        → HasImage build cpu.bytes
+        → RunsOnce build (atomic (writes (range from 8))) cpu.bytes
+            (λ after next.
+              ((a : ℕ)
+                → in_range (range from 8) a ≡ true
+                → after a ≡ handed_words from function argument mapping a)
+              × Stores build scratch (handed_words from function argument mapping) 2 (from + 8) Then
+                  next)
+            cpu
+  unfolding decode decode_more decode_richer
+  hands_words v from function argument mapping {Then} cpu code is_whole knows rest =
+      let contents = handed_words from function argument mapping in
+      let known = (3, from) ∷ (10, function) ∷ (11, argument) ∷ (8, mapping) ∷ saved v in
+      λ _.
+        store_once {value = function} {offset = 0} {known = known} 60 10 3 contents {Rest = Stores build scratch contents 2 (from + 8) Then} cpu knows omega
+          (code 60 omega refl) refl (refl, refl) (refl, refl) (omega only is_whole)
+          (omega only is_whole) (first cpu.bytes)
+          λ second same b. λ _ _ _ _. has_run (λ _ _. refl, λ _.
+            store_once {value = argument} {offset = 8} {known = known} 61 11 3 contents {Rest = Stores build scratch contents 1 (from + 8 + 8) Then} second b
+              omega (code 61 omega refl) refl (refl, refl) (refl, refl) (omega only is_whole)
+              (omega only is_whole) (middle second.bytes)
+              λ third same_too c. λ _ _ _ _. has_run (λ _ _. refl, λ _.
+                store_once {value = mapping} {offset = 16} {known = known} 62 8 3 contents {Rest = Then} third c
+                  omega (code 62 omega refl) refl (refl, refl) (refl, refl) (omega only is_whole)
+                  (omega only is_whole) (final third.bytes)
+                  λ last at_last d. rest last (at_last ∙ same_too ∙ same) d))
+    where
+      first : (bytes : ℕ → ℕ) (a : ℕ)
+          → in_range (range from 8) a ≡ true
+          → stored 8 from function bytes a ≡ handed_words from function argument mapping a
+      first bytes a inside =
+          let bounds : (from ≤ a) × (a < from + 8) = grind_qf only inside in
+          same_inside 8 from function bytes (λ _. 0) a bounds.0 bounds.1
+          ∙ sym (
+            (stored_writes 8 (from + 16) mapping (stored 8 (from + 8) argument (stored 8 from function λ _. 0))).keeps a (inl (omega only bounds))
+            ∙ (stored_writes 8 (from + 8) argument (stored 8 from function λ _. 0)).keeps a (inl (omega only bounds)))
+
+      middle : (bytes : ℕ → ℕ) (a : ℕ)
+          → in_range (range (from + 8) 8) a ≡ true
+          → stored 8 (from + 8) argument bytes a ≡ handed_words from function argument mapping a
+      middle bytes a inside =
+          let bounds : (from + 8 ≤ a) × (a < from + 8 + 8) = grind_qf only inside in
+          same_inside 8 (from + 8) argument bytes (stored 8 from function λ _. 0) a bounds.0 bounds.1
+          ∙ sym (
+            (stored_writes 8 (from + 16) mapping (stored 8 (from + 8) argument (stored 8 from function λ _. 0))).keeps a (inl (omega only bounds)))
+
+      final : (bytes : ℕ → ℕ) (a : ℕ)
+          → in_range (range (from + 8 + 8) 8) a ≡ true
+          → stored 8 (from + 8 + 8) mapping bytes a
+            ≡ handed_words from function argument mapping a
+      final bytes a inside =
+          let bounds : (from + 8 + 8 ≤ a) × (a < from + 8 + 8 + 8) = grind_qf only inside in
+          let one : from + 8 + 8 ≡ from + 16 = omega only in
+          rw one (
+            same_inside 8 (from + 16) mapping bytes
+              (stored 8 (from + 8) argument (stored 8 from function λ _. 0)) a (omega only bounds)
+              (omega only bounds))
