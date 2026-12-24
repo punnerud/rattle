@@ -5,6 +5,10 @@
 -- `__error` and `OSAtomicAdd32` ask the kernel for nothing, show in no trace and change none of the program's memory. A
 -- routine calls them after a request that failed, where the original lets it ask for no other service. So such a call is one
 -- step of the processor here. It is one only outside the program's image, so no step of the program's own code changes.
+--
+-- So is a call of a C function that only computes a number, such as `getpid`. It comes back, calls nothing of the
+-- program's, and leaves the program's memory alone. What it gives depends on its arguments only. Nothing is said of
+-- `errno`, which it may change.
 
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
@@ -13,17 +17,24 @@ from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.assembler.specs.Follows use Chip
 from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
+from RattleLanguage.Options use is_some
 from native.Bool use leb, ltb
 from std.Bool use Bool, true, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Logic use ◌⊎◌
-from std.Option use none
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
--- Where libSystem has the two.
+-- C puts a result of 32 bits in the low half of X0, and the rest of X0 can be anything.
+pub record Computes : Type 0 where
+  pub bits : ℕ
+  pub gives : (x : ℕ → ℕ) → ℕ  -- of X0 to X7
+
+-- Where libSystem has the two, and the functions that compute.
 pub record Quiet : Type 0 where
   pub finds_error : ℕ  -- `__error`
   pub adds : ℕ  -- `OSAtomicAdd32`
+  pub computes : (address : ℕ) → Option Computes
   pub has_room : (sp : ℕ) → Bool  -- as `may_call` in `System.antt`: SP is aligned, and libSystem may write below it
 
 abbrev pub error_symbol : Name  -- __error
@@ -36,6 +47,7 @@ abbrev pub quiet_of : (address_of : Name → ℕ) (may_call : Name → (sp : ℕ
 quiet_of address_of may_call = record {
   finds_error = address_of error_symbol;
   adds = address_of add_symbol;
+  computes = λ _. none;
   has_room = λ sp. may_call error_symbol sp && may_call add_symbol sp;
 }
 
@@ -49,6 +61,14 @@ pub record Leaves (before after : Registers) : Type 0 where
   pub registers : (number : ℕ) → stays number ≡ true → after.x number ≡ before.x number
   pub number : after.x error_number ≡ before.x error_number
   pub place : after.x error_place ≡ before.x error_place
+  pub doubles :
+      (number : ℕ) → 8 ≤ number → number < 16 → after.q number % 2 ^ 64 ≡ before.q number % 2 ^ 64
+
+-- What any C function keeps. It says nothing of the error.
+pub record KeepsForC (before after : Registers) : Type 0 where
+  pub to_caller : after.pc ≡ before.x 30 % 2 ^ 64
+  pub stack : after.sp ≡ before.sp
+  pub registers : (number : ℕ) → stays number ≡ true → after.x number ≡ before.x number
   pub doubles :
       (number : ℕ) → 8 ≤ number → number < 16 → after.q number % 2 ^ 64 ≡ before.q number % 2 ^ 64
 
@@ -68,11 +88,18 @@ pub data Calls (quiet : Quiet) (before : Registers) : (after : Registers) → Ty
       → Leaves before after
       → after.x 0 % 2 ^ 32 ≡ before.x error_number
       → Calls quiet before after
+  gets_computed : {after : Registers} {function : Computes}
+      → quiet.computes before.pc ≡ some function
+      → KeepsForC before after
+      → after.x 0 % 2 ^ function.bits ≡ function.gives before.x
+      → Calls quiet before after
 
 abbrev pub MayCallQuietly : Quiet → Registers → Type 0
 MayCallQuietly quiet before =
     (quiet.has_room before.sp ≡ true)
-    × ((before.pc ≡ quiet.finds_error) ⊎ ((before.pc ≡ quiet.adds) × Reads before))
+    × ((before.pc ≡ quiet.finds_error)
+        ⊎ ((before.pc ≡ quiet.adds) × Reads before)
+        ⊎ (is_some (quiet.computes before.pc) ≡ true))
 
 abbrev pub IsPlain : Rights → Type 0
 IsPlain (plain _ _) = Unit
