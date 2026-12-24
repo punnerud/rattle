@@ -186,7 +186,9 @@ if [ -z "$antt" ]; then
   if [ ! -x "$antt" ]; then
     say "building antt (tree $antt_tree) into $cache/antt/$antt_tree"
     take "$cargo_slot"
+    # antt's allocator, in C, has the time of its build in a text, so the time is fixed. sccache doesn't pass that on.
     (cd "$work/tree/antt" && env -i PATH="$(dirname "$rustc"):/usr/bin:/bin:/usr/sbin:/sbin" HOME="$HOME" "${rust_env[@]}" RUSTC="$rustc" \
+      SOURCE_DATE_EPOCH=0 RUSTC_WRAPPER= \
       "$cargo" build --release --offline -p antt -j "$cargo_jobs" \
       --target-dir "$cache/antt/$antt_tree/target") >> "$work/antt.log" 2>&1 || die "antt's build failed ($work/antt.log)"
     give "$cargo_slot"
