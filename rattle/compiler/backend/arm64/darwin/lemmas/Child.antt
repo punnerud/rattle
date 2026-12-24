@@ -1,0 +1,226 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A new thread, from where libSystem starts it: it detaches itself, and reads the three words that were left for it. It
+-- is on libSystem's own stack for the thread, and SP stays there.
+
+from Arm64.Decode use decode, decode_more, richer
+from Arm64.Execute use is_predictable
+from Arm64.Richer use Transfer, ahead, barrier, decode_richer, moves, sum_constant
+from Arm64.State use Registers
+from Arm64.RicherRuns use load_bytes
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use
+    Calls, Leaves, Quiet, Silent, adds_zero, asks_error, darwin_chip, detach_symbol, detaches,
+    detaches_itself, gets_number, gets_place, gets_self, own_id, place_of, self_symbol, tells_id,
+    tells_self
+use Rattle.arm64_darwin.specs.Lemmas.Asking
+from Rattle.arm64_darwin.specs.Lemmas.Asking use narrows, same_load_bytes
+from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows, is_free
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use find, found, move, without
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.Stub use ImageIsRead, Reaches, calls, goes_on
+from Rattle.arm64_darwin.specs.System use FindsError
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.assembler.specs.Follows use AllPass, Runs, arrives
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use load
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleFunction.Processor use Cpu, Rights, plain
+from RattleLanguage.Bytes use range
+from RattleThreads.Build use Build, Region
+from RattleThreads.Stubs use RunsTo, has_run, runs_one
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- The words of the routine from the 85th. Those that name a symbol or call have 0 here.
+abbrev pub child_words : List ℕ
+child_words = [ 0xD5033BBF, move 19 0, 0, 0, 0xF940026A, 0xF9400667, 0xF9400A63, 0x91006260, 0xD28A020F,
+    0xF2A0000F, 0xF2C0000F, 0xF2E0000F, 0x8B0301EF, 0, 0, 0, 0, 0xCB0C0129, 0xD100052B, 0x8B0B000B,
+    0x9AC9096B, 0x9B097D6B, 0, 0, 0xCB0C016E, 0x927CEC04, 0xD2800005, 0xF85F8151, 0x10000070, 0xF81F8C90,
+    0xD61F0220, 0, 0, 0, 0, 0xCB0A0129, 0x8B040121, 0xCB030021, move 0 3, 0xD5033BBF, 0, 0xD2800000, 0 ]
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (child : Cpu Registers) (base : ℕ) (is_aligned : base % 4 ≡ 0)
+    (is_low : base + 4096 < 2 ^ 47) (code : HasRoutine build.host.image base child_words)
+    (finds : FindsError quiet build.host.image)
+    (has_own_room : quiet.has_own_room child.registers.sp ≡ true)
+    {readable writable : (address : ℕ) → Bool} (is_read : ImageIsRead build.host.image readable)
+    (ram : ℕ → ℕ) where
+  abbrev At : (k : ℕ) → List (ℕ × ℕ) → Cpu Registers → Type 0
+  At k known = Knows (base + 4 * k) child.registers.sp known ram
+
+  abbrev Goes : (Cpu Registers → Type 0) → Cpu Registers → Type 0
+  Goes = RunsTo build (plain readable writable)
+
+  -- What a call that shows nothing leaves.
+  leaves_of : {before after : Registers} → Calls quiet before after → Leaves before after
+  leaves_of (gets_place _ leaves _) = leaves
+  leaves_of (gets_number _ _ leaves _) = leaves
+  leaves_of (gets_self _ leaves _ _) = leaves
+  leaves_of (detaches _ leaves) = leaves
+
+  step_calls : {before after : Cpu Registers} (which : Silent)
+      → before.registers.pc ≡ place_of quiet which
+      → ¬ (which ≡ tells_id)
+      → (darwin_chip quiet).Step build.host.image (plain readable writable) before after
+      → Calls quiet before.registers after.registers × (after.bytes ≡ before.bytes)
+  step_calls which at _ (inl (_, next, _)) =
+      absurd (no_function quiet build.host.image next.has_word (rw at (finds.outside which)))
+  step_calls _ _ _ (inr (inl (_, calls, same))) = (calls, same)
+  step_calls which at isnt (inr (inr (_, writes))) =
+      absurd (isnt (finds.among which tells_id (sym at ∙ writes.is_there)))
+
+  itself : {before after : Registers}
+      → Calls quiet before after
+      → before.pc ≡ quiet.knows_self
+      → (after.x 0 ≡ before.x own_id) × (after.x own_id ≡ before.x own_id)
+  itself (gets_self _ _ is stays) _ = (is, stays)
+  itself (gets_place is _ _) at =
+      absurd (cc only (finds.among asks_error tells_self (sym is ∙ at)))
+  itself (gets_number is _ _ _) at =
+      absurd (cc only (finds.among adds_zero tells_self (sym is ∙ at)))
+  itself (detaches is _) at =
+      absurd (cc only (finds.among detaches_itself tells_self (sym is ∙ at)))
+
+  -- From where libSystem starts it, to the word after both calls. X19 has where the words are.
+  pub detached :
+      (words : ℕ)
+      → words < 2 ^ 64
+      → Reaches build.host.image ram (base + 4 * 2) quiet.knows_self
+      → Reaches build.host.image ram (base + 4 * 3) quiet.detaches
+      → {now : Cpu Registers} → At 0 [ (0, words) ] now
+      → Goes (At 4 [ (19, words) ]) now
+  unfolding decode decode_more decode_richer
+  detached words is_word to_self to_detach knows =
+      let sp = child.registers.sp in
+      let at_self : List (ℕ × ℕ) = [ (30, base + 4 * 2 + 4), (19, words) ] in
+      goes_on {quiet = quiet} {interface = interface} build region child (
+        Asking.orders {readable = readable} {writable = writable} (Knows quiet.knows_self sp at_self ram)
+          base sp is_aligned is_low 0 knows omega (code 0 omega refl) refl
+          λ _ a.
+            Library.moves {readable = readable} {writable = writable}
+              (Knows quiet.knows_self sp at_self ram) base sp is_aligned is_low 1 19 0 a omega
+              (code 1 omega refl) refl refl refl is_word
+              λ _ b.
+                calls {readable = readable} {writable = writable}
+                  (Knows quiet.knows_self sp at_self ram) sp is_read to_self (omega only is_aligned)
+                  (omega only is_low) (narrows [ (19, words) ] [ (19, words), (0, words) ] (refl, tt) b)
+                  λ _ there. arrives there)
+        λ before there.
+          runs_one
+            (inr (inl (tt, rw there.at (finds.outside tells_self),
+              inr (rw there.has_sp has_own_room, inl there.at))))
+            λ after step.
+              let (called, same) = step_calls tells_self there.at (λ never. absurd (cc only never)) step in
+              let leaves = leaves_of called in
+              let (is_id, id_stays) = itself called there.at in
+              let id = before.registers.x own_id % 2 ^ 64 in
+              let at_detach : List (ℕ × ℕ) =
+                [ (30, base + 4 * 3 + 4), (0, id), (own_id, id), (19, words) ] in
+              goes_on {quiet = quiet} {interface = interface} build region child (
+                calls {readable = readable} {writable = writable}
+                  (Knows quiet.detaches sp at_detach ram) sp {known = [ (0, id), (own_id, id), (19, words) ]}
+                  is_read to_detach (omega only is_aligned)
+                  (omega only is_low)
+                  (record {
+                    at = leaves.to_caller ∙ there.has.0 ∙ omega only;
+                    has_sp = leaves.stack ∙ there.has_sp;
+                    has = (rw is_id refl, (rw id_stays refl,
+                        (rw (leaves.registers 19 refl) there.has.1.0, tt)));
+                    has_ram = same ∙ there.has_ram;
+                  })
+                  λ _ later. arrives later)
+                λ ready later.
+                  runs_one
+                    (inr (inl (tt, rw later.at (finds.outside detaches_itself),
+                      inr (rw later.has_sp has_own_room,
+                        inr (later.at, later.has.1.0 ∙ sym later.has.1.1.0)))))
+                    λ last step.
+                      let (called, same) =
+                        step_calls detaches_itself later.at (λ never. absurd (cc only never)) step in
+                      let leaves = leaves_of called in
+                      has_run (record {
+                        at = leaves.to_caller ∙ later.has.0 ∙ omega only;
+                        has_sp = leaves.stack ∙ later.has_sp;
+                        has = (rw (leaves.registers 19 refl) later.has.1.1.1.0, tt);
+                        has_ram = same ∙ later.has_ram;
+                      })
+
+  -- `LDR XD, [X19, #offset]`.
+  loads : {word value place : ℕ} {Then : Cpu Registers → Type 0} {known : List (ℕ × ℕ)}
+      {now : Cpu Registers} (k d offset words : ℕ)
+      → At k known now
+      → k < 1000
+      → HasWord build.host.image (base + 4 * k) word
+      → decode word ≡ some (richer (moves Transfer.load 3 (ahead 19 offset) d))
+      → is_predictable (richer (moves Transfer.load 3 (ahead 19 offset) d)) ≡ true
+      → find 19 known ≡ some words
+      → (words + offset) % 2 ^ 64 ≡ place
+      → AllPass readable (range place 8)
+      → load 8 place ram ≡ value
+      → is_free d known ≡ true
+      → ((after : Cpu Registers) → At (suc k) ((d, value) ∷ known) after
+          → Runs arm64_chip build.host.image (plain readable writable) Then after)
+      → Runs arm64_chip build.host.image (plain readable writable) Then now
+  loads {value = value} {place} {Then} {known} {now} k d offset words knows is_near word means settled is_there
+        is_place can_read is free rest =
+      let at_place : (now.registers.x 19 % 2 ^ 64 + offset) % 2 ^ 64 ≡ place =
+        rw (found 19 known now.registers.x is_there knows.has) is_place in
+      let is_word : value < 2 ^ 64 = omega only (load-lt 8 place ram, is) in
+      Entering.sets {readable = readable} {writable = writable} Then base child.registers.sp
+        {value = value} {i = richer (moves Transfer.load 3 (ahead 19 offset) d)} {known = known}
+        (4 * k) (4 * suc k) d
+        (load_bytes 8 ((now.registers.x 19 % 2 ^ 64 + offset) % 2 ^ 64) now.bytes) knows
+        (is_aligned, omega only, omega only (is_low, is_near), omega only) word means
+        settled (rw at_place can_read) refl
+        (rw (at_place, knows.has_ram, same_load_bytes 8 place ram, is) (omega only is_word)) free rest
+
+  -- Words 4 to 7: the function, its argument, where its mapping starts, and where its region's stack ends.
+  pub reads_words : {Then : Cpu Registers → Type 0} (words function argument mapping : ℕ)
+      → words + 24 < 2 ^ 47
+      → AllPass readable (range words 24)
+      → (load 8 words ram ≡ function)
+        × (load 8 (words + 8) ram ≡ argument)
+        × (load 8 (words + 16) ram ≡ mapping)
+      → ((after : Cpu Registers)
+          → At 8
+              [ (0, words + 24), (3, mapping), (7, argument), (10, function), (19, words) ]
+              after
+          → Runs arm64_chip build.host.image (plain readable writable) Then after)
+      → {now : Cpu Registers} → At 4 [ (19, words) ] now
+      → Runs arm64_chip build.host.image (plain readable writable) Then now
+  unfolding decode decode_more decode_richer
+  reads_words {Then} words function argument mapping words_are_low can_read (one, two, three) rest
+        knows =
+      let part : (offset : ℕ) → offset ≤ 16 → AllPass readable (range (words + offset) 8) =
+        λ offset inside. record {
+          each = λ a above below. can_read.each a (omega only above) (omega only (below, inside));
+          is_low = omega only (words_are_low, inside);
+        } in
+      loads {value = function} {place = words} 4 10 0 words knows omega (code 4 omega refl) refl refl refl
+        (omega only words_are_low)
+        (record {
+          each = λ a above below. can_read.each a above (omega only below);
+          is_low = omega only words_are_low;
+        })
+        one refl
+        λ _ a.
+          loads {place = words + 8} 5 7 8 words a omega (code 5 omega refl) refl refl refl
+            (omega only words_are_low) (part 8 omega) two refl
+            λ _ b.
+              loads {place = words + 16} 6 3 16 words b omega (code 6 omega refl) refl refl refl
+                (omega only words_are_low) (part 16 omega) three refl
+                λ now c.
+                  Library.gives {readable = readable} {writable = writable} Then base
+                    child.registers.sp is_aligned is_low {value = words + 24}
+                    {i = richer (sum_constant true false false 24 0 19)} 7 0 _ c omega
+                    (code 7 omega refl) refl refl refl refl
+                    (rw c.has.1.1.1.0 (omega only words_are_low)) rest
