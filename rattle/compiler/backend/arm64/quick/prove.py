@@ -144,11 +144,11 @@ WRONG = [
     ("a push through X17", Q + "src/encode/control.rt", "out.word(MOVE + SPARE + (own % 16) as u32 * SECOND);", "out.word(MOVE + 17 + (own % 16) as u32 * SECOND);", "Control"),
     ("a jump that is short a little too far", Q + "src/encode/finish.rt", "distance + 4 < SHORT_REACH", "distance < SHORT_REACH + 8", "Finish"),
     ("a condition turned the wrong way", Q + "src/encode/finish.rt", "        4 => 0,\n        5 => 1,", "        4 => 1,\n        5 => 0,", "Finish"),
-    ("targets between two words get through", Q + "src/encode/finish.rt", "labels.item(jump.label).bytes % 4 != 0 || ", "", "Finish"),
+    ("targets between two words get through", Q + "src/encode/finish.rt", "labels.item(jump.label).bytes % 4 != 0", "labels.item(jump.label).bytes % 2 != 0", "Finish"),
     ("the marker isn't looked for", Q + "src/encode/finish.rt", "            has_none = false;", "            has_none = true;", "Finish"),
-    ("refused code is handed out all the same", Q + "src/encode.rt", "        if !is_whole {\n            return None;\n        }\n", "", "Finishing"),
-    ("an instruction without words leaves nothing", Q + "src/encode.rt", "        if end == 0 {\n            self.refuse();\n        } else {", "        if end == 0 {\n        } else {", "Encode"),
-    ("a call without the load of its distance", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "    out.refer(Field::NearWord, symbol);", "Control"),
+    ("refused code is handed out all the same", Q + "src/encode.rt", "finish::has_no_refusal(&laid.bytes)", "finish::has_no_refusal(&self.whole)", "Finishing"),
+    ("an instruction without words leaves nothing", Q + "src/encode.rt", "        self.four(1);", "        self.four(0);", "Encode"),
+    ("a call without the load of its distance", Q + "src/encode/control.rt", "0x1000_00D0);\n    out.word(0x9800_0091);", "0x1000_00D0);\n    out.word(0xD503_201F);", "Control"),
     ("a call by another field than the lines say", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "    for_call(out);\n    out.refer(Field::Near, symbol);", "Control"),
 ]
 
@@ -212,7 +212,8 @@ def one_wrong(tree, proof, variant):
         raise Surprise(f"{name}: {f'refused by {crate} {step} in {found}' if said else 'accepted'}, not {want or 'accepted'}\n{(said or '')[:3000]}")
     if not want: print(f"accepted: {name}", flush=True); return
     place, reason, shown = performs.refusal(said, file)
-    if not shown: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}")
+    # A fact that the changed code no longer gives is only a name that is gone. That says nothing of the claim.
+    if not shown or "has no field" in reason: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}")
     print(f"refused in {want[2]}, at {place}: {name}\n    {reason}", flush=True)
 
 
