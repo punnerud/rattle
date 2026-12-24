@@ -196,12 +196,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         `atomics` takes the same time with each, so it says little. The cause: one instruction without proved words sends the whole function,
         with all that is inlined in it, to Quick or the baseline. In `numbers` that is all of `main`. The next release waits until this is better.
       - **Checked from nothing on GitHub**, 24 December, commit `5f1f21c37`, which has the baseline, Quick and O3 together, for ARM64 and x86-64:
-        [run 51574876837](https://github.com/punnerud/rattle-mpe/actions/runs/51574876837). All 1985 steps in 45 jobs were accepted,
+        [run 51574876837](https://github.com/punnerud/rattle-mpe/actions/runs/51574876837). All 2013 steps in 46 jobs were accepted,
         and none was reused. 637 of them are O3's: contracts, the theorem and typing of its 15 crates, and what the next two points say.
         Seven of the 15 have code. The other eight are lemmas that those rest on.
-        **GitHub shows the run as failed**, since one job had no result: the comparison of the processor's model with a real processor.
-        That comparison was run on an M3 Pro with macOS 26.7.2, on the same commit: the model agrees with it in 13500 of 13500 cases, and it
-        refuses each of 27 wrong models. It is a test, not a proof. GitHub's own got no Mac and is started again.
+        28 of the steps compare the processor's model with a real processor. No Mac was free for them at first, so GitHub ran those again. The model
+        agrees with GitHub's Mac and with an M3 Pro here (macOS 26.7.2) in all 13500 cases, and each refuses 27 wrong models. That is a test,
+        not a proof. The verdict names the crates that are accepted in part, and what is left out of them.
         O3's and Quick's steps were also compared with an earlier run that had a store: 713 have a counterpart there, and it had taken 704 of
         those from its store. The other 337 were accepted on GitHub all the same, and only the comparison lacks them.
       - **239 wrong variants** were refused on GitHub, and two controls accepted, as in our own runs before O3 was joined with Quick. In those we
