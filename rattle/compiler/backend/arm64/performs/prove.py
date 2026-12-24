@@ -491,8 +491,7 @@ WRONG = [
     ("the encoder counts RORX's places by 64 on 32 bits", QUIET_CODE, "(0x13800000, count as u32 % 32)", "(0x13800000, count as u32 % 64)", "arm64_performs theorem"),
     ("the lower half comes twice", VECTORS, "0x4EC07800", "0x4EC03800", "arm64_performs contracts"),
     ("another order takes the upper half twice", VECTORS, "eqb order 0xEE", "eqb order 0x44", "arm64_performs contracts"),
-    ("the encoder puts a half where it was", VECTOR_CODE, "0x4EC03800, dst.n, first.n, xmm.n", "0x4EC03800, dst.n, dst.n, xmm.n", "arm64_performs theorem"),
-    ("the encoder clears a register without comparing", VECTOR_CODE, "first.n != xmm.n || ", "", "arm64_performs theorem"),
+    ("the encoder takes the target for the first operand by lanes", VECTOR_CODE, "operation_word(by, dst, first, xmm.n)", "operation_word(by, dst, dst, xmm.n)", "arm64_performs theorem"),
     ("a table's offset loses its low half", A + "performs/specs/Forms/Memory.antt", "offset = by % 2 ^ 16;", "offset = 0;", "arm64_performs contracts"),
     ("a table's offset has a low half without room", A + "performs/specs/Forms/Memory.antt", "ltb (by % 2 ^ 16) 256", "ltb (by % 2 ^ 16) 4096", "arm64_performs contracts"),
     ("the encoder's table is somewhere else", A + "performs/src/memory.rt", "by as u64, 1)", "by as u64, 0)", "arm64_performs theorem"),
@@ -589,7 +588,7 @@ WRONG = [
     ("a float from memory is loaded where the sum doesn't look", VECTORS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17", "arm64_performs contracts"),
     ("a fused sum takes the product away", SCALARS, "three_registers (0x1F000000 + if_double f", "three_registers (0x1F008000 + if_double f", "arm64_performs contracts"),
     ("a double is made where a single is asked for", SCALARS, "to_format_opcode Float.F32 = 0x1E624000", "to_format_opcode Float.F32 = 0x1E22C000", "arm64_performs contracts"),
-    ("a fused sum keeps the first operand's other bits", SCALAR_CODE, "xmm.n), f, dst, dst)", "xmm.n), f, dst, first)", "arm64_performs theorem"),
+    ("a fused sum keeps the first operand's other bits", SCALAR_CODE, "first.n, src), f, dst, dst)", "first.n, src), f, dst, first)", "arm64_performs theorem"),
     ("the encoder makes a single where a double is asked for", SCALAR_CODE, "{ 0x1E624000 } else { 0x1E22C000 }", "{ 0x1E624000 } else { 0x1E624000 }", "arm64_performs theorem"),
     ("floats that can't be compared come out as unequal", COMPARING, [
         (SCALARS, "compare_word f 7 5", "compare_word f 7 1"), (COMPARING, " 7 5 ", " 7 1 "), (COMPARING, "flags_from 5", "flags_from 1")],
