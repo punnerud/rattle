@@ -55,10 +55,13 @@ base_slices compiler/base/slices core std
 specializer {P}quick-specialize core layout recipes mir_library codegen fallback resume specializer_passes specializer_rules folded static_loads base base_slices stack walk goal_lemmas std_lemmas limits mir std
 x64_encode {B}x86/encode core parts x64 machine x64_support goal_lemmas std_lemmas std
 flat {Q[:-1]} core layout tables recipes x64_refinement x64_backend o3_graph o3_interface o3_lanes o3_rules o3_tracking o3_words o3_bytes mid wide_run lanes_theory walk_rules x64_layout_theory x64_select_theory flat_emission flat_ir flat_machine flat_rules flat_stages flat_sweeping fallback object specializer_passes specializer_rules specializer assembler assembler_theory parts x64_encode x64 machine x64_theory base base_slices stack walk goal_lemmas std_lemmas limits mir std arm64_processor arm64_theory arm64_performs
+evidence {P}common/evidence core goal_lemmas std
+lanes {B}build/lanes core layout recipes mir_library codegen x64_backend object evidence base goal_lemmas limits mir pool parallel std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
-GOALS = ("flat_sweeping", "flat_emission", "flat")
+# `lanes` compiles a program's functions in parallel, for each of the three generators.
+GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes")
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
 # lemmas, so the ones that such a crate is there for are named: what Quick's code does, that its words are what was selected, and
 # that the sweeper leaves a program that does the same. `flat_rules` has none like that. Its lemmas are parts of the proofs about

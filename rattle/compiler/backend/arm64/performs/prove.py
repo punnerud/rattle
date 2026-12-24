@@ -104,6 +104,8 @@ o3_passes {O}passes core o3_graph assumed equation_func ids wide_low mid mid_fun
 o3_pipeline {O}pipeline core o3_graph o3_given o3_emit o3_passes x64_layout x64_select_theory object goal_lemmas std
 fallback {B}fallback core base goal_lemmas std
 o3 {B}codegen/optimizing core layout x64_backend o3_graph o3_interface o3_refinement o3_emit refusal to_mid simplify o3_pipeline fallback object assembler base goal_lemmas limits mir std
+profile {B}profile core base goal_lemmas std
+o3_worker {O}worker core layout x64_backend o3_graph o3_interface o3_emit equation_func ids wide_low mid refusal register_alloc simplify tails o3_passes o3_pipeline x64_double x64_layout wide_x64_low x64_select o3 fallback profile x64 base goal_lemmas mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -111,6 +113,8 @@ GOALS = ("arm64_performs", "o3_bytes", "o3_emission", "o3_emit")
 # What stands on them, up to the whole of O3. A wrong word is refused in the goals, so a variant is tried against TOP only if it
 # changes TOP's own code.
 TOP = "o3"
+# What a build runs O3 through. It has no words of its own, so no variant is tried against it.
+WORKER = "o3_worker"
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
 # lemmas, so the ones that such a crate is there for are named: what the linked words do, what an assembled function does, that it
 # does what the function of Low does, and that steps which match make a right function. `assembler_theory`, `o3_tracking`,
@@ -1765,8 +1769,8 @@ def asked(may_choose=False):
 
 
 def crates_needed():
-    """The goals, TOP and the crates below them, in the order that they are proved."""
-    return list(dict.fromkeys(c for g in (*GOALS, TOP) for c in below(g) + [g]))
+    """The goals, TOP, WORKER and the crates below them, in the order that they are proved."""
+    return list(dict.fromkeys(c for g in (*GOALS, TOP, WORKER) for c in below(g) + [g]))
 
 
 def theorems_needed():
