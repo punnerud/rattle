@@ -31,6 +31,7 @@ LZ1, LZ2, LZ3 = "lemmas/Hearing.antt", "lemmas/HearingWhole.antt", "lemmas/Readi
 LY1, LY2, LY3 = "lemmas/Saying.antt", "lemmas/SayingCode.antt", "lemmas/SayingWhole.antt"
 CO, CB = "lemmas/CallingOut.antt", "lemmas/CallingBack.antt"
 CW, CE = "lemmas/CallingWhole.antt", "lemmas/CallingExample.antt"
+CA, AK, AC, AW = "specs/Called.antt", "lemmas/Asking.antt", "lemmas/AdapterCode.antt", "lemmas/AskingWhole.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
@@ -205,8 +206,20 @@ wrong |= {
     "a call that reads X12 where X3 is": (CB, "0xA942348C", "0xA941348C", "comes_back"),
     "a call that leaves its note": (CB, "0xF900029F,  -- STR XZR", "0xF900029D,  -- STR X29", "comes_back"),
     "a C function that gives a number of its own": (CW, "is_answer : answer % 2 ^ function.bits ≡ function.gives given", "is_answer : answer % 2 ^ function.bits ≡ function.gives v", "calls_c"),
-    "the block with another address": (CE, "example_ram = stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at", "example_ram = stored 8 (2 ^ 41 + 2 ^ 17 + 72) (getpid_at + 4)", "gets_its_number"),
+    "the block with another address": (CE, "code_start getpid_at getpid_at 0", "code_start (getpid_at + 4) getpid_at 0", "gets_its_number"),
+    "a function at another address than the call goes to": (CE, "code_start getpid_at getpid_at 0", "code_start getpid_at (getpid_at + 4) 0", "gets_its_number"),
     "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "gets_its_number"),
+    # A program that calls C.
+    "a `_call_c` that moves SP": (AW, "from Rattle.arm64_darwin.specs.Lemmas.CallingCode use call_code, stub_code",
+                                  "from Rattle.arm64_darwin.specs.Lemmas.CallingCode use stub_code\nfrom Rattle.arm64_darwin.specs.Lemmas.Copying use copying_code as call_code", "are_loose"),
+    "a stub that loads another place of the page": (AC, "load_word = 0xF8438210", "load_word = 0xF8430210", "load_means"),
+    "a C function with another's place in the page": (AK, "slot = 56", "slot = 48", "its_slot"),
+    "a stub for the adapter's `_call_c`": (AW, "adapter_id\n              call_id stub_id", "adapter_id\n              stub_id call_id", "each"),
+    "a C function whose result changes": ("lemmas/Adapted.antt", "function.gives x ≡ number_of function", "function.gives x ≡ function.gives x", "implements"),
+    "a C function without room": (CA, "may_call it.name sp && room_for may_call rest sp", "room_for may_call rest sp", "suits_there"),
+    "a chip that doesn't know the C function": (CA, "computes = computes_at address_of called;", "computes = λ _. none;", "calls_c_inside"),
+    "a C function at `OSAtomicAdd32`": (CA, "        × ¬ (address_of it.name ≡ address_of add_symbol)", "        × ¬ (address_of it.name ≡ address_of error_symbol)", "suits_there"),
+    "a C function in the program's code": (CA, "is_outside : image.bytes (address_of it.name) ≡ none", "is_outside : image.bytes (address_of it.name) ≡ image.bytes (address_of it.name)", "calls_c_inside"),
     "an exit with the buffer as code": (LL2 + " " + LS2, "(move 0 7)", "(move 0 6)", "runs_exit"),
     # The arguments and the environment.
     "a scan that takes the null for the last variable": (LX, "0xF85F012B", "0xF85F812B", "finds_variable"),
