@@ -149,7 +149,7 @@ A coroutine may still hold a call as its thread ends, and one of C's destructors
 
 On a thread that foreign code started, those drops don't wait for a call that one of them opens. If a thread local's destructor calls C, which calls back and then suspends that call, another local may be dropped under it. Only an unproved build can do this.
 
-A compiler built with `--proved-baseline` for Apple's ARM64 has a stack for Rattle code beside C's, and [beside.rt](hosted/src/beside.rt) lends both:
+The compiler for Apple's ARM64 has a stack for Rattle code beside C's, and [beside.rt](hosted/src/beside.rt) lends both:
 
 - A call that comes while Rattle calls C, on the stack where C was then, stays: the new Rattle code goes on below the one that called C. Every other call borrows a pair of stacks, one for each. Each has the default size and 64 KiB more, so a small `--stack-size` is raised for these. Rattle code that C calls always starts with 64 KiB free on C's stack, or the program overflows.
 - If a coroutine that is suspended in a call has its stack within C's borrowed one, the program panics as an earlier call returns. Above, that is ruled out.

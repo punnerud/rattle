@@ -97,17 +97,18 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   A [proved ARM64 baseline](../compiler/backend/arm64/README.md), adapted from
   [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover what our
   baseline generator's specification asks for: such code does on ARM64 what its MIR says, with ARM64's own rules for the
-  order of memory. That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. **It
-  doesn't cover what the compiler writes yet**: the last step, to ARM64 words, is roscopeco's encoder and not the one that the
-  compiler uses. `codegen`, which puts whole programs together, has an accepted theorem for ARM64 too, about each function in an
-  image of less than 2 GiB.
+  order of memory. That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. The
+  compiler now writes its code with the encoder that they cover, and each routine of the runtime is proved to be made of words that the
+  model has a meaning for. **It isn't a proved ARM64 baseline yet**: `codegen`, which puts whole programs together, is
+  still to be checked from nothing, and what the runtime's routines do isn't proved (M7.6).
+  Quick, O3 and `--compact` still use the older encoder, which isn't proved.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
     backend emits and prove that its encoding implements those semantics. It's done when all three are:
     - [ ] **Baseline generator.** [One theorem](../tools/arm64-port/M7-follows/README.md) shows that ARM64 words for the
-      integer, float, vector, memory and call forms keep the original's processor contract. Their encoder is roscopeco's.
-      The compiler's own encoder isn't covered, and writes other words for some forms.
+      integer, float, vector, memory and call forms keep the original's processor contract. The compiler
+      uses that encoder, which is roscopeco's with our changes. Still open: the whole check from nothing, and speed and size measured.
     - [ ] **Quick.** Its own encoder isn't proved for ARM64 yet.
     - [ ] **O3.** Its own forms aren't proved for ARM64 yet.
 
@@ -116,15 +117,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     preserves values, observable effects and traps when lowered to ARM64.
     `arm64_implements` proves it for the code that [our baseline generator's specification](../compiler/backend/arm64/README.md#what-is-proved)
     asks for, with an example program that meets every premise, and the generator's own functions are proved to write
-    such code. `codegen`'s theorem carries this to whole images of less than 2 GiB: once the file is loaded and started, each function's code does
-    what its MIR says. That is the baseline's part of this box, and two parts are open: the encoder in the proof has to be the one that
-    our compiler uses, not roscopeco's, and Quick and O3 have to be covered. The limit of 2 GiB is a premise of
-    the theorem. The compiler refuses Mac programs of that size too, but the theorem also counts 24 bytes for each pointer in a static. So smaller programs with
-    very many pointers build, and nothing here covers them.
+    such code. Still open for ARM64: `codegen`, which puts whole programs together. The compiler uses the encoder of the proof. Quick and O3 aren't covered.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
-    The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence of
-    roscopeco's encoder. Our compiler writes calls another way, which isn't covered. Nor is O3's register allocation.
+    The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence that
+    the compiler writes. O3's register allocation isn't covered.
     [Two linked calls](../tools/arm64-port/M7-arguments/) exercise integer
     and mixed arguments across registers and the stack.
   - [ ] **M7.4 — Memory and concurrency.** Prove loads, stores and bounds checks.
@@ -139,7 +136,6 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [acquire/release visibility](../tools/arm64-port/M7-rmw-sync/) cover selected operations.
   - [ ] **M7.5 — Linking.** Prove that [relocations](../tools/arm64-port/M7-relocations/README.md)
     and Mach-O layout preserve code and resolve targets correctly at the loaded address.
-    Open: `with_macos_runtime` and `with_hosted_macos_runtime` in `codegen`, which add the runtime to a Mac program, have no contract.
     An [offline branch layout test](../tools/arm64-port/M6-layout/) checks
     short and long jumps against exhaustive choices on small inputs.
     [Displacement proofs](../tools/arm64-port/M7-relax/) cover simultaneous edits.
@@ -165,8 +161,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     So far a program can only end; other calls, C's calling convention and errors are left.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
-    and fallback paths preserve behavior. Open for Quick: that folding reads of constant statics before it
-    [keeps what a build does](../compiler/backend/arm64/README.md#what-isnt-shown) on ARM64. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
+    and fallback paths preserve behavior. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
     for the original's O3 passes reuses their proofs unchanged, up to the checked register
     allocation, for integer sums, comparisons and branches. Two small functions are [proved down to their
     ARM64 words](../tools/arm64-port/M7-o3-target/). Nothing proves the emitter yet.
