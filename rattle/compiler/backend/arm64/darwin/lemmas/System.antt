@@ -8,7 +8,8 @@
 from Arm64.Decode use decode
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
-from Rattle.arm64_darwin.specs.Chip use Reads, add_symbol, darwin_chip, error_symbol, quiet_of
+from Rattle.arm64_darwin.specs.Called use AreApart, Called, calling, computes_at, room_for
+from Rattle.arm64_darwin.specs.Chip use Reads, add_symbol, darwin_chip, error_symbol
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
     Call, IsDarwin, Returns, argument, break_word, exits, gives_way, maps_pages, reads_file,
@@ -20,8 +21,9 @@ from Rattle.assembler.specs.Lemmas.Running use processor_of
 from RattleBehavior.Behavior use overflowed, panicked
 from RattleFunction.Processor use Image
 from RattleLanguage.Bytes use in_range
-from RattleLanguage.Options use find
+from RattleLanguage.Options use find, is_some
 from RattleLists.Cases use both_true, by_test as by_bool
+from RattleTables.Table use IsIn
 from RattleThreads.Kernel use Kernel, Service, ends_process
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true, ◌&&◌
@@ -66,8 +68,38 @@ word_is image address word =
     && byte_is image address word 2
     && byte_is image address word 3
 
-mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (image : Image)
-    (abi : Running.Abi (darwin_chip (quiet_of address_of may_call))) where
+-- The functions that compute a number are outside the program too, and none is one that the kernel serves here.
+pub record AreBeside (address_of : Name → ℕ) (called : List Called) (image : Image) : Type 0 where
+  pub no_byte : (it : Called) → IsIn it called → image.bytes (address_of it.name) ≡ none
+  pub no_call : (it : Called)
+      → IsIn it called
+      → (call : Call) → ¬ (address_of (symbol_of call) ≡ address_of it.name)
+
+pub none_called : {address_of : Name → ℕ} → AreApart address_of []
+none_called = record { does = λ _ never. absurd never; differs = λ _ never. absurd never }
+
+pub none_beside : {address_of : Name → ℕ} {image : Image} → AreBeside address_of [] image
+none_beside = record { no_byte = λ _ never. absurd never; no_call = λ _ never. absurd never }
+
+-- An address that something computes at is that of one of them.
+whose : (address_of : Name → ℕ) (called : List Called) (address : ℕ)
+    → is_some (computes_at address_of called address) ≡ true
+    → (it : Called) × IsIn it called × (address ≡ address_of it.name)
+whose _ [] _ never = absurd (cc only never)
+whose address_of (first ∷ rest) address has =
+    by_bool (eqb address (address_of first.name)) (λ is. (first, inl refl, grind_qf only is))
+      λ isnt.
+        let (it, inside, same) = whose address_of rest address (rw isnt at has) in
+        (it, inr inside, same)
+
+enough_room : (may_call : Name → (sp : ℕ) → Bool) (called : List Called) (sp : ℕ)
+    → room_for may_call called sp ≡ true
+    → (may_call error_symbol sp ≡ true) × (may_call add_symbol sp ≡ true)
+enough_room _ [] _ room = grind_qf only room
+enough_room may_call (_ ∷ rest) sp room = enough_room may_call rest sp (grind_qf only room)
+
+mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called)
+    (image : Image) (abi : Running.Abi (darwin_chip (calling address_of may_call called))) where
   abbrev pub call_at : (address : ℕ) → Option Call
   call_at address = find (λ call. eqb address (address_of (symbol_of call))) all_calls
 
@@ -83,7 +115,8 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
   ]
 
   -- No thread starts another here: `pthread_create` isn't modelled yet.
-  abbrev pub darwin_kernel : Kernel (processor_of (darwin_chip (quiet_of address_of may_call)) abi)
+  abbrev pub darwin_kernel :
+      Kernel (processor_of (darwin_chip (calling address_of may_call called)) abi)
   darwin_kernel = record {
     service_at = service_at;
     Resumes = λ before result after.
@@ -144,7 +177,8 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
       omega only (byte 0 omega is_0, byte 1 omega is_1, byte 2 omega is_2, byte 3 omega is_3,
         has.is_word, fits)
 
-  mod _ (distinct : AreDistinct address_of) (outside : AreOutside address_of image) where
+  mod _ (distinct : AreDistinct address_of) (outside : AreOutside address_of image)
+      (apart : AreApart address_of called) (beside : AreBeside address_of called image) where
     finds_call : (address : ℕ) (call : Call)
         → address ≡ address_of (symbol_of call)
         → call_at address ≡ some call
@@ -181,7 +215,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
         → image.bytes registers.pc ≡ none
         → (registers.pc ≡ address_of error_symbol)
           ⊎ ((registers.pc ≡ address_of add_symbol) × Reads registers)
-          ⊎ (false ≡ true)
+          ⊎ (is_some (computes_at address_of called registers.pc) ≡ true)
         → service_at registers ≡ none
     nothing_there registers is_none which =
         rw (no_call_there (call_at registers.pc) refl, no_word registers.pc 0 is_none,
@@ -196,18 +230,24 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
             absurd (elim which [
               | inl error ↦ distinct.no_error call (sym is ∙ error)
               | inr (inl (add, _)) ↦ distinct.no_add call (sym is ∙ add)
-              | inr (inr never) ↦ cc only never
+              | inr (inr computes) ↦
+                  let (it, inside, at) = whose address_of called registers.pc computes in
+                  beside.no_call it inside call (sym is ∙ at)
             ])
 
     pub is_darwin : IsDarwin abi darwin_kernel image address_of may_call
     is_darwin = record {
       is_quiet = refl;
-      asks_room = λ sp room. grind_qf only room;
+      asks_room = λ sp room. enough_room may_call called sp room;
       finds_error = record {
         no_error = outside.error;
         no_add = outside.add;
         are_two = distinct.are_two;
-        are_others = λ _ never. absurd (cc only never);
+        are_others = λ address computes.
+            let (it, inside, at) = whose address_of called address computes in
+            let differs = apart.differs it inside in
+            (ap image.bytes at ∙ beside.no_byte it inside, λ same. differs.0 (sym at ∙ same),
+              λ same. differs.1 (sym at ∙ same));
       };
       is_not_run = λ _ cpu. elim [
         | inl may_run ↦
