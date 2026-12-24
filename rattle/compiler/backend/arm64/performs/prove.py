@@ -420,8 +420,18 @@ WRONG = [
     ("the encoder's INC of memory loads again", A + "performs/src/written.rt", "let store = 0x38000000", "let store = 0x38400000", "arm64_performs theorem"),
     ("8 bits move up as far as 16", NARROW, "above byte = cond byte 24 16", "above byte = cond byte 16 16", "arm64_performs contracts"),
     ("the right side doesn't move up", NARROW, [(form("Narrow"), "0x6B000000 31 n m + above byte * 2 ^ 10", "0x6B000000 31 n m"),
-        (lemma("Narrow"), "(is_shifted_sum 31 free m (omega only small) true byte)", "(is_loud 31 free m false true (omega only small))"),
-        (lemma("Narrow"), "Lemmas.Operations use IsRight,", "Lemmas.Operations use is_loud, IsRight,")], None, "arm64_performs contracts"),
+        (lemma("Narrow"), "(is_shifted_sum 31 free m (omega only small) true byte)", "(is_sum small)"),
+        (lemma("Narrow"), "    where\n      is_plain : (byte : Bool)\n          → (is_predictable (shifted_sum true true byte 31",
+         "    where\n"
+         "      plain_sum : 15 < free → free < 31 → m < 32\n"
+         "          → decode (three_registers (at_width false (loud_code true)) 31 free m) ≡ some (loud false true 31 free m)\n"
+         "      plain_sum above below few = is_loud 31 free m false true (omega only (above, below, few))\n\n"
+         "      is_sum : (15 < free) × (free < 31) × (a < 32) × (m < 32)\n"
+         "          → decode (three_registers (at_width false (loud_code true)) 31 free m) ≡ some (shifted_sum true true byte 31 free m)\n"
+         "      is_sum fits = plain_sum fits.0 fits.1 fits.3\n\n"
+         "      is_plain : (byte : Bool)\n          → (is_predictable (shifted_sum true true byte 31"),
+        (lemma("Narrow"), "Lemmas.Operations use IsRight,", "Lemmas.Operations use is_loud, loud, loud_code, IsRight,"),
+        (lemma("Narrow"), "Forms.Operations use zero_test", "Forms.Operations use at_width, zero_test")], None, "arm64_performs contracts"),
     ("the left side goes over the right", NARROW, [(form("Narrow"), "(narrow_compare byte 16 d.n 17)", "(narrow_compare byte 17 d.n 17)"),
         (lemma("Narrowed"), "false 16 d.n 17", "false 17 d.n 17")], None, "arm64_performs contracts"),
     ("zero is taken from X16", NARROW, [(form("Narrow"), "(some (narrow_compare byte 17 a 31))", "(some (narrow_compare byte 17 a 16))"),
@@ -441,7 +451,7 @@ WRONG = [
          "            is_at = omega only (later_at, ends_at, is_low);\n"
          "            stands_for = aside 31 _ omega stands;\n"
          "            flags = λ f is.\n"
-         "              let is_raised : reg later.registers 17 % 2 ^ 32 ≡ raised byte (reg later.registers 17) = omega only [] in\n"
+         "              let is_raised : reg later.registers 17 % 2 ^ 32 ≡ raised byte (reg later.registers 17) = omega in\n"
          "              rw (← (same_low byte), ← has) (rw is_raised (zero_right byte later.registers (reg later.registers 17) f is));\n"
          "          })))"),
         (lemma("Narrowed"), "(and_word (raise_fits byte 17 17 omega) (and_word omega no_words))", "(and_word omega no_words)")], None,
