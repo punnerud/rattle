@@ -904,7 +904,7 @@ WRONG_ROUTINES = [
     ("only a comment in the words", "runtime_words", WORDS, "/// `br xn`.", "/// `br xn`, to an address.", None),
     ("a Word that is of no form", "runtime_words", WORDS, "/// `br xn`.",
      "/// No form's.\npub fn odd() -> Word {\n    Word { bits: 1 }\n}\n\n/// `br xn`.", "IsWord 1"),
-    ("a routine that isn't made of words", "runtime", MACOS, 'definitions.push(routine(Runtime::Wake, "_wake", &calling(routines::WAKE), entry));',
+    ("a routine that isn't made of words", "runtime", MACOS, 'definitions.push(routine(Runtime::Wake, "_wake", &wake(), entry));',
      'definitions.push(crate::routine(Runtime::Wake, "_wake", crate::breakpoint()));', "macos_arm64-object-loop-call-init-goal"),
     ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&pushed::tail(), main));",
      "asm.append(&crate::breakpoint());", "macos_arm64-start_code-returns-goal"),

@@ -436,7 +436,7 @@ WRONG = [
     ("8 bits move up as far as 16", NARROW, "above byte = cond byte 24 16", "above byte = cond byte 16 16", "arm64_performs contracts"),
     ("the right side doesn't move up", NARROW, [(form("Narrow"), "0x6B000000 31 n m + above byte * 2 ^ 10", "0x6B000000 31 n m"),
         (lemma("Narrow"), "(is_shifted_sum 31 free m (omega only small) true byte)", "(is_sum small)"),
-        (lemma("Narrow"), "    where\n      is_plain : (byte : Bool)\n          → (is_predictable (shifted_sum true true byte 31",
+        (lemma("Narrow"), "    where\n      is_plain : (byte : Bool)\n          → (is_ordinary (shifted_sum true true byte 31",
          "    where\n"
          "      plain_sum : 15 < free → free < 31 → m < 32\n"
          "          → decode (three_registers (at_width false (loud_code true)) 31 free m) ≡ some (loud false true 31 free m)\n"
@@ -444,7 +444,7 @@ WRONG = [
          "      is_sum : (15 < free) × (free < 31) × (a < 32) × (m < 32)\n"
          "          → decode (three_registers (at_width false (loud_code true)) 31 free m) ≡ some (shifted_sum true true byte 31 free m)\n"
          "      is_sum fits = plain_sum fits.0 fits.1 fits.3\n\n"
-         "      is_plain : (byte : Bool)\n          → (is_predictable (shifted_sum true true byte 31"),
+         "      is_plain : (byte : Bool)\n          → (is_ordinary (shifted_sum true true byte 31"),
         (lemma("Narrow"), "Lemmas.Operations use IsRight,", "Lemmas.Operations use is_loud, loud, loud_code, IsRight,"),
         (lemma("Narrow"), "Forms.Operations use zero_test", "Forms.Operations use at_width, zero_test")], None, "arm64_performs contracts"),
     ("the left side goes over the right", NARROW, [(form("Narrow"), "(narrow_compare byte 16 d.n 17)", "(narrow_compare byte 17 d.n 17)"),

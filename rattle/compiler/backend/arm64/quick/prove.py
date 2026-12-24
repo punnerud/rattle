@@ -133,7 +133,7 @@ WRONG = [
         (OWN, "two.registers.x 16 % 2 ^ 64 ≡ core.gpr a", "two.registers.x a % 2 ^ 64 ≡ core.gpr a"),
         (OWN, "let apart : eqb 16 a ≡ false = grind_qf only small in\n                  rw (x_two, apart, x) (omega only (well.0 a))", "rw x_two (omega only (well.0 a))")], None, "Own"),
     ("a call that returns to its last word", OWN, [(OWN, "[ below_word r, next_word 3,", "[ below_word r, next_word 2,"),
-        (OWN, "use is_br, is_next_word, is_pop", "use is_br, is_pop"),
+        (OWN, "use is_call_to, is_next_word, is_pop", "use is_call_to, is_pop"),
         (OWN, "  is_table = refl\n", "  is_table = refl\n\n  is_early : decode (next_word 2) ≡ some (adr 16 8)\n  is_early = refl\n"),
         (OWN, "goes (adr 16 12) second is_next_word.0", "goes (adr 16 8) second is_early")], None, "Own"),
     ("a call that loads the word above", OWN, ("below_word r = 0xF85F8011", "unscaled 17 r 504)", "signed 9 504"),

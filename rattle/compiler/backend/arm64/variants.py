@@ -31,8 +31,8 @@ REFUSED = [
          "pub implements : (small : image_size objects ≤ MAX_OFFSET",
          "pub implements : (small : image_size objects ≤ MAX_OFFSET + MAX_OFFSET"),
         ("over/compiler/backend/codegen/lemmas/Theorem.antt",
-         "from Prim.Native.Nat use ℕ, ◌≤◌",
-         "from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌"),
+         "from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌",
+         "from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌"),
         ("over/compiler/backend/codegen/lemmas/Theorem.antt",
          "      let can : image_size objects ≤ MAX_OFFSET → CanStart objects = λ small.",
          """      let can : image_size objects ≤ MAX_OFFSET + MAX_OFFSET → CanStart objects = λ large.
