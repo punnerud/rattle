@@ -171,7 +171,8 @@ checked from nothing, and no result is reused.
 A pass has these limits:
 
 - **Definitions.** Only a statement's own words are held to `statements.tsv`. What they mean can change without a
-  refusal. The definitions' hashes are in `OUT/recheck.txt`: compare them with the last release's.
+  refusal. The definitions' hashes are in `OUT/recheck.txt`: compare them with the last release's, and read each definition that
+  changed, also under a row that didn't.
 - **Sealing.** The proof of AnTT's proved kernel says nothing of it, and our theorems use it.
 - **Native numbers and texts.** Native code computes with `nat`, `char` and `string`, and is trusted.
 
@@ -280,9 +281,10 @@ compiler's:
 - **Images over 2 GiB.** The linker's stub for a `Near` is x86 code. So what the encoder in `over/` writes has a field
   of its own, `NearWord`, with the same distance. It can't have a stub (`suits_stub`), and code with one such reference
   gets none at all. So the linker refuses an image where it might not reach (`TooFar`), whatever made the image that
-  large, and `far_word_is_refused` in `link` proves it. `IsLoaded` in `over/` also says that no reference goes through
-  a stub. If `suits_stub` allowed one, `object`'s proof that code with stubs has no near reference left would be
-  refused, and `prove.py` checks that.
+  large, and `far_word_is_refused` in `link` proves it. Of a reference through a stub, `IsLoaded` in `over/` says only
+  that its field may have one, which `NearWord`'s may not. It doesn't say that the stub leads to the target. If
+  `suits_stub` allowed one, `object`'s proof that code with stubs has no near reference left would be refused, and
+  `prove.py` checks that.
 
 ## What isn't shown
 
@@ -313,6 +315,9 @@ compiler's:
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux: 14 of the 28 modules of `codegen/common/linking` are
   [left out](#what-is-left-out), and nothing here uses them. `runtime/theory` isn't here at all.
+- **That a linker's stub leads to its function (M7.7, open).** `Reaches` in `over/` says nothing of where a stub goes, and
+  the original's for x86-64 does (`HasStub`). No proof here needs it yet: `linked_implements` is about images without
+  stubs, and `is_loaded` in `linking/lemmas/Items.antt`, which shows `IsLoaded` of a linked image, shows it with none.
 - **Images of 2 GiB or more.** The linker may give those stubs of x86 code, so `HasCodeOf` excludes them. On a Mac the compiler refuses a
   program that takes 2 GiB of memory or more. `HasCodeOf` counts 24 bytes more for each pointer in a static, for a list
   that Mac programs don't have. So with the default table space, about 450 MiB of
