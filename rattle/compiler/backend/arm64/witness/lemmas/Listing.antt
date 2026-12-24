@@ -6,20 +6,20 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use
-    Appends, Draft, Is, IsValid, Meets, Nothing, RefersToSymbol, empty, label_offset
+    Appends, Draft, Is, IsValid, Meets, Nothing, RefersToSymbol, empty, field_for, label_offset
 from Rattle.assembler.specs.Encoding use
     FitsTypes, IsI32, SourceFitsTypes, code_bytes, encode, near_opcode, relative_opcode, supports,
-    waiting_word
+    symbol_word, waiting_word
 from Rattle.assembler.specs.Instructions use
-    Alu, EqualWide, Imm, Imul, Instruction, Jump, Lea, LeaWide, Load, LoadAcquire, LoadAddress,
-    LoadWide, Locked, Mem, Mov, MovAbs, Reg, Register, Relative, RelativeOp, Rorx, ShiftImm, Source,
-    Store, StoreRelease, StoreWide
+    Alu, Call, EqualWide, Imm, Imul, Instruction, Jump, Lea, LeaWide, Load, LoadAcquire,
+    LoadAddress, LoadWide, Locked, Mem, Mov, MovAbs, Reg, Register, Relative, RelativeOp, Rorx,
+    ShiftImm, Source, Store, StoreRelease, StoreWide
 from Rattle.assembler.specs.Lemmas.Appends use
     appends_binding, appends_instruction, appends_jump, appends_label, appends_nothing,
     finished_meets, in_a_form, length-waiting, valid_bound_at, valid_with_instruction, valid_with_jump,
     valid_with_label, waiting, weaken, with_binding, with_bytes, with_instruction, with_jump, ◌▸◌
 from Rattle.assembler.specs.Lemmas.Symbols use
-    appends_reference, reference, valid_with_reference, with_reference
+    appends_reference, field_is_last, reference, valid_with_reference, with_reference
 from Rattle.assembler.specs.Targets use load_shared
 from Rattle.object.specs.Code use
     AllSlide, AreInside, Code, close_or, distance, fill, is_close, little_endian, overwrite, pages,
@@ -34,10 +34,12 @@ from Rattle.table_listings.types use
 from Rattle.tables.specs.Listings use AreListed, IsListed, limit_value
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Options use all
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Declarations
 from RattleLemmas.Proofs.Quantifiers use All-append, All-cons, All-nil
-from native.Bool use ltb
+from RattleLemmas.Quantifiers use All
+from native.Bool use eqb, ltb
 from native.List use drop, elements, get_elem?, get_or, length, length-append, lengths, set, take
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -306,28 +308,48 @@ relocated_bytes address base (r ∷ rest) bytes are_bytes =
 
 -- ## What passes is usable
 
+-- As a branch is a word itself, it goes to whole words only from one.
+abbrev pub AreAtWords : List (Relocation Symbol) → Type 0
+AreAtWords relocations = All (λ r. r.offset % 4 ≡ 0) relocations
+
+abbrev pub are_at_words : List (Relocation Symbol) → Bool
+are_at_words = all λ (r : Relocation Symbol). eqb (r.offset % 4) 0
+
+pub each_at_word : (relocations : List (Relocation Symbol))
+    → are_at_words relocations ≡ true
+    → AreAtWords relocations
+each_at_word [] _ _ _ never = absurd (omega only never)
+each_at_word (_ ∷ _) good zero _ _ = grind_qf only good
+each_at_word (_ ∷ rest) good (suc k) default inside =
+    each_at_word rest (grind_qf only good) k default (omega only inside)
+
 pub record Tracks (draft : Draft) (size : ℕ) (labels : Labels) : Type 0 where
   pub valid : IsValid draft
   pub has_size : length draft.code.bytes ≡ size
   pub has_labels : draft.labels ≡ labels
   pub is_supported : draft.is_supported ≡ true
   pub slide : AllSlide draft.code.relocations
+  pub at_words : AreAtWords draft.code.relocations
   pub are_bytes : AreBytes draft.code.bytes
 
+field_slides : (op : RelativeOp) → slides (field_for op) ≡ true
+field_slides Call = refl
+field_slides _ = refl
+
 length-with : (draft : Draft) (op : RelativeOp)
-    → length ((draft.code.bytes ++ relative_opcode op) ++ little_endian 4 0)
+    → length ((draft.code.bytes ++ relative_opcode op) ++ little_endian 4 (symbol_word op))
       ≡ length draft.code.bytes + (length (relative_opcode op) + 4)
 length-with draft op =
-    omega only (length-append (draft.code.bytes ++ relative_opcode op) (little_endian 4 0),
-      length-append draft.code.bytes (relative_opcode op), length-little_endian 4 0)
+    omega only (length-append (draft.code.bytes ++ relative_opcode op) (little_endian 4 (symbol_word op)),
+      length-append draft.code.bytes (relative_opcode op), length-little_endian 4 (symbol_word op))
 
 bytes-with : (draft : Draft) (op : RelativeOp)
     → AreBytes draft.code.bytes
-    → AreBytes ((draft.code.bytes ++ relative_opcode op) ++ little_endian 4 0)
+    → AreBytes ((draft.code.bytes ++ relative_opcode op) ++ little_endian 4 (symbol_word op))
 bytes-with draft op are_bytes =
-    joined_bytes (draft.code.bytes ++ relative_opcode op) (little_endian 4 0)
+    joined_bytes (draft.code.bytes ++ relative_opcode op) (little_endian 4 (symbol_word op))
       (joined_bytes draft.code.bytes (relative_opcode op) are_bytes (opcode_has_bytes op))
-      (little_endian_bytes 4 0)
+      (little_endian_bytes 4 (symbol_word op))
 
 length-with_jump : (draft : Draft) (op : RelativeOp) (name : ℕ)
     → length (with_jump draft op name).code.bytes
@@ -353,6 +375,7 @@ mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size
         has_labels = so_far.has_labels;
         is_supported = grind_qf only (so_far.is_supported, supported);
         slide = so_far.slide;
+        at_words = so_far.at_words;
         are_bytes =
             joined_bytes draft.code.bytes (encode i) so_far.are_bytes (instruction_has_bytes i);
       },
@@ -371,7 +394,15 @@ mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size
             let added = reference draft op symbol in
             let Does = λ (r : Relocation Symbol). slides r.field ≡ true in
             All-append Does draft.code.relocations [ added ] so_far.slide
-              (All-cons Does added [] refl (All-nil Does));
+              (All-cons Does added [] (field_slides op) (All-nil Does));
+        at_words =
+            let added = reference draft op symbol in
+            let IsAtWord = λ (r : Relocation Symbol). r.offset % 4 ≡ 0 in
+            let after = valid_with_reference op symbol so_far.valid in
+            All-append IsAtWord draft.code.relocations [ added ] so_far.at_words
+              (All-cons IsAtWord added []
+                (omega only (after.is_whole, length-with draft op, field_is_last op))
+                (All-nil IsAtWord));
         are_bytes = bytes-with draft op so_far.are_bytes;
       },
         appends_reference op symbol so_far.valid)
@@ -395,6 +426,7 @@ mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size
         has_labels = so_far.has_labels;
         is_supported = so_far.is_supported;
         slide = so_far.slide;
+        at_words = so_far.at_words;
         are_bytes =
             joined_bytes draft.code.bytes (waiting draft op) so_far.are_bytes
               (joined_bytes (near_opcode op) (little_endian 4 (waiting_word op)) (near_opcode_has_bytes op)
@@ -418,6 +450,7 @@ mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size
         has_labels = λ i. set (so_far.has_labels i) name (some (so_far.has_size i));
         is_supported = so_far.is_supported;
         slide = so_far.slide;
+        at_words = so_far.at_words;
         are_bytes = so_far.are_bytes;
       },
         appends_binding so_far.valid name unbound)
@@ -450,6 +483,7 @@ starts_empty = record {
   has_labels = refl;
   is_supported = refl;
   slide = λ _ _ never. absurd (omega only never);
+  at_words = λ _ _ never. absurd (omega only never);
   are_bytes = λ _. omega only;
 }
 
@@ -464,6 +498,7 @@ starts (suc count) =
       has_labels = refl;
       is_supported = now.is_supported;
       slide = now.slide;
+      at_words = now.at_words;
       are_bytes = now.are_bytes;
     },
       weaken (adds ▸ appends_label now.valid) λ _ _ _ both. both.rest ∙ both.first)
@@ -471,6 +506,7 @@ starts (suc count) =
 pub record FitsSlot (code : Code) : Type 0 where
   pub has_room : (0 < length code.bytes) × (length code.bytes < slot_size)
   pub slide : AllSlide code.relocations
+  pub at_words : AreAtWords code.relocations
   pub are_inside : AreInside code.relocations (length code.bytes)
   pub are_bytes : AreBytes code.bytes
 
@@ -491,6 +527,7 @@ is_usable lines good =
       fits = record {
         has_room = omega only (same, last.has_size, fits);
         slide = last.slide;
+        at_words = last.at_words;
         are_inside = subst (AreInside draft.code.relocations) (sym same) last.valid.relocations;
         are_bytes = relocated_bytes offset 0 draft.jumps draft.code.bytes last.are_bytes;
       };

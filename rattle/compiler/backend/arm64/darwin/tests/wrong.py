@@ -98,6 +98,7 @@ wrong = {
     "a name that isn't one": (LW, "95, 95, 101", "0, 95, 101", "a_file"),
     "a slide of half a page": (LH, "a_process it 0 refl", "a_process it 8192 refl", "exists"),
     "room for Linux's smaller pages only": ("lemmas/Placing.antt", "footprint_in_pages 16384", "footprint_in_pages 4096", "sizes_there"),
+    "a branch that isn't at a word": (LI, "offset = 0; field = Branch26; target = Symbol.Function 0", "offset = 2; field = Branch26; target = Symbol.Function 0", "branching_fits"),
     "a branch past the tables": (LI, "field = Branch26; target = Runtime Overflow", "field = Branch26; target = Runtime Settings", "has_targets"),
     "a branch that may go anywhere": (LI, "is_call r.field && is_code_here r.target", "is_call r.field && has_slot r.target", "code_arrives"),
     "a branch with a shorter reach": (LI, "is_call Branch26 = true", "is_call Cond19 = true", "is_a_branch"),

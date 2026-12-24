@@ -258,11 +258,17 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.
 - **How far code can refer.** In code from the encoder in `over/`, every jump, call and address holds a signed 32-bit
-  distance, so 2 GiB is the real limit, and an image with such code can't be larger. In the older encoder's code, BL and B
+  distance, so 2 GiB is the real limit, and an image with such code can't be larger. The exception is a call: it is a BL, which
+  reaches 128 MiB. The Mac linker refuses one that doesn't reach and names the function. Then build with `--far-calls`, which
+  gives every function the long form of a call that a function above 128 MiB always has: ADR, LDRSW, ADD, a push and BLR
+  X17, with the distance as the last word. The option may be used for some crates only.
+  The long form takes 24 bytes where ADR, a push and BL take 12, and has two instructions more. It also
+  costs one mispredicted return: the address that is pushed is after the distance, one word past the one that BLR gives
+  the processor to predict from. A program that links without the option shouldn't have it. In the older encoder's code, BL and B
   reach 128 MiB and a conditional branch 1 MiB. ADRP reaches 4 GiB.
 - Foreign functions have to come with a proof.
 - **C that a program calls** keeps x19 to x29 and `sp`: Arm's AAPCS64 promises that under "General-purpose Registers",
-  and Apple's rules follow it. `_call_c` finds `sp` again through x29, and what C calls or starts
+  and Apple's rules follow it. `_call_c` finds `sp` again through x21, and what C calls or starts
   (`_enter`, `_end_thread`, the program's start and a thread's) through x21 and x22. All five put `sp` back, and no other
   code changes it. [M7-apple-abi](../../../tools/arm64-port/M7-apple-abi/) has the rules and how C's compiler was compared.
 - The target in the MIR is still `x86_64`, as its layouts and rules for pointers are.
@@ -336,6 +342,8 @@ compiler's:
 - **What a compiler with the older encoder writes.** The generator is the same, but it ends at a list of instructions of the small
   machine. From there on the proofs are about the encoder in `over/`, which is roscopeco's with our changes. No proof here covers
   `assembler/` and `encode/`, which the experimental options still use.
+- **That a branch goes to whole words.** `linked_implements` and `HasCodeOf` take as a premise that each `B` and `BL` with no stub is
+  a multiple of 4 bytes from its target (`BranchesAreWhole`). The linker doesn't check it. On macOS the samples are shown to meet it.
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` and to give an `Image` on x86's Linux.
   For macOS there is one: `add_checked_implements`.
 - **The functions of the 16 crates that get only `contracts` here**, such as `core`, `std`, `mir` and `base`. That step

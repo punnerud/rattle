@@ -5,7 +5,7 @@
 
 ghost {
   from Rattle.assembler.specs.Assembler use Draft, IsValid, draft, field_for, form, is_near_form,
-    label_field, label_offset, near_limit, shifted
+    label_field, label_offset, near_limit, shifted, symbol_form
 };
 ghost { from Rattle.assembler.specs.Assembler use Fragment, Meets };
 ghost { from Rattle.assembler.specs.Labels use AreAimed, IsBoundIn };
@@ -16,9 +16,16 @@ ghost { from std.List use map };
 
 use crate::instruction::{Instruction, RelativeOp, NEAR_LIMIT};
 use crate::encode;
+use core::sync::SetOnce;
 use limits::MAX_OFFSET;
 use object::{Code, Field, Relocation, Runtime, Symbol};
 use std::marker::Model;
+
+static FAR: SetOnce<()> = SetOnce::new();
+
+fn is_far_everywhere() -> bool {
+    FAR.get().is_some()
+}
 
 /// A place in the code. A jump may name it before it is bound.
 #[derive(Clone, Copy)]
@@ -74,7 +81,7 @@ pub struct Assembler {
     is_supported: bool,
     /// Whether there may be a jump of one word.
     has_near: bool,
-    /// Whether jumps take their long form. What the code does is the same.
+    /// Whether jumps and calls take their long form. What the code does is the same.
     is_far: bool,
     ghost invariant: {
         let it = draft bytes relocations jumps labels is_supported has_near in
@@ -103,6 +110,13 @@ impl Assembler {
       from Rattle.assembler.specs.Labels use Closes, IsComplete, IsMade, IsOpen, Opens, Settles
     };
 
+    /// From here on, every assembler of this process writes the long forms, however small its code is. A proof
+    /// holds for either form, so none depends on this. Whether this assembler has them.
+    pub fn use_far_everywhere() -> bool {
+        let _unused = FAR.set(());
+        true
+    }
+
     pub fn new() -> Assembler
         ensures value { result ≡ empty }
         ensures complete { IsComplete result }
@@ -115,16 +129,16 @@ impl Assembler {
             labels: Vec::with_capacity(16),
             is_supported: true,
             has_near: false,
-            is_far: false,
+            is_far: is_far_everywhere(),
         }
     }
 
-    /// Whether jumps from here on take their long form. The short one reaches 128 MiB, so code that
+    /// Whether jumps and calls from here on take their long form. The short one reaches 128 MiB, so code that
     /// is too large with it can be written again with the long one.
     pub fn use_far(&mut self, is_far: bool)
         ensures { self.new ≡ self.old }
     {
-        self.is_far = is_far;
+        self.is_far = is_far | is_far_everywhere();
     }
 
     /// Whether they do. Then a table of `jump_entry` may not reach.
@@ -149,11 +163,12 @@ impl Assembler {
         ensures labels { Settles self.old self.new }
         ensures size { AddsAtMost self.old self.new 60 }
     {
-        encode::relative_opcode(&mut self.bytes, op);
-        encode::four_bytes(&mut self.bytes, 0);
+        let form = symbol_form(self.is_far, op);
+        encode::relative_opcode(&mut self.bytes, form);
+        encode::four_bytes(&mut self.bytes, encode::symbol_word(form));
 
         if is_short(self.bytes.len()) {
-            let field = field_for(op);
+            let field = field_for(form);
             let offset = self.bytes.len() - field.width() as usize;
             self.relocations.push(relocation_at(offset, field, symbol));
         }
@@ -249,7 +264,7 @@ impl Assembler {
         self.labels.clear();
         self.is_supported = true;
         self.has_near = false;
-        self.is_far = false;
+        self.is_far = is_far_everywhere();
     }
 
     /// Copies the code out and fills in its jumps.
@@ -423,8 +438,10 @@ fn push_shifted(out: &mut Vec<Relocation<Symbol>>, relocations: &[Relocation<Sym
 fn field_for(op: RelativeOp) -> Field
     ensures { result ≡ field_for op }
 {
-    let _ = op;
-    Field::NearWord
+    match op {
+        RelativeOp::Call => Field::Branch26,
+        _ => Field::NearWord,
+    }
 }
 
 #[inline(always)]
@@ -432,7 +449,7 @@ fn label_field(op: RelativeOp) -> Field
     ensures { result ≡ label_field op }
 {
     match op {
-        RelativeOp::Jump | RelativeOp::JumpIf(_) => Field::Branch26,
+        RelativeOp::Jump | RelativeOp::JumpIf(_) | RelativeOp::Call => Field::Branch26,
         _ => Field::Near,
     }
 }
@@ -440,7 +457,7 @@ fn label_field(op: RelativeOp) -> Field
 fn is_near_form(op: RelativeOp) -> bool
     ensures { result ≡ is_near_form op }
 {
-    matches!(op, RelativeOp::Jump | RelativeOp::JumpIf(_))
+    matches!(op, RelativeOp::Jump | RelativeOp::JumpIf(_) | RelativeOp::Call)
 }
 
 fn in_form(is_far: bool, op: RelativeOp) -> RelativeOp
@@ -452,6 +469,17 @@ fn in_form(is_far: bool, op: RelativeOp) -> RelativeOp
     match op {
         RelativeOp::Jump => RelativeOp::FarJump,
         RelativeOp::JumpIf(condition) => RelativeOp::FarJumpIf(condition),
+        RelativeOp::Call => RelativeOp::FarCall,
+        _ => op,
+    }
+}
+
+/// A call to a symbol further than 128 MiB away. The linker refuses the short one there.
+fn symbol_form(is_far: bool, op: RelativeOp) -> RelativeOp
+    ensures { result ≡ symbol_form is_far op }
+{
+    match op {
+        RelativeOp::Call if is_far => RelativeOp::FarCall,
         _ => op,
     }
 }

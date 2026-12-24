@@ -10,7 +10,7 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<�
 from Rattle.assembler.specs.Instructions use
     Above, AboveOrEqual, Adc, Add, Address, Alu, AluOp, And, Below, BelowOrEqual, Bits, Bits16,
     Bits32, Bits64, Bits8, BitsOp, Call, CallIndirect, ClearHighHalves, Cmov, Cmp, Condition, Cqo,
-    Div, Double, Equal, EqualWide, FarJump, FarJumpIf, Float, FloatOp, FloatToFloat, FloatToInt, FromXmm, Greater,
+    Div, Double, Equal, EqualWide, FarCall, FarJump, FarJumpIf, Float, FloatOp, FloatToFloat, FloatToInt, FromXmm, Greater,
     GreaterOrEqual, Idiv, Imm, Imul, Instruction, IntToFloat, Jump, JumpIf, JumpIndirect, Lea,
     LeaWide, Less, LessOrEqual, Load, LoadAcquire, LoadAddress, LoadWide, Locked, LockedOp, Lzcnt, Mem, Mov,
     MovAbs, Mul, MulAdd, NoParity, NotEqual, Or, Parity, Pause, Popcnt, Precision, R10, R11, R12,
@@ -279,21 +279,28 @@ push_word = 0xF81F8C90
 abbrev pub pop_word : ℕ
 pop_word = 0xF8408490
 
+-- `RET X16`. It goes where `BR X16` does, and a processor expects it to answer the last `BL` or `BLR`.
+abbrev pub return_word : ℕ
+return_word = 0xD65F0200
+
 -- All but its last word, which is the distance from the end. A linker fills that in, so it is data, which the code
 -- loads.
 abbrev pub relative_words : RelativeOp → List ℕ
 relative_words Jump = next_word 5 ∷ distance_words 16 ++ [ jump_word ]
 relative_words (JumpIf c) =
     (0x540000C0 + inverted_code c) ∷ next_word 5 ∷ distance_words 16 ++ [ jump_word ]
--- The distance is loaded before the push, which could be thought to change it.
-relative_words Call =
-    [ next_word 6, 0x98000091, three_registers 0x8B000000 17 16 17, push_word, 0xD61F0220 ]
+relative_words Call = [ next_word 3, push_word ]
 relative_words (LoadAddress r) = next_word 5 ∷ distance_words (number r) ++ [ 0x14000002 ]
+-- The distance is loaded before the push, which could be thought to change it. The word after `BLR` is the distance, so
+-- the address that is pushed isn't the one in X30, but one word on. A processor expects the `RET` one word too early.
+relative_words FarCall =
+    [ next_word 6, 0x98000091, three_registers 0x8B000000 17 16 17, push_word, 0xD63F0220 ]
 relative_words FarJump = next_word 5 ∷ distance_words 16 ++ [ jump_word ]
 relative_words (FarJumpIf c) =
     (0x540000C0 + inverted_code c) ∷ next_word 5 ∷ distance_words 16 ++ [ jump_word ]
 
--- The form that a symbol's distance goes in. Those above are of this form, whichever name the jump has.
+-- The form that a symbol's distance goes in. Those above are of this form, whichever name the jump has. A call to a
+-- symbol has the form that its name says.
 abbrev pub far : RelativeOp → RelativeOp
 far Jump = FarJump
 far (JumpIf c) = FarJumpIf c
@@ -310,19 +317,26 @@ near_words Jump = []
 near_words (JumpIf c) = [ 0x54000040 + inverted_code c ]
 near_words op = relative_words op
 
+-- `BL` of nowhere yet. It leaves the address after it in X30, which nothing here reads. A processor expects the `RET`
+-- that answers it to go there, so it has to be the address that the call pushes, and the call's last word.
+abbrev pub call_opcode : ℕ
+call_opcode = 0x94000000
+
 -- `B` counts from itself, and the distance from the end of it.
 abbrev pub last_word : RelativeOp → (distance : ℕ) → ℕ
 last_word Jump distance = branch_opcode + (distance + 4) / 4 % 2 ^ 26
 last_word (JumpIf _) distance = branch_opcode + (distance + 4) / 4 % 2 ^ 26
+last_word Call distance = call_opcode + (distance + 4) / 4 % 2 ^ 26
 last_word _ distance = distance
 
 -- The last word while the distance isn't known.
 abbrev pub waiting_word : RelativeOp → ℕ
 waiting_word Jump = branch_opcode
 waiting_word (JumpIf _) = branch_opcode
+waiting_word Call = call_opcode
 waiting_word _ = 0
 
--- `B` reaches 128 MiB either way, to whole words.
+-- `B` and `BL` reach 128 MiB either way, to whole words.
 abbrev pub is_near_jump : (distance : ℕ) → Bool
 is_near_jump distance = eqb (distance % 4) 0 && ltb ((distance + 4 + 2 ^ 27) % 2 ^ 32) (2 ^ 28)
 
@@ -414,9 +428,9 @@ words_of (Div r) =
 words_of (Bits Popcnt r from) =
     [ three_registers 0x9E670000 18 (number from) 0, 0x0E205A52, 0x0E31BA52, three_registers 0x9E660000 (number r) 18 0 ]
 words_of (Relative op distance) = near_words op ++ [ last_word op distance ]
-words_of (CallIndirect r) = [ move_word 17 (number r), next_word 3, push_word, 0xD61F0220 ]
+words_of (CallIndirect r) = [ move_word 17 (number r), next_word 3, push_word, 0xD63F0220 ]
 words_of (JumpIndirect r) = [ 0xD61F0000 + number r * 2 ^ 5 ]
-words_of Ret = [ pop_word, jump_word ]
+words_of Ret = [ pop_word, return_word ]
 -- `BLR X28`. Whoever starts the program or a thread leaves the kernel's address there, or that of what stands in
 -- for it. No other instruction has this register.
 words_of Syscall = [ 0xD63F0380 ]
@@ -428,6 +442,10 @@ code_bytes (word ∷ rest) = little_endian 4 word ++ code_bytes rest
 
 unfoldable pub relative_opcode : RelativeOp → Bytes
 relative_opcode op = code_bytes (relative_words op)
+
+-- The last word of a reference to a symbol until the linker fills it in.
+abbrev pub symbol_word : RelativeOp → ℕ
+symbol_word op = waiting_word (far op)
 
 -- What comes before the last word of a jump to a label.
 unfoldable pub near_opcode : RelativeOp → Bytes
@@ -484,6 +502,7 @@ supports (FloatToInt _ _ _) = true
 supports (FloatToFloat _ _ _) = true
 supports (Relative Jump distance) = is_near_jump distance
 supports (Relative (JumpIf _) distance) = is_near_jump distance
+supports (Relative Call distance) = is_near_jump distance
 supports (Relative _ _) = true
 supports (CallIndirect _) = true
 supports (JumpIndirect _) = true

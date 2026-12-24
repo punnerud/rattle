@@ -6,12 +6,13 @@
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use
     Binds, Fragment, Is, Label, RefersToLabel, from_far, from_near, label_address, ◌▹◌
-from Rattle.assembler.specs.Follows use AllPass
+from Rattle.assembler.specs.Follows use AllPass, Allows
 from Rattle.assembler.specs.Lemmas.Running use pushes_first, starts_low
 from Rattle.assembler.specs.Loaded use IsUserAddress, Linked
-from Rattle.assembler.specs.Machine use Core, load, set_register, stored
+from Rattle.assembler.specs.Machine use
+    CanExecute, Core, access_of, destination, execute, load, set_register, stored
 from Rattle.assembler.types use
-    Add, Alu, Cmp, Equal, Imm, Jump, JumpIf, Mov, R12, R13, Rax, Rbx, Rdi, Reg, Rsi, Rsp
+    Add, Alu, Call, Cmp, Equal, Imm, Jump, JumpIf, Mov, R12, R13, Rax, Rbx, Rdi, Reg, Relative, Rsi, Rsp
 from Rattle.object.types use
     FirstLocal, IgnoreAction, PointersEnd, PointersStart, symbol-Marker as Markers,
     symbol-Symbol as Symbol, symbol-Symbol as Symbols
@@ -19,6 +20,7 @@ from Rattle.runtime.specs.Launch use UsesStack
 from Rattle.runtime.specs.Routines use
     Calls, CallsMain, FillsInPointer, FillsInPointers, IgnoresBrokenPipes, RunsMain
 from Rattle.runtime_theory.specs.Call use IsCall, Names
+from Rattle.runtime_theory.specs.Lemmas.Jumping use CallsAs, call_acts
 from Rattle.runtime_theory.specs.Lemmas.Regions use
     IsFirstCall, IsOnStack, IsStack, Stack, is_first_call
 from Rattle.runtime_theory.specs.Lemmas.Requests use CallsLinux, Goal, other_word, task_of
@@ -27,7 +29,7 @@ from Rattle.runtime_theory.specs.Lemmas.Runs use
     labeled_first, later, loads, loads_far, marks, plainly, regroups, stops, stores, symbol_is_low,
     takes_address, within, ◌◁◌
 from Rattle.runtime_theory.specs.Sizes use first_local, locals_start, settings_address
-from RattleFunction.Processor use Image
+from RattleFunction.Processor use Image, plain
 from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use Range, range
 from RattleThreads.Build use Region
@@ -328,6 +330,19 @@ main_ends site code _ _ = goes_on site.has_code code.first tt tt λ _.
       after = λ _ _ _ _. tt;
     })
 
+-- By an instruction that acts as the call does, whichever form it has.
+calls_by : (site : Site) {readable writable : ℕ → Bool} {Then : Goal} {distance from to : ℕ} {s : Core}
+    → CallsAs distance site.at from to
+    → CanExecute (Relative Call distance) to s
+    → Allows (plain readable writable) (access_of (Relative Call distance) s)
+    → ((result : ℕ)
+        → Runs site.image readable writable Then (destination (Relative Call distance) to s)
+            (execute (Relative Call distance) to result s))
+    → Runs site.image readable writable Then from s
+calls_by site {s} acts can allowed next =
+    goes_on site.has_code acts.code (acts.can s can) (rw (acts.touches s) allowed)
+      λ result. rw (acts.goes s, acts.does result s) (next result)
+
 pub calls_main : (site : Site) (main : Symbol) {from to : ℕ}
     → CallsMain main site.at from to
     → (readable writable : ℕ → Bool) (s : Core) (stack : Stack) → IsOnStack site.at.image stack s
@@ -341,13 +356,16 @@ calls_main site main code readable writable s stack inside may_write =
     let is_low = symbol_is_low linked main in
     let has_room : 8 ≤ s.register Rsp = omega only (inside.1, inside.4) in
     elim code.first [
-      | from_near (_, is, target) ↦
-          goes_on site.has_code is (rw target is_low, has_room) (rw inside.1 may_write)
+      | from_near near ↦
+          let target = near.2 in
+          let acts = call_acts near in
+          calls_by site acts (rw target is_low, has_room) (rw inside.1 may_write)
             λ _.
-              rw target (stops (is_first_call s is inside λ last _. main_ends site code.rest last))
+              rw target (stops (is_first_call s acts.code inside λ last _. main_ends site code.rest last))
       | from_far far ↦
-          let (_, is, stub) = far.leaves in
-          goes_on site.has_code is (rw stub (starts_low far.goes_on.first), has_room)
+          let stub = far.leaves.2 in
+          let acts = call_acts far.leaves in
+          calls_by site acts (rw stub (starts_low far.goes_on.first), has_room)
             (rw inside.1 may_write)
             λ _. rw stub (
               loads_far (record { site = site; readable = readable; writable = writable; Then = _ })
@@ -355,7 +373,7 @@ calls_main site main code readable writable s stack inside may_write =
                 (goes_on site.has_code far.goes_on.rest is_low tt λ _. stops (
                   subst (IsFirstCall linked stack entry (MainEnds site.image) entry)
                     (pushes_first code.middle entry s)
-                    (is_first_call (set_register Rax entry s) is inside
+                    (is_first_call (set_register Rax entry s) acts.code inside
                       λ last _. main_ends site code.rest last))))
     ]
 

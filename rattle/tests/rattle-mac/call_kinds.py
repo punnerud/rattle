@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""call_kinds.py [--seen NAME]... [--beside OTHER]... PROGRAM...: calls and returns of the ARM64 code in each program are of one kind.
+"""call_kinds.py [--seen NAME]... [--beside OTHER]... [--far] PROGRAM...: calls link and returns are RET in all ARM64 code of each program.
 
 A call pushes its return address and then goes there with a plain branch (B, BR) or a linking one (BL, BLR). A return
 pops the address into x16 and goes there with BR or RET. The processor predicts a RET by the last linking branch, so RET
 after plain calls, or a linking call that no RET answers, gives the right result far more slowly. No proof can tell, so
-this counts. All that is in one program calls the rest, so there must be one kind in all of it: whichever part of the
+this counts. All that is in one program calls the rest, so there may be none of the plain kind, whichever part of the
 compiler wrote a function, and in the runtime's own routines. C's functions, which return by x30, aren't counted.
+
+A call that reaches further than 128 MiB has its distance as its last word, after the BLR. So it links to that word and
+pushes the address after it. Its return is predicted wrong once, and those around it right.
 
 --seen NAME: a function with a call or a return must have this in its name, so that the count did cover it.
 --beside OTHER: functions with a call or a return must have another size there, under the same name. So another part of
 the compiler wrote them than the one that wrote OTHER, and the count covered it.
+--far: there must be calls with their distance as the last word. Without it there may be none.
 """
 import argparse
 import bisect
@@ -24,7 +28,7 @@ from macho import Image, signed  # noqa: E402
 
 PUSH = 0xF81F8C90  # str x16, [x4, #-8]!
 POP = 0xF8408490  # ldr x16, [x4], #8
-BR_X16, RET_X16 = 0xD61F0200, 0xD65F0200
+BR_X16, RET_X16, BLR_X17 = 0xD61F0200, 0xD65F0200, 0xD63F0220
 PLAIN, LINKING = "plain", "linking"
 
 
@@ -49,7 +53,7 @@ def pushed_address(words, i):
 
 def count(words):
     """[(index, "call" or "return", kind)], and what is wrong with single calls."""
-    found, wrong = [], []
+    found, wrong, far = [], [], 0
     for i, word in enumerate(words):
         if word == PUSH:
             back = pushed_address(words, i)
@@ -60,11 +64,13 @@ def count(words):
                 wrong.append((i, "pushes the address of what follows, and no branch comes before that"))
                 continue
             found.append((at, "call", branch(words[at])))
-            if found[-1][2] == LINKING and back != at + 1:
+            if words[at] == BLR_X17 and back == at + 2:
+                far += 1
+            elif found[-1][2] == LINKING and back != at + 1:
                 wrong.append((at, "links to another address than the one that it pushed"))
         elif word == POP and i + 1 < len(words) and words[i + 1] in (BR_X16, RET_X16):
             found.append((i + 1, "return", LINKING if words[i + 1] == RET_X16 else PLAIN))
-    return found, wrong
+    return found, wrong, far
 
 
 def sizes(image):
@@ -73,10 +79,10 @@ def sizes(image):
     return {name: places[bisect.bisect_right(places, at)] - at for at, name in image.names if image.has(at)}
 
 
-def check(path, seen, others=()):
+def check(path, seen, others=(), wants_far=False):
     image = Image(path)
     words = struct.unpack_from(f"<{image.length // 4}I", image.data, image.offset)
-    found, wrong = count(words)
+    found, wrong, far = count(words)
     names = [(at, name) for at, name in image.names if image.has(at)]
     places = [at for at, _ in names]
 
@@ -88,18 +94,18 @@ def check(path, seen, others=()):
     for index, what, kind in found:
         groups[what, kind].append(index)
     print(f"{path}: " + ", ".join(f"{len(groups.get((what, kind), []))} {kind} {what}s"
-                                  for what in ("call", "return") for kind in (PLAIN, LINKING)))
+                                  for what in ("call", "return") for kind in (PLAIN, LINKING))
+          + f", {far} calls with their distance")
     faults = [f"{name_of(i)}: {why}" for i, why in wrong]
     if not any(what == "call" for what, _ in groups) or not any(what == "return" for what, _ in groups):
         faults.append("it has no calls, or no returns, that this knows")
-    kinds = {kind for _, kind in groups}
-    if len(kinds) > 1:
-        most = collections.Counter(kind for _, _, kind in found).most_common(1)[0][0]
-        for (what, kind), indexes in groups.items():
-            if kind != most:
-                inside = list(dict.fromkeys(name_of(i) for i in indexes))
-                faults.append(f"{len(indexes)} {kind} {what}s among {most} code, in " + ", ".join(inside[:8])
-                              + (f" and {len(inside) - 8} more" if len(inside) > 8 else ""))
+    if bool(far) != wants_far:
+        faults.append("no call has its distance as the last word" if wants_far else "calls have their distance as the last word, and nobody asked for that")
+    for (what, kind), indexes in groups.items():
+        if kind == PLAIN:
+            inside = list(dict.fromkeys(name_of(i) for i in indexes))
+            faults.append(f"{len(indexes)} plain {what}s, in " + ", ".join(inside[:8])
+                          + (f" and {len(inside) - 8} more" if len(inside) > 8 else ""))
     covered = {name_of(i) for i, _, _ in found}
     faults += [f"nothing was counted in a function named {name}" for name in seen if not any(name in n for n in covered)]
     for other in map(Image, others):
@@ -118,9 +124,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--seen", action="append", default=[])
     parser.add_argument("--beside", action="append", default=[])
+    parser.add_argument("--far", action="store_true")
     parser.add_argument("programs", nargs="+")
     asked = parser.parse_args()
-    are_right = [check(path, asked.seen, asked.beside) for path in asked.programs]
+    are_right = [check(path, asked.seen, asked.beside, asked.far) for path in asked.programs]
     print("call-kinds: " + ("PASS" if all(are_right) else "FAIL"))
     return 0 if all(are_right) else 1
 

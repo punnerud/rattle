@@ -44,6 +44,8 @@
 #   --native-o3            the same with `rattle build -O3`: the original's O3 passes, and Quick or the one-pass
 #                          generator for what they decline. The compiler has to have the proved encoder
 #   --whole-program        with --native-o3, optimize all the crates as one
+#   --far-calls all|own    calls that reach further than 128 MiB, in every crate or in all but the library's. They
+#                          are longer and slower. The link names a function that needs them. Baseline only
 #   --prove                prove the Rattle crates with the proof driver (RATTLE_PROVE, default this tree's
 #                          tools/prove/rattle-prove; RATTLE_PROVE_ARGS adds words, e.g. "--threads 4"), and build OUT
 #                          from what it proved; it refuses --axiom and another --library, and exits 5 if a proof fails
@@ -80,7 +82,7 @@ LIBS=core,os,access,heap,global,alloc,std
 
 usage() { sed -n '5,/^#   RATTLE_PROVE\./p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 crates= out= jobs=2 store= lib=${RATTLE_LIB:-} work= library=$tree/library slot=none self_link=0 check=0 prove=0 quick=0 native_o3=0 whole_program= o3=0 unproved_o3=0 run_args= run_timeout=120
-axioms=() link_options=() validate_leaves=() validate_crates=() validate_options=() validate=0 typed=0
+axioms=() link_options=() far_calls=() validate_leaves=() validate_crates=() validate_options=() validate=0 typed=0
 while [ $# -gt 0 ]; do
   case $1 in
     -o) out=$2; shift 2 ;;
@@ -99,6 +101,7 @@ while [ $# -gt 0 ]; do
     --quick) quick=1; shift ;;
     --native-o3) native_o3=1; shift ;;
     --whole-program) whole_program=--whole-program; shift ;;
+    --far-calls) case ${2:-} in all | own) ;; *) usage ;; esac; far_calls=(--far-calls "$2"); shift 2 ;;
     --prove) prove=1; shift ;;
     --validate-typed)
       typed=1; prove=1; validate=1; shift ;;
@@ -119,6 +122,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$crates" ] && [ -n "$out" ] || usage
 [ -z "$whole_program" ] || [ "$native_o3" = 1 ] || { echo "error: --whole-program needs --native-o3" >&2; exit 2; }
+[ ${#far_calls[@]} = 0 ] || [ "$quick$native_o3$prove$unproved_o3" = 0000 ] || { echo "error: --far-calls is for the baseline only" >&2; exit 2; }
 if [ "$typed" = 1 ] && [ ${#validate_leaves[@]} = 0 ] && [ ${#validate_crates[@]} = 0 ]; then validate_options=(--validate-entry); fi
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || { echo "error: build.sh is for arm64 macOS" >&2; exit 2; }
 [ -f "$crates" ] || { echo "error: no crates file $crates" >&2; exit 2; }
@@ -473,7 +477,7 @@ EOF
 fi
 slotopt=(); [ "$slot" = none ] || slotopt=(--slot "$slot" --slot-poll 2)
 python3 "$tree/tools/arm64-port/W6.3/selfbuild.py" build --rattle "$tree" --crates "$work/rattle.crates" \
-  --stage1 "$RATTLE_BIN" --store "$store" --compile-target aarch64-macos --jobs "$jobs" ${slotopt[@]+"${slotopt[@]}"} \
+  --stage1 "$RATTLE_BIN" --store "$store" --compile-target aarch64-macos --jobs "$jobs" ${far_calls[@]+"${far_calls[@]}"} ${slotopt[@]+"${slotopt[@]}"} \
   > "$work/selfbuild.out" 2> "$work/selfbuild.err"
 st=$?
 cp "$store/last-build.json" "$work/last-build.json" 2>/dev/null

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # beside-c.sh PROGRAM: runs what run.sh built from beside-c.crates while another thread sends it signals, whose
 # handler calls Rattle. Upstream allows no such call (compiler/backend/abi/ffi/README.md, "Calls from foreign
-# code"). This checks that it breaks nothing in _call_c and _enter, and says how many of their instructions a
+# code"). This checks that it breaks nothing in _call_c, _call_c_in_registers and _enter, and says how many of their instructions a
 # signal came before. Then it aims a signal at each of them in turn. A coroutine whose stack lies within ours is
 # ruled out there too, and has to panic. Not for a compiler with the older encoder: it has no _call_c.
 set -euo pipefail
@@ -11,7 +11,7 @@ watch=$(nm -n "$program" | python3 -I -c '
 import sys
 rows = [(int(l.split()[0], 16), l.split()[-1]) for l in sys.stdin if len(l.split()) == 3]
 for (start, name), (end, _) in zip(rows, rows[1:]):
-    if name.lstrip("_") in ("call_c", "enter"):
+    if name.lstrip("_") in ("call_c", "call_c_in_registers", "enter"):
         print(f"{start:x}-{end:x}", end=" ")')
 [[ $watch == *-*-* ]] || { echo "beside-c: no _call_c and _enter in $program" >&2; exit 2; }
 within=0

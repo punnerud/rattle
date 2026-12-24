@@ -1,9 +1,14 @@
 //! Jumps within a function at the farthest that one word reaches, and one word past it, by the
 //! compiler's own ARM64 assembler. It prints what it checked, and panics if a word is wrong.
+//! `near-jumps FOLDER` also writes programs there whose `_main` calls a function past as much other code.
+//! Each has to end with its count of arguments and 41 more. With short calls our linker has to refuse the one that is too large.
 
 use assembler::Instruction::{Mov, Ret};
-use assembler::RelativeOp::{Jump, JumpIf};
+use assembler::RelativeOp::{Call, Jump, JumpIf};
 use assembler::{Assembler, Condition, Register, Source};
+use base::{ItemId, Name};
+use object::{Code, Contents, Declaration, Definition, Object, Relocation, Runtime, Symbol};
+use pool::Pool;
 
 const LIMIT: usize = 1 << 27;
 
@@ -50,7 +55,90 @@ fn far_target(bytes: &[u8], at: usize) -> i64 {
     at as i64 + 4 + if distance < 1 << 31 { distance } else { distance - (1 << 32) }
 }
 
+/// `stp x29, x30, [sp, #-16]!; sub sp, sp, #64; add x4, sp, #64`, so that x4 has room for what a call pushes
+const ENTER: [u32; 3] = [0xa9bf7bfd, 0xd10103ff, 0x910103e4];
+/// `add sp, sp, #64; ldp x29, x30, [sp], #16; ret`
+const LEAVE: [u32; 3] = [0x910103ff, 0xa8c17bfd, 0xd65f03c0];
+/// `add w0, w0, #1`
+const COUNT: u32 = 0x11000400;
+
+fn define(symbol: Symbol, name: &str, contents: Code) -> Definition {
+    Definition::new(Declaration::new(symbol, Name::new(name), Vec::new()), Contents::Code(contents))
+}
+
+fn push_words(bytes: &mut Vec<u8>, words: &[u32]) {
+    for index in 0..words.len() {
+        bytes.extend_from_slice(&words[index].to_le_bytes());
+    }
+}
+
+/// `_main` calls the last function 41 times, and each counts one, so every call has to come back right.
+fn calls_across(room: usize, is_far: bool) -> Object {
+    let root = ItemId::root("app");
+    let (other, last) = (Symbol::Function(root.child("room")), Symbol::Function(root.child("last")));
+    let mut asm = Assembler::new();
+    asm.use_far(is_far);
+    for _ in 0..41 {
+        asm.refer(Call, last);
+    }
+    let Ok(calls) = asm.finish() else { panic!("refused the calls") };
+    let mut bytes = Vec::new();
+    push_words(&mut bytes, &ENTER);
+    let before = bytes.len() as u32;
+    bytes.extend_from_slice(calls.bytes());
+    push_words(&mut bytes, &LEAVE);
+    let mut relocations = Vec::new();
+    for it in calls.relocations() {
+        relocations.push(Relocation::new(it.offset() + before, it.field(), it.target()));
+    }
+
+    let mut asm = Assembler::new();
+    asm.emit(Ret);
+    let Ok(back) = asm.finish() else { panic!("refused a return") };
+    let mut counts = Vec::new();
+    push_words(&mut counts, &[COUNT]);
+    counts.extend_from_slice(back.bytes());
+
+    let definitions = vec![
+        define(Symbol::Runtime(Runtime::Start), "start", Code::new(bytes, relocations)),
+        define(other, "app::room", Code::new(vec![0; room], Vec::new())),
+        define(last, "app::last", Code::new(counts, Vec::new())),
+    ];
+    Object::new(definitions, Vec::new())
+}
+
+#[unconfined]
+fn write_programs(folder: &str) {
+    let pool = Pool::new(1);
+    for (name, room, is_far) in [("small", 4096, false), ("small-far", 4096, true), ("large", LIMIT, false), ("large-far", LIMIT, true)] {
+        let object = calls_across(room, is_far);
+        let bytes = match macho::link_macho_object(&[object], &pool) {
+            Ok(file) => file.to_vec(),
+            Err(link::Error::TooFar(function)) => {
+                assert_eq!(name, "large", "refused");
+                assert_eq!(function.as_str(), "start");
+                println!("a short call over {room} bytes: refused");
+                continue;
+            }
+            Err(_) => panic!("{name}: another error"),
+        };
+        assert!(name != "large", "a short call over {room} bytes was linked");
+        let inputs = vec![macho::MachInput { name: String::from("calls.o"), bytes }];
+        let Ok(linked) = macho::link_macho_executable(inputs, name.as_bytes(), "_main".as_bytes(), &pool) else {
+            panic!("{name}: no executable");
+        };
+        assert!(std::fs::write(format!("{folder}/{name}").as_str(), linked.bytes.as_slice()).is_ok());
+    }
+    std::mem::forget(pool);
+}
+
+#[unconfined]
 fn main() {
+    let Ok(arguments) = std::env::try_args() else { panic!("no arguments") };
+    let all: Vec<String> = arguments.collect();
+    if all.len() == 2 {
+        return write_programs(all[1].as_str());
+    }
     let mut asm = Assembler::new();
     for size in [16, 4096, LIMIT - 4] {
         write(&mut asm, size, false);

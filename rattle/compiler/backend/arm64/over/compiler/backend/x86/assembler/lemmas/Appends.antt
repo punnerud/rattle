@@ -10,10 +10,10 @@ from Rattle.assembler.specs.Assembler use
     label_address, label_field, near_limit, WithLabel, empty, from_far, from_near,
     label_offset, offset_or_zero, ◌▹◌
 from Rattle.assembler.specs.Encoding use
-    FitsTypes, branch_opcode, code_bytes, encode, far, is_near_jump, last_word, near_opcode, near_words, relative_opcode,
+    FitsTypes, branch_opcode, call_opcode, code_bytes, encode, far, is_near_jump, last_word, near_opcode, near_words, relative_opcode,
     relative_words, supports, waiting_word, words_of
 from Rattle.assembler.specs.Instructions use
-    Call, FarJump, FarJumpIf, Instruction, Jump, JumpIf, LoadAddress, Relative, RelativeOp
+    Call, FarCall, FarJump, FarJumpIf, Instruction, Jump, JumpIf, LoadAddress, Relative, RelativeOp
 from Rattle.assembler.specs.Lemmas.Detours use arrive_apart, inside_routed, nothing_fits
 use Rattle.assembler.specs.Lemmas.Words
 from Rattle.assembler.specs.Loaded use
@@ -418,11 +418,12 @@ encode-near op n =
 -- What a symbol's distance goes in is the long form.
 pub encode-Relative :
     (op : RelativeOp) (n : ℕ)
-    → relative_opcode op ++ little_endian 4 n ≡ encode (Relative (far op) n)
+    → relative_opcode op ++ little_endian 4 (last_word (far op) n) ≡ encode (Relative (far op) n)
 unfolding near_opcode relative_opcode
 encode-Relative Jump n = encode-near FarJump n
 encode-Relative (JumpIf c) n = encode-near (FarJumpIf c) n
 encode-Relative Call n = encode-near Call n
+encode-Relative FarCall n = encode-near FarCall n
 encode-Relative (LoadAddress r) n = encode-near (LoadAddress r) n
 encode-Relative FarJump n = encode-near FarJump n
 encode-Relative (FarJumpIf c) n = encode-near (FarJumpIf c) n
@@ -434,8 +435,10 @@ pub in_a_form : (is_far : Bool) (op : RelativeOp) (address : ℕ) (at : Placemen
 in_a_form is_far Jump _ _ _ _ (n, code, lands) = (n, record { is_far = is_far; code = code }, lands)
 in_a_form is_far (JumpIf c) _ _ _ _ (n, code, lands) =
     (n, record { is_far = is_far; code = code }, lands)
-in_a_form true Call _ _ _ _ it = it
-in_a_form false Call _ _ _ _ it = it
+in_a_form true Call _ _ _ _ (n, code, lands) = (n, record { is_far = true; code = code }, lands)
+in_a_form false Call _ _ _ _ (n, code, lands) = (n, record { is_far = false; code = code }, lands)
+in_a_form true FarCall _ _ _ _ it = it
+in_a_form false FarCall _ _ _ _ it = it
 in_a_form true (LoadAddress _) _ _ _ _ it = it
 in_a_form false (LoadAddress _) _ _ _ _ it = it
 in_a_form true FarJump _ _ _ _ it = it
@@ -457,45 +460,64 @@ has_jump appends valid =
 
 -- ## The distance to a label
 
-branch_bits : (n : ℕ)
-    → bit_or (bit_and branch_opcode 0xFC000000) (bit_and (n % 2 ^ 26) (2 ^ 32 - 1 - 0xFC000000))
-      ≡ branch_opcode + n % 2 ^ 26
-branch_bits n =
+-- An opcode with 26 bits of zeros at the end, where the distance goes.
+abbrev IsOpcode : ℕ → Type 0
+IsOpcode opcode =
+    (bit_and opcode 0xFC000000 ≡ opcode) × (opcode % 2 ^ 26 ≡ 0)
+    × (word_at 0 (little_endian 4 opcode) ≡ opcode)
+
+is_branch : IsOpcode branch_opcode
+unfolding word_at little_endian
+is_branch = (refl, refl, refl)
+
+is_call : IsOpcode call_opcode
+unfolding word_at little_endian
+is_call = (refl, refl, refl)
+
+branch_bits : {opcode : ℕ}
+    → IsOpcode opcode
+    → (n : ℕ)
+    → bit_or (bit_and opcode 0xFC000000) (bit_and (n % 2 ^ 26) (2 ^ 32 - 1 - 0xFC000000))
+      ≡ opcode + n % 2 ^ 26
+branch_bits {opcode} is n =
     let low = n % 2 ^ 26 in
     let kept : bit_and low (2 ^ 26 - 1) ≡ low = bit_and-two-pow-sub-one 26 low ∙ omega only [] in
     let is_low : low / 2 ^ 26 ≡ 0 = omega only [] in
-    let high : bit_or branch_opcode low / 2 ^ 26 ≡ 5 =
-      bit_or-div-two-pow 26 branch_opcode low
-      ∙ ap (bit_or 5) is_low ∙ bit_or-zero 5 in
-    let rest : bit_or branch_opcode low % 2 ^ 26 ≡ low =
-      bit_or-mod-two-pow 26 branch_opcode low ∙ zero-bit_or (low % 2 ^ 26) ∙ omega only [] in
-    ap (bit_or branch_opcode) kept ∙ omega only (high, rest)
+    let high : bit_or opcode low / 2 ^ 26 ≡ opcode / 2 ^ 26 =
+      bit_or-div-two-pow 26 opcode low
+      ∙ ap (bit_or (opcode / 2 ^ 26)) is_low ∙ bit_or-zero (opcode / 2 ^ 26) in
+    let rest : bit_or opcode low % 2 ^ 26 ≡ low =
+      bit_or-mod-two-pow 26 opcode low ∙ ap (λ a. bit_or a (low % 2 ^ 26)) is.1
+      ∙ zero-bit_or (low % 2 ^ 26) ∙ omega only [] in
+    ap (λ a. bit_or a (bit_and low (2 ^ 26 - 1))) is.0
+    ∙ ap (bit_or opcode) kept ∙ omega only (high, rest, is.1)
 
-waits : (front : List ℕ)
-    → word_at (length front) (front ++ little_endian 4 branch_opcode) ≡ branch_opcode
-unfolding word_at little_endian
-waits front =
-    ap (λ at. word_at at (front ++ little_endian 4 branch_opcode)) (sym (add-zero (length front)))
-    ∙ word_at-after front (little_endian 4 branch_opcode) 0
+waits : {opcode : ℕ} (front : List ℕ)
+    → IsOpcode opcode
+    → word_at (length front) (front ++ little_endian 4 opcode) ≡ opcode
+waits {opcode} front is =
+    ap (λ at. word_at at (front ++ little_endian 4 opcode)) (sym (add-zero (length front)))
+    ∙ word_at-after front (little_endian 4 opcode) 0 ∙ is.2
 
 same_words : (place target : ℕ)
     → long_distance place target / 4 % 2 ^ 26 ≡ (distance (place + 4) target + 4) / 4 % 2 ^ 26
 same_words place target = omega only
 
-fills_branch : (front : List ℕ) (place target : ℕ)
-    → fill Branch26 (length front) place target (front ++ little_endian 4 branch_opcode)
-      ≡ front ++ little_endian 4 (last_word Jump (distance (place + 4) target))
+fills_branch : {opcode : ℕ} (front : List ℕ) (place target : ℕ)
+    → IsOpcode opcode
+    → fill Branch26 (length front) place target (front ++ little_endian 4 opcode)
+      ≡ front ++ little_endian 4 (opcode + (distance (place + 4) target + 4) / 4 % 2 ^ 26)
 unfolding set_bits
-fills_branch front place target =
+fills_branch {opcode} front place target is =
     let bits = long_distance place target / 4 % 2 ^ 26 in
-    let word : bit_or (bit_and (word_at (length front) (front ++ little_endian 4 branch_opcode)) 0xFC000000)
+    let word : bit_or (bit_and (word_at (length front) (front ++ little_endian 4 opcode)) 0xFC000000)
           (bit_and bits (2 ^ 32 - 1 - 0xFC000000))
-        ≡ last_word Jump (distance (place + 4) target) =
-      rw (waits front) (
-        branch_bits (long_distance place target / 4)
-        ∙ ap (branch_opcode +◌) (same_words place target)) in
-    ap (λ n. overwrite (length front) n (front ++ little_endian 4 branch_opcode)) word
-    ∙ overwrite-last (length front) _ front branch_opcode refl
+        ≡ opcode + (distance (place + 4) target + 4) / 4 % 2 ^ 26 =
+      rw (waits front is) (
+        branch_bits is (long_distance place target / 4)
+        ∙ ap (opcode +◌) (same_words place target)) in
+    ap (λ n. overwrite (length front) n (front ++ little_endian 4 opcode)) word
+    ∙ overwrite-last (length front) _ front opcode refl
 
 fills_distance : (front : List ℕ) (place target : ℕ)
     → fill Near (length front) place target (front ++ little_endian 4 0)
@@ -507,10 +529,13 @@ pub fills_label : (op : RelativeOp) (place target : ℕ)
         (near_opcode op ++ little_endian 4 (waiting_word op))
       ≡ encode (Relative op (distance (place + 4) target))
 fills_label Jump place target =
-    fills_branch (near_opcode Jump) place target ∙ encode-near Jump _
+    fills_branch (near_opcode Jump) place target is_branch ∙ encode-near Jump _
 fills_label (JumpIf c) place target =
-    fills_branch (near_opcode (JumpIf c)) place target ∙ encode-near (JumpIf c) _
-fills_label Call place target = fills_distance (near_opcode Call) place target ∙ encode-near Call _
+    fills_branch (near_opcode (JumpIf c)) place target is_branch ∙ encode-near (JumpIf c) _
+fills_label Call place target =
+    fills_branch (near_opcode Call) place target is_call ∙ encode-near Call _
+fills_label FarCall place target =
+    fills_distance (near_opcode FarCall) place target ∙ encode-near FarCall _
 fills_label (LoadAddress r) place target =
     fills_distance (near_opcode (LoadAddress r)) place target ∙ encode-near (LoadAddress r) _
 fills_label FarJump place target =
@@ -525,13 +550,15 @@ pub reaches_label : (op : RelativeOp) (here target : ℕ)
     → supports (Relative op (distance (here + 4) target)) ≡ true
 reaches_label Jump here target are_whole near = grind_qf only (are_whole, near refl)
 reaches_label (JumpIf _) here target are_whole near = grind_qf only (are_whole, near refl)
-reaches_label Call _ _ _ _ = refl
+reaches_label Call here target are_whole near = grind_qf only (are_whole, near refl)
+reaches_label FarCall _ _ _ _ = refl
 reaches_label (LoadAddress _) _ _ _ _ = refl
 reaches_label FarJump _ _ _ _ = refl
 reaches_label (FarJumpIf _) _ _ _ _ = refl
 
 label_width : (op : RelativeOp) → width (label_field op) ≡ 4
 label_width Jump = refl
+label_width Call = refl
 label_width _ = refl
 
 -- ## Placeholders
@@ -540,13 +567,14 @@ mod _ (draft : Draft) (opcode : List ℕ) where
   abbrev pub with_opcode : Draft
   with_opcode = with_bytes draft opcode
 
-  abbrev pub with_placeholder : Draft
-  with_placeholder = with_bytes with_opcode (little_endian 4 0)
+  -- The word that waits for the symbol.
+  abbrev pub with_placeholder : (word : ℕ) → Draft
+  with_placeholder word = with_bytes with_opcode (little_endian 4 word)
 
-  pub length-with_placeholder :
-      length with_placeholder.code.bytes ≡ length with_opcode.code.bytes + 4
-  length-with_placeholder =
-      omega (length-append with_opcode.code.bytes (little_endian 4 0), length-little_endian 4 0)
+  pub length-with_placeholder : (word : ℕ)
+      → length (with_placeholder word).code.bytes ≡ length with_opcode.code.bytes + 4
+  length-with_placeholder word =
+      omega (length-append with_opcode.code.bytes (little_endian 4 word), length-little_endian 4 word)
 
 mod _ (draft : Draft) (op : RelativeOp) where
   abbrev pub waiting : List ℕ
