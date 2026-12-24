@@ -7,7 +7,8 @@
 --
 -- - `never_mixes`: the source has no two threads about to make atomic accesses to common bytes in different sizes, in the two cases that MIR
 --   allows (`MayMix`): two `SeqCst` updates, or a compare-exchange with a load or another compare-exchange.
--- - `no_unmap`: no word stands for `munmap`, so nothing is said of a program that unmaps memory.
+-- - `to_system`: from a call of `munmap` in the program, the import's words go on to `munmap` itself with the same request. This is about our own
+--   words and `dyld`, and is to be proved.
 --
 -- The threads have started at `origin`, somewhere along the process. How they start, and what the system does for a word that isn't in the
 -- model, are left out as well.
@@ -26,23 +27,27 @@ from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code
 from Rattle.arm64_order.specs.Lemmas.Threads use begins
 from Rattle.arm64_order.specs.Lemmas.Whole use Ordered
 from Rattle.arm64_processor.specs.Chip use HasWord, arm64_chip
-from Rattle.arm64_theorems.specs.Lemmas.InProcess use IsSame, no_races
-from Rattle.arm64_theorems.specs.Lemmas.Landed use goes_twice
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use CallsReach, IsSame, no_races
+from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, goes_twice
+from Rattle.arm64_theorems.specs.Lemmas.Unmapped use IsApart, stay, stays_apart
 from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
 from RattleInstances.Behavior use IsSafe, Source
 from RattleLanguage.Bytes use Range
+from RattleLanguage.Options use is_some
+from RattleMemory.Memory use ThreadId
 from RattleThreads.Machine use Host, Label, Process
 from RattleThreads.Mixing use MayMix
-from RattleThreads.Proofs.Theorem use threads_never_race
+from RattleThreads.Proofs.Theorem use threads_are_correct_with, threads_never_race
 from RattleThreads.Races use NeverRaces
-from RattleThreads.Runs use ProcessSteps
+from RattleThreads.Runs use IsSound, ProcessSteps
 from RattleThreads.Start use IsStartWith, Layouts
 from RattleThreads.Theorem use IsLinked
 from native.Bool use eqb
-from std.Bool use false
+from std.Bool use false, true, ◌||◌
 from std.List use List
+from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use ◌≡◌
+from std.Path use sym, ◌∙◌, ◌≡◌
 
 mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (source : Source)
     -- What the original asks.
@@ -50,12 +55,17 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (source
     (linked : (place : layouts.Place) → IsLinked (layouts.build place)) (starts : IsStartWith host layouts given first) (safe : IsSafe source)
     -- The two gaps.
     (never_mixes : ¬ MayMix source)
-    (word_at : (address : ℕ) → ℕ) (no_unmap : (address : ℕ) → eqb (word_at address) call_of_munmap ≡ false)
-    -- The words that run are the image's, and only one that the model hasn't got asks the system.
-    (is_image : (address word : ℕ) → HasWord host.image address word → word_at address ≡ word)
-    (asks : (s : Registers) (i : Instr) → decode (word_at s.pc) ≡ some i → host.kernel.service_at s ≡ none)
+    (word_at : (address : ℕ) → ℕ)
+    -- The words that run are the image's, but for the imports that stand for a call of `munmap`. No word of the model asks the system.
+    (is_image : (address word : ℕ) → HasWord host.image address word
+        → (word_at address ≡ word) ⊎ (word_at address ≡ call_of_munmap))
+    (asks : (s : Registers) (i : Instr) → eqb (word_at s.pc) call_of_munmap ≡ false → decode (word_at s.pc) ≡ some i
+        → host.kernel.service_at s ≡ none)
+    -- The system has given the first thread its stack, as macOS does.
+    (has_stack : is_some given ≡ true)
     -- From here on the threads that there are take turns, each in pieces that `parts` says.
     (origin : Process (processor_of arm64_chip abi)) (before : List Label) (path : ProcessSteps host first before origin)
+    (to_system : CallsReach abi host word_at origin)
     (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : 2 ^ 47 ≤ parts.limit) where
   pub never_races : NeverRaces host origin source
   never_races =
@@ -69,12 +79,30 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (source
             from_first.keeps_reads all now whole goes_on mover label after step still;
       }
 
+  sound_from_first : (now : Process (processor_of arm64_chip abi)) → Goes host first now → now.ended ≡ none → (id : ThreadId)
+      → IsSound host now id
+  sound_from_first now (labels, steps) goes_on id =
+      (threads_are_correct_with (processor_of arm64_chip abi) host source layouts given first linked starts safe).is_sound labels now steps goes_on id
+
+  pub sound : (now : Process (processor_of arm64_chip abi)) → Goes host origin now → now.ended ≡ none → (id : ThreadId) → IsSound host now id
+  sound now goes = sound_from_first now (goes_twice host (before, path) goes)
+
+  starts_apart : IsApart host first
+  starts_apart a is = starts.pages_are_apart a (sym (starts.has_pages a has_stack).0 ∙ no_other a (starts.none_leaving a) is)
+    where
+      no_other : (a : ℕ) → first.leaving a ≡ false → first.mapped a || first.leaving a ≡ true → first.mapped a ≡ true
+      no_other a none_leaves is = grind_qf only (none_leaves, is)
+
+  pub apart : IsApart host origin
+  apart = stays_apart host first sound_from_first (stay host first) starts_apart (before, path)
+
   mod _ (ram : (address : ℕ) → ℕ)
-      (as_origin : IsSame abi host word_at is_image no_unmap asks start parts is_wide origin source never_races
+      (as_origin : IsSame abi host word_at is_image asks start parts is_wide origin source never_races sound apart starts.writable_is_loaded to_system
         (begins (code (arm64 word_at) start parts) ram) origin) where
     pub never_race_in_turns : NoRaces (code (arm64 word_at) start parts) ram
     never_race_in_turns =
-        no_races abi host word_at is_image no_unmap asks start parts is_wide origin source never_races ram as_origin never_mixes
+        no_races abi host word_at is_image asks start parts is_wide origin source never_races sound apart starts.writable_is_loaded to_system
+          ram as_origin never_mixes
 
     -- **Each run that Arm's rules allow is one in turns.** The run is a graph of accesses that has these words' (`IsRun`, `HasEvents`).
     mod _ (g : Graph) (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r)
