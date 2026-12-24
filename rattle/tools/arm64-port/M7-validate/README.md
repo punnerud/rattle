@@ -136,6 +136,9 @@ those writes. The resulting status agrees with every successful return
 of the selected MIR functions. This requires a supported layout, valid
 input and stack ranges, and the stated effects of external services.
 Inspect the report before relying on an optional startup profile.
+**Not checked today:** clang's helper has another layout, so `entry.startup_stubs` is false and Final.antt isn't part of
+the check. It imports the proofs of [M7-startup-live](../M7-startup-live/), [-saves](../M7-startup-saves/) and
+[M7-bound-world](../M7-bound-world/), which nothing checks either.
 
 As a separate consistency check, the validator [rebuilds the Darwin
 objects](relink.py) with Clang and repeats the link with the original
@@ -355,7 +358,8 @@ python3 -B "$example/matrix.py" --typed --work "$work/matrix"
    For the recognized [Darwin helper suffix](../M7-startup-helper/),
    [checked-helper](Helper.antt) uses its computed stack top and limit.
    The report records `entry.darwin_stack_suffix`. A different code
-   sequence requires the helper's full stack contract as an assumption.
+   sequence requires the helper's full stack contract as an assumption,
+   and today's clang writes such a sequence.
    The OS mapping and protection calls and survival of the saved state
    remain assumptions.
 

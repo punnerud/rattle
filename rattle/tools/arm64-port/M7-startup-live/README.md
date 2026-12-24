@@ -1,5 +1,9 @@
 # One memory from Darwin inputs to a checked exit
 
+**Not checked today:** clang's helper has another layout, and [M7-validate](../M7-validate/) then assumes the full helper
+contract.
+
+
 [StartupLive.antt](StartupLive.antt) and [LiveLaunch.antt](LiveLaunch.antt)
 compose the input and stack certificates with the signed entry's Launch
 proof. The extension uses one initial byte function. The caller cannot

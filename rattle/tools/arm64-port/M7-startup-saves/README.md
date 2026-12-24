@@ -1,5 +1,9 @@
 # Reading back the Darwin helper frame
 
+**Not checked today:** clang's helper has another layout, and [M7-validate](../M7-validate/) then assumes the full helper
+contract.
+
+
 This optional extension of [StartupLive](../M7-startup-live) materializes
 the helper's six register pairs as twelve little-endian stores in the
 byte memory used by the signed launch. Run in a retained portable project
