@@ -275,6 +275,35 @@ def below(crate):
     return order
 
 
+def sources(crate, *folders):
+    """The crate's files in these folders, in order, as lay_out links them: from over/ where it has one, and not those in over/absent.
+    This needs no tree and no compiler."""
+    absent, found = set(open(HERE + "/over/absent").read().split()), {}
+    for root in (REPO + "/rattle", HERE + "/over"):
+        for folder in folders:
+            at = f"{CRATES[crate][0]}/{folder}"
+            found |= {f"{at}/{f}": f"{root}/{at}/{f}" for f in files(f"{root}/{at}")}
+    return [found[f] for f in sorted(found) if f not in absent]
+
+
+def is_ours(crate):
+    """Whether a file of ours reaches it. The others have the original's theorems about the same sources and logic."""
+    own = [*files(HERE + "/over"), *open(HERE + "/over/absent").read().split()]
+    return any(CRATES[c][0].startswith(A) or any(f.startswith(CRATES[c][0] + "/") for f in own) for c in below(crate) + [crate])
+
+
+def has_code(crate):
+    """Whether it has functions, or answers about them, which only `theorem` reads."""
+    if any(f.endswith(".antt") for f in sources(crate, "proofs")): return True
+    return any(f.endswith(".rt") and re.search(r"\bfn \w", open(f).read()) for f in sources(crate, "src"))
+
+
+def theorems_needed(crates):
+    """Those that get `theorem`, which runs `typing` after it: they have code, and a file of ours reaches them. A theorem takes the
+    contracts of the crates below as given, so one that is left out here is a hole in what is said of those above."""
+    return [c for c in crates if is_ours(c) and has_code(c)]
+
+
 def words_of(out, crate, step, words, end):
     target = [] if step == "logic" else ["--target", "x86_64-linux"]
     return [step, *target, "--library-crates", ",".join(LIBRARY), "--crate-name", crate, "--output", f"{out}/{end}", *words]

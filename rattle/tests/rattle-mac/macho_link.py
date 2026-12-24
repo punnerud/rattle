@@ -8,7 +8,7 @@ about a compiler that was built from other sources.
 Valid objects are linked by it and by Apple's ld, and both programs have to say the same. Objects that ask for
 what it can't do, and damaged ones, have to be refused with a message that names the fault, soon and in little
 memory. An object that needs unwind tables, which it leaves out, has to give a warning, and no other."""
-import os, random, re, struct, subprocess, sys, tempfile, time
+import os, random, re, shutil, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,7 +32,8 @@ def dependencies(folder, name):
         yield package or folder, crate or package.rsplit("/", 1)[-1]
 
 
-def build_driver(work, main=ROOT / "tools/arm64-port/P5.1/app/main.rt", uses=None):
+def build_driver(work, main=ROOT / "tools/arm64-port/P5.1/app/main.rt", uses=None, instead={}):
+    """`instead` has other roots for crates."""
     uses = uses or {"compiler/backend/macho": "macho", "compiler/pool": "pool"}
     crates = {}
 
@@ -42,7 +43,7 @@ def build_driver(work, main=ROOT / "tools/arm64-port/P5.1/app/main.rt", uses=Non
             for it in below:
                 add(*it)
             names = ([] if name == "core" else ["core"]) + [it for _, it in below]
-            crates[name] = f"{name}={ROOT}/{folder}/src/lib.rt" + "".join("," + it for it in dict.fromkeys(names))
+            crates[name] = f"{name}={instead.get(name, ROOT / folder / 'src/lib.rt')}" + "".join("," + it for it in dict.fromkeys(names))
 
     for name in LIBRARY:
         add("library/" + name, name)
@@ -255,6 +256,7 @@ def make(symbols=(MAIN,), sections=(), relocations=(), text=RET * 4, strings=b"\
 DATA = b"__DATA"
 BAD = {
     "GOT load of a debug symbol": (make([MAIN, (1, 0x24, 1, 0, 0)], text=LOADS, relocations=[(0, 1, 2, 1, GOT_PAGE21), (4, 1, 2, 1, GOT_PAGEOFF12)]), "a GOT load of a symbol of an unknown kind"),
+    "GOT load of a debug symbol beside the header's": (make([MAIN, (7, 1, 0, 0, 0), (1, 0x24, 1, 0, 0)], text=LOADS + LOADS, strings=b"\0_main\0__mh_execute_header\0", relocations=[(0, 1, 2, 1, GOT_PAGE21), (4, 1, 2, 1, GOT_PAGEOFF12), (16, 2, 2, 1, GOT_PAGE21), (20, 2, 2, 1, GOT_PAGEOFF12)]), "a GOT load of a symbol of an unknown kind"),
     "GOT load of a local undefined symbol": (make([MAIN, (1, 0, 0, 0, 0)], text=LOADS, relocations=[(0, 1, 2, 1, GOT_PAGE21)]), "a GOT load of a symbol of an unknown kind"),
     "ADDEND at the end": (make(relocations=[(0, 8, 2, 0, ADDEND)]), "with nothing after it"),
     "two ADDENDs": (make(relocations=[(0, 8, 2, 0, ADDEND), (0, 8, 2, 0, ADDEND), (0, 0, 2, 1, BRANCH26)]), "an ADDEND of a relocation that takes none"),
@@ -374,6 +376,78 @@ def check_bad(work):
             faults.append(f"{name}: exit {code}, {megabytes} MB, {said.strip()!r}, expected {message!r}")
 
 
+HALVES = """#![targets("aarch64-macos", "x86_64-linux")]
+use base::{ItemId, Name};
+use object::{Code, Contents, Data, Declaration, Definition, Field, Object, Relocation, Runtime, Symbol};
+
+fn define(symbol: Symbol, name: &str, contents: Contents) -> Definition {
+    Definition::new(Declaration::new(symbol, Name::new(name), Vec::new()), contents)
+}
+
+#[unconfined]
+fn main() {
+    for size in [8usize, 4] {
+        let variable = Symbol::Static(ItemId::root("variable"));
+        let code = Code::new(vec![0; size], vec![Relocation::new(0, Field::WordLow, variable)]);
+        let objects = vec![Object::new(vec![
+            define(Symbol::Runtime(Runtime::Start), "start", Contents::Code(code)),
+            define(variable, "variable", Contents::Variable(Data::new(vec![1; 8], Vec::new(), 8))),
+        ], Vec::new())];
+        match macho::link_macho_object(&objects, &pool::Pool::new(1)) {
+            Ok(_) => println!("{} linked", size),
+            Err(error) => println!("{} {:?}", size, error),
+        }
+    }
+}
+"""
+
+
+def check_halves(work):
+    """A `WordLow` to another section fills 8 bytes. In code with room for only its own 4 it is refused: the other 4 would land outside the code."""
+    at = work / "halves"
+    at.mkdir()
+    (at / "main.rt").write_text(HALVES)
+    build_driver(at, at / "main.rt", {"compiler/base": "base", "compiler/backend/object": "object", "compiler/pool": "pool", "compiler/backend/macho": "macho"})
+    result = run([at / "driver"])
+    said = result.stdout.splitlines()
+    if result.returncode or len(said) != 2 or said[0] != "8 linked" or not said[1].startswith("4 Malformed("):
+        faults.append(f"half a distance: exit {result.returncode}, {result.stdout!r} {result.stderr[:300]!r}")
+
+
+SIZES = """#![targets("aarch64-macos", "x86_64-linux")]
+use macho::commons::in_file;
+
+#[unconfined]
+fn main() {
+    for number in [0usize, 0xffff_fffe, 0xffff_ffff, 0x1_0000_0000, 0x1_0000_0001, 0xffff_ffff_ffff_ffff] {
+        match in_file(number) {
+            Ok(size) => println!("{} {}", number, size),
+            Err(message) => println!("{} {}", number, message),
+        }
+    }
+}
+"""
+
+
+def check_sizes(work):
+    """The size check of the common symbols' object, called by itself: a file that reaches it takes about 256 MB, and many GB to link.
+    It is private, so the crate is a copy where only its module and itself are public."""
+    at = work / "sizes"
+    shutil.copytree(ROOT / "compiler/backend/macho/src", at / "src")
+    for name, old in (("lib.rt", "\nmod commons;"), ("commons.rt", "\nfn in_file(")):
+        text = (at / "src" / name).read_text()
+        if text.count(old) != 1:
+            sys.exit(f"{name} has no{old!r}")
+        (at / "src" / name).write_text(text.replace(old, "\npub " + old[1:]))
+    (at / "main.rt").write_text(SIZES)
+    build_driver(at, at / "main.rt", {"compiler/backend/macho": "macho"}, {"macho": at / "src/lib.rt"})
+    most = 2**32 - 1
+    expected = "".join(f"{it} {it if it <= most else 'the common symbols would take 4 GiB or more'}\n" for it in (0, most - 1, most, most + 1, most + 2, 2**64 - 1))
+    result = run([at / "driver"])
+    if (result.returncode, result.stdout) != (0, expected):
+        faults.append(f"the common symbols' sizes: exit {result.returncode}, {result.stdout!r}")
+
+
 def check_damaged(work):
     """Real objects, cut short or with a number changed: linked or refused, never a crash."""
     chance = random.Random(1)
@@ -410,6 +484,8 @@ if __name__ == "__main__":
     check_control(work)
     check_warnings(work)
     check_bad(work)
+    check_halves(work)
+    check_sizes(work)
     check_damaged(work)
     for it in faults:
         print("FAULT", it)

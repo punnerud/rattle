@@ -81,7 +81,7 @@ fi
 MACOSX_DEPLOYMENT_TARGET=11.0 build plain older && is "$work/older" 13.0 'a program for 11.0, which Rattle has no runtime for'
 grep -q 'Rattle needs macOS 13.0' "$work/log" || fail 'nothing said that 11.0 is too old'
 folder=$(dirname "${RATTLE_BIN:-$(command -v rattle)}")
-if grep -qsx 'quick_arm64 1' "$folder/BUILDINFO" "$folder/../share/rattle/quick/BUILDINFO"; then
+if grep -qsxE '(quick_arm64|proved_quick) 1' "$folder/BUILDINFO" "$folder/../share/rattle/quick/BUILDINFO"; then
   build plain quick --quick && is "$work/quick" 13.0 'a program from Quick'
 else
   echo 'min-macos: Quick: not run, this rattle has none'
