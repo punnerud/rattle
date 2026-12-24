@@ -132,6 +132,16 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     as atomic is an instruction that ARM64 orders, such as LDAR or STLR. The order that those give is assumed as a part
     of the CPU model, which itself runs one thread. Still open: that a thread sees the fixed words of a shared table
     in order, and the runtime's locks.
+    **From a safe source to threads on ARM64.** [`order`](../compiler/backend/arm64/order/README.md) proves that each run that Arm's rules allow
+    is one in which the threads take turns, if no such run has a race. For x86 the original proves that a safe source never races
+    (`refinement/threads`), and its proofs take any processor. We reuse its invariant, and what it says of two plain accesses, of a
+    plain one and an atomic one, and of unmapping. Still open:
+    - [ ] The compiler's own words meet what `order` asks of a program, by the few forms that its atomics have.
+    - [ ] The original's invariant also says that no two threads' next accesses race. x86's final statements stay as they are.
+    - [ ] Our accesses, of which LDP has two, are actions of the original's instructions.
+    - [ ] Each run in turns is a run of the original's process in which every store lands at once.
+    - [ ] Two atomics of different sizes on the same bytes, which are a race in MIR.
+    - [ ] Thread starts, and system calls other than `munmap`.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
     [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.
     [Atomic increments](../tools/arm64-port/M7-fetch-add/) and
