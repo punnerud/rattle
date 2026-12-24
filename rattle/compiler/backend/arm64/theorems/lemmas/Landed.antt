@@ -9,7 +9,7 @@ from RattleThreads.Buffers use
     Action, CanAct, Holds, IsPlain, Log, Permits, assigned, loads, locks, patched, read_by, stores, through, written_by
 from RattleThreads.Machine use
     Host, Label, MayBeAlone, MayRetire, Process, ProcessStep, Task, acts, begins, by_user, executing, flushes,
-    ready, retires, with_action, with_task
+    ready, retires, sleeps_at, with_action, with_task
 from RattleThreads.Proofs.Endless.Timeline use assigned_other, assigned_same
 from RattleThreads.Runs use ProcessSteps, stays, then_steps
 from native.Decide use ℕ_discrete
@@ -17,6 +17,15 @@ from std.Bool use Bool, false
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub still_awake : {processor : Processor} {tasks : ThreadId → Task processor}
+    → ((id : ThreadId) (address : ℕ) → sleeps_at address (tasks id) ≡ false)
+    → (id : ThreadId) {task : Task processor} → ((address : ℕ) → sleeps_at address task ≡ false)
+    → (other : ThreadId) (address : ℕ) → sleeps_at address (assigned tasks id task other) ≡ false
+still_awake {tasks = tasks} awake id {task} it other address = elim (ℕ_discrete other id) [
+  | yes same ↦ ap (sleeps_at address) (ap (assigned tasks id task) same ∙ assigned_same tasks id task) ∙ it address
+  | no differs ↦ ap (sleeps_at address) (assigned_other tasks id task other differs) ∙ awake other address
+]
 
 mod _ {processor : Processor} (host : Host processor) where
   abbrev pub Goes : (now next : Process processor) → Type 0
@@ -36,6 +45,7 @@ mod _ {processor : Processor} (host : Host processor) where
   pub record IsLanded (now : Process processor) : Type 0 where
     pub goes_on : now.ended ≡ none
     pub nothing_waits : (id : ThreadId) → now.memory.buffers id ≡ []
+    pub is_awake : (id : ThreadId) (address : ℕ) → sleeps_at address (now.tasks id) ≡ false
 
   -- A byte that no page has any more. No thread may use it, and what memory says of it means nothing.
   pub record IsGone (now : Process processor) (address : ℕ) : Type 0 where
@@ -61,7 +71,7 @@ mod _ {processor : Processor} (host : Host processor) where
         let next : Process processor = record (with_task now id (executing start [])) { stable = assigned now.stable id now.mapped } in
         (next, record {
           goes = one_step id landed.goes_on (by_user is_at (begins no_service));
-          is_landed = record { goes_on = landed.goes_on; nothing_waits = landed.nothing_waits };
+          is_landed = record { goes_on = landed.goes_on; nothing_waits = landed.nothing_waits; is_awake = still_awake landed.is_awake id (λ _. refl) };
           here = assigned_same now.tasks id (executing start []);
           there = assigned_other now.tasks id (executing start []);
           ram = λ _. refl;
@@ -88,28 +98,28 @@ mod _ {processor : Processor} (host : Host processor) where
     }
 
     -- After the action's own step, its store lands.
-    lands : (action : Action) (task : Task processor) {label : Label}
+    lands : (action : Action) (task : Task processor) → ((address : ℕ) → sleeps_at address task ≡ false) → {label : Label}
         → ProcessStep host now id label (with_task (with_action now id action) id task)
         → (next : Process processor) × HasActed now id action task next
-    lands (loads old) task step = (with_task now id task, record {
+    lands (loads old) task awake step = (with_task now id task, record {
       goes = one_step id landed.goes_on step;
-      is_landed = record { goes_on = landed.goes_on; nothing_waits = landed.nothing_waits };
+      is_landed = record { goes_on = landed.goes_on; nothing_waits = landed.nothing_waits; is_awake = still_awake landed.is_awake id awake };
       here = assigned_same now.tasks id task;
       there = assigned_other now.tasks id task;
       ram = λ _. refl;
       gone = λ _ it. record { isnt_loaded = it.isnt_loaded; isnt_mapped = it.isnt_mapped; isnt_leaving = it.isnt_leaving; isnt_stable = it.isnt_stable };
     })
-    lands (locks old new) task step = (with_task (with_action now id (locks old new)) id task, record {
+    lands (locks old new) task awake step = (with_task (with_action now id (locks old new)) id task, record {
       goes = one_step id landed.goes_on step;
-      is_landed = record { goes_on = landed.goes_on; nothing_waits = landed.nothing_waits };
+      is_landed = record { goes_on = landed.goes_on; nothing_waits = landed.nothing_waits; is_awake = still_awake landed.is_awake id awake };
       here = assigned_same now.tasks id task;
       there = assigned_other now.tasks id task;
       ram = λ _. refl;
       gone = λ _ it. record { isnt_loaded = it.isnt_loaded; isnt_mapped = it.isnt_mapped; isnt_leaving = it.isnt_leaving; isnt_stable = it.isnt_stable };
     })
-    lands (stores it) task step = (last, record {
+    lands (stores it) task awake step = (last, record {
       goes = goes_twice (one_step id landed.goes_on step) (one_step id landed.goes_on (flushes it [] waits));
-      is_landed = record { goes_on = landed.goes_on; nothing_waits = nothing };
+      is_landed = record { goes_on = landed.goes_on; nothing_waits = nothing; is_awake = still_awake landed.is_awake id awake };
       here = assigned_same now.tasks id task;
       there = assigned_other now.tasks id task;
       ram = λ _. refl;
@@ -144,9 +154,9 @@ mod _ {processor : Processor} (host : Host processor) where
       pub act_and_land : ((rights : Rights) (bytes : ℕ → ℕ) → MayBeAlone host (now.stable id) start log rights bytes
             → IsPlain rights × Permits rights action)
           → (next : Process processor) × HasActed now id action (executing start (action ∷ log)) next
-      act_and_land allowed = lands action (executing start (action ∷ log)) (by_user is_at (acts action (can_act action finds bytes) allowed))
+      act_and_land allowed = lands action (executing start (action ∷ log)) (λ _. refl) (by_user is_at (acts action (can_act action finds bytes) allowed))
 
       pub retire_and_land : (registers : processor.Registers) → MayRetire host (now.stable id) start log action registers
           → (next : Process processor) × HasActed now id action (ready registers) next
       retire_and_land registers allowed =
-          lands action (ready registers) (by_user is_at (retires action registers (can_act action finds bytes) allowed))
+          lands action (ready registers) (λ _. refl) (by_user is_at (retires action registers (can_act action finds bytes) allowed))
