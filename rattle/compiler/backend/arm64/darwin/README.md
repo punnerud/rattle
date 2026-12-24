@@ -114,10 +114,13 @@ the process does only what the source allows: every state that its threads reach
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
   function with any other system call, a mapping, a thread, a wait or a wake in it. A panic with a message calls `write`,
   so it passes only with that routine. A bare `abort` always passes, since the backend has a trap for it.
-- **`HasNames`** says which import is which: `_exit`, `sigaction`, then `read` and `write` if they are used.
-- **Every failure is told as error 1.** libSystem gives -1 and puts the number in `errno`, which the routines don't
-  read. macOS may fail with any number in the model, as it does. What changes is only how the result shows in MIR's trace
-  (`as_told` in `specs/Told.antt`). So the theorem doesn't tell one error from another.
+- **`HasNames`** says which import is which: `_exit`, `sigaction`, then `read` and `write` if they are used, and
+  `__error` and `OSAtomicAdd32` if either is.
+- **A failure is told with Linux's number for the error**, since that is what `std` compares it with. libSystem gives -1
+  and puts its own number in `errno`. The routine then asks `__error` where that is and `OSAtomicAdd32` what is there, and
+  looks it up in a table of its own (`LastError.antt`), which is the one of `std`. A number that isn't in it is told as
+  `EIO`, as `std` does. macOS may fail with any number in the model, as it does. What changes is only how the result shows
+  in MIR's trace (`as_told` in `specs/Told.antt`), so two of macOS's errors that Linux has as one are told as one.
 - **`NeverWrites` is a premise**: no word of the linked code writes SP. Then SP stays where `dyld` put it, and every
   routine finds it so (`Promise.antt`, `Kept.antt`). `code_leaves_sp` (`Scanned.antt`) checks it, given where the linker
   put things. `loose_code_leaves_sp` (`Loose.antt`) gives it from each item's own code, before it's linked. The linker
@@ -171,8 +174,10 @@ theorem above.
 
 - **What isn't covered**: every other system call, pages, threads, waits, wakes, arguments, environment and C. A program
   with one of those is refused by the check, and still goes through the runtime's C code.
-- The runtime that ships makes these calls through its own C code and gives Linux's error numbers. These routines
-  don't replace it before they read `errno` too.
+- The runtime that ships still makes these calls through its own C code. These routines give the same error numbers, and
+  don't replace it yet.
+- The two calls after a failure are steps of the processor here (`darwin_chip` in `specs/Chip.antt`), since they ask the
+  kernel for nothing and MIR allows no second request. Such a step is possible only outside the program's image.
 
 ## What the theorems leave open
 
@@ -269,15 +274,23 @@ following.
 13. It may write below SP, in `errno`, and in libSystem's own memory. The kernel's interface can't say this, so
     it's a rule for programs: SP must have 64 KiB below it that the program doesn't use, in no stack of MIR's.
     At the entry point it has them (`has_stack`), and 64 KiB is taken to be enough.
-14. A failed call gives -1. Its number is in `errno`, which isn't modelled. `sigaction` may fail too, so the code
-    before `main` has to look at what it gives, and end the process if SIGPIPE isn't ignored.
+14. A failed call gives -1. `sigaction` may fail too, so the code before `main` has to look at what it gives, and end the
+    process if SIGPIPE isn't ignored. After a failed `read` or `write` the thread's `errno` is the number of the failure, above
+    0 and below 2^31. The model has it beside the registers, as a part of the thread's state.
 15. A word of zeros ends the process as a panic does, and `BRK #1` as an overflow does.
 16. `os_sync_wait_on_address` needs macOS 14.4.
+17. `__error` gives the place of the thread's `errno` and leaves it as it is. `OSAtomicAdd32` adds to a number in memory and
+    gives the sum: with 0 it only reads. Both keep what 12 says, change none of the program's memory and are outside its
+    image. `OSAtomicAdd32` is declared deprecated since macOS 10.12, but it is exported, and old programs need it. Only
+    `add_symbol` and the import of that name would change with another function.
+18. **Nothing else of the thread changes `errno` between the failure and the reading.** The routine makes no call in between.
+    A signal handler may run there, so one that calls libSystem has to put `errno` back, as POSIX asks of handlers. Rattle's
+    own programs install none. Foreign C code may.
 
 `Threads.antt` describes `pthread_create`, `__ulock_wait2` and `__ulock_wake`, and `IsDarwin` doesn't have them yet.
 
-Not described: the other thread functions, signals, `errno`, and calls other than
-those ten.
+Not described: the other thread functions, signals, what `errno` is after any other call, and calls other than those
+twelve.
 
 ## Checking
 
@@ -305,6 +318,7 @@ With names after OUT and FOLDER, it does so for these programs alone.
 bytes 7, 14, 21 and ended with 42. Two copies, with one byte changed in the signature or in the code, were killed. The
 driver around `write` and the program ran with a limit of 20 seconds and none on memory, since macOS refuses
 `ulimit -v`. `main`, `sum` and `table` haven't been made again since the routines for `write` and `exit_group` came in.
+The routines read `errno` only since then, so no program with that has been run yet.
 
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
 says, and runs them. Five of them have the start code of `Words.antt` before a `main` written by hand, which looks at what

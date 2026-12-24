@@ -25,6 +25,7 @@ LO1, LO2, LC1 = "lemmas/Opening.antt", "lemmas/Opened.antt", "lemmas/Correct.ant
 LU, LK, LT1, LT2 = "lemmas/Quiet.antt", "lemmas/Checked.antt", "lemmas/Table.antt", "lemmas/TableWhole.antt"
 LT3, LB2, LL2, LS2 = "lemmas/Transferring.antt", "lemmas/Library.antt", "lemmas/Leaving.antt", "lemmas/Served.antt"
 LV2, LG2 = "lemmas/Serving.antt", "lemmas/Routed.antt"
+LN, SC, LF2 = "specs/LastError.antt", "specs/Chip.antt", "lemmas/Failing.antt"
 LT4, LD, LF = "lemmas/Tabled.antt", "lemmas/Distance.antt", "lemmas/Loose.antt"
 LY1, LY2, LY3 = "lemmas/Saying.antt", "lemmas/SayingCode.antt", "lemmas/SayingWhole.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
@@ -165,7 +166,17 @@ wrong |= {
     "a callee that changes X27": (S, "leb 19 number && ltb number 30", "leb 19 number && ltb number 27", "runs_transfer"),
     "a callee that changes SP": (S, "keeps_stack : after.sp ≡ before.sp", "keeps_stack : after.sp ≡ after.sp", "runs_transfer"),
     "a failure that gives 0": (S, "moves_bytes (negsuc _) word = word ≡ failed_long", "moves_bytes (negsuc _) word = word ≡ 0", "stands_for"),
-    "a failure told as error 2": ("specs/Told.antt", "told (negsuc _) = negsuc 0", "told (negsuc _) = negsuc 1", "stands_for"),
+    # The number of a failure.
+    "macOS's number told as it is": (LN, "told (negsuc n) = negsuc (linux_number (suc n) - 1)", "told (negsuc n) = negsuc n", "fails_with"),
+    "a routine that skips the table": (LF2, "0x38606A00,  -- LDRB W0, [X16, X0]", "0xAA0003E0,  -- MOV X0, X0", "tells"),
+    "a table with 11 for macOS's 11": (LG2, "0x230A0908", "0x0B0A0908", "table_is_there"),
+    "a table that has no unknown error": (LN, "unknown_error = 5", "unknown_error = 6", "table_is_there"),
+    "an errno that is read after another call": (LG2, "0x9400001B", "0x94000014", "has_transfer"),
+    "a `__error` that may change errno": (SC, "  pub number : after.x error_number ≡ before.x error_number\n", "  pub number : after.x error_number ≡ after.x error_number\n", "goes_on_at"),
+    "an answer that says nothing of errno": (S, "tells (negsuc n) number = (number ≡ suc n) × (number < 2 ^ 31)", "tells (negsuc n) number = (number ≡ number) × (number < 2 ^ 31)", "fails_with"),
+    "a quiet call in the program's code": (SC, "      ⊎ (IsPlain rights\n          × (image.bytes cpu.registers.pc ≡ none)", "      ⊎ (IsPlain rights\n          × (image.bytes cpu.registers.pc ≡ image.bytes cpu.registers.pc)", "is_darwin"),
+    "`__error` at the address of `OSAtomicAdd32`": (S, "are_two : ¬ (quiet.finds_error ≡ quiet.adds)", "are_two : (quiet.finds_error ≡ quiet.finds_error)", "finds_place"),
+    "`write`'s import for `__error`": (LC1, "has_import 4 32", "has_import 3 24", "imports"),
     "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "runs_transfer"),
     "a routine that doesn't save X15": (LB2 + " " + LT3, "move 27 15", "move 27 14", "keeps"),
     "a routine that asks for no room": (LT3, "(has_room : MayCall may_call start.registers.sp)", "(has_room : MayCall may_call start.registers.pc)", "runs_transfer"),
@@ -181,7 +192,7 @@ wrong |= {
     "read's stub in write's place": (LV2, "(Runtime (named \"write\")) (moving_code loads_write)", "(Runtime (named \"write\")) (moving_code loads_read)", "by_writing"),
     "a check that lets writev pass": (LU, "same_name name \"write\"", "same_name name \"writev\"", "by_name"),
     "an import past the table's page": (LG2, "slot < 256", "slot < 257", "gets_near"),
-    "a stub that is a word early": (LG2, "0x9400000A ∷", "0x94000009 ∷", "has_transfer"),
+    "a stub that is a word early": (LG2, "0x94000020", "0x9400001F", "has_transfer"),
     "write's row for read": (LS2, "does_move write_row writes_file", "does_move read_row writes_file", "does_write"),
     "a signature a byte too early": (I, "file.resize(plan.signature as usize, 0)", "file.resize(plan.signature as usize - 1, 0)", "write"),
     "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),

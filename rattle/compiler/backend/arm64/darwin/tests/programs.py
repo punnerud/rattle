@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory() as at:
     work = Path(at); driver = app(work)
     for name, data in definitions():
         status = STATUS[name]
-        imports = {"table": ["_sigaction"], "saying": ["_sigaction", "_read", "_write"]}.get(name, [])
+        imports = {"table": ["_sigaction"], "saying": ["_sigaction", "_read", "_write", "___error", "_OSAtomicAdd32"]}.get(name, [])
         (work / f"{name}.definitions").write_bytes(data); file = work / name
         r = subprocess.run([driver, file, work / f"{name}.definitions", "__exit", *imports], capture_output=True, text=True, timeout=20)
         if r.returncode: tell(False, f"{name}: {r.stderr}"); continue
