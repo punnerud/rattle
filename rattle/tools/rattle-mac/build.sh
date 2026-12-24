@@ -193,7 +193,7 @@ if [ "$quick" = 1 ]; then
   bindir=$(dirname "$RATTLE_BIN")
   found=0
   for meta in "$bindir" "$bindir/../share/rattle/quick"; do
-    if grep -qx 'quick_arm64 1' "$meta/BUILDINFO" 2>/dev/null &&
+    if grep -qxE '(quick_arm64|proved_quick) 1' "$meta/BUILDINFO" 2>/dev/null &&
        grep -Fqx "$rsha  rattle-aarch64-macos" "$meta/SHA256SUMS" 2>/dev/null; then
       found=1
       break
