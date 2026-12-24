@@ -23,8 +23,8 @@ functions of `runtime` and of the tables also write what their specifications as
 `codegen`, which puts whole programs together, is accepted too: once the file is loaded and started, each function's code does what
 its MIR says, in an image of less than 2 GiB. That says nothing about the process.
 
-**This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that Quick, O3 or `--compact` write
-what their MIR says. Those three use the older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and
+**This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that O3 or `--compact` write
+what their MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). O3 and `--compact` use the older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and
 no proof here covers those. [What isn't shown](#what-isnt-shown) has the rest.
 
 ## Where it is from
@@ -105,6 +105,26 @@ what they give the compiler (`parts.py`), so it doesn't matter why a module is m
 | `codegen` | 138 of 139 modules | `specs/Lemmas/AnyClaim`: a claim that is verified of a program's MIR also holds of the built file | It is in `over/absent`, because it is about a process of x86's Linux. So it is not shown for ARM64 |
 
 All modules of the other crates in `THEOREMS` are checked. Of the crates that only pass `contracts`, the modules in `proofs/` aren't read, except `Impls`.
+
+### What Quick leaves out
+
+`quick/prove.py` has a longer list, `quick/left_out.tsv`. No module that it checks names one of these.
+
+| Left out | What ARM64 has instead | Does what Quick ships rest on it? |
+| --- | --- | --- |
+| `flat`: `Forms/Constants`, `Forms/Floats`, `Forms/Words`, `Heads`, about x86's bytes for a form | `arm64_performs`, `Forms/Rights` and `Forms/Vectors` in `over/` | No |
+| `flat`: the answers `AddressOf`, `CallSymbol`, `JumpToSymbol`, `Shift`, `Shuffle`, `Signs`, `Spread` | Answers for the same functions, in `Encode/Control` and `Encode/Vectors` in `over/`. `read_back` isn't in ARM64's encoder | No |
+| `flat_emission`: `Forms`, `Forms/Decoding`, `Forms/Near`, `Forms/Rows`, `Spreading` | `Encoding/` and `Own` in `over/`. Code doesn't read its own constants here | No |
+| `o3_bytes`: `Items`, `Loading`, `Offsets`, `Ordinary`, `Patched`, `Stubs`, `Unpatched`, `Waiting`, about O3's lines in x86's bytes | Quick has its own lines, and uses only `o3_bytes`' statements about one instruction | No |
+| `assembler`: `Stubs`. `assembler_theory`: `Chip` (twice), `Encodes`, `Executes`, `Text`, about x86's processor and linker stubs | `arm64_theory`, `arm64_performs`. A `NearWord` can't get a stub | No |
+| `x64_linking`: the 14 modules above | `arm64_linking`, `arm64_loading` and `arm64_theorems`, about each function of a program that `codegen` links | **Yes, for the whole program** |
+| `codegen`: `AnyClaim` | Nothing | **Yes, for the whole program** |
+| `folded`: `Crates`, `Theorem`, that a build of the program with loads of constant statics folded is a build of the original | Nothing. That the pass folds only what it may is proved | **Yes, for the whole program** |
+
+So each function that Quick compiles has a proof down to its words. Three crates then make a program of them: `specializing`, which also
+picks the baseline where Quick gives up, `specialized` and `backend`. `prove.py` doesn't check these for ARM64, as their statements are
+about a process of x86's Linux and use the last three rows. What isn't shown here is therefore that they join the right functions, that
+the passes before Quick keep a program's meaning as a whole, and that statics and thread locals start with MIR's values in the finished file.
 
 ### Where code comes from
 
