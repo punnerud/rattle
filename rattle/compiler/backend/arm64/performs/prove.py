@@ -276,7 +276,7 @@ def refusal(said, file):
     place, reason = f"{at}:{line}", reason[:300]
     if file.endswith(at) or at.endswith(file):
         if file.endswith(".rt"): return place, reason, "has goals that its tactic doesn't prove" in reason
-        return place, reason, "/lemmas/" in file and re.search("expected type|the two types", reason) is not None
+        return place, reason, "/lemmas/" in file and re.search("expected type|the two types|the goal does not follow", reason) is not None
     about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
     return place, reason, not about_text
 

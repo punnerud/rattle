@@ -110,7 +110,7 @@ WRONG = [
     ("a pop from X17", OWN, "[ pop_word, move r 16 ]", "[ pop_word, move r 17 ]", "Own"),
     ("an exchange that loses a register", OWN, "move a b, move b 16 ]", "move a b, move b a ]", "Own"),
     ("a call that returns to its last word", OWN, "[ below_word r, next_word 3,", "[ below_word r, next_word 2,", "Own"),
-    ("a call that loads the word above", OWN, "below_word r = 0xF85F8011", "below_word r = 0xF8400011", "Own"),
+    ("a call that loads the word above", OWN, ("below_word r = 0xF85F8011", "unscaled 17 r 504)"), ("below_word r = 0xF8400011", "unscaled 17 r 0)"), "Own"),
     ("plain code may load any address, and not only the image's", SCENE, "scene.host.setting.image.bytes address ≡ some n → readable", "some n ≡ some n → readable", "Running"),
     ("a distance is loaded with no right to read the image", SHOWN, "image.bytes address ≡ some n → readable address ≡ true", "image.bytes address ≡ some n → true ≡ true", "Naming"),
     ("a distance is loaded though memory may not hold it", SHOWN, "image.bytes address ≡ some n → bytes address ≡ n", "image.bytes address ≡ some n → n ≡ n", "Naming"),
