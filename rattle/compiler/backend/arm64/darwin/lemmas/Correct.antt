@@ -8,7 +8,7 @@
 
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip, quiet_of
+from Rattle.arm64_darwin.specs.Chip use Quiet, add_symbol, darwin_chip, error_symbol, quiet_of
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Lemmas.Begun use main_begins
 from Rattle.arm64_darwin.specs.Lemmas.Calling use status
@@ -165,6 +165,10 @@ pub record HasNames (uses : Uses) (names : List Name) : Type 0 where
       uses.reads ≡ true → (2 < length names) × (get_or names 2 [] ≡ symbol_for_call reads_file)
   pub writes :
       uses.writes ≡ true → (3 < length names) × (get_or names 3 [] ≡ symbol_for_call writes_file)
+  pub finds_error :
+      uses.reads || uses.writes ≡ true → (4 < length names) × (get_or names 4 [] ≡ error_symbol)
+  pub adds :
+      uses.reads || uses.writes ≡ true → (5 < length names) × (get_or names 5 [] ≡ add_symbol)
 
 -- How much the program's thread locals take.
 abbrev pub locals_in : Layout → ℕ
@@ -335,7 +339,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
           Forks = kernel.Forks;
         }
 
-        -- And with every failure told as error 1.
+        -- And with every failure told by Linux's number.
         abbrev pub own_kernel : Kernel own_processor
         own_kernel = as_told own_macos
 
@@ -382,6 +386,8 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
           resumes = is_darwin.resumes;
           keeps_stack = is_darwin.keeps_stack;
           new_stack_has_room = is_darwin.new_stack_has_room;
+          is_quiet = is_darwin.is_quiet;
+          finds_error = is_darwin.finds_error;
         }
 
         -- What each thread promises: SP has room for libSystem. No step breaks it.
@@ -426,6 +432,18 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
             has_address =
                 has_import 3 24 (symbol_for_call writes_file) refl (has_names.writes used);
             is_address = omega only (loaded.has_library (symbol_for_call writes_file));
+          };
+          finds_error = λ used. record {
+            is_small = omega only;
+            is_constant = λ i few. grind_qf only (few, place);
+            has_address = has_import 4 32 error_symbol refl (has_names.finds_error used);
+            is_address = omega only (loaded.has_library error_symbol);
+          };
+          adds = λ used. record {
+            is_small = omega only;
+            is_constant = λ i few. grind_qf only (few, place);
+            has_address = has_import 5 40 add_symbol refl (has_names.adds used);
+            is_address = omega only (loaded.has_library add_symbol);
           };
           leaves = λ used. record {
             is_small = omega only;
@@ -525,8 +543,13 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
 
         -- `dyld` leaves the room, and SP at a multiple of 16.
         has_room_first : MayCall may_call sp
-        has_room_first function =
-            gives_room (symbol_for_call function) sp (grind_qf only stack_is_known)
+        has_room_first =
+            let gives = λ (name : Name). gives_room name sp (grind_qf only stack_is_known) in
+            record {
+              of_call = λ call. gives (symbol_for_call call);
+              to_find = gives error_symbol;
+              to_add = gives add_symbol;
+            }
 
         mod _ (given : Option Range) where
           abbrev readable : (address : ℕ) → Bool
@@ -649,7 +672,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
                         ≡ some (sets_up (reads action)) =
                       rw (knows.has.1.1.1.0, same_word, knows.has.1.0, ignores) refl in
                     let can : may_call (symbol_for_call sets_action) asked.registers.sp ≡ true =
-                      rw knows.has_sp (has_room_first sets_action) in
+                      rw knows.has_sp (has_room_first.of_call sets_action) in
                     let returns : (after : Registers)
                         → (as_told kernel).Resumes asked.registers (pos 0) after
                         → Returned (record { registers = after; bytes = asked.bytes }) =
@@ -949,7 +972,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
         λ below. rw below λ never. absurd (grind_qf only never)
 
   -- The result, for a program that calls no more of macOS than `read`, `write` and `exit_group`. `kernel` is any
-  -- behaviour of the system that `IsDarwin` allows. MIR sees each of its failures as error 1.
+  -- behaviour of the system that `IsDarwin` allows. MIR sees each of its failures with Linux's number for the error.
   --
   -- `may_call` says where libSystem has the room that it needs. It has to say yes where `dyld` starts the process:
   -- 64 KiB, below an SP that is a multiple of 16.

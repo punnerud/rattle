@@ -7,19 +7,21 @@ from Arm64.Decode use decode, hint
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use add_symbol, darwin_chip, error_symbol, quiet_of
+from Rattle.arm64_darwin.specs.LastError use error_number
 from Rattle.arm64_darwin.specs.Lemmas.System use
     AreDistinct, AreOutside, all_calls, darwin_kernel, is_darwin
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
     Call, IsDarwin, argument, break_word, exits, gives_way, maps_pages, on_stack, reads_file,
     service_for, sets_action, symbol_of, unmaps_pages, waits_on, wakes_all, wakes_one, writes_file
+from Rattle.arm64_darwin.specs.Told use as_told
 from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.assembler.specs.Follows use Chip
 use Rattle.assembler.specs.Lemmas.Running
 from RattleFunction.Processor use Image, plain
-from RattleIntegers.Integer use pos
-from RattleLanguage.Bytes use Range, range
-from RattleLanguage.Options use find
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleLanguage.Options use find, only_if
 from RattleThreads.Kernel use maps, sets_up
 from native.Bool use eqb, leb, ltb
 from native.List use get_or, get_or-eq_default, length
@@ -46,7 +48,8 @@ code_start = 2 ^ 32 + 2 ^ 14
 abbrev pub example_image : Image
 example_image = record {
   bytes = λ address.
-      some let at = address - code_start in get_or words (at / 4) 0 / 256 ^ (at % 4) % 256;
+      only_if (in_range (range code_start 28) address)
+        let at = address - code_start in get_or words (at / 4) 0 / 256 ^ (at % 4) % 256;
   code = range code_start 28;
   entry = λ _. none;
   static_address = λ _. 0;
@@ -103,19 +106,28 @@ no_add gives_way same = omega only same
 no_add sets_action same = omega only same
 
 pub are_distinct : AreDistinct example_address
-are_distinct = record { among = are_apart; no_error = no_error; no_add = no_add }
+are_distinct = record {
+  among = are_apart;
+  no_error = no_error;
+  no_add = no_add;
+  are_two = λ same. omega only same;
+}
+
+calls_are_outside :
+    (call : Call) → in_range example_image.code (example_address (symbol_of call)) ≡ false
+calls_are_outside exits = refl
+calls_are_outside maps_pages = refl
+calls_are_outside unmaps_pages = refl
+calls_are_outside reads_file = refl
+calls_are_outside writes_file = refl
+calls_are_outside waits_on = refl
+calls_are_outside wakes_one = refl
+calls_are_outside wakes_all = refl
+calls_are_outside gives_way = refl
+calls_are_outside sets_action = refl
 
 pub are_outside : AreOutside example_address example_image
-are_outside exits = refl
-are_outside maps_pages = refl
-are_outside unmaps_pages = refl
-are_outside reads_file = refl
-are_outside writes_file = refl
-are_outside waits_on = refl
-are_outside wakes_one = refl
-are_outside wakes_all = refl
-are_outside gives_way = refl
-are_outside sets_action = refl
+are_outside = record { calls = calls_are_outside; error = refl; add = refl }
 
 abbrev pub example_stack : Range
 example_stack = range (2 ^ 41) (2 ^ 23)
@@ -143,7 +155,9 @@ has_word k word inside is fits = record {
   byte = λ i low.
       let index : (code_start + 4 * k + i - code_start) / 4 ≡ k = omega only low in
       let rest : (code_start + 4 * k + i - code_start) % 4 ≡ i = omega only low in
-      rw (index, rest, is) refl;
+      let within : in_range (range code_start 28) (code_start + 4 * k + i) ≡ true =
+        grind_qf only (inside, low) in
+      rw (within, index, rest, is) refl;
   is_code = λ i low. grind_qf only (inside, low);
 }
 
@@ -206,6 +220,7 @@ gets_pages _ = (maps 16384, refl,
       keeps_stack = refl;
       keeps = kept;
       keeps_doubles = λ _ _ _. refl;
+      tells_error = tt;
     })
   where
     kept : (i : ℕ) → leb 19 i && ltb i 30 ≡ true → gets.x i ≡ asks.x i
@@ -213,6 +228,31 @@ gets_pages _ = (maps 16384, refl,
         let past = λ (values : List ℕ) (short : length values ≤ 6).
           get_or-eq_default values 0 {n = i} (grind only (is, short)) in
         past [ 2 ^ 42 ] omega ∙ sym (past [ 0, 16384, 3, 0x1002, 2 ^ 64 - 1, 0 ] omega)
+
+-- A thread that writes, where macOS says that it has to wait: error 35, which is 11 on Linux.
+abbrev writes : Registers
+writes = registers_at (example_address (symbol_of writes_file)) 1 code_start 4 0 0
+
+abbrev must_wait : Registers
+must_wait = record writes {
+  pc = 0;
+  x = λ i. cond (eqb i 0) (2 ^ 64 - 1) (cond (eqb i error_number) 35 (writes.x i));
+}
+
+pub fails_with_a_number : (abi : Running.Abi example_chip)
+    → (as_told (darwin_kernel example_address (on_stack example_stack) example_image abi)).Resumes
+        writes
+        (negsuc 10)
+        must_wait
+fails_with_a_number _ = (negsuc 34, refl, (_, refl,
+    record {
+      to_caller = refl;
+      gives = refl;
+      keeps_stack = refl;
+      keeps = λ i is. grind_qf only is;
+      keeps_doubles = λ _ _ _. refl;
+      tells_error = (refl, omega only);
+    }))
 
 -- A thread that ignores SIGPIPE, and what it finds in X0 whether that has worked or not.
 abbrev ignores : Registers
@@ -236,4 +276,5 @@ has_answer _ result which = (sets_up (range (code_start + 12) 16), refl,
       keeps_stack = refl;
       keeps = λ i is. grind_qf only is;
       keeps_doubles = λ _ _ _. refl;
+      tells_error = tt;
     })

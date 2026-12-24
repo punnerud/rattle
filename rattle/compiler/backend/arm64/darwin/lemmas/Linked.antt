@@ -11,7 +11,8 @@ from Rattle.arm64_darwin.specs.Lemmas.Image use
     image_ram, list_is_early
 from Rattle.arm64_darwin.specs.Lemmas.Listed use HasList, list_at, list_bytes
 from Rattle.arm64_darwin.specs.Lemmas.Loading use
-    has_body_byte, is_in_segments, is_plan, may_execute, may_read, may_read_constants, may_write
+    below_or_not, has_body_byte, is_in_segments, is_plan, may_execute, may_read, may_read_constants,
+    may_write, table_is_in_segments
 from Rattle.arm64_darwin.specs.MachO use Name, page
 from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan, file_of, first_address
 from Rattle.arm64_loading.specs.Image use Image, address_in as address_of
@@ -35,12 +36,21 @@ from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
     LocalsEnd, Marker, PointersEnd, PointersStart, Runtime, Start, symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, Owns, image_end, image_of, in_an_item, is_fixed, item_is_inside, settings_range,
+    which_item
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use length-replicate
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from RattleFunction.Processor use Routine
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Bytes use in_range
 from RattleLemmas.Lists use flat_map
 from native.List use get_or, length
 from native.Nat use add_assoc
-from std.Bool use true
+from std.Bool use Bool, false, true
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 writable_is_late : (sizes : Sizes) (section : Section)
@@ -53,6 +63,32 @@ writable_is_late _ Data _ = omega
 writable_is_late _ Bss _ = omega
 writable_is_late _ Tables _ = omega
 writable_is_late _ ThreadLocals _ = omega
+
+-- MIR's image has no byte where the program has no item and no constant.
+pub no_byte_outside :
+    (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol) (address : ℕ)
+    → (address < mapped.program.base + mapped.program.offset (Marker PointersEnd))
+      ⊎ (image_end mapped ≤ address)
+    → in_range mapped.constants address ≡ false
+    → (image_of mapped space symbol_for).bytes address ≡ none
+no_byte_outside mapped space symbol_for address outside no_constant =
+    let no_item : (it : Definition) → Owns mapped it address → ⊥ = λ _ owns. grind_qf only (outside,
+      owns.is_inside, item_is_inside mapped owns.is_item, mapped.program.has_pointers.1) in
+    let not_fixed : in_an_item mapped is_fixed address ≡ false =
+      by_test (in_an_item mapped is_fixed address)
+        (λ found. absurd (no_item _ (which_item mapped is_fixed address found).1)) λ isnt. isnt in
+    let not_setting : in_range (settings_range mapped) address ≡ false =
+      by_test (in_range (settings_range mapped) address)
+        (λ found.
+          let (listed, (named, zeroed)) = mapped.has_settings in
+          absurd (
+            no_item mapped.settings (record {
+              is_item = listed;
+              is_inside = grind_qf only (found, ap mapped.program.offset named, ap size_of zeroed,
+                  length-replicate (128 + mapped.tables) 0);
+            })))
+        λ isnt. isnt in
+    rw (not_fixed, no_constant, not_setting) refl
 
 mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Process}
     (linked : IsLinked objects names file) (loaded : IsLoaded (file_of file) process)
@@ -314,4 +350,30 @@ mod _ {objects : List Object} {names : List Name} {file : Bytes} {process : Proc
             absurd (
               cc only (inside, ap (in_segments process.slide loaded.macho.segments) place,
                 (loaded.has_library name).2))
+      ]
+
+  -- Nor is one in the page after them, which `dyld` fills in.
+  pub library_is_past : (name : Name)
+      → let at = process.address_of name in
+        (at < linked_image.program.base + linked_image.program.offset (Marker PointersEnd))
+        ⊎ (linked_image.program.base + linked_image.program.offset (Marker LocalsEnd) + page ≤ at)
+  unfolding address_in
+  library_is_past name =
+      let at = process.address_of name in
+      let end = linked_image.program.base + linked_image.program.offset (Marker LocalsEnd) in
+      elim (library_is_apart name) [
+        | inl before ↦ inl before
+        | inr after ↦ elim (below_or_not at (end + page)) [
+          | inr past ↦ inr past
+          | inl within ↦
+              let i = at - end in
+              let place : process.slide + first_address + plan.end + i ≡ at =
+                omega only (after, linked_at (Marker LocalsEnd) 0, linked.has_sizes.end) in
+              absurd (
+                cc only
+                  (table_is_in_segments plan whole file process written loaded i
+                      (omega only (within, after)),
+                    ap (in_segments process.slide loaded.macho.segments) place,
+                    (loaded.has_library name).2))
+        ]
       ]
