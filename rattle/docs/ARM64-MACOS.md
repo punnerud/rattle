@@ -44,9 +44,10 @@ The bootstrap compiler and the full CLI produce the same bytes for `library/core
   The native proof driver checks the program and library without Bazel. The build wrapper’s
   `--prove` option builds the executable from the checked code.
 - **Choose a backend.** Use `--baseline` for ordinary builds. Its code is written by the encoder that
-  [`compiler/backend/arm64`](../compiler/backend/arm64/README.md) proves. For experimental unproved
-  development builds, use [Quick](../tools/arm64-port/M5-quick/README.md) with a compiler
-  built with `--quick-arm64`, which has the older encoder, without a proof. Unsupported functions fall back to baseline.
+  [`compiler/backend/arm64`](../compiler/backend/arm64/README.md) proves. For experimental
+  development builds, use Quick with a compiler built with `--proved-quick`. Its words come from a proved encoder too, and a
+  function that has a form without such words gets the baseline's code. [What isn't proved](../compiler/backend/arm64/README.md#what-quick-leaves-out)
+  is how its functions become a program. A compiler built with `--quick-arm64` has the older encoder, without a proof, for both.
 - **Use existing code.** The [Mac build wrapper](../tools/rattle-mac/build.sh) accepts Rust
   crates and C files. [rattle-build](../tools/cargo/rattle-build) integrates Rattle with Cargo.
   [Darwin std](MACOS-STD.md) covers files, I/O, time, threads, sockets, processes and signals.

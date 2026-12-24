@@ -1,5 +1,8 @@
 # Experimental Quick on Apple Silicon
 
+**This is the older Quick, whose encoder isn't proved. The baseline gets the older encoder with it too.** It is kept to
+compare with. Releases are built with --proved-quick, which has [the proved one](../../../compiler/backend/arm64/README.md).
+
 Pass --quick-arm64 to tools/release/build-native.sh with a fresh work directory.
 The compiler's BUILDINFO records quick_arm64 1. No change is made to the shared
 x86 backend. Use this compiler only for unproved
