@@ -106,8 +106,14 @@ it abort on those numbers. In std after P5.3, only these reach it:
 Not the runtime: its start, threads, wait and wake and memory maps call libSystem themselves
 (`runtime/darwin/threads.c`).
 
+std and the shim also follow Linux where a datagram socket is given no room, in no buffer or only in empty ones. A
+receive (`recv`, `recvfrom`, `recvmsg`) waits for a datagram and takes it, and a `read` or `readv` answers 0 and leaves
+it. Darwin's own calls take one if it is there, and answer 0 at once if none is. The shim's `recvfrom` answers
+`MSG_TRUNC` with the datagram's whole length. Its `recvmsg` does so only when there is no room. With room for a part it
+answers with that part's length, as Darwin does, where Linux gives the whole.
+
 The shim answers as Linux does for empty buffer lists (`readv`, `writev`, `sendmsg`, `recvmsg` with no
-buffers; a datagram `recvmsg` with no room waits for a datagram and takes it, cut, as Linux's does), `pwritev2` with `RWF_APPEND`, `nanosleep(NULL)` (EFAULT) and on/off socket options (0 or 1). It
+buffers), `pwritev2` with `RWF_APPEND`, `nanosleep(NULL)` (EFAULT) and on/off socket options (0 or 1). It
 has no `signalfd4`: use `std::signal`. P5.3's README lists the calls with their counts.
 
 ## Testing a change
