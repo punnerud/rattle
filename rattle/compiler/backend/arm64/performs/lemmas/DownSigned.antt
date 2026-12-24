@@ -1,0 +1,274 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `SAR` by a constant: `ASR`, which is `SBFM`. It leaves no flag right.
+
+from Arm64.Decode use Instr, asrv, decode, decode_more, richer
+use Arm64.Execute as Execute
+use Arm64.Richer as Richer
+use Arm64.RicherRuns as RicherRuns
+from Arm64.RicherRuns use extended, moved_field
+from Arm64.State use reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Shifts use has_places, places, shift_words, signed_down_word
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Several use lossy_words_are_sound
+from Rattle.arm64_performs.specs.Lemmas.ShiftsSigned use alike_32, alike_64
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use reads, sets as sets_register
+from Rattle.arm64_performs.specs.Words use Origin, origin
+from Rattle.machine.specs.Sizes use size
+from Rattle.machine.types use Reg, Size
+from Rattle.x64.specs.Bitwise use shift_flags, shift_val
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use Inst, Op-Type as Op, Rm, ShiftOp
+from Rattle.x64_theory.specs.Lemmas.Shifts use shift_sar
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Processor use at, set_flags, set_gpr
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Widths use Width
+from RattleLemmas.Words use low_part
+from RattleLists.Cases use both_true, by_test
+from native.Bits use two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.Nat use div-add-mod', mod-eq_of_lt, mod-lt, mul-le-mul_right, mul_comm, pow-add
+from RattleLemmas.Proofs.Numbers use mul-add-div_of_lt
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## The word
+
+abbrev AreFields : (wide : Bool) (d by : ℕ) → Type 0
+AreFields wide d by = (d < 16) × (0 < by) × (by < places wide)
+
+mod _ (wide : Bool) (d by : ℕ) where
+  abbrev word : ℕ
+  word = signed_down_word wide d by
+
+  abbrev it_is : Instr
+  it_is = richer (Richer.field wide Richer.sbfm by (places wide - 1) d d)
+
+mod _ (d by : ℕ) where
+  mod _ where
+    unfolding decode
+    passes : (wide : Bool) → AreFields wide d by → decode (word wide d by) ≡ decode_more (word wide d by)
+    passes true small = grind_qf only small
+    passes false small = grind_qf only small
+
+  mod _ where
+    unfolding decode_more
+    follows : (wide : Bool) → AreFields wide d by → (it : Richer.Richer) → Richer.decode_richer (word wide d by) ≡ some it
+        → decode_more (word wide d by) ≡ some (richer it)
+    follows true small it is = grind_qf only (small, is)
+    follows false small it is = grind_qf only (small, is)
+
+  mod _ where
+    unfolding Richer.decode_richer
+    is_by : (w : ℕ) (wide : Bool)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b10011) × (w / 2 ^ 23 % 2 ^ 6 ≡ 0b100110) 
+          × (eqb (w / 2 ^ 21 % 2 ^ 8) 0b01011001 ≡ false) × (eqb (w / 2 ^ 21 % 2 ^ 8) 0b11010000 ≡ false)
+        → (w / 2 ^ 29 % 2 ^ 2 ≡ 0) × (w / 2 ^ 31 % 2 ^ 1 ≡ cond wide 1 0) × (w / 2 ^ 22 % 2 ^ 1 ≡ cond wide 1 0)
+        → (w / 2 ^ 10 % 2 ^ 6 ≡ cond wide 63 31) × (w / 2 ^ 16 % 2 ^ 6 ≡ by) × (by < places wide)
+        → (w / 2 ^ 0 % 2 ^ 5 ≡ d) × (w / 2 ^ 5 % 2 ^ 5 ≡ d)
+        → Richer.decode_richer w ≡ some (Richer.field wide Richer.sbfm by (places wide - 1) d d)
+    is_by w true kind flags fields registers =
+        let fits : ltb by 64 ≡ true = grind_qf only fields in
+        rw (kind.0, kind.1, kind.2, kind.3, flags.0, flags.1, flags.2, fields.0, fields.1, registers.0, registers.1, fits) refl
+    is_by w false kind flags fields registers =
+        let fits : ltb by 32 ≡ true = grind_qf only fields in
+        rw (kind.0, kind.1, kind.2, kind.3, flags.0, flags.1, flags.2, fields.0, fields.1, registers.0, registers.1, fits) refl
+
+  -- Bits 21 to 28 of a word whose bits 23 to 28 are a field's.
+  others : (w : ℕ) → w / 2 ^ 23 % 2 ^ 6 ≡ 0b100110
+      → (eqb (w / 2 ^ 21 % 2 ^ 8) 0b01011001 ≡ false) × (eqb (w / 2 ^ 21 % 2 ^ 8) 0b11010000 ≡ false)
+  others w is =
+      let one : w / 2 ^ 21 % 2 ^ 8 ≢ 0b01011001 = omega only is in
+      let two : w / 2 ^ 21 % 2 ^ 8 ≢ 0b11010000 = omega only is in
+      (grind_qf only one, grind_qf only two)
+
+  is_word : (wide : Bool) → AreFields wide d by → decode (word wide d by) ≡ some (it_is wide d by)
+  is_word true small =
+      passes true small ∙ follows true small _ (
+        is_by _ true (omega only small, omega only small, (others _ (omega only small)).0, (others _ (omega only small)).1) (omega only small, omega only small, omega only small)
+          (omega only small, omega only small, small.2) (omega only small, omega only small))
+  is_word false small =
+      passes false small ∙ follows false small _ (
+        is_by _ false (omega only small, omega only small, (others _ (omega only small)).0, (others _ (omega only small)).1) (omega only small, omega only small, omega only small)
+          (omega only small, omega only small, small.2) (omega only small, omega only small))
+
+  fits : (wide : Bool) → AreFields wide d by → word wide d by < 2 ^ 32
+  fits true small = omega only small
+  fits false small = omega only small
+
+-- ## The number
+
+below : (w by : ℕ) → (0 < by) × (by < w) → 2 ^ (w - by) * 2 ≤ 2 ^ w
+below w by inside =
+    let sum : w ≡ w - by + 1 + (by - 1) = omega only inside in
+    let whole : 2 ^ (w - by + 1) * 2 ^ (by - 1) ≡ 2 ^ w = rw (← pow-add 2 (w - by + 1) (by - 1), ← sum) refl in
+    let one : 1 ≤ 2 ^ (by - 1) = two-pow-pos (by - 1) in
+    let more : 1 * 2 ^ (w - by + 1) ≤ 2 ^ (by - 1) * 2 ^ (w - by + 1) = mul-le-mul_right (2 ^ (w - by + 1)) one in
+    let twice : 2 ^ (w - by + 1) ≡ 2 ^ (w - by) * 2 = pow-add 2 (w - by) 1 in
+    omega only (more, whole, twice, mul_comm (2 ^ (by - 1)) (2 ^ (w - by + 1)))
+
+-- The field from place `by` to the highest, with its sign, and the shift that keeps the sign.
+mod _ (w by a : ℕ) (inside : (0 < by) × (by < w)) (small : a < 2 ^ w) where
+  abbrev low : ℕ
+  low = 2 ^ by
+
+  abbrev quotient : ℕ
+  quotient = a / 2 ^ by
+
+  splits : 2 ^ (w - by) * 2 ^ by ≡ 2 ^ w
+  splits =
+      let sum : w ≡ w - by + by = omega only inside in
+      rw (← pow-add 2 (w - by) by, ← sum) refl
+
+  parts : quotient * 2 ^ by + a % 2 ^ by ≡ a
+  parts = div-add-mod' a (2 ^ by)
+
+  is_less : quotient < 2 ^ (w - by)
+  is_less =
+      by_test (leb (2 ^ (w - by)) quotient)
+        (λ is.
+          let more : 2 ^ (w - by) * 2 ^ by ≤ quotient * 2 ^ by = mul-le-mul_right (2 ^ by) (grind_qf only is) in
+          absurd (omega only (more, splits, parts, small)))
+        λ is. grind_qf only is
+
+  other : (2 ^ w - 1 - a) / 2 ^ by ≡ 2 ^ (w - by) - 1 - quotient
+  other =
+      let rest = 2 ^ (w - by) - 1 - quotient in
+      let whole : rest * 2 ^ by + 2 ^ by + quotient * 2 ^ by ≡ 2 ^ w =
+        let sum : 2 ^ (w - by) ≡ rest + 1 + quotient = omega only is_less in
+        let ring : (r q p : ℕ) → r * p + p + q * p ≡ (r + 1 + q) * p = λ r q p. grind_qf in
+        ring rest quotient (2 ^ by) ∙ rw (← sum) splits in
+      let is : 2 ^ w - 1 - a ≡ rest * 2 ^ by + (2 ^ by - 1 - a % 2 ^ by) =
+        omega only (whole, parts, mod-lt a (two-pow-pos by)) in
+      rw is (mul-add-div_of_lt rest (omega only (two-pow-pos by)))
+
+  half : 2 ^ (w - by - 1) * 2 ^ by ≡ 2 ^ (w - 1)
+  half =
+      let sum : w - 1 ≡ w - by - 1 + by = omega only inside in
+      rw (← pow-add 2 (w - by - 1) by, ← sum) refl
+
+  -- The field's highest bit is the number's.
+  same_top : leb (2 ^ (w - by - 1)) quotient ≡ leb (2 ^ (w - 1)) a
+  same_top =
+      by_test (leb (2 ^ (w - by - 1)) quotient)
+        (λ is.
+          let more : 2 ^ (w - by - 1) * 2 ^ by ≤ quotient * 2 ^ by = mul-le-mul_right (2 ^ by) (grind_qf only is) in
+          let so : 2 ^ (w - 1) ≤ a = omega only (more, half, parts) in
+          is ∙ sym (grind_qf only so))
+        λ is.
+          let below : quotient + 1 ≤ 2 ^ (w - by - 1) = grind_qf only is in
+          let more : (quotient + 1) * 2 ^ by ≤ 2 ^ (w - by - 1) * 2 ^ by = mul-le-mul_right (2 ^ by) below in
+          let ring : (q p : ℕ) → (q + 1) * p ≡ q * p + p = λ q p. grind_qf in
+          let so : a < 2 ^ (w - 1) = omega only (more, ring quotient (2 ^ by), half, parts, mod-lt a (two-pow-pos by)) in
+          is ∙ sym (grind_qf only so)
+
+is_moved_64 : (a by : ℕ) → a < 2 ^ 64 → (0 < by) × (by < 64)
+    → moved_field Richer.sbfm 64 by 63 a a ≡ Execute.shifted asrv a by
+is_moved_64 a by small inside =
+    let falls : leb by 63 ≡ true = grind_qf only inside in
+    let size : 63 - by + 1 ≡ 64 - by = omega only inside in
+    let less = is_less 64 by a inside small in
+    let same = same_top 64 by a inside small in
+    let whole : a / 2 ^ by % 2 ^ (64 - by) ≡ a / 2 ^ by = mod-eq_of_lt less in
+    rw (falls, size, whole, same)
+      (by_test (leb (2 ^ 63) a)
+        (λ is. rw is (omega only (other 64 by a inside small, less, below 64 by inside)))
+        λ is. rw is (omega only (less, below 64 by inside)))
+
+is_moved_32 : (a by : ℕ) → a < 2 ^ 32 → (0 < by) × (by < 32)
+    → moved_field Richer.sbfm 32 by 31 a a ≡ RicherRuns.shifted Richer.asr 32 a by % 2 ^ 32
+is_moved_32 a by small inside =
+    let falls : leb by 31 ≡ true = grind_qf only inside in
+    let size : 31 - by + 1 ≡ 32 - by = omega only inside in
+    let less = is_less 32 by a inside small in
+    let same = same_top 32 by a inside small in
+    let whole : a / 2 ^ by % 2 ^ (32 - by) ≡ a / 2 ^ by = mod-eq_of_lt less in
+    rw (falls, size, whole, same)
+      (by_test (leb (2 ^ 31) a)
+        (λ is. rw is (omega only (other 32 by a inside small, less, below 32 by inside)))
+        λ is. rw is (omega only (less, below 32 by inside)))
+
+-- ## The instruction
+
+abbrev as_size : Bool → Size
+as_size wide = cond wide Size.S64 Size.S32
+
+abbrev downs : (wide : Bool) (d : Reg) (count : ℕ) → Inst
+downs wide d count = plain_op (Op.Shift ShiftOp.Sar (as_size wide) (Rm.Reg d) count)
+
+abbrev becoming : (wide : Bool) (d : Reg) (by : ℕ) → Core → Core
+becoming wide d by core =
+    let w = size (as_size wide) in
+    let a = low_part w (core.gpr d.n) in
+    set_flags (set_gpr core d.n (shift_val ShiftOp.Sar w a by)) (shift_flags ShiftOp.Sar w a by core.flags)
+
+mod _ (d : Reg) (count next : ℕ) (core : Core) where
+  unfolding exec perform meaning
+  runs : (wide : Bool) → exec (downs wide d count) next core ≡ some (at next (becoming wide d (count % places wide) core))
+  runs true = refl
+  runs false = refl
+
+cut_again : (n : ℕ) → n % 2 ^ 32 % 2 ^ 64 ≡ n % 2 ^ 32
+cut_again n = omega
+
+is_asked : (wide : Bool) (a by : ℕ) → a < 2 ^ 64 → (0 < by) × (by < places wide)
+    → moved_field Richer.sbfm (places wide) by (places wide - 1) (a % 2 ^ places wide) (a % 2 ^ places wide) % 2 ^ 64
+      ≡ shift_val ShiftOp.Sar (size (as_size wide)) (low_part (size (as_size wide)) a) by
+is_asked true a by small inside =
+    let whole : a % 2 ^ 64 ≡ a = mod-eq_of_lt small in
+    rw whole (ap (◌% 2 ^ 64) (is_moved_64 a by small inside) ∙ alike_64 a by small ∙ sym (shift_sar Width.w64 a small by))
+is_asked false a by small inside =
+    ap (◌% 2 ^ 64) (is_moved_32 (a % 2 ^ 32) by omega inside) ∙ cut_again _ ∙ alike_32 (a % 2 ^ 32) by omega
+    ∙ sym (shift_sar Width.w32 (a % 2 ^ 32) omega by)
+
+mod _ (d : Reg) (count : ℕ) where
+  test_means : (wide : Bool) → (is_ours d.n && has_places wide count) ≡ true → AreFields wide d.n (count % places wide)
+  test_means true all =
+      let (one, other) = both_true (is_ours d.n) _ all in
+      (lt_of_ltb d.n 16 one, grind_qf only other, mod-lt count omega)
+  test_means false all =
+      let (one, other) = both_true (is_ours d.n) _ all in
+      (lt_of_ltb d.n 16 one, grind_qf only other, mod-lt count omega)
+
+  are_lost : (wide : Bool) (f : Flag) → origin false (downs wide d count) f ≡ Origin.lost
+  are_lost true _ = refl
+  are_lost false _ = refl
+
+  quiet_down : (wide : Bool) → Sound false (downs wide d count) (shift_words false ShiftOp.Sar (as_size wide) (Rm.Reg d) count)
+  quiet_down true =
+      lossy_words_are_sound (downs true d count) (is_ours d.n && has_places true count) _ (test_means true)
+        [ word true d.n (count % 64) ] (it_is true d.n (count % 64)) [] (becoming true d (count % 64)) (are_lost true)
+        ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt)
+        (λ small. ((is_word d.n (count % 64) true small, fits d.n (count % 64) true small), tt)) (λ core next. runs d count next core true)
+        λ core cpu small well stands_for.
+          let stood = sets_register d.n _ _ (rw (reads {s = cpu.registers} d.n small.0 stands_for)
+            (is_asked true (core.gpr d.n) (count % 64) (well.0 d.n) (small.1, small.2))) stands_for in
+          record { gpr = stood.gpr; vec = stood.vec; same_bytes = stood.same_bytes }
+  quiet_down false =
+      lossy_words_are_sound (downs false d count) (is_ours d.n && has_places false count) _ (test_means false)
+        [ word false d.n (count % 32) ] (it_is false d.n (count % 32)) [] (becoming false d (count % 32)) (are_lost false)
+        ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt)
+        (λ small. ((is_word d.n (count % 32) false small, fits d.n (count % 32) false small), tt)) (λ core next. runs d count next core false)
+        λ core cpu small well stands_for.
+          let stood = sets_register d.n _ _ (rw (reads {s = cpu.registers} d.n small.0 stands_for)
+            (is_asked false (core.gpr d.n) (count % 32) (well.0 d.n) (small.1, small.2))) stands_for in
+          record { gpr = stood.gpr; vec = stood.vec; same_bytes = stood.same_bytes }
+
+loud_down : (it : Inst) (test : Bool) → Sound true it (cond test none none)
+loud_down _ true = refused
+loud_down _ false = refused
+
+pub downs_are_sound : (sets : Bool) (s : Size) (d : Reg) (count : ℕ)
+    → Sound sets (plain_op (Op.Shift ShiftOp.Sar s (Rm.Reg d) count)) (shift_words sets ShiftOp.Sar s (Rm.Reg d) count)
+downs_are_sound false Size.S64 d count = quiet_down d count true
+downs_are_sound false Size.S32 d count = quiet_down d count false
+downs_are_sound true _ _ _ = loud_down _ _
