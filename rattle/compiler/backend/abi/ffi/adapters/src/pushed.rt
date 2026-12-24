@@ -8,7 +8,8 @@
 //! `runtime_words::block` says, and two routines of the runtime move that to and from the registers:
 //!
 //! - `_call_c` (see [`crate::call_c`]) takes the block at `r10`, whose stack arguments follow it. It calls C
-//!   with them and writes C's result back.
+//!   with them and writes C's result back. A call with nothing on C's stack goes to `_call_c_in_registers`
+//!   instead, which does the same and never writes sp.
 //! - `_enter` ([`crate::enter`]) is what an `extern "C" fn` jumps to, with x16 at what follows. It makes the
 //!   block from C's registers, calls what follows on a Rattle stack with the block at `r10`, and gives C the
 //!   result that this wrote back.
@@ -74,6 +75,19 @@ struct Adapter<'a> {
     size: u64,
 }
 
+/// Which routine calls C. The one for `InRegisters` copies no arguments to C's stack.
+#[derive(Clone, Copy)]
+enum Passing {
+    InRegisters,
+    OnStack,
+}
+
+fn passing(stack_bytes: u64) -> Passing
+    ensures { result ≡ InRegisters → stack_bytes ≡ 0 }
+{
+    if stack_bytes == 0 { Passing::InRegisters } else { Passing::OnStack }
+}
+
 /// Rattle calls this, and it calls a C function through its stub, or else its own first argument.
 pub(crate) fn call(plan: &Plan, stub: Option<ItemId>) -> Option<Code> {
     let mut adapter = Adapter::new(plan, Direction::ToC)?;
@@ -90,7 +104,11 @@ pub(crate) fn call(plan: &Plan, stub: Option<ItemId>) -> Option<Code> {
     adapter.emit(Mov(Rax, Imm(near(aligned(theirs)))));
     adapter.store(Rax, at(Rsp, block::STACK as i32));
     adapter.emit(Mov(R10, Reg(Rsp)));
-    adapter.refer(Call, crate::call_c().symbol());
+    let routine = match passing(theirs) {
+        Passing::InRegisters => crate::call_c_in_registers(),
+        Passing::OnStack => crate::call_c(),
+    };
+    adapter.refer(Call, routine.symbol());
 
     adapter.give_to_rattle()?;
     adapter.close_frame();
