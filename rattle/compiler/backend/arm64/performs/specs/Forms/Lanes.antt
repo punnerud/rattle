@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Operations on the lanes of two vector registers that A64 has in one word, `op Vd, Vn, Vm`.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.arm64_performs.specs.Forms.Packed use distance_words, product_words, shift_32_words
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.machine.types use Float, Width
+from Rattle.x64.types use ShiftOp, vector-FloatLaneOp as FloatLaneOp, vector-LaneOp as LaneOp, vector-Mix as Mix, vector-PackedOp as PackedOp, vector-Whole as Whole
+from native.Bool use eqb
+from std.Bool use cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub lane_size : Width → ℕ
+lane_size Width.W8 = 0
+lane_size Width.W16 = 0x400000
+lane_size Width.W32 = 0x800000
+lane_size Width.W64 = 0xC00000
+
+-- A64 has no `MUL`, and no least or greatest, of lanes of 64 bits.
+abbrev pub up_to_32 : Width → ℕ → Option ℕ
+up_to_32 Width.W64 _ = none
+up_to_32 w opcode = some (opcode + lane_size w)
+
+abbrev pub float_lane_size : Float → ℕ
+float_lane_size Float.F32 = 0
+float_lane_size Float.F64 = 0x400000
+
+-- `ADD`, `SUB`, `MUL`, `CMEQ`, `UMIN`, `UMAX`, `CMGT`, `SMIN`, `SMAX`, `UQADD`, `UQSUB`, `SQADD`, `SQSUB`, `ZIP1`, `ZIP2`, `AND`, `ORR` and `EOR`, and of floats `FADD`,
+-- `FSUB`, `FMUL`, `FDIV` and `FCMEQ`. x86's `Min` and `Max` choose otherwise than A64's, and have none.
+abbrev pub lanes_opcode : Whole → Option ℕ
+lanes_opcode (Whole.Lanes LaneOp.Add w) = some (0x4E208400 + lane_size w)
+lanes_opcode (Whole.Lanes LaneOp.Sub w) = some (0x6E208400 + lane_size w)
+lanes_opcode (Whole.Lanes LaneOp.Mul w) = up_to_32 w 0x4E209C00
+lanes_opcode (Whole.Lanes LaneOp.Eq w) = some (0x6E208C00 + lane_size w)
+lanes_opcode (Whole.Lanes LaneOp.MinUnsigned w) = up_to_32 w 0x6E206C00
+lanes_opcode (Whole.Lanes LaneOp.MaxUnsigned w) = up_to_32 w 0x6E206400
+lanes_opcode (Whole.Lanes LaneOp.Gt w) = some (0x4E203400 + lane_size w)
+lanes_opcode (Whole.Lanes LaneOp.MinSigned w) = up_to_32 w 0x4E206C00
+lanes_opcode (Whole.Lanes LaneOp.MaxSigned w) = up_to_32 w 0x4E206400
+lanes_opcode (Whole.Lanes LaneOp.AddClamped w) = some (0x6E200C00 + lane_size w)
+lanes_opcode (Whole.Lanes LaneOp.SubClamped w) = some (0x6E202C00 + lane_size w)
+lanes_opcode (Whole.Lanes LaneOp.AddClampedSigned w) = some (0x4E200C00 + lane_size w)
+lanes_opcode (Whole.Lanes LaneOp.SubClampedSigned w) = some (0x4E202C00 + lane_size w)
+lanes_opcode (Whole.Lanes LaneOp.UnpackLow w) = some (0x4E003800 + lane_size w)
+lanes_opcode (Whole.Lanes LaneOp.UnpackHigh w) = some (0x4E007800 + lane_size w)
+lanes_opcode (Whole.Packed PackedOp.Andps) = some 0x4E201C00
+lanes_opcode (Whole.Packed PackedOp.Orps) = some 0x4EA01C00
+lanes_opcode (Whole.Packed PackedOp.Xorps) = some 0x6E201C00
+lanes_opcode (Whole.Floats FloatLaneOp.Add f) = some (0x4E20D400 + float_lane_size f)
+lanes_opcode (Whole.Floats FloatLaneOp.Sub f) = some (0x4EA0D400 + float_lane_size f)
+lanes_opcode (Whole.Floats FloatLaneOp.Mul f) = some (0x6E20DC00 + float_lane_size f)
+lanes_opcode (Whole.Floats FloatLaneOp.Div f) = some (0x6E20FC00 + float_lane_size f)
+lanes_opcode (Whole.Floats FloatLaneOp.Eq f) = some (0x4E20E400 + float_lane_size f)
+lanes_opcode _ = none
+
+-- The numbers are below 32. The second operand may be 16, where a fetch from memory leaves it.
+abbrev pub word_of_three : Option ℕ → (d n m : ℕ) → Option ℕ
+word_of_three (some opcode) d n m = some (three_registers opcode d n m)
+word_of_three none _ _ _ = none
+
+-- A64 has `FCMGT` and `FCMGE`, so x86's less and at most are asked the other way round.
+-- `BIC` clears in its first operand what the second has, and x86's `ANDNPS` the other way round.
+-- `DUP` names the size of the lanes by where its number has its lowest one.
+abbrev pub spread_code : Width → ℕ
+spread_code Width.W8 = 1
+spread_code Width.W16 = 2
+spread_code Width.W32 = 4
+spread_code Width.W64 = 8
+
+abbrev pub lanes_word : Whole → (d first second : ℕ) → Option ℕ
+lanes_word (Whole.Packed PackedOp.Andnps) d first second = word_of_three (some 0x4E601C00) d second first
+lanes_word (Whole.Floats FloatLaneOp.Lt f) d first second =
+    word_of_three (some (0x6EA0E400 + float_lane_size f)) d second first
+lanes_word (Whole.Floats FloatLaneOp.Le f) d first second =
+    word_of_three (some (0x6E20E400 + float_lane_size f)) d second first
+lanes_word (Whole.Packed PackedOp.Cvtdq2ps) d _ second = word_of_three (some 0x4E20D800) d second 1
+lanes_word (Whole.Spread w) d _ second = word_of_three (some 0x4E000400) d second (spread_code w)
+lanes_word by d first second = word_of_three (lanes_opcode by) d first second
+
+-- `FMLA` adds to its target, as `vfmadd231` does.
+abbrev pub mixed_word : Mix → (d first second : ℕ) → Option ℕ
+mixed_word Mix.Singles d first second = word_of_three (some 0x4E20CC00) d first second
+mixed_word Mix.Doubles d first second = word_of_three (some 0x4E60CC00) d first second
+mixed_word Mix.Tops _ _ _ = none
+
+abbrev pub in_one_word : Option ℕ → Option (List ℕ)
+in_one_word (some word) = some [ word ]
+in_one_word none = none
+
+-- `SSHR Vd.16B, Vd.16B, #7` spreads each byte's highest bit over the byte, and `BSL` takes the second operand where it
+-- is set and else the first. The target holds the bits that choose, so neither may be in it.
+abbrev pub blend_words : (d first second : ℕ) → List ℕ
+blend_words d first second = [ 0x4F090400 + d * 32 + d, three_registers 0x6E601C00 d second first ]
+
+abbrev pub mixed_list : Mix → (d first second : ℕ) → Option (List ℕ)
+mixed_list Mix.Tops d first second = cond (eqb d first || eqb d second) none (some (blend_words d first second))
+mixed_list t d first second = in_one_word (mixed_word t d first second)
+
+abbrev pub lanes_list : Whole → (d first second : ℕ) → Option (List ℕ)
+lanes_list (Whole.Packed PackedOp.Psadbw) d first second = some (distance_words d first second)
+lanes_list (Whole.Packed PackedOp.Pmuludq) d first second = some (product_words d first second)
+lanes_list (Whole.ShiftBy ShiftOp.Shl Width.W32) d first second = some (shift_32_words true d first second)
+lanes_list (Whole.ShiftBy ShiftOp.Shr Width.W32) d first second = some (shift_32_words false d first second)
+lanes_list by d first second = in_one_word (lanes_word by d first second)

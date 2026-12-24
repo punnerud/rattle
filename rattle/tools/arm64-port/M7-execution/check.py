@@ -59,7 +59,7 @@ for line in (work/"p.build/prove/objects.tsv").read_text().splitlines():
         with (Path(directory)/(crate+".rto")).open("rb") as obj:
             image[key+"-object"] = obj.readline(64)
 for field, pc, size in [("child", 0x100004010, 68), ("parent", 0x100004070, 60),
-                        ("overflow", 0x1000041A0, 4)]:
+                        ("overflow", 0x1000041C0, 4)]:
     if not base <= pc <= base + len(text) - size:
         raise ValueError(field)
     image[field] = text[pc-base:pc-base+size]
@@ -415,7 +415,7 @@ unfolding child_id
     for theorem, before, after in [
         ("slid-call", "0x10000404c, 0x100004050, 0x100004094,", "0x10000404c, 0x100004050, 0x100004098,"),
         ("slid-return", "3992 (0x100004094 + z)", "3992 0x100004094"),
-        ("slid-traps", "0x10000401C, 0x100004020, 0x100004024, 0x1000041A0 ]", "0x10000401C, 0x100004020, 0x100004024, 0x1000041A4 ]"),
+        ("slid-traps", "0x10000401C, 0x100004020, 0x100004024, 0x1000041C0 ]", "0x10000401C, 0x100004020, 0x100004024, 0x1000041C4 ]"),
     ]:
         if core.count(before) != 1:
             raise ValueError(before)

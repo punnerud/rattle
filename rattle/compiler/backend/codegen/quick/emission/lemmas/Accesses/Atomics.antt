@@ -24,8 +24,9 @@ from Rattle.flat_ir.types use Op
 from Rattle.flat_machine.specs.Internal.Selected use Syncs
 from Rattle.flat_machine.specs.Internal.Shows use settled
 from Rattle.flat_machine.specs.Lines use plain
+from Rattle.flat_machine.specs.Target use rested, resting, rests
 use Rattle.o3_bytes.specs.Behaves as AtLine
-from Rattle.o3_bytes.specs.Behaves use IsDone, IsReady, Quietly, under
+from Rattle.o3_bytes.specs.Behaves use IsDone, IsReady, Quietly, settles as arrives_at, under, waits
 from Rattle.o3_interface.specs.Boundary use HasAccessed, IsAtAtomic
 from Rattle.o3_interface.specs.Emitted use HoldsNext, Runs, RunsInFrame
 from Rattle.o3_interface.specs.Frame use is_spill
@@ -36,9 +37,9 @@ from Rattle.x64.specs.Exec use exec
 from Rattle.x64.specs.State use Core
 from Rattle.x64_theory.specs.Lemmas.Keeps use exec-Kept
 from Rattle.o3_bytes.specs.Processor use
-    AreLow, MayRun, Registers, Step, chip_may_run, has_stepped, host_with
+    AreLow, Host, MayRun, Registers, Step, chip_may_run, has_stepped, host_with, outside
 use RattleFunction.Processor
-from RattleFunction.Processor use Access, Cpu, Rights
+from RattleFunction.Processor use Access, Cpu, Image, Rights
 from RattleLanguage.Bytes use range
 from RattleLemmas.Memory use Permission
 from RattleLemmas.Processor use IsWellFormed, at, set_mem
@@ -64,6 +65,16 @@ access_is_low : (operation : Atomic) (size : ℕ) (words : List ℕ)
 access_is_low atomic_load _ _ aligned is_low = (aligned, is_low)
 access_is_low release_store _ _ aligned is_low = (aligned, is_low)
 access_is_low _ _ _ aligned is_low = (aligned, is_low)
+
+-- Steps don't depend on which flags are counted on, only what holds after them does.
+wakes : (host : Host) (image : Image) {Then Now : Registers → Type 0} {now : Registers}
+    → ((last : Registers) → Then last → Now last)
+    → Quietly (resting host) image Then now
+    → Quietly host image Now now
+wakes _ _ gives (arrives_at done) = arrives_at (gives _ done)
+wakes host image gives (waits may keeps rest) =
+    waits may keeps λ readable writable bytes later went.
+      wakes host image gives (rest readable writable bytes later went)
 
 mod _ (it : Call) (now : State) where
   abbrev op : Op
@@ -118,14 +129,14 @@ mod _ (it : Call) (now : State) where
     ends = omega only (next_line_is it now.position, ap length syncs.has_lines,
         length-append syncs.first (plain syncs.instruction ∷ syncs.last))
 
-    syncs_line : AtLine.Syncs (machine (processor it)) it.x86.setting.image (it.behaves.address line)
+    syncs_line : AtLine.Syncs (resting (machine (processor it))) it.x86.setting.image (it.behaves.address line)
         syncs.instruction (it.behaves.address (suc line))
     syncs_line = (it.behaves.each line _ (head_is_at it line _ syncs.last listed) tt).1
 
     mod _ (cpu : Cpu Registers) (fits : IsWellFormed core) (opened : IsOpen it core)
         (ready : (perm : ℕ → Permission) → syncs.Ready state (record core { perm = perm }))
         (same_bytes : (address : ℕ) → cpu.bytes address ≡ core.mem address)
-        (is_ready : IsReady (machine (processor it)) it.x86.setting.image core syncs.instruction
+        (is_ready : IsReady (resting (machine (processor it))) it.x86.setting.image core syncs.instruction
           (it.behaves.address (suc line)) cpu.registers) where
       record Steps (found : Bytes) : Type 0 where
         after : Core
@@ -136,7 +147,7 @@ mod _ (it : Call) (now : State) where
             → ((address : ℕ) → later.bytes address ≡ after.mem address)
               × Quietly (machine (processor it)) it.x86.setting.image
                   (IsDone (machine (processor it)) it.x86.setting.image
-                    (at (it.behaves.address (suc line)) after))
+                    (at (it.behaves.address (suc line)) (outside after)))
                   later.registers
 
       steps : (found : Bytes) → AreBytes found → get_or words 0 0 % op.width ≡ 0 → Steps found
@@ -148,7 +159,10 @@ mod _ (it : Call) (now : State) where
             makes_run it.x86.setting.image (set_mem core found) syncs.instruction access makes
               (rw (has_range op.width words (atomic_of op.x)) aligned) in
           let (may_run, goes_on) = is_ready access found _ are_bytes makes (ran _) in
-          record { after = after; ran = ran 0; may_run = may_run; goes_on = goes_on }
+          record { after = after; ran = ran 0; may_run = may_run; goes_on = λ later step.
+              let (same, settling) = goes_on later step in
+              (same, wakes (machine (processor it)) it.x86.setting.image
+                (λ _ done bytes. rested (machine (processor it)) (done bytes)) settling) }
 
       is_at_atomic : IsAtAtomic (frame it) callee words (atomic_of op.x) op.width cpu
       is_at_atomic found _ are_bytes can_access =
@@ -158,11 +172,11 @@ mod _ (it : Call) (now : State) where
               (at 0 stepping.after) (are_bytes, are_bytes) (ready _) refl stepping.ran in
           let low = access_is_low (atomic_of op.x) op.width words can_access.is_aligned can_access.is_low in
           let now = record cpu { bytes = found } in
-          let host = machine (processor it) in
-          (chip_may_run host it.x86.setting.image rights now low stepping.may_run,
+          (chip_may_run it.x86 it.behaves.reads it.x86.setting.image rights now low stepping.may_run,
             λ later step address.
-              (stepping.goes_on later (has_stepped host it.x86.setting.image rights now low later step)).0
-                address
+              (stepping.goes_on later
+                (has_stepped it.x86 it.behaves.reads it.x86.setting.image rights now low
+                  stepping.may_run later step)).0 address
               ∙ done.0 address)
 
       resumes : (rank count : ℕ) (results : List ℕ) (later : Cpu Registers)
@@ -189,11 +203,12 @@ mod _ (it : Call) (now : State) where
                 accessed.can_access.is_low in
             let (stepped, settling) =
               stepping.goes_on accessed.stepped
-                (has_stepped (machine (processor it)) it.x86.setting.image rights
-                  (record cpu { bytes = accessed.seen }) low accessed.stepped accessed.step) in
+                (has_stepped it.x86 it.behaves.reads it.x86.setting.image rights
+                  (record cpu { bytes = accessed.seen }) low stepping.may_run accessed.stepped
+                  accessed.step) in
             let settles : Quietly (machine (processor it)) it.x86.setting.image
                 (IsDone (machine (processor it)) it.x86.setting.image
-                  (at (it.behaves.address (suc line)) stepping.after))
+                  (at (it.behaves.address (suc line)) (outside stepping.after)))
                 later.registers =
               rw accessed.same_registers settling in
             let before : Core = set_mem core later.bytes in
@@ -223,7 +238,7 @@ mod _ (it : Call) (now : State) where
               (exec-Kept syncs.instruction 0 (set_mem allowed accessed.seen) _
                 (fits.0, fits.1, accessed.are_bytes) stepping.ran).1 in
             runs_quietly (processor it) later.bytes settles λ most last done.
-              (leads_straight it {count = 0} {core = set_mem stepping.after later.bytes} syncs.last
+              (leads_straight it {count = 0} {core = set_mem (outside stepping.after) later.bytes} syncs.last
                   new syncs.last_is_straight (tail_is_at it line _ syncs.last listed)
                   (after_fits.0, after_fits.1, sane.has_bytes) ran
                   record {
@@ -255,9 +270,11 @@ mod _ (it : Call) (now : State) where
               rw (calls, is_callee small)
                 λ _ _ _ _.
                   runs_quietly (processor it) cpu.bytes
-                    (syncs_line core cpu.registers
-                      (shown_with_bytes (processor it) shown
-                        (record { registers = cpu.registers; bytes = core.mem }) refl))
+                    (wakes (machine (processor it)) it.x86.setting.image (λ _ ready. ready)
+                      (syncs_line core cpu.registers
+                        (rests (machine (processor it))
+                          (shown_with_bytes (processor it) shown
+                            (record { registers = cpu.registers; bytes = core.mem }) refl))))
                     λ _ last is_ready.
                       let now : Cpu Registers = record { registers = last; bytes = cpu.bytes } in
                       Runs.arrives (

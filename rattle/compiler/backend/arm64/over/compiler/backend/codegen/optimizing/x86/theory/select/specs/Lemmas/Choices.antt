@@ -1,0 +1,146 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- With ARM64's choices Mid's operations on floats are the processor's.
+from Arm64.Floats use
+    chosen_nan, default_nan, first_nan, first_signaling, given, is_signaling, quieted
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+use Rattle.mid.specs.Floats as Mid
+from Rattle.mid.specs.Floats use as_nan, first, operation, second
+from Rattle.mid.specs.Lemmas.Floats use by_second, half_lt, kept_nan
+from Rattle.mid.types use FloatOp
+from Rattle.wide_run.specs.Run use QuietNan
+use Rattle.x64.specs.Floats as Sse
+from Rattle.x64.specs.Floats use fused_nan
+from Rattle.x64_select_theory.specs.Choices use choices, sse
+use Rattle.x64_theory.specs.Lemmas.Floats as Laws
+from Rattle.x64_theory.specs.Lemmas.Floats use on_lane, on_three
+from RattleIeee.Arithmetic use mul_add
+from RattleIeee.Bits use nan_bits, of_bits, to_bits
+from RattleIeee.Float use Float, Format, binary32, binary64, is_nan
+from RattleLemmas.Proofs.Integers use leb_by_signs-eq
+from RattleLemmas.Widths use Width, bits, width_of
+from RattleX86Floats.Results use truncated
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+default_quiet : (g : Format) → QuietNan g (default_nan g)
+default_quiet binary32 = omega
+default_quiet binary64 = omega
+
+quieted_quiet : (g : Format) (a : ℕ)
+    → a < 2 ^ bits (width_of g)
+    → nan_bits g a ≡ true
+    → QuietNan g (quieted g a)
+quieted_quiet binary32 a f t = (grind_qf only (f, t), grind_qf only (f, t))
+quieted_quiet binary64 a f t = (grind_qf only (f, t), grind_qf only (f, t))
+
+either : (g : Format) (t : Bool) {m n : ℕ} → (t ≡ true → QuietNan g m) → QuietNan g n → QuietNan g (cond t m n)
+either g true if_so _ = if_so refl
+either g false _ if_not = if_not
+
+data AreWords (g : Format) : List ℕ → Type 0 where
+  no_words : AreWords g []
+  and_word : {n : ℕ} {rest : List ℕ}
+      → n < 2 ^ bits (width_of g)
+      → AreWords g rest
+      → AreWords g (n ∷ rest)
+
+first_quiet : (g : Format) (l : List ℕ) → AreWords g l → QuietNan g (first_nan g l)
+first_quiet g [] _ = default_quiet g
+first_quiet g (n ∷ l) (and_word f are) = either g (nan_bits g n) (quieted_quiet g n f) (first_quiet g l are)
+
+signaling_quiet : (g : Format) (l : List ℕ) (other : ℕ)
+    → AreWords g l
+    → QuietNan g other
+    → QuietNan g (first_signaling g l other)
+signaling_quiet g [] other _ q = q
+signaling_quiet g (n ∷ l) other (and_word f are) q =
+    either g (is_signaling g n) (λ t. quieted_quiet g n f (grind_qf only t)) (signaling_quiet g l other are q)
+
+chosen_quiet : (g : Format) (l : List ℕ) → AreWords g l → QuietNan g (chosen_nan g l)
+chosen_quiet g l are = signaling_quiet g l _ are (first_quiet g l are)
+
+second_alone : (nans signals : Bool) (q d : ℕ)
+    → cond signals q (cond nans q d) ≡ cond signals q (cond signals q (cond nans q (cond nans q d)))
+second_alone _ true q d = refl
+second_alone true false q d = refl
+second_alone false false q d = refl
+
+abbrev operands : FloatOp → (a b : ℕ) → List ℕ
+operands (FloatOp.Of u) a b = [ b ]
+operands _ a b = [ a, b ]
+
+heeds : (o : FloatOp) (g : Format) (a b : ℕ)
+    → chosen_nan g [ a, b ] ≡ chosen_nan g [ a, second o g b ]
+heeds o g a b =
+    by_second (λ x. chosen_nan g [ a, b ] ≡ chosen_nan g [ a, x ]) o g b refl λ e z. rw (e, z) refl
+
+-- the processor chooses by the operands that Mid shows it
+same_nan : (o : FloatOp) (g : Format) (a b : ℕ)
+    → chosen_nan g (operands o a b) ≡ chosen_nan g [ first o a b, second o g b ]
+same_nan (FloatOp.Of u) g a b = second_alone (nan_bits g b) (is_signaling g b) _ _
+same_nan FloatOp.Add g a b = heeds FloatOp.Add g a b
+same_nan FloatOp.Sub g a b = heeds FloatOp.Sub g a b
+same_nan FloatOp.Mul g a b = heeds FloatOp.Mul g a b
+same_nan FloatOp.Div g a b = heeds FloatOp.Div g a b
+
+in_place : (g : Format) (r : Float) (n : ℕ)
+    → QuietNan g n
+    → cond (is_nan r) n (to_bits g r) ≡ cond (is_nan r) (as_nan g n) (to_bits g r)
+in_place g r n q = ap (λ k. cond (is_nan r) k (to_bits g r)) (sym (kept_nan g n q))
+
+same_lane : (o : FloatOp) (g : Format) (a b : ℕ)
+    → on_lane (Sse.in_lanes (sse o)) g a b
+      ≡ given g (chosen_nan g (operands o a b)) (operation o g (of_bits g a) (of_bits g b))
+unfolding on_lane
+same_lane (FloatOp.Of u) g a b = refl
+same_lane FloatOp.Add g a b = refl
+same_lane FloatOp.Sub g a b = refl
+same_lane FloatOp.Mul g a b = refl
+same_lane FloatOp.Div g a b = refl
+
+are_words : (o : FloatOp) (g : Format) (a b : ℕ)
+    → a < 2 ^ bits (width_of g)
+    → b < 2 ^ bits (width_of g)
+    → AreWords g (operands o a b)
+are_words (FloatOp.Of u) g a b f k = and_word k no_words
+are_words FloatOp.Add g a b f k = and_word f (and_word k no_words)
+are_words FloatOp.Sub g a b f k = and_word f (and_word k no_words)
+are_words FloatOp.Mul g a b f k = and_word f (and_word k no_words)
+are_words FloatOp.Div g a b f k = and_word f (and_word k no_words)
+
+pub arith_is : (o : FloatOp) (g : Format) (a b : ℕ)
+    → a < 2 ^ bits (width_of g)
+    → b < 2 ^ bits (width_of g)
+    → Sse.arith (sse o) g a b ≡ Mid.arith choices o g a b
+unfolding Mid.arith choices
+arith_is o g a b f k =
+    let r = operation o g (of_bits g a) (of_bits g b) in
+    Laws.float_lane_is _ g a b f k
+    ∙ same_lane o g a b
+    ∙ in_place g r _ (chosen_quiet g _ (are_words o g a b f k))
+    ∙ ap (λ n. cond (is_nan r) (as_nan g n) (to_bits g r)) (same_nan o g a b)
+
+pub fused_is : (g : Format) (a b c : ℕ)
+    → a < 2 ^ bits (width_of g)
+    → b < 2 ^ bits (width_of g)
+    → c < 2 ^ bits (width_of g)
+    → Sse.fused g a b c ≡ Mid.fused choices g a b c
+unfolding on_three Mid.fused choices
+fused_is g a b c f k l =
+    Laws.fused_is g a b c f k l
+    ∙ in_place g (mul_add g (of_bits g a) (of_bits g b) (of_bits g c)) (fused_nan g a b c)
+        (either g _ (λ _. default_quiet g)
+          (chosen_quiet g [ c, a, b ] (and_word l (and_word f (and_word k no_words)))))
+
+pub truncated_is : (g : Format) (w : Width) (a : ℕ) → truncated g w a ≡ Mid.to_int choices g w a
+unfolding Mid.to_int choices
+truncated_is g w a = rw (leb_by_signs-eq, mod-eq_of_lt (half_lt w))
+
+pub to_int_is : (g : Format) (w : Width) (a : ℕ)
+    → a < 2 ^ bits (width_of g)
+    → Sse.to_int g w a ≡ Mid.to_int choices g w a
+to_int_is g w a h = Laws.to_int_is g w a h ∙ truncated_is g w a

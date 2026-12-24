@@ -2,33 +2,36 @@
 
 -- Moves between registers, and constants.
 
-from Arm64.Decode use logic, movk, movz, orr
+from Arm64.Decode use logic, movk, movz, orr, richer
+from Arm64.Richer use move_wide, movn
 from Arm64.State use reg
-from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.arm64_performs.specs.Forms.Common use is_ours
 from Rattle.arm64_performs.specs.Forms.Moves use const_words, move_words
 from Rattle.arm64_performs.specs.Lemmas.Memory use memory_moves_are_sound
 from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, are_ours, goes, refused
 from Rattle.arm64_performs.specs.Lemmas.Stepping use reads, sets as sets_register, shows, stands
 from Rattle.arm64_performs.specs.Shown use Host, Shows
-from Rattle.arm64_theory.specs.Lemmas.Decoding use is_movk, is_movz, is_orr
-from Rattle.arm64_theory.specs.Lemmas.Steps use and_word, ends, no_words, on, then
-from Rattle.assembler.specs.Encoding use constant_words, three_registers
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_movk, is_movn, is_movz, is_orr
+from Rattle.arm64_theory.specs.Lemmas.Follows use constants
+from Rattle.arm64_theory.specs.Lemmas.Steps use Goes, HasWords, and_word, ends, no_words, on, then
+from Rattle.assembler.specs.Encoding use constant_words, part_word, three_registers
 from Rattle.assembler.specs.Follows use arrives
 from Rattle.machine.types use Reg, Size
 from Rattle.x64.specs.Exec use exec, meaning
 from Rattle.x64.specs.State use State
 from Rattle.x64.types use Coding, Inst, Op-Type as Op, Rm
-from RattleFunction.Processor use Image
+from RattleFunction.Processor use Image, plain
 from RattleLemmas.Instructions use perform
 from RattleLemmas.Memory use update
-from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Proofs.Tests use le_of_leb, lt_of_ltb
 from RattleLists.Cases use both_true, guarded, same_some
 from native.Bits use zero-bit_or
-from native.Bool use ltb
+from native.Bool use leb, ltb
+from native.List use length
 from package.X86.State.Control use Flag
-from std.Bool use Bool, false, true, ◌&&◌
-from std.List use [], ◌∷◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
 from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
 
 mod _ (host : Host) (image : Image) (here next : ℕ) where
@@ -73,28 +76,93 @@ mod _ (host : Host) (image : Image) (here next : ℕ) where
       → Site host image here next sets (constant d value) (constant_words d.n value)
       → Does host image here next (constant d value)
   unfolding exec perform meaning update
-  does_constant sets d value is_ours fits site readable writable low core cpu after well shown ran = elim site.has_words [
-    | then first (then second (then third (then fourth ends))) ↦
-        goes (movz d.n (value % 2 ^ 16) 0) first (is_movz _ _ (omega only is_ours)) refl refl shown.rip site.is_aligned (on (
-          goes (movk d.n (value / 2 ^ 16 % 2 ^ 16) 1) second (is_movk _ value 1 (omega only is_ours) omega) refl refl
-            (omega only (shown.rip, site.ends_at, site.is_low)) (omega only site.is_aligned) (on (
-              goes (movk d.n (value / 2 ^ 32 % 2 ^ 16) 2) third (is_movk _ value 2 (omega only is_ours) omega) refl refl
-                (omega only (shown.rip, site.ends_at, site.is_low)) (omega only site.is_aligned) (on (
-                  goes (movk d.n (value / 2 ^ 48 % 2 ^ 16) 3) fourth (is_movk _ value 3 (omega only is_ours) omega) refl refl
-                    (omega only (shown.rip, site.ends_at, site.is_low)) (omega only site.is_aligned) (arrives (
-                      subst (λ (last : State). Shows host last.core last.pc _) (same_some ran)
-                        (shows (omega only (shown.rip, site.ends_at, site.is_low))
-                          (λ f is_read. shown.flags f (passes sets f is_read))
-                          (record {
-                            gpr = λ n small. grind_qf only (shown.gpr n small, small, is_ours, fits);
-                            vec = shown.vec;
-                            same_bytes = shown.bytes;
-                          }))))))))))
-  ]
+  does_constant sets d value is_ours fits site readable writable low core cpu after well shown ran =
+      by_size (ltb value (2 ^ 16)) (ltb value (2 ^ 32)) (leb (2 ^ 64 - 2 ^ 16) value) (leb (2 ^ 64 - 2 ^ 32) value)
+        refl refl refl refl site.has_words site.ends_at
     where
       passes : (sets : Bool) (f : Flag) → host.is_read next f ≡ true → host.is_read here f ≡ true
       passes true f is_read = site.flags.passes f is_read
       passes false f is_read = site.flags.passes f is_read
+
+      chosen : (a b c e : Bool) → List ℕ
+      chosen a b c e =
+          cond a [ part_word 0xD2800000 d.n value 0 ] (
+            cond b [ part_word 0xD2800000 d.n value 0, part_word 0xF2800000 d.n value 1 ] (
+              cond c [ part_word 0x92800000 d.n (2 ^ 64 - 1 - value) 0 ] (
+                cond e [ part_word 0x92800000 d.n (2 ^ 64 - 1 - value) 0, part_word 0xF2800000 d.n value 1 ]
+                  [ part_word 0xD2800000 d.n value 0, part_word 0xF2800000 d.n value 1, part_word 0xF2800000 d.n value 2,
+                    part_word 0xF2800000 d.n value 3 ])))
+
+      by_size : (a b c e : Bool)
+          → ltb value (2 ^ 16) ≡ a
+          → ltb value (2 ^ 32) ≡ b
+          → leb (2 ^ 64 - 2 ^ 16) value ≡ c
+          → leb (2 ^ 64 - 2 ^ 32) value ≡ e
+          → HasWords image here (chosen a b c e)
+          → next ≡ here + 4 * length (chosen a b c e)
+          → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+      by_size true _ _ _ is _ _ _ (then first ends) is_end =
+          goes (movz d.n (value % 2 ^ 16) 0) first (is_movz _ _ (omega only is_ours)) refl refl shown.rip site.is_aligned (arrives (
+            subst (λ (last : State). Shows host last.core last.pc _) (same_some ran)
+              (shows (omega only (shown.rip, is_end, site.is_low))
+                (λ f is_read. shown.flags f (passes sets f is_read))
+                (record {
+                  gpr = λ n small. grind_qf only (shown.gpr n small, small, is_ours, fits, lt_of_ltb value (2 ^ 16) is);
+                  vec = shown.vec;
+                  same_bytes = shown.bytes;
+                }))))
+      by_size false true _ _ _ is _ _ (then first (then second ends)) is_end =
+          goes (movz d.n (value % 2 ^ 16) 0) first (is_movz _ _ (omega only is_ours)) refl refl shown.rip site.is_aligned (on (
+            goes (movk d.n (value / 2 ^ 16 % 2 ^ 16) 1) second (is_movk _ value 1 (omega only is_ours) omega) refl refl
+              (omega only (shown.rip, is_end, site.is_low)) (omega only site.is_aligned) (arrives (
+              subst (λ (last : State). Shows host last.core last.pc _) (same_some ran)
+                (shows (omega only (shown.rip, is_end, site.is_low))
+                  (λ f is_read. shown.flags f (passes sets f is_read))
+                  (record {
+                    gpr = λ n small. grind_qf only (shown.gpr n small, small, is_ours, fits, lt_of_ltb value (2 ^ 32) is);
+                    vec = shown.vec;
+                    same_bytes = shown.bytes;
+                  }))))))
+      by_size false false true _ _ _ is _ (then first ends) is_end =
+          goes (richer (move_wide true movn ((2 ^ 64 - 1 - value) % 2 ^ 16) 0 d.n)) first
+          (is_movn d.n (2 ^ 64 - 1 - value) (omega only is_ours)) refl refl shown.rip site.is_aligned (arrives (
+            subst (λ (last : State). Shows host last.core last.pc _) (same_some ran)
+              (shows (omega only (shown.rip, is_end, site.is_low))
+                (λ f is_read. shown.flags f (passes sets f is_read))
+                (record {
+                  gpr = λ n small. grind_qf only (shown.gpr n small, small, is_ours, fits, le_of_leb (2 ^ 64 - 2 ^ 16) value is);
+                  vec = shown.vec;
+                  same_bytes = shown.bytes;
+                }))))
+      by_size false false false true _ _ _ is (then first (then second ends)) is_end =
+          goes (richer (move_wide true movn ((2 ^ 64 - 1 - value) % 2 ^ 16) 0 d.n)) first
+          (is_movn d.n (2 ^ 64 - 1 - value) (omega only is_ours)) refl refl shown.rip site.is_aligned (on (
+            goes (movk d.n (value / 2 ^ 16 % 2 ^ 16) 1) second (is_movk _ value 1 (omega only is_ours) omega) refl refl
+              (omega only (shown.rip, is_end, site.is_low)) (omega only site.is_aligned) (arrives (
+              subst (λ (last : State). Shows host last.core last.pc _) (same_some ran)
+                (shows (omega only (shown.rip, is_end, site.is_low))
+                  (λ f is_read. shown.flags f (passes sets f is_read))
+                  (record {
+                    gpr = λ n small. grind_qf only (shown.gpr n small, small, is_ours, fits, le_of_leb (2 ^ 64 - 2 ^ 32) value is);
+                    vec = shown.vec;
+                    same_bytes = shown.bytes;
+                  }))))))
+      by_size false false false false _ _ _ _ (then first (then second (then third (then fourth ends)))) is_end =
+          goes (movz d.n (value % 2 ^ 16) 0) first (is_movz _ _ (omega only is_ours)) refl refl shown.rip site.is_aligned (on (
+            goes (movk d.n (value / 2 ^ 16 % 2 ^ 16) 1) second (is_movk _ value 1 (omega only is_ours) omega) refl refl
+              (omega only (shown.rip, is_end, site.is_low)) (omega only site.is_aligned) (on (
+              goes (movk d.n (value / 2 ^ 32 % 2 ^ 16) 2) third (is_movk _ value 2 (omega only is_ours) omega) refl refl
+                (omega only (shown.rip, is_end, site.is_low)) (omega only site.is_aligned) (on (
+                goes (movk d.n (value / 2 ^ 48 % 2 ^ 16) 3) fourth (is_movk _ value 3 (omega only is_ours) omega) refl refl
+                  (omega only (shown.rip, is_end, site.is_low)) (omega only site.is_aligned) (arrives (
+                  subst (λ (last : State). Shows host last.core last.pc _) (same_some ran)
+                    (shows (omega only (shown.rip, is_end, site.is_low))
+                      (λ f is_read. shown.flags f (passes sets f is_read))
+                      (record {
+                        gpr = λ n small. grind_qf only (shown.gpr n small, small, is_ours, fits);
+                        vec = shown.vec;
+                        same_bytes = shown.bytes;
+                      }))))))))))
 
 pub moves_are_sound : (sets : Bool) (s : Size) (d : Reg) (src : Rm)
     → Sound sets (Inst.Op Coding.Plain (Op.Mov s d src)) (move_words s d src)
@@ -121,7 +189,5 @@ constants_are_sound sets d value = record {
   fits = λ code same.
       let (fits, is) = guarded (is_ours d.n && ltb value (2 ^ 64)) _ code same in
       let small = lt_of_ltb d.n 16 (both_true (is_ours d.n) (ltb value (2 ^ 64)) fits).0 in
-      rw (← same_some is) (
-        and_word (omega only small) (and_word (omega only small) (
-            and_word (omega only small) (and_word (omega only small) no_words))));
+      rw (← same_some is) (constants d.n value (omega only small));
 }

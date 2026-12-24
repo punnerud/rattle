@@ -2,13 +2,15 @@
 
 //! Loads and stores.
 //!
-//! An access has room for an offset of nine bits. X16 is free, and a longer offset or an index goes there first.
+//! An access has room for an offset of nine bits. X16 is free, and a longer offset or an index goes there first. A load
+//! or a store and no more has another form too, with room for an index and no offset.
 
 ghost {
     from Rattle.arm64_performs.specs.Forms.Memory use
-        access_words, base_way, by_way, extend_words, index_way, index_word, load_words, scale_bits, store_words, way_to
+        access_words, base_way, by_way, extend_words, index_way, index_word, load_words, plain_words, scale_bits, store_words,
+        way_to
 };
-ghost { from Rattle.arm64_performs.specs.Spelled use IsFetch, IsWay, Listed };
+ghost { from Rattle.arm64_performs.specs.Spelled use IsFetch, IsVectorFetch, IsWay, Listed };
 
 use crate::spell::{Words, part, registers, sum};
 use machine::{Reg, Scale, Width};
@@ -25,16 +27,23 @@ pub(crate) struct Way {
     pub(crate) offset: u32,
 }
 
-fn index(n: u32, m: u32, scale: Scale) -> u32
-    requires { (n < 32) × (m < 16) }
-    ensures { result ≡ index_word n m (scale_bits scale) }
+/// How many places the index is shifted.
+fn places(scale: Scale) -> u32
+    ensures { (result ≡ scale_bits scale) × (result < 4) }
 {
-    let by = match scale {
+    match scale {
         Scale::X1 => 0,
         Scale::X2 => 1,
         Scale::X4 => 2,
         Scale::X8 => 3,
-    };
+    }
+}
+
+fn index(n: u32, m: u32, scale: Scale) -> u32
+    requires { (n < 32) × (m < 16) }
+    ensures { result ≡ index_word n m (scale_bits scale) }
+{
+    let by = places(scale);
     registers(0x8B000000, 16, n, m) + by * 1024
 }
 
@@ -122,6 +131,22 @@ fn access(opcode: u32, log: u32, t: Reg, place: &Mem) -> Option<Words>
     at_way(opcode, log, t.n, place)
 }
 
+/// The access and nothing after it that needs the address, so one word is enough where it has room for the index.
+fn plain(opcode: u32, log: u32, t: Reg, place: &Mem) -> Option<Words>
+    requires { (opcode ≤ 0x38400000) × (log < 4) }
+    ensures { Listed result (plain_words opcode log t place.now) }
+{
+    if let Mem::Indexed { base, index, scale, disp } = place {
+        let shift = places(*scale);
+        if t.n < 16 && base.n < 16 && index.n < 16 && *disp == 0 && (shift == 0 || shift == log) {
+            let scaled = if shift == 0 { 0 } else { 0x1000 };
+            let word = opcode + log * 0x40000000 + 0x206800 + scaled + index.n * 0x10000 + base.n * 32 + t.n;
+            return Some(Words { count: 1, a: word, b: 0, c: 0, d: 0 });
+        }
+    }
+    access(opcode, log, t, place)
+}
+
 /// The address, and then the access of register `t`, whichever kind it is.
 pub(crate) fn at_way(opcode: u32, log: u32, t: u32, place: &Mem) -> Option<Words>
     requires { (opcode ≤ 0x3CC00000) × (log < 4) × (t < 16) }
@@ -152,11 +177,26 @@ pub(crate) fn fetch(log: u32, place: &Mem) -> Option<Words>
     })
 }
 
+/// The same, but `opcode` loads a float, of 2^log bytes, or 128 bits, into V16.
+pub(crate) fn fetch_vector(opcode: u32, log: u32, place: &Mem) -> Option<Words>
+    requires { (opcode ≤ 0x3CC00000) × (log < 4) }
+    ensures { IsVectorFetch result opcode log (way_to place.now) }
+{
+    let way = way(place)?;
+    let last = opcode + log * 0x40000000 + way.offset * 0x1000 + way.from * 32 + 16;
+    Some(match way.count {
+        0 => Words { count: 1, a: last, b: 0, c: 0, d: 0 },
+        1 => Words { count: 2, a: way.a, b: last, c: 0, d: 0 },
+        2 => Words { count: 3, a: way.a, b: way.b, c: last, d: 0 },
+        _ => Words { count: 4, a: way.a, b: way.b, c: way.c, d: last },
+    })
+}
+
 pub(crate) fn load(log: u32, dst: Reg, place: &Mem) -> Option<Words>
     requires { log < 4 }
     ensures { Listed result (load_words log dst place.now) }
 {
-    access(0x38400000, log, dst, place)
+    plain(0x38400000, log, dst, place)
 }
 
 pub(crate) fn store(w: Width, place: &Mem, src: Reg) -> Option<Words>
@@ -168,7 +208,7 @@ pub(crate) fn store(w: Width, place: &Mem, src: Reg) -> Option<Words>
         Width::W32 => 2,
         Width::W64 => 3,
     };
-    access(0x38000000, log, src, place)
+    plain(0x38000000, log, src, place)
 }
 
 pub(crate) fn extend(from: Narrow, dst: Reg, src: &Rm) -> Option<Words>

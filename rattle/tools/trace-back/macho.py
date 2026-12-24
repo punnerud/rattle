@@ -115,6 +115,8 @@ def constant(word):
     """The value of a `mov` of one constant, with its register, or None."""
     if word & 0xFF800000 == 0xD2800000:  # movz x, #n, lsl #s
         return word & 31, (word >> 5 & 0xFFFF) << 16 * (word >> 21 & 3)
+    if word & 0xFF800000 == 0x92800000:  # movn x, #n, lsl #s
+        return word & 31, ~((word >> 5 & 0xFFFF) << 16 * (word >> 21 & 3)) & (1 << 64) - 1
     if word & 0xFF8003E0 == 0xB20003E0:  # orr x, xzr, #bits
         n, immr, imms = word >> 22 & 1, word >> 16 & 63, word >> 10 & 63
         size = 64 if n else 1 << (5 - next((i for i in range(6) if not imms >> (5 - i) & 1), 5))

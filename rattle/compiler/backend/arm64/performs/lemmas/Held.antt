@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Several quiet words on one operand, which a register holds from before, or X17 after a load.
+
+from Arm64.Decode use Instr
+from Arm64.State use reg
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Memory use width_log
+from Rattle.arm64_performs.specs.Forms.Operands use fetched
+from Rattle.arm64_performs.specs.Lemmas.Alone use passes_all, still_shown
+from Rattle.arm64_performs.specs.Lemmas.Memory use Quiet, byte_size, is_whole
+from Rattle.arm64_performs.specs.Lemmas.Operands use keeping_is_sound
+from Rattle.arm64_performs.specs.Lemmas.Several use AllMean, AllQuiet, are_words, laters, tested_words_are_sound, walks
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, reads, shows
+from Rattle.arm64_performs.specs.Shown use permissions
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.machine.types use Reg, Width as Sized
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.types use Inst, Mem-Type as Mem, Rm
+from RattleFunction.Processor use Cpu, plain
+from RattleLemmas.Memory use allowed, can_read, load_bytes
+from RattleLemmas.Processor use IsWellFormed, at
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLists.Cases use both_true, guarded, same_some
+from native.List use length
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Arm64.State use Registers
+
+pub record ValueRuns (effect : ℕ → Core → Core) (AreSmall : Type 0) (n : ℕ) (words : List ℕ) : Type 0 where
+  pub first : Instr
+  pub others : List Instr
+  pub quiet : AllQuiet (first ∷ others)
+  pub means : AreSmall → n < 32 → AllMean words (first ∷ others)
+  pub lands : (core : Core) (cpu : Cpu Registers) (value : ℕ)
+      → AreSmall
+      → n < 31
+      → IsWellFormed core
+      → value < 2 ^ 64
+      → Stands core cpu.registers.x cpu.registers.q cpu.bytes
+      → reg cpu.registers n ≡ value
+      → let now = laters (first ∷ others) cpu in
+        Stands (effect value core) now.registers.x now.registers.q now.bytes
+
+mod _ (sets : Bool) (it : Rm → Inst) (effect : ℕ → Core → Core) (test : Bool) (AreSmall : Type 0) (are_small : test ≡ true → AreSmall)
+    (words : ℕ → List ℕ) (run : (n : ℕ) → ValueRuns effect AreSmall n (words n)) (is_quiet : (src : Rm) → Quiet sets (it src))
+    (same_flags : (value : ℕ) (core : Core) → (effect value core).flags ≡ core.flags) where
+  pub held_is_sound : (n : Reg)
+      → ((core : Core) (next : ℕ) → exec (it (Rm.Reg n)) next core ≡ some (at next (effect (core.gpr n.n) core)))
+      → Sound sets (it (Rm.Reg n)) (cond (test && is_ours n.n) (some (words n.n)) none)
+  held_is_sound n runs =
+      let does = run n.n in
+      tested_words_are_sound sets _ _ (AreSmall × (n.n < 16))
+        (λ all. let (one, other) = both_true test _ all in (are_small one, lt_of_ltb n.n 16 other))
+        (words n.n) does.first does.others (λ core. effect (core.gpr n.n) core) (is_quiet (Rm.Reg n)) does.quiet
+        (λ small. does.means small.0 (omega only small.1)) runs (λ core. same_flags (core.gpr n.n) core)
+        λ core cpu small well stands_for.
+          does.lands core cpu (core.gpr n.n) small.0 (omega only small.1) well (well.0 n.n) stands_for (reads {s = cpu.registers} n.n small.1 stands_for)
+
+  pub loaded_is_sound : (w : Sized) (place : Mem)
+      → ((next : ℕ) (core : Core) (after : State) → exec (it (Rm.Mem place)) next core ≡ some after
+        → (allowed can_read core.perm (byte_size w) (address core.gpr place) ≡ true)
+          × (after ≡ at next (effect (load_bytes core.mem (byte_size w) (address core.gpr place)) core)))
+      → Sound sets (it (Rm.Mem place)) (fetched (width_log w) place (cond test (some (words 17)) none))
+  loaded_is_sound w place runs =
+      let does = run 17 in
+      keeping_is_sound sets (it (Rm.Mem place)) _ w place (λ next core after ran. (runs next core after ran).0)
+        (λ host image here next readable writable core after code flags is_low well same ran now pc ready has at_words ends_at.
+          let (ours, is) = guarded test _ code same in
+          let own = record core { perm = permissions image (plain readable writable) } in
+          let small = are_small ours in
+          let ends : next ≡ pc + 4 * length (words 17) = ends_at ∙ ap (λ count. pc + 4 * count) (sym (ap length (same_some is))) in
+          let loaded = load_bytes core.mem (byte_size w) (address core.gpr place) in
+          walks does.first does.others (words 17) now pc ready.is_at ready.is_aligned (omega only (ends, is_low)) does.quiet (does.means small omega)
+            (subst (HasWords image pc) (sym (same_some is)) at_words)
+            λ is_end same_as. arrives (rw (runs next _ after ran).1
+              (shows (is_end ∙ sym ends)
+                (λ f is_read. rw (same_flags loaded _)
+                  (still_shown now.registers (laters (does.first ∷ does.others) now).registers same_as core.flags f (ready.flags f
+                    (passes_all {host = host} {sets = sets} {it = it (Rm.Mem place)} {here = here} {next = next} (is_quiet (Rm.Mem place)) flags.passes f is_read))))
+                (does.lands own now loaded small omega well (omega only (is_whole core.mem well.2 w (address core.gpr place)))
+                  (record { gpr = ready.stands_for.gpr; vec = ready.stands_for.vec; same_bytes = ready.stands_for.same_bytes }) has))))
+        λ own same.
+          let (ours, is) = guarded test _ own same in
+          subst AreWords (same_some is) (are_words (words 17) (does.first ∷ does.others) (does.means (are_small ours) omega))

@@ -1,5 +1,9 @@
 # Darwin stack helper for a specific Clang layout
 
+**Not checked today:** clang's helper has another layout, and [M7-validate](../M7-validate/) then assumes the full helper
+contract.
+
+
 This optional proof targets the suffix of `_rattle_darwin_start` seen on
 two retained Apple Silicon builds. It depends on the register allocation,
 branch distances and stub layout. A different SDK can require a different
@@ -110,7 +114,7 @@ all proof failures are fatal. The kernel checks the three blocks again.
 
 [HelperLaunch](HelperLaunch.antt) requires an aligned C SP, bounded
 registers, a valid byte store, a valid loaded DATA segment and a
-disjoint, page-aligned stack allocation. Both the 96-byte C save area
+disjoint, page-aligned stack allocation. Both the 224-byte C save area
 and the complete allocation including its guard must lie above DATA.
 Either order of the two areas is allowed. The allocation must end below
 2^63. The stack theorem derives the SP alignment, nonzero top, required

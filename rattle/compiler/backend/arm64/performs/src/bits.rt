@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Counts of zeros, the lowest set bit, `ANDN` and `BT`.
+
+ghost { from Rattle.arm64_performs.specs.Forms.Bits use all_bits_list, andn_words, bit_words, bits_words, three_words };
+ghost { from Rattle.arm64_performs.specs.Forms.Common use is_ours };
+ghost { from Rattle.arm64_performs.specs.Forms.Operands use fetched, operand_log };
+ghost { from Rattle.arm64_performs.specs.Spelled use AreListed, Listed };
+ghost { from std.Bool use cond, ◌&&◌ };
+ghost { from std.Option use none };
+
+use crate::integers::zero_test;
+use crate::operands::{after, log};
+use crate::shifts_by;
+use crate::spell::{FLIP, Long, Words, alone, one, registers, three, two};
+use machine::{Reg, Size};
+use x64::{BitOp, BitsOp, Mem, Rm, ThreeOp};
+
+pub(crate) fn counted(sets: bool, op: BitsOp, s: Size, dst: Reg, src: &Rm) -> Option<Long>
+    ensures { AreListed result (bits_words sets op s dst src.now) }
+{
+    let wide = match s {
+        Size::S64 => true,
+        Size::S32 => false,
+    };
+    match src {
+        Rm::Reg { reg } => alone(between(sets, wide, op, dst, *reg)),
+        Rm::Mem { mem } => from_memory(sets, wide, op, dst, mem),
+    }
+}
+
+fn between(sets: bool, wide: bool, op: BitsOp, d: Reg, n: Reg) -> Option<Words>
+    ensures { Listed result (cond (is_ours d.n && is_ours n.n) (all_bits_list sets wide op d.n n.n) none) }
+{
+    if d.n < 16 && n.n < 16 { counts(sets, wide, op, d.n, n.n) } else { None }
+}
+
+fn from_memory(sets: bool, wide: bool, op: BitsOp, d: Reg, place: &Mem) -> Option<Long>
+    ensures {
+        AreListed result (
+            fetched (operand_log wide) place.now (cond (is_ours d.n) (all_bits_list sets wide op d.n 17) none))
+    }
+{
+    after(log(wide), place, if d.n < 16 { counts(sets, wide, op, d.n, 17) } else { None })
+}
+
+fn counts(sets: bool, wide: bool, op: BitsOp, d: u32, n: u32) -> Option<Words>
+    requires { (d < 16) × (n < 31) }
+    ensures { Listed result (all_bits_list sets wide op d n) }
+{
+    let (rbit, clz, and) = if wide {
+        (0xDAC00000, 0xDAC01000, 0x8A000000)
+    } else {
+        (0x5AC00000, 0x5AC01000, 0x0A000000)
+    };
+    if sets {
+        let judge = 0xFA5F1000 + d * 32;
+        return match op {
+            BitsOp::Lzcnt => three(zero_test(wide, n), registers(clz, d, n, 0), judge),
+            BitsOp::Tzcnt => Some(Words {
+                count: 4,
+                a: zero_test(wide, n),
+                b: registers(rbit, 16, n, 0),
+                c: registers(clz, d, 16, 0),
+                d: judge,
+            }),
+            _ => None,
+        };
+    }
+    match op {
+        BitsOp::Lzcnt => one(registers(clz, d, n, 0)),
+        BitsOp::Tzcnt => two(registers(rbit, 16, n, 0), registers(clz, d, 16, 0)),
+        BitsOp::Blsi => two(registers(0xCB000000, 16, 31, n), registers(and, d, n, 16)),
+        BitsOp::Blsr => two(0xD1000400 + n * 32 + 16, registers(and, d, n, 16)),
+        BitsOp::Popcnt => Some(Words {
+            count: 4,
+            a: registers(if wide { 0x9E670000 } else { 0x1E270000 }, 16, n, 0),
+            b: 0x0E205A10,
+            c: 0x0E31BA10,
+            d: registers(0x9E660000, d, 16, 0),
+        }),
+    }
+}
+
+pub(crate) fn of_three(sets: bool, op: ThreeOp, s: Size, dst: Reg, src: &Rm, by: Reg) -> Option<Long>
+    ensures { AreListed result (three_words sets op s dst src.now by) }
+{
+    match op {
+        ThreeOp::Andn => alone(without(sets, s, dst, src, by)),
+        ThreeOp::Pdep | ThreeOp::Pext | ThreeOp::Shlx | ThreeOp::Shrx | ThreeOp::Sarx => shifts_by::words(op, s, dst, src, by),
+    }
+}
+
+fn without(sets: bool, s: Size, dst: Reg, src: &Rm, by: Reg) -> Option<Words>
+    ensures { Listed result (andn_words sets s dst src.now by) }
+{
+    let Rm::Reg { reg } = src else {
+        return None;
+    };
+    if sets || dst.n >= 16 || reg.n >= 16 || by.n >= 16 {
+        return None;
+    }
+    let bic = match s {
+        Size::S64 => 0x8A200000,
+        Size::S32 => 0x0A200000,
+    };
+    one(registers(bic, dst.n, reg.n, by.n))
+}
+
+pub(crate) fn tested(op: BitOp, s: Size, dst: Reg, at: Reg) -> Option<Words>
+    ensures { Listed result (bit_words op s dst at) }
+{
+    let BitOp::Test = op else {
+        return None;
+    };
+    if dst.n >= 16 || at.n >= 16 {
+        return None;
+    }
+    let lsrv = match s {
+        Size::S64 => 0x9AC02400,
+        Size::S32 => 0x1AC02400,
+    };
+    three(registers(lsrv, 16, dst.n, at.n), 0xBA1F8602, FLIP)
+}

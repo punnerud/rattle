@@ -1,0 +1,168 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Several words that touch neither memory nor the flags, one after another.
+
+from Arm64.Decode use Instr, decode
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Lemmas.Alone use IsQuiet, later
+from Rattle.arm64_performs.specs.Lemmas.Ending use ends_still
+from Rattle.arm64_performs.specs.Lemmas.Memory use Quiet
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, shows, stands
+from Rattle.arm64_performs.specs.Shown use permissions, shown_under
+from Rattle.arm64_performs.specs.Words use Origin, origin
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words, on, then
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use Inst
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Memory use update
+from RattleLemmas.Processor use IsWellFormed, at
+from RattleLists.Cases use guarded, same_some
+from Arm64.State use Registers
+from native.List use length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub laters : List Instr → Cpu Registers → Cpu Registers
+laters [] cpu = cpu
+laters (i ∷ rest) cpu = laters rest (later i cpu)
+
+abbrev pub AllQuiet : List Instr → Type 0
+AllQuiet [] = Unit
+AllQuiet (i ∷ rest) = IsQuiet i × AllQuiet rest
+
+abbrev pub AllMean : List ℕ → List Instr → Type 0
+AllMean [] [] = Unit
+AllMean (word ∷ words) (i ∷ rest) = ((decode word ≡ some i) × (word < 2 ^ 32)) × AllMean words rest
+AllMean _ _ = ⊥
+
+abbrev pub SameFlags : (one other : Registers) → Type 0
+SameFlags one other = (one.n ≡ other.n) × (one.z ≡ other.z) × (one.c ≡ other.c) × (one.v ≡ other.v)
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} where
+  -- At least one, so that the processor takes a step.
+  pub walks : (i : Instr) (its : List Instr) (words : List ℕ) (cpu : Cpu Registers) (pc : ℕ)
+      → cpu.registers.pc ≡ pc
+      → pc % 4 ≡ 0
+      → pc + 4 * length words < 2 ^ 64
+      → AllQuiet (i ∷ its)
+      → AllMean words (i ∷ its)
+      → HasWords image pc words
+      → ((laters (i ∷ its) cpu).registers.pc ≡ pc + 4 * length words
+        → SameFlags (laters (i ∷ its) cpu).registers cpu.registers
+        → Runs arm64_chip image (plain readable writable) Then (laters (i ∷ its) cpu))
+      → Goes image (plain readable writable) Then cpu
+  walks i its [] _ _ _ _ _ _ never _ _ = absurd never
+  walks i [] (word ∷ []) cpu pc is_at is_aligned low quiet means has rest =
+      let (goes_on, n_is, z_is, c_is, v_is) = quiet.0.2 cpu in
+      elim has [
+        | then it _ ↦
+          goes i it means.0.0 quiet.0.0 (quiet.0.1 cpu.registers) is_at is_aligned
+            (rest (goes_on ∙ omega only (is_at, low)) (n_is, z_is, c_is, v_is))
+      ]
+  walks i [] (_ ∷ _ ∷ _) _ _ _ _ _ _ means _ _ = absurd means.1
+  walks i (next ∷ its) (word ∷ words) cpu pc is_at is_aligned low quiet means has rest =
+      let (goes_on, n_is, z_is, c_is, v_is) = quiet.0.2 cpu in
+      elim has [
+        | then it others ↦
+          goes i it means.0.0 quiet.0.0 (quiet.0.1 cpu.registers) is_at is_aligned
+            (on (walks next its words (later i cpu) (pc + 4) (goes_on ∙ omega only (is_at, low)) (omega only is_aligned) (omega only low)
+              quiet.1 means.1 others
+              λ is_end (n, z, c, v). rest (is_end ∙ omega) (n ∙ n_is, z ∙ z_is, c ∙ c_is, v ∙ v_is)))
+      ]
+
+pub are_words : (words : List ℕ) (its : List Instr) → AllMean words its → AreWords words
+are_words [] [] _ = no_words
+are_words (_ ∷ words) (_ ∷ its) means = and_word means.0.1 (are_words words its means.1)
+are_words [] (_ ∷ _) never = absurd never
+are_words (_ ∷ _) [] never = absurd never
+
+-- The words put `value` in the vector register `d`. `b` may be V16, where a fetch from memory leaves an operand.
+pub record LaneRuns (value : (vec : ℕ → ℕ) (second : ℕ) → ℕ) (d a b : ℕ) (words : List ℕ) : Type 0 where
+  pub first : Instr
+  pub others : List Instr
+  pub quiet : AllQuiet (first ∷ others)
+  pub means : (d < 16) × (a < 16) × (b < 17) → AllMean words (first ∷ others)
+  pub lands : (core : Core) (cpu : Cpu Registers) (second : ℕ)
+      → (d < 16) × (a < 16)
+      → b < 17
+      → Stands core cpu.registers.x cpu.registers.q cpu.bytes
+      → cpu.registers.q b % 2 ^ 128 ≡ second
+      → let now = laters (first ∷ others) cpu in
+        Stands (record core { vec = update core.vec d (value core.vec second) }) now.registers.x now.registers.q now.bytes
+
+-- For words that leave no flag right, where no flag is read later.
+pub lossy_words_are_sound : (it : Inst) (test : Bool) (AreSmall : Type 0) → (test ≡ true → AreSmall)
+    → (words : List ℕ) (i : Instr) (its : List Instr) (becomes : Core → Core)
+    → ((f : Flag) → origin false it f ≡ Origin.lost)
+    → AllQuiet (i ∷ its)
+    → (AreSmall → AllMean words (i ∷ its))
+    → ((core : Core) (next : ℕ) → exec it next core ≡ some (at next (becomes core)))
+    → ((core : Core) (cpu : Cpu Registers)
+      → AreSmall
+      → IsWellFormed core
+      → Stands core cpu.registers.x cpu.registers.q cpu.bytes
+      → let now = laters (i ∷ its) cpu in Stands (becomes core) now.registers.x now.registers.q now.bytes)
+    → Sound false it (cond test (some words) none)
+lossy_words_are_sound it test AreSmall are_small words i its becomes are_lost quiet means runs does = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (ours, is) = guarded test _ code same in
+      let small = are_small ours in
+      let end : next ≡ here + 4 * length words = site.ends_at ∙ ap (λ n. here + 4 * n) (sym (ap length (same_some is))) in
+      let own = record core { perm = permissions image (plain readable writable) } in
+      let is_after = sym (same_some (sym (runs own next) ∙ ran)) in
+      walks i its words cpu here shown.rip site.is_aligned (omega only (end, site.is_low)) quiet (means small)
+        (subst (HasWords image here) (sym (same_some is)) site.has_words)
+        λ is_end _. arrives (rw is_after (shows (is_end ∙ sym end)
+          (λ f is_read. absurd (unread (host.is_read here f) (origin false it f) (are_lost f) (site.flags.passes f is_read)))
+          (does own cpu small well (stands (shown_under shown (permissions image (plain readable writable)))))));
+  fits = λ code same.
+      let (ours, is) = guarded test _ code same in
+      subst AreWords (same_some is) (are_words words (i ∷ its) (means (are_small ours)));
+}
+  where
+    unread : (before : Bool) (from : Origin) → from ≡ Origin.lost
+        → elim from [
+            | Origin.kept ↦ before ≡ true
+            | Origin.set ↦ Unit
+            | Origin.lost ↦ false ≡ true
+          ]
+        → ⊥
+    unread _ _ is = rw is λ never. false≢true never
+
+-- `becomes` is the core after the instruction, and `test` finds the registers' numbers small.
+pub tested_words_are_sound : (sets : Bool) (it : Inst) (test : Bool) (AreSmall : Type 0) → (test ≡ true → AreSmall)
+    → (words : List ℕ) (i : Instr) (its : List Instr) (becomes : Core → Core)
+    → Quiet sets it
+    → AllQuiet (i ∷ its)
+    → (AreSmall → AllMean words (i ∷ its))
+    → ((core : Core) (next : ℕ) → exec it next core ≡ some (at next (becomes core)))
+    → ((core : Core) → (becomes core).flags ≡ core.flags)
+    → ((core : Core) (cpu : Cpu Registers)
+      → AreSmall
+      → IsWellFormed core
+      → Stands core cpu.registers.x cpu.registers.q cpu.bytes
+      → let now = laters (i ∷ its) cpu in Stands (becomes core) now.registers.x now.registers.q now.bytes)
+    → Sound sets it (cond test (some words) none)
+tested_words_are_sound sets it test AreSmall are_small words i its becomes is_quiet quiet means runs same_flags does = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (ours, is) = guarded test _ code same in
+      let small = are_small ours in
+      let end : next ≡ here + 4 * length words = site.ends_at ∙ ap (λ n. here + 4 * n) (sym (ap length (same_some is))) in
+      let own = record core { perm = permissions image (plain readable writable) } in
+      let is_after = sym (same_some (sym (runs own next) ∙ ran)) in
+      walks i its words cpu here shown.rip site.is_aligned (omega only (end, site.is_low)) quiet (means small)
+        (subst (HasWords image here) (sym (same_some is)) site.has_words)
+        λ is_end flags. arrives (rw is_after (ends_still is_quiet site core _ cpu _ (same_flags own) shown
+          (is_end ∙ sym end) flags
+          (does own cpu small well (stands (shown_under shown (permissions image (plain readable writable)))))));
+  fits = λ code same.
+      let (ours, is) = guarded test _ code same in
+      subst AreWords (same_some is) (are_words words (i ∷ its) (means (are_small ours)));
+}

@@ -1,0 +1,320 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The values of one float, as `RattleIeee` has them, with ARM64's choice of NaN.
+from Arm64.Floats use
+    binary_result, chosen_nan, default_nan, first_nan, first_signaling, fused_result, given, is_infinite, is_quiet,
+    is_signaling, is_zero, operate, quieted
+use Arm64.Decode as Arm
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.machine.specs.Floats use unary
+from Rattle.machine.types use FloatUn
+from Rattle.x64.specs.Floats use
+    compare_flags, float_lane, fused, fused_fn, lane_fn, layout, of_int, order, precision,
+    format_of, predicate, to_format, to_int, unary_fn, unary_result, wide
+from Rattle.x64.types use vector-FloatLaneOp as FloatLaneOp
+use RattleIeee.Arithmetic as Ieee
+from RattleIeee.Bits use nan_bits, of_bits, to_bits
+from RattleIeee.Compare use eq, le, lt, ne
+from RattleIeee.Float use
+    Float, Format, binary32, binary32 as pat32, binary64, binary64 as pat64, is_nan
+from RattleLemmas.Floats use convert, from_int, other_format
+from RattleLemmas.Lanes use ones_if
+from RattleLemmas.Widths use Width, bits, width_of
+from RattleSep.Proofs.Ieee.Bits use to_bits-lt
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Fits use add-fits, div-fits, mul-fits, mul_add-fits, sqrt-fits, sub-fits, to_whole-fits
+from RattleTriples.Tests use T
+from RattleX86Floats.Formats use default_controls
+from RattleX86Floats.Proofs.Comparisons use FloatPredicate-bit_value, IsOutcome-compared
+from RattleX86Floats.Proofs.Conversions use toNat-Ieee-ofInt, toNat-convert, toNat-toSigned
+from RattleX86Floats.Proofs.Operations use toNat-FloatOp-apply
+from RattleX86Floats.Results use
+    IsOutcome, operation_result, satisfies, truncated
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt, zext_self
+from X86.Arith.Convert use Fraction-control, convertFloat, floatToInt
+from X86.Arith.FloatArith use FloatPredicate-apply, Precision-control
+from X86.Arith.FloatCompare use FloatOrder-flags, FloatPredicate-bit
+from X86.Base.Bits use Bits, ofBool, ofNat, sext, toNat
+from X86.State.Mxcsr use Mxcsr, initial
+use X86.Std.BitVec as V
+from X86.Std.BitVec use toNat_lt
+from X86.Syntax.General use Sign
+from X86.Syntax.Simd use FloatOp as Binary, Fraction
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Word : Format → ℕ → Type 0
+Word f a = a < 2 ^ bits (width_of f)
+
+abbrev pub test_of : FloatLaneOp → Float → Float → Bool
+test_of FloatLaneOp.Eq = eq
+test_of FloatLaneOp.Lt = lt
+test_of FloatLaneOp.Le = le
+test_of _ = ne
+
+abbrev pub tested : (Float → Float → Bool) → Format → ℕ → ℕ → ℕ
+tested t f a b = ones_if (width_of f) (t (of_bits f a) (of_bits f b))
+
+unfoldable pub on_lane : FloatLaneOp → Format → ℕ → ℕ → ℕ
+on_lane FloatLaneOp.Add = binary_result Arm.fadd
+on_lane FloatLaneOp.Mul = binary_result Arm.fmul
+on_lane FloatLaneOp.Sub = binary_result Arm.fsub
+on_lane FloatLaneOp.Div = binary_result Arm.fdiv
+on_lane FloatLaneOp.Min = operation_result Binary.min
+on_lane FloatLaneOp.Max = operation_result Binary.max
+on_lane (FloatLaneOp.Of u) = λ f _. unary_result u f
+on_lane test = tested (test_of test)
+
+unfoldable pub on_three : Format → ℕ → ℕ → ℕ → ℕ
+on_three = fused_result
+
+pub wide_is : (f : Format) → bits (width_of f) ≡ wide f
+wide_is binary32 = refl
+wide_is binary64 = refl
+
+pub word_lt : (f : Format) (x : Bits (wide f)) → Word f (toNat x)
+word_lt binary32 = toNat_lt
+word_lt binary64 = toNat_lt
+
+pub word_nat : (f : Format) (a : ℕ) → Word f a → toNat (ofNat (wide f) a) ≡ a
+word_nat binary32 = toNat-ofNat_of_lt 32
+word_nat binary64 = toNat-ofNat_of_lt 64
+
+pub tests : (o : FloatLaneOp) (x y : Float) → satisfies (predicate o) x y ≡ test_of o x y
+tests FloatLaneOp.Eq _ _ = grind_qf
+tests _ _ _ = grind_qf
+
+spread : (f : Format) (b : Bool) → toNat (sext (wide f) (ofBool 1 b)) ≡ ones_if (width_of f) b
+unfolding V.toNat V.ofNat V.ofInt V.toInt V.signExtend sext ofBool
+spread binary32 true = refl
+spread binary64 true = refl
+spread binary32 false = refl
+spread binary64 false = refl
+
+-- ---- ARM64's results are words of the format
+
+data AreWords (f : Format) : List ℕ → Type 0 where
+  no_words : AreWords f []
+  and_word : {n : ℕ} {rest : List ℕ} → Word f n → AreWords f rest → AreWords f (n ∷ rest)
+
+quieted-lt : (f : Format) (n : ℕ) → Word f n → nan_bits f n ≡ true → Word f (quieted f n)
+quieted-lt binary32 n small is_nan = grind_qf only (small, is_nan)
+quieted-lt binary64 n small is_nan = grind_qf only (small, is_nan)
+
+either : {f : Format} (b : Bool) {m n : ℕ} → (b ≡ true → Word f m) → Word f n → Word f (cond b m n)
+either true if_so _ = if_so refl
+either false _ if_not = if_not
+
+default-lt : (f : Format) → Word f (default_nan f)
+default-lt binary32 = omega
+default-lt binary64 = omega
+
+first-word : (f : Format) (operands : List ℕ) → AreWords f operands → Word f (first_nan f operands)
+first-word f [] _ = default-lt f
+first-word f (n ∷ rest) (and_word small others) =
+    either (nan_bits f n) (quieted-lt f n small) (first-word f rest others)
+
+signaling-word : (f : Format) (operands : List ℕ) (other : ℕ)
+    → AreWords f operands
+    → Word f other
+    → Word f (first_signaling f operands other)
+signaling-word f [] other _ small = small
+signaling-word f (n ∷ rest) other (and_word is_word others) small =
+    either (is_signaling f n) (λ signals. quieted-lt f n is_word (grind_qf only signals))
+      (signaling-word f rest other others small)
+
+chosen-lt : (f : Format) (operands : List ℕ) → AreWords f operands → Word f (chosen_nan f operands)
+chosen-lt f operands are = signaling-word f operands _ are (first-word f operands are)
+
+number-lt : (f : Format) (x : Float) → T (fits f x) → Word f (to_bits f x)
+number-lt binary32 x held = to_bits-lt binary32 x held
+number-lt binary64 x held = to_bits-lt binary64 x held
+
+given-lt : (f : Format) (instead : ℕ) (x : Float) → Word f instead → T (fits f x) → Word f (given f instead x)
+given-lt f instead x small held = either (is_nan x) (λ _. small) (number-lt f x held)
+
+unary-fitting : (u : FloatUn) (f : Format) (x : Float) → T (fits f (unary u f x))
+unary-fitting FloatUn.Sqrt f x = sqrt-fits f x
+unary-fitting FloatUn.Trunc f x = to_whole-fits Ieee.toward_zero f x
+unary-fitting FloatUn.Floor f x = to_whole-fits Ieee.toward_negative f x
+unary-fitting FloatUn.Ceil f x = to_whole-fits Ieee.toward_positive f x
+unary-fitting FloatUn.Round f x = to_whole-fits Ieee.ties_away f x
+unary-fitting FloatUn.RoundEven f x = to_whole-fits Ieee.ties_even f x
+
+unary-lt : (u : FloatUn) (f : Format) (a : ℕ) → Word f a → Word f (unary_result u f a)
+unary-lt u f a small =
+    given-lt f _ _ (chosen-lt f [ a ] (and_word small no_words)) (unary-fitting u f (of_bits f a))
+
+binary-fitting : (op : Arm.Arithmetic) (f : Format) (x y : Float) → T (fits f (operate op f x y))
+binary-fitting Arm.fadd f x y = add-fits f x y
+binary-fitting Arm.fsub f x y = sub-fits f x y
+binary-fitting Arm.fmul f x y = mul-fits f x y
+binary-fitting Arm.fdiv f x y = div-fits f x y
+
+binary-lt : (op : Arm.Arithmetic) (f : Format) (a b : ℕ) → Word f a → Word f b → Word f (binary_result op f a b)
+binary-lt op f a b first second =
+    given-lt f _ _ (chosen-lt f [ a, b ] (and_word first (and_word second no_words)))
+      (binary-fitting op f (of_bits f a) (of_bits f b))
+
+fused-word : (f : Format) (a b c : ℕ) → Word f a → Word f b → Word f c → Word f (fused_result f a b c)
+fused-word f a b c first second third =
+    given-lt f _ _
+      (either _ (λ _. default-lt f)
+        (chosen-lt f [ c, a, b ] (and_word third (and_word first (and_word second no_words)))))
+      (mul_add-fits f (of_bits f a) (of_bits f b) (of_bits f c))
+
+kept : (f : Format) (g : Format → ℕ)
+    → Word f (g f)
+    → toNat (ofNat (wide f) (g (format_of (precision f)))) ≡ g f
+kept binary32 g small = word_nat binary32 (g binary32) small
+kept binary64 g small = word_nat binary64 (g binary64) small
+
+-- ---- under any MXCSR with the default controls
+
+mod _ (f : Format) (R : Mxcsr) where
+  unary_at : (u : FloatUn) (z x y : Bits (wide f))
+      → toNat (unary_fn u (precision f) (default_controls R) z x y).value ≡ unary_result u f (toNat y)
+  unary_at u z x y =
+      kept f (λ f. unary_result u f (toNat y)) (unary-lt u f (toNat y) (word_lt f y))
+
+  pub bit_at : (o : FloatLaneOp) (x y : Bits (wide f))
+      → (FloatPredicate-bit (predicate o) (layout f) (default_controls R) x y).value
+        ≡ ofBool 1 (test_of o (of_bits f (toNat x)) (of_bits f (toNat y)))
+  bit_at o x y =
+      FloatPredicate-bit_value f R x y (predicate o)
+      ∙ ap (ofBool 1) (tests o (of_bits f (toNat x)) (of_bits f (toNat y)))
+
+  test_at : (o : FloatLaneOp) (z x y : Bits (wide f))
+      → toNat (FloatPredicate-apply (predicate o) (precision f) (default_controls R) z x y).value
+        ≡ tested (test_of o) f (toNat x) (toNat y)
+  unfolding FloatPredicate-apply
+  test_at o z x y = ap (λ (b : Bits 1). toNat (sext (wide f) b)) (bit_at o x y) ∙ spread f _
+
+  pub lane_at : (o : FloatLaneOp) (z x y : Bits (wide f))
+      → toNat (lane_fn o (precision f) (default_controls R) z x y).value
+        ≡ on_lane o f (toNat x) (toNat y)
+  unfolding on_lane
+  lane_at FloatLaneOp.Add z x y =
+      kept f (λ f. binary_result Arm.fadd f (toNat x) (toNat y)) (binary-lt Arm.fadd f _ _ (word_lt f x) (word_lt f y))
+  lane_at FloatLaneOp.Mul z x y =
+      kept f (λ f. binary_result Arm.fmul f (toNat x) (toNat y)) (binary-lt Arm.fmul f _ _ (word_lt f x) (word_lt f y))
+  lane_at FloatLaneOp.Sub z x y =
+      kept f (λ f. binary_result Arm.fsub f (toNat x) (toNat y)) (binary-lt Arm.fsub f _ _ (word_lt f x) (word_lt f y))
+  lane_at FloatLaneOp.Div z x y =
+      kept f (λ f. binary_result Arm.fdiv f (toNat x) (toNat y)) (binary-lt Arm.fdiv f _ _ (word_lt f x) (word_lt f y))
+  lane_at FloatLaneOp.Min z x y = toNat-FloatOp-apply f R Binary.min z x y
+  lane_at FloatLaneOp.Max z x y = toNat-FloatOp-apply f R Binary.max z x y
+  lane_at (FloatLaneOp.Of u) z x y = unary_at u z x y
+  lane_at test z x y = test_at test z x y
+
+  pub fused_at : (z x y : Bits (wide f))
+      → toNat (fused_fn (precision f) (default_controls R) z x y).value
+        ≡ on_three f (toNat x) (toNat y) (toNat z)
+  unfolding on_three
+  fused_at z x y =
+      kept f (λ f. fused_result f (toNat x) (toNat y) (toNat z)) (fused-word f _ _ _ (word_lt f x) (word_lt f y) (word_lt f z))
+
+  pub to_int_at : (w : Width) (x : Bits (wide f))
+      → toNat
+          (floatToInt
+            (layout f)
+            (Fraction-control (default_controls R) Fraction.truncated)
+            (bits w)
+            x Sign.signed).value
+        ≡ truncated f w (toNat x)
+  unfolding floatToInt Fraction-control
+  to_int_at w x = rw (zext_self x) (toNat-toSigned f R w x)
+
+pub to_format_at : (f : Format) (R : Mxcsr) (x : Bits (wide (other_format f)))
+    → toNat (convertFloat (precision (other_format f)) (precision f) (default_controls R) x).value
+      ≡ convert f (toNat x)
+unfolding convertFloat Precision-control
+to_format_at binary32 R x = rw (zext_self x) (toNat-convert pat32 R x)
+to_format_at binary64 R x = rw (zext_self x) (toNat-convert pat64 R x)
+
+-- ---- the values
+
+pub float_lane_is : (o : FloatLaneOp) (f : Format) (a b : ℕ)
+    → Word f a
+    → Word f b
+    → float_lane o f a b ≡ on_lane o f a b
+unfolding float_lane initial
+float_lane_is o f a b p q =
+    lane_at f initial o (ofNat (wide f) 0) (ofNat (wide f) a) (ofNat (wide f) b)
+    ∙ rw (word_nat f a p, word_nat f b q)
+
+pub fused_is :
+    (f : Format) (a b c : ℕ) → Word f a → Word f b → Word f c → fused f a b c ≡ on_three f a b c
+unfolding fused initial
+fused_is f a b c p q r =
+    fused_at f initial (ofNat (wide f) c) (ofNat (wide f) a) (ofNat (wide f) b)
+    ∙ rw (word_nat f a p, word_nat f b q, word_nat f c r)
+
+pub order_is : (f : Format) (a b : ℕ)
+    → Word f a
+    → Word f b
+    → IsOutcome
+        (order f a b)
+        (nan_bits f a || nan_bits f b)
+        (lt (of_bits f a) (of_bits f b))
+        (eq (of_bits f a) (of_bits f b))
+        (lt (of_bits f b) (of_bits f a))
+unfolding order initial
+order_is f a b p q =
+    rw (word_nat f a p, word_nat f b q) at
+      (IsOutcome-compared f initial (ofNat (wide f) a) (ofNat (wide f) b))
+
+pub compare_flags_is : (f : Format) (a b : ℕ)
+    → Word f a
+    → Word f b
+    → let u = nan_bits f a || nan_bits f b in
+      compare_flags f a b ≡ record {
+        cf = some (u || lt (of_bits f a) (of_bits f b));
+        pf = some u;
+        zf = some (u || eq (of_bits f a) (of_bits f b));
+        sf = some false;
+        of = some false;
+      }
+unfolding compare_flags FloatOrder-flags
+compare_flags_is f a b p q = let c = order_is f a b p q in rw (c.unordered, c.less, c.equal)
+
+pub to_int_is : (f : Format) (w : Width) (a : ℕ) → Word f a → to_int f w a ≡ truncated f w a
+unfolding to_int initial
+to_int_is f w a p = to_int_at f initial w (ofNat (wide f) a) ∙ ap (truncated f w) (word_nat f a p)
+
+pub of_int_is : (f : Format) (w : Width) (a : ℕ) → a < 2 ^ bits w → of_int f w a ≡ from_int f w a
+unfolding of_int initial
+of_int_is f w a p =
+    toNat-Ieee-ofInt f initial w (ofNat (bits w) a)
+    ∙ ap (from_int f w) (toNat-ofNat_of_lt (bits w) a p)
+
+pub to_format_is : (f : Format) (a : ℕ) → Word (other_format f) a → to_format f a ≡ convert f a
+unfolding to_format initial
+to_format_is f a p =
+    to_format_at f initial (ofNat (wide (other_format f)) a)
+    ∙ ap (convert f) (word_nat (other_format f) a p)
+
+-- ---- bounds
+
+pub float_lane-lt : (o : FloatLaneOp) (f : Format) (a b : ℕ) → Word f (float_lane o f a b)
+unfolding float_lane
+float_lane-lt o f a b = word_lt f _
+
+pub fused-lt : (f : Format) (a b c : ℕ) → Word f (fused f a b c)
+unfolding fused
+fused-lt f a b c = word_lt f _
+
+pub to_int-lt : (f : Format) (w : Width) (a : ℕ) → to_int f w a < 2 ^ bits w
+unfolding to_int
+to_int-lt f w a = toNat_lt _
+
+pub of_int-lt : (f : Format) (w : Width) (a : ℕ) → Word f (of_int f w a)
+unfolding of_int
+of_int-lt f w a = word_lt f _
+
+pub to_format-lt : (f : Format) (a : ℕ) → Word f (to_format f a)
+unfolding to_format
+to_format-lt f a = word_lt f _

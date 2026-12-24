@@ -7,7 +7,7 @@ from macho_facts import facts
 HERE = Path(__file__).resolve().parent
 CHILD = 0x100004010
 PARENT = 0x100004070
-TRAP = 0x1000041A0
+TRAP = 0x1000041C0
 PCS = (*range(CHILD, CHILD+17*4, 4), *range(PARENT, PARENT+15*4, 4), TRAP)
 
 
