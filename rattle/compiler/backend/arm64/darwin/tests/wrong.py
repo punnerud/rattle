@@ -29,6 +29,8 @@ LN, SC, LF2, TD = "specs/LastError.antt", "specs/Chip.antt", "lemmas/Failing.ant
 LT4, LD, LF = "lemmas/Tabled.antt", "lemmas/Distance.antt", "lemmas/Loose.antt"
 LZ1, LZ2, LZ3 = "lemmas/Hearing.antt", "lemmas/HearingWhole.antt", "lemmas/Reading.antt"
 LY1, LY2, LY3 = "lemmas/Saying.antt", "lemmas/SayingCode.antt", "lemmas/SayingWhole.antt"
+CO, CB = "lemmas/CallingOut.antt", "lemmas/CallingBack.antt"
+CW, CE = "lemmas/CallingWhole.antt", "lemmas/CallingExample.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
@@ -193,6 +195,18 @@ wrong |= {
     "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "from_front"),
     "a routine that doesn't save X15": (LB2 + " " + LT3, "move 27 15", "move 27 14", "keeps"),
     "a routine that asks for no room": (LT3, "(has_room : MayCall may_call start.registers.sp)", "(has_room : MayCall may_call start.registers.pc)", "asks_it"),
+    # A call of C.
+    "a C function that changes X29": (SC, "leb 19 number && ltb number 30", "leb 19 number && ltb number 29", "calls_c"),
+    "a call that saves its return address under the note": (CW, "(v 15 - reserve + 8 ≤ v 4 - 96)", "(v 15 - reserve ≤ v 4 - 96)", "has_places"),
+    "a block that has the return address in it": (CW, "(v 4 + 8 ≤ v 10)", "(v 4 ≤ v 10)", "has_places"),
+    "a call with arguments on the stack": (CW, "load 8 (v 10 + 80) ram ≡ 0", "load 8 (v 10 + 80) ram ≡ 16", "has_places"),
+    "a call that gives back another X30": (CB, "(30, v 30),", "(30, v 29),", "comes_back"),
+    "a call that doesn't save X22": (CO, "v 19, v 20, v 21, v 22 ]", "v 19, v 20, v 21, v 21 ]", "calls"),
+    "a call that reads X12 where X3 is": (CB, "0xA942348C", "0xA941348C", "comes_back"),
+    "a call that leaves its note": (CB, "0xF900029F,  -- STR XZR", "0xF900029D,  -- STR X29", "comes_back"),
+    "a C function that gives a number of its own": (CW, "is_answer : answer % 2 ^ function.bits ≡ function.gives given", "is_answer : answer % 2 ^ function.bits ≡ function.gives v", "calls_c"),
+    "the block with another address": (CE, "example_ram = stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at", "example_ram = stored 8 (2 ^ 41 + 2 ^ 17 + 72) (getpid_at + 4)", "gets_its_number"),
+    "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "gets_its_number"),
     "an exit with the buffer as code": (LL2 + " " + LS2, "(move 0 7)", "(move 0 6)", "runs_exit"),
     # The arguments and the environment.
     "a scan that takes the null for the last variable": (LX, "0xF85F012B", "0xF85F812B", "finds_variable"),
@@ -223,7 +237,7 @@ wrong |= {
     "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
-alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]
+alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits", "has_room"]; rings = ["finds_one"]
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
 proof.must = lambda *_: None  # It has checked the logic already, and only its words are needed.
