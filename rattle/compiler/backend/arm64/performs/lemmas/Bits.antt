@@ -2,16 +2,16 @@
 
 -- Counts of zeros, the lowest set bit, `ANDN` and `BT`.
 
-from Arm64.Decode use Instr, ccmp, clz, decode, decode_more, rbit, richer
+from Arm64.Decode use Instr, addv_8b, ccmp, cnt_8b, fmov_from_d, fmov_to_d, clz, decode, decode_more, rbit, richer
 from Arm64.Execute use execute, invert, reversed, wrap, zeros_above
 use Arm64.Richer as Richer
 from Arm64.RicherRuns use reversed_bits, zeros_above as short_zeros_above
-from Arm64.State use Registers, reg
+from Arm64.State use Registers, reg, vector
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_clz, is_rbit
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_clz, is_from_double, is_rbit, is_to_xmm
 from Rattle.arm64_performs.specs.Forms.Bits use
     after_bit, after_bits, after_three, all_bits_list, andn_words, bit_words, bits_list, bits_words, both_word, clear_word, judge_word,
-    judged_list, three_words, turn_word
+    judged_list, ones_words, three_words, turn_word
 from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers, flip, is_ours
 from Rattle.arm64_performs.specs.Forms.Memory use width_log
 from Rattle.arm64_performs.specs.Forms.Operands use fetched
@@ -20,7 +20,9 @@ from Rattle.arm64_performs.specs.Forms.Shifts use end_word
 from Rattle.arm64_performs.specs.Forms.ShiftsBy use shift_by_word
 from Rattle.arm64_performs.specs.Lemmas.Integers use is_set, own_width, plain_op, reg_fits, seen, zero_test_fits
 from Rattle.arm64_performs.specs.Lemmas.Operands use Fetching, fetched_is_sound
+from Rattle.arm64_performs.specs.Lemmas.Reading use is_word_to_vector
 from Rattle.arm64_performs.specs.Lemmas.Operations use cut, is_quiet, is_result, quiet, quiet_is_plain, result, width_of
+from Rattle.arm64_performs.specs.Lemmas.Packing use sets_aside
 from Rattle.arm64_performs.specs.Lemmas.Products use Later, Wrote, wrote_apart, wrote_aside, wrote_here, wrote_ours
 from Rattle.arm64_performs.specs.Lemmas.Shifts use digit_of, lowest_64, seen_fits, turned_by
 from Rattle.arm64_performs.specs.Lemmas.ShiftsBy use as_size, is_shifting, moved, shifting, shifts_by_are_sound, word_fits
@@ -33,6 +35,7 @@ from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions, shown_flag
 from Rattle.arm64_performs.specs.Words use origin
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of
 from Rattle.arm64_theory.specs.Lemmas.Counting use leading, reversed-lt, trailing
+from Rattle.arm64_theory.specs.Lemmas.Popcount use counts
 from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words, on, then
 from Rattle.assembler.specs.Encoding use three_registers
 from Rattle.assembler.specs.Follows use Runs, arrives
@@ -42,9 +45,9 @@ from Rattle.x64.specs.Exec use exec, meaning
 from Rattle.x64.specs.Flags use Flags, Is, flag, word
 from Rattle.x64.specs.State use Core, State, address
 from Rattle.x64.types use AluOp, BitOp, BitsOp, Inst, Mem-Type as Mem, Op-Type as Op, Rm, ThreeOp
-from Rattle.x64_theory.specs.Lemmas.Shifts use bits_blsi, bits_blsr, bits_lzcnt, bits_tzcnt, three_andn
+from Rattle.x64_theory.specs.Lemmas.Shifts use bits_blsi, bits_blsr, bits_lzcnt, bits_popcnt, bits_tzcnt, three_andn
 from RattleFunction.Processor use Cpu, Image, plain
-from RattleLemmas.Bits use count_leading_zeros, count_trailing_zeros
+from RattleLemmas.Bits use count_leading_zeros, count_low_ones, count_trailing_zeros
 from RattleLemmas.Instructions use perform
 from RattleLemmas.Memory use Permission, allowed, can_read
 from RattleLemmas.Processor use at, set_flags, set_gpr
@@ -63,7 +66,7 @@ from X86.Syntax.Operand use Half
 from native.Bits use bit_and-le_left, test_bit, test_bit_def
 from native.Bool use eqb, leb
 from native.List use length
-from native.Nat use mod-eq_of_lt
+from native.Nat use mod-eq_of_lt, pow-succ'
 from package.X86.State.Control use Flag
 from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌
@@ -74,6 +77,19 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev AreFields : (d n m : ℕ) → Type 0
 AreFields d n m = (d < 32) × (n < 32) × (m < 32)
+
+-- No bit is set above a number's own.
+none_above : (own more n : ℕ) → n < 2 ^ own → count_low_ones (own + more) n ≡ count_low_ones own n
+unfolding count_low_ones
+none_above zero more n small =
+    ap (λ count. count_low_ones count n) {x = zero + more} {y = more} (omega only []) ∙ nothing more n (omega only small)
+  where
+    nothing : (count n : ℕ) → n ≡ 0 → count_low_ones count n ≡ 0
+    nothing zero _ _ = refl
+    nothing (suc count) n empty = omega only (empty, nothing count (n / 2) (omega only empty))
+none_above (suc own) more n small =
+    let half : n / 2 < 2 ^ own = omega only (small, pow-succ' 2 own) in
+    ap (λ count. count_low_ones count n) {x = suc own + more} {y = suc (own + more)} (omega only []) ∙ ap (n % 2 +◌) (none_above own more (n / 2) half)
 
 abbrev turning : (wide counts : Bool) → (d n : ℕ) → Instr
 turning true true d n = clz d n
@@ -359,6 +375,14 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
         refl refl is_at is_aligned
         (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
 
+  taken_goes : (d : ℕ) → d < 32
+      → HasWord image pc (three_registers 0x9E660000 d 16 0)
+      → After d (vector now.registers 16 % 2 ^ 64)
+      → Now
+  taken_goes d small word rest =
+      goes (fmov_from_d d 16) word (is_from_double d 16 (small, omega only [])) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+
   negates_goes : (n : ℕ) → n < 32
       → HasWord image pc (three_registers 0xCB000000 16 31 n)
       → After 16 (negated (reg now.registers n))
@@ -404,6 +428,15 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       by_z false is =
           let told = below (reg now.registers d) (reg_fits now.registers d) in
           rw is (record { goes_on = (refl, refl, refl); x_is = λ _. refl; c_is = told.0; z_is = told.1 })
+
+mod _ where
+  unfolding decode decode_more
+
+  is_by_byte : decode 0x0E205A10 ≡ some (cnt_8b 16 16)
+  is_by_byte = refl
+
+  is_of_bytes : decode 0x0E31BA10 ≡ some (addv_8b 16 16)
+  is_of_bytes = refl
 
 -- ## The lists
 
@@ -474,12 +507,49 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
       with_spare_goes (negated (reg now.registers n)) (bits_val BitsOp.Blsi (width_of wide) (seen wide a)) (omega only [])
         (rw old_is (lowest_alone wide a fits)) one wrote w1 ends_at rest
 
+  ones_go_64 : HasWords image pc (ones_words true d n) → next ≡ pc + 16
+      → Leaves (bits_val BitsOp.Popcnt w64 (seen true a))
+      → Ends
+  ones_go_64 (then w0 (then w1 (then w2 (then w3 _)))) ends_at rest =
+      goes (fmov_to_d 16 n) w0 (is_to_xmm 16 n (omega only small)) refl refl is_at is_aligned
+        (on (goes (cnt_8b 16 16) w1 is_by_byte refl refl (omega only (is_at, ends_at, is_low)) (omega only is_aligned)
+          (on (goes (addv_8b 16 16) w2 is_of_bytes refl refl (omega only (is_at, ends_at, is_low)) (omega only is_aligned)
+            (on (taken_goes _ (pc + 4 + 4 + 4) (omega only (is_at, ends_at, is_low)) (omega only is_aligned) d (omega only small) w3 λ last wrote.
+              (arrives (rest last (omega only (wrote.goes_on.0, is_at, ends_at, is_low))
+                (wrote_ours (bits_val BitsOp.Popcnt w64 (seen true a)) wrote
+                  (rw old_is (counts a fits ∙ sym (bits_popcnt w64 a fits)))
+                  (sets_aside _ (sets_aside _ (sets_aside _ stands_for))))))))))))
+
+  ones_go_32 : HasWords image pc (ones_words false d n) → next ≡ pc + 16
+      → Leaves (bits_val BitsOp.Popcnt w32 (seen false a))
+      → Ends
+  ones_go_32 (then w0 (then w1 (then w2 (then w3 _)))) ends_at rest =
+      goes (richer (Richer.float_of_word 16 n)) w0 (is_word_to_vector 16 n (omega only small)) refl refl is_at is_aligned
+        (on (goes (cnt_8b 16 16) w1 is_by_byte refl refl (omega only (is_at, ends_at, is_low)) (omega only is_aligned)
+          (on (goes (addv_8b 16 16) w2 is_of_bytes refl refl (omega only (is_at, ends_at, is_low)) (omega only is_aligned)
+            (on (taken_goes _ (pc + 4 + 4 + 4) (omega only (is_at, ends_at, is_low)) (omega only is_aligned) d (omega only small) w3 λ last wrote.
+              (arrives (rest last (omega only (wrote.goes_on.0, is_at, ends_at, is_low))
+                (wrote_ours (bits_val BitsOp.Popcnt w32 (seen false a)) wrote
+                  (rw old_is (counts (a % 2 ^ 32) (omega only []) ∙ none_above 32 32 (a % 2 ^ 32) (omega only [])
+                    ∙ sym (bits_popcnt w32 (a % 2 ^ 32) (omega only []))))
+                  (sets_aside _ (sets_aside _ (sets_aside _ stands_for))))))))))))
+
   list_goes : (op : BitsOp) (own : List ℕ)
       → bits_list wide op d n ≡ some own
       → HasWords image pc own → next ≡ pc + 4 * length own
       → Leaves (bits_val op (width_of wide) (seen wide a))
       → Ends
-  list_goes BitsOp.Popcnt own never has ends_at rest = absurd (none-ne-some own never)
+  list_goes BitsOp.Popcnt own is has ends_at rest = by_width wide refl
+    where
+      by_width : (it : Bool) → wide ≡ it → Ends
+      by_width true wide_is =
+          let same : ones_words true d n ≡ own = same_some (sym (ap (λ (w : Bool). bits_list w BitsOp.Popcnt d n) wide_is) ∙ is) in
+          ones_go_64 (subst (HasWords image pc) (sym same) has) (ends_at ∙ rw (← same) refl)
+            (subst (λ (w : Bool). Leaves (bits_val BitsOp.Popcnt (width_of w) (seen w a))) wide_is rest)
+      by_width false wide_is =
+          let same : ones_words false d n ≡ own = same_some (sym (ap (λ (w : Bool). bits_list w BitsOp.Popcnt d n) wide_is) ∙ is) in
+          ones_go_32 (subst (HasWords image pc) (sym same) has) (ends_at ∙ rw (← same) refl)
+            (subst (λ (w : Bool). Leaves (bits_val BitsOp.Popcnt (width_of w) (seen w a))) wide_is rest)
   list_goes BitsOp.Lzcnt own is has ends_at rest =
       leading_goes (rw (same_some is) has) (ends_at ∙ rw (← same_some is) refl) rest
   list_goes BitsOp.Tzcnt own is has ends_at rest =
@@ -611,7 +681,12 @@ clear_fits false _ _ _ small = omega only small
 
 list_fits : (wide : Bool) (op : BitsOp) (d n : ℕ) (own : List ℕ) → (d < 16) × (n < 31)
     → bits_list wide op d n ≡ some own → AreWords own
-list_fits wide BitsOp.Popcnt d n own small never = absurd (none-ne-some own never)
+list_fits true BitsOp.Popcnt d n own small is =
+    subst AreWords (same_some is) (and_word (omega only small)
+      (and_word (omega only []) (and_word (omega only []) (and_word (omega only small) no_words))))
+list_fits false BitsOp.Popcnt d n own small is =
+    subst AreWords (same_some is) (and_word (omega only small)
+      (and_word (omega only []) (and_word (omega only []) (and_word (omega only small) no_words))))
 list_fits wide BitsOp.Lzcnt d n own small is =
     subst AreWords (same_some is) (and_word (turn_fits wide true d n (omega only small)) no_words)
 list_fits wide BitsOp.Tzcnt d n own small is =

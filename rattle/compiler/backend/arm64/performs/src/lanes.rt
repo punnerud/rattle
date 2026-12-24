@@ -3,11 +3,12 @@
 //! Operations on the lanes of two vector registers.
 
 ghost { from Rattle.arm64_performs.specs.Forms.Lanes use float_lane_size, in_one_word, lane_size, lanes_list, lanes_word, mixed_list, up_to_32, word_of_three };
-ghost { from Rattle.arm64_performs.specs.Spelled use Listed };
+ghost { from Rattle.arm64_performs.specs.Forms.Packed use shift_64_words };
+ghost { from Rattle.arm64_performs.specs.Spelled use AreListed, Listed };
 
-use crate::spell::{Words, one, registers, two};
+use crate::spell::{Long, Words, one, registers, three, two};
 use machine::{Float, Width};
-use x64::{FloatLaneOp, LaneOp, Mix, PackedOp, Whole};
+use x64::{FloatLaneOp, LaneOp, Mix, PackedOp, ShiftOp, Whole};
 
 fn of_three(opcode: u32, d: u32, n: u32, m: u32) -> Option<Words>
     requires { (opcode < 2 ^ 32 - 2 ^ 22) × (d < 17) × (n < 17) × (m < 17) }
@@ -88,6 +89,29 @@ pub(crate) fn word(by: Whole, d: u32, first: u32, second: u32) -> Option<Words>
         Whole::Floats { op: FloatLaneOp::Eq, f } => of_floats(0x4E20E400, f, d, first, second),
         Whole::Floats { op: FloatLaneOp::Lt, f } => of_floats(0x6EA0E400, f, d, second, first),
         Whole::Floats { op: FloatLaneOp::Le, f } => of_floats(0x6E20E400, f, d, second, first),
+        // `SCVTF`.
+        Whole::Packed { op: PackedOp::Cvtdq2ps } => of_three(0x4E20D800, d, second, 1),
+        Whole::Packed { op: PackedOp::Psadbw } => Some(Words {
+            count: 4,
+            a: registers(0x6E207400, d, first, second),
+            b: 0x6E202800 + d * 32 + d,
+            c: 0x6E602800 + d * 32 + d,
+            d: 0x6EA02800 + d * 32 + d,
+        }),
+        Whole::Packed { op: PackedOp::Pmuludq } => {
+            three(0x0EA12810 + second * 32, 0x0EA12811 + first * 32, 0x2EB0C220 + d)
+        }
+        // The comment on `shift_32_words` says why.
+        Whole::ShiftBy { op: ShiftOp::Shl, w: Width::W32 } => {
+            three(0x4F010411, registers(0x6EA06C00, 17, second, 17), registers(0x6EA04400, d, first, 17))
+        }
+        Whole::ShiftBy { op: ShiftOp::Shr, w: Width::W32 } => Some(Words {
+            count: 4,
+            a: 0x4F010411,
+            b: registers(0x6EA06C00, 17, second, 17),
+            c: 0x6EA0BA31,
+            d: registers(0x6EA04400, d, first, 17),
+        }),
         // `DUP`.
         Whole::Spread { w } => match w {
             Width::W8 => of_three(0x4E000400, d, second, 1),
@@ -97,6 +121,26 @@ pub(crate) fn word(by: Whole, d: u32, first: u32, second: u32) -> Option<Words>
         },
         _ => None,
     }
+}
+
+/// Lanes of 64 bits, each shifted by its own count. More than four words, so not in `word`.
+pub(crate) fn shift_64(left: bool, d: u32, first: u32, second: u32) -> Long
+    requires { (d < 16) × (first < 16) × (second < 16) }
+    ensures { AreListed (Option.some result) (Option.some (shift_64_words left d first second)) }
+{
+    let head = Words {
+        count: 4,
+        a: 0x6F7A0411 + second * 32,
+        b: 0x6EE0BA31,
+        c: 0x4F410631,
+        d: registers(0x6EE02C00, 17, first, 17),
+    };
+    let tail = if left {
+        Words { count: 1, a: registers(0x6EE04400, d, 17, second), b: 0, c: 0, d: 0 }
+    } else {
+        Words { count: 2, a: 0x6EE0B810 + second * 32, b: registers(0x6EE04400, d, 17, 16), c: 0, d: 0 }
+    };
+    Long { head, tail }
 }
 
 /// `first * second + d`, by lanes, or each byte of the first or the second by the highest bit of the target's.

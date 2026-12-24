@@ -4,7 +4,7 @@
 
 ghost {
     from Rattle.arm64_performs.specs.Forms.Vectors use
-        float_fetched, float_load_words, float_store_words, mixed_words, place_word, shuffle_words, vector_fetched, vector_load_words, vector_move_words, vector_operation_words, vector_store_words
+        float_fetched, float_load_words, float_store_words, mixed_words, place_word, shift_64_list, shuffle_words, vector_fetched, vector_load_words, vector_move_words, vector_operation_words, vector_store_words
 };
 ghost { from Rattle.arm64_performs.specs.Forms.Common use is_ours };
 ghost { from Rattle.arm64_performs.specs.Forms.Lanes use lanes_list, mixed_list };
@@ -14,8 +14,8 @@ use crate::lanes;
 use crate::memory;
 use crate::packing;
 use crate::spell::{Long, Words, alone, one, registers};
-use machine::{Float, Vreg};
-use x64::{Mem, Mix, PackedOp, Whole, Xm};
+use machine::{Float, Vreg, Width};
+use x64::{Mem, Mix, PackedOp, ShiftOp, Whole, Xm};
 
 pub(crate) fn moved(dst: Vreg, src: Vreg) -> Option<Words>
     ensures { Listed result (vector_move_words dst src) }
@@ -84,16 +84,30 @@ pub(crate) fn operation(by: Whole, dst: Vreg, first: Vreg, src: &Xm) -> Option<L
     ensures { AreListed result (vector_operation_words by dst first src.now) }
 {
     match src {
-        Xm::Xmm { xmm } => alone(match by {
-            Whole::Packed { op: PackedOp::Packsswb } => packing::words(PackedOp::Packsswb, dst, first, *xmm),
-            Whole::Packed { op: PackedOp::Packssdw } => packing::words(PackedOp::Packssdw, dst, first, *xmm),
-            Whole::Packed { op: PackedOp::Packuswb } => packing::words(PackedOp::Packuswb, dst, first, *xmm),
-            Whole::Packed { op: PackedOp::Packusdw } => packing::words(PackedOp::Packusdw, dst, first, *xmm),
-            _ if xmm.n < 16 => operation_word(by, dst, first, xmm.n),
+        Xm::Xmm { xmm } => match by {
+            Whole::ShiftBy { op: ShiftOp::Shl, w: Width::W64 } => shifted(true, dst, first, *xmm),
+            Whole::ShiftBy { op: ShiftOp::Shr, w: Width::W64 } => shifted(false, dst, first, *xmm),
+            Whole::Packed { op: PackedOp::Packsswb } => alone(packing::words(PackedOp::Packsswb, dst, first, *xmm)),
+            Whole::Packed { op: PackedOp::Packssdw } => alone(packing::words(PackedOp::Packssdw, dst, first, *xmm)),
+            Whole::Packed { op: PackedOp::Packuswb } => alone(packing::words(PackedOp::Packuswb, dst, first, *xmm)),
+            Whole::Packed { op: PackedOp::Packusdw } => alone(packing::words(PackedOp::Packusdw, dst, first, *xmm)),
+            _ if xmm.n < 16 => alone(operation_word(by, dst, first, xmm.n)),
             _ => None,
-        }),
+        },
         Xm::Mem { mem } => after_vector(mem, operation_word(by, dst, first, 16)),
     }
+}
+
+fn shifted(left: bool, dst: Vreg, first: Vreg, second: Vreg) -> Option<Long>
+    ensures {
+        AreListed result
+          (cond (is_ours dst.n && is_ours first.n && is_ours second.n) (shift_64_list left dst.n first.n second.n) Option.none)
+    }
+{
+    if dst.n >= 16 || first.n >= 16 || second.n >= 16 {
+        return None;
+    }
+    Some(lanes::shift_64(left, dst.n, first.n, second.n))
 }
 
 fn operation_word(by: Whole, dst: Vreg, first: Vreg, second: u32) -> Option<Words>

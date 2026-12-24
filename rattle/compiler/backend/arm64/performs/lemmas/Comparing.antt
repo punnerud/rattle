@@ -10,35 +10,43 @@ use Arm64.Richer as Richer
 from Arm64.RicherRuns use flags_from
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from native.List use length, length-append
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Memory use allowed, can_read, load_bytes
+from RattleFunction.Processor use Cpu, Image, plain
+from Rattle.arm64_performs.specs.Lemmas.Places use way_usable
+from Rattle.arm64_performs.specs.Lemmas.FloatAccess use bytes_of, fetches_float, float_fetch_fits
+from Rattle.arm64_performs.specs.Forms.Vectors use float_log
+from Rattle.arm64_performs.specs.Forms.Memory use access_word
 from Rattle.arm64_performs.specs.Forms.Common use Origin, is_ours
 from Rattle.arm64_performs.specs.Forms.Scalars use after_comparison, compare_word, compare_words
-from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
-from Rattle.arm64_performs.specs.Lemmas.Scalars use format_of, lowest, lowest-lt, same_lowest
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op, both_words
+from Rattle.arm64_performs.specs.Lemmas.Scalars use format_of, lowest, lowest-lt, same_lowest, float_parts
 from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, are_ours, goes, refused
 from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, shows, stands
-from Rattle.arm64_performs.specs.Shown use Host, Shows, shown_flag
-from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words, on, then
+from Rattle.arm64_performs.specs.Shown use Host, Shows, shown_flag, permissions
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words, on, then, Goes
 from Rattle.assembler.specs.Follows use arrives
 from Rattle.machine.types use Float, Vreg
 from Rattle.x64.specs.Exec use exec, meaning
 from Rattle.x64.specs.Flags use Flags, Is, flag
 from Rattle.x64.specs.Floats use compare_flags
-from Rattle.x64.specs.State use Core, State
-from Rattle.x64.types use Inst, Op-Type as Op, Xm
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.types use Inst, Op-Type as Op, Xm, Mem-Type as Mem
 from Rattle.x64_theory.specs.Lemmas.Floats use compare_flags_is
 use RattleIeee.Compare as Compare
 from RattleIeee.Bits use of_bits
 from RattleIeee.Float use Format, binary32, binary64, is_nan
 from RattleLemmas.Instructions use perform
 from RattleLemmas.Processor use at, set_flags
-from RattleLists.Cases use guarded, same_some
+from RattleLists.Cases use guarded, same_some, by_test
 from RattleSep.Proofs.Ieee.Bits use nan_bits_is
 from package.X86.State.Control use Flag
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.List use [], ◌∷◌
 from std.Option use none, some
-from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌, ap
 
 -- ## What the flags are. `u`, `l` and `e`: one is no number, the first is less, they are equal.
 
@@ -161,7 +169,7 @@ mod _ where
   compares-64-by w condition nzcv a b f0 f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 f21 f22 f23 f24 f25 f26 =
       rw (f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23, f24, f25, f26) refl
 
-mod _ (a b : ℕ) (small : (a < 16) × (b < 16)) where
+mod _ (a b : ℕ) (small : (a < 16) × (b < 17)) where
   mod _ where
     unfolding decode
     always-32-passes : decode (compare_word Float.F32 14 0 a b) ≡ decode_more (compare_word Float.F32 14 0 a b)
@@ -356,59 +364,114 @@ mod _ where
   comparing_runs Float.F32 a b core next = refl
   comparing_runs Float.F64 a b core next = refl
 
-fits_in_word : (f : Float) (condition nzcv a b : ℕ) → (a < 16) × (b < 16) × (condition < 16) × (nzcv < 16)
+fits_in_word : (f : Float) (condition nzcv a b : ℕ) → (a < 16) × (b < 17) × (condition < 16) × (nzcv < 16)
     → compare_word f condition nzcv a b < 2 ^ 32
 fits_in_word Float.F32 condition nzcv a b small = omega only small
 fits_in_word Float.F64 condition nzcv a b small = omega only small
 
+right : (host : Host) (here next : ℕ) (u l e : Bool) (s : Registers) (flags : Flags)
+    → flags ≡ expected u l e
+    → ((f : Flag) → host.is_read next f ≡ true → elim (after_comparison f) [
+        | Origin.kept ↦ host.is_read here f ≡ true
+        | Origin.set ↦ Unit
+        | Origin.lost ↦ false ≡ true
+      ])
+    → (f : Flag) → host.is_read next f ≡ true
+    → Is (shown_flag (twice u l e s) f) (flag flags f)
+right host here next u l e s flags is passes Flag.cf _ = rw is (agrees u l e s Flag.cf)
+right host here next u l e s flags is passes Flag.pf _ = rw is (agrees u l e s Flag.pf)
+right host here next u l e s flags is passes Flag.zf _ = rw is (agrees u l e s Flag.zf)
+right host here next u l e s flags is passes Flag.af is_read = absurd (false≢true (passes Flag.af is_read))
+right host here next u l e s flags is passes Flag.sf is_read = absurd (false≢true (passes Flag.sf is_read))
+right host here next u l e s flags is passes Flag.of is_read = absurd (false≢true (passes Flag.of is_read))
+
+-- The two words, on the registers `a` and `b`, of which `b` holds x86's second operand.
+mod _ (host : Host) (image : Image) (readable writable : ℕ → Bool) (here next pc : ℕ) (f : Float) (a b : ℕ) (core : Core) (second : ℕ)
+    (now : Cpu Registers) (small : (a < 16) × (b < 17)) (is_at : now.registers.pc ≡ pc) (sizes : (pc % 4 ≡ 0) × (next ≡ pc + 8) × (next < 2 ^ 47))
+    (held : Stands core now.registers.x now.registers.q now.bytes) (is_second : lane (format_of f) (now.registers.q b) ≡ lowest f second)
+    (passes : (f : Flag) → host.is_read next f ≡ true → elim (after_comparison f) [
+        | Origin.kept ↦ host.is_read here f ≡ true
+        | Origin.set ↦ Unit
+        | Origin.lost ↦ false ≡ true
+      ]) where
+  compares_go : HasWords image pc [ compare_word f 14 0 a b, compare_word f 7 5 a b ]
+      → Goes image (plain readable writable) (Shows host (set_flags core (flags_of f (core.vec a) second)) next) now
+  compares_go (then w0 (then w1 _)) =
+      let F = format_of f in
+      let x = lane F (now.registers.q a) in
+      let y = lane F (now.registers.q b) in
+      let s = record now.registers { pc = (now.registers.pc + 4) % 2 ^ 64 } in
+      goes (richer (Richer.compare_floats_if F 14 0 a b)) w0 (compares_always a b small f) refl refl is_at
+        (omega only sizes) (on (
+          goes (richer (Richer.compare_floats_if F 7 5 a b)) w1 (compares_again a b small f) refl refl
+            (omega only (is_at, sizes)) (omega only sizes) (arrives (
+              shows (omega only (is_at, sizes))
+                (right host here next (unordered F x y) (is_less F x y) (is_same F x y) s _
+                  (is_expected f (core.vec a) second _ _ (same_lowest f _ _ (held.vec a small.0)) is_second)
+                  passes)
+                (let after_all = keeps (unordered F x y) (is_less F x y) (is_same F x y) s held in
+                  record { gpr = after_all.gpr; vec = after_all.vec; same_bytes = after_all.same_bytes })))))
+
+both_fit : (f : Float) (a b : ℕ) → (a < 16) × (b < 17) → AreWords [ compare_word f 14 0 a b, compare_word f 7 5 a b ]
+both_fit f a b small =
+    and_word (fits_in_word f 14 0 a b (omega only small)) (and_word (fits_in_word f 7 5 a b (omega only small)) no_words)
+
+mod _ where
+  unfolding exec perform meaning
+  comparing_from : (f : Float) (a : Vreg) (place : Mem) (core : Core) (next : ℕ) (after : State)
+      → exec (plain_op (Op.Ucomis f a (Xm.Mem place))) next core ≡ some after
+      → (allowed can_read core.perm (bytes_of f) (address core.gpr place) ≡ true)
+        × (after ≡ at next (set_flags core (flags_of f (core.vec a.n) (load_bytes core.mem (bytes_of f) (address core.gpr place)))))
+  comparing_from Float.F32 a place core next after = by_test (allowed can_read core.perm 4 (address core.gpr place))
+    (λ may. rw may λ ran. (refl, sym (same_some ran))) λ may_not. rw may_not λ never. absurd (cc only never)
+  comparing_from Float.F64 a place core next after = by_test (allowed can_read core.perm 8 (address core.gpr place))
+    (λ may. rw may λ ran. (refl, sym (same_some ran))) λ may_not. rw may_not λ never. absurd (cc only never)
+
 pub comparisons_are_sound : (sets : Bool) (f : Float) (a : Vreg) (b : Xm)
     → Sound sets (plain_op (Op.Ucomis f a b)) (compare_words f a b)
-comparisons_are_sound _ _ _ (Xm.Mem _) = refused
 comparisons_are_sound sets f a (Xm.Xmm b) = record {
   does = λ host image here next code same site readable writable low core cpu after well shown ran.
       let (ours, is) = guarded (is_ours a.n && is_ours b.n) _ code same in
       let small = are_ours a.n b.n ours in
       let is_words = same_some is in
-      let ends_at : next ≡ here + 8 = site.ends_at ∙ rw (← is_words) refl in
+      let own = record core { perm = permissions image (plain readable writable) } in
       let held = stands shown in
-      let F = format_of f in
-      let x = lane F (cpu.registers.q a.n) in
-      let y = lane F (cpu.registers.q b.n) in
-      let s = record cpu.registers { pc = (cpu.registers.pc + 4) % 2 ^ 64 } in
-      elim (subst (HasWords image here) (sym is_words) site.has_words) [
-        | then w0 (then w1 _) ↦
-          goes (richer (Richer.compare_floats_if F 14 0 a.n b.n)) w0 (compares_always a.n b.n small f) refl refl shown.rip
-            (omega only site.is_aligned) (on (
-              goes (richer (Richer.compare_floats_if F 7 5 a.n b.n)) w1 (compares_again a.n b.n small f) refl refl
-                (omega only (shown.rip, ends_at, site.is_low)) (omega only site.is_aligned) (arrives (
-                  subst (λ (last : State). Shows host last.core last.pc _) (same_some (sym (comparing_runs f a b _ next) ∙ ran))
-                    (shows (omega only (shown.rip, ends_at, site.is_low))
-                      (right host here next (unordered F x y) (is_less F x y) (is_same F x y) s _
-                        (is_expected f (core.vec a.n) (core.vec b.n) _ _
-                          (same_lowest f _ _ (held.vec a.n small.0)) (same_lowest f _ _ (held.vec b.n small.1)))
-                        site.flags.passes)
-                      (let after_all = keeps (unordered F x y) (is_less F x y) (is_same F x y) s held in
-                        record { gpr = after_all.gpr; vec = after_all.vec; same_bytes = after_all.same_bytes }))))))
-      ];
+      subst (λ (last : State). Goes image (plain readable writable) (Shows host last.core last.pc) cpu) (same_some (sym (comparing_runs f a b own next) ∙ ran))
+        (compares_go host image readable writable here next here f a.n b.n own (core.vec b.n) cpu (omega only small) shown.rip
+          (site.is_aligned, site.ends_at ∙ rw (← is_words) refl, site.is_low)
+          (record { gpr = held.gpr; vec = held.vec; same_bytes = held.same_bytes }) (same_lowest f _ _ (held.vec b.n small.1))
+          site.flags.passes (subst (HasWords image here) (sym is_words) site.has_words));
   fits = λ code same.
       let (ours, is) = guarded (is_ours a.n && is_ours b.n) _ code same in
       let small = are_ours a.n b.n ours in
-      subst AreWords (same_some is)
-        (and_word (fits_in_word f 14 0 a.n b.n (omega only small)) (and_word (fits_in_word f 7 5 a.n b.n (omega only small)) no_words));
+      subst AreWords (same_some is) (both_fit f a.n b.n (omega only small));
 }
-  where
-    right : (host : Host) (here next : ℕ) (u l e : Bool) (s : Registers) (flags : Flags)
-        → flags ≡ expected u l e
-        → ((f : Flag) → host.is_read next f ≡ true → elim (after_comparison f) [
-            | Origin.kept ↦ host.is_read here f ≡ true
-            | Origin.set ↦ Unit
-            | Origin.lost ↦ false ≡ true
-          ])
-        → (f : Flag) → host.is_read next f ≡ true
-        → Is (shown_flag (twice u l e s) f) (flag flags f)
-    right host here next u l e s flags is passes Flag.cf _ = rw is (agrees u l e s Flag.cf)
-    right host here next u l e s flags is passes Flag.pf _ = rw is (agrees u l e s Flag.pf)
-    right host here next u l e s flags is passes Flag.zf _ = rw is (agrees u l e s Flag.zf)
-    right host here next u l e s flags is passes Flag.af is_read = absurd (false≢true (passes Flag.af is_read))
-    right host here next u l e s flags is passes Flag.sf is_read = absurd (false≢true (passes Flag.sf is_read))
-    right host here next u l e s flags is passes Flag.of is_read = absurd (false≢true (passes Flag.of is_read))
+comparisons_are_sound sets f a (Xm.Mem place) = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let it = float_parts f place _ code same in
+      let (ours, is) = guarded (is_ours a.n) _ it.words it.is_own in
+      let is_words = same_some is in
+      let sum = length-append it.way.before (access_word 0x3C400000 (float_log f) 16 it.way.from it.way.offset ∷ it.words) in
+      let end : next ≡ here + 4 * length it.way.before + 4 + 8 =
+        omega only (site.ends_at, ap length it.is_code, sum, ap length is_words) in
+      let own = record core { perm = permissions image (plain readable writable) } in
+      let (may, is_after) = comparing_from f a place own next after ran in
+      fetches_float {core = core} well low f place it.way here it.is_way
+        (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) }) it.words
+        (omega only (site.is_aligned, site.is_low, end))
+        (subst (HasWords image here) (sym it.is_code) site.has_words) may
+        λ mid is_mid loaded others.
+          let held = is_mid.stands_for in
+          on (subst (λ (last : State). Goes image (plain readable writable) (Shows host last.core last.pc) mid) (sym is_after)
+            (compares_go host image readable writable here next (here + 4 * length it.way.before + 4) f a.n 16 own
+              (load_bytes core.mem (bytes_of f) (address core.gpr place)) mid (lt_of_ltb a.n 16 ours, omega) is_mid.is_at
+              (omega only site.is_aligned, end, site.is_low)
+              (record { gpr = held.gpr; vec = held.vec; same_bytes = held.same_bytes }) (same_lowest f _ _ loaded) site.flags.passes
+              (subst (HasWords image (here + 4 * length it.way.before + 4)) (sym is_words) others)));
+  fits = λ code same.
+      let it = float_parts f place _ code same in
+      let (ours, is) = guarded (is_ours a.n) _ it.words it.is_own in
+      subst AreWords it.is_code (both_words it.way.before _ (way_usable place it.way it.is_way).before
+        (and_word (float_fetch_fits f place it.way it.is_way)
+          (subst AreWords (same_some is) (both_fit f a.n 16 (lt_of_ltb a.n 16 ours, omega)))));
+}
