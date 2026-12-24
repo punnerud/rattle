@@ -186,6 +186,7 @@ class Unsupported(Exception):
 
 class Runner:
     def __init__(self, out, top, targets, rattle, linux_calls=False):
+        self.timeout = 1200  # seconds for one step of the compiler, as `main`'s option has it
         self.out, self.top, self.targets, self.rattle = out, top, dict(targets), rattle
         targets = self.targets
         self.store = out / ("crates-linux-calls" if linux_calls else "crates")
@@ -197,9 +198,7 @@ class Runner:
             self.targets["library/std:std"]["crate_features"] = ["linux-calls"]
             return
         self.runtime = []
-        # BESIDE_C=1 is for a compiler with the proved encoder, whose calls from C need foreign.c.
-        beside = ("foreign",) if os.environ.get("BESIDE_C") == "1" else ()
-        for name in ("shim", "threads", *beside, "entry"):
+        for name in ("shim", "threads", "entry"):
             source, o = ROOT / "compiler/backend/runtime/darwin" / f"{name}.c", out / f"{name}.o"
             subprocess.run(["clang", "-arch", "arm64", "-O2", "-c", source, "-o", o], check=True)
             self.runtime.append(o)

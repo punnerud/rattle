@@ -1,0 +1,140 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- X16 gets the address of an atomic access, by steps that don't depend on memory.
+
+from Arm64.Execute use wrap
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Addresses use is_up, near_size, near_word
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Memory use Way, way_to
+from Rattle.arm64_performs.specs.Forms.Syncing use by_name, named_words
+from Rattle.arm64_performs.specs.Lemmas.Addresses use is_led, near_is_short, word_fits
+from Rattle.arm64_performs.specs.Lemmas.Places use Between, reaches_quietly, waits_once, way_usable
+from Rattle.arm64_performs.specs.Lemmas.Short use is_short, quiet_result, short, short_is_plain, short_runs
+from Rattle.arm64_performs.specs.Lemmas.Sites use are_ours
+from Rattle.arm64_performs.specs.Lemmas.Stepping use put, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows, core_of, register_fits, shows_its_core
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, then
+from Rattle.assembler.specs.Follows use Quietly
+from Rattle.machine.types use Size
+from Rattle.x64.specs.State use Core, address
+from Rattle.x64.types use Mem-Type as Mem
+from RattleFunction.Processor use Cpu, Image
+from RattleLemmas.Processor use IsWellFormed
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLists.Cases use guarded, same_some
+from native.Bool use eqb
+from native.List use length
+from std.Bool use false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- The words so far changed X16 alone.
+pub record Named (core : Core) (start now : Registers) (target pc : ℕ) : Type 0 where
+  pub is_at : now.pc ≡ pc
+  pub gpr : (n : ℕ) → n < 16 → now.x n % 2 ^ 64 ≡ core.gpr n
+  pub vec : (n : ℕ) → n < 16 → now.q n % 2 ^ 128 ≡ core.vec n
+  pub flags : (now.n ≡ start.n) × (now.z ≡ start.z) × (now.c ≡ start.c) × (now.v ≡ start.v)
+  pub names : now.x 16 % 2 ^ 64 ≡ target
+
+-- An address takes only registers of the program.
+same_address : (place : Mem) (way : Way) (first second : ℕ → ℕ)
+    → way_to place ≡ some way
+    → ((n : ℕ) → n < 16 → first n ≡ second n)
+    → address first place ≡ address second place
+same_address (Mem.Base base by) way first second is_way same =
+    let (is_ours, _) = guarded (is_ours base.n) _ way is_way in
+    rw (same base.n (lt_of_ltb base.n 16 is_ours)) refl
+same_address (Mem.Indexed base index scale by) way first second is_way same =
+    let (both, _) = guarded (is_ours base.n && is_ours index.n) _ way is_way in
+    let (one, two) = are_ours base.n index.n both in
+    rw (same base.n one, same index.n two) refl
+same_address (Mem.Scaled index scale by) way first second is_way same =
+    let (is_ours, _) = guarded (is_ours index.n) _ way is_way in
+    rw (same index.n (lt_of_ltb index.n 16 is_ours)) refl
+
+pub names_place : {host : Host} {image : Image} {Then : Registers → Type 0} {core : Core} (start : Registers)
+    (here : ℕ) (place : Mem) (way : Way) (last : List ℕ)
+    → way_to place ≡ some way
+    → Shows host core here (record { registers = start; bytes = core.mem })
+    → (here % 4 ≡ 0) × (here + 4 * length way.before + 4 < 2 ^ 47)
+    → HasWords image here (named_words way last)
+    → ((now : Registers)
+        → Named core start now (address core.gpr place) (here + 4 * length way.before + 4)
+        → HasWords image (here + 4 * length way.before + 4) last
+        → Quietly arm64_chip image Then now)
+    → Quietly arm64_chip image Then start
+names_place {host} {image} {Then} {core} start here place way last is_way shown sizes words rest =
+    reaches_quietly {core = own} {start = cpu} fits (near_word true 16 way.from way.offset ∷ last) place way here cpu
+      is_way
+      (record {
+        is_at = shown.rip;
+        stands_for = stands (shows_its_core host cpu);
+        flags = (refl, refl, refl, refl, refl);
+      })
+      (omega only sizes) words λ now is_now is_place left. elim left [
+        | then word others ↦
+          let usable = way_usable place way is_way in
+          let subtracts = not (is_up way.offset) in
+          let by = near_size way.offset in
+          let near = near_is_short way.offset usable.offset in
+          let next : Registers = record now.registers {
+              x = put 16 (quiet_result true subtracts (reg now.registers way.from) by) now.registers.x;
+              pc = wrap (now.registers.pc + 4);
+            } in
+          let is_no_zero : eqb way.from 31 ≡ false = grind_qf only usable.from in
+          let is_word : reg now.registers way.from < 2 ^ 64 = rw is_no_zero omega in
+          waits_once image Then now.registers next (short true subtracts false 16 way.from by)
+            (subst⁻¹ (λ at. HasWord image at _) is_now.is_at word)
+            (omega only (is_now.is_at, sizes))
+            (is_short 16 way.from by (omega only (usable.from, near)) true subtracts false λ _. omega)
+            (short_is_plain 16 way.from by true subtracts false).0
+            ((short_is_plain 16 way.from by true subtracts false).1 now.registers)
+            (λ bytes. short_runs 16 way.from by true subtracts (record { registers = now.registers; bytes = bytes }))
+            (rest next
+              (record {
+                is_at = omega only (is_now.is_at, sizes);
+                gpr = λ n small.
+                    let apart : eqb n 16 ≡ false = grind_qf only small in
+                    rw apart (is_now.stands_for.gpr n small ∙ shown.gpr n small);
+                vec = λ n small. is_now.stands_for.vec n small ∙ shown.vec n small;
+                flags = (is_now.flags.0, is_now.flags.1, is_now.flags.2, is_now.flags.3);
+                names =
+                    is_led Size.S64 now.registers way.from way.offset _ (omega only usable.from, usable.offset) is_word
+                      is_place
+                    ∙ same_address place way own.gpr core.gpr is_way shown.gpr;
+              })
+              others)
+      ]
+  where
+    cpu : Cpu Registers
+    cpu = record { registers = start; bytes = λ _. 0 }
+
+    own : Core
+    own = core_of cpu
+
+    fits : IsWellFormed own
+    fits = (register_fits cpu, λ _. omega, λ _. omega)
+
+all_fit : (before : List ℕ) (word : ℕ) (last : List ℕ) → AreWords before → word < 2 ^ 32 → AreWords last
+    → AreWords (before ++ (word ∷ last))
+all_fit [] _ _ _ is_word are_words = and_word is_word are_words
+all_fit (_ ∷ rest) word last (and_word fits others) is_word are_words =
+    and_word fits (all_fit rest word last others is_word are_words)
+
+pub named_fits : (found : Option Way) (place : Mem) (last code : List ℕ)
+    → way_to place ≡ found
+    → by_name found last ≡ some code
+    → AreWords last
+    → AreWords code
+named_fits none _ _ code _ never _ = absurd (none-ne-some code never)
+named_fits (some way) place last code is_way same are_words =
+    let usable = way_usable place way is_way in
+    subst AreWords (same_some same)
+      (all_fit way.before _ last usable.before
+        (word_fits true (not (is_up way.offset)) 16 way.from _
+          (omega only (usable.from, near_is_short way.offset usable.offset)))
+        are_words)

@@ -126,6 +126,9 @@ def inputs(executable, names, proof_dir=None, validate_entry=False):
         if name + ".thunk" not in candidates:
             raise ValueError(f"expected a unique linked thunk for {name}")
         pc, row = candidates[name + ".thunk"]
+        if binary[pc - (1 << 32):][:4] == bytes.fromhex("85801ff8"):  # stur x5, [x4, #-8]
+            raise ValueError("this validator reads the older encoder's code, and the compiler wrote this with the proved one, "
+                             "which compiler/backend/arm64/prove.py covers. Use one that build-native.sh --quick-arm64 made")
         body = items[key][2]
         shape = propose(name, body)
         selected.append(dict(name=name, pos=offsets[key][2], payload=offsets[key][3],

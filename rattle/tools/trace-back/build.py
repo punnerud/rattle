@@ -17,6 +17,8 @@ import tempfile
 import threading
 import time
 
+from macho import Image
+
 HERE = Path(__file__).resolve().parent
 TREE = Path(os.environ.get("TRACE_BACK_TREE") or HERE.parent.parent)  # rattle/ of the compiler's release: its library and build tools
 LIBRARY = "core os access heap global alloc std".split()
@@ -250,6 +252,10 @@ class Builder:
                             "-Wl,-e,_rattle_darwin_main", "-o", "program"], out)
         if status:
             raise Refused(text.strip()[:6000])
+        if not any(n.split("::")[0] in keys for n in Image(out / "program").functions):
+            raise Refused("this compiler's code has other stack frames than trace-back reads",
+                          "use the compiler that came with this trace-back, or one that build-native.sh makes with no option "
+                          "for another encoder")
         for path in [*out.glob("*.rt?"), out / "program.o"]:
             path.unlink()
 

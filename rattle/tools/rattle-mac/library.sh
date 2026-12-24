@@ -51,11 +51,8 @@ fi
 for source in start panic; do
   clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$here/library/$source.c" -o "$tmp/$source.o"
 done
-# A panic goes through panic.c, which says so if the library hasn't started.
-mkdir "$tmp/plain"
-(cd "$tmp/plain" && ar x ../librattle_build_objects.a rattle.o)
-"$tmp/driver" --panic "$tmp/plain/rattle.o" "$tmp/rattle.o"
-ar rcs "$tmp/librattle_build_objects.a" "$tmp/rattle.o" "$tmp/start.o" "$tmp/panic.o"
+# A panic goes on in panic.c, which says so if the library hasn't started.
+ar rcs "$tmp/librattle_build_objects.a" "$tmp/start.o" "$tmp/panic.o"
 if [[ $dynamic ]]; then
   name=$1
   # The last crate of a manifest names the library.
@@ -66,7 +63,8 @@ if [[ $dynamic ]]; then
   objects=("$tmp/librattle_build_objects.a" "$tmp/pin.o")
   if [[ $catch ]]; then
     # Only the dylib gets this. The archive beside it stays an ordinary one.
-    mkdir "$tmp/catch"
+    mkdir "$tmp/catch" "$tmp/plain"
+    (cd "$tmp/plain" && ar x ../librattle_build_objects.a rattle.o)
     cp "$tmp/librattle_build_objects.a" "$tmp/catch/all.a"
     (cd "$tmp/catch" && ar d all.a rattle.o && ranlib all.a)
     "$tmp/driver" --catch "$tmp/plain/rattle.o" "$tmp/catch/redirected.o"
@@ -81,10 +79,7 @@ if [[ $dynamic ]]; then
     for source in "$here/library/catch.s" "$tmp/catch/stubs.s"; do
       clang -arch arm64 -c "$source" -o "$tmp/catch/$(basename "$source" .s)-asm.o"
     done
-    # Code of the proved encoder enters by way of foreign.c.
-    beside=
-    case "$(nm -u "$tmp/plain/rattle.o")" in *_rattle_foreign_borrow*) beside=-DRATTLE_BESIDE_C ;; esac
-    clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 $beside -I"$RATTLE_SRC/compiler/backend/runtime/darwin" \
+    clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -I"$RATTLE_SRC/compiler/backend/runtime/darwin" \
       -c "$here/library/catch.c" -o "$tmp/catch/catch.o"
     objects=("$tmp/catch/redirected.o" "$tmp/catch/all.a" "$tmp/catch/catch.o" "$tmp/catch/"*-asm.o "$tmp/pin.o")
   fi

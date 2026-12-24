@@ -11,7 +11,7 @@ work=$(cd "$1" && pwd -P)
   { cat "$work/build.log" >&2; echo 'FAIL: build' >&2; exit 1; }
 # Only the proved encoder's programs have a stack for C beside their own, and promise it 512 KiB.
 beside=0
-case "$(nm "$work/stacks")" in *_rattle_foreign_borrow*) beside=1 ;; esac
+case "$(nm "$work/stacks")" in *_take_back*) beside=1 ;; esac
 failed=0
 while read -r number wanted what; do
   if [ "$number" = 11 ] && [ $beside = 0 ]; then echo "skipped: $what"; continue; fi

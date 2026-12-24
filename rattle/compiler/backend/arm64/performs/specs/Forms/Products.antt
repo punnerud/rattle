@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Multiplication. After it CF and OF say whether the product had room, which A64 has no single instruction for: the words
+-- compare the upper half with what it is if there was room, and set the flags from that. ZF and SF are undefined on x86.
+
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Integers use with_constant
+from Rattle.arm64_performs.specs.Forms.Memory use size_log
+from Rattle.arm64_performs.specs.Forms.Operands use fetched
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.machine.specs.Sizes use size
+from Rattle.machine.types use Reg, Size
+from Rattle.x64.types use Rm, WideOp
+from RattleIntegers.Integer use ℤ
+from RattleLemmas.Widths use bits, of_ℤ
+from native.Bool use ltb
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- `CCMP XZR, XZR, #1, EQ`. With Z it leaves C without V, which stands for neither CF nor OF. Without Z it is the other way.
+abbrev pub room_word : ℕ
+room_word = 0xFA5F03E1
+
+-- `SMULH Xd, Xn, Xm`, `CMP Xh, Xd, ASR #63` and `UXTW Xd, Wh`.
+abbrev pub signed_high_word : (d n m : ℕ) → ℕ
+signed_high_word d n m = three_registers 0x9B407C00 d n m
+
+abbrev pub sign_word : (h d : ℕ) → ℕ
+sign_word h d = three_registers 0xEB80FC00 31 h d
+
+abbrev pub low_word : (d h : ℕ) → ℕ
+low_word d h = three_registers 0xD3407C00 d h 0
+
+-- The product of `n` and `m` in `d`. `h` is a register for the upper half, or for the whole product of 32 bits.
+abbrev pub signed_words : Size → (d h n m : ℕ) → List ℕ
+-- `SMULH Xh, Xn, Xm`, `MUL Xd, Xn, Xm` and `CMP Xh, Xd, ASR #63`.
+signed_words Size.S64 d h n m =
+    [ signed_high_word h n m, three_registers 0x9B007C00 d n m, sign_word h d, room_word ]
+-- `SMULL Xh, Wn, Wm`, `CMP Xh, Wh, SXTW`, and at last `UXTW Xd, Wh`.
+signed_words Size.S32 d h n m =
+    [ three_registers 0x9B207C00 h n m, three_registers 0xEB20C000 31 h h, room_word, low_word d h ]
+
+abbrev pub multiply_words : Size → Reg → Rm → Option (List ℕ)
+multiply_words s d (Rm.Reg n) = cond (is_ours d.n && is_ours n.n) (some (signed_words s d.n 16 d.n n.n)) none
+multiply_words s d (Rm.Mem place) = fetched (size_log s) place (cond (is_ours d.n) (some (signed_words s d.n 16 d.n 17)) none)
+
+-- The product of X17 and X16, where the upper half of 128 bits goes in X17. So the lower half comes first.
+abbrev pub held_words : Size → (d : ℕ) → List ℕ
+held_words Size.S64 d =
+    [ three_registers 0x9B007C00 d 17 16, signed_high_word 17 17 16, sign_word 17 d, room_word ]
+held_words Size.S32 d = signed_words Size.S32 d 17 17 16
+
+-- The constant is in X16, and has no more bits than the operation. An operand in memory is loaded into X17 before it.
+abbrev pub multiply_by_words : Size → Reg → Rm → ℤ → Option (List ℕ)
+multiply_by_words s d (Rm.Reg n) z =
+    let value = of_ℤ (size s) z in
+    cond (is_ours d.n && is_ours n.n && ltb value (2 ^ bits (size s)))
+      (with_constant value (some (signed_words s d.n 17 n.n 16))) none
+multiply_by_words s d (Rm.Mem place) z =
+    let value = of_ℤ (size s) z in
+    fetched (size_log s) place
+      (cond (is_ours d.n && ltb value (2 ^ bits (size s))) (with_constant value (some (held_words s d.n))) none)
+
+-- The register with the other factor, which is RAX. The second product reads it too.
+abbrev pub other_factor : ℕ
+other_factor = 0
+
+-- `UMULH X16, X0, Xm`, `MUL X0, X0, Xm` and `SUBS X2, X16, XZR`.
+abbrev pub wide_words : (m : ℕ) → List ℕ
+wide_words m =
+    [ three_registers 0x9BC07C00 16 0 m, three_registers 0x9B007C00 0 other_factor m, three_registers 0xEB000000 2 16 31, room_word ]
+
+-- Only the product of two unsigned numbers of 64 bits has words.
+abbrev pub multiply_wide_words : WideOp → Size → Rm → Option (List ℕ)
+multiply_wide_words WideOp.Mul Size.S64 (Rm.Reg m) = cond (is_ours m.n) (some (wide_words m.n)) none
+multiply_wide_words WideOp.Mul Size.S64 (Rm.Mem place) = fetched 3 place (some (wide_words 17))
+multiply_wide_words _ _ _ = none

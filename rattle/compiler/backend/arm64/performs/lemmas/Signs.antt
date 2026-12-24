@@ -1,0 +1,165 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `MOVSX` to 64 bits, and `MOVSXD`, of a register or memory.
+
+from Arm64.Decode use Instr, decode, sbfm
+from Arm64.Execute use signed, wrap
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Signs use Part, narrow_part, part_width, sign_word, sign_words, sign_words_to, top_bit
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Memory use byte_size
+from Rattle.arm64_performs.specs.Lemmas.Operands use Ready, keeping_is_sound
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, are_ours, goes, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use PassesFlags, Stands, put, reads, sets as sets_register, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words, then
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.machine.types use Reg, Size
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.specs.Values use extend_val
+from Rattle.x64.types use Inst, Mem-Type as Mem, Narrow, Op-Type as Op, Rm
+from Rattle.x64_theory.specs.Lemmas.Unary use extend_is
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use allowed, can_read, load_bytes
+from RattleLemmas.Processor use IsWellFormed, at, set_gpr
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Widths use w16, w32, w64, w8
+from RattleLists.Cases use by_test, guarded, same_some
+from native.Bool use ltb
+from native.List use length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ where
+  unfolding decode
+
+  is_sign : (part : Part) (d n : ℕ) → (d < 32) × (n < 32) → decode (sign_word part d n) ≡ some (sbfm d n (top_bit part))
+  is_sign Part.byte d n small = grind_qf only small
+  is_sign Part.half d n small = grind_qf only small
+  is_sign Part.word d n small = grind_qf only small
+
+-- What x86's instruction makes of a register.
+abbrev spread : Part → ℕ → ℕ
+spread Part.byte a = extend_val w8 w64 (a % 2 ^ 8)
+spread Part.half a = extend_val w16 w64 (a % 2 ^ 16)
+spread Part.word a = extend_val w32 w64 (a % 2 ^ 32)
+
+is_spread : (part : Part) (a : ℕ) → signed (top_bit part + 1) a % 2 ^ 64 ≡ spread part a
+is_spread Part.byte a =
+    by_test (ltb (a % 2 ^ 8) (2 ^ 7)) (λ is. rw is omega) (λ is. rw is omega) ∙ sym (extend_is w8 w64 (a % 2 ^ 8) omega omega)
+is_spread Part.half a =
+    by_test (ltb (a % 2 ^ 16) (2 ^ 15)) (λ is. rw is omega) (λ is. rw is omega) ∙ sym (extend_is w16 w64 (a % 2 ^ 16) omega omega)
+is_spread Part.word a =
+    by_test (ltb (a % 2 ^ 32) (2 ^ 31)) (λ is. rw is omega) (λ is. rw is omega) ∙ sym (extend_is w32 w64 (a % 2 ^ 32) omega omega)
+
+abbrev signing : Part → Reg → Rm → Inst
+signing Part.byte d src = plain_op (Op.Movsx Narrow.N8 Size.S64 d src)
+signing Part.half d src = plain_op (Op.Movsx Narrow.N16 Size.S64 d src)
+signing Part.word d src = plain_op (Op.Movsxd d src)
+
+mod _ where
+  unfolding exec perform meaning
+
+  from_register : (part : Part) (d n : Reg) (next : ℕ) (core : Core)
+      → exec (signing part d (Rm.Reg n)) next core ≡ some (at next (set_gpr core d.n (spread part (core.gpr n.n))))
+  from_register Part.byte _ _ _ _ = refl
+  from_register Part.half _ _ _ _ = refl
+  from_register Part.word _ _ _ _ = refl
+
+  may_read : (part : Part) (d : Reg) (place : Mem) (next : ℕ) (core : Core) (after : State)
+      → exec (signing part d (Rm.Mem place)) next core ≡ some after
+      → allowed can_read core.perm (byte_size (part_width part)) (address core.gpr place) ≡ true
+  may_read Part.byte d place next core after = by_test (allowed can_read core.perm 1 (address core.gpr place))
+    (λ may _. may) λ may_not. rw may_not λ never. absurd (cc only never)
+  may_read Part.half d place next core after = by_test (allowed can_read core.perm 2 (address core.gpr place))
+    (λ may _. may) λ may_not. rw may_not λ never. absurd (cc only never)
+  may_read Part.word d place next core after = by_test (allowed can_read core.perm 4 (address core.gpr place))
+    (λ may _. may) λ may_not. rw may_not λ never. absurd (cc only never)
+
+  from_memory : (part : Part) (d : Reg) (place : Mem) (next : ℕ) (core : Core)
+      → allowed can_read core.perm (byte_size (part_width part)) (address core.gpr place) ≡ true
+      → exec (signing part d (Rm.Mem place)) next core
+        ≡ some (at next (
+          set_gpr core d.n (spread part (load_bytes core.mem (byte_size (part_width part)) (address core.gpr place)))))
+  from_memory Part.byte d place next core may = rw may refl
+  from_memory Part.half d place next core may = rw may refl
+  from_memory Part.word d place next core may = rw may refl
+
+sign_fits : (part : Part) (d n : ℕ) → (d < 32) × (n < 32) → sign_word part d n < 2 ^ 32
+sign_fits Part.byte d n small = omega only small
+sign_fits Part.half d n small = omega only small
+sign_fits Part.word d n small = omega only small
+
+keeps : {host : Host} {sets : Bool} {here next : ℕ} (part : Part) {d : Reg} {src : Rm}
+    → PassesFlags host sets (signing part d src) here next
+    → (f : Flag) → host.is_read next f ≡ true → host.is_read here f ≡ true
+keeps Part.byte passes f is_read = passes f is_read
+keeps Part.half passes f is_read = passes f is_read
+keeps Part.word passes f is_read = passes f is_read
+
+-- The word, wherever its operand is.
+does_sign : {host : Host} {core : Core} {here pc next : ℕ} {now : Cpu Registers} {image : Image} {readable writable : ℕ → Bool}
+    (part : Part) (d n value : ℕ) (after : State)
+    → (d < 16) × (n < 32)
+    → Ready host core here pc now
+    → reg now.registers n ≡ value
+    → ((f : Flag) → host.is_read next f ≡ true → host.is_read here f ≡ true)
+    → HasWords image pc [ sign_word part d n ]
+    → next ≡ pc + 4
+    → next < 2 ^ 47
+    → (perm : _) → some (at next (set_gpr (record core { perm = perm }) d (spread part value))) ≡ some after
+    → Goes image (plain readable writable) (Shows host after.core after.pc) now
+does_sign {core = core} {now = now} part d n value after small ready has passes words ends_at is_low perm ran =
+    elim words [
+      | then word _ ↦
+        goes (sbfm d n (top_bit part)) word (is_sign part d n (omega only small)) refl refl ready.is_at ready.is_aligned (arrives (
+          subst (λ (last : State). Shows _ last.core last.pc _) (same_some ran)
+            (shows (omega only (ready.is_at, ends_at, is_low)) (λ f is_read. ready.flags f (passes f is_read))
+              (record { gpr = register.gpr; vec = register.vec; same_bytes = register.same_bytes }))))
+    ]
+  where
+    register : Stands (set_gpr core d (spread part value)) (put d (signed (top_bit part + 1) (reg now.registers n)) now.registers.x)
+        now.registers.q now.bytes
+    register = sets_register d _ _ (rw has (is_spread part value)) ready.stands_for
+
+sign_is_sound : (sets : Bool) (part : Part) (d : Reg) (src : Rm) → Sound sets (signing part d src) (sign_words part d src)
+sign_is_sound sets part d (Rm.Reg n) = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (ours, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+      let small = are_ours d.n n.n ours in
+      does_sign part d.n n.n (core.gpr n.n) after (small.0, omega only small)
+        (record { is_at = shown.rip; is_aligned = site.is_aligned; stands_for = stands shown; flags = shown.flags })
+        (reads {s = cpu.registers} n.n small.1 (stands shown)) (keeps {host = host} {sets = sets} {here = here} {next = next} part {d = d} {src = Rm.Reg n} site.flags.passes)
+        (subst (HasWords image here) (sym (same_some is)) site.has_words)
+        (site.ends_at ∙ sym (rw (← same_some is) refl)) site.is_low _ (sym (from_register part d n next _) ∙ ran);
+  fits = λ code same.
+      let (ours, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+      subst AreWords (same_some is) (and_word (sign_fits part d.n n.n (omega only (are_ours d.n n.n ours))) no_words);
+}
+sign_is_sound sets part d (Rm.Mem place) =
+    keeping_is_sound sets (signing part d (Rm.Mem place)) _ (part_width part) place (may_read part d place)
+      (λ host image here next readable writable core after words flags is_low well same ran now pc ready has at_words ends_at.
+        let (ours, is) = guarded (is_ours d.n) _ words same in
+        does_sign part d.n 17 _ after (lt_of_ltb d.n 16 ours, omega) ready has (keeps {host = host} {sets = sets} {here = here} {next = next} part {d = d} {src = Rm.Mem place} flags.passes)
+          (subst (HasWords image pc) (sym (same_some is)) at_words) (ends_at ∙ sym (rw (← same_some is) refl)) is_low _
+          (sym (from_memory part d place next _ (may_read part d place next _ after ran)) ∙ ran))
+      λ words same.
+        let (ours, is) = guarded (is_ours d.n) _ words same in
+        subst AreWords (same_some is) (and_word (sign_fits part d.n 17 (omega only (lt_of_ltb d.n 16 ours), omega)) no_words)
+
+pub movsxd_is_sound : (sets : Bool) (d : Reg) (src : Rm) → Sound sets (plain_op (Op.Movsxd d src)) (sign_words Part.word d src)
+movsxd_is_sound sets d src = sign_is_sound sets Part.word d src
+
+pub movsx_is_sound : (sets : Bool) (n : Narrow) (s : Size) (d : Reg) (src : Rm)
+    → Sound sets (plain_op (Op.Movsx n s d src)) (sign_words_to n s d src)
+movsx_is_sound sets Narrow.N8 Size.S64 d src = sign_is_sound sets Part.byte d src
+movsx_is_sound sets Narrow.N16 Size.S64 d src = sign_is_sound sets Part.half d src
+movsx_is_sound _ Narrow.N8 Size.S32 _ _ = refused
+movsx_is_sound _ Narrow.N16 Size.S32 _ _ = refused

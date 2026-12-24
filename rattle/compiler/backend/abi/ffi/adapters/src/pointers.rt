@@ -5,8 +5,12 @@
 //!
 //! In MIR, one is the address of a constant that has an ordinary pointer to the function. Source can
 //! make no other ordinary pointer to such a function, so that is how those constants are found.
+//!
+//! Code of the proved A64 encoder reaches everything by a 32-bit distance, but a C function may be in a library
+//! that is further away. So there it loads the function's address from a word that `dyld` fills in, the
+//! function's *slot*. Then the pointer is the one that C has.
 
-use crate::{PUSHES, adapter_id, definitions, stub_id};
+use crate::{PUSHES, adapter_id, definitions, pushed, slot_id, stub_id};
 use base::ItemId;
 use foreign::{Crossing, Role};
 use object::{
@@ -32,8 +36,6 @@ pub fn redirect(
 fn code_of(crossing: &Crossing) -> Option<ItemId> {
     match crossing.role() {
         Role::Entry => Some(adapter_id(crossing)),
-        // That encoder's code can't take an address in a library.
-        Role::Import if PUSHES => Some(stub_id(crossing)),
         Role::Import => Some(foreign_id(crossing.symbol()?.as_str())),
         Role::ShimImport | Role::CallOfPointer | Role::ThreadEnd => None,
     }
@@ -42,14 +44,20 @@ fn code_of(crossing: &Crossing) -> Option<ItemId> {
 #[derive(Drop)]
 struct Targets {
     by_constant: HashMap<ItemId, ItemId>,
+    /// With that encoder, the slot and the stub of a constant for a C function.
+    in_libraries: HashMap<ItemId, (ItemId, ItemId)>,
 }
 
 impl Targets {
     fn new(objects: &[Object], crossings: &[Crossing]) -> Targets {
         let (mut by_function, mut by_constant) = (HashMap::new(), HashMap::new());
+        let (mut slots, mut in_libraries) = (HashMap::new(), HashMap::new());
         'functions: for crossing in crossings {
             if let Some(code) = code_of(crossing) {
                 by_function.insert(crossing.function(), code);
+            }
+            if let (true, Role::Import) = (PUSHES, crossing.role()) {
+                slots.insert(crossing.function(), (slot_id(crossing), stub_id(crossing)));
             }
         }
 
@@ -60,9 +68,15 @@ impl Targets {
                 && let Some(&code) = by_function.get(&function)
             {
                 by_constant.insert(constant, code);
+                if let Some(&ids) = slots.get(&function) {
+                    in_libraries.insert(constant, ids);
+                }
             }
         }
-        Targets { by_constant }
+        Targets {
+            by_constant,
+            in_libraries,
+        }
     }
 
     fn find(&self, symbol: Symbol) -> Option<Symbol> {
@@ -124,11 +138,26 @@ impl Targets {
 
     fn code(&self, code: &Code) -> Option<Code> {
         let mut relocations = Vec::new();
+        let mut bytes = code.bytes().to_vec();
         for old in code.relocations() {
-            let target = self.find(old.target()).unwrap_or(old.target());
+            let target = match self.in_library(old.target()) {
+                Some((slot, stub)) => {
+                    let is_load = pushed::load_from_there(&mut bytes, old.offset() as usize);
+                    // The stub is never needed as long as the encoder writes what that expects.
+                    if is_load { Symbol::Static(slot) } else { Symbol::Function(stub) }
+                }
+                None => self.find(old.target()).unwrap_or(old.target()),
+            };
             relocations.push(Relocation::new(old.offset(), old.field(), target));
         }
-        Code::checked(code.bytes(), relocations)
+        Code::checked(&bytes, relocations)
+    }
+
+    fn in_library(&self, symbol: Symbol) -> Option<(ItemId, ItemId)> {
+        match symbol {
+            Symbol::Static(id) => self.in_libraries.get(&id).copied(),
+            _ => None,
+        }
     }
 
     fn data(&self, data: &Data) -> Data {

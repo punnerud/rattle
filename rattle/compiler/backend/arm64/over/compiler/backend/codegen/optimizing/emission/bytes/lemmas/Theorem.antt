@@ -1,0 +1,521 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Object code that is loaded behaves as its lines say, on ARM64.
+
+from Arm64.Execute use signed, wrap
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Branches use Carries, IsWithin, branch_words, distance, jump_word
+from Rattle.arm64_performs.specs.Lemmas.Branches use branch_fits, does_branch, does_jump, jump_fits, opposite-lt
+from Rattle.arm64_performs.specs.Lemmas.Encodes use words_are_sound, words_fit
+from Rattle.arm64_performs.specs.Lemmas.Sites use Site
+from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, Flows, LeavesAll, LeavesFlags, consults
+from Rattle.arm64_performs.specs.Symbols use entry_word, near_address
+from Rattle.arm64_performs.specs.Words use Origin, origin, words
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, has_words, no_words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Lemmas.Words use length-words
+from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked
+from Rattle.image_theory.specs.Lemmas.Spots use found, found_below
+from Rattle.machine.types use Reg
+from Rattle.o3_bytes.specs.Behaves use Behaves, Executes, From, HasConstant, LineBehaves, Syncs, before, leaves
+from Rattle.o3_bytes.specs.Lemmas.Linking use
+    base, bytes, is_near as symbol_is_near, is_written, keeps_after, keeps_all, lies_filled, piece_is_inside,
+    same_length
+from Rattle.o3_bytes.specs.Lemmas.Naming use address_of_acts, branch_to_acts, call_to_acts, jump_to_acts, lands_at
+from Rattle.o3_bytes.specs.Lemmas.Near use near_acts, near_fits, near_stays
+from Rattle.o3_bytes.specs.Lemmas.Single use from_branch, from_jump, from_leaving, from_words, quiet
+from Rattle.o3_bytes.specs.Lemmas.Atomic use executes_by_words, syncs_by_words
+from Rattle.o3_bytes.specs.Lines use
+    Line, Referent, address_of, branch_to, byte_of, call_to, item, jump_to, place_in, pool, pool_byte, pool_header,
+    referent_of, symbol
+from Rattle.o3_bytes.specs.Processor use Host, host_with
+from Rattle.o3_bytes.specs.Relocated use
+    FindsNear, Lie, Relocated, Written, label_address, line_address, pool_address, reads_of, words_before
+from Rattle.o3_interface.specs.Compiled use X86
+from Rattle.object.specs.Code use Code, distance as distance_to, little_endian
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.x64.specs.Exec use exec, is_sync
+from Rattle.x64.specs.Flags use holds, tested
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use Cond, Inst
+from Rattle.x64_asm.types use Item
+from RattleFunction.Processor use Image
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Processor use at as address_at, set_gpr
+from RattleLists.Cases use both_true, by_test
+from native.Bool use leb
+from native.List use get_elem?, get_or, length, length-append
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none-ne-some, some
+from std.Path use ap, refl, subst, subst₂, subst₃, sym, ◌∙◌, ◌≡◌
+
+one_word : (word i : ℕ) → i < 4 → get_or (code_bytes [ word ]) i 0 ≡ byte_of word i
+unfolding code_bytes little_endian
+one_word word zero _ = omega only
+one_word word (suc zero) _ = omega only
+one_word word (suc (suc zero)) _ = omega only
+one_word word (suc (suc (suc zero))) _ = omega only
+one_word word (suc (suc (suc (suc _)))) never = absurd (omega only never)
+
+mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)
+    (linked : Linked) (x86 : X86 linked) (entry : ℕ) (is_loaded : IsLoaded linked entry code) where
+  abbrev host : Host
+  host = host_with x86 (reads_of it entry)
+
+  abbrev image : Image
+  image = x86.setting.image
+
+  abbrev text : List ℕ
+  text = bytes it linked entry is_loaded
+
+  size : length text ≡ length code.bytes
+  size = same_length it linked entry is_loaded
+
+  has_text : HasText linked.text entry text
+  has_text = is_loaded.has_text
+
+  abbrev offset : ℕ → ℕ
+  offset = it.piece.offset
+
+  -- What the linker doesn't fill in is there as the encoder wrote it.
+  stays_written : (i : ℕ) (own : Item) → get_elem? lines i ≡ some (item own)
+      → Written it.flags (base it) text it.piece.label (offset i) (offset (suc i)) (item own)
+  stays_written i own is_there = by_item own is_there (is_written it i (item own) is_there)
+    where
+      stays : (own : Item) → get_elem? lines i ≡ some (item own)
+          → (words : List ℕ)
+          → offset (suc i) ≡ offset i + 4 * length words
+          → Lie code.bytes (offset i) (code_bytes words) → Lie text (offset i) (code_bytes words)
+      stays own is_there words ends =
+          keeps_all it linked entry is_loaded i (item own) is_there (code_bytes words) (λ _ never. none-ne-some _ never)
+            (omega only (ends, length-words words))
+
+      by_item : (own : Item) → get_elem? lines i ≡ some (item own)
+          → Written it.flags (base it) code.bytes it.piece.label (offset i) (offset (suc i)) (item own)
+          → Written it.flags (base it) text it.piece.label (offset i) (offset (suc i)) (item own)
+      by_item (Item.Inst own) is_there (sets, words, same, known, lies, ends) =
+          (sets, words, same, known, stays (Item.Inst own) is_there words ends lies, ends)
+      by_item (Item.Here _) _ written = written
+      by_item (Item.Jmp to) is_there (near, known, lies, ends) =
+          (near, known, stays (Item.Jmp to) is_there [ jump_word (offset i) (it.piece.label to.id) ] ends lies, ends)
+      by_item (Item.Jcc condition to) is_there (is_long, near, known, lies, ends) =
+          (is_long, near, known, stays (Item.Jcc condition to) is_there
+              (branch_words is_long condition (offset i) (it.piece.label to.id)) ends lies, ends)
+      by_item (Item.AddrOf register to) is_there (small, near, known, lies, ends) =
+          (small, near, known,
+            stays (Item.AddrOf register to) is_there [ near_address register.n (offset i) (it.piece.label to.id) ] ends lies,
+            ends)
+      by_item (Item.Entry table to) is_there (lies, ends) =
+          (stays (Item.Entry table to) is_there [ entry_word (it.piece.label table.id) (it.piece.label to.id) ] ends lies, ends)
+      by_item _ _ never = absurd never
+
+  grows : (own : Line) (at end : ℕ)
+      → Written it.flags (base it) code.bytes it.piece.label at end own → at % 4 ≡ 0 → end % 4 ≡ 0
+  grows (item (Item.Inst _)) _ _ (_, _, _, _, _, ends) aligned = omega only (ends, aligned)
+  grows (item (Item.Here _)) _ _ (_, ends) aligned = omega only (ends, aligned)
+  grows (item (Item.Jmp _)) _ _ (_, _, _, ends) aligned = omega only (ends, aligned)
+  grows (item (Item.Jcc _ _)) _ _ (_, _, _, _, ends) aligned = omega only (ends, aligned)
+  grows (item (Item.AddrOf _ _)) _ _ (_, _, _, _, ends) aligned = omega only (ends, aligned)
+  grows (item (Item.Entry _ _)) _ _ (_, ends) aligned = omega only (ends, aligned)
+  grows (item _) _ _ never _ = absurd never
+  grows (call_to _) _ _ (_, _, ends) aligned = omega only (ends, aligned)
+  grows (jump_to _) _ _ (_, _, ends) aligned = omega only (ends, aligned)
+  grows (branch_to _ _) _ _ (_, _, ends) aligned = omega only (ends, aligned)
+  grows (address_of _ pool) _ _ (_, _, _, _, ends) aligned = omega only (ends, aligned)
+  grows (address_of _ (symbol _)) _ _ (_, _, ends) aligned = omega only (ends, aligned)
+
+  text_is_low : entry + length code.bytes < 2 ^ 47
+  text_is_low = omega only (has_text.in_user_space, size)
+
+  is_aligned : (i : ℕ) → i ≤ length lines → offset i % 4 ≡ 0
+  is_aligned zero _ = omega only (it.is_assembled.first, it.starts)
+  is_aligned (suc i) inside =
+      let (line, is_there) = found lines i inside in
+      grows line _ _ (is_written it i line is_there) (is_aligned i (omega only inside))
+
+  -- What the line says of offsets, the processor says of addresses.
+  same_flags : (at : ℕ) (f : Flag) → host.is_read (entry + at) f ≡ it.flags at f
+  same_flags at f =
+      let back : entry + at - entry ≡ at = omega in
+      let inside : leb entry (entry + at) ≡ true = grind_qf only [] in rw (back, inside) refl
+
+  are_read_at : (at : ℕ) (list : List Flag)
+      → AreRead (record { is_read = it.flags }) at list → AreRead host (entry + at) list
+  are_read_at at [] _ = tt
+  are_read_at at (f ∷ rest) (is_read, others) = (same_flags at f ∙ is_read, are_read_at at rest others)
+
+  leaves_all : (at : ℕ) → LeavesAll (record { is_read = it.flags }) at → LeavesAll host (entry + at)
+  leaves_all at known address f is_read =
+      same_flags at f
+      ∙ known (address - entry) f (both_true (leb entry address) (it.flags (address - entry) f) is_read).1
+
+  flows : (sets : Bool) (own : Inst) (at end : ℕ)
+      → leaves own ≡ false
+      → Flows (record { is_read = it.flags }) sets own at end
+      → Flows host sets own (entry + at) (entry + end)
+  flows sets own at end stays known = record {
+    passes = λ f is_read.
+        subst
+          (λ there. elim (origin sets own f) [
+              | Origin.kept ↦ there ≡ true
+              | Origin.set ↦ Unit
+              | Origin.lost ↦ false ≡ true
+            ])
+          (sym (same_flags at f)) (known.passes f (sym (same_flags end f) ∙ is_read));
+    leaves = leaves_as own stays known.leaves;
+    reads = are_read_at at (consults own) known.reads;
+  }
+    where
+      leaves_as : (own : Inst)
+          → leaves own ≡ false
+          → LeavesFlags (record { is_read = it.flags }) own at
+          → LeavesFlags host own (entry + at)
+      leaves_as Inst.Ret never _ = absurd (false≢true (sym never))
+      leaves_as (Inst.JmpTo _) _ known = leaves_all at known
+      leaves_as (Inst.CallTo _) never _ = absurd (false≢true (sym never))
+      leaves_as _ _ _ = tt
+
+  needs_none : (sets : Bool) (own : Inst) (at end : ℕ) → leaves own ≡ true → Flows quiet sets own at end
+  needs_none _ Inst.Ret _ _ _ = record {
+    passes = λ _ never. absurd (false≢true never); leaves = λ _ _ never. absurd (false≢true never); reads = tt;
+  }
+  needs_none _ (Inst.CallTo _) _ _ _ = record {
+    passes = λ _ never. absurd (false≢true never); leaves = λ _ _ never. absurd (false≢true never); reads = tt;
+  }
+  needs_none _ _ _ _ never = absurd (false≢true never)
+
+  has_words_at : (at : ℕ) (own : List ℕ)
+      → AreWords own
+      → Lie text at (code_bytes own)
+      → at + 4 * length own ≤ length code.bytes
+      → HasWords image (entry + at) own
+  has_words_at at own are_words lies inside =
+      let words_long = length-words own in
+      has_words image linked own _ x86.is_linked.has_code (record {
+        in_user_space = omega only (has_text.in_user_space, inside, words_long, size);
+        byte = λ k is_index.
+            let moved : entry + at + k ≡ entry + (at + k) = omega in
+            rw (moved, ← lies k is_index) (has_text.byte (at + k) (omega only (is_index, inside, words_long, size)));
+      }) are_words
+
+  runs : (i : ℕ) (own : Inst) (at end : ℕ)
+      → Written it.flags (base it) text it.piece.label at end (item (Item.Inst own))
+      → at % 4 ≡ 0
+      → end ≤ length code.bytes
+      → Executes host image (entry + at) own (entry + end)
+        × Syncs host image (entry + at) own (entry + end)
+  runs i own at end (sets, code_of, same, known, lies, ends) aligned inside =
+      let site = λ (whose : Host) (none_lost : Flows whose sets own (entry + at) (entry + end)). placed whose none_lost in
+      let does = λ (plain : is_sync own ≡ false) (whose : Host) (none_lost : Flows whose sets own (entry + at) (entry + end)).
+        (words_are_sound sets own plain).does whose image (entry + at) (entry + end) code_of same (site whose none_lost) in
+      (executes_by_words host image (entry + at) own (entry + end) (λ plain. by_test (leaves own)
+          (λ leaving. rw leaving (from_leaving host image _ _ own leaving (does plain quiet (needs_none sets own _ _ leaving))))
+          (λ stays. rw stays (from_words host image _ _ own (does plain host (flows sets own at end stays (known stays)))))),
+        syncs_by_words host image sets (entry + at) (entry + end) own code_of same
+          λ stays. site host (flows sets own at end stays (known stays)))
+    where
+      placed : (whose : Host) → Flows whose sets own (entry + at) (entry + end)
+          → Site whose image (entry + at) (entry + end) sets own code_of
+      placed whose none_lost = record {
+        has_words = has_words_at at code_of (words_fit sets own code_of same) lies (omega only (inside, ends));
+        is_aligned = omega only (aligned, is_loaded.is_aligned);
+        ends_at = omega only ends;
+        is_low = omega only (text_is_low, inside);
+        flags = none_lost;
+      }
+
+  carries : (at to : ℕ) → Carries (record { is_read = it.flags }) at to → Carries host (entry + at) (entry + to)
+  carries at to known f is_read = same_flags at f ∙ known f (sym (same_flags to f) ∙ is_read)
+
+  -- A distance stays when the code is loaded.
+  same_distance : (bits at to : ℕ) → distance bits (entry + at) (entry + to) ≡ distance bits at to
+  same_distance bits at to =
+      ap (λ (n : ℕ). n / 4 % 2 ^ bits)
+        (let moved : entry + to + 2 ^ (bits + 2) - (entry + at) ≡ to + 2 ^ (bits + 2) - at = omega in moved)
+
+  is_near : (reach at to : ℕ) → IsWithin reach at to → IsWithin reach (entry + at) (entry + to)
+  is_near reach at to near = record {
+    is_aligned = omega only (near.is_aligned, is_loaded.is_aligned);
+    after = omega only near.after;
+    before = omega only near.before;
+  }
+
+  label_is_low : (to : ℕ) → entry + it.piece.label to < 2 ^ 47
+  label_is_low to = omega only (it.is_assembled.labels to, piece_is_inside it, text_is_low)
+
+  jumps : (at end to : ℕ)
+      → Written it.flags (base it) text it.piece.label at end (item (Item.Jmp (record { id = to })))
+      → at % 4 ≡ 0
+      → end ≤ length code.bytes
+      → From host image (entry + at) (λ core. some (address_at (entry + it.piece.label to) core))
+  jumps at end to (near, known, lies, ends) aligned inside =
+      from_jump host image _ _ (
+        does_jump host image (entry + at) (entry + it.piece.label to)
+          (subst (λ (word : ℕ). HasWords image (entry + at) [ 0x14000000 + word ])
+            (sym (same_distance 26 at (it.piece.label to)))
+            (has_words_at at [ jump_word at (it.piece.label to) ] (jump_fits at (it.piece.label to)) lies
+              (omega only (inside, ends))))
+          (omega only (aligned, is_loaded.is_aligned))
+          (omega only (text_is_low, inside, ends))
+          (label_is_low to) (is_near _ at _ near) (carries at _ known))
+
+  same_words : (is_long : Bool) (c : Cond) (at to : ℕ)
+      → branch_words is_long c (entry + at) (entry + to) ≡ branch_words is_long c at to
+  same_words true c at to =
+      let first : entry + at + 8 ≡ entry + (at + 8) = omega in
+      let second : entry + at + 4 ≡ entry + (at + 4) = omega in
+      rw (first, second, same_distance 19 at (at + 8), same_distance 26 (at + 4) to) refl
+  same_words false c at to = rw (same_distance 19 at to) refl
+
+  branches : (at end : ℕ) (c : Cond) (to : ℕ)
+      → Written it.flags (base it) text it.piece.label at end (item (Item.Jcc c (record { id = to })))
+      → at % 4 ≡ 0
+      → end ≤ length code.bytes
+      → From host image (entry + at) (λ core.
+          holds c core.flags >>= λ taken.
+          some (address_at (cond taken (entry + it.piece.label to) (entry + end)) core))
+  branches at end c to (is_long, near, known, lies, ends) aligned inside =
+      let same = same_words is_long c at (it.piece.label to) in
+      from_branch host image _ c _ _ (
+        does_branch host image (entry + at) is_long c (entry + it.piece.label to) (entry + end)
+          (subst (HasWords image (entry + at)) (sym same)
+            (has_words_at at _ (branch_fits is_long c at (it.piece.label to)) lies (omega only (inside, ends))))
+          (omega only (aligned, is_loaded.is_aligned))
+          (rw same (omega only ends))
+          (omega only (text_is_low, inside))
+          (label_is_low to) (is_near _ at _ near)
+          (record {
+            reads = are_read_at at (tested c) known.reads;
+            goes_on = carries at end known.goes_on;
+            jumps = carries at _ known.jumps;
+          }))
+
+  finds_near : (at end r to : ℕ)
+      → FindsNear (record { is_read = it.flags }) text at end r to
+      → at % 4 ≡ 0
+      → end ≤ length code.bytes
+      → entry + to < 2 ^ 47
+      → From host image (entry + at) (λ core. some (address_at (entry + end) (set_gpr core r (entry + to))))
+  finds_near at end r to (small, near, known, lies, ends) aligned inside low =
+      near_acts host image (entry + at) r (entry + to) (entry + end) (omega only (aligned, is_loaded.is_aligned)) small
+        (subst (λ (word : ℕ). HasWords image (entry + at) [ word ]) (sym (near_stays r entry at to))
+          (has_words_at at [ near_address r at to ] (and_word (near_fits r at to (omega only small)) no_words) lies
+            (omega only (inside, ends))))
+        (omega only ends) (omega only (text_is_low, inside), low) (omega only near) (carries at end known)
+
+  has_constant : (at byte : ℕ) → at < length code.bytes → get_or text at 0 ≡ byte
+      → HasConstant host image (entry + at) byte
+  has_constant at byte inside same =
+      let found = x86.is_linked.has_code (entry + at) _ (has_text.byte at (omega only (inside, size))) in
+      (found.0 ∙ ap some same, found.1)
+
+  -- A table holds distances, which stay.
+  entries : (at end table to : ℕ)
+      → Lie text at (code_bytes [ entry_word table to ]) × (end ≡ at + 4)
+      → end ≤ length code.bytes
+      → table < 2 ^ 47
+      → (i : ℕ) → i < 4
+      → HasConstant host image (entry + at + i) (byte_of ((entry + to + 2 ^ 64 - (entry + table)) % 2 ^ 32) i)
+  entries at end table to (lies, ends) inside low i small =
+      let same : entry + to + 2 ^ 64 - (entry + table) ≡ to + 2 ^ 64 - table = omega only in
+      let here : entry + at + i ≡ entry + (at + i) = omega only in
+      rw (same, here) (has_constant (at + i) _ (omega only (inside, ends, small))
+        (lies i (omega only (small, length-words [ entry_word table to ])) ∙ one_word (entry_word table to) i small))
+
+  line_is_inside : (i : ℕ) → offset i ≤ length code.bytes
+  line_is_inside i = omega only (it.is_assembled.inside i, piece_is_inside it)
+
+  needs_header : (i : ℕ) (register : Reg) → get_elem? lines i ≡ some (address_of register pool)
+      → pool_header ≤ it.pool_start
+  needs_header i register is_there = elim it.has_header [
+    | inl is_there ↦ is_there
+    | inr (_, never) ↦ absurd (never i register is_there)
+  ]
+
+  line_does : (i : ℕ) (line : Line)
+      → get_elem? lines i ≡ some line
+      → LineBehaves host image (line_address it entry) (label_address it entry)
+          (place_in linked (pool_address it entry)) (line_address it entry i) (line_address it entry (suc i)) line
+  line_does i line is_there = by_line line is_there
+    where
+      here : entry + offset i ≡ line_address it entry i
+      here = omega only it.starts
+
+      next : entry + offset (suc i) ≡ line_address it entry (suc i)
+      next = omega only it.starts
+
+      labelled : (to : ℕ) → entry + it.piece.label to ≡ label_address it entry to
+      labelled to = omega only it.starts
+
+      aligned : offset i % 4 ≡ 0
+      aligned = is_aligned i (omega only (found_below lines i line is_there))
+
+      starts_aligned : line_address it entry i % 4 ≡ 0
+      starts_aligned = omega only (aligned, is_loaded.is_aligned, it.starts)
+
+      next_is_low : line_address it entry (suc i) < 2 ^ 47
+      next_is_low = omega only (line_is_inside (suc i), text_is_low, it.starts)
+
+      -- All its words, with the distance.
+      waiting_words : (line : Line) (target : Symbol) → get_elem? lines i ≡ some line
+          → referent_of line ≡ some (symbol target)
+          → offset (suc i) ≡ offset i + 4 * length (words_before line) + 4
+          → Lie code.bytes (offset i) (code_bytes (words_before line))
+          → AreWords (words_before line ++ [ distance_to (entry + offset (suc i)) (linked.address target) ])
+          → HasWords image (line_address it entry i)
+              (words_before line ++ [ distance_to (entry + offset (suc i)) (linked.address target) ])
+      waiting_words line target is_there waits ends lies are_words =
+          let last = distance_to (entry + offset (suc i)) (linked.address target) in
+          subst (λ at. HasWords image at (words_before line ++ [ last ])) here
+            (has_words_at (offset i) (words_before line ++ [ last ]) are_words
+              (lies_filled it linked entry is_loaded i line is_there target waits (words_before line) ends lies)
+              (omega only (length-append (words_before line) [ last ], ends, line_is_inside (suc i))))
+
+      leads : (line : Line) (target : Symbol) → get_elem? lines i ≡ some line
+          → referent_of line ≡ some (symbol target)
+          → wrap (line_address it entry (suc i)
+              + signed 32 (distance_to (entry + offset (suc i)) (linked.address target))) ≡ linked.address target
+      leads line target is_there waits =
+          let near = symbol_is_near it linked entry is_loaded i line is_there target waits in
+          rw (← next) (lands_at (entry + offset (suc i)) (linked.address target)
+            (omega only (next_is_low, next), omega only (linked.has_symbol target, linked.in_user_space))
+            (near.2, near.1))
+
+      by_line : (line : Line) → get_elem? lines i ≡ some line
+          → LineBehaves host image (line_address it entry) (label_address it entry)
+              (place_in linked (pool_address it entry)) (line_address it entry i) (line_address it entry (suc i)) line
+      by_line (item (Item.Inst own)) is_there =
+          subst₂ (λ a b. Executes host image a own b × Syncs host image a own b) here next
+            (runs i own _ _ (stays_written i (Item.Inst own) is_there) aligned (line_is_inside (suc i)))
+      by_line (item (Item.Here own)) is_there =
+          let (is_here, ends) = stays_written i (Item.Here own) is_there in (omega only is_here, omega only ends)
+      by_line (item (Item.Jmp to)) is_there =
+          subst₂ (λ a b. From host image a (λ core. some (address_at b core))) here (labelled to.id)
+            (jumps _ _ to.id (stays_written i (Item.Jmp to) is_there) aligned (line_is_inside (suc i)))
+      by_line (item (Item.Jcc condition to)) is_there =
+          subst (λ target. From host image (line_address it entry i) (λ core.
+              holds condition core.flags >>= λ taken.
+              some (address_at (cond taken target (line_address it entry (suc i))) core))) (labelled to.id)
+            (subst₂ (λ a b. From host image a (λ core.
+                holds condition core.flags >>= λ taken.
+                some (address_at (cond taken (entry + it.piece.label to.id) b) core))) here next
+              (branches _ _ condition to.id (stays_written i (Item.Jcc condition to) is_there) aligned
+                (line_is_inside (suc i))))
+      by_line (item (Item.AddrOf register to)) is_there =
+          subst₃ (λ a b c. From host image a (λ core. some (address_at b (set_gpr core register.n c)))) here next
+            (labelled to.id)
+            (finds_near _ _ register.n _ (stays_written i (Item.AddrOf register to) is_there) aligned
+              (line_is_inside (suc i)) (label_is_low to.id))
+      by_line (item (Item.Entry table to)) is_there =
+          let written = stays_written i (Item.Entry table to) is_there in
+          (omega only (written.1, it.starts),
+            λ k small.
+              subst₃ (λ a b c. HasConstant host image (a + k) (byte_of ((b + 2 ^ 64 - c) % 2 ^ 32) k)) here
+                (labelled to.id) (labelled table.id)
+                (entries _ _ (it.piece.label table.id) (it.piece.label to.id) written (line_is_inside (suc i))
+                  (omega only (label_is_low table.id)) k small))
+      by_line (item (Item.Call own)) is_there = absurd (stays_written i (Item.Call own) is_there)
+      by_line (item (Item.CallVia own)) is_there = absurd (stays_written i (Item.CallVia own) is_there)
+      by_line (item (Item.Tail own)) is_there = absurd (stays_written i (Item.Tail own) is_there)
+      by_line (item (Item.Address r at)) is_there = absurd (stays_written i (Item.Address r at) is_there)
+      by_line (call_to (symbol target)) is_there =
+          let own = call_to (symbol target) in
+          let (known, lies, ends) = is_written it i own is_there in
+          (false, call_to_acts host image _ starts_aligned (omega only (next_is_low, ends, it.starts)) _ _ _
+            (waiting_words own target is_there refl ends lies
+              (and_word omega (and_word omega (and_word omega (and_word omega (and_word omega
+                (and_word (omega only) no_words)))))))
+            (omega only (ends, it.starts)) next_is_low (leads own target is_there refl))
+      by_line (jump_to (symbol target)) is_there =
+          let own = jump_to (symbol target) in
+          let (known, lies, ends) = is_written it i own is_there in
+          let is_next : line_address it entry (suc i) ≡ line_address it entry i + 20 = omega only (ends, it.starts) in
+          (false, jump_to_acts host image _ starts_aligned (omega only (next_is_low, is_next)) _ _
+            (waiting_words own target is_there refl ends lies
+              (and_word omega (and_word omega (and_word omega (and_word omega
+                (and_word (omega only) no_words))))))
+            (rw is_next at leads own target is_there refl))
+      by_line (branch_to c (symbol target)) is_there =
+          let own = branch_to c (symbol target) in
+          let (reads, lies, ends) = is_written it i own is_there in
+          (false, branch_to_acts host image _ starts_aligned (omega only (next_is_low, ends, it.starts)) c _ _ _
+            (waiting_words own target is_there refl ends lies
+              (and_word (omega only (opposite-lt c)) (and_word omega (and_word omega (and_word omega (and_word omega
+                (and_word (omega only) no_words)))))))
+            (omega only (ends, it.starts)) next_is_low (leads own target is_there refl)
+            (rw (← here) (are_read_at _ (tested c) reads)))
+      by_line (address_of register (symbol target)) is_there =
+          let own = address_of register (symbol target) in
+          let ((small, goes_on), lies, ends) = is_written it i own is_there in
+          address_of_acts host image _ starts_aligned (omega only (next_is_low, ends, it.starts)) register.n _ _ _ small
+            (waiting_words own target is_there refl ends lies
+              (and_word omega (and_word omega (and_word (omega only small) (and_word omega
+                (and_word (omega only) no_words))))))
+            (omega only (ends, it.starts)) (leads own target is_there refl)
+            (rw (← here, ← next) (carries _ _ goes_on))
+      by_line (call_to pool) is_there = absurd ((is_written it i (call_to pool) is_there).0)
+      by_line (jump_to pool) is_there = absurd ((is_written it i (jump_to pool) is_there).0)
+      by_line (branch_to c pool) is_there = absurd ((is_written it i (branch_to c pool) is_there).0)
+      by_line (address_of register pool) is_there =
+          let (small, near, known, lies, ends) = is_written it i (address_of register pool) is_there in
+          let word = near_address register.n (offset i) (base it) in
+          let has_header = needs_header i register is_there in
+          let pool_at : entry + base it ≡ pool_address it entry = omega only has_header in
+          subst₃ (λ a b c. From host image a (λ core. some (address_at b (set_gpr core register.n c)))) here next pool_at
+            (finds_near _ _ register.n (base it)
+              (small, near, known,
+                keeps_all it linked entry is_loaded i (address_of register pool) is_there (code_bytes [ word ])
+                  (λ _ never. cc only never) (omega only (ends, length-words [ word ])) lies,
+                ends)
+              aligned (line_is_inside (suc i)) (omega only (it.pool_fits, text_is_low)))
+
+  pool_is_there : (i : ℕ) → i < 8 * length constants
+      → HasConstant host image (pool_address it entry + pool_header + i) (pool_byte constants i)
+  pool_is_there i is_index =
+      let from : pool_header ≤ it.pool_start = elim it.has_header [
+        | inl has ↦ has
+        | inr (is_empty, _) ↦ absurd (omega only (is_index, ap length is_empty))
+      ] in
+      let is_at : pool_address it entry + pool_header + i ≡ entry + (it.pool_start + i) = omega only from in
+      rw is_at (has_constant (it.pool_start + i) _ (omega only (it.pool_fits, is_index))
+        (keeps_after it linked entry is_loaded (it.pool_start + i) (omega only it.pool_follows) ∙ it.has_pool i is_index))
+
+  pool_ends_low : pool_address it entry + pool_header + 8 * length constants < 2 ^ 47
+  pool_ends_low = elim it.has_header [
+    | inl has ↦ omega only (has, it.pool_fits, text_is_low)
+    | inr (is_empty, _) ↦ omega only (ap length is_empty, it.pool_fits, text_is_low)
+  ]
+
+places_are_low : (linked : Linked) (base : ℕ)
+    → base < 2 ^ 47
+    → (referent : Referent) → place_in linked base referent < 2 ^ 47
+places_are_low linked _ _ (symbol name) = omega only (linked.has_symbol name, linked.in_user_space)
+places_are_low _ _ low pool = omega only low
+
+pub relocated_behaves :
+    {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)
+    (linked : Linked) (x86 : X86 linked) (entry : ℕ)
+    → IsLoaded linked entry code
+    → Behaves (host_with x86 (reads_of it entry)) x86.setting.image
+        (line_address it entry)
+        (label_address it entry)
+        (place_in linked (pool_address it entry))
+        lines constants
+relocated_behaves it linked x86 entry is_loaded =
+    let is_low = text_is_low it linked x86 entry is_loaded in
+    record {
+      each = line_does it linked x86 entry is_loaded;
+      are_low = λ i. (omega only (line_is_inside it linked x86 entry is_loaded i, is_low),
+          omega only (it.is_assembled.labels i, piece_is_inside it, is_low));
+      are_near = λ first second. omega only (it.is_assembled.labels first, piece_is_inside it, it.is_small, it.starts);
+      places_are_low = places_are_low linked (pool_address it entry) (omega only (is_low, it.pool_fits));
+      has_pool = pool_is_there it linked x86 entry is_loaded;
+      pool_is_low = pool_ends_low it linked x86 entry is_loaded;
+    }
+
+pub first_line : {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)
+    (entry : ℕ) → line_address it entry 0 ≡ entry
+first_line it _ = omega only it.is_assembled.first

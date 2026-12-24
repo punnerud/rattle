@@ -1,0 +1,150 @@
+# O3's instructions on ARM64
+
+The original's O3 passes choose, allocate and order x86-shaped instructions, and prove what they do with `exec`. This crate
+gives those instructions words of A64, with a proof that the words do what `exec` says. The passes and their proofs stay
+as they are. **No build uses it yet.**
+
+An instruction without words refuses its **whole function**, and so does a flag that is read but can't be supplied, such as PF
+after integer arithmetic. The function's code then has to come from the proved baseline, as it does for one that
+[O3 itself refuses](../../codegen/optimizing/README.md). In a proved build, a function that the baseline's proof doesn't cover
+either is an error, `Unproved`, so none gets code without a proof. So "O3 is proved" can mean that each function in
+the output is proved by one of the two.
+
+`try_encode`'s contract says when it refuses: exactly where `words` has none. What takes a function to the baseline isn't
+written for ARM64 yet, nor is the reason that it should give.
+
+| File | What it has |
+| --- | --- |
+| `specs/Shown.antt` | How an ARM64 processor shows the state that `exec` works on, and what it may access |
+| `specs/Words.antt` | `words`: an instruction's words, or none |
+| `lemmas/Encodes.antt` | `words_are_sound`: whatever has words, they do it |
+| `src/lib.rt` | `try_encode`, which writes exactly those words |
+| `lemmas/Stepping.antt`, `lemmas/Sites.antt` | What every family uses |
+| `../over/.../emission/bytes` | From loaded bytes to `Behaves`, in place of x86-64's |
+
+With those, `assembled_is_emitted` holds here from the same source as on x86-64.
+
+## Families
+
+A family of forms has a file in each of `specs/Forms`, `lemmas` and `src`, so that two people can each add one. `Integers`
+is an example with flags, and `Moves` one without. To add one:
+
+1. `specs/Forms/X.antt` gives the words, or `none`, for all arguments of its constructors.
+2. `lemmas/X.antt` proves that they are `Sound`: they do what `exec` says, wherever they lie, and each fits in 32 bits.
+3. `src/x.rt` returns the same words: up to four, or up to eight as a `Long`. An instruction has room for sixteen.
+4. Each constructor gets one line in each of `Words.antt`, `Encodes.antt` and `lib.rt`, and one in `origin` if it changes flags.
+
+## What has words
+
+This list, and any count made from it, says which forms have words. It doesn't say that everything was checked at this commit:
+see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran either.
+
+- Moves between registers, 64 and 32 bits, and `movzx` of a register. The last two are `UXTW`, `UXTB` or `UXTH`.
+- Constants.
+- `add`, `or`, `and`, `sub`, `xor`, `cmp` and `test` on 64 and 32 bits, of a register and a register or a constant, with
+  x86's flags but PF, or without flags. `ADD`, `SUB` and `CMP` have room for a constant below 4096. Any other goes in X16
+  first, in one or two words.
+- `cmp` and `test` on 8 and 16 bits, of registers, memory and constants. The operands go to the top of a register of 32
+  bits, whose flags are then those of their own width.
+- `inc`, `dec`, `neg` and `not` of a register, and `inc` and `dec` of memory, on 64 and 32 bits. x86 keeps CF over `inc` and `dec` and these words don't, so
+  a function that reads it after one is refused.
+- `cmp` and `test` on 64 and 32 bits with memory on either side, or with memory and a constant, and the other operations of
+  a register with memory. The operand is loaded into X17 first.
+- `shl` and `shr` of a register by a constant, on 64 and 32 bits: `EXTR` with zero on one side. Where flags are read the last
+  place is a step of its own: a sum with itself on the way up, whose flags are the shift's, and on the way down an `EXTR`
+  whose lost digit `RMIF` puts in C. By more than one place x86 leaves OF undefined.
+- `imul` of two factors, on 64 and 32 bits, the second in a register or memory, and of a register or memory and a constant. `mul` of 64
+  bits, of a register or memory. CF and OF are right after them: the words compare the upper half with what it is when the
+  product has room. ZF and SF are undefined on x86, and nothing is claimed of them.
+- `div` of 32 bits by a register. X16 has room for all of the dividend. x86 leaves every flag undefined, and nothing is claimed
+  of them. Where x86 faults, `exec` gives no result, and neither do these words claim one.
+- `div` of 64 bits by a register, with a dividend of 128, in 15 words: the baseline's, with its proof (`lemmas/LongDivision.antt`). Where
+  RDX is zero they are a `UDIV`. Otherwise they take 64 steps in a loop.
+- `cmov` of a register or memory, on 64 and 32 bits, and `set` of a register, with all 16 conditions.
+- `movsx` to 64 bits and `movsxd`, of a register or memory. From memory they take a load and `SXTB`, `SXTH` or `SXTW`, one
+  word more than `LDRSW` would.
+- `rol` of a register by a constant, on 64 and 32 bits: `EXTR` of the register and itself. Where flags are read, `RMIF` and
+  `CFINV` give CF. By one place x86 sets OF too, and then the form is refused.
+- `shlx` and `shrx` of a register by a register, on 64 and 32 bits: `LSLV` and `LSRV`.
+- All of these leave the flags alone.
+- `lea`, on 64 and 32 bits, with every form of address that loads have. An `ADD` or `SUB` stands where the access would.
+- Stores of a constant of 8 to 64 bits. It goes in X17 first, in one or two words. Zero is stored from XZR.
+- Loads of 8 to 64 bits that clear what is above, and stores of 8 to 64 bits, with every form of address. X16 takes an
+  offset with no room in the access. With an index such an offset has at most 16 bits, or its low half fits in the
+  access, as in a table that is a field of something large.
+- Moves of 128 bits between vector registers, and from and to memory: `ORR`, `LDUR` and `STUR` of Q registers, with every
+  form of address. And `xorps` and `vxorps` of a register with itself, which is zero: `EOR`.
+- `punpcklqdq` and `vpunpcklqdq` of registers, and `pshufd` with 0xEE, which takes the upper half twice: `ZIP1` and `ZIP2`.
+- `movd` and `movq` between a general register and a vector register: `FMOV`.
+- Atomic loads and stores of 8 to 64 bits, `LDAR` and `STLR`, and atomic swaps and additions of 32 and 64 bits, `SWPAL` and
+  `LDADDAL`. X16 takes the address first. An addition leaves no flag. And `pause`, as `YIELD`.
+- Compare-exchange of 32 and 64 bits, in six words after the address: `CASAL` with the expected number in X17, `CMP`, `B.EQ`, and
+  where the exchange isn't made `DMB ISHLD` and a move to X0. X86-64 leaves RAX whole where it is made, so X0 isn't `CASAL`'s own.
+- `push` and `pop` of a register, through X16, so that X4 may be the register.
+- `ud2`, as `UDF #0`. `exec` gives it no result, so any word would do for that. `is_no_instruction` proves that the
+  processor's model has no step from this one.
+- `ret`, and jumps and calls to an address in a register. A call pushes the return address, as `exec` has it, so it isn't `BLR`.
+- Jumps and branches to a label of the same function, with all 16 conditions: `specs/Branches.antt`. A branch takes one word
+  and reaches 1 MB, or two and reaches as far as a jump, 128 MB. A longer way is refused.
+- Calls, jumps and branches to a symbol, and its address in a register: `specs/Symbols.antt`. They take the baseline's
+  words, 5 or 6. The last holds how far the symbol is from the line's end, and the code loads it, so it relies on code
+  that may be read. The linker fills it in. `Relocated` asks for a relocation there and nowhere else, and
+  `lemmas/Linking.antt` of `o3_bytes` proves that linking changes only these words, each to the right distance. It
+  reaches 2 GB, with no stub.
+- The address of a label or of the function's constants in a register, as one `ADR`. It reaches 1 MB. Further is refused.
+  An entry of a jump table is how far its label is from the table, in 4 bytes, as on x86-64. The jump itself is a load, an
+  addition and a jump through a register, which are above. The constants follow the code.
+
+Everything else is refused: other arithmetic on 8 and 16 bits, other arithmetic that writes memory, `set` of memory,
+`movsx` to 32 bits, other shifts, `sar` and `sarx` among them, `rol` by one place where flags are kept, other
+multiplication, `div` by memory, `idiv`, floats, other operations on vectors, and atomic updates of 8 and 16 bits.
+
+## How the state is shown
+
+X0 to X15 are `rax` to `r15` by number, so SP is X4, and V0 to V15 are the vector registers. X16 and X17 are free inside
+one instruction. N, Z and V are SF, ZF and OF. **C is the opposite of CF**, as after `SUBS`, so `CFINV` follows an
+addition. PF is lost.
+
+Only flags that later code reads have to be right. Whoever writes a function claims which those are, from each offset on, and
+each line has to show that the claim follows from the next line's (`Flows`). A line that can't has no place in `Relocated`,
+so its function is refused. That happens when PF is read after integer arithmetic.
+
+**No flag is known in another function.** The statement about lines (`Behaves`) has a return, a call, and a line that names a
+symbol leave every flag undefined on ARM64: see `outside` in `Processor.antt`. By our convention, as by AAPCS64, no flag has a
+meaning at a call or a return, and after a call O3's own semantics gives the caller arbitrary flags (`clobber`). So neither
+side can rely on one. This is what the statement promises, and it assumes nothing about the processor, which still has some
+value in each flag. On x86-64 `outside` leaves the core as it is. The theory of emission is proved with it for both. So
+these lines need no flag. A jump to an address in a register does, since it may be to a row of a table, whose code may read
+one: before it, a flag that is read anywhere in the function has to be right.
+
+The processor may read a byte only where it has the right to read. So a byte that may only be written is no byte of
+`exec`'s here. Otherwise no load, nor `ret`, could be proved.
+
+## Not covered
+
+- **Memory order.** The processor's model runs one thread and doesn't say in which order other threads see accesses. So what is
+  proved of an atomic instruction is that it makes the one indivisible access that `exec` makes, with the same result. That
+  `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier also order memory as x86-64 does is argued by hand. A plain load
+  in the place of `LDAR`, or a `NOP` in the place of the barrier, would be refused only since the theorem names the word.
+  These five are all that `sync_words` has, and any other atomic form refuses its function. A new one needs a place in the
+  memory model first. The order itself belongs to M7.4.
+- The loop that writes a function's instructions, and finds its labels. `Relocated` says what it has to give.
+  `can_be_relocated`, `can_loop`, `can_name` and `can_find` are examples, the first two in bytes that this crate wrote.
+- Finding which flags later code reads. `Flows` only checks what is claimed. A branch reads its
+  condition's flags, so a function with one has to claim them.
+
+## Checking it
+
+    RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
+
+This proves everything that these theorems need, with no axiom, and has to see 166 wrong variants refused and a changed comment
+accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
+contracts and theorem, with each new family. All of them run next.
+ `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
+flags and which way each branch goes with C's answers. `runs/memory.rt` and
+`runs/memory.py` do the same for loads, stores, addresses and arithmetic with memory, and `runs/symbols.rt` and
+`runs/symbols.py` for lines that name a symbol, with the distance filled in by the assembler.
+
+`lemmas/Stepping.antt` is after `performs/lemmas/Stepping.antt` of
+[roscopeco/rattle](https://github.com/roscopeco/rattle), commit `da0d20e225849c26dda5ea91d905639adae91786`, Apache-2.0. The
+processor's model and the lemmas about its steps, which this rests on, are from there too: see [`../README.md`](../README.md).

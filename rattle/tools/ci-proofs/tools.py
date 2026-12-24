@@ -94,7 +94,7 @@ def keep(name, folder, archive):
     print(f"{name}: {len(sums)} files, {os.path.getsize(archive) / 1e6:.0f} MB")
 
 
-def gh(*words): return subprocess.run(["gh", *words], check=True, capture_output=True, text=True).stdout
+def gh(*words): return subprocess.run(["gh", *words], check=True, capture_output=True, text=True, timeout=1200).stdout
 
 
 def is_ours(run, repo):
@@ -132,7 +132,7 @@ def fetch(name, folder):
             os.remove(folder + "/from.json")
             if (said["name"], said["run"], said["sums"]) == (name, run, files(folder)): print(run); return True
             print(f"::warning::{name} of run {run} isn't what it was, and isn't used", file=sys.stderr)
-    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, SystemExit) as e:
+    except (Exception, SystemExit) as e:
         print(f"::warning::{name} couldn't be fetched, so it is built: {e} {getattr(e, 'stderr', '') or ''}", file=sys.stderr)
     shutil.rmtree(folder, ignore_errors=True)
     return False

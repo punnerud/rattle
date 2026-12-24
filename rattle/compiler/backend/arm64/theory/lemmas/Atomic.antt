@@ -11,7 +11,7 @@ from Rattle.arm64_processor.specs.Chip use HasWord, arm64_chip, cpu_of, machine_
 from Rattle.arm64_theory.specs.Lemmas.Arithmetic use has_flags
 from Rattle.arm64_theory.specs.Lemmas.Vectors use at_end
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use
-    is_add, is_add_update, is_compare_swap, is_expected, is_movk, is_movz, is_subs, is_swap, number-lt, size_for
+    is_add, is_add_update, is_barrier_if_not, is_compare_swap, is_expected, is_movk, is_movz, is_subs, is_swap, number-lt, size_for
 from Rattle.arm64_theory.specs.Lemmas.Memory use
     DoesAtOnce, same_count
 from Rattle.arm64_theory.specs.Lemmas.Ordered use
@@ -115,6 +115,46 @@ mod _ {image : Image} where
   quiet_aside d value is_high means plainly does sizes (Steps.then first more) old rest =
       quiet (word_at old.is_at first) (omega only (old.is_at, sizes)) means plainly does
         (rest more (moves_on d value (scratch_isn't_ours is_high) (omega only sizes) old))
+
+  -- `DMB ISHLD`, which `B.EQ` passes over where the flags say equal. Both ways leave what the registers stand for.
+  quiet_barrier : {Then : Registers → Type 0} {s : Core} {now : Registers} {pc : ℕ}
+      → (pc % 4 ≡ 0) × (pc + 8 < 2 ^ 47)
+      → HasWords image pc [ 0x54000040, 0xD50339BF ]
+      → Stands no_hole s pc (record { registers = now; bytes = s.bytes })
+      → ((last : Registers)
+          → Stands no_hole s (pc + 8) (record { registers = last; bytes = s.bytes })
+          → Quietly arm64_chip image Then last)
+      → Quietly arm64_chip image Then now
+  quiet_barrier {Then} {s} {now} {pc} sizes (Steps.then first (Steps.then second _)) old rest =
+      by_flags (holds 0 now) refl
+    where
+      goes_to : ℕ → Registers
+      goes_to address = with_pc address now
+
+      stays : {to address : ℕ}
+          → address ≡ to
+          → Stands no_hole s to (record { registers = goes_to address; bytes = s.bytes })
+      stays there = record {
+        is_at = there;
+        register = old.register;
+        xmm = old.xmm;
+        wide = old.wide;
+        flags = old.flags;
+        bytes = refl;
+      }
+
+      by_flags : (equal : Bool) → holds 0 now ≡ equal → Quietly arm64_chip image Then now
+      by_flags true is_so =
+          quiet {next = goes_to (wrap (now.pc + 8))} (word_at old.is_at first) (omega only (old.is_at, sizes))
+            is_barrier_if_not.0 (refl, refl) (λ _. rw is_so refl)
+            (rest _ (stays (omega only (old.is_at, sizes))))
+      by_flags false is_so =
+          let here : wrap (now.pc + 4) ≡ pc + 4 = omega only (old.is_at, sizes) in
+          quiet {next = goes_to (wrap (now.pc + 4))} (word_at old.is_at first) (omega only (old.is_at, sizes))
+            is_barrier_if_not.0 (refl, refl) (λ _. rw is_so refl)
+            (quiet {next = goes_to (wrap (wrap (now.pc + 4) + 4))} (word_at here second) (omega only (here, sizes))
+              is_barrier_if_not.1 (refl, refl) (λ _. refl)
+              (rest _ (stays (omega only (here, sizes)))))
 
   -- Puts an address in X16.
   quiet_address : {Then : Registers → Type 0} {s : Core} {now : Registers} {pc : ℕ} {rest : List ℕ} (a : Address)
@@ -286,15 +326,16 @@ mod _ (image : Image) (access : Access) (w : Width) (a : Address) (r : Register)
                     (forgets_flags (
                       sets r result result sizes.1 sizes.2 (small_again result_is facts.1) old)))))))
 
-  -- `CASAL`, which leaves the old value in X0, and a comparison of that with what was expected.
+  -- `CASAL`, which leaves the old value in X0, a comparison of that with what was expected, and a barrier if they differ.
   exchanges : {pc : ℕ} {next : Registers}
-      → (pc % 4 ≡ 0) × (to ≡ pc + 8) × (to < 2 ^ 47)
-      → HasWords image pc [ atomic_word 0x08E0FC00 w 0 (number r), three_registers 0xEB000000 31 0 17 ]
+      → (pc % 4 ≡ 0) × (to ≡ pc + 16) × (to < 2 ^ 47)
+      → HasWords image pc
+          [ atomic_word 0x08E0FC00 w 0 (number r), three_registers 0xEB000000 31 0 17, 0x54000040, 0xD50339BF ]
       → Stands no_hole s pc (record { registers = next; bytes = s.bytes })
       → next.x 16 % 2 ^ 64 ≡ effective a s
       → next.x 17 % 2 ^ 64 ≡ s.register Rax % 256 ^ Small.byte_count w
       → MakesAccess arm64_chip image access (Locked LockedOp.CompareSwap w a r) to s next
-  exchanges {pc} {next} sizes (Steps.then first (Steps.then second _)) old address expected bytes are_bytes _ _ allowed =
+  exchanges {pc} {next} sizes (Steps.then first (Steps.then second barrier)) old address expected bytes are_bytes _ _ allowed =
       let now : Cpu Registers = record { registers = next; bytes = bytes } in
       let found = record s { bytes = bytes } in
       let i = Locked LockedOp.CompareSwap w a r in
@@ -326,14 +367,16 @@ mod _ (image : Image) (access : Access) (w : Width) (a : Address) (r : Register)
                       (with_reg 31 (wrap (total (reg moved 0) (invert (reg moved 17)) 1)) moved))}
                 (word_at taken.is_at second) (omega only (taken.is_at, sizes)) (is_subs 31 0 17 (omega only)) (refl, refl)
                 (λ _. refl)
-                (settles (shown_with (Small.execute i to word found).bytes
+                (quiet_barrier (omega only sizes) barrier
                   (has_flags _ _ _ _ (exchanged (eqb word (s.register Rax % 256 ^ Small.byte_count w)))
                     (λ condition is_known.
                       rw (small_again result_is facts.1, result_is, expected)
                         (equal_only next word (s.register Rax % 256 ^ Small.byte_count w) condition facts.1
                           (expected_fits w (s.register Rax) (register-lt Rax old)) is_known))
-                    (at_end (omega only sizes) (moves_on 31 (wrap (total (reg moved 0) (invert (reg moved 17)) 1))
-                      (scratch_isn't_ours (omega only)) (omega only sizes) taken))))))))
+                    (moves_on 31 (wrap (total (reg moved 0) (invert (reg moved 17)) 1))
+                      (scratch_isn't_ours (omega only)) (omega only sizes) taken))
+                  λ last there. settles (shown_with (Small.execute i to word found).bytes
+                    (at_end (omega only sizes) there))))))
 
 -- The access is one step.
 at_once : {image : Image} {access : Access} (i : Instruction) (to : ℕ) (s : Core) {now : Registers}

@@ -9,20 +9,22 @@ use Arm64.Richer
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Lemmas.Loose use IsLoose
 from Rattle.arm64_darwin.specs.Lemmas.Routed use HasRoutine
-from Rattle.arm64_darwin.specs.Lemmas.Sample use IsFine, IsSmall
+from Rattle.arm64_darwin.specs.Lemmas.Sample use AllArrive, Arrives, IsFine, IsSmall
 from Rattle.arm64_darwin.specs.Lemmas.ShortCode use map_code, unmap_code, wait_code, wake_code
 from Rattle.arm64_darwin.specs.Lemmas.Slots use
-    code_is_fine, each_has, each_reaches_in, have_slots, tested, unnamed
+    code_is_fine, each_has, have_slots, tested, unnamed
 from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use spawn_code
 from Rattle.arm64_darwin.specs.Lemmas.Threading use ThreadRoutines, remap_code
 from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot
 from Rattle.assembler.specs.Encoding use code_bytes
 from Rattle.base.specs.Item use input_bounds_id
+from Rattle.limits.specs.TheConstants use MAX_OFFSET
 from Rattle.link.specs.Link use
-    AllTargets, Defines, IsDefined, MayUse, definitions_of, is_thread_local, suits
+    AllTargets, Defines, IsDefined, MayUse, definitions_of, is_code, is_thread_local, suits
 from Rattle.object.specs.Code use AreInside, Code, are_inside, little_endian
-from Rattle.object.specs.Contents use pointers_of, relocations_of
+from Rattle.object.specs.Contents use pointers_of, relocations_of, size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.specs.Stubs use reach
 from Rattle.object.types use
     MapPages, Marker, RemapPages, Runtime, Settings, Spawn, Start, UnmapPages, Wait, Wake,
     contents-Contents as Kinds, relocation-Relocation as Relocation, symbol-Symbol as Symbol
@@ -33,11 +35,11 @@ from RattleLemmas.Proofs.Quantifiers use
     All-append, All-head, All-tail, All_of_all, AllPairs-cons, Any-cons, Any-head
 from RattleLemmas.Quantifiers use All, AllPairs, Any
 use RattleTables.Table
-from native.Bool use eqb, ltb
-from native.List use get_or, length, length-append
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, get_or-append, get_or-append_right, length, length-append
 from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
 from std.List use List, [], append-nil, ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌≢◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ## Lists, one after the other
@@ -228,6 +230,32 @@ suit (suc (suc (suc (suc (suc _))))) = refl
 are_fine : (n : ℕ) → IsFine (one_of_them n)
 are_fine n = code_is_fine (the_symbols n) (the_codes n) (suit n) (fits_slot (the_codes n) (are_good n))
 
+pub they_are_fine : All IsFine thread_items
+they_are_fine = each_of_them IsFine are_fine
+
+pub they_are_short : All (λ it. size_of it.contents ≤ 2 ^ 16) thread_items
+they_are_short =
+    each_of_them (λ it. size_of it.contents ≤ 2 ^ 16) λ n.
+      omega only (fits_slot (the_codes n) (are_good n)).has_room
+
+-- None of them has a branch to another item, so each reference reaches across any program.
+all_far : (n : ℕ) → all (λ r. leb MAX_OFFSET (reach r.field)) (the_codes n).relocations ≡ true
+all_far zero = refl
+all_far (suc zero) = refl
+all_far (suc (suc zero)) = refl
+all_far (suc (suc (suc zero))) = refl
+all_far (suc (suc (suc (suc zero)))) = refl
+all_far (suc (suc (suc (suc (suc _))))) = refl
+
+pub they_arrive : (objects : List Object) → All (AllArrive objects) thread_items
+they_arrive objects =
+    each_of_them (AllArrive objects) λ n k default inside.
+      let all = (the_codes n).relocations in
+      let far : leb MAX_OFFSET (reach (get_or all k default).field) ≡ true =
+        All_of_all (λ (r : Relocation Symbol). leb MAX_OFFSET (reach r.field)) all (all_far n) k default inside in
+      (omega only ((fits_slot (the_codes n) (are_good n)).are_inside k default inside),
+        inl (grind_qf only far))
+
 loose : (n : ℕ) → IsLoose (one_of_them n)
 loose zero = map_is_loose
 loose (suc zero) = unmap_is_loose
@@ -380,12 +408,13 @@ mod _ (first : Object) where
         → IsSmall [ first ]
         → length (definitions_of [ first ]) ≤ 506
         → All (λ it. is_for_threads (symbol_of it) ≡ false) (definitions_of [ first ])
-        → All (λ it. have_slots (relocations_of it.contents) ≡ true) (definitions_of [ first ])
         → IsSmall (joined threads first)
-    is_small_joined false small _ _ _ = small
-    is_small_joined true small few others are_closed = record {
+    is_small_joined false small _ _ = small
+    is_small_joined true small few others = record {
       are_few = omega only (number_joined true first, few);
-      are_fine = all_joined IsFine true first small.are_fine (each_of_them IsFine are_fine);
+      are_fine = all_joined IsFine true first small.are_fine they_are_fine;
+      tables = small.tables;
+      sizes = sizes;
       are_distinct =
           pairs_append (λ a b. symbol_of a ≢ symbol_of b) first.definitions (thread_items ++ [])
             (subst (AllPairs λ a b. symbol_of a ≢ symbol_of b) (append-nil first.definitions)
@@ -399,12 +428,58 @@ mod _ (first : Object) where
       has_start = wider (λ it. symbol_of it ≡ Runtime Start) small.has_start;
       has_imports = imports;
       has_targets = its_targets;
-      each_reaches = λ size is_small.
-          each_reaches_in (definitions_of both) size is_small (
-            all_joined (λ it. have_slots (relocations_of it.contents) ≡ true) true first are_closed
-              (each_of_them (λ it. have_slots (relocations_of it.contents) ≡ true) closed));
+      each_arrives =
+          all_joined (AllArrive both) true first
+            (λ k default inside j other within.
+              let (early, arrives) = small.each_arrives k default inside j other within in
+              (early, still_arrives _ arrives))
+            (they_arrive both);
     }
       where
+        still_arrives : (r : Relocation Symbol) → Arrives [ first ] r → Arrives both r
+        still_arrives _ (inl far) = inl far
+        still_arrives r (inr (is_branch, has)) =
+            inr (is_branch,
+              wider (λ it. (symbol_of it ≡ r.target) × (is_code it.contents ≡ true)) has)
+
+        -- What holds of the first list by number, and of each in the second.
+        split : (xs ys : List Definition)
+            → ((k : ℕ) (default : Definition)
+                → k < length xs
+                → size_of (get_or xs k default).contents
+                  ≤ 2 ^ 16 + cond (eqb k small.tables) (2 ^ 28) 0)
+            → All (λ it. size_of it.contents ≤ 2 ^ 16) ys
+            → (k : ℕ) (default : Definition)
+            → k < length (xs ++ ys)
+            → size_of (get_or (xs ++ ys) k default).contents
+              ≤ 2 ^ 16 + cond (eqb k small.tables) (2 ^ 28) 0
+        split xs ys early late k default inside =
+            let cases : (k < length xs) ⊎ (length xs ≤ k) = omega only in
+            elim cases [
+              | inl before ↦
+                  rw (get_or-append xs ys default k before) (early k default before)
+              | inr after ↦
+                  rw (get_or-append_right xs ys default k after)
+                    (omega only (late (k - length xs) default
+                      (omega only (inside, after, length-append xs ys))))
+            ]
+
+        sizes : (k : ℕ) (default : Definition)
+            → k < length (definitions_of both)
+            → size_of (get_or (definitions_of both) k default).contents
+              ≤ 2 ^ 16 + cond (eqb k small.tables) (2 ^ 28) 0
+        sizes =
+            split first.definitions (thread_items ++ [])
+              (λ k default inside.
+                let own = append-nil first.definitions in
+                subst
+                  (λ all.
+                    k < length all
+                    → size_of (get_or all k default).contents
+                      ≤ 2 ^ 16 + cond (eqb k small.tables) (2 ^ 28) 0)
+                  own (small.sizes k default) inside)
+              they_are_short
+
         imports : All (λ (object : Object). All (IsDefined both) object.imports) both
         imports zero _ _ = λ k default inside.
             wider (λ it. it.declaration ≡ get_or first.imports k default)

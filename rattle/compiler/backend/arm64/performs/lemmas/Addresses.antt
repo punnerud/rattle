@@ -1,0 +1,162 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `LEA`.
+
+from Arm64.Decode use unscaled
+from Arm64.Execute use access_address, signed
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Addresses use address_by, address_words, is_up, near_size, near_word
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Conditional use is_long
+from Rattle.arm64_performs.specs.Forms.Memory use Way, way_to
+from Rattle.arm64_performs.specs.Forms.Operations use short_word
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Memory use all_words, last_length
+from Rattle.arm64_performs.specs.Lemmas.Places use Between, reaches, way_usable
+from Rattle.arm64_performs.specs.Lemmas.Short use is_short, quiet_result, short, short_is_plain, short_runs
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use sets as sets_register, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions, shown_flag, shown_under
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, ends, then
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.machine.types use Reg, Size
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Flags use Is, flag
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.types use Mem-Type as Mem, Op-Type as Op
+from RattleFunction.Processor use Cpu, plain
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Processor use at, set_gpr
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLists.Cases use by_test, guarded, same_some
+from native.Bool use eqb, ltb
+from native.List use length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What `address_words` has if it has any.
+record Led (wide : Bool) (d : ℕ) (place : Mem) (code : List ℕ) : Type 0 where
+  way : Way
+  is_ours : d < 16
+  is_way : way_to place ≡ some way
+  is_code : code ≡ way.before ++ [ near_word wide d way.from way.offset ]
+
+led : (s : Size) (d : Reg) (place : Mem) (code : List ℕ)
+    → address_words s d place ≡ some code
+    → Led (is_long s) d.n place code
+led s d place code same =
+    let (ours, by) = guarded (is_ours d.n) _ code same in by_way_to (way_to place) refl (lt_of_ltb d.n 16 ours) by
+  where
+    by_way_to : (found : Option Way) → way_to place ≡ found → d.n < 16 → address_by (is_long s) d.n found ≡ some code
+        → Led (is_long s) d.n place code
+    by_way_to none _ _ never = absurd (none-ne-some code never)
+    by_way_to (some way) is_way small is =
+        record { way = way; is_ours = small; is_way = is_way; is_code = sym (same_some is) }
+
+abbrev low_for : (wide : Bool) → ℕ → ℕ
+low_for wide value = cond wide value (value % 2 ^ 32)
+
+pub near_is_short : (offset : ℕ) → offset < 512 → near_size offset < 4096
+near_is_short offset small = by_test (is_up offset) (λ is. rw is (omega only small)) λ is. rw is (omega only small)
+
+is_big : (offset : ℕ) → is_up offset ≡ false → 256 ≤ offset
+is_big offset down = grind_qf only down
+
+signs : (offset : ℕ) → offset < 512
+    → (is_up offset ≡ true → signed 9 offset ≡ offset) × (is_up offset ≡ false → signed 9 offset ≡ offset + (2 ^ 64 - 512))
+signs offset small = (λ up. grind_qf only (small, up), λ down. grind_qf only (small, down))
+
+-- The sum is the access's address, and with 32 bits its low half.
+pub is_led : (s : Size) (now : Registers) (n offset target : ℕ)
+    → (n < 31) × (offset < 512)
+    → reg now n < 2 ^ 64
+    → access_address unscaled n offset now ≡ target
+    → quiet_result (is_long s) (not (is_up offset)) (reg now n) (near_size offset) % 2 ^ 64 ≡ low_for (is_long s) target
+is_led s now n offset target small fits is =
+    let is_no_zero : eqb n 31 ≡ false = grind_qf only small in by_size s is_no_zero
+  where
+    by_size : (s : Size) → eqb n 31 ≡ false
+        → quiet_result (is_long s) (not (is_up offset)) (reg now n) (near_size offset) % 2 ^ 64
+          ≡ low_for (is_long s) target
+    by_size Size.S64 named = by_test (is_up offset)
+      (λ up. rw (← is, up, named, (signs offset small.1).0 up) (omega only (small, lt_of_ltb offset 256 up)))
+      λ down. rw (← is, down, named, (signs offset small.1).1 down) (omega only (small, is_big offset down))
+    by_size Size.S32 named = by_test (is_up offset)
+      (λ up. rw (← is, up, named, (signs offset small.1).0 up) (omega only (small, lt_of_ltb offset 256 up)))
+      λ down. rw (← is, down, named, (signs offset small.1).1 down) (omega only (small, is_big offset down))
+
+mod _ where
+  unfolding exec perform meaning
+
+  leads : (s : Size) (d : Reg) (place : Mem) (next : ℕ) (core : Core)
+      → exec (plain_op (Op.Lea s d place)) next core
+        ≡ some (at next (set_gpr core d.n (low_for (is_long s) (address core.gpr place))))
+  leads Size.S64 _ _ _ _ = refl
+  leads Size.S32 _ _ _ _ = refl
+
+pub word_fits : (wide subtracts : Bool) (d n value : ℕ) → (d < 32) × (n < 32) × (value < 4096)
+    → short_word wide subtracts false d n value < 2 ^ 32
+word_fits true true d n value small = omega only small
+word_fits true false d n value small = omega only small
+word_fits false true d n value small = omega only small
+word_fits false false d n value small = omega only small
+
+pub addresses_are_sound : (sets : Bool) (s : Size) (d : Reg) (place : Mem)
+    → Sound sets (plain_op (Op.Lea s d place)) (address_words s d place)
+addresses_are_sound sets s d place = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let own = led s d place code same in
+      let usable = way_usable place own.way own.is_way in
+      let count = ap length own.is_code ∙ last_length own.way.before _ in
+      let end : next ≡ here + 4 * length own.way.before + 4 = omega only (site.ends_at, count) in
+      let wide = is_long s in
+      let subtracts = not (is_up own.way.offset) in
+      let by = near_size own.way.offset in
+      let near = near_is_short own.way.offset usable.offset in
+      reaches {core = core} {start = cpu} well _ place own.way here cpu own.is_way
+        (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+        (omega only (site.is_aligned, site.is_low, end)) (subst (HasWords image here) own.is_code site.has_words)
+        λ now is_now is_place left. elim left [
+          | then word ends ↦
+            goes (short wide subtracts false d.n own.way.from by) word
+              (is_short d.n own.way.from by (omega only (own.is_ours, usable.from, near)) wide subtracts false λ _. omega only own.is_ours)
+              (short_is_plain d.n own.way.from by wide subtracts false).0
+              ((short_is_plain d.n own.way.from by wide subtracts false).1 now.registers)
+              is_now.is_at (omega only site.is_aligned)
+              (rw (short_runs d.n own.way.from by wide subtracts now) (arrives (
+                subst (λ (last : State). Shows host last.core last.pc _) (same_some (sym (leads s d place next _) ∙ ran))
+                  (shows (omega only (is_now.is_at, end, site.is_low))
+                    (λ f is_read. by_flag cpu now is_now.flags core f (shown.flags f (site.flags.passes f is_read)))
+                    (let register = sets_register {core = record core { perm = permissions image (plain readable writable) }} d.n _ (low_for wide (address core.gpr place))
+                        (is_led s now.registers own.way.from own.way.offset _ (omega only usable.from, usable.offset)
+                          (is_word now.registers own.way.from (omega only usable.from)) is_place)
+                        (record { gpr = is_now.stands_for.gpr; vec = is_now.stands_for.vec; same_bytes = is_now.stands_for.same_bytes }) in
+                      record { gpr = register.gpr; vec = register.vec; same_bytes = register.same_bytes })))))
+        ];
+  fits = λ code same.
+      let own = led s d place code same in
+      let usable = way_usable place own.way own.is_way in
+      rw own.is_code (all_words own.way.before _ usable.before (word_fits (is_long s) (not (is_up own.way.offset)) d.n own.way.from _
+        (omega only (own.is_ours, usable.from, near_is_short own.way.offset usable.offset))));
+}
+  where
+    is_word : (now : Registers) (n : ℕ) → n < 31 → reg now n < 2 ^ 64
+    is_word now n small = let is_no_zero : eqb n 31 ≡ false = grind_qf only small in rw is_no_zero omega
+
+    by_flag : (start later : Cpu Registers)
+        → (later.registers.n ≡ start.registers.n) × (later.registers.z ≡ start.registers.z)
+          × (later.registers.c ≡ start.registers.c) × (later.registers.v ≡ start.registers.v)
+          × (later.registers.x 17 ≡ start.registers.x 17)
+        → (core : Core) (f : Flag)
+        → Is (shown_flag start.registers f) (flag core.flags f)
+        → Is (shown_flag later.registers f) (flag core.flags f)
+    by_flag _ _ same _ Flag.cf = rw same.2 λ is. is
+    by_flag _ _ same _ Flag.pf = rw same.3 λ is. is
+    by_flag _ _ same _ Flag.af = λ is. is
+    by_flag _ _ same _ Flag.zf = rw same.1 λ is. is
+    by_flag _ _ same _ Flag.sf = rw same.0 λ is. is
+    by_flag _ _ same _ Flag.of = rw same.3 λ is. is

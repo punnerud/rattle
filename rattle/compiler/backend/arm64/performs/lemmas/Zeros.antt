@@ -1,0 +1,109 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `MOV` of 32 bits and `MOVZX`, from a register.
+
+from Arm64.Decode use Instr, decode, ubfm
+from Arm64.State use reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Signs use Part, narrow_part, top_bit
+from Rattle.arm64_performs.specs.Forms.Zeros use all_extend_words, all_move_words, zero_word, zero_words
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Memory use extensions_are_sound
+from Rattle.arm64_performs.specs.Lemmas.Moves use moves_are_sound
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, are_ours, goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use PassesFlags, reads, sets as sets_register, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions, shown_under
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words, then
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.machine.types use Reg, Size
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Inst, Narrow, Op-Type as Op, Rm
+from RattleFunction.Processor use plain
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Processor use at, set_gpr
+from RattleLists.Cases use guarded, same_some
+from package.X86.State.Control use Flag
+from std.Bool use Bool, true, ◌&&◌
+from std.List use ◌∷◌
+from std.Option use some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ where
+  unfolding decode
+
+  is_zero_word : (part : Part) (d n : ℕ) → (d < 32) × (n < 32) → decode (zero_word part d n) ≡ some (ubfm d n (top_bit part))
+  is_zero_word Part.byte d n small = grind_qf only small
+  is_zero_word Part.half d n small = grind_qf only small
+  is_zero_word Part.word d n small = grind_qf only small
+
+abbrev clearing : Part → (d n : Reg) → Inst
+clearing Part.byte d n = plain_op (Op.Movzx Narrow.N8 d (Rm.Reg n))
+clearing Part.half d n = plain_op (Op.Movzx Narrow.N16 d (Rm.Reg n))
+clearing Part.word d n = plain_op (Op.Mov Size.S32 d (Rm.Reg n))
+
+mod _ where
+  unfolding exec perform meaning
+
+  is_cleared : (part : Part) (d n : Reg) (next : ℕ) (core : Core)
+      → exec (clearing part d n) next core ≡ some (at next (set_gpr core d.n (core.gpr n.n % 2 ^ (top_bit part + 1))))
+  is_cleared Part.byte _ _ _ _ = refl
+  is_cleared Part.half _ _ _ _ = refl
+  is_cleared Part.word _ _ _ _ = refl
+
+fits_too : (part : Part) (a : ℕ) → a % 2 ^ (top_bit part + 1) % 2 ^ 64 ≡ a % 2 ^ (top_bit part + 1)
+fits_too Part.byte a = omega
+fits_too Part.half a = omega
+fits_too Part.word a = omega
+
+zero_fits : (part : Part) (d n : ℕ) → (d < 32) × (n < 32) → zero_word part d n < 2 ^ 32
+zero_fits Part.byte d n small = omega only small
+zero_fits Part.half d n small = omega only small
+zero_fits Part.word d n small = omega only small
+
+keeps : {host : Host} {sets : Bool} {here next : ℕ} (part : Part) {d n : Reg}
+    → PassesFlags host sets (clearing part d n) here next
+    → (f : Flag) → host.is_read next f ≡ true → host.is_read here f ≡ true
+keeps Part.byte passes f is_read = passes f is_read
+keeps Part.half passes f is_read = passes f is_read
+keeps Part.word passes f is_read = passes f is_read
+
+zero_is_sound : (sets : Bool) (part : Part) (d n : Reg) → Sound sets (clearing part d n) (zero_words part d n)
+zero_is_sound sets part d n = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (ours, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+      let small = are_ours d.n n.n ours in
+      let value = core.gpr n.n % 2 ^ (top_bit part + 1) in
+      let has = reads {s = cpu.registers} n.n small.1 (stands shown) in
+      let ends_at : next ≡ here + 4 = site.ends_at ∙ sym (rw (← same_some is) refl) in
+      elim (subst (HasWords image here) (sym (same_some is)) site.has_words) [
+        | then word _ ↦
+          goes (ubfm d.n n.n (top_bit part)) word (is_zero_word part d.n n.n (omega only small)) refl refl shown.rip site.is_aligned
+            (arrives (
+              subst (λ (last : State). Shows host last.core last.pc _) (same_some (sym (is_cleared part d n next _) ∙ ran))
+                (shows (omega only (shown.rip, ends_at, site.is_low))
+                  (λ f is_read. shown.flags f
+                    (keeps {host = host} {sets = sets} {here = here} {next = next} part {d = d} {n = n} site.flags.passes f is_read))
+                  (let register = sets_register d.n (reg cpu.registers n.n % 2 ^ (top_bit part + 1)) value
+                      (rw has (fits_too part (core.gpr n.n)))
+                      (stands (shown_under shown (permissions image (plain readable writable)))) in
+                    record { gpr = register.gpr; vec = register.vec; same_bytes = register.same_bytes }))))
+      ];
+  fits = λ code same.
+      let (ours, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+      subst AreWords (same_some is) (and_word (zero_fits part d.n n.n (omega only (are_ours d.n n.n ours))) no_words);
+}
+
+pub all_moves_are_sound : (sets : Bool) (s : Size) (d : Reg) (src : Rm)
+    → Sound sets (plain_op (Op.Mov s d src)) (all_move_words s d src)
+all_moves_are_sound sets Size.S32 d (Rm.Reg n) = zero_is_sound sets Part.word d n
+all_moves_are_sound sets Size.S64 d (Rm.Reg n) = moves_are_sound sets Size.S64 d (Rm.Reg n)
+all_moves_are_sound sets Size.S32 d (Rm.Mem place) = moves_are_sound sets Size.S32 d (Rm.Mem place)
+all_moves_are_sound sets Size.S64 d (Rm.Mem place) = moves_are_sound sets Size.S64 d (Rm.Mem place)
+
+pub all_extensions_are_sound : (sets : Bool) (n : Narrow) (d : Reg) (src : Rm)
+    → Sound sets (plain_op (Op.Movzx n d src)) (all_extend_words n d src)
+all_extensions_are_sound sets Narrow.N8 d (Rm.Reg r) = zero_is_sound sets Part.byte d r
+all_extensions_are_sound sets Narrow.N16 d (Rm.Reg r) = zero_is_sound sets Part.half d r
+all_extensions_are_sound sets n d (Rm.Mem place) = extensions_are_sound sets n d (Rm.Mem place)

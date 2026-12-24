@@ -911,6 +911,12 @@ static void send_rights(int fd, struct msghdr *msg, int *count) {
     }
 }
 
+// Waits for the next datagram, so that a receive that doesn't wait finds it.
+static void arrived(int s) {
+    struct pollfd ready = {s, POLLIN, 0};
+    REQUIRE_EQ(poll(&ready, 1, 5000), 1);
+}
+
 // Receives with no room. On Linux they wait for a datagram and take it, and reads leave it.
 static void test_no_room(void) {
     puts("# receives with no room");
@@ -943,30 +949,39 @@ static void test_no_room(void) {
         EQ(L(read, s[0], A(got), 0), 0);
         EQ(L(readv, s[0], A(none), 2), 0);
 
-        // Each datagram has its own length, so the next answer tells which ones were taken.
+        // Each datagram has its own length, so the next answer tells which ones were taken. They may arrive
+        // one by one on a busy Mac, also after the call that sent them.
         for (int length = 1; length < 7; length++) REQUIRE_EQ(L(sendto, s[1], A("123456"), length, 0, 0, 0), length);
         EQ(L(read, s[0], A(got), 0), 0);
         EQ(L(readv, s[0], A(none), 2), 0);
+        arrived(s[0]);
         EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT | PEEK, 0, 0), 0);
+        arrived(s[0]);
         EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT | PEEK | TRUNC, 0, 0), 1);
         size = sizeof from;
         memset(from, 0, sizeof from);
+        arrived(s[0]);
         EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT, A(from), A(&size)), 0);
         if (!is_unix) {
             EQ(size, 16);
             EQ(memcmp(from, address[1], 8), 0);
         }
+        arrived(s[0]);
         EQ(L(recvfrom, s[0], A(got), 0, DONTWAIT | TRUNC, 0, 0), 2);
         message.flags = 0;
+        arrived(s[0]);
         EQ(L(recvmsg, s[0], A(&message), DONTWAIT), 0);
         EQ(message.flags & TRUNC, TRUNC);
         message.flags = 0;
+        arrived(s[0]);
         EQ(L(recvmsg, s[0], A(&message), DONTWAIT | TRUNC), 4);
         EQ(message.flags & TRUNC, TRUNC);
         // With room for a part, MSG_TRUNC answers with the whole length, and only that room is written.
         memset(got, 'x', sizeof got);
+        arrived(s[0]);
         EQ(L(recvfrom, s[0], A(got), 2, DONTWAIT | TRUNC, 0, 0), 5);
         EQ(memcmp(got, "12xxxxxx", 8), 0);
+        arrived(s[0]);
         EQ(L(recvfrom, s[0], A(got), sizeof got, DONTWAIT, 0, 0), 6);
         EQ(L(recvfrom, s[0], A(got), sizeof got, DONTWAIT, 0, 0), -AGAIN);
         L(close, s[0]);

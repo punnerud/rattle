@@ -1,0 +1,231 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Words that push, move and end a line, which Quick's own lines and all lines that name a symbol share.
+
+from Arm64.Decode use bits64, logic, orr, pre, str
+from Arm64.Execute use execute, signed, wrap
+from Arm64.State use Registers as Registers', reg
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Lemmas.Sites use goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, put, sets, shows
+from Rattle.arm64_performs.specs.Shown use
+    AreLow, Host, Shows, is_code, permissions, reads_allowed, shown_flag, writes_allowed
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_orr, is_push
+from Rattle.arm64_theory.specs.Lemmas.Steps use Goes, first_step, word_at
+from Rattle.assembler.specs.Encoding use push_word, three_registers
+from Rattle.assembler.specs.Follows use Allows
+use Rattle.assembler.specs.Follows
+from Rattle.x64.specs.Exec use push
+from Rattle.x64.specs.Flags use Is
+from Rattle.x64.specs.State use Core, State, rsp
+from RattleFunction.Processor use Cpu, Image, Rights, plain, reads as reads_range, writes as writes_range
+from RattleLanguage.Bytes use range
+from RattleLemmas.Memory use Permission, allowed, can_read, can_write, store_bytes
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Processor use at, set_gpr, set_mem
+from RattleLemmas.Proofs.Memory use allowed_at
+from RattleLemmas.Proofs.Tests use lt_of_ltb, true_of_Passes
+from RattleLists.Cases use by_test, same_some
+from native.Bits use zero-bit_or
+from native.Bool use eqb, ltb
+from native.Nat use div-div-eq-div-mul, pow-succ'
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, true
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+abbrev pub move : (d n : ℕ) → ℕ
+move d n = three_registers 0xAA000000 d 31 n
+
+-- ## Memory
+
+pub stores_alike : (count address word : ℕ) (bytes memory : ℕ → ℕ)
+    → ((a : ℕ) → bytes a ≡ memory a)
+    → (a : ℕ) → Arm64.Execute.stored count address word bytes a ≡ store_bytes memory count address word a
+unfolding Arm64.Execute.stored store_bytes
+stores_alike zero address word bytes memory same a = grind_qf only (same a)
+stores_alike (suc count) address word bytes memory same a =
+    by_test (eqb a address)
+      (λ here. grind_qf only here)
+      λ apart.
+        let rest = stores_alike count (address + 1) (word / 256) bytes memory same a in
+        by_test (ltb address a)
+          (λ is_above.
+            let above = lt_of_ltb _ _ is_above in
+            let less : a - address ≡ suc (a - (address + 1)) = omega only above in
+            let digits : word / 256 / 256 ^ (a - (address + 1)) ≡ word / 256 ^ (a - address) =
+              rw (less, pow-succ' 256 (a - (address + 1))) (div-div-eq-div-mul word 256 (256 ^ (a - (address + 1)))) in
+            grind_qf only (apart, rest, digits, is_above))
+          λ below. grind_qf only (apart, rest, below)
+
+mod _ (image : Image) (readable writable : ℕ → Bool) (low : AreLow (plain readable writable)) where
+  abbrev perms : ℕ → Permission
+  perms = permissions image (plain readable writable)
+
+  pub reads_at : (place : ℕ) → allowed can_read perms 8 place ≡ true
+      → Allows (plain readable writable) (some (reads_range (range place 8))) × (place + 8 < 2 ^ 47) × (4096 ≤ place)
+  reads_at place may =
+      (record {
+        each = λ address above below.
+            subst (λ at. readable at ≡ true) (omega only above) (each (address - place) (omega only (above, below)));
+        is_low = omega only (low (place + 0) (rw (each 0 omega) refl));
+      }, omega only (low (place + 0) (rw (each 0 omega) refl)), omega only (low (place + 0) (rw (each 0 omega) refl)))
+    where
+      each : (k : ℕ) → k < 8 → readable (place + k) ≡ true
+      each k small =
+          reads_allowed (writable (place + k)) (is_code image (place + k)) (readable (place + k))
+            (true_of_Passes _ (allowed_at can_read perms 8 place (rw may tt) k small))
+
+  pub writes_at : (place : ℕ) → allowed can_write perms 8 place ≡ true
+      → Allows (plain readable writable) (some (writes_range (range place 8)))
+  writes_at place may =
+      record {
+        each = λ address above below.
+            subst (λ at. writable at ≡ true) (omega only above) (each (address - place) (omega only (above, below)));
+        is_low = omega only (low (place + 0) (grind_qf only (each 0 omega)));
+      }
+    where
+      each : (k : ℕ) → k < 8 → writable (place + k) ≡ true
+      each k small =
+          writes_allowed (writable (place + k)) (is_code image (place + k)) (readable (place + k))
+            (true_of_Passes _ (allowed_at can_write perms 8 place (rw may tt) k small))
+
+-- ## Words that other lines share
+
+abbrev pub Keeps : Host → (here next : ℕ) → Type 0
+Keeps host here next = (f : Flag) → host.is_read next f ≡ true → host.is_read here f ≡ true
+
+abbrev pub top_of : Core → ℕ
+top_of core = (core.gpr rsp + (2 ^ 64 - 8)) % 2 ^ 64
+
+abbrev pub pushed : Core → ℕ → Core
+pushed core value = set_mem (set_gpr core rsp (top_of core)) (store_bytes core.mem 8 (top_of core) value)
+
+pub carries : (a b : Registers')
+    → (a.n ≡ b.n) × (a.z ≡ b.z) × (a.c ≡ b.c) × (a.v ≡ b.v)
+    → (f : Flag) (own : Option Bool) → Is (shown_flag b f) own → Is (shown_flag a f) own
+carries a b same Flag.cf own is = rw same.2 is
+carries a b same Flag.pf own is = rw same.3 is
+carries a b same Flag.af own is = is
+carries a b same Flag.zf own is = rw same.1 is
+carries a b same Flag.sf own is = rw same.0 is
+carries a b same Flag.of own is = rw same.3 is
+
+mod _ (host : Host) (image : Image) (here : ℕ) (is_aligned : here % 4 ≡ 0)
+    (readable writable : ℕ → Bool) (low : AreLow (plain readable writable)) where
+  abbrev rights : Rights
+  rights = plain readable writable
+
+  -- What is known after some words.
+  record Later (core : Core) (before later : Cpu Registers') (pc : ℕ) : Type 0 where
+    is_at : later.registers.pc ≡ pc
+    stands_for : Stands core later.registers.x later.registers.q later.bytes
+    same_flags : (f : Flag) → shown_flag later.registers f ≡ shown_flag before.registers f
+
+  -- `MOV`, from a register with this value.
+  pub moves : (value : ℕ) (now : Cpu Registers') (d n pc : ℕ) {Then : Cpu Registers' → Type 0}
+      → (d < 31) × (n < 31)
+      → now.registers.pc ≡ pc
+      → (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+      → now.registers.x n % 2 ^ 64 ≡ value
+      → HasWord image pc (move d n)
+      → ((later : Cpu Registers')
+          → later.registers.pc ≡ pc + 4
+          → later.registers.x ≡ put d value now.registers.x
+          → (later.registers.q ≡ now.registers.q) × (later.bytes ≡ now.bytes)
+          → ((f : Flag) → shown_flag later.registers f ≡ shown_flag now.registers f)
+          → Follows.Runs arm64_chip image rights Then later)
+      → Goes image rights Then now
+  moves value now d n pc small is_at sizes old word rest =
+      goes (logic orr d 31 n) word (is_orr d 31 n (omega only small)) refl refl is_at sizes.0
+        (rest _ (omega only (is_at, sizes)) (ap (λ it. put d it now.registers.x) same) (refl, refl) (λ f. by_flag f))
+    where
+      same : bit_or 0 (reg now.registers n) ≡ value
+      same =
+          let is_no_zero : eqb n 31 ≡ false = grind_qf only small in
+          rw (is_no_zero, old) (zero-bit_or value)
+
+      by_flag : (f : Flag) → shown_flag (cpu_of (execute (logic orr d 31 n) (machine_of now))).registers f
+          ≡ shown_flag now.registers f
+      by_flag Flag.cf = refl
+      by_flag Flag.pf = refl
+      by_flag Flag.af = refl
+      by_flag Flag.zf = refl
+      by_flag Flag.sf = refl
+      by_flag Flag.of = refl
+
+  -- X16 is pushed.
+  pub puts : (core : Core) (now : Cpu Registers') (value pc : ℕ) {Then : Cpu Registers' → Type 0}
+      → now.registers.pc ≡ pc
+      → (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+      → Stands core now.registers.x now.registers.q now.bytes
+      → now.registers.x 16 % 2 ^ 64 ≡ value
+      → allowed can_write (permissions image rights) 8 (top_of core) ≡ true
+      → HasWord image pc push_word
+      → ((later : Cpu Registers')
+          → later.registers.pc ≡ pc + 4
+          → Stands (pushed core value) later.registers.x later.registers.q later.bytes
+          → later.registers.x 17 ≡ now.registers.x 17
+          → ((f : Flag) → shown_flag later.registers f ≡ shown_flag now.registers f)
+          → Follows.Runs arm64_chip image rights Then later)
+      → Goes image rights Then now
+  puts core now value pc is_at sizes old has_value may word rest =
+      first_step (word_at is_at word) (omega only (is_at, sizes)) is_push refl
+        (rw top (writes_at image readable writable low (top_of core) may))
+        (rest _ (omega only (is_at, sizes))
+          (record {
+            gpr = (sets 4 place (top_of core) (omega only top) old).gpr;
+            vec = old.vec;
+            same_bytes = λ a. rw (top, has_value) (stores_alike 8 (top_of core) value now.bytes core.mem old.same_bytes a);
+          })
+          refl by_flag)
+    where
+      place : ℕ
+      place = wrap (now.registers.x 4 % 2 ^ 64 + signed 9 504)
+
+      top : place ≡ top_of core
+      top = omega only (old.gpr 4 omega)
+
+      by_flag : (f : Flag) → shown_flag (cpu_of (execute (str bits64 pre 16 4 504) (machine_of now))).registers f
+          ≡ shown_flag now.registers f
+      by_flag Flag.cf = refl
+      by_flag Flag.pf = refl
+      by_flag Flag.af = refl
+      by_flag Flag.zf = refl
+      by_flag Flag.sf = refl
+      by_flag Flag.of = refl
+
+  -- After the last word.
+  pub lands : (core : Core) (start later : Cpu Registers') (next : ℕ)
+      → Shows host core here start
+      → Keeps host here next
+      → later.registers.pc ≡ next
+      → (own : Core) → own.flags ≡ core.flags
+      → Stands own later.registers.x later.registers.q later.bytes
+      → ((f : Flag) → shown_flag later.registers f ≡ shown_flag start.registers f)
+      → Shows host own next later
+  lands core start later next shown keeps is_at own same_flags stands_for same =
+      shows is_at (λ f is_read. rw (same f, same_flags) (shown.flags f (keeps f is_read))) stands_for
+
+  pub settles : (core : Core) (start later : Cpu Registers') (next : ℕ)
+      → Shows host core here start
+      → Keeps host here next
+      → later.registers.pc ≡ next
+      → (own : Core) → own.flags ≡ core.flags
+      → Stands own later.registers.x later.registers.q later.bytes
+      → (later.registers.n ≡ start.registers.n) × (later.registers.z ≡ start.registers.z)
+        × (later.registers.c ≡ start.registers.c) × (later.registers.v ≡ start.registers.v)
+      → Shows host own next later
+  settles core start later next shown keeps is_at own same_flags stands_for same =
+      shows is_at
+        (λ f is_read. rw same_flags (carries later.registers start.registers same f _ (shown.flags f (keeps f is_read))))
+        stands_for
+
+pub push_effect : (core : Core) (next value : ℕ) (after : State)
+    → (push core value >>= λ it. some (at next it)) ≡ some after
+    → (allowed can_write core.perm 8 (top_of core) ≡ true) × (after ≡ at next (pushed core value))
+push_effect core next value after =
+    by_test (allowed can_write core.perm 8 (top_of core))
+      (λ may. rw may λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never)

@@ -1,0 +1,279 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The words of A64 for Quick's own lines, which have no `Inst`, and that they do what the lines say.
+
+from Arm64.Decode use adr, bits64, br, branch, decode, ldr, unscaled
+from Arm64.Execute use signed, wrap
+from Arm64.State use Registers as Registers', base
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Lemmas.Places use is_no_stack
+from Rattle.arm64_performs.specs.Lemmas.Returns use loads_alike
+from Rattle.arm64_performs.specs.Lemmas.Sites use goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, aside, sets, stands
+from Rattle.arm64_performs.specs.Shown use AreLow, Host, Shows, permissions
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_br, is_next_word, is_pop
+from Rattle.arm64_theory.specs.Lemmas.Steps use Goes, HasWords, ends, first_step, on, then, word_at
+from Rattle.assembler.specs.Encoding use next_word, pop_word, push_word
+from Rattle.assembler.specs.Follows use arrives
+use Rattle.flat_machine.specs.Lines as Lines
+from Rattle.flat_machine.specs.Lines use
+    Line, LineBehaves, calls_through, effect, entry, exchanges, pops, pushes, word_below
+from Rattle.o3_bytes.specs.Behaves use From
+from Rattle.o3_bytes.specs.Lemmas.Pushing use
+    Keeps, lands, move, moves, pushed, puts, push_effect, reads_at, settles, top_of
+from Rattle.o3_bytes.specs.Lemmas.Single use comes
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.x64.specs.Exec use exec, goto, pop, push
+from Rattle.x64.specs.State use Core, State, rsp
+from Rattle.x64.types use Inst
+from RattleIntegers.Integer use pos
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Memory use allowed, can_read, can_write, load_bytes
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Words use displace
+from RattleLemmas.Processor use IsWellFormed, at, load, set_gpr
+from RattleLemmas.Proofs.Memory use load_bytes-lt
+from RattleLists.Cases use by_test, same_some
+from native.Bool use eqb, ltb
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## Words
+
+-- Through X16, since `STR` with its own base has no fixed meaning.
+abbrev pub push_words : (r : ℕ) → List ℕ
+push_words r = [ move 16 r, push_word ]
+
+abbrev pub pop_words : (r : ℕ) → List ℕ
+pop_words r = [ pop_word, move r 16 ]
+
+abbrev pub exchange_words : (a b : ℕ) → List ℕ
+exchange_words a b = [ move 16 a, move a b, move b 16 ]
+
+-- `LDUR X17, [Xr, #-8]`.
+abbrev pub below_word : (r : ℕ) → ℕ
+below_word r = 0xF85F8011 + r * 2 ^ 5
+
+-- The baseline's call, but for where the target is from.
+abbrev pub call_words : (r : ℕ) → List ℕ
+call_words r = [ below_word r, next_word 3, push_word, 0xD61F0000 + 17 * 2 ^ 5 ]
+
+-- `ADR X11, #16`: the table starts after three more words.
+abbrev pub table_word : ℕ
+table_word = 0x1000008B
+
+abbrev pub finds_table : Line
+finds_table = Lines.plain (Inst.LeaRip (record { n = 11 }) (pos 12))
+
+-- `B`, to this many words ahead, modulo 2^26.
+abbrev pub branch_word : (ahead : ℕ) → ℕ
+branch_word ahead = 0x14000000 + ahead
+
+mod _ where
+  unfolding decode
+
+  is_below : (r : ℕ) → r < 32 → decode (below_word r) ≡ some (ldr bits64 unscaled 17 r 504)
+  is_below r small = grind_qf only small
+
+  is_table : decode table_word ≡ some (adr 11 16)
+  is_table = refl
+
+  is_branch : (ahead : ℕ) → ahead < 2 ^ 26 → decode (branch_word ahead) ≡ some (branch ahead)
+  is_branch ahead small = grind_qf only small
+
+-- ## From steps to lines
+
+-- As `Does`, of any effect.
+abbrev pub Acts : Host → Image → (here : ℕ) → (Core → Option State) → Type 0
+Acts host image here effect =
+    (readable writable : ℕ → Bool)
+    → AreLow (plain readable writable)
+    → (core : Core) (cpu : Cpu Registers') (after : State)
+    → IsWellFormed core
+    → Shows host core here cpu
+    → effect (record core { perm = permissions image (plain readable writable) }) ≡ some after
+    → Goes image (plain readable writable) (Shows host after.core after.pc) cpu
+
+pub from_acts : (host : Host) (image : Image) (here : ℕ) (effect : Core → std.Option.Option State)
+    → Acts host image here effect
+    → From host image here effect
+from_acts host image here effect does readable writable core cpu after well shown ran =
+    ((λ given. (does readable writable given.0 core cpu after well shown ran).0),
+      λ later (given, step). comes ((does readable writable given.0 core cpu after well shown ran).1 later step))
+
+pop_effect : (core : Core) (next r : ℕ) (after : State)
+    → (pop core >>= λ it. some (at next (set_gpr it.1 r it.0))) ≡ some after
+    → (allowed can_read core.perm 8 (core.gpr rsp) ≡ true)
+      × (after ≡ at next (set_gpr (set_gpr core rsp ((core.gpr rsp + 8) % 2 ^ 64)) r (load_bytes core.mem 8 (core.gpr rsp))))
+pop_effect core next r after =
+    by_test (allowed can_read core.perm 8 (core.gpr rsp))
+      (λ may. rw may λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never)
+
+call_effect : (core : Core) (next r : ℕ) (after : State)
+    → (load core 8 (word_below (core.gpr r)) >>= λ code. push core next >>= goto code) ≡ some after
+    → let code = load_bytes core.mem 8 (word_below (core.gpr r)) in
+      (allowed can_read core.perm 8 (word_below (core.gpr r)) ≡ true)
+      × (allowed can_write core.perm 8 (top_of core) ≡ true)
+      × (after ≡ at code (pushed core next))
+call_effect core next r after =
+    let code = load_bytes core.mem 8 (word_below (core.gpr r)) in
+    by_test (allowed can_read core.perm 8 (word_below (core.gpr r)))
+      (λ may. rw may (by_test (allowed can_write core.perm 8 (top_of core))
+        (λ may_too. rw may_too (by_test (ltb code (2 ^ 47))
+          (λ is_low. rw is_low λ ran. (refl, refl, sym (same_some ran)))
+          λ high. rw high λ never. absurd (cc only never)))
+        λ may_not. rw may_not λ never. absurd (cc only never)))
+      λ may_not. rw may_not λ never. absurd (cc only never)
+
+by_exec : (next : ℕ) (core : Core) {after : State}
+    → exec (Inst.LeaRip (record { n = 11 }) (pos 12)) next core ≡ some after
+    → some (at next (set_gpr core 11 (displace next (pos 12)))) ≡ some after
+unfolding exec
+by_exec _ _ ran = ran
+
+mod _ (host : Host) (image : Image) (label : ℕ → ℕ) (place : Symbol → ℕ) (here next : ℕ) (is_aligned : here % 4 ≡ 0)
+    (ends_low : next < 2 ^ 47) where
+  pub push_acts : (r : ℕ) → r < 16
+      → HasWords image here (push_words r)
+      → next ≡ here + 8
+      → Keeps host here next
+      → From host image here (effect label place (pushes r) next)
+  push_acts r small (then first (then second ends)) is_next keeps =
+      from_acts host image here (effect label place (pushes r) next) λ readable writable low core cpu after well shown ran.
+        let (may, is_after) = push_effect (record core { perm = permissions image (plain readable writable) }) next (core.gpr r) after ran in
+        moves host image here is_aligned readable writable low (core.gpr r) cpu 16 r here (omega only small) shown.rip
+          (omega only (is_aligned, is_next, ends_low)) (shown.gpr r small) first λ later is_at x same flags. on (
+            puts host image here is_aligned readable writable low core later (core.gpr r) (here + 4) is_at
+              (omega only (is_aligned, is_next, ends_low))
+              (rw (x, same.0, same.1) (aside 16 (core.gpr r) omega (stands shown)))
+              (rw x (omega only (well.0 r))) may second λ last is_last stands_for _ more. arrives (
+                rw is_after (lands host image here is_aligned readable writable low core cpu last next shown keeps
+                  (omega only (is_last, is_next)) _ refl
+                  (record { gpr = stands_for.gpr; vec = stands_for.vec; same_bytes = stands_for.same_bytes })
+                  λ f. more f ∙ flags f)))
+
+  pub pop_acts : (r : ℕ) → r < 16
+      → HasWords image here (pop_words r)
+      → next ≡ here + 8
+      → Keeps host here next
+      → From host image here (effect label place (pops r) next)
+  pop_acts r small (then first (then second ends)) is_next keeps =
+      from_acts host image here (effect label place (pops r) next) λ readable writable low core cpu after well shown ran.
+        let (may, is_after) = pop_effect (record core { perm = permissions image (plain readable writable) }) next r after ran in
+        let stack = shown.gpr 4 omega in
+        let loaded : Arm64.Execute.load 8 (cpu.registers.x 4 % 2 ^ 64) cpu.bytes ≡ load_bytes core.mem 8 (core.gpr rsp) =
+          rw stack (loads_alike cpu.bytes core.mem shown.bytes well.2 8 (core.gpr rsp)) in
+        let value = load_bytes core.mem 8 (core.gpr rsp) in
+        let is_word = load_bytes-lt core.mem well.2 8 (core.gpr rsp) in
+        first_step (word_at shown.rip first) (omega only (shown.rip, is_aligned)) is_pop refl
+          (rw stack (reads_at image readable writable low (core.gpr rsp) may).0) (on (
+            moves host image here is_aligned readable writable low (load_bytes core.mem 8 (core.gpr rsp)) _ r 16
+              (here + 4) (omega only small) (omega only (shown.rip, is_next, ends_low)) (omega only (is_aligned, is_next, ends_low))
+              (ap (◌% 2 ^ 64) loaded ∙ omega only is_word) second λ later is_at x same flags. arrives (
+                rw is_after (lands host image here is_aligned readable writable low core cpu later next shown keeps
+                  (omega only (is_at, is_next)) _ refl
+                  (rw (x, same.0, same.1) (record {
+                    gpr = (sets r value value (omega only is_word)
+                      (aside 16 _ omega (sets 4 _ ((core.gpr rsp + 8) % 2 ^ 64) (omega only stack) (stands shown)))).gpr;
+                    vec = shown.vec;
+                    same_bytes = shown.bytes;
+                  }))
+                  λ f. grind_qf only (flags f)))))
+
+  pub exchange_acts : (a b : ℕ) → (a < 16) × (b < 16)
+      → HasWords image here (exchange_words a b)
+      → next ≡ here + 12
+      → Keeps host here next
+      → From host image here (effect label place (exchanges a b) next)
+  exchange_acts a b small (then first (then second (then third ends))) is_next keeps =
+      from_acts host image here (effect label place (exchanges a b) next) λ readable writable low core cpu after well shown ran.
+        moves host image here is_aligned readable writable low (core.gpr a) cpu 16 a here (omega only small) shown.rip
+          (omega only (is_aligned, is_next, ends_low)) (shown.gpr a small.0) first λ one is_one x same flags. on (
+            let first_stands : Stands core one.registers.x one.registers.q one.bytes =
+              rw (x, same.0, same.1) (aside 16 (core.gpr a) omega (stands shown)) in
+            moves host image here is_aligned readable writable low (core.gpr b) one a b (here + 4) (omega only small)
+              is_one (omega only (is_aligned, is_next, ends_low)) (first_stands.gpr b small.1) second λ two is_two x_two same_two flags_two. on (
+                let second_stands : Stands (set_gpr core a (core.gpr b)) two.registers.x two.registers.q two.bytes =
+                  rw (x_two, same_two.0, same_two.1)
+                    (sets a (core.gpr b) (core.gpr b) (omega only (well.0 b)) first_stands) in
+                let holds_first : two.registers.x 16 % 2 ^ 64 ≡ core.gpr a =
+                  let apart : eqb 16 a ≡ false = grind_qf only small in
+                  rw (x_two, apart, x) (omega only (well.0 a)) in
+                moves host image here is_aligned readable writable low (core.gpr a) two b 16 (here + 8) (omega only small)
+                  (omega only is_two) (omega only (is_aligned, is_next, ends_low)) holds_first (word_at omega third)
+                  λ last is_last x_last same_last flags_last. arrives (
+                    rw (← same_some ran) (lands host image here is_aligned readable writable low core cpu last next
+                      shown keeps (omega only (is_last, is_next)) _ refl
+                      (rw (x_last, same_last.0, same_last.1)
+                        (record {
+                          gpr = (sets b (core.gpr a) (core.gpr a) (omega only (well.0 a)) second_stands).gpr;
+                          vec = second_stands.vec;
+                          same_bytes = second_stands.same_bytes;
+                        }))
+                      λ f. flags_last f ∙ flags_two f ∙ flags f))))
+
+  -- The callee gets the address after the call on the stack.
+  pub call_acts : (r : ℕ) → r < 16
+      → HasWords image here (call_words r)
+      → next ≡ here + 16
+      → ((target : ℕ) → Keeps host here target)
+      → From host image here (effect label place (calls_through r) next)
+  call_acts r small (then first (then second (then third (then fourth ends)))) is_next keeps =
+      from_acts host image here (effect label place (calls_through r) next) λ readable writable low core cpu after well shown ran.
+        let (may_read, may_write, is_after) = call_effect (record core { perm = permissions image (plain readable writable) }) next r after ran in
+        let below = word_below (core.gpr r) in
+        let is_no_zero : eqb r 31 ≡ false = grind_qf only small in
+        let there : wrap (base cpu.registers r + signed 9 504) ≡ below = rw is_no_zero (omega only (shown.gpr r small)) in
+        let code = load_bytes core.mem 8 below in
+        let loaded : Arm64.Execute.load 8 (wrap (base cpu.registers r + signed 9 504)) cpu.bytes ≡ code =
+          rw there (loads_alike cpu.bytes core.mem shown.bytes well.2 8 below) in
+        let is_word = load_bytes-lt core.mem well.2 8 below in
+        first_step (word_at shown.rip first) (omega only (shown.rip, is_aligned)) (is_below r (omega only small))
+          (is_no_stack r (omega only small))
+          (rw there (reads_at image readable writable low below may_read).0) (on (
+            goes (adr 16 12) second is_next_word.0 refl refl
+              (omega only (shown.rip, is_next, ends_low)) (omega only is_aligned) (on (
+                puts host image here is_aligned readable writable low core _ next (here + 8)
+                  (omega only (shown.rip, is_next, ends_low)) (omega only (is_aligned, is_next, ends_low))
+                  (aside 16 _ omega (aside 17 _ omega (stands shown)))
+                  (omega only (shown.rip, is_next, ends_low)) may_write (word_at omega third) λ later is_at stands_for kept flags. on (
+                    goes (br 17) fourth (is_br 17 omega) refl refl (omega only is_at) (omega only is_aligned) (arrives (
+                      rw is_after (lands host image here is_aligned readable writable low core cpu _ code shown
+                        (keeps code) (ap (◌% 2 ^ 64) (kept ∙ loaded) ∙ omega only is_word) _ refl
+                        (record { gpr = stands_for.gpr; vec = stands_for.vec; same_bytes = stands_for.same_bytes })
+                        λ f. grind_qf only (flags f)))))))))
+
+  -- A table's entry: `B`, always one word.
+  pub entry_acts : (to ahead : ℕ)
+      → HasWords image here [ branch_word ahead ]
+      → (ahead < 2 ^ 26) × (wrap (here + signed 28 (4 * ahead)) ≡ label to)
+      → next ≡ here + 4
+      → Keeps host here (label to)
+      → (IsAhead : ℕ → Type 0)
+      → LineBehaves label place IsAhead host image here next (entry to)
+  entry_acts to ahead (then only_one ends) (fits, lands_there) is_next keeps _ =
+      (from_acts host image here (λ core. some (at (label to) core)) λ readable writable low core cpu after well shown ran.
+          goes (branch ahead) only_one (is_branch ahead fits) refl refl shown.rip is_aligned (arrives (
+            rw (← same_some ran)
+              (settles host image here is_aligned readable writable low core cpu _ (label to) shown keeps
+                (rw shown.rip lands_there) _ refl
+                (record { gpr = shown.gpr; vec = shown.vec; same_bytes = shown.bytes }) (refl, refl, refl, refl)))),
+        is_next)
+
+  pub table_acts : HasWords image here [ table_word ]
+      → next ≡ here + 4
+      → Keeps host here next
+      → From host image here (effect label place finds_table next)
+  table_acts (then only_one ends) is_next keeps =
+      from_acts host image here (effect label place finds_table next) λ readable writable low core cpu after well shown ran.
+        goes (adr 11 16) only_one is_table refl refl shown.rip is_aligned (arrives (
+          rw (← same_some (by_exec next _ ran))
+            (settles host image here is_aligned readable writable low core cpu _ next shown keeps
+              (omega only (shown.rip, is_next, ends_low)) _ refl
+              (let there = sets 11 (wrap (cpu.registers.pc + signed 21 16)) (displace next (pos 12))
+                  (rw (shown.rip, is_next) (grind_qf only ends_low)) (stands shown) in
+                record { gpr = there.gpr; vec = shown.vec; same_bytes = shown.bytes })
+              (refl, refl, refl, refl))))

@@ -193,13 +193,14 @@ if [ "$quick" = 1 ]; then
   bindir=$(dirname "$RATTLE_BIN")
   found=0
   for meta in "$bindir" "$bindir/../share/rattle/quick"; do
-    if grep -qx 'quick_arm64 1' "$meta/BUILDINFO" 2>/dev/null &&
+    if grep -qxE '(quick_arm64|proved_quick) 1' "$meta/BUILDINFO" 2>/dev/null &&
        grep -Fqx "$rsha  rattle-aarch64-macos" "$meta/SHA256SUMS" 2>/dev/null; then
       found=1
       break
     fi
   done
   [ "$found" = 1 ] || die "--quick needs a matching Quick compiler and BUILDINFO (install.sh --quick)"
+  grep -qx 'proved_quick 1' "$meta/BUILDINFO" || say "note: this compiler has Quick with the older encoder, which isn't proved"
   python3 "$here/quick.py" "$RATTLE_BIN" "$plan" "$jobs" "$out" || die "Quick build failed"
   codesign -v "$out" || die "codesign rejected $out"
   say "Quick source build finished in $(since "$t_all") s"
@@ -701,12 +702,6 @@ if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then
   clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$rt/entry.c" -o "$work/entry.o" || die "the entry point did not compile"
   entry=$work/entry.o
 fi
-# Code of the proved encoder has a stack beside C's, and its calls from C need foreign.c.
-beside=
-case "$(nm -u "$linked")" in *_rattle_foreign_borrow*)
-  beside=$work/foreign.o
-  clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$rt/foreign.c" -o "$beside" || die "foreign.c did not compile" ;;
-esac
 large=
 if [ $self_link = 0 ]; then
   large=$("$here/large-link.sh" "$linked" ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"} 2> "$work/large-link.log")
@@ -724,7 +719,7 @@ if [ $self_link = 0 ]; then
   fi
 fi
 if [ $self_link = 0 ]; then
-  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" "$mac/shim.o" "$mac/threads.o" ${beside:+"$beside"} ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
+  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" "$mac/shim.o" "$mac/threads.o" ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }
@@ -736,7 +731,7 @@ else
   help=$({ "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1)
   case $help in *--entry*) is_new=1 ;; esac
   # P5.1's writer reads relocatable Mach-O objects only, so the staticlib's members are handed over one by one.
-  natives=("$mac/shim.o" "$mac/threads.o" ${beside:+"$beside"} ${c_objects[@]+"${c_objects[@]}"})
+  natives=("$mac/shim.o" "$mac/threads.o" ${c_objects[@]+"${c_objects[@]}"})
   if [ -n "$foreign_a" ]; then
     rm -rf "$work/members"
     python3 "$here/crates.py" unar "$foreign_a" "$work/members" > "$work/members.txt" || die "could not read $foreign_a"

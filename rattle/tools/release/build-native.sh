@@ -46,14 +46,15 @@
 #   --jobs N            compiler processes (default 4); --cargo-jobs N (default 4)
 #   --slot DIR          a lock folder held while compiler processes run (selfbuild's --slot; default none)
 #   --cargo-slot DIR    a lock folder held while Cargo runs (default none)
+# The compiler that is built writes its code with the A64 encoder that compiler/backend/arm64/prove.py proves. The
+# next five options are experiments that still need the older encoder, which isn't proved (compiler/backend/arm64/assembler):
 #   --m6-native-arm64   opt in to native O3 integer leaves (implies --m6-mir-arm64)
 #   --m6-mir-arm64      opt in to unproved O3 MIR passes with baseline Mach-O emission
 #   --m6-arm64          experimental ARM64 scaled products (implies --quick-arm64)
-#   --quick-arm64       experimental ARM64 Quick with baseline fallback
+#   --quick-arm64       Quick with the older encoder, for the baseline too. It isn't proved, and is here to compare with
 #   --compact           experimental ARM64 function bodies with one wide retry on LargeCode
-#   --proved-baseline   experimental proved generator and encoder: the baseline generator with the A64 encoder that
-#                       compiler/backend/arm64/prove.py proves. Its programs that call C, or that C calls, also
-#                       link compiler/backend/runtime/darwin/foreign.c. It has no bundle
+#   --proved-quick      what releases are built with: Quick with its proved encoder on top of the default. A function with a
+#                       form that has no proved words gets the baseline's code. It can't go with the five above
 #   --no-bundle         don't build the library bundle
 # The caller is expected to run it under nice -n 10.
 set -euo pipefail
@@ -61,7 +62,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 usage() { sed -n '5,/^# The caller/p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 repo= commit=HEAD work= compiler= cache=${RATTLE_RELEASE_CACHE:-$HOME/Library/Caches/rattle-release}
-antt= seed_cargo= seed_commit= jobs=4 cargo_jobs=4 slot= cargo_slot= bundle=1 compact=0 quick_arm64=0 m6_arm64=0 m6_mir=0 m6_native=0 proved=0
+antt= seed_cargo= seed_commit= jobs=4 cargo_jobs=4 slot= cargo_slot= bundle=1 compact=0 quick_arm64=0 m6_arm64=0 m6_mir=0 m6_native=0 proved=1 proved_quick=0
 while [ $# -gt 0 ]; do
   case $1 in
     --work) work=$2; shift 2 ;;
@@ -81,15 +82,16 @@ while [ $# -gt 0 ]; do
     --m6-arm64) m6_arm64=1; quick_arm64=1; shift ;;
     --quick-arm64) quick_arm64=1; shift ;;
     --compact) compact=1; shift ;;
-    --proved-baseline) proved=1; bundle=0; shift ;;
+    --proved-quick) proved_quick=1; shift ;;
     --no-bundle) bundle=0; shift ;;
     -h | --help) usage ;;
     *) echo "error: unknown argument $1" >&2; usage ;;
   esac
 done
 [ -n "$work" ] && [ -n "$compiler" ] || usage
-[ "$proved" = 0 ] || [ "$compact$quick_arm64$m6_mir" = 000 ] || { echo "error: --proved-baseline takes no other experimental option" >&2; exit 2; }
-encoder=aarch64-macos; [ "$proved" = 0 ] || encoder=aarch64-macos-proved
+[ "$compact$quick_arm64$m6_mir" = 000 ] || proved=0
+[ "$proved$proved_quick" != 01 ] || { echo "error: --proved-quick can't go with an option that needs the older encoder" >&2; exit 2; }
+encoder=aarch64-macos-proved; [ "$proved" = 1 ] || encoder=aarch64-macos
 export RATTLE_TARGET=$encoder  # what gen-crates.sh and generate.sh take the assembler for
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || { echo "error: build-native.sh runs on arm64 macOS only" >&2; exit 2; }
 repo=${repo:-$(git -C "$here" rev-parse --show-toplevel)}
@@ -128,13 +130,17 @@ say "commit $full; compiler $compiler (sha256 $csha)"
 M42=$R/tools/arm64-port/M4.2
 [ -x "$M42/gen-crates.sh" ] || die "the commit has no tools/arm64-port/M4.2/gen-crates.sh"
 if [ "$proved" = 1 ]; then
-  say "experimental proved generator and encoder"
+  say "the proved generator and encoder"
   python3 "$R/tools/arm64-port/M7-proved/enable.py" "$work"
+else
+  say "the older encoder, which isn't proved: an experimental option needs it"
 fi
 "$M42/gen-crates.sh" "$R" > "$work/tree.crates"
 if [ "$quick_arm64" = 1 ]; then
   say "experimental ARM64 Quick emission"
   python3 "$R/tools/arm64-port/M5-quick/enable.py" "$work"
+elif [ "$proved_quick" = 1 ]; then
+  say "Quick with its proved encoder"
 elif [ -f "$R/tools/arm64-port/M5-quick/baseline.py" ]; then
   say "ARM64 dev builds use baseline emission"
   python3 "$R/tools/arm64-port/M5-quick/baseline.py" "$work"
@@ -180,7 +186,9 @@ if [ -z "$antt" ]; then
   if [ ! -x "$antt" ]; then
     say "building antt (tree $antt_tree) into $cache/antt/$antt_tree"
     take "$cargo_slot"
+    # antt's allocator, in C, has the time of its build in a text, so the time is fixed. sccache doesn't pass that on.
     (cd "$work/tree/antt" && env -i PATH="$(dirname "$rustc"):/usr/bin:/bin:/usr/sbin:/sbin" HOME="$HOME" "${rust_env[@]}" RUSTC="$rustc" \
+      SOURCE_DATE_EPOCH=0 RUSTC_WRAPPER= \
       "$cargo" build --release --offline -p antt -j "$cargo_jobs" \
       --target-dir "$cache/antt/$antt_tree/target") >> "$work/antt.log" 2>&1 || die "antt's build failed ($work/antt.log)"
     give "$cargo_slot"
@@ -190,7 +198,14 @@ fi
 mkdir -p "$R/build/cargo-mac/release"
 install -m 755 "$antt" "$R/build/cargo-mac/release/antt"
 (cd "$R" && RATTLE_TARGET=$encoder ANTT="$R/build/cargo-mac/release/antt" \
-  bash tools/arm64-port/W8.4/generate.sh .) >> "$work/generate.log" 2>&1 || die "generate.sh failed ($work/generate.log)"
+  bash tools/arm64-port/W8.4/generate.sh .) >> "$work/generate.log" 2>&1 || {
+  # antt reserves 1 GiB for each thread's stack. With too little address space it goes on with fewer threads, and may
+  # refuse a sound file, with an error that doesn't name the cause.
+  grep 'the system started only' "$work/generate.log" | tail -1 | tee -a "$log" >&2 || true
+  limit=$(ulimit -v)
+  [ "$limit" = unlimited ] || say "this shell limits the address space (ulimit -v $limit), and antt may have run out of it: try again with a higher limit or none"
+  die "generate.sh failed ($work/generate.log)"
+}
 "$M42/gen-crates.sh" "$R" > "$work/tree.crates"
 source_hash=$(grep -o '"[0-9a-f]\{16\}"' "$R/build/compiler/cli/source-hash/src/lib.rt" | tr -d '"' | head -1)
 end "antt sha256 $(sha "$antt" | cut -c 1-16); compiler_source $source_hash"
@@ -380,6 +395,7 @@ fi
   echo "compiler_source $source_hash"
   echo "compact_baseline $compact"
   echo "proved_generator_and_encoder $proved"
+  echo "proved_quick $proved_quick"
   echo "quick_arm64 $quick_arm64"
   echo "m6_arm64 $m6_arm64"
   echo "m6_mir_arm64 $m6_mir"

@@ -1,110 +1,264 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- When a few items, each checked by itself, make a program that `Complete.antt` takes.
+-- When a few items, each checked by itself, make a program that `Complete.antt` takes. One of them may
+-- hold 256 MiB of tables. Then no arm64 branch reaches across the image, but each reaches its target,
+-- since all code is together.
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Lemmas.Bytes use AreBytes
 from Rattle.arm64_darwin.specs.Lemmas.Complete use IsSample
-from Rattle.arm64_darwin.specs.Lemmas.Placing use IsPlain, all_rooms
+from Rattle.arm64_darwin.specs.Lemmas.Placing use IsPlain, all_rooms, is_layout_there, layout_there
+from Rattle.limits.specs.TheConstants use MAX_OFFSET
+from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in
+from Rattle.link.specs.Internal.Parts use all_land_in, lands_in
+from Rattle.link.specs.Internal.Sections use
+    padded_total, room_for_all, room_in, same_section, section_of, start_of
+from Rattle.link.specs.Lemmas.Addresses use item_is_in_section
 from Rattle.link.specs.Link use
-    AllTargets, CanLink, Defines, FitsPages, IsDefined, IsPlaceable, MayUse, all_relocations,
-    definitions_of, footprint, image_size, image_size_in_pages, name_size
+    AllTargets, Defines, FitsPages, IsComplete, IsDefined, IsPlaceable, MayUse, definitions_of,
+    footprint, is_code, slot_size
 from Rattle.link.specs.Memory use initial_bytes
-from Rattle.object.specs.Contents use pointers_of, size_of
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.link.types use Data, Rodata, Text
+from Rattle.object.specs.Contents use align_of, pointers_of, relocations_of, size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
-from Rattle.object.specs.Stubs use all_reach
-from Rattle.object.types use Runtime, Start, symbol-Symbol as Symbol
+from Rattle.object.specs.Stubs use all_land, is_within, lands, reach
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use
+    Branch26, Runtime, Start, contents-Contents as Kinds, relocation-Relocation as Relocation,
+    symbol-Symbol as Symbol
 from RattleLemmas.Lists use sum_by
-from RattleLemmas.Proofs.Quantifiers use sum_by-le
-from RattleLemmas.Quantifiers use All, AllPairs
+from RattleLemmas.Proofs.Lists.Sums use sum_by-cons
+from RattleLemmas.Proofs.Quantifiers use All-tail, sum_by-le
+from RattleLemmas.Quantifiers use All, AllPairs, Any
+from native.Bool use eqb
 from native.List use get_or, length
-from std.Bool use true
-from std.List use List, []
-from std.Logic use ◌≢◌
-from std.Path use ◌≡◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use refl, ◌≡◌
 
 pub record IsFine (it : Definition) : Type 0 where
   pub is_placeable : IsPlaceable it
   pub is_plain : IsPlain it
   pub has_few_pointers : length (pointers_of it.contents) ≤ 1024
-  pub is_small : size_of it.contents ≤ 2 ^ 16
-  pub name_is_short : name_size it ≤ 16
+  pub is_small : is_code it.contents ≡ true → size_of it.contents ≤ 2 ^ 16
   pub keeps_size : (offset : Symbol → ℕ) → length (initial_bytes offset it) ≡ size_of it.contents
   pub are_bytes : (offset : Symbol → ℕ) → AreBytes (initial_bytes offset it)
+
+-- The reference reaches across 2 GiB, or it is a branch to code of the program.
+abbrev pub Arrives : List Object → Relocation Symbol → Type 0
+Arrives objects r =
+    (MAX_OFFSET ≤ reach r.field)
+    ⊎ ((r.field ≡ Branch26)
+        × Any (λ (it : Definition). (symbol_of it ≡ r.target) × (is_code it.contents ≡ true))
+            (definitions_of objects))
+
+abbrev pub AllArrive : List Object → Definition → Type 0
+AllArrive objects it =
+    All (λ r. (r.offset ≤ size_of it.contents) × Arrives objects r) (relocations_of it.contents)
 
 pub record IsSmall (objects : List Object) : Type 0 where
   pub are_few : length (definitions_of objects) ≤ 512
   pub are_fine : All IsFine (definitions_of objects)
+  -- Where the tables are.
+  pub tables : ℕ
+  pub sizes : (k : ℕ) (default : Definition)
+      → k < length (definitions_of objects)
+      → size_of (get_or (definitions_of objects) k default).contents
+        ≤ 2 ^ 16 + cond (eqb k tables) (2 ^ 28) 0
   pub are_distinct : AllPairs (λ a b. symbol_of a ≢ symbol_of b) (definitions_of objects)
   pub has_start : Defines objects (Runtime Start)
   pub has_imports : All (λ object. All (IsDefined objects) object.imports) objects
   pub has_targets :
       All (λ object. All (AllTargets (MayUse objects object)) object.definitions) objects
-  -- Every reference reaches across an image of such items.
-  pub each_reaches : (size : ℕ)
-      → size ≤ 2 ^ 27 - 2 ^ 16
-      → all_reach size (all_relocations (definitions_of objects)) ≡ true
+  pub each_arrives : All (AllArrive objects) (definitions_of objects)
+
+-- One of the summands may be larger by `more`.
+sum_with_one : {X : Type 0} (weight : X → ℕ) (bound more : ℕ) (xs : List X) (one : ℕ)
+    → ((k : ℕ) (default : X)
+        → k < length xs
+        → weight (get_or xs k default) ≤ bound + cond (eqb k one) more 0)
+    → sum_by weight xs ≤ length xs * bound + more
+sum_with_one _ _ _ [] _ _ = omega only
+sum_with_one weight bound more (x ∷ xs) zero each =
+    let later = sum_by-le weight bound xs λ k default inside.
+        grind only (each (suc k) default (omega only inside)) in
+    omega only (each 0 x (omega only), later, sum_by-cons weight x xs)
+sum_with_one weight bound more (x ∷ xs) (suc one) each =
+    let later =
+      sum_with_one weight bound more xs one λ k default inside.
+        grind only (each (suc k) default (omega only inside)) in
+    let now : weight x ≤ bound = grind only (each 0 x (omega only)) in
+    omega only (now, later, sum_by-cons weight x xs)
+
+-- For a program whose tables are small too.
+pub few_footprints : (all : List Definition)
+    → All IsFine all
+    → All (λ it. size_of it.contents ≤ 69632) all
+    → sum_by (λ it. footprint it.contents) all ≤ 102400 * length all
+few_footprints all are_fine are_short =
+    let each =
+      sum_by-le (λ (it : Definition). footprint it.contents) 102400 all
+        λ k default inside.
+          let fine = are_fine k default inside in
+          omega only (are_short k default inside, fine.is_plain, fine.has_few_pointers) in
+    omega only each
+
+code_room : (contents : Contents)
+    → align_of contents ≤ 4096
+    → (is_code contents ≡ true → size_of contents ≤ 2 ^ 16)
+    → room_in Text contents ≤ 2 ^ 17
+code_room (Kinds.Code _) low small = omega only (low, small refl)
+code_room (Kinds.Constant value) _ _ = by (eqb (length value.pointers) 0)
+  where
+    by : (test : Bool)
+        → cond
+            (same_section Text
+              (cond test Rodata Data))
+            (slot_size (Kinds.Constant value))
+            0
+          ≤ 2 ^ 17
+    by true = omega only
+    by false = omega only
+code_room _ _ _ = omega only
+
+has_code : (contents : Contents) → 0 < length (relocations_of contents) → is_code contents ≡ true
+has_code (Kinds.Code _) _ = refl
+has_code (Kinds.Constant _) never = absurd (omega only never)
+has_code (Kinds.Variable _) never = absurd (omega only never)
+has_code (Kinds.Zeroed _ _) never = absurd (omega only never)
+has_code (Kinds.ThreadLocal _ _) never = absurd (omega only never)
+has_code (Kinds.Cache _ _) never = absurd (omega only never)
+
+is_text : (contents : Contents)
+    → is_code contents ≡ true
+    → section_of contents ≡ Text
+is_text (Kinds.Code _) _ = refl
+is_text (Kinds.Constant _) never = absurd (cc only never)
+is_text (Kinds.Variable _) never = absurd (cc only never)
+is_text (Kinds.Zeroed _ _) never = absurd (cc only never)
+is_text (Kinds.ThreadLocal _ _) never = absurd (cc only never)
+is_text (Kinds.Cache _ _) never = absurd (cc only never)
+
+-- Both ends lie in one stretch of 64 MiB.
+within_text : (start place target : ℕ)
+    → start + 2 ^ 26 < 2 ^ 63
+    → (start ≤ place) × (place ≤ start + 2 ^ 26)
+    → (start ≤ target) × (target ≤ start + 2 ^ 26)
+    → is_within Branch26 place target ≡ true
+within_text start place target low a b = grind_qf only (low, a, b)
+
+all_land_each : (address : Symbol → ℕ) (size base : ℕ) (relocations : List (Relocation Symbol))
+    → All (λ r. lands r.field size (base + r.offset) (address r.target) ≡ true) relocations
+    → all_land address size base relocations ≡ true
+all_land_each _ _ _ [] _ = refl
+all_land_each address size base (r ∷ rest) each =
+    let Lands = λ (r : Relocation Symbol). lands r.field size (base + r.offset) (address r.target) ≡ true in
+    grind_qf only (each 0 r (omega only),
+      all_land_each address size base rest (All-tail Lands r rest each))
+
+all_land_in_each : (layout : Layout) (definitions : List Definition)
+    → All (λ it. lands_in layout it ≡ true) definitions
+    → all_land_in layout definitions ≡ true
+all_land_in_each _ [] _ = refl
+all_land_in_each layout (it ∷ rest) each =
+    grind_qf only (each 0 it (omega only),
+      all_land_in_each layout rest (All-tail (λ it. lands_in layout it ≡ true) it rest each))
 
 mod _ (objects : List Object) (small : IsSmall objects) where
-  footprints : sum_by (λ it. footprint it.contents) (definitions_of objects) ≤ 2 ^ 26
+  abbrev all : List Definition
+  all = definitions_of objects
+
+  pub footprints : sum_by (λ it. footprint it.contents) all ≤ 2 ^ 29
   footprints =
       let each =
-        sum_by-le (λ (it : Definition). footprint it.contents) (2 ^ 17) (definitions_of objects)
+        sum_with_one (λ (it : Definition). footprint it.contents) (2 ^ 17) (2 ^ 28) all small.tables
           λ k default inside.
-            let it = get_or (definitions_of objects) k default in
             let fine = small.are_fine k default inside in
-            omega only (fine.is_small, fine.is_plain, fine.has_few_pointers) in
+            omega only (small.sizes k default inside, fine.is_plain, fine.has_few_pointers) in
       omega only (each, small.are_few)
 
-  -- The same, by how many there are.
-  pub footprints_are_few :
-      sum_by (λ it. footprint it.contents) (definitions_of objects)
-      ≤ 98304 * length (definitions_of objects)
-  footprints_are_few =
+  text : room_for_all Text all ≤ 2 ^ 26
+  text =
       let each =
-        sum_by-le (λ (it : Definition). footprint it.contents) 98304 (definitions_of objects)
+        sum_by-le (λ (it : Definition). room_in Text it.contents) (2 ^ 17) all
           λ k default inside.
-            let it = get_or (definitions_of objects) k default in
             let fine = small.are_fine k default inside in
-            omega only (fine.is_small, fine.is_plain, fine.has_few_pointers) in
-      omega only each
-
-  names : sum_by name_size (definitions_of objects) ≤ 2 ^ 14
-  names =
-      let each =
-        sum_by-le name_size 16 (definitions_of objects)
-          λ k default inside. (small.are_fine k default inside).name_is_short in
+            code_room (get_or all k default).contents fine.is_plain.0 fine.is_small in
       omega only (each, small.are_few)
 
-  pub can_link : CanLink objects
-  can_link = record {
+  pub is_complete : IsComplete objects
+  is_complete = record {
     can_lay_out = record {
       are_distinct = small.are_distinct;
       are_placeable = λ k default inside. (small.are_fine k default inside).is_placeable;
       fits = omega only footprints;
       can_align = λ k default inside. omega only ((small.are_fine k default inside).is_plain);
     };
-    names_fit = omega only names;
     has_start = small.has_start;
     has_imports = small.has_imports;
     has_targets = small.has_targets;
-    reaches = λ _. omega only footprints;
-    each_reaches = small.each_reaches (image_size objects) (omega only footprints);
   }
 
   pub fits_pages : FitsPages objects 16384
   fits_pages = record {
     fits = omega only footprints;
     reaches = λ _. omega only footprints;
-    each_reaches = small.each_reaches (image_size_in_pages 16384 objects) (omega only footprints);
   }
+
+  mod _ {layout : Layout} (is_layout : IsLayoutOf layout all)
+      (has_pages : layout.sizes.page ≡ 16384) where
+    in_text : (k : ℕ) (default : Definition)
+        → k < length all
+        → let it = get_or all k default in
+          is_code it.contents ≡ true
+          → let start = start_of layout.sizes Text in
+            (start ≤ address_in layout (symbol_of it))
+            × (address_in layout (symbol_of it) + size_of it.contents ≤ start + 2 ^ 26)
+    in_text k default inside is =
+        let it = get_or all k default in
+        let place = rw (is_text it.contents is) at (item_is_in_section is_layout k default inside) in
+        (place.0, omega only (place.1, is_layout.sizes_of.each Text, text))
+
+    each_lands_there : all_land_in layout all ≡ true
+    each_lands_there =
+        all_land_in_each layout all λ k default inside.
+          let it = get_or all k default in
+          all_land_each (address_in layout) (padded_total layout.sizes)
+            (address_in layout (symbol_of it)) (relocations_of it.contents)
+            λ j other within.
+              let r = get_or (relocations_of it.contents) j other in
+              let (early, arrives) = small.each_arrives k default inside j other within in
+              elim arrives [
+                | inl far ↦
+                    let whole : padded_total layout.sizes ≤ MAX_OFFSET =
+                      omega only (has_pages, is_layout.sizes_of.in_total, footprints) in
+                    grind_qf only (whole, far)
+                | inr (is_branch, (n, target, listed, is_at, (same, is_target))) ↦
+                    let from = in_text k default inside (has_code it.contents (omega only within)) in
+                    let to = rw (is_at, same) at (in_text n target listed (rw is_at is_target)) in
+                    let start = start_of layout.sizes Text in
+                    let near =
+                      within_text start (address_in layout (symbol_of it) + r.offset)
+                        (address_in layout r.target)
+                        (omega only (has_pages, is_layout.sizes_of.in_total, footprints))
+                        (omega only from, omega only (from, early))
+                        (to.0, omega only to) in
+                    rw is_branch (grind_qf only near)
+              ]
+
+  are_plain : All IsPlain all
+  are_plain k default inside = (small.are_fine k default inside).is_plain
 
   pub sample : IsSample objects
   sample = record {
-    can_link = can_link;
+    can_link = is_complete;
     fits_pages = fits_pages;
-    are_plain = λ k default inside. (small.are_fine k default inside).is_plain;
+    are_plain = are_plain;
     keep_sizes = λ k default inside. (small.are_fine k default inside).keeps_size;
     have_bytes = λ k default inside. (small.are_fine k default inside).are_bytes;
-    is_small = omega only (footprints, all_rooms (definitions_of objects));
+    is_small = omega only (footprints, all_rooms all);
+    each_lands =
+        each_lands_there (is_layout_there all is_complete.can_lay_out fits_pages.fits are_plain) refl;
   }

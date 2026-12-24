@@ -17,6 +17,10 @@
 
 use crate::classes::Value;
 use crate::code::{DANGLING, Step, assemble_after, at, xmm};
+ghost { from Rattle.adapters.specs.Made use PutsWord };
+ghost { from Rattle.runtime_words.specs.Words use AreWords };
+ghost { from std.Bool use false, true };
+
 use crate::plan::{Piece, Plan, Slot, aligned};
 use crate::aapcs;
 use assembler::AluOp::{Add, And, Cmp};
@@ -31,7 +35,7 @@ use assembler::{Address, Condition, Instruction, Precision, Register, RelativeOp
 use base::ItemId;
 use limits::MAX_TYPE_BYTES;
 use object::{Code, Field, Relocation, Runtime, Symbol};
-use runtime_words::block;
+use runtime_words::{Word, block};
 
 /// Rattle's word arguments, as on x86.
 const OURS: [Register; 6] = [Rdi, Rsi, Rdx, Rcx, R8, R9];
@@ -109,19 +113,58 @@ pub(crate) fn entry(plan: &Plan, function: ItemId) -> Option<Code> {
 }
 
 /// `adr x16, #8; b _enter`, for C to call.
-fn enter_with_next() -> Code {
-    ending_in_jump(&runtime_words::adr(16, 8).to_le_bytes(), 4, crate::enter().symbol())
+fn enter_with_next() -> Code
+    ensures { AreWords result.bytes }
+{
+    ending_in_jump(Some(runtime_words::adr(16, 8)), crate::enter().symbol())
 }
 
 /// `b` to a C function, whose address can't be taken directly if it is in a library.
-pub(crate) fn stub(target: Symbol) -> Code {
-    ending_in_jump(&[], 0, target)
+pub(crate) fn stub(target: Symbol) -> Code
+    ensures { AreWords result.bytes }
+{
+    ending_in_jump(None, target)
 }
 
-/// These bytes, `at` of them, and a `b` to the symbol.
-fn ending_in_jump(before: &[u8], at: u32, target: Symbol) -> Code {
-    let mut bytes = before.to_vec();
-    bytes.extend_from_slice(&runtime_words::b(0).to_le_bytes());
+/// Where the code takes an address by the distance at this offset, makes it load the word there instead. The
+/// encoder writes `adr x16; ldrsw x17; add xD, x16, x17; b` before the distance, and the `add` becomes
+/// `ldr xD, [x16, x17]`. This gives false, and changes nothing, if something else is there.
+pub(crate) fn load_from_there(bytes: &mut [u8], distance: usize) -> bool
+    ensures keeps { result ≡ false → bytes.new ≡ bytes.old }
+    ensures writes { result ≡ true → PutsWord (distance - 8) bytes.old bytes.new }
+{
+    if distance < 8 || distance > bytes.len() {
+        return false;
+    }
+    let (add, jump) = (distance - 8, distance - 4);
+    let register = word_at(bytes, add) % 32;
+    if word_at(bytes, jump) != runtime_words::b(8).bits()
+        || word_at(bytes, add) != runtime_words::add_reg(register, 16, 17).bits()
+    {
+        return false;
+    }
+    let word = runtime_words::ldr_sum(register, 16, 17).bits();
+    bytes[add..add + 4].copy_from_slice(&word.to_le_bytes());
+    true
+}
+
+fn word_at(bytes: &[u8], at: usize) -> u32
+    requires { at + 4 ≤ length bytes.now }
+{
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// This word, if there is one, and a `b` to the symbol.
+fn ending_in_jump(before: Option<Word>, target: Symbol) -> Code
+    ensures { AreWords result.bytes }
+{
+    let mut bytes = Vec::new();
+    let mut at = 0;
+    if let Some(word) = before {
+        bytes.extend_from_slice(&word.bits().to_le_bytes());
+        at = 4;
+    }
+    bytes.extend_from_slice(&runtime_words::b(0).bits().to_le_bytes());
     let relocations = vec![Relocation::new(at, Field::Branch26, target)];
     Code::checked(&bytes, relocations).unwrap_or(Code::new(Vec::new(), Vec::new()))
 }

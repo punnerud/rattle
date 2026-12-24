@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Prints what the encoder writes for loads, stores, addresses and arithmetic with memory: a case's name and its place in memory, then its bytes.
+
+use arm64_performs::try_encode;
+use machine::{Reg, Scale, Size, Width};
+use std::{print, println};
+use x64::{AluOp, Coding, Cond, Imm, Inst, Mem, Narrow, Op, Rm, SyncOp, UnaryOp};
+
+fn show(name: &str, bits: u32, t: u32, place: Mem, op: Op) {
+    encode(name, bits, t, place, false, op);
+}
+
+fn encode(name: &str, bits: u32, t: u32, place: Mem, sets: bool, op: Op) {
+    line(name, bits, t, place, sets, Inst::Op { coding: Coding::Plain, op });
+}
+
+fn line(name: &str, bits: u32, t: u32, place: Mem, sets: bool, inst: Inst) {
+    let mut out = [0xEEu8; 68];
+    print!("{} {} {}", name, bits, t);
+    match place {
+        Mem::Base { base, disp } => print!(" base {} 0 1 {}", base.n, disp),
+        Mem::Indexed { base, index, scale, disp } => print!(" indexed {} {} {} {}", base.n, index.n, factor(scale), disp),
+        Mem::Scaled { index, scale, disp } => print!(" scaled 0 {} {} {}", index.n, factor(scale), disp),
+    }
+    match try_encode(sets, &inst, &mut out, 0) {
+        Some(end) => {
+            for i in 0..end {
+                print!(" {}", out[i]);
+            }
+            println!("");
+        }
+        None => println!(" refused"),
+    }
+}
+
+fn factor(scale: Scale) -> u32 {
+    match scale {
+        Scale::X1 => 1,
+        Scale::X2 => 2,
+        Scale::X4 => 4,
+        Scale::X8 => 8,
+    }
+}
+
+fn all(t: u32, mem: Mem) {
+    let r = Reg { n: t };
+    for (bits, w) in [(64, Width::W64), (32, Width::W32), (16, Width::W16), (8, Width::W8)] {
+        for (name, op) in [
+            ("acquire", SyncOp::Load), ("release", SyncOp::Store), ("swap", SyncOp::Swap), ("fetch", SyncOp::Add),
+            ("exchange", SyncOp::CompareSwap),
+        ] {
+            line(name, bits, t, mem, false, Inst::Sync { op, w, mem, reg: r });
+        }
+    }
+    show("load", 32, t, mem, Op::Mov { s: Size::S32, dst: r, src: Rm::Mem { mem } });
+    show("load", 64, t, mem, Op::Mov { s: Size::S64, dst: r, src: Rm::Mem { mem } });
+    show("load", 8, t, mem, Op::Movzx { from: Narrow::N8, dst: r, src: Rm::Mem { mem } });
+    show("load", 16, t, mem, Op::Movzx { from: Narrow::N16, dst: r, src: Rm::Mem { mem } });
+    show("signed", 8, t, mem, Op::Movsx { from: Narrow::N8, to: Size::S64, dst: r, src: Rm::Mem { mem } });
+    show("signed", 16, t, mem, Op::Movsx { from: Narrow::N16, to: Size::S64, dst: r, src: Rm::Mem { mem } });
+    show("signed", 32, t, mem, Op::Movsxd { dst: r, src: Rm::Mem { mem } });
+    show("lea", 32, t, mem, Op::Lea { s: Size::S32, dst: r, src: mem });
+    show("lea", 64, t, mem, Op::Lea { s: Size::S64, dst: r, src: mem });
+    show("store", 8, t, mem, Op::Store { w: Width::W8, dst: mem, src: r });
+    show("store", 16, t, mem, Op::Store { w: Width::W16, dst: mem, src: r });
+    show("store", 32, t, mem, Op::Store { w: Width::W32, dst: mem, src: r });
+    show("store", 64, t, mem, Op::Store { w: Width::W64, dst: mem, src: r });
+}
+
+/// `int`, the memory's side or a constant, whether flags are read, and the constant, then as the others.
+fn integer(side: &str, name: &str, bits: u32, t: u32, mem: Mem, value: u64, op: Op) {
+    for sets in [false, true] {
+        print!("int {} {} {} ", side, sets as u32, value);
+        encode(name, bits, t, mem, sets, op);
+    }
+}
+
+fn arithmetic(t: u32, mem: Mem) {
+    let r = Reg { n: t };
+    let place = Rm::Mem { mem };
+    for (bits, w) in [(64, Width::W64), (32, Width::W32), (16, Width::W16), (8, Width::W8)] {
+        for (name, op) in [
+            ("add", AluOp::Add), ("or", AluOp::Or), ("and", AluOp::And), ("sub", AluOp::Sub), ("xor", AluOp::Xor),
+            ("cmp", AluOp::Cmp), ("adc", AluOp::Adc),
+        ] {
+            integer("into", name, bits, t, mem, 0, Op::Alu { op, w, dst: r, src: place });
+            integer("to", name, bits, t, mem, 0, Op::AluTo { op, w, dst: place, src: r });
+        }
+        integer("to", "test", bits, t, mem, 0, Op::Test { w, a: place, b: r });
+    }
+    for (bits, w) in [(64, Width::W64), (32, Width::W32), (16, Width::W16)] {
+        integer("back", "inc", bits, t, mem, 0, Op::Unary { op: UnaryOp::Inc, w, dst: place });
+        integer("back", "dec", bits, t, mem, 0, Op::Unary { op: UnaryOp::Dec, w, dst: place });
+    }
+    for (code, cond) in [
+        (0, Cond::O), (1, Cond::No), (2, Cond::B), (3, Cond::Ae), (4, Cond::E), (5, Cond::Ne), (6, Cond::Be), (7, Cond::A),
+        (8, Cond::S), (9, Cond::Ns), (10, Cond::P), (11, Cond::Np), (12, Cond::L), (13, Cond::Ge), (14, Cond::Le), (15, Cond::G),
+    ] {
+        integer("into", "cmov", 64, t, mem, code, Op::Cmov { cond, s: Size::S64, dst: r, src: place });
+        integer("into", "cmov", 32, t, mem, code, Op::Cmov { cond, s: Size::S32, dst: r, src: place });
+    }
+    for (bits, s) in [(64, Size::S64), (32, Size::S32)] {
+        integer("into", "imul", bits, t, mem, 0, Op::Imul { s, dst: r, src: place });
+        for imm in [0, 1, 3, 1000, 0x12345678, -1, -65537, i32::MAX, i32::MIN] {
+            let value = if bits == 64 { imm as i64 as u64 } else { imm as u32 as u64 };
+            integer("by", "imul", bits, t, mem, value, Op::ImulImm { s, dst: r, src: place, imm });
+        }
+    }
+    for value in [0, 4095, 4096, 0x12345678, -1, -65537, 0x7FFFFFFF] {
+        for (name, op) in [("cmp", AluOp::Cmp), ("add", AluOp::Add)] {
+            integer("by", name, 64, t, mem, value as i64 as u64, Op::AluImm { op, dst: place, imm: Imm::I64 { value } });
+        }
+        integer("by", "test", 64, t, mem, value as i64 as u64, Op::TestImm { a: place, imm: Imm::I64 { value } });
+        let bits = value as u32;
+        integer("by", "cmp", 32, t, mem, bits as u64, Op::AluImm { op: AluOp::Cmp, dst: place, imm: Imm::I32 { bits } });
+        integer("by", "test", 32, t, mem, bits as u64, Op::TestImm { a: place, imm: Imm::I32 { bits } });
+        let (half, byte) = ((bits % 0x10000) as u16, (bits % 0x100) as u8);
+        integer("by", "cmp", 16, t, mem, half as u64, Op::AluImm { op: AluOp::Cmp, dst: place, imm: Imm::I16 { bits: half } });
+        integer("by", "test", 16, t, mem, half as u64, Op::TestImm { a: place, imm: Imm::I16 { bits: half } });
+        integer("by", "cmp", 8, t, mem, byte as u64, Op::AluImm { op: AluOp::Cmp, dst: place, imm: Imm::I8 { bits: byte } });
+        integer("by", "test", 8, t, mem, byte as u64, Op::TestImm { a: place, imm: Imm::I8 { bits: byte } });
+    }
+}
+
+fn constants(t: u32, mem: Mem) {
+    for value in [0, 1, 255, 65535, 65536, 0x12345678, -1, -65536, -65537, i32::MAX, i32::MIN] {
+        let bits = value as u32;
+        let (half, byte) = ((bits % 0x10000) as u16, (bits % 0x100) as u8);
+        integer("by", "put", 64, t, mem, value as i64 as u64, Op::StoreImm { dst: mem, imm: Imm::I64 { value } });
+        integer("by", "put", 32, t, mem, bits as u64, Op::StoreImm { dst: mem, imm: Imm::I32 { bits } });
+        integer("by", "put", 16, t, mem, half as u64, Op::StoreImm { dst: mem, imm: Imm::I16 { bits: half } });
+        integer("by", "put", 8, t, mem, byte as u64, Op::StoreImm { dst: mem, imm: Imm::I8 { bits: byte } });
+    }
+}
+
+fn main() {
+    let far = [
+        0, 1, -1, 255, 256, -256, -257, 4095, 4096, 65535, 65536, -65535, -65536, 0x12345678, -0x12345678, 0x100FF, 0x12340080,
+        -0x12340000, i32::MAX,
+        i32::MIN,
+    ];
+    for disp in far {
+        for (t, base, index) in [(0, 7, 3), (7, 7, 7), (15, 12, 12), (4, 1, 4), (1, 4, 1), (16, 0, 1), (0, 16, 1), (0, 1, 16)] {
+            let (base, index) = (Reg { n: base }, Reg { n: index });
+            let some = matches!(disp, 0 | -1 | 256 | -65535 | i32::MAX);
+            all(t, Mem::Base { base, disp });
+            if some {
+                arithmetic(t, Mem::Base { base, disp });
+                constants(t, Mem::Base { base, disp });
+            }
+            for scale in [Scale::X1, Scale::X2, Scale::X4, Scale::X8] {
+                all(t, Mem::Indexed { base, index, scale, disp });
+                all(t, Mem::Scaled { index, scale, disp });
+                if some {
+                    arithmetic(t, Mem::Indexed { base, index, scale, disp });
+                    arithmetic(t, Mem::Scaled { index, scale, disp });
+                    constants(t, Mem::Indexed { base, index, scale, disp });
+                    constants(t, Mem::Scaled { index, scale, disp });
+                }
+            }
+        }
+    }
+}

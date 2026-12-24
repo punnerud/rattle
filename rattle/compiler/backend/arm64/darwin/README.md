@@ -82,6 +82,15 @@ returned in X0.
 - Compiled code has its stack pointer in X4 and never touches SP. So `main`'s stack is 60 KiB of the program's own
   zeroed memory, with a page for thread locals after it, and libSystem has all of `dyld`'s stack below SP.
 - `main` has to keep X12 and X13, so nothing is read from memory after it.
+- Both programs have 256 MiB of tables, as every Mac program that `rattle` builds unless it is told otherwise. No arm64
+  branch reaches across that. So each program also has code with two `Branch26` that have no stub: a call of `main` and
+  a jump to `Overflow`. `write` takes them because each reaches its target in the finished layout (`each_lands`). The
+  linker's rule for Linux, that a branch could cross the whole image, would refuse both programs. `far_branch_is_refused`
+  in `link` says that one branch out of reach is enough for a refusal.
+  Seven wrong versions of the linker's rule were tried, among them one that looks at the first branch only and one that
+  lets a branch reach twice as far. A proof in `link` or `object` failed for each. Two more, no check at all and a check
+  whose answer isn't used, were refused only because a name was missing, so they show nothing. They were changed by
+  hand and aren't in `tests/wrong.py`.
 - The linker needs nothing new for libSystem: its table is at `LocalsEnd`, and import number k is 8 * k bytes on.
   `import_is_bound` says so for any program that `write` makes a file of.
 
@@ -140,8 +149,12 @@ Such a program needs one premise more, `HasThreads`: what macOS promises of the 
   fills in distances, and one of less than 32 MiB is no instruction (`Distance.antt`). So this way asks for an image of at
   most 32 MiB, which the program of `TableWhole.antt` meets. **That bound is the method's, not the example's**: past it, a
   distance may be the word of an instruction, which nothing runs but which `NeverWrites` counts too. `program_follows`
-  itself has no such bound, and `code_leaves_sp` can still check a larger image once it's linked. Ordinary programs may
-  have more than 32 MiB of tables, so they need another way: a `NeverWrites` that leaves such words out.
+  itself has no such bound, and `code_leaves_sp` can still check a larger image once it's linked. **But every program that
+  `rattle` builds has 256 MiB of tables** unless it is told otherwise. So the programs here that call macOS or start threads
+  have one page of tables, and no theorem yet meets `NeverWrites` for an ordinary program. With 256 MiB, the start code's
+  distance to `LocalsEnd` is the word of an `ADR` where all but the tables is less than 16 MiB, and that is harmless. Past
+  that it may be an `ADD` to SP, and then `NeverWrites` is false of the program. That needs a `NeverWrites` that leaves such
+  words out, or `ADRP` and `ADD` in place of them.
 - **`gives_room` is a premise**: libSystem's functions have the room that they need where SP is a multiple of 16 with
   64 KiB of the process's stack below it. `IsLoaded` says that `dyld` leaves SP so, and `has_room_first` uses it.
 - **The start code** is another one (`Opening.antt`, 81 words). It fills in the pointers and the settings, asks to

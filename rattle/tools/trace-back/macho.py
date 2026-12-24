@@ -7,7 +7,8 @@ import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent / "rattle-mac"))
 from symbol_names import item_name  # noqa: E402
 
-PROLOGUE = 0xA9BF7BFD  # stp x29, x30, [sp, #-16]!
+PROLOGUE = 0xF81F8085  # stur x5, [x4, #-8]
+PUSH = 0xF81F8C90  # str x16, [x4, #-8]!, the return address
 
 
 class Image:
@@ -74,25 +75,37 @@ def signed(value, bits):
     return value - (1 << bits) if value >> (bits - 1) else value
 
 
+def distances(image, name):
+    """The words of a function's code that are distances, with what they lead to, and whether that is a call.
+
+    The encoder writes `adr x16, #n; ldrsw x17, <the word>; add x, x16, x17`, where x16 is the word's end. In a call, x16
+    is then pushed.
+    """
+    start, end = image.functions[name]
+    out = {}
+    for at in range(start + 4, end - 4, 4):
+        word = image.word(at)
+        if word & 0xFF00001F == 0x98000011 and image.word(at - 4) & 0x9F00001F == 0x10000010:  # ldrsw x17; adr x16
+            place = at + 4 * signed(word >> 5 & 0x7FFFF, 19)
+            if at < place < end:
+                out[place] = (place + 4 + signed(image.word(place), 32), image.word(at + 8) == PUSH)
+    return out
+
+
 def steps(image, name):
     """A function's instructions, with what each address means in place of its distance."""
     at, end = image.functions[name]
-    pages, out = {}, []
+    far, out = distances(image, name), []
+    start = at
     while at < end:
         word = image.word(at)
         meaning = word
-        if word >> 26 in (0b000101, 0b100101):  # b, bl
+        if at in far:
+            target = far[at][0]
+            meaning = ("to", target - start if start <= target < end else image.name_of(target))
+        elif word >> 26 == 0b000101:  # b
             target = at + 4 * signed(word & 0x3FFFFFF, 26)
-            inside = image.functions[name][0] <= target < end
-            meaning = (word >> 26, target - image.functions[name][0] if inside else image.name_of(target))
-        elif word & 0x9F000000 == 0x90000000:  # adrp
-            page = signed((word >> 5 & 0x7FFFF) << 2 | word >> 29 & 3, 21)
-            pages[word & 31] = ((at + image.base) & ~4095) + 4096 * page - image.base
-            meaning = ("adrp", word & 31)
-        elif word & 0xFFC00000 == 0x91000000 and word >> 5 & 31 in pages:  # add x, x, #n
-            register = word >> 5 & 31
-            meaning = ("add", word & 31, image.name_of(pages[register] + (word >> 10 & 4095)))
-            pages.pop(register)
+            meaning = ("b", target - start if start <= target < end else image.name_of(target))
         out.append(meaning)
         at += 4
     return out
@@ -125,27 +138,22 @@ def places(image, name):
             shift = 16 * (word >> 21 & 3)
             known[word & 31] = known[word & 31] & ~(0xFFFF << shift) | (word >> 5 & 0xFFFF) << shift
             found = (word & 31, known[word & 31])
+            if out and out[-1][0] == at - 4:  # only a part of this one
+                out.pop()
         else:
             found = None
         # A line of 0 is left out, since those are small numbers that mean something else.
         if found and 0 < found[1] >> 32 < 1 << 20 and found[1] & 0xFFFFFFFF < 4096:
-            if out and out[-1][0] == at - 4:
-                out.pop()
             out.append((at, (found[1] >> 32) + 1, (found[1] & 0xFFFFFFFF) + 1))
         at += 4
     return out
 
 
 def calls(image, name):
-    """The function's direct calls, as addresses and names."""
-    at, end = image.functions[name]
+    """The function's direct calls, as the addresses of their distances, which they return after, and names."""
     out = []
-    while at < end:
-        word = image.word(at)
-        if word >> 26 == 0b100101:
-            target = at + 4 * signed(word & 0x3FFFFFF, 26)
-            called = image.function_at(target)
-            if called:
-                out.append((at, called))
-        at += 4
+    for at, (target, is_call) in sorted(distances(image, name).items()):
+        called = image.function_at(target) if is_call else None
+        if called:
+            out.append((at, called))
     return out

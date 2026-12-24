@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The words of A64 for the optimizer's instructions, and that they do the same.
+//!
+//! An instruction without words refuses its whole function. The compiler then takes the function's code from the proved
+//! baseline, so every function in the output is proved by one of the two.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![total]
+
+mod addresses;
+mod arithmetic;
+mod branches;
+mod conditional;
+mod integers;
+mod kinds;
+mod memory;
+mod moves;
+mod narrow;
+mod operands;
+mod shifts;
+mod shifts_by;
+mod division;
+mod products;
+mod signs;
+mod spell;
+mod store;
+mod stored;
+mod symbols;
+mod syncing;
+mod vectors;
+mod written;
+mod zeros;
+
+ghost { from Rattle.arm64_performs.specs.Branches use IsWithin, branch_words, jump_word, long_reach, reach_of };
+ghost { from Rattle.arm64_performs.specs.Spelled use Agrees, AreAll, AreListed, IsNoOp, IsNotWide, IsOutside, Lie, Listed };
+ghost { from Rattle.x64.types use Coding, Inst };
+ghost { from Rattle.arm64_performs.specs.Symbols use IsNear, entry_word, near_address, waiting_words };
+ghost { from Rattle.arm64_performs.specs.Words use words };
+ghost { from Rattle.assembler.specs.Encoding use code_bytes };
+
+use spell::{Long, Twice, Words, alone, once, one, three, two};
+use machine::Reg;
+use x64::{Coding, Cond, Inst, Op};
+
+pub use spell::MOST_WORDS;
+pub use symbols::Naming;
+
+fn all_words(sets: bool, inst: &Inst) -> Option<Twice>
+    ensures { AreAll result (words sets inst.now) }
+{
+    match inst {
+        Inst::Op { coding: Coding::Plain, op: Op::Wide { op, s, src } } => division::wide(*op, *s, src),
+        Inst::Op { coding: Coding::Plain, op: Op::ImulImm { s, dst, src, imm } } => {
+            products::multiply_by(*s, *dst, src, *imm)
+        }
+        Inst::Op { coding: Coding::Plain, op } => once(op_words(sets, op)),
+        Inst::Op { coding: Coding::Vex, op: Op::Vector { by, dst, first, src } } => {
+            once(alone(vectors::operation(*by, *dst, *first, src)))
+        }
+        Inst::Sync { op, w, mem, reg } => syncing::words(*op, *w, mem, *reg),
+        _ => once(alone(jump_words(inst))),
+    }
+}
+
+fn jump_words(inst: &Inst) -> Option<Words>
+    requires { IsNoOp inst.now }
+    ensures { (sets : Bool) → Listed result (words sets inst.now) }
+{
+    match inst {
+        Inst::JmpTo { target } if target.n < 16 => one(0xD61F0000 + target.n * 32),
+        // `ADR X16`, past these words. The push changes X4.
+        Inst::CallTo { target } if target.n < 16 && target.n != 4 => {
+            three(0x10000070, 0xF81F8C90, 0xD61F0000 + target.n * 32)
+        }
+        // Through X16, so that X4 may be the register.
+        Inst::Push { src } if src.n < 16 => two(0xAA0003F0 + src.n * 0x10000, 0xF81F8C90),
+        Inst::Pop { dst } if dst.n < 16 => two(0xF8408490, 0xAA1003E0 + dst.n),
+        Inst::Ud2 => one(0),
+        Inst::Pause => one(0xD503203F),
+        Inst::Ret => two(0xF8408490, 0xD65F0200),
+        _ => None,
+    }
+}
+
+fn op_words(sets: bool, op: &Op) -> Option<Long>
+    requires { IsNotWide op.now }
+    ensures { AreListed result (words sets (Inst.Op Coding.Plain op.now)) }
+{
+    match op {
+        Op::Alu { op, w, dst, src } => arithmetic::into(sets, *op, *w, *dst, src),
+        Op::AluTo { op, w, dst, src } => arithmetic::to(sets, *op, *w, dst, *src),
+        Op::AluImm { op, dst, imm } => arithmetic::constant(sets, *op, dst, imm),
+        Op::Test { w, a, b } => arithmetic::test(*w, a, *b),
+        Op::TestImm { a, imm } => arithmetic::test_constant(a, imm),
+        Op::Cmov { cond, s, dst, src } => conditional::cmov(*cond, *s, *dst, src),
+        Op::Movsx { from, to, dst, src } => signs::to(*from, *to, *dst, src),
+        Op::Movsxd { dst, src } => signs::word(*dst, src),
+        Op::StoreImm { dst, imm } => stored::words(dst, imm),
+        Op::Imul { s, dst, src } => products::multiply(*s, *dst, src),
+        Op::Shift { op, s, dst, count } => shifts::words(sets, *op, *s, dst, *count),
+        Op::Unary { op, w, dst } => written::words(sets, *op, *w, dst),
+        _ => alone(words(sets, op)),
+    }
+}
+
+fn words(sets: bool, op: &Op) -> Option<Words>
+    requires { IsOutside op.now }
+    ensures { Listed result (words sets (Inst.Op Coding.Plain op.now)) }
+{
+    match op {
+        Op::Mov { s, dst, src } => zeros::moved(*s, *dst, src),
+        Op::Const { dst, value } => moves::constant(*dst, *value),
+        Op::Store { w, dst, src } => memory::store(*w, dst, *src),
+        Op::Movzx { from, dst, src } => zeros::extended(*from, *dst, src),
+        Op::Lea { s, dst, src } => addresses::words(*s, *dst, src),
+        Op::Set { cond, dst } => conditional::set(*cond, dst),
+        Op::Movaps { dst, src } => vectors::moved(*dst, *src),
+        Op::VecLoad { dst, src } => vectors::load(*dst, src),
+        Op::VecStore { dst, src } => vectors::store(dst, *src),
+        Op::Pshufd { dst, src, order } => vectors::shuffled(*dst, *src, *order),
+        Op::Vector { by, dst, first, src } => vectors::operation(*by, *dst, *first, src),
+        Op::Three { op, s, dst, src, by } => shifts_by::words(*op, *s, *dst, src, *by),
+        Op::ToXmm { s, dst, src } => kinds::to_vector(*s, *dst, *src),
+        Op::FromXmm { s, dst, src } => kinds::from_vector(*s, *dst, *src),
+        _ => None,
+    }
+}
+
+/// Writes an instruction's words at `at`, where there is room for `MOST_WORDS`, and returns their end. With `sets`, later
+/// code may read the flags. `None` refuses the whole function: see above.
+pub fn try_encode(sets: bool, inst: &Inst, out: &mut [u8], at: usize) -> Option<usize>
+    requires { at + 64 ≤ length out.old }
+    ensures wrote {
+        (end : ℕ)
+        → result ≡ Option.some end
+        → (own : List ℕ) × (words sets inst.now ≡ Option.some own)
+          × Lie out.new at (code_bytes own)
+          × (end ≡ at + 4 * length own)
+          × (end ≤ at + 64)
+    }
+    ensures kept { Agrees out.old out.new at (at + 64) }
+    ensures refuses { result ≡ Option.none → words sets inst.now ≡ Option.none }
+{
+    let Some(it) = all_words(sets, inst) else {
+        return None;
+    };
+    store::put_every(out, at, it);
+    Some(at + 4 * store::count_of(it))
+}
+
+/// Writes a line that names a symbol, with 0 where the linker puts the distance: in its last word, which ends at the
+/// result. It takes eight words at most. `None` refuses the whole function.
+pub fn try_naming(it: Naming, out: &mut [u8], at: usize) -> Option<usize>
+    requires { at + 32 ≤ length out.old }
+    ensures wrote {
+        (end : ℕ)
+        → result ≡ Option.some end
+        → (own : List ℕ) × (waiting_words it ≡ Option.some own)
+          × Lie out.new at (code_bytes own)
+          × (end ≡ at + 4 * length own)
+          × (end ≤ at + 32)
+    }
+    ensures kept { Agrees out.old out.new at (at + 32) }
+    ensures refuses { result ≡ Option.none → waiting_words it ≡ Option.none }
+{
+    let Some(words) = symbols::words(it) else {
+        return None;
+    };
+    store::put_both(out, at, words);
+    Some(at + 4 * (words.head.count + words.tail.count))
+}
+
+/// Writes the address of a place in the function's own code, tables or constants. `None` if it is 1 MB away or more, or
+/// the register is none of x86-64's.
+pub fn try_near(dst: Reg, out: &mut [u8], at: usize, to: usize) -> Option<usize>
+    requires { (at + 16 ≤ length out.old) × (at < 2 ^ 31) × (to < 2 ^ 31) }
+    ensures wrote {
+        (end : ℕ)
+        → result ≡ Option.some end
+        → (dst.n < 16) × IsNear at to
+          × Lie out.new at (code_bytes (near_address dst.n at to ∷ []))
+          × (end ≡ at + 4)
+    }
+    ensures kept { Agrees out.old out.new at (at + 16) }
+{
+    if dst.n >= 16 || at > to + 0x100000 || to >= at + 0x100000 {
+        return None;
+    }
+    store::put_all(out, at, Words { count: 1, a: symbols::near(dst, at, to), b: 0, c: 0, d: 0 });
+    Some(at + 4)
+}
+
+/// Writes an entry of a jump table, and returns its end.
+pub fn put_entry(out: &mut [u8], at: usize, table: usize, to: usize) -> usize
+    requires { (at + 16 ≤ length out.old) × (at < 2 ^ 31) × (table < 2 ^ 31) × (to < 2 ^ 31) }
+    ensures wrote { Lie out.new at (code_bytes (entry_word table to ∷ [])) × (result ≡ at + 4) }
+    ensures kept { Agrees out.old out.new at (at + 16) }
+{
+    store::put_all(out, at, Words { count: 1, a: symbols::entry(table, to), b: 0, c: 0, d: 0 });
+    at + 4
+}
+
+/// Writes a jump at `at` to `to`, both in the same function, and returns its end. `None` if it is too far.
+pub fn try_jump(out: &mut [u8], at: usize, to: usize) -> Option<usize>
+    requires { (at + 16 ≤ length out.old) × (at < 2 ^ 31) × (to < 2 ^ 31) }
+    ensures wrote {
+        (end : ℕ)
+        → result ≡ Option.some end
+        → IsWithin long_reach at to × Lie out.new at (code_bytes (jump_word at to ∷ [])) × (end ≡ at + 4)
+    }
+    ensures kept { Agrees out.old out.new at (at + 16) }
+{
+    if !branches::is_within(branches::LONG_REACH, at, to) {
+        return None;
+    }
+    store::put_all(out, at, Words { count: 1, a: branches::jump(at, to), b: 0, c: 0, d: 0 });
+    Some(at + 4)
+}
+
+/// The same for a branch. With `is_long` it takes two words and reaches as far as a jump.
+pub fn try_branch(is_long: bool, cond: Cond, out: &mut [u8], at: usize, to: usize) -> Option<usize>
+    requires { (at + 16 ≤ length out.old) × (at < 2 ^ 31 - 8) × (to < 2 ^ 31) }
+    ensures wrote {
+        (end : ℕ)
+        → result ≡ Option.some end
+        → IsWithin (reach_of is_long) at to
+          × Lie out.new at (code_bytes (branch_words is_long cond at to))
+          × (end ≡ at + 4 * length (branch_words is_long cond at to))
+    }
+    ensures kept { Agrees out.old out.new at (at + 16) }
+{
+    if is_long {
+        if !branches::is_within(branches::LONG_REACH - 4, at, to) {
+            return None;
+        }
+        let a = branches::branch(branches::opposite(cond), at, at + 8);
+        store::put_all(out, at, Words { count: 2, a, b: branches::jump(at + 4, to), c: 0, d: 0 });
+        return Some(at + 8);
+    }
+    if !branches::is_within(branches::SHORT_REACH, at, to) {
+        return None;
+    }
+    let a = branches::branch(branches::code_of(cond), at, to);
+    store::put_all(out, at, Words { count: 1, a, b: 0, c: 0, d: 0 });
+    Some(at + 4)
+}

@@ -30,7 +30,8 @@
 //! 5. the bindings, from the exports' headers, checked against the object's symbols.
 
 mod bindings;
-mod macho;
+#[doc(hidden)]
+pub mod macho;
 
 use std::collections::BTreeSet;
 use std::env;
@@ -85,6 +86,7 @@ pub struct Config {
     stack_size: Option<u64>,
     out_dir: Option<PathBuf>,
     fixed_names: bool,
+    panic_function: Option<String>,
 }
 
 impl Default for Config {
@@ -95,7 +97,7 @@ impl Default for Config {
 
 impl Config {
     pub fn new() -> Config {
-        Config { crates: Vec::new(), prove: false, jobs: None, stack_size: None, out_dir: None, fixed_names: false }
+        Config { crates: Vec::new(), prove: false, jobs: None, stack_size: None, out_dir: None, fixed_names: false, panic_function: None }
     }
 
     /// A Rattle crate: its name and its root (`src/lib.rt`), relative to the package. It depends on
@@ -151,6 +153,13 @@ impl Config {
     #[doc(hidden)]
     pub fn fixed_names(mut self) -> Config {
         self.fixed_names = true;
+        self
+    }
+
+    /// For `library.sh`: a C function of its own that a panic jumps to, which mustn't return.
+    #[doc(hidden)]
+    pub fn panic_function(mut self, name: &str) -> Config {
+        self.panic_function = Some(name.to_string());
         self
     }
 
@@ -474,6 +483,9 @@ impl Build {
         if let Some(bytes) = self.config.stack_size {
             link.args(["--stack-size", &bytes.to_string()]);
         }
+        if let Some(name) = &self.config.panic_function {
+            link.args(["--panic-function", name]);
+        }
         link.args(&objects);
         self.run("link", &mut link)?;
         let object = fs::read(&linked).or_else(|e| fail(format!("{}: {e}", linked.display())))?;
@@ -492,10 +504,7 @@ impl Build {
         let asked = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
         let major = asked.split('.').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
         let oldest = format!("-mmacosx-version-min={}", if major < 13 { "13.0" } else { &asked });
-        // Code of the proved encoder has a stack beside C's, and its calls from C need foreign.c.
-        let beside: &[u8] = b"_rattle_foreign_borrow\0";
-        let parts = if object.windows(beside.len()).any(|at| at == beside) { &["shim", "threads", "foreign"][..] } else { &["shim", "threads"][..] };
-        for part in parts {
+        for part in ["shim", "threads"] {
             let o = self.work.join(format!("{part}.o"));
             self.run(
                 &format!("clang-{part}"),

@@ -1,0 +1,436 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Loads and stores.
+
+from Arm64.Decode use bits16, bits32, bits64, bits8, decode, ldr, str, unscaled, Size as Access-Size
+from Arm64.Execute use access_address, byte_count
+use Arm64.Execute
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Memory use Way, access_word, access_words, by_way, extend_words, load_words, narrow_log,
+    size_log, store_words, way_to, width_log
+from Rattle.arm64_performs.specs.Lemmas.Places use Between, is_no_stack, reaches, way_usable
+from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, refused
+from Rattle.arm64_performs.specs.Lemmas.Returns use loads_alike
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, put, sets as sets_register, shows, stands
+from Rattle.arm64_performs.specs.Shown use
+    AreLow, Host, Shows, is_code, permissions, reads_allowed, shown_flag, writes_allowed
+from Rattle.arm64_performs.specs.Words use Origin, origin
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use
+    AreWords, Goes, HasWords, and_word, ends, first_step, no_words, then, word_at
+from Rattle.assembler.specs.Follows use Allows, Runs, arrives
+from Rattle.machine.types use Reg, Size, Width
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Flags use Is, flag
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.types use Coding, Inst, Mem-Type as Mem, Narrow, Op-Type as Op, Rm
+from RattleFunction.Processor use Cpu, Image, plain, reads as reads_range, writes as writes_range
+from RattleLanguage.Bytes use range
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use Permission, allowed, can_read, can_write, load_bytes, store_bytes, update
+from RattleLemmas.Processor use IsWellFormed, at, set_gpr, set_mem
+from RattleLemmas.Proofs.Memory use allowed_at, load_bytes-lt
+from RattleLemmas.Proofs.Tests use lt_of_ltb, true_of_Passes
+from RattleLemmas.Words use low_part
+from Rattle.machine.specs.Sizes use width
+from RattleLists.Cases use by_test, guarded, same_some
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from native.Nat use div-div-eq-div-mul, pow-succ'
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub size_for : Width → Access-Size
+size_for Width.W8 = bits8
+size_for Width.W16 = bits16
+size_for Width.W32 = bits32
+size_for Width.W64 = bits64
+
+abbrev pub byte_size : Width → ℕ
+byte_size w = 2 ^ width_log w
+
+mod _ (t n offset : ℕ) (small : (t < 32) × (n < 32) × (offset < 512)) where
+  unfolding decode
+
+  pub is_load : (w : Width)
+      → decode (access_word 0x38400000 (width_log w) t n offset) ≡ some (ldr (size_for w) unscaled t n offset)
+  is_load Width.W8 = grind_qf only small
+  is_load Width.W16 = grind_qf only small
+  is_load Width.W32 = grind_qf only small
+  is_load Width.W64 = grind_qf only small
+
+  pub is_store : (w : Width)
+      → decode (access_word 0x38000000 (width_log w) t n offset) ≡ some (str (size_for w) unscaled t n offset)
+  is_store Width.W8 = grind_qf only small
+  is_store Width.W16 = grind_qf only small
+  is_store Width.W32 = grind_qf only small
+  is_store Width.W64 = grind_qf only small
+
+pub counts : (w : Width) → (byte_count (size_for w) ≡ byte_size w) × (0 < byte_size w)
+counts Width.W8 = (refl, omega)
+counts Width.W16 = (refl, omega)
+counts Width.W32 = (refl, omega)
+counts Width.W64 = (refl, omega)
+
+pub stores_alike : (count address word : ℕ) (bytes memory : ℕ → ℕ)
+    → ((a : ℕ) → bytes a ≡ memory a)
+    → (a : ℕ) → Arm64.Execute.stored count address word bytes a ≡ store_bytes memory count address word a
+unfolding Arm64.Execute.stored store_bytes
+stores_alike zero address word bytes memory same a = grind_qf only (same a)
+stores_alike (suc count) address word bytes memory same a =
+    by_test (eqb a address)
+      (λ here. grind_qf only here)
+      λ apart.
+        let rest = stores_alike count (address + 1) (word / 256) bytes memory same a in
+        by_test (ltb address a)
+          (λ is_above.
+            let above = lt_of_ltb _ _ is_above in
+            let less : a - address ≡ suc (a - (address + 1)) = omega only above in
+            let digits : word / 256 / 256 ^ (a - (address + 1)) ≡ word / 256 ^ (a - address) =
+              rw (less, pow-succ' 256 (a - (address + 1))) (div-div-eq-div-mul word 256 (256 ^ (a - (address + 1)))) in
+            grind_qf only (apart, rest, digits, is_above))
+          λ below. grind_qf only (apart, rest, below)
+
+mod _ (image : Image) (readable writable : ℕ → Bool) (low : AreLow (plain readable writable)) where
+  abbrev perms : ℕ → Permission
+  perms = permissions image (plain readable writable)
+
+  pub reads_at : (count place : ℕ) → 0 < count → allowed can_read perms count place ≡ true
+      → Allows (plain readable writable) (some (reads_range (range place count))) 
+  reads_at count place some_bytes may =
+      record {
+        each = λ address above below.
+            subst (λ at. readable at ≡ true) (omega only above) (each (address - place) (omega only (above, below)));
+        is_low = omega only (some_bytes, low (place + (count - 1)) (rw (each (count - 1) (omega only some_bytes)) refl));
+      }
+    where
+      each : (k : ℕ) → k < count → readable (place + k) ≡ true
+      each k small =
+          reads_allowed (writable (place + k)) (is_code image (place + k)) (readable (place + k))
+            (true_of_Passes _ (allowed_at can_read perms count place (rw may tt) k small))
+
+  pub writes_at : (count place : ℕ) → 0 < count → allowed can_write perms count place ≡ true
+      → Allows (plain readable writable) (some (writes_range (range place count)))
+  writes_at count place some_bytes may =
+      record {
+        each = λ address above below.
+            subst (λ at. writable at ≡ true) (omega only above) (each (address - place) (omega only (above, below)));
+        is_low = omega only (some_bytes, low (place + (count - 1)) (grind_qf only (each (count - 1) (omega only some_bytes))));
+      }
+    where
+      each : (k : ℕ) → k < count → writable (place + k) ≡ true
+      each k small =
+          writes_allowed (writable (place + k)) (is_code image (place + k)) (readable (place + k))
+            (true_of_Passes _ (allowed_at can_write perms count place (rw may tt) k small))
+
+pub is_whole : (memory : ℕ → ℕ) → ((a : ℕ) → memory a < 256) → (w : Width) (place : ℕ)
+    → load_bytes memory (byte_size w) place % 2 ^ 64 ≡ load_bytes memory (byte_size w) place
+is_whole memory are_bytes w place = by_width w (load_bytes-lt memory are_bytes (byte_size w) place)
+  where
+    by_width : (w : Width) {word : ℕ} → word < 256 ^ byte_size w → word % 2 ^ 64 ≡ word
+    by_width Width.W8 small = omega only small
+    by_width Width.W16 small = omega only small
+    by_width Width.W32 small = omega only small
+    by_width Width.W64 small = omega only small
+
+-- ## The access
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (well : IsWellFormed core) (low : AreLow (plain readable writable)) (w : Width)
+    (t : ℕ) (place : Mem) (way : Way) (pc : ℕ) (is_ours : t < 16) (is_way : way_to place ≡ some way)
+    (it : Between core start start pc) (sizes : (pc % 4 ≡ 0) × (pc + 4 * length way.before + 4 < 2 ^ 47)) where
+  abbrev target : ℕ
+  target = address core.gpr place
+
+  abbrev end : ℕ
+  end = pc + 4 * length way.before + 4
+
+  abbrev Lands : Core → Type 0
+  Lands own = (later : Cpu Registers) → Between own start later end → Runs arm64_chip image (plain readable writable) Then later
+
+  small : (t < 32) × (way.from < 32) × (way.offset < 512)
+  small = let usable = way_usable place way is_way in omega only (is_ours, usable.from, usable.offset)
+
+  pub loads : HasWords image pc (way.before ++ [ access_word 0x38400000 (width_log w) t way.from way.offset ])
+      → allowed can_read (permissions image (plain readable writable)) (byte_size w) target ≡ true
+      → Lands (set_gpr core t (load_bytes core.mem (byte_size w) target))
+      → Goes image (plain readable writable) Then start
+  loads words may rest =
+      reaches well _ place way pc start is_way it (omega only sizes) words λ now is_now is_place left. elim left [
+        | then word ends ↦
+          let size = counts w in
+          let loaded : Arm64.Execute.load (byte_count (size_for w)) (access_address unscaled way.from way.offset now.registers) now.bytes
+              ≡ load_bytes core.mem (byte_size w) target =
+            rw (size.0, is_place) (loads_alike now.bytes core.mem is_now.stands_for.same_bytes well.2 (byte_size w) target) in
+          first_step (word_at is_now.is_at word) (omega only (is_now.is_at, sizes)) (is_load t way.from way.offset small w)
+            (is_no_stack way.from (way_usable place way is_way).from)
+            (rw (size.0, is_place) (reads_at image readable writable low (byte_size w) target size.1 may))
+            (rest _ (record {
+              is_at = omega only (is_now.is_at, sizes);
+              stands_for = sets_register t _ _
+                (ap (◌% 2 ^ 64) loaded ∙ is_whole core.mem well.2 w target) is_now.stands_for;
+              flags =
+                  let apart : eqb 17 t ≡ false = grind_qf only is_ours in
+                  (is_now.flags.0, is_now.flags.1, is_now.flags.2, is_now.flags.3, rw apart is_now.flags.4);
+            }))
+      ]
+
+  pub stores : HasWords image pc (way.before ++ [ access_word 0x38000000 (width_log w) t way.from way.offset ])
+      → allowed can_write (permissions image (plain readable writable)) (byte_size w) target ≡ true
+      → Lands (set_mem core (store_bytes core.mem (byte_size w) target (core.gpr t)))
+      → Goes image (plain readable writable) Then start
+  stores words may rest =
+      reaches well _ place way pc start is_way it (omega only sizes) words λ now is_now is_place left. elim left [
+        | then word ends ↦
+          let size = counts w in
+          let is_no_zero : eqb t 31 ≡ false = grind_qf only is_ours in
+          let value : reg now.registers t ≡ core.gpr t = rw is_no_zero (is_now.stands_for.gpr t is_ours) in
+          first_step (word_at is_now.is_at word) (omega only (is_now.is_at, sizes)) (is_store t way.from way.offset small w)
+            (is_no_stack way.from (way_usable place way is_way).from)
+            (rw (size.0, is_place) (writes_at image readable writable low (byte_size w) target size.1 may))
+            (rest _ (record {
+              is_at = omega only (is_now.is_at, sizes);
+              stands_for = record {
+                gpr = is_now.stands_for.gpr;
+                vec = is_now.stands_for.vec;
+                same_bytes = λ a.
+                    rw (size.0, is_place, value)
+                      (stores_alike (byte_size w) target (core.gpr t) now.bytes core.mem is_now.stands_for.same_bytes a);
+              };
+              flags = is_now.flags;
+            }))
+      ]
+
+-- ## The instructions
+
+pub all_words : (before : List ℕ) (last : ℕ) → AreWords before → last < 2 ^ 32 → AreWords (before ++ [ last ])
+all_words [] last _ is_word = and_word is_word no_words
+all_words (first ∷ rest) last (and_word fits others) is_word = and_word fits (all_words rest last others is_word)
+
+pub access_fits : (opcode t n offset : ℕ) (w : Width)
+    → (opcode ≤ 0x38400000) × (t < 32) × (n < 32) × (offset < 512)
+    → access_word opcode (width_log w) t n offset < 2 ^ 32
+access_fits opcode t n offset Width.W8 small = omega only small
+access_fits opcode t n offset Width.W16 small = omega only small
+access_fits opcode t n offset Width.W32 small = omega only small
+access_fits opcode t n offset Width.W64 small = omega only small
+
+pub last_length : (before : List ℕ) (last : ℕ) → length (before ++ [ last ]) ≡ length before + 1
+last_length [] _ = refl
+last_length (_ ∷ rest) last = omega only (last_length rest last)
+
+-- What `access_words` has if it has any.
+pub record Accessed (opcode log t : ℕ) (place : Mem) (code : List ℕ) : Type 0 where
+  pub way : Way
+  pub is_ours : t < 16
+  pub is_way : way_to place ≡ some way
+  pub is_code : code ≡ way.before ++ [ access_word opcode log t way.from way.offset ]
+
+accessed : (opcode log : ℕ) (t : Reg) (place : Mem) (code : List ℕ)
+    → access_words opcode log t place ≡ some code
+    → Accessed opcode log t.n place code
+accessed opcode log t place code same =
+    let (is_ours, is) = guarded (is_ours t.n) _ code same in
+    by_way_to (way_to place) refl (lt_of_ltb t.n 16 is_ours) is
+  where
+    by_way_to : (found : Option Way) → way_to place ≡ found → t.n < 16 → by_way opcode log t.n found ≡ some code
+        → Accessed opcode log t.n place code
+    by_way_to none _ _ never = absurd (none-ne-some code never)
+    by_way_to (some way) is_way small is =
+        record { way = way; is_ours = small; is_way = is_way; is_code = sym (same_some is) }
+
+-- It leaves the flags alone.
+abbrev pub Quiet : Bool → Inst → Type 0
+Quiet sets it = (f : Flag) → origin sets it f ≡ Origin.kept
+
+mod _ (sets : Bool) (it : Inst) (is_quiet : Quiet sets it) (w : Width) (t : Reg) (place : Mem) where
+  abbrev pub Loads : Type 0
+  Loads = (core : Core) (next : ℕ) (after : State)
+      → IsWellFormed core
+      → exec it next core ≡ some after
+      → (allowed can_read core.perm (byte_size w) (address core.gpr place) ≡ true)
+        × (after ≡ at next (set_gpr core t.n (load_bytes core.mem (byte_size w) (address core.gpr place))))
+
+  abbrev pub Stores : Type 0
+  Stores = (core : Core) (next : ℕ) (after : State)
+      → IsWellFormed core
+      → exec it next core ≡ some after
+      → (allowed can_write core.perm (byte_size w) (address core.gpr place) ≡ true)
+        × (after ≡ at next (set_mem core (store_bytes core.mem (byte_size w) (address core.gpr place) (core.gpr t.n))))
+
+  fits : (opcode : ℕ) → opcode ≤ 0x38400000
+      → (code : List ℕ) → access_words opcode (width_log w) t place ≡ some code → AreWords code
+  fits opcode small code same =
+      let it = accessed opcode (width_log w) t place code same in
+      let usable = way_usable place it.way it.is_way in
+      rw it.is_code (all_words it.way.before _ usable.before
+        (access_fits opcode t.n it.way.from it.way.offset w (omega only (small, it.is_ours, usable.from, usable.offset))))
+
+  mod _ (host : Host) (image : Image) (here next : ℕ) (code : List ℕ) (site : Site host image here next sets it code) where
+    -- After the access.
+    ends_well : (readable writable : ℕ → Bool) (core own : Core) (cpu later : Cpu Registers)
+        → own.flags ≡ core.flags
+        → Shows host core here cpu
+        → Between own cpu later next
+        → Shows host own next later
+    ends_well readable writable core own cpu later same_flags shown done =
+        shows done.is_at
+          (λ f is_read. rw same_flags (by_flag f (shown.flags f (keeps f (site.flags.passes f is_read)))))
+          done.stands_for
+      where
+        keeps : (f : Flag) → elim (origin sets it f) [
+              | Origin.kept ↦ host.is_read here f ≡ true
+              | Origin.set ↦ Unit
+              | Origin.lost ↦ false ≡ true
+            ]
+            → host.is_read here f ≡ true
+        keeps f = rw (is_quiet f) λ kept. kept
+
+        by_flag : (f : Flag) → Is (shown_flag cpu.registers f) (flag core.flags f)
+            → Is (shown_flag later.registers f) (flag core.flags f)
+        by_flag Flag.cf = rw done.flags.2 λ is. is
+        by_flag Flag.pf = rw done.flags.3 λ is. is
+        by_flag Flag.af = λ is. is
+        by_flag Flag.zf = rw done.flags.1 λ is. is
+        by_flag Flag.sf = rw done.flags.0 λ is. is
+        by_flag Flag.of = rw done.flags.3 λ is. is
+
+    does_load : Loads
+        → access_words 0x38400000 (width_log w) t place ≡ some code
+        → Does host image here next it
+    does_load loads_it same readable writable low core cpu after well shown ran =
+        let own = accessed 0x38400000 (width_log w) t place code same in
+        let count = ap length own.is_code ∙ last_length own.way.before _ in
+        let end : next ≡ here + 4 * length own.way.before + 4 = omega only (site.ends_at, count) in
+        let (may, is_after) = loads_it (record core { perm = permissions image (plain readable writable) }) next after well ran in
+        loads {core = core} well low w t.n place own.way here own.is_ours own.is_way
+          (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+          (omega only (site.is_aligned, site.is_low, end))
+          (subst (HasWords image here) own.is_code site.has_words) may
+          λ later done. arrives (
+            rw is_after (ends_well readable writable core _ cpu later refl shown
+              (record { is_at = done.is_at ∙ sym end; stands_for = record { gpr = done.stands_for.gpr; vec = done.stands_for.vec; same_bytes = done.stands_for.same_bytes }; flags = done.flags })))
+
+    does_store : Stores
+        → access_words 0x38000000 (width_log w) t place ≡ some code
+        → Does host image here next it
+    does_store stores_it same readable writable low core cpu after well shown ran =
+        let own = accessed 0x38000000 (width_log w) t place code same in
+        let count = ap length own.is_code ∙ last_length own.way.before _ in
+        let end : next ≡ here + 4 * length own.way.before + 4 = omega only (site.ends_at, count) in
+        let (may, is_after) = stores_it (record core { perm = permissions image (plain readable writable) }) next after well ran in
+        stores {core = core} well low w t.n place own.way here own.is_ours own.is_way
+          (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+          (omega only (site.is_aligned, site.is_low, end))
+          (subst (HasWords image here) own.is_code site.has_words) may
+          λ later done. arrives (
+            rw is_after (ends_well readable writable core _ cpu later refl shown
+              (record { is_at = done.is_at ∙ sym end; stands_for = record { gpr = done.stands_for.gpr; vec = done.stands_for.vec; same_bytes = done.stands_for.same_bytes }; flags = done.flags })))
+
+  load_is_sound : Loads → Sound sets it (access_words 0x38400000 (width_log w) t place)
+  load_is_sound loads_it = record {
+    does = λ host image here next code same site. does_load host image here next code site loads_it same;
+    fits = fits 0x38400000 omega;
+  }
+
+  store_is_sound : Stores → Sound sets it (access_words 0x38000000 (width_log w) t place)
+  store_is_sound stores_it = record {
+    does = λ host image here next code same site. does_store host image here next code site stores_it same;
+    fits = fits 0x38000000 omega;
+  }
+
+mod _ where
+  unfolding exec perform meaning
+
+  mov_loads : (sets : Bool) (s : Size) (d : Reg) (place : Mem)
+      → Sound sets (Inst.Op Coding.Plain (Op.Mov s d (Rm.Mem place))) (load_words (size_log s) d place)
+  mov_loads sets Size.S32 d place = load_is_sound sets _ (λ _. refl) Width.W32 d place
+    λ core next after well. by_test (allowed can_read core.perm 4 (address core.gpr place))
+      (λ may. let small = load_bytes-lt core.mem well.2 4 (address core.gpr place) in
+        let same : load_bytes core.mem 4 (address core.gpr place) % 2 ^ 32 ≡ load_bytes core.mem 4 (address core.gpr place) =
+          omega only small in
+        rw (may, same) λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never)
+  mov_loads sets Size.S64 d place = load_is_sound sets _ (λ _. refl) Width.W64 d place
+    λ core next after well. by_test (allowed can_read core.perm 8 (address core.gpr place))
+      (λ may. rw may λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never)
+
+  movzx_loads : (sets : Bool) (n : Narrow) (d : Reg) (place : Mem)
+      → Sound sets (Inst.Op Coding.Plain (Op.Movzx n d (Rm.Mem place))) (load_words (narrow_log n) d place)
+  movzx_loads sets Narrow.N8 d place = load_is_sound sets _ (λ _. refl) Width.W8 d place
+    λ core next after well. by_test (allowed can_read core.perm 1 (address core.gpr place))
+      (λ may. let small = load_bytes-lt core.mem well.2 1 (address core.gpr place) in
+        let same : load_bytes core.mem 1 (address core.gpr place) % 2 ^ 8 ≡ load_bytes core.mem 1 (address core.gpr place) =
+          omega only small in
+        rw (may, same) λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never)
+  movzx_loads sets Narrow.N16 d place = load_is_sound sets _ (λ _. refl) Width.W16 d place
+    λ core next after well. by_test (allowed can_read core.perm 2 (address core.gpr place))
+      (λ may. let small = load_bytes-lt core.mem well.2 2 (address core.gpr place) in
+        let same : load_bytes core.mem 2 (address core.gpr place) % 2 ^ 16 ≡ load_bytes core.mem 2 (address core.gpr place) =
+          omega only small in
+        rw (may, same) λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never)
+
+-- The bytes above the width don't matter.
+low_digit : (w : Width) (value k : ℕ) → k < byte_size w
+    → low_part (width w) value / 256 ^ k % 256 ≡ value / 256 ^ k % 256
+low_digit Width.W8 value zero _ = omega only
+low_digit Width.W8 value (suc _) never = absurd (omega only never)
+low_digit Width.W16 value zero _ = omega only
+low_digit Width.W16 value (suc zero) _ = omega only
+low_digit Width.W16 value (suc (suc _)) never = absurd (omega only never)
+low_digit Width.W32 value zero _ = omega only
+low_digit Width.W32 value (suc zero) _ = omega only
+low_digit Width.W32 value (suc (suc zero)) _ = omega only
+low_digit Width.W32 value (suc (suc (suc zero))) _ = omega only
+low_digit Width.W32 value (suc (suc (suc (suc _)))) never = absurd (omega only never)
+low_digit Width.W64 value _ _ = refl
+
+stores_low : (memory : ℕ → ℕ) (w : Width) (place value : ℕ)
+    → store_bytes memory (byte_size w) place (low_part (width w) value) ≡ store_bytes memory (byte_size w) place value
+unfolding store_bytes
+stores_low memory w place value = fun_ext λ a. by_test (leb place a && ltb a (place + byte_size w))
+  (λ inside. rw inside (low_digit w value (a - place) (grind_qf only inside)))
+  λ outside. rw outside refl
+
+mod _ where
+  unfolding exec perform meaning
+
+  mov_stores : (sets : Bool) (w : Width) (place : Mem) (r : Reg)
+      → Sound sets (Inst.Op Coding.Plain (Op.Store w place r)) (store_words w place r)
+  mov_stores sets Width.W8 place r = store_is_sound sets _ (λ _. refl) Width.W8 r place
+    λ core next after well. by_test (allowed can_write core.perm 1 (address core.gpr place))
+      (λ may. rw (may, stores_low core.mem Width.W8 (address core.gpr place) (core.gpr r.n)) λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never)
+  mov_stores sets Width.W16 place r = store_is_sound sets _ (λ _. refl) Width.W16 r place
+    λ core next after well. by_test (allowed can_write core.perm 2 (address core.gpr place))
+      (λ may. rw (may, stores_low core.mem Width.W16 (address core.gpr place) (core.gpr r.n)) λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never)
+  mov_stores sets Width.W32 place r = store_is_sound sets _ (λ _. refl) Width.W32 r place
+    λ core next after well. by_test (allowed can_write core.perm 4 (address core.gpr place))
+      (λ may. rw (may, stores_low core.mem Width.W32 (address core.gpr place) (core.gpr r.n)) λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never)
+  mov_stores sets Width.W64 place r = store_is_sound sets _ (λ _. refl) Width.W64 r place
+    λ core next after well. by_test (allowed can_write core.perm 8 (address core.gpr place))
+      (λ may. rw (may, stores_low core.mem Width.W64 (address core.gpr place) (core.gpr r.n)) λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw may_not λ never. absurd (cc only never)
+
+pub memory_moves_are_sound : (sets : Bool) (s : Size) (d : Reg) (place : Mem)
+    → Sound sets (Inst.Op Coding.Plain (Op.Mov s d (Rm.Mem place))) (load_words (size_log s) d place)
+memory_moves_are_sound = mov_loads
+
+pub stores_are_sound : (sets : Bool) (w : Width) (place : Mem) (r : Reg)
+    → Sound sets (Inst.Op Coding.Plain (Op.Store w place r)) (store_words w place r)
+stores_are_sound = mov_stores
+
+pub extensions_are_sound : (sets : Bool) (n : Narrow) (d : Reg) (src : Rm)
+    → Sound sets (Inst.Op Coding.Plain (Op.Movzx n d src)) (extend_words n d src)
+extensions_are_sound sets n d (Rm.Mem place) = movzx_loads sets n d place
+extensions_are_sound _ _ _ (Rm.Reg _) = refused

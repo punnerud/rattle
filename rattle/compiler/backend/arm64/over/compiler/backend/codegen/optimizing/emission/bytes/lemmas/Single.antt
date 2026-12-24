@@ -1,0 +1,117 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What an instruction's words do, as the proofs about lines ask for it.
+
+from Rattle.arm64_performs.specs.Lemmas.Branches use Branches, Moves
+from Rattle.arm64_performs.specs.Lemmas.Sites use Does
+from Rattle.arm64_performs.specs.Shown use AreLow, Shows, permissions, shown_flag, shown_under
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+use Rattle.assembler.specs.Follows
+from Rattle.o3_bytes.specs.Behaves use Comes, From, Runs, goes_on, has_come, leaves
+from Rattle.o3_bytes.specs.Processor use Host, Registers, outside
+from Rattle.x64.specs.Exec use exec, pop, push
+from Rattle.x64.specs.Flags use Is, flag, holds, undefined
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Cond, Inst
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Processor use at
+from RattleLists.Cases use same_some
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Option use some
+from std.Path use subst, ◌≡◌
+from Prim.Native.Nat use ℕ
+
+pub comes : {host : Host} {image : Image} {rights : Rights} {Then : Cpu Registers → Type 0} {cpu : Cpu Registers}
+    → Follows.Runs arm64_chip image rights Then cpu
+    → Comes host image rights Then cpu
+comes (Follows.arrives done) = has_come done
+comes (Follows.advances may does) = goes_on (λ _. may) λ later (_, step). comes (does later step)
+
+-- ## Leaving the function
+
+-- The host of code that reads no flag.
+abbrev pub quiet : Host
+quiet = record { is_read = λ _ _. false }
+
+pub hushed : {host : Host} {core : Core} {pc : ℕ} {cpu : Cpu Registers}
+    → Shows host core pc cpu
+    → Shows quiet (outside core) pc cpu
+hushed shown = record {
+  rip = shown.rip;
+  gpr = shown.gpr;
+  flags = λ _ never. absurd (false≢true never);
+  vec = shown.vec;
+  bytes = shown.bytes;
+}
+
+is_unknown : (own : Bool) (f : Flag) → Is own (flag undefined f)
+is_unknown _ Flag.cf = tt
+is_unknown _ Flag.pf = tt
+is_unknown _ Flag.af = tt
+is_unknown _ Flag.zf = tt
+is_unknown _ Flag.sf = tt
+is_unknown _ Flag.of = tt
+
+-- Whatever code reads there, it can't count on a flag that isn't known.
+pub unflagged : (host : Host) {core : Core} {pc : ℕ} {cpu : Cpu Registers}
+    → core.flags ≡ undefined
+    → Shows quiet core pc cpu
+    → Shows host core pc cpu
+unflagged _ {cpu = cpu} none_known shown = record {
+  rip = shown.rip;
+  gpr = shown.gpr;
+  flags = λ f _. rw none_known (is_unknown (shown_flag cpu.registers f) f);
+  vec = shown.vec;
+  bytes = shown.bytes;
+}
+
+comes_to : {host : Host} {image : Image} {rights : Rights} {Then Now : Cpu Registers → Type 0} {cpu : Cpu Registers}
+    → ((later : Cpu Registers) → Then later → Now later)
+    → Follows.Runs arm64_chip image rights Then cpu
+    → Comes host image rights Now cpu
+comes_to so (Follows.arrives done) = has_come (so _ done)
+comes_to so (Follows.advances may does) = goes_on (λ _. may) λ later (_, step). comes_to so (does later step)
+
+keeps_flags : (it : Inst) (next : ℕ) (core : Core) (after : State)
+    → leaves it ≡ true
+    → exec it next core ≡ some after
+    → after.core.flags ≡ core.flags
+unfolding exec push pop
+keeps_flags Inst.Ret _ _ _ _ ran = grind_qf only ran
+keeps_flags (Inst.CallTo _) _ _ _ _ ran = grind_qf only ran
+keeps_flags _ _ _ _ never _ = absurd (false≢true never)
+
+pub from_leaving : (host : Host) (image : Image) (here next : ℕ) (it : Inst)
+    → leaves it ≡ true
+    → Does quiet image here next it
+    → From host image here (λ core. exec it next (outside core))
+from_leaving host image here next it leaving does readable writable core cpu after well shown ran =
+    let goes = λ (low : AreLow (plain readable writable)). does readable writable low (outside core) cpu after well (hushed shown) ran in
+    ((λ given. (goes given.0).0),
+      λ later (given, step).
+        comes_to (λ last there. unflagged host {cpu = last} (keeps_flags it next _ after leaving ran) there)
+          ((goes given.0).1 later step))
+
+pub from_words : (host : Host) (image : Image) (here next : ℕ) (it : Inst)
+    → Does host image here next it
+    → From host image here (exec it next)
+from_words host image here next it does readable writable core cpu after well shown ran =
+    ((λ given. (does readable writable given.0 core cpu after well shown ran).0),
+      λ later (given, step). comes ((does readable writable given.0 core cpu after well shown ran).1 later step))
+
+mod _ (host : Host) (image : Image) (here : ℕ) where
+  pub from_jump : (to : ℕ) → Moves host image here to → From host image here (λ core. some (at to core))
+  from_jump to moves readable writable core cpu after _ shown ran =
+      let goes = moves readable writable _ cpu (shown_under shown (permissions image (plain readable writable))) in
+      subst (λ (last : State). Runs host image (plain readable writable) (Shows host last.core last.pc) cpu)
+        (same_some ran) ((λ low. goes.0), λ later (low, step). comes (goes.1 later step))
+
+  pub from_branch : (c : Cond) (to next : ℕ)
+      → Branches host image here c to next
+      → From host image here (λ core. holds c core.flags >>= λ taken. some (at (cond taken to next) core))
+  from_branch c to next branches readable writable core cpu after _ shown ran =
+      let goes = branches readable writable _ cpu after
+        (shown_under shown (permissions image (plain readable writable))) ran in
+      ((λ low. goes.0), λ later (low, step). comes (goes.1 later step))

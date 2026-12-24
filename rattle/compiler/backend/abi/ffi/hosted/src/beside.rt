@@ -1,0 +1,238 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The stacks for a call from C, where C has a stack beside our code's (`adapters::PUSHES`).
+//!
+//! There `rsp` isn't C's `sp`. So a call that borrows gets two regions, one for our code and one for what that
+//! calls in C, and `_enter` moves to both. A call that comes while C runs on such a pair, or on a thread of ours,
+//! stays: C goes on where it is, and our code where it was when it called C. The *note* says where that is.
+//!
+//! The note is the lowest word of our region, `reserve` bytes below its limit, which `r15` has. It is
+//! where our code's `rsp` was as it called C, or 0 while our code runs. These change it, and nothing else does:
+//!
+//! 1. `_call_c` sets it as the last thing before it calls C. From then on it touches nothing below its `rsp`.
+//! 2. `_call_c` clears it as the first thing after C returns, and panics if it was neither 0 nor what 1 wrote.
+//! 3. [`lend`] takes it, in one step: it reads it and leaves 0. If it got 0, the call borrows.
+//! 4. [`take_back`] puts it back as the call that took it returns to C, and panics if it wasn't 0. That is the
+//!    last use of our region.
+//!
+//! So if the note isn't 0, nothing of ours is live below it. A signal's handler that calls Rattle would be safe
+//! by that at each point: before 1 and after 2 it borrows, and between them it runs below the note. But the
+//! rest of this crate isn't ready for one (it calls `mmap` and pthread functions), and `README.md` allows none.
+//!
+//! The two panics are for what `README.md` rules out: a coroutine whose stack lies within C's region, which is
+//! still suspended in a call as an earlier one returns. Our code would go on over that call's frames.
+//!
+//! C may leave a call suspended on a coroutine. Then `sp` isn't in the C region that the record names, so the
+//! next call borrows, whatever the note says. A call that is abandoned, as by `library.sh --catch-panics`, leaves
+//! the note 0 or its regions borrowed. Either way nothing stays there again.
+
+ghost { from Rattle.assembler.specs.Labels use IsMade, SettlesWithin };
+
+use crate::enter::{
+    LOCALS, OWN_STACK, SPARE, STACK, clear, count_open, find_record, free_spare, load_borrowed_size, store,
+};
+use crate::routines::{at, map_region};
+use assembler::AluOp::{Add, Cmp, Sub};
+use assembler::Instruction::{Alu, Lea, Locked, Mov, Ret};
+use assembler::Register::{R12, R13, R14, R15, Rax, Rbp, Rbx, Rcx, Rdi, Rsp};
+use assembler::RelativeOp::{Jump, JumpIf};
+use assembler::Source::{Imm, Mem, Reg};
+use assembler::{Address, Assembler, Condition, Label, LockedOp, Register, Width};
+use object::{Code, Runtime, Symbol};
+
+// What a record's `STACK` points to. For a borrowed pair it is at the top of our region.
+
+/// Our region's limit.
+pub const LIMIT: i32 = 0;
+
+/// C's stack, from its lowest byte to the end.
+pub const C_LOW: i32 = 8;
+
+pub const C_HIGH: i32 = 16;
+
+/// Only for a borrowed pair: the record, and our region.
+const RECORD: i32 = 24;
+
+const REGION: i32 = 32;
+
+/// For a thread's own stacks, with a word to spare.
+pub const OWN_BYTES: i32 = 32;
+
+const PAIR_BYTES: i32 = 64;
+
+/// C needs this much of its stack for a call that stays there. A thread of ours has 512 KiB or more, and a borrowed pair
+/// has this besides the default size.
+pub const LEAST_C_BYTES: i32 = 65536;
+
+// What `_enter` has in its frame, at the address in `rdi`. `macos_arm64/pushed.rt` has the same.
+
+const LENT_STACK: i32 = 0;
+
+const LENT_LIMIT: i32 = 8;
+
+const LENT_LOCALS: i32 = 16;
+
+/// `_enter` sets this to its own `sp`, and a borrowed pair changes it.
+const LENT_C_STACK: i32 = 24;
+
+/// The top of the borrowed pair, or 0.
+const LENT_PAIR: i32 = 32;
+
+/// `_lend`: fills in that, on `_enter`'s scratch stack, which lies on C's. So `rsp` says where C is.
+pub fn lend(reserve: i32) -> Code {
+    let mut asm = Assembler::new();
+    let elsewhere = asm.new_label();
+    let mapped = asm.new_label();
+    let failed = asm.new_label();
+
+    asm.emit(Mov(Rbp, Reg(Rdi)));
+    find_record(&mut asm);
+    asm.emit(Mov(Rax, Mem(at(R12, LOCALS))));
+    store(&mut asm, at(Rbp, LENT_LOCALS), Rax);
+    take_note(&mut asm, reserve, elsewhere.label());
+    asm.emit(Ret);
+
+    asm.bind(elsewhere);
+    load_borrowed_size(&mut asm);
+    asm.emit(Mov(Rbx, Imm(0)));
+    swap(&mut asm, at(R12, SPARE), Rbx);
+    asm.emit(Alu(Cmp, Rbx, Imm(0)));
+    asm.jump(JumpIf(Condition::NotEqual), mapped.label());
+    map_pair(&mut asm, reserve, failed.label());
+    asm.bind(mapped);
+    lend_pair(&mut asm);
+    asm.emit(Ret);
+
+    asm.bind(failed);
+    asm.refer(Jump, Symbol::Runtime(Runtime::Overflow));
+    asm.finish_short()
+}
+
+/// If C is on the stack that the record at `r12` names, and the note there isn't 0, this takes it and lends that
+/// stack again. Otherwise it jumps.
+fn take_note(asm: &mut Assembler, reserve: i32, elsewhere: Label)
+    requires { IsMade asm.old elsewhere }
+    ensures settles { SettlesWithin asm.old asm.new 4096 }
+{
+    asm.emit(Mov(Rax, Mem(at(R12, STACK))));
+    asm.emit(Alu(Cmp, Rax, Imm(0)));
+    asm.jump(JumpIf(Condition::Equal), elsewhere);
+    asm.emit(Mov(Rcx, Mem(at(Rax, C_LOW))));
+    asm.emit(Alu(Cmp, Rsp, Reg(Rcx)));
+    asm.jump(JumpIf(Condition::Below), elsewhere);
+    asm.emit(Mov(Rcx, Mem(at(Rax, C_HIGH))));
+    asm.emit(Alu(Cmp, Rsp, Reg(Rcx)));
+    asm.jump(JumpIf(Condition::AboveOrEqual), elsewhere);
+    check_room(asm);
+
+    asm.emit(Mov(R15, Mem(at(Rax, LIMIT))));
+    asm.emit(Mov(Rcx, Imm(0)));
+    swap(asm, note(reserve), Rcx);
+    asm.emit(Alu(Cmp, Rcx, Imm(0)));
+    asm.jump(JumpIf(Condition::Equal), elsewhere);
+    store(asm, at(Rbp, LENT_STACK), Rcx);
+    store(asm, at(Rbp, LENT_LIMIT), R15);
+    clear(asm, at(Rbp, LENT_PAIR));
+}
+
+/// Overflows if C has little left of the stack that `rax` names. As in `enter::find_limit`, endless recursion has to
+/// end that way. This doesn't borrow then, or it would take stack after stack.
+fn check_room(asm: &mut Assembler)
+    ensures settles { SettlesWithin asm.old asm.new 1024 }
+{
+    asm.emit(Mov(Rcx, Mem(at(Rax, C_LOW))));
+    asm.emit(Alu(Add, Rcx, Imm(LEAST_C_BYTES)));
+    asm.emit(Alu(Cmp, Rsp, Reg(Rcx)));
+    asm.refer(JumpIf(Condition::Below), Symbol::Runtime(Runtime::Overflow));
+}
+
+/// The note of the stack whose limit is in `r15`.
+fn note(reserve: i32) -> Address {
+    at(R15, 0i32.wrapping_sub(reserve))
+}
+
+/// Maps a new pair for the record at `r12`, and leaves it in `rbx`. Its size is in `r13`.
+fn map_pair(asm: &mut Assembler, reserve: i32, failed: Label)
+    requires { IsMade asm.old failed }
+    ensures settles { SettlesWithin asm.old asm.new 16384 }
+{
+    map_region(asm, failed);
+    asm.emit(Mov(R14, Reg(Rbx)));
+    map_region(asm, failed);
+    find_pair(asm);
+    store(asm, at(R15, C_LOW), R14);
+    asm.emit(Alu(Add, R14, Reg(R13)));
+    store(asm, at(R15, C_HIGH), R14);
+    asm.emit(Lea(Rcx, at(Rbx, reserve)));
+    store(asm, at(R15, LIMIT), Rcx);
+    store(asm, at(R15, RECORD), R12);
+    store(asm, at(R15, REGION), Rbx);
+}
+
+/// Lends the pair in `rbx`, which has nothing on it.
+fn lend_pair(asm: &mut Assembler)
+    ensures settles { SettlesWithin asm.old asm.new 4096 }
+{
+    find_pair(asm);
+    clear(asm, at(Rbx, 0));
+    store(asm, at(Rbp, LENT_STACK), R15);
+    store(asm, at(Rbp, LENT_PAIR), R15);
+    asm.emit(Mov(Rcx, Mem(at(R15, LIMIT))));
+    store(asm, at(Rbp, LENT_LIMIT), Rcx);
+    asm.emit(Mov(Rcx, Mem(at(R15, C_HIGH))));
+    store(asm, at(Rbp, LENT_C_STACK), Rcx);
+    count_open(asm, 1);
+    store(asm, at(R12, STACK), R15);
+}
+
+/// `_take_back`: the call returns to C. As in `enter::return_stack`, the record then names the thread's own.
+pub fn take_back(reserve: i32) -> Code {
+    let mut asm = Assembler::new();
+    let borrowed = asm.new_label();
+
+    asm.emit(Mov(Rbp, Reg(Rdi)));
+    asm.emit(Mov(Rbx, Mem(at(Rbp, LENT_PAIR))));
+    asm.emit(Alu(Cmp, Rbx, Imm(0)));
+    asm.jump(JumpIf(Condition::NotEqual), borrowed.label());
+    asm.emit(Mov(R15, Mem(at(Rbp, LENT_LIMIT))));
+    asm.emit(Mov(Rax, Mem(at(Rbp, LENT_STACK))));
+    swap(&mut asm, note(reserve), Rax);
+    asm.emit(Alu(Cmp, Rax, Imm(0)));
+    asm.refer(JumpIf(Condition::NotEqual), Symbol::Runtime(Runtime::Panic));
+    asm.emit(Ret);
+
+    asm.bind(borrowed);
+    asm.emit(Mov(R12, Mem(at(Rbx, RECORD))));
+    asm.emit(Mov(Rcx, Mem(at(R12, OWN_STACK))));
+    store(&mut asm, at(R12, STACK), Rcx);
+    count_open(&mut asm, -1);
+    asm.emit(Mov(Rbx, Mem(at(Rbx, REGION))));
+    swap(&mut asm, at(R12, SPARE), Rbx);
+    free_spare(&mut asm);
+    asm.emit(Ret);
+    asm.finish_short()
+}
+
+/// Leaves in `r15` where the pair at `rbx` has its words, with the regions' size in `r13`.
+fn find_pair(asm: &mut Assembler)
+    ensures settles { SettlesWithin asm.old asm.new 256 }
+{
+    asm.emit(Mov(R15, Reg(Rbx)));
+    asm.emit(Alu(Add, R15, Reg(R13)));
+    asm.emit(Alu(Sub, R15, Imm(PAIR_BYTES)));
+}
+
+/// Leaves in `r14` the C region of the pair at `rbx`.
+pub fn load_c_region(asm: &mut Assembler)
+    ensures settles { SettlesWithin asm.old asm.new 512 }
+{
+    find_pair(asm);
+    asm.emit(Mov(R14, Mem(at(R15, C_LOW))));
+}
+
+fn swap(asm: &mut Assembler, word: Address, register: Register)
+    ensures settles { SettlesWithin asm.old asm.new 64 }
+{
+    asm.emit(Locked(LockedOp::Swap, Width::Bits64, word, register));
+}

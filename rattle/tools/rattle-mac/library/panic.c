@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// The runtime's panic routine jumps here (redirect.rs), and it ends the process as that routine would. A call into a
-// library whose runtime hasn't started panics too, before it runs any code of the library's, and that gets a message.
+// The runtime's panic routine jumps here (`link --panic-function`), and this ends the process as that routine would.
+// A call into a library whose runtime hasn't started panics too, before it runs any code of the library's, and that
+// gets a message.
 #include "library.h"
 #include <dlfcn.h>
 #include <stdio.h>
@@ -25,6 +26,3 @@ HIDDEN _Noreturn void rattle_library_panic(void) {
     rattle_library_explain();
     for (;;) __asm__ volatile("udf #0");
 }
-
-// foreign.c's, for code of the proved encoder.
-HIDDEN _Noreturn void rattle_foreign_early(void) { rattle_library_panic(); }

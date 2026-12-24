@@ -97,18 +97,77 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   A [proved ARM64 baseline](../compiler/backend/arm64/README.md), adapted from
   [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover what our
   baseline generator's specification asks for: such code does on ARM64 what its MIR says, with ARM64's own rules for the
-  order of memory. That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. **It
-  doesn't cover what the compiler writes yet**, for two reasons. The last step, to ARM64 words, is roscopeco's encoder and not the one
-  that the compiler uses. And `codegen`, which puts whole programs together, isn't proved for ARM64.
-  Both have to be settled before the compiler can offer a proved ARM64 baseline.
+  order of memory. That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. The
+  compiler now writes its code with the encoder that they cover, and each routine of the runtime is proved to be made of words that the
+  model has a meaning for. `codegen`, which puts whole programs together, has an accepted theorem for ARM64 too, about each function in an
+  image of less than 2 GiB. **It isn't a proved program yet**: what the runtime's routines do isn't proved (M7.6).
+  Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
+  baseline. O3, `--compact` and `--quick-arm64` still use the older encoder, which isn't proved, and a compiler built with one of those
+  has it for the baseline too.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
     backend emits and prove that its encoding implements those semantics. It's done when all three are:
-    - [ ] **Baseline generator.** [One theorem](../tools/arm64-port/M7-follows/README.md) shows that ARM64 words for the
-      integer, float, vector, memory and call forms keep the original's processor contract. Their encoder is roscopeco's.
-      The compiler's own encoder isn't covered, and writes other words for some forms.
-    - [ ] **Quick.** Its own encoder isn't proved for ARM64 yet.
+    - [x] **Baseline generator.** Each ARM64 word that it writes comes from a proved encoder.
+      [One theorem](../tools/arm64-port/M7-follows/README.md) shows that the words for the integer, float, vector, memory and call
+      forms keep the original's processor contract. The compiler uses that encoder, which is roscopeco's with our changes, unless
+      it is built with an option that needs the older one.
+      - **Checked from nothing on GitHub**, 24 December, commit `1b04eb2c5`:
+        [1349 steps in 29 jobs, none reused](https://github.com/punnerud/rattle-mpe/actions/runs/51511820075), for ARM64 and x86-64.
+        The proofs refused 32 wrong versions of the code and 6 of the processor model, a Mac refused 27 of the model, and 8 controls
+        were accepted. GitHub shows that run as failed, for two faults in our lists and none in a proof: the second checker lacked
+        two rows, and the plan lacked 21 of the versions that the Mac refused.
+      - **AnTT's second checker**, which has no elaborator, then read those proofs again with two kernels: 42 theorems, and none of
+        them rests on an axiom. GitHub's [run 51534220886](https://github.com/punnerud/rattle-mpe/actions/runs/51534220886) on
+        `50a023d8d` accepted all the proofs and stopped at two rows of our list, since M7.1 had changed what `runtime` and `hosted`
+        state. We compared both statements with the earlier ones, premise by premise, read each definition that had changed under
+        the other rows, and corrected the two. The whole check then passed on an M3 Pro, on the proofs from GitHub, and it refused
+        the wrong ones that it has to refuse.
+      - **Tests.** The original's series gives the recorded result in all 949 baseline rows: 902 pass, 28 are skipped and 19 fail.
+      - **Size and speed.** Finished programs are 1.6 to 1.9 times as large as with the older encoder of the release of 23 December,
+        and took 15 to 52 % more cycles in seven programs. The next release waits until that is better.
+
+      This box is about words with a meaning. Not in it: what the runtime's routines do with their words (M7.6), the order that other
+      threads see (M7.4), that a linker's stub leads to its function (M7.7), and the runtime's C code. The model of the processor is
+      trusted, and [compared with real chips](../compiler/backend/arm64/README.md#what-is-assumed).
+    - [x] **Quick.** Each ARM64 word that it writes comes from its own proved encoder, in a compiler built with `--proved-quick`. A
+      function with a form that has no proved words gets the baseline's code.
+      **The released compiler of 23 December has the older Quick, which isn't proved.** The next release is built with `--proved-quick`.
+      - **Checked from nothing in one piece**, on an Apple M1, 24 December, commit `f82b3df69`, with an empty store: contracts for 96
+        crates, and theorem and typing for the 41 with code that ours reaches. x86-64's proofs of the four crates of Quick that we
+        changed were accepted too, with a store of earlier results.
+      - **Checked on GitHub too**, on the same commit, in [run 51555847911](https://github.com/punnerud/rattle-mpe/actions/runs/51555847911):
+        accepted, 678 steps in 25 jobs and no faults. None of Quick's own steps was reused. The baseline's part took 219 steps from
+        the baseline's run above, and the compiler and AnTT came from there too. GitHub shows it as failed, as it does each run of
+        only some parts.
+      - **35 wrong variants** were refused, each at the claim that it breaks, and a control was accepted, on GitHub without reuse. Four
+        of them were made sharper after that commit, and those versions ran on an M3 Pro with a store.
+      - **AnTT's second checker** read the terms of the M1's check again with two kernels: 32 theorems, 23 of Quick's and 9 that it
+        shares with O3. None of them rests on an axiom.
+        It read the terms of GitHub's run too, on an M3 Pro, with the same result: both kernels accept all 32, and no statement differs.
+      - **Tests.** With the compiler built from `98afe3731`, the original's series gives the recorded result in all 960 rows: 913 pass, 28 are skipped and 19 fail. Four of the 19
+        fail for another reason than on record: three need more memory than macOS gives a program, and one, with over 2 GiB of code,
+        wasn't compiled in 20 minutes. Two Macs at GitHub built the same compiler and library, byte for byte, as each other
+        ([run 51550530888](https://github.com/punnerud/rattle-mpe/actions/runs/51550530888)).
+      - **Size and speed: programs are larger and much slower than with the released Quick.** Measured with the same compiler. zlib's `compress` has 760,896 bytes of code
+        against 204,576, and `decompress` 320,784 against 153,456. In two measurements `compress` took 8 and 11 times the cycles at level
+        1, and 11 and 18 times at level 6. `decompress` took 8 and 11 times, and three small programs 1.3 to 3.1 times. All were faster
+        than with the proved baseline, and the code is about half its size. Building takes the same time, within 2 %. The next release
+        waits until this is better.
+      - **Left to the baseline:** 35 functions of `compress`, which are four fifths of its difference in size and take nearly all of
+        its time, and 16 to 20 of about 660 functions in two compiler tests. Among them are those with an atomic addition, since later
+        code may read the flags that x86's addition sets, and `LDADDAL` sets none. The atomic forms that Quick writes are `LDAR`, `STLR`,
+        `SWPAL`, and `CASAL` with a barrier where it fails.
+
+      Not in this box:
+      - 47 modules of 8 crates aren't read for ARM64, 11 of them among `flat`'s 1318. Each is
+        [named, with what stands in for it](../compiler/backend/arm64/README.md#what-quick-leaves-out).
+      - The theorems of five crates (`flat_ir`, `static_loads`, `mir_library`, `specializer` and `flat`) have premises about hidden fields of
+        library types. Only a program's verdict supplies those. No verdict has been made for the compiler on ARM64, so there they
+        are assumed.
+      - That folding reads of constant statics keeps what a program does, and that the finished program joins the right functions (M7.8).
+      - The order that other threads see (M7.4). Of an atomic access it's shown what it does for one thread. The processor's model is
+        trusted, as for the baseline.
     - [ ] **O3.** Its own forms aren't proved for ARM64 yet.
 
     [Encoder inventory](../tools/arm64-port/M7-inventory/) and [instruction proofs](../tools/arm64-port/M7-steps/README.md)
@@ -116,17 +175,26 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     preserves values, observable effects and traps when lowered to ARM64.
     `arm64_implements` proves it for the code that [our baseline generator's specification](../compiler/backend/arm64/README.md#what-is-proved)
     asks for, with an example program that meets every premise, and the generator's own functions are proved to write
-    such code. Still open for ARM64: `codegen`, which puts whole programs together. The proof uses roscopeco's encoder. The encoder that our compiler uses isn't covered, and neither are Quick and O3.
+    such code. `codegen`'s theorem carries this to whole images of less than 2 GiB: once the file is loaded and started, each function's code does
+    what its MIR says. That is the baseline's part of this box, and the compiler uses the encoder of the proof. Open: Quick and O3
+    have to be covered. The limit of 2 GiB is a premise of
+    the theorem. The compiler refuses Mac programs of that size too, but the theorem also counts 24 bytes for each pointer in a static. So smaller programs with
+    very many pointers build, and nothing here covers them.
+    The theorem's own statement is still about an ELF file that Linux loads, and it has `CanLink` as a premise, which asks every
+    branch to reach across the whole image. The step from there to a loaded program needs only `IsComplete`, which doesn't.
+    M7.6 says what a statement about Mac files takes.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
-    The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence of
-    roscopeco's encoder. Our compiler writes calls another way, which isn't covered. Nor is O3's register allocation.
+    The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence that
+    the compiler writes. O3's register allocation isn't covered.
     [Two linked calls](../tools/arm64-port/M7-arguments/) exercise integer
     and mixed arguments across registers and the stack.
   - [ ] **M7.4 — Memory and concurrency.** Prove loads, stores and bounds checks.
     Relate atomic operations and thread synchronization to the ARM64 memory model.
-    In [the proved baseline](../compiler/backend/arm64/README.md#what-is-assumed), each access that the proofs count
-    as atomic is an instruction that ARM64 orders, such as LDAR or STLR. The order that those give is assumed as a part
+    In [the proved baseline](../compiler/backend/arm64/README.md#what-is-assumed), the proofs let only the assembler's
+    locked instructions, `LoadAcquire` and `StoreRelease` stand for an atomic access, and lemmas show that their words
+    are SWPAL, LDADDAL, CASAL, LDAR and STLR. The final theorem doesn't say so itself: its model of the processor would
+    also let a plain LDR or STR make such an access. The order that the instructions give is assumed as a part
     of the CPU model, which itself runs one thread. Still open: that a thread sees the fixed words of a shared table
     in order, and the runtime's locks.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
@@ -135,6 +203,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [acquire/release visibility](../tools/arm64-port/M7-rmw-sync/) cover selected operations.
   - [ ] **M7.5 — Linking.** Prove that [relocations](../tools/arm64-port/M7-relocations/README.md)
     and Mach-O layout preserve code and resolve targets correctly at the loaded address.
+    Open: `with_macos_runtime` and `with_hosted_macos_runtime` in `codegen`, which add the runtime to a Mac program, have no contract.
     An [offline branch layout test](../tools/arm64-port/M6-layout/) checks
     short and long jumps against exhaustive choices on small inputs.
     [Displacement proofs](../tools/arm64-port/M7-relax/) cover simultaneous edits.
@@ -144,10 +213,15 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     specifications now describe the ARM64 relocations, page sizes and reach. The linker's x86 theorem is accepted in full,
     and so are those of the baseline code generator, the runtime and programs that call C. The object format's
     theorem is accepted too. [What writes Mach-O files](../compiler/backend/macho/README.md) is a crate of its own,
-    and **nothing in it is proved yet**. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. The proved ARM64 baseline uses the same linker, object format and runtime. For it, [`macho_image`](../compiler/backend/macho/image/README.md) writes
+    and **it has no theorem yet**: four of its modules are proved by themselves, and 42 functions aren't. An unproved function has no
+    bounds check at run time, so the test that links damaged objects doesn't show that the linker is memory-safe. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. The proved ARM64 baseline uses the same linker, object format and runtime. For it, [`macho_image`](../compiler/backend/macho/image/README.md) writes
     signed executables from the linker's layout, with a proof of what the file holds. The compiler doesn't use that writer yet.
     The x86 theorems of `resolve` and of `adapters`, the code between C and Rattle, are accepted again after the port broke them.
     For the release of 2026-12-23 the 13 main x86-64 theorems, those of the 8 crates below them that the port changed, and ARM64's were checked from nothing, with the compiler's `typing` step after each. 175 more crates with a theorem, which the port hasn't changed but for the list of targets, weren't run again, nor were the 96 in test folders.
+    **The first full check on GitHub** passed on 2026-12-24, from nothing: [865 steps in 17 jobs](https://github.com/punnerud/rattle-mpe/actions/runs/51455722352), of commit 30df9766d.
+    It accepted the ARM64 theorems of 22 crates for the proved baseline and the x86-64 theorems of the 13 main crates, with the contracts they need and the `typing` step after each.
+    It refused 17 wrong variants of the ARM64 baseline and six errors in the model of ARM64. It doesn't cover what the compiler itself writes for ARM64, nor the compiler that we ship.
+    For ARM64, `assembler` (31 of 32 modules) and `x64_linking` (14 of 28) are accepted in part. `macho` has no theorem. The x86-64 theorems of the other crates weren't run.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
@@ -160,7 +234,22 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     So far a program can only end; other calls, C's calling convention and errors are left.
     A program that C doesn't call spawns without thread attributes, so nothing has to be assumed of those.
-    Open: a program that C may call still spawns by our C, `rattle_foreign_spawn`, which uses them.
+    Open: a program that C may call still spawns by our C, `rattle_darwin_spawn_beside`, which uses them.
+    Open: `codegen`'s theorem ends at a file for Linux. Most of what is needed for a Mac file exists. `macho_image` has a
+    proved statement about the file that it writes of any objects, `IsLinked`, and the model of `dyld` says what such a file is once it is
+    loaded. These can take the place of the ELF file, of Linux's loader and of `CanLink`. `codegen`'s proof shows on its way that the
+    objects hold the program's code and statics, which is what a theorem about a Mac process asks of the compiler. Three
+    things are missing: a contract for `with_macos_runtime`, saying that the start code, the traps and the routines are in the objects;
+    a statement of `codegen` that ends at the objects and not at the file; and a compiler that writes its programs with `macho_image`.
+    - [ ] **What a call from C keeps.** C calls our code at the program's start, in a new thread, through a callback and to
+      drop a thread's locals. After each, x19 to x29, sp and the low halves of v8 to v15 have to be as before. No proof says so
+      yet: the runtime's contracts count the words of these routines and say that each has a meaning, not what they do.
+      A fault showed the gap. None of the four saved v8 to v15, and every proof was accepted. The baseline never uses
+      those registers, but the new Quick does, and `beside-c` then failed. They are saved now, and
+      [`float-callbacks`](../tests/rattle-mac/float-callbacks/src/main.rt) tests it.
+      - [ ] The frame: its exact words, run on the processor's model, give those registers back if the frame's memory and
+        x22 are untouched in between.
+      - [ ] The whole way in: what runs in between leaves both alone, for each of the four.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
     for the original's O3 passes reuses their proofs unchanged, up to the checked register
@@ -178,6 +267,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     from the bytes of the Mach-O file, through loading and start, to the exit status that their MIR gives.
     The proof is about every file that our linker and `macho_image` make of them. The encoder that the compiler uses isn't in it,
     and neither are programs that call the system for anything but their end.
+    For Quick and O3, the crates that turn proved functions into a program (`specializing`, `specialized` and `backend`)
+    aren't checked for ARM64: their statements are about an x86 process on Linux. So it isn't shown yet that the right
+    functions are joined, also where one generator hands over to the next, or that statics and thread locals start right.
+    Nor is it shown for ARM64 that folding reads of constant statics, which runs before Quick,
+    [keeps what a build does](../compiler/backend/arm64/README.md#what-isnt-shown). It's proved which reads it may replace, and by what.
+    In all, [27 crates](../tools/arm64-port/M7/UNCHECKED.md) have a theorem that is checked for x86-64 only, among them the passes
+    that optimize MIR.
 
 ### Before calling the Apple Silicon port complete
 

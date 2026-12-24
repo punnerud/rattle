@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- One word of an operation at a time, from any state that stands for the core.
+
+from Arm64.Decode use cfinv
+from Arm64.Execute use access_of, is_predictable, wrap
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use flip
+from Rattle.arm64_performs.specs.Forms.Operations use at_width, zero_test
+from Rattle.arm64_performs.specs.Lemmas.Operations use
+    Numbers, Writes, after_zero_test, as_op, cut, flags_after, flipped, is_loud, is_quiet, is_zero_test, loud,
+    loud_code, loud_is_plain, loud_runs, quiet, quiet_code, quiet_is_plain, quiet_runs, result, tests_zero,
+    with_nzcv, zero_test_runs
+from Rattle.arm64_performs.specs.Lemmas.Sites use goes
+from Rattle.arm64_performs.specs.Lemmas.Stepping use put
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_cfinv
+from Rattle.arm64_theory.specs.Lemmas.Steps use Goes
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.x64.types use AluOp
+from RattleFunction.Processor use Cpu, Image, plain
+from std.Bool use Bool, cond, false, true
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} (now : Cpu Registers) (pc : ℕ)
+    (is_at : now.registers.pc ≡ pc) (is_aligned : pc % 4 ≡ 0) where
+  abbrev Later : Cpu Registers → Type 0
+  Later later = Runs arm64_chip image (plain readable writable) Then later
+
+  abbrev Now : Type 0
+  Now = Goes image (plain readable writable) Then now
+
+  pub does_quiet : (wide : Bool) (op : AluOp) (d n m : ℕ)
+      → Writes op
+      → Numbers d n m
+      → HasWord image pc (three_registers (at_width wide (quiet_code op)) d n m)
+      → Later (record {
+        registers = record now.registers {
+          x = put d (result wide op (reg now.registers n) (reg now.registers m)) now.registers.x;
+          pc = wrap (now.registers.pc + 4);
+        };
+        bytes = now.bytes;
+      })
+      → Now
+  does_quiet wide op d n m writes small word rest =
+      goes (quiet wide op d n m) word (is_quiet d n m small wide op writes) (quiet_is_plain d n m wide op).0
+        ((quiet_is_plain d n m wide op).1 now.registers) is_at is_aligned (rw (quiet_runs d n m wide op now) rest)
+
+  pub does_loud : (wide subtracts : Bool) (d n m : ℕ)
+      → Numbers d n m
+      → HasWord image pc (three_registers (at_width wide (loud_code subtracts)) d n m)
+      → Later (record {
+        registers =
+            record (with_nzcv (flags_after wide subtracts (reg now.registers n) (reg now.registers m) now.registers) now.registers) {
+              x = put d (result wide (as_op subtracts) (reg now.registers n) (reg now.registers m)) now.registers.x;
+              pc = wrap (now.registers.pc + 4);
+            };
+        bytes = now.bytes;
+      })
+      → Now
+  does_loud wide subtracts d n m small word rest =
+      goes (loud wide subtracts d n m) word (is_loud d n m wide subtracts small) (loud_is_plain d n m wide subtracts).0
+        ((loud_is_plain d n m wide subtracts).1 now.registers) is_at is_aligned
+        (rw (loud_runs d n m wide subtracts now) rest)
+
+  pub does_zero_test : (wide : Bool) (n : ℕ)
+      → n < 31
+      → HasWord image pc (zero_test wide n)
+      → Later (record {
+        registers = record (with_nzcv (after_zero_test wide (reg now.registers n) now.registers) now.registers) {
+          x = put 31 ((cut wide (reg now.registers n) + (2 ^ cond wide 64 32 - 1 - 0) + 1) % 2 ^ cond wide 64 32) now.registers.x;
+          pc = wrap (now.registers.pc + 4);
+        };
+        bytes = now.bytes;
+      })
+      → Now
+  does_zero_test wide n small word rest =
+      goes (tests_zero wide n) word (is_zero_test 0 n 0 (omega, omega only small, omega) wide small)
+        (is_settled wide) (touches_none wide) is_at is_aligned (rw (zero_test_runs wide n now) rest)
+    where
+      is_settled : (wide : Bool) → is_predictable (tests_zero wide n) ≡ true
+      is_settled true = refl
+      is_settled false = refl
+
+      touches_none : (wide : Bool) → access_of (tests_zero wide n) now.registers ≡ none
+      touches_none true = refl
+      touches_none false = refl
+
+  pub does_flip : HasWord image pc flip
+      → Later (record {
+        registers = record (flipped now.registers) { pc = wrap (now.registers.pc + 4) };
+        bytes = now.bytes;
+      })
+      → Now
+  does_flip word rest = goes cfinv word is_cfinv refl refl is_at is_aligned rest

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // library.sh --catch-panics: a panic in a call from outside goes back to that call's caller.
-// No proof covers this file, catch.s or redirect.rs.
+// No proof covers this file or catch.s.
 //
 // Each export NAME gets a stub, rattle_catch_call_NAME, which takes the same arguments. If the export
 // panics, the stub returns zeros. After every call, ask rattle_catch_outcome whether it did.
@@ -30,9 +30,6 @@
 
 #include "library.h"
 #include "threads.h"
-#ifdef RATTLE_BESIDE_C
-#include "foreign.h"
-#endif
 
 enum { NOTHING, PANICKED, REFUSED, GAVE_UP };
 enum { MESSAGE = 4096, SLICE = 50000000 };
@@ -43,6 +40,7 @@ struct call {
   uint64_t saved[21];  // catch.s has the layout
   int active;          // between a stub's start and its end
   int entries;         // how often this call has entered Rattle
+  int own_thread;      // Rattle started this thread
   int outcome;
   size_t length;
   char message[MESSAGE];
@@ -52,11 +50,7 @@ static _Thread_local struct call call;
 // Not zero once a panic was caught. A caller may read it as an int, which is cheaper than a call.
 PUBLIC atomic_int rattle_catch_poisoned;
 static atomic_int inside;
-#ifdef RATTLE_BESIDE_C
-static void (*_Atomic end_thread)(void);
-#else
 static void (*end_thread)(void *);
-#endif
 
 HIDDEN _Noreturn void rattle_catch_resume(uint64_t *saved);
 
@@ -91,10 +85,7 @@ HIDDEN uint64_t rattle_catch_end(void) {
 
 // Whether this thread is in a call that it made from its own stack, with no other code in between.
 static int can_leave(void) {
-  if (!call.active || call.entries != 1) return 0;
-#ifdef RATTLE_BESIDE_C
-  if (rattle_foreign_is_own_thread()) return 0;
-#endif
+  if (!call.active || call.entries != 1 || call.own_thread) return 0;
   pthread_t self = pthread_self();
   uint64_t top = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(self), sp = call.saved[12];
   return sp <= top && top - sp <= pthread_get_stacksize_np(self);
@@ -103,9 +94,6 @@ static int can_leave(void) {
 static _Noreturn void leave(int outcome) {
   call.outcome = outcome;
   call.active = 0;
-#ifdef RATTLE_BESIDE_C
-  rattle_foreign_abandon();
-#endif
   atomic_fetch_sub(&inside, 1);
   rattle_catch_resume(call.saved);
 }
@@ -157,30 +145,14 @@ HIDDEN ssize_t rattle_catch_write(int file, const void *bytes, size_t size) {
   return write(file, bytes, size);
 }
 
-#ifdef RATTLE_BESIDE_C
-// The proved encoder's code: foreign.c does what _enter does elsewhere.
-
-static void thread_ends(void) {
-  atomic_fetch_add(&inside, 1);
-  if (!atomic_load(&rattle_catch_poisoned)) atomic_load(&end_thread)();
-  atomic_fetch_sub(&inside, 1);
-}
-
-// _enter calls this once each time that foreign code calls Rattle.
-HIDDEN void rattle_catch_borrow(struct rattle_foreign_lease *lease,
-                                const struct rattle_foreign_needs *needs) {
-  if (call.active) call.entries++;
-  if (!needs->stack_bytes) rattle_catch_panic();
-  struct rattle_foreign_needs own = *needs;
-  atomic_store(&end_thread, own.drop_locals);
-  own.drop_locals = thread_ends;
-  rattle_foreign_borrow(lease, &own);
-}
-#else
 // _enter asks for the thread's record once each time that foreign code calls Rattle.
 HIDDEN void *rattle_catch_getspecific(pthread_key_t key) {
+  void *record = pthread_getspecific(key);
   if (call.active) call.entries++;
-  return pthread_getspecific(key);
+  // hosted's enter.rt marks the record of a thread of ours so. With the proved encoder, C is on such a thread's
+  // pthread stack too, so sp doesn't tell.
+  call.own_thread = (uintptr_t)record & 1;
+  return record;
 }
 
 // The end of a thread that has called Rattle drops its thread locals, which is Rattle code too.
@@ -195,7 +167,6 @@ HIDDEN int rattle_catch_key_create(pthread_key_t *key, void (*end)(void *)) {
   end_thread = end;
   return pthread_key_create(key, thread_ends);
 }
-#endif
 
 // A panic may leave a lock held for good. So a call that waits looks at times whether the library is
 // poisoned, and then gives up, on the same terms as a panic.

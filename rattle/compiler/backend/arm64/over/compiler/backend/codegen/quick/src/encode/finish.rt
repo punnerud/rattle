@@ -1,0 +1,219 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Gives each jump its shortest form that is sure to reach, and puts it in the code, for ARM64.
+
+ghost { from Rattle.arm64_performs.specs.Branches use branch_word, jump_word };
+ghost { from Rattle.arm64_performs.specs.Forms.Common use code_of as code_for, opposite_code };
+ghost {
+  from Rattle.flat.specs.Internal.Writing.Finished use
+    AreFit, AreSized, AreTotaled, HasNoRefusal, IsEnough, before_of, jump_bytes, jump_in, offset_of,
+    relocation_of, woven
+};
+ghost {
+  from Rattle.flat.specs.Internal.Writing.Ordered use
+    AreAimed, AreInOrder, AreNear, FollowAtMost, HaveOffsets, IsBeside
+};
+ghost { from Rattle.flat_machine.specs.Internal.Selected use condition_of };
+ghost { from std.List use map };
+
+use crate::encode::{ALWAYS, ENTRY, Jump, Point, Reference, push_four};
+use crate::table::Table;
+use flat_ir::low;
+use object::{Relocation, Symbol};
+
+/// `B.cond` reaches less than this either way.
+const SHORT_REACH: usize = 0x100000;
+
+pub const NO_JUMP: Jump = Jump {
+    bytes: 0,
+    label: 0,
+    condition: 0,
+    before: 0,
+};
+
+/// Sets `before` in the entry after each of these jumps.
+pub fn size_jumps(jumps: &mut Table<Jump>, labels: &Table<Point>, count: u32)
+    requires inside { count < length jumps.old }
+    requires few { 8 * count < 2 ^ 31 }
+    requires starts { before_of jumps.old 0 ≡ 0 }
+    requires near { AreNear jumps.old labels.now count }
+    ensures { AreSized labels.now jumps.old jumps.new count }
+{
+    for index in 0..count {
+        let jump = jumps.item(index);
+        let size = size_of(jumps, jump, index, labels.item(jump.label));
+        jumps.item_mut(index + 1).before = jump.before + size;
+    }
+}
+
+/// Going forward, the jumps between are taken to be long.
+#[inline(always)]
+fn size_of(jumps: &Table<Jump>, jump: Jump, index: u32, to: Point) -> u32
+    requires inside { index < length jumps.now }
+    requires beside { IsBeside jump index to }
+    requires sizes { (jump.bytes < 2 ^ 31) × (to.bytes < 2 ^ 31) }
+    requires grown { to.jumps ≤ index → before_of jumps.now to.jumps ≤ jump.before }
+    ensures { IsEnough jump index to (before_of jumps.now to.jumps) result }
+{
+    let distance = if to.jumps > index {
+        to.bytes - jump.bytes + (to.jumps - index - 1) as usize * 8
+    } else {
+        jump.bytes - to.bytes + (jump.before - jumps.item(to.jumps).before) as usize
+    };
+    if jump.condition == ENTRY {
+        4
+    } else if to.jumps > index && distance == 0 {
+        0
+    } else if jump.condition >= ALWAYS || distance + 4 < SHORT_REACH {
+        4
+    } else {
+        8
+    }
+}
+
+pub fn weave(
+    out: &mut Vec<u8>,
+    bytes: &[u8],
+    jumps: &Table<Jump>,
+    labels: &Table<Point>,
+    count: u32,
+)
+    requires sizes { (count < length jumps.now) × (length bytes.now < 2 ^ 31) }
+    requires ordered { AreInOrder jumps.now count (length bytes.now) (length labels.now) }
+    requires follow { FollowAtMost labels.now count }
+    requires aimed { AreAimed jumps.now labels.now count (length bytes.now) }
+    requires totaled { AreTotaled jumps.now count }
+    ensures { out.new ≡ woven bytes.now jumps.now labels.now count (length bytes.now) }
+{
+    out.clear();
+    let mut done = 0;
+    for index in 0..count {
+        let jump = jumps.item(index);
+        let after = jumps.item(index + 1).before;
+        out.extend_from_slice(&bytes[done..jump.bytes]);
+        done = jump.bytes;
+
+        let here = offset(
+            jumps,
+            Point {
+                bytes: jump.bytes,
+                jumps: index,
+            },
+        );
+        let target = offset(jumps, labels.item(jump.label));
+        push_jump(out, after - jump.before, jump.condition, here, target);
+    }
+    out.extend_from_slice(&bytes[done..bytes.len()]);
+}
+
+fn push_jump(out: &mut Vec<u8>, size: u32, condition: u8, at: u32, to: u32)
+    ensures { out.new ≡ out.old ++ jump_bytes size condition at to }
+{
+    let (at, to) = (at as usize, to as usize);
+    if size != 0 {
+        if condition >= ALWAYS {
+            push_four(out, jump(at, to));
+        } else if size == 8 {
+            push_four(out, branch(opposite(condition), at, at + 8));
+            push_four(out, jump(at + 4, to));
+        } else {
+            push_four(out, branch(code_of(condition), at, to));
+        }
+    }
+}
+
+fn jump(at: usize, to: usize) -> u32
+    requires { (at < 2 ^ 33) × (to < 2 ^ 33) }
+    ensures { result ≡ jump_word at to }
+{
+    0x14000000 + ((to + 0x10000000).saturating_sub(at) / 4 % 0x4000000) as u32
+}
+
+fn branch(code: u32, at: usize, to: usize) -> u32
+    requires { (code < 14) × (at < 2 ^ 33) × (to < 2 ^ 33) }
+    ensures { result ≡ branch_word code at to }
+{
+    0x54000000 + ((to + 0x200000).saturating_sub(at) / 4 % 0x80000) as u32 * 32 + code
+}
+
+/// C is the opposite of CF. The two on PF have a number here, but `are_fit` refuses them.
+fn code_of(condition: u8) -> u32
+    requires { condition < 16 }
+    ensures { (result ≡ code_for (condition_of condition)) × (result < 14) }
+{
+    match condition {
+        0 | 10 => 6,
+        1 | 11 => 7,
+        2 => 3,
+        3 => 2,
+        4 => 0,
+        5 => 1,
+        6 => 9,
+        7 => 8,
+        8 => 4,
+        9 => 5,
+        12 => 11,
+        13 => 10,
+        14 => 13,
+        _ => 12,
+    }
+}
+
+fn opposite(condition: u8) -> u32
+    requires { condition < 16 }
+    ensures { (result ≡ opposite_code (condition_of condition)) × (result < 14) }
+{
+    let code = code_of(condition);
+    if code % 2 == 0 { code + 1 } else { code - 1 }
+}
+
+/// Whether each jump lands on a word, and tests a flag that A64 has.
+pub fn are_fit(jumps: &Table<Jump>, labels: &Table<Point>, count: u32) -> bool
+    requires inside { count < length jumps.now }
+    requires labelled { (index : ℕ) → index < count → (jump_in jumps.now index).label < length labels.now }
+    ensures { result ≡ true → AreFit jumps.now labels.now count }
+{
+    let mut fits = true;
+    for index in 0..count {
+        let jump = jumps.item(index);
+        if labels.item(jump.label).bytes % 4 != 0 || jump.condition == 10 || jump.condition == 11 {
+            fits = false;
+        }
+    }
+    fits
+}
+
+/// Whether the encoder had words for each line.
+pub fn has_no_refusal(bytes: &[u8]) -> bool
+    ensures { result ≡ true → HasNoRefusal bytes.now }
+{
+    let mut has_none = true;
+    for word in 0..bytes.len() / 4 {
+        let at = word * 4;
+        if bytes[at] == 1 && bytes[at + 1] == 0 && bytes[at + 2] == 0 && bytes[at + 3] == 0 {
+            has_none = false;
+        }
+    }
+    has_none
+}
+
+pub fn relocations(references: &Table<Reference>, jumps: &Table<Jump>) -> Vec<Relocation<Symbol>>
+    requires { HaveOffsets references.now jumps.now }
+    ensures { result ≡ map (relocation_of jumps.now) references.now }
+{
+    let mut out = Vec::with_capacity(references.len() as usize);
+    for it in references.as_slice() {
+        out.push(Relocation::new(offset(jumps, it.start), it.field, it.target));
+    }
+    out
+}
+
+#[inline(always)]
+fn offset(jumps: &Table<Jump>, point: Point) -> u32
+    requires inside { point.jumps < length jumps.now }
+    requires sizes { (point.bytes < 2 ^ 31) × (before_of jumps.now point.jumps < 2 ^ 31) }
+    ensures { result ≡ offset_of jumps.now point }
+{
+    low(point.bytes as u64) + jumps.item(point.jumps).before
+}

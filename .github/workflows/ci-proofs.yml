@@ -9,7 +9,7 @@ on:
         description: 'the commit to check (empty: the head of the branch that this is started on)'
         default: ''
       parts:
-        description: 'some of: arm64 x86 recheck hardware x86-all o3. `all` is the first four, and `all o3` adds one. Only with `all` can it end in a pass'
+        description: 'some of: arm64 x86 recheck hardware x86-all o3 quick. `all` is the first four, and `all o3` adds one. Only with `all` can it end in a pass'
         default: 'all'
       from_nothing:
         description: 'before a release: build all tools again, compare them with the kept ones, and take no step from an earlier run'
@@ -53,6 +53,9 @@ jobs:
       x86-all-groups: ${{ steps.plan.outputs.x86-all-groups }}
       o3: ${{ steps.plan.outputs.o3 }}
       o3-wrong: ${{ steps.plan.outputs.o3-wrong }}
+      quick: ${{ steps.plan.outputs.quick }}
+      quick-theorems: ${{ steps.plan.outputs.quick-theorems }}
+      quick-wrong: ${{ steps.plan.outputs.quick-wrong }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -95,10 +98,14 @@ jobs:
         run: python3 -B rattle/compiler/backend/arm64/targets.py
       - name: The jobs together run what prove.py runs
         run: python3 -B rattle/tools/ci-proofs/test_ci_proofs.py
+      - name: What quick/prove.py says that it will run fits together
+        run: |
+          test=rattle/compiler/backend/arm64/quick/test_prove.py
+          if [ -e "$test" ]; then python3 -B "$test"; fi
 
   build:
     needs: plan
-    if: needs.plan.outputs.arm64 == 'yes' || needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes' || needs.plan.outputs.o3 == 'yes'
+    if: needs.plan.outputs.arm64 == 'yes' || needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes' || needs.plan.outputs.o3 == 'yes' || needs.plan.outputs.quick == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
@@ -119,9 +126,9 @@ jobs:
         run: |
           set -euo pipefail
           tools() { python3 -B rattle/tools/ci-proofs/tools.py "$@"; }
-          key=$(tools key tools)
+          key=$(tools key tools) || echo "::warning::the tools have no key, so they are built and not kept"
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"
-          if [ "$FROM_NOTHING" = no ] && run=$(tools fetch "tools-$key" "$RUNNER_TEMP/tools"); then
+          if [ "$FROM_NOTHING" = no ] && [ "$key" ] && run=$(tools fetch "tools-$key" "$RUNNER_TEMP/tools"); then
             echo "from=$run" >> "$GITHUB_OUTPUT"
             echo "build reused from run $run, same input" | tee -a "$GITHUB_STEP_SUMMARY"
           else
@@ -153,8 +160,13 @@ jobs:
           [ "$FROM_NOTHING" = yes ] || export TAKE=yes
           NAME=tools-${{ steps.kept.outputs.key }}
           "$RUNNER_TEMP/tree/rattle/tools/ci-proofs/build.sh" "$RUNNER_TEMP/$SEED" "$RUNNER_TEMP/tools"
-          python3 -B rattle/tools/ci-proofs/tools.py keep "$NAME" "$RUNNER_TEMP/tools" "$KEEP/tools.tar.zst"
-          rm "$RUNNER_TEMP/tools/from.json"
+          mkdir -p "$KEEP"
+          if [ "$NAME" != tools- ] && python3 -B rattle/tools/ci-proofs/tools.py keep "$NAME" "$RUNNER_TEMP/tools" "$KEEP/tools.tar.zst"; then
+            echo "tools=$NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::the tools couldn't be packed for later runs"
+          fi
+          rm -f "$RUNNER_TEMP/tools/from.json"
       - name: The same input gives the same bytes as the kept tools have
         if: env.FROM_NOTHING == 'yes'
         env:
@@ -163,7 +175,7 @@ jobs:
           set -euo pipefail
           tools() { python3 -B rattle/tools/ci-proofs/tools.py "$@"; }
           NAME=tools-${{ steps.kept.outputs.key }}
-          if run=$(tools fetch "$NAME" "$RUNNER_TEMP/kept"); then
+          if [ "$NAME" != tools- ] && run=$(tools fetch "$NAME" "$RUNNER_TEMP/kept"); then
             echo "compared with run $run" | tee -a "$GITHUB_STEP_SUMMARY"
             tools compare "$RUNNER_TEMP/kept" "$RUNNER_TEMP/tools"
           else
@@ -179,15 +191,19 @@ jobs:
           for tool in rattle antt antt-core; do echo "$tool=$(sum $tool)" >> "$GITHUB_OUTPUT"; done
           echo "tools-sum=$(sum ../tools.tar.zst)" >> "$GITHUB_OUTPUT"
       # Kept for later runs, under the key of the input. When they have expired, the next run builds them again.
+      # If one can't be kept, this run goes on. AnTT and the image are kept also if a later step of the build failed.
       - uses: actions/upload-artifact@v4
-        if: steps.built.outputs.antt != ''
+        if: ${{ !cancelled() && steps.built.outputs.antt != '' }}
+        continue-on-error: true
         with: { name: "${{ steps.built.outputs.antt }}", path: "${{ runner.temp }}/keep/antt.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
       - uses: actions/upload-artifact@v4
-        if: steps.built.outputs.image != ''
+        if: ${{ !cancelled() && steps.built.outputs.image != '' }}
+        continue-on-error: true
         with: { name: "${{ steps.built.outputs.image }}", path: "${{ runner.temp }}/keep/image.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
       - uses: actions/upload-artifact@v4
-        if: steps.kept.outputs.from == ''
-        with: { name: "tools-${{ steps.kept.outputs.key }}", path: "${{ runner.temp }}/keep/tools.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
+        if: steps.built.outputs.tools != ''
+        continue-on-error: true
+        with: { name: "${{ steps.built.outputs.tools }}", path: "${{ runner.temp }}/keep/tools.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
       - uses: actions/upload-artifact@v4
         with:
           name: tools
@@ -431,6 +447,79 @@ jobs:
           ground: o3-ground
           ground-sum: ${{ needs.o3-ground.outputs.sum }}
 
+  # What quick/prove.py proves of Quick on ARM64. It has a layer of logic more than arm64-ground.
+  quick-ground:
+    needs: [plan, build]
+    if: needs.plan.outputs.quick == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    outputs:
+      sum: ${{ steps.part.outputs.sum }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        id: part
+        with:
+          job: quick-ground
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
+          pack: 'yes'
+
+  quick-theorems:
+    needs: [plan, build, quick-ground]
+    if: needs.plan.outputs.quick == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.quick-theorems) }}
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        with:
+          job: quick-theorems-${{ matrix.group }}
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
+          ground: quick-ground
+          ground-sum: ${{ needs.quick-ground.outputs.sum }}
+          pack: 'yes'
+
+  quick-wrong:
+    needs: [plan, build, quick-ground]
+    if: needs.plan.outputs.quick == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.quick-wrong) }}
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        with:
+          job: quick-wrong-${{ matrix.group }}
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          ground: quick-ground
+          ground-sum: ${{ needs.quick-ground.outputs.sum }}
+
   # AnTT's checker with no elaborator reads all the terms again, from the logic up.
   recheck:
     needs: [plan, build, arm64-ground, arm64-theorems]
@@ -485,7 +574,7 @@ jobs:
 
   # It always runs, and fails unless every expected step has a result from this run. A skipped job is a fault too.
   verdict:
-    needs: [plan, build, arm64-ground, arm64-theorems, arm64-wrong, arm64-model, x86-ground, x86-theorems, x86-all, o3-ground, o3-theorems, o3-wrong, recheck, hardware]
+    needs: [plan, build, arm64-ground, arm64-theorems, arm64-wrong, arm64-model, x86-ground, x86-theorems, x86-all, o3-ground, o3-theorems, o3-wrong, quick-ground, quick-theorems, quick-wrong, recheck, hardware]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 20

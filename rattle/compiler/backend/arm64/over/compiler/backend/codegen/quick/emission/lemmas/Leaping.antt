@@ -1,0 +1,181 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A jump of the size that it was given gets to its label.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Branches use
+    IsWithin, branch_words, distance, jump_word, long_reach, reach_of, short_reach
+from Rattle.arm64_performs.specs.Lemmas.Branches use branch_fits, does_branch, does_jump, jump_fits
+from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Lemmas.Words use length-words
+from Rattle.flat_emission.specs.Lemmas.Encoding.Reaching use Has
+from Rattle.flat_emission.specs.Lemmas.Encoding.Words use has_words
+from Rattle.flat_machine.specs.Internal.Selected use condition_of
+from Rattle.flat_machine.specs.Internal.Spelling use HasForm, IsLong, IsOnParity, claiming, jump_words
+from Rattle.flat_machine.specs.Lines use Line, RunsOrIsEmpty, branch, entry as entry_line, jump
+from Rattle.o3_bytes.specs.Behaves use From
+from Rattle.o3_bytes.specs.Lemmas.Single use from_branch, from_jump
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.x64.specs.Flags use holds, tested
+from Rattle.x64.types use Cond
+from RattleFunction.Processor use Image
+from RattleLanguage.Options use ◌>>=◌
+from RattleLemmas.Processor use at
+from native.Bool use eqb, ltb
+from native.List use length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+-- The line for an entry of the table of jumps.
+pub data IsLineFor (label : ℕ) : Line → (condition : ℕ) → Type 0 where
+  always : IsLineFor label (jump label) 16
+  at_length : IsLineFor label (entry_line label) 17
+  on : (condition : ℕ)
+      → condition < 16
+      → IsLineFor label (branch (condition_of condition) label) condition
+
+pub has_size : (size condition at to : ℕ)
+    → HasForm size condition
+    → length (code_bytes (jump_words size condition at to)) ≡ size
+has_size size condition at to form =
+    omega only (length-words (jump_words size condition at to), count size condition at to form)
+  where
+    count : (size condition at to : ℕ) → HasForm size condition → 4 * length (jump_words size condition at to) ≡ size
+    count _ _ _ _ (inl same) = rw same refl
+    count _ condition _ _ (inr (inl same)) = rw same (grind_qf only [])
+    count _ condition _ _ (inr (inr (same, small))) =
+        let is_so : ltb condition 16 ≡ true = grind_qf only small in rw (same, is_so) refl
+
+-- ## Distances stay when the code is loaded
+
+same_distance : (bits entry here to : ℕ) → distance bits (entry + here) (entry + to) ≡ distance bits here to
+same_distance bits entry here to =
+    let moved : entry + to + 2 ^ (bits + 2) - (entry + here) ≡ to + 2 ^ (bits + 2) - here = omega in
+    ap (λ (n : ℕ). n / 4 % 2 ^ bits) moved
+
+same_jump : (entry here to : ℕ) → jump_word (entry + here) (entry + to) ≡ jump_word here to
+same_jump entry here to = ap (0x14000000 +◌) (same_distance 26 entry here to)
+
+same_branch : (is_long : Bool) (c : Cond) (entry here to : ℕ)
+    → branch_words is_long c (entry + here) (entry + to) ≡ branch_words is_long c here to
+same_branch true c entry here to =
+    let first : entry + here + 8 ≡ entry + (here + 8) = omega in
+    let second : entry + here + 4 ≡ entry + (here + 4) = omega in
+    rw (first, second, same_distance 19 entry here (here + 8), same_distance 26 entry (here + 4) to) refl
+same_branch false c entry here to = rw (same_distance 19 entry here to) refl
+
+-- ## What a condition reads
+
+reads_right : (c : Cond) (here : ℕ) → ¬ (c ≡ Cond.P) → ¬ (c ≡ Cond.Np) → AreRead claiming here (tested c)
+reads_right Cond.P _ never _ = absurd (never refl)
+reads_right Cond.Np _ _ never = absurd (never refl)
+reads_right Cond.O _ _ _ = (refl, tt)
+reads_right Cond.No _ _ _ = (refl, tt)
+reads_right Cond.B _ _ _ = (refl, tt)
+reads_right Cond.Ae _ _ _ = (refl, tt)
+reads_right Cond.E _ _ _ = (refl, tt)
+reads_right Cond.Ne _ _ _ = (refl, tt)
+reads_right Cond.Be _ _ _ = (refl, (refl, tt))
+reads_right Cond.A _ _ _ = (refl, (refl, tt))
+reads_right Cond.S _ _ _ = (refl, tt)
+reads_right Cond.Ns _ _ _ = (refl, tt)
+reads_right Cond.L _ _ _ = (refl, (refl, tt))
+reads_right Cond.Ge _ _ _ = (refl, (refl, tt))
+reads_right Cond.Le _ _ _ = (refl, (refl, (refl, tt)))
+reads_right Cond.G _ _ _ = (refl, (refl, (refl, tt)))
+
+pub on_parity : (condition here : ℕ) → condition < 16 → ¬ (IsOnParity condition)
+    → AreRead claiming here (tested (condition_of condition))
+on_parity condition here small never =
+    reads_right (condition_of condition) here
+      (λ same. never (inl (grind_qf only (same, small))))
+      λ same. never (inr (grind_qf only (same, small)))
+
+mod _ (label_at : ℕ → ℕ) (place : Symbol → ℕ) (IsAhead : ℕ → Type 0) (image : Image)
+    (entry here to : ℕ) (are_aligned : (entry % 4 ≡ 0) × (here % 4 ≡ 0) × (to % 4 ≡ 0))
+    (is_low : entry + to < 2 ^ 47)
+    (is_near : (here < to + (long_reach - 4)) × (to < here + (long_reach - 4))) where
+  carries : (from there : ℕ) (f : Flag)
+      → claiming.is_read there f ≡ true → claiming.is_read from f ≡ true
+  carries _ _ _ is_read = is_read
+
+  jumps : entry + here + 4 < 2 ^ 47
+      → HasWords image (entry + here) [ jump_word here to ]
+      → From claiming image (entry + here) (λ core. some (at (entry + to) core))
+  jumps low words =
+      from_jump claiming image (entry + here) (entry + to) (
+        does_jump claiming image (entry + here) (entry + to)
+          (rw (same_jump entry here to) words)
+          (omega only are_aligned) (omega only low) is_low
+          (record { is_aligned = omega only are_aligned; after = omega only is_near; before = omega only is_near })
+          (carries (entry + here) (entry + to)))
+
+  branches : (is_long : Bool) (condition next : ℕ)
+      → condition < 16
+      → ¬ (IsOnParity condition)
+      → (is_long ≡ false → (here < to + short_reach) × (to < here + short_reach))
+      → next ≡ entry + here + 4 * length (branch_words is_long (condition_of condition) here to)
+      → next < 2 ^ 47
+      → HasWords image (entry + here) (branch_words is_long (condition_of condition) here to)
+      → From claiming image (entry + here) (λ core.
+          holds (condition_of condition) core.flags >>= λ taken. some (at (cond taken (entry + to) next) core))
+  branches is_long condition next small even short ends low words =
+      let same = same_branch is_long (condition_of condition) entry here to in
+      from_branch claiming image (entry + here) (condition_of condition) (entry + to) next (
+        does_branch claiming image (entry + here) is_long (condition_of condition) (entry + to) next
+          (rw same words) (omega only are_aligned) (rw same ends) low is_low
+          (reaches is_long short)
+          (record {
+            reads = on_parity condition (entry + here) small even;
+            goes_on = carries (entry + here) next;
+            jumps = carries (entry + here) (entry + to);
+          }))
+    where
+      reaches : (is_long : Bool)
+          → (is_long ≡ false → (here < to + short_reach) × (to < here + short_reach))
+          → IsWithin (reach_of is_long) (entry + here) (entry + to)
+      reaches true _ =
+          record { is_aligned = omega only are_aligned; after = omega only is_near; before = omega only is_near }
+      reaches false near = record {
+        is_aligned = omega only are_aligned;
+        after = omega only (near refl).0;
+        before = omega only (near refl).1;
+      }
+
+  pub goes_by_size : {label condition : ℕ} {line : Line} (size : ℕ)
+      → entry + here + size < 2 ^ 47
+      → IsLineFor label line condition
+      → HasForm size condition
+      → (condition ≡ 17 → size ≡ 4)
+      → ¬ (IsOnParity condition)
+      → label_at label ≡ entry + to
+      → (size ≡ 0 → (to ≡ here) × IsAhead label)
+      → (condition < 16 → size ≡ 4 → (here < to + short_reach) × (to < here + short_reach))
+      → Has claiming image (entry + here) (code_bytes (jump_words size condition here to))
+      → RunsOrIsEmpty label_at place IsAhead claiming image (entry + here) (entry + here + size) line label
+  goes_by_size _ _ _ (inl empty) _ _ names stays _ _ =
+      inr (omega only empty, omega only (names, (stays empty).0), (stays empty).1)
+  goes_by_size _ low always (inr (inl one)) _ _ names _ _ has =
+      inl (rw names (jumps (omega only (one, low)) (has_words image _ (entry + here) (jump_fits here to) (rw one at has))))
+  goes_by_size _ low at_length (inr (inl one)) _ _ names _ _ has =
+      inl (rw names (jumps (omega only (one, low)) (has_words image _ (entry + here) (jump_fits here to) (rw one at has))))
+  goes_by_size size low (on condition small) (inr (inl one)) _ even names _ short has =
+      let is_so : ltb condition 16 ≡ true = grind_qf only small in
+      inl (rw names (branches false condition (entry + here + size) small even (λ _. short small one)
+        (omega only one) low
+        (has_words image _ (entry + here) (branch_fits false (condition_of condition) here to)
+          (rw (one, is_so) at has))))
+  goes_by_size _ _ always (inr (inr (_, never))) _ _ _ _ _ _ = absurd (omega only never)
+  goes_by_size _ _ at_length (inr (inr (_, never))) _ _ _ _ _ _ = absurd (omega only never)
+  goes_by_size size low (on condition small) (inr (inr (two, _))) _ even names _ _ has =
+      let is_so : ltb condition 16 ≡ true = grind_qf only small in
+      inl (rw names (branches true condition (entry + here + size) small even (λ never. absurd (cc only never))
+        (omega only two) low
+        (has_words image _ (entry + here) (branch_fits true (condition_of condition) here to)
+          (rw (two, is_so) at has))))

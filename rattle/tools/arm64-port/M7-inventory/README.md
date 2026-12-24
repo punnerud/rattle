@@ -58,6 +58,7 @@ This is the check behind M7.1's box for the baseline. PROGRAM is what the compil
 word of its code is one of these:
 
 - **data that is read to its end:** a recipe, padding, or a distance, which has to lead to an instruction of its function or to a symbol
+- **a load of a pointer to a C function,** which `adapters` puts between fixed words of generated code. Its contract says that this is a `Word`
 - **C's:** the same words as in an object given with `--c`, but for the fields that a linker fills in
 - **from a source in the script's `SOURCES`:** an encoder with a theorem in this tree about its words
 - **the start code of a file by `macho_image`:** word for word the list that its theorems are about
@@ -67,8 +68,8 @@ its three words, and is printed as "linking, M7.5". Where a stub leads is linkin
 
 Anything else is listed by function and form, with exit code 1, so a new form can't slip in.
 
-- **Today it fails,** since the encoder of the runtime's own routines is unproved. `runtime/words` has proved functions for its forms, but
-  the runtime doesn't use them yet. With `--words`, nothing else is left over in the two programs tried.
+- **With `--words` it passes** for all 22 programs of `tests/rattle-mac/run.sh`, as the default compiler built them, with C's and Rust's objects
+  given. Without it, it still refuses the linker's stubs. It says nothing about what the runtime's routines do, which is M7.6.
 - A file by `macho_image` has no symbols, so nothing in it says whose its code is, and it fails for that.
 - Words can't show which encoder wrote them. `--compiler` checks the compiler's hash against its build record, and that it lacks the
   unproved encoder's crate.

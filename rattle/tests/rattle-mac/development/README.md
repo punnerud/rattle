@@ -7,7 +7,7 @@ Tools, Homebrew Bash and a native compiler matching the checkout.
 export RATTLE_BIN=/absolute/path/to/rattle
 python3 -B tests/rattle-mac/development/check.py
 python3 -B tests/rattle-mac/development/callbacks.py --baseline
-# With a compiler built with --quick-arm64, also try its default mode
+# With a compiler built with --proved-quick or --quick-arm64, also try its default mode
 python3 -B tests/rattle-mac/development/callbacks.py
 python3 -B tests/rattle-mac/development/proof.py
 export RATTLE_PREVIOUS_BIN=/absolute/path/to/older/rattle
