@@ -92,6 +92,7 @@ start, and a library isn't proved without it. Upstream's `theorem_test` waits fo
 | Run | The tools | Proof steps |
 | --- | --- | --- |
 | `from_nothing`, and the weekly one | built again, and compared with the kept ones | all run |
+| `put_together` | as below, and then the pinned checker takes the compiler's place | from runs from nothing, if the whole input is the same |
 | Others of a commit on main | from an earlier run, if the input is the same | all run |
 | Others, of a work branch | from an earlier run, if the input is the same | from an earlier run, if the whole input is the same |
 
@@ -109,7 +110,7 @@ A run from nothing fails if the same key gives other bytes. For that, `build.sh`
 
 **Proof steps.** A ground or theorem job notes the key of each accepted step, as `rattle-store` makes it, with the sums of what the step wrote.
 The key covers the compiler, which has AnTT in it, the options, the logic, the interfaces and contracts, and the crate's own files. The next run looks at the newest one with
-the same compiler, also if that run had refused steps, and takes those with the same key whose files still have their sums. So
+the same compiler, also if that run had refused steps, and takes those with the same key whose files still have their sums, if they were run by the same `one_step.py`. So
 
 - **a branch that changes the compiler's own code gains nothing here**, because its compiler is another one,
 - the wrong variants, the wrong models, `recheck` and `hardware` always run,
@@ -134,6 +135,45 @@ was ended. **No run has been measured with three yet.**
 
 One thing differs from `check.sh`. There a wrong variant's `theorem` step finds the cache of the right one, and here it
 has none.
+
+## Put together from steps proved from nothing
+
+`put_together` gives the answer for a commit without running every step. Its verdict says `ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM
+NOTHING`, with how many steps ran now and which runs the others are from. It never says that the check was from nothing, and it ends with exit code 10.
+
+**Which steps count.** One that a run with `from_nothing` ran. Such a run takes no step from another, so all that the step read was made there
+too. Each entry in a job's result has the run and the commit that first ran the step, whether that run was from nothing, the sum of
+`one_step.py`, and the sum of each file of the check that the step read. A step is taken if
+
+- it counts, and its key is the same, comments too,
+- it was run by the same `one_step.py`, which runs a step with a fixed list of environment variables and reads its exit code,
+- each file that it wrote still has its sha256.
+
+All else runs, and the verdict fails if a step was taken that doesn't count, or read a file that no step of the run made or took. What such a run itself runs
+doesn't count for the next one. Only runs that were started on main are looked at, and the one that `pin.json` names: a branch's run is
+made by the branch's own workflow. A Mac's store is never read.
+
+**The pinned checker.** The key has the compiler's bytes, and those change with each edit of its sources. So the check is done by one fixed compiler, with AnTT and
+`antt-core`, whose sums are in `pin.json`. The commit's own compiler is built in the same run, but it checks nothing. **So a pass says that the pinned compiler
+accepts the new sources. Whether the new one accepts them is said by the next full run.** The sources that the build computes are the new ones.
+
+The pin has to move, after a run with `from_nothing`,
+
+- when AnTT, the logic, the bootstrap, or code of the compiler that a check's answer may rest on changes. `plan` finds this with `pin.py guard`, and stops. Not
+  counted are the backend's crates that no proving step rests on, the files of `cli` that only build programs, and the Mac's runtime. A file that it doesn't know counts,
+- when the pinned checker can't read the new sources,
+- before each release, where the release's own compiler does the checking.
+
+To move it, set `run`, `commit` and the three sums in `pin.json` to those of that run, and `seed_step` to the sum of its `one_step.py`. The first pin's run hadn't noted how it ran its steps. We
+compared the two by reading: the same command, folder and exit code, but it gave the steps the runner's whole environment.
+
+**What isn't in the key**, and why: `prove.py` and `ci_proofs.py`, as the command they give is in it, and the list of steps and the verdict are made anew; `--threads`; the limit on
+memory and the runner's image, which can only make a step fail.
+
+**Where it is kept.** As the other artifacts. A run on main that takes a step hands it on again, and keeps the checker for 90 days more. What the jobs hand on is
+kept for 14 days, so after two weeks without such a run a new one from nothing is needed.
+
+This hasn't run on GitHub yet, only in the tests below.
 
 ## When it is a pass
 
@@ -220,6 +260,10 @@ proof. It sees that
 - it refuses `accepted` for a crate with modules left out, and `arm64-ground` stops if the list differs from the recorded one,
 - an archive with another sum is refused,
 - a second ground job takes all steps of the first, and runs again one whose key or files have changed, and a compiler with another sum gets none,
+- to put a check together, a step runs again when a source, a proof, a lemma or its comment, an interface, the contracts or a file beside them, the logic,
+  an option, a `RATTLE_` or `ANTT_` variable or `one_step.py` changes, and when its entry has an unknown origin, is of a run that wasn't from nothing, or has a damaged file,
+- a wrong source or proof is then refused, though the right one is there to take,
+- the pin has to move for AnTT, the logic and the crates that a check rests on, and for a file that isn't known,
 - the tools' key changes with a file, its mode, the target of a link and the runner's image, and not with a proof,
 - tools from another workflow, a fork or a pull request are passed over, and so are damaged ones,
 - a job that gets a damaged archive from this run fetches it again, at most twice, and stops if it is still damaged,

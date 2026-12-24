@@ -400,6 +400,108 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertIn(f"ACCEPTED, {ran} OF {ran} STEPS REUSED from runs 1, BUT THIS IS NO FULL CHECK FROM NOTHING", said.getvalue().splitlines()[0])
             print(f"\n{ran} steps of a ground job, all taken by a second run")
 
+    def test_what_makes_a_step_run_again(self):
+        """Each kind of input is changed once, and the step has to run again. The compiler is a stand-in that refuses a source with the word `wrong`."""
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            for d in ("tree/crate/src", "tree/proofs", "tree/Lemmas", "seed/proved"): os.makedirs(f"{at}/{d}")
+            files = {"tree/crate/src/lib.rt": "fn", "tree/proofs/P.antt": "p = 1", "tree/Lemmas/L.antt": "-- said\nl = 1", "seed/proved/low.interface": "i", "seed/proved/low.contracts": "c",
+                     "seed/proved/low.contracts.records": "r", "seed/proved/logic": "g",
+                     "rattle": "#!/bin/sh\nwhile [ \"$1\" != --output ]; do shift; done\necho ran >> " + at + "/ran\ngrep -q wrong crate/src/lib.rt proofs/P.antt && exit 1\nenv | cut -d = -f 1 > " + at + "/env\necho out > \"$2\"\n"}
+            for n, text in files.items(): put(f"{at}/{n}", text)
+            os.chmod(at + "/rattle", 0o755); put(at + "/ran")
+            def words(out): return [at + "/rattle", "theorem", "--target", "x86_64-linux", "--crate-name", "one", "--output", out + "/one.theorem", "--threads", "1", "--checked-logic", out + "/logic",
+                "--interface", out + "/low.interface", "--contracts", out + "/low.contracts", "--antt", "Proofs/P.antt=proofs/P.antt", "--antt", "Lemmas/L.antt=Lemmas/L.antt", "--untracked", "crate/src/lib.rt"]
+            count = 0
+            def go(change=lambda: None, more=(), earlier=True, code=0, **patches):
+                """Whether the step ran, in a new job that has the seed's result beside it."""
+                nonlocal count
+                count += 1; out = f"{at}/{count}"
+                for n in ("low.interface", "low.contracts", "low.contracts.records", "logic"): os.makedirs(out + "/proved", exist_ok=True); put(f"{out}/proved/{n}", text_of(f"{at}/seed/proved/{n}"))
+                change()
+                before, here = len(text_of(at + "/ran").splitlines()), os.getcwd()
+                with unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, **patches), unittest.mock.patch.dict(os.environ, {"RATTLE": at + "/rattle", "RUN": str(count)}), contextlib.redirect_stdout(io.StringIO()):
+                    result = ci_proofs.Result("x86-theorems-1", out)
+                    ran = ci_proofs.measured(result, kept=ci_proofs.Kept(result, at + "/seed" if earlier else None))([*words(out + "/proved"), *more], at + "/tree")
+                os.chdir(here)
+                self.assertEqual(ran[0], code)
+                for n, text in files.items(): put(f"{at}/{n}", text)
+                return len(text_of(at + "/ran").splitlines()) - before == 1, result.has
+            ran, seed = go(earlier=False, FROM_NOTHING=True)
+            self.assertTrue(ran)
+            entry = seed["kept"]["one theorem"]
+            self.assertEqual((entry["run"], entry["commit"], entry["from_nothing"], entry["step"]), ("1", "c" * 40, True, ci_proofs.STEP))
+            self.assertEqual(set(entry["reads"]), {"low.interface", "low.contracts", "logic"})
+            put(at + "/seed/proved/one.theorem", text_of(at + "/1/proved/one.theorem"))
+            def said(**more):
+                its = json.loads(json.dumps(seed)); its["kept"]["one theorem"] |= more
+                put(at + "/seed/result.json", json.dumps({k: v for k, v in its.items()}))
+            said()
+            os.environ["ANOTHER_VARIABLE"] = "x"
+            ran, again = go()
+            self.assertEqual((ran, again["reused"], again["kept"]["one theorem"]), (False, {"one theorem": "1"}, entry))
+            self.assertFalse(go(more=("--threads", "2"))[0])  # it only changes the time
+            to = lambda n, text: lambda: put(f"{at}/{n}", text)
+            here = lambda n, text: lambda: put(f"{at}/{count}/proved/{n}", text)
+            for what, change in {"source": to("tree/crate/src/lib.rt", "fn 2"), "proof": to("tree/proofs/P.antt", "p = 2"), "a lemma": to("tree/Lemmas/L.antt", "-- said\nl = 2"),
+                                 "a comment": to("tree/Lemmas/L.antt", "-- more\nl = 1"), "interface below": here("low.interface", "2"), "contracts below": here("low.contracts", "2"),
+                                 "beside the contracts": here("low.contracts.records", "2"), "logic": here("logic", "2")}.items():
+                with self.subTest(what): self.assertTrue(go(change)[0])
+            for flag in (("--sliced",), ("--max-type-depth", "9"), ("--processor", "avx512")):
+                with self.subTest(flag): self.assertTrue(go(more=flag)[0])
+            for name in ("RATTLE_ANY", "ANTT_ANY"):
+                with self.subTest(name), unittest.mock.patch.dict(os.environ, {name: "1"}): self.assertTrue(go()[0])
+            with self.subTest("another way to run a step"): self.assertTrue(go(STEP="0" * 64)[0])
+            with self.subTest("another compiler"), self.assertRaisesRegex(SystemExit, "another compiler"): go(lambda: put(at + "/rattle", files["rattle"] + "# 2\n"))
+            put(at + "/rattle", files["rattle"])
+            for what, more in {"a run that wasn't from nothing": {"from_nothing": False}, "an unknown origin": {"from_nothing": None}, "another key": {"key": "0" * 64}}.items():
+                said(**more)
+                with self.subTest(what): self.assertTrue(go()[0])
+            its = json.loads(json.dumps(seed)); del its["kept"]["one theorem"]["from_nothing"], its["kept"]["one theorem"]["step"]
+            put(at + "/seed/result.json", json.dumps(its))
+            self.assertTrue(go()[0])  # as entries were before: only the pin's own run counts then
+            named = ci_proofs.pin.pin() | {"run": "1", "seed_step": ci_proofs.STEP}
+            with unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: named): self.assertFalse(go()[0])
+            with unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: named | {"seed_step": "0" * 64}): self.assertTrue(go()[0])
+            said(); put(at + "/seed/proved/one.theorem", "damaged")
+            self.assertTrue(go()[0])
+            put(at + "/seed/proved/one.theorem", text_of(at + "/1/proved/one.theorem"))
+            # A wrong source or proof is refused, though the right one is there to take, and nothing is kept of it.
+            for n in ("tree/crate/src/lib.rt", "tree/proofs/P.antt"):
+                ran, its = go(to(n, "wrong"), code=1)
+                self.assertEqual((ran, its["kept"], its["reused"]), (True, {}, {}))
+            self.assertFalse(go()[0])
+            self.assertNotIn("ANOTHER_VARIABLE", text_of(at + "/env").split())  # a step doesn't see what the key doesn't have
+            # The verdict of a run that is put together.
+            sums = {k: named[k] for k in ("rattle", "antt", "antt_core")}
+            low = {"job": "x86-ground", "run": "2", "reused": {}, "kept": {"low contracts": {"run": "2", "files": entry["reads"], "reads": {}}}}
+            top = {"job": "x86-theorems-1", "run": "2", "reused": {"one theorem": "1"}, "kept": {"one theorem": entry}}
+            of = lambda **more: [low, top | {"kept": {"one theorem": entry | more}}]
+            self.assertEqual(ci_proofs.broken([low, top], sums), [])
+            self.assertIn("doesn't count", ci_proofs.broken(of(from_nothing=False), sums)[0])
+            self.assertIn("doesn't count", ci_proofs.broken(of(run="3"), sums)[0])
+            self.assertIn("nothing says from where", ci_proofs.broken([low, top | {"kept": {}}], sums)[0])
+            self.assertIn("that no step here made or took", ci_proofs.broken([top], sums)[0])
+            self.assertIn("pin.json says", ci_proofs.broken([low, top], sums | {"rattle": "0"})[0])
+            put(at + "/r.json", json.dumps(again | {"commands": [["one theorem (reused)", 0, 0, 0, 0], ["two theorem", 0, 1, 1, 1]]})); put(at + "/needs", "{}"); os.makedirs(at + "/results"); os.replace(at + "/r.json", at + "/results/r.json")
+            heard = io.StringIO()
+            with unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: []), contextlib.redirect_stdout(heard), self.assertRaises(SystemExit) as end:
+                ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
+            self.assertEqual(end.exception.code, 10)
+            self.assertTrue(heard.getvalue().startswith("## ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: 1 of 2 steps ran now, and 1 are from runs 1"), heard.getvalue()[:300])
+            self.assertIn("Whether the new one accepts them is said by the next full run", heard.getvalue())
+
+    def test_the_pin(self):
+        folders, used = ci_proofs.pin.crates()
+        counts = lambda path: ci_proofs.pin.is_guarded(path, folders, used)
+        for path in ("antt/crates/antt-elab/src/lib.rs", "rattle/logic/semantics/integers/src/Any.antt", "rattle/bootstrap/steps.sh", "rattle/compiler/lower/src/lib.rt", "rattle/compiler/cli/rattle/src/proofs.rt",
+                     "rattle/compiler/cli/src/disk.rt", "rattle/compiler/proving/prover/src/contracts.rt", "rattle/compiler/backend/x86/assembler/src/lib.rt", "rattle/compiler/backend/object/src/lib.rt",
+                     "rattle/compiler/backend/a_new_crate/src/lib.rt", "rattle/compiler/a_new_crate/src/lib.rt"): self.assertTrue(counts(path), path)
+        for path in ("rattle/library/std/src/lib.rt", "rattle/compiler/backend/macho/src/lib.rt", "rattle/compiler/backend/runtime/darwin/shim.c", "rattle/compiler/backend/arm64/prove.py", "rattle/compiler/lower/proofs/Any.antt",
+                     "rattle/compiler/cli/rattle/src/build.rt", "rattle/tools/ci-proofs/ci_proofs.py", "README.md"): self.assertFalse(counts(path), path)
+        its = ci_proofs.pin.pin()
+        self.assertEqual([len(its[k]) for k in ("rattle", "antt", "antt_core", "seed_step", "commit")], [64, 64, 64, 64, 40])
+
     def test_the_input_of_the_tools(self):
         for path, part, is_in in (("rattle/compiler/mir/src/lib.rt", "tools", True), ("rattle/compiler/mir/src/lib.rt", "image", False), ("antt/crates/antt/src/main.rs", "antt", True),
                                   ("rattle/compiler/mir/lemmas/A.antt", "tools", False), ("rattle/compiler/mir/tests/src/lib.rt", "tools", False), ("rattle/compiler/resolve/src/tests/a.rt", "tools", True),

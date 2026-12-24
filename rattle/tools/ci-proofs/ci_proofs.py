@@ -12,13 +12,18 @@
 
 PARTS is some of: arm64 x86 recheck hardware x86-all o3 quick. `all` is the first four, and `all o3` adds one. The steps are prove.py's own functions, so an edit to that
 script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run. With $EARLIER, a folder from `earlier`,
-`run` takes the steps from there whose whole input is the same. That is never a full check from nothing."""
+`run` takes the steps from there whose whole input is the same. That is never a full check from nothing. With $PUT_TOGETHER=yes it only
+takes those that a run from nothing ran, by the checker that pin.json names."""
 import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+
+import one_step, pin
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../..")
 ARM64 = REPO + "/rattle/compiler/backend/arm64"
 PARTS = ("arm64", "x86", "recheck", "hardware")
+FROM_NOTHING, TOGETHER = os.environ.get("FROM_NOTHING") == "yes", os.environ.get("PUT_TOGETHER") == "yes"
+with open(one_step.__file__, "rb") as f: STEP = hashlib.file_digest(f, "sha256").hexdigest()
 # Only when they are named: the x86-64 theorems of the compiler's other crates, and what two scripts prove on ARM64.
 MORE = ("x86-all", "o3", "quick")
 # Those scripts, what each is about, and the functions that a job calls. An older script without them can't be run a part at a time.
@@ -391,9 +396,19 @@ class Result:
         with self.lock: self.has["commands"].append([name, code, round(seconds, 1), round(usage.ru_utime + usage.ru_stime, 1), peak]); self.write()
 
 
+def counts(it):
+    """Whether a step counts as proved from nothing: a run from nothing ran it, which takes no step from another. The run that pin.json
+    names didn't note that itself, nor how it ran its steps."""
+    its = pin.pin()
+    return it.get("from_nothing") is True or (it["run"] == its["run"] and "from_nothing" not in it and its["seed_step"] == STEP)
+
+
 class Kept:
     """The key of each step that is accepted, and the sums of what it wrote, as rattle-store has them. With an earlier run's folder, a step
-    with the same key is taken from there. A step that can't be given a key just runs."""
+    with the same key is taken from there. A step that can't be given a key just runs.
+
+    Besides the key an entry has where it comes from: the run and commit that ran the step, whether that run was from nothing, how the
+    step was run (one_step.py's sum), and the sum of each file of this check that it read."""
     def __init__(self, result, earlier=None):
         spec = importlib.util.spec_from_file_location("rattle_store", REPO + "/rattle/tools/rattle-store/rattle-store.py")
         self.store = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.store)
@@ -403,6 +418,7 @@ class Kept:
             with open(earlier + "/result.json") as f: said = json.load(f)
             if said["used"]["rattle"] != result.has["used"]["rattle"]: raise SystemExit("the earlier run had another compiler")
             self.old = {name: {"run": said["run"], **it} for name, it in said["kept"].items()}
+            if TOGETHER: self.old = {name: it for name, it in self.old.items() if counts(it)}
 
     def key(self, words, cwd, started=None):
         """The key, what its messages depend on besides, and the outputs. None for a step that has no key."""
@@ -430,7 +446,8 @@ class Kept:
 
     def placed(self, name, found):
         old = self.old.get(name)
-        if not old or not found or old["key"] != found[0] or (old["said"] and old["exact"] != found[1]): return None
+        if not old or not found or old["key"] != found[0] or ((old["said"] or TOGETHER) and old["exact"] != found[1]): return None
+        if old.get("step", STEP) != STEP: return None
         at = {os.path.dirname(os.path.abspath(to)) for to in found[2].values()}
         if len(at) != 1: return None
         with self.lock:
@@ -451,7 +468,11 @@ class Kept:
     def noted(self, name, words, cwd, before, said):
         if not before or self.key(words, cwd, before[3]) != before: return  # a file changed while it ran
         with self.lock: sums = {n: self.hashes.any(p) for n, p in self.written(before[2]).items()}
-        self.note(name, {"run": self.result.has["run"], "key": before[0], "exact": before[1], "said": bool(said), "files": sums})
+        # What it read of this check: files beside its own output. The others are the commit's, or are in the key alone.
+        own = {os.path.dirname(os.path.abspath(to)) for to in before[2].values()}
+        with self.lock: reads = {os.path.basename(p): self.hashes.any(p) for _, _, p in self.store.read(words[1:])[0] if p and os.path.dirname(os.path.abspath(p)) in own}
+        self.note(name, {"run": self.result.has["run"], "commit": self.result.has["commit"], "from_nothing": FROM_NOTHING, "step": STEP,
+                         "key": before[0], "exact": before[1], "said": bool(said), "files": sums, "reads": reads})
 
     def note(self, name, it):
         with self.result.lock: self.result.has["kept"][name] = it
@@ -468,13 +489,9 @@ def measured(result, note=lambda crate, step, code: None, kept=None):
             print(f"  {name}: from run {origin}", flush=True)
             result.step_from(name, time.time() - start); note(*name.split(), 0)
             return 0, ""
-        with tempfile.TemporaryFile() as said:
-            p = subprocess.Popen(words, cwd=cwd, stdin=subprocess.DEVNULL, stdout=said, stderr=subprocess.STDOUT)
-            _, status, usage = os.wait4(p.pid, 0)
-            p.returncode = code = os.waitstatus_to_exitcode(status)
-            said.seek(0); text = said.read().decode(errors="replace")
+        code, text, usage = one_step.run(words, cwd)
         step, crate = words[1], words[words.index("--crate-name") + 1]
-        if kept and not code: kept.keep(name, words, cwd, before, text)
+        if kept and one_step.accepted(code): kept.keep(name, words, cwd, before, text)
         result.command(name, code, time.time() - start, usage)
         note(crate, step, code)
         if code < 0: text += f"\nended by signal {-code}, which may mean too little memory"
@@ -747,21 +764,38 @@ def pack(job, out, archive):
 
 
 def earlier(job, folder):
-    """What the newest run with this very compiler left of the job. A fault here only means that all steps run."""
+    """What the newest run with this very compiler left of the job. To put a check together it is the run with the most steps that count.
+    A fault here only means that all steps run."""
     import tools
     repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
+    def said_by(run):
+        """The run's result, if it has steps to take."""
+        shutil.rmtree(folder, ignore_errors=True)
+        tools.download(run, f"result-{job}", folder + "/said", repo)
+        with open(f"{folder}/said/{job}.json") as f: said = json.load(f)
+        if (said["job"], said["run"], said["used"].get("rattle")) != (job, run, own) or not said.get("kept") or not said["made"].get(job + ".tar.zst"): return None
+        return said
+    def found():
+        # A branch's run is made by that branch's own workflow, which could note anything. So only main's have steps that count.
+        runs = (run for run in tools.runs_with(f"result-{job}", repo, "main" if TOGETHER else None) if run != os.environ["RUN"])
+        if not TOGETHER:
+            for run in runs:
+                if said := said_by(run): yield said
+            return
+        old = []
+        for run in dict.fromkeys([pin.pin()["run"], *runs]):  # the pin's own first, as many runs may have come after it
+            try:
+                if (said := said_by(run)) and (n := sum(counts({"run": run, **it}) for it in said["kept"].values())): old.append((n, said))
+            except (OSError, subprocess.SubprocessError) as e: print(f"  run {run} has no result to read any more: {e}")
+        for _, said in sorted(old, key=lambda it: -it[0]): yield said
     try:
-        for run in tools.runs_with(f"result-{job}", repo):
-            if run == os.environ["RUN"]: continue
+        for said in found():
+            run, sum_ = said["run"], said["made"][job + ".tar.zst"]
             shutil.rmtree(folder, ignore_errors=True)
-            tools.download(run, f"result-{job}", folder + "/said", repo)
-            with open(f"{folder}/said/{job}.json") as f: said = json.load(f)
-            sum = said["made"].get(job + ".tar.zst")
-            if (said["job"], said["run"], said["used"].get("rattle")) != (job, run, own) or not said.get("kept") or not sum: continue
             try: tools.download(run, job, folder + "/in", repo)
             except subprocess.CalledProcessError: continue  # it is kept for a shorter time than the result
-            with contextlib.redirect_stdout(sys.stderr): unpack(f"{folder}/in/{job}.tar.zst", folder, sum)
-            shutil.move(f"{folder}/said/{job}.json", folder + "/result.json")
+            with contextlib.redirect_stdout(sys.stderr): unpack(f"{folder}/in/{job}.tar.zst", folder, sum_)
+            with open(folder + "/result.json", "w") as f: json.dump(said, f)
             print(f"{job}: run {run} has {len(said['kept'])} steps by the same compiler, of commit {said['commit']}")
             return
     except (Exception, SystemExit) as e:
@@ -807,6 +841,22 @@ def parts_of(results):
 def origins(results): return sorted({run for r in results for run in r.get("reused", {}).values()})
 
 
+def broken(results, tools):
+    """Where a check that is put together has something of unknown origin: another checker, a step taken that doesn't count, or one that
+    read a file which no step here made or took."""
+    its = pin.pin()
+    found = [f"{name} has the sum {sum or 'of nothing'}, and pin.json says {its[name]}" for name, sum in tools.items() if sum != its[name]]
+    made = {(n, sum) for r in results for it in r.get("kept", {}).values() for n, sum in it["files"].items()}
+    for r in results:
+        for name, it in r.get("kept", {}).items():
+            taken = r["reused"].get(name)
+            if taken and (it["run"] != taken or not counts(it)): found.append(f"{r['job']}: {name} is from run {taken}, and doesn't count as proved from nothing")
+            if not taken and it["run"] != r["run"]: found.append(f"{r['job']}: {name} is noted as from run {it['run']}, and not as taken")
+            found += [f"{r['job']}: {name} read a {n} that no step here made or took" for n, sum in it.get("reads", {}).items() if (n, sum) not in made]
+        found += [f"{r['job']}: {name} was taken, and nothing says from where" for name in r.get("reused", {}) if name not in r.get("kept", {})]
+    return found
+
+
 def faults(want, results, needs, commit, run, tools, may_reuse=False):
     """Everything that keeps this from being a pass. `want` has each job with its steps."""
     ids = {"plan"} | {re.sub(r"-\d+$", "", job) for job in want}  # GitHub's jobs, each with all of its groups
@@ -850,7 +900,8 @@ def verdict(parts, folder, needs):
     commit, run = os.environ["COMMIT"], os.environ["RUN"]
     tools = {k: os.environ.get(k.upper() + "_SUM", "") for k in ("rattle", "antt", "antt_core")}
     want = expected(parts)
-    found = faults(want, results, json.load(open(needs)), commit, run, tools, os.environ.get("REUSE") == "yes")
+    found = faults(want, results, json.load(open(needs)), commit, run, tools, os.environ.get("REUSE") in ("yes", "together"))
+    if TOGETHER: found += broken(results, tools)
     reused, count = sum(len(r.get("reused", {})) for r in results), sum(len(r["commands"]) for r in results)
     is_full = set(parts) >= set(PARTS) and not reused
     lists = [r["left_out"] for r in results if "left_out" in r]
@@ -858,12 +909,21 @@ def verdict(parts, folder, needs):
     full = "ACCEPTED: the full check" + (f", with crates accepted in part: {', '.join(in_part)}" if in_part else "")
     head = "FAILED" if found else full if is_full else ("ACCEPTED" + (f", {reused} OF {count} STEPS REUSED from runs {', '.join(origins(results))}" if reused else "") + f", BUT THIS IS NO FULL CHECK{' FROM NOTHING' if reused else ''}: "
         + ("the parts " if reused else "only ") + ' '.join(parts)) + (f". Accepted in part: {', '.join(in_part)}" if in_part else "")
+    if TOGETHER and not found:
+        head = (f"ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: {count - reused} of {count} steps ran now, and {reused} are from "
+                f"{'runs ' + ', '.join(origins(results)) if reused else 'no other run'}" + ("" if set(parts) >= set(PARTS) else f". ONLY THE PARTS {' '.join(parts)}")
+                + (f". Accepted in part: {', '.join(in_part)}" if in_part else ""))
     rests = [f"{' and '.join(above)} rest on {c}, which has no theorem" for c, above in UNPROVED.items()] if "x86" in parts else []
     if rests and not found: head += ". " + ". ".join(rests)
     source = os.environ.get("TOOLS_FROM", "")
     built = f"run {source} built from the same input, so it wasn't built again," if source else "this run built"
+    its = pin.pin()
+    by = (f"The proofs were checked by a fixed `rattle` for x86-64 Linux with the sum {tools['rattle']}, built from commit {its['commit']}. "
+          f"This run also built the commit's own, with the sum {os.environ.get('NEW_SUM', '')}, and that one checked nothing here. "
+          "**So the pinned compiler accepts the new sources. Whether the new one accepts them is said by the next full run.**\n\n" if TOGETHER else
+          f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. ")
     said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
-            f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. "
+            by +
             "**The compiler that we ship for the Mac didn't run here, so a pass says nothing about that binary.**", ""]
     for part, (path, about, _) in SCRIPTS.items():
         if part not in parts and os.path.exists(f"{ARM64}/{path}"): said += [f"**What {path} proves of {about} wasn't checked here**" + (f": that is part `{part}`." if has_script(part) else "."), ""]
