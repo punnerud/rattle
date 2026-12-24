@@ -427,6 +427,14 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 finally: ci_proofs.faults = faults
                 self.assertEqual("cli and rattle rest on macho, which has no theorem" in said.getvalue().splitlines()[0], is_said)
 
+    def test_recheck_lists_every_theorem(self):
+        """`recheck` starts late, and stops before it reads any term if statements.tsv lacks one of prove.py's theorems."""
+        ask = """import sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none"]
+import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck.LIST) if not l.startswith("#")]), sep=", ")"""
+        env = {**os.environ, "RATTLE": "/none", "ANTT": "/none", "PYTHONPATH": ci_proofs.ARM64}
+        said = subprocess.run([sys.executable, "-B", "-c", ask], env=env, check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(said, "", "statements.tsv lacks these")
+
     def test_ci_proofs(self):
         for bad in ("", "arm", "recheck", "all x86"):
             with self.assertRaises(SystemExit): ci_proofs.asked(bad)
