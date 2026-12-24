@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -225,6 +225,17 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the second example's CASALB stores another value", BOTH, "(cond (eqb n 2) 7", "(cond (eqb n 2) 8", "swap_here"),
     ("the second example's last store needs no load", BOTH, "(cond (eqb pc 8) 0x38400003", "(cond (eqb pc 8) 0x38400001", "needs_it"),
     ("the second example's store isn't STLRB", BOTH, "0x089FFC01", "0x38000001", "a1"),
+    # The compiler's forms.
+    ("the barrier after a failed CASAL is a NOP", FENCED, "pub has_barrier : word_at (at + 16) ≡ 0xD50339BF", "pub has_barrier : word_at (at + 16) ≡ 0xD503201F", "leads_to_barrier"),
+    ("B.NE goes over the barrier", FENCED, "* 2 ^ 10) 0xEB11001F 0x54000040\n  encodes size", "* 2 ^ 10) 0xEB11001F 0x54000041\n  encodes size", "encodes"),
+    ("the comparison is with X16", FENCED, "* 2 ^ 10) 0xEB11001F 0x54000040\n  encodes size", "* 2 ^ 10) 0xEB10001F 0x54000040\n  encodes size", "encodes"),
+    ("the optimizer compares 32 bits after a CASAL of 64", FENCED, "optimizes : Compares bits64 17 0xAA0003F1 0xEB11001F", "optimizes : Compares bits64 17 0xAA0003F1 0x6B11001F", "optimizes"),
+    ("a jump may lead in between a form's words", FENCED, "(n ≡ suc m) × ((at_step t m).pc ≡ from)", "(n ≡ suc m) × ((at_step t m).pc ≡ (at_step t m).pc)", "leads_to_barrier"),
+    ("the drawing may leave out a store that the model makes", FENCED, "≡ r.stores_too t n\n\n  after_it", "≡ r.stores_too t (suc n)\n\n  after_it", "leads_to_barrier"),
+    ("nothing is asked before the call", FENCED, "pub has_barrier : word_at at ≡ 0xD5033BBF", "pub has_barrier : word_at at ≡ word_at at", "is_fenced_before"),
+    ("nothing is asked after the call", FENCED, "pub has_other : word_at (at + 8) ≡ 0xD5033BBF", "pub has_other : word_at (at + 8) ≡ word_at (at + 8)", "is_fenced_after"),
+    ("16 bits are put aside for a CASALB", COMPILED, "0xD3401C11", "0xD3403C11", "is_exchange"),
+    ("the program has no barrier after the call", COMPILED, "(cond (eqb pc 28) 0xD5033BBF", "(cond (eqb pc 28) 0xD503201F", "is_unmap"),
 ]
 
 
