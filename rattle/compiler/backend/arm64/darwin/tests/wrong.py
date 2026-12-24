@@ -33,6 +33,7 @@ LY1, LY2, LY3 = "lemmas/Saying.antt", "lemmas/SayingCode.antt", "lemmas/SayingWh
 CO, CB = "lemmas/CallingOut.antt", "lemmas/CallingBack.antt"
 CW, CE = "lemmas/CallingWhole.antt", "lemmas/CallingExample.antt"
 CA, AK, AC, AW = "specs/Called.antt", "lemmas/Asking.antt", "lemmas/AdapterCode.antt", "lemmas/AskingWhole.antt"
+AP = "lemmas/AskingProgram.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -153,13 +154,13 @@ wrong |= {
     "a read past the static": (LZ1, "copy 0, constant Ty.usize 3", "copy 0, constant Ty.usize 4", "speaks"),
     "a read into what may not be written": (LZ1, "holding = memory_with true", "holding = memory_with false", "stores_it"),
     "a program that reads, said not to": (LZ2, "record { reads = true;", "record { reads = false;", "the_case"),
-    "write's import where read's should be": (LZ2, "symbol_for_call reads_file", "symbol_for_call writes_file", "the_case"),
+    "write's import where read's should be": (LC1, "∷ symbol_for_call reads_file\n", "∷ symbol_for_call writes_file\n", "the_case"),
     "an access that the thread hasn't seen": (LZ3, "history.accesses → history.views 0 n ≡ true", "history.accesses → n ≡ n", "records"),
     "a write past the static": (LY1, "copy 0, constant Ty.usize 3", "copy 0, constant Ty.usize 4", "speaks"),
     "a write whose bytes are others": (LY1, "[ [ 7, 14, 21 ] ]", "[ [ 7, 14, 22 ] ]", "speaks"),
     "a program that doesn't exit": (LY1, '(Mir.system_call "exit_group")', '(Mir.system_call "close")', "exits"),
     "a program that says that it doesn't write": (LY3, "writes = true", "writes = false", "the_case"),
-    "a file that doesn't import write": (LY3, "symbol_for_call reads_file,\n      symbol_for_call writes_file", "symbol_for_call reads_file,\n      symbol_for_call reads_file", "the_case"),
+    "a file that doesn't import write": (LC1, "∷ symbol_for_call writes_file\n", "∷ symbol_for_call reads_file\n", "the_case"),
 }
 # The writer itself. `image/src/` has to be refused at a goal of the function that is changed.
 C, P, I = "image/src/commands.rt", "image/src/plan.rt", "image/src/lib.rt"
@@ -190,7 +191,7 @@ wrong |= {
     "`__error` at the address of `OSAtomicAdd32`": (S, "≡ place_of quiet b → a ≡ b", "≡ place_of quiet b → a ≡ a", "finds_place"),
     "`write`'s import for `__error`": (LC1, "has_import 4 32", "has_import 3 24", "imports"),
     # A read with no room.
-    "one that asks for `read`, which takes a datagram": (LG2, "loads_empty = 0xF8430210", "loads_empty = 0xF8410210", "has_read"),
+    "one that asks for `read`, which takes a datagram": (LG2, "loads_empty = 0xF8490210", "loads_empty = 0xF8410210", "has_read"),
     "one that goes on as any other": (LT3, "empty_word = 0xB4000BE2", "empty_word = 0xD503201F", "runs_read"),
     "one that hides a bad file number": (LN, "eqb number 6 ||", "eqb number 9 ||", "tables_are_there"),
     "one at an offset that the caller left": (LT3, "move 19 4, move 3 2", "move 19 4, move 3 4", "from_empty_front"),
@@ -221,12 +222,12 @@ wrong |= {
     "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "gets_its_number"),
     # A program that calls C.
     # That a program with the `_call_c` that moves SP isn't covered is a theorem, `copying_is_not_covered`.
-    "a stub that loads another place of the page": (AC, ("load_word = 0xF8438210", "unscaled 16 16 56)"),
-        ("load_word = 0xF8430210", "unscaled 16 16 48)"), "helpers"),
-    "a C function with another's place in the page": (AK, "slot = 56", "slot = 48", "its_slot"),
+    "a stub that loads another place of the page": (AC, ("load_word = 0xF8498210", "unscaled 16 16 152)"),
+        ("load_word = 0xF8490210", "unscaled 16 16 144)"), "helpers"),
+    "a C function with another's place in the page": (AP, "slot = 152", "slot = 144", "its_slot"),
     "a stub for the adapter's `_call_c`": (AW, ("adapter_id\n              call_id stub_id", "HasHelpers definitions getpid call_id stub_id"),
         ("adapter_id\n              stub_id call_id", "HasHelpers definitions getpid stub_id call_id"), "helpers"),
-    "a C function whose result depends on what it is given": (AK, "gives = λ _. answer }", "gives = λ x. x 0 }", "is_constant"),
+    "a C function whose result depends on what it is given": (AP, "gives = λ _. answer }", "gives = λ x. x 0 }", "is_constant"),
     "a C function without room": (CE, "calling example_address (λ _ _. true)", "calling example_address (λ _ sp. ltb sp (2 ^ 42))", "gets_its_number"),
     "a chip that doesn't know the C function": (CA, "computes = computes_at address_of called;", "computes = λ _. none;", "calls_c_inside"),
     "a C function at `OSAtomicAdd32`": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 79, 83, 65, 116, 111, 109, 105, 99, 65, 100, 100, 51, 50 ]", "gets_its_number"),
