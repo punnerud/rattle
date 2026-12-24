@@ -37,6 +37,7 @@ The commit has to have this folder. Without one, it is the head of the branch th
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
+| `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10 | What `performs/prove.py OUT --wrong` does, only if the part `o3` is named | `build`, then `o3-ground` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
 | `hardware` | The model against a Mac's processor. It checks no proof, and Linux can't do it | |
 | `verdict` | Fails unless every step has its result | all |
@@ -48,6 +49,16 @@ fails if `prove.py` gets a step that no job runs.
 
 `check.sh` also proves the library for both targets, with `targets.py --prove`. **No job here does that yet.** `plan` only sees that
 `targets.tsv` names every crate with a theorem that depends on the target.
+
+## The part `o3`
+
+`arm64/performs/prove.py` proves what the optimizer writes on ARM64. `o3` runs it: the contracts below, the theorems of its `GOALS`, and
+every wrong variant in `WRONG`, spread over 10 jobs. `-f parts=o3` runs only that, and `-f parts='all o3'` adds it to the full check.
+A commit without that script has no such part, and `plan` says so. If a commit has it and `o3` wasn't asked for, the verdict says that it
+wasn't checked. **It hasn't been run yet.** The tests see that the jobs run the script's own commands, with a stand-in for the compiler.
+
+A wrong variant that is accepted, or refused for another reason than its claim, is a fault by its own name, and the others in its job are
+still tried.
 
 ## The part `x86-all`
 
@@ -78,6 +89,9 @@ start, and a library isn't proved without it. Upstream's `theorem_test` waits fo
   doesn't fit.
 
 *Re-run failed jobs* keeps the results of the same run's other jobs. That is the same commit, so it is allowed.
+
+The ground jobs run three steps at once, with two threads each. One at a time, `x86-ground` had used 98 minutes in run 51432363109 when it
+was ended. **No run has been measured with three yet.**
 
 One thing differs from `check.sh`. There a wrong variant's `theorem` step finds the cache of the right one, and here it
 has none.
