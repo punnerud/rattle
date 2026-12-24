@@ -202,6 +202,11 @@ isn't one of the two functions that find a failure's number (`AreApart`). `askin
   opt-in compiler with the proved encoder links has 58, with a loop for arguments on the stack that moves SP. The check of
   the linked words refuses it (`copying_is_not_covered`), so no theorem here is about a program that calls C as that
   compiler links it. The compiler that ships by default has another call sequence, and nothing here is about that.
+- **Not claimed**: that `_call_c` clears its note, the word that says that C is running. `IsBack` leaves that place out.
+  It belongs to callbacks, where the note is read.
+- **Its wrong variants**: `tests/wrong.py` has 18, all refused, and 18 of those refusals count: each comes at the contract
+  that was changed, at a claim about what the code does, or at what a word means. A lemma that spells the old word,
+  a missing name, or types that no longer fit show nothing.
 
 `Checked.antt` shows what stays outside. A function that checks something, writes a message and aborts is refused
 (`panics_is_refused`), and a program with it can't have `Suits` without a routine for `write`, because of the field
