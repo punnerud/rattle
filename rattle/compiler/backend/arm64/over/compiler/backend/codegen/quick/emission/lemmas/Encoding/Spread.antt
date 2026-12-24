@@ -119,7 +119,7 @@ constant bits = Inst.Op Coding.Plain (Op.Const (record { n = 0 }) bits)
 
 mod _ where
   unfolding exec perform meaning
-  puts_constant : (bits next : ℕ) (core : Core) → exec (constant bits) next core ≡ some (at next (set_gpr core 0 bits))
+  puts_constant : (bits next : ℕ) (core : Core) → exec (constant bits) next core ≡ some (at next (set_gpr core 0 (bits % 2 ^ 64)))
   puts_constant _ _ _ = refl
 
 fit_after : {first last : List ℕ} → AreWords first → AreWords last → AreWords (first ++ last)
@@ -127,14 +127,14 @@ fit_after no_words last = last
 fit_after (and_word small first) last = and_word small (fit_after first last)
 
 -- What the last two words make of the constant in X0.
-abbrev Fills : Width → Type 0
-Fills lane = (image : Image) (readable writable : ℕ → Bool) (core : Core) (next here register bits : ℕ) (now start : Cpu Registers)
-    {Then : Cpu Registers → Type 0}
+abbrev Fills : Width → Type 1
+Fills lane = (image : Image) (readable writable : ℕ → Bool) (core : Core) (next here register bits : ℕ) (now : Cpu Registers)
+    (Then : Cpu Registers → Type 0)
     → register < 16
     → IsCarried lane bits
     → now.registers.pc ≡ here
     → (here % 4 ≡ 0) × (next ≡ here + 8) × (next < 2 ^ 47)
-    → Stands (set_gpr core 0 bits) now.registers.x now.registers.q now.bytes
+    → Stands (set_gpr core 0 (bits % 2 ^ 64)) now.registers.x now.registers.q now.bytes
     → HasWords image here [ to_lane register, to_all lane register ]
     → ((later : Cpu Registers)
         → later.registers.pc ≡ next
@@ -161,40 +161,40 @@ set_twice {core} {x} {q} d first word value is_value old = record {
     by_same n _ true is = rw is is_value
     by_same n is_ours false differs = rw differs (old.vec n is_ours)
 
+in_x0 : {core : Core} {x q bytes : ℕ → ℕ} {bits : ℕ} → Stands (set_gpr core 0 (bits % 2 ^ 64)) x q bytes → bits < 2 ^ 64 → x 0 % 2 ^ 64 ≡ bits
+unfolding update
+in_x0 {x} {bits} standing small =
+    let is : x 0 % 2 ^ 64 ≡ bits % 2 ^ 64 = standing.gpr 0 omega in
+    omega only (is, small)
+
 itself : (n : ℕ) → eqb n n ≡ true
 itself n = grind_qf only
 
 fills_32 : Fills Width.W32
-fills_32 image readable writable core next here register bits now start small fits is_at place standing (then one (then two _)) rest = on (
+fills_32 image readable writable core next here register bits now Then small fits is_at place standing (then one (then two _)) rest = on (
     goes (fmov_to_d register 0) one (is_to_lane register small) refl refl is_at place.0 (on (
       goes (richer (Richer.repeat 2 0 register register)) two (is_to_all_32 register small) refl refl
         (omega only (is_at, place)) (omega only place) (rest _ (omega only (is_at, place))
           (set_twice register _ _ _
-            (rw (itself register, standing.gpr 0 omega) (four_times bits (omega only fits)) ∙ sym (broadcast_law Length.v128 (width Width.W32) bits))
+            (rw (itself register, in_x0 standing (omega only fits)) (four_times bits (omega only fits)) ∙ sym (broadcast_law Length.v128 (width Width.W32) bits))
             standing)
           (refl, refl, refl, refl)))))
 
 fills_64 : Fills Width.W64
-fills_64 image readable writable core next here register bits now start small fits is_at place standing (then one (then two _)) rest = on (
+fills_64 image readable writable core next here register bits now Then small fits is_at place standing (then one (then two _)) rest = on (
     goes (fmov_to_d register 0) one (is_to_lane register small) refl refl is_at place.0 (on (
       goes (dup_2d register register) two (is_to_all_64 register small) refl refl
         (omega only (is_at, place)) (omega only place) (rest _ (omega only (is_at, place))
           (set_twice register _ _ _
-            (rw (itself register, standing.gpr 0 omega) (twice bits (omega only fits)) ∙ sym (broadcast_law Length.v128 (width Width.W64) bits))
+            (rw (itself register, in_x0 standing (omega only fits)) (twice bits (omega only fits)) ∙ sym (broadcast_law Length.v128 (width Width.W64) bits))
             standing)
           (refl, refl, refl, refl)))))
 
 fills : (lane : Width) → Fills lane
 fills Width.W8 _ _ _ _ _ _ _ _ _ _ _ never = absurd never
 fills Width.W16 _ _ _ _ _ _ _ _ _ _ _ never = absurd never
-fills Width.W32 = fills_32
-fills Width.W64 = fills_64
-
-is_carried : (lane : Width) (bits : ℕ) → IsCarried lane bits → bits < 2 ^ 64
-is_carried Width.W8 _ never = absurd never
-is_carried Width.W16 _ never = absurd never
-is_carried Width.W32 _ fits = omega only fits
-is_carried Width.W64 _ fits = omega only fits
+fills Width.W32 image readable writable core next here register bits now Then small fits = fills_32 image readable writable core next here register bits now Then small fits
+fills Width.W64 image readable writable core next here register bits now Then small fits = fills_64 image readable writable core next here register bits now Then small fits
 
 are_two : (lane : Width) (register : ℕ) → register < 16 → AreWords [ to_lane register, to_all lane register ]
 are_two Width.W8 _ small = and_word (omega only small) (and_word (omega only small) no_words)
@@ -211,7 +211,6 @@ pub spread_is_spelled : (lane : Width) (register bits : ℕ) (code : List ℕ)
 spread_is_spelled lane register bits code small carried same are_bytes =
     let last = [ to_lane register, to_all lane register ] in
     let sound = words_are_sound true (constant bits) refl in
-    let fits = is_carried lane bits carried in
     spelled (spreads lane register bits) (code ++ last) refl (fit_after (sound.fits code same) (are_two lane register small)) are_bytes
       λ image here next aligned low ends_at has.
         let (own, others) = split_words code has in
@@ -226,14 +225,13 @@ spread_is_spelled lane register bits code small carried same are_bytes =
               ends_at = refl;
               is_low = omega only (low, is_next);
               flags = record { passes = λ f is_read. passes f is_read; leaves = tt; reads = tt };
-            }) readable writable are_low core cpu (at mid (set_gpr given 0 bits)) well shown (puts_constant bits mid given) in
-            let reduced : bits % 2 ^ 64 ≡ bits = omega only fits in
-            let go_on = λ (middle : Cpu Registers) (there : Shows claiming (set_gpr given 0 bits) mid middle).
-              fills lane image readable writable given next mid register bits middle cpu small carried there.rip
+            }) readable writable are_low core cpu (at mid (set_gpr given 0 (bits % 2 ^ 64))) well shown (puts_constant bits mid given) in
+            let go_on = λ (middle : Cpu Registers) (there : Shows claiming (set_gpr given 0 (bits % 2 ^ 64)) mid middle).
+              fills lane image readable writable given next mid register bits middle _ small carried there.rip
                 (omega only (aligned, is_next), is_next, low) (stands there) others
                 λ later is_at standing flags. arrives (
-                  rw (← same_some ran, reduced)
-                    (settles claiming image mid (omega only aligned) readable writable are_low (set_gpr given 0 bits) middle later next
+                  rw (← same_some ran)
+                    (settles claiming image mid (omega only aligned) readable writable are_low (set_gpr given 0 (bits % 2 ^ 64)) middle later next
                       there (keeps mid next) is_at _ refl standing flags)) in
             (loads.0, λ after' step. bind (loads.1 after' step) go_on)
   where
