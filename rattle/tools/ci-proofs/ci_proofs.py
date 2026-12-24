@@ -11,13 +11,14 @@
     ci_proofs.py earlier JOB FOLDER             fetches what an earlier run of this job left, if the same compiler ran in it
     ci_proofs.py verdict PARTS RESULTS NEEDS    fails unless every expected step was accepted. NEEDS is GitHub's `needs`, as a file
 
-PARTS is some of: arm64 recheck hardware x86 x86-all x86-tests o3 quick shared. `all` is the first three, and `all o3` adds one. We prove macOS only, so
+PARTS is some of: arm64 recheck hardware x86 x86-all x86-tests o3 quick shared library. `all` is the first three, and `all o3` adds one. We prove macOS only, so
 the parts about x86-64 are a run of their own.
-`shared` is in our rounds too: the crates that the Mac compiler ships with the original's files, whose theorem no ARM64 part proves. The steps are prove.py's own functions, so an edit to that
+`shared` and `library` are in our rounds too: `shared` is the crates that the Mac compiler ships with the original's files, whose theorem
+no ARM64 part proves, and `library` the standard library for aarch64-macos. The steps are prove.py's own functions, so an edit to that
 script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run. With $EARLIER, a folder from `earlier`,
 `run` takes the steps from there whose whole input is the same. That is never a full check from nothing. With $PUT_TOGETHER=yes it only
 takes those that a run from nothing ran, by the checker that pin.json names."""
-import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time
+import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time, glob
 
 import one_step, own_checks, pin
 
@@ -28,7 +29,7 @@ PARTS = ("arm64", "recheck", "hardware")
 FROM_NOTHING, TOGETHER = os.environ.get("FROM_NOTHING") == "yes", os.environ.get("PUT_TOGETHER") == "yes"
 with open(one_step.__file__, "rb") as f: STEP = hashlib.file_digest(f, "sha256").hexdigest()
 # Only when they are named: the x86-64 theorems of the compiler's other crates, and what two scripts prove on ARM64.
-MORE = ("x86", "x86-all", "x86-tests", "o3", "quick", "shared")
+MORE = ("x86", "x86-all", "x86-tests", "o3", "quick", "shared", "library")
 # Those scripts, what each is about, and the functions that a job calls. An older script without them can't be run a part at a time.
 SCRIPTS = {"o3": ("performs/prove.py", "the optimizer", ("left_out", "crates_needed", "theorems_needed", "one_wrong")),
            "quick": ("quick/prove.py", "Quick", ("left_out", "crates_needed", "theorems_needed", "refused_by", "one_wrong", "lay_out_all"))}
@@ -160,13 +161,13 @@ def shipped():
 def shared():
     """The crates of the part `shared`: those that the Mac compiler ships and that no script of ARM64 checks, but for those with a change of
     ours below them, which UNCHECKED.md names: what is proved of the original's files says nothing about those. Of the library, only
-    what `X86` names. It loads prove.py's scripts and changes their lists, so a job asks for it in a process of its own, with `the_shared`."""
+    nothing, as `library` proves it for macOS. It loads prove.py's scripts and changes their lists, so a job asks for it in a process of its own, with `the_shared`."""
     holes = same_unchecked()  # it loads the scripts
     its = load_script("quick")
     checked = {*its.prove.THEOREMS, *its.performs.theorems_needed(), *its.theorems_needed()}
     all = shipped()
     out = {*checked, *holes, *without_theorem(all)}
-    return [c for c in all if c not in out and (c in X86 or not is_library(all, c))]
+    return [c for c in all if c not in out and not is_library(all, c)]
 
 
 @functools.cache
@@ -174,6 +175,50 @@ def the_shared():
     said = subprocess.run([sys.executable, "-B", os.path.realpath(__file__), "shared"], capture_output=True, text=True)
     if said.returncode: raise SystemExit(f"the crates of part shared couldn't be listed: {said.stderr[-3000:]}")
     return said.stdout.split()
+
+
+# ---------------------------------------------------------------------------------------------------- the library for macOS
+
+PROGRAM = "library rattle-prove: the program of tests/rattle-mac/darwin and the library, for aarch64-macos"
+
+
+def library_crates():
+    """Every crate of the library, as targets.py lists them for check.sh and mac-library.sh."""
+    said = subprocess.run([sys.executable, "-B", ARM64 + "/targets.py", "--library"], check=True, capture_output=True, text=True).stdout
+    return said.strip().split(",")
+
+
+def library_steps(): return [PROGRAM, *(f"library {c} theorem" for c in library_crates())]
+
+
+def run_library(result, out, words=None):
+    """Proves the library with mac-library.sh, from nothing: it builds its own compiler, and starts with an empty cache. A crate
+    counts if rattle-prove left the mark of a finished proof."""
+    at, work = out + "/library", out + "/library-work"
+    if os.path.exists(at) or os.path.exists(work): raise SystemExit(f"{at} or {work} is there already, and the library is proved from nothing")
+    words = words or ["bash", HERE + "/mac-library.sh", os.environ["LIBRARY_SEED"], work, at]
+    start = time.time()
+    p = subprocess.Popen(words, stdin=subprocess.DEVNULL)  # it takes an hour, so what it says comes out as it goes
+    _, status, usage = os.wait4(p.pid, 0)
+    p.returncode = code = os.waitstatus_to_exitcode(status)
+    result.command("mac-library.sh", code, time.time() - start, usage)
+    result.step(PROGRAM, "accepted" if one_step.accepted(code) else "refused")
+    for c in library_crates():
+        done = glob.glob(f"{glob.escape(at)}/cache/crates/{c}-*/{c}.done")
+        result.step(f"library {c} theorem", "accepted" if done else "refused")
+
+
+def told_library(parts):
+    """What the verdict says about the library's theorems for macOS."""
+    if "library" not in parts: return ["**The library's theorems for aarch64-macos weren't checked here**: that is part `library`."]
+    left = []
+    for c in library_crates():
+        with open(f"{REPO}/rattle/library/{c}/BUILD.bazel") as f: rules = f.read()
+        if it := attribute(rules, "unproved"): left.append(f"{c} ({', '.join(re.findall(chr(34) + '([^' + chr(34) + ']+)', it)[::2])})")
+    return [f"Part `library` checks the theorems of {', '.join(library_crates())} with `--target aarch64-macos` and the feature `std/linux-calls`, from nothing, "
+            "by a compiler that its job builds from this commit for that target. **std's own macOS layer isn't read by it**: with that feature std makes "
+            "Linux's system calls, which the runtime's shim, in C and not proved, carries out."
+            + (f" Modules that the build files list as unproved are left out: {'; '.join(left)}." if left else "")]
 
 
 TESTS_LEFT = "The theorems of the compiler's own tests weren't checked here: that is part `x86-tests`."
@@ -447,13 +492,14 @@ def jobs(parts):
            "x86-tests": ["x86-ground", *(f"x86-tests-{i + 1}" for i in range(GROUPS["x86-tests"]))],
            "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"])), "o3-recheck"],
            "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k])), "quick-recheck"],
-           "recheck": ["recheck"], "hardware": ["hardware"]}
+           "recheck": ["recheck"], "hardware": ["hardware"], "library": ["library"]}
     return list(dict.fromkeys(j for p in parts for j in own[p]))
 
 
 def steps_of(job):
     """What the job has to have accepted, or seen refused."""
     if job in own_checks.JOBS: return own_checks.steps(job)
+    if job == "library": return library_steps()
     if job.split("-")[0] in SCRIPTS: return script_steps(job)
     prove = load()
     if job.startswith("x86"): for_x86(prove, kind_of(job))
@@ -921,6 +967,7 @@ def run(job, out):
         elif job == "hardware": hardware(prove, result)
         elif job == "recheck": recheck(prove, result)
         elif job == "x86-original": own_checks.run_original(result)
+        elif job == "library": run_library(result, out)
         elif job == "antt-tests": own_checks.run_tests(result); own_checks.run_numbers(result)
         else:
             Proof = prove.Proof
@@ -1142,7 +1189,7 @@ def broken(results, tools, lists={}):
 def faults(want, results, needs, commit, run, tools, may_reuse=False):
     """Everything that keeps this from being a pass. `want` has each job with its steps."""
     ids = {"plan"} | {re.sub(r"-\d+$", "", job) for job in want}  # GitHub's jobs, each with all of its groups
-    if ids - {"plan", "hardware"}: ids.add("build")
+    if ids - {"plan", "hardware", "library"}: ids.add("build")
     found = [f"job {name}: {needs[name]['result'] if name in needs else 'the verdict did not wait for it'}"
              for name in sorted(ids | set(needs)) if needs.get(name, {}).get("result") != ("success" if name in ids else "skipped")]
     by_job = {}
@@ -1156,7 +1203,7 @@ def faults(want, results, needs, commit, run, tools, may_reuse=False):
         for name, sum in r["used"].items():
             if name == "antt" and r["job"] == "hardware": continue  # that job is on a Mac, and builds its own
             if sum != (tools | made).get(name): found.append(f"{r['job']}: used {name} with the sum {sum}, which no job of this run made")
-        if r["job"] not in ("hardware", "antt-tests") and not {"rattle", "antt"} <= set(r["used"]): found.append(f"{r['job']}: doesn't say which compiler it used")
+        if r["job"] not in ("hardware", "antt-tests", "library") and not {"rattle", "antt"} <= set(r["used"]): found.append(f"{r['job']}: doesn't say which compiler it used")
         if r.get("reused") and not may_reuse: found.append(f"{r['job']}: steps of runs {', '.join(origins([r]))}, and this run may take none")
     in_part = parts_of(results)
     for job, steps in want.items():
@@ -1226,6 +1273,7 @@ def verdict(parts, folder, needs):
         said += ["Wrong changes that no theorem here catches. The scripts list them, and ask that they are accepted:", "", *(f"- {s.replace(' wrong one accepted', '')}" for s in unseen), ""]
     if behind := behind_the_variants(results):
         said += ["The scripts that the jobs with wrong variants loaded:", "", *(f"- `{part}`: " + ", ".join(f"{p.removeprefix('rattle/compiler/')} ({sum[:16]})" for p, sum in sorted(its.items())) for part, its in sorted(behind.items())), ""]
+    said += [*told_library(parts), ""]
     if tests := own_checks.told(results): said += [*tests, ""]
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
     short, each = reuse(results)

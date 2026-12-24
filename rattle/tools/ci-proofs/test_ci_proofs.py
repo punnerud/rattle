@@ -1091,14 +1091,31 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
         """By the steps that the jobs of our rounds have, and not by the list that the part shared is made from."""
         ships = ci_proofs.shipped()
         theirs = [c for c in ships if c not in ci_proofs.without_theorem(ships)]
-        steps = [s.split() for its in ci_proofs.expected(["arm64", "o3", "quick", "shared"]).values() for s in its]
+        steps = [s.split() for its in ci_proofs.expected(["arm64", "o3", "quick", "shared", "library"]).values() for s in its]
         proved = {s[1] for s in steps if s[-1] == "theorem"}
         nowhere = [c for c in theirs if c not in proved and c not in ci_proofs.said_unchecked()]
-        # Their theorems for macOS are in check.sh alone, as the README says. A new crate of the library has to be named here.
-        self.assertEqual(sorted(nowhere), sorted(c for c in ("access", "alloc", "core", "global", "os", "std")))
+        self.assertEqual(nowhere, [])
+        self.assertLessEqual({c for c in ships if ci_proofs.is_library(ships, c)}, set(ci_proofs.library_crates()))
         of_shared = {s[1] for job, its in ci_proofs.expected(["shared"]).items() if job != "x86-ground" for s in (it.split() for it in its)}
         self.assertFalse(of_shared & set(ci_proofs.said_unchecked()))
         self.assertLessEqual(of_shared, set(ships))
+
+    def test_the_library_for_macos(self):
+        """With a stand-in for mac-library.sh: a crate counts only with the mark of its proof."""
+        with tempfile.TemporaryDirectory() as at:
+            crates = ci_proofs.library_crates()
+            self.assertLessEqual({"access", "alloc", "core", "global", "heap", "os", "std"}, set(crates))
+            def ran(out, done, code):
+                os.makedirs(out)
+                words = ["sh", "-c", "".join(f"mkdir -p {out}/library/cache/crates/{c}-1; : > {out}/library/cache/crates/{c}-1/{c}.done; " for c in done) + f"exit {code}"]
+                result = ci_proofs.Result("library", out)
+                ci_proofs.run_library(result, out, words)
+                return result.has["steps"]
+            self.assertEqual(ran(at + "/all", crates, 0), {s: "accepted" for s in ci_proofs.steps_of("library")})
+            self.assertEqual([s for s, r in ran(at + "/one", crates[1:], 1).items() if r != "accepted"], [ci_proofs.PROGRAM, f"library {crates[0]} theorem"])
+            with self.assertRaises(SystemExit): ci_proofs.run_library(ci_proofs.Result("library", at + "/all"), at + "/all", ["true"])
+        self.assertIn("std's own macOS layer isn't read", ci_proofs.told_library(["library"])[0])
+        self.assertIn("weren't checked here", ci_proofs.told_library(["arm64"])[0])
 
     def test_ci_proofs(self):
         for bad in ("", "arm", "recheck", "all arm64"):
