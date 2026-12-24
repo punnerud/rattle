@@ -74,7 +74,7 @@ def stand_in(prove, seen, out):
             its = []
             for name, old, new, module in prove.EVERY_WORD:
                 edits = {}
-                for file, a, b in [(prove.ENCODING, old, new), *prove.ALONG.get(name, [])]: edits.setdefault(file, []).append((a, b))
+                for file, a, b in [(prove.ENCODING, old, new), *getattr(prove, "ALONG", {}).get(name, [])]: edits.setdefault(file, []).append((a, b))
                 if all(differs(tree, file) == edited(file, pairs) for file, pairs in edits.items()): its.append((len(edits), module))
             module = max(its, key=lambda it: it[0])[1] if its else None
             if module: return f"--> x/arm64/theory/lemmas/{module}.antt"
@@ -114,6 +114,8 @@ def stand_in(prove, seen, out):
                 return "".join(f"\nerror: the goal fails, {claim}\n --> x/another/Claim.antt:1:1" for *_, claim in prove.WRONG_CODE)
         for _, its, file, old, new, why in getattr(prove, "WRONG_ROUTINES", ()):
             if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: the goal fails, {why}\n --> x/another/Claim.antt:1:1"
+        # One that has to be accepted may hold all of another's changes, and more besides.
+        if any(has_edits(tree, [(file, old, new)], 1) if isinstance(old, str) else has_edits(tree, old) for _, file, old, new, where, *_ in prove.O3_WRONG if not where): return ""
         for _, file, old, new, where, *lemma in prove.O3_WRONG:
             if where == f"{crate} {step}" and (has_edits(tree, [(file, old, new)], 1) if isinstance(old, str) else has_edits(tree, old)):
                 if lemma and lemma[0]: return in_lemma(tree, lemma[0], [(f"over/{f}", *_) for f, *_ in ([(file, old, new)] if isinstance(old, str) else old)])
@@ -282,13 +284,13 @@ class Steps(unittest.TestCase):
             self.assertFalse(set(ci_proofs.UNPROVED) & set(named("theorem")))
             self.assertLessEqual(set(ci_proofs.UNPROVED), set(named("contracts")))
             self.assertFalse(any(gone for r in results_of(at + "/out") for _, gone in r.get("left_out", {}).values()))
-            # The rest of the compiler. Together with X86 it is every theorem_test outside folders of tests, and four crates that have none.
+            # The rest of the compiler. Together with X86 it is every theorem_test outside folders of tests, and three crates that have none.
             more = [c for job in ci_proofs.jobs(["x86-all"])[1:] for c in played(job, at + "/out", **tools)[0]]
             proved = [c[c.index("--crate-name") + 1] for c in more if c[0] == "theorem"]
             # Each job reports the steps that the plan has for it. The real jobs take hours, and the verdict comes after all of them.
             self.assertEqual({r["job"]: sorted(r["steps"]) for r in results_of(at + "/out")}, {j: sorted(s) for j, s in ci_proofs.expected(["x86", "x86-all"]).items()})
             tested = [label.split(":")[-1] for label in ci_proofs.theorem_tests()[0]]
-            self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source", "runtime_words"]))
+            self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source"]))
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])
             self.assertFalse([c for c in more if c[0] == "logic"])
             print(f"\nx86-all: theorems of {len(proved)} crates")
@@ -707,7 +709,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         for end, old, new, said in (("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn let_go<level l>", "names words.release"),
                                     ("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn more<level l>(out: &mut Encoder) {}\npub fn release<level l>", "is written for"),
                                     ("specs/Encoding.antt", "pop_word = 0xF8408490", "popping = 0xF8408490", "a return that pops 16 bytes"),
-                                    ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares are_outside"),
+                                    ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares calls_are_outside"),
                                     ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove")):
             with self.subTest(said): self.assertIn(said, "\n".join(told(lambda path, text: text.replace(old, new) if path.endswith(end) else text)))
         load = ci_proofs.load
