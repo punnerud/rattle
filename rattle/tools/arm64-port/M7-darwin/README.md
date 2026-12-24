@@ -42,23 +42,25 @@ launching a child process or exchanging data over a network.
 
 For an existing unstripped object from that direct build, run
 `python3 -B tools/arm64-port/M7-darwin/native.py PATH/parity.linked.o --prove`.
-The native emitter in `runtime/src/macos_arm64/routines.rt` uses a 192-byte
-frame and a direct BL with a BR26 relocation. The bootstrap proof above uses
-a 16-byte frame and a Settings lookup. The two layouts have different bytes.
+The wrappers are those that [pushed.rt](../../../compiler/backend/runtime/src/macos_arm64/pushed.rt)
+writes for the proved encoder, whose calls push the return address at x4. The older
+encoder's, in `routines.rt`, have another frame, and aren't what it looks for.
 
-For each returning system call in `calls.rt`, the checker extracts instructions
-at its symbol. AnTT checks the argument narrowing, frame entry, call number,
-result move and frame exit against the bootstrap instruction definitions.
-The theorem for each concrete fragment assumes the extraction and call table
-are correct. The terminating branch for `exit_group` is outside this test.
+Each returning system call of `calls.rt` has a wrapper of 31 words, and one more for each
+argument that it narrows. The checker takes the words at its symbol and holds them to three things:
 
-The test separately compares the full wrappers with clang, checks each branch
-relocation to `_rattle_linux_call` and executes the extracted instructions with
-the BL redirected to a test function. That function checks SP alignment and
-overwrites the caller-saved registers that the wrapper promises to restore.
-The harness checks x0–x2, x4–x5, all bits of q0–q7, x6, FP and SP.
-The extra saves, branch relocation, loader and external behavior are tested
-or trusted, outside the fragment proofs.
+- The proof, with `--prove`. Which words there are, and in which order, is read from
+  `pushed.rt`. The value of each is what `runtime/words` ensures of the function that makes
+  it, and AnTT computes it from that crate's own specs. It isn't a proof about the routine as
+  a whole. The BL is compared with a call that is still to be filled in, and its relocation
+  has to be to `_rattle_linux_call`.
+- A frame that is written by hand in `native.py` and assembled by clang.
+- A run, with the BL redirected to a test function. It checks the six arguments, the call
+  number and SP's alignment, and overwrites what C may change. After it, x2 to x9, x12 to x15,
+  x19, all bits of q0 to q7, FP and SP have to be as before, and x0 has C's answer.
+
+The branch for `exit_group`, which doesn't return, is outside this test. The relocation's
+target, the loader and external behavior are tested or trusted.
 
 ## Native CI
 
