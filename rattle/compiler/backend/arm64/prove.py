@@ -6,7 +6,7 @@ It is written after roscopeco/rattle's prove.py and layer.py (see README.md). It
 and $ANTT, and writes only in OUT, whose disk needs 5 GB. It lays out the tree in OUT/tree as links, with `over/` in front of the
 compiler's own files, so that nothing in the repository changes."""
 import importlib.util, functools, hashlib, os, re, shutil, struct, subprocess, sys, time
-import layers, parts
+import layers, parts, raw_code
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../../..")
@@ -144,6 +144,7 @@ def fields_are_fresh():
 def lay_out(tree):
     """Writes the tree of links, and the sources that the build computes from others."""
     fields_are_fresh()
+    if said := raw_code.differs(): raise Surprise(f"code is made from bytes where raw_code.tsv doesn't list it:\n{said}")
     links = {name: f"{REPO}/{name}" for name in ("antt", "x86-model")}
     absent = set(open(HERE + "/over/absent").read().split())
     over = set(files(HERE + "/over")) - {"absent", "README.md"}
