@@ -159,6 +159,7 @@ QUIETLY = A + "performs/specs/Forms/Quietly.antt"
 QUIET_CODE = A + "performs/src/quietly.rt"
 BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
+BITS_LEMMA, SHIFTS_BY_LEMMA = A + "performs/lemmas/Bits.antt", A + "performs/lemmas/ShiftsBy.antt"
 WRONG = [
     ("only a comment", COMMON, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
     ("the carry isn't inverted after ADDS", OPERATIONS, "0xAB000000) d d m, flip", "0xAB000000) d d m, 0xD503201F", "arm64_performs contracts"),
@@ -336,11 +337,35 @@ WRONG = [
     ("the encoder shifts memory where a flag is read later", CHANGED_CODE, "if sets || by == 0 ||", "if by == 0 ||", "arm64_performs theorem"),
     ("with VEX a comparison keeps the flags", WORDS_FOR, "origin sets (Inst.Op _ op) f = operation_origin sets op f", "origin sets (Inst.Op _ op) f = Origin.kept", "arm64_performs contracts"),
     ("with VEX the general registers may hold anything", A + "performs/lemmas/Coded.antt", "Shows host (set_high core high) pc cpu", "Shows host (record core { gpr = high }) pc cpu", "arm64_performs contracts"),
-    ("a count keeps the flags", A + "performs/specs/Words.antt", "(Op.Bits _ _ _ _) _ = Origin.lost", "(Op.Bits _ _ _ _) _ = Origin.kept", "arm64_performs contracts"),
+    ("a count keeps the flags", BITS, "after_bits sets BitsOp.Lzcnt f = cond sets (after_integers f) Origin.lost", "after_bits sets BitsOp.Lzcnt f = Origin.kept", "arm64_performs contracts"),
     ("BT moves the bit up", BITS, "shift_by_word (is_long s) false 16", "shift_by_word (is_long s) true 16", "arm64_performs contracts"),
     ("BT keeps ZF", BITS, "after_bit Flag.cf = Origin.set\n", "after_bit Flag.cf = Origin.set\nafter_bit Flag.zf = Origin.kept\n", "arm64_performs contracts"),
     ("BT leaves CF itself in C", BITS, "end_word 16, flip ]", "end_word 16, 0xD503201F ]", "arm64_performs contracts"),
-    ("the encoder counts where a flag is read later", BITS_CODE, "if sets || dst.n >= 16 || reg.n >= 16 {", "if dst.n >= 16 || reg.n >= 16 {", "arm64_performs theorem"),
+    # The lemmas say these words too, so each changes both where a name or a register is what is wrong.
+    ("a count's words say CF of the result's old number", BITS, [(at, "[ zero_test wide n, turn_word wide true d n, judge_word d ]", "[ zero_test wide d, turn_word wide true d n, judge_word d ]") for at in (BITS, BITS_LEMMA)],
+     None, "arm64_performs contracts"),
+    ("the source is tested after LZCNT", BITS, [(at, "[ zero_test wide n, turn_word wide true d n, judge_word d ]", "[ turn_word wide true d n, zero_test wide n, judge_word d ]") for at in (BITS, BITS_LEMMA)],
+     None, "arm64_performs contracts"),
+    ("TZCNT's flags are those of LZCNT", BITS, [(at, "turn_word wide true d 16, judge_word d ]", "turn_word wide true d 16, judge_word 16 ]") for at in (BITS, BITS_LEMMA)],
+     None, "arm64_performs contracts"),
+    ("a count is compared where the source is zero", BITS, "judge_word d = 0xFA5F1000", "judge_word d = 0xFA5F0000", "arm64_performs contracts"),
+    ("a source of zero leaves ZF set", BITS, "judge_word d = 0xFA5F1000", "judge_word d = 0xFA5F1004", "arm64_performs contracts"),
+    ("a count is compared with one", BITS, "judge_word d = 0xFA5F1000", "judge_word d = 0xFA411800", "arm64_performs contracts"),
+    ("a count from memory counts X16", BITS, [
+        (BITS, "(all_bits_list sets (is_long s) op d.n 17)", "(all_bits_list sets (is_long s) op d.n 16)"),
+        *[(BITS_LEMMA, old, old.replace("17", "16")) for old in ("wide op d.n 17", "(Rm.Mem place) 17 {host")]], None, "arm64_performs contracts"),
+    ("a count from memory loads 64 bits for 32", BITS, "fetched (operand_log (is_long s))", "fetched (operand_log true)", "arm64_performs contracts"),
+    ("a shift from memory shifts X16", SHIFTS_BY, [
+        (at, "d.n 17 by.n", "d.n 16 by.n") for at in (SHIFTS_BY, SHIFTS_BY_LEMMA)], None, "arm64_performs contracts"),
+    ("a shift from memory loads 64 bits for 32", SHIFTS_BY, "fetched (operand_log (is_long s))", "fetched (operand_log true)", "arm64_performs contracts"),
+    ("BSWAP turns each half of 64 bits by itself", UNARY, "0xDAC00C00", "0xDAC00800", "arm64_performs contracts"),
+    ("BSWAP of 32 bits turns pairs of bytes", UNARY, "0x5AC00800", "0x5AC00400", "arm64_performs contracts"),
+    ("the encoder counts without flags where 32 bits' are read later", BITS_CODE, "    if sets {\n        let judge", "    if sets && wide {\n        let judge", "arm64_performs theorem"),
+    ("the encoder compares the source and not the count", BITS_CODE, "0xFA5F1000 + d * 32", "0xFA5F1000 + n * 32", "arm64_performs theorem"),
+    ("the encoder counts X16 for what was in memory", BITS_CODE, "counts(sets, wide, op, d.n, 17)", "counts(sets, wide, op, d.n, 16)", "arm64_performs theorem"),
+    ("the encoder shifts X16 for what was in memory", A + "performs/src/shifts_by.rt", "goes_up, dst.n, 17, by.n", "goes_up, dst.n, 16, by.n", "arm64_performs theorem"),
+    ("the encoder's BSWAP of 64 bits is that of 32", INTEGER_CODE, "0xDAC00C00 } else { 0x5AC00800", "0x5AC00800 } else { 0x5AC00800", "arm64_performs theorem"),
+    ("BLSI is taken to set the flags", FLAGS, "BitsOp::Tzcnt | BitsOp::Popcnt, .. }", "BitsOp::Tzcnt | BitsOp::Popcnt | BitsOp::Blsi, .. }", "arm64_performs theorem"),
     ("the encoder counts from the wrong end", BITS_CODE, "(0x5AC00000, 0x5AC01000, 0x0A000000)", "(0x5AC01000, 0x5AC00000, 0x0A000000)", "arm64_performs theorem"),
     ("the encoder tests a bit of the wrong register", BITS_CODE, "registers(lsrv, 16, dst.n, at.n)", "registers(lsrv, 16, at.n, dst.n)", "arm64_performs theorem"),
     ("MULX has a sign", QUIETLY, "0x9BC07C00 16 2 m", "0x9B407C00 16 2 m", "arm64_performs contracts"),

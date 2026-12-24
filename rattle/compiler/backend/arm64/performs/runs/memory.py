@@ -45,7 +45,7 @@ __asm__(".text\\n.p2align 2\\n_run:\\n stp x29, x30, [sp, #-32]!\\n stp x19, x20
 ''' + "\n".join(f'" .byte {",".join(code[i:i + 20])}\\n"' for i in range(0, len(code), 20)) + ''');
 extern void run(W *, const void *);
 extern const char cases[];
-enum { load_, store_, signed_, lea_, put_, cmov_, lower_, upper_, halves_, acquire_, release_, swap_, fetch_, exchange_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_, imul_, shl_, shr_ };
+enum { load_, store_, signed_, lea_, put_, cmov_, lower_, upper_, halves_, acquire_, release_, swap_, fetch_, exchange_, tzcnt_, lzcnt_, shlx_, shrx_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_, imul_, shl_, shr_ };
 enum { none_, into_, to_, by_, back_ };
 static struct { const char *name; int op, side, sets; W number; int size, t, form, base, index, scale; int64_t by; } all[] = {
 ''' + "".join(table) + '''};
@@ -114,6 +114,17 @@ int main(void) {
       memcpy(hope + (at - (W)cell), &r, all[c].size);
       if (all[c].sets) want[16] = flags(r, bits, 0, of);
     }
+    else if (op == shlx_ || op == shrx_) {
+      memcpy(&value, (void *)at, all[c].size); int by = now[all[c].number] % bits;
+      want[all[c].t] = op == shlx_ ? value << by & low : value >> by;
+    }
+    else if (op == tzcnt_ || op == lzcnt_) {  /* One time in five there are few bits, or none. */
+      if (k % 5 == 0) { W few = k % 3 ? (W)1 << k % bits : 0; memcpy((void *)at, &few, all[c].size); memcpy(hope, cell, 64); }
+      memcpy(&value, (void *)at, all[c].size); W r = 0;
+      while (r < bits && !(value >> (op == tzcnt_ ? r : bits - 1 - r) & 1)) r++;
+      want[all[c].t] = r;
+      if (all[c].sets) want[16] = (W)(r == 0) << 30 | (W)(value != 0) << 29;
+    }
     else if (op == lea_) want[all[c].t] = at & low;
     else if (op == put_) memcpy(hope + (at - (W)cell), &all[c].number, all[c].size);
     else if (op == swap_ || op == fetch_) {
@@ -140,6 +151,7 @@ int main(void) {
     if (!(op < add_ || all[c].sets || op == cmp_ || op == test_ || op == imul_)) want[16] = 1;  /* Nobody reads them. */
     run(now, cases + 68 * c);
     if (op == imul_) now[16] &= (W)3 << 28;
+    if ((op == tzcnt_ || op == lzcnt_) && all[c].sets) now[16] &= (W)6 << 28;  /* SF and OF are undefined. */
     if (want[16] == 1) now[16] = 1;
     if (op == inc_ || op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; if (!all[c].sets) now[16] = want[16]; }
     if (memcmp(now, want, sizeof want) || memcmp(cell, hope, 64)) { printf("%s differs from C\\n", all[c].name); return 1; }
