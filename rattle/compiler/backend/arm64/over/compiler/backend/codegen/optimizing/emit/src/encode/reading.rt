@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Finds the flags that code may read from each line on.
+//!
+//! Nothing rests on it: `encode` checks each line, and refuses the function if one of them doesn't fit.
+
+ghost { from Prim.Native.Nat use suc };
+ghost { from Rattle.o3_emit.specs.Checked use AreNamed };
+ghost { from RattleLemmas.Quantifiers use All };
+ghost { from native.List use length as vec_len };
+
+use arm64_performs::flags::{Flags, NONE, after, read_by, tested};
+use crate::line::Line;
+use x64::Inst;
+use x64_asm::Item;
+
+/// Loops in loops need one more round each. If these don't do, the check refuses.
+const ROUNDS: usize = 64;
+
+/// Before each line, and after the last. Each label is below `labels`.
+pub fn before(lines: &[Line], labels: usize) -> Vec<Flags>
+    requires { (length lines.now ≤ 2 ^ 32) × All (AreNamed labels) lines.now }
+    ensures { vec_len result ≡ suc (length lines.now) }
+{
+    let all = read_anywhere(lines);
+    let mut at_label: Vec<Flags> = vec![NONE; labels];
+    let mut before: Vec<Flags> = vec![NONE; lines.len() + 1];
+    for _ in 0..ROUNDS {
+        let mut changed = false;
+        for back in 0..lines.len() {
+            let position = lines.len() - 1 - back;
+            let now = before_line(lines[position], before[position + 1], all, &at_label);
+            if let Line::Item(Item::Here { label }) = lines[position] {
+                if !now.is_in(at_label[label.id as usize]) {
+                    at_label[label.id as usize] = now;
+                    changed = true;
+                }
+            }
+            before[position] = now;
+        }
+        if !changed {
+            break;
+        }
+    }
+    before
+}
+
+fn before_line(line: Line, next: Flags, all: Flags, at_label: &[Flags]) -> Flags
+    requires { AreNamed (length at_label.now) line }
+{
+    match line {
+        Line::Item(Item::Jmp { to }) => at_label[to.id as usize],
+        Line::Item(Item::Jcc { cond, to }) => tested(cond).or(at_label[to.id as usize]).or(next),
+        Line::Item(Item::Inst { inst }) => match inst {
+            // Another function reads no flag of this one.
+            Inst::Ret | Inst::CallTo { .. } => NONE,
+            // It may go to any row of a table.
+            Inst::JmpTo { .. } => all.or(next),
+            _ => read_by(&inst).or(next.but(after(true, &inst).set)),
+        },
+        Line::Item(_) | Line::AddressOf(_, _) => next,
+        Line::CallTo(_) | Line::JumpTo(_) => NONE,
+        Line::BranchTo(cond, _) => tested(cond),
+    }
+}
+
+fn read_anywhere(lines: &[Line]) -> Flags {
+    let mut all = NONE;
+    for position in 0..lines.len() {
+        all = all.or(match lines[position] {
+            Line::Item(Item::Jcc { cond, .. }) | Line::BranchTo(cond, _) => tested(cond),
+            Line::Item(Item::Inst { inst }) => read_by(&inst),
+            _ => NONE,
+        });
+    }
+    all
+}

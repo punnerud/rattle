@@ -22,7 +22,7 @@ PARTS = ("arm64", "x86", "recheck", "hardware")
 # Only when they are named: the x86-64 theorems of the compiler's other crates, and what two scripts prove on ARM64.
 MORE = ("x86-all", "o3", "quick")
 # Those scripts, what each is about, and the functions that a job calls. An older script without them can't be run a part at a time.
-SCRIPTS = {"o3": ("performs/prove.py", "the optimizer", ("left_out", "crates_needed", "one_wrong")),
+SCRIPTS = {"o3": ("performs/prove.py", "the optimizer", ("left_out", "crates_needed", "theorems_needed", "one_wrong")),
            "quick": ("quick/prove.py", "Quick", ("left_out", "crates_needed", "theorems_needed", "refused_by", "one_wrong", "lay_out_all"))}
 # full7: the crates whose x86-64 theorems we run before a release, beside check.sh.
 X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_image link resolve cli rattle".split()
@@ -332,9 +332,9 @@ def variant_name(part, variant): return f"{part} {'wrong one refused' if variant
 
 
 def script_theorems(its, job):
-    """O3's few are one job. Of Quick's, `flat` takes most of the time, so it has a job to itself."""
-    if job == "o3-theorems": return list(its.GOALS)
+    """O3's are one job. Of Quick's, `flat` takes most of the time, so it has a job to itself."""
     crates = its.theorems_needed()
+    if job == "o3-theorems": return crates
     rest = split([c for c in crates if c != "flat"], GROUPS["quick-theorems"] - 1, lambda c: guess(its.prove, c))
     return [["flat"], *rest][int(job.split("-")[-1]) - 1]
 

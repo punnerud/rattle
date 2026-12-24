@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `ADC` and `SBB`, on 64 and 32 bits, with a register or a constant on the right.
+
+ghost {
+    from Rattle.arm64_performs.specs.Forms.Carrying use
+        carry_constant, carry_into, carry_registers, carry_to, carry_word, carry_words
+};
+ghost { from Rattle.arm64_performs.specs.Spelled use AreListed, Listed };
+
+use crate::integers::{constant_first, pattern};
+use crate::spell::{FLIP, Long, Words, alone, one, registers, three, two};
+use machine::{Reg, Width};
+use x64::{Imm, Rm};
+
+pub(crate) fn into(sets: bool, subtracts: bool, w: Width, dst: Reg, src: &Rm) -> Option<Long>
+    ensures { AreListed result (carry_into sets subtracts w dst src.now) }
+{
+    match src {
+        Rm::Reg { reg } => alone(both(sets, subtracts, w, dst, *reg)),
+        _ => None,
+    }
+}
+
+pub(crate) fn to(sets: bool, subtracts: bool, w: Width, dst: &Rm, src: Reg) -> Option<Long>
+    ensures { AreListed result (carry_to sets subtracts w dst.now src) }
+{
+    match dst {
+        Rm::Reg { reg } => alone(both(sets, subtracts, w, *reg, src)),
+        _ => None,
+    }
+}
+
+fn both(sets: bool, subtracts: bool, w: Width, d: Reg, n: Reg) -> Option<Words>
+    ensures { Listed result (carry_registers sets subtracts w d n) }
+{
+    let wide = match w {
+        Width::W64 => true,
+        Width::W32 => false,
+        _ => return None,
+    };
+    if d.n < 16 && n.n < 16 { with(wide, sets, subtracts, d.n, n.n) } else { None }
+}
+
+pub(crate) fn constant(sets: bool, subtracts: bool, dst: &Rm, imm: &Imm) -> Option<Long>
+    ensures { AreListed result (carry_constant sets subtracts dst.now imm.now) }
+{
+    let Rm::Reg { reg } = dst else {
+        return None;
+    };
+    let (wide, value) = match imm {
+        Imm::I64 { value } => (true, pattern(*value)),
+        Imm::I32 { bits } => (false, *bits as u64),
+        _ => return None,
+    };
+    if reg.n >= 16 {
+        return None;
+    }
+    let head = constant_first(value)?;
+    Some(Long { head, tail: with(wide, sets, subtracts, reg.n, 16)? })
+}
+
+fn with(wide: bool, sets: bool, subtracts: bool, d: u32, m: u32) -> Option<Words>
+    requires { (d < 31) × (m < 31) }
+    ensures { Listed result (Option.some (carry_words wide sets subtracts d m)) }
+{
+    let word = carry(wide, subtracts, d, m);
+    match (subtracts, sets) {
+        (true, _) => one(word),
+        (false, true) => three(FLIP, word, FLIP),
+        (false, false) => two(FLIP, word),
+    }
+}
+
+fn carry(wide: bool, subtracts: bool, d: u32, m: u32) -> u32
+    requires { (d < 31) × (m < 31) }
+    ensures { result ≡ carry_word wide subtracts d m }
+{
+    let opcode = match (wide, subtracts) {
+        (true, true) => 0xFA000000,
+        (true, false) => 0xBA000000,
+        (false, true) => 0x7A000000,
+        (false, false) => 0x3A000000,
+    };
+    registers(opcode, d, d, m)
+}

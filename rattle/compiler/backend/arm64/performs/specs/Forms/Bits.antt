@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Counts of zeros, the lowest set bit, `ANDN` and `BT`, on 64 and 32 bits.
+
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_performs.specs.Forms.Common use Origin, flip, is_ours
+from Rattle.arm64_performs.specs.Forms.Conditional use is_long
+from Rattle.arm64_performs.specs.Forms.Operations use at_width, short_word
+from Rattle.arm64_performs.specs.Forms.Shifts use end_word
+from Rattle.arm64_performs.specs.Forms.ShiftsBy use shift_by_word, shift_by_words
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.machine.types use Reg, Size
+from Rattle.x64.types use BitOp, BitsOp, Rm, ThreeOp
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- `CLZ` where `counts`, and else `RBIT`, which turns the bits around.
+abbrev pub turn_word : (wide counts : Bool) → (d n : ℕ) → ℕ
+turn_word wide counts d n = three_registers (at_width wide (cond counts 0xDAC01000 0xDAC00000)) d n 0
+
+abbrev pub both_word : (wide : Bool) → (d n m : ℕ) → ℕ
+both_word wide d n m = three_registers (at_width wide 0x8A000000) d n m
+
+-- `BIC`: the bits of `n` that `m` does not have.
+abbrev pub clear_word : (wide : Bool) → (d n m : ℕ) → ℕ
+clear_word wide d n m = three_registers (at_width wide 0x8A200000) d n m
+
+-- The zeros at the low end are those at the high end of the bits turned around. X16 has what is on the way.
+abbrev pub bits_list : (wide : Bool) → BitsOp → (d n : ℕ) → Option (List ℕ)
+bits_list wide BitsOp.Lzcnt d n = some [ turn_word wide true d n ]
+bits_list wide BitsOp.Tzcnt d n = some [ turn_word wide false 16 n, turn_word wide true d 16 ]
+bits_list wide BitsOp.Blsi d n = some [ three_registers 0xCB000000 16 31 n, both_word wide d n 16 ]
+bits_list wide BitsOp.Blsr d n = some [ short_word true true false 16 n 1, both_word wide d n 16 ]
+bits_list _ BitsOp.Popcnt _ _ = none
+
+-- These have no words where later code reads a flag: ARM64's leave the flags as they were.
+abbrev pub bits_words : (sets : Bool) → BitsOp → Size → Reg → Rm → Option (List ℕ)
+bits_words sets op s d (Rm.Reg n) =
+    cond (not sets && (is_ours d.n && is_ours n.n)) (bits_list (is_long s) op d.n n.n) none
+bits_words _ _ _ _ (Rm.Mem _) = none
+
+abbrev pub andn_words : (sets : Bool) → Size → Reg → Rm → Reg → Option (List ℕ)
+andn_words sets s d (Rm.Reg n) by =
+    cond (not sets && (is_ours d.n && (is_ours n.n && is_ours by.n))) (some [ clear_word (is_long s) d.n n.n by.n ]) none
+andn_words _ _ _ (Rm.Mem _) _ = none
+
+abbrev pub three_words : (sets : Bool) → ThreeOp → Size → Reg → Rm → Reg → Option (List ℕ)
+three_words sets ThreeOp.Andn s d src by = andn_words sets s d src by
+three_words _ op s d src by = shift_by_words op s d src by
+
+-- The bit goes to the low end of X16 and from there to C, which is CF's opposite. x86 says nothing of the other flags.
+abbrev pub bit_words : BitOp → Size → (d at : Reg) → Option (List ℕ)
+bit_words BitOp.Test s d at =
+    cond (is_ours d.n && is_ours at.n) (some [ shift_by_word (is_long s) false 16 d.n at.n, end_word 16, flip ]) none
+bit_words _ _ _ _ = none
+
+abbrev pub after_three : ThreeOp → Flag → Origin
+after_three ThreeOp.Andn _ = Origin.lost
+after_three _ _ = Origin.kept
+
+abbrev pub after_bit : Flag → Origin
+after_bit Flag.cf = Origin.set
+after_bit _ = Origin.lost
