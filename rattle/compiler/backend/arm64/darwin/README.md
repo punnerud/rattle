@@ -245,8 +245,8 @@ for a program that has them. What that takes for granted:
   routine is no longer taken for granted: threads keep it (`Promise.antt`), and the theorem about
   threads that do is carried over to the plain process (`Lifting.antt`).
 - **No word of the code writes SP** (`NeverWrites`), which a check of the linked program shows (`Scanned.antt`). It is
-  for programs without C. `spawn_leaves_sp` (`SpawnCode.antt`) shows it of `spawn` as linked, whose addresses the check of an
-  unlinked item doesn't take.
+  for programs without C. The check of an unlinked item (`Loose.antt`) takes distances, `ADRP` with `ADD`, and `B` and `BL`,
+  as many as there are. It refuses any other field, and a word that is filled in twice.
 - **Where libSystem's stacks are** (`KeepsStacks`): `pthread_create` gives a new thread a stack where the program has
   nothing mapped, and `mmap` gives none of it away while the thread lives. This is asked of each step of the run that macOS
   makes. Of every step that the model allows it would be false, since the model's `mmap` may give any free pages

@@ -249,9 +249,11 @@ wrong |= {
     "a new thread's room that nothing promises": (CO, "λ used. (has_threads used).new_stack_has_room parent child forks", "λ used _ _. (is_darwin.new_stack_has_room parent child forks).to_add", "keeps_good"),
     "transfers among the services with no number": (TH, "is_transfer (finds_transfer _) = true", "is_transfer (finds_transfer _) = false", "tells_nothing"),
     "a program that says it has threads, and imports nothing for them": (HW, "threads = false }", "threads = true }", "the_case"),
-    "a program linked without the object of the six routines": ("lemmas/Joined.antt", "first ∷ cond threads [ thread_object ] []", "first ∷ cond threads [] []", "own"),
-    "a spawn that moves SP": ("lemmas/SpawnCode.antt", "    fixed (move 19 4), fixed (move 20 3)", "    fixed 0x910043FF, fixed (move 20 3)", "they_may"),
-    "an address that is put in SP": ("lemmas/SpawnCode.antt", "  may_stay (within d _) = ltb d 31", "  may_stay (within d _) = ltb d 32", "piece_stays"),
+    "a program linked without the object of the six routines": ("lemmas/Joined.antt", "first ∷ cond threads [ thread_object ] []", "first ∷ cond threads [] []", "has_thread_routines"),
+    "a spawn that moves SP": ("lemmas/SpawnCode.antt", "    fixed (move 19 4), fixed (move 20 3)", "    fixed 0x910043FF, fixed (move 20 3)", "spawn_is_loose"),
+    "an address that is put in SP": ("lemmas/Loose.antt", "(ltb (word % 32) 31 &&", "(ltb (word % 32) 32 &&", "low_leaves"),
+    "a word that is filled in twice": ("lemmas/Loose.antt", " && not (is_touched at rest))", " && not (is_touched at []))", "edits_leave"),
+    "a branch field in any word": ("lemmas/Loose.antt", "is_right branch word = eqb (word / 2 ^ 26) 5 || eqb (word / 2 ^ 26) 37", "is_right branch _ = true", "branch_leaves"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]
