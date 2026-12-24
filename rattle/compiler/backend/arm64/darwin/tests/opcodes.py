@@ -18,7 +18,7 @@ sys.dont_write_bytecode = True
 import compare, project
 
 OPCODES = ("arm64_darwin", "specs/Opcodes", f"{project.darwin}/specs/Opcodes.antt")
-PLAIN = [0, 1, 2, 3, 4, 5, 6, 8]  # `are_plain` in MachO.antt
+PLAIN = [0, 1, 2, 3, 4, 5, 6, 8, 0xe]  # `are_plain` in MachO.antt
 HEAD = """from Rattle.arm64_darwin.specs.MachO use Fixup, Segment, commands, only_one, segments_at, with_kind
 from Rattle.arm64_darwin.specs.Opcodes use opcodes_at
 from RattleLanguage.Options use ◌>>=◌
@@ -212,7 +212,8 @@ def apple(at, files):
     return out
 
 # In MachO.antt: files with such a section have to show it.
-WRONG_TYPES = [("a constructor as plain bytes", "8 ] && are_plain", "8, 0x9 ] && are_plain", 0x9)]
+WRONG_TYPES = [("a constructor as plain bytes", "8, 0xe ] && are_plain", "8, 0xe, 0x9 ] && are_plain", 0x9),
+               ("16-byte literals that are refused", "8, 0xe ] && are_plain", "8 ] && are_plain", 0xe)]
 
 def main():
     wrong = sys.argv[1:2] == ["--wrong"]; paths = sys.argv[1 + wrong:]
