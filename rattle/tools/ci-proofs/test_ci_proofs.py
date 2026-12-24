@@ -32,11 +32,14 @@ def stand_in(prove, seen, out):
         text = text_of(f"{prove.HERE}/{file}")
         for old, new in pairs: text = text.replace(old, new)
         return text
-    def edited_source(file, edits):
-        own = f"{prove.HERE}/over/{file}"
-        text = text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}")
-        for old, new in edits: text = text.replace(old, new)
-        return text
+    def has_edits(tree, edits, count=-1):
+        """Whether the tree has these edits, each with its file, and in all of those files no more."""
+        texts = {}
+        for file, old, new in edits:
+            own = f"{prove.HERE}/over/{file}"
+            text = texts.get(file) or text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}")
+            texts[file] = text.replace(old, new, count)
+        return all(differs(tree, "over/" + file) == text for file, text in texts.items())
     def answer(tree, crate, step):
         text = differs(tree, prove.ENCODING)
         if text and (crate, step) == ("arm64_theory", "contracts"):
@@ -62,11 +65,10 @@ def stand_in(prove, seen, out):
         for _, its, file, old, new, why in getattr(prove, "WRONG_ROUTINES", ()):
             if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: {why}"
         for _, file, old, new, where in prove.O3_WRONG:
-            at, own = f"{tree}/{file}", f"{prove.HERE}/over/{file}"
-            if where == f"{crate} {step}" and not os.path.islink(at) and text_of(at) == text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}").replace(old, new, 1):
+            if where == f"{crate} {step}" and (has_edits(tree, [(file, old, new)], 1) if isinstance(old, str) else has_edits(tree, old)):
                 return "error: the goal is false\n --> x/another/Claim.antt:1"
-        for file, edits, want in prove.QUICK_WRONG:
-            if want and want[:2] == (crate, step) and differs(tree, "over/" + file) == edited_source(file, edits): return f"error: the goal is false\n --> x/another/{want[2]}.antt:1"
+        for edits, want in prove.QUICK_WRONG:
+            if want and want[:2] == (crate, step) and has_edits(tree, edits): return f"error: the goal is false\n --> x/another/{want[2]}.antt:1"
     prove.EVERY_WORD, prove.EVERY_THEOREM = list(prove.WRONG_WORDS), list(prove.WRONG_THEOREMS)
     def run(words, cwd):
         step, crate = words[1], words[words.index("--crate-name") + 1]
@@ -89,7 +91,7 @@ def play(what, out):
         its = ci_proofs.load_script(part, out)
         ci_proofs.load_script = lambda *_: its
         if part == "o3": prove.O3_WRONG = its.WRONG
-        else: prove.QUICK_WRONG = [(v[1], [(v[2], v[3])] if isinstance(v[2], str) else list(zip(v[2], v[3])), its.refused_by(v)) for v in its.WRONG]
+        else: prove.QUICK_WRONG = [([(v[1], *edit) for edit in ([v[2:4]] if isinstance(v[2], str) else zip(v[2], v[3]))], its.refused_by(v)) for v in its.WRONG]
     prove.parts.RECORD = os.environ.get("RECORD", prove.parts.RECORD)
     seen, said = [], io.StringIO()
     run = stand_in(prove, seen, os.path.realpath(out))
