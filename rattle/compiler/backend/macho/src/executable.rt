@@ -36,8 +36,9 @@
 //! sections and the LLVM bitcode in rustc's objects are left out, so no `catch` or destructor runs when a panic or an exception unwinds. An
 //! object that has such functions gives a warning.
 
-ghost { from Prim.Native.Nat use ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from Rattle.macho.specs.Gathering use IsGathered };
+ghost { from Rattle.macho.specs.Resolving use AreChecked, AreImports, HaveResolutions };
 ghost { from Rattle.macho.specs.Linking use ArePlaced, HasSymbol, IsInOutput, IsResolved, IsTarget, IsWorld };
 ghost { from Rattle.link.specs.Link use IsAlignment };
 ghost { from Rattle.macho.specs.Reading use AreRead };
@@ -329,28 +330,9 @@ pub fn write(
     if identifier.len() > MAX_IDENTIFIER {
         return Err(String::from("the executable's name takes more than 65536 bytes"));
     }
-    let mut parsed: Vec<Parsed> = Vec::with_capacity(inputs.len());
-    let mut warnings = Vec::new();
-    for input in inputs.iter() {
-        let bytes = input.bytes.as_slice();
-        match reader::read(bytes) {
-            Ok(it) => {
-                if reader::has_handlers(bytes, &it) {
-                    warnings.push(format!(
-                        "{} catches panics or exceptions, or cleans up after them, but this linker leaves out \
-                         unwind tables: one that unwinds through it ends the program",
-                        input.name
-                    ));
-                }
-                parsed.push(it);
-            }
-            Err(error) => return Err(format!("{} {}", input.name, error)),
-        }
-    }
+    let (mut parsed, mut warnings) = read_all(inputs.as_slice())?;
     let mut defined = definitions(inputs.as_slice(), parsed.as_slice())?;
-    if let Some(object) = commons::object_of(inputs.as_slice(), parsed.as_slice(), &defined)? {
-        parsed.push(reader::read(object.bytes.as_slice())?);
-        inputs.push(object);
+    if add_commons(&mut inputs, &mut parsed, &defined)? {
         defined = definitions(inputs.as_slice(), parsed.as_slice())?;
     }
     let inputs = inputs.as_slice();
@@ -360,10 +342,11 @@ pub fn write(
     for index in 0..imports.len() {
         import_index.insert(imports[index].clone(), index);
     }
-    let resolutions = resolutions_of(inputs, parsed.as_slice(), &defined, &import_index)?;
-    let Some(&(entry_input, entry_symbol)) = defined.get(&entry.to_vec()) else {
+    let resolutions = resolutions_of(inputs, parsed.as_slice(), &defined, &import_index, imports.len())?;
+    let Some(&entry_place) = defined.get(&entry.to_vec()) else {
         return Err(format!("no object defines `{}`", text(entry)));
     };
+    let entry_resolution = definition_at(parsed.as_slice(), entry_place)?;
 
     // The GOT holds the imports that are called or loaded, by name, then the defined targets of
     // GOT loads, in the order of their first use. Each called import has a stub.
@@ -711,7 +694,7 @@ pub fn write(
     if sdk == 0 {
         sdk = minos;
     }
-    let Target::At(start) = world.target_of(Resolution::Defined(entry_input, entry_symbol))? else {
+    let Target::At(start) = world.target_of(entry_resolution)? else {
         return Err(format!("`{}` isn't in a section", text(entry)));
     };
     if !is_code_at(outputs.as_slice(), start) {
@@ -897,6 +880,65 @@ pub fn write(
         unbound.push(MachImport { name, object: inputs[importers[index]].name.clone(), is_weak: is_weak[index] });
     }
     Ok(MachExecutable { bytes: file, warnings, imports: unbound })
+}
+
+/// Reads the objects, and says what their users should know.
+fn read_all(inputs: &[MachInput]) -> Result<(Vec<Parsed>, Vec<String>), String>
+    ensures { IfOk result λ it. AreChecked inputs.now it.0 }
+{
+    let mut parsed: Vec<Parsed> = Vec::with_capacity(inputs.len());
+    let mut warnings = Vec::new();
+    for number in 0..inputs.len() {
+        let input = &inputs[number];
+        let bytes = input.bytes.as_slice();
+        match reader::read(bytes) {
+            Ok(it) => {
+                if reader::has_handlers(bytes, &it) {
+                    warnings.push(format!(
+                        "{} catches panics or exceptions, or cleans up after them, but this linker leaves out \
+                         unwind tables: one that unwinds through it ends the program",
+                        input.name
+                    ));
+                }
+                parsed.push(it);
+            }
+            Err(error) => return Err(format!("{} {}", input.name, error)),
+        }
+    }
+    Ok((parsed, warnings))
+}
+
+/// Adds an object with the common symbols that no object defines, if there are any.
+fn add_commons(
+    inputs: &mut Vec<MachInput>,
+    parsed: &mut Vec<Parsed>,
+    defined: &HashMap<Vec<u8>, (usize, usize)>,
+) -> Result<bool, String>
+    requires { AreChecked inputs.old parsed.old }
+    ensures { AreChecked inputs.new parsed.new }
+{
+    let Some(object) = commons::object_of(inputs.as_slice(), parsed.as_slice(), defined)? else {
+        return Ok(false);
+    };
+    let it = reader::read(object.bytes.as_slice())?;
+    parsed.push(it);
+    inputs.push(object);
+    Ok(true)
+}
+
+/// The definition at `place`, an object and one of its symbols. `definitions` gives no others, which isn't proved.
+fn definition_at(parsed: &[Parsed], place: (usize, usize)) -> Result<Resolution, String>
+    ensures { IfOk result λ it. (imports : ℕ) → IsResolved parsed.now imports it }
+{
+    let (number, index) = place;
+    if number < parsed.len() && index < parsed[number].symbols.len() {
+        let symbol = parsed[number].symbols[index];
+        let kind = symbol.type_bits();
+        if !symbol.is_stab() && (kind == N_SECT || kind == N_ABS) {
+            return Ok(Resolution::Defined(number, index));
+        }
+    }
+    Err(String::from("internal: a definition isn't one"))
 }
 
 impl<'a> World<'a> {
@@ -1096,6 +1138,7 @@ fn imports_of(
     defined: &HashMap<Vec<u8>, (usize, usize)>,
 ) -> Result<(Vec<Vec<u8>>, Vec<bool>, Vec<usize>), String>
     requires { AreRead inputs.now parsed.now }
+    ensures { IfOk result λ it. AreImports (length inputs.now) it.0 it.1 it.2 }
 {
     let mut names: Vec<(Vec<u8>, bool, usize)> = Vec::new();
     for number in 0..parsed.len() {
@@ -1141,8 +1184,10 @@ fn resolutions_of(
     parsed: &[Parsed],
     defined: &HashMap<Vec<u8>, (usize, usize)>,
     import_index: &HashMap<Vec<u8>, usize>,
+    imports: usize,
 ) -> Result<Vec<Vec<Resolution>>, String>
     requires { AreRead inputs.now parsed.now }
+    ensures { IfOk result (HaveResolutions parsed.now imports) }
 {
     let mut all = Vec::with_capacity(parsed.len());
     for number in 0..parsed.len() {
@@ -1159,14 +1204,15 @@ fn resolutions_of(
             } else if kind == N_UNDF && symbol.is_external() {
                 let name = reader::symbol_name(bytes, &symbol);
                 let key = name.to_vec();
-                if let Some(&(other, at)) = defined.get(&key) {
-                    Resolution::Defined(other, at)
+                if let Some(&place) = defined.get(&key) {
+                    definition_at(parsed, place)?
                 } else if name == LOAD_ADDRESS || name == DSO_HANDLE {
                     Resolution::Header
-                } else if let Some(&import) = import_index.get(&key) {
-                    Resolution::Import(import)
                 } else {
-                    return Err(format!("internal: `{}` has no import", text(name)));
+                    match import_index.get(&key) {
+                        Some(&import) if import < imports => Resolution::Import(import),
+                        _ => return Err(format!("internal: `{}` has no import", text(name))),
+                    }
                 }
             } else {
                 Resolution::Unusable
