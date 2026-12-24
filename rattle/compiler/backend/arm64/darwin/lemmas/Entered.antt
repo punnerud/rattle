@@ -1,0 +1,504 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `_enter` in `runtime/src/macos_arm64/pushed.rt`, by which C calls the program: its words, and what they do on the
+-- processor where SP may move. `_lend` finds a stack for our code and one for the C functions that it calls, and
+-- `_take_back` gives them back. Nothing is proved of those two here.
+
+from Arm64.Decode use decode, decode_more, richer
+from Arm64.Richer use call_register, decode_richer, return
+use Arm64.RicherRuns
+from Arm64.State use Registers
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use
+    Flags, Owns, at, gets, gets_two, gets_vectors, goes_to, is_whole, laid, may_read, may_write, moves_sp, pushes, saves_one, saves_two, saves_vectors, set, sets,
+    turns_to, two_more
+from Rattle.arm64_darwin.specs.Turning use turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.assembler.specs.Follows use AllPass, Runs
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load_unchanged, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from RattleFunction.Processor use Cpu, Image, plain
+use Rattle.arm64_theory.specs.Lemmas.Operands
+from Rattle.arm64_theory.specs.Lemmas.Ordered use same_load
+from RattleLanguage.Bytes use range
+from native.List use get_or, take
+from native.Bits use bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_and-zero, zero-bit_or
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+abbrev pub entry_words : List ℕ
+entry_words = [
+  0xA9B27BFD,  -- STP X29, X30, [SP, #-224]!
+  0x910003FD,  -- MOV X29, SP
+  0xA90153F3,  -- STP X19, X20, [SP, #16]
+  0xA9025BF5,  -- STP X21, X22, [SP, #32]
+  0xA90363F7,  -- STP X23, X24, [SP, #48]
+  0xA9046BF9,  -- STP X25, X26, [SP, #64]
+  0xA90573FB,  -- STP X27, X28, [SP, #80]
+  0xAD0327E8,  -- STP Q8, Q9, [SP, #96]
+  0xAD042FEA,  -- STP Q10, Q11, [SP, #128]
+  0xAD0537EC,  -- STP Q12, Q13, [SP, #160]
+  0xAD063FEE,  -- STP Q14, Q15, [SP, #192]
+  0x910003F6,  -- MOV X22, SP
+  0xD10443FF,  -- SUB SP, SP, #272
+  0xF90087F0,  -- STR X16, [SP, #264]
+  0xA90007E0,  -- STP X0, X1, [SP, #0]
+  0xA9010FE2,  -- STP X2, X3, [SP, #16]
+  0xA90217E4,  -- STP X4, X5, [SP, #32]
+  0xA9031FE6,  -- STP X6, X7, [SP, #48]
+  0xF90023E8,  -- STR X8, [SP, #64]
+  0x910382C9,  -- ADD X9, X22, #224
+  0xF9002BE9,  -- STR X9, [SP, #80]
+  0xAD0307E0,  -- STP Q0, Q1, [SP, #96]
+  0xAD040FE2,  -- STP Q2, Q3, [SP, #128]
+  0xAD0517E4,  -- STP Q4, Q5, [SP, #160]
+  0xAD061FE6,  -- STP Q6, Q7, [SP, #192]
+  0x910003F5,  -- MOV X21, SP
+  0xF9007FF5,  -- STR X21, [SP, #248]
+  0xAA1503E4,  -- MOV X4, X21
+  0xD13FC3FF,  -- SUB SP, SP, #4080
+  0xD13C02AF,  -- SUB X15, X21, #3840
+  0x910382A7,  -- ADD X7, X21, #224
+  0x10000070,  -- ADR X16, #12: word 34
+  0xF81F8C90  -- STR X16, [X4, #-8]!
+]
+
+abbrev pub goes_words : List ℕ
+goes_words = [
+  0x913FC3F5,  -- ADD X21, SP, #4080
+  0xF94072A9,  -- LDR X9, [X21, #224]
+  0x927CED24,  -- AND X4, X9, #-16
+  0xF94076AF,  -- LDR X15, [X21, #232]
+  0xF9407AAE,  -- LDR X14, [X21, #240]
+  0xD2800005,  -- MOV X5, #0
+  0xF9407EA9,  -- LDR X9, [X21, #248]
+  0xAA1503EA,  -- MOV X10, X21
+  0x9100013F,  -- MOV SP, X9
+  0xF81F0FF5,  -- STR X21, [SP, #-16]!
+  0xF94086B1,  -- LDR X17, [X21, #264]
+  0x10000070,  -- ADR X16, #12: word 48
+  0xF81F8C90,  -- STR X16, [X4, #-8]!
+  0xD63F0220  -- BLR X17
+]
+
+abbrev pub again_words : List ℕ
+again_words = [
+  0xF94003F5,  -- LDR X21, [SP]
+  0x910002BF,  -- MOV SP, X21
+  0xAA1503E4,  -- MOV X4, X21
+  0xD13FC3FF,  -- SUB SP, SP, #4080
+  0xD13C02AF,  -- SUB X15, X21, #3840
+  0x910382A7,  -- ADD X7, X21, #224
+  0x10000070,  -- ADR X16, #12: word 57
+  0xF81F8C90  -- STR X16, [X4, #-8]!
+]
+
+abbrev pub back_words : List ℕ
+back_words = [
+  0x913FC3F5,  -- ADD X21, SP, #4080
+  0xA94006A0,  -- LDP X0, X1, [X21]
+  0xAD4306A0,  -- LDP Q0, Q1, [X21, #96]
+  0xAD440EA2,  -- LDP Q2, Q3, [X21, #128]
+  0x910442B6,  -- ADD X22, X21, #272
+  0x910002DF,  -- MOV SP, X22
+  0xA94153F3,  -- LDP X19, X20, [SP, #16]
+  0xA9425BF5,  -- LDP X21, X22, [SP, #32]
+  0xA94363F7,  -- LDP X23, X24, [SP, #48]
+  0xA9446BF9,  -- LDP X25, X26, [SP, #64]
+  0xA94573FB,  -- LDP X27, X28, [SP, #80]
+  0xAD4327E8,  -- LDP Q8, Q9, [SP, #96]
+  0xAD442FEA,  -- LDP Q10, Q11, [SP, #128]
+  0xAD4537EC,  -- LDP Q12, Q13, [SP, #160]
+  0xAD463FEE,  -- LDP Q14, Q15, [SP, #192]
+  0xA8CE7BFD,  -- LDP X29, X30, [SP], #224
+  0xD65F03C0  -- RET
+]
+
+-- `AND` with -16.
+rounded_down : (n : ℕ) → n < 2 ^ 64 → bit_and (n % 2 ^ 64 % 2 ^ 64) 18446744073709551600 ≡ n / 16 * 16
+rounded_down n fits =
+    let whole : n % 2 ^ 64 % 2 ^ 64 ≡ n = omega only fits in
+    let low : bit_and n 18446744073709551600 % 2 ^ 4 ≡ 0 =
+      bit_and-mod-two-pow 4 n 18446744073709551600 ∙ bit_and-zero (n % 2 ^ 4) in
+    let high : bit_and n 18446744073709551600 / 2 ^ 4 ≡ n / 2 ^ 4 % 2 ^ 60 =
+      bit_and-div-two-pow 4 n 18446744073709551600 ∙ bit_and-two-pow-sub-one 60 (n / 2 ^ 4) in
+    ap (λ it. bit_and it 18446744073709551600) whole ∙ omega only (low, high, fits)
+
+-- `block` is where the block for the call is: _enter's frame is above it, and `_lend`'s scratch below.
+mod _ (block : ℕ) (x q ram : ℕ → ℕ) where
+  abbrev pub frame_words : List ℕ
+  frame_words = [
+    x 29 % 2 ^ 64, x 30 % 2 ^ 64, x 19 % 2 ^ 64, x 20 % 2 ^ 64, x 21 % 2 ^ 64, x 22 % 2 ^ 64, x 23 % 2 ^ 64,
+    x 24 % 2 ^ 64, x 25 % 2 ^ 64, x 26 % 2 ^ 64, x 27 % 2 ^ 64, x 28 % 2 ^ 64,
+  ]
+
+  abbrev pub frame_vectors : List ℕ
+  frame_vectors = [
+    q 8 % 2 ^ 128, q 9 % 2 ^ 128, q 10 % 2 ^ 128, q 11 % 2 ^ 128, q 12 % 2 ^ 128, q 13 % 2 ^ 128, q 14 % 2 ^ 128,
+    q 15 % 2 ^ 128,
+  ]
+
+  abbrev pub given_words : List ℕ
+  given_words = [
+    x 0 % 2 ^ 64, x 1 % 2 ^ 64, x 2 % 2 ^ 64, x 3 % 2 ^ 64, x 4 % 2 ^ 64, x 5 % 2 ^ 64, x 6 % 2 ^ 64, x 7 % 2 ^ 64,
+    x 8 % 2 ^ 64,
+  ]
+
+  abbrev pub given_vectors : List ℕ
+  given_vectors = [
+    q 0 % 2 ^ 128, q 1 % 2 ^ 128, q 2 % 2 ^ 128, q 3 % 2 ^ 128, q 4 % 2 ^ 128, q 5 % 2 ^ 128, q 6 % 2 ^ 128,
+    q 7 % 2 ^ 128,
+  ]
+
+  -- The memory after the frame, after the block, and where `_lend` begins.
+  abbrev pub when_framed : ℕ → ℕ
+  when_framed = laid 16 frame_vectors (block + 368) (laid 8 frame_words (block + 272) ram)
+
+  abbrev pub when_given : ℕ → ℕ
+  when_given =
+      stored 8 (block + 248) (block % 2 ^ 64) (
+        laid 16 given_vectors (block + 96) (
+          stored 8 (block + 80) ((block + 496) % 2 ^ 64) (
+            laid 8 given_words block (stored 8 (block + 264) (x 16 % 2 ^ 64) when_framed))))
+
+  abbrev pub when_asked : (back : ℕ) → ℕ → ℕ
+  when_asked back = stored 8 (block - 8) (back % 2 ^ 64) when_given
+
+  abbrev pub framed : ℕ → ℕ
+  framed = set 22 (block + 272) (set 29 (block + 272) (set 31 (block + 272) x))
+
+  -- What `_lend` finds in the registers.
+  abbrev pub asked : (back : ℕ) → ℕ → ℕ
+  asked back =
+      set 4 (block - 8) (
+        set 16 back (
+          set 7 (block + 224) (
+            set 15 (block - 3840) (
+              set 31 (block - 4080) (set 4 block (set 21 block (set 9 (block + 496) (set 31 block framed))))))))
+
+-- ## What each part leaves
+
+mod _ {readable writable : (address : ℕ) → Bool} (may_move : (from to : ℕ) → Bool) (block : ℕ) where
+  -- What `_lend` leaves in the block. `c` is where C's own stack goes on, and `s` where ours does.
+  pub record Lent (ram : ℕ → ℕ) : Type 0 where
+    pub is_whole : load 8 (block + 248) ram % 16 ≡ 0
+    pub is_high : load 8 (block + 248) ram < 2 ^ 47
+    pub has_width : 16 ≤ load 8 (block + 248) ram
+    pub is_apart : (load 8 (block + 248) ram ≤ block) ⊎ (block + 512 ≤ load 8 (block + 248) ram)
+    pub may_mark : AllPass writable (range (load 8 (block + 248) ram - 16) 8)
+    pub has_top : 16 ≤ load 8 (block + 224) ram
+    pub may_push : AllPass writable (range (load 8 (block + 224) ram / 16 * 16 - 8) 8)
+    pub is_beside :
+        (load 8 (block + 224) ram / 16 * 16 ≤ block) ⊎ (block + 504 ≤ load 8 (block + 224) ram / 16 * 16)
+    pub are_two :
+        (load 8 (block + 224) ram / 16 * 16 + 16 ≤ load 8 (block + 248) ram)
+        ⊎ (load 8 (block + 248) ram ≤ load 8 (block + 224) ram / 16 * 16)
+    pub may_look : AllPass readable (range (load 8 (block + 248) ram - 16) 8)
+    pub may_go : may_move (block - 4080) (load 8 (block + 248) ram) ≡ true
+    pub may_put : may_move (load 8 (block + 248) ram) (load 8 (block + 248) ram - 16) ≡ true
+    pub may_return : may_move (load 8 (block + 248) ram - 16) block ≡ true
+
+mod _ (base block : ℕ) where
+  abbrev pub marked : (ram : ℕ → ℕ) → ℕ → ℕ
+  marked ram = stored 8 (load 8 (block + 248) ram - 16) (block % 2 ^ 64) ram
+
+  -- What the code finds in the registers, beside its own arguments: the block, and its stack, limit and thread.
+  abbrev pub prepared : (ram x : ℕ → ℕ) → ℕ → ℕ
+  prepared ram x =
+      set 4 (load 8 (block + 224) ram / 16 * 16 - 8) (
+        set 16 (base + 192) (
+          set 17 (load 8 (block + 264) (marked ram)) (
+            set 31 (load 8 (block + 248) ram - 16) (
+              set 31 (load 8 (block + 248) ram) (
+                set 10 block (
+                  set 9 (load 8 (block + 248) ram) (
+                    set 5 0 (
+                      set 14 (load 8 (block + 240) ram) (
+                        set 15 (load 8 (block + 232) ram) (
+                          set 4 (load 8 (block + 224) ram / 16 * 16) (
+                            set 9 (load 8 (block + 224) ram) (set 21 block x))))))))))))
+
+  abbrev pub handed : (ram x : ℕ → ℕ) → ℕ → ℕ
+  handed ram x = set 30 (base + 192) (prepared ram x)
+
+  abbrev pub when_handed : (ram : ℕ → ℕ) → ℕ → ℕ
+  when_handed ram = stored 8 (load 8 (block + 224) ram / 16 * 16 - 8) ((base + 192) % 2 ^ 64) (marked ram)
+
+  -- The word at SP says where the block is. X21 may be anything here.
+  abbrev pub returned : (mark : ℕ) (ram x : ℕ → ℕ) → ℕ → ℕ
+  returned mark ram x =
+      set 4 (block - 8) (
+        set 16 (base + 228) (
+          set 7 (block + 224) (
+            set 15 (block - 3840) (
+              set 31 (block - 4080) (set 4 block (set 31 block (set 21 (load 8 mark ram) x)))))))
+
+mod _ (block : ℕ) (x q ram : ℕ → ℕ) where
+  -- The results are in the block, and what C wants kept is in the frame.
+  abbrev pub kept : ℕ → ℕ
+  kept =
+      set 28 (load 8 (block + 352 + 8) ram) (
+        set 27 (load 8 (block + 352) ram) (
+          set 26 (load 8 (block + 336 + 8) ram) (
+            set 25 (load 8 (block + 336) ram) (
+              set 24 (load 8 (block + 320 + 8) ram) (
+                set 23 (load 8 (block + 320) ram) (
+                  set 22 (load 8 (block + 304 + 8) ram) (
+                    set 21 (load 8 (block + 304) ram) (
+                      set 20 (load 8 (block + 288 + 8) ram) (
+                        set 19 (load 8 (block + 288) ram) (
+                          set 31 (block + 272) (
+                            set 22 (block + 272) (
+                              set 1 (load 8 (block + 8) ram) (
+                                set 0 (load 8 block ram) (set 21 block x))))))))))))))
+
+  abbrev pub left : ℕ → ℕ
+  left = set 30 (load 8 (block + 280) ram) (set 29 (load 8 (block + 272) ram) (set 31 (block + 496) kept))
+
+  abbrev pub left_vectors : ℕ → ℕ
+  left_vectors =
+      set 15 (load 16 (block + 464 + 16) ram) (
+        set 14 (load 16 (block + 464) ram) (
+          set 13 (load 16 (block + 432 + 16) ram) (
+      set 12 (load 16 (block + 432) ram) (
+        set 11 (load 16 (block + 400 + 16) ram) (
+          set 10 (load 16 (block + 400) ram) (
+            set 9 (load 16 (block + 368 + 16) ram) (
+              set 8 (load 16 (block + 368) ram) (
+                set 3 (load 16 (block + 128 + 16) ram) (
+                  set 2 (load 16 (block + 128) ram) (
+                    set 1 (load 16 (block + 96 + 16) ram) (set 0 (load 16 (block + 96) ram) q)))))))))))
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0) (flags : Flags) (base : ℕ)
+    (is_aligned : base % 4 ≡ 0) (is_low : base < 2 ^ 47) (block : ℕ) (is_block : (block % 16 ≡ 0) × (4096 ≤ block))
+    (owns : Owns {readable = readable} {writable = writable} (block - 4096) 4592) where
+  abbrev pub Here : (k sp : ℕ) (x q ram : ℕ → ℕ) → Type 0
+  Here k sp x q ram =
+      Runs (turning_with has_room may_move quiet) image (plain readable writable) Goal (at flags (base + 4 * k) sp x q ram)
+
+  is_low_block : block + 496 < 2 ^ 47
+  is_low_block = omega only (owns.is_user, is_block)
+
+  -- Words 0 to 11 open the frame.
+  opens : {x q ram : ℕ → ℕ}
+      → ((k : ℕ) → k < 33 → HasWord image (base + 4 * k) (get_or entry_words k 0))
+      → may_move (block + 496) (block + 272) ≡ true
+      → Here 12 (block + 272) (framed block x q ram) q (when_framed block x q ram)
+      → Here 0 (block + 496) x q ram
+  unfolding decode decode_more decode_richer
+  opens {x} {q} {ram} word may rest =
+      let low = is_low_block in
+      let words = frame_words block x q ram in
+      let vectors = frame_vectors block x q ram in
+      let opened : (block + 496 + (2 ^ 64 - 224)) % 2 ^ 64 ≡ block + 272 = omega only low in
+      (moves_sp has_room may_move quiet Goal flags base is_aligned is_low 0 (word 0 omega) omega refl (is_whole _ (omega only is_block)) tt
+        (may_write owns (block + 272) 16 (omega only low) (omega only is_block) (omega only is_block))
+        refl (omega only low)
+        (two_more 8 [] (block + 272) (x 29 % 2 ^ 64) (x 30 % 2 ^ 64) _ ram (omega only low) (omega only low)) may
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 1 29 (word 1 omega) omega refl refl refl tt tt refl (omega only low)
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 2 16 (block + 272) (take 2 words) (word 2 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 272 + 16) 16 refl (omega only is_block) (omega only is_block))
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 3 32 (block + 272) (take 4 words) (word 3 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 272 + 32) 16 refl (omega only is_block) (omega only is_block))
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 4 48 (block + 272) (take 6 words) (word 4 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 272 + 48) 16 refl (omega only is_block) (omega only is_block))
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 5 64 (block + 272) (take 8 words) (word 5 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 272 + 64) 16 refl (omega only is_block) (omega only is_block))
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 6 80 (block + 272) (take 10 words) (word 6 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 272 + 80) 16 refl (omega only is_block) (omega only is_block))
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 7 96 (block + 368) (take 0 vectors) (word 7 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 272 + 96) 32 refl (omega only is_block) (omega only is_block))
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 8 128 (block + 368) (take 2 vectors) (word 8 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 272 + 128) 32 refl (omega only is_block) (omega only is_block))
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 9 160 (block + 368) (take 4 vectors) (word 9 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 272 + 160) 32 refl (omega only is_block) (omega only is_block))
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 10 192 (block + 368) (take 6 vectors) (word 10 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 272 + 192) 32 refl (omega only is_block) (omega only is_block))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 11 22 (word 11 omega) omega refl refl refl tt tt refl (omega only low)
+      rest))))))))))))
+
+  -- And the rest up to the branch to `_lend`, which returns to word 34.
+  pub asks : {x q ram : ℕ → ℕ}
+      → ((k : ℕ) → k < 33 → HasWord image (base + 4 * k) (get_or entry_words k 0))
+      → (may_move (block + 496) (block + 272) ≡ true)
+        × (may_move (block + 272) block ≡ true)
+        × (may_move block (block - 4080) ≡ true)
+      → Here 33 (block - 4080) (asked block x q ram (base + 136)) q (when_asked block x q ram (base + 136))
+      → Here 0 (block + 496) x q ram
+  unfolding decode decode_more decode_richer
+  asks {x} {q} {ram} word may rest =
+      let low = is_low_block in
+      let words = given_words block x q ram in
+      let vectors = given_vectors block x q ram in
+      opens word may.0 (moves_sp has_room may_move quiet Goal flags base is_aligned is_low 12 (word 12 omega) omega refl refl tt tt
+        refl (omega only (low, is_block)) refl (may.1)
+      (saves_one has_room may_move quiet Goal flags base is_aligned is_low 13 264 (block + 264) [] (word 13 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 264) 8 refl (omega only is_block) (omega only is_block))
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 14 0 block (take 0 words) (word 14 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 0) 16 refl (omega only is_block) (omega only is_block))
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 15 16 block (take 2 words) (word 15 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 16) 16 refl (omega only is_block) (omega only is_block))
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 16 32 block (take 4 words) (word 16 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 32) 16 refl (omega only is_block) (omega only is_block))
+      (saves_two has_room may_move quiet Goal flags base is_aligned is_low 17 48 block (take 6 words) (word 17 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 48) 16 refl (omega only is_block) (omega only is_block))
+      (saves_one has_room may_move quiet Goal flags base is_aligned is_low 18 64 (block) (take 8 words) (word 18 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 64) 8 refl (omega only is_block) (omega only is_block))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 19 9 (word 19 omega) omega refl refl refl tt tt refl (omega only (low, is_block))
+      (saves_one has_room may_move quiet Goal flags base is_aligned is_low 20 80 (block + 80) [] (word 20 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 80) 8 refl (omega only is_block) (omega only is_block))
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 21 96 (block + 96) (take 0 vectors) (word 21 omega) omega refl (omega only is_block)
+        omega (may_write owns (block + 96) 32 refl (omega only is_block) (omega only is_block))
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 22 128 (block + 96) (take 2 vectors) (word 22 omega) omega refl (omega only is_block)
+        omega (may_write owns (block + 128) 32 refl (omega only is_block) (omega only is_block))
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 23 160 (block + 96) (take 4 vectors) (word 23 omega) omega refl (omega only is_block)
+        omega (may_write owns (block + 160) 32 refl (omega only is_block) (omega only is_block))
+      (saves_vectors has_room may_move quiet Goal flags base is_aligned is_low 24 192 (block + 96) (take 6 vectors) (word 24 omega) omega refl (omega only is_block)
+        omega (may_write owns (block + 192) 32 refl (omega only is_block) (omega only is_block))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 25 21 (word 25 omega) omega refl refl refl tt tt refl (omega only (low, is_block))
+      (saves_one has_room may_move quiet Goal flags base is_aligned is_low 26 248 (block + 248) [] (word 26 omega) omega refl (omega only is_block) omega
+        (may_write owns (block + 248) 8 refl (omega only is_block) (omega only is_block))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 27 4 (word 27 omega) omega refl refl refl tt tt refl (zero-bit_or _ ∙ omega only low)
+      (moves_sp has_room may_move quiet Goal flags base is_aligned is_low 28 (word 28 omega) omega refl refl tt tt
+        refl (omega only (low, is_block)) refl (may.2)
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 29 15 (word 29 omega) omega refl refl refl tt tt refl (omega only (low, is_block))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 30 7 (word 30 omega) omega refl refl refl tt tt refl (omega only (low, is_block))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 31 16 (word 31 omega) omega refl refl refl tt tt refl (omega only is_low)
+      (pushes has_room may_move quiet Goal flags base is_aligned is_low 32 4 (word 32 omega) omega refl refl refl tt
+        (may_write owns (block - 8) 8 (omega only (low, is_block)) (omega only is_block) (omega only is_block))
+        refl (omega only (low, is_block))
+        (Operands.same_store 8 _ ((base + 136) % 2 ^ 64) _ ∙ ap (λ to. stored 8 to ((base + 136) % 2 ^ 64) (when_given block x q ram)) (omega only (low, is_block)))
+      rest)))))))))))))))))))))
+
+  -- ## From `_lend` to the code that C asked for
+
+  pub goes_there : {x q ram : ℕ → ℕ}
+      → ((j : ℕ) → j < 14 → HasWord image (base + 4 * (j + 34)) (get_or goes_words j 0))
+      → Lent {readable = readable} {writable = writable} may_move block ram
+      → Runs (turning_with has_room may_move quiet) image (plain readable writable) Goal
+        (at flags (load 8 (block + 264) ram) (load 8 (block + 248) ram - 16) (handed base block ram x) q (when_handed base block ram))
+      → Here 34 (block - 4080) x q ram
+  unfolding decode decode_more decode_richer
+  goes_there {x} {q} {ram} word lent rest =
+      let low = is_low_block in
+      let c = load 8 (block + 248) ram in
+      let top = load 8 (block + 224) ram in
+      let below : top < 2 ^ 64 = load-lt 8 (block + 224) ram in
+      let marks : (c % 2 ^ 64 + (2 ^ 64 - 16)) % 2 ^ 64 ≡ c - 16 = omega only (lent.is_high, lent.has_width) in
+      let pushed : (top / 16 * 16 % 2 ^ 64 + (2 ^ 64 - 8)) % 2 ^ 64 ≡ top / 16 * 16 - 8 =
+        omega only (below, lent.has_top) in
+      let target : load 8 (block + 264) (marked base block ram) % 2 ^ 64 ≡ load 8 (block + 264) ram =
+        ap (◌% 2 ^ 64)
+            (load_unchanged 8 (block + 264) (stored_writes 8 (c - 16) (block % 2 ^ 64) ram)
+              (omega only (lent.is_apart, lent.has_width)))
+          ∙ omega only (load-lt 8 (block + 264) ram) in
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 34 21 (word 0 omega) omega refl refl refl tt tt refl (omega only (low, is_block))
+      (gets has_room may_move quiet Goal flags base is_aligned is_low 35 9 (block + 224) (word 1 omega) omega refl refl (omega only (low, is_block))
+        (may_read owns (block + 224) 8 refl (omega only is_block) (omega only is_block))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 36 4 (word 2 omega) omega refl refl refl tt tt refl (rounded_down _ (load-lt 8 (block + 224) ram))
+      (gets has_room may_move quiet Goal flags base is_aligned is_low 37 15 (block + 232) (word 3 omega) omega refl refl (omega only (low, is_block))
+        (may_read owns (block + 232) 8 refl (omega only is_block) (omega only is_block))
+      (gets has_room may_move quiet Goal flags base is_aligned is_low 38 14 (block + 240) (word 4 omega) omega refl refl (omega only (low, is_block))
+        (may_read owns (block + 240) 8 refl (omega only is_block) (omega only is_block))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 39 5 (word 5 omega) omega refl refl refl tt tt refl omega
+      (gets has_room may_move quiet Goal flags base is_aligned is_low 40 9 (block + 248) (word 6 omega) omega refl refl (omega only (low, is_block))
+        (may_read owns (block + 248) 8 refl (omega only is_block) (omega only is_block))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 41 10 (word 7 omega) omega refl refl refl tt tt refl (zero-bit_or _ ∙ omega only low)
+      (moves_sp has_room may_move quiet Goal flags base is_aligned is_low 42 (word 8 omega) omega refl refl tt tt
+        refl (omega only lent.is_high) refl lent.may_go
+      (moves_sp has_room may_move quiet Goal flags base is_aligned is_low 43 (word 9 omega) omega refl (is_whole _ lent.is_whole) tt
+        (subst⁻¹ (λ at. AllPass writable (range at 8)) marks lent.may_mark)
+        refl marks (Operands.same_store 8 _ (block % 2 ^ 64) ram ∙ ap (λ to. stored 8 to (block % 2 ^ 64) ram) marks) lent.may_put
+      (gets has_room may_move quiet Goal flags base is_aligned is_low 44 17 (block + 264) (word 10 omega) omega refl refl (omega only (low, is_block))
+        (may_read owns (block + 264) 8 refl (omega only is_block) (omega only is_block))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 45 16 (word 11 omega) omega refl refl refl tt tt refl (omega only is_low)
+      (pushes has_room may_move quiet Goal flags base is_aligned is_low 46 4 (word 12 omega) omega refl refl refl tt
+        (subst⁻¹ (λ at. AllPass writable (range at 8)) pushed lent.may_push) refl pushed
+        (Operands.same_store 8 _ ((base + 192) % 2 ^ 64) _ ∙ ap (λ to. stored 8 to ((base + 192) % 2 ^ 64) (marked base block ram)) pushed)
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (call_register 17)} 47 (word 13 omega) refl refl refl tt tt
+        (ap (λ back. at flags (load 8 (block + 264) (marked base block ram) % 2 ^ 64) (c - 16) (set 30 back (prepared base block ram x)) q (when_handed base block ram)) (omega only is_low) ∙ ap (λ to. at flags to (c - 16) (handed base block ram x) q (when_handed base block ram)) target)
+      rest))))))))))))))
+
+  -- ## From that code to `_take_back`
+
+  pub asks_again : {x q ram : ℕ → ℕ} (mark : ℕ)
+      → ((j : ℕ) → j < 8 → HasWord image (base + 4 * (j + 48)) (get_or again_words j 0))
+      → (mark % 16 ≡ 0) × (mark < 2 ^ 47)
+      → AllPass readable (range mark 8)
+      → load 8 mark ram ≡ block
+      → (may_move mark block ≡ true) × (may_move block (block - 4080) ≡ true)
+      → Here 56 (block - 4080) (returned base block mark ram x) q (stored 8 (block - 8) ((base + 228) % 2 ^ 64) ram)
+      → Here 48 mark x q ram
+  unfolding decode decode_more decode_richer
+  asks_again {x} {q} {ram} mark word is_place can_read is_mark may rest =
+      let low = is_low_block in
+      (gets has_room may_move quiet Goal flags base is_aligned is_low {offset = 0} 48 21 mark (word 0 omega) omega refl (is_whole _ is_place.0) (omega only is_place) can_read
+      (moves_sp has_room may_move quiet Goal flags base is_aligned is_low 49 (word 1 omega) omega refl refl tt tt refl (rw is_mark (omega only low)) refl may.0
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 50 4 (word 2 omega) omega refl refl refl tt tt refl (zero-bit_or _ ∙ rw is_mark (omega only low))
+      (moves_sp has_room may_move quiet Goal flags base is_aligned is_low 51 (word 3 omega) omega refl refl tt tt refl (omega only (low, is_block)) refl may.1
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 52 15 (word 4 omega) omega refl refl refl tt tt refl (rw is_mark (omega only (low, is_block)))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 53 7 (word 5 omega) omega refl refl refl tt tt refl (rw is_mark (omega only (low, is_block)))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 54 16 (word 6 omega) omega refl refl refl tt tt refl (omega only is_low)
+      (pushes has_room may_move quiet Goal flags base is_aligned is_low 55 4 (word 7 omega) omega refl refl refl tt
+        (may_write owns (block - 8) 8 (omega only (low, is_block)) (omega only is_block) (omega only is_block)) refl (omega only (low, is_block))
+        (Operands.same_store 8 _ ((base + 228) % 2 ^ 64) _ ∙ ap (λ to. stored 8 to ((base + 228) % 2 ^ 64) ram) (omega only (low, is_block)))
+      rest))))))))
+
+  -- ## And back to C
+
+  mod _ (x q ram : ℕ → ℕ) where
+    pub gives_back :
+        ((j : ℕ) → j < 17 → HasWord image (base + 4 * (j + 57)) (get_or back_words j 0))
+        → (may_move (block - 4080) (block + 272) ≡ true) × (may_move (block + 272) (block + 496) ≡ true)
+        → Runs (turning_with has_room may_move quiet) image (plain readable writable) Goal
+          (at flags (load 8 (block + 280) ram) (block + 496) (left block x q ram) (left_vectors block x q ram) ram)
+        → Here 57 (block - 4080) x q ram
+    unfolding decode decode_more decode_richer
+    gives_back word may rest =
+        let low = is_low_block in
+        let first : (block + 272) % 2 ^ 64 ≡ block + 272 = omega only low in
+        let second : ((block + 272) % 2 ^ 64 + 8) % 2 ^ 64 ≡ block + 280 = omega only low in
+        let past : ((block + 272) % 2 ^ 64 + 224) % 2 ^ 64 ≡ block + 496 = omega only low in
+        let after = (base + 4 * 72 + 4) % 2 ^ 64 in
+        let one = RicherRuns.load_bytes 8 ((block + 272) % 2 ^ 64) ram in
+        let two = RicherRuns.load_bytes 8 (((block + 272) % 2 ^ 64 + 8) % 2 ^ 64) ram in
+        (sets has_room may_move quiet Goal flags base is_aligned is_low 57 21 (word 0 omega) omega refl refl refl tt tt refl (omega only (low, is_block))
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 58 0 1 block (word 1 omega) omega refl refl (omega only (low, is_block)) (may_read owns (block) 16 refl (omega only is_block) (omega only is_block))
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 59 0 1 (block + 96) (word 2 omega) omega refl refl (omega only (low, is_block)) (may_read owns (block + 96) 32 refl (omega only is_block) (omega only is_block))
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 60 2 3 (block + 128) (word 3 omega) omega refl refl (omega only (low, is_block)) (may_read owns (block + 128) 32 refl (omega only is_block) (omega only is_block))
+      (sets has_room may_move quiet Goal flags base is_aligned is_low 61 22 (word 4 omega) omega refl refl refl tt tt refl (omega only (low, is_block))
+      (moves_sp has_room may_move quiet Goal flags base is_aligned is_low 62 (word 5 omega) omega refl refl tt tt refl (omega only (low, is_block)) refl may.0
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 63 19 20 (block + 288) (word 6 omega) omega refl (is_whole _ (omega only is_block)) (omega only (low, is_block))
+        (may_read owns (block + 288) 16 refl (omega only is_block) (omega only is_block))
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 64 21 22 (block + 304) (word 7 omega) omega refl (is_whole _ (omega only is_block)) (omega only (low, is_block))
+        (may_read owns (block + 304) 16 refl (omega only is_block) (omega only is_block))
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 65 23 24 (block + 320) (word 8 omega) omega refl (is_whole _ (omega only is_block)) (omega only (low, is_block))
+        (may_read owns (block + 320) 16 refl (omega only is_block) (omega only is_block))
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 66 25 26 (block + 336) (word 9 omega) omega refl (is_whole _ (omega only is_block)) (omega only (low, is_block))
+        (may_read owns (block + 336) 16 refl (omega only is_block) (omega only is_block))
+      (gets_two has_room may_move quiet Goal flags base is_aligned is_low 67 27 28 (block + 352) (word 10 omega) omega refl (is_whole _ (omega only is_block)) (omega only (low, is_block))
+        (may_read owns (block + 352) 16 refl (omega only is_block) (omega only is_block))
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 68 8 9 (block + 368) (word 11 omega) omega refl (is_whole _ (omega only is_block)) (omega only (low, is_block))
+        (may_read owns (block + 368) 32 refl (omega only is_block) (omega only is_block))
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 69 10 11 (block + 400) (word 12 omega) omega refl (is_whole _ (omega only is_block)) (omega only (low, is_block))
+        (may_read owns (block + 400) 32 refl (omega only is_block) (omega only is_block))
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 70 12 13 (block + 432) (word 13 omega) omega refl (is_whole _ (omega only is_block)) (omega only (low, is_block))
+        (may_read owns (block + 432) 32 refl (omega only is_block) (omega only is_block))
+      (gets_vectors has_room may_move quiet Goal flags base is_aligned is_low 71 14 15 (block + 464) (word 14 omega) omega refl (is_whole _ (omega only is_block)) (omega only (low, is_block))
+        (may_read owns (block + 464) 32 refl (omega only is_block) (omega only is_block))
+      (turns_to has_room may_move quiet Goal flags base is_aligned is_low 72 (word 15 omega) omega refl (is_whole _ (omega only is_block)) tt
+        (may_read owns (block + 272) 16 (omega only (low, is_block)) (omega only is_block) (omega only is_block))
+        (ap (λ to. at flags after to (set 30 two (set 29 one (set 31 to (kept block x q ram)))) (left_vectors block x q ram) ram) past
+          ∙ ap (λ it. at flags after (block + 496) (set 30 two (set 29 it (set 31 (block + 496) (kept block x q ram)))) (left_vectors block x q ram) ram)
+            (same_load 8 _ ram ∙ ap (λ at. load 8 at ram) first)
+          ∙ ap
+            (λ it. at flags after (block + 496)
+              (set 30 it (set 29 (load 8 (block + 272) ram) (set 31 (block + 496) (kept block x q ram)))) (left_vectors block x q ram) ram)
+            (same_load 8 _ ram ∙ ap (λ at. load 8 at ram) second)) may.1
+      (goes_to has_room may_move quiet Goal flags base is_aligned is_low {i = richer (return 30)} 73 (word 16 omega) refl refl refl tt tt
+        (ap (λ to. at flags to (block + 496) (left block x q ram) (left_vectors block x q ram) ram) (omega only (load-lt 8 (block + 280) ram)))
+      rest)))))))))))))))))

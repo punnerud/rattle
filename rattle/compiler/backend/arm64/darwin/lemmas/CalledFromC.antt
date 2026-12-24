@@ -1,0 +1,333 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A call from C, from `_enter`'s first word to its return. C gets back all that it wants kept, whatever the program's code does
+-- to X21 and X22, if that code leaves two things alone: the word at the SP that it gets, and `_enter`'s frame with what
+-- `_lend` put below it. Both are the caller's, so C that this code calls has to leave them alone too.
+--
+-- `_lend` and `_take_back` are premises here. They are to come back to where they were called from with SP as it was, and to
+-- write in the block only what is theirs.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.Entered use
+    Lent, again_words, asked, asks, asks_again, back_words, entry_words, frame_vectors, frame_words, gives_back,
+    given_vectors, given_words, goes_there, goes_words, handed, marked, returned, when_asked, when_framed, when_given,
+    when_handed
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf
+from Rattle.arm64_darwin.specs.Lemmas.Stepping use Flags, Owns, at, laid, laid_has, laid_writes, set
+from Rattle.arm64_darwin.specs.Turning use turning_with
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.assembler.specs.Follows use Runs, advances, arrives
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load-stored, load_cong, load_unchanged, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from RattleFunction.Processor use Cpu, Image, plain
+from native.List use get_or
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The bytes there are as they were.
+abbrev pub Same : (low size : ℕ) (old new : ℕ → ℕ) → Type 0
+Same low size old new = (a : ℕ) → low ≤ a → a < low + size → new a ≡ old a
+
+same_word : {low size : ℕ} {old new : ℕ → ℕ} (count a : ℕ)
+    → Same low size old new
+    → low ≤ a
+    → a + count ≤ low + size
+    → load count a new ≡ load count a old
+same_word {old = old} {new = new} count a same above below =
+    load_cong count a a old new λ i inside. ap (◌% 256) (same (a + i) (omega only above) (omega only (below, inside)))
+
+abbrev pub flags_of : Cpu Registers → Flags
+flags_of now = record {
+  n = now.registers.n;
+  z = now.registers.z;
+  c = now.registers.c;
+  v = now.registers.v;
+}
+
+abbrev pub AllVectors : List (ℕ × ℕ) → (q : ℕ → ℕ) → Type 0
+AllVectors [] _ = Unit
+AllVectors ((number, word) ∷ rest) q = (q number % 2 ^ 128 ≡ word) × AllVectors rest q
+
+-- X19 to X29 and V8 to V15. C asks only for the low half of each of these eight.
+abbrev pub own_words : (x : ℕ → ℕ) → List (ℕ × ℕ)
+own_words x = [
+  (19, x 19 % 2 ^ 64), (20, x 20 % 2 ^ 64), (21, x 21 % 2 ^ 64), (22, x 22 % 2 ^ 64), (23, x 23 % 2 ^ 64),
+  (24, x 24 % 2 ^ 64), (25, x 25 % 2 ^ 64), (26, x 26 % 2 ^ 64), (27, x 27 % 2 ^ 64), (28, x 28 % 2 ^ 64),
+  (29, x 29 % 2 ^ 64),
+]
+
+abbrev pub own_vectors : (q : ℕ → ℕ) → List (ℕ × ℕ)
+own_vectors q = [
+  (8, q 8 % 2 ^ 128), (9, q 9 % 2 ^ 128), (10, q 10 % 2 ^ 128), (11, q 11 % 2 ^ 128), (12, q 12 % 2 ^ 128),
+  (13, q 13 % 2 ^ 128), (14, q 14 % 2 ^ 128), (15, q 15 % 2 ^ 128),
+]
+
+mod _ (block : ℕ) (x q ram : ℕ → ℕ) (is_block : 4096 ≤ block) where
+  -- What comes after the frame leaves it.
+  frame_stays : (back : ℕ) → Same (block + 272) 224 (when_framed block x q ram) (when_asked block x q ram back)
+  frame_stays back a above below =
+      let framed = when_framed block x q ram in
+      let one = stored 8 (block + 264) (x 16 % 2 ^ 64) framed in
+      let two = laid 8 (given_words block x q ram) block one in
+      let three = stored 8 (block + 80) ((block + 496) % 2 ^ 64) two in
+      let four = laid 16 (given_vectors block x q ram) (block + 96) three in
+      (stored_writes 8 (block - 8) (back % 2 ^ 64) (when_given block x q ram)).keeps a (omega only above)
+      ∙ (stored_writes 8 (block + 248) (block % 2 ^ 64) four).keeps a (omega only above)
+      ∙ (laid_writes 16 (given_vectors block x q ram) (block + 96) three).keeps a (omega only above)
+      ∙ (stored_writes 8 (block + 80) ((block + 496) % 2 ^ 64) two).keeps a (omega only above)
+      ∙ (laid_writes 8 (given_words block x q ram) block one).keeps a (omega only above)
+      ∙ (stored_writes 8 (block + 264) (x 16 % 2 ^ 64) framed).keeps a (omega only above)
+
+  -- So as long as nothing writes there, it has what C had.
+  has_word : {now : ℕ → ℕ} (i : ℕ)
+      → Same (block + 272) 224 (when_framed block x q ram) now
+      → i < 12
+      → load 8 (block + 272 + 8 * i) now ≡ get_or (frame_words block x q ram) i 0 % 256 ^ 8
+  has_word i same inside =
+      same_word 8 (block + 272 + 8 * i) same (omega only tt) (omega only inside)
+      ∙ load_unchanged 8 (block + 272 + 8 * i)
+        (laid_writes 16 (frame_vectors block x q ram) (block + 368) (laid 8 (frame_words block x q ram) (block + 272) ram))
+        (inl (omega only inside))
+      ∙ laid_has 8 (frame_words block x q ram) (block + 272) ram i inside
+
+  has_vector : {now : ℕ → ℕ} (i : ℕ)
+      → Same (block + 272) 224 (when_framed block x q ram) now
+      → i < 8
+      → load 16 (block + 368 + 16 * i) now ≡ get_or (frame_vectors block x q ram) i 0 % 256 ^ 16
+  has_vector i same inside =
+      same_word 16 (block + 368 + 16 * i) same (omega only tt) (omega only inside)
+      ∙ laid_has 16 (frame_vectors block x q ram) (block + 368) (laid 8 (frame_words block x q ram) (block + 272) ram) i
+        inside
+
+  -- The block names the code that C asked for.
+  has_code : (back : ℕ) → load 8 (block + 264) (when_asked block x q ram back) ≡ x 16 % 2 ^ 64
+  has_code back =
+      let one = stored 8 (block + 264) (x 16 % 2 ^ 64) (when_framed block x q ram) in
+      let two = laid 8 (given_words block x q ram) block one in
+      let three = stored 8 (block + 80) ((block + 496) % 2 ^ 64) two in
+      let four = laid 16 (given_vectors block x q ram) (block + 96) three in
+      load_unchanged 8 (block + 264) (stored_writes 8 (block - 8) (back % 2 ^ 64) (when_given block x q ram)) (inr omega)
+      ∙ load_unchanged 8 (block + 264) (stored_writes 8 (block + 248) (block % 2 ^ 64) four) (inr omega)
+      ∙ load_unchanged 8 (block + 264) (laid_writes 16 (given_vectors block x q ram) (block + 96) three) (inr omega)
+      ∙ load_unchanged 8 (block + 264) (stored_writes 8 (block + 80) ((block + 496) % 2 ^ 64) two) (inr omega)
+      ∙ load_unchanged 8 (block + 264) (laid_writes 8 (given_words block x q ram) block one) (inr omega)
+      ∙ load-stored 8 (block + 264) (x 16 % 2 ^ 64) (when_framed block x q ram)
+      ∙ omega
+
+  word_back : {now : ℕ → ℕ} (i a own : ℕ)
+      → Same (block + 272) 224 (when_framed block x q ram) now
+      → i < 12
+      → a ≡ block + 272 + 8 * i
+      → get_or (frame_words block x q ram) i 0 ≡ own % 2 ^ 64
+      → load 8 a now % 2 ^ 64 ≡ own % 2 ^ 64
+  word_back {now} i a own same inside is means =
+      ap (λ at. load 8 at now % 2 ^ 64) is
+      ∙ omega only (has_word i same inside, means)
+
+  vector_back : {now : ℕ → ℕ} (i a own : ℕ)
+      → Same (block + 272) 224 (when_framed block x q ram) now
+      → i < 8
+      → a ≡ block + 368 + 16 * i
+      → get_or (frame_vectors block x q ram) i 0 ≡ own % 2 ^ 128
+      → load 16 a now % 2 ^ 128 ≡ own % 2 ^ 128
+  vector_back {now} i a own same inside is means =
+      ap (λ at. load 16 at now % 2 ^ 128) is
+      ∙ omega only (has_vector i same inside, means)
+
+is_at : (last : Cpu Registers) {pc sp : ℕ}
+    → last.registers.pc ≡ pc
+    → last.registers.sp ≡ sp
+    → last ≡ at (flags_of last) pc sp last.registers.x last.registers.q last.bytes
+is_at last is has =
+    ap (λ pc. at (flags_of last) pc last.registers.sp last.registers.x last.registers.q last.bytes) is
+    ∙ ap (λ sp. at (flags_of last) _ sp last.registers.x last.registers.q last.bytes) has
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    {readable writable : (address : ℕ) → Bool} (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base < 2 ^ 47)
+    (block : ℕ) (is_block : (block % 16 ≡ 0) × (4096 ≤ block))
+    (owns : Owns {readable = readable} {writable = writable} (block - 4096) 4592) where
+  abbrev pub Goes : (Cpu Registers → Type 0) → Cpu Registers → Type 0
+  Goes = Runs (turning_with has_room may_move quiet) image (plain readable writable)
+
+  and_then : {Then Also : Cpu Registers → Type 0} {now : Cpu Registers}
+      → ((last : Cpu Registers) → Then last → Goes Also last)
+      → Goes Then now
+      → Goes Also now
+  and_then so (arrives there) = so _ there
+  and_then so (advances may goes) = advances may λ after step. and_then so (goes after step)
+
+  -- `before` is what memory had when the routine began, and `Lends` what else it promises of what it leaves.
+  pub record HasLent (Lends : (ram : ℕ → ℕ) → Type 0) (before : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ base + 136
+    pub has_sp : last.registers.sp ≡ block - 4080
+    pub keeps_block : Same block 224 before last.bytes
+    pub keeps_frame : Same (block + 264) 232 before last.bytes
+    pub has_lent : Lent {readable = readable} {writable = writable} may_move block last.bytes
+    pub lends : Lends last.bytes
+
+  -- The program's code comes back as a call does. `Leaves` is what it promises of the block.
+  pub record HasRun (Leaves : (ram : ℕ → ℕ) → Type 0) (sp : ℕ) (before : ℕ → ℕ) (last : Cpu Registers)
+      : Type 0 where
+    pub is_there : last.registers.pc ≡ base + 192
+    pub has_sp : last.registers.sp ≡ sp
+    pub keeps_word : Same sp 8 before last.bytes
+    pub keeps_frame : Same (block + 224) 272 before last.bytes
+    pub leaves : Leaves last.bytes
+
+  pub record HasTaken (before : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ base + 228
+    pub has_sp : last.registers.sp ≡ block - 4080
+    pub keeps_block : Same block 224 before last.bytes
+    pub keeps_frame : Same (block + 264) 232 before last.bytes
+
+  -- What C finds, where `x` and `q` are the registers that it called with.
+  pub record IsBackInC (x q : ℕ → ℕ) (Leaves : (ram : ℕ → ℕ) → Type 0) (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ x 30 % 2 ^ 64
+    pub has_sp : last.registers.sp ≡ block + 496
+    pub keeps_words : AllOf (own_words x) last.registers.x
+    pub keeps_vectors : AllVectors (own_vectors q) last.registers.q
+    -- The block as the program's code left it, and the results in it.
+    pub answered : ℕ → ℕ
+    pub is_left : Leaves answered
+    pub has_words :
+        (last.registers.x 0 ≡ load 8 block answered) × (last.registers.x 1 ≡ load 8 (block + 8) answered)
+    pub has_vectors :
+        (last.registers.q 0 ≡ load 16 (block + 96) answered) × (last.registers.q 1 ≡ load 16 (block + 96 + 16) answered)
+        × (last.registers.q 2 ≡ load 16 (block + 128) answered) × (last.registers.q 3 ≡ load 16 (block + 128 + 16) answered)
+
+  -- `flags` are the flags at the time, which nothing here reads.
+  pub comes_back : (Lends Leaves : (ram : ℕ → ℕ) → Type 0) (flags : Flags) (x q ram : ℕ → ℕ)
+      → ((k : ℕ) → k < 33 → HasWord image (base + 4 * k) (get_or entry_words k 0))
+      → ((j : ℕ) → j < 14 → HasWord image (base + 4 * (j + 34)) (get_or goes_words j 0))
+      → ((j : ℕ) → j < 8 → HasWord image (base + 4 * (j + 48)) (get_or again_words j 0))
+      → ((j : ℕ) → j < 17 → HasWord image (base + 4 * (j + 57)) (get_or back_words j 0))
+      → (may_move (block + 496) (block + 272) ≡ true) × (may_move (block + 272) block ≡ true)
+        × (may_move block (block - 4080) ≡ true) × (may_move (block - 4080) (block + 272) ≡ true)
+        × (may_move (block + 272) (block + 496) ≡ true)
+      -- `_lend`, from the branch to it.
+      → Goes (HasLent Lends (when_asked block x q ram (base + 136)))
+        (at flags (base + 132) (block - 4080) (asked block x q ram (base + 136)) q (when_asked block x q ram (base + 136)))
+      -- The code that C asked for. It finds the arguments in the block.
+      → ((then : Flags) (x' q' lent : ℕ → ℕ)
+          → Lent {readable = readable} {writable = writable} may_move block lent
+          → Same block 224 (when_asked block x q ram (base + 136)) lent
+          → load 8 (block + 264) lent ≡ x 16 % 2 ^ 64
+          → Goes (HasRun Leaves (load 8 (block + 248) lent - 16) (when_handed base block lent))
+            (at then (x 16 % 2 ^ 64) (load 8 (block + 248) lent - 16) (handed base block lent x') q'
+              (when_handed base block lent)))
+      -- `_take_back`, from the branch to it. What `_lend` left is still there.
+      → ((then : Flags) (x' q' lent now : ℕ → ℕ) (mark : ℕ)
+          → Lends lent
+          → Same (block + 224) 272 lent now
+          → Goes (HasTaken (stored 8 (block - 8) ((base + 228) % 2 ^ 64) now))
+            (at then (base + 224) (block - 4080) (returned base block mark now x') q'
+              (stored 8 (block - 8) ((base + 228) % 2 ^ 64) now)))
+      → Goes (IsBackInC x q Leaves) (at flags (base + 0) (block + 496) x q ram)
+  comes_back Lends Leaves flags x q ram entry goes again back may lends runs takes =
+      asks has_room may_move quiet (IsBackInC x q Leaves) flags base is_aligned is_low block is_block owns entry
+        (may.0, may.1, may.2)
+        (and_then after_lent lends)
+    where
+      at_least : 4096 ≤ block
+      at_least = is_block.1
+
+      user : block + 496 < 2 ^ 47
+      user = omega only (owns.is_user, is_block)
+
+      asked_ram : ℕ → ℕ
+      asked_ram = when_asked block x q ram (base + 136)
+
+      after_taken : (answered : ℕ → ℕ)
+          → Same (block + 272) 224 (when_framed block x q ram) answered
+          → Leaves answered
+          → (last : Cpu Registers)
+          → HasTaken (stored 8 (block - 8) ((base + 228) % 2 ^ 64) answered) last
+          → Goes (IsBackInC x q Leaves) last
+      after_taken answered kept is_left last taken =
+          let now = last.bytes in
+          let pushed = stored_writes 8 (block - 8) ((base + 228) % 2 ^ 64) answered in
+          let framed : Same (block + 272) 224 (when_framed block x q ram) now = λ a above below.
+            taken.keeps_frame a (omega only above) (omega only below) ∙ pushed.keeps a (omega only above)
+            ∙ kept a above below in
+          let same_block : Same block 224 answered now = λ a above below.
+            taken.keeps_block a above below ∙ pushed.keeps a (omega only (above, at_least)) in
+          let own = last.registers in
+          subst⁻¹ (Goes (IsBackInC x q Leaves)) (is_at last taken.is_there taken.has_sp)
+            (gives_back has_room may_move quiet (IsBackInC x q Leaves) (flags_of last) base is_aligned is_low block
+              is_block owns own.x own.q now back (may.3, may.4)
+              (arrives (record {
+                is_there =
+                    omega only
+                      (word_back block x q ram at_least 1 (block + 280) (x 30) framed omega omega refl,
+                        load-lt 8 (block + 280) now);
+                has_sp = refl;
+                keeps_words = (word_back block x q ram at_least 2 (block + 288) (x 19) framed omega omega refl, (word_back block x q ram at_least 3 (block + 288 + 8) (x 20) framed omega omega refl, (word_back block x q ram at_least 4 (block + 304) (x 21) framed omega omega refl, (word_back block x q ram at_least 5 (block + 304 + 8) (x 22) framed omega omega refl, (word_back block x q ram at_least 6 (block + 320) (x 23) framed omega omega refl, (word_back block x q ram at_least 7 (block + 320 + 8) (x 24) framed omega omega refl, (word_back block x q ram at_least 8 (block + 336) (x 25) framed omega omega refl, (word_back block x q ram at_least 9 (block + 336 + 8) (x 26) framed omega omega refl, (word_back block x q ram at_least 10 (block + 352) (x 27) framed omega omega refl, (word_back block x q ram at_least 11 (block + 352 + 8) (x 28) framed omega omega refl, (word_back block x q ram at_least 0 (block + 272) (x 29) framed omega omega refl, tt)))))))))));
+                keeps_vectors = (vector_back block x q ram at_least 0 (block + 368) (q 8) framed omega omega refl, (vector_back block x q ram at_least 1 (block + 368 + 16) (q 9) framed omega omega refl, (vector_back block x q ram at_least 2 (block + 400) (q 10) framed omega omega refl, (vector_back block x q ram at_least 3 (block + 400 + 16) (q 11) framed omega omega refl, (vector_back block x q ram at_least 4 (block + 432) (q 12) framed omega omega refl, (vector_back block x q ram at_least 5 (block + 432 + 16) (q 13) framed omega omega refl, (vector_back block x q ram at_least 6 (block + 464) (q 14) framed omega omega refl, (vector_back block x q ram at_least 7 (block + 464 + 16) (q 15) framed omega omega refl, tt))))))));
+                answered = answered;
+                is_left = is_left;
+                has_words =
+                    (same_word 8 block same_block omega omega, same_word 8 (block + 8) same_block omega omega);
+                has_vectors =
+                    (same_word 16 (block + 96) same_block omega omega, same_word 16 (block + 96 + 16) same_block omega omega,
+                      same_word 16 (block + 128) same_block omega omega,
+                      same_word 16 (block + 128 + 16) same_block omega omega);
+              })))
+
+      -- `lent` is memory as `_lend` left it.
+      after_run : (lent : ℕ → ℕ)
+          → Same (block + 264) 232 asked_ram lent
+          → Lent {readable = readable} {writable = writable} may_move block lent
+          → Lends lent
+          → (last : Cpu Registers)
+          → HasRun Leaves (load 8 (block + 248) lent - 16) (when_handed base block lent) last
+          → Goes (IsBackInC x q Leaves) last
+      after_run lent kept has_lent lends last run =
+          let mark = load 8 (block + 248) lent - 16 in
+          let top = load 8 (block + 224) lent / 16 * 16 in
+          let now = last.bytes in
+          let own = last.registers in
+          let is_mark : load 8 mark now ≡ block =
+            same_word 8 mark run.keeps_word omega omega
+            ∙ load_unchanged 8 mark (stored_writes 8 (top - 8) ((base + 192) % 2 ^ 64) (marked base block lent))
+              (omega only (has_lent.are_two, has_lent.has_top, has_lent.has_width))
+            ∙ load-stored 8 mark (block % 2 ^ 64) lent
+            ∙ omega only (user, is_block) in
+          let still : Same (block + 224) 272 lent now = λ a above below.
+            run.keeps_frame a above below
+            ∙ (stored_writes 8 (top - 8) ((base + 192) % 2 ^ 64) (marked base block lent)).keeps a
+              (omega only (has_lent.is_beside, has_lent.has_top, above, below))
+            ∙ (stored_writes 8 mark (block % 2 ^ 64) lent).keeps a
+              (omega only (has_lent.is_apart, has_lent.has_width, above, below)) in
+          subst⁻¹ (Goes (IsBackInC x q Leaves)) (is_at last run.is_there run.has_sp)
+            (asks_again has_room may_move quiet (IsBackInC x q Leaves) (flags_of last) base is_aligned is_low block
+              is_block owns mark again
+              (omega only (has_lent.is_whole, has_lent.has_width), omega only has_lent.is_high) has_lent.may_look is_mark
+              (has_lent.may_return, may.2)
+              (and_then
+                (after_taken now
+                  (λ a above below.
+                    still a (omega only above) (omega only below) ∙ kept a (omega only above) (omega only below)
+                    ∙ frame_stays block x q ram at_least (base + 136) a above below)
+                  run.leaves)
+                (takes (flags_of last) own.x own.q lent now mark lends still)))
+
+      after_lent : (last : Cpu Registers) → HasLent Lends asked_ram last → Goes (IsBackInC x q Leaves) last
+      after_lent last lent =
+          let now = last.bytes in
+          let own = last.registers in
+          let lands : load 8 (block + 264) now ≡ x 16 % 2 ^ 64 =
+            same_word 8 (block + 264) lent.keeps_frame omega omega ∙ has_code block x q ram at_least (base + 136) in
+          subst⁻¹ (Goes (IsBackInC x q Leaves)) (is_at last lent.is_there lent.has_sp)
+            (goes_there has_room may_move quiet (IsBackInC x q Leaves) (flags_of last) base is_aligned is_low block
+              is_block owns goes lent.has_lent
+              (subst⁻¹
+                (λ to. Goes (IsBackInC x q Leaves)
+                  (at (flags_of last) to (load 8 (block + 248) now - 16) (handed base block now own.x) own.q
+                    (when_handed base block now)))
+                lands
+                (and_then (after_run now lent.keeps_frame lent.has_lent lent.lends)
+                  (runs (flags_of last) own.x own.q now lent.has_lent lent.keeps_block lands))))

@@ -1,0 +1,417 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Steps of code that moves SP, on the processor where it may. All of the registers are known here, as functions, so what a
+-- step leaves is computed and not looked up in a list.
+
+from Arm64.Decode use Instr, decode, richer
+from Arm64.Execute use Machine, access_of, execute, runs, wrap
+use Arm64.Richer
+from Arm64.Richer use ahead, moves, pair, pair_vector
+use Arm64.RicherRuns
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, chip_with
+from Rattle.arm64_darwin.specs.Lemmas.CallingC use same_store
+from Rattle.arm64_darwin.specs.Lemmas.Turned use goes_one_way, turns
+from Rattle.arm64_darwin.specs.Turning use turning_with
+from Rattle.arm64_processor.specs.Chip use IsFollowed
+from Rattle.arm64_theory.specs.Chip use HasWord, IsNext, MayRunBut, cpu_of, machine_of, wanted, writes_sp
+from Rattle.arm64_theory.specs.Lemmas.Ordered use same_load
+from Rattle.assembler.specs.Follows use AllPass, Allows, Runs, advances
+from Rattle.assembler.specs.Lemmas.Bytes use Writes, load-stored, load_unchanged, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from native.Bool use eqb
+from native.List use get_or, length
+from native.Nat use mul-suc
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- ## Words of one size in a row
+
+abbrev pub laid : (size : ℕ) → List ℕ → (at : ℕ) (ram : ℕ → ℕ) → ℕ → ℕ
+laid _ [] _ ram = ram
+laid size (word ∷ rest) at ram = laid size rest (at + size) (stored size at word ram)
+
+pub laid_writes : (size : ℕ) (words : List ℕ) (at : ℕ) (ram : ℕ → ℕ)
+    → Writes at (size * length words) ram (laid size words at ram)
+laid_writes _ [] _ _ = record { keeps = λ _ _. refl }
+laid_writes size (word ∷ rest) at ram =
+    let total = mul-suc size (length rest) in
+    record {
+      keeps = λ a apart.
+          (laid_writes size rest (at + size) (stored size at word ram)).keeps a (omega only (apart, total))
+          ∙ (stored_writes size at word ram).keeps a (omega only (apart, total));
+    }
+
+pub laid_has : (size : ℕ) (words : List ℕ) (at : ℕ) (ram : ℕ → ℕ) (i : ℕ)
+    → i < length words
+    → load size (at + size * i) (laid size words at ram) ≡ get_or words i 0 % 256 ^ size
+laid_has _ [] _ _ _ none_there = absurd (omega only none_there)
+laid_has size (word ∷ rest) at ram zero _ =
+    let same : at + size * 0 ≡ at = omega in
+    ap (λ place. load size place (laid size rest (at + size) (stored size at word ram))) same
+    ∙ load_unchanged size at (laid_writes size rest (at + size) (stored size at word ram)) (inl (omega only tt))
+    ∙ load-stored size at word ram
+laid_has size (word ∷ rest) at ram (suc i) inside =
+    let same : at + size * suc i ≡ at + size + size * i = omega only (mul-suc size i) in
+    ap (λ place. load size place (laid size rest (at + size) (stored size at word ram))) same
+    ∙ laid_has size rest (at + size) (stored size at word ram) i (omega only inside)
+
+length_more : (words : List ℕ) (word : ℕ) → length (words ++ (word ∷ [])) ≡ suc (length words)
+length_more [] _ = refl
+length_more (_ ∷ rest) word = ap suc (length_more rest word)
+
+pub laid_one : (size : ℕ) (words : List ℕ) (at word place : ℕ) (ram : ℕ → ℕ)
+    → place ≡ at + size * length words
+    → stored size place word (laid size words at ram) ≡ laid size (words ++ (word ∷ [])) at ram
+laid_one size [] at word place ram is =
+    let same : place ≡ at = omega only is in ap (λ to. stored size to word ram) same
+laid_one size (first ∷ rest) at word place ram is =
+    laid_one size rest (at + size) word place (stored size at first ram) (omega only (is, mul-suc size (length rest)))
+
+-- The model writes two of them at once.
+pub two_more : (size : ℕ) (words : List ℕ) (at a b place : ℕ) (ram : ℕ → ℕ)
+    → place ≡ at + size * length words
+    → place + size + size < 2 ^ 64
+    → RicherRuns.stored size ((place + size) % 2 ^ 64) b (RicherRuns.stored size place a (laid size words at ram))
+      ≡ laid size ((words ++ (a ∷ [])) ++ (b ∷ [])) at ram
+two_more size words at a b place ram is fits =
+    let total = mul-suc size (length words) in
+    let next : (place + size) % 2 ^ 64 ≡ at + size * length (words ++ (a ∷ [])) =
+      rw (length_more words a) (omega only (is, fits, total)) in
+    same_store size _ b _
+    ∙ ap (stored size ((place + size) % 2 ^ 64) b)
+      (same_store size place a (laid size words at ram) ∙ laid_one size words at a place ram is)
+    ∙ laid_one size (words ++ (a ∷ [])) at b _ ram next
+
+-- And one.
+pub one_more : (size : ℕ) (words : List ℕ) (at a place : ℕ) (ram : ℕ → ℕ)
+    → place ≡ at + size * length words
+    → RicherRuns.stored size place a (laid size words at ram) ≡ laid size (words ++ (a ∷ [])) at ram
+one_more size words at a place ram is =
+    same_store size place a (laid size words at ram) ∙ laid_one size words at a place ram is
+
+-- ## A processor whose registers are known
+
+pub record Flags : Type 0 where
+  pub n : Bool
+  pub z : Bool
+  pub c : Bool
+  pub v : Bool
+
+abbrev pub registers_at : Flags → (pc sp : ℕ) (x q : ℕ → ℕ) → Registers
+registers_at flags pc sp x q = record {
+  x = x;
+  sp = sp;
+  pc = pc;
+  n = flags.n;
+  z = flags.z;
+  c = flags.c;
+  v = flags.v;
+  q = q;
+}
+
+abbrev pub at : Flags → (pc sp : ℕ) (x q ram : ℕ → ℕ) → Cpu Registers
+at flags pc sp x q ram = record { registers = registers_at flags pc sp x q; bytes = ram }
+
+abbrev pub set : (d word : ℕ) (x : ℕ → ℕ) → ℕ → ℕ
+set d word x other = cond (eqb other d) word (x other)
+
+-- What an access from SP needs of it.
+pub is_whole : (sp : ℕ) → sp % 16 ≡ 0 → eqb (sp % 16) 0 ≡ true
+is_whole sp whole = ap (λ rest. eqb rest 0) whole
+
+-- ## Rights
+
+mod _ {readable writable : (address : ℕ) → Bool} where
+  -- Memory that the code may read and write.
+  pub record Owns (low size : ℕ) : Type 0 where
+    pub each : (address : ℕ)
+        → low ≤ address
+        → address < low + size
+        → (readable address ≡ true) × (writable address ≡ true)
+    pub is_user : low + size < 2 ^ 47
+
+  pub may_write : {low size : ℕ} → Owns low size → (a count : ℕ) {place : ℕ}
+      → place ≡ a
+      → low ≤ a
+      → a + count ≤ low + size
+      → AllPass writable (range place count)
+  may_write owns a count {place} is above below = record {
+    each = λ address from to. (owns.each address (omega only (is, above, from)) (omega only (is, below, to))).1;
+    is_low = omega only (is, below, owns.is_user);
+  }
+
+  pub may_read : {low size : ℕ} → Owns low size → (a count : ℕ) {place : ℕ}
+      → place ≡ a
+      → low ≤ a
+      → a + count ≤ low + size
+      → AllPass readable (range place count)
+  may_read owns a count {place} is above below = record {
+    each = λ address from to. (owns.each address (omega only (is, above, from)) (omega only (is, below, to))).0;
+    is_low = omega only (is, below, owns.is_user);
+  }
+
+-- ## Steps
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
+    {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0) (flags : Flags) (base : ℕ)
+    (is_aligned : base % 4 ≡ 0) (is_low : base < 2 ^ 47) where
+  abbrev pub Goes : Cpu Registers → Type 0
+  Goes = Runs (turning_with has_room may_move quiet) image (plain readable writable) Goal
+
+  abbrev pub Here : (k sp : ℕ) (x q ram : ℕ → ℕ) → Type 0
+  Here k sp x q ram = Goes (at flags (base + 4 * k) sp x q ram)
+
+  next_place : (k : ℕ) → k < 1000 → wrap (base + 4 * k + 4) ≡ base + 4 * suc k
+  next_place k near = omega only (is_low, near)
+
+  -- A step that leaves SP, to wherever it goes.
+  pub goes_to : {word sp to : ℕ} {x q ram x' q' ram' : ℕ → ℕ} {i : Instr} (k : ℕ)
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some i
+      → runs i (registers_at flags (base + 4 * k) sp x q) ≡ true
+      → writes_sp i ≡ false
+      → IsFollowed image (registers_at flags (base + 4 * k) sp x q) i
+      → Allows (plain readable writable) (wanted (access_of i (registers_at flags (base + 4 * k) sp x q)))
+      → cpu_of (execute i (machine_of (at flags (base + 4 * k) sp x q ram))) ≡ at flags to sp x' q' ram'
+      → Goes (at flags to sp x' q' ram')
+      → Here k sp x q ram
+  goes_to {i = i} k word means runs_now leaves follows allowed does rest =
+      let next : IsNext image (registers_at flags (base + 4 * k) _ _ _) i = record {
+        word = _;
+        is_aligned = omega only is_aligned;
+        has_word = word;
+        means = means;
+        runs = runs_now;
+      } in
+      advances (inl (inl (i, record { leaves = leaves }, (next, follows, allowed)))) λ after step.
+        subst⁻¹ Goes
+          (goes_one_way has_room may_move quiet image {rights = plain readable writable} next step ∙ does) rest
+
+  -- And to the next word.
+  pub steps : {word sp : ℕ} {x q ram x' q' ram' : ℕ → ℕ} {i : Instr} (k : ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some i
+      → runs i (registers_at flags (base + 4 * k) sp x q) ≡ true
+      → writes_sp i ≡ false
+      → IsFollowed image (registers_at flags (base + 4 * k) sp x q) i
+      → Allows (plain readable writable) (wanted (access_of i (registers_at flags (base + 4 * k) sp x q)))
+      → cpu_of (execute i (machine_of (at flags (base + 4 * k) sp x q ram)))
+        ≡ at flags (wrap (base + 4 * k + 4)) sp x' q' ram'
+      → Here (suc k) sp x' q' ram'
+      → Here k sp x q ram
+  steps {sp = sp} {x' = x'} {q' = q'} {ram' = ram'} k word near means runs_now leaves follows allowed does rest =
+      goes_to k word means runs_now leaves follows allowed (does ∙ ap (λ pc. at flags pc sp x' q' ram') (next_place k near)) rest
+
+  -- A step that moves SP.
+  pub turns_to : {word sp sp' : ℕ} {x q ram x' q' ram' : ℕ → ℕ} {i : Instr} (k : ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some i
+      → runs i (registers_at flags (base + 4 * k) sp x q) ≡ true
+      → IsFollowed image (registers_at flags (base + 4 * k) sp x q) i
+      → Allows (plain readable writable) (wanted (access_of i (registers_at flags (base + 4 * k) sp x q)))
+      → cpu_of (execute i (machine_of (at flags (base + 4 * k) sp x q ram)))
+        ≡ at flags (wrap (base + 4 * k + 4)) sp' x' q' ram'
+      → may_move sp sp' ≡ true
+      → Here (suc k) sp' x' q' ram'
+      → Here k sp x q ram
+  turns_to {sp = sp} {sp' = sp'} {x' = x'} {q' = q'} {ram' = ram'} {i = i} k word near means runs_now follows allowed
+        does may rest =
+      let next : IsNext image (registers_at flags (base + 4 * k) _ _ _) i = record {
+        word = _;
+        is_aligned = omega only is_aligned;
+        has_word = word;
+        means = means;
+        runs = runs_now;
+      } in
+      let is = does ∙ ap (λ pc. at flags pc sp' x' q' ram') (next_place k near) in
+      turns has_room may_move quiet image (next, follows, allowed)
+        (ap (λ (cpu : Cpu Registers). may_move sp cpu.registers.sp) is ∙ may) (subst⁻¹ Goes is rest)
+
+  -- The same where nothing else changes but memory. The model puts SP in the place of an X31 too, which nothing reads.
+  pub moves_sp : {word sp result sp' : ℕ} {x q ram written ram' : ℕ → ℕ} {i : Instr} (k : ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some i
+      → runs i (registers_at flags (base + 4 * k) sp x q) ≡ true
+      → IsFollowed image (registers_at flags (base + 4 * k) sp x q) i
+      → Allows (plain readable writable) (wanted (access_of i (registers_at flags (base + 4 * k) sp x q)))
+      → cpu_of (execute i (machine_of (at flags (base + 4 * k) sp x q ram)))
+        ≡ at flags (wrap (base + 4 * k + 4)) result (set 31 result x) q written
+      → result ≡ sp'
+      → written ≡ ram'
+      → may_move sp sp' ≡ true
+      → Here (suc k) sp' (set 31 sp' x) q ram'
+      → Here k sp x q ram
+  moves_sp {sp' = sp'} {x = x} {q = q} {written = written} {i = i} k word near means runs_now follows allowed does lands
+        leaves may rest =
+      turns_to {i = i} k word near means runs_now follows allowed
+        (does ∙ ap (λ to. at flags (wrap (base + 4 * k + 4)) to (set 31 to x) q written) lands
+          ∙ ap (at flags (wrap (base + 4 * k + 4)) sp' (set 31 sp' x) q) leaves)
+        may rest
+
+  -- ### Stores from SP, which add to words in a row
+
+  -- `STP` of two registers.
+  pub saves_two : {word sp t u : ℕ} {x q ram : ℕ → ℕ} (k offset start : ℕ) (words : List ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some (richer (pair false (ahead 31 offset) t u))
+      → sp % 16 ≡ 0
+      → sp + offset ≡ start + 8 * length words
+      → AllPass writable (range (sp + offset) 16)
+      → let s = registers_at flags (base + 4 * k) sp x q in
+        Here (suc k) sp x q (laid 8 ((words ++ (reg s t ∷ [])) ++ (reg s u ∷ [])) start ram)
+      → Here k sp x q (laid 8 words start ram)
+  saves_two {sp = sp} {t = t} {u = u} {x = x} {q = q} {ram = ram} k offset start words word near means whole is allowed =
+      let s = registers_at flags (base + 4 * k) sp x q in
+      let place : (sp % 2 ^ 64 + offset) % 2 ^ 64 ≡ sp + offset = omega only allowed.is_low in
+      steps {i = richer (pair false (ahead 31 offset) t u)} k word near means (is_whole sp whole) refl tt
+        (subst⁻¹ (λ at. AllPass writable (range at 16)) place allowed)
+        (ap (λ new. at flags (wrap (base + 4 * k + 4)) sp x q new)
+          (two_more 8 words start (reg s t) (reg s u) _ ram (place ∙ is) (omega only (place, allowed.is_low))))
+
+  -- Of two vectors.
+  pub saves_vectors : {word sp t u : ℕ} {x q ram : ℕ → ℕ} (k offset start : ℕ) (words : List ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some (richer (pair_vector false (ahead 31 offset) t u))
+      → sp % 16 ≡ 0
+      → sp + offset ≡ start + 16 * length words
+      → AllPass writable (range (sp + offset) 32)
+      → Here (suc k) sp x q (laid 16 ((words ++ (q t % 2 ^ 128 ∷ [])) ++ (q u % 2 ^ 128 ∷ [])) start ram)
+      → Here k sp x q (laid 16 words start ram)
+  saves_vectors {sp = sp} {t = t} {u = u} {x = x} {q = q} {ram = ram} k offset start words word near means whole is
+        allowed =
+      let place : (sp % 2 ^ 64 + offset) % 2 ^ 64 ≡ sp + offset = omega only allowed.is_low in
+      steps {i = richer (pair_vector false (ahead 31 offset) t u)} k word near means (is_whole sp whole) refl tt
+        (subst⁻¹ (λ at. AllPass writable (range at 32)) place allowed)
+        (ap (λ new. at flags (wrap (base + 4 * k + 4)) sp x q new)
+          (two_more 16 words start (q t % 2 ^ 128) (q u % 2 ^ 128) _ ram (place ∙ is)
+            (omega only (place, allowed.is_low))))
+
+  -- `STR` of a register, or of SP's own copy.
+  pub saves_one : {word sp t : ℕ} {x q ram : ℕ → ℕ} (k offset start : ℕ) (words : List ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some (richer (moves Richer.store 3 (ahead 31 offset) t))
+      → sp % 16 ≡ 0
+      → sp + offset ≡ start + 8 * length words
+      → AllPass writable (range (sp + offset) 8)
+      → Here (suc k) sp x q (laid 8 (words ++ (reg (registers_at flags (base + 4 * k) sp x q) t ∷ [])) start ram)
+      → Here k sp x q (laid 8 words start ram)
+  saves_one {sp = sp} {t = t} {x = x} {q = q} {ram = ram} k offset start words word near means whole is allowed =
+      let place : (sp % 2 ^ 64 + offset) % 2 ^ 64 ≡ sp + offset = omega only allowed.is_low in
+      steps {i = richer (moves Richer.store 3 (ahead 31 offset) t)} k word near means (is_whole sp whole) refl tt
+        (subst⁻¹ (λ at. AllPass writable (range at 8)) place allowed)
+        (ap (λ new. at flags (wrap (base + 4 * k + 4)) sp x q new)
+          (one_more 8 words start (reg (registers_at flags (base + 4 * k) sp x q) t) _ ram (place ∙ is)))
+
+  -- `STR` that moves its base, which isn't SP.
+  pub pushes : {word sp result value : ℕ} {x q ram written ram' : ℕ → ℕ} {i : Instr} (k d : ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some i
+      → runs i (registers_at flags (base + 4 * k) sp x q) ≡ true
+      → writes_sp i ≡ false
+      → IsFollowed image (registers_at flags (base + 4 * k) sp x q) i
+      → Allows (plain readable writable) (wanted (access_of i (registers_at flags (base + 4 * k) sp x q)))
+      → cpu_of (execute i (machine_of (at flags (base + 4 * k) sp x q ram)))
+        ≡ at flags (wrap (base + 4 * k + 4)) sp (set d result x) q written
+      → result ≡ value
+      → written ≡ ram'
+      → Here (suc k) sp (set d value x) q ram'
+      → Here k sp x q ram
+  pushes {sp = sp} {x = x} {q = q} {written = written} {i = i} k d word near means runs_now leaves follows allowed does is
+        stores =
+      steps {i = i} k word near means runs_now leaves follows allowed
+        (does ∙ ap (λ value. at flags (wrap (base + 4 * k + 4)) sp (set d value x) q written) is
+          ∙ ap (at flags (wrap (base + 4 * k + 4)) sp (set d _ x) q) stores)
+
+  -- An instruction that sets one register and touches no memory.
+  pub sets : {word sp value result : ℕ} {x q ram : ℕ → ℕ} {i : Instr} (k d : ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some i
+      → runs i (registers_at flags (base + 4 * k) sp x q) ≡ true
+      → writes_sp i ≡ false
+      → IsFollowed image (registers_at flags (base + 4 * k) sp x q) i
+      → Allows (plain readable writable) (wanted (access_of i (registers_at flags (base + 4 * k) sp x q)))
+      → cpu_of (execute i (machine_of (at flags (base + 4 * k) sp x q ram)))
+        ≡ at flags (wrap (base + 4 * k + 4)) sp (set d result x) q ram
+      → result ≡ value
+      → Here (suc k) sp (set d value x) q ram
+      → Here k sp x q ram
+  sets {sp = sp} {x = x} {q = q} {ram = ram} {i = i} k d word near means runs_now leaves follows allowed does is =
+      steps {i = i} k word near means runs_now leaves follows allowed
+        (does ∙ ap (λ value. at flags (wrap (base + 4 * k + 4)) sp (set d value x) q ram) is)
+
+  -- ### Loads
+
+  -- `LDR` of 64 bits.
+  pub gets : {word sp n offset : ℕ} {x q ram : ℕ → ℕ} (k d a : ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some (richer (moves Richer.load 3 (ahead n offset) d))
+      → runs (richer (moves Richer.load 3 (ahead n offset) d)) (registers_at flags (base + 4 * k) sp x q) ≡ true
+      → RicherRuns.address_of (ahead n offset) (registers_at flags (base + 4 * k) sp x q) ≡ a
+      → AllPass readable (range a 8)
+      → Here (suc k) sp (set d (load 8 a ram) x) q ram
+      → Here k sp x q ram
+  gets {sp = sp} {n = n} {offset = offset} {x = x} {q = q} {ram = ram} k d a word near means runs_now place allowed =
+      sets {i = richer (moves Richer.load 3 (ahead n offset) d)} k d word near means runs_now refl tt
+        (subst⁻¹ (λ at. AllPass readable (range at 8)) place allowed) refl
+        (same_load 8 _ ram ∙ ap (λ at. load 8 at ram) place)
+
+  -- `LDP` of two registers.
+  pub gets_two : {word sp n offset : ℕ} {x q ram : ℕ → ℕ} (k t u a : ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some (richer (pair true (ahead n offset) t u))
+      → runs (richer (pair true (ahead n offset) t u)) (registers_at flags (base + 4 * k) sp x q) ≡ true
+      → RicherRuns.address_of (ahead n offset) (registers_at flags (base + 4 * k) sp x q) ≡ a
+      → AllPass readable (range a 16)
+      → Here (suc k) sp (set u (load 8 (a + 8) ram) (set t (load 8 a ram) x)) q ram
+      → Here k sp x q ram
+  gets_two {sp = sp} {n = n} {offset = offset} {x = x} {q = q} {ram = ram} k t u a word near means runs_now place
+        allowed =
+      let second : (RicherRuns.address_of (ahead n offset) (registers_at flags (base + 4 * k) sp x q) + 8) % 2 ^ 64 ≡ a + 8 =
+        rw place (omega only allowed.is_low) in
+      steps {i = richer (pair true (ahead n offset) t u)} k word near means runs_now refl tt
+        (subst⁻¹ (λ at. AllPass readable (range at 16)) place allowed)
+        (ap (λ one. at flags (wrap (base + 4 * k + 4)) sp
+              (set u (RicherRuns.load_bytes 8 ((RicherRuns.address_of (ahead n offset) (registers_at flags (base + 4 * k) sp x q) + 8) % 2 ^ 64) ram) (set t one x)) q ram)
+            (same_load 8 _ ram ∙ ap (λ at. load 8 at ram) place)
+          ∙ ap (λ two. at flags (wrap (base + 4 * k + 4)) sp (set u two (set t (load 8 a ram) x)) q ram)
+            (same_load 8 _ ram ∙ ap (λ at. load 8 at ram) second))
+
+  -- And of two vectors.
+  pub gets_vectors : {word sp n offset : ℕ} {x q ram : ℕ → ℕ} (k t u a : ℕ)
+      → HasWord image (base + 4 * k) word
+      → k < 1000
+      → decode word ≡ some (richer (pair_vector true (ahead n offset) t u))
+      → runs (richer (pair_vector true (ahead n offset) t u)) (registers_at flags (base + 4 * k) sp x q) ≡ true
+      → RicherRuns.address_of (ahead n offset) (registers_at flags (base + 4 * k) sp x q) ≡ a
+      → AllPass readable (range a 32)
+      → Here (suc k) sp x (set u (load 16 (a + 16) ram) (set t (load 16 a ram) q)) ram
+      → Here k sp x q ram
+  gets_vectors {sp = sp} {n = n} {offset = offset} {x = x} {q = q} {ram = ram} k t u a word near means runs_now place
+        allowed =
+      let second : (RicherRuns.address_of (ahead n offset) (registers_at flags (base + 4 * k) sp x q) + 16) % 2 ^ 64
+            ≡ a + 16 =
+        rw place (omega only allowed.is_low) in
+      steps {i = richer (pair_vector true (ahead n offset) t u)} k word near means runs_now refl tt
+        (subst⁻¹ (λ at. AllPass readable (range at 32)) place allowed)
+        (ap (λ one. at flags (wrap (base + 4 * k + 4)) sp x
+              (set u (RicherRuns.load_bytes 16 ((RicherRuns.address_of (ahead n offset) (registers_at flags (base + 4 * k) sp x q) + 16) % 2 ^ 64) ram) (set t one q)) ram)
+            (same_load 16 _ ram ∙ ap (λ at. load 16 at ram) place)
+          ∙ ap (λ two. at flags (wrap (base + 4 * k + 4)) sp x (set u two (set t (load 16 a ram) q)) ram)
+            (same_load 16 _ ram ∙ ap (λ at. load 16 at ram) second))
