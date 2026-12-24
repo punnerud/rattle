@@ -819,7 +819,11 @@ WRONG = [
         (lemma("Bits"), "is_shifting false false 16", "is_shifting false true 16"),
         (lemma("Bits"), "moved wide false (reg cpu", "moved wide true (reg cpu"),
         (lemma("Bits"), "≡ moved wide false (core", "≡ moved wide true (core"), (lemma("Bits"), "(moved wide false (core", "(moved wide true (core"),
-        (lemma("Bits"), "word_fits wide false 16", "word_fits wide true 16")], None, "arm64_performs contracts"),
+        (lemma("Bits"), "word_fits wide false 16", "word_fits wide true 16"),
+        (lemma("Bits"), "-- The bit that `BT` finds is", "up_fits : (wide : Bool) (a by : ℕ) → moved wide true a by < 2 ^ 64\n"
+         "up_fits true a by = omega only []\nup_fits false a by = omega only []\n\n-- The bit that `BT` finds is"),
+        (lemma("Bits"), "rw same_moved fits)", "rw same_moved (up_fits wide (core.gpr d.n) (core.gpr by.n)))"),
+        (lemma("Bits"), "(core.gpr by.n)) fits ∙ finds_it", "(core.gpr by.n)) (up_fits wide (core.gpr d.n) (core.gpr by.n)) ∙ finds_it")], None, "arm64_performs contracts"),
     ("BT keeps ZF", BITS, "after_bit Flag.cf = Origin.set\n", "after_bit Flag.cf = Origin.set\nafter_bit Flag.zf = Origin.kept\n", "arm64_performs contracts"),
     ("BT leaves CF itself in C", BITS, [(form("Bits"), "end_word 16, flip ]", "end_word 16 ]"),
         (lemma("Bits"), "end_word 16, flip ]", "end_word 16 ]"), (lemma("Bits"), "next ≡ here + 12 = site.ends_at", "next ≡ here + 8 = site.ends_at"),
@@ -863,7 +867,9 @@ WRONG = [
     ("the encoder counts from the wrong end", BITS_CODE, "(0x5AC00000, 0x5AC01000, 0x0A000000)", "(0x5AC01000, 0x5AC00000, 0x0A000000)", "arm64_performs theorem"),
     ("the encoder tests a bit of the wrong register", BITS_CODE, "registers(lsrv, 16, dst.n, at.n)", "registers(lsrv, 16, at.n, dst.n)", "arm64_performs theorem"),
     ("MULX has a sign", QUIETLY, [(form("Quietly"), "0x9BC07C00 16 2 m", "0x9B407C00 16 2 m"),
-        (lemma("Products"), "    high_goes : HasWord", "    pub high_goes : HasWord"), (lemma("Quietly"), "high_unsigned_goes", "high_goes")], None,
+        (lemma("Products"), "    high_goes : HasWord", "    pub high_goes : HasWord"), (lemma("Quietly"), "high_unsigned_goes", "high_goes"),
+        # The bound holds for any product, so that only the product itself can differ.
+        (lemma("Quietly"), "(omega only [], rw (left, right) small_high)", "(omega only [], omega only [])")], None,
         "arm64_performs contracts"),
     ("MULX leaves the lower half where both go in one register", QUIETLY, [
         (form("Quietly"), "three_registers 0x9B007C00 l 2 m, three_registers 0xAA000000 h 31 16 ]",
