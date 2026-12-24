@@ -32,6 +32,25 @@ assembler_theory {B}x86/assembler/theory core object assembler parts x64 machine
 arm64_performs {A}performs core goal_lemmas object assembler arm64_decoding arm64_processor arm64_theory x64 machine x64_theory std
 o3_bytes {O}emission/bytes core image_theory arm64_performs o3_interface wide_run x64_asm object assembler arm64_decoding arm64_processor arm64_theory x64 machine x64_theory std
 o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o3_interface o3_bytes ids wide_low wide_run x64_asm wide_x64_low x64_layout_theory object assembler assembler_theory arm64_decoding arm64_processor arm64_theory x64 machine x64_theory std
+refusal {O}ir/refusal core goal_lemmas std
+image {O}ir/image core ids refusal wide_run image_theory goal_lemmas std
+bits_theory {O}theory/bits core machine std
+support {O}support core ids bits_theory machine goal_lemmas std
+low_func {O}ir/low_func core ids wide_low support machine goal_lemmas std
+abi_theory {O}theory/tables/abi core ids wide_run machine std
+x64_assemble_theory {O}x86/theory/assemble core image_theory x64_asm parts x64 machine std
+x64_encode {B}x86/encode core parts x64 machine x64_support goal_lemmas std_lemmas std
+x64_assemble {O}x86/assemble core ids image refusal wide_run support image_theory x64_asm x64_assemble_theory parts x64_encode x64 machine goal_lemmas std
+ids_func {O}ir/ids_func core ids goal_lemmas std_lemmas std
+block_order {O}passes/order core ids wide_low low_func goal_lemmas std_lemmas std
+equation {O}ir/equation core wide_low goal_lemmas std_lemmas std
+alloc_theory {O}theory/back/alloc core equation ids wide_low wide_run machine std
+low_pairs {O}ir/low_pairs core equation wide_low low_func alloc_theory machine goal_lemmas std
+x64_convention {O}x86/convention core x64 goal_lemmas std
+x64_machine {O}x86/target core equation ids wide_low low_func low_pairs support alloc_theory x64_convention wide_x64_low x64 machine x64_support goal_lemmas std_lemmas std
+x64_layout {O}x86/layout core ids ids_func wide_low low_func refusal block_order wide_run support abi_theory x64_asm wide_x64_low x64_machine x64_layout_theory parts x64_encode x64 machine x64_support goal_lemmas std_lemmas std
+hooks {B}hooks core goal_lemmas std
+o3_emit {O}emit core arm64_performs x64_refinement o3_graph o3_interface o3_bytes o3_emission ids image wide_low low_func refusal wide_run support image_theory abi_theory x64_asm x64_assemble x64_layout wide_x64_low x64_machine x64_assemble_theory x64_layout_theory hooks object x64 machine base stack goal_lemmas std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -57,6 +76,7 @@ STEPPING = A + "performs/lemmas/Stepping.antt"
 BEHAVES, CLOBBERING = O + "emission/bytes/specs/Behaves.antt", O + "emission/theory/lemmas/Calls/Clobbering.antt"
 RELOCATED, PROCESSOR = O + "emission/bytes/specs/Relocated.antt", O + "emission/bytes/specs/Processor.antt"
 LINKING = O + "emission/bytes/lemmas/Linking.antt"
+FLAGS = A + "performs/src/flags.rt"
 WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
 PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
@@ -220,6 +240,13 @@ WRONG = [
     ("ANDN leaves out the wrong register", BITS, "0x8A200000) d n m", "0x8A200000) d m n", "arm64_performs contracts"),
     ("ANDN is AND", BITS, "0x8A200000) d n m", "0x8A000000) d n m", "arm64_performs contracts"),
     ("ANDN keeps the flags", BITS, "after_three ThreeOp.Andn _ = Origin.lost", "after_three ThreeOp.Andn _ = Origin.kept", "arm64_performs contracts"),
+    ("INC is taken to set CF", FLAGS, "set_if(sets, Flags { cf: false, ..INTEGERS })", "set_if(sets, INTEGERS)", "arm64_performs theorem"),
+    ("a sum is taken to set PF", FLAGS, "Flags { pf: false, ..ALL }", "ALL", "arm64_performs theorem"),
+    ("an atomic sum is taken to leave the flags", FLAGS, "SyncOp::Add, .. } => LOST", "SyncOp::Add, .. } => KEPT", "arm64_performs theorem"),
+    ("ADC is taken to read no flag", FLAGS, "AluOp::Adc | AluOp::Sbb => CARRY", "AluOp::Sbb => CARRY", "arm64_performs theorem"),
+    ("BE is taken to read CF alone", FLAGS, "Cond::Be | Cond::A => Flags { zf: true, ..CARRY }", "Cond::Be | Cond::A => CARRY", "arm64_performs theorem"),
+    ("a flag that was wrong before may be read after", FLAGS, "old.is_in(after.kept) && old.is_in(here)", "old.is_in(after.kept)", "arm64_performs theorem"),
+    ("a flag that the words lose may be read after", FLAGS, "old.is_in(after.kept) && old.is_in(here)", "old.is_in(here)", "arm64_performs theorem"),
     # The specification and the lemma both allow it here, and what is left to refuse is that a stub is x86-64 code.
     ("the linker may lead a distance to a symbol through a stub", RELOCATED, [(RELOCATED, "NearWord", "Near"), (LINKING, "NearWord", "Near")],
      None, "o3_bytes contracts"),
