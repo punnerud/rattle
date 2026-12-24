@@ -47,7 +47,7 @@ def stand_in(prove, seen, out):
             text = texts.get(file) or text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}")
             texts[file] = text.replace(old, new, count)
         return all(differs(tree, "over/" + file) == text for file, text in texts.items())
-    def in_lemma(tree, claim, edits):
+    def in_lemma(tree, claim, edits, crate=None):
         """An error past the statement of the lemma, where refused.py lets it count."""
         its = prove.refused
         def at(path):
@@ -57,6 +57,7 @@ def stand_in(prove, seen, out):
         changed = [os.path.normpath(f"{tree}/{file[5:] if file.startswith('over/') else prove.A + file}") for file in dict.fromkeys(f for f, *_ in edits)]
         # Else in another file of the same crate: its folders are src, specs, lemmas and proofs.
         crates = dict.fromkeys(re.sub(r"/(src|specs|lemmas|proofs)/.*", "", path) for path in changed)
+        if crate: crates[f"{tree}/{prove.CRATES[crate][0]}"] = None  # and the one that refuses it, which may only use what is changed
         near = [f"{f}/{n}" for c in crates for f, folders, names in os.walk(c, followlinks=True) if not folders.sort() for n in sorted(names) if n.endswith((".antt", ".rt"))]
         return next(filter(None, map(at, [*changed, *near])), None) or f"error: no lemma {claim} is in the crates that the variant changes"
     def answer(tree, crate, step):
@@ -67,7 +68,7 @@ def stand_in(prove, seen, out):
         return f"error: the goal fails, {' '.join(said.split())}\n --> {place[1] if place else 'x/another/Claim.antt'}:1:1\n"
     def answered(tree, crate, step):
         for _, its, claim in prove.EVERY_THEOREM:
-            if isinstance(its, tuple) and has_steps(tree, its[1]): return in_lemma(tree, claim, its[1]) if claim and f"{crate} {step}" == its[0][-1] else ""
+            if isinstance(its, tuple) and has_steps(tree, its[1]): return in_lemma(tree, claim, its[1], crate) if claim and f"{crate} {step}" == its[0][-1] else ""
         text = differs(tree, prove.ENCODING)
         if text and (crate, step) == ("arm64_theory", "contracts"):
             # A control changes the same word as a wrong one, and more besides. So the one with most changes is meant.
@@ -127,7 +128,8 @@ def stand_in(prove, seen, out):
     def check_library(folder):
         for file, _, old, new, module, *_ in getattr(prove, "WRONG_THREADS", ()):
             if module and text_of(f"{folder}/src/{file}.antt") == text_of(f"{prove.REPO}/{prove.REFINEMENT}/threads/src/{file}.antt").replace(old, new):
-                return 1, "".join(f"threads/src/{m}.antt: 3 declaration(s) admitted, 1 rejected\n" for m in (module, "Proofs/Theorem"))
+                return 1, (f"error: the goal fails\n --> {folder}/src/{module}.antt:1:1\n"
+                           + "".join(f"threads/src/{m}.antt: 3 declaration(s) admitted, 1 rejected\n" for m in (module, "Proofs/Theorem")))
         return 0, ""
     prove.check_library = check_library
     def run(words, cwd):
