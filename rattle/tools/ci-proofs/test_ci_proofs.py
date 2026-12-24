@@ -508,6 +508,20 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 finally: ci_proofs.faults = faults
                 self.assertEqual("cli and rattle rest on macho, which has no theorem" in said.getvalue().splitlines()[0], is_said)
 
+    def test_every_crate_is_checked_or_named(self):
+        """The list as it is, and then with a name too few, one too many, and one twice."""
+        ask = "import sys; sys.dont_write_bytecode = True; import ci_proofs; ci_proofs.UNCHECKED = sys.argv[1]; print(len(ci_proofs.same_unchecked()))"
+        text = text_of(ci_proofs.UNCHECKED)
+        with tempfile.TemporaryDirectory() as at:
+            def its(changed):
+                put(at + "/list.md", changed)
+                r = subprocess.run([sys.executable, "-B", "-c", ask, at + "/list.md"], cwd=ci_proofs.HERE, capture_output=True, text=True)
+                return r.returncode, r.stdout.strip() or r.stderr.strip()
+            self.assertEqual(its(text), (0, str(len(ci_proofs.said_unchecked()))))
+            self.assertTrue(its(text.replace("`apply`", "it"))[1].startswith("apply has code and rests on a file of ours"))
+            self.assertTrue(its(text.replace("`apply`", "`apply`, `link`"))[1].startswith("link is in UNCHECKED.md, but it is checked"))
+            self.assertEqual(its(text.replace("`apply`", "`apply`, `rewrite`"))[1], "rewrite is in UNCHECKED.md twice")
+
     def test_recheck_lists_every_theorem(self):
         """`recheck` starts late, and stops before it reads any term if statements.tsv lacks one of prove.py's theorems."""
         ask = """import os, sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none", *sys.argv[1:]]

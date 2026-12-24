@@ -222,7 +222,9 @@ proof. It sees that
 - the tools' key changes with a file, its mode, the target of a link and the runner's image, and not with a proof,
 - tools from another workflow, a fork or a pull request are passed over, and so are damaged ones,
 - a job that gets a damaged archive from this run fetches it again, at most twice, and stops if it is still damaged,
-- `statements.tsv` has a row for every theorem of `prove.py`.
+- `statements.tsv` has a row for every theorem of `prove.py`,
+- [UNCHECKED.md](../arm64-port/M7/UNCHECKED.md) names each crate of the compiler that has code, rests on a file of ours, and has no
+  theorem in the lists of the three scripts on ARM64. A name that no longer belongs there is a fault too.
 
 They can't see that a row is out of date. Its hash is of the statement as AnTT has elaborated it, so only the terms can tell, and
 `recheck` is the first job that compares them. If a change touches what a crate promises, or a definition that its statement

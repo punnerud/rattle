@@ -4,6 +4,8 @@ These crates have code and rest on a file that the port changes, and no `prove.p
 about the same crate is for x86-64, where our checks run it. The right column says what isn't known on ARM64 because of it. It is written
 from each crate's own description. The work belongs to [M7.8](../../../docs/STATUS.md).
 
+`ci_proofs.py unchecked` fails if such a crate isn't named here, or if one that is named has got its check.
+
 ## Passes on MIR. These come first, as they change every program
 
 | Crate | What isn't known |
