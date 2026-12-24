@@ -42,17 +42,16 @@ tools() { python3 -B tools/ci-proofs/tools.py "$@"; }
 take() {
   [ "${KEEP:-}" ] || return 1
   local run
-  key=$(tools key "$1" "${@:3}") && [ "$key" ] || exit 2
+  key=$(tools key "$1" "${@:3}") && [ "$key" ] || { echo "::warning::$1 has no key, so it is built and not kept"; key=; return 1; }
   [ "${TAKE:-}" = yes ] && run=$(tools fetch "$1-$key" "$2") || { rm -rf "$2"; mkdir -p "$2"; return 1; }
   say "$1 reused from run $run, same input: $key"
 }
 
-# keep PART FOLDER: packs it for later runs. It isn't kept again if it was taken.
+# keep PART FOLDER: packs it for later runs. It isn't kept again if it was taken. If it can't be packed, this build is as good without.
 keep() {
-  [ "${KEEP:-}" ] || return 0
-  mkdir -p "$KEEP"
-  tools keep "$1-$key" "$2" "$KEEP/$1.tar.zst"
-  echo "$1=$1-$key" >> "$GITHUB_OUTPUT"
+  [ "${KEEP:-}" ] && [ "$key" ] || return 0
+  if mkdir -p "$KEEP" && tools keep "$1-$key" "$2" "$KEEP/$1.tar.zst"; then echo "$1=$1-$key" >> "$GITHUB_OUTPUT"
+  else echo "::warning::$1 couldn't be packed, so no later run can take it"; fi
 }
 
 mkdir -p build/stage1 build/stage2 build/cargo/release build/cargo-core/release
@@ -66,7 +65,7 @@ else
   build_antt --config profile.release.lto=false --config profile.release.codegen-units=16
   say "antt-core, as arm64/README.md builds it"
   # One of its crates is in C, and has the time of the build in it.
-  env -u RUSTC_WRAPPER -u RUSTFLAGS -u CARGO_TARGET_DIR SOURCE_DATE_EPOCH=0 -C ../antt \
+  env -u RUSTC_WRAPPER -u RUSTFLAGS -u CARGO_TARGET_DIR -C ../antt SOURCE_DATE_EPOCH=0 \
     cargo build --release --package antt-core --target-dir "$PWD/build/cargo-core"
   mkdir -p build/kept-antt
   install build/cargo/release/antt build/cargo-core/release/antt-core build/kept-antt
