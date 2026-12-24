@@ -223,6 +223,8 @@ class Steps(unittest.TestCase):
             # The rest of the compiler. Together with X86 it is every theorem_test outside folders of tests, and three crates that have none.
             more = [c for job in ci_proofs.jobs(["x86-all"])[1:] for c in played(job, at + "/out", **tools)[0]]
             proved = [c[c.index("--crate-name") + 1] for c in more if c[0] == "theorem"]
+            # Each job reports the steps that the plan has for it. The real jobs take hours, and the verdict comes after all of them.
+            self.assertEqual({r["job"]: sorted(r["steps"]) for r in results_of(at + "/out")}, {j: sorted(s) for j, s in ci_proofs.expected(["x86", "x86-all"]).items()})
             tested = [label.split(":")[-1] for label in ci_proofs.theorem_tests()[0]]
             self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source"]))
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])

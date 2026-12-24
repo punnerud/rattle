@@ -659,6 +659,7 @@ def hardware(prove, result):
     def see(line):
         if m := re.fullmatch(r"refused by this Mac in \d+ of \d+ cases: (.*)", line): result.step(f"hardware wrong model refused: {m[1]}")
         elif line.startswith("the model agrees with this Mac"): result.step("hardware model agrees")
+        elif line.startswith("refused"): raise prove.Surprise(f"a line that no step comes from: {line}")
     with contextlib.redirect_stdout(Lines(sys.stdout, see)):
         prove.hardware(); prove.wrong_model(False)
 
@@ -710,7 +711,9 @@ def run(job, out):
                 prove.parts.left_out = kept
                 prove.run = measured(result, lambda crate, step, code: result.step(f"{side} {crate} {step}", "refused" if code else outcome(prove, crate, step, found)), result.keeps)
                 prove.prove(given(Proof, prove)(tree, prove.OUT + "/proved"), group(prove, job))
-        missing = [s for s in fresh("steps", job).splitlines() if not result.has["steps"].get(s, "").startswith("accepted")]
+        planned = fresh("steps", job).splitlines()
+        if more := [s for s in result.has["steps"] if s not in planned]: raise prove.Surprise(f"not in the plan, so `expected` lacks them: {', '.join(more)}")
+        missing = [s for s in planned if not result.has["steps"].get(s, "").startswith("accepted")]
         if missing: raise prove.Surprise(f"no result for {', '.join(missing)}")
     except prove.Surprise as e:
         result.has["fault"] = str(e)[:20000]; result.write()
