@@ -103,7 +103,7 @@ def play(what, out):
         return noted
     ci_proofs.measured, prove.run = note, run
     class Told: returncode, stdout = 1, ""
-    prove.compare = lambda model, seed, count, *more: (1499, Told) if model.startswith(prove.OUT) else (count, type("Agrees", (), {"returncode": 0, "stdout": ""}))
+    prove.compare = lambda model, seed, count, *more: (count - 1, Told) if model.startswith(prove.OUT) else (count, type("Agrees", (), {"returncode": 0, "stdout": ""}))
     with contextlib.redirect_stdout(said):
         if what == "whole":
             sys.argv = ["prove.py", out, "--slow"]
