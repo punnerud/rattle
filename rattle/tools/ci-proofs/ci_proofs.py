@@ -41,7 +41,7 @@ UNCHECKED = REPO + "/rattle/tools/arm64-port/M7/UNCHECKED.md"
 SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord", "field_with_stub": "a reference that may get a stub",
           "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
 # Those that try several, with the lists that name them. A name comes with what it is about, as the control among them is a comment.
-SEVERAL = {"wrong_limits": ("a constant", ("WRONG_LIMITS", "WRONG_ENCODER")), "wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")),
+SEVERAL = {"wrong_limits": ("a constant", ("WRONG_LIMITS", "WRONG_ENCODER", "WRONG_WRITER")), "wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")),
            "wrong_routines": ("the runtime", ("WRONG_ROUTINES",))}
 
 

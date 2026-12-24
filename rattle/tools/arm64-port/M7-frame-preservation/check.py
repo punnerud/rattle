@@ -22,20 +22,20 @@ def require(condition, message):
 
 def body(name):
     text = source.split("pub fn " + name + "(", 1)[1].split("\n}", 1)[0]
-    return " ".join(text.split("{", 1)[1].split())
+    return " ".join(re.split(r"(?m)^\{$|\{$", text, maxsplit=1)[1].split())
 
 
 def layout(opening):
     name = "open_frame" if opening else "close_frame"
     pair, single = ("stp", "str_x") if opening else ("ldp", "ldr_x")
     text = body(name)
-    prefix = ("w.put(encode::stp_pre(FP, LR, SP, -FRAME_BYTES)); w.put(encode::mov_sp(FP, SP));"
-              if opening else "w.put(encode::mov_reg(6, 0));")
-    suffix = "" if opening else " w.put(encode::ldp_post(FP, LR, SP, FRAME_BYTES)); w.put(encode::RET);"
+    prefix = ("w.put(runtime_words::stp_pre(FP, LR, SP, -FRAME_BYTES)); w.put(runtime_words::mov_sp(FP, SP));"
+              if opening else "w.put(runtime_words::mov_reg(6, 0));")
+    suffix = "" if opening else " w.put(runtime_words::ldp_post(FP, LR, SP, FRAME_BYTES)); w.put(runtime_words::RET);"
     pattern = (re.escape(prefix)
-               + 2 * rf" w\.put\(encode::{pair}\((\d+), (\d+), SP, (\d+)\)\);"
-               + rf" w\.put\(encode::{single}\((\d+), SP, (\d+)\)\);"
-               + re.escape(f" for pair in 0..4u32 {{ w.put(encode::{pair}_q(2 * pair, 2 * pair + 1, SP, SAVED_Q + 32 * pair as i64)); }}{suffix}"))
+               + 2 * rf" w\.put\(runtime_words::{pair}\((\d+), (\d+), SP, (\d+)\)\);"
+               + rf" w\.put\(runtime_words::{single}\((\d+), SP, (\d+)\)\);"
+               + re.escape(f" for pair in 0..4u32 {{ w.put(runtime_words::{pair}_q(2 * pair, 2 * pair + 1, SP, SAVED_Q + 32 * pair as i64)); }}{suffix}"))
     match = re.fullmatch(pattern, text)
     require(match, f"review {name} sequence")
     first, second, a, third, fourth, b, fifth, c = map(int, match.groups())
@@ -54,7 +54,7 @@ require("frame = 192" in model.splitlines() and "q_offset i = 64 + 16 * i" in mo
         "review model offsets")
 slots = {r: int(n) for r, n in re.findall(r"^slot (\w+) = (\d+)$", model, re.M)}
 require(len(slots) == 23 and layout(True) == slots == layout(False), "source/slot mismatch")
-require("open_frame(&mut w); w.put(encode::movz(6, number as u32, 0)); "
+require("open_frame(&mut w); w.put(runtime_words::movz(6, number as u32, 0)); "
         "w.call(Target::Foreign(LINUX_CALL)); close_frame(&mut w);" in body("system_call"),
         "review Darwin call boundary")
 

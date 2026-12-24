@@ -29,7 +29,7 @@ The commit has to have this folder and be on that branch. Without one, it is the
 
 | Job | What it does | Starts from |
 | --- | --- | --- |
-| `plan` | Lists the steps. Sees that the jobs together run `check.sh --slow`'s commands | |
+| `plan` | Lists the steps, and runs `plan.sh`. Run `plan.sh PARTS` on a commit yourself before you start a run on it. Sees that the jobs together run `check.sh --slow`'s commands | |
 | `build` | The compiler, AnTT, `antt-core` and the three sources that the build computes | the seed |
 | `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py` | `build` |
 | `arm64-theorems` 1 to 4 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
