@@ -224,8 +224,8 @@ assembler. `../performs/lemmas/Ordered.antt` says the same of these words as `Or
 so in a finished program isn't joined to it yet. The barrier is another matter: `Exchanging.antt` shows it of the image, as `MayRun` asks.
 
 **Two kinds of our own code aren't covered.**
-- *The older encoder*, `../assembler/src/machine.rt`, which `--compact` and O3 without `--proved-quick` use. It writes the barrier after the
-  comparison, and a B.EQ skips it where the CASAL stored. By our reading that is right, since it compares with what the CASAL gave, but nothing is proved about it.
+- *The older encoder*, `../assembler/src/machine.rt`, which `--compact` and O3 without `--proved-quick` use. It writes `DMB ISHLD` as
+  the next word after each CASAL too, which its test with a C reference (`../assembler/tests/ref`) checks. Nothing is proved about it.
 - *The C code* with atomics, such as `threads.c`. The C compiler chooses its words, and no theorem of ours says anything about them.
 
 **Two things that Arm doesn't promise,** which an earlier version of `IsKept` said:
