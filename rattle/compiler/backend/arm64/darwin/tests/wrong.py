@@ -181,7 +181,7 @@ wrong |= {
     "a `__error` that may change errno": (SC, "  pub number : after.x error_number ≡ before.x error_number\n", "  pub number : after.x error_number ≡ after.x error_number\n", "goes_on_at"),
     "an answer that says nothing of errno": (S, "tells (negsuc n) number = (number ≡ suc n) × (number < 2 ^ 31)", "tells (negsuc n) number = (number ≡ number) × (number < 2 ^ 31)", "fails_with"),
     "a quiet call in the program's code": (SC, "      ⊎ (IsPlain rights\n          × (image.bytes cpu.registers.pc ≡ none)", "      ⊎ (IsPlain rights\n          × (image.bytes cpu.registers.pc ≡ image.bytes cpu.registers.pc)", "is_darwin"),
-    "`__error` at the address of `OSAtomicAdd32`": (S, "are_two : ¬ (quiet.finds_error ≡ quiet.adds)", "are_two : ¬ (quiet.finds_error ≡ suc quiet.adds)", "finds_place"),
+    "`__error` at the address of `OSAtomicAdd32`": (S, "≡ place_of quiet b → a ≡ b", "≡ place_of quiet b → a ≡ a", "finds_place"),
     "`write`'s import for `__error`": (LC1, "has_import 4 32", "has_import 3 24", "imports"),
     "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "runs_transfer"),
     "a routine that doesn't save X15": (LB2 + " " + LT3, "move 27 15", "move 27 14", "keeps"),
