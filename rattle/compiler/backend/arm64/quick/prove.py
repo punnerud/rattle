@@ -128,7 +128,9 @@ WRONG = [
     ("a far jump by one word", SPELLING, "(eqb size 8)", "(eqb size 9)", "flat_emission/Leaping"),
     ("later code may read PF", SPELLING, "claims _ Flag.pf = false", "claims _ Flag.pf = true", "flat_emission/Rights"),
     # x86's atomic addition sets the flags, and LDADDAL sets none.
-    ("later code may count on the flags after an atomic access", TARGET, "→ Shows host (outside core) pc cpu", "→ Shows host core pc cpu", "flat_machine/Target"),
+    ("later code may count on the flags after an atomic access", TARGET,
+     ("resting _ = record { is_read = λ _ _. false }", "flags = λ _ never. absurd (cc only never)"),
+     ("resting host = host", "flags = shown.flags"), "flat_emission/Shared"),
     ("ordinary instructions may lose a flag too", COVERED, "counts (Inst.Sync _ _ _ _) _ = false", "counts (Inst.Sync _ _ _ _) _ = false\ncounts (Inst.Op _ _) _ = false", "flat_emission/Covered"),
     ("the marker counts as words", SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])", "Covered"),
     ("an entry that lands one word late", WITNESS, "branch_word 2", "branch_word 3", "Witness"),
