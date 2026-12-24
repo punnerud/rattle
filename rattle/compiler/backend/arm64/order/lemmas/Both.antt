@@ -1,0 +1,556 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A run where two threads both do something**, and where the theorem of `ByWords` holds. The first runs
+--
+--     ldurb  w1, [x8]        loads byte 4, which has 7
+--     stlrb  w1, [x0]        stores it in byte 0
+--     ldurb  w3, [x0]        finds what the other thread's CASALB left there, which is 7 too
+--     sturb  w3, [x6]        stores that in byte 1
+--
+-- and the second
+--
+--     casalb w19, w2, [x21]  finds the 7 in byte 0 and stores 7
+--     dmb    ish
+--     bl     munmap          of byte 2
+--     dmb    ish
+--     sturb  w19, [x20]      stores in byte 3 what CASALB found
+--
+-- So the first thread's last store needs its first load only by way of the other thread's update, for which Arm has no dependency. And
+-- the second's last store needs its CASALB across a call of the system. macOS unmaps whole pages of 16 KiB, and one byte stands for them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌*◌
+from Arm64.Decode use decode, decode_more
+use Arm64.Richer
+use Arm64.RicherRuns
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use
+    Graph, In, IsAllowed, IsFormed, Kind, Loads, Stores, acquire_load, fence, initial, load_fence, plain_load, plain_store, release_store,
+    swap_load, swap_store, up_to
+from Rattle.arm64_order.specs.Lemmas.ByWords use
+    ByWords, ReadsOwn, WordsInTurns, fewer_are_allowed, of_words, still_formed, words_in_turns
+from Rattle.arm64_order.specs.Lemmas.Example use
+    all_below, allowed, apart_first_test, distinct_test, first_first_test, formed, implied, no_later_test, none_between_test,
+    none_missed_test, none_reversed_test, once_test, one_more, paired_test, rises_test, same, sources_test, test, with_load_test
+from Rattle.arm64_order.specs.Lemmas.Feels use Feels, address_in, blank, by_register, place_of_q, place_of_x, size_in
+from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
+from Rattle.arm64_order.specs.Lemmas.Machine use There
+from Rattle.arm64_order.specs.Lemmas.Needed use NeedsIt, ran as words_of
+from Rattle.arm64_order.specs.Lemmas.Needs use
+    LoadsInto, Needs, Reaches, Spot, by_address, by_branch, by_size, by_value, carry, counter, felt, is_other as isn't_one, kept, leaves,
+    loaded, negative, not_q, not_x1, overflow, place_of, q, stack, stored_at, x as gp, zeroed
+from Rattle.arm64_order.specs.Lemmas.OfRun use
+    HasEvents, IsRun, Run, gave, got, in_all, is_update, load_kind, may_store, state_is, store_kind
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Paired use Loose, NoRaces, Races
+from Rattle.arm64_order.specs.Lemmas.Places use
+    accesses, acquires, all_three, apart, before, both, dec_in, either, fences, gives as shows, holds, is, is_true, kind_of, load_fences,
+    loads as loads_test, negated, number_of, observed, overwrites, pairs, reads_from, releases, some_below, steps, stores as stores_test
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, both_true, code, does_load, does_order, loads, not_both, puts, quiet, state, state_first, state_next, stores, touches, updates
+from Rattle.arm64_order.specs.Lemmas.Threads use Code, History, State, and_next, run
+from Rattle.arm64_order.specs.Lemmas.Whole use ends_ordered
+from native.Bool use eqb, ltb
+from native.Decide use dec_le, dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The program
+
+abbrev pub word_at : (address : ℕ) → ℕ
+word_at pc =
+    cond (eqb pc 0) 0x38400101 (cond (eqb pc 4) 0x089FFC01 (cond (eqb pc 8) 0x38400003 (cond (eqb pc 12) 0x380000C3
+      (cond (eqb pc 16) 0x14000000 (cond (eqb pc 20) 0x08F3FEA2 (cond (eqb pc 24) 0xD5033BBF (cond (eqb pc 28) 0x94000004
+        (cond (eqb pc 32) 0xD5033BBF (cond (eqb pc 36) 0x38000293 (cond (eqb pc 40) 0x14000000 (cond (eqb pc 44) 0x100000000 0)))))))))))
+
+-- The other threads stand still at a branch to itself, where these two end too. The call answers 0, so it frees what it is asked to.
+abbrev pub start : (thread : ℕ) → Registers
+start zero = record blank { x = λ n. cond (eqb n 6) 1 (cond (eqb n 8) 4 0) }
+start (suc zero) = record blank {
+  pc = 20;
+  x = λ n. cond (eqb n 0) 2 (cond (eqb n 1) 1 (cond (eqb n 2) 7 (cond (eqb n 19) 7 (cond (eqb n 20) 3 0))));
+}
+start (suc (suc _)) = record blank { pc = 16 }
+
+-- ## The graph
+
+-- What memory has first is 0 to 4. The first thread's accesses are 5, 6, 7 and 10, and the second's 8 and 9, 12 and 14, with the
+-- barriers 11 and 13.
+abbrev of_event : {A : Type 0} → (first a b c d e f h i j k : A) → ℕ → A
+of_event first a b c d e f h i j k x =
+    cond (ltb x 5) first (cond (eqb x 5) a (cond (eqb x 6) b (cond (eqb x 7) c (cond (eqb x 8) d (cond (eqb x 9) e
+      (cond (eqb x 10) f (cond (eqb x 11) h (cond (eqb x 12) i (cond (eqb x 13) j k)))))))))
+
+abbrev pub graph : Graph
+graph = record {
+  size = up_to 15;
+  kind = of_event initial plain_load release_store plain_load swap_load swap_store plain_store fence plain_store fence plain_store;
+  thread = of_event 0 1 1 1 2 2 1 2 2 2 2;
+  slot = of_event 0 0 1 2 0 0 3 1 3 4 5;
+  location = λ x. of_event x 4 0 0 0 0 1 0 2 0 3 x;
+  source = of_event 0 4 0 9 6 0 0 0 0 0 0;
+  version = of_event 0 0 1 0 0 2 1 0 1 0 1;
+  value = λ x. of_event (cond (eqb x 4) 7 5) 0 7 0 0 7 7 0 0 0 7 x;
+  depends = λ load store. eqb load 7 && eqb store 10;
+  is_one = λ one other. eqb one other;
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+-- One order that has all of Arm's in it.
+abbrev in_order : ℕ → ℕ
+in_order = of_event 0 1 2 5 3 4 6 7 8 9 10
+
+pub is_a_run : IsFormed graph × IsAllowed graph
+unfolding implied one_more all_below both either negated number_of kind_of is is_true all_three stores_test loads_test
+    accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
+is_a_run = (formed _ 15 refl in_order refl, allowed _ 15 refl in_order refl)
+
+-- The load at 7 finds what the other thread left, and that is what its own thread had stored.
+pub goes_through_another : (graph.source 7 ≡ 9) × (graph.thread 7 ≡ 1) × (graph.thread 9 ≡ 2) × (graph.source 8 ≡ 6)
+    × (graph.thread 6 ≡ 1) × (graph.value 9 ≡ graph.value 6)
+goes_through_another = (refl, refl, refl, refl, refl, refl)
+
+-- ## The accesses
+
+-- The first thread has one in each step. The second has one in the steps 0, 3 and 5.
+abbrev first_b : (step : ℕ) → ℕ
+first_b n = cond (eqb n 0) 0 (cond (ltb n 4) 1 (cond (ltb n 6) 2 (n - 3)))
+
+abbrev step_b : (slot : ℕ) → ℕ
+step_b j = cond (eqb j 0) 0 (cond (eqb j 1) 3 (cond (eqb j 2) 5 (j + 3)))
+
+abbrev of_thread : {A : Type 0} → (one other rest : A) → (thread : ℕ) → A
+of_thread one _ _ zero = one
+of_thread _ other _ (suc zero) = other
+of_thread _ _ rest (suc (suc _)) = rest
+
+abbrev pub parts : Parts
+parts = record {
+  first = λ t n. of_thread n (first_b n) 0 t;
+  number = λ t j. of_thread j (step_b j) 0 t;
+  offset = λ _ _. 0;
+  size = λ t _. of_thread 1 1 0 t;
+  limit = 5;
+  is_first = begins;
+  numbers_rise = rising;
+  rises = first_rises;
+  is_begun = begun;
+  is_in = inside;
+  apart = one_by_one;
+}
+  where
+    begins : (t : ℕ) → of_thread 0 (first_b 0) 0 t ≡ 0
+    begins zero = refl
+    begins (suc zero) = refl
+    begins (suc (suc _)) = refl
+
+    rising : (t i j : ℕ) → i ≤ j → of_thread i (step_b i) 0 t ≤ of_thread j (step_b j) 0 t
+    rising zero _ _ low = low
+    rising (suc zero) _ _ low = grind_qf only low
+    rising (suc (suc _)) _ _ _ = omega
+
+    first_rises : (t n : ℕ) → of_thread n (first_b n) 0 t ≤ of_thread (suc n) (first_b (suc n)) 0 t
+    first_rises zero _ = omega
+    first_rises (suc zero) _ = grind_qf
+    first_rises (suc (suc _)) _ = omega
+
+    begun : (t j : ℕ) → of_thread (of_thread j (step_b j) 0 t) (first_b (of_thread j (step_b j) 0 t)) 0 t ≤ j
+    begun zero _ = omega
+    begun (suc zero) _ = grind_qf
+    begun (suc (suc _)) _ = omega
+
+    inside : (t n j : ℕ) → of_thread n (first_b n) 0 t ≤ j → j < of_thread (suc n) (first_b (suc n)) 0 t → of_thread j (step_b j) 0 t ≡ n
+    inside zero _ _ from to = omega only (from, to)
+    inside (suc zero) _ _ from to = grind_qf only (from, to)
+    inside (suc (suc _)) _ _ _ to = absurd (omega only to)
+
+    one_by_one : (t j later : ℕ) → j < later → of_thread j (step_b j) 0 t ≡ of_thread later (step_b later) 0 t
+        → 0 + of_thread 1 1 0 t ≤ 0
+    one_by_one zero _ _ less alike = absurd (omega only (less, alike))
+    one_by_one (suc zero) _ _ less alike = absurd (grind_qf only (less, alike))
+    one_by_one (suc (suc _)) _ _ _ _ = omega
+
+-- ## The run
+
+abbrev load_of : (thread step : ℕ) → ℕ
+load_of t n = of_thread (cond (eqb n 0) 5 7) 8 0 t
+
+abbrev store_of : (thread step : ℕ) → ℕ
+store_of t n = of_thread (cond (eqb n 1) 6 10) (cond (eqb n 0) 9 (cond (eqb n 3) 12 14)) 0 t
+
+abbrev does_store : (thread step : ℕ) → Bool
+does_store t n = of_thread (eqb n 1 || eqb n 3) (eqb n 0 || (eqb n 3 || eqb n 5)) false t
+
+-- What a thread in this state finds, so that each state can come from the one before.
+abbrev finds_here : (thread step : ℕ) → Registers → (address : ℕ) → ℕ
+finds_here t n s a =
+    cond (does_load ((arm64 word_at).does s) && in_all 5 ((arm64 word_at).does s) a) (graph.value (graph.source (load_of t n))) 0
+
+unfoldable pub state_of : (thread step : ℕ) → Registers
+state_of t zero = start t
+state_of t (suc n) = (arm64 word_at).next (state_of t n) (finds_here t n (state_of t n))
+
+abbrev pub count_of : (thread : ℕ) → ℕ
+count_of = of_thread 4 6 0
+
+abbrev pub the_run : Run (arm64 word_at) start parts graph
+the_run = record {
+  ran = λ t n. n < count_of t;
+  before = state_of;
+  load = λ t n _. load_of t n;
+  store = λ t n _. store_of t n;
+  piece_of = λ t n _. of_thread n (first_b n) 0 t;
+  stores_too = does_store;
+}
+
+abbrev here : (thread step : ℕ) → Does
+here t n = (arm64 word_at).does (state_of t n)
+
+each : (P : (t n : ℕ) → Type 0) → P 0 0 → P 0 1 → P 0 2 → P 0 3 → P 1 0 → P 1 1 → P 1 2 → P 1 3 → P 1 4 → P 1 5
+    → (t n : ℕ) → n < count_of t → P t n
+each _ a _ _ _ _ _ _ _ _ _ zero zero _ = a
+each _ _ a _ _ _ _ _ _ _ _ zero (suc zero) _ = a
+each _ _ _ a _ _ _ _ _ _ _ zero (suc (suc zero)) _ = a
+each _ _ _ _ a _ _ _ _ _ _ zero (suc (suc (suc zero))) _ = a
+each _ _ _ _ _ _ _ _ _ _ _ zero (suc (suc (suc (suc _)))) high = absurd (omega only high)
+each _ _ _ _ _ a _ _ _ _ _ (suc zero) zero _ = a
+each _ _ _ _ _ _ a _ _ _ _ (suc zero) (suc zero) _ = a
+each _ _ _ _ _ _ _ a _ _ _ (suc zero) (suc (suc zero)) _ = a
+each _ _ _ _ _ _ _ _ a _ _ (suc zero) (suc (suc (suc zero))) _ = a
+each _ _ _ _ _ _ _ _ _ a _ (suc zero) (suc (suc (suc (suc zero)))) _ = a
+each _ _ _ _ _ _ _ _ _ _ a (suc zero) (suc (suc (suc (suc (suc zero))))) _ = a
+each _ _ _ _ _ _ _ _ _ _ _ (suc zero) (suc (suc (suc (suc (suc (suc _)))))) high = absurd (omega only high)
+each _ _ _ _ _ _ _ _ _ _ _ (suc (suc _)) _ high = absurd (omega only high)
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer state_of Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes
+
+  a0 : here 0 0 ≡ loads false 4 1
+  a0 = refl
+
+  a1 : here 0 1 ≡ stores true 0 1
+  a1 = refl
+
+  a2 : here 0 2 ≡ loads false 0 1
+  a2 = refl
+
+  a3 : here 0 3 ≡ stores false 1 1
+  a3 = refl
+
+  b0 : here 1 0 ≡ updates 0 1
+  b0 = refl
+
+  b1 : here 1 1 ≡ quiet
+  b1 = refl
+
+  b2 : here 1 2 ≡ quiet
+  b2 = refl
+
+  b3 : here 1 3 ≡ stores false 2 1
+  b3 = refl
+
+  b4 : here 1 4 ≡ quiet
+  b4 = refl
+
+  b5 : here 1 5 ≡ stores false 3 1
+  b5 = refl
+
+-- Of what a step does, one of the ten.
+by_step : (P : (t n : ℕ) → Does → Type 0) → P 0 0 (loads false 4 1) → P 0 1 (stores true 0 1) → P 0 2 (loads false 0 1)
+    → P 0 3 (stores false 1 1) → P 1 0 (updates 0 1) → P 1 1 quiet → P 1 2 quiet → P 1 3 (stores false 2 1) → P 1 4 quiet
+    → P 1 5 (stores false 3 1) → (t n : ℕ) → n < count_of t → P t n (here t n)
+by_step P a b c d e f h i j k =
+    each (λ t n. P t n (here t n)) (subst⁻¹ (P 0 0) a0 a) (subst⁻¹ (P 0 1) a1 b) (subst⁻¹ (P 0 2) a2 c) (subst⁻¹ (P 0 3) a3 d)
+      (subst⁻¹ (P 1 0) b0 e) (subst⁻¹ (P 1 1) b1 f) (subst⁻¹ (P 1 2) b2 h) (subst⁻¹ (P 1 3) b3 i) (subst⁻¹ (P 1 4) b4 j)
+      (subst⁻¹ (P 1 5) b5 k)
+
+nothing : {A : Type 0} → false ≡ true → A
+nothing it = grind only it
+
+abbrev HasIt : (t n : ℕ) → Does → Type 0
+HasIt t n d = (a : ℕ) → in_all 5 d a ≡ true
+    → (parts.first t n ≤ parts.first t n) × (parts.first t n < parts.first t (suc n)) × (touches 5 d 0 (parts.size t 0) a ≡ true)
+
+abbrev OneOf : (t n : ℕ) → Does → Type 0
+OneOf t n _ = (slot : ℕ) → parts.first t n ≤ slot → slot < parts.first t (suc n) → slot ≡ parts.first t n
+
+abbrev SomeOf : (t n : ℕ) → Does → Type 0
+SomeOf t n d = (slot : ℕ) → parts.first t n ≤ slot → slot < parts.first t (suc n) → (a : ℕ) × (touches 5 d 0 (parts.size t 0) a ≡ true)
+
+abbrev AloneOf : (t n : ℕ) → Does → Type 0
+AloneOf t n d = does_order d ≡ true → parts.first t (suc n) ≡ suc (parts.first t n)
+
+pub is_run : IsRun (arm64 word_at) start parts graph the_run
+unfolding state_of
+is_run = record {
+  begins = λ _. refl;
+  goes_on = λ _ _ _. refl;
+  from_the_start = λ t n low ran under. omega only (ran, under);
+  has_all = λ t n a ran.
+      by_step HasIt (λ _ it. (omega, omega, it)) (λ _ it. (omega, omega, it)) (λ _ it. (omega, omega, it)) (λ _ it. (omega, omega, it))
+        (λ _ it. (omega, omega, it)) (λ _ it. nothing it) (λ _ it. nothing it) (λ _ it. (omega, omega, it)) (λ _ it. nothing it)
+        (λ _ it. (omega, omega, it)) t n ran a;
+  has_once = λ t n slot a ran from to _.
+      by_step OneOf (λ _ from to. omega only (from, to)) (λ _ from to. omega only (from, to)) (λ _ from to. omega only (from, to))
+        (λ _ from to. omega only (from, to)) (λ _ from to. omega only (from, to)) (λ _ from to. omega only (from, to))
+        (λ _ from to. omega only (from, to)) (λ _ from to. omega only (from, to)) (λ _ from to. omega only (from, to))
+        (λ _ from to. omega only (from, to)) t n ran slot from to;
+  not_empty = λ t n slot ran.
+      by_step SomeOf (λ _ _ _. (4, refl)) (λ _ _ _. (0, refl)) (λ _ _ _. (0, refl)) (λ _ _ _. (1, refl)) (λ _ _ _. (0, refl))
+        (λ _ from to. absurd (omega only (from, to))) (λ _ from to. absurd (omega only (from, to))) (λ _ _ _. (2, refl))
+        (λ _ from to. absurd (omega only (from, to))) (λ _ _ _. (3, refl)) t n ran slot;
+  orders_alone = λ t n ran.
+      by_step AloneOf (λ wrong. nothing wrong) (λ _. refl) (λ wrong. nothing wrong) (λ wrong. nothing wrong) (λ _. refl)
+        (λ wrong. nothing wrong) (λ wrong. nothing wrong) (λ wrong. nothing wrong) (λ wrong. nothing wrong) (λ wrong. nothing wrong) t n ran;
+}
+
+-- ## Its events
+
+abbrev IsAt : (t n a x : ℕ) → Type 0
+IsAt t n a x = (graph.thread x ≡ suc t) × (graph.slot x ≡ n) × (graph.location x ≡ a)
+
+-- Each access has one byte.
+is_byte : (at a : ℕ) → touches 5 (updates at 1) 0 1 a ≡ true → at ≡ a
+is_byte at a it = grind_qf only it
+
+abbrev LoadsOf : (t n : ℕ) → Does → Type 0
+LoadsOf t n d = (a : ℕ) → does_load d ≡ true → in_all 5 d a ≡ true
+    → Loads graph (load_of t n) × (graph.kind (load_of t n) ≡ load_kind d) × IsAt t n a (load_of t n)
+
+abbrev Leaves : (t n a : ℕ) → ℕ
+Leaves t n a = (arm64 word_at).leaves (state_of t n) (got (arm64 word_at) start parts graph the_run t n) a
+
+abbrev StoresOf : (t n : ℕ) → Does → Type 0
+StoresOf t n d = (a : ℕ) → does_store t n ≡ true → in_all 5 d a ≡ true
+    → Stores graph (store_of t n) × (graph.kind (store_of t n) ≡ store_kind d) × IsAt t n a (store_of t n)
+      × (graph.value (store_of t n) ≡ Leaves t n a)
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer state_of Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored
+
+  left_a1 : 7 ≡ Leaves 0 1 0
+  left_a1 = refl
+
+  left_a3 : 7 ≡ Leaves 0 3 1
+  left_a3 = refl
+
+  left_b0 : 7 ≡ Leaves 1 0 0
+  left_b0 = refl
+
+  left_b3 : 0 ≡ Leaves 1 3 2
+  left_b3 = refl
+
+  left_b5 : 7 ≡ Leaves 1 5 3
+  left_b5 = refl
+
+  -- ## Its barriers and its call
+
+  barrier_b1 : (arm64 word_at).orders (state_of 1 1) ≡ some fence
+  barrier_b1 = refl
+
+  barrier_b4 : (arm64 word_at).orders (state_of 1 4) ≡ some fence
+  barrier_b4 = refl
+
+  only_barriers : (t n : ℕ) → n < count_of t → (kind : Kind) → (arm64 word_at).orders (state_of t n) ≡ some kind
+      → (fence ≡ kind) × (t ≡ 1) × ((n ≡ 1) ⊎ (n ≡ 4))
+  only_barriers =
+      each (λ t n. (kind : Kind) → (arm64 word_at).orders (state_of t n) ≡ some kind → (fence ≡ kind) × (t ≡ 1) × ((n ≡ 1) ⊎ (n ≡ 4)))
+        (λ _ it. grind only it) (λ _ it. grind only it) (λ _ it. grind only it) (λ _ it. grind only it) (λ _ it. grind only it)
+        (λ _ it. (some-injective _ _ it, refl, inl refl)) (λ _ it. grind only it) (λ _ it. grind only it)
+        (λ _ it. (some-injective _ _ it, refl, inr refl)) (λ _ it. grind only it)
+
+  only_call : (t n : ℕ) → n < count_of t → (arm64 word_at).calls (state_of t n) ≡ true → (t ≡ 1) × (n ≡ 3)
+  only_call =
+      each (λ t n. (arm64 word_at).calls (state_of t n) ≡ true → (t ≡ 1) × (n ≡ 3))
+        nothing nothing nothing nothing nothing nothing nothing (λ _. (refl, refl)) nothing nothing
+
+abbrev is_initial : Kind → Bool
+is_initial initial = true
+is_initial _ = false
+
+abbrev InGraph : (x : ℕ) → Type 0
+InGraph x =
+    (Stores graph x → ¬ (graph.kind x ≡ initial)
+      → (t n : ℕ) × (n < count_of t) × (does_store t n ≡ true) × (in_all 5 (here t n) (graph.location x) ≡ true) × (store_of t n ≡ x))
+    × ((graph.kind x ≡ fence) ⊎ (graph.kind x ≡ load_fence)
+      → (t n : ℕ) × (n < count_of t) × (graph.thread x ≡ suc t) × (graph.slot x ≡ n)
+        × ((arm64 word_at).orders (state_of t n) ≡ some (graph.kind x)))
+    × (ltb x 5 ≡ false → is_initial (graph.kind x) ≡ false)
+
+abbrev is_store : Kind → Bool
+is_store initial = true
+is_store plain_store = true
+is_store release_store = true
+is_store swap_store = true
+is_store _ = false
+
+abbrev is_barrier : Kind → Bool
+is_barrier fence = true
+is_barrier load_fence = true
+is_barrier _ = false
+
+no_store : {A : Type 0} (k : Kind) → is_store k ≡ false → (k ≡ initial) ⊎ (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store) → A
+no_store k isn't it = absurd (not_both is_one isn't)
+  where
+    is_one : is_store k ≡ true
+    is_one = elim it [
+      | inl one ↦ rw one refl
+      | inr (inl one) ↦ rw one refl
+      | inr (inr (inl one)) ↦ rw one refl
+      | inr (inr (inr one)) ↦ rw one refl
+    ]
+
+no_barrier : {A : Type 0} (k : Kind) → is_barrier k ≡ false → (k ≡ fence) ⊎ (k ≡ load_fence) → A
+no_barrier k isn't it = absurd (not_both is_one isn't)
+  where
+    is_one : is_barrier k ≡ true
+    is_one = elim it [ | inl one ↦ rw one refl | inr one ↦ rw one refl ]
+
+-- A byte that the step touches, by what it does.
+in_step : (t n a : ℕ) (d : Does) → here t n ≡ d → in_all 5 d a ≡ true → in_all 5 (here t n) a ≡ true
+in_step t n a d is_d it = subst⁻¹ (λ d. in_all 5 d a ≡ true) is_d it
+
+-- Each event of the graph, one after the other.
+in_graph : (x : ℕ) → x < 15 → InGraph x
+in_graph x low = go (ltb x 5) refl
+  where
+    at : (n : ℕ) → InGraph n → x ≡ n → InGraph x
+    at n it is_n = subst⁻¹ InGraph is_n it
+
+    go : (first : Bool) → ltb x 5 ≡ first → InGraph x
+    go true is_first =
+        let kind : graph.kind x ≡ initial = rw is_first refl in
+        ((λ _ past. absurd (past kind)), λ it. no_barrier (graph.kind x) (rw is_first refl) it, λ isn't. nothing (sym isn't ∙ is_first))
+    go false isn't_first = elim (ℕ_discrete x 5) [
+      | yes it ↦ at 5 ((λ it _. no_store _ refl it.1), λ it. no_barrier _ refl it, λ _. refl) it
+      | no not_5 ↦ elim (ℕ_discrete x 6) [
+      | yes it ↦ at 6 ((λ _ _. (0, 1, omega, refl, in_step 0 1 0 _ a1 refl, refl)), λ it. no_barrier _ refl it, λ _. refl) it
+      | no not_6 ↦ elim (ℕ_discrete x 7) [
+      | yes it ↦ at 7 ((λ it _. no_store _ refl it.1), λ it. no_barrier _ refl it, λ _. refl) it
+      | no not_7 ↦ elim (ℕ_discrete x 8) [
+      | yes it ↦ at 8 ((λ it _. no_store _ refl it.1), λ it. no_barrier _ refl it, λ _. refl) it
+      | no not_8 ↦ elim (ℕ_discrete x 9) [
+      | yes it ↦ at 9 ((λ _ _. (1, 0, omega, refl, in_step 1 0 0 _ b0 refl, refl)), λ it. no_barrier _ refl it, λ _. refl) it
+      | no not_9 ↦ elim (ℕ_discrete x 10) [
+      | yes it ↦ at 10 ((λ _ _. (0, 3, omega, refl, in_step 0 3 1 _ a3 refl, refl)), λ it. no_barrier _ refl it, λ _. refl) it
+      | no not_10 ↦ elim (ℕ_discrete x 11) [
+      | yes it ↦ at 11 ((λ it _. no_store _ refl it.1), λ _. (1, 1, omega, refl, refl, barrier_b1), λ _. refl) it
+      | no not_11 ↦ elim (ℕ_discrete x 12) [
+      | yes it ↦ at 12 ((λ _ _. (1, 3, omega, refl, in_step 1 3 2 _ b3 refl, refl)), λ it. no_barrier _ refl it, λ _. refl) it
+      | no not_12 ↦ elim (ℕ_discrete x 13) [
+      | yes it ↦ at 13 ((λ it _. no_store _ refl it.1), λ _. (1, 4, omega, refl, refl, barrier_b4), λ _. refl) it
+      | no not_13 ↦
+          at 14 ((λ _ _. (1, 5, omega, refl, in_step 1 5 3 _ b5 refl, refl)), λ it. no_barrier _ refl it, λ _. refl)
+            (grind_qf only (isn't_first, low, not_5, not_6, not_7, not_8, not_9, not_10, not_11, not_12, not_13))
+      ] ] ] ] ] ] ] ] ]
+
+abbrev pub first : (address : ℕ) → ℕ
+first a = cond (eqb a 4) 7 5
+
+abbrev MayStore : (t n : ℕ) → Does → Type 0
+MayStore t n d = may_store d (does_store t n)
+
+-- No update fails here.
+abbrev NeverFails : (t n : ℕ) → Does → Type 0
+NeverFails t n d = does_load d ≡ true → does_store t n ≡ false → is_update d ≡ false
+
+abbrev OneLoad : (t n : ℕ) → Does → Type 0
+OneLoad t n _ = graph.is_one (load_of t n) (load_of t n) ≡ true
+
+abbrev OneStore : (t n : ℕ) → Does → Type 0
+OneStore t n _ = graph.is_one (store_of t n) (store_of t n) ≡ true
+
+abbrev FailsNot : (t n : ℕ) → Does → Type 0
+FailsNot t n d = is_update d ≡ true → does_store t n ≡ true
+
+fails_not : (t n : ℕ) → n < count_of t → FailsNot t n (here t n)
+fails_not = by_step FailsNot (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ _. refl) (λ it. nothing it)
+    (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it)
+
+-- What a plain load leaves in memory is what was there.
+abbrev LeavesIt : (t n : ℕ) → Type 0
+LeavesIt t n = (a : ℕ) → does_store t n ≡ false → does_load (here t n) ≡ true → Leaves t n a ≡ got (arm64 word_at) start parts graph the_run t n a
+
+loads_leave : (t n : ℕ) → n < count_of t → LeavesIt t n
+unfolding decode decode_more Richer.decode_richer state_of Arm64.Execute.load Arm64.Execute.stored
+loads_leave =
+    each LeavesIt (λ _ _ _. refl) (λ _ it _. nothing (sym it)) (λ _ _ _. refl) (λ _ it _. nothing (sym it)) (λ _ it _. nothing (sym it))
+      (λ _ _ it. nothing it) (λ _ _ it. nothing it) (λ _ it _. nothing (sym it)) (λ _ _ it. nothing it) (λ _ it _. nothing (sym it))
+
+abbrev HasByte : (t n : ℕ) → Does → Type 0
+HasByte t n d = (a : ℕ) → in_all 5 d a ≡ true → ¬ ((t ≡ 1) × ((n ≡ 1) ⊎ (n ≡ 2) ⊎ (n ≡ 4)))
+
+-- The steps that touch something.
+has_byte : (t n : ℕ) → n < count_of t → HasByte t n (here t n)
+has_byte = by_step HasByte (λ _ _ it. omega only it.0) (λ _ _ it. omega only it.0) (λ _ _ it. omega only it.0) (λ _ _ it. omega only it.0)
+    (λ _ _ it. omega only it.1) (λ _ it _. nothing it) (λ _ it _. nothing it) (λ _ _ it. omega only it.1) (λ _ it _. nothing it)
+    (λ _ _ it. omega only it.1)
+
+pub has_events : HasEvents (arm64 word_at) start parts graph the_run first
+has_events = record {
+  loads_it = λ t n a ran.
+      by_step LoadsOf
+        (λ a _ it. ((omega, inl refl), refl, (refl, refl, is_byte 4 a it))) (λ _ wrong _. nothing wrong)
+        (λ a _ it. ((omega, inl refl), refl, (refl, refl, is_byte 0 a it))) (λ _ wrong _. nothing wrong)
+        (λ a _ it. ((omega, inr (inr refl)), refl, (refl, refl, is_byte 0 a it))) (λ _ wrong _. nothing wrong) (λ _ wrong _. nothing wrong)
+        (λ _ wrong _. nothing wrong) (λ _ wrong _. nothing wrong) (λ _ wrong _. nothing wrong) t n ran a;
+  stores_it = λ t n a ran.
+      by_step StoresOf (λ _ wrong _. nothing wrong)
+        (λ a _ it. ((omega, inr (inr (inl refl))), refl, (refl, refl, is_byte 0 a it), subst (λ a. 7 ≡ Leaves 0 1 a) (is_byte 0 a it) left_a1))
+        (λ _ wrong _. nothing wrong)
+        (λ a _ it. ((omega, inr (inl refl)), refl, (refl, refl, is_byte 1 a it), subst (λ a. 7 ≡ Leaves 0 3 a) (is_byte 1 a it) left_a3))
+        (λ a _ it. ((omega, inr (inr (inr refl))), refl, (refl, refl, is_byte 0 a it), subst (λ a. 7 ≡ Leaves 1 0 a) (is_byte 0 a it) left_b0))
+        (λ _ wrong _. nothing wrong) (λ _ wrong _. nothing wrong)
+        (λ a _ it. ((omega, inr (inl refl)), refl, (refl, refl, is_byte 2 a it), subst (λ a. 0 ≡ Leaves 1 3 a) (is_byte 2 a it) left_b3))
+        (λ _ wrong _. nothing wrong)
+        (λ a _ it. ((omega, inr (inl refl)), refl, (refl, refl, is_byte 3 a it), subst (λ a. 7 ≡ Leaves 1 5 a) (is_byte 3 a it) left_b5))
+        t n ran a;
+  which_store = λ t n ran. by_step MayStore refl refl refl refl tt refl refl refl refl refl t n ran;
+  leaves_it = λ t n a ran no_store_here is_load _. loads_leave t n ran a no_store_here is_load;
+  belongs = λ x stores_x past. (in_graph x stores_x.0).0 stores_x past;
+  starts_with = λ x stores_x is_first. first_value x stores_x.0 is_first;
+  one_load = λ t n _ _ ran _ _ _ _. by_step OneLoad refl refl refl refl refl refl refl refl refl refl t n ran;
+  one_store = λ t n _ _ ran _ _ _ _. by_step OneStore refl refl refl refl refl refl refl refl refl refl t n ran;
+  fences_it = λ t n kind ran is_dmb.
+      let it = only_barriers t n ran kind is_dmb in
+      elim it.2 [
+        | inl is_1 ↦ (11, omega, it.0, ap suc (sym it.1), sym is_1)
+        | inr is_4 ↦ (13, omega, it.0, ap suc (sym it.1), sym is_4)
+      ];
+  fenced_by = λ f low is_one. (in_graph f low).1 is_one;
+  is_fenced = λ t n later _ ran less _ is_one fails.
+      nothing (sym fails ∙ fails_not t n (omega only (ran, less)) is_one);
+  is_fenced_before = λ t n call a ran less is_call has_it.
+      let is_it = only_call t call ran is_call in
+      let other = has_byte t n (omega only (ran, less)) a has_it in
+      let is_0 : n ≡ 0 = before_call n (omega only (less, is_it.1)) (λ which. other (is_it.0, which)) in
+      (1, omega only is_0, omega only is_it.1, subst⁻¹ (λ t. (arm64 word_at).orders (state_of t 1) ≡ some fence) is_it.0 barrier_b1);
+  is_fenced_after = λ t call n a ran less is_call has_it.
+      let is_it = only_call t call (omega only (ran, less)) is_call in
+      let other = has_byte t n ran a has_it in
+      (4, omega only is_it.1, after_call n (omega only (less, is_it.1)) (λ which. other (is_it.0, which)),
+        subst⁻¹ (λ t. (arm64 word_at).orders (state_of t 4) ≡ some fence) is_it.0 barrier_b4);
+}
+  where
+    before_call : (n : ℕ) → n < 3 → ¬ ((n ≡ 1) ⊎ (n ≡ 2) ⊎ (n ≡ 4)) → n ≡ 0
+    before_call zero _ _ = refl
+    before_call (suc zero) _ other = absurd (other (inl refl))
+    before_call (suc (suc zero)) _ other = absurd (other (inr (inl refl)))
+    before_call (suc (suc (suc _))) high _ = absurd (omega only high)
+
+    after_call : (n : ℕ) → 3 < n → ¬ ((n ≡ 1) ⊎ (n ≡ 2) ⊎ (n ≡ 4)) → 4 < n
+    after_call n past other = elim (ℕ_discrete n 4) [
+      | yes is_4 ↦ absurd (other (inr (inr is_4)))
+      | no isn't ↦ omega only (past, isn't)
+    ]
+
+    first_value : (x : ℕ) → x < 15 → graph.kind x ≡ initial → graph.value x ≡ first (graph.location x)
+    first_value x low is_first = go (ltb x 5) refl
+      where
+        go : (b : Bool) → ltb x 5 ≡ b → graph.value x ≡ first (graph.location x)
+        go true it = rw it refl
+        go false isn't = nothing (sym ((in_graph x low).2 isn't) ∙ ap is_initial is_first)
