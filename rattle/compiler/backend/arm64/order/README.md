@@ -209,7 +209,7 @@ another unmaps it has a race, here and on x86. This is our own assumption about 
 - the call is taken from where the thread branches to it until it is back, so the import's own load of the function's address is part of it. No
   thread writes that word once the program has started,
 - what it frees is X0 and X1 as they are at the call. `unmap_pages` rounds them to whole pages of 16 KiB before that,
-- it may answer anything, and leave anything in the registers that a call may change. If it fails, it frees nothing,
+- it answers 0 or -1, and may leave anything in the registers that C lets a call change (`returned`). If it fails, it frees nothing,
 - a load from a freed page gives 0 here, where a processor faults. A safe program has no such load,
 - where a store needs a load across the call, the two barriers order them (`by_fence`), and no dependency through the system is claimed.
 
