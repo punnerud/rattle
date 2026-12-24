@@ -1,32 +1,40 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- **The words that `Safe.antt` is about, on macOS.** Its `word_at` is ours to choose. `chosen` has the image's word where the image has one, the
--- stand-ins at the imports of `munmap` (`is_call`) and of a wait, a wake or a yield (`is_other`), and 0 everywhere else. Then three of the theorem's premises hold: `is_image`,
--- `none_outside`, and `asks`, that no word of the model asks for a service. The last is of the kernel in `System.antt`.
+-- stand-ins at the imports of `munmap` (`is_unmap`), of `mmap` (`is_map`) and of a wait, a wake or a yield (`is_other`), and 0 everywhere else. For a
+-- call that maps or unmaps, the second step stands 2^64 further on, where the image has nothing and no function is (`is_low`, `are_low`). Then the
+-- theorem's premises on the words hold: `is_image`, `none_outside`, `asks`, that no word of the model asks for a service, and those of
+-- `HasPageCalls`. What is said of services is of the kernel in `System.antt`.
 --
 -- A program asks macOS by a jump to a function of libSystem. These are outside the image, so the word there is 0, which `decode` has no
 -- instruction for. Inside the image that kernel serves only the two traps, and `decode` has neither.
 
 from Arm64.Decode use Instr, decode
 from Arm64.State use Registers
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Lemmas.System use AreOutside, all_calls, byte_is as holds_byte, call_at, found_there, is_byte, service_at, traps, word_is
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use Call, break_word, symbol_of
-from Rattle.arm64_order.specs.Lemmas.Calls use call_of_munmap, call_of_others, is_for_call, is_for_pages
+from Rattle.arm64_order.specs.Lemmas.Calls use
+    call_of_others, is_for_call, is_for_pages, to_clear, to_give, to_spoil, to_take
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use HasPageCalls, IsSecond
+from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
 use Rattle.assembler.specs.Lemmas.Running
-from RattleFunction.Processor use Image
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from RattleFunction.Processor use Image, Rights
+use RattleFunction.Processor
+from RattleThreads.Machine use Host
 from RattleLanguage.Bytes use in_range
 from RattleLanguage.Options use is_some
 from RattleLists.Cases use both_true, by_test as by_bool
-from native.Bool use eqb
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, get_or, none, none-ne-some, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
-mod _ (image : Image) (is_call is_other : (address : ℕ) → Bool) where
+mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_low : (a : ℕ) → 2 ^ 64 ≤ a → image.bytes a ≡ none) where
   abbrev has_code : (address : ℕ) → Bool
   has_code a =
       is_some (image.bytes a) && in_range image.code a && in_range image.code (a + 1) && in_range image.code (a + 2) && in_range image.code (a + 3)
@@ -37,13 +45,57 @@ mod _ (image : Image) (is_call is_other : (address : ℕ) → Bool) where
   abbrev word_there : (address : ℕ) → ℕ
   word_there a = byte_at a + 256 * (byte_at (a + 1) + 256 * (byte_at (a + 2) + 256 * byte_at (a + 3)))
 
-  abbrev pub chosen : (address : ℕ) → ℕ
-  chosen a = cond (is_call a) call_of_munmap (cond (is_other a) call_of_others (cond (has_code a) (word_there a % 2 ^ 32) 0))
+  abbrev first_word : (address : ℕ) → ℕ
+  first_word a =
+      cond (is_unmap a) to_spoil (cond (is_map a) to_take (cond (is_other a) call_of_others (cond (has_code a) (word_there a % 2 ^ 32) 0)))
 
-  no_call : (a : ℕ) → is_for_call (chosen a) ≡ false → (is_call a ≡ false) × (is_other a ≡ false)
-  no_call a isnt = by_bool (is_call a)
-      (λ is. absurd (grind only (rw is at isnt)))
-      (λ no. by_bool (is_other a) (λ is. absurd (grind only (rw (no, is) at isnt))) (λ none_too. (no, none_too)))
+  abbrev second_word : (first : ℕ) → ℕ
+  second_word first = cond (eqb first to_spoil) to_give (cond (eqb first to_take) to_clear 0)
+
+  abbrev pub chosen : (address : ℕ) → ℕ
+  chosen a = cond (ltb a (2 ^ 64)) (first_word a) (second_word (first_word (a - 2 ^ 64)))
+
+  -- What there is at an address.
+  data Place (a : ℕ) : Type 0 where
+    unmaps_here : chosen a ≡ to_spoil → Place a
+    maps_here : chosen a ≡ to_take → Place a
+    others_here : chosen a ≡ call_of_others → Place a
+    word_here : has_code a ≡ true → chosen a ≡ word_there a % 2 ^ 32 → Place a
+    nothing_here : (has_code a ≡ false) ⊎ (2 ^ 64 ≤ a) → chosen a ≡ 0 → Place a
+    second_here : 2 ^ 64 ≤ a → IsSecond (chosen a) → Place a
+
+  place_of : (a : ℕ) → Place a
+  place_of a = by_bool (ltb a (2 ^ 64))
+      (λ low. by_bool (is_unmap a)
+        (λ is. unmaps_here (rw (low, is) refl))
+        (λ no_unmap. by_bool (is_map a)
+          (λ is. maps_here (rw (low, no_unmap, is) refl))
+          (λ no_map. by_bool (is_other a)
+            (λ is. others_here (rw (low, no_unmap, no_map, is) refl))
+            (λ no_other. by_bool (has_code a)
+              (λ has. word_here has (rw (low, no_unmap, no_map, no_other, has) refl))
+              (λ hasn't. nothing_here (inl hasn't) (rw (low, no_unmap, no_map, no_other, hasn't) refl))))))
+      (λ not_low.
+        let high : 2 ^ 64 ≤ a = grind_qf only not_low in
+        by_bool (eqb (first_word (a - 2 ^ 64)) to_spoil)
+          (λ is. second_here high (inr (rw (not_low, is) refl)))
+          (λ no_unmap. by_bool (eqb (first_word (a - 2 ^ 64)) to_take)
+            (λ is. second_here high (inl (rw (not_low, no_unmap, is) refl)))
+            (λ no_map. nothing_here (inr high) (rw (not_low, no_unmap, no_map) refl))))
+
+  -- None of the stand-ins has the number of a word.
+  isn't_call : {word a : ℕ} → is_for_call word ≡ true → chosen a ≡ word → is_for_call (chosen a) ≡ false → ⊥
+  isn't_call call is isnt = false≢true (sym isnt ∙ ap is_for_call is ∙ call)
+
+  second_calls : (word : ℕ) → IsSecond word → is_for_call word ≡ true
+  second_calls _ (inl is) = ap is_for_call is
+  second_calls _ (inr is) = ap is_for_call is
+
+  small : (n : ℕ) → is_for_pages (n % 2 ^ 32) ≡ false
+  small _ = grind_qf
+
+  not_paged : {word a : ℕ} → is_for_pages word ≡ false → chosen a ≡ word → is_for_pages (chosen a) ≡ true → ⊥
+  not_paged isnt is it = false≢true (sym isnt ∙ sym (ap is_for_pages is) ∙ it)
 
   byte_is : (a : ℕ) (byte : ℕ) → image.bytes a ≡ some byte → byte_at a ≡ byte
   byte_is a byte is = ap (λ found. get_or found 0) is
@@ -63,38 +115,117 @@ mod _ (image : Image) (is_call is_other : (address : ℕ) → Bool) where
   its_low : (a word : ℕ) → HasWord image a word → word_there a % 2 ^ 32 ≡ word
   its_low a word has = omega only ((is_there a word has).1, has.is_word)
 
-  -- Neither of the stand-ins is for the kernel's table.
-  pub no_pages : (address : ℕ) → is_for_pages (chosen address) ≡ false
-  no_pages a = by_bool (is_call a)
-      (λ is. rw is refl)
-      (λ no. by_bool (is_other a)
-        (λ is. rw (no, is) refl)
-        (λ none_too. by_bool (has_code a)
-          (λ has. rw (no, none_too, has) (low (word_there a)))
-          (λ none_there. rw (no, none_too, none_there) refl)))
-    where
-      low : (n : ℕ) → is_for_pages (n % 2 ^ 32) ≡ false
-      low _ = grind_qf
+  at_first : (a : ℕ) → a ≡ a + 0
+  at_first _ = omega
+
+  -- The image's bytes lie where an address can be.
+  low_word : (a word : ℕ) → HasWord image a word → 2 ^ 64 ≤ a → ⊥
+  low_word a word has high =
+      none-ne-some _ (sym (is_low a high) ∙ ap image.bytes (at_first a) ∙ has.byte 0 omega)
 
   pub is_image : (address word : ℕ) → HasWord image address word → (chosen address ≡ word) ⊎ (is_for_call (chosen address) ≡ true)
-  is_image a word has = by_bool (is_call a)
-      (λ is. inr (rw is refl))
-      (λ no. by_bool (is_other a)
-        (λ is. inr (rw (no, is) refl))
-        (λ none_too. inl (rw (no, none_too, (is_there a word has).0) (its_low a word has))))
+  is_image a word has = elim (place_of a) [
+    | unmaps_here is ↦ inr (ap is_for_call is)
+    | maps_here is ↦ inr (ap is_for_call is)
+    | others_here is ↦ inr (ap is_for_call is)
+    | word_here _ is ↦ inl (is ∙ its_low a word has)
+    | nothing_here (inl hasn't) _ ↦ absurd (false≢true (sym hasn't ∙ (is_there a word has).0))
+    | nothing_here (inr high) _ ↦ absurd (low_word a word has high)
+    | second_here _ is ↦ inr (second_calls (chosen a) is)
+  ]
 
   no_instr : (word : ℕ) (i : Instr) → decode word ≡ none → decode word ≡ some i → ⊥
   no_instr word i never is = none-ne-some i (sym never ∙ is)
 
-  -- Where there is no code of the image, the word is 0.
+  -- Where there is no code of the image, no word of the model is.
   without_code : (a : ℕ) (i : Instr) → has_code a ≡ false → is_for_call (chosen a) ≡ false → decode (chosen a) ≡ some i → ⊥
-  without_code a i none_there isnt is =
-      let zero_there : chosen a ≡ 0 = rw ((no_call a isnt).0, (no_call a isnt).1, none_there) refl in
-      no_instr 0 i traps.0 (ap decode (sym zero_there) ∙ is)
+  without_code a i none_there isnt is = elim (place_of a) [
+    | unmaps_here it ↦ isn't_call refl it isnt
+    | maps_here it ↦ isn't_call refl it isnt
+    | others_here it ↦ isn't_call refl it isnt
+    | word_here has _ ↦ false≢true (sym none_there ∙ has)
+    | nothing_here _ zero_there ↦ no_instr 0 i traps.0 (ap decode (sym zero_there) ∙ is)
+    | second_here _ it ↦ isn't_call {word = chosen a} {a = a} (second_calls (chosen a) it) refl isnt
+  ]
 
   pub none_outside : (address : ℕ) (i : Instr) → image.bytes address ≡ none → is_for_call (chosen address) ≡ false
       → decode (chosen address) ≡ some i → ⊥
   none_outside a i no_byte = without_code a i (rw no_byte refl)
+
+  -- ### The two steps of a call
+
+  second_of : (a : ℕ) → chosen (a + 2 ^ 64) ≡ second_word (first_word a)
+  second_of a =
+      let high : ltb (a + 2 ^ 64) (2 ^ 64) ≡ false = grind_qf in
+      let back : a + 2 ^ 64 - 2 ^ 64 ≡ a = omega in
+      ap (λ low. cond low (first_word (a + 2 ^ 64)) (second_word (first_word (a + 2 ^ 64 - 2 ^ 64)))) high
+      ∙ ap (λ a. second_word (first_word a)) back
+
+  -- A first step lies low.
+  is_first : (a word : ℕ) → (word ≡ to_spoil) ⊎ (word ≡ to_take) → chosen a ≡ word → first_word a ≡ word
+  is_first a word kind is = by_bool (ltb a (2 ^ 64))
+      (λ low. sym (ap (λ low. cond low (first_word a) (second_word (first_word (a - 2 ^ 64)))) low) ∙ is)
+      (λ high. absurd (never (first_word (a - 2 ^ 64)) kind
+        (sym (ap (λ low. cond low (first_word a) (second_word (first_word (a - 2 ^ 64)))) high) ∙ is)))
+    where
+      never : (first : ℕ) → (word ≡ to_spoil) ⊎ (word ≡ to_take) → second_word first ≡ word → ⊥
+      never first (inl one) it = by_bool (eqb first to_spoil)
+          (λ is. absurd (omega only (sym (rw is at it), one)))
+          (λ no. by_bool (eqb first to_take) (λ is. absurd (omega only (rw (no, is) at it, one))) (λ no_too. absurd (omega only (rw (no, no_too) at it, one))))
+      never first (inr one) it = by_bool (eqb first to_spoil)
+          (λ is. absurd (omega only (rw is at it, one)))
+          (λ no. by_bool (eqb first to_take) (λ is. absurd (omega only (rw (no, is) at it, one))) (λ no_too. absurd (omega only (rw (no, no_too) at it, one))))
+
+  pub taking : (a : ℕ) → chosen a ≡ to_take → chosen (a + 2 ^ 64) ≡ to_clear
+  taking a is = second_of a ∙ ap second_word (is_first a to_take (inr refl) is)
+
+  pub spoiling : (a : ℕ) → chosen a ≡ to_spoil → chosen (a + 2 ^ 64) ≡ to_give
+  spoiling a is = second_of a ∙ ap second_word (is_first a to_spoil (inl refl) is)
+
+  pub no_others : (a : ℕ) → is_for_pages (chosen a) ≡ true → (chosen a ≡ to_spoil) ⊎ ((chosen a ≡ to_take) ⊎ IsSecond (chosen a))
+  no_others a paged = elim (place_of a) [
+    | unmaps_here is ↦ inl is
+    | maps_here is ↦ inr (inl is)
+    | others_here is ↦ absurd (not_paged refl is paged)
+    | word_here _ is ↦ absurd (not_paged (small (word_there a)) is paged)
+    | nothing_here _ is ↦ absurd (not_paged refl is paged)
+    | second_here _ is ↦ inr (inr is)
+  ]
+
+  is_high : (a : ℕ) → IsSecond (chosen a) → 2 ^ 64 ≤ a
+  is_high a second = elim (place_of a) [
+    | unmaps_here is ↦ absurd (isn't to_spoil is refl second)
+    | maps_here is ↦ absurd (isn't to_take is refl second)
+    | others_here is ↦ absurd (isn't call_of_others is refl second)
+    | word_here _ is ↦ absurd (isn't_word (word_there a) is second)
+    | nothing_here _ is ↦ absurd (isn't 0 is refl second)
+    | second_here high _ ↦ high
+  ]
+    where
+      isn't : (word : ℕ) → chosen a ≡ word → eqb word to_clear || eqb word to_give ≡ false → IsSecond (chosen a) → ⊥
+      isn't word is isnt (inl clears) = absurd (grind_qf only (sym is ∙ clears, isnt))
+      isn't word is isnt (inr gives) = absurd (grind_qf only (sym is ∙ gives, isnt))
+
+      isn't_word : (n : ℕ) → chosen a ≡ n % 2 ^ 32 → IsSecond (chosen a) → ⊥
+      isn't_word n is (inl clears) = omega only (sym is ∙ clears)
+      isn't_word n is (inr gives) = omega only (sym is ∙ gives)
+
+  pub not_in_image : (a : ℕ) → IsSecond (chosen a) → image.bytes a ≡ none
+  not_in_image a second = is_low a (is_high a second)
+
+  -- Together they are what `Safe.antt` asks, for a processor that runs nothing of its own there.
+  pub has_page_calls : (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi)) → host.image.bytes ≡ image.bytes
+      → ((s : Registers) → IsSecond (chosen s.pc) → host.kernel.service_at s ≡ none)
+      → ((rights : Rights) (cpu : Processor.Cpu Registers) → more.MayRun host.image rights cpu → cpu.registers.pc < 2 ^ 64)
+      → HasPageCalls more abi host chosen
+  has_page_calls more abi host same asks_nothing runs_low = record {
+    taking = taking;
+    spoiling = spoiling;
+    no_others = no_others;
+    not_in_image = λ a second. ap (λ bytes. bytes a) same ∙ not_in_image a second;
+    asks_nothing = asks_nothing;
+    isn't_run = λ rights cpu runs second. omega only (runs_low rights cpu runs, is_high cpu.registers.pc second);
+  }
 
   mod _ (address_of : Name → ℕ) (abi : Running.Abi arm64_chip) (outside : AreOutside address_of image) where
     -- One of the two traps has no instruction, and so no word of the model is one.
@@ -104,6 +235,9 @@ mod _ (image : Image) (is_call is_other : (address : ℕ) → Bool) where
         (λ trap. absurd (no_instr word i never (ap decode (sym (it_is trap)) ∙ is)))
         (λ no. no)
       where
+        at_word : (word : ℕ) → HasWord image a word → chosen a ≡ word
+        at_word word has = elim (is_image a word has) [ | inl same ↦ same | inr call ↦ absurd (false≢true (sym isnt ∙ call)) ]
+
         one_byte : (found : Option ℕ) (wanted : ℕ) (code : Bool) → is_byte found wanted && code ≡ true
             → (found ≡ some wanted) × (code ≡ true)
         one_byte none wanted code it = absurd (grind only it)
@@ -123,7 +257,7 @@ mod _ (image : Image) (is_call is_other : (address : ℕ) → Bool) where
               byte = λ i low. (one_byte (image.bytes (a + i)) (word / 256 ^ i % 256) (in_range image.code (a + i)) (at_byte i low trap)).0;
               is_code = λ i low. (one_byte (image.bytes (a + i)) (word / 256 ^ i % 256) (in_range image.code (a + i)) (at_byte i low trap)).1;
             } in
-            rw ((no_call a isnt).0, (no_call a isnt).1, (is_there a word has).0) (its_low a word has)
+            at_word word has
 
     pub asks : (s : Registers) (i : Instr) → is_for_call (chosen s.pc) ≡ false → decode (chosen s.pc) ≡ some i
         → service_at address_of image abi s ≡ none
@@ -132,3 +266,18 @@ mod _ (image : Image) (is_call is_other : (address : ℕ) → Bool) where
         by_found : (found : Option Call) → call_at address_of image abi s.pc ≡ found → service_at address_of image abi s ≡ none
         by_found none same = rw (same, no_trap s.pc 0 i omega traps.0 isnt is, no_trap s.pc break_word i omega traps.1 isnt is) refl
         by_found (some call) same = absurd (without_code s.pc i (grind_qf only (outside call, found_there address_of image abi s.pc all_calls call same)) isnt is)
+
+    -- No function lies past where an address can be.
+    pub asks_nothing : ((call : Call) → address_of (symbol_of call) < 2 ^ 64) → (s : Registers) → IsSecond (chosen s.pc)
+        → service_at address_of image abi s ≡ none
+    asks_nothing are_low s second = by_found (call_at address_of image abi s.pc) refl
+      where
+        no_word : (word : ℕ) → word_is image s.pc word ≡ false
+        no_word word =
+            let nothing : image.bytes (s.pc + 0) ≡ none = ap image.bytes (sym (at_first s.pc)) ∙ not_in_image s.pc second in
+            rw nothing refl
+
+        by_found : (found : Option Call) → call_at address_of image abi s.pc ≡ found → service_at address_of image abi s ≡ none
+        by_found none same = rw (same, no_word 0, no_word break_word) refl
+        by_found (some call) same = absurd (
+            omega only (is_high s.pc second, found_there address_of image abi s.pc all_calls call same, are_low call))

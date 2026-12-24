@@ -1,21 +1,23 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- **Each answer that `order` takes from `munmap` has the form that macOS' answers have**: 0 or -1 as an `int`, with what C keeps as it was.
--- The same goes for a wait, a wake and a yield, whose X0 may be anything.
+-- The same goes for `mmap`, which answers a page's start or `MAP_FAILED`, and for a wait, a wake and a yield, whose X0 may be anything.
 -- `IsDarwin` says that each answer of the kernel has it, and not that the kernel may give each such answer.
 
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.System use Gives, Returns, is_kept
-from Rattle.arm64_order.specs.Lemmas.Calls use answer, result, returned, returned_from_others, returned_with
-from Rattle.arm64_theorems.specs.Lemmas.InProcess use KeepsCallers, result_of
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, next_in_call, result, returned, returned_from_others, returned_with, size_asked
+from Rattle.arm64_theorems.specs.Lemmas.Asking use MayMap, isnt_none
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use KeepsCallers, mapped_result, result_of
 from Rattle.arm64_theorems.specs.Lemmas.Others use OnlyReturns, may_wait, may_wake, may_yield
-from RattleIntegers.Integer use pos, ℤ
+from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range
-from RattleThreads.Kernel use Service, unmaps
+from RattleThreads.Kernel use Service, maps, unmaps
 from native.Bool use eqb
-from std.Bool use Bool, false, true
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- What the calls leave alone, whatever they answer.
 returns_with : (service : Service) (result : ℤ) (word : ℕ) (s asker : Registers) → KeepsCallers s asker → Gives service result word
@@ -34,12 +36,40 @@ returns_with _ _ word s asker same gives_it = record {
     half : (number : ℕ) → 8 ≤ number → number < 16 → (returned_with word s).q number % 2 ^ 64 ≡ s.q number % 2 ^ 64
     half number low high = grind_qf only (low, high)
 
-pub may_answer : (part : Range) (s asker : Registers) → KeepsCallers s asker → Returns (unmaps part) asker (result_of s) (returned s)
-may_answer part s asker same = returns_with (unmaps part) (result_of s) (result s) s asker same (by_answer (eqb (answer s 0) 0) refl)
+-- What a call finds of its caller's is the same in its second step.
+in_second : (word : ℕ) (s asker : Registers) → KeepsCallers s asker → KeepsCallers (next_in_call word s) asker
+in_second word s asker same = record {
+  link = same.link;
+  stack = same.stack;
+  kept = λ number low high. same.kept number low high ∙ sym (not_first number low);
+  doubles = same.doubles;
+  to_come = λ place. same.to_come place ∙ sym (not_there place);
+}
+  where
+    not_there : (place : ℕ) → answer (next_in_call word s) place ≡ answer s place
+    not_there place = grind_qf
+
+    not_first : (number : ℕ) → 19 ≤ number → (next_in_call word s).x number ≡ s.x number
+    not_first number low = grind_qf only low
+
+pub may_answer : (part : Range) (s asker : Registers) → KeepsCallers s asker
+    → Returns (unmaps part) asker (result_of s) (returned (next_in_call (s.x 0) s))
+may_answer part s asker same =
+    returns_with (unmaps part) (result_of s) (result s) (next_in_call (s.x 0) s) asker (in_second (s.x 0) s asker same) (by_answer (eqb (answer s 0) 0) refl)
   where
     by_answer : (b : Bool) → eqb (answer s 0) 0 ≡ b → Gives (unmaps part) (result_of s) (result s)
     by_answer true is = rw is (grind_qf only is)
     by_answer false is = rw is (grind_qf only is)
+
+-- **A mapping answers a page's start, or `MAP_FAILED`.**
+pub mapping_may_answer : (size : ℕ) (s asker : Registers) → KeepsCallers s asker → (word : ℕ) → MayMap word (size_asked s)
+    → Returns (maps size) asker (mapped_result word) (returned_with word (next_in_call word s))
+mapping_may_answer size s asker same word may_be =
+    returns_with (maps size) (mapped_result word) word (next_in_call word s) asker (in_second word s asker same) (by_kind may_be)
+  where
+    by_kind : MayMap word (size_asked s) → Gives (maps size) (mapped_result word) word
+    by_kind (inl is) = subst⁻¹ (λ word. Gives (maps size) (mapped_result word) word) is refl
+    by_kind (inr good) = subst⁻¹ (λ b. Gives (maps size) (cond b (negsuc 0) (pos word)) word) (isnt_none word (size_asked s) good) (refl, good.is_page)
 
 -- A wait, a wake or a yield may leave any number in X0, as nothing is said of it.
 pub others_may_answer : (service : Service) → OnlyReturns service → (s asker : Registers) → KeepsCallers s asker
