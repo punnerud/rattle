@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A CASAL that finds another value than it expects stores nothing, so it isn't a release. Then nothing says that a load
+-- before it, which gave the value that it expects, comes before what the thread does later. With that, a program whose
+-- accesses don't race in turns can give what it gives in no turns:
+--
+--     A = 5, x = 5, the rest is 0
+--     one:    l := A;  r := CASAL(x, expects l, 7);  [r = 5 ? B : D] := 1
+--     other:  CASAL(x, expects 5, 6); if it gave 5: q := B;  [q = 1 ? A : C] := 1
+--
+-- In turns, `one` first swaps: `l` is 5, so x is 7, and `other` stops. `other` first swaps: x is 6, so B stays 0 and only C and
+-- D are written. No two accesses race, and B isn't both written and read. In the run below `l` is 1, so the CASAL of `one`
+-- stores nothing and gives 5, B is written, `other` swaps after that, reads 1 from B, and writes the 1 that `l` gave.
+--
+-- 0 to 2 are what A, x and B have first. 3 is `l`, 4 the CASAL of `one`, 5 its store to B. 6 and 7 are the CASAL of `other`, 8 is `q`,
+-- and 9 its store to A.
+
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_order.specs.Graph use
+    up_to, Graph, IsAllowed, IsFormed, Ob, after_load_fence, before_load_fence, load_fence, depended, initial, plain_load,
+    plain_store, seen, swap_load, swap_store, then_ob
+from Rattle.arm64_order.specs.Lemmas.Example use
+    all_below, allowed, apart_first_test, distinct_test, first_first_test, formed, implied, no_later_test,
+    none_between_test, none_missed_test, none_reversed_test, once_test, one_more, paired_test, rises_test, row, same,
+    sources_test, test, with_load_test
+from Rattle.arm64_order.specs.Lemmas.Places use
+    dec_in, accesses, acquires, all_three, apart, before, both, either, fences, load_fences, holds, is, is_true, kind_of, loads,
+    negated, number_of, observed, overwrites, pairs, reads_from, releases, some_below, steps, stores
+from native.Bool use eqb, ltb
+from native.Decide use dec_le, dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, ◌&&◌, ◌||◌, true
+from std.Logic use inl, inr
+from std.Path use refl
+
+abbrev row10 : {A : Type 0} → (a b c d e f h i j k : A) → ℕ → A
+row10 a b c d e f h i j k n = cond (ltb n 8) (row a b c d e f h i n) (cond (eqb n 8) j k)
+
+-- 10 is a `DMB ISHLD` between the CASAL of `one` and its store. The run without it is the same with one event less.
+abbrev pub fails : (branches fenced : Bool) → Graph
+fails branches fenced = record {
+  size = up_to (cond fenced 11 10);
+  kind = λ n. cond (eqb n 10) load_fence
+      (row10 initial initial initial plain_load swap_load plain_store swap_load swap_store plain_load plain_store n);
+  thread = λ n. cond (eqb n 10) 1 (row10 0 0 0 1 1 1 2 2 2 2 n);
+  slot = λ n. cond (eqb n 10) 3 (row10 0 1 2 1 2 4 1 1 2 3 n);
+  location = row10 64 128 192 64 128 192 128 128 192 64;
+  source = row10 0 0 0 9 1 0 1 0 5 0;
+  version = row10 0 0 0 0 0 1 0 1 0 1;
+  value = row10 5 5 0 0 0 1 0 6 0 1;
+  depends = λ load store.
+      eqb load 4 && eqb store 5 || eqb load 8 && eqb store 9 || branches && (eqb load 3 && eqb store 5);
+  is_one = λ _ _. false;
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+pub allowed_as_it_is : IsFormed (fails false false) × IsAllowed (fails false false)
+unfolding implied one_more all_below both either negated number_of kind_of is is_true all_three stores loads
+    accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
+allowed_as_it_is = (formed _ 10 refl late refl, allowed _ 10 refl late refl)
+  where
+    -- 4, 5, 6, 7, 8, 9 and then 3.
+    late : ℕ → ℕ
+    late = row10 0 1 2 9 3 4 5 6 7 8
+
+-- With the branch, `l` comes before the store, and that closes a circle.
+pub never_with_branch : IsAllowed (fails true false) → ⊥
+never_with_branch allowed =
+    let g = fails true false in
+    let way : Ob g 3 5 = depended (omega, inl refl) (omega, inr (inl refl)) (refl, omega) refl in
+    let told : Ob g 5 8 =
+      seen ((omega, inr (inl refl)), (omega, inl refl), refl, refl) (λ same. omega only same) in
+    let uses : Ob g 8 9 = depended (omega, inl refl) (omega, inr (inl refl)) (refl, omega) refl in
+    let back : Ob g 9 3 =
+      seen ((omega, inr (inl refl)), (omega, inl refl), refl, refl) (λ same. omega only same) in
+    allowed.external 3 (then_ob way (then_ob told (then_ob uses back)))
+
+-- With the fence it comes before all that follows.
+pub never_with_fence : IsAllowed (fails false true) → ⊥
+never_with_fence allowed =
+    let g = fails false true in
+    let first : Ob g 3 10 = before_load_fence (omega, inl refl) (refl, omega) (omega, refl) in
+    let second : Ob g 10 5 = after_load_fence (omega, refl) (refl, omega) (inr (omega, inr (inl refl))) in
+    let told : Ob g 5 8 =
+      seen ((omega, inr (inl refl)), (omega, inl refl), refl, refl) (λ same. omega only same) in
+    let uses : Ob g 8 9 = depended (omega, inl refl) (omega, inr (inl refl)) (refl, omega) refl in
+    let back : Ob g 9 3 =
+      seen ((omega, inr (inl refl)), (omega, inl refl), refl, refl) (λ same. omega only same) in
+    allowed.external 3 (then_ob first (then_ob second (then_ob told (then_ob uses back))))

@@ -1,0 +1,1183 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Each run in turns of the compiled words is a run of the original's process**, one in which every store lands at once. `order` says
+-- that ARM64's threads do what threads in turns do. This says that threads in turns do what the original's theorem is about.
+--
+-- A thread may stand inside an instruction, with some of its pieces done. Then its log in the process has those pieces.
+
+from Arm64.Decode use Instr, casal, decode, ldaddal, richer, swpal
+from Arm64.Execute use Access, access_of, execute, reads, set_bytes, updates, writes
+from Arm64.Richer use load_acquire, store_release
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Calls use Op, call_of_munmap, chip, op_of
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, does, in_kind, is_known
+from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
+from Rattle.arm64_order.specs.Lemmas.Paired use Loose, NoRaces
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, all_below, both_true, code, does_load, does_order, each_true, finds, first_rises, fits_all, fits_alone,
+    fits_step, found, in_all, is_put, knows_it, own, puts, same_state, state, state_next, touches, written
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Allowed, Code, History, SameBelow, State, and_next, at_first, begins, gave_below, giving, gives_here, memory_after, or_else, put_other, run,
+    slot_here, slot_there, step, then, writes_here
+from Rattle.arm64_order.specs.Lemmas.Touched use
+    SameLoaded, Spares, Stores, Updates, goes_on_by_loads, leaves_bytes, leaves_the_rest, stores_the_same, updates_the_same
+from Rattle.arm64_theorems.specs.Lemmas.Acting use AreAll, IsPiece, last_retires, piece_acts, same_instr, stores_to
+from Rattle.arm64_processor.specs.Chip use Allows, HasWord, IsNext, MayAccess, Orders, arm64_chip, wanted
+from Rattle.arm64_theorems.specs.Lemmas.AtOnce use IsLow, in_one, in_one_retires, allows, is_low, may_access, one_of
+from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, HasActed, IsLanded, act_and_land, begin, can_act, goes_twice, retire_and_land
+from Rattle.arm64_theorems.specs.Lemmas.Pieces use
+    IsWhole, action_of, are_all, found_here, is_action, is_found, log_first, log_next, log_of, made, made_given, made_left, same_log, zeros
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleMemory.Memory use ThreadId
+use RattleFunction.Processor
+from RattleFunction.Processor use Image, Rights, atomic, plain
+from RattleThreads.Buffers use
+    Action, Buffered, Holds, IsPlain, Log, after_action, lets_read, lets_write, loads, patched, read_by, seen_by, stores, through, written_by
+from RattleThreads.Machine use
+    Host, Label, Process, ProcessStep, Task, advancing, by_user, executing, ready, retires, with_action, with_task
+from RattleThreads.Mixing use MayMix
+from RattleThreads.Races use HasNoRace, NeverRaces, place_of
+use RattleThreads.Runs
+from RattleInstances.Behavior use Source
+from RattleThreads.Runs use ProcessSteps, is_update
+from native.Bool use eqb, ltb
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Names the type of a term.
+the : (A : Type 0) → A → A
+the _ it = it
+
+-- ## One access
+
+-- The bytes of an access, whatever it does with them.
+abbrev has_byte : Option Access → (a : ℕ) → Bool
+has_byte none _ = false
+has_byte (some (reads address size)) a = in_range (range address size) a
+has_byte (some (writes address size)) a = in_range (range address size) a
+has_byte (some (updates address size)) a = in_range (range address size) a
+
+in_the_step : (i : Instr) (limit : ℕ) → 2 ^ 47 ≤ limit → (access : Option Access) → IsLow access → (a : ℕ)
+    → has_byte access a ≡ true
+    → in_all limit (in_kind (chip i) access) a ≡ true
+in_the_step _ _ _ none _ _ wrong = grind only wrong
+in_the_step _ limit most (some (reads address size)) low a here = grind_qf only (most, low, here)
+in_the_step _ limit most (some (writes address size)) low a here = grind_qf only (most, low, here)
+in_the_step _ limit most (some (updates address size)) low a here = grind_qf only (most, low, here)
+
+-- Two pictures of memory that agree wherever the instruction loads.
+abbrev loads_there : Option Access → (a : ℕ) → Bool
+loads_there (some (writes _ _)) _ = false
+loads_there access a = has_byte access a
+
+same_there : (access : Option Access) → IsLow access → (one other : ℕ → ℕ)
+    → ((a : ℕ) → loads_there access a ≡ true → one a ≡ other a)
+    → SameLoaded access one other
+same_there none _ _ _ _ = tt
+same_there (some (reads address size)) low _ _ same = (omega only low, λ a from to. same a (grind_qf only (from, to)))
+same_there (some (writes _ _)) _ _ _ _ = tt
+same_there (some (updates address size)) low _ _ same = (omega only low, λ a from to. same a (grind_qf only (from, to)))
+
+loading_has : (access : Option Access) (a : ℕ) → loads_there access a ≡ true → has_byte access a ≡ true
+loading_has none _ it = it
+loading_has (some (reads _ _)) _ it = it
+loading_has (some (writes _ _)) _ never = grind only never
+loading_has (some (updates _ _)) _ it = it
+
+byte_is_low : (access : Option Access) → IsLow access → (a : ℕ) → has_byte access a ≡ true → a < 2 ^ 47
+byte_is_low none _ _ never = grind only never
+byte_is_low (some (reads address size)) low a here = grind_qf only (low, here)
+byte_is_low (some (writes address size)) low a here = grind_qf only (low, here)
+byte_is_low (some (updates address size)) low a here = grind_qf only (low, here)
+
+one_leaves_none : (access : Option Access) (bytes left : ℕ → ℕ) → ((a : ℕ) → has_byte access a ≡ true → ⊥)
+    → (a : ℕ) → written_by (one_of access bytes left) a ≡ none
+one_leaves_none none _ _ _ _ = refl
+one_leaves_none (some (reads _ _)) _ _ _ _ = refl
+one_leaves_none (some (writes address size)) _ left nothing a = go (in_range (range address size) a) (nothing a)
+  where
+    go : (b : Bool) → (b ≡ true → ⊥) → cond b (some (left a)) none ≡ none
+    go true wrong = absurd (wrong refl)
+    go false _ = refl
+one_leaves_none (some (updates address size)) _ left nothing a = go (in_range (range address size) a) (nothing a)
+  where
+    go : (b : Bool) → (b ≡ true → ⊥) → cond b (some (left a)) none ≡ none
+    go true wrong = absurd (wrong refl)
+    go false _ = refl
+
+-- What is loaded in one piece is there, and what is left are bytes.
+one_holds : (access : Option Access) (bytes left : ℕ → ℕ) → Holds bytes (read_by (one_of access bytes left))
+one_holds none _ _ _ _ wrong = grind only wrong
+one_holds (some (reads address size)) bytes _ a n it = holds_part (in_range (range address size) a) it
+  where
+    holds_part : (b : Bool) → cond b (some (bytes a)) none ≡ some n → bytes a ≡ n
+    holds_part true it = grind only it
+    holds_part false wrong = grind only wrong
+one_holds (some (writes _ _)) _ _ _ _ wrong = grind only wrong
+one_holds (some (updates address size)) bytes _ a n it = holds_part (in_range (range address size) a) it
+  where
+    holds_part : (b : Bool) → cond b (some (bytes a)) none ≡ some n → bytes a ≡ n
+    holds_part true it = grind only it
+    holds_part false wrong = grind only wrong
+
+one_leaves : (access : Option Access) (bytes left : ℕ → ℕ) → ((a : ℕ) → left a < 256)
+    → (a n : ℕ) → written_by (one_of access bytes left) a ≡ some n → n < 256
+one_leaves none _ _ _ _ _ wrong = grind only wrong
+one_leaves (some (reads _ _)) _ _ _ _ _ wrong = grind only wrong
+one_leaves (some (writes address size)) _ left low a n it = go (in_range (range address size) a) it
+  where
+    go : (b : Bool) → cond b (some (left a)) none ≡ some n → n < 256
+    go true it = subst (λ n. n < 256) (grind only it) (low a)
+    go false wrong = grind only wrong
+one_leaves (some (updates address size)) _ left low a n it = go (in_range (range address size) a) it
+  where
+    go : (b : Bool) → cond b (some (left a)) none ≡ some n → n < 256
+    go true it = subst (λ n. n < 256) (grind only it) (low a)
+    go false wrong = grind only wrong
+
+is_stored_low : (access : Option Access) → IsLow access → (a : ℕ) → stores_to access a ≡ true → Stores access a
+is_stored_low none _ _ never = grind only never
+is_stored_low (some (reads _ _)) _ _ never = grind only never
+is_stored_low (some (writes address size)) low _ here = (omega only low, grind_qf only here, grind_qf only here)
+is_stored_low (some (updates _ _)) _ _ never = grind only never
+
+-- What the instruction leaves in its own bytes depends only on what it loaded.
+leaves_alike : (i : Instr) (s : Registers) (one other : ℕ → ℕ) (a : ℕ) → IsLow (access_of i s) → has_byte (access_of i s) a ≡ true
+    → SameLoaded (access_of i s) one other
+    → set_bytes i s one a ≡ set_bytes i s other a
+leaves_alike i s one other a low here same = go (access_of i s) refl low here
+  where
+    go : (access : Option Access) → access_of i s ≡ access → IsLow access → has_byte access a ≡ true → set_bytes i s one a ≡ set_bytes i s other a
+    go none _ _ never = grind only never
+    go (some (reads address size)) is low here =
+        leaves_the_rest i s one a (subst⁻¹ (λ access. Spares access a) is tt)
+        ∙ (subst (λ access. SameLoaded access one other) is same).1 a (grind_qf only here) (grind_qf only here)
+        ∙ sym (leaves_the_rest i s other a (subst⁻¹ (λ access. Spares access a) is tt))
+    go (some (writes address size)) is low here =
+        stores_the_same i s one other a (subst⁻¹ (λ access. Stores access a) is (is_stored_low (some (writes address size)) low a here))
+    go (some (updates address size)) is low here =
+        updates_the_same i s one other a same (subst⁻¹ (λ access. Updates access a) is (grind_qf only here, grind_qf only here))
+
+-- ## A piece that is all of its access
+
+bool_same : (one other : Bool) → (one ≡ true → other ≡ true) → (other ≡ true → one ≡ true) → one ≡ other
+bool_same true _ there _ = sym (there refl)
+bool_same false true _ back = back refl
+bool_same false false _ _ = refl
+
+touched_has : (i : Instr) (limit offset part : ℕ) (access : Option Access) (a : ℕ)
+    → touches limit (in_kind (chip i) access) offset part a ≡ true → has_byte access a ≡ true
+touched_has _ _ _ _ none _ never = grind only never
+touched_has _ limit offset part (some (reads address size)) a it = grind_qf only it
+touched_has _ limit offset part (some (writes address size)) a it = grind_qf only it
+touched_has _ limit offset part (some (updates address size)) a it = grind_qf only it
+
+loads_too : (i : Instr) (access : Option Access) (a : ℕ) → loads_there access a ≡ true → does_load (in_kind (chip i) access) ≡ true
+loads_too _ none _ never = grind only never
+loads_too _ (some (reads _ _)) _ _ = refl
+loads_too _ (some (writes _ _)) _ never = grind only never
+loads_too _ (some (updates _ _)) _ _ = refl
+
+whole_if : (i : Instr) (access : Option Access) → does_order (in_kind (chip i) access) ≡ false → IsWhole access
+whole_if _ none _ = tt
+whole_if _ (some (reads _ _)) _ = tt
+whole_if _ (some (writes _ _)) _ = tt
+whole_if _ (some (updates _ _)) never = grind only never
+
+-- What orders nothing for Arm may not make an atomic access either.
+pub not_orders : (i : Instr) (s : Registers) → does_order (in_kind (chip i) (access_of i s)) ≡ false → ¬ Orders i
+not_orders (richer (load_acquire _ _ _)) _ never = grind only never
+not_orders (richer (store_release _ _ _)) _ never = grind only never
+not_orders (swpal _ _ _ _) _ never = grind only never
+not_orders (ldaddal _ _ _ _) _ never = grind only never
+not_orders (casal _ _ _ _) _ never = grind only never
+not_orders _ _ _ = λ never. absurd never
+
+-- `order` says that an update that leaves a byte as it was doesn't write it. The original's machine writes the same there.
+left_alike : (i : Instr) (access : Option Access) (has : Bool) (ram left : ℕ → ℕ) (new old a : ℕ)
+    → has_byte access a ≡ has
+    → (has ≡ true → (loads_there access a ≡ true → old ≡ ram a) × (left a ≡ new))
+    → patched (written_by (one_of access ram left)) ram a ≡ or_else (puts (in_kind (chip i) access) has new old) (ram a)
+left_alike _ none _ _ _ _ _ _ _ _ = refl
+left_alike _ (some (reads _ _)) _ _ _ _ _ _ _ _ = refl
+left_alike _ (some (writes address size)) has ram left new old a same is = rw same (go has is)
+  where
+    go : (b : Bool) → (b ≡ true → (loads_there (some (writes address size)) a ≡ true → old ≡ ram a) × (left a ≡ new))
+        → elim (cond b (some (left a)) none) [ some n ↦ n | none ↦ ram a ] ≡ or_else (cond b (some new) none) (ram a)
+    go true is = (is refl).1
+    go false _ = refl
+left_alike _ (some (updates address size)) has ram left new old a same is = rw same (go has same is (eqb new old) refl)
+  where
+    go : (b : Bool) → in_range (range address size) a ≡ b
+        → (b ≡ true → (in_range (range address size) a ≡ true → old ≡ ram a) × (left a ≡ new))
+        → (unchanged : Bool) → eqb new old ≡ unchanged
+        → elim (cond b (some (left a)) none) [ some n ↦ n | none ↦ ram a ]
+          ≡ or_else (cond b (cond unchanged none (some new)) none) (ram a)
+    go false _ _ _ _ = refl
+    go true _ is false _ = (is refl).1
+    go true here is true equal = (is refl).1 ∙ (the (new ≡ old) (grind_qf only equal)) ∙ (is refl).0 here
+
+made_alike : (i : Instr) (access : Option Access) → IsWhole access → (has : ℕ → Bool) (given left ram : ℕ → ℕ) (new old a : ℕ)
+    → (stores_to access a ≡ true → left a ≡ new)
+    → (has a ≡ true → has_byte access a ≡ true)
+    → patched (written_by (made (in_kind (chip i) access) (λ a. has a) given left)) ram a
+      ≡ or_else (puts (in_kind (chip i) access) (has a) new old) (ram a)
+made_alike _ none _ _ _ _ _ _ _ _ _ _ = refl
+made_alike _ (some (reads _ _)) _ _ _ _ _ _ _ _ _ _ = refl
+made_alike _ (some (writes address size)) _ has _ left ram new _ a same inside = go (has a) (λ it. same (inside it))
+  where
+    go : (b : Bool) → (b ≡ true → left a ≡ new)
+        → elim (cond b (some (left a)) none) [ some n ↦ n | none ↦ ram a ] ≡ or_else (cond b (some new) none) (ram a)
+    go true same = same refl
+    go false _ = refl
+made_alike _ (some (updates _ _)) never _ _ _ _ _ _ _ _ _ = absurd never
+
+patched_low : (action : Action) (ram : ℕ → ℕ) → ((a : ℕ) → ram a < 256) → ((a n : ℕ) → written_by action a ≡ some n → n < 256)
+    → (a : ℕ) → patched (written_by action) ram a < 256
+patched_low action ram low puts a = go (written_by action a) refl
+  where
+    go : (put : Option ℕ) → written_by action a ≡ put → elim put [ some n ↦ n | none ↦ ram a ] < 256
+    go none _ = low a
+    go (some n) it = puts a n it
+
+-- ## Two accesses
+
+abbrev puts_there : Option Access → (a : ℕ) → Bool
+puts_there none _ = false
+puts_there (some (reads _ _)) _ = false
+puts_there access a = has_byte access a
+
+abbrev is_updating : Option Access → Bool
+is_updating (some (updates _ _)) = true
+is_updating _ = false
+
+updating_orders : (i : Instr) (access : Option Access) → is_updating access ≡ true → does_order (in_kind (chip i) access) ≡ true
+updating_orders _ (some (updates _ _)) _ = refl
+updating_orders _ none never = grind only never
+updating_orders _ (some (reads _ _)) never = grind only never
+updating_orders _ (some (writes _ _)) never = grind only never
+
+mod _ (i : Instr) (limit offset part : ℕ) where
+  has_put : (access : Option Access) (a new old v : ℕ)
+      → puts (in_kind (chip i) access) (touches limit (in_kind (chip i) access) offset part a) new old ≡ some v
+      → puts_there access a ≡ true
+  has_put none _ _ _ _ never = grind only never
+  has_put (some (reads _ _)) _ _ _ _ never = grind only never
+  has_put (some (writes address size)) a new old v it =
+      touched_has i limit offset part (some (writes address size)) a
+        (is_put (in_kind (chip i) (some (writes address size))) (touches limit (in_kind (chip i) (some (writes address size))) offset part a) new old v it)
+  has_put (some (updates address size)) a new old v it =
+      touched_has i limit offset part (some (updates address size)) a
+        (is_put (in_kind (chip i) (some (updates address size))) (touches limit (in_kind (chip i) (some (updates address size))) offset part a) new old v it)
+
+  has_got : (access : Option Access) (a : ℕ)
+      → does_load (in_kind (chip i) access) && touches limit (in_kind (chip i) access) offset part a ≡ true
+      → loads_there access a ≡ true
+  has_got none _ never = grind only never
+  has_got (some (reads address size)) a it = touched_has i limit offset part (some (reads address size)) a
+        (both_true (does_load (in_kind (chip i) (some (reads address size)))) (touches limit (in_kind (chip i) (some (reads address size))) offset part a) it).1
+  has_got (some (writes _ _)) _ never = grind only never
+  has_got (some (updates address size)) a it = touched_has i limit offset part (some (updates address size)) a
+        (both_true (does_load (in_kind (chip i) (some (updates address size)))) (touches limit (in_kind (chip i) (some (updates address size))) offset part a) it).1
+
+lets_load : (access : Option Access) (rights : Rights) → Allows rights (wanted access) → (a : ℕ)
+    → loads_there access a ≡ true → lets_read rights a ≡ true
+lets_load none _ _ _ never = grind only never
+lets_load (some (reads address size)) (plain _ _) allowed a here = allowed.each a (grind_qf only here) (grind_qf only here)
+lets_load (some (reads address size)) (atomic _) allowed a here = subst (λ it. lets_read (atomic it) a ≡ true) allowed.0 here
+lets_load (some (writes _ _)) _ _ _ never = grind only never
+lets_load (some (updates _ _)) (plain _ _) never _ _ = absurd never
+lets_load (some (updates address size)) (atomic _) allowed a here = subst (λ it. lets_read (atomic it) a ≡ true) allowed.0 here
+
+lets_store : (access : Option Access) (rights : Rights) → Allows rights (wanted access) → (a : ℕ)
+    → puts_there access a ≡ true → lets_write rights a ≡ true
+lets_store none _ _ _ never = grind only never
+lets_store (some (reads _ _)) _ _ _ never = grind only never
+lets_store (some (writes address size)) (plain _ _) allowed a here = allowed.each a (grind_qf only here) (grind_qf only here)
+lets_store (some (writes address size)) (atomic _) allowed a here = subst (λ it. lets_write (atomic it) a ≡ true) allowed.0 here
+lets_store (some (updates _ _)) (plain _ _) never _ _ = absurd never
+lets_store (some (updates address size)) (atomic _) allowed a here = subst (λ it. lets_write (atomic it) a ≡ true) allowed.0 here
+
+either_same : (b : Bool) → b || b ≡ b
+either_same true = refl
+either_same false = refl
+
+-- Atomic rights are of just the access.
+atomic_covers : (access : Option Access) (only : Processor.Access) → Allows (atomic only) (wanted access) → (a : ℕ)
+    → lets_read (atomic only) a || lets_write (atomic only) a ≡ has_byte access a
+atomic_covers none _ never _ = absurd never
+atomic_covers (some (reads address size)) _ allowed a =
+    subst (λ it. lets_read (atomic it) a || lets_write (atomic it) a ≡ in_range (range address size) a) allowed.0
+      (the (in_range (range address size) a || false ≡ in_range (range address size) a) (grind only))
+atomic_covers (some (writes address size)) _ allowed a =
+    subst (λ it. lets_read (atomic it) a || lets_write (atomic it) a ≡ in_range (range address size) a) allowed.0 refl
+atomic_covers (some (updates address size)) _ allowed a =
+    subst (λ it. lets_read (atomic it) a || lets_write (atomic it) a ≡ in_range (range address size) a) allowed.0
+      (either_same (in_range (range address size) a))
+
+updated_by : (access : Option Access) (only : Processor.Access) → Allows (atomic only) (wanted access)
+    → is_update (atomic only) ≡ true → is_updating access ≡ true
+updated_by none _ never _ = absurd never
+updated_by (some (reads address size)) _ allowed it = subst⁻¹ (λ it. is_update (atomic it) ≡ true) allowed.0 it
+updated_by (some (writes address size)) _ allowed it = subst⁻¹ (λ it. is_update (atomic it) ≡ true) allowed.0 it
+updated_by (some (updates _ _)) _ _ _ = refl
+
+may_be : {image : Image} {i : Instr} {s : Registers} {bytes : ℕ → ℕ} (rights : Rights)
+    → IsNext image s i → arm64_chip.MayRun image rights (record { registers = s; bytes = bytes }) → MayAccess rights i s
+may_be {s = s} rights next (j, its, may) = subst (λ j. MayAccess rights j s) (same_instr next its) may
+
+touches_place : (access : Processor.Access) (address : ℕ)
+    → lets_read (atomic access) address || lets_write (atomic access) address ≡ in_range (place_of access) address
+touches_place (Processor.reads _) _ = grind_qf only tt
+touches_place (Processor.writes _) _ = refl
+touches_place (Processor.updates _) _ = grind_qf only tt
+
+-- Two instructions whose rights keep apart as the original says don't race as `order` says.
+settle : (i k : Instr) (s u : Registers) (a : ℕ) (one two : Rights) → MayAccess one i s → MayAccess two k u
+    → puts_there (access_of i s) a ≡ true
+    → (loads_there (access_of k u) a ≡ true) ⊎ (puts_there (access_of k u) a ≡ true)
+    → (IsPlain one → lets_write one a ≡ true → (lets_read two a ≡ false) × (lets_write two a ≡ false))
+    → (IsPlain two → lets_write two a ≡ true → (lets_read one a ≡ false) × (lets_write one a ≡ false))
+    → (IsPlain two → lets_read two a ≡ true → lets_write one a ≡ true → is_update one ≡ true)
+    → (is_updating (access_of i s) ≡ true → IsPlain two → lets_read two a ≡ true → ⊥)
+    → ((does_order (in_kind (chip i) (access_of i s)) ≡ false)
+      ⊎ (does_order (in_kind (chip k) (access_of k u)) ≡ false)
+      ⊎ ((b : ℕ) × (does_order (in_kind (chip i) (access_of i s)) ≡ true → does_order (in_kind (chip k) (access_of k u)) ≡ true
+          → ¬ (has_byte (access_of i s) b ≡ has_byte (access_of k u) b))))
+    → ((part other : Processor.Access) → one ≡ atomic part → two ≡ atomic other
+      → lets_write (atomic part) a ≡ true → lets_read (atomic other) a || lets_write (atomic other) a ≡ true
+      → (b : ℕ) → lets_read (atomic part) b || lets_write (atomic part) b ≡ lets_read (atomic other) b || lets_write (atomic other) b)
+    → ⊥
+settle i k s u a (plain readable writable) two may its puts_it touches_it writes_alone _ _ _ _ _ =
+    let apart = writes_alone tt (lets_store (access_of i s) (plain readable writable) may a puts_it) in
+    elim touches_it [
+      | inl loads_it ↦ grind only (lets_load (access_of k u) two (allows k u two its) a loads_it, apart.0)
+      | inr stores_it ↦ grind only (lets_store (access_of k u) two (allows k u two its) a stores_it, apart.1)
+    ]
+settle i k s u a (atomic part) (plain readable writable) may its puts_it touches_it _ writes_alone reads_alone changes _ _ =
+    let stores_1 = lets_store (access_of i s) (atomic part) may.1 a puts_it in
+    elim touches_it [
+      | inl loads_it ↦
+          let loads_2 = lets_load (access_of k u) (plain readable writable) its a loads_it in
+          changes (updated_by (access_of i s) part may.1 (reads_alone tt loads_2 stores_1)) tt loads_2
+      | inr stores_it ↦
+          grind only ((writes_alone tt (lets_store (access_of k u) (plain readable writable) its a stores_it)).1, stores_1)
+    ]
+settle i k s u a (atomic part) (atomic other) may its puts_it touches_it _ _ _ _ loose match = elim loose [
+  | inl isnt ↦ not_orders i s isnt may.0
+  | inr (inl isnt) ↦ not_orders k u isnt its.0
+  | inr (inr (b, differ)) ↦
+      differ (it_orders i s may.0) (it_orders k u its.0) (
+        sym (atomic_covers (access_of i s) part may.1 b)
+        ∙ match part other refl refl (lets_store (access_of i s) (atomic part) may.1 a puts_it)
+            (elim touches_it [
+              | inl loads_it ↦ rw (lets_load (access_of k u) (atomic other) its.1 a loads_it) refl
+              | inr stores_it ↦ or_true (lets_read (atomic other) a) (lets_store (access_of k u) (atomic other) its.1 a stores_it)
+            ]) b
+        ∙ atomic_covers (access_of k u) other its.1 b)
+]
+  where
+    or_true : (b : Bool) {c : Bool} → c ≡ true → b || c ≡ true
+    or_true true _ = refl
+    or_true false it = it
+
+    it_orders : (i : Instr) (s : Registers) → Orders i → does_order (in_kind (chip i) (access_of i s)) ≡ true
+    it_orders i s orders = go (does_order (in_kind (chip i) (access_of i s))) refl
+      where
+        go : (b : Bool) → does_order (in_kind (chip i) (access_of i s)) ≡ b → b ≡ true
+        go true _ = refl
+        go false isnt = absurd (not_orders i s isnt orders)
+
+-- An update that writes, as `order` says it, changes the byte for every thread.
+changes_byte : (i : Instr) (access : Option Access) → is_updating access ≡ true
+    → (memory : Buffered) (id : ThreadId) → memory.buffers id ≡ []
+    → (mover : ThreadId) (left new : ℕ → ℕ) (old a : ℕ) {v : ℕ} {has : Bool}
+    → puts_there access a ≡ true
+    → (has_byte access a ≡ true → left a ≡ new a)
+    → (loads_there access a ≡ true → old ≡ memory.ram a)
+    → puts (in_kind (chip i) access) has (new a) old ≡ some v
+    → seen_by (after_action memory mover (one_of access memory.ram left)) id a ≡ seen_by memory id a
+    → ⊥
+changes_byte _ none never _ _ _ _ _ _ _ _ _ _ _ _ _ = grind only never
+changes_byte _ (some (reads _ _)) never _ _ _ _ _ _ _ _ _ _ _ _ _ = grind only never
+changes_byte _ (some (writes _ _)) never _ _ _ _ _ _ _ _ _ _ _ _ _ = grind only never
+changes_byte _ (some (updates address size)) _ memory id nothing _ left new old a {v} {has} here left_is old_is it still =
+    differs has (eqb (new a) old) refl it (
+      sym (left_is here)
+      ∙ ap (λ (b : Bool). elim (cond b (some (left a)) none) [ some n ↦ n | none ↦ memory.ram a ]) (sym here)
+      ∙ ap (λ buffer. through buffer (patched (λ b. cond (in_range (range address size) b) (some (left b)) none) memory.ram) a) (sym nothing)
+      ∙ still
+      ∙ ap (λ buffer. through buffer memory.ram a) nothing
+      ∙ sym (old_is here))
+  where
+    differs : (has unchanged : Bool) → eqb (new a) old ≡ unchanged
+        → cond has (cond unchanged none (some (new a))) none ≡ some v → new a ≡ old → ⊥
+    differs false _ _ never _ = grind only never
+    differs true true _ never _ = grind only never
+    differs true false isnt _ is = grind_qf only (isnt, is)
+
+-- ## The threads
+
+mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_at : (address : ℕ) → ℕ)
+    -- The words are the image's, and none of them stands for `munmap`, which `Calls` has. A thread asks the system by a word that isn't
+    -- in the model, SVC.
+    (is_image : (address word : ℕ) → HasWord host.image address word → word_at address ≡ word)
+    (no_unmap : (address : ℕ) → eqb (word_at address) call_of_munmap ≡ false)
+    (asks : (s : Registers) (i : Instr) → decode (word_at s.pc) ≡ some i → host.kernel.service_at s ≡ none)
+    (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : 2 ^ 47 ≤ parts.limit)
+    (origin : Process (processor_of arm64_chip abi))
+    (source : Source) (never_races : NeverRaces host origin source) where
+  races : (labels : List Label) (now : Process (processor_of arm64_chip abi))
+      → ProcessSteps host origin labels now → now.ended ≡ none → HasNoRace host now source
+  races = never_races.has_no_race
+
+  abbrev The : Type 0
+  The = Process (processor_of arm64_chip abi)
+
+  abbrev at : (t n : ℕ) → History → Registers
+  at t n h = state (arm64 word_at) start parts t n h
+
+  abbrev found_by : (t n : ℕ) → History → (a : ℕ) → ℕ
+  found_by t n h = finds (arm64 word_at) start parts t n (at t n h) h
+
+  abbrev Here : Registers → Instr → Type 0
+  Here s i = decode (word_at s.pc) ≡ some i
+
+  -- ### One step, by its instruction
+
+  op_is : (s : Registers) (i : Instr) → Here s i → op_of (word_at s.pc) ≡ some (chip i)
+  op_is s i here = rw (no_unmap s.pc, here) refl
+
+  does_is : (s : Registers) (i : Instr) → Here s i → (arm64 word_at).does s ≡ in_kind (chip i) (access_of i s)
+  does_is s i here = ap (λ op. does op s) (op_is s i here)
+
+  -- The word that comes next is one that the model has.
+  has_instr : (s : Registers) → (arm64 word_at).knows s ≡ true → (i : Instr) × Here s i
+  has_instr s = go (decode (word_at s.pc)) refl
+    where
+      go : (found_it : Option Instr) → decode (word_at s.pc) ≡ found_it → (arm64 word_at).knows s ≡ true → (i : Instr) × Here s i
+      go (some i) is _ = (i, is)
+      go none is it = absurd (never (rw (no_unmap s.pc, is) at it))
+        where
+          never : false ≡ true → ⊥
+          never wrong = grind only wrong
+
+  mod _ (now : The) (from_origin : Goes host origin now) (landed : IsLanded host now) (t : ThreadId) where
+    -- The original's theorem says that it can go on, and so what comes next.
+    is_next : {s : Registers} {log : Log} {i : Instr} → now.tasks t ≡ executing s log → Here s i
+        → IsNext host.image s i × IsLow (access_of i s)
+    is_next {s} {log} {i} is_at here =
+        let (labels, steps) = from_origin in
+        let it = (races labels now steps landed.goes_on).reach t s log is_at in
+        let (j, next, may) = it.is_alone.may_run in
+        let same : j ≡ i = grind only (next.means, here, is_image s.pc next.word next.has_word) in
+        let mine : IsNext host.image s i = subst (IsNext host.image s) same next in
+        (mine, is_low (access_of i s) it.rights
+          (may_access {bytes = RattleThreads.Buffers.replayed log it.bytes} it.rights mine it.is_alone.may_run))
+
+    -- A whole step in one piece.
+    whole_step : {s : Registers} {i : Instr} → now.tasks t ≡ executing s [] → Here s i
+        → ((a : ℕ) → now.memory.ram a < 256)
+        → (given : ℕ → ℕ)
+        → ((a : ℕ) → loads_there (access_of i s) a ≡ true → now.memory.ram a ≡ given a)
+        → (next : The) × HasActed host now t (in_one i s now.memory.ram) (ready ((arm64 word_at).next s given)) next
+    whole_step {s} {i} is_at here bytes given same =
+        let ram = now.memory.ram in
+        let (next, low) = is_next is_at here in
+        let goes_on : (execute i (record { registers = s; bytes = ram })).registers ≡ (arm64 word_at).next s given =
+          ap (λ then. Arm64.State.with_pc (Arm64.Execute.next_pc i s) then)
+              (goes_on_by_loads i s ram given (same_there (access_of i s) low ram given same))
+            ∙ sym (ap (λ op. (Rattle.arm64_order.specs.Lemmas.OnArm64.after op s given).registers) (op_is s i here)) in
+        retire_and_land host now landed t is_at (in_one i s ram)
+          (one_holds (access_of i s) ram (set_bytes i s ram))
+          (one_leaves (access_of i s) ram (set_bytes i s ram) (leaves_bytes i s ram bytes))
+          ((arm64 word_at).next s given)
+          (subst (λ then. RattleThreads.Machine.MayRetire host (now.stable t) s [] (in_one i s ram) then) goes_on
+            (in_one_retires abi host (now.stable t) ram next))
+
+    -- A step that has no accesses, though its instruction may read registers and go elsewhere.
+    begun : {s : Registers} {i : Instr} → now.tasks t ≡ ready s → Here s i
+        → (next : The) × HasActed host now t (loads (λ _. none)) (executing s []) next
+    begun {s} {i} is_at here = begin host now landed t s is_at (asks s i here)
+
+  -- ### Moves that change no byte
+
+  pub record Moved (now : The) (t : ThreadId) (task : Task (processor_of arm64_chip abi)) (next : The) : Type 0 where
+    pub goes : Goes host now next
+    pub is_landed : IsLanded host next
+    pub here : next.tasks t ≡ task
+    pub there : (other : ThreadId) → ¬ (other ≡ t) → next.tasks other ≡ now.tasks other
+    pub ram : (a : ℕ) → next.memory.ram a ≡ now.memory.ram a
+
+  moved_twice : {now mid next : The} {t : ThreadId} {one other : Task (processor_of arm64_chip abi)}
+      → Moved now t one mid → Moved mid t other next → Moved now t other next
+  moved_twice first later = record {
+    goes = goes_twice host first.goes later.goes;
+    is_landed = later.is_landed;
+    here = later.here;
+    there = λ u differs. later.there u differs ∙ first.there u differs;
+    ram = λ a. later.ram a ∙ first.ram a;
+  }
+
+  silent : {now next : The} {t : ThreadId} {action : Action} {task : Task (processor_of arm64_chip abi)}
+      → ((a : ℕ) → written_by action a ≡ none) → HasActed host now t action task next → Moved now t task next
+  silent {now = now} nothing acted = record {
+    goes = acted.goes;
+    is_landed = acted.is_landed;
+    here = acted.here;
+    there = acted.there;
+    ram = λ a. acted.ram a ∙ rw (nothing a) refl;
+  }
+
+  mod _ (t : ThreadId) (h : History) where
+    Knows : ℕ → Type 0
+    Knows n = knows_it (arm64 word_at) start parts t n (at t n h) ≡ true
+
+    known : (n : ℕ) → Knows n → (i : Instr) × Here (at t n h) i
+    unfolding Knows
+    known n it =
+        has_instr (at t n h)
+          (both_true ((arm64 word_at).knows (at t n h)) (fits_step parts t n ((arm64 word_at).does (at t n h))) it).0
+
+    -- What a step without pieces touches.
+    mod _ (n : ℕ) (i : Instr) (here : Here (at t n h) i) (low : IsLow (access_of i (at t n h)))
+        (fits : fits_step parts t n (in_kind (chip i) (access_of i (at t n h))) ≡ true)
+        (no_piece : parts.first t (suc n) ≡ parts.first t n) where
+      no_byte : (a : ℕ) → has_byte (access_of i (at t n h)) a ≡ true → ⊥
+      no_byte a has =
+          let touched = in_the_step i parts.limit is_wide (access_of i (at t n h)) low a has in
+          let (piece, from, to, _) =
+            fits_all parts t n (in_kind (chip i) (access_of i (at t n h))) fits a (omega only (byte_is_low (access_of i (at t n h)) low a has, is_wide)) touched in
+          absurd (omega only (from, to, no_piece))
+
+    -- From the end of one step to the beginning of another, with no access between them.
+    walk : (more n : ℕ) (now : The) → Goes host origin now → IsLanded host now → ((a : ℕ) → now.memory.ram a < 256)
+        → ((m : ℕ) → n ≤ m → m ≤ n + more → Knows m)
+        → parts.first t (n + more) ≡ parts.first t n
+        → now.tasks t ≡ ready (at t n h)
+        → (next : The) × Moved now t (executing (at t (n + more) h) []) next
+    unfolding Knows
+    walk zero n now from_origin landed bytes knows _ is_at =
+        let (i, here) = known n (knows n omega omega) in
+        let (next, it) = begun now from_origin landed t is_at here in
+        (next, silent (λ _. refl) (subst (λ m. HasActed host now t (loads (λ _. none)) (executing (at t m h) []) next) (the (n ≡ n + zero) omega) it))
+    walk (suc more) n now from_origin landed bytes knows none_between is_at =
+        let (i, here) = known n (knows n omega omega) in
+        let s = at t n h in
+        let (mid, begins_it) = begun now from_origin landed t is_at here in
+        let to_mid = goes_twice host from_origin begins_it.goes in
+        let mid_bytes : (a : ℕ) → mid.memory.ram a < 256 = λ a. subst (λ b. b < 256) (sym (begins_it.ram a)) (bytes a) in
+        let (_, low) = is_next mid to_mid begins_it.is_landed t begins_it.here here in
+        let still : parts.first t (suc n) ≡ parts.first t n =
+          omega only (none_between, parts.rises t n, first_rises parts t (suc n) (n + suc more) omega) in
+        let fits =
+          subst (λ d. fits_step parts t n d ≡ true) (does_is s i here) (both_true ((arm64 word_at).knows (at t n h)) (fits_step parts t n ((arm64 word_at).does (at t n h))) (knows n omega omega)).1 in
+        let nothing = no_byte n i here low fits still in
+        let (last, it) =
+          whole_step mid to_mid begins_it.is_landed t begins_it.here here mid_bytes (found_by t n h)
+            (λ a has. absurd (nothing a (loading_has (access_of i s) a has))) in
+        let after_it : Moved now t (ready (at t (suc n) h)) last =
+          moved_twice (silent (λ _. refl) begins_it)
+            (subst (λ task. Moved mid t (ready task) last) (sym (state_next (arm64 word_at) start parts t n h))
+              (silent (one_leaves_none (access_of i s) mid.memory.ram (set_bytes i s mid.memory.ram) nothing) it)) in
+        let (next, rest) =
+          walk more (suc n) last (goes_twice host from_origin after_it.goes) after_it.is_landed
+            (λ a. subst (λ b. b < 256) (sym (after_it.ram a)) (bytes a))
+            (λ m from to. knows m (omega only from) (omega only to))
+            (ap (parts.first t) (the (suc n + more ≡ n + suc more) omega) ∙ none_between ∙ sym still)
+            after_it.here in
+        (next, subst (λ m. Moved now t (executing (at t m h) []) next) (the (suc n + more ≡ n + suc more) omega)
+          (moved_twice after_it rest))
+
+  -- ### Where a thread stands
+
+  abbrev turns_code : Code
+  turns_code = code (arm64 word_at) start parts
+
+  -- Before its access `j`: between two steps, or in a step that has it, with the step's earlier pieces done.
+  pub data Stands (task : Task (processor_of arm64_chip abi)) (t j : ℕ) (h : History) : Type 0 where
+    between : (n : ℕ) → parts.first t n ≡ j → task ≡ ready (at t n h) → Stands task t j h
+    inside : (n : ℕ) (i : Instr) → Here (at t n h) i
+        → parts.first t n ≤ j → j < parts.first t (suc n)
+        → task ≡ executing (at t n h) (log_of i (at t n h) parts t n (parts.first t n) (j - parts.first t n) h)
+        → Stands task t j h
+
+  pub record IsInside (task : Task (processor_of arm64_chip abi)) (t j : ℕ) (h : History) : Type 0 where
+    pub n : ℕ
+    pub i : Instr
+    pub is_here : Here (at t n h) i
+    pub from : parts.first t n ≤ j
+    pub to : j < parts.first t (suc n)
+    pub is_at : task ≡ executing (at t n h) (log_of i (at t n h) parts t n (parts.first t n) (j - parts.first t n) h)
+
+  -- What `can` says of a step that the thread has come to.
+  can_know : (t j : ℕ) (h : History) → turns_code.can t j h ≡ true → (n : ℕ) → n ≤ parts.number t j
+      → knows_it (arm64 word_at) start parts t n (at t n h) ≡ true
+  can_know t j h can n low =
+      each_true (suc (parts.number t j)) (λ n. knows_it (arm64 word_at) start parts t n (at t n h))
+        (both_true _ (ltb j (parts.first t (suc (parts.number t j)))) can).0 n (omega only low)
+
+  can_in : (t j : ℕ) (h : History) → turns_code.can t j h ≡ true → j < parts.first t (suc (parts.number t j))
+  can_in t j h can =
+      grind_qf only (both_true (all_below (suc (parts.number t j)) (λ n. knows_it (arm64 word_at) start parts t n (at t n h))) _ can).1
+
+  come_inside : (now : The) → Goes host origin now → IsLanded host now → ((a : ℕ) → now.memory.ram a < 256)
+      → (t j : ℕ) (h : History) → turns_code.can t j h ≡ true
+      → Stands (now.tasks t) t j h
+      → (next : The) × Moved now t (next.tasks t) next × IsInside (next.tasks t) t j h
+  unfolding Knows
+  come_inside now _ landed _ t j h _ (inside n i is_here from to is_at) =
+      (now, record { goes = ([], RattleThreads.Runs.stays); is_landed = landed; here = refl; there = λ _ _. refl; ram = λ _. refl },
+        record { n = n; i = i; is_here = is_here; from = from; to = to; is_at = is_at })
+  come_inside now from_origin landed bytes t j h can (between n is_first is_at) =
+      let last = parts.number t j in
+      let j_in : j < parts.first t (suc last) = can_in t j h can in
+      let begun_at : parts.first t last ≤ j = parts.is_begun t j in
+      let under : n ≤ last = not_past n last is_first j_in in
+      let same : n + (last - n) ≡ last = omega only under in
+      let up : parts.first t n ≤ parts.first t last = first_rises parts t n last under in
+      let (next, it) =
+        walk t h (last - n) n now from_origin landed bytes
+          (λ m _ to. can_know t j h can m (omega only (to, under)))
+          (ap (parts.first t) same ∙ omega only (is_first, up, begun_at))
+          is_at in
+      let (i, is_here) = known t h last (can_know t j h can last omega) in
+      let first_is : parts.first t last ≡ j = omega only (is_first, up, begun_at) in
+      let there : next.tasks t ≡ executing (at t last h) [] = it.here ∙ ap (λ m. executing (at t m h) []) same in
+      (next,
+        record { goes = it.goes; is_landed = it.is_landed; here = refl; there = it.there; ram = it.ram },
+        record {
+          n = last; i = i; is_here = is_here; from = begun_at; to = j_in;
+          is_at = there ∙ ap (executing (at t last h)) (
+              sym (ap (λ c. log_of i (at t last h) parts t last (parts.first t last) c h) (the (j - parts.first t last ≡ 0) (omega only first_is))
+                ∙ log_first i (at t last h) parts t last (parts.first t last) h));
+        })
+    where
+      not_past : (n last : ℕ) → parts.first t n ≡ j → j < parts.first t (suc last) → n ≤ last
+      not_past n last is_first less = elim (dec_lt last n) [
+        | no not_less ↦ omega only not_less
+        | yes past ↦ absurd (omega only (is_first, less, first_rises parts t (suc last) n (omega only past)))
+      ]
+
+  -- ### An access
+
+  -- What the thread's access does to the process: memory is as `Threads` says, and the thread stands before its next.
+  pub record Acted (now : The) (t j : ℕ) (given : History) (next : The) : Type 0 where
+    pub goes : Goes host now next
+    pub is_landed : IsLanded host next
+    pub stands : Stands (next.tasks t) t (suc j) given
+    pub there : (other : ThreadId) → ¬ (other ≡ t) → next.tasks other ≡ now.tasks other
+    pub ram : (a : ℕ) → next.memory.ram a ≡ or_else (turns_code.writes t j given a) (now.memory.ram a)
+    pub bytes : (a : ℕ) → next.memory.ram a < 256
+
+  mod _ (now : The) (from_origin : Goes host origin now) (landed : IsLanded host now) (bytes : (a : ℕ) → now.memory.ram a < 256)
+      (t j : ℕ) (before given : History) (can : turns_code.can t j before ≡ true) (it : IsInside (now.tasks t) t j before)
+      (below : SameBelow given before j)
+      (gives : (a : ℕ) → given j a ≡ cond (turns_code.reads t j before a) (now.memory.ram a) 0) where
+    abbrev S : Registers
+    S = at t it.n before
+
+    abbrev D : Does
+    D = in_kind (chip it.i) (access_of it.i S)
+
+    abbrev has : (a : ℕ) → Bool
+    has a = touches parts.limit D (parts.offset t j) (parts.size t j) a
+
+    abbrev ram : ℕ → ℕ
+    ram = now.memory.ram
+
+    is_n : parts.number t j ≡ it.n
+    is_n = parts.is_in t it.n j it.from it.to
+
+    is_low_next : IsNext host.image S it.i × IsLow (access_of it.i S)
+    is_low_next = is_next now from_origin landed t it.is_at it.is_here
+
+    fits : fits_step parts t it.n D ≡ true
+    fits =
+        subst (λ d. fits_step parts t it.n d ≡ true) (does_is S it.i it.is_here)
+          (both_true _ _ (can_know t j before can it.n (omega only is_n))).1
+
+    at_same : at t it.n given ≡ S
+    at_same = same_state (arm64 word_at) start parts t it.n j given before it.from below
+
+    does_here : (arm64 word_at).does (at t (parts.number t j) before) ≡ D
+    does_here = ap (λ n. (arm64 word_at).does (at t n before)) is_n ∙ does_is S it.i it.is_here
+
+    pub reads_is : (a : ℕ) → turns_code.reads t j before a ≡ does_load D && has a
+    reads_is a = ap (λ d. does_load d && touches parts.limit d (parts.offset t j) (parts.size t j) a) does_here
+
+    pub covers_is : (a : ℕ) → turns_code.covers t j before a ≡ has a
+    covers_is a = ap (λ d. touches parts.limit d (parts.offset t j) (parts.size t j) a) does_here
+
+    pub atomic_is : turns_code.is_atomic t j before ≡ does_order D
+    atomic_is = ap does_order does_here
+
+    loaded : (a : ℕ) → does_load D && has a ≡ true → given j a ≡ ram a
+    loaded a loads_it = gives a ∙ ap (λ b. cond b (ram a) 0) (reads_is a ∙ loads_it)
+
+    pub mine : ℕ → ℕ
+    mine a = own (arm64 word_at) start parts t j D given a
+
+    mod _ where
+      unfolding found mine
+
+      mine_is : (a : ℕ) → does_load D && has a ≡ true → mine a ≡ given j a
+      mine_is a loads_it = ap (λ b. cond b (given j a) 0) loads_it
+
+    mod _ where
+      unfolding mine
+
+      writes_is : (a : ℕ) → turns_code.writes t j given a ≡ puts D (has a) (set_bytes it.i S mine a) (mine a)
+      writes_is a =
+          ap (λ s. written (arm64 word_at) start parts t j s given a) (ap (λ n. at t n given) is_n ∙ at_same)
+          ∙ ap (λ d. puts d (touches parts.limit d (parts.offset t j) (parts.size t j) a)
+              ((arm64 word_at).leaves S (own (arm64 word_at) start parts t j d given) a) (own (arm64 word_at) start parts t j d given a))
+            (does_is S it.i it.is_here)
+          ∙ ap (λ op. puts D (has a) ((after op S (own (arm64 word_at) start parts t j D given)).bytes a) (own (arm64 word_at) start parts t j D given a))
+            (op_is S it.i it.is_here)
+
+    abbrev sees : ℕ → ℕ
+    sees = found_here it.i S parts t it.n word_at start given
+
+    found_is : (a : ℕ) → found_by t it.n given a ≡ sees a
+    found_is a =
+        ap (λ d. found (arm64 word_at) start parts t (parts.first t it.n) (parts.first t (suc it.n) - parts.first t it.n) d given a)
+          (ap (arm64 word_at).does at_same ∙ does_is S it.i it.is_here)
+
+    -- What it goes on with is what `order` gives it.
+    goes_to : {next : The} → next.tasks t ≡ ready ((arm64 word_at).next S sees) → parts.first t (suc it.n) ≡ suc j
+        → Stands (next.tasks t) t (suc j) given
+    goes_to is_ready is_last =
+        between (suc it.n) is_last (
+          is_ready
+          ∙ ap ready (
+              ap (λ found. (arm64 word_at).next S found) (sym (fun_ext found_is))
+              ∙ ap (λ s. (arm64 word_at).next s (found_by t it.n given)) (sym at_same)
+              ∙ sym (state_next (arm64 word_at) start parts t it.n given)))
+
+    mod _ (orders : does_order D ≡ true) where
+      one_piece : parts.first t (suc it.n) ≡ suc (parts.first t it.n)
+      one_piece = fits_alone parts t it.n D fits orders
+
+      is_first : parts.first t it.n ≡ j
+      is_first = omega only (one_piece, it.from, it.to)
+
+      pub not_begun : now.tasks t ≡ executing S []
+      not_begun =
+          it.is_at ∙ ap (executing S) (
+            ap (λ c. log_of it.i S parts t it.n (parts.first t it.n) c before) (the (j - parts.first t it.n ≡ 0) (omega only is_first))
+            ∙ log_first it.i S parts t it.n (parts.first t it.n) before)
+
+      all_has : (a : ℕ) → has_byte (access_of it.i S) a ≡ true → has a ≡ true
+      all_has a here =
+          let (piece, from, to, touched) =
+            fits_all parts t it.n D fits a (omega only (byte_is_low (access_of it.i S) is_low_next.1 a here, is_wide))
+              (in_the_step it.i parts.limit is_wide (access_of it.i S) is_low_next.1 a here) in
+          subst (λ k. touches parts.limit D (parts.offset t k) (parts.size t k) a ≡ true)
+            (the (piece ≡ j) (omega only (from, to, one_piece, is_first))) touched
+
+      pub has_is : (a : ℕ) → has_byte (access_of it.i S) a ≡ has a
+      has_is a = bool_same (has_byte (access_of it.i S) a) (has a) (all_has a)
+          (touched_has it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a)
+
+      loads_all : (a : ℕ) → loads_there (access_of it.i S) a ≡ true → does_load D && has a ≡ true
+      loads_all a here = rw (loads_too it.i (access_of it.i S) a here, all_has a (loading_has (access_of it.i S) a here)) refl
+
+      pub mine_there : (a : ℕ) → loads_there (access_of it.i S) a ≡ true → mine a ≡ ram a
+      mine_there a here = mine_is a (loads_all a here) ∙ loaded a (loads_all a here)
+
+      pub left_same : (a : ℕ) → has_byte (access_of it.i S) a ≡ true → set_bytes it.i S ram a ≡ set_bytes it.i S mine a
+      left_same a here =
+          leaves_alike it.i S ram mine a is_low_next.1 here
+            (same_there (access_of it.i S) is_low_next.1 ram mine (λ b loads_it. sym (mine_there b loads_it)))
+
+    act_whole : does_order D ≡ true → (next : The) × Acted now t j given next
+    act_whole orders =
+        let (next, acted) =
+          whole_step now from_origin landed t (not_begun orders) it.is_here bytes sees
+            (λ a here.
+              sym (loaded a (loads_all orders a here))
+              ∙ is_found it.i S parts t it.n word_at start given j a it.from it.to (loads_all orders a here)) in
+        (next, record {
+          goes = acted.goes;
+          is_landed = acted.is_landed;
+          stands = goes_to {next = next} acted.here (one_piece orders ∙ ap suc (is_first orders));
+          there = acted.there;
+          ram = λ a.
+              acted.ram a
+              ∙ left_alike it.i (access_of it.i S) (has a) ram (set_bytes it.i S ram) (set_bytes it.i S mine a) (mine a) a
+                  (has_is orders a)
+                  (λ here.
+                    (λ loads_it. mine_there orders a loads_it,
+                      left_same orders a (touched_has it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a here)))
+              ∙ ap (λ put. or_else put (ram a)) (sym (writes_is a));
+          bytes = λ a. subst (λ b. b < 256) (sym (acted.ram a))
+              (patched_low (in_one it.i S ram) ram bytes
+                (one_leaves (access_of it.i S) ram (set_bytes it.i S ram) (leaves_bytes it.i S ram bytes)) a);
+        })
+
+    act_part : does_order D ≡ false → (next : The) × Acted now t j given next
+    act_part orders_not = elim (dec_lt (suc j) (parts.first t (suc it.n))) [
+      | yes more ↦
+          let (next, acted) =
+            act_and_land host now landed t is_there action finds puts_bytes
+              (piece_acts abi host (now.stable t) is_low_next.0 is_plain action is_mine) in
+          (next, record {
+            goes = acted.goes;
+            is_landed = acted.is_landed;
+            stands =
+                inside it.n it.i (subst⁻¹ (λ s. Here s it.i) at_same it.is_here) (omega only it.from) more (
+                  acted.here ∙ ap (executing S) longer
+                  ∙ ap (λ s. executing s (log_of it.i s parts t it.n first_slot (suc j - first_slot) given)) (sym at_same));
+            there = acted.there;
+            ram = λ a. acted.ram a ∙ same_ram a;
+            bytes = λ a. subst (λ b. b < 256) (sym (acted.ram a)) (patched_low action ram bytes puts_bytes a);
+          })
+      | no last ↦
+          let is_last : parts.first t (suc it.n) ≡ suc j = omega only (last, it.to) in
+          let all : AreAll it.i S sees (action ∷ log_of it.i S parts t it.n first_slot (j - first_slot) given) =
+            subst (AreAll it.i S sees)
+              (ap (λ c. log_of it.i S parts t it.n first_slot c given) (the (parts.first t (suc it.n) - first_slot ≡ suc j - first_slot) (omega only is_last))
+                ∙ sym longer)
+              (are_all it.i S parts t it.n word_at start given is_whole low is_wide fits) in
+          let (next, acted) =
+            retire_and_land host now landed t is_there action finds puts_bytes
+              (execute it.i (record { registers = S; bytes = sees })).registers
+              (last_retires abi host (now.stable t) is_low_next.0 is_plain action _ all) in
+          (next, record {
+            goes = acted.goes;
+            is_landed = acted.is_landed;
+            stands = goes_to {next = next} (acted.here ∙ ap (λ op. ready (after op S sees).registers) (sym (op_is S it.i it.is_here))) is_last;
+            there = acted.there;
+            ram = λ a. acted.ram a ∙ same_ram a;
+            bytes = λ a. subst (λ b. b < 256) (sym (acted.ram a)) (patched_low action ram bytes puts_bytes a);
+          })
+    ]
+      where
+        first_slot : ℕ
+        first_slot = parts.first t it.n
+
+        is_whole : IsWhole (access_of it.i S)
+        is_whole = whole_if it.i (access_of it.i S) orders_not
+
+        is_plain : ¬ Orders it.i
+        is_plain = not_orders it.i S orders_not
+
+        low : IsLow (access_of it.i S)
+        low = is_low_next.1
+
+        action : Action
+        action = action_of it.i S parts t it.n j given
+
+        is_mine : IsPiece it.i S sees action
+        is_mine = is_action it.i S parts t it.n word_at start given is_whole low j it.from it.to
+
+        is_there : now.tasks t ≡ executing S (log_of it.i S parts t it.n first_slot (j - first_slot) given)
+        is_there =
+            it.is_at ∙ ap (executing S) (same_log it.i S parts t it.n first_slot (j - first_slot) before given
+              (λ k a under. sym (below k a (omega only (under, it.from)))))
+
+        longer : action ∷ log_of it.i S parts t it.n first_slot (j - first_slot) given ≡ log_of it.i S parts t it.n first_slot (suc j - first_slot) given
+        longer =
+            ap (λ k. action_of it.i S parts t it.n k given ∷ log_of it.i S parts t it.n first_slot (j - first_slot) given)
+              (the (j ≡ first_slot + (j - first_slot)) (omega only it.from))
+            ∙ sym (log_next it.i S parts t it.n first_slot (j - first_slot) given)
+            ∙ ap (λ c. log_of it.i S parts t it.n first_slot c given) (the (suc (j - first_slot) ≡ suc j - first_slot) (omega only it.from))
+
+        finds : Holds ram (read_by action)
+        finds a n got =
+            let (loads_it, is) = made_given D (λ a. has a) (given j) (set_bytes it.i S zeros) a n got in
+            sym (loaded a loads_it) ∙ is
+
+        puts_bytes : (a n : ℕ) → written_by action a ≡ some n → n < 256
+        puts_bytes a n put =
+            subst (λ b. b < 256) (made_left D (λ a. has a) (given j) (set_bytes it.i S zeros) a n put)
+              (leaves_bytes it.i S zeros (λ _. omega) a)
+
+        same_ram : (a : ℕ) → patched (written_by action) ram a ≡ or_else (turns_code.writes t j given a) (ram a)
+        same_ram a =
+            made_alike it.i (access_of it.i S) is_whole (λ a. has a) (given j) (set_bytes it.i S zeros) ram (set_bytes it.i S mine a) (mine a) a
+              (λ here. stores_the_same it.i S zeros mine a (is_stored_low (access_of it.i S) low a here))
+              (touched_has it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a)
+            ∙ ap (λ put. or_else put (ram a)) (sym (writes_is a))
+
+    act : (next : The) × Acted now t j given next
+    act = go (does_order D) refl
+      where
+        go : (b : Bool) → does_order D ≡ b → (next : The) × Acted now t j given next
+        go true is = act_whole is
+        go false is = act_part is
+
+  -- ### A run in turns
+
+  -- A thread that the program doesn't have, at least not from the start.
+  abbrev pub NeverComes : (t : ThreadId) → Type 0
+  NeverComes t = (j : ℕ) (h : History) → turns_code.can t j h ≡ true → ⊥
+
+  -- The process and the turns have come to the same place.
+  pub record IsSame (s : State) (now : The) : Type 0 where
+    pub from_origin : Goes host origin now
+    pub landed : IsLanded host now
+    pub ram : (a : ℕ) → now.memory.ram a ≡ s.memory a
+    pub bytes : (a : ℕ) → now.memory.ram a < 256
+    pub stands : (t : ThreadId) → Stands (now.tasks t) t (s.slot t) (s.gave t) ⊎ NeverComes t
+
+  -- A move of one thread that changes no byte leaves the others where they are.
+  still_same : {s : State} {now next : The} {t : ThreadId} {task : Task (processor_of arm64_chip abi)}
+      → IsSame s now → Moved now t task next
+      → Stands (next.tasks t) t (s.slot t) (s.gave t)
+      → IsSame s next
+  still_same {s} {now} {next} {t} same moved stands_there = record {
+    from_origin = goes_twice host same.from_origin moved.goes;
+    landed = moved.is_landed;
+    ram = λ a. moved.ram a ∙ same.ram a;
+    bytes = λ a. subst (λ b. b < 256) (sym (moved.ram a)) (same.bytes a);
+    stands = λ u. elim (ℕ_discrete u t) [
+      | yes is_t ↦ inl (subst (λ u. Stands (next.tasks u) u (s.slot u) (s.gave u)) (sym is_t) stands_there)
+      | no differs ↦ subst (λ task. Stands task u (s.slot u) (s.gave u) ⊎ NeverComes u) (sym (moved.there u differs)) (same.stands u)
+    ];
+  }
+
+  is_there : {now : The} {t j : ℕ} {h : History} → IsInside (now.tasks t) t j h → Stands (now.tasks t) t j h
+  is_there it = inside it.n it.i it.is_here it.from it.to it.is_at
+
+  come : {s : State} {now : The} (t : ThreadId) → IsSame s now → turns_code.can t (s.slot t) (s.gave t) ≡ true
+      → (next : The) × Moved now t (next.tasks t) next × IsInside (next.tasks t) t (s.slot t) (s.gave t)
+  come {s} {now} t same can = elim (same.stands t) [
+    | inr never ↦ absurd (never (s.slot t) (s.gave t) can)
+    | inl stands_there ↦ come_inside now same.from_origin same.landed same.bytes t (s.slot t) (s.gave t) can stands_there
+  ]
+
+  mod _ (ram_first : (a : ℕ) → ℕ) where
+    mod _ (s : State) (t : ThreadId) where
+      unfolding giving step
+
+      given_is : (a : ℕ) → giving turns_code ram_first t s a ≡ cond (turns_code.reads t (s.slot t) (s.gave t) a) (s.memory a) 0
+      given_is _ = refl
+
+      gave_there : (u : ThreadId) → ¬ (u ≡ t) → (step turns_code ram_first t s).gave u ≡ s.gave u
+      gave_there u differs = put_other s.gave t (and_next turns_code ram_first t s) u differs
+
+    turn : {s : State} {now : The} (t : ThreadId) → IsSame s now → turns_code.can t (s.slot t) (s.gave t) ≡ true
+        → (next : The) × IsSame (step turns_code ram_first t s) next
+    turn {s} {now} t same can =
+        let (mid, moved, it) = come t same can in
+        let there = still_same same moved (is_there {now = mid} it) in
+        let after_it = step turns_code ram_first t s in
+        let (next, acted) =
+          act mid there.from_origin there.landed there.bytes t (s.slot t) (s.gave t) (after_it.gave t) can it
+            (gave_below turns_code ram_first t s t (s.slot t) omega)
+            (λ a. gives_here turns_code ram_first t s a ∙ given_is s t a ∙ ap (λ m. cond (turns_code.reads t (s.slot t) (s.gave t) a) m 0) (sym (there.ram a))) in
+        (next, record {
+          from_origin = goes_twice host there.from_origin acted.goes;
+          landed = acted.is_landed;
+          ram = λ a.
+              acted.ram a
+              ∙ ap (or_else (turns_code.writes t (s.slot t) (after_it.gave t) a)) (there.ram a)
+              ∙ sym (memory_after turns_code ram_first t s a);
+          bytes = acted.bytes;
+          stands = λ u. elim (ℕ_discrete u t) [
+            | yes is_t ↦ inl (
+                subst (λ u. Stands (next.tasks u) u (after_it.slot u) (after_it.gave u)) (sym is_t)
+                  (subst⁻¹ (λ j. Stands (next.tasks t) t j (after_it.gave t)) (slot_here turns_code ram_first t s) acted.stands))
+            | no differs ↦
+                rw (acted.there u differs, slot_there turns_code ram_first t s u differs, gave_there s t u differs) (there.stands u)
+          ];
+        })
+
+    mod _ (at_origin : IsSame (begins turns_code ram_first) origin) where
+      pub same_run : (turns : List ℕ) → Allowed turns_code ram_first turns → (now : The) × IsSame (run turns_code ram_first turns) now
+      unfolding run
+      same_run _ at_first = (origin, at_origin)
+      same_run _ (then {turns = turns} {thread = t} allowed can) =
+          let (now, same) = same_run turns allowed in
+          turn t same can
+
+      -- ### No race
+
+      -- **What is still missing.** The source has no two atomics on common bytes that are of different sizes, in the two cases that MIR lets
+      -- through (`MayMix`): two `SeqCst` updates, and a compare-exchange as the only one that may write. The rest follows from `IsSafe source`.
+      -- Our order counts both as races, and the axioms of our processor say nothing of accesses of different sizes.
+      mod _ (never_mixes : ¬ MayMix source) where
+        clash : {s : State} {now : The} → IsSame s now → (one two : ThreadId) → ¬ (one ≡ two)
+            → turns_code.can one (s.slot one) (s.gave one) ≡ true
+            → turns_code.can two (s.slot two) (s.gave two) ≡ true
+            → IsInside (now.tasks one) one (s.slot one) (s.gave one)
+            → IsInside (now.tasks two) two (s.slot two) (s.gave two)
+            → (a v : ℕ) → next_writes turns_code ram_first one s a ≡ some v
+            → NextTouches turns_code ram_first two s a
+            → Loose turns_code ram_first s one (s.slot one) two (s.slot two)
+            → ⊥
+        clash {s} {now} same one two differs can other_can it its a v puts_it touches_it loose =
+            by_update (is_updating (access_of it.i S1)) refl
+          where
+            S1 : Registers
+            S1 = at one it.n (s.gave one)
+
+            S2 : Registers
+            S2 = at two its.n (s.gave two)
+
+            D1 : Does
+            D1 = in_kind (chip it.i) (access_of it.i S1)
+
+            D2 : Does
+            D2 = in_kind (chip its.i) (access_of its.i S2)
+
+            given_to : (t : ThreadId) → (b : ℕ)
+                → (step turns_code ram_first t s).gave t (s.slot t) b ≡ cond (turns_code.reads t (s.slot t) (s.gave t) b) (now.memory.ram b) 0
+            given_to t b =
+                gives_here turns_code ram_first t s b ∙ given_is s t b
+                ∙ ap (λ m. cond (turns_code.reads t (s.slot t) (s.gave t) b) m 0) (sym (same.ram b))
+
+            log_1 : Log
+            log_1 = log_of it.i S1 parts one it.n (parts.first one it.n) (s.slot one - parts.first one it.n) (s.gave one)
+
+            log_2 : Log
+            log_2 = log_of its.i S2 parts two its.n (parts.first two its.n) (s.slot two - parts.first two its.n) (s.gave two)
+
+            mine_1 : ℕ → ℕ
+            mine_1 = mine now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one) ((step turns_code ram_first one s).gave one)
+                can it (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one)
+
+            -- What the first writes, by its instruction.
+            put_1 : puts D1 (touches parts.limit D1 (parts.offset one (s.slot one)) (parts.size one (s.slot one)) a)
+                (set_bytes it.i S1 mine_1 a) (mine_1 a) ≡ some v
+            put_1 =
+                sym (writes_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                  ((step turns_code ram_first one s).gave one) can it
+                  (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) a)
+                ∙ sym (writes_here turns_code ram_first one s a) ∙ puts_it
+
+            stores_1 : puts_there (access_of it.i S1) a ≡ true
+            stores_1 = has_put it.i parts.limit (parts.offset one (s.slot one)) (parts.size one (s.slot one)) (access_of it.i S1) a _ _ v put_1
+
+            touch_2 : (loads_there (access_of its.i S2) a ≡ true) ⊎ (puts_there (access_of its.i S2) a ≡ true)
+            touch_2 = elim touches_it [
+              | inl reads_it ↦ inl (
+                  has_got its.i parts.limit (parts.offset two (s.slot two)) (parts.size two (s.slot two)) (access_of its.i S2) a (
+                    sym (reads_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
+                      ((step turns_code ram_first two s).gave two) other_can its
+                      (gave_below turns_code ram_first two s two (s.slot two) omega) (given_to two) a)
+                    ∙ reads_it))
+              | inr (w, writes_it) ↦ inr (
+                  has_put its.i parts.limit (parts.offset two (s.slot two)) (parts.size two (s.slot two)) (access_of its.i S2) a _ _ w (
+                    sym (writes_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
+                      ((step turns_code ram_first two s).gave two) other_can its
+                      (gave_below turns_code ram_first two s two (s.slot two) omega) (given_to two) a)
+                    ∙ sym (writes_here turns_code ram_first two s a) ∙ writes_it))
+            ]
+
+            order_1 : turns_code.is_atomic one (s.slot one) (s.gave one) ≡ does_order D1
+            order_1 = atomic_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                ((step turns_code ram_first one s).gave one) can it
+                (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one)
+
+            order_2 : turns_code.is_atomic two (s.slot two) (s.gave two) ≡ does_order D2
+            order_2 = atomic_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
+                ((step turns_code ram_first two s).gave two) other_can its
+                (gave_below turns_code ram_first two s two (s.slot two) omega) (given_to two)
+
+            covers_1 : does_order D1 ≡ true → (b : ℕ) → turns_code.covers one (s.slot one) (s.gave one) b ≡ has_byte (access_of it.i S1) b
+            covers_1 orders b =
+                covers_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                  ((step turns_code ram_first one s).gave one) can it
+                  (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) b
+                ∙ sym (has_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                  ((step turns_code ram_first one s).gave one) can it
+                  (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) orders b)
+
+            covers_2 : does_order D2 ≡ true → (b : ℕ) → turns_code.covers two (s.slot two) (s.gave two) b ≡ has_byte (access_of its.i S2) b
+            covers_2 orders b =
+                covers_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
+                  ((step turns_code ram_first two s).gave two) other_can its
+                  (gave_below turns_code ram_first two s two (s.slot two) omega) (given_to two) b
+                ∙ sym (has_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
+                  ((step turns_code ram_first two s).gave two) other_can its
+                  (gave_below turns_code ram_first two s two (s.slot two) omega) (given_to two) orders b)
+
+            next_1 : IsNext host.image S1 it.i
+            next_1 = (is_next now same.from_origin same.landed one it.is_at it.is_here).0
+
+            next_2 : IsNext host.image S2 its.i
+            next_2 = (is_next now same.from_origin same.landed two its.is_at its.is_here).0
+
+            judged : (now_races : HasNoRace host now source)
+                → (is_updating (access_of it.i S1) ≡ true
+                  → IsPlain (now_races.reach two S2 log_2 its.is_at).rights
+                  → lets_read (now_races.reach two S2 log_2 its.is_at).rights a ≡ true
+                  → ⊥)
+                → ⊥
+            judged now_races changes =
+                let first = now_races.reach one S1 log_1 it.is_at in
+                let second = now_races.reach two S2 log_2 its.is_at in
+                settle it.i its.i S1 S2 a first.rights second.rights
+                  (may_be {bytes = RattleThreads.Buffers.replayed log_1 first.bytes} first.rights next_1 first.is_alone.may_run)
+                  (may_be {bytes = RattleThreads.Buffers.replayed log_2 second.bytes} second.rights next_2 second.is_alone.may_run)
+                  stores_1 touch_2
+                  (λ is_plain. now_races.writes_alone one two differs S1 S2 log_1 log_2 it.is_at its.is_at is_plain a)
+                  (λ is_plain. now_races.writes_alone two one (λ is. differs (sym is)) S2 S1 log_2 log_1 its.is_at it.is_at is_plain a)
+                  (λ is_plain. now_races.reads_alone two one (λ is. differs (sym is)) S2 S1 log_2 log_1 its.is_at it.is_at is_plain a)
+                  changes
+                  (elim loose [
+                    | inl plain_1 ↦ inl (sym order_1 ∙ plain_1)
+                    | inr (inl plain_2) ↦ inr (inl (sym order_2 ∙ plain_2))
+                    | inr (inr (b, others)) ↦ inr (inr (b, λ orders_1 orders_2 is_same.
+                        others (covers_1 orders_1 b ∙ is_same ∙ sym (covers_2 orders_2 b))))
+                  ])
+                  (λ part other is_1 is_2 writes_a touches_a b.
+                    let same_place =
+                      now_races.atomics_match never_mixes one two differs S1 S2 log_1 log_2 it.is_at its.is_at part other is_1 is_2 a
+                        writes_a touches_a in
+                    touches_place part b ∙ ap (λ place. in_range place b) same_place ∙ sym (touches_place other b))
+
+            by_update : (b : Bool) → is_updating (access_of it.i S1) ≡ b → ⊥
+            by_update false isnt =
+                judged (races same.from_origin.0 now same.from_origin.1 same.landed.goes_on) (λ is. absurd (grind only (is, isnt)))
+            by_update true is =
+                let orders = updating_orders it.i (access_of it.i S1) is in
+                let action = in_one it.i S1 now.memory.ram in
+                let then = (execute it.i (record { registers = S1; bytes = now.memory.ram })).registers in
+                let retired : ProcessStep host now one (advancing one) (with_task (with_action now one action) one (ready then)) =
+                  by_user
+                    (not_begun now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                      ((step turns_code ram_first one s).gave one) can it
+                      (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) orders)
+                    (retires action then
+                      (can_act host now same.landed one action
+                        (one_holds (access_of it.i S1) now.memory.ram (set_bytes it.i S1 now.memory.ram))
+                        (one_leaves (access_of it.i S1) now.memory.ram (set_bytes it.i S1 now.memory.ram)
+                          (leaves_bytes it.i S1 now.memory.ram same.bytes)))
+                      (in_one_retires abi host (now.stable one) now.memory.ram next_1)) in
+                let (now_races, keeps) =
+                  never_races.keeps_reads same.from_origin.0 now same.from_origin.1 same.landed.goes_on one _ _ retired same.landed.goes_on in
+                judged now_races λ _ is_plain reads_it.
+                  let still = keeps two (λ is. differs (sym is)) S2 log_2 its.is_at is_plain a reads_it in
+                  changes_byte it.i (access_of it.i S1) is now.memory two (same.landed.nothing_waits two) one
+                    (set_bytes it.i S1 now.memory.ram) (set_bytes it.i S1 mine_1) (mine_1 a) a stores_1
+                    (left_same now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                      ((step turns_code ram_first one s).gave one) can it
+                      (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) orders a)
+                    (mine_there now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                      ((step turns_code ram_first one s).gave one) can it
+                      (gave_below turns_code ram_first one s one (s.slot one) omega) (given_to one) orders a)
+                    put_1 still
+
+        -- **No run in turns has a race**, which `order` asks for.
+        pub no_races : NoRaces turns_code ram_first
+        no_races turns allowed race =
+            let (now, same) = same_run turns allowed in
+            let (mid, first_moves, first_in) = come race.one same race.one_can in
+            let mid_same = still_same same first_moves (is_there {now = mid} first_in) in
+            let (last, second_moves, second_in) = come race.other mid_same race.other_can in
+            let last_same = still_same mid_same second_moves (is_there {now = last} second_in) in
+            clash last_same race.one race.other race.differ race.one_can race.other_can
+              (subst (λ task. IsInside task race.one ((run turns_code ram_first turns).slot race.one) ((run turns_code ram_first turns).gave race.one))
+                (sym (second_moves.there race.one race.differ)) first_in)
+              second_in race.address race.value race.writes race.touches race.loose

@@ -40,13 +40,16 @@ from RattleThreads.Proofs.Steps.Looks use
     ahead_is_awake, ended_is_at_rest, rest_is_not_runnable, stays_alike, stuck_is_at_rest
 from RattleThreads.Proofs.Steps.Moves use behaves_alike
 from RattleThreads.Proofs.Steps.Needed use asks_for_a_need
+from RattleThreads.Proofs.Steps.Outer use StillHasCore
 from RattleThreads.Proofs.Steps.Owing use IsOwed, owed_by
 from RattleThreads.Proofs.Steps.Services use follows_end
 from RattleThreads.Proofs.Steps.Serving use has_entered
 from RattleThreads.Proofs.Steps.Tidied use HasCore, veiled_of
 from RattleThreads.Proofs.Steps.Tidy use spoiled_by, tidy_task
+from RattleThreads.Proofs.Steps.Unraced use core_has_no_race, step_keeps_reads
 from RattleThreads.Proofs.Steps.Unveil use is_really_sound, tidy_at
 from RattleThreads.Proofs.Steps.Veil use stores_veil_themselves
+from RattleThreads.Races use HasNoRace, KeepsReads
 from RattleThreads.Runs use AsksOnly, HasStatus, IsSound, LooksLike, is_advance_of, may_stay
 from RattleTrees.Tree use step
 from native.Bool use eqb
@@ -96,6 +99,26 @@ mod _ {processor : Processor} (given : Premises processor) where
   abbrev pub Delays : Type 0
   Delays = ThreadId → Delay given.protocol.Rank
 
+  has_core_after :
+      {now after : Process processor} {old new : Foresight} {delays : Delays}
+      {ghost : Ghost processor} (has : HasCore given now old delays ghost) (id : ThreadId)
+      {label : Label} {advances : Bool}
+      → ProcessStep given.build.host now id label after
+      → (still : StillHasCore given has id advances after new)
+      → HasCore given after new (assigned delays id still.is_followed.delay) still.is_followed.later
+  has_core_after {now} has id step still = record {
+    is_set_up =
+        let kept = stays_set_up given.build.host now id (has.is_set_up.0, has.is_set_up.1) step in
+        (kept.0, kept.1,
+          same_main_stack step (λ _ _ is_task.
+              elim (has_entered given id has.core
+                (tidy_at given.build.host (veiled_of given has) id _ is_task) tt).serves [ ])
+            ∙ has.is_set_up.2);
+    clean = still.clean;
+    veils = still.veils;
+    core = still.is_followed.core;
+  }
+
   pub data IsRelated (now : Process processor) (foresight : Foresight) (delays : Delays)
       : State → Usage → Type 0 where
     both_run : (ghost : Ghost processor)
@@ -137,21 +160,7 @@ mod _ {processor : Processor} (given : Premises processor) where
               let it = still.is_followed in
               (running it.later.threads it.later.world, it.later.used, it.leads.0, it.delay,
                 it.leads.1,
-                both_run it.later (still.same_ended ∙ goes_on) (record {
-                  is_set_up =
-                      let kept =
-                        stays_set_up given.build.host now id (has.is_set_up.0, has.is_set_up.1)
-                          step in
-                      (kept.0, kept.1,
-                        same_main_stack step (λ _ _ is_task.
-                            elim (has_entered given id has.core
-                              (tidy_at given.build.host (veiled_of given has) id _ is_task)
-                              tt).serves [ ])
-                          ∙ has.is_set_up.2);
-                  clean = still.clean;
-                  veils = still.veils;
-                  core = it.core;
-                }),
+                both_run it.later (still.same_ended ∙ goes_on) (has_core_after has id step still),
                 elim it.gets_on [
                   | inl moved ↦ inl (it.leads.2 moved)
                   | inr (inl (not_main, value, found, awake)) ↦ inr (inl (
@@ -179,6 +188,35 @@ mod _ {processor : Processor} (given : Premises processor) where
         absurd (none-ne-some status (sym goes_on ∙ has_ended))
     related_is_sound (both_run _ _ has) _ id =
         is_really_sound given.build.host (veiled_of given has) id
+
+    pub related_never_races : {state : State} {used : Usage}
+        → IsRelated now old delays state used
+        → now.ended ≡ none
+        → HasNoRace given.build.host now (source_in given.build)
+    related_never_races (both_ended status _ _ _ has_ended _ _) goes_on =
+        absurd (none-ne-some status (sym goes_on ∙ has_ended))
+    related_never_races (both_run _ _ has) _ = core_has_no_race given has
+
+    pub related_keeps_reads :
+        {state : State} {used : Usage} (related : IsRelated now old delays state used)
+        (goes_on : now.ended ≡ none) (after : Process processor) (new : Foresight) (id : ThreadId)
+        (label : Label)
+        → ProcessStep given.build.host now id label after
+        → Foresees id (history_length state) now after old new
+        → after.ended ≡ none
+        → KeepsReads given.build.host now (related_never_races related goes_on) id after
+    unfolding related_never_races
+    related_keeps_reads (both_ended status _ _ _ has_ended _ _) goes_on _ _ _ _ _ _ _ =
+        absurd (none-ne-some status (sym goes_on ∙ has_ended))
+    related_keeps_reads (both_run _ _ has) _ after new id label step foresees still_goes_on =
+        elim (step_keeps_core given has id step) [
+          | inl keeps ↦
+              let still = keeps new foresees in
+              step_keeps_reads given has (has_core_after has id step still) id
+                still.is_followed.others step
+          | inr (_, (status, _, has_ended, _, _)) ↦
+              absurd (none-ne-some status (sym still_goes_on ∙ has_ended))
+        ]
 
     related_is_needed : {state : State} {used : Usage}
         → IsRelated now old delays state used
@@ -395,6 +433,9 @@ mod _ {processor : Processor} (given : Premises processor) where
       follows = λ now after old new _ _ delays id label related goes_on.
           related_follows now old delays related goes_on after new id label;
       is_sound = λ now foresight _ _ delays. related_is_sound now foresight delays;
+      never_races = λ now foresight _ _ delays. related_never_races now foresight delays;
+      keeps_reads = λ now after old new _ _ delays id label related goes_on.
+          related_keeps_reads now old delays related goes_on after new id label;
       is_needed = λ now foresight _ _ delays. related_is_needed now foresight delays;
       looks_alike = λ now foresight _ _ delays. related_looks_alike now foresight delays;
       rests_alike = λ now foresight _ _ delays. related_rests_alike now foresight delays;

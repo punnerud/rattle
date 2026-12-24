@@ -1,0 +1,177 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where atomics may meet: MIR's are never on a slot or a word of the tables, and two threads' that share a byte are on one block.
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Operations use Request, RequestAnswer, fence, on_world
+from RattleFunction.Agreement use has_byte
+from RattleFunction.Operations use IsAtomic, at_builtin, is_atomic, is_fence
+from RattleFunction.Processor use Access, Processor, atomic, in_cache
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Bytes use range
+from RattleLanguage.Value use BlockId
+from RattleMachine.History use Location, Message
+from RattleMachine.Thread use Caller, Computation, Thread
+from RattleMemory.Memory use ThreadId, block_id
+from RattleThreads.Buffers use lets_read, lets_write
+from RattleThreads.Build use Build, in_slots, setting_of
+from RattleThreads.Proofs.Landing.Facts use IsAmong, is_false
+from RattleThreads.Proofs.Landing.Ghost use Lands, message_of, scene_of
+from RattleThreads.Proofs.Landing.Invariant use IsBounded, Release
+from RattleThreads.Proofs.Sharing.Blocks use block_at
+from RattleThreads.Proofs.Sharing.Clear use aimed_is_real
+from RattleThreads.Proofs.Sharing.Invariant use Global, Shared, global_of, ledger_of
+from RattleThreads.Proofs.Sharing.Rights use IsPrivate, really_private
+from RattleThreads.Proofs.Sharing.Space use byte_is_mapped, byte_is_not_aside, is_aside, stack_owner
+from RattleThreads.Proofs.Sharing.Words use access_fits, aimed_has, atomic_loads, divisor_is_positive, load_aims
+from RattleThreads.Proofs.SharingLaws use Agrees, AreOnBlock, IsDefined, Local, Whole, on_block
+from RattleThreads.Proofs.Sizes use IsUnknown
+from native.List use get_elem?, length
+from std.Bool use false, true, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} (build : Build processor) (whole : Whole processor)
+    (shared : Shared build whole) where
+  abbrev g : Global processor
+  g = global_of whole shared.ghost
+
+  data Reaches (id : ThreadId) (address : ℕ) : Request → Type 0 where
+    by_fence : IsPrivate build g id address → Reaches id address fence
+    by_atomic : {order : _} {o : _} {pointer : _} {size : ℕ} (block : BlockId)
+        → block_id pointer ≡ some block
+        → has_byte address (block_at g.memory block) ≡ true
+        → Reaches id address (Request.atomic order o pointer size)
+
+  pub is_unknown : (id : ThreadId) → IsUnknown g.history id (length g.history.accesses)
+  is_unknown id = record {
+    views = is_false _ λ seen. omega (bounded.views id _ seen);
+    fenced = is_false _ λ seen. omega (bounded.landed _ (lands.fenced _ seen));
+    messages = λ location it rest is. is_false _ λ seen.
+        by_pending location (lands.ghost.mail.pending location) refl it rest (sym (lands.mail.splits location) ∙ is) seen;
+  }
+    where
+      lands : Lands g.real g.tags (ledger_of build g)
+      lands = shared.core.landing
+
+      bounded : IsBounded (scene_of g.real.ram lands.ghost (ledger_of build g)).known
+      bounded = lands.coherent.bounded
+
+      by_pending : (location : Location) (list : List Release)
+          → lands.ghost.mail.pending location ≡ list
+          → (it : Message) (rest : List Message)
+          → map message_of (lands.ghost.mail.pending location) ++ lands.ghost.mail.tail location ≡ it ∷ rest
+          → it.view (length g.history.accesses) ≡ true
+          → ⊥
+      by_pending location [] none_pending it rest is seen =
+          let settled : get_elem? (lands.ghost.mail.tail location) 0 ≡ some it =
+            ap (λ (list : List Message). get_elem? list 0)
+              (ap (λ list. map message_of list ++ lands.ghost.mail.tail location) (sym none_pending) ∙ is) in
+          omega (bounded.landed _ ((lands.coherent.settled location it settled).view _ seen))
+      by_pending location (head ∷ others) pending it rest is seen =
+          let among : IsAmong head (lands.ghost.mail.pending location) = 
+            subst (IsAmong head) (sym pending) (inl refl) in
+          let same : some head.message ≡ some it =
+            ap (λ (list : List Message). get_elem? list 0)
+              (ap (λ list. map message_of list ++ lands.ghost.mail.tail location) (sym pending) ∙ is) in
+          let seen_here : head.message.view (length g.history.accesses) ≡ true =
+            ap (λ (m : Message). m.view (length g.history.accesses)) (some-injective _ _ same) ∙ seen in
+          omega (bounded.views head.thread _ ((lands.coherent.listed location head among).view _ seen_here).0)
+
+  pub slots_are_apart : (address : ℕ)
+      → in_slots build address ≡ true
+      → in_cache build.host.image address ≡ false
+  slots_are_apart address inside = grind_qf only
+      (inside, shared.core.space.regions.has_slots address, shared.core.space.regions.has_image address)
+
+  mod _ (id : ThreadId) (own : Local processor) (found : whole.locals id ≡ some own) (agrees : Agrees build own) where
+    reaches :
+        (request : Request) (next : RequestAnswer request → Computation) (callers : List Caller) (access : Access)
+        → IsAtomic (setting_of build own.region) own.memory (at_builtin (on_world request) next callers) access
+        → IsDefined build whole id request
+        → (address : ℕ)
+        → lets_read (atomic access) address || lets_write (atomic access) address ≡ true
+        → Reaches id address request
+    reaches request next callers access step = by_cases step
+      where
+        Law : Thread → Access → Type 0
+        Law (at_builtin (on_world request) _ _) kind =
+            IsDefined build whole id request
+            → (address : ℕ)
+            → lets_read (atomic kind) address || lets_write (atomic kind) address ≡ true
+            → Reaches id address request
+        Law _ _ = Unit
+
+        by_cases : {thread : Thread} {kind : Access}
+            → IsAtomic (setting_of build own.region) own.memory thread kind
+            → Law thread kind
+        by_cases (is_atomic {order} {o} {pointer} {size} is_shared divides is_locked) =
+            λ defined place may.
+              let (block, aims) =
+                load_aims g.memory pointer size (divisor_is_positive size divides) λ never.
+                  defined 0 (atomic_loads id order o pointer size whole.world never) in
+              let fits = access_fits (setting_of build own.region) order o is_locked (range pointer.address size) in
+              by_atomic block aims.has_block
+                (aimed_has aims (aimed_is_real build whole id own shared found agrees is_shared aims) place
+                  (grind_qf only (may, fits.read place, fits.write place)))
+        by_cases (is_fence {address = start} is_mine) = λ _ place may.
+            let same : start ≡ place = grind_qf only may in
+            by_fence (subst (IsPrivate build g id) same
+              (really_private build g shared.core id own (shared.present id own found) start is_mine))
+
+    pub atomic_is_inside :
+        (request : Request) (next : RequestAnswer request → Computation) (callers : List Caller) (access : Access)
+        → IsAtomic (setting_of build own.region) own.memory (at_builtin (on_world request) next callers) access
+        → IsDefined build whole id request
+        → (address : ℕ)
+        → lets_read (atomic access) address || lets_write (atomic access) address ≡ true
+        → in_cache build.host.image address || in_slots build address ≡ false
+    atomic_is_inside request next callers access step defined address may =
+        go (reaches request next callers access step defined address may)
+      where
+        go : {request : Request} → Reaches id address request
+            → in_cache build.host.image address || in_slots build address ≡ false
+        go (by_fence it) =
+            let owned = stack_owner shared.core.space id it.region address it.has_region it.on_stack in
+            grind_qf only (owned, shared.core.space.regions.has_slots address, shared.core.space.regions.has_image address)
+        go (by_atomic block _ has) =
+            let uncached = (byte_is_mapped shared.core.space block address has).1 in
+            by_test (in_slots build address)
+              (λ inside. absurd (byte_is_not_aside shared.core.space block address has
+                (ap is_aside (shared.core.space.regions.has_slots address inside))))
+              λ outside. grind_qf only (uncached, outside)
+
+  pub atomics_meet :
+      (one two : ThreadId) (own theirs : Local processor)
+      → ¬ (one ≡ two)
+      → whole.locals one ≡ some own
+      → whole.locals two ≡ some theirs
+      → Agrees build own
+      → Agrees build theirs
+      → (request : Request) (next : RequestAnswer request → Computation) (callers : List Caller) (access : Access)
+      → IsAtomic (setting_of build own.region) own.memory (at_builtin (on_world request) next callers) access
+      → IsDefined build whole one request
+      → (other : Request) (other_next : RequestAnswer other → Computation) (other_callers : List Caller) (other_access : Access)
+      → IsAtomic (setting_of build theirs.region) theirs.memory (at_builtin (on_world other) other_next other_callers) other_access
+      → IsDefined build whole two other
+      → (address : ℕ)
+      → lets_read (atomic access) address || lets_write (atomic access) address ≡ true
+      → lets_read (atomic other_access) address || lets_write (atomic other_access) address ≡ true
+      → AreOnBlock request other
+  atomics_meet one two own theirs differs found other_found agrees also request next callers access step defined
+        other other_next other_callers other_access other_step other_defined address may other_may =
+      go (reaches one own found agrees request next callers access step defined address may)
+        (reaches two theirs other_found also other other_next other_callers other_access other_step other_defined address other_may)
+    where
+      go : {request other : Request} → Reaches one address request → Reaches two address other → AreOnBlock request other
+      go (by_fence it) (by_fence its) =
+          let mine = stack_owner shared.core.space one it.region address it.has_region it.on_stack in
+          let owned = stack_owner shared.core.space two its.region address its.has_region its.on_stack in
+          absurd (grind_qf only (differs, mine, owned))
+      go (by_fence it) (by_atomic block _ has) = absurd (it.in_no_block block has)
+      go (by_atomic block _ has) (by_fence its) = absurd (its.in_no_block block has)
+      go (by_atomic block aims has) (by_atomic other_block other_aims other_has) =
+          let same = shared.core.space.disjoint block other_block address has other_has in
+          on_block block aims (other_aims ∙ ap some (sym same))

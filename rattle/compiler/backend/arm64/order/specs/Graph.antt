@@ -1,0 +1,184 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- One run of several threads on ARM64, as its accesses to memory and what orders them. This is trusted: it says which
+-- of the rules in Arm's own model we rely on, and nothing here shows that a processor keeps them.
+--
+-- The rules are from `herd/libdir/aarch64.cat` and `aarch64hwreqs.cat` of herdtools7, at revision
+-- 8676ae7090f2faa6bf01e6900ad71d2fc31c65a4. Each has the lines that it comes from. We leave most rules out, so more
+-- runs are allowed here than there, and what holds of all these holds of those.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from std.Bool use Bool, true
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- An access is to one place, and one of several places is several events with the same `slot`. Places are aligned words where
+-- no access is of less, and bytes otherwise.
+pub data Kind : Type 0 where
+  -- What memory has before any thread runs.
+  initial : Kind
+  plain_load plain_store : Kind
+  -- LDAR and STLR.
+  acquire_load release_store : Kind
+  -- The two halves of LDADDAL, SWPAL or CASAL, where what is loaded doesn't go to XZR. A CASAL that finds another
+  -- value than it expects has the first, and may have a second that stores what it found: Arm permits that store.
+  swap_load swap_store : Kind
+  -- `dmb ish`, which accesses nothing.
+  fence : Kind
+  -- `dmb ishld`.
+  load_fence : Kind
+
+-- How many events there are. A program such as a server may go on for ever.
+pub data Size : Type 0 where
+  up_to : (number : ℕ) → Size
+  endless : Size
+
+abbrev pub In : (event : ℕ) → Size → Type 0
+In x (up_to number) = x < number
+In _ endless = Unit
+
+pub record Graph : Type 0 where
+  pub size : Size
+  pub kind : (event : ℕ) → Kind
+  pub thread : (event : ℕ) → ℕ
+  pub slot : (event : ℕ) → ℕ  -- its instruction's place in what the thread runs
+  pub location : (event : ℕ) → ℕ
+  pub source : (load : ℕ) → ℕ  -- the store that it reads from
+  pub version : (store : ℕ) → ℕ  -- its place among the stores to its word
+  pub value : (store : ℕ) → ℕ
+  -- Whether what the thread does at the store depends on what the load gave: the value stored or its address, a branch
+  -- between them, or the address of an access between them. It may go through registers, flags and the thread's own
+  -- stores. One that isn't there but is said to be makes `Ob` too strong, and one that is left out does no harm.
+  pub depends : (load store : ℕ) → Bool
+  -- `sca-class` there: whether both are parts of one single-copy atomic access, such as the bytes of an aligned word that one
+  -- LDR loads. The two halves of a swap aren't.
+  pub is_one : (part other : ℕ) → Bool
+  -- The thread that started this one, and where it did. A `started_at` of 0 means that none did.
+  pub started_by : (thread : ℕ) → ℕ
+  pub started_at : (thread : ℕ) → ℕ
+
+mod _ (g : Graph) where
+  abbrev pub Stores : (event : ℕ) → Type 0
+  Stores x =
+      In x g.size
+      × ((g.kind x ≡ initial) ⊎ (g.kind x ≡ plain_store) ⊎ (g.kind x ≡ release_store)
+        ⊎ (g.kind x ≡ swap_store))
+
+  abbrev pub Loads : (event : ℕ) → Type 0
+  Loads x =
+      In x g.size
+      × ((g.kind x ≡ plain_load) ⊎ (g.kind x ≡ acquire_load) ⊎ (g.kind x ≡ swap_load))
+
+  abbrev pub Accesses : (event : ℕ) → Type 0
+  Accesses x = Loads x ⊎ Stores x
+
+  -- `A` and `L` there.
+  abbrev pub Acquires : (event : ℕ) → Type 0
+  Acquires x = In x g.size × ((g.kind x ≡ acquire_load) ⊎ (g.kind x ≡ swap_load))
+
+  abbrev pub Releases : (event : ℕ) → Type 0
+  Releases x = In x g.size × ((g.kind x ≡ release_store) ⊎ (g.kind x ≡ swap_store))
+
+  abbrev pub Fences : (event : ℕ) → Type 0
+  Fences x = In x g.size × (g.kind x ≡ fence)
+
+  abbrev pub LoadFences : (event : ℕ) → Type 0
+  LoadFences x = In x g.size × (g.kind x ≡ load_fence)
+
+  abbrev pub Before : (first second : ℕ) → Type 0
+  Before x y = (g.thread x ≡ g.thread y) × g.slot x < g.slot y
+
+  abbrev pub Apart : (first second : ℕ) → Type 0
+  Apart x y = ¬ (g.thread x ≡ g.thread y)
+
+  abbrev pub ReadsFrom : (store load : ℕ) → Type 0
+  ReadsFrom w r = Stores w × Loads r × (g.source r ≡ w) × (g.location w ≡ g.location r)
+
+  -- The first store to a word comes before the second.
+  abbrev pub Overwrites : (old new : ℕ) → Type 0
+  Overwrites v w = Stores v × Stores w × (g.location v ≡ g.location w) × g.version v < g.version w
+
+  -- The load gives something older than the store.
+  abbrev pub Misses : (load store : ℕ) → Type 0
+  Misses r w = ReadsFrom (g.source r) r × Overwrites (g.source r) w
+
+  -- The two halves of one instruction.
+  abbrev pub Pair : (load store : ℕ) → Type 0
+  Pair r w =
+      (In r g.size) × (In w g.size) × (g.kind r ≡ swap_load) × (g.kind w ≡ swap_store)
+      × (g.thread r ≡ g.thread w) × (g.slot r ≡ g.slot w) × (g.location r ≡ g.location w)
+
+  -- `Exp-obs` there, where `ca` is what `missed` and `overwritten` have below.
+  abbrev pub Observed : (first second : ℕ) → Type 0
+  Observed x y = (ReadsFrom x y ⊎ Misses x y ⊎ Overwrites x y) × Apart x y
+
+  -- `ob` there: what every thread agrees comes before what.
+  pub data Ob : (first second : ℕ) → Type 0 where
+    -- aarch64.cat, `Exp-obs`, where `ca` is what `missed` and `overwritten` have.
+    seen : {w r : ℕ} → ReadsFrom w r → Apart w r → Ob w r
+    missed : {r w : ℕ} → Misses r w → Apart r w → Ob r w
+    overwritten : {v w : ℕ} → Overwrites v w → Apart v w → Ob v w
+    -- aarch64.cat, line 149: `Exp-obs; sca-class?`.
+    in_one : {x y z : ℕ} → Observed x y → In z g.size → g.is_one y z ≡ true → Ob x z
+    -- aarch64deps.cat, line 54, which aarch64hwreqs.cat has in line 167: `[Exp & M | ...]; (po & same-loc); [Exp & W]`.
+    same_place : {x w : ℕ} → Accesses x → Before x w → Stores w → g.location x ≡ g.location w → Ob x w
+    -- aarch64hwreqs.cat, `aob`: `[Exp & M]; rmw; [Exp & M]`.
+    swaps : {r w : ℕ} → Pair r w → Ob r w
+    -- The rest is `bob`. `[Exp & M | ...]; po; [Exp & W & L]`
+    before_release : {x w : ℕ} → Accesses x → Before x w → Releases w → Ob x w
+    -- `[(Exp & R & A) | ...]; po; [Exp & M | ...]`
+    after_acquire : {r y : ℕ} → Acquires r → Before r y → Accesses y → Ob r y
+    -- `[Exp & W & L]; po; [Exp & R & A]`. For the store of a swap it follows from `after_swap`.
+    release_acquire : {w r : ℕ} → In w g.size → g.kind w ≡ release_store → Before w r → Acquires r → Ob w r
+    -- `[range([Exp & R & A]; amo; [Exp & W & L])]; po; [Exp & M | ...]`
+    after_swap : {r w y : ℕ} → Pair r w → Before w y → Accesses y → Ob w y
+    -- `[Exp & M | ...]; po; [dmb.full]; po; [Exp & M | ...]`, in two steps.
+    before_fence : {x f : ℕ} → Accesses x → Before x f → Fences f → Ob x f
+    after_fence : {f y : ℕ} → Fences f → Before f y → Accesses y → Ob f y
+    -- `[(Exp & R) \ NoRet | ...]; po; [dmb.ld]; po; [Exp & M | ...]`, line 133. `NoRet` is an atomic whose result goes to XZR,
+    -- and `Kind` has none.
+    before_load_fence : {r f : ℕ} → Loads r → Before r f → LoadFences f → Ob r f
+    after_load_fence : {f y : ℕ} → LoadFences f → Before f y → Accesses y → Ob f y
+    -- aarch64hwreqs.cat, lines 94 to 97 of `dob` and 116 to 119 of `pob`, for the stores in them: `addr`, `data`,
+    -- `ctrl; [Exp & W | ...]`, `addr; [Exp & M]; po; [Exp & W | ...]`, and the same four with `pick-`. `aarch64deps.cat`,
+    -- lines 48 to 87, says what those are. They go through a register from where it is written to where it is read, and
+    -- through memory from a store to the load that reads it (`lmrs`). The `pick-` ones also go through a choice, as CSEL
+    -- makes.
+    depended : {r w : ℕ} → Loads r → Stores w → Before r w → g.depends r w ≡ true → Ob r w
+    then_ob : {x y z : ℕ} → Ob x y → Ob y z → Ob x z
+
+    -- **Not a rule of Arm's.** What a thread did before it started another comes before all that the other does. The
+    -- system's calls promise this, if anything does, and a graph with no `started_at` over 0 doesn't ask for it.
+    starts : {x y : ℕ} → Accesses x → g.thread x ≡ g.started_by (g.thread y)
+        → g.slot x < g.started_at (g.thread y) → Accesses y → Ob x y
+
+  -- What makes these events a run at all.
+  pub record IsFormed : Type 0 where
+    -- Thread 0 has the initial values and nothing else.
+    pub initial_apart : (x : ℕ) → In x g.size → (g.kind x ≡ initial → g.thread x ≡ 0)
+        × (g.thread x ≡ 0 → g.kind x ≡ initial)
+    pub initial_first : (x y : ℕ) → Stores x → g.kind x ≡ initial → Overwrites y x → ⊥
+    pub has_source : (r : ℕ) → Loads r → ReadsFrom (g.source r) r
+    -- The stores to one word come one after the other.
+    pub are_distinct : (v w : ℕ) → Stores v → Stores w
+        → g.location v ≡ g.location w → g.version v ≡ g.version w → v ≡ w
+    -- Of one instruction, a load and a store to the same word are a pair, and it stores to a word once.
+    pub are_paired : (r w : ℕ) → Loads r → Stores w
+        → g.thread r ≡ g.thread w → g.slot r ≡ g.slot w → g.location r ≡ g.location w → Pair r w
+    pub has_load : (w : ℕ) → In w g.size → g.kind w ≡ swap_store → (r : ℕ) × Pair r w
+    pub stores_once : (v w : ℕ) → Stores v → Stores w → ¬ (g.kind v ≡ initial)
+        → g.thread v ≡ g.thread w → g.slot v ≡ g.slot w → g.location v ≡ g.location w → v ≡ w
+
+  -- What the processor promises.
+  pub record IsAllowed : Type 0 where
+    -- `irreflexive ob as external`
+    pub external : (x : ℕ) → Ob x x → ⊥
+    -- `irreflexive poRW; rf as coRW`: no load reads from a later store of its thread, or from its own other half.
+    pub not_later : (r w : ℕ) → ReadsFrom w r → g.thread r ≡ g.thread w → g.slot r ≤ g.slot w → ⊥
+    -- `irreflexive poWM; ca as coWM`: its own earlier store isn't missed or put later.
+    pub not_missed : (w r : ℕ) → Before w r → Misses r w → ⊥
+    pub not_reversed : (v w : ℕ) → Before v w → Overwrites w v → ⊥
+    -- `empty (rmw & (fr; co)) \ (... & (fri ; [Exp & W]; coi)) as atomic`: no store lands between the two halves,
+    -- unless one of the thread's own does.
+    pub atomic : (r v w : ℕ) → Pair r w → Misses r v → Overwrites v w
+        → ((own : ℕ) → Misses r own → Overwrites own w → Apart r own) → ⊥

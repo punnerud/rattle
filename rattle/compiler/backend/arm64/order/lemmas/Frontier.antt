@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How far each thread is kept when the other steps of a run are left out: a number for each thread, which is raised to
+-- keep what a kept access read from.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Threads use put, put_other, put_same
+from native.Decide use dec_lt, ℕ_discrete
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+higher : (one other : ℕ) → ℕ
+higher one other = elim (dec_lt one other) [ | yes _ ↦ other | no _ ↦ one ]
+
+mod _ (one other : ℕ) where
+  unfolding higher
+
+  higher_is : (one ≤ higher one other) × (other ≤ higher one other)
+      × ((higher one other ≡ one) ⊎ (higher one other ≡ other))
+  higher_is = go (dec_lt one other)
+    where
+      go : (it : Dec (one < other))
+          → let most : ℕ = elim it [ | yes _ ↦ other | no _ ↦ one ] in
+            (one ≤ most) × (other ≤ most) × ((most ≡ one) ⊎ (most ≡ other))
+      go (yes less) = (omega only less, omega, inr refl)
+      go (no not_less) = (omega, omega only not_less, inl refl)
+
+abbrev pair : (thread slot : ℕ) → ℕ × ℕ
+pair thread slot = (thread, slot)
+
+-- At least one more than this slot of that thread.
+bumped : (ℕ → ℕ) → Option (ℕ × ℕ) → ℕ → ℕ
+bumped frontier none = frontier
+bumped frontier (some (u, i)) = put frontier u (higher (frontier u) (suc i))
+
+pub raised : (ℕ → ℕ) → (source : ℕ → Option (ℕ × ℕ)) → (limit : ℕ) → ℕ → ℕ
+raised frontier source zero = frontier
+raised frontier source (suc a) = bumped (raised frontier source a) (source a)
+
+mod _ (frontier : ℕ → ℕ) where
+  unfolding bumped
+
+  not_lower : (it : Option (ℕ × ℕ)) (v : ℕ) → frontier v ≤ bumped frontier it v
+  not_lower none v = omega
+  not_lower (some (u, i)) v = go (ℕ_discrete v u)
+    where
+      go : Dec (v ≡ u) → frontier v ≤ put frontier u (higher (frontier u) (suc i)) v
+      go (no other) = omega only (put_other frontier u (higher (frontier u) (suc i)) v other)
+      go (yes same) =
+          subst (λ it. frontier it ≤ put frontier u (higher (frontier u) (suc i)) it) (sym same)
+            (omega only (put_same frontier u (higher (frontier u) (suc i)), (higher_is (frontier u) (suc i)).0))
+
+  has_it : (u i : ℕ) → i < bumped frontier (some (u, i)) u
+  has_it u i = omega only (put_same frontier u (higher (frontier u) (suc i)), (higher_is (frontier u) (suc i)).1)
+
+  why_bumped : (it : Option (ℕ × ℕ)) (v j : ℕ) → j < bumped frontier it v
+      → (j < frontier v) ⊎ ((i : ℕ) × (it ≡ some (v, i)) × (j ≤ i))
+  why_bumped none v j low = inl low
+  why_bumped (some (u, i)) v j low = go (ℕ_discrete v u)
+    where
+      go : Dec (v ≡ u) → (j < frontier v) ⊎ ((k : ℕ) × (some (pair u i) ≡ some (pair v k)) × (j ≤ k))
+      go (no other) = inl (omega only (low, put_other frontier u (higher (frontier u) (suc i)) v other))
+      go (yes same) =
+          let here : put frontier u (higher (frontier u) (suc i)) v ≡ higher (frontier u) (suc i) =
+            ap (put frontier u (higher (frontier u) (suc i))) same ∙ put_same frontier u (higher (frontier u) (suc i)) in
+          elim (higher_is (frontier u) (suc i)).2 [
+            | inl old ↦ inl (omega only (low, here, old, ap frontier same))
+            | inr new ↦ inr (i, ap (λ it. some (pair it i)) (sym same), omega only (low, here, new))
+          ]
+
+mod _ (frontier : ℕ → ℕ) (source : ℕ → Option (ℕ × ℕ)) where
+  unfolding raised
+
+  pub raised_from : (limit v : ℕ) → frontier v ≤ raised frontier source limit v
+  raised_from zero v = omega
+  raised_from (suc a) v =
+      omega only (raised_from a v, not_lower (raised frontier source a) (source a) v)
+
+  pub has_source : (limit a u i : ℕ) → a < limit → source a ≡ some (u, i) → i < raised frontier source limit u
+  has_source zero a u i low _ = absurd (omega only low)
+  has_source (suc limit) a u i low is = elim (ℕ_discrete a limit) [
+    | yes same ↦
+        let here : source limit ≡ some (u, i) = ap source (sym same) ∙ is in
+        subst (λ it. i < bumped (raised frontier source limit) it u) (sym here) (has_it (raised frontier source limit) u i)
+    | no other ↦
+        omega only (has_source limit a u i (omega only (low, other)) is,
+          not_lower (raised frontier source limit) (source limit) u)
+  ]
+
+  pub why_raised : (limit v j : ℕ) → j < raised frontier source limit v
+      → (j < frontier v) ⊎ ((a : ℕ) × (i : ℕ) × (a < limit) × (source a ≡ some (v, i)) × (j ≤ i))
+  why_raised zero v j low = inl low
+  why_raised (suc limit) v j low = elim (why_bumped (raised frontier source limit) (source limit) v j low) [
+    | inr (i, is, high) ↦ inr (limit, i, omega, is, high)
+    | inl before ↦ elim (why_raised limit v j before) [
+      | inl old ↦ inl old
+      | inr (a, i, low_a, is, high) ↦ inr (a, i, omega only low_a, is, high)
+    ]
+  ]

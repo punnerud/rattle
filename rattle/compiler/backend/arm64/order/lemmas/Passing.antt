@@ -1,0 +1,387 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The theorem in `Whole` isn't about nothing. One thread stores 7 as a call of the system does, with a plain
+-- store between two `DMB ISH`. Another finds it with LDAR, and stores what it found with STLR. All premises hold of this run, so it is one that the threads can do in turns.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use Acquires, Graph, IsAllowed, IsFormed, Loads, Releases, Stores, acquire_load, fence, initial, plain_store, release_store, swap_load, swap_store, up_to
+from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, Of, P, Walled, by_dependency, drawn_weak
+from Rattle.arm64_order.specs.Lemmas.Example use
+    all_below, allowed, apart_first_test, distinct_test, first_first_test, formed, implied, no_later_test,
+    none_between_test, none_missed_test, none_reversed_test, once_test, one_more, paired_test, rises_test, row, same,
+    sources_test, test, with_load_test
+from Rattle.arm64_order.specs.Lemmas.InTurns use InTurns
+from Rattle.arm64_order.specs.Lemmas.Paired use NoRaces
+from Rattle.arm64_order.specs.Lemmas.Places use
+    accesses, acquires, all_three, apart, before, both, dec_in, either, fences, holds, is, is_true, kind_of, load_fences,
+    loads, negated, number_of, observed, overwrites, pairs, reads_from, releases, some_below, steps, stores
+from Rattle.arm64_order.specs.Lemmas.Threads use Code, History, State, and_next, run
+from Rattle.arm64_order.specs.Lemmas.Traced use some_same
+from Rattle.arm64_order.specs.Lemmas.Weak use Laws, writes_it
+from Rattle.arm64_order.specs.Lemmas.Whole use KeepsTo, Ordered, does_as_in_turns_if_it_ends, ends_ordered, on_arm64
+from native.Bool use eqb
+from native.Decide use dec_le, dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+as_equal : {a b : ℕ} → eqb a b ≡ true → a ≡ b
+as_equal it = grind only it
+
+is_itself : (a : ℕ) → eqb a a ≡ true
+is_itself a = grind
+
+-- ## The program
+
+-- The byte of each access. After its last one, a thread does nothing.
+abbrev byte : (t k : ℕ) → Option ℕ
+byte zero zero = some 64
+byte (suc zero) zero = some 64
+byte (suc zero) (suc zero) = some 128
+byte _ _ = none
+
+abbrev at_byte : Option ℕ → ℕ → Bool
+at_byte none _ = false
+at_byte (some b) a = eqb a b
+
+abbrev is_load : (t k : ℕ) → Bool
+is_load (suc zero) zero = true
+is_load _ _ = false
+
+abbrev value : (t k : ℕ) → History → ℕ
+value (suc zero) _ now = now 0 64
+value _ _ _ = 7
+
+abbrev program : Code
+program = record {
+  reads = λ t k _ a. cond (is_load t k) (at_byte (byte t k) a) false;
+  is_atomic = λ _ _ _. true;
+  only_loads = λ t k _. is_load t k;
+  covers = λ t k _ a. at_byte (byte t k) a;
+  writes = λ t k now a. cond (is_load t k) none (cond (at_byte (byte t k) a) (some (value t k now)) none);
+  can = λ _ _ _. true;
+  same_reads = λ _ _ _ _ _ _. refl;
+  same_kind = λ _ _ _ _ _. refl;
+  same_only = λ _ _ _ _ _. refl;
+  same_covers = λ _ _ _ _ _ _. refl;
+  reads_covered = λ t k a _ it. covered (is_load t k) (at_byte (byte t k) a) it;
+  writes_covered = λ t k a n now it. stored (is_load t k) (at_byte (byte t k) a) (value t k now) n it;
+  is_whole = λ t k a now _ it. whole (is_load t k) (at_byte (byte t k) a) (value t k now) it;
+  same_writes = λ t k a one other same.
+      ap (λ v. cond (is_load t k) none (cond (at_byte (byte t k) a) (some v) none)) (same_value t k one other same);
+  same_can = λ _ _ _ _ _. refl;
+  shape = λ t k now. shaped (is_load t k) (λ a. at_byte (byte t k) a) (value t k now);
+}
+  where
+    covered : (l c : Bool) → cond l c false ≡ true → c ≡ true
+    covered true _ it = it
+    covered false _ it = grind only it
+
+    stored : (l c : Bool) (v n : ℕ) → cond l none (cond c (some v) none) ≡ some n → c ≡ true
+    stored true _ _ _ it = grind only it
+    stored false true _ _ _ = refl
+    stored false false _ _ it = grind only it
+
+    whole : (l c : Bool) (v : ℕ) → c ≡ true
+        → (cond l c false ≡ true) ⊎ ((n : ℕ) × (cond l none (cond c (some v) none) ≡ some n))
+    whole true _ _ it = inl it
+    whole false true v _ = inr (v, refl)
+    whole false false _ it = grind only it
+
+    same_value : (t k : ℕ) (one other : History) → ((slot a : ℕ) → slot < suc k → one slot a ≡ other slot a)
+        → value t k one ≡ value t k other
+    same_value zero _ _ _ _ = refl
+    same_value (suc zero) _ _ _ same = same 0 64 omega
+    same_value (suc (suc _)) _ _ _ _ = refl
+
+    shaped : (l : Bool) (c : ℕ → Bool) (v : ℕ)
+        → ((a : ℕ) → cond l (c a) false ≡ false)
+          ⊎ ((a n : ℕ) → cond l none (cond (c a) (some v) none) ≡ some n → (cond l (c a) false ≡ true) × (true ≡ true))
+    shaped true _ _ = inr (λ _ _ it. grind only it)
+    shaped false _ _ = inl (λ _. refl)
+
+abbrev zeros : ℕ → ℕ
+zeros _ = 0
+
+low_byte : (t k a : ℕ) → at_byte (byte t k) a ≡ true → a < 129
+low_byte zero zero a it = omega only (as_equal it)
+low_byte zero (suc _) _ it = grind only it
+low_byte (suc zero) zero a it = omega only (as_equal it)
+low_byte (suc zero) (suc zero) a it = omega only (as_equal it)
+low_byte (suc zero) (suc (suc _)) _ it = grind only it
+low_byte (suc (suc _)) _ _ it = grind only it
+
+pub laws : Laws program 129
+laws = record {
+  reads_low = λ t k a now it. low_byte t k a (program.reads_covered t k a now it);
+  covers_low = λ t k a _ it. low_byte t k a it;
+  writes_low = λ t k a n now it. low_byte t k a (program.writes_covered t k a n now it);
+  loads_only = λ t k a now it. ap (λ l. cond l none (cond (at_byte (byte t k) a) (some (value t k now)) none)) it;
+}
+
+-- All is atomic, and two accesses that have a byte in common are of that byte alone.
+pub no_races : NoRaces program zeros
+no_races turns allowed race = elim race.loose [
+  | inl plain ↦ grind only plain
+  | inr (inl plain) ↦ grind only plain
+  | inr (inr (b, differs)) ↦
+      differs (one_byte (byte race.one (s.slot race.one)) (byte race.other (s.slot race.other)) race.address b
+        (program.writes_covered race.one (s.slot race.one) race.address race.value (and_next program zeros race.one s) race.writes)
+        (elim race.touches [
+          | inl it ↦ program.reads_covered race.other (s.slot race.other) race.address (s.gave race.other) it
+          | inr (n, it) ↦
+              program.writes_covered race.other (s.slot race.other) race.address n (and_next program zeros race.other s) it
+        ]))
+]
+  where
+    s : State
+    s = run program zeros turns
+
+    one_byte : (x y : Option ℕ) (a b : ℕ) → at_byte x a ≡ true → at_byte y a ≡ true → at_byte x b ≡ at_byte y b
+    one_byte none _ _ _ it _ = grind only it
+    one_byte _ none _ _ _ it = grind only it
+    one_byte (some x) (some y) a b one two = ap (λ z. eqb b z) (sym (as_equal one) ∙ as_equal two)
+
+-- ## The run on ARM64
+
+-- 0 and 1 are what the two bytes have first, and 5 and 6 are the barriers around the first thread's store.
+abbrev passes : Graph
+passes = record {
+  size = up_to 7;
+  kind = row initial initial plain_store acquire_load release_store fence fence initial;
+  thread = row 0 0 1 2 2 1 1 0;
+  slot = row 0 1 1 1 2 0 2 0;
+  location = row 64 128 64 64 128 0 0 0;
+  source = row 0 0 0 2 0 0 0 0;
+  version = row 0 0 1 0 1 0 0 0;
+  value = row 0 0 7 0 7 0 0 0;
+  depends = λ load store. cond (eqb load 3) (eqb store 4) false;
+  is_one = λ part other. eqb part other;
+  started_by = λ _. 0;
+  started_at = λ _. 0;
+}
+
+-- One order that has all of Arm's in it: the barriers are around the first thread's store.
+abbrev in_order : ℕ → ℕ
+in_order = row 0 1 3 5 6 2 4 7
+
+pub is_a_run : IsFormed passes × IsAllowed passes
+unfolding implied one_more all_below both either negated number_of kind_of is is_true all_three stores loads
+    accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
+is_a_run = (formed _ 7 refl in_order refl, allowed _ 7 refl in_order refl)
+
+abbrev There : (t k : ℕ) → Type 0
+There zero zero = Unit
+There (suc zero) zero = Unit
+There (suc zero) (suc zero) = Unit
+There _ _ = ⊥
+
+abbrev Wants : (t i j : ℕ) → Type 0
+Wants (suc zero) zero (suc zero) = Unit
+Wants _ _ _ = ⊥
+
+abbrev drawing : Drawing passes program
+drawing = record {
+  there = There;
+  is_known = known;
+  from_the_start = from_start;
+  gave = λ t k a. cond (is_load t k) (cond (at_byte (byte t k) a) 7 0) 0;
+  load = λ t k _. 2 + t + k;
+  store = λ t k _. 2 + t + k;
+  stores_too = λ t k. cond (is_load t k) false true;
+  number = λ _ k. suc k;
+  owner = row (0, 0) (0, 0) (0, 0) (1, 0) (1, 1) (0, 0) (0, 0) (0, 0);
+}
+  where
+    known : (t k : ℕ) → Dec (There t k)
+    known zero zero = yes tt
+    known zero (suc _) = no (λ it. it)
+    known (suc zero) zero = yes tt
+    known (suc zero) (suc zero) = yes tt
+    known (suc zero) (suc (suc _)) = no (λ it. it)
+    known (suc (suc _)) _ = no (λ it. it)
+
+    from_start : (t k low : ℕ) → There t k → low ≤ k → There t low
+    from_start zero zero zero _ _ = tt
+    from_start zero zero (suc _) _ less = absurd (omega only less)
+    from_start zero (suc _) _ it _ = absurd it
+    from_start (suc zero) _ zero _ _ = tt
+    from_start (suc zero) zero (suc _) _ less = absurd (omega only less)
+    from_start (suc zero) (suc zero) (suc zero) _ _ = tt
+    from_start (suc zero) (suc zero) (suc (suc _)) _ less = absurd (omega only less)
+    from_start (suc zero) (suc (suc _)) (suc _) it _ = absurd it
+    from_start (suc (suc _)) _ _ it _ = absurd it
+
+-- What holds of the three accesses holds of all that are there.
+each : (P : (t k : ℕ) → Type 0) → P 0 0 → P 1 0 → P 1 1 → (t k : ℕ) → There t k → P t k
+each P a _ _ zero zero _ = a
+each P _ _ _ zero (suc _) it = absurd it
+each P _ b _ (suc zero) zero _ = b
+each P _ _ c (suc zero) (suc zero) _ = c
+each P _ _ _ (suc zero) (suc (suc _)) it = absurd it
+each P _ _ _ (suc (suc _)) _ it = absurd it
+
+abbrev Reads : (t k a : ℕ) → Type 0
+Reads t k a = program.reads t k (drawing.gave t) a ≡ true
+
+abbrev Covers : (t k a : ℕ) → Type 0
+Covers t k a = program.covers t k (drawing.gave t) a ≡ true
+
+abbrev StoresToo : (t k : ℕ) → Type 0
+StoresToo t k = drawing.stores_too t k ≡ true
+
+never : {A : Type 0} → false ≡ true → A
+never it = grind only it
+
+pub is_drawn : IsDrawn drawing zeros
+is_drawn = record {
+  loads = λ t k a it. each (λ t k. Reads t k a → Loads passes (drawing.load t k a) × Of drawing zeros t k a (drawing.load t k a))
+      never (λ reads. ((omega, inr (inl refl)), (refl, refl, sym (as_equal reads), refl))) never t k it;
+  stores = λ t k a it. each (λ t k. StoresToo t k → Covers t k a
+        → Stores passes (drawing.store t k a) × Of drawing zeros t k a (drawing.store t k a))
+      (λ _ covers. ((omega, inr (inl refl)), (refl, refl, sym (as_equal covers), refl)))
+      (λ wrong _. never wrong)
+      (λ _ covers. ((omega, inr (inr (inl refl))), (refl, refl, sym (as_equal covers), refl))) t k it;
+  not_empty = each (λ t k. (a : ℕ) × Covers t k a) (64, refl) (64, refl) (128, refl);
+  loads_all = λ t k a it. each (λ t k. drawing.stores_too t k ≡ false → Covers t k a → Reads t k a)
+      (λ wrong _. never (sym wrong)) (λ _ covers. covers) (λ wrong _. never (sym wrong)) t k it;
+  updates_all = λ t k a b it. each (λ t k. StoresToo t k → Reads t k a → Covers t k b → Reads t k b)
+      (λ _ wrong _. never wrong) (λ wrong _ _. never wrong) (λ _ wrong _. never wrong) t k it;
+  belongs = belong;
+  acquires = λ t k a it. each (λ t k. true ≡ true → Reads t k a → Acquires passes (drawing.load t k a) ⊎ Walled drawing zeros t k)
+      (λ _. never) (λ _ _. inl (omega, inl refl)) (λ _. never) t k it;
+  releases = λ t k a it. each (λ t k. true ≡ true → StoresToo t k → Covers t k a → Releases passes (drawing.store t k a) ⊎ Walled drawing zeros t k)
+      (λ _ _ _. inr walled) (λ _ wrong _. never wrong) (λ _ _ _. inl (omega, inl refl)) t k it;
+  updates = λ t k a it. each (λ t k. StoresToo t k → Reads t k a
+        → (passes.kind (drawing.load t k a) ≡ swap_load) × (passes.kind (drawing.store t k a) ≡ swap_store))
+      (λ _. never) (λ wrong _. never wrong) (λ _. never) t k it;
+  one_load = λ t k _ _ _ _ _. is_itself (2 + t + k);
+  one_store = λ t k _ _ _ _ _ _. is_itself (2 + t + k);
+  numbers_rise = λ _ _ _ less. omega only less;
+  atomics_alone = λ _ _ _ _ less _. omega only less;
+  bytes_once = λ _ _ _ _ _ less _ _. omega only less;
+  is_fenced = λ t k _ a it less _ only reads fails. absurd (either_way (is_load t k) only fails);
+  gave_it = λ t k a it. each (λ t k. Reads t k a → drawing.gave t k a ≡ passes.value (passes.source (drawing.load t k a)))
+      never (λ reads. ap (λ c. cond c 7 0) reads) never t k it;
+  gave_nothing = λ t k a it. each (λ t k. program.reads t k (drawing.gave t) a ≡ false → drawing.gave t k a ≡ 0)
+      (λ _. refl) (λ nothing. ap (λ c. cond c 7 0) nothing) (λ _. refl) t k it;
+  wrote_it = λ t k a n it. each (λ t k. program.writes t k (drawing.gave t) a ≡ some n
+        → StoresToo t k × (passes.value (drawing.store t k a) ≡ n))
+      (λ wrote. (refl, some_same (sym (ap (λ c. cond c (some 7) none) (program.writes_covered 0 0 a n (drawing.gave 0) wrote)) ∙ wrote)))
+      (λ wrong. grind only wrong)
+      (λ wrote. (refl, some_same (sym (ap (λ c. cond c (some 7) none) (program.writes_covered 1 1 a n (drawing.gave 1) wrote)) ∙ wrote)))
+      t k it;
+  left_it = λ t k a it. each (λ t k. StoresToo t k → Covers t k a → program.writes t k (drawing.gave t) a ≡ none
+        → Reads t k a × (passes.value (drawing.store t k a) ≡ drawing.gave t k a))
+      (λ _ covers nothing. grind only (covers, nothing)) (λ wrong _ _. never wrong)
+      (λ _ covers nothing. grind only (covers, nothing)) t k it;
+  starts_with = first_values;
+}
+  where
+    alone : (k : ℕ) → There 0 k → 0 < k → ⊥
+    alone zero _ less = omega only less
+    alone (suc _) it _ = it
+
+    walled : Walled drawing zeros 0 0
+    walled = record {
+      front = 5;
+      is_front = ((omega, refl), refl, omega);
+      all_before = λ _ less. absurd (omega only less);
+      back = 6;
+      is_back = ((omega, refl), refl, omega);
+      all_after = λ k it less. absurd (alone k it less);
+    }
+
+    either_way : (l : Bool) → l ≡ false → cond l false true ≡ false → ⊥
+    either_way true wrong _ = grind only wrong
+    either_way false _ wrong = grind only wrong
+
+    belong : (x : ℕ) → Stores passes x → ¬ (passes.kind x ≡ initial)
+        → There (drawing.owner x).0 (drawing.owner x).1 × StoresToo (drawing.owner x).0 (drawing.owner x).1
+          × Covers (drawing.owner x).0 (drawing.owner x).1 (passes.location x)
+          × (drawing.store (drawing.owner x).0 (drawing.owner x).1 (passes.location x) ≡ x)
+    belong zero _ wrong = absurd (wrong refl)
+    belong (suc zero) _ wrong = absurd (wrong refl)
+    belong (suc (suc zero)) _ _ = (tt, refl, refl, refl)
+    belong (suc (suc (suc zero))) stores _ = grind only stores
+    belong (suc (suc (suc (suc zero)))) _ _ = (tt, refl, refl, refl)
+    belong (suc (suc (suc (suc (suc zero))))) stores _ = grind only stores
+    belong (suc (suc (suc (suc (suc (suc zero)))))) stores _ = grind only stores
+    belong (suc (suc (suc (suc (suc (suc (suc _))))))) stores _ = absurd (omega only stores.0)
+
+    first_values : (x : ℕ) → Stores passes x → passes.kind x ≡ initial → passes.value x ≡ 0
+    first_values zero _ _ = refl
+    first_values (suc zero) _ _ = refl
+    first_values (suc (suc zero)) _ wrong = grind only wrong
+    first_values (suc (suc (suc zero))) _ wrong = grind only wrong
+    first_values (suc (suc (suc (suc zero)))) _ wrong = grind only wrong
+    first_values (suc (suc (suc (suc (suc zero))))) _ wrong = grind only wrong
+    first_values (suc (suc (suc (suc (suc (suc zero)))))) _ wrong = grind only wrong
+    first_values (suc (suc (suc (suc (suc (suc (suc _))))))) stores _ = absurd (omega only stores.0)
+
+-- ## What the code does
+
+follows : KeepsTo drawing zeros is_drawn is_a_run.0 is_a_run.1 129 laws no_races Wants
+    (ends_ordered passes is_a_run.0 is_a_run.1 7 refl)
+unfolding drawn_weak
+follows = record {
+  can_do = λ _ _ _. refl;
+  needed = λ t i j it _ needs less. goes t i j it needs less;
+  needs_before = before;
+  needs_through = λ t l k i j _ _ first _ _ second. through t l k i j first second;
+  settled = λ t j it _ other same.
+      ((λ k _. (refl, refl, (λ _. refl),
+          (λ _ a. as_much (is_load t k) (at_byte (byte t k) a) (value t k other) (value t k (drawing.gave t))), refl)),
+        λ a. each (λ t j. ((i a : ℕ) → Wants t i j → other i a ≡ drawing.gave t i a)
+            → program.writes t j other a ≡ program.writes t j (drawing.gave t) a)
+          (λ _. refl) (λ _. refl) (λ same. ap (λ v. cond (at_byte (some 128) a) (some v) none) (same 0 64 tt)) t j it same);
+}
+  where
+    order : Ordered passes
+    order = ends_ordered passes is_a_run.0 is_a_run.1 7 refl
+
+    goes : (t i j : ℕ) → There t j → Wants t i j → i < j
+        → P drawing zeros is_drawn is_a_run.0 is_a_run.1 order.at order.event_at order.is_at 129 laws.covers_low t i
+          < P drawing zeros is_drawn is_a_run.0 is_a_run.1 order.at order.event_at order.is_at 129 laws.covers_low t j
+    goes (suc zero) zero (suc zero) it _ less =
+        by_dependency drawing zeros is_drawn is_a_run.0 is_a_run.1 order.at order.event_at order.is_at 129 laws.covers_low 1 0 1 it refl
+          less (omega, (64, refl), λ _ _ _ _. refl)
+    goes zero _ _ _ wrong _ = absurd wrong
+    goes (suc zero) zero zero _ wrong _ = absurd wrong
+    goes (suc zero) zero (suc (suc _)) _ wrong _ = absurd wrong
+    goes (suc zero) (suc _) _ _ wrong _ = absurd wrong
+    goes (suc (suc _)) _ _ _ wrong _ = absurd wrong
+
+    before : (t i j : ℕ) → Wants t i j → i ≤ j
+    before (suc zero) zero (suc zero) _ = omega
+    before zero _ _ it = absurd it
+    before (suc zero) zero zero it = absurd it
+    before (suc zero) zero (suc (suc _)) it = absurd it
+    before (suc zero) (suc _) _ it = absurd it
+    before (suc (suc _)) _ _ it = absurd it
+
+    is_one : (t i j : ℕ) → Wants t i j → (t ≡ 1) × (i ≡ 0) × (j ≡ 1)
+    is_one (suc zero) zero (suc zero) _ = (refl, refl, refl)
+    is_one zero _ _ it = absurd it
+    is_one (suc zero) zero zero it = absurd it
+    is_one (suc zero) zero (suc (suc _)) it = absurd it
+    is_one (suc zero) (suc _) _ it = absurd it
+    is_one (suc (suc _)) _ _ it = absurd it
+
+    through : (t l k i j : ℕ) → Wants t l j → Wants t i k → Wants t i j
+    through t l k i j first second =
+        subst (λ n. Wants t i n) ((is_one t i k second).2 ∙ sym (is_one t l j first).2) second
+
+    as_much : (l c : Bool) (v w : ℕ)
+        → writes_it (cond l none (cond c (some v) none)) ≡ writes_it (cond l none (cond c (some w) none))
+    as_much true _ _ _ = refl
+    as_much false true _ _ = refl
+    as_much false false _ _ = refl
+
+-- **So the theorem applies.**
+pub passes_in_turns : InTurns (on_arm64 drawing zeros is_drawn is_a_run.0 is_a_run.1 129 laws no_races Wants
+    (ends_ordered passes is_a_run.0 is_a_run.1 7 refl))
+passes_in_turns =
+    does_as_in_turns_if_it_ends drawing zeros is_drawn is_a_run.0 is_a_run.1 129 laws no_races Wants 7 refl follows

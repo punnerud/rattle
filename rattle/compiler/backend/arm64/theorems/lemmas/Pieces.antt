@@ -1,0 +1,270 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The accesses that `order` gives a plain step, as the actions of the original's machine. Together they are a step, by `Acting`.
+
+from Arm64.Decode use Instr
+from Arm64.Execute use Access, access_of, reads, set_bytes, updates, writes
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Calls use chip
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, in_kind
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, both_true, does_load, fits_all, fits_step, found, found_value, in_all, not_twice, touches
+use Rattle.arm64_order.specs.Lemmas.Stepped
+from Rattle.arm64_order.specs.Lemmas.Threads use History, SameBelow
+from Rattle.arm64_order.specs.Lemmas.Touched use Stores, stores_the_same
+from Rattle.arm64_theorems.specs.Lemmas.Acting use
+    AreAll, ArePieces, HasRead, HasWritten, IsPiece, and_piece, loads_from, no_pieces, stores_to
+from Rattle.arm64_theorems.specs.Lemmas.AtOnce use IsLow
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleThreads.Buffers use Action, Log, loads, no_patch, read_by, stores, written_by
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub IsWhole : Option Access → Type 0
+IsWhole (some (updates _ _)) = ⊥
+IsWhole _ = Unit
+
+mod _ (i : Instr) (limit offset part a : ℕ) where
+  touched_loads : (access : Option Access)
+      → does_load (in_kind (chip i) access) && touches limit (in_kind (chip i) access) offset part a ≡ true
+      → IsWhole access → loads_from access a ≡ true
+  touched_loads none wrong _ = grind only wrong
+  touched_loads (some (reads address size)) it _ = grind_qf only it
+  touched_loads (some (writes address size)) wrong _ = grind only wrong
+  touched_loads (some (updates _ _)) _ never = absurd never
+
+-- What a piece does, given what it loaded and what the step leaves.
+abbrev pub made : Does → (has : ℕ → Bool) → (given left : ℕ → ℕ) → Action
+made (Stepped.loads _ _ _) has given _ = loads (λ a. cond (has a) (some (given a)) none)
+made (Stepped.stores _ _ _) has _ left = stores (record { patch = λ a. cond (has a) (some (left a)) none; is_unordered = false })
+made _ _ _ _ = loads no_patch
+
+abbrev pub zeros : ℕ → ℕ
+zeros _ = 0
+
+mod _ (i : Instr) (s : Registers) (limit offset part : ℕ) (given seen : ℕ → ℕ) where
+  abbrev Made : Option Access → Action
+  Made access =
+      made (in_kind (chip i) access) (λ a. touches limit (in_kind (chip i) access) offset part a) given (set_bytes i s zeros)
+
+  is_piece_by : (access : Option Access) → access_of i s ≡ access → IsWhole access → IsLow access
+      → ((a : ℕ) → does_load (in_kind (chip i) access) && touches limit (in_kind (chip i) access) offset part a ≡ true
+        → given a ≡ seen a)
+      → IsPiece i s seen (Made access)
+  is_piece_by none _ _ _ _ = record { loads_seen = λ _ _ never. grind only never; stores_its = λ _ _ never. grind only never }
+  is_piece_by (some (updates _ _)) _ never _ _ = absurd never
+  is_piece_by (some (reads address size)) is _ _ right = record {
+    loads_seen = λ a n it. go a n (touches limit (in_kind (chip i) (some (reads address size))) offset part a) refl it;
+    stores_its = λ _ _ never. grind only never;
+  }
+    where
+      go : (a n : ℕ) (has : Bool) → touches limit (in_kind (chip i) (some (reads address size))) offset part a ≡ has
+          → cond has (some (given a)) none ≡ some n
+          → (loads_from (access_of i s) a ≡ true) × (n ≡ seen a)
+      go a n true has it =
+          (rw is (touched_loads i limit offset part a (some (reads address size)) has tt),
+            sym (grind only it) ∙ right a has)
+      go _ _ false _ never = grind only never
+  is_piece_by (some (writes address size)) is _ low _ = record {
+    loads_seen = λ _ _ never. grind only never;
+    stores_its = λ a n it. go a n (touches limit (in_kind (chip i) (some (writes address size))) offset part a) refl it;
+  }
+    where
+      go : (a n : ℕ) (has : Bool) → touches limit (in_kind (chip i) (some (writes address size))) offset part a ≡ has
+          → cond has (some (set_bytes i s zeros a)) none ≡ some n
+          → (stores_to (access_of i s) a ≡ true) × (n ≡ set_bytes i s seen a)
+      go a n true has it =
+          let above : address ≤ a = grind_qf only has in
+          let below : a < address + size = grind_qf only has in
+          let same : set_bytes i s zeros a ≡ n = grind only it in
+          (rw is (grind_qf only (above, below)),
+            sym same ∙ stores_the_same i s zeros seen a (subst⁻¹ (λ access. Stores access a) is (omega only low, above, below)))
+      go _ _ false _ never = grind only never
+
+  mod _ (a : ℕ) where
+    pub made_reads : (access : Option Access)
+        → does_load (in_kind (chip i) access) && touches limit (in_kind (chip i) access) offset part a ≡ true
+        → IsWhole access → is_some (read_by (Made access) a) ≡ true
+    made_reads none wrong _ = grind only wrong
+    made_reads (some (reads address size)) it _ = rw it refl
+    made_reads (some (writes address size)) wrong _ = grind only wrong
+    made_reads (some (updates _ _)) _ never = absurd never
+
+    pub made_writes : (access : Option Access)
+        → stores_to access a ≡ true
+        → touches limit (in_kind (chip i) access) offset part a ≡ true
+        → is_some (written_by (Made access) a) ≡ true
+    made_writes none wrong _ = grind only wrong
+    made_writes (some (reads address size)) wrong _ = grind only wrong
+    made_writes (some (writes address size)) _ it = rw it refl
+    made_writes (some (updates _ _)) wrong _ = grind only wrong
+
+pub made_given : (d : Does) (has : ℕ → Bool) (given left : ℕ → ℕ) (a n : ℕ) → read_by (made d (λ a. has a) given left) a ≡ some n
+    → (does_load d && has a ≡ true) × (given a ≡ n)
+made_given (Stepped.loads _ _ _) has given _ a n = go (has a)
+  where
+    go : (b : Bool) → cond b (some (given a)) none ≡ some n → (b ≡ true) × (given a ≡ n)
+    go true it = (refl, grind only it)
+    go false never = grind only never
+made_given Stepped.quiet _ _ _ _ _ = λ never. grind only never
+made_given (Stepped.stores _ _ _) _ _ _ _ _ = λ never. grind only never
+made_given (Stepped.updates _ _) _ _ _ _ _ = λ never. grind only never
+
+pub made_left : (d : Does) (has : ℕ → Bool) (given left : ℕ → ℕ) (a n : ℕ) → written_by (made d (λ a. has a) given left) a ≡ some n
+    → left a ≡ n
+made_left (Stepped.stores _ _ _) has _ left a n = go (has a)
+  where
+    go : (b : Bool) → cond b (some (left a)) none ≡ some n → left a ≡ n
+    go true it = grind only it
+    go false never = grind only never
+made_left Stepped.quiet _ _ _ _ _ = λ never. grind only never
+made_left (Stepped.loads _ _ _) _ _ _ _ _ = λ never. grind only never
+made_left (Stepped.updates _ _) _ _ _ _ _ = λ never. grind only never
+
+all_touched : (i : Instr) (limit : ℕ) → 2 ^ 47 ≤ limit → (access : Option Access) → IsLow access → (a : ℕ)
+    → (loads_from access a ≡ true) ⊎ (stores_to access a ≡ true)
+    → (a < limit) × (in_all limit (in_kind (chip i) access) a ≡ true)
+all_touched _ _ _ none _ _ (inl never) = grind only never
+all_touched _ _ _ none _ _ (inr never) = grind only never
+all_touched _ limit most (some (reads address size)) low a (inl here) =
+    let below : a < address + size = grind_qf only here in
+    (omega only (below, low, most), grind_qf only (most, low, here))
+all_touched _ _ _ (some (reads _ _)) _ _ (inr never) = grind only never
+all_touched _ _ _ (some (writes _ _)) _ _ (inl never) = grind only never
+all_touched _ limit most (some (writes address size)) low a (inr here) =
+    let below : a < address + size = grind_qf only here in
+    (omega only (below, low, most), grind_qf only (most, low, here))
+all_touched _ _ _ (some (updates _ _)) _ _ (inl never) = grind only never
+all_touched _ _ _ (some (updates _ _)) _ _ (inr never) = grind only never
+
+loading : (i : Instr) (access : Option Access) (a : ℕ) → loads_from access a ≡ true → does_load (in_kind (chip i) access) ≡ true
+loading _ none _ never = grind only never
+loading _ (some (reads _ _)) _ _ = refl
+loading _ (some (writes _ _)) _ never = grind only never
+loading _ (some (updates _ _)) _ never = grind only never
+
+-- ## A step's pieces
+
+mod _ (i : Instr) (s : Registers) (parts : Parts) (t n : ℕ) where
+  abbrev pub does_it : Does
+  does_it = in_kind (chip i) (access_of i s)
+
+  abbrev pub has : (slot a : ℕ) → Bool
+  has slot a = touches parts.limit does_it (parts.offset t slot) (parts.size t slot) a
+
+  abbrev pub action_of : (slot : ℕ) → History → Action
+  action_of slot h = made does_it (λ a. has slot a) (h slot) (set_bytes i s zeros)
+
+  -- The latest first.
+  unfoldable pub log_of : (slot count : ℕ) → History → Log
+  log_of _ zero _ = []
+  log_of slot (suc count) h = action_of (slot + count) h ∷ log_of slot count h
+
+  mod _ where
+    unfolding log_of
+
+    pub log_next : (slot count : ℕ) (h : History) → log_of slot (suc count) h ≡ action_of (slot + count) h ∷ log_of slot count h
+    log_next _ _ _ = refl
+
+    pub log_first : (slot : ℕ) (h : History) → log_of slot 0 h ≡ []
+    log_first _ _ = refl
+
+    -- What was done stays as it was.
+    pub same_log : (slot count : ℕ) (one other : History) → SameBelow one other (slot + count)
+        → log_of slot count one ≡ log_of slot count other
+    same_log _ zero _ _ _ = refl
+    same_log slot (suc count) one other same =
+        let here : one (slot + count) ≡ other (slot + count) = λ i a. same (slot + count) a omega i in
+        rw (here,
+            same_log slot count one other (λ k a low. same k a (omega only low))) refl
+
+    has_read : (slot count k a : ℕ) (h : History) → slot ≤ k → k < slot + count
+        → is_some (read_by (action_of k h) a) ≡ true → HasRead (log_of slot count h) a
+    has_read _ zero _ _ _ low high _ = absurd (omega only (low, high))
+    has_read slot (suc count) k a h low high it = elim (ℕ_discrete k (slot + count)) [
+      | yes same ↦ inl (subst (λ k. is_some (read_by (action_of k h) a) ≡ true) same it)
+      | no other ↦ inr (has_read slot count k a h low (omega only (high, other)) it)
+    ]
+
+    has_written : (slot count k a : ℕ) (h : History) → slot ≤ k → k < slot + count
+        → is_some (written_by (action_of k h) a) ≡ true → HasWritten (log_of slot count h) a
+    has_written _ zero _ _ _ low high _ = absurd (omega only (low, high))
+    has_written slot (suc count) k a h low high it = elim (ℕ_discrete k (slot + count)) [
+      | yes same ↦ inl (subst (λ k. is_some (written_by (action_of k h) a) ≡ true) same it)
+      | no other ↦ inr (has_written slot count k a h low (omega only (high, other)) it)
+    ]
+
+    are_pieces : (seen : ℕ → ℕ) (slot count : ℕ) (h : History)
+        → ((k : ℕ) → slot ≤ k → k < slot + count → IsPiece i s seen (action_of k h))
+        → ArePieces i s seen (log_of slot count h)
+    are_pieces _ _ zero _ _ = no_pieces
+    are_pieces seen slot (suc count) h each =
+        and_piece (each (slot + count) omega omega) (are_pieces seen slot count h (λ k low high. each k low (omega only high)))
+
+  abbrev pub first : ℕ
+  first = parts.first t n
+
+  abbrev pub count : ℕ
+  count = parts.first t (suc n) - parts.first t n
+
+  mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (h : History) where
+    abbrev pub found_here : (a : ℕ) → ℕ
+    found_here a = found (arm64 word_at) start parts t first count does_it h a
+
+    -- A byte that one of the pieces loaded was found as that piece had it.
+    pub is_found : (k a : ℕ) → first ≤ k → k < parts.first t (suc n) → does_load does_it && has k a ≡ true
+        → h k a ≡ found_here a
+    is_found k a low high it = sym (
+        found_value (arm64 word_at) start parts t first count does_it h a (h k a)
+          (λ piece from to other. elim (ℕ_discrete piece k) [
+            | yes same ↦ ap (λ k. h k a) same
+            | no differs ↦ absurd (apart_from piece from to other differs)
+          ])
+          (inl (k, low, omega only (low, high), it)))
+      where
+        apart_from : (piece : ℕ) → first ≤ piece → piece < first + count → does_load does_it && has piece a ≡ true → ¬ (piece ≡ k) → ⊥
+        apart_from piece from to other differs =
+            let here = (both_true (does_load does_it) (has k a) it).1 in
+            let there = (both_true (does_load does_it) (has piece a) other).1 in
+            let ends : piece < parts.first t (suc n) = omega only (from, to) in
+            let mine = parts.is_in t n k low high in
+            let its = parts.is_in t n piece from ends in
+            elim (dec_lt k piece) [
+              | yes less ↦
+                  not_twice parts.limit does_it (parts.offset t k) (parts.size t k) (parts.offset t piece) (parts.size t piece) a
+                    (parts.apart t k piece less (mine ∙ sym its)) here there
+              | no not_less ↦
+                  not_twice parts.limit does_it (parts.offset t piece) (parts.size t piece) (parts.offset t k) (parts.size t k) a
+                    (parts.apart t piece k (omega only (not_less, differs)) (its ∙ sym mine)) there here
+            ]
+
+    mod _ (is_whole : IsWhole (access_of i s)) (low : IsLow (access_of i s)) where
+      pub is_action : (k : ℕ) → first ≤ k → k < parts.first t (suc n) → IsPiece i s found_here (action_of k h)
+      is_action k from to =
+          is_piece_by i s parts.limit (parts.offset t k) (parts.size t k) (h k) found_here (access_of i s) refl is_whole low
+            (λ a it. is_found k a from to it)
+
+      pub are_some : (done : ℕ) → first + done ≤ parts.first t (suc n) → ArePieces i s found_here (log_of first done h)
+      are_some done under = are_pieces found_here first done h (λ k from to. is_action k from (omega only (to, under)))
+
+      pub are_all : 2 ^ 47 ≤ parts.limit → fits_step parts t n does_it ≡ true → AreAll i s found_here (log_of first count h)
+      are_all most fits = record {
+        are_pieces = are_some count (omega only (parts.rises t n));
+        loads_all = λ a here.
+            let (below, touched) = all_touched i parts.limit most (access_of i s) low a (inl here) in
+            let (k, from, to, it) = fits_all parts t n does_it fits a below touched in
+            has_read first count k a h from (omega only (from, to))
+              (made_reads i s parts.limit (parts.offset t k) (parts.size t k) (h k) found_here a (access_of i s)
+                (rw (loading i (access_of i s) a here, it) refl) is_whole);
+        stores_all = λ a here.
+            let (below, touched) = all_touched i parts.limit most (access_of i s) low a (inr here) in
+            let (k, from, to, it) = fits_all parts t n does_it fits a below touched in
+            has_written first count k a h from (omega only (from, to))
+              (made_writes i s parts.limit (parts.offset t k) (parts.size t k) (h k) found_here a (access_of i s) here it);
+      }

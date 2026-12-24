@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- All of it together: on ARM64 too, "all threads see one sequence of states", as `Cache.antt` says of x86.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    In, up_to, Graph, IsAllowed, IsFormed, Loads, Ob, Pair, Stores, initial, swap_store
+from Rattle.arm64_order.specs.Lemmas.Fixed use
+    States, byte_in, loads_state, sees_fixed, swaps_state, word_around
+from Rattle.arm64_order.specs.Lemmas.Order use OnlySwaps, Placed
+from Rattle.arm64_order.specs.Lemmas.Places use placed
+from Rattle.arm64_order.specs.Lemmas.Sequence use Changes, sequence
+from RattleFunction.Cache use Cache, Updates
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, true
+from std.Path use subst, sym, ◌≡◌
+
+-- Places, one state for each, and what loads give.
+pub record IsShared {Tables : Type 0} (cache : Cache Tables) (g : Graph) (is_ours : ℕ → Bool)
+    (first : Tables) : Type 0 where
+  pub at : Placed g
+  pub tables : (place : ℕ) → Tables  -- what the stores before that place leave
+  pub begins : tables 0 ≡ first
+  pub grows : (early late : ℕ) → early ≤ late → (x : ℕ) → In x g.size → late ≤ suc (at.place x)
+      → Updates cache (λ _. true) (tables early) (tables late)
+  -- What the compiler's proofs take of an atomic load, and of one that stores too.
+  pub loads : (r address : ℕ)
+      → Loads g r
+      → is_ours (word_around address) ≡ true → g.location r ≡ word_around address
+      → byte_in (g.value (g.source r)) address ≡ cache.bytes (tables (at.place r)) address
+  pub swaps : (r w address : ℕ)
+      → Pair g r w
+      → is_ours (word_around address) ≡ true → g.location r ≡ word_around address
+      → byte_in (g.value (g.source r)) address ≡ cache.bytes (tables (at.place w)) address
+  -- What they take of a plain load, whose thread is past `known`: an acquire, a swap that stored, or a load before a
+  -- `dmb ish`. A thread that has just been started is past what it was started after.
+  pub fixed : (known q address : ℕ)
+      → Ob g known q
+      → Loads g q
+      → is_ours (word_around address) ≡ true → g.location q ≡ word_around address
+      → cache.is_fixed (tables (suc (at.place known))) address ≡ true
+      → byte_in (g.value (g.source q)) address
+        ≡ cache.bytes (tables (suc (at.place known))) address
+
+bound : (f : ℕ → ℕ) (limit : ℕ) → (top : ℕ) × ((x : ℕ) → x < limit → f x < top)
+bound f zero = (0, λ _ never. absurd (omega only never))
+bound f (suc m) =
+    let below = bound f m in
+    (below.0 + f m + 1, λ x inside. elim (ℕ_discrete x m) [
+      | yes same ↦ subst (λ i. f i < below.0 + f m + 1) (sym same) omega
+      | no differs ↦ omega only (below.1 x (omega only (inside, differs)))
+    ])
+
+mod _ {Tables : Type 0} (cache : Cache Tables) (g : Graph) (n : ℕ) (is_n : g.size ≡ up_to n) (formed : IsFormed g)
+    (allowed : IsAllowed g) (is_ours : (word : ℕ) → Bool)
+    (only : (word : ℕ) → is_ours word ≡ true → OnlySwaps g word) where
+  pub are_shared : (first : Tables)
+      → ((store address : ℕ) → Stores g store → g.kind store ≡ initial
+        → is_ours (word_around address) ≡ true → g.location store ≡ word_around address
+        → cache.bytes first address ≡ byte_in (g.value store) address)
+      → ((at : Placed g) (store : ℕ) → In store g.size → g.kind store ≡ swap_store
+        → is_ours (g.location store) ≡ true
+        → (states : States cache g formed allowed at is_ours only (at.place store))
+        → Changes cache g formed allowed at is_ours only (states.tables (at.place store)) store)
+      → IsShared cache g is_ours first
+  are_shared first starts changes =
+      let at = placed g formed allowed n is_n in
+      let top_n = bound at.place n in
+      let top : (top : ℕ) × ((x : ℕ) → In x g.size → at.place x < top) =
+        (top_n.0, λ x it. top_n.1 x (subst (In x) is_n it)) in
+      let found = sequence cache g formed allowed at is_ours only n is_n first starts (changes at) top.0 in
+      let states = found.0 in
+      record {
+        at = at;
+        tables = states.tables;
+        begins = found.1;
+        grows = λ early late order x low before.
+            states.grows early late order (omega only (before, top.1 x low));
+        loads = λ r address loads ours same.
+            loads_state cache g formed allowed at is_ours only states r address loads
+              (omega only (top.1 r loads.0)) ours same;
+        swaps = λ r w address pair ours same.
+            swaps_state cache g formed allowed at is_ours only states r w address pair
+              (omega only (top.1 w pair.1)) ours same;
+        fixed = λ known q address after loads ours same is_fixed.
+            sees_fixed cache g formed allowed at is_ours only states known q address after loads
+              (omega only (top.1 q loads.0))
+              (top.1 (g.source q) (formed.has_source q loads).0.0) ours same is_fixed;
+      }

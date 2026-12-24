@@ -1,0 +1,288 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What a plain instruction of ours does in several accesses are actions that the original's machine allows.** LDP and STP have two
+-- accesses, and one that isn't aligned has more. There an instruction acts any number of times and then retires, in each step only as
+-- it might if it ran alone. Here that is shown of every way to cut a plain access into pieces.
+
+from Arm64.Decode use Instr, decode
+from Arm64.Execute use Access, access_of, execute, next_pc, reads, set_bytes, updates, writes
+from Arm64.State use Registers, with_pc
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Touched use
+    SameLoaded, Spares, Stores, goes_on_by_loads, leaves_the_rest, stores_the_same
+from Rattle.arm64_processor.specs.Chip use Allows, IsNext, Orders, arm64_chip, wanted
+from Rattle.arm64_processor.specs.Lemmas.Steps use same_word
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleThreads.Buffers use
+    Action, Holds, IsPlain, IsWithin, Log, Patch, Permits, Replays, loads, locks, no_patch, patched, read_by, replayed, stores, written_by
+from RattleThreads.Machine use Host, MayBeAlone, MayRetire
+from native.Decide use dec_lt
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub loads_from : Option Access → (a : ℕ) → Bool
+loads_from (some (reads address size)) = in_range (range address size)
+loads_from _ = λ _. false
+
+abbrev pub stores_to : Option Access → (a : ℕ) → Bool
+stores_to (some (writes address size)) = in_range (range address size)
+stores_to _ = λ _. false
+
+pub same_instr : {image : Image} {s : Registers} {i j : Instr} → IsNext image s i → IsNext image s j → j ≡ i
+same_instr one other = cc only (one.means, other.means, ap decode (same_word one.has_word other.has_word))
+
+within_loads : (access : Option Access) {readable writable : ℕ → Bool}
+    → Allows (plain readable writable) (wanted access)
+    → (a : ℕ) → loads_from access a ≡ true → readable a ≡ true
+within_loads none _ _ never = grind only never
+within_loads (some (reads address size)) allowed a here = allowed.each a (grind_qf only here) (grind_qf only here)
+within_loads (some (writes _ _)) _ _ never = grind only never
+within_loads (some (updates _ _)) never _ _ = absurd never
+
+within_stores : (access : Option Access) {readable writable : ℕ → Bool}
+    → Allows (plain readable writable) (wanted access)
+    → (a : ℕ) → stores_to access a ≡ true → writable a ≡ true
+within_stores none _ _ never = grind only never
+within_stores (some (writes address size)) allowed a here = allowed.each a (grind_qf only here) (grind_qf only here)
+within_stores (some (reads _ _)) _ _ never = grind only never
+within_stores (some (updates _ _)) never _ _ = absurd never
+
+not_both : (access : Option Access) (a : ℕ) → loads_from access a ≡ true → stores_to access a ≡ true → ⊥
+not_both none _ never _ = grind only never
+not_both (some (reads _ _)) _ _ never = grind only never
+not_both (some (writes _ _)) _ never _ = grind only never
+not_both (some (updates _ _)) _ never _ = grind only never
+
+-- ## One piece
+
+-- Whatever rights would let the instruction run alone, they are plain and let it do this. `MayRun` is strict for this: if a plain
+-- LDR might make an atomic access too, then this would be false.
+pub piece_is_permitted : {image : Image} {i : Instr} {s : Registers} {bytes : ℕ → ℕ} (rights : Rights)
+    → IsNext image s i
+    → ¬ Orders i
+    → (action : Action)
+    → IsWithin (read_by action) (loads_from (access_of i s))
+    → IsWithin (written_by action) (stores_to (access_of i s))
+    → arm64_chip.MayRun image rights (record { registers = s; bytes = bytes })
+    → IsPlain rights × Permits rights action
+piece_is_permitted (atomic _) next is_plain _ _ _ (_, its, (orders, _)) =
+    absurd (is_plain (subst Orders (same_instr next its) orders))
+piece_is_permitted {i = i} {s} (plain readable writable) next _ action reading writing (_, its, may) =
+    let allowed = subst (λ j. Allows (plain readable writable) (wanted (access_of j s))) (same_instr next its) may in
+    (tt, (
+      λ a is. within_loads (access_of i s) allowed a (reading a is),
+      λ a is. within_stores (access_of i s) allowed a (writing a is)))
+
+-- ## All of them
+
+mod _ (i : Instr) (s : Registers) (seen : ℕ → ℕ) where
+  -- Each loads what the thread sees, or stores what the instruction has to put there.
+  pub record IsPiece (action : Action) : Type 0 where
+    pub loads_seen : (a n : ℕ) → read_by action a ≡ some n → (loads_from (access_of i s) a ≡ true) × (n ≡ seen a)
+    pub stores_its : (a n : ℕ) → written_by action a ≡ some n → (stores_to (access_of i s) a ≡ true) × (n ≡ set_bytes i s seen a)
+
+  pub data ArePieces : Log → Type 0 where
+    no_pieces : ArePieces []
+    and_piece : {action : Action} {log : Log} → IsPiece action → ArePieces log → ArePieces (action ∷ log)
+
+abbrev pub HasRead : Log → (a : ℕ) → Type 0
+HasRead [] _ = ⊥
+HasRead (action ∷ log) a = (is_some (read_by action a) ≡ true) ⊎ HasRead log a
+
+abbrev pub HasWritten : Log → (a : ℕ) → Type 0
+HasWritten [] _ = ⊥
+HasWritten (action ∷ log) a = (is_some (written_by action a) ≡ true) ⊎ HasWritten log a
+
+mod _ (i : Instr) (s : Registers) (seen bytes : ℕ → ℕ) where
+  -- What it doesn't store is as it was.
+  still_there : (log : Log) → ArePieces i s seen log → (a : ℕ) → stores_to (access_of i s) a ≡ false
+      → replayed log bytes a ≡ bytes a
+  still_there [] _ _ _ = refl
+  still_there (action ∷ log) (and_piece it rest) a spared =
+      go (written_by action a) refl (still_there log rest a spared)
+    where
+      go : (put : Option ℕ) → written_by action a ≡ put → replayed log bytes a ≡ bytes a → replayed (action ∷ log) bytes a ≡ bytes a
+      go none nothing earlier = rw nothing earlier
+      go (some n) puts _ = absurd (grind only ((it.stores_its a n puts).0, spared))
+
+  not_stored : (a : ℕ) → loads_from (access_of i s) a ≡ true → stores_to (access_of i s) a ≡ false
+  not_stored a here = go (stores_to (access_of i s) a) refl
+    where
+      go : (b : Bool) → stores_to (access_of i s) a ≡ b → b ≡ false
+      go true there = absurd (not_both (access_of i s) a here there)
+      go false _ = refl
+
+  -- What it has loaded is what would have been there, had it run alone.
+  has_seen : (log : Log) → ArePieces i s seen log → Replays log bytes → (a : ℕ) → loads_from (access_of i s) a ≡ true
+      → HasRead log a → bytes a ≡ seen a
+  has_seen [] _ _ _ _ never = absurd never
+  has_seen (action ∷ log) (and_piece it rest) (_, earlier) a here (inr before) = has_seen log rest earlier a here before
+  has_seen (action ∷ log) (and_piece it rest) (holds, _) a here (inl now) = go (read_by action a) refl now
+    where
+      go : (got : Option ℕ) → read_by action a ≡ got → is_some got ≡ true → bytes a ≡ seen a
+      go none _ never = grind only never
+      go (some n) gives _ =
+          sym (still_there log rest a (not_stored a here)) ∙ holds a n gives ∙ (it.loads_seen a n gives).1
+
+  has_put : (log : Log) → ArePieces i s seen log → (a : ℕ) → HasWritten log a → replayed log bytes a ≡ set_bytes i s seen a
+  has_put [] _ _ never = absurd never
+  has_put (action ∷ log) (and_piece it rest) a has =
+      go (written_by action a) refl has (has_put log rest a)
+    where
+      go : (put : Option ℕ) → written_by action a ≡ put → HasWritten (action ∷ log) a
+          → (HasWritten log a → replayed log bytes a ≡ set_bytes i s seen a)
+          → replayed (action ∷ log) bytes a ≡ set_bytes i s seen a
+      go (some n) puts _ _ = rw puts (it.stores_its a n puts).1
+      go none nothing (inl never) _ = grind only (nothing, never)
+      go none nothing (inr before) earlier = rw nothing (earlier before)
+
+-- Between them they have loaded all that it loads, and stored all that it stores.
+pub record AreAll (i : Instr) (s : Registers) (seen : ℕ → ℕ) (log : Log) : Type 0 where
+  pub are_pieces : ArePieces i s seen log
+  pub loads_all : (a : ℕ) → loads_from (access_of i s) a ≡ true → HasRead log a
+  pub stores_all : (a : ℕ) → stores_to (access_of i s) a ≡ true → HasWritten log a
+
+same_loaded : (access : Option Access) {readable writable : ℕ → Bool} (one other : ℕ → ℕ)
+    → Allows (plain readable writable) (wanted access)
+    → ((a : ℕ) → loads_from access a ≡ true → one a ≡ other a)
+    → SameLoaded access one other
+same_loaded none _ _ _ _ = tt
+same_loaded (some (reads address size)) _ _ allowed same =
+    (omega only allowed.is_low, λ a from to. same a (grind_qf only (from, to)))
+same_loaded (some (writes _ _)) _ _ _ _ = tt
+same_loaded (some (updates _ _)) _ _ never _ = absurd never
+
+is_stored : (access : Option Access) {readable writable : ℕ → Bool} (a : ℕ)
+    → Allows (plain readable writable) (wanted access) → stores_to access a ≡ true → Stores access a
+is_stored none _ _ never = grind only never
+is_stored (some (reads _ _)) _ _ never = grind only never
+is_stored (some (writes address size)) _ allowed here = (omega only allowed.is_low, grind_qf only here, grind_qf only here)
+is_stored (some (updates _ _)) _ never _ = absurd never
+
+is_spared : (access : Option Access) {readable writable : ℕ → Bool} (a : ℕ)
+    → Allows (plain readable writable) (wanted access) → stores_to access a ≡ false → Spares access a
+is_spared none _ _ _ = tt
+is_spared (some (reads _ _)) _ _ _ = tt
+is_spared (some (writes address size)) _ allowed isnt = (omega only allowed.is_low, λ it. grind_qf only (isnt, it.0, it.1))
+is_spared (some (updates _ _)) _ never _ = absurd never
+
+-- Then the instruction is done, and has left what it leaves if it runs alone, in one step.
+pub pieces_are_a_step : {image : Image} {i : Instr} {s : Registers} {seen bytes : ℕ → ℕ} (rights : Rights)
+    → IsNext image s i
+    → ¬ Orders i
+    → (log : Log)
+    → AreAll i s seen log
+    → arm64_chip.MayRun image rights (record { registers = s; bytes = bytes })
+    → Replays log bytes
+    → arm64_chip.Step image rights (record { registers = s; bytes = bytes })
+        (record { registers = (execute i (record { registers = s; bytes = seen })).registers; bytes = replayed log bytes })
+pieces_are_a_step (atomic _) next is_plain _ _ (_, its, (orders, _)) _ =
+    absurd (is_plain (subst Orders (same_instr next its) orders))
+pieces_are_a_step {i = i} {s} {seen} {bytes} (plain readable writable) next _ log all (_, its, may) replays =
+    (i, next, λ at. record { registers = same_registers at; bytes = same_bytes at })
+  where
+    allowed : Allows (plain readable writable) (wanted (access_of i s))
+    allowed = subst (λ j. Allows (plain readable writable) (wanted (access_of j s))) (same_instr next its) may
+
+    same_registers : (execute i (record { registers = s; bytes = seen })).registers
+        ≡ (execute i (record { registers = s; bytes = bytes })).registers
+    same_registers =
+        ap (λ then. with_pc (next_pc i s) then)
+          (sym (goes_on_by_loads i s bytes seen
+            (same_loaded (access_of i s) bytes seen allowed λ a here.
+              has_seen i s seen bytes log all.are_pieces replays a here (all.loads_all a here))))
+
+    each : (a : ℕ) (b : Bool) → stores_to (access_of i s) a ≡ b → replayed log bytes a ≡ set_bytes i s bytes a
+    each a true here =
+        has_put i s seen bytes log all.are_pieces a (all.stores_all a here)
+        ∙ stores_the_same i s seen bytes a (is_stored (access_of i s) a allowed here)
+    each a false spared =
+        still_there i s seen bytes log all.are_pieces a spared
+        ∙ sym (leaves_the_rest i s bytes a (is_spared (access_of i s) a allowed spared))
+
+    same_bytes : replayed log bytes ≡ set_bytes i s bytes
+    same_bytes = fun_ext (λ a. each a (stores_to (access_of i s) a) refl)
+
+-- ## As the original says it
+
+mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (stable : (address : ℕ) → Bool)
+    {i : Instr} {s : Registers} {seen : ℕ → ℕ} (next : IsNext host.image s i) (is_plain : ¬ Orders i) where
+  within : {read : Patch} {area : ℕ → Bool} → ((a n : ℕ) → read a ≡ some n → area a ≡ true) → IsWithin read area
+  within {read} {area} each a is = go (read a) refl is
+    where
+      go : (got : Option ℕ) → read a ≡ got → is_some got ≡ true → area a ≡ true
+      go none _ never = grind only never
+      go (some n) gives _ = each a n gives
+
+  -- What `acts` asks of a piece that isn't the last.
+  pub piece_acts : {log : Log} (action : Action) → IsPiece i s seen action
+      → (rights : Rights) (bytes : ℕ → ℕ) → MayBeAlone host stable s log rights bytes → IsPlain rights × Permits rights action
+  piece_acts action it rights bytes alone =
+      piece_is_permitted {bytes = bytes} rights next is_plain action
+        (within λ a n gives. (it.loads_seen a n gives).0) (within λ a n puts. (it.stores_its a n puts).0) alone.may_run
+
+  -- What `retires` asks of the last one.
+  pub last_retires : (last : Action) (log : Log) → AreAll i s seen (last ∷ log)
+      → MayRetire host stable s log last (execute i (record { registers = s; bytes = seen })).registers
+  last_retires last log all rights bytes alone =
+      ((piece_acts last (first all.are_pieces) rights bytes alone).1,
+        λ replays. pieces_are_a_step rights next is_plain (last ∷ log) all alone.may_run replays)
+    where
+      first : ArePieces i s seen (last ∷ log) → IsPiece i s seen last
+      first (and_piece it _) = it
+
+-- ## In two
+
+-- What is seen from here on, for this many bytes.
+abbrev pub part_of : (seen : ℕ → ℕ) (from count : ℕ) → Patch
+part_of seen from count a = cond (in_range (range from count) a) (some (seen a)) none
+
+-- A load of two registers, or one that isn't aligned: its first bytes and then the others, or the other way.
+pub two_loads : (i : Instr) (s : Registers) (seen : ℕ → ℕ) (address low high : ℕ)
+    → access_of i s ≡ some (reads address (low + high))
+    → AreAll i s seen [ loads (part_of seen (address + low) high), loads (part_of seen address low) ]
+      × AreAll i s seen [ loads (part_of seen address low), loads (part_of seen (address + low) high) ]
+two_loads i s seen address low high is =
+    (record { are_pieces = and_piece later (and_piece first no_pieces); loads_all = λ a here. swap (split a here); stores_all = λ a never. absurd (none_stored a never) },
+     record { are_pieces = and_piece first (and_piece later no_pieces); loads_all = λ a here. split a here; stores_all = λ a never. absurd (none_stored a never) })
+  where
+    here_too : (from count : ℕ) → address ≤ from → from + count ≤ address + (low + high)
+        → IsPiece i s seen (loads (part_of seen from count))
+    here_too from count above under = record {
+      loads_seen = λ a n gives. go a n (in_range (range from count) a) refl gives;
+      stores_its = λ a n never. grind only never;
+    }
+      where
+        go : (a n : ℕ) (b : Bool) → in_range (range from count) a ≡ b → cond b (some (seen a)) none ≡ some n
+            → (loads_from (access_of i s) a ≡ true) × (n ≡ seen a)
+        go a n true inside gives = (rw is (grind_qf only (inside, above, under)), grind only gives)
+        go a n false _ never = grind only never
+
+    first : IsPiece i s seen (loads (part_of seen address low))
+    first = here_too address low (omega) (omega)
+
+    later : IsPiece i s seen (loads (part_of seen (address + low) high))
+    later = here_too (address + low) high (omega) (omega)
+
+    none_stored : (a : ℕ) → stores_to (access_of i s) a ≡ true → ⊥
+    none_stored a never = grind only (never, is)
+
+    split : (a : ℕ) → loads_from (access_of i s) a ≡ true
+        → (is_some (part_of seen address low a) ≡ true) ⊎ ((is_some (part_of seen (address + low) high a) ≡ true) ⊎ ⊥)
+    split a here = go (dec_lt a (address + low)) (subst (λ it. loads_from it a ≡ true) is here)
+      where
+        go : Dec (a < address + low) → in_range (range address (low + high)) a ≡ true
+            → (is_some (part_of seen address low a) ≡ true) ⊎ ((is_some (part_of seen (address + low) high a) ≡ true) ⊎ ⊥)
+        go (yes under) inside = inl (grind_qf only (under, inside))
+        go (no over) inside = inr (inl (grind_qf only (over, inside)))
+
+    swap : {A B : Type 0} → A ⊎ (B ⊎ ⊥) → B ⊎ (A ⊎ ⊥)
+    swap (inl it) = inr (inl it)
+    swap (inr (inl it)) = inl it
+    swap (inr (inr never)) = absurd never

@@ -1,0 +1,403 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The barriers that `HasEvents` asks for are there in every program whose atomics have the compiler's forms.** A compare-exchange is
+-- five words, whichever generator writes it: what is expected is put aside in X17, then CASAL, a comparison, B.EQ, and DMB ISHLD. A
+-- CASAL that stores nothing leaves the two unequal, so B.EQ goes on to the barrier. A call of `munmap` is DMB ISH, BL and DMB ISH.
+--
+-- Two things are asked for besides. No jump leads in between a form's words: control goes there from the word before. And the
+-- drawing leaves out a CASAL's store only where the model has none.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64.Decode use Instr, Size, bits16, bits32, bits64, bits8, casal, decode, decode_more, richer
+from Arm64.Execute use Bytes, byte_count, load, wrap
+use Arm64.Richer
+from Arm64.State use Registers, base, reg
+from Rattle.arm64_order.specs.Graph use Graph, Kind, fence, load_fence
+from Rattle.arm64_order.specs.Lemmas.Calls use call_of_munmap, chip, op_of
+from Rattle.arm64_order.specs.Lemmas.OfRun use IsRun, Run, got, in_all, is_update
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, barrier_of, does
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, not_both, quiet
+from Rattle.arm64_order.specs.Lemmas.Words use stores_too
+from native.Bits use zero-bit_or
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- ## The forms
+
+abbrev pub last_of : Size → ℕ
+last_of bits8 = 7
+last_of bits16 = 15
+last_of bits32 = 31
+last_of bits64 = 63
+
+-- The words from `at` on.
+pub record IsExchange (word_at : (address : ℕ) → ℕ) (at : ℕ) (size : Size) (own t : ℕ) (aside compare branch : ℕ) : Type 0 where
+  pub is_low : at + 20 < 2 ^ 47
+  pub has_aside : word_at at ≡ aside
+  pub is_word : word_at (at + 4) < 2 ^ 32
+  pub is_casal : decode (word_at (at + 4)) ≡ some (casal size own t 16)
+  pub has_compare : word_at (at + 8) ≡ compare
+  pub has_branch : word_at (at + 12) ≡ branch
+  pub has_barrier : word_at (at + 16) ≡ 0xD50339BF
+
+pub data Exchange (word_at : (address : ℕ) → ℕ) (at : ℕ) : Type 0 where
+  -- The proved encoder: `UBFM X17, X0`, CASAL with X0, `CMP X0, X17` and `B.EQ` over one word.
+  by_encoder : (size : Size) (t : ℕ)
+      → IsExchange word_at at size 0 t (0xD3400011 + last_of size * 2 ^ 10) 0xEB11001F 0x54000040 → Exchange word_at at
+  -- The optimizer: `MOV X17, X0`, CASAL with X17, `CMP` at the width, and `B.EQ` over two.
+  by_optimizer : (t : ℕ) → IsExchange word_at at bits64 17 t 0xAA0003F1 0xEB11001F 0x54000060 → Exchange word_at at
+  by_optimizer_32 : (t : ℕ) → IsExchange word_at at bits32 17 t 0xAA0003F1 0x6B11001F 0x54000060 → Exchange word_at at
+
+-- `DMB ISH; BL; DMB ISH`, where the call stands at the place that BL names.
+pub record IsUnmap (word_at : (address : ℕ) → ℕ) (at : ℕ) : Type 0 where
+  pub is_low : at + 12 < 2 ^ 47
+  pub has_barrier : word_at at ≡ 0xD5033BBF
+  pub is_word : word_at (at + 4) < 2 ^ 32
+  pub offset : ℕ
+  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))
+  pub has_other : word_at (at + 8) ≡ 0xD5033BBF
+
+-- ## What the words do
+
+abbrev next_by : (word : ℕ) → Registers → Bytes → Registers
+next_by word s bytes = (after (op_of word) s bytes).registers
+
+-- What the other words of a form do, whatever their numbers are.
+record Compares (size : Size) (own aside compare branch : ℕ) : Type 0 where
+  asides : (s : Registers) (bytes : Bytes) → (next_by aside s bytes).pc ≡ wrap (s.pc + 4)
+  is_quiet : (s : Registers) → does (op_of compare) s ≡ quiet
+  goes_on : (s : Registers) (bytes : Bytes) → (next_by compare s bytes).pc ≡ wrap (s.pc + 4)
+  differs : (s now : Registers) (bytes found others : Bytes)
+      → let ready = next_by aside s bytes in
+        let old = load (byte_count size) (base ready 16) found in
+        eqb old (reg ready own % 256 ^ byte_count size) ≡ false
+      → now.x ≡ (λ other. cond (eqb other own) old (ready.x other))
+      → (next_by compare now others).z ≡ false
+  is_quiet_too : (s : Registers) → does (op_of branch) s ≡ quiet
+  falls : (s : Registers) (bytes : Bytes) → s.z ≡ false → (next_by branch s bytes).pc ≡ wrap (s.pc + 4)
+
+load_is_low : (size : Size) (a : ℕ) (bytes : Bytes) → load (byte_count size) a bytes < 256 ^ byte_count size
+unfolding load
+load_is_low bits8 a bytes = omega
+load_is_low bits16 a bytes = omega
+load_is_low bits32 a bytes = omega
+load_is_low bits64 a bytes = omega
+
+-- `CMP` of two numbers that differ clears Z.
+unequal : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → eqb a b ≡ false → eqb ((a + (2 ^ 64 - 1 - b) + 1) % 2 ^ 64) 0 ≡ false
+unequal a b low small apart = grind_qf only (low, small, apart)
+
+unequal_32 : (a b : ℕ) → b < 2 ^ 32 → eqb b (a % 2 ^ 32) ≡ false
+    → eqb ((a % 2 ^ 32 + (2 ^ 32 - 1 - b % 2 ^ 32) + 1) % 2 ^ 32) 0 ≡ false
+unequal_32 a b small apart = grind_qf only (small, apart)
+
+is_same : {word other : ℕ} → eqb word other ≡ true → word ≡ other
+is_same it = grind_qf only it
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer
+
+  fence_is_quiet : (s : Registers) → does (op_of 0xD50339BF) s ≡ quiet
+  fence_is_quiet _ = refl
+
+  full_fence_is_quiet : (s : Registers) → does (op_of 0xD5033BBF) s ≡ quiet
+  full_fence_is_quiet _ = refl
+
+  encodes : (size : Size) → Compares size 0 (0xD3400011 + last_of size * 2 ^ 10) 0xEB11001F 0x54000040
+  encodes size = record {
+    asides = goes size;
+    is_quiet = λ _. refl;
+    goes_on = λ _ _. refl;
+    differs = λ s now bytes found others apart is.
+      let old = load (byte_count size) (base (next_by (0xD3400011 + last_of size * 2 ^ 10) s bytes) 16) found in
+      let expected = reg s 0 % 256 ^ byte_count size in
+      let low = load_is_low size (base (next_by (0xD3400011 + last_of size * 2 ^ 10) s bytes) 16) found in
+      let kept : now.x 17 ≡ expected = ap (λ f. f 17) is ∙ x17 size s bytes in
+      let read : now.x 0 ≡ old = ap (λ f. f 0) is in
+      let small : expected < 2 ^ 64 = is_small size (reg s 0) in
+      let fits : old < 2 ^ 64 = widens size old low in
+      let same : reg (next_by (0xD3400011 + last_of size * 2 ^ 10) s bytes) 0 ≡ reg s 0 = x0 size s bytes in
+      let new : eqb old expected ≡ false = subst (λ a. eqb old (a % 256 ^ byte_count size) ≡ false) same apart in
+      subst⁻¹ (λ a. eqb ((a % 2 ^ 64 + (2 ^ 64 - 1 - now.x 17 % 2 ^ 64) + 1) % 2 ^ 64) 0 ≡ false) read
+        (subst⁻¹ (λ b. eqb ((old % 2 ^ 64 + (2 ^ 64 - 1 - b % 2 ^ 64) + 1) % 2 ^ 64) 0 ≡ false) kept
+          (unequal (old % 2 ^ 64) (expected % 2 ^ 64) (omega) (omega) (grind_qf only (new, small, fits))));
+    is_quiet_too = λ _. refl;
+    falls = λ s bytes clear. rw clear refl;
+  }
+    where
+      goes : (size : Size) (s : Registers) (bytes : Bytes)
+          → (next_by (0xD3400011 + last_of size * 2 ^ 10) s bytes).pc ≡ wrap (s.pc + 4)
+      goes bits8 _ _ = refl
+      goes bits16 _ _ = refl
+      goes bits32 _ _ = refl
+      goes bits64 _ _ = refl
+
+      x17 : (size : Size) (s : Registers) (bytes : Bytes)
+          → (next_by (0xD3400011 + last_of size * 2 ^ 10) s bytes).x 17 ≡ reg s 0 % 256 ^ byte_count size
+      x17 bits8 _ _ = refl
+      x17 bits16 _ _ = refl
+      x17 bits32 _ _ = refl
+      x17 bits64 _ _ = refl
+
+      x0 : (size : Size) (s : Registers) (bytes : Bytes)
+          → reg (next_by (0xD3400011 + last_of size * 2 ^ 10) s bytes) 0 ≡ reg s 0
+      x0 bits8 _ _ = refl
+      x0 bits16 _ _ = refl
+      x0 bits32 _ _ = refl
+      x0 bits64 _ _ = refl
+
+      is_small : (size : Size) (a : ℕ) → a % 256 ^ byte_count size < 2 ^ 64
+      is_small bits8 a = omega
+      is_small bits16 a = omega
+      is_small bits32 a = omega
+      is_small bits64 a = omega
+
+      widens : (size : Size) (a : ℕ) → a < 256 ^ byte_count size → a < 2 ^ 64
+      widens bits8 a low = omega only low
+      widens bits16 a low = omega only low
+      widens bits32 a low = omega only low
+      widens bits64 a low = omega only low
+
+  optimizes : Compares bits64 17 0xAA0003F1 0xEB11001F 0x54000060
+  optimizes = record {
+    asides = λ _ _. refl;
+    is_quiet = λ _. refl;
+    goes_on = λ _ _. refl;
+    differs = λ s now bytes found others apart is.
+      let old = load 8 (base (next_by 0xAA0003F1 s bytes) 16) found in
+      let low = load_is_low bits64 (base (next_by 0xAA0003F1 s bytes) 16) found in
+      let kept : now.x 17 ≡ old = ap (λ f. f 17) is in
+      let read : now.x 0 ≡ s.x 0 = ap (λ f. f 0) is in
+      let put : (next_by 0xAA0003F1 s bytes).x 17 ≡ reg s 0 = zero-bit_or (reg s 0) in
+      subst⁻¹ (λ a. eqb ((a % 2 ^ 64 + (2 ^ 64 - 1 - now.x 17 % 2 ^ 64) + 1) % 2 ^ 64) 0 ≡ false) read
+        (subst⁻¹ (λ b. eqb ((s.x 0 % 2 ^ 64 + (2 ^ 64 - 1 - b % 2 ^ 64) + 1) % 2 ^ 64) 0 ≡ false) kept
+          (unequal (s.x 0 % 2 ^ 64) (old % 2 ^ 64) omega omega (grind_qf only (apart, put, low))));
+    is_quiet_too = λ _. refl;
+    falls = λ s bytes clear. rw clear refl;
+  }
+
+  half_z : (now : Registers) (bytes : Bytes) → (next_by 0x6B11001F now bytes).z
+      ≡ eqb ((now.x 0 % 2 ^ 64 % 2 ^ 32 + (2 ^ 32 - 1 - now.x 17 % 2 ^ 64 % 2 ^ 32) + 1) % 2 ^ 32) 0
+  half_z _ _ = grind_qf
+
+  optimizes_32 : Compares bits32 17 0xAA0003F1 0x6B11001F 0x54000060
+  optimizes_32 = record {
+    asides = λ _ _. refl;
+    is_quiet = λ _. refl;
+    goes_on = λ _ _. refl;
+    differs = λ s now bytes found others apart is.
+      let old = load 4 (base (next_by 0xAA0003F1 s bytes) 16) found in
+      let low = load_is_low bits32 (base (next_by 0xAA0003F1 s bytes) 16) found in
+      let kept : now.x 17 ≡ old = ap (λ f. f 17) is in
+      let read : now.x 0 ≡ s.x 0 = ap (λ f. f 0) is in
+      let put : (next_by 0xAA0003F1 s bytes).x 17 ≡ reg s 0 = zero-bit_or (reg s 0) in
+      half_z now others
+      ∙ subst⁻¹ (λ a. eqb ((a % 2 ^ 64 % 2 ^ 32 + (2 ^ 32 - 1 - now.x 17 % 2 ^ 64 % 2 ^ 32) + 1) % 2 ^ 32) 0 ≡ false) read
+          (subst⁻¹ (λ b. eqb ((s.x 0 % 2 ^ 64 % 2 ^ 32 + (2 ^ 32 - 1 - b % 2 ^ 64 % 2 ^ 32) + 1) % 2 ^ 32) 0 ≡ false) kept
+            (unequal_32 (s.x 0 % 2 ^ 64) (old % 2 ^ 64) (omega only low) (grind_qf only (apart, put, low))));
+    is_quiet_too = λ _. refl;
+    falls = λ s bytes clear. rw clear refl;
+  }
+
+
+-- ## In a run
+
+isn't_call : (word : ℕ) → word < 2 ^ 32 → eqb word call_of_munmap ≡ false
+isn't_call word small = grind_qf only small
+
+is_op : (word : ℕ) (i : Instr) → word < 2 ^ 32 → decode word ≡ some i → op_of word ≡ some (chip i)
+is_op word i small it = rw (isn't_call word small, it) refl
+
+-- Only a CASAL can be an update that stores nothing.
+is_a_casal : (i : Instr) (s : Registers) (bytes : Bytes) → is_update (does (some (chip i)) s) ≡ true
+    → stores_too i (record { registers = s; bytes = bytes }) ≡ false
+    → (size : Size) × (own t n : ℕ) × (i ≡ casal size own t n)
+is_a_casal (casal size own t n) _ _ _ _ = (size, own, t, n, refl)
+is_a_casal _ _ _ _ wrong = grind only wrong
+
+mod _ {word_at : (address : ℕ) → ℕ} {start : (thread : ℕ) → Registers} {parts : Parts} {g : Graph}
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) where
+  abbrev at_step : (t n : ℕ) → Registers
+  at_step t n = r.before t n
+
+  abbrev finds : (t n : ℕ) → Bytes
+  finds t n = got (arm64 word_at) start parts g r t n
+
+  abbrev touched : (t n : ℕ) → (a : ℕ) → Bool
+  touched t n a = in_all parts.limit (does (op_of (word_at (at_step t n).pc)) (at_step t n)) a
+
+  -- Control goes to the next word of a form from the one before it, and from nowhere else.
+  abbrev pub ComesFrom : (to from : ℕ) → Type 0
+  ComesFrom to from = (t n : ℕ) → r.ran t n → (at_step t n).pc ≡ to → (m : ℕ) × (n ≡ suc m) × ((at_step t m).pc ≡ from)
+
+  -- A thread is there at some step. Other words may be data, such as a jump's distance, and could look like anything.
+  abbrev pub IsReached : (pc : ℕ) → Type 0
+  IsReached pc = (t : ℕ) × (n : ℕ) × r.ran t n × ((at_step t n).pc ≡ pc)
+
+  pub record IsCompiled : Type 0 where
+    pub exchanges : (pc : ℕ) → IsReached pc → (size : Size) (own t n : ℕ) → decode (word_at pc) ≡ some (casal size own t n)
+        → (at : ℕ) × (pc ≡ at + 4) × Exchange word_at at × ComesFrom (at + 4) at
+    -- A place that stands for the call is reached by a BL between two barriers.
+    pub calls : (pc : ℕ) → IsReached pc → word_at pc ≡ call_of_munmap
+        → (at : ℕ) × IsUnmap word_at at × ComesFrom pc (at + 4) × ComesFrom (at + 4) at
+    pub are_words : (pc : ℕ) → IsReached pc → (word_at pc < 2 ^ 32) ⊎ (word_at pc ≡ call_of_munmap)
+
+  -- The drawing leaves out an update's store only where the model has none. It may have one that the model hasn't: a CASAL that fails
+  -- may store what it found (Arm's A64 instruction set 2026-06, CAS: "If the comparison is not equal, the architecture permits writing
+  -- the value read from the location to memory"). `HasEvents` has both.
+  abbrev pub StoresAsSaid : Type 0
+  StoresAsSaid = (t n : ℕ) (i : Instr) → r.ran t n → decode (word_at (at_step t n).pc) ≡ some i
+      → is_update (does (some (chip i)) (at_step t n)) ≡ true
+      → r.stores_too t n ≡ false → stores_too i (record { registers = at_step t n; bytes = finds t n }) ≡ false
+
+  after_it : (t n word : ℕ) → r.ran t n → word_at (at_step t n).pc ≡ word → at_step t (suc n) ≡ next_by word (at_step t n) (finds t n)
+  after_it t n word ran is =
+      is_run.goes_on t n ran ∙ ap (λ w. next_by w (at_step t n) (finds t n)) is
+
+  differs_from : (t n m a : ℕ) → does (op_of (word_at (at_step t m).pc)) (at_step t m) ≡ quiet → touched t n a ≡ true → ¬ (n ≡ m)
+  differs_from t n m a is_nothing touches same =
+      not_both (subst (λ k. touched t k a ≡ true) same touches) (ap (λ d. in_all parts.limit d a) is_nothing)
+
+  -- A step that touches nothing isn't the later one.
+  passes : (t n later a : ℕ) → does (op_of (word_at (at_step t n).pc)) (at_step t n) ≡ quiet
+      → touched t later a ≡ true → n ≤ later → n < later
+  passes t n later a is_nothing touches low = go (ℕ_discrete n later)
+    where
+      go : Dec (n ≡ later) → n < later
+      go (no other) = omega only (low, other)
+      go (yes same) =
+          absurd (not_both (subst⁻¹ (λ m. touched t m a ≡ true) same touches)
+            (ap (λ d. in_all parts.limit d a) is_nothing))
+
+  is_barrier : (t n word : ℕ) (kind : Kind) → word_at (at_step t n).pc ≡ word → barrier_of word ≡ some kind
+      → does (op_of word) (at_step t n) ≡ quiet → (does (op_of (word_at (at_step t n).pc)) (at_step t n) ≡ quiet)
+        × (barrier_of (word_at (at_step t n).pc) ≡ some kind)
+  is_barrier t n word kind is orders nothing =
+      (subst⁻¹ (λ w. does (op_of w) (at_step t n) ≡ quiet) is nothing, subst⁻¹ (λ w. barrier_of w ≡ some kind) is orders)
+
+  -- One form, whichever it is.
+  leads_to_barrier : (at : ℕ) (size : Size) (own t' aside compare branch : ℕ)
+      → Compares size own aside compare branch
+      → IsExchange word_at at size own t' aside compare branch
+      → ComesFrom (at + 4) at
+      → StoresAsSaid
+      → (t n later a : ℕ) → (at_step t n).pc ≡ at + 4 → r.ran t later → n < later → touched t later a ≡ true
+      → is_update (does (some (chip (casal size own t' 16))) (at_step t n)) ≡ true
+      → r.stores_too t n ≡ false
+      → (m : ℕ) × (n < m) × (m < later) × (barrier_of (word_at (at_step t m).pc) ≡ some load_fence)
+  leads_to_barrier at size own t' aside compare branch does_it form comes said t n later a here ran low touches updates fails =
+      let ran_n = is_run.from_the_start t later n ran (omega only low) in
+      let (k, is_next, before) = comes t n ran_n here in
+      let ran_k = is_run.from_the_start t later k ran (omega only (low, is_next)) in
+      let s = at_step t k in
+      let from : at_step t n ≡ next_by aside s (finds t k) =
+        ap (at_step t) is_next ∙ after_it t k aside ran_k (ap word_at before ∙ form.has_aside) in
+      let its_word : word_at (at_step t n).pc ≡ word_at (at + 4) = ap word_at here in
+      let no_store = said t n (casal size own t' 16) ran_n (ap decode its_word ∙ form.is_casal) updates fails in
+      let exchanged : at_step t (suc n)
+            ≡ (after (some (chip (casal size own t' 16))) (at_step t n) (finds t n)).registers =
+        after_it t n _ ran_n its_word
+        ∙ ap (λ op. (after op (at_step t n) (finds t n)).registers) (is_op _ _ form.is_word form.is_casal) in
+      let pc_1 : (at_step t (suc n)).pc ≡ at + 8 =
+        ap (λ (s : Registers). s.pc) exchanged ∙ ap (λ p. wrap (p + 4)) here ∙ omega only form.is_low in
+      let word_1 = ap word_at pc_1 ∙ form.has_compare in
+      let quiet_1 = subst⁻¹ (λ w. does (op_of w) (at_step t (suc n)) ≡ quiet) word_1 (does_it.is_quiet (at_step t (suc n))) in
+      let far_1 = passes t (suc n) later a quiet_1 touches (omega only low) in
+      let ran_1 = is_run.from_the_start t later (suc n) ran (omega only low) in
+      let compared = after_it t (suc n) compare ran_1 word_1 in
+      let pc_2 : (at_step t (suc (suc n))).pc ≡ at + 12 =
+        ap (λ (s : Registers). s.pc) compared ∙ does_it.goes_on (at_step t (suc n)) (finds t (suc n))
+        ∙ ap (λ p. wrap (p + 4)) pc_1 ∙ omega only form.is_low in
+      let clear : (at_step t (suc (suc n))).z ≡ false =
+        ap (λ (s : Registers). s.z) compared
+        ∙ does_it.differs s (at_step t (suc n)) (finds t k) (finds t n) (finds t (suc n))
+            (subst (λ (q : Registers). eqb (load (byte_count size) (base q 16) (finds t n)) (reg q own % 256 ^ byte_count size) ≡ false) from no_store)
+            (subst (λ (q : Registers). (at_step t (suc n)).x
+                ≡ (λ other. cond (eqb other own) (load (byte_count size) (base q 16) (finds t n)) (q.x other))) from
+              (ap (λ (s : Registers). s.x) exchanged)) in
+      let word_2 = ap word_at pc_2 ∙ form.has_branch in
+      let quiet_2 = subst⁻¹ (λ w. does (op_of w) (at_step t (suc (suc n))) ≡ quiet) word_2 (does_it.is_quiet_too (at_step t (suc (suc n)))) in
+      let far_2 = passes t (suc (suc n)) later a quiet_2 touches (omega only far_1) in
+      let ran_2 = is_run.from_the_start t later (suc (suc n)) ran (omega only far_1) in
+      let pc_3 : (at_step t (suc (suc (suc n)))).pc ≡ at + 16 =
+        ap (λ (s : Registers). s.pc) (after_it t (suc (suc n)) branch ran_2 word_2)
+        ∙ does_it.falls (at_step t (suc (suc n))) (finds t (suc (suc n))) clear
+        ∙ ap (λ p. wrap (p + 4)) pc_2 ∙ omega only form.is_low in
+      let last = is_barrier t (suc (suc (suc n))) 0xD50339BF load_fence (ap word_at pc_3 ∙ form.has_barrier) refl (fence_is_quiet _) in
+      (suc (suc (suc n)), omega, passes t (suc (suc (suc n))) later a last.0 touches (omega only far_2), last.1)
+
+  mod _ (compiled : IsCompiled) where
+    -- `HasEvents.is_fenced`.
+    pub is_fenced : StoresAsSaid
+        → (t n later a : ℕ) → r.ran t later → n < later → touched t later a ≡ true
+        → is_update (does (op_of (word_at (at_step t n).pc)) (at_step t n)) ≡ true → r.stores_too t n ≡ false
+        → (m : ℕ) × (n < m) × (m < later) × (barrier_of (word_at (at_step t m).pc) ≡ some load_fence)
+    is_fenced said t n later a ran low touches updates fails =
+        elim (compiled.are_words (at_step t n).pc (t, n, is_run.from_the_start t later n ran (omega only low), refl)) [
+          | inr call ↦ absurd (not_both (subst (λ w. is_update (does (op_of w) (at_step t n)) ≡ true) call updates) refl)
+          | inl small ↦ go small (decode (word_at (at_step t n).pc)) refl
+        ]
+      where
+        its : Type 0
+        its = (m : ℕ) × (n < m) × (m < later) × (barrier_of (word_at (at_step t m).pc) ≡ some load_fence)
+
+        by_form : (at : ℕ) → (at_step t n).pc ≡ at + 4 → Exchange word_at at → ComesFrom (at + 4) at → its
+        by_form at here (by_encoder size t' form) comes =
+            leads_to_barrier at size 0 t' _ _ _ (encodes size) form comes said t n later a here ran low touches refl fails
+        by_form at here (by_optimizer t' form) comes =
+            leads_to_barrier at bits64 17 t' _ _ _ optimizes form comes said t n later a here ran low touches refl fails
+        by_form at here (by_optimizer_32 t' form) comes =
+            leads_to_barrier at bits32 17 t' _ _ _ optimizes_32 form comes said t n later a here ran low touches refl fails
+
+        go : word_at (at_step t n).pc < 2 ^ 32 → (it : Option Instr) → decode (word_at (at_step t n).pc) ≡ it → its
+        go small none is =
+            absurd (not_both updates
+              (rw (isn't_call (word_at (at_step t n).pc) small, is) refl))
+        go small (some i) is =
+            let updates_it = subst (λ op. is_update (does op (at_step t n)) ≡ true) (is_op _ i small is) updates in
+            let ran_n = is_run.from_the_start t later n ran (omega only low) in
+            let (size, own, t', b, same) =
+              is_a_casal i (at_step t n) (finds t n) updates_it (said t n i ran_n is updates_it fails) in
+            let (at, here, form, comes) = compiled.exchanges (at_step t n).pc (t, n, ran_n, refl) size own t' b (is ∙ ap some same) in
+            by_form at here form comes
+
+    -- `HasEvents.is_fenced_before`.
+    pub is_fenced_before : (t n call a : ℕ) → r.ran t call → n < call → eqb (word_at (at_step t call).pc) call_of_munmap ≡ true
+        → touched t n a ≡ true
+        → (m : ℕ) × (n < m) × (m < call) × (barrier_of (word_at (at_step t m).pc) ≡ some fence)
+    is_fenced_before t n call a ran low is_call touches =
+        let (at, form, to_call, to_link) = compiled.calls (at_step t call).pc (t, call, ran, refl) (is_same is_call) in
+        let (k, is_k, at_link) = to_call t call ran refl in
+        let ran_k = is_run.from_the_start t call k ran (omega only is_k) in
+        let (m, is_m, at_barrier) = to_link t k ran_k at_link in
+        let link = subst⁻¹ (λ op. does op (at_step t k) ≡ quiet)
+          (ap (λ p. op_of (word_at p)) at_link ∙ is_op _ _ form.is_word form.is_call) refl in
+        let first = is_barrier t m 0xD5033BBF fence (ap word_at at_barrier ∙ form.has_barrier) refl (full_fence_is_quiet _) in
+        let not_k = differs_from t n k a link touches in
+        let not_m = differs_from t n m a first.0 touches in
+        (m, omega only (low, is_k, is_m, not_k, not_m), omega only (is_k, is_m), first.1)
+
+    -- `HasEvents.is_fenced_after`.
+    pub is_fenced_after : (t call n a : ℕ) → r.ran t n → call < n → eqb (word_at (at_step t call).pc) call_of_munmap ≡ true
+        → touched t n a ≡ true
+        → (m : ℕ) × (call < m) × (m < n) × (barrier_of (word_at (at_step t m).pc) ≡ some fence)
+    is_fenced_after t call n a ran low is_call touches =
+        let is = is_same is_call in
+        let ran_call = is_run.from_the_start t n call ran (omega only low) in
+        let (at, form, to_call, _) = compiled.calls (at_step t call).pc (t, call, ran_call, refl) is in
+        let (k, is_k, at_link) = to_call t call ran_call refl in
+        let ran_k = is_run.from_the_start t n k ran (omega only (low, is_k)) in
+        let linked : (at_step t call).x 30 ≡ at + 8 =
+          ap (λ m. (at_step t m).x 30) is_k
+          ∙ ap (λ (s : Registers). s.x 30)
+              (after_it t k _ ran_k (ap word_at at_link)
+                ∙ ap (λ op. (after op (at_step t k) (finds t k)).registers) (is_op _ _ form.is_word form.is_call))
+          ∙ ap (λ p. wrap (p + 4)) at_link ∙ omega only form.is_low in
+        let back : (at_step t (suc call)).pc ≡ at + 8 =
+          ap (λ (s : Registers). s.pc) (after_it t call call_of_munmap ran_call is) ∙ linked in
+        let last = is_barrier t (suc call) 0xD5033BBF fence (ap word_at back ∙ form.has_other) refl (full_fence_is_quiet _) in
+        (suc call, omega, passes t (suc call) n a last.0 touches (omega only low), last.1)

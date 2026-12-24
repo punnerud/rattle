@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a thread carries out: a word, or a call of the system that takes its place. The one call here is `munmap`, from where the
+-- thread branches to it until it is back. A number that no word has stands for it in the program.
+--
+-- **This is trusted, and Apple promises none of it.** What `munmap` does to a page is taken as a plain store of 0 to each of its
+-- bytes, as the original has it: `plain_access` in `logic/semantics/machine/src/World.antt` says that `unmap_pages` writes the range. So
+-- a thread that touches a page while another unmaps it has a race. `HasEvents` says that the call lies between two `DMB ISH`.
+
+from Arm64.Decode use Instr, decode
+from Arm64.Execute use Access, Bytes, Machine, access_of, execute, set_bytes, writes
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌
+from native.Bool use eqb, ltb
+from std.Bool use cond, false, ◌&&◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+pub data Op : Type 0 where
+  chip : Instr → Op
+  frees_pages : Op
+
+-- A word has 32 bits.
+abbrev pub call_of_munmap : ℕ
+call_of_munmap = 0x100000000
+
+abbrev pub op_of : (word : ℕ) → Option Op
+op_of word = cond (eqb word call_of_munmap) (some frees_pages) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])
+
+-- The model has registers past X31 that no word reads or writes. Here they are what the system will answer, whatever that is: X32 to X63
+-- are what the first call leaves in X0 to X31, X64 to X95 what it leaves in the vector registers, and X96 to X99 the flags. Each call
+-- takes 128 of them.
+abbrev pub answer : Registers → (place : ℕ) → ℕ
+answer s place = s.x (32 + place)
+
+-- X19 to X29 are kept, as is SP, and the thread goes on at X30.
+abbrev pub returned : Registers → Registers
+returned s = record {
+  x = λ n. cond (ltb n 32) (cond (ltb 18 n && ltb n 30) (s.x n) (answer s n)) (answer s (96 + n));
+  q = λ n. answer s (32 + n);
+  sp = s.sp;
+  pc = s.x 30;
+  n = eqb (answer s 64) 1;
+  z = eqb (answer s 65) 1;
+  c = eqb (answer s 66) 1;
+  v = eqb (answer s 67) 1;
+}
+
+-- X0 has the start and X1 the size. If it answers something else than 0, all is as before.
+abbrev pub freed_size : Registers → ℕ
+freed_size s = cond (eqb (answer s 0) 0) (s.x 1 % 2 ^ 64) 0
+
+abbrev pub accesses_of : Op → Registers → Option Access
+accesses_of (chip i) s = access_of i s
+accesses_of frees_pages s = some (writes (s.x 0 % 2 ^ 64) (freed_size s))
+
+-- Only the bytes of the access count, so it needn't say of the others that they stay.
+abbrev pub sets : Op → Registers → Bytes → (address : ℕ) → ℕ
+sets (chip i) s bytes = set_bytes i s bytes
+sets frees_pages _ _ = λ _. 0
+
+abbrev pub carries_out : Op → Machine → Machine
+carries_out (chip i) now = execute i now
+carries_out frees_pages now = record { registers = returned now.registers; bytes = λ _. 0 }
+
+-- A call that fails frees nothing.
+pub failed_frees_nothing : (s : Registers) → eqb (answer s 0) 0 ≡ false → freed_size s ≡ 0
+failed_frees_nothing s fails = rw fails refl

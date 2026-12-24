@@ -1,0 +1,877 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- One run on ARM64 in both of our ways to say it: the events of `Graph`, which Arm's rules are about, and the accesses of
+-- `Threads`. Each access is some events of one instruction, one for each byte, and an update has two for each. What Arm
+-- promises of the events gives all that `IsKept` asks of the accesses.
+--
+-- `IsDrawn` says which events an access has. It says nothing of any order, so that all comes from `Graph`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Accesses, Acquires, Fences, Graph, In, IsAllowed, IsFormed, LoadFences, Loads, Misses, Overwrites, Pair, ReadsFrom, Releases, Stores,
+    after_acquire, after_fence, after_load_fence, after_swap, before_fence, before_load_fence, before_release, depended, in_one, initial,
+    release_acquire, release_store, swap_load, swap_store, swaps
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from Rattle.arm64_order.specs.Lemmas.Paired use same_bool
+from Rattle.arm64_order.specs.Lemmas.Places use is, loads
+from Rattle.arm64_order.specs.Lemmas.Rooted use Root, nothing_between, root, root_missed, root_not_later, root_passed, root_seen
+from Rattle.arm64_order.specs.Lemmas.Threads use Code, History
+from Rattle.arm64_order.specs.Lemmas.Traced use not_none, some_same
+from Rattle.arm64_order.specs.Lemmas.Weak use
+    Is, IsKept, Older, Weak, Writes, atomic, reads_byte, single, writes_byte, writes_it
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The first of an access's events
+
+mod _ (has : (a : ℕ) → Bool) (of : (a : ℕ) → ℕ) where
+  pick : (n rest : ℕ) → Dec (has n ≡ true) → Dec (has rest ≡ true) → Dec (of n < of rest) → ℕ
+  pick n rest (no _) _ _ = rest
+  pick n rest (yes _) (no _) _ = n
+  pick n rest (yes _) (yes _) (yes _) = n
+  pick n rest (yes _) (yes _) (no _) = rest
+
+  pub best : (limit : ℕ) → ℕ
+  best zero = 0
+  best (suc n) = pick n (best n) (same_bool (has n) true) (same_bool (has (best n)) true) (dec_lt (of n) (of (best n)))
+
+  Good : (m b : ℕ) → Type 0
+  Good m b = (has m ≡ true) × (of m ≤ of b)
+
+  mod _ where
+    unfolding pick Good
+
+    picks : (n rest b : ℕ) → (one : Dec (has n ≡ true)) → (two : Dec (has rest ≡ true)) → (less : Dec (of n < of rest))
+        → ((b ≡ n) × (has n ≡ true)) ⊎ Good rest b → Good (pick n rest one two less) b
+    picks n rest b (no wrong) _ _ (inl it) = absurd (wrong it.1)
+    picks n rest b (no _) _ _ (inr it) = it
+    picks n rest b (yes here) (no _) _ (inl it) = (here, omega only (ap of it.0))
+    picks n rest b (yes _) (no wrong) _ (inr it) = absurd (wrong it.0)
+    picks n rest b (yes here) (yes _) (yes _) (inl it) = (here, omega only (ap of it.0))
+    picks n rest b (yes here) (yes _) (yes less) (inr it) = (here, omega only (less, it.1))
+    picks n rest b (yes _) (yes there) (no not_less) (inl it) = (there, omega only (ap of it.0, not_less))
+    picks n rest b (yes _) (yes _) (no _) (inr it) = it
+
+  pub is_best : (limit b : ℕ) → b < limit → has b ≡ true → (has (best limit) ≡ true) × (of (best limit) ≤ of b)
+  unfolding best Good
+  is_best zero b low _ = absurd (omega only low)
+  is_best (suc n) b low it =
+      picks n (best n) b (same_bool (has n) true) (same_bool (has (best n)) true) (dec_lt (of n) (of (best n)))
+        (elim (ℕ_discrete b n) [
+          | yes same ↦ inl (same, ap has (sym same) ∙ it)
+          | no other ↦ inr (is_best n b (omega only (low, other)) it)
+        ])
+
+-- ## Which events an access has
+
+pub record Drawing (g : Graph) (code : Code) : Type 1 where
+  pub there : (thread slot : ℕ) → Type 0
+  pub is_known : (thread slot : ℕ) → Dec (there thread slot)
+  pub from_the_start : (thread slot low : ℕ) → there thread slot → low ≤ slot → there thread low
+  pub gave : (thread : ℕ) → History
+  -- The event that loads the byte, the one that stores it, and whether the access stores at all. An update that leaves all
+  -- as it was does, and a CASAL that fails doesn't.
+  pub load : (thread slot address : ℕ) → ℕ
+  pub store : (thread slot address : ℕ) → ℕ
+  pub stores_too : (thread slot : ℕ) → Bool
+  pub number : (thread slot : ℕ) → ℕ  -- the place of its instruction in what the thread runs
+  pub owner : (event : ℕ) → ℕ × ℕ
+
+mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) → ℕ) where
+  abbrev pub Of : (t j a event : ℕ) → Type 0
+  Of t j a x = (g.thread x ≡ suc t) × (g.slot x ≡ d.number t j) × (g.location x ≡ a) × (d.owner x ≡ (t, j))
+
+  abbrev pub Reading : (t j a : ℕ) → Type 0
+  Reading t j a = code.reads t j (d.gave t) a ≡ true
+
+  abbrev pub Covering : (t j a : ℕ) → Type 0
+  Covering t j a = code.covers t j (d.gave t) a ≡ true
+
+  abbrev pub IsAtomic : (t j : ℕ) → Type 0
+  IsAtomic t j = code.is_atomic t j (d.gave t) ≡ true
+
+  -- An access of its thread that is neither LDAR, STLR nor a swap, such as a call that unmaps a page. All before it comes before
+  -- a full barrier, `DMB ISH` or one that has it in it, and all after it comes after another. One barrier isn't enough: a store
+  -- with one before it may still land after a later load.
+  pub record Walled (t j : ℕ) : Type 0 where
+    pub front : ℕ
+    pub is_front : Fences g front × (g.thread front ≡ suc t) × (g.slot front < d.number t j)
+    pub all_before : (i : ℕ) → i < j → d.number t i < g.slot front
+    pub back : ℕ
+    pub is_back : Fences g back × (g.thread back ≡ suc t) × (d.number t j < g.slot back)
+    pub all_after : (k : ℕ) → d.there t k → j < k → g.slot back < d.number t k
+
+  pub record ByUpdate (t i j : ℕ) : Type 0 where
+    pub between : ℕ
+    pub not_before : i ≤ between
+    pub not_after : between ≤ j
+    pub is_atomic : IsAtomic t between
+    pub stores : d.stores_too t between ≡ true
+    pub loads : (a : ℕ) × Reading t between a
+
+  -- One of Arm's dependencies, from all that the load has to all that the store has.
+  abbrev pub Depends : (t i j : ℕ) → Type 0
+  Depends t i j =
+      (d.number t i < d.number t j) × ((a : ℕ) × Reading t i a)
+      × ((a b : ℕ) → Reading t i a → Covering t j b → g.depends (d.load t i a) (d.store t j b) ≡ true)
+
+  pub record IsDrawn : Type 0 where
+    pub loads : (t j a : ℕ) → d.there t j → Reading t j a → Loads g (d.load t j a) × Of t j a (d.load t j a)
+    pub stores : (t j a : ℕ) → d.there t j → d.stores_too t j ≡ true → Covering t j a
+        → Stores g (d.store t j a) × Of t j a (d.store t j a)
+    pub not_empty : (t j : ℕ) → d.there t j → (a : ℕ) × Covering t j a
+    pub loads_all : (t j a : ℕ) → d.there t j → d.stores_too t j ≡ false → Covering t j a → Reading t j a
+    pub updates_all : (t j a b : ℕ) → d.there t j → d.stores_too t j ≡ true → Reading t j a → Covering t j b → Reading t j b
+    pub belongs : (x : ℕ) → Stores g x → ¬ (g.kind x ≡ initial)
+        → d.there (d.owner x).0 (d.owner x).1 × (d.stores_too (d.owner x).0 (d.owner x).1 ≡ true)
+          × Covering (d.owner x).0 (d.owner x).1 (g.location x)
+          × (d.store (d.owner x).0 (d.owner x).1 (g.location x) ≡ x)
+
+    -- ## Of what kind
+    pub acquires : (t j a : ℕ) → d.there t j → IsAtomic t j → Reading t j a → Acquires g (d.load t j a) ⊎ Walled t j
+    pub releases : (t j a : ℕ) → d.there t j → IsAtomic t j → d.stores_too t j ≡ true → Covering t j a
+        → Releases g (d.store t j a) ⊎ Walled t j
+    pub updates : (t j a : ℕ) → d.there t j → d.stores_too t j ≡ true → Reading t j a
+        → (g.kind (d.load t j a) ≡ swap_load) × (g.kind (d.store t j a) ≡ swap_store)
+    pub one_load : (t j a b : ℕ) → d.there t j → Reading t j a → Reading t j b → g.is_one (d.load t j a) (d.load t j b) ≡ true
+    pub one_store : (t j a b : ℕ) → d.there t j → d.stores_too t j ≡ true → Covering t j a → Covering t j b
+        → g.is_one (d.store t j a) (d.store t j b) ≡ true
+
+    -- ## In the program's order
+    -- One instruction can have several accesses that are plain, to different bytes.
+    pub numbers_rise : (t i j : ℕ) → i ≤ j → d.number t i ≤ d.number t j
+    pub atomics_alone : (t i j : ℕ) → d.there t j → i < j → IsAtomic t i ⊎ IsAtomic t j → d.number t i < d.number t j
+    pub bytes_once : (t i j a : ℕ) → d.there t j → i < j → Covering t i a → Covering t j a → d.number t i < d.number t j
+    -- `DMB ISHLD` comes after each CASAL that fails.
+    pub is_fenced : (t k j a : ℕ) → d.there t j → k < j → IsAtomic t k → code.only_loads t k (d.gave t) ≡ false → Reading t k a
+        → d.stores_too t k ≡ false
+        → (f : ℕ) × LoadFences g f × (g.thread f ≡ suc t) × (d.number t k < g.slot f) × (g.slot f < d.number t j)
+    -- ## What they give
+    pub gave_it : (t j a : ℕ) → d.there t j → Reading t j a → d.gave t j a ≡ g.value (g.source (d.load t j a))
+    pub gave_nothing : (t j a : ℕ) → d.there t j → code.reads t j (d.gave t) a ≡ false → d.gave t j a ≡ 0
+    pub wrote_it : (t j a n : ℕ) → d.there t j → code.writes t j (d.gave t) a ≡ some n
+        → (d.stores_too t j ≡ true) × (g.value (d.store t j a) ≡ n)
+    pub left_it : (t j a : ℕ) → d.there t j → d.stores_too t j ≡ true → Covering t j a → code.writes t j (d.gave t) a ≡ none
+        → Reading t j a × (g.value (d.store t j a) ≡ d.gave t j a)
+    pub starts_with : (x : ℕ) → Stores g x → g.kind x ≡ initial → g.value x ≡ first (g.location x)
+
+mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) → ℕ) (drawn : IsDrawn d first)
+    (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g)
+    (event_at : (place : ℕ) → ℕ) (is_at : (x : ℕ) → In x g.size → event_at (at.place x) ≡ x)
+    (limit : ℕ) (covers_low : (t k a : ℕ) (now : History) → code.covers t k now a ≡ true → a < limit) where
+  -- ## Updates that change nothing
+
+  pub silent : (x : ℕ) → Bool
+  silent x = elim (is (g.kind x) swap_store) [
+    | no _ ↦ false
+    | yes _ ↦ elim (code.writes (d.owner x).0 (d.owner x).1 (d.gave (d.owner x).0) (g.location x)) [ | none ↦ true | some _ ↦ false ]
+  ]
+
+  not_initial : (x t : ℕ) → In x g.size → g.thread x ≡ suc t → ¬ (g.kind x ≡ initial)
+  not_initial x t low thread is_first = omega only ((formed.initial_apart x low).0 is_first, thread)
+
+  a_pair : (t j a : ℕ) → d.there t j → d.stores_too t j ≡ true → Reading d first t j a → Pair g (d.load t j a) (d.store t j a)
+  a_pair t j a is_there stores reads =
+      let one = drawn.loads t j a is_there reads in
+      let two = drawn.stores t j a is_there stores (code.reads_covered t j a (d.gave t) reads) in
+      let kinds = drawn.updates t j a is_there stores reads in
+      (one.0.0, two.0.0, kinds.0, kinds.1, one.1.0 ∙ sym two.1.0, one.1.1 ∙ sym two.1.1, one.1.2 ∙ sym two.1.2)
+
+  mod _ where
+    unfolding silent
+
+    pub is_silent : (w : ℕ) → Stores g w → silent w ≡ true → (r : ℕ) × Pair g r w × (g.value w ≡ g.value (g.source r))
+    is_silent w in_graph it = go (is (g.kind w) swap_store) refl
+      where
+        t : ℕ
+        t = (d.owner w).0
+
+        j : ℕ
+        j = (d.owner w).1
+
+        a : ℕ
+        a = g.location w
+
+        go : (kind : Dec (g.kind w ≡ swap_store)) → is (g.kind w) swap_store ≡ kind
+            → (r : ℕ) × Pair g r w × (g.value w ≡ g.value (g.source r))
+        go (no isn't) same = grind only (it, same)
+        go (yes kind) same = by_write (code.writes t j (d.gave t) a) refl
+          where
+            by_write : (wrote : Option ℕ) → code.writes t j (d.gave t) a ≡ wrote
+                → (r : ℕ) × Pair g r w × (g.value w ≡ g.value (g.source r))
+            by_write (some n) wrote = grind only (it, same, wrote)
+            by_write none wrote =
+                let own = drawn.belongs w in_graph (λ is_first. grind only (kind, is_first)) in
+                let left = drawn.left_it t j a own.0 own.1 own.2 wrote in
+                (d.load t j a,
+                  subst (Pair g (d.load t j a)) own.3 (a_pair t j a own.0 own.1 left.0),
+                  ap g.value (sym own.3) ∙ left.1 ∙ drawn.gave_it t j a own.0 left.0)
+
+  loud : (t j a n : ℕ) → d.there t j → code.writes t j (d.gave t) a ≡ some n → silent (d.store t j a) ≡ false
+  unfolding silent
+  loud t j a n is_there wrote = go (is (g.kind x) swap_store) refl
+    where
+      x : ℕ
+      x = d.store t j a
+
+      its : Of d first t j a x
+      its = (drawn.stores t j a is_there (drawn.wrote_it t j a n is_there wrote).0
+        (code.writes_covered t j a n (d.gave t) wrote)).1
+
+      same : code.writes (d.owner x).0 (d.owner x).1 (d.gave (d.owner x).0) (g.location x) ≡ some n
+      same =
+          ap (λ (w : ℕ × ℕ). code.writes w.0 w.1 (d.gave w.0) (g.location x)) its.3
+            ∙ ap (code.writes t j (d.gave t)) its.2 ∙ wrote
+
+      go : (kind : Dec (g.kind x ≡ swap_store)) → is (g.kind x) swap_store ≡ kind → silent x ≡ false
+      go (no _) it = grind only it
+      go (yes _) it = grind only (it, same)
+
+  -- ## Where a load has its byte from
+
+  pub the_root : (s : ℕ) → Stores g s → (f : ℕ) × Root g formed allowed at silent is_silent s f
+  the_root = root g formed allowed at silent is_silent
+
+  pub origin : ℕ → Option (ℕ × ℕ)
+  origin f = elim (is (g.kind f) initial) [ | yes _ ↦ none | no _ ↦ some (d.owner f) ]
+
+  pub found : (r : ℕ) → Dec (Loads g r) → Option (ℕ × ℕ)
+  found r (yes it) = origin (the_root (g.source r) (formed.has_source r it).0).0
+  found r (no _) = none
+
+  -- ## One place for each access
+
+  pub event : (t j a : ℕ) → ℕ
+  event t j a = elim (d.stores_too t j) [ | true ↦ d.store t j a | false ↦ d.load t j a ]
+
+  pub main : (t j : ℕ) → ℕ
+  main t j = best (code.covers t j (d.gave t)) (λ a. at.place (event t j a)) limit
+
+  -- `needs` is a parameter, as what a store needs goes by where its thread's loads have their bytes from.
+  unfoldable pub drawn_weak : (needs : (thread load store : ℕ) → Type 0) → Weak code first
+  drawn_weak needs = record {
+    there = d.there;
+    is_known = d.is_known;
+    from_the_start = d.from_the_start;
+    gave = d.gave;
+    from = λ t j a. found (d.load t j a) (loads g (d.load t j a));
+    place = λ t j. at.place (event t j (main t j));
+    who = λ p. d.owner (event_at p);
+    rank = λ a t j. g.version (d.store t j a);
+    needs = needs;
+  }
+
+  abbrev Bare : Weak code first
+  Bare = drawn_weak (λ _ _ _. ⊥)
+
+  abbrev pub P : (t j : ℕ) → ℕ
+  P t j = at.place (event t j (main t j))
+
+  mod _ where
+    unfolding event main
+
+    is_store : (t j a : ℕ) → d.stores_too t j ≡ true → event t j a ≡ d.store t j a
+    is_store t j a stores = grind only stores
+
+    is_load : (t j a : ℕ) → d.stores_too t j ≡ false → event t j a ≡ d.load t j a
+    is_load t j a stores = grind only stores
+
+    main_covered : (t j : ℕ) → d.there t j → Covering d first t j (main t j)
+    main_covered t j is_there =
+        let (a, covers) = drawn.not_empty t j is_there in
+        (is_best (code.covers t j (d.gave t)) (λ a. at.place (event t j a)) limit a (covers_low t j a (d.gave t) covers) covers).0
+
+    main_first : (t j a : ℕ) → d.there t j → Covering d first t j a → P t j ≤ at.place (event t j a)
+    main_first t j a is_there covers =
+        (is_best (code.covers t j (d.gave t)) (λ a. at.place (event t j a)) limit a (covers_low t j a (d.gave t) covers) covers).1
+
+  abbrev Its : (t j a x : ℕ) → Type 0
+  Its t j a x = Accesses g x × Of d first t j a x
+
+  is_event : (t j a : ℕ) → d.there t j → Covering d first t j a → Its t j a (event t j a)
+  is_event t j a is_there covers = go (d.stores_too t j) refl
+    where
+      go : (b : Bool) → d.stores_too t j ≡ b → Its t j a (event t j a)
+      go true stores =
+          let it = drawn.stores t j a is_there stores covers in
+          subst (Its t j a) (sym (is_store t j a stores)) (inr it.0, it.1)
+      go false loads_only =
+          let it = drawn.loads t j a is_there (drawn.loads_all t j a is_there loads_only covers) in
+          subst (Its t j a) (sym (is_load t j a loads_only)) (inl it.0, it.1)
+
+  -- ## In a thread
+
+  mod _ (t i j : ℕ) (is_i : d.there t i) (is_j : d.there t j) (less : d.number t i < d.number t j) where
+    abbrev first_i : ℕ
+    first_i = event t i (main t i)
+
+    abbrev first_j : ℕ
+    first_j = event t j (main t j)
+
+    its_i : Its t i (main t i) first_i
+    its_i = is_event t i (main t i) is_i (main_covered t i is_i)
+
+    its_j : Its t j (main t j) first_j
+    its_j = is_event t j (main t j) is_j (main_covered t j is_j)
+
+    in_turn : (x y a b : ℕ) → Of d first t i a x → Of d first t j b y → (g.thread x ≡ g.thread y) × (g.slot x < g.slot y)
+    in_turn x y a b one two = (one.0 ∙ sym two.0, omega only (less, one.1, two.1))
+
+    earlier : i < j
+    earlier = elim (dec_lt i j) [
+      | yes it ↦ it
+      | no other ↦ absurd (omega only (less, drawn.numbers_rise t j i (omega only other)))
+    ]
+
+    through : (f : ℕ) → Fences g f → g.thread f ≡ suc t → d.number t i < g.slot f → g.slot f < d.number t j → P t i < P t j
+    through f fences thread after until =
+        let to = at.keeps (before_fence its_i.0 (its_i.1.0 ∙ sym thread, omega only (its_i.1.1, after)) fences) in
+        let from = at.keeps (after_fence fences (thread ∙ sym its_j.1.0, omega only (its_j.1.1, until)) its_j.0) in
+        omega only (to, from)
+
+    before_wall : Walled d first t j → P t i < P t j
+    before_wall it = through it.front it.is_front.0 it.is_front.1 (it.all_before i earlier) it.is_front.2
+
+    after_wall : Walled d first t i → P t i < P t j
+    after_wall it = through it.back it.is_back.0 it.is_back.1 it.is_back.2 (it.all_after j is_j earlier)
+
+    goes_before : IsAtomic d first t j → d.stores_too t j ≡ true → P t i < P t j
+    goes_before atomic stores = elim (drawn.releases t j (main t j) is_j atomic stores (main_covered t j is_j)) [
+      | inl releases ↦
+          at.keeps (before_release its_i.0 (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1)
+            (subst (Releases g) (sym (is_store t j (main t j) stores)) releases))
+      | inr walled ↦ before_wall walled
+    ]
+
+    -- An update, or an atomic load, is done before what comes after it.
+    goes_first : (a : ℕ) → Reading d first t i a → (d.stores_too t i ≡ true) ⊎ IsAtomic d first t i → P t i < P t j
+    goes_first a reads how = go (d.stores_too t i) refl how
+      where
+        go : (b : Bool) → d.stores_too t i ≡ b → (d.stores_too t i ≡ true) ⊎ IsAtomic d first t i → P t i < P t j
+        go true stores _ =
+            let read_too = drawn.updates_all t i a (main t i) is_i stores reads (main_covered t i is_i) in
+            at.keeps (after_swap
+              (subst (Pair g (d.load t i (main t i))) (sym (is_store t i (main t i) stores)) (a_pair t i (main t i) is_i stores read_too))
+              (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) its_j.0)
+        go false loads_only (inl stores) = grind only (loads_only, stores)
+        go false loads_only (inr atomic) =
+            elim (drawn.acquires t i (main t i) is_i atomic (drawn.loads_all t i (main t i) is_i loads_only (main_covered t i is_i))) [
+              | inl acquires ↦
+                  at.keeps (after_acquire (subst (Acquires g) (sym (is_load t i (main t i) loads_only)) acquires)
+                    (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) its_j.0)
+              | inr walled ↦ after_wall walled
+            ]
+
+    -- A store that loads nothing, and an atomic load after it.
+    store_then_load : IsAtomic d first t i → IsAtomic d first t j → d.stores_too t i ≡ true → d.stores_too t j ≡ false → P t i < P t j
+    store_then_load atomic_i atomic_j stores loads_only =
+        elim (drawn.releases t i (main t i) is_i atomic_i stores (main_covered t i is_i)) [
+          | inr walled ↦ after_wall walled
+          | inl releases ↦
+              elim (drawn.acquires t j (main t j) is_j atomic_j (drawn.loads_all t j (main t j) is_j loads_only (main_covered t j is_j))) [
+                | inr walled ↦ before_wall walled
+                | inl acquires ↦
+                    by_words (subst (Releases g) (sym (is_store t i (main t i) stores)) releases)
+                      (subst (Acquires g) (sym (is_load t j (main t j) loads_only)) acquires)
+              ]
+        ]
+      where
+        go : Releases g first_i → Acquires g first_j → (g.kind first_i ≡ release_store) ⊎ (g.kind first_i ≡ swap_store)
+            → P t i < P t j
+        go released acquired (inl kind) =
+            at.keeps (release_acquire released.0 kind (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) acquired)
+        go released _ (inr kind) =
+            at.keeps (after_swap (formed.has_load first_i released.0 kind).1
+              (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) its_j.0)
+
+        by_words : Releases g first_i → Acquires g first_j → P t i < P t j
+        by_words released acquired = go released acquired released.1
+
+    atomics_go : IsAtomic d first t i → IsAtomic d first t j → P t i < P t j
+    atomics_go atomic_i atomic_j =
+        go (d.stores_too t j) refl (d.stores_too t i) refl
+      where
+        go : (b : Bool) → d.stores_too t j ≡ b → (c : Bool) → d.stores_too t i ≡ c → P t i < P t j
+        go true stores _ _ = goes_before atomic_j stores
+        go false loads_only true stores = store_then_load atomic_i atomic_j stores loads_only
+        go false _ false loads_i =
+            goes_first (main t i) (drawn.loads_all t i (main t i) is_i loads_i (main_covered t i is_i)) (inr atomic_i)
+
+    -- A plain load, and a store that needs it.
+    needed_first : (a : ℕ) → Reading d first t i a → d.stores_too t j ≡ true
+        → ((a b : ℕ) → Reading d first t i a → Covering d first t j b → g.depends (d.load t i a) (d.store t j b) ≡ true)
+        → P t i < P t j
+    needed_first a reads stores depends = go (d.stores_too t i) refl
+      where
+        go : (b : Bool) → d.stores_too t i ≡ b → P t i < P t j
+        go true updates = goes_first a reads (inl updates)
+        go false loads_only =
+            let read = drawn.loads_all t i (main t i) is_i loads_only (main_covered t i is_i) in
+            let one = drawn.loads t i (main t i) is_i read in
+            let two = drawn.stores t j (main t j) is_j stores (main_covered t j is_j) in
+            let it = at.keeps (depended one.0 two.0
+              (in_turn (d.load t i (main t i)) (d.store t j (main t j)) (main t i) (main t j) one.1 two.1)
+              (depends (main t i) (main t j) read (main_covered t j is_j))) in
+            omega only (it, ap at.place (is_load t i (main t i) loads_only), ap at.place (is_store t j (main t j) stores))
+
+    -- A plain load, a `DMB ISHLD`, and anything.
+    fenced_first : (a f : ℕ) → Reading d first t i a → LoadFences g f → g.thread f ≡ suc t → d.number t i < g.slot f
+        → g.slot f < d.number t j → P t i < P t j
+    fenced_first a f reads fences thread after before = go (d.stores_too t i) refl
+      where
+        go : (b : Bool) → d.stores_too t i ≡ b → P t i < P t j
+        go true updates = goes_first a reads (inl updates)
+        go false loads_only =
+            let read = drawn.loads_all t i (main t i) is_i loads_only (main_covered t i is_i) in
+            let one = drawn.loads t i (main t i) is_i read in
+            let to = at.keeps (before_load_fence one.0 (one.1.0 ∙ sym thread, omega only (one.1.1, after)) fences) in
+            let from = at.keeps (after_load_fence fences (thread ∙ sym its_j.1.0, omega only (its_j.1.1, before)) its_j.0) in
+            omega only (to, from, ap at.place (is_load t i (main t i) loads_only))
+
+  -- ## Between threads
+
+  -- Where a load has its byte from: a root, which is what memory had first or an access.
+  record Source (t j a : ℕ) (from : Option (ℕ × ℕ)) : Type 0 where
+    first_store : ℕ
+    root : Root g formed allowed at silent is_silent (g.source (d.load t j a)) first_store
+    how : ((from ≡ none) × (g.kind first_store ≡ initial))
+        ⊎ ((from ≡ some (d.owner first_store)) × (¬ (g.kind first_store ≡ initial)))
+
+  source_of : (t j a : ℕ) → d.there t j → Reading d first t j a → Source t j a (found (d.load t j a) (loads g (d.load t j a)))
+  unfolding found origin
+  source_of t j a is_there reads = go (loads g (d.load t j a))
+    where
+      go : (it : Dec (Loads g (d.load t j a))) → Source t j a (found (d.load t j a) it)
+      go (no wrong) = absurd (wrong (drawn.loads t j a is_there reads).0)
+      go (yes it) =
+          let (f, root) = the_root (g.source (d.load t j a)) (formed.has_source (d.load t j a) it).0 in
+          record { first_store = f; root = root; how = by_kind f (is (g.kind f) initial); }
+        where
+          by_kind : (f : ℕ) → (kind : Dec (g.kind f ≡ initial))
+              → ((elim kind [ | yes _ ↦ none | no _ ↦ some (d.owner f) ] ≡ none) × (g.kind f ≡ initial))
+                ⊎ ((elim kind [ | yes _ ↦ none | no _ ↦ some (d.owner f) ] ≡ some (d.owner f)) × (¬ (g.kind f ≡ initial)))
+          by_kind f (yes is_first) = inl (refl, is_first)
+          by_kind f (no isn't) = inr (refl, isn't)
+
+  mod _ (t j a : ℕ) (is_there : d.there t j) (reads : Reading d first t j a) where
+    abbrev r : ℕ
+    r = d.load t j a
+
+    its : Loads g r × Of d first t j a r
+    its = drawn.loads t j a is_there reads
+
+    from_it : ReadsFrom g (g.source r) r
+    from_it = formed.has_source r its.0
+
+    -- An access that it reads from.
+    record Found (u i : ℕ) : Type 0 where
+      root : Root g formed allowed at silent is_silent (g.source r) (d.store u i a)
+      there : d.there u i
+      stores : d.stores_too u i ≡ true
+      covers : Covering d first u i a
+      thread : g.thread (d.store u i a) ≡ suc u
+      slot : g.slot (d.store u i a) ≡ d.number u i
+
+    found_it : (u i : ℕ) → found r (loads g r) ≡ some (u, i) → Found u i
+    found_it u i from = go (source_of t j a is_there reads)
+      where
+        go : Source t j a (found r (loads g r)) → Found u i
+        go it = elim it.how [
+          | inl none_is ↦ absurd (not_none (sym from ∙ none_is.0))
+          | inr some_is ↦
+              let f = it.first_store in
+              let owner : d.owner f ≡ (u, i) = some_same (sym some_is.0 ∙ from) in
+              let location : g.location f ≡ a = it.root.same_location ∙ from_it.3 ∙ its.1.2 in
+              let own = drawn.belongs f it.root.stores some_is.1 in
+              let one : d.store u i a ≡ f =
+                sym (ap (λ (w : ℕ × ℕ). d.store w.0 w.1 (g.location f)) owner ∙ ap (d.store u i) location) ∙ own.3 in
+              let there = subst (λ (w : ℕ × ℕ). d.there w.0 w.1) owner own.0 in
+              let stores = subst (λ (w : ℕ × ℕ). d.stores_too w.0 w.1 ≡ true) owner own.1 in
+              let covers : Covering d first u i a =
+                subst (Covering d first u i) location (subst (λ (w : ℕ × ℕ). Covering d first w.0 w.1 (g.location f)) owner own.2) in
+              let of_it = (drawn.stores u i a there stores covers).1 in
+              record {
+                root = subst (Root g formed allowed at silent is_silent (g.source r)) (sym one) it.root;
+                there = there;
+                stores = stores;
+                covers = covers;
+                thread = of_it.0;
+                slot = of_it.1;
+              }
+        ]
+
+    abbrev from : Option (ℕ × ℕ)
+    from = found r (loads g r)
+
+    gives_value : (f : ℕ) → Root g formed allowed at silent is_silent (g.source r) f → d.gave t j a ≡ g.value f
+    gives_value f root = drawn.gave_it t j a is_there reads ∙ sym root.same_value
+
+    from_the_first : from ≡ none → d.gave t j a ≡ first a
+    from_the_first none_is = go (source_of t j a is_there reads)
+      where
+        go : Source t j a from → d.gave t j a ≡ first a
+        go it = elim it.how [
+          | inr some_is ↦ absurd (not_none (sym some_is.0 ∙ none_is))
+          | inl first_is ↦
+              gives_value it.first_store it.root ∙ drawn.starts_with it.first_store it.root.stores first_is.1
+                ∙ ap first (it.root.same_location ∙ from_it.3 ∙ its.1.2)
+        ]
+
+    from_a_write : (u i : ℕ) → from ≡ some (u, i) → d.there u i × (code.writes u i (d.gave u) a ≡ some (d.gave t j a))
+    unfolding silent
+    from_a_write u i is_from = (it.there, go (code.writes u i (d.gave u) a) refl)
+      where
+        it : Found u i
+        it = found_it u i is_from
+
+        go : (wrote : Option ℕ) → code.writes u i (d.gave u) a ≡ wrote → code.writes u i (d.gave u) a ≡ some (d.gave t j a)
+        go (some n) wrote =
+            wrote ∙ ap (λ n. some n) (sym (drawn.wrote_it u i a n it.there wrote).1 ∙ sym (gives_value (d.store u i a) it.root))
+        go none wrote =
+            let left = drawn.left_it u i a it.there it.stores it.covers wrote in
+            let kind = (drawn.updates u i a it.there it.stores left.0).1 in
+            let of_it = (drawn.stores u i a it.there it.stores it.covers).1 in
+            let same : code.writes (d.owner (d.store u i a)).0 (d.owner (d.store u i a)).1 (d.gave (d.owner (d.store u i a)).0)
+                (g.location (d.store u i a)) ≡ none =
+              ap (λ (w : ℕ × ℕ). code.writes w.0 w.1 (d.gave w.0) (g.location (d.store u i a))) of_it.3
+                ∙ ap (code.writes u i (d.gave u)) of_it.2 ∙ wrote in
+            absurd (never (is (g.kind (d.store u i a)) swap_store) refl kind same)
+          where
+            never : (it_is : Dec (g.kind (d.store u i a) ≡ swap_store)) → is (g.kind (d.store u i a)) swap_store ≡ it_is
+                → g.kind (d.store u i a) ≡ swap_store
+                → code.writes (d.owner (d.store u i a)).0 (d.owner (d.store u i a)).1 (d.gave (d.owner (d.store u i a)).0)
+                  (g.location (d.store u i a)) ≡ none
+                → ⊥
+            never (no isn't) _ kind _ = isn't kind
+            never (yes _) same _ nothing = grind only (same, nothing, it.root.wrote)
+
+    not_later_than : (i : ℕ) → from ≡ some (t, i) → i < j
+    not_later_than i is_from =
+        let it = found_it t i is_from in
+        let less = root_not_later g formed allowed at silent is_silent (g.source r) r (d.store t i a) from_it it.root
+          (it.thread ∙ sym its.1.0) in
+        elim (dec_lt i j) [
+          | yes low ↦ low
+          | no high ↦ absurd (omega only (less, it.slot, its.1.1, drawn.numbers_rise t j i (omega only high)))
+        ]
+
+    -- By number too, so not in one instruction.
+    own_before : (i : ℕ) → from ≡ some (t, i) → d.number t i < d.number t j
+    own_before i is_from =
+        let it = found_it t i is_from in
+        omega only (root_not_later g formed allowed at silent is_silent (g.source r) r (d.store t i a) from_it it.root
+          (it.thread ∙ sym its.1.0), it.slot, its.1.1)
+
+    seen_after : (u i : ℕ) → from ≡ some (u, i) → (¬ (u ≡ t)) ⊎ (¬ (d.store u i a ≡ g.source r)) → P u i < P t j
+    seen_after u i is_from how = go (d.stores_too t j) refl
+      where
+        it : Found u i
+        it = found_it u i is_from
+
+        low : P u i ≤ at.place (d.store u i a)
+        low = omega only (main_first u i a it.there it.covers, ap at.place (is_store u i a it.stores))
+
+        to_load : (b : ℕ) → Reading d first t j b → at.place (d.store u i a) < at.place (d.load t j b)
+        to_load b reads_b =
+            let of_b = drawn.loads t j b is_there reads_b in
+            let one = drawn.one_load t j a b is_there reads reads_b in
+            elim how [
+              | inl other ↦
+                  root_seen g formed allowed at silent is_silent (g.source r) r (d.store u i a) from_it it.root
+                    (λ same. other (omega only (same, it.thread, its.1.0))) (d.load t j b) of_b.0 (of_b.1.0 ∙ sym its.1.0)
+                    (of_b.1.1 ∙ sym its.1.1) one
+              | inr by_another ↦
+                  root_passed g formed allowed at silent is_silent (g.source r) r (d.store u i a) from_it it.root
+                    by_another (d.load t j b) of_b.0 (of_b.1.0 ∙ sym its.1.0) (of_b.1.1 ∙ sym its.1.1) one
+            ]
+
+        go : (b : Bool) → d.stores_too t j ≡ b → P u i < P t j
+        go true updates =
+            let read = drawn.updates_all t j a (main t j) is_there updates reads (main_covered t j is_there) in
+            omega only (low, to_load (main t j) read, at.keeps (swaps (a_pair t j (main t j) is_there updates read)),
+              ap at.place (is_store t j (main t j) updates))
+        go false loads_only =
+            let read = drawn.loads_all t j (main t j) is_there loads_only (main_covered t j is_there) in
+            omega only (low, to_load (main t j) read, ap at.place (is_load t j (main t j) loads_only))
+
+    -- A write to the byte that is newer than what the load gives.
+    mod _ (u i n : ℕ) (is_u : d.there u i) (wrote : code.writes u i (d.gave u) a ≡ some n) where
+      abbrev v : ℕ
+      v = d.store u i a
+
+      stores_v : d.stores_too u i ≡ true
+      stores_v = (drawn.wrote_it u i a n is_u wrote).0
+
+      of_v : Stores g v × Of d first u i a v
+      of_v = drawn.stores u i a is_u stores_v (code.writes_covered u i a n (d.gave u) wrote)
+
+      misses : (Older Bare a from u i) → Misses g r v
+      unfolding drawn_weak
+      misses older = go (source_of t j a is_there reads)
+        where
+          go : Source t j a from → Misses g r v
+          go it =
+              root_missed g formed allowed at silent is_silent (g.source r) r it.first_store from_it it.root v of_v.0
+                (loud u i a n is_u wrote) (of_v.1.2 ∙ sym its.1.2) newer
+            where
+              f : ℕ
+              f = it.first_store
+
+              location : g.location v ≡ g.location f
+              location = of_v.1.2 ∙ sym (it.root.same_location ∙ from_it.3 ∙ its.1.2)
+
+              newer : g.version f < g.version v
+              newer = elim it.how [
+                | inl first_is ↦ elim (dec_lt (g.version f) (g.version v)) [
+                  | yes less ↦ less
+                  | no not_less ↦ elim (ℕ_discrete (g.version v) (g.version f)) [
+                    | yes same ↦
+                        let one = formed.are_distinct v f of_v.0 it.root.stores location same in
+                        absurd (not_initial v u of_v.0.0 of_v.1.0 (ap g.kind one ∙ first_is.1))
+                    | no differs ↦
+                        absurd (formed.initial_first f v it.root.stores first_is.1
+                          (of_v.0, it.root.stores, location, omega only (not_less, differs)))
+                  ]
+                ]
+                | inr some_is ↦
+                    let own = drawn.belongs f it.root.stores some_is.1 in
+                    let one : d.store (d.owner f).0 (d.owner f).1 a ≡ f =
+                      ap (d.store (d.owner f).0 (d.owner f).1) (sym (it.root.same_location ∙ from_it.3 ∙ its.1.2)) ∙ own.3 in
+                    let less : g.version (d.store (d.owner f).0 (d.owner f).1 a) < g.version v =
+                      subst (λ from. Older Bare a from u i) some_is.0 older in
+                    omega only (less, ap g.version one)
+              ]
+
+      not_missed_here : Older Bare a from u i → u ≡ t → i < j → ⊥
+      not_missed_here older same less =
+          let covers_i = code.writes_covered u i a n (d.gave u) wrote in
+          let before = drawn.bytes_once t i j a is_there less (subst (λ w. Covering d first w i a) same covers_i)
+            (code.reads_covered t j a (d.gave t) reads) in
+          allowed.not_missed v r
+            (of_v.1.0 ∙ ap (λ n. suc n) same ∙ sym its.1.0,
+              omega only (before, of_v.1.1, its.1.1, ap (λ w. d.number w i) same))
+            (misses older)
+
+      missed_first : Older Bare a from u i → ¬ (u ≡ t) → P t j < P u i
+      missed_first older other = go (d.stores_too t j) refl
+        where
+          part : ℕ
+          part = d.store u i (main u i)
+
+          of_part : Stores g part × Of d first u i (main u i) part
+          of_part = drawn.stores u i (main u i) is_u stores_v (main_covered u i is_u)
+
+          is_one : g.is_one v part ≡ true
+          is_one = drawn.one_store u i a (main u i) is_u stores_v (code.writes_covered u i a n (d.gave u) wrote) (main_covered u i is_u)
+
+          part_is : at.place (event u i (main u i)) ≡ at.place part
+          part_is = ap at.place (is_store u i (main u i) stores_v)
+
+          low : P t j ≤ at.place (event t j a)
+          low = main_first t j a is_there (code.reads_covered t j a (d.gave t) reads)
+
+          go : (b : Bool) → d.stores_too t j ≡ b → P t j < P u i
+          go false loads_only =
+              omega only (low, part_is, ap at.place (is_load t j a loads_only),
+                at.keeps (in_one (inr (inl (misses older)), λ same. other (omega only (same, its.1.0, of_v.1.0))) of_part.0.0 is_one))
+          go true updates =
+              let w = d.store t j a in
+              let pair = a_pair t j a is_there updates reads in
+              let of_w = drawn.stores t j a is_there updates (code.reads_covered t j a (d.gave t) reads) in
+              let location : g.location w ≡ g.location v = of_w.1.2 ∙ sym of_v.1.2 in
+              let over : Overwrites g w v = (of_w.0, of_v.0, location, elim (dec_lt (g.version w) (g.version v)) [
+                | yes less ↦ less
+                | no not_less ↦ elim (ℕ_discrete (g.version w) (g.version v)) [
+                  | yes same ↦
+                      let one = formed.are_distinct w v of_w.0 of_v.0 location same in
+                      absurd (other (omega only (of_v.1.0, of_w.1.0, ap g.thread one)))
+                  | no differs ↦
+                      absurd (nothing_between g formed allowed at r v w pair (misses older)
+                        (of_v.0, of_w.0, sym location, omega only (not_less, differs)))
+                ]
+              ]) in
+              omega only (low, part_is, ap at.place (is_store t j a updates),
+                at.keeps (in_one (inr (inr over), λ same. other (omega only (same, of_w.1.0, of_v.1.0))) of_part.0.0 is_one))
+
+  -- Two writes to a byte.
+  mod _ (a u i v k n m : ℕ) (is_u : d.there u i) (is_v : d.there v k) (one : code.writes u i (d.gave u) a ≡ some n)
+      (two : code.writes v k (d.gave v) a ≡ some m) where
+    covers_one : Covering d first u i a
+    covers_one = code.writes_covered u i a n (d.gave u) one
+
+    covers_two : Covering d first v k a
+    covers_two = code.writes_covered v k a m (d.gave v) two
+
+    of_one : Stores g (d.store u i a) × Of d first u i a (d.store u i a)
+    of_one = drawn.stores u i a is_u (drawn.wrote_it u i a n is_u one).0 covers_one
+
+    of_two : Stores g (d.store v k a) × Of d first v k a (d.store v k a)
+    of_two = drawn.stores v k a is_v (drawn.wrote_it v k a m is_v two).0 covers_two
+
+    one_place : g.location (d.store u i a) ≡ g.location (d.store v k a)
+    one_place = of_one.1.2 ∙ sym of_two.1.2
+
+    versions_differ : g.version (d.store u i a) ≡ g.version (d.store v k a) → (u ≡ v) × (i ≡ k)
+    versions_differ same =
+        let x = formed.are_distinct (d.store u i a) (d.store v k a) of_one.0 of_two.0 one_place same in
+        let owner : (u, i) ≡ (v, k) = sym of_one.1.3 ∙ ap d.owner x ∙ of_two.1.3 in
+        (ap (λ (w : ℕ × ℕ). w.0) owner, ap (λ (w : ℕ × ℕ). w.1) owner)
+
+    in_order_here : u ≡ v → i < k → g.version (d.store u i a) < g.version (d.store v k a)
+    in_order_here same less = elim (dec_lt (g.version (d.store u i a)) (g.version (d.store v k a))) [
+      | yes it ↦ it
+      | no not_less ↦ elim (ℕ_discrete (g.version (d.store u i a)) (g.version (d.store v k a))) [
+        | yes equal ↦ absurd (omega only (less, (versions_differ equal).1))
+        | no differs ↦
+            let before = drawn.bytes_once v i k a is_v less (subst (λ w. Covering d first w i a) same covers_one) covers_two in
+            absurd (allowed.not_reversed (d.store u i a) (d.store v k a)
+              (of_one.1.0 ∙ ap (λ n. suc n) same ∙ sym of_two.1.0,
+                omega only (before, of_one.1.1, of_two.1.1, ap (λ w. d.number w i) same))
+              (of_two.0, of_one.0, sym one_place, omega only (not_less, differs)))
+      ]
+    ]
+
+    older_first : ¬ (u ≡ v) → g.version (d.store u i a) < g.version (d.store v k a) → P u i < P v k
+    older_first other less =
+        let stores_two = (drawn.wrote_it v k a m is_v two).0 in
+        let part = drawn.stores v k (main v k) is_v stores_two (main_covered v k is_v) in
+        let it = at.keeps (in_one
+          (inr (inr (of_one.0, of_two.0, one_place, less)), λ same. other (omega only (same, of_one.1.0, of_two.1.0)))
+          part.0.0 (drawn.one_store v k a (main v k) is_v stores_two covers_two (main_covered v k is_v))) in
+        omega only (it, main_first u i a is_u covers_one, ap at.place (is_store u i a (drawn.wrote_it u i a n is_u one).0),
+          ap at.place (is_store v k (main v k) stores_two))
+
+  before : {t i j : ℕ} → d.there t j → i < j → d.there t i
+  before {t} {i} {j} is_j less = d.from_the_start t j i is_j (omega only less)
+
+  pub by_update : (t i j : ℕ) → d.there t j → i < j → ByUpdate d first t i j → P t i < P t j
+  by_update t i j is_j less it = go (ℕ_discrete i it.between) (ℕ_discrete it.between j)
+    where
+      is_there : d.there t it.between
+      is_there = d.from_the_start t j it.between is_j it.not_after
+
+      to_it : i < it.between → P t i < P t it.between
+      to_it under =
+          goes_before t i it.between (before is_there under) is_there
+            (drawn.atomics_alone t i it.between is_there under (inr it.is_atomic)) it.is_atomic it.stores
+
+      from_it : it.between < j → P t it.between < P t j
+      from_it under =
+          goes_first t it.between j is_there is_j (drawn.atomics_alone t it.between j is_j under (inl it.is_atomic))
+            it.loads.0 it.loads.1 (inl it.stores)
+
+      go : Dec (i ≡ it.between) → Dec (it.between ≡ j) → P t i < P t j
+      go (yes one) (yes other) = absurd (omega only (less, one, other))
+      go (yes one) (no other) = subst⁻¹ (λ k. P t k < P t j) one (from_it (omega only (other, it.not_after)))
+      go (no one) (yes other) = subst (λ k. P t i < P t k) other (to_it (omega only (one, it.not_before)))
+      go (no one) (no other) =
+          omega only (to_it (omega only (one, it.not_before)), from_it (omega only (other, it.not_after)))
+
+  -- A `DMB ISH` between the two.
+  pub by_fence : (t i j f : ℕ) → d.there t j → Fences g f → g.thread f ≡ suc t → d.number t i < g.slot f → g.slot f < d.number t j
+      → P t i < P t j
+  by_fence t i j f is_j fences thread after until =
+      through t i j (before is_j earlier) is_j (omega only (after, until)) f fences thread after until
+    where
+      earlier : i < j
+      earlier = elim (dec_lt i j) [
+        | yes it ↦ it
+        | no other ↦ absurd (omega only (after, until, drawn.numbers_rise t j i (omega only other)))
+      ]
+
+  pub by_dependency : (t i j : ℕ) → d.there t j → d.stores_too t j ≡ true → i < j → Depends d first t i j → P t i < P t j
+  by_dependency t i j is_j stores less it = needed_first t i j (before is_j less) is_j it.0 it.1.0 it.1.1 stores it.2
+
+  -- What orders is after all before it.
+  pub by_order : (t i j : ℕ) → d.there t j → d.stores_too t j ≡ true → i < j → IsAtomic d first t j → P t i < P t j
+  by_order t i j is_j stores less atomic =
+      goes_before t i j (before is_j less) is_j (drawn.atomics_alone t i j is_j less (inr atomic)) atomic stores
+
+  -- The thread's own store that a load finds by way of an update that left the value as it was.
+  pub by_another : (t j a k : ℕ) → d.there t j → Reading d first t j a → found (d.load t j a) (loads g (d.load t j a)) ≡ some (t, k)
+      → ¬ (d.store t k a ≡ g.source (d.load t j a)) → P t k < P t j
+  by_another t j a k is_there reads from other = seen_after t j a is_there reads t k from (inr other)
+
+  pub own_store_before : (t j a k : ℕ) → d.there t j → Reading d first t j a → found (d.load t j a) (loads g (d.load t j a)) ≡ some (t, k)
+      → (k < j) × (d.number t k < d.number t j)
+  own_store_before t j a k is_there reads from = (not_later_than t j a is_there reads k from, own_before t j a is_there reads k from)
+
+  pub own_store_wrote : (t j a k : ℕ) → d.there t j → Reading d first t j a → found (d.load t j a) (loads g (d.load t j a)) ≡ some (t, k)
+      → code.writes t k (d.gave t) a ≡ some (d.gave t j a)
+  own_store_wrote t j a k is_there reads from = (from_a_write t j a is_there reads t k from).1
+
+  -- ## The rules of the threads
+
+  mod _ (needs : (thread load store : ℕ) → Type 0) where
+    -- What isn't Arm's: what the code does, and which loads a write needs.
+    pub record Follows : Type 0 where
+      pub can_do : (t j : ℕ) → Is (drawn_weak needs) t j → code.can t j ((drawn_weak needs).gave t) ≡ true
+      pub needed : (t i j : ℕ) → Is (drawn_weak needs) t j → Writes (drawn_weak needs) t j → (drawn_weak needs).needs t i j → i < j
+          → (drawn_weak needs).place t i < (drawn_weak needs).place t j
+      pub needs_before : (t i j : ℕ) → (drawn_weak needs).needs t i j → i ≤ j
+      pub needs_through : (t l k i j a : ℕ) → Is (drawn_weak needs) t j → (drawn_weak needs).needs t l j → reads_byte (drawn_weak needs) t l a ≡ true
+          → (drawn_weak needs).from t l a ≡ some (t, k) → (drawn_weak needs).needs t i k → (drawn_weak needs).needs t i j
+      pub settled : (t j : ℕ) → Is (drawn_weak needs) t j → Writes (drawn_weak needs) t j → (other : History)
+          → ((i a : ℕ) → (drawn_weak needs).needs t i j → other i a ≡ (drawn_weak needs).gave t i a)
+          → ((k : ℕ) → k ≤ j → (code.is_atomic t k other ≡ atomic (drawn_weak needs) t k) × (code.only_loads t k other ≡ single (drawn_weak needs) t k)
+            × ((a : ℕ) → code.reads t k other a ≡ reads_byte (drawn_weak needs) t k a)
+            × (((a : ℕ) → reads_byte (drawn_weak needs) t k a ≡ false)
+              → (a : ℕ) → writes_it (code.writes t k other a) ≡ writes_it (writes_byte (drawn_weak needs) t k a))
+            × (code.can t k other ≡ true))
+            × ((a : ℕ) → code.writes t j other a ≡ writes_byte (drawn_weak needs) t j a)
+
+    pub drawn_is_kept : Follows → IsKept (drawn_weak needs)
+    unfolding drawn_weak
+    drawn_is_kept follows = record {
+      who_is = λ t j is_there.
+          let covers = main_covered t j is_there in
+          let it = is_event t j (main t j) is_there covers in
+          ap d.owner (is_at (event t j (main t j)) (in_graph (event t j (main t j)) it.0)) ∙ it.1.3;
+      can_do = follows.can_do;
+      gives_nothing = drawn.gave_nothing;
+      from_write = λ t j a w is_there reads from. from_a_write t j a is_there reads w.0 w.1 from;
+      from_first = λ t j a is_there reads from. from_the_first t j a is_there reads from;
+      ranks_differ = λ a u i v k n m one two wrote_one wrote_two same. versions_differ a u i v k n m one two wrote_one wrote_two same;
+      not_later = λ t i j a is_there reads from. not_later_than t j a is_there reads i from;
+      not_missed = λ t i j a n is_there less wrote reads older.
+          not_missed_here t j a is_there reads t i n (d.from_the_start t j i is_there (omega only less)) wrote older refl less;
+      not_reversed = λ t i j a n m is_there less one two.
+          in_order_here a t i t j n m (d.from_the_start t j i is_there (omega only less)) is_there one two refl less;
+      seen = λ t j a u i is_there reads from other. seen_after t j a is_there reads u i from (inl other);
+      missed = λ t j a u i n is_there is_u reads wrote other older. missed_first t j a is_there reads u i n is_u wrote older other;
+      overwritten = λ a u i v k n m one two wrote_one wrote_two other less.
+          older_first a u i v k n m one two wrote_one wrote_two other less;
+      atomics_in_order = λ t i j is_j less one two.
+          atomics_go t i j (before is_j less) is_j (drawn.atomics_alone t i j is_j less (inl one)) one two;
+      after_acquire = λ t i j is_j less one reads.
+          goes_first t i j (before is_j less) is_j (drawn.atomics_alone t i j is_j less (inl one)) reads.0 reads.1 (inr one);
+      before_release = λ t i j is_j less one writes.
+          goes_before t i j (before is_j less) is_j (drawn.atomics_alone t i j is_j less (inr one)) one
+            (drawn.wrote_it t j writes.0 writes.1 is_j writes.2).0;
+      after_compare = λ t i k j is_j less more reads one needs _.
+          let is_k = before is_j more in
+          let first = drawn.atomics_alone t i k is_k less (inr one) in
+          let then = drawn.atomics_alone t k j is_j more (inl one) in
+          by_store t i k j (before is_k less) is_k is_j first then reads one needs.0 needs.1 more (d.stores_too t k) refl;
+      needed = follows.needed;
+      needs_before = follows.needs_before;
+      needs_through = follows.needs_through;
+      settled = follows.settled;
+    }
+      where
+        in_graph : (x : ℕ) → Accesses g x → In x g.size
+        in_graph x (inl it) = it.0
+        in_graph x (inr it) = it.0
+
+        by_store : (t i k j : ℕ) → d.there t i → d.there t k → d.there t j → d.number t i < d.number t k → d.number t k < d.number t j
+            → ((a : ℕ) × Reading d first t i a) → IsAtomic d first t k
+            → code.only_loads t k (d.gave t) ≡ false → ((a : ℕ) × Reading d first t k a) → k < j
+            → (b : Bool) → d.stores_too t k ≡ b → P t i < P t j
+        by_store t i k j is_i is_k is_j first then _ one _ updated _ true stores =
+            omega only (goes_before t i k is_i is_k first one stores, goes_first t k j is_k is_j then updated.0 updated.1 (inr one))
+        by_store t i k j is_i is_k is_j first then reads one two updated more false fails =
+            let (f, fences, thread, after, until) = drawn.is_fenced t k j updated.0 is_j more one two updated.1 fails in
+            fenced_first t i j is_i is_j (omega only (first, then)) reads.0 f reads.1 fences thread (omega only (first, after)) until

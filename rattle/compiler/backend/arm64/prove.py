@@ -45,6 +45,7 @@ runtime_words {B}runtime/words core goal_lemmas std
 arm64_runtime_words {A}runtime_words core goal_lemmas runtime_words std
 arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object assembler
 arm64_processor {A}processor core std std_lemmas goal_lemmas limits base object assembler arm64_decoding
+arm64_order {A}order core std std_lemmas goal_lemmas
 arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding arm64_processor
 table_listings {B}abi/tables/listings core assembler std
 table_linking {B}abi/tables/linking core object assembler std
@@ -67,7 +68,7 @@ x64_linking {B}codegen/common/linking core layout tables table_linking table_lis
 arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor base mir std
 arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor link arm64_linking base mir std
 arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_linking base mir std
-arm64_theorems {A}theorems core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
+arm64_theorems {A}theorems core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory arm64_decoding arm64_order link arm64_linking arm64_loading arm64_witness base mir std
 macho_image {B}macho/image core link object base goal_lemmas pool std
 machine {B}x86/machine core std_lemmas std
 ids {B}codegen/optimizing/ir/ids core machine goal_lemmas std_lemmas std
@@ -84,6 +85,7 @@ THEOREMS = {
     "arm64_decoding": ["the words are decoded as specified"],
     "runtime_words": ["the functions give the specified words"],
     "arm64_runtime_words": ["the runtime's words are decoded as specified"],
+    "arm64_order": ["its lemmas and proofs"],
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
@@ -422,9 +424,34 @@ WRONG_WORDS = [
     ("STR for STLR", "words_of (StoreRelease w a r) = ordered_words 0x089FFC00", "words_of (StoreRelease w a r) = ordered_words 0x39000000", "Ordered"),
 ]
 # The lemma about lengths names this opcode too. Changed along with it, the refusal comes from the lemma about loads.
-ALONG = {"LDURSB for LDURB": (ENCODING.replace("specs/Encoding", "lemmas/Words"),
-                              "few_words (Load r w a) = omega only (few_access 0x38400000",
-                              "few_words (Load r w a) = omega only (few_access 0x38800000")}
+ALONG = {"LDURSB for LDURB": [(ENCODING.replace("specs/Encoding", "lemmas/Words"),
+                               "few_words (Load r w a) = omega only (few_access 0x38400000",
+                               "few_words (Load r w a) = omega only (few_access 0x38800000")]}
+# LDUR for LDAR, with everything that names the word changed along. To one thread it does the same, so only `Orders` refuses it.
+PLAIN = "words_of (LoadAcquire r w a) = ordered_words 0x08DFFC00", "words_of (LoadAcquire r w a) = ordered_words 0x38400000"
+ORDERED = "theory/lemmas/Ordered.antt"
+PLAIN_ALONG = [
+    ("decoding/lemmas/Decoding.antt", "decode (place_word 0x08DFFC00 w (number r)) ≡ some (richer (load_acquire (log_of w) (number r) 16))",
+     "decode (place_word 0x38400000 w (number r)) ≡ some (ldr (size_for w) unscaled (number r) 16 0)"),
+    ("theory/lemmas/Follows.antt", "(opcode ≤ 0x08DFFC00)", "(opcode ≤ 0x38400000)"),
+    ("theory/lemmas/Follows.antt", "ordered_accesses 0x08DFFC00 w", "ordered_accesses 0x38400000 w"),
+    (ORDERED, "ordered_code (LoadAcquire r w _) = place_word 0x08DFFC00", "ordered_code (LoadAcquire r w _) = place_word 0x38400000"),
+    (ORDERED, "use Arm64.RicherRuns\n", "use Arm64.Execute\nfrom Arm64.Decode use unscaled\nuse Arm64.RicherRuns\n"
+     "use Rattle.arm64_processor.specs.Lemmas.Operands\nfrom Rattle.arm64_decoding.specs.Lemmas.Decoding use size_for\n"
+     "from Rattle.arm64_theory.specs.Lemmas.Memory use same_count\n"),
+    (ORDERED, "(is_load_acquire w r) refl\n      (may_access rights tt (rw (same_bytes w, address) allowed))",
+     "(is_load_acquire w r) refl\n      (may_access rights tt (rw (same_count w, Operands.there now.registers address) allowed))"),
+    (ORDERED, "loaded : RicherRuns.load_bytes (2 ^ log_of w) (now.registers.x 16 % 2 ^ 64) now.bytes ≡ value",
+     "loaded : Execute.load (Execute.byte_count (size_for w)) (Execute.access_address unscaled 16 0 now.registers) now.bytes ≡ value"),
+    (ORDERED, "        rw (same_bytes w, address) (\n          same_load", "        rw (same_count w, Operands.there now.registers address) (\n          Operands.same_load"),
+]
+ANY_WORD = ("processor/specs/Chip.antt", "\nOrders _ = ⊥", "\nOrders _ = Unit")
+ALONG["LDUR for LDAR, where any word may make an atomic access"] = [*PLAIN_ALONG, ANY_WORD]
+ALONG["LDUR for LDAR, in all that names it"] = PLAIN_ALONG
+WRONG_WORDS += [
+    ("LDUR for LDAR, where any word may make an atomic access", *PLAIN, None),
+    ("LDUR for LDAR, in all that names it", *PLAIN, "Ordered"),
+]
 # What the assembler gives when an instruction has no encoding. A byte that nothing refuses would get into a program.
 WRITER = "over/" + B + "x86/assembler/src/assembler.rt"
 ODD_CODE = ("    Code::new(vec![0; 8], vec![address])", "    let _ = address;\n    Code::new(vec![0], Vec::new())")
@@ -566,8 +593,9 @@ def wrong_words(tree, proof):
     subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
     wrong = Proof(tree, keep)
     for name, old, new, module in [("only a comment", "-- ## Instructions\n", "-- ## The instructions\n", None), *WRONG_WORDS]:
-        edits = [(ENCODING, old, new)] + ([ALONG[name]] if name in ALONG else [])
-        ats = [(changed(tree, file, [(a, b)]), file) for file, a, b in edits]
+        edits = {}
+        for file, a, b in [(ENCODING, old, new), *ALONG.get(name, [])]: edits.setdefault(file, []).append((a, b))
+        ats = [(changed(tree, file, pairs), file) for file, pairs in edits.items()]
         for crate in ("assembler", "arm64_decoding", "arm64_processor", "arm64_theory"):
             code, said = wrong.contracts(crate)
             if code: break
@@ -579,7 +607,7 @@ def wrong_words(tree, proof):
         elif module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
         else: print(f"refused in {module}: {name}", flush=True)
     shutil.rmtree(keep)
-    return len(WRONG_WORDS)
+    return sum(1 for *_, module in WRONG_WORDS if module)
 
 
 LINKING = "theorems/lemmas/Linking.antt"
@@ -604,6 +632,26 @@ WRONG_THEOREMS = [
     ("a theorem about another processor", [OTHER_CHIP, ("(processor_of arm64_chip (abi", "(processor_of other_chip (abi")], "Linking"),
     ("a theorem that asks for the proof", [("\nmod _ (source", "\nfrom Rattle.assembler.specs.Follows use Follows\n\nmod _ (source"),
                                            (PREMISE, "(region : Region)\n    (follows : Follows arm64_chip) where")], "Witness"),
+    # Several accesses in one instruction.
+    ("an atomic access in several pieces", [("    → ¬ Orders i\n    → (action", "    → ¬ ⊥\n    → (action")], "Acting"),
+    ("a piece that loads something else than what is there", [("× (n ≡ seen a)\n    pub", "× (n ≡ n)\n    pub")], "Acting"),
+    ("a store of which a piece may be missing", [("≡ true → HasWritten log a\n\nsame", "≡ true → stores_to (access_of i s) a ≡ true\n\nsame")], "Acting"),
+    ("a load of which a piece may be missing", [("≡ true → HasRead log a\n  pub", "≡ true → loads_from (access_of i s) a ≡ true\n  pub")], "Acting"),
+    ("an update that loads nothing", [("seen left = locks (part_of seen address size)", "seen left = locks no_patch")], "AtOnce"),
+    ("an STLR that later stores may pass", [("patch = part_of left address size; is_unordered = false })\none_of", "patch = part_of left address size; is_unordered = true })\none_of")], "AtOnce"),
+    # Threads in turns are a run of the original's process, and a safe source has no race.
+    ("a store that lands where another thread reads plainly, if it is atomic", [("lets_write one a ≡ true → is_update one ≡ true)", "lets_write one a ≡ true → ¬ IsPlain one)")], "InProcess"),
+    ("two atomics that are only known to share the byte where they meet", [("      → (b : ℕ) → lets_read (atomic part) b ||", "      → (b : ℕ) → b ≡ a → lets_read (atomic part) b ||")], "InProcess"),
+    ("a source that may mix sizes", [("mod _ (never_mixes : ¬ MayMix source) where", "mod _ (never_mixes : source ≡ source) where")], "InProcess"),
+    ("a word that may stand for `munmap`", [("(no_unmap : (address : ℕ) → eqb (word_at address) call_of_munmap ≡ false)", "(no_unmap : (address : ℕ) → eqb (word_at address) (word_at address) ≡ true)")], "InProcess"),
+    ("a word of the model may ask the system", [("decode (word_at s.pc) ≡ some i → host.kernel.service_at s ≡ none", "decode (word_at s.pc) ≡ none → host.kernel.service_at s ≡ none")], "InProcess"),
+    ("the pieces needn't reach all of a program's memory", [("(is_wide : 2 ^ 47 ≤ parts.limit)", "(is_wide : 2 ^ 46 ≤ parts.limit)")], "InProcess"),
+    ("a store may stay in the buffer", [("one_step id landed.goes_on (flushes it [] waits)", "(_, stays)")], "Landed"),
+    ("a thread may act while its own stores wait", [("    pub nothing_waits : (id : ThreadId) → now.memory.buffers id ≡ []", "    pub nothing_waits : (id : ThreadId) → now.memory.buffers id ≡ now.memory.buffers id")], "Landed"),
+    ("a step's log leaves out its last piece", [("→ AreAll i s found_here (log_of first count h)", "→ AreAll i s found_here (log_of first (count - 1) h)")], "Pieces"),
+    ("a piece may have other bytes than the step finds", [("    pub is_found : (k a : ℕ) → first ≤ k → k < parts.first t (suc n) → does_load does_it && has k a ≡ true", "    pub is_found : (k a : ℕ) → first ≤ k → k < parts.first t (suc n) → does_load does_it ≡ true")], "Pieces"),
+    ("a safe source that may mix sizes", [("(never_mixes : ¬ MayMix source)\n", "(never_mixes : source ≡ source)\n")], "Safe"),
+    ("a source that nothing says is safe", [("(safe : IsSafe source)", "(safe : source ≡ source)")], "Safe"),
 ]
 
 
@@ -612,9 +660,10 @@ def wrong_theorems(tree, proof):
     for name, edits, module in WRONG_THEOREMS:
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        at = changed(tree, LINKING, edits)
+        file = f"theorems/lemmas/{module}.antt" if module in ("Acting", "AtOnce", "InProcess", "Landed", "Pieces", "Safe") else LINKING
+        at = changed(tree, file, edits)
         code, said = Proof(tree, keep).contracts("arm64_theorems")
-        os.remove(at); os.symlink(f"{HERE}/{LINKING}", at)
+        os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if module is None:
             if code: raise Surprise(f"the control was refused: {name}:\n{said[:3000]}")
             print(f"accepted: control, {name}", flush=True)
@@ -909,6 +958,14 @@ def lay_model(tree):
     os.symlink(REPO + "/antt", tree + "/antt"); os.symlink(REPO + "/rattle/logic", tree + "/rattle/logic")
 
 
+def order():
+    """The wrong variants of order/, and its litmus tests on this Mac."""
+    r = subprocess.run([sys.executable, "-B", HERE + "/order/tests/check.py"], capture_output=True, text=True, env={**os.environ, "ANTT": ANTT})
+    if r.returncode: raise Surprise("order/: " + (r.stdout + r.stderr)[-3000:])
+    print(r.stdout, end="", flush=True)
+    return r.stdout.count("\nrefused in ")
+
+
 def main():
     slow = sys.argv[2:] == ["--slow"]
     rest = only_contracts()
@@ -929,12 +986,13 @@ def main():
     programs = wrong_programs(tree, proof)
     routines = wrong_routines(tree, proof)
     first_value(tree, proof)
+    variants = order()
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
     print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
+          f"{words} wrong encodings, {theorems} wrong last theorems, {variants} wrong variants of order/, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "

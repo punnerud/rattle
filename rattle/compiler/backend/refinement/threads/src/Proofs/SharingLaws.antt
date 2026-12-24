@@ -7,7 +7,7 @@
 
 from Prim.Native.Nat use max, suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use
-    Request, RequestAnswer, find_thread_local, on_world, plain, remap_pages, wait
+    AtomicOp, Request, RequestAnswer, find_thread_local, on_world, plain, remap_pages, wait
 from RattleDenotation.Platform use Buffer, Event
 from RattleFunction.Agreement use
     Agree, IsPublic, IsWellFormed, MayBecome, block_is, has_byte, is_real, own_part
@@ -22,7 +22,7 @@ from RattleLanguage.Bytes use Bytes, Range, end_of, in_range, range
 from RattleLanguage.MemoryOp use
     MemoryAnswer, MemoryOp, find_exposed, free_thread_local, load, map_pages, unmap_pages
 from RattleLanguage.Options use any, bind, is_some
-from RattleLanguage.Syntax use StaticId
+from RattleLanguage.Syntax use Ordering, StaticId
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use BlockId, Byte, Pointer
 from RattleMachine.Fairness use passed_over
@@ -31,7 +31,7 @@ from RattleMachine.History use Message, after_wake, learn
 from RattleMachine.Thread use Caller, Computation
 from RattleMachine.World use
     RequestChoice, Sleeper, World, fill_buffers, perform, perform_plain, plain_access, send_buffers
-from RattleMemory.Memory use Memory, MemoryChoice, ThreadId, new_block, pages, pointer_into
+from RattleMemory.Memory use Memory, MemoryChoice, ThreadId, block_id, new_block, pages, pointer_into
 from RattleMemory.Result use done, impossible, undefined
 from RattleMemory.ThreadLocals use cleanup
 from RattleThreads.Buffers use
@@ -46,6 +46,7 @@ from RattleThreads.Proofs.Foresight use IsFirstDue, Retags, Tag, Tags
 from RattleThreads.Proofs.Forward use IsRecent
 from RattleThreads.Proofs.Protocol use
     AreShared, HasList, IsClean, Reserve, cleared, fresh, ranges_of, used
+from RattleThreads.Proofs.Sizes use IsUnknown
 from RattleThreads.Runs use is_buffered, is_update
 from native.Bool use eqb
 from native.List use get_elem?, length
@@ -102,6 +103,14 @@ pub record HoldsMapping {processor : Processor} (own : Local processor) (block :
             it.writes && (eqb it.location.block block && in_range it.location.addresses address))
           own.touched
         ≡ true
+
+-- Two requests are atomics on one block of MIR's.
+pub data AreOnBlock : (request other : Request) → Type 0 where
+  on_block : {order other_order : Ordering} {o other_o : AtomicOp} {pointer other_pointer : Pointer} {size other_size : ℕ}
+      (block : BlockId)
+      → block_id pointer ≡ some block
+      → block_id other_pointer ≡ some block
+      → AreOnBlock (Request.atomic order o pointer size) (Request.atomic other_order other_o other_pointer other_size)
 
 abbrev pub pages_for : Range → Range
 pages_for part = whole_pages (range part.start (max 1 part.size))
@@ -497,7 +506,8 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
               → ReadsAlone build whole id address)
           × ((address : ℕ)
               → lets_write (atomic access) address ≡ true
-              → build.host.is_loaded_writable address || whole.mapped address ≡ true)
+              → (build.host.is_loaded_writable address || whole.mapped address ≡ true)
+                × (is_some (build.host.image.bytes address) || in_cache build.host.image address ≡ false))
           -- A compare-exchange that fails leaves the bytes as they were.
           × (((address : ℕ)
                 → lets_write (atomic access) address ≡ true
@@ -540,6 +550,19 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
         → (address : ℕ)
         → lets_read (atomic access) address || lets_write (atomic access) address ≡ true
         → NoOtherGot build whole id address
+    -- MIR's atomics never meet the runtime's words.
+    pub atomic_is_inside :
+        (request : Request) (next : RequestAnswer request → Computation) (callers : List Caller)
+        (access : Access)
+        → IsAtomic
+            (setting_of build own.region)
+            own.memory
+            (at_builtin (on_world request) next callers)
+            access
+        → IsDefined build whole id request
+        → (address : ℕ)
+        → lets_read (atomic access) address || lets_write (atomic access) address ≡ true
+        → in_cache build.host.image address || in_slots build address ≡ false
     pub wait_is_delivered : (pointer : Pointer) (expected : ℕ) (has_timeout : Bool)
         → IsShared own.memory pointer
         → IsDefined build whole id (wait pointer expected has_timeout)
@@ -733,6 +756,34 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
             || in_slots build address
           ≡ true
         → NoOtherGot build whole id address
+    -- No thread knows of an access that is yet to come.
+    pub is_unknown : (whole : Whole processor) (id : ThreadId)
+        → Shared whole
+        → IsUnknown whole.world.history id (length whole.world.history.accesses)
+    pub slots_are_apart : (whole : Whole processor) (address : ℕ)
+        → Shared whole
+        → in_slots build address ≡ true
+        → in_cache build.host.image address ≡ false
+    pub atomics_meet : (whole : Whole processor) (one two : ThreadId) (own theirs : Local processor)
+        → Shared whole
+        → ¬ (one ≡ two)
+        → whole.locals one ≡ some own
+        → whole.locals two ≡ some theirs
+        → Agrees build own
+        → Agrees build theirs
+        → (request : Request) (next : RequestAnswer request → Computation) (callers : List Caller) (access : Access)
+        → IsAtomic (setting_of build own.region) own.memory (at_builtin (on_world request) next callers) access
+        → IsDefined build whole one request
+        → (other : Request) (other_next : RequestAnswer other → Computation) (other_callers : List Caller)
+          (other_access : Access)
+        → IsAtomic (setting_of build theirs.region) theirs.memory
+            (at_builtin (on_world other) other_next other_callers)
+            other_access
+        → IsDefined build whole two other
+        → (address : ℕ)
+        → lets_read (atomic access) address || lets_write (atomic access) address ≡ true
+        → lets_read (atomic other_access) address || lets_write (atomic other_access) address ≡ true
+        → AreOnBlock request other
     pub on_idle_action : (whole : Whole processor) (id : ThreadId) (action : Action) (tags : Tags)
         → Shared whole
         → id < whole.count

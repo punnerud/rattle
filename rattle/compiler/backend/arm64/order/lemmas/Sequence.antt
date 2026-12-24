@@ -1,0 +1,267 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The states that `Fixed.antt` asks for exist, if each swap makes a change that the cache allows. To show that of a swap,
+-- one may use all that came before it, so also what its thread's loads gave.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    In, up_to, Graph, IsAllowed, IsFormed, Overwrites, Stores, initial, swap_store
+from Rattle.arm64_order.specs.Lemmas.Fixed use Grow, IsLatest, States, byte_in, grow_twice, word_around
+from Rattle.arm64_order.specs.Lemmas.Order use OnlySwaps, Placed, stores_in_order
+from Rattle.arm64_order.specs.Lemmas.Places use
+    dec_in, both, is
+from RattleFunction.Cache use Cache, no_updates
+from native.Decide use dec_le, map_dec, ℕ_discrete
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {Tables : Type 0} (cache : Cache Tables) (g : Graph) (formed : IsFormed g)
+    (allowed : IsAllowed g) (at : Placed g) (is_ours : (word : ℕ) → Bool)
+    (only : (word : ℕ) → is_ours word ≡ true → OnlySwaps g word) where
+  abbrev pub StatesTo : (limit : ℕ) → Type 0
+  StatesTo = States cache g formed allowed at is_ours only
+
+  -- What a swap does to the word that it writes, and to no other.
+  pub record Changes (before : Tables) (store : ℕ) : Type 0 where
+    pub after : Tables
+    pub grows : Grow cache before after
+    pub writes : (address : ℕ)
+        → is_ours (word_around address) ≡ true
+        → g.location store ≡ word_around address
+        → cache.bytes after address ≡ byte_in (g.value store) address
+    pub keeps : (address : ℕ)
+        → is_ours (word_around address) ≡ true
+        → ¬ (g.location store ≡ word_around address)
+        → cache.bytes after address ≡ cache.bytes before address
+
+  -- A swap at this place, if there is one.
+  abbrev Swap : (place store : ℕ) → Type 0
+  Swap place store =
+      In store g.size × (g.kind store ≡ swap_store) × (is_ours (g.location store) ≡ true)
+      × (at.place store ≡ place)
+
+  mod _ (n : ℕ) (is_n : g.size ≡ up_to n) (first : Tables)
+      (starts : (store address : ℕ) → Stores g store → g.kind store ≡ initial
+        → is_ours (word_around address) ≡ true → g.location store ≡ word_around address
+        → cache.bytes first address ≡ byte_in (g.value store) address)
+      (changes : (store : ℕ) → In store g.size → g.kind store ≡ swap_store
+        → is_ours (g.location store) ≡ true
+        → (states : StatesTo (at.place store))
+        → Changes (states.tables (at.place store)) store) where
+    before_all : StatesTo zero
+    before_all = record {
+      tables = λ _. first;
+      grows = λ _ _ _ _. no_updates;
+      holds = λ place store address low ours same latest. elim latest.is_before [
+        | inl is_first ↦ starts store address latest.is_store is_first ours same
+        | inr before ↦ absurd (omega only (before, low))
+      ];
+    }
+
+    pick : {A : Type 0} (place limit : ℕ) → (old new : A) → A
+    pick place limit old new = elim (dec_le place limit) [ | yes _ ↦ old | no _ ↦ new ]
+
+    mod _ where
+      unfolding pick
+
+      picks_old : {A : Type 0} (place limit : ℕ) (old new : A)
+          → place ≤ limit → pick place limit old new ≡ old
+      picks_old place limit old new low = go (dec_le place limit)
+        where
+          go : (it : Dec (place ≤ limit)) → elim it [ | yes _ ↦ old | no _ ↦ new ] ≡ old
+          go (yes _) = refl
+          go (no wrong) = absurd (wrong low)
+
+      picks_new : {A : Type 0} (place limit : ℕ) (old new : A)
+          → ¬ (place ≤ limit) → pick place limit old new ≡ new
+      picks_new place limit old new high = go (dec_le place limit)
+        where
+          go : (it : Dec (place ≤ limit)) → elim it [ | yes _ ↦ old | no _ ↦ new ] ≡ new
+          go (yes wrong) = absurd (high wrong)
+          go (no _) = refl
+
+    -- One more state after those up to `limit`.
+    adds : (limit : ℕ) (states : StatesTo limit) (next : Tables)
+        → Grow cache (states.tables limit) next
+        → ((store address : ℕ)
+            → is_ours (word_around address) ≡ true
+            → g.location store ≡ word_around address
+            → IsLatest cache g formed allowed at is_ours only (suc limit) store
+            → cache.bytes next address ≡ byte_in (g.value store) address)
+        → StatesTo (suc limit)
+    adds limit states next grown has = record {
+      tables = tables;
+      grows = λ early late order low. elim (dec_le late limit) [
+        | yes both_old ↦
+            subst (λ a. Grow cache a (tables late))
+              (sym (picks_old early limit _ next (omega only (order, both_old))))
+              (subst (λ b. Grow cache (states.tables early) b)
+                (sym (picks_old late limit _ next both_old))
+                (states.grows early late order both_old))
+        | no late_new ↦ elim (dec_le early limit) [
+            | yes early_old ↦
+                subst (λ a. Grow cache a (tables late))
+                  (sym (picks_old early limit _ next early_old))
+                  (subst (λ b. Grow cache (states.tables early) b)
+                    (sym (picks_new late limit _ next late_new))
+                    (grow_twice cache (states.grows early limit early_old omega) grown))
+            | no early_new ↦
+                subst (λ a. Grow cache a (tables late))
+                  (sym (picks_new early limit _ next early_new))
+                  (subst (λ b. Grow cache next b) (sym (picks_new late limit _ next late_new))
+                    no_updates)
+          ]
+      ];
+      holds = λ place store address low ours same latest. elim (dec_le place limit) [
+        | yes old ↦
+            ap (λ t. cache.bytes t address) (picks_old place limit _ next old)
+            ∙ states.holds place store address old ours same latest
+        | no new ↦
+            let one : place ≡ suc limit = omega only (low, new) in
+            ap (λ t. cache.bytes t address) (picks_new place limit _ next new)
+            ∙ has store address ours same
+              (subst (λ p. IsLatest cache g formed allowed at is_ours only p store) one latest)
+      ];
+    }
+      where
+        tables : ℕ → Tables
+        tables place = pick place limit (states.tables place) next
+
+    -- One more state, with the same first.
+    abbrev Longer : (limit : ℕ) → StatesTo limit → Type 0
+    Longer limit states = (it : StatesTo (suc limit)) × (it.tables 0 ≡ states.tables 0)
+
+    longer : (limit : ℕ) (states : StatesTo limit) (next : Tables)
+        → Grow cache (states.tables limit) next
+        → ((store address : ℕ)
+            → is_ours (word_around address) ≡ true
+            → g.location store ≡ word_around address
+            → IsLatest cache g formed allowed at is_ours only (suc limit) store
+            → cache.bytes next address ≡ byte_in (g.value store) address)
+        → Longer limit states
+    unfolding adds pick
+    longer limit states next grown has =
+        (adds limit states next grown has, picks_old 0 limit (states.tables 0) next omega)
+
+    is_true : (b : Bool) → Dec (b ≡ true)
+    is_true true = yes refl
+    is_true false = no λ wrong. grind_qf only wrong
+
+    tests : (place store : ℕ) → Dec (Swap place store)
+    tests place store =
+        map_dec (λ it. (it.0.0, it.0.1, it.1.0, it.1.1)) (λ it. ((it.0, it.1), (it.2, it.3)))
+          (both (both (dec_in store g.size) (is (g.kind store) swap_store))
+            (both (is_true (is_ours (g.location store))) (ℕ_discrete (at.place store) place)))
+
+    swap_at : (place limit : ℕ) → limit ≤ limit
+        → ((store : ℕ) × Swap place store)
+          ⊎ ((store : ℕ) → store < limit → Swap place store → ⊥)
+    swap_at place zero _ = inr λ _ never _. absurd (omega only never)
+    swap_at place (suc m) low = elim (swap_at place m (omega only low)) [
+      | inl found ↦ inl found
+      | inr none_below ↦ elim (tests place m) [
+          | yes it ↦ inl (m, it)
+          | no wrong ↦ inr λ store inside it. elim (ℕ_discrete store m) [
+              | yes same ↦ wrong (subst (Swap place) same it)
+              | no differs ↦ none_below store (omega only (inside, differs)) it
+            ]
+        ]
+    ]
+    differs_in_place : (w store : ℕ) → In w g.size → In store g.size → ¬ (store ≡ w)
+        → ¬ (at.place w ≡ at.place store)
+    differs_in_place w store low also differs same =
+        differs (sym (at.are_apart w store low also same))
+
+    not_over : (limit w store : ℕ) → In w g.size → g.kind w ≡ swap_store → at.place w ≡ limit
+        → IsLatest cache g formed allowed at is_ours only (suc limit) store
+        → ¬ (store ≡ w) → g.location w ≡ g.location store → is_ours (g.location w) ≡ true → ⊥
+    not_over limit w store low is_swap here latest differs same ours =
+        let writes_w : Stores g w = (low, inr (inr (inr is_swap))) in
+        let below = latest.is_last w writes_w same (omega only here) in
+        elim (ℕ_discrete (g.version w) (g.version store)) [
+          | yes equal ↦
+              differs (sym (formed.are_distinct w store writes_w latest.is_store same equal))
+          | no apart ↦
+              let less : g.version w < g.version store = omega only (below, apart) in
+              let over : Overwrites g w store = (writes_w, latest.is_store, same, less) in
+              elim latest.is_before [
+                | inl is_first ↦ formed.initial_first store w latest.is_store is_first over
+                | inr before ↦
+                    let later =
+                      stores_in_order g formed allowed at (g.location w) (only _ ours) w store over
+                        (sym same) in
+                    omega only (later, before, here,
+                      differs_in_place w store low latest.is_store.0 differs)
+              ]
+        ]
+
+    with_swap : (limit : ℕ) (states : StatesTo limit) → (w : ℕ) → In w g.size → g.kind w ≡ swap_store
+        → is_ours (g.location w) ≡ true → at.place w ≡ limit → Longer limit states
+    with_swap limit states w low is_swap ours here =
+        let writes_w : Stores g w = (low, inr (inr (inr is_swap))) in
+        let change =
+          subst (λ p. (it : StatesTo p) → Changes (it.tables p) w) here
+            (changes w low is_swap ours) states in
+        longer limit states change.after change.grows λ store address its same latest.
+          elim (ℕ_discrete store w) [
+            | yes one ↦
+                change.writes address its (subst (λ i. g.location i ≡ word_around address) one same)
+                ∙ ap (λ i. byte_in (g.value i) address) (sym one)
+            | no differs ↦ elim (ℕ_discrete (g.location w) (word_around address)) [
+                | yes same_word ↦
+                    absurd (not_over limit w store low is_swap here latest differs (same_word ∙ sym same)
+                      ours)
+                | no other_word ↦
+                    change.keeps address its other_word
+                    ∙ states.holds limit store address omega its same (record {
+                      is_store = latest.is_store;
+                      is_before = elim latest.is_before [
+                        | inl is_first ↦ inl is_first
+                        | inr before ↦ inr (elim (ℕ_discrete (at.place store) limit) [
+                            | no apart ↦ omega only (before, apart)
+                            | yes at_it ↦
+                                absurd (differs (at.are_apart store w latest.is_store.0 low
+                                  (at_it ∙ sym here)))
+                          ])
+                      ];
+                      is_last = λ other stores also earlier.
+                          latest.is_last other stores also (omega only earlier);
+                    })
+              ]
+          ]
+
+    more : (limit : ℕ) (states : StatesTo limit) → Longer limit states
+    more limit states = elim (swap_at limit n omega) [
+      | inl (w, (low, is_swap, ours, here)) ↦
+          with_swap limit states w low is_swap ours here
+      | inr none ↦
+          longer limit states (states.tables limit) no_updates λ store address its same latest.
+            states.holds limit store address omega its same (record {
+              is_store = latest.is_store;
+              is_before = elim latest.is_before [
+                | inl is_first ↦ inl is_first
+                | inr before ↦ elim (ℕ_discrete (at.place store) limit) [
+                    | no differs ↦ inr (omega only (before, differs))
+                    | yes at_it ↦
+                        let word = subst (λ i. is_ours i ≡ true) (sym same) its in
+                        elim (only (g.location store) word store latest.is_store refl) [
+                          | inl is_first ↦ inl is_first
+                          | inr is_swap ↦
+                              absurd (none store (subst (In store) is_n latest.is_store.0)
+                                (latest.is_store.0, is_swap, word, at_it))
+                        ]
+                  ]
+              ];
+              is_last = λ other stores also before.
+                  latest.is_last other stores also (omega only before);
+            })
+    ]
+    -- **The states exist.**
+    pub sequence : (limit : ℕ) → (it : StatesTo limit) × (it.tables 0 ≡ first)
+    unfolding before_all
+    sequence zero = (before_all, refl)
+    sequence (suc limit) =
+        let before = sequence limit in
+        let after = more limit before.0 in
+        (after.0, after.1 ∙ before.1)
