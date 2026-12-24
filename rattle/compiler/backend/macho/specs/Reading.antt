@@ -4,12 +4,12 @@
 -- What `reader` has checked of an object of `size` bytes, so that nothing it gives is outside the file.
 
 mod Reading where
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.macho.types use executable-MachInput as MachInput, reader-Parsed as Parsed, reader-Section as Section, reader-Symbol as Symbol
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, bit_and
+from Rattle.macho.types use executable-MachInput as MachInput, reader-Parsed as Parsed, reader-Relocation as Relocation, reader-Section as Section, reader-Symbol as Symbol
 from RattleLemmas.Quantifiers use All
 from native.List use get_or, length
 from std.List use List
-from std.Bool use Bool, false, ◌||◌
+from std.Bool use Bool, false, not, true, ◌||◌
 from native.Bool use eqb
 from std.Path use ◌≡◌
 
@@ -36,3 +36,55 @@ pub record AreRead (inputs : List MachInput) (parsed : List Parsed) : Type 0 whe
   pub each : (index : ℕ) (input : MachInput) (default : Parsed)
       → index < length parsed
       → IsRead (length (get_or inputs index input).bytes) (get_or parsed index default)
+
+-- ## Relocations and the symbols they name
+
+-- The little-endian number in the 4 bytes at `at`.
+unfoldable pub word_at : (bytes : List ℕ) (at : ℕ) → ℕ
+word_at bytes at =
+    get_or bytes at 0 + 256 * (get_or bytes (at + 1) 0 + 256 * (get_or bytes (at + 2) 0 + 256 * get_or bytes (at + 3) 0))
+
+unfoldable pub relocation_at : (bytes : List ℕ) → Section → (index : ℕ) → Relocation
+relocation_at bytes section index =
+    let at = section.relocations + 8 * index in
+    let info = word_at bytes (at + 4) in
+    record {
+      offset = word_at bytes at;
+      symbol = info % 2 ^ 24;
+      length = info / 2 ^ 25 % 4;
+      is_extern = eqb (info / 2 ^ 27 % 2) 1;
+      kind = info / 2 ^ 28;
+    }
+
+-- What it fills in is in its section, and what it names exists. An ADDEND (10) names nothing.
+pub record HasTarget (sections symbols size : ℕ) (it : Relocation) : Type 0 where
+  pub is_inside : it.offset + 2 ^ it.length ≤ size
+  pub has_symbol : eqb it.kind 10 ≡ false → it.is_extern ≡ true → it.symbol < symbols
+  pub has_section : eqb it.kind 10 ≡ false → it.is_extern ≡ false → (0 < it.symbol) × (it.symbol ≤ sections)
+
+abbrev pub HasTargets : (bytes : List ℕ) (sections symbols : ℕ) → Section → Type 0
+HasTargets bytes sections symbols section =
+    (index : ℕ) → index < section.relocation_count
+    → HasTarget sections symbols section.size (relocation_at bytes section index)
+
+unfoldable pub is_stab : (kind : ℕ) → Bool
+is_stab kind = not (eqb (bit_and kind 0xe0) 0)
+
+unfoldable pub type_bits : (kind : ℕ) → ℕ
+type_bits kind = bit_and kind 0x0e
+
+-- A symbol defined in a section (0x0e) is in one that exists, and not before its start.
+pub record IsDefined (sections : List Section) (symbol : Symbol) : Type 0 where
+  pub has_section : 0 < symbol.section
+  pub is_section : symbol.section ≤ length sections
+  pub is_after : (default : Section) → (get_or sections (symbol.section - 1) default).address ≤ symbol.value
+
+abbrev pub HasPlace : List Section → Symbol → Type 0
+HasPlace sections symbol =
+    is_stab symbol.kind ≡ false → type_bits symbol.kind ≡ 0x0e → IsDefined sections symbol
+
+-- All that `read` has checked.
+pub record IsChecked (bytes : List ℕ) (parsed : Parsed) : Type 0 where
+  pub is_read : IsRead (length bytes) parsed
+  pub has_places : All (HasPlace parsed.sections) parsed.symbols
+  pub has_targets : All (HasTargets bytes (length parsed.sections) (length parsed.symbols)) parsed.sections
