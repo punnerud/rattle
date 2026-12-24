@@ -38,7 +38,7 @@ enums of these, aligned to at most 16. Vectors, `long double`, `__fp16` and C++ 
 | **The caller extends a number of fewer than 32 bits to 32** | Apple, "Pass arguments to functions correctly". Arm leaves it to the callee | Rows; `call_with_noise` |
 | The callee extends such a result to 32 bits | clang. Neither document says it | Rows; `give_minus_128` |
 | The bits above 32 are anything | Arm, stage C | The same two, which put noise there |
-| x19 to x29, sp and the low halves of v8 to v15 are kept | Arm, "General-purpose Registers", "SIMD and Floating-Point registers" | `keeps_registers`. Our code has no name for v8 to v15 |
+| x19 to x29, sp and the low halves of v8 to v15 are kept | Arm, "General-purpose Registers", "SIMD and Floating-Point registers" | `keeps_registers`, `float-callbacks`. The older encoder has no name for v8 to v15. The proved one has, so `_enter` and the other ways in save them |
 | x0 to x17 and the flags may change, also between a call and its target | Arm, the same, and "Use of IP0 and IP1 by the linker" | By `_call_c`, which keeps what our code needs |
 | **x18 is never used** | Apple, "Respect the purpose of specific CPU registers" | One program's code has no instruction with it |
 | x29 points to a frame record, or a leaf leaves the caller's | Apple, the same | By reading `_call_c` and `_enter` |
