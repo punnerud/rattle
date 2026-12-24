@@ -6,7 +6,7 @@ It is written after roscopeco/rattle's prove.py and layer.py (see README.md). It
 and $ANTT, and writes only in OUT, whose disk needs 5 GB. It lays out the tree in OUT/tree as links, with `over/` in front of the
 compiler's own files, so that nothing in the repository changes."""
 import importlib.util, functools, hashlib, os, re, shutil, struct, subprocess, sys, time
-import layers, parts, raw_code
+import layers, parts, raw_code, refused, variants
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../../..")
@@ -441,27 +441,11 @@ def prove(proof, only=None):
 ENCODING = "over/" + B + "x86/assembler/specs/Encoding.antt"
 # What to change, and the module in the lemmas of decoding, processor or theory that has to refuse it.
 WRONG_WORDS = [
-    ("SUB for SUBS", "alu_words Sub r = [ three_registers 0xEB000000", "alu_words Sub r = [ three_registers 0xCB000000", "Arithmetic"),
-    ("NOP for CFINV after ADDS", "0xAB000000 r r 17, 0xD500401F ]", "0xAB000000 r r 17, 0xD503201F ]", "Arithmetic"),
     ("a return that pops 16 bytes", "pop_word = 0xF8408490", "pop_word = 0xF8410490", "Decoding"),
-    ("no barrier after a CASAL that fails", ", 0x54000040, 0xD50339BF ]", " ]", "Atomic"),
-    ("a barrier for stores after a CASAL that fails", "0x54000040, 0xD50339BF", "0x54000040, 0xD5033ABF", "Atomic"),
-    ("a barrier after a CASAL that stores", "0x54000040, 0xD50339BF", "0x54000041, 0xD50339BF", "Atomic"),
-    ("a call that pushes the wrong address", "[ next_word 6, 0x98000091", "[ next_word 5, 0x98000091", "Control"),
     ("the wrong opposite of a condition", "inverted_code AboveOrEqual = 3", "inverted_code AboveOrEqual = 2", "Control"),
     ("a short jump over a branch with the same condition", "[ 0x54000040 + inverted_code c ]", "[ 0x54000040 + condition_code c ]", "Control"),
     ("a short jump one word further than `B` reaches", "ltb ((distance + 4 + 2 ^ 27) % 2 ^ 32) (2 ^ 28)", "ltb ((distance + 4 + 2 ^ 27) % 2 ^ 32) (2 ^ 28 + 4)", "Control"),
-    ("a division of 63 steps", "0xD2800810", "0xD28007F0", "Division"),
-    ("CSEL with its sources swapped", "[ three_registers 0x9A800000 (number r) (number from) (number r)",
-     "[ three_registers 0x9A800000 (number r) (number r) (number from)", "Registers"),
-    ("LDURSB for LDURB", "words_of (Load r w a) = access_words 0x38400000", "words_of (Load r w a) = access_words 0x38800000", "Memory"),
-    ("LDR for LDAR", "words_of (LoadAcquire r w a) = ordered_words 0x08DFFC00", "words_of (LoadAcquire r w a) = ordered_words 0x39400000", "Ordered"),
-    ("STR for STLR", "words_of (StoreRelease w a r) = ordered_words 0x089FFC00", "words_of (StoreRelease w a r) = ordered_words 0x39000000", "Ordered"),
 ]
-# The lemma about lengths names this opcode too. Changed along with it, the refusal comes from the lemma about loads.
-ALONG = {"LDURSB for LDURB": (ENCODING.replace("specs/Encoding", "lemmas/Words"),
-                              "few_words (Load r w a) = omega only (few_access 0x38400000",
-                              "few_words (Load r w a) = omega only (few_access 0x38800000")}
 # What the assembler gives when an instruction has no encoding. A byte that nothing refuses would get into a program.
 WRITER = "over/" + B + "x86/assembler/src/assembler.rt"
 ODD_CODE = ("    Code::new(vec![0; 8], vec![address])", "    let _ = address;\n    Code::new(vec![0], Vec::new())")
@@ -529,7 +513,7 @@ def changed(tree, file, pairs):
 
 
 # Some variants bring a proof for what the wrong code really does, so that only the claim that it makes false is left to fail. The proof in the repository
-# would be refused too, but only since it names what the right code does. Those of the stub and the body are accepted with the right code. The plain load
+# would be refused too, but only since it names what the right code does. That of the body is accepted with the right code. The plain load
 # has a lemma that its words are others than those that the listing asks for. It has to be accepted, so the function's refusal is the only error.
 PROOFS = {
     "a plain load of a shared word": ("../abi/tables/proofs/Answers/Line.antt", [
@@ -565,15 +549,6 @@ from RattleIntegers.Integer use pos
 """),
         ('from std.Path use subst,', 'from std.Path use ap, refl, subst,'),
     ]),
-    "a stub with a number that is no Word": ("../abi/ffi/adapters/proofs/Answers/Pushed.antt", [
-        ("""    let is : known.borrow-extend_from_slice-2.new ≡ start.bytes ++ little_endian 4 known.bits-2.result =
-      appended known.extend_from_slice-2.ensures.value ∙ grind_qf only known.to_le_bytes-2.ensures.value in
-    let all : AreWords known.borrow-extend_from_slice-2.new =
-      subst AreWords (sym is) (one_more before known.bits-2.ensures.is_word) in""",
-         """    let is = appended known.extend_from_slice-2.ensures.value ∙ ap (λ more. start.bytes ++ more) known.to_le_bytes-2.ensures.value in
-    let all : AreWords known.borrow-extend_from_slice-2.new =
-      subst AreWords (sym is) (one_more before known.bits-2.ensures.is_word) in"""),
-    ]),
     "a body with its thunk's symbol": ("../codegen/proofs/Answers/Output.antt", [
         ("""output-define_body-returns known = elim known.match-thunk.branch [
   | inl way ↦ grind usual
@@ -594,6 +569,69 @@ def with_proof(tree, name):
     return back
 
 
+def text_in(tree):
+    """Gives the text of a file as it was tried, so while the variant is still in the tree."""
+    def text_of(at):
+        for path in (at, f"{tree}/{at}", f"{tree}/rattle/{at}"):
+            if os.path.isfile(path): return open(path).read()
+        return ""
+    return text_of
+
+
+def counts(tree, name, said, claim=None):
+    """Keeps the whole refusal, and stops if it shows nothing: see `refused.py`."""
+    refused.keep(OUT + "/said", name, said)
+    it = refused.judge(said, text_in(tree), claim)
+    if not it.shown: raise Surprise(f"{name}: refused, but that shows nothing: {it.reason}\n{said[:3000]}")
+    print(f"    {it.place}, {it.claim}: {it.reason}", flush=True)
+
+
+def try_steps(tree, proof, edits, steps, then):
+    """Runs the steps on a copy of what was accepted, with the changes, up to the first that is refused. `then` gets that step, or None, and what was said."""
+    keep, by_file = OUT + "/wrong", {}
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    wrong, ats = Proof(tree, keep), []
+    for file, old, new in edits: by_file.setdefault(file, []).append((old, new))
+    try:
+        for file, pairs in by_file.items(): ats.append((changed(tree, file, pairs), file))
+        for step in steps:
+            crate, kind = step.split()
+            if kind == "contracts":
+                wrong.interface(crate)
+                code, said = wrong.contracts(crate)
+            else:
+                try: wrong.theorem(crate)
+                except Surprise as e: code, said = 1, str(e)
+                else: code, said = 0, ""
+            if code: return then(step, said)
+        return then(None, "")
+    finally:
+        for at, file in ats: os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{file}"), at)
+        shutil.rmtree(keep)
+
+
+# (name, (the steps, what to change), the lemma or function that has to refuse it, or None if it has to be accepted). variants.py says why.
+WRONG_THEOREMS = [(name, (steps, edits), claim) for name, claim, steps, edits in variants.REFUSED] + [
+    (name, (steps, edits), None) for name, steps, edits in variants.CONTROLS] + [
+    (f"{name}, as the theorem says nothing of order", (steps, edits), None) for name, steps, edits in variants.ORDER_ONLY]
+
+
+def wrong_theorems(tree, proof):
+    """The variants whose own proof follows the change, so that only the claim that it makes false is left to fail."""
+    for name, (steps, edits), claim in WRONG_THEOREMS:
+        def see(step, said):
+            if claim is None:
+                # If a proof about threads refuses one of those about order one day, it belongs among the refused.
+                if step: raise Surprise(f"{name}: it has to be accepted, but {step} was refused:\n{said[:3000]}")
+                return print(f"accepted: control, {name}", flush=True)
+            if not step: raise Surprise(f"accepted, but wrong: {name}")
+            counts(tree, name, said, claim)
+            print(f"refused in {claim}, {step}: {name}", flush=True)
+        try_steps(tree, proof, edits, steps, see)
+    return len(variants.REFUSED)
+
+
 def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems)/lemmas/(\w+)\.antt", said))
 
 
@@ -603,12 +641,12 @@ def wrong_words(tree, proof):
     subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
     wrong = Proof(tree, keep)
     for name, old, new, module in [("only a comment", "-- ## Instructions\n", "-- ## The instructions\n", None), *WRONG_WORDS]:
-        edits = [(ENCODING, old, new)] + ([ALONG[name]] if name in ALONG else [])
-        ats = [(changed(tree, file, [(a, b)]), file) for file, a, b in edits]
+        at = changed(tree, ENCODING, [(old, new)])
         for crate in ("assembler", "arm64_decoding", "arm64_processor", "arm64_theory"):
             code, said = wrong.contracts(crate)
             if code: break
-        for at, file in ats: os.remove(at); os.symlink(f"{HERE}/{file}", at)
+        if code and module: counts(tree, name, said)
+        os.remove(at); os.symlink(f"{HERE}/{ENCODING}", at)
         if module is None:
             if code: raise Surprise(f"the control was refused:\n{said[:3000]}")
             print(f"accepted: control, {name}", flush=True)
@@ -675,6 +713,7 @@ def wrong_limits(tree, proof):
             for crate in ("assembler", "arm64_decoding", "arm64_processor"):
                 code, said = wrong.contracts(crate)
                 if code: break
+            if code: counts(tree, name, said)
         finally:
             for at, file in ats: os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if not code: raise Surprise(f"accepted, but wrong: {name}")
@@ -690,6 +729,7 @@ def wrong_limits(tree, proof):
             try: wrong.theorem("assembler")
             except Surprise as e: said = str(e)
             else: said = ""
+            if said and why: counts(tree, name, said)
         finally: os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if why is None:
             if said: raise Surprise(f"the control was refused:\n{said[:3000]}")
@@ -699,49 +739,6 @@ def wrong_limits(tree, proof):
         else: print(f"refused in {why}: {name}", flush=True)
     shutil.rmtree(keep)
     return len(WRONG_LIMITS), sum(1 for *_, why in WRONG_ENCODER + WRONG_WRITER if why)
-
-
-LINKING = "theorems/lemmas/Linking.antt"
-OTHER_CHIP = ("\nmod _ (source", """
-from Rattle.assembler.specs.Follows use Chip, Follows
-from Prim.Native.Nat use ◌%◌, ◌^◌
-
-abbrev other_chip : Chip
-other_chip = record arm64_chip { link = λ registers. registers.x 29 % 2 ^ 64 }
-
-mod _ (source""")
-OTHER_FOLLOWS = ("\nmod _ (source", """
-other_follows : Follows other_chip
-other_follows = arm64_follows
-
-mod _ (source""")
-PREMISE = "(region : Region) where"
-# What the last crate must not take, each with an edit that only prepares it and has to be accepted.
-WRONG_THEOREMS = [
-    ("another processor, only named", [OTHER_CHIP], None),
-    ("the proof for another processor", [OTHER_CHIP, OTHER_FOLLOWS], "Linking"),
-    ("a theorem about another processor", [OTHER_CHIP, ("(processor_of arm64_chip (abi", "(processor_of other_chip (abi")], "Linking"),
-    ("a theorem that asks for the proof", [("\nmod _ (source", "\nfrom Rattle.assembler.specs.Follows use Follows\n\nmod _ (source"),
-                                           (PREMISE, "(region : Region)\n    (follows : Follows arm64_chip) where")], "Witness"),
-]
-
-
-def wrong_theorems(tree, proof):
-    keep = OUT + "/wrong"
-    for name, edits, module in WRONG_THEOREMS:
-        shutil.rmtree(keep, ignore_errors=True)
-        subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        at = changed(tree, LINKING, edits)
-        code, said = Proof(tree, keep).contracts("arm64_theorems")
-        os.remove(at); os.symlink(f"{HERE}/{LINKING}", at)
-        if module is None:
-            if code: raise Surprise(f"the control was refused: {name}:\n{said[:3000]}")
-            print(f"accepted: control, {name}", flush=True)
-        elif not code: raise Surprise(f"accepted, but wrong: {name}")
-        elif module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
-        else: print(f"refused in {module}: {name}", flush=True)
-    shutil.rmtree(keep)
-    return sum(1 for *_, module in WRONG_THEOREMS if module)
 
 
 def odd_code(tree, proof):
@@ -756,6 +753,7 @@ def odd_code(tree, proof):
     try: wrong.theorem("assembler")
     except Surprise as e: said = str(e)
     else: raise Surprise("accepted, but wrong: code of one byte that can be loaded")
+    counts(tree, "code of one byte that can be loaded", said)
     os.remove(at); os.symlink(f"{HERE}/{WRITER}", at)
     refused = set(re.findall(r"assembler-[\w-]*-clause[\w-]*|assembler-not_loadable[\w-]*", said))
     if not refused or any("not_loadable" not in name for name in refused):
@@ -771,6 +769,7 @@ def word_with_stub(tree, proof):
     subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
     at = changed(tree, FIELDS, [WORD_WITH_STUB])
     code, said = Proof(tree, keep).contracts("object")
+    if code: counts(tree, "a stub for a NearWord", said)
     os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{FIELDS}"), at)
     if not code: raise Surprise("accepted, but wrong: a stub for a NearWord")
     if not re.search(r"--> \S*object/lemmas/Stubs\.antt", said): raise Surprise(f"a stub for a NearWord: refused, but not in Stubs:\n{said[:3000]}")
@@ -785,6 +784,7 @@ def field_with_stub(tree, proof):
     subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
     at = changed(tree, REFERENCES, [FIELD_WITH_STUB])
     code, said = Proof(tree, keep).contracts("assembler")
+    if code: counts(tree, "a reference that may get a stub", said)
     os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{REFERENCES}"), at)
     if not code: raise Surprise("accepted, but wrong: a reference that may get a stub")
     if not re.search(r"--> \S*assembler/lemmas/Symbols\.antt", said): raise Surprise(f"a reference that may get a stub: refused, but not in Symbols:\n{said[:3000]}")
@@ -799,8 +799,6 @@ WRONG_ROUTINES = [
     ("only a comment in the words", "runtime_words", WORDS, "/// `br xn`.", "/// `br xn`, to an address.", None),
     ("a Word that is of no form", "runtime_words", WORDS, "/// `br xn`.",
      "/// No form's.\npub fn odd() -> Word {\n    Word { bits: 1 }\n}\n\n/// `br xn`.", "IsWord 1"),
-    ("a routine with a number that is no Word", "runtime", MACOS, "&words.word(index).bits().to_le_bytes()",
-     "&(words.word(index).bits() | 1).to_le_bytes()", "bit_or known.bits.result 1"),
     ("a routine that isn't made of words", "runtime", MACOS, 'definitions.push(routine(Runtime::Wake, "_wake", &calling(routines::WAKE), entry));',
      'definitions.push(crate::routine(Runtime::Wake, "_wake", crate::breakpoint()));', "macos_arm64-object-loop-call-init-goal"),
     ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&pushed::tail(), main));",
@@ -808,8 +806,6 @@ WRONG_ROUTINES = [
     # The claim is about how many words the frame has. That they keep C's registers isn't said yet: M7.6.
     ("a frame for C without q14 and q15", "runtime", START, "for pair in 0..4u32 {\n        w.put(runtime_words::stp_q(", "for pair in 0..3u32 {\n        w.put(runtime_words::stp_q(",
      "macos_arm64-start-open_c_frame-returns-goal"),
-    ("a stub with a number that is no Word", "adapters", PUSHED, "&runtime_words::b(0).bits().to_le_bytes()",
-     "&(runtime_words::b(0).bits() % 4 + 1).to_le_bytes()", "but the expected type `AreWords (known.after-match-before.bytes ++ little_endian (natural 4) (known.bits-2.result % 4 + 1))`"),
 ]
 
 
@@ -827,6 +823,7 @@ def wrong_routines(tree, proof):
             try: wrong.theorem(crate)
             except Surprise as e: said = str(e)
             else: said = ""
+            if said and why: counts(tree, name, said)
         finally: os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{file}"), at); back()
         if why is None:
             if said: raise Surprise(f"the control was refused:\n{said[:3000]}")
@@ -850,6 +847,7 @@ def plain_load(tree, proof):
     try: wrong.theorem("tables")
     except Surprise as e: said = str(e)
     else: raise Surprise("accepted, but wrong: a plain load of a shared word")
+    counts(tree, "a plain load of a shared word", said)
     os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{LINES}"), at); back()
     if "line-add-returns" not in said or "found 1 error" not in said: raise Surprise(f"a plain load of a shared word: refused, but not in `add`:\n{said[:3000]}")
     print("refused in `add`: a plain load of a shared word", flush=True)
@@ -860,9 +858,6 @@ RUNS, PROGRAM = "theorems/specs/Runs.antt", "over/" + B + "codegen/specs/Program
 # What `codegen`'s lemmas must not take. The first is a control.
 WRONG_PROGRAMS = [
     ("a comment about whole programs", RUNS, [("-- It is less than x86's", "-- It says less than x86's")], None),
-    ("an image of nearly 4 GiB", RUNS, [("use ℕ, ◌≤◌", "use ℕ, ◌+◌, ◌≤◌"), ("image_size objects ≤ MAX_OFFSET", "image_size objects ≤ MAX_OFFSET + MAX_OFFSET")], "Theorem"),
-    ("a program that isn't closed, as only the empty one is asked about", PROGRAM,
-     [("Closed.IsClosed (program_of limits crates)", "Closed.IsClosed (program_of limits [])")], "Theorem"),
 ]
 # What its functions must not do, the function, and where its contract is refused: at its answer in proofs/, or at the goal
 # itself where the original needs no answer. No two are about the same function or answer.
@@ -909,6 +904,9 @@ def wrong_programs(tree, proof):
     try: wrong.theorem("codegen")
     except Surprise as e: said = str(e)
     else: raise Surprise("accepted, but wrong: " + ", ".join(name for name, *_ in WRONG_CODE))
+    refused.keep(OUT + "/said", "wrong code of codegen", said)
+    for error in re.split(r"^.*?error: ", said, flags=re.M)[1:]:
+        if not refused.shows(error): raise Surprise(f"an error in the wrong code of codegen shows nothing:\n{error[:3000]}")
     for at, file in ats: back(at, file)
     for own in proofs: own()
     if said.count("\nerror: ") != len(WRONG_CODE): raise Surprise(f"the wrong code has another number of errors:\n{said[:6000]}")
@@ -1041,7 +1039,7 @@ def main():
     found = prove(proof)
     words = wrong_words(tree, proof)
     limits, in_code = wrong_limits(tree, proof)
-    theorems = wrong_theorems(tree, proof)
+    claims = wrong_theorems(tree, proof)
     odd_code(tree, proof)
     word_with_stub(tree, proof)
     field_with_stub(tree, proof)
@@ -1054,7 +1052,7 @@ def main():
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
     print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {limits} wrong limits of a form and {in_code} in the encoder, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
+          f"{words} wrong encodings, {limits} wrong limits of a form and {in_code} in the encoder, {claims} that bring a proof of their own, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, {len(variants.ORDER_ONLY)} that only change the order between threads are accepted, as the theorem says nothing of it. The wrong models are refused "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "
