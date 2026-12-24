@@ -39,6 +39,8 @@ def shows(error):
     # What a signature leaves folded is no claim yet.
     if re.match(r"`rw`|this `and_word`", first): return False
     if first.startswith("expected type") and "does not unfold here" in flat: return False
+    # Which free register the lemma names. The right value there would be refused as well.
+    if re.search(r"`\d+` \(expected\), right after `Stands [^`]*\(put`, and the other has `\d+` ", flat): return False
     if "the two indices" in first: return "right after `record {registers = " in first
     if re.search(NOT_PROVED, first): return True
     want, got = re.search(r"expected type `(.*?)`(?: |,|\.|$)", flat), re.search(r"but this has type `(.*?)`(?: |\.|$)", flat)

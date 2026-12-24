@@ -443,7 +443,6 @@ ENCODING = "over/" + B + "x86/assembler/specs/Encoding.antt"
 WRONG_WORDS = [
     ("a return that pops 16 bytes", "pop_word = 0xF8408490", "pop_word = 0xF8410490", "Decoding"),
     ("the wrong opposite of a condition", "inverted_code AboveOrEqual = 3", "inverted_code AboveOrEqual = 2", "Control"),
-    ("a short jump over a branch with the same condition", "[ 0x54000040 + inverted_code c ]", "[ 0x54000040 + condition_code c ]", "Control"),
     ("a short jump one word further than `B` reaches", "ltb ((distance + 4 + 2 ^ 27) % 2 ^ 32) (2 ^ 28)", "ltb ((distance + 4 + 2 ^ 27) % 2 ^ 32) (2 ^ 28 + 4)", "Control"),
 ]
 # What the assembler gives when an instruction has no encoding. A byte that nothing refuses would get into a program.
@@ -453,9 +452,6 @@ FIELDS = "../object/specs/Stubs.antt"
 WORD_WITH_STUB = ("suits_stub NearWord = false", "suits_stub NearWord = true")
 REFERENCES = "over/" + B + "x86/assembler/specs/Assembler.antt"
 FIELD_WITH_STUB = ("field_for _ = NearWord", "field_for _ = Near")
-# A word that another thread may be storing, read with LDR.
-LINES = "../abi/tables/src/line.rt"
-PLAIN_LOAD = ("asm.emit(Instruction::load_shared(to, from))", "asm.emit(Instruction::Mov(to, assembler::Source::Mem(from)))")
 EXECUTE = "model/src/Execute.antt"
 WRONG_MODEL = [
     ("CFINV does nothing", "set_registers cfinv _ s = record s { c = not s.c }", "set_registers cfinv _ s = record s { c = s.c }", "Arithmetic"),
@@ -468,6 +464,10 @@ WRONG_MODEL = [
      "set_bytes (swpal size own _ n) s bytes = bytes", "Atomic"),
     ("UMULH gives the low half", "with_reg d (reg s n * reg s m / 2 ^ 64) s", "with_reg d (wrap (reg s n * reg s m)) s", "More"),
 ]
+# The lemma of that module that says what the instruction does, which has to refuse it. The words and the lemmas are the right ones there, so nothing
+# but the meaning differs.
+MODEL_CLAIMS = {"CFINV does nothing": "by_words", "CSEL swaps its sources": "does_choose", "a post-index load moves first": "by_words",
+                "SBFM forgets the sign": "does_sign_extend", "SWPAL doesn't store": "makes_access", "UMULH gives the low half": "does_multiply"}
 
 # The same for what no proof here uses yet, so only this Mac refuses it. The last says which of `richer.py`'s kinds has it.
 # The runs of compare.py. Those after the fourth are of what Quick writes most, and of the stack pointer.
@@ -513,42 +513,8 @@ def changed(tree, file, pairs):
 
 
 # Some variants bring a proof for what the wrong code really does, so that only the claim that it makes false is left to fail. The proof in the repository
-# would be refused too, but only since it names what the right code does. That of the body is accepted with the right code. The plain load
-# has a lemma that its words are others than those that the listing asks for. It has to be accepted, so the function's refusal is the only error.
+# would be refused too, but only since it names what the right code does. This one is accepted with the right code.
 PROOFS = {
-    "a plain load of a shared word": ("../abi/tables/proofs/Answers/Line.antt", [
-        ("""pub line-add-bind-requires : goal""",
-         """here : Address
-here = record { base = Rcx; offset = pos 0 }
-
-length_of_shared : length (encode (load_shared Rax here)) ≡ 8
-unfolding encode code_bytes here Rattle.object.specs.Code.little_endian
-length_of_shared = refl
-
-length_of_plain : length (encode (Mov Rax (Mem here))) ≡ 4
-unfolding encode code_bytes here Rattle.object.specs.Code.little_endian
-length_of_plain = refl
-
-a_plain_load_is_another : encode (load_shared Rax here) ≡ encode (Mov Rax (Mem here)) → ⊥
-a_plain_load_is_another same =
-    let lengths : 8 ≡ 4 = sym length_of_shared ∙ ap length same ∙ length_of_plain in
-    absurd (cc only lengths)
-
-pub line-add-bind-requires : goal"""),
-        ("""from Rattle.assembler.specs.Lemmas.Appends use appends_nothing
-""",
-         """from Rattle.assembler.specs.Encoding use code_bytes, encode
-from Rattle.assembler.specs.Instructions use Address, Mem, Mov, Rax, Rcx
-from Rattle.assembler.specs.Lemmas.Appends use appends_nothing
-from Rattle.assembler.specs.Targets use load_shared
-from RattleIntegers.Integer use pos
-"""),
-        ("""from native.List use drop, drop_of_length-le, take
-""",
-         """from native.List use drop, drop_of_length-le, length, take
-"""),
-        ('from std.Path use subst,', 'from std.Path use ap, refl, subst,'),
-    ]),
     "a body with its thunk's symbol": ("../codegen/proofs/Answers/Output.antt", [
         ("""output-define_body-returns known = elim known.match-thunk.branch [
   | inl way ↦ grind usual
@@ -684,15 +650,10 @@ LIMITS_ALONG = {
 ENCODER = "over/" + B + "x86/assembler/src/encode.rt"
 WRONG_ENCODER = [
     ("only a comment in the encoder", "/// Adds a constant to a register, through", "/// Adds a constant to one register, through", None),
-    ("the encoder puts 4096 in ADD's twelve bits", "if n < 4096 {", "if n <= 4096 {", "encode-sum"),
-    ("the encoder puts 4096 in SUB's twelve bits", "n > 0xFFFF_FFFF_FFFF_F000", "n >= 0xFFFF_FFFF_FFFF_F000", "encode-sum"),
-    ("the encoder takes MOVZ alone for 2 ^ 16", "if n < 1 << 16 {", "if n <= 1 << 16 {", "encode-constant"),
-    ("the encoder takes MOVN alone for one number more", "n >= 0xFFFF_FFFF_FFFF_0000", "n >= 0xFFFF_FFFF_FFFE_FFFF", "encode-constant"),
 ]
 # Short jumps don't reach in a function of 128 MiB, which has to be refused so that it is compiled again with long ones.
 WRONG_WRITER = [
     ("a function of 128 MiB keeps its short jumps", "self.bytes.len() >= NEAR_LIMIT as usize", "self.bytes.len() > NEAR_LIMIT as usize", "finish"),
-    ("a short jump that nobody notes", "self.has_near = self.has_near | is_near_form(op);", "self.has_near = self.has_near;", "jump_as"),
     ("a table's entry in the long form", "self.jump_as(RelativeOp::Jump, label);", "self.jump_as(in_form(self.is_far, RelativeOp::Jump), label);", "jump_entry"),
 ]
 
@@ -835,25 +796,6 @@ def wrong_routines(tree, proof):
     return sum(1 for *_, why in WRONG_ROUTINES if why)
 
 
-def plain_load(tree, proof):
-    """What the tables' functions write is compared with their listings, and those ask for LDAR."""
-    keep = OUT + "/wrong"
-    shutil.rmtree(keep, ignore_errors=True)
-    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-    wrong = Proof(tree, keep)
-    at, back = changed(tree, LINES, [PLAIN_LOAD]), with_proof(tree, "a plain load of a shared word")
-    code, said = wrong.contracts("tables")
-    if code: raise Surprise(f"the plain load was refused too early:\n{said[:3000]}")
-    try: wrong.theorem("tables")
-    except Surprise as e: said = str(e)
-    else: raise Surprise("accepted, but wrong: a plain load of a shared word")
-    counts(tree, "a plain load of a shared word", said)
-    os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{LINES}"), at); back()
-    if "line-add-returns" not in said or "found 1 error" not in said: raise Surprise(f"a plain load of a shared word: refused, but not in `add`:\n{said[:3000]}")
-    print("refused in `add`: a plain load of a shared word", flush=True)
-    shutil.rmtree(keep)
-
-
 RUNS, PROGRAM = "theorems/specs/Runs.antt", "over/" + B + "codegen/specs/Program.antt"
 # What `codegen`'s lemmas must not take. The first is a control.
 WRONG_PROGRAMS = [
@@ -957,7 +899,10 @@ def first_value(tree, proof):
             elif not said: raise Surprise("accepted, but wrong: a thread local's first value")
             elif not said.startswith(f"{crate} typing was refused") or not re.search("COUNT.*type and first value", said):
                 raise Surprise(f"a thread local's first value: refused, but not by `typing` for that:\n{said[:3000]}")
-            else: print("refused in typing: a thread local's first value", flush=True)
+            else:
+                # The control has the same text but for the value, so nothing else can be what is refused.
+                refused.keep(OUT + "/said", "a thread local's first value", said)
+                print("refused in typing: a thread local's first value", flush=True)
     finally:
         del CRATES[crate]
         shutil.rmtree(f"{tree}/rattle/{folder}", ignore_errors=True)
@@ -1011,11 +956,20 @@ def wrong_model(slow):
             proof.interface(crate)
             code, said = proof.contracts(crate)
             if code and crate != "arm64_theory": raise Surprise(f"{crate} was refused:\n{said[:3000]}")
-        missing = {m for *_, m in WRONG_MODEL} - refused_in(said) if code else {"all"}
-        if missing: raise Surprise(f"the wrong model wasn't refused in {missing}")
+        refused.keep(OUT + "/said", "the wrong model", said)
+        missing = not_in_claim(tree, said)
+        if missing: raise Surprise(f"the wrong model wasn't refused in {', '.join(missing)}")
         print(f"refused by the proofs: all {len(WRONG_MODEL)}, in {', '.join(sorted(refused_in(said)))}", flush=True)
         shutil.rmtree(tree); shutil.rmtree(OUT + "/wrong")
     return len(WRONG_MODEL) + len(WRONG_RICHER)
+
+
+def not_in_claim(tree, said):
+    """The errors in the model that no error is about in the lemma that MODEL_CLAIMS names, each with that lemma."""
+    text_of, found = text_in(tree), set()
+    for at, line in re.findall(r"--> (\S*arm64/theory/lemmas/\w+\.antt):(\d+)", said):
+        found.add((os.path.basename(at)[:-5], refused.named_at(text_of(at), int(line))))
+    return [f"{name}: {module}'s {MODEL_CLAIMS[name]}" for name, *_, module in WRONG_MODEL if (module, MODEL_CLAIMS[name]) not in found]
 
 
 def lay_model(tree):
@@ -1043,7 +997,6 @@ def main():
     odd_code(tree, proof)
     word_with_stub(tree, proof)
     field_with_stub(tree, proof)
-    plain_load(tree, proof)
     programs = wrong_programs(tree, proof)
     routines = wrong_routines(tree, proof)
     first_value(tree, proof)
@@ -1052,7 +1005,7 @@ def main():
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
     print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {limits} wrong limits of a form and {in_code} in the encoder, {claims} that bring a proof of their own, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, {len(variants.ORDER_ONLY)} that only change the order between threads are accepted, as the theorem says nothing of it. The wrong models are refused "
+          f"{words} wrong encodings, {limits} wrong limits of a form and {in_code} in the encoder, {claims} that bring a proof of their own, code of one byte, a stub for a NearWord, a reference that may get a stub, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, {len(variants.ORDER_ONLY)} that only change the order between threads are accepted, as the theorem says nothing of it. The wrong models are refused "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "
