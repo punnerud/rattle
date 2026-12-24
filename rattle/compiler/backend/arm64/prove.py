@@ -504,6 +504,17 @@ WRONG_MODEL = [
 # but the meaning differs.
 MODEL_CLAIMS = {"CFINV does nothing": "by_words", "CSEL swaps its sources": "does_choose", "a post-index load moves first": "by_words",
                 "SBFM forgets the sign": "does_sign_extend", "SWPAL doesn't store": "makes_access", "UMULH gives the low half": "does_multiply"}
+# Of the right model this says the same as the lemma's own text, and AnTT accepts it. With the wrong one the lemma's own `rw` finds nothing to rewrite, which
+# would say nothing of the model, and here the store that is missing has to be there.
+MODEL_ALONG = {"SWPAL doesn't store": ("theory/lemmas/Atomic.antt", [
+    ("""              rw (same_count w, address, reads_register r (is_no_hole r) old)
+                (same_store (Small.byte_count w) (effective a s) (s.register r) bytes),
+              λ _. refl))
+makes_access image access (Locked LockedOp.Add""",
+     """              (λ j. Execute.stored (same_count w j) (address j) (reads_register r (is_no_hole r) old j) bytes)
+                ∙ same_store (Small.byte_count w) (effective a s) (s.register r) bytes,
+              λ _. refl))
+makes_access image access (Locked LockedOp.Add""")])}
 
 # The same for what no proof here uses yet, so only this Mac refuses it. The last says which of `richer.py`'s kinds has it.
 # The runs of compare.py. Those after the fourth are of what Quick writes most, and of the stack pointer.
@@ -977,7 +988,7 @@ WRONG_ROUTINES = [
     ("only a comment in the words", "runtime_words", WORDS, "/// `br xn`.", "/// `br xn`, to an address.", None),
     ("a Word that is of no form", "runtime_words", WORDS, "/// `br xn`.",
      "/// No form's.\npub fn odd() -> Word {\n    Word { bits: 1 }\n}\n\n/// `br xn`.", "IsWord 1"),
-    ("a routine that isn't made of words", "runtime", MACOS, 'definitions.push(routine(Runtime::Wake, "_wake", &calling(routines::WAKE), entry));',
+    ("a routine that isn't made of words", "runtime", MACOS, 'definitions.push(routine(Runtime::Wake, "_wake", &wake(), entry));',
      'definitions.push(crate::routine(Runtime::Wake, "_wake", crate::breakpoint()));', "macos_arm64-object-loop-call-init-goal"),
     ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&pushed::tail(), main));",
      "asm.append(&crate::breakpoint());", "macos_arm64-start_code-returns-goal"),
@@ -1201,7 +1212,7 @@ def wrong_model(slow):
     shutil.rmtree(tree)
     if slow:
         lay_out(tree)
-        changed(tree, EXECUTE, [(old, new) for _, old, new, _ in WRONG_MODEL])
+        lay_wrong_model(tree)
         proof = Proof(tree, OUT + "/wrong")
         proof.logic()
         for crate in below("arm64_theory") + ["arm64_theory"]:
@@ -1214,6 +1225,12 @@ def wrong_model(slow):
         print(f"refused by the proofs: all {len(WRONG_MODEL)}, in {', '.join(sorted(refused_in(said)))}", flush=True)
         shutil.rmtree(tree); shutil.rmtree(OUT + "/wrong")
     return len(WRONG_MODEL) + len(WRONG_RICHER)
+
+
+def lay_wrong_model(tree):
+    """All the errors of WRONG_MODEL, and what goes along with them."""
+    changed(tree, EXECUTE, [(old, new) for _, old, new, _ in WRONG_MODEL])
+    for file, edits in MODEL_ALONG.values(): changed(tree, file, edits)
 
 
 def not_in_claim(tree, said):

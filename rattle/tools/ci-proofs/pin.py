@@ -9,8 +9,9 @@
 
 pin.json has the sums of the three programs, the commit they were built from, and the run from nothing that they checked it in.
 `seed_step` is only for a run that didn't note how it ran its steps: the sum of the one_step.py that counts as that. The verdict says so.
+`red` is only for a run that ended red in jobs with wrong variants: each such job by its name, and why. No other job of the run may be red.
 README.md says when the pin has to move."""
-import json, os, shutil, subprocess, sys
+import json, os, re, shutil, subprocess, sys
 
 import tools
 
@@ -72,7 +73,27 @@ def have(commit):
         subprocess.run(["git", "-C", REPO, "fetch", "--quiet", "--depth", "1", "origin", commit], check=True)
 
 
+def red_jobs(run, repo):
+    """The jobs of a run that has ended that aren't green, by our names. The verdict is left out, as it is red whenever another one is."""
+    if (its := json.loads(tools.gh("api", f"repos/{repo}/actions/runs/{run}")))["status"] != "completed": raise SystemExit(f"::error::run {run}, the pin's, hasn't ended")
+    got = json.loads(tools.gh("api", f"repos/{repo}/actions/runs/{run}/jobs?filter=latest&per_page=100"))
+    if its["head_sha"] != pin()["commit"] or got["total_count"] != len(got["jobs"]): raise SystemExit(f"::error::run {run} is of commit {its['head_sha']}, with {got['total_count']} jobs, and that isn't what the pin says or what could be read")
+    return {re.sub(r" \((\d+)\)$", r"-\1", j["name"]) for j in got["jobs"] if j["conclusion"] not in ("success", "skipped")} - {"verdict"}
+
+
+def same_red():
+    """The pin's run is green, but for the jobs that pin.json names. Those may only be jobs with wrong variants: nothing is taken from them, and they always run again."""
+    said, repo = pin().get("red", {}), os.environ.get("GITHUB_REPOSITORY", "")
+    if more := [n for n, why in said.items() if not re.fullmatch(r"(arm64|o3|quick)-wrong-\d+", n) or not why.strip()]:
+        raise SystemExit(f"::error::pin.json may name only jobs with wrong variants as red, each with a reason, and not {', '.join(more)}")
+    if not repo: raise SystemExit("::error::GITHUB_REPOSITORY isn't set, so nobody can tell how the pin's run ended")
+    if (its := red_jobs(pin()["run"], repo)) != set(said):
+        raise SystemExit(f"::error::run {pin()['run']}, the pin's, is red in {', '.join(sorted(its)) or 'no job'}, and pin.json names {', '.join(sorted(said)) or 'none'}")
+    print(f"the pin's run is green{', but for ' + ', '.join(sorted(said)) if said else ''}")
+
+
 def guard():
+    same_red()
     have(old := pin()["commit"])
     if found := changed(old, "HEAD"):
         print("\n".join(found))

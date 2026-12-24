@@ -1,0 +1,96 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The addresses of the executable's sections, and of the objects' sections in them.
+
+mod Laying where
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.macho.specs.Linking use IsKept
+from Rattle.macho.types use
+    executable-Layout as Layout, executable-LinkEdit as LinkEdit, executable-Output as Output, executable-Place as Place, executable-Segment as Segment
+from RattleLemmas.Quantifiers use All
+from native.List use get_or, length
+from std.List use List
+from std.Path use ◌≡◌
+
+-- Each segment starts on a page of 2^14 bytes in memory and in the file, where zeros take no room.
+abbrev pub HasOffset : Output → Type 0
+HasOffset it = it.offset + 2 ^ 32 ≤ it.address + 3 * 2 ^ 14
+
+-- The image starts at 4 GiB and takes less than 2.
+pub record IsPlaced (it : Output) : Type 0 where
+  pub is_small : it.size < 2 ^ 32
+  pub is_after : 2 ^ 32 ≤ it.address
+  pub is_before : it.address < 2 ^ 32 + 2 ^ 31
+  pub has_offset : HasOffset it
+
+-- While the sections before `at` are laid out, the others are still at the image's start.
+pub record IsUpTo (at : ℕ) (it : Output) : Type 0 where
+  pub is_small : it.size < 2 ^ 32
+  pub is_aligned : it.align ≤ 14
+  pub is_after : 2 ^ 32 ≤ it.address
+  pub is_before : it.address ≤ at
+  pub has_offset : HasOffset it
+
+-- Its sections are among those in the order.
+abbrev pub IsPart : (order : ℕ) → Segment → Type 0
+IsPart order segment = segment.first + segment.count ≤ order
+
+-- The layout only gives addresses and offsets.
+abbrev pub EachKeepsSize : (old new : List Output) → Type 0
+EachKeepsSize old new =
+    (index : ℕ) (default : Output)
+    → index < length old
+    → ((get_or new index default).size ≡ (get_or old index default).size)
+      × ((get_or new index default).kind ≡ (get_or old index default).kind)
+
+abbrev pub KeepSizes : (old new : List Output) → Type 0
+KeepSizes old new = (length new ≡ length old) × EachKeepsSize old new
+
+pub record IsLaidOut (old new : List Output) (order : ℕ) (it : Layout) : Type 0 where
+  pub keeps : KeepSizes old new
+  pub are_placed : All IsPlaced new
+  pub has_first : 0 < length it.segments
+  pub few : length it.segments ≤ 3
+  pub are_parts : All (IsPart order) it.segments
+  pub is_after : 2 ^ 32 ≤ it.address
+  pub is_before : it.address < 2 ^ 32 + 2 ^ 31
+  pub is_shorter : it.offset + 2 ^ 32 ≤ it.address + 3 * 2 ^ 14
+  pub small_header : (it.header_bytes < 2 ^ 16) × (it.command_count < 2 ^ 16) × (it.commands_bytes < 2 ^ 16)
+
+-- Each kept section starts inside its output.
+abbrev pub HasRoom : List Output → List Place → Type 0
+HasRoom outputs places =
+    (index : ℕ) (place : Place)
+    → index < length places
+    → IsKept (get_or places index place)
+    → ((get_or places index place).output < length outputs)
+      × ((default : Output) → (get_or places index place).offset ≤ (get_or outputs (get_or places index place).output default).size)
+
+pub record AreStarts (places : List Place) (starts : List ℕ) : Type 0 where
+  pub same : length starts ≡ length places
+  pub are_small : All (λ start. start < 2 ^ 34) starts
+  pub are_after : (index : ℕ) (place : Place)
+      → index < length starts
+      → IsKept (get_or places index place)
+      → 2 ^ 32 ≤ get_or starts index 0
+
+-- What the header says of `__LINKEDIT`, which starts at `offset` in the file.
+pub record IsLinkEdit (order imports offset : ℕ) (it : LinkEdit) : Type 0 where
+  pub few_sections : order ≤ 255
+  pub few_symbols : 16 * (it.table.first_import + imports) ≤ 2 ^ 32 + 16
+  pub is_after : offset ≤ it.signature_offset
+  pub is_before : it.signature_offset < 2 ^ 32
+  pub small_offsets :
+      (it.rebase_offset < 2 ^ 32)
+      × (it.bind_offset < 2 ^ 32)
+      × (it.export_offset < 2 ^ 32)
+      × (it.symbols_offset < 2 ^ 32)
+      × (it.indirect_offset < 2 ^ 32)
+      × (it.names_offset < 2 ^ 32)
+  pub small_parts :
+      (length it.rebase < 2 ^ 32)
+      × (length it.bind < 2 ^ 32)
+      × (length it.exports < 2 ^ 32)
+      × (length it.indirect < 2 ^ 32)
+      × (length it.table.names < 2 ^ 32)

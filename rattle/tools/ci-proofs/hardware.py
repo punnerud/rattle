@@ -53,10 +53,12 @@ def parts_of_test(text):
             if len(slow) != 1 or slow[0].orelse: raise ValueError("wrong_model has another form, so hardware.py has to be looked at")
             f.body.remove(slow[0])
     def makes(s):
+        # The names in a comprehension are its own, and nothing outside sees them. One that `:=` gives a value is seen.
+        own = {id(n) for c in ast.walk(s) if isinstance(c, ast.comprehension) for n in ast.walk(c.target)}
         if isinstance(s, (ast.FunctionDef, ast.ClassDef)): return {s.name}
         if isinstance(s, (ast.Import, ast.ImportFrom)): return set()  # `modules` has them
         # An assignment makes its names. Of any other statement we don't know what it changes, so it counts with every name in it, but for modules.
-        return {n.id for n in ast.walk(s) if isinstance(n, ast.Name) and (isinstance(n.ctx, ast.Store) or not isinstance(s, (ast.Assign, ast.AnnAssign)))} - imported
+        return {n.id for n in ast.walk(s) if isinstance(n, ast.Name) and id(n) not in own and (isinstance(n.ctx, ast.Store) or not isinstance(s, (ast.Assign, ast.AnnAssign)))} - imported
     found, wanted, used = set(), set(ROOTS), []
     if missing := wanted - {n for s in body for n in makes(s)}: raise ValueError(f"prove.py has no {', '.join(sorted(missing))}")
     while True:

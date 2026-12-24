@@ -774,7 +774,8 @@ def model(prove, result):
     prove.run = measured(result)
     tree = prove.OUT + "/wrong-tree"
     prove.lay_out(tree)
-    prove.changed(tree, prove.EXECUTE, [(old, new) for _, old, new, _ in prove.WRONG_MODEL])
+    if hasattr(prove, "lay_wrong_model"): prove.lay_wrong_model(tree)
+    else: prove.changed(tree, prove.EXECUTE, [(old, new) for _, old, new, _ in prove.WRONG_MODEL])
     proof = prove.Proof(tree, prove.OUT + "/wrong")
     proof.logic()
     for crate in [*prove.below("arm64_theory"), "arm64_theory"]:
@@ -903,6 +904,7 @@ def earlier(job, folder):
         tools.download(run, f"result-{job}", folder + "/said", repo)
         with open(f"{folder}/said/{job}.json") as f: said = json.load(f)
         if (said["job"], said["run"], said["used"].get("rattle")) != (job, run, own) or not said.get("kept") or not said["made"].get(job + ".tar.zst"): return None
+        if not said.get("finished"): print(f"  run {run}: {job} failed or didn't end there, so nothing is taken from it"); return None
         return said
     def found():
         runs = (run for run in tools.runs_with(f"result-{job}", repo) if run != os.environ["RUN"])
@@ -1126,7 +1128,9 @@ def verdict(parts, folder, needs):
           f"This run also built the commit's own, with the sum {os.environ.get('NEW_SUM', '')}, and that one checked nothing here. "
           "**So the pinned compiler accepts the new sources. Whether the new one accepts them is said by the next full run.**\n\n"
           + (f"The run from nothing, {its['run']}, didn't note how it ran its steps. By reading its source, the command, the folder and the exit code are the same as "
-             "now, but its steps saw the runner's whole environment, and not a fixed list of variables.\n\n" if its.get("seed_step") else "") if TOGETHER else
+             "now, but its steps saw the runner's whole environment, and not a fixed list of variables.\n\n" if its.get("seed_step") else "")
+          + (f"**Run {its['run']} ended red, in jobs with wrong variants and in no other.** Nothing was taken from them, and all wrong variants of the parts named here ran now:\n\n"
+             + "".join(f"- `{n}`: {why}\n" for n, why in its["red"].items()) + "\n" if its.get("red") else "") if TOGETHER else
           f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. ")
     said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             by +

@@ -1,0 +1,159 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What follows from a finished layout, for the object writer.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Placing {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.link.specs.Internal.Layout use IsAt, IsLayoutOf, IsPlaced, IsSiteOf, Owns, address_in, find
+from Rattle.link.specs.Internal.Measure use definitions_in
+from Rattle.link.specs.Internal.Sections use end_of, section_of, size_in, start_of
+from Rattle.link.specs.Lemmas.Addresses use all_are_at, has_entry, item_is_in_section
+from Rattle.link.specs.Lemmas.Lists use All-flat_map_iff, All-map_iff
+from Rattle.link.specs.Lemmas.Owners use all_are_settled
+from Rattle.link.specs.Link use definitions_of, slot_size, suits
+from Rattle.link.specs.Placement use start_of_item
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.link.specs.Types.SectionSizes use Sizes
+from Rattle.link.types use
+    Text, layout-Owner as Owner, layout-measure-Placed as Placed, layout-table-Entry as Entry,
+    section-Section as Section, section-Site as Site
+from Rattle.macho.specs.Placing use AreReady, IsFrom, IsHome, IsReady, IsWhole
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use Runtime, Start, symbol-Symbol as Symbol
+from RattleLemmas.Proofs.Quantifiers use All-head
+from RattleLemmas.Quantifiers use All
+from RattleLemmas.Tests use IsTrue
+from native.List use get_elem?, get_or, get_or-map_of_lt, length, length-map, length-take_of_le
+from std.List use List, [], map, ◌∷◌
+from std.Option use some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+element : {A : Type 0} (xs : List A) (index : ℕ) → index < length xs → A
+element [] _ never = absurd (omega only never)
+element (first ∷ _) zero _ = first
+element (_ ∷ rest) (suc index) inside = element rest index (omega only inside)
+
+element_same : {A : Type 0} (xs : List A) (index : ℕ) (inside : index < length xs) (x : A)
+    → get_or xs index x ≡ element xs index inside
+unfolding element
+element_same [] _ never _ = absurd (omega only never)
+element_same (_ ∷ _) zero _ _ = refl
+element_same (_ ∷ rest) (suc index) inside x = element_same rest index (omega only inside) x
+
+-- The first of the items that are left has what they all have.
+pub first_of : {A : Type 0} (P : A → Type 0) (x : A) (rest xs : List A) → xs ≡ x ∷ rest → All P xs → P x
+first_of P x rest xs same each = All-head P x rest (subst (All P) same each)
+
+ends_low : (sizes : Sizes) (section : Section) → end_of sizes section ≤ 2 ^ 46
+ends_low sizes section = grind_qf only (sizes.fits, sizes.pages)
+
+mod _ {layout : Layout} {definitions : List Definition}
+    (is_layout : IsLayoutOf layout definitions) where
+  pub all_are_home : All (IsHome layout) definitions
+  all_are_home k d inside =
+      let it = get_or definitions k d in
+      let within = item_is_in_section is_layout k d inside in
+      record {
+        is_from = (within.0, omega only (within.1, ends_low layout.sizes (section_of it.contents)));
+        ends = within.1;
+        has_pointers = λ i p is_index.
+            ((is_layout.can_lay_out.are_placeable k d inside).0.1 i p is_index).0;
+      }
+
+  pub items_are_ready : AreReady layout layout.items
+  items_are_ready k d inside =
+      let it = (get_or layout.items k d).definition.now in
+      let settled = all_are_settled is_layout k d inside in
+      let homes : All (IsHome layout) (definitions_in layout.items) =
+        subst (All (IsHome layout)) (sym is_layout.has_items) all_are_home in
+      ((settled.0, rw (get_or-map_of_lt layout.items d it k _ inside) at (homes k it (rw length-map inside))),
+        settled.1)
+
+pub owned_are_ready : {layout : Layout} {objects : List Object}
+    → IsLayoutOf layout (definitions_of objects)
+    → (owners : List Owner) → map (λ it. it.object.now) owners ≡ objects
+    → All (Owns layout) owners
+    → All (λ owner. AreReady layout owner.items.now) owners
+owned_are_ready {layout} {objects} is_layout owners same own k d inside j item within =
+    let owner = get_or owners k d in
+    let each : All (λ (it : Object). All (IsHome layout) it.definitions) objects =
+      (All-flat_map_iff (IsHome layout) (λ (it : Object). it.definitions) objects).0 (all_are_home is_layout) in
+    let mapped : All (λ (it : Object). All (IsHome layout) it.definitions) (map (λ (it : Owner). it.object.now) owners) =
+      subst (All (λ (it : Object). All (IsHome layout) it.definitions)) (sym same) each in
+    let its : All (IsHome layout) owner.object.now.definitions =
+      (All-map_iff (λ (it : Object). All (IsHome layout) it.definitions) (λ (it : Owner). it.object.now) owners).0
+        mapped k d inside in
+    let homes : All (IsHome layout) (definitions_in owner.items.now) =
+      subst (All (IsHome layout)) (sym (own k d inside).definitions) its in
+    let settled = (own k d inside).are_settled j item within in
+    ((settled.0, (All-map_iff (IsHome layout) (λ (it : Placed). it.definition.now) owner.items.now).0 homes j item within),
+      settled.1)
+
+pub site_is_from : (layout : Layout) (it : Definition) (site : Site)
+    → IsHome layout it
+    → IsSiteOf layout it site
+    → IsFrom layout.sizes (section_of it.contents) site.address
+site_is_from layout it site home is_site = rw is_site.address home.is_from
+
+-- The item that an entry of the table is of.
+pub entry_is_from : {layout : Layout} (symbol : Symbol) (entry : Entry)
+    → IsWhole layout
+    → find layout symbol ≡ some entry
+    → (item : Placed) × (entry.index < length layout.items)
+      × (get_or layout.items entry.index item ≡ item)
+      × (symbol_of item.definition.now ≡ symbol)
+      × IsTrue (suits symbol item.definition.now.contents)
+      × IsFrom layout.sizes (section_of item.definition.now.contents) entry.site.address
+entry_is_from {layout} symbol entry is_layout is_found =
+    let items = layout.items in
+    let definitions = definitions_in items in
+    let (k, it, inside, is_it, same) = is_layout.finds.has_only symbol (rw is_found refl) in
+    let (own, own_is_found, own_is) = rw is_it at (has_entry is_layout k it inside) in
+    let equal : own ≡ entry = grind_qf only (own_is_found, is_found, same) in
+    let within : k < length items = rw length-map at inside in
+    let item = element items k within in
+    let item_is : get_or items k item ≡ item = element_same items k within item in
+    let its : item.definition.now ≡ it =
+      grind_qf only (get_or-map_of_lt items item it k (λ (placed : Placed). placed.definition.now) within, item_is, is_it) in
+    let ready = rw item_is at (items_are_ready is_layout k item within) in
+    let slot = rw (item_is, its) at (is_layout.is_measured.slots k item within) in
+    let site_same : entry.site.address ≡ address_in layout (symbol_of it) =
+      rw (← equal, own_is.site, ← slot) (rw its at ready.0.0.site.address) in
+    let index_is : entry.index ≡ k =
+      rw (← equal, own_is.index) (length-take_of_le k definitions (omega only inside)) in
+    let placeable = rw is_it at (is_layout.can_lay_out.are_placeable k it inside) in
+    (item, rw index_is within, rw index_is item_is, rw its same,
+      rw (its, ← same) placeable.0.0, rw (its, site_same) (rw its at ready.0.1.is_from))
+
+-- An item of `size` bytes at `site` in its section, and what its slot has beside it.
+pub record HasSlot (sizes : Sizes) (section : Section) (size : ℕ) (site : Site) (start slack : ℕ) : Type 0 where
+  pub after : start ≤ site.address
+  pub ends : site.address - start + size ≤ size_in sizes section
+  pub is_small : size_in sizes section ≤ 2 ^ 43
+  pub pads : site.padding ≤ slack
+  pub has_small_slack : slack ≤ 2 ^ 43
+
+pub slot_is : (layout : Layout) (item : Placed) (site : Site) (section : Section) (start slack : ℕ)
+    → IsReady layout item × IsPlaced layout item.definition.now
+    → IsSiteOf layout item.definition.now site
+    → section ≡ section_of item.definition.now.contents
+    → start ≡ start_of layout.sizes section
+    → size_of item.definition.now.contents + slack ≡ slot_size item.definition.now.contents
+    → HasSlot layout.sizes section (size_of item.definition.now.contents) site start slack
+slot_is layout item site section start slack ready is_site section_is start_is slack_is =
+    let home = ready.0.1 in
+    let from = site_is_from layout item.definition.now site home is_site in
+    let from_start : start ≤ site.address = rw (start_is, section_is) from.0 in
+    let ends : site.address + size_of item.definition.now.contents ≤ start + size_in layout.sizes section =
+      rw (start_is, section_is, is_site.address) home.ends in
+    let padding = rw (← is_site.padding) at ready.1.padding in
+    record {
+      after = from_start;
+      ends = omega only (from_start, ends);
+      is_small = grind_qf only (layout.sizes.fits, layout.sizes.pages);
+      pads = omega only (padding, slack_is);
+      has_small_slack = omega only (ready.1.fits, slack_is);
+    }
