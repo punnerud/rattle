@@ -2,24 +2,26 @@
 
 -- Constants, addresses and operands.
 
-from Arm64.Decode use Size, decode, bits16, bits32, bits64, bits8, ldr, unscaled
+from Arm64.Decode use Size, decode, bits16, bits32, bits64, bits8, ldr, richer, unscaled
+from Arm64.Richer use sum_constant
 use Arm64.Execute
-from Arm64.Execute use byte_count, signed, wrap
+from Arm64.Execute use byte_count, is_predictable, signed, wrap
 from Arm64.State use Registers, reg, with_pc, with_reg
 from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_processor.specs.Chip use arm64_chip, wanted
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use
-    is_add, is_load, is_load_there, is_movk, is_movz, is_orr, number-lt, size_for
+    is_add, is_load, is_load_there, is_movk, is_movn, is_movz, is_orr, is_short_add, is_short_sub, number-lt, size_for
 from Rattle.arm64_processor.specs.Lemmas.Steps use
     AreWords, Goes, HasWords, Stands, and_word, ends, first_step, is_no_hole, no_hole, no_stack, no_words, on, reads_register, register-lt, then,
     word_at, writes_aside
 from Rattle.assembler.specs.Encoding use
     IsI32, SourceFitsTypes, access_words, address_words, constant_words, memory_word, place_word, three_registers, is_near_base, load_word, low_bits, move_word, number,
-    sign_extended, source_words
+    part_word, short_sum, sign_extended, source_words, sum_words
 from Rattle.assembler.specs.Follows use Allows, Runs
 from Rattle.assembler.specs.Instructions use
     Address, Bits16, Bits32, Bits64, Bits8, Imm, Mem, Reg, Register, Source, Width
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Lemmas.Words use few_address, few_constant
 use Rattle.assembler.specs.Machine as Small
 from Rattle.assembler.specs.Machine use
     Core, effective, immediate_word, source_access, source_word
@@ -28,10 +30,11 @@ from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use range
 from RattleLemmas.Widths use FitsSigned
 from native.Bits use zero-bit_or
-from native.Bool use eqb
-from native.List use length
+from RattleLemmas.Proofs.Tests use le_of_leb, lt_of_ltb
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
 from std.Option use some
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
@@ -115,28 +118,83 @@ pub run_constant :
     → HasWords image pc (constant_words d n ++ more)
     → Stands hole s pc now
     → ((after : Cpu Registers) (last : ℕ)
-        → last ≡ pc + 16
+        → last ≡ pc + 4 * length (constant_words d n)
         → Stands hole s last after
         → after.registers.x d ≡ n
         → HasWords image last more
         → Runs arm64_chip image (plain readable writable) Then after)
     → Goes image (plain readable writable) Then now
-run_constant {image} {readable} {writable} {Then} {hole} {s} {now} d n pc is_number is_aside sizes
-      (then first (then second (then third (then fourth more)))) old rest =
-    let at_first = old.is_at in
-    let one = moves_on d _ is_aside (omega only sizes) old in
-    let two = moves_on d _ is_aside (omega only sizes) one in
-    let three = moves_on d _ is_aside (omega only sizes) two in
-    let four = moves_on d _ is_aside (omega only sizes) three in
-    first_step (word_at at_first first) (omega only (at_first, sizes))
-      (is_movz d n (omega only is_number)) refl tt (on (
-        first_step (word_at one.is_at second) (omega only (one.is_at, sizes))
-          (is_movk d n 1 (omega only is_number) (omega only)) refl tt (on (
-            first_step (word_at two.is_at third) (omega only (two.is_at, sizes))
-              (is_movk d n 2 (omega only is_number) (omega only)) refl tt (on (
-                first_step (word_at three.is_at fourth)
-                  (omega only (three.is_at, sizes)) (is_movk d n 3 (omega only is_number) (omega only)) refl tt
-                  (rest _ _ (omega only) four (grind_qf only (is_number, sizes)) more)))))))
+run_constant {image} {readable} {writable} {Then} {hole} {s} {now} {more} d n pc is_number is_aside sizes words old rest =
+    by_size (ltb n (2 ^ 16)) (ltb n (2 ^ 32)) (leb (2 ^ 64 - 2 ^ 16) n) (leb (2 ^ 64 - 2 ^ 32) n)
+      refl refl refl refl words rest
+  where
+    chosen : (a b c e : Bool) → List ℕ
+    chosen a b c e =
+        cond a [ part_word 0xD2800000 d n 0 ] (
+          cond b [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1 ] (
+            cond c [ part_word 0x92800000 d (2 ^ 64 - 1 - n) 0 ] (
+              cond e [ part_word 0x92800000 d (2 ^ 64 - 1 - n) 0, part_word 0xF2800000 d n 1 ]
+                [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1, part_word 0xF2800000 d n 2,
+                  part_word 0xF2800000 d n 3 ])))
+
+    Rest : List ℕ → Type 0
+    Rest own =
+        (after : Cpu Registers) (last : ℕ)
+        → last ≡ pc + 4 * length own
+        → Stands hole s last after
+        → after.registers.x d ≡ n
+        → HasWords image last more
+        → Runs arm64_chip image (plain readable writable) Then after
+
+    at_first : now.registers.pc ≡ pc
+    at_first = old.is_at
+
+    by_size : (a b c e : Bool)
+        → ltb n (2 ^ 16) ≡ a
+        → ltb n (2 ^ 32) ≡ b
+        → leb (2 ^ 64 - 2 ^ 16) n ≡ c
+        → leb (2 ^ 64 - 2 ^ 32) n ≡ e
+        → HasWords image pc (chosen a b c e ++ more)
+        → Rest (chosen a b c e)
+        → Goes image (plain readable writable) Then now
+    by_size true _ _ _ is _ _ _ (then first more) rest =
+        let small = lt_of_ltb n (2 ^ 16) is in
+        first_step (word_at at_first first) (omega only (at_first, sizes)) (is_movz d n (omega only is_number)) refl tt
+          (rest _ _ (omega only) (moves_on d _ is_aside (omega only sizes) old) (grind_qf only (is_number, small)) more)
+    by_size false true _ _ _ is _ _ (then first (then second more)) rest =
+        let small = lt_of_ltb n (2 ^ 32) is in
+        let one = moves_on d _ is_aside (omega only sizes) old in
+        first_step (word_at at_first first) (omega only (at_first, sizes)) (is_movz d n (omega only is_number)) refl tt (on (
+          first_step (word_at one.is_at second) (omega only (one.is_at, sizes))
+            (is_movk d n 1 (omega only is_number) (omega only)) refl tt
+            (rest _ _ (omega only) (moves_on d _ is_aside (omega only sizes) one) (grind_qf only (is_number, small)) more)))
+    by_size false false true _ _ _ is _ (then first more) rest =
+        let high = le_of_leb (2 ^ 64 - 2 ^ 16) n is in
+        first_step (word_at at_first first) (omega only (at_first, sizes))
+          (is_movn d (2 ^ 64 - 1 - n) is_number) refl tt
+          (rest _ _ (omega only) (moves_on d _ is_aside (omega only sizes) old) (grind_qf only (is_number, sizes, high)) more)
+    by_size false false false true _ _ _ is (then first (then second more)) rest =
+        let high = le_of_leb (2 ^ 64 - 2 ^ 32) n is in
+        let one = moves_on d _ is_aside (omega only sizes) old in
+        first_step (word_at at_first first) (omega only (at_first, sizes))
+          (is_movn d (2 ^ 64 - 1 - n) is_number) refl tt (on (
+          first_step (word_at one.is_at second) (omega only (one.is_at, sizes))
+            (is_movk d n 1 (omega only is_number) (omega only)) refl tt
+            (rest _ _ (omega only) (moves_on d _ is_aside (omega only sizes) one) (grind_qf only (is_number, sizes, high)) more)))
+    by_size false false false false _ _ _ _ (then first (then second (then third (then fourth more)))) rest =
+        let one = moves_on d _ is_aside (omega only sizes) old in
+        let two = moves_on d _ is_aside (omega only sizes) one in
+        let three = moves_on d _ is_aside (omega only sizes) two in
+        let four = moves_on d _ is_aside (omega only sizes) three in
+        first_step (word_at at_first first) (omega only (at_first, sizes))
+          (is_movz d n (omega only is_number)) refl tt (on (
+            first_step (word_at one.is_at second) (omega only (one.is_at, sizes))
+              (is_movk d n 1 (omega only is_number) (omega only)) refl tt (on (
+                first_step (word_at two.is_at third) (omega only (two.is_at, sizes))
+                  (is_movk d n 2 (omega only is_number) (omega only)) refl tt (on (
+                    first_step (word_at three.is_at fourth)
+                      (omega only (three.is_at, sizes)) (is_movk d n 3 (omega only is_number) (omega only)) refl tt
+                      (rest _ _ (omega only) four (grind_qf only (is_number, sizes)) more)))))))
 
 -- ## Addresses
 
@@ -149,12 +207,83 @@ there registers same = omega only same
 pub scratch_isn't_ours : {hole d : ℕ} → 16 ≤ d → (r : Register) → eqb (number r) hole ≡ false → eqb (number r) d ≡ false
 scratch_isn't_ours is_high r _ = grind_qf only (number-lt r, is_high)
 
-pub added : {base offset n word : ℕ}
-    → base ≡ word
-    → offset ≡ n
-    → {immediate : ℕ} → n ≡ immediate
-    → wrap (Execute.total base (offset % 2 ^ 64) 0) % 2 ^ 64 ≡ Small.wrap (word + immediate)
-added first second third = rw (first, second, third) (omega only)
+-- A sum of a register and a constant, in `d`: `hole` for a register of ours, and otherwise X16.
+pub run_sum :
+    {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu Registers → Type 0}
+    {hole : ℕ} {s : Core} {now : Cpu Registers} {more : List ℕ}
+    (d : ℕ) (base : Register) (n pc : ℕ)
+    → d < 31
+    → ((r : Register) → eqb (number r) hole ≡ false → eqb (number r) d ≡ false)
+    → ((at : ℕ) (it : Cpu Registers) → Stands no_hole s at it → Stands hole s at it)
+    → (n < 2 ^ 64) × (pc % 4 ≡ 0) × (pc + 20 < 2 ^ 64)
+    → HasWords image pc (sum_words d (number base) n ++ more)
+    → Stands no_hole s pc now
+    → ((after : Cpu Registers) (last : ℕ)
+        → last ≡ pc + 4 * length (sum_words d (number base) n)
+        → Stands hole s last after
+        → after.registers.x d % 2 ^ 64 ≡ Small.wrap (s.register base + n)
+        → HasWords image last more
+        → Runs arm64_chip image (plain readable writable) Then after)
+    → Goes image (plain readable writable) Then now
+run_sum {image} {readable} {writable} {Then} {hole} {s} {now} {more} d base n pc is_number is_aside opens sizes words old rest =
+    by_size (ltb n 4096) (ltb (2 ^ 64 - 4096) n) refl refl words rest
+  where
+    sum : ℕ
+    sum = three_registers 0x8B000000 d (number base) 16
+
+    chosen : (a b : Bool) → List ℕ
+    chosen a b =
+        cond a [ short_sum 0x91000000 d (number base) n ] (
+          cond b [ short_sum 0xD1000000 d (number base) (2 ^ 64 - n) ] (constant_words 16 n ++ [ sum ]))
+
+    Rest : List ℕ → Type 0
+    Rest own =
+        (after : Cpu Registers) (last : ℕ)
+        → last ≡ pc + 4 * length own
+        → Stands hole s last after
+        → after.registers.x d % 2 ^ 64 ≡ Small.wrap (s.register base + n)
+        → HasWords image last more
+        → Runs arm64_chip image (plain readable writable) Then after
+
+    is_base : reg now.registers (number base) ≡ s.register base
+    is_base = reads_register base (is_no_hole base) old
+
+    by_size : (a b : Bool)
+        → ltb n 4096 ≡ a
+        → ltb (2 ^ 64 - 4096) n ≡ b
+        → HasWords image pc (chosen a b ++ more)
+        → Rest (chosen a b)
+        → Goes image (plain readable writable) Then now
+    by_size true _ is _ (then first more) rest =
+        let small = lt_of_ltb n 4096 is in
+        first_step (word_at old.is_at first) (omega only (old.is_at, sizes))
+          (is_short_add d (number base) n (is_number, omega only (number-lt base), small))
+          refl tt
+          (rest _ _ (omega only) (moves_on d _ is_aside (omega only sizes) (opens _ _ old)) (rw is_base (grind_qf only)) more)
+    by_size false true _ is (then first more) rest =
+        let high = lt_of_ltb (2 ^ 64 - 4096) n is in
+        first_step (word_at old.is_at first) (omega only (old.is_at, sizes))
+          (is_short_sub d (number base) (2 ^ 64 - n) (is_number, omega only (number-lt base), omega only high)) refl tt
+          (rest _ _ (omega only) (moves_on d _ is_aside (omega only sizes) (opens _ _ old)) (rw is_base (grind_qf only (high, sizes))) more)
+    by_size false false _ _ words rest =
+        run_constant {more = sum ∷ more} 16 n pc (omega only) (scratch_isn't_ours (omega only)) (sizes.0, sizes.1, omega only sizes)
+          (subst (HasWords image pc) (append_assoc (constant_words 16 n) [ sum ] more) words) old adds
+      where
+        few : length (constant_words 16 n) ≤ 4
+        few = (few_constant 16 n).1
+
+        adds : (after : Cpu Registers) (last : ℕ)
+            → last ≡ pc + 4 * length (constant_words 16 n)
+            → Stands no_hole s last after
+            → after.registers.x 16 ≡ n
+            → HasWords image last (sum ∷ more)
+            → Runs arm64_chip image (plain readable writable) Then after
+        adds after last is_last stands has (then first more_words) =
+            on (first_step (word_at stands.is_at first) (omega only (stands.is_at, is_last, sizes))
+              (is_add d (number base) 16 (omega only (is_number, number-lt base))) refl tt
+              (rest _ _ (omega only (is_last, length-append (constant_words 16 n) [ sum ]))
+                (moves_on d _ is_aside (omega only (is_last, few, sizes)) (opens _ _ stands))
+                (rw (reads_register base (is_no_hole base) stands, has) (grind_qf only)) more_words))
 
 pub run_address :
     {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu Registers → Type 0}
@@ -165,30 +294,18 @@ pub run_address :
     → HasWords image pc (address_words a ++ more)
     → Stands no_hole s pc now
     → ((after : Cpu Registers) (last : ℕ)
-        → last ≡ pc + 20
+        → last ≡ pc + 4 * length (address_words a)
         → Stands no_hole s last after
         → after.registers.x 16 % 2 ^ 64 ≡ effective a s
         → HasWords image last more
         → Runs arm64_chip image (plain readable writable) Then after)
     → Goes image (plain readable writable) Then now
-run_address {image} {readable} {writable} {Then} {s} {now} {more} a pc fits sizes words old rest =
-    run_constant {more = three_registers 0x8B000000 16 (number a.base) 16 ∷ more} 16 (sign_extended a.offset) pc
-      (omega only) (scratch_isn't_ours (omega only)) (rw same.0 same.1, sizes.0, omega only sizes) words old adds
-  where
-    same : (sign_extended a.offset ≡ immediate_word a.offset) × (immediate_word a.offset < 2 ^ 64)
-    same = immediate_is a.offset fits
-
-    adds : (after : Cpu Registers) (last : ℕ)
-        → last ≡ pc + 16
-        → Stands no_hole s last after
-        → after.registers.x 16 ≡ sign_extended a.offset
-        → HasWords image last (three_registers 0x8B000000 16 (number a.base) 16 ∷ more)
-        → Runs arm64_chip image (plain readable writable) Then after
-    adds after last is_last stands has (then sum more_words) =
-        on (first_step (word_at stands.is_at sum) (omega only (stands.is_at, is_last, sizes))
-          (is_add 16 (number a.base) 16 (omega only (number-lt a.base))) refl tt
-          (rest _ _ (omega only is_last) (moves_on 16 _ (scratch_isn't_ours (omega only)) (omega only (is_last, sizes)) stands)
-            (added (reads_register a.base (is_no_hole a.base) stands) has same.0) more_words))
+run_address {s = s} a pc fits sizes words old rest =
+    let (same, is_word) = immediate_is a.offset fits in
+    run_sum 16 a.base (sign_extended a.offset) pc (omega only) (scratch_isn't_ours (omega only)) (λ _ _ it. it)
+      (rw same is_word, sizes.0, sizes.1) words old
+      λ after last is_last stands has more_words.
+        rest after last is_last stands (has ∙ ap (λ it. Small.wrap (s.register a.base + it)) same) more_words
 
 -- ## Operands
 
@@ -269,11 +386,13 @@ run_source {image} {readable} {writable} {Then} {s} {now} {more} (Mem a) pc fits
           (is_load Bits64 17 a (omega only)) (near_address a fits is_near old (is_no_hole a.base)) words old
           λ after stands has more. rest after (pc + 4) refl stands has more
     by_near false _ words rest =
-        run_address {more = place_word 0x38400000 Bits64 17 ∷ more} a pc fits (omega only sizes) words old
+        run_address {more = place_word 0x38400000 Bits64 17 ∷ more} a pc fits (omega only sizes)
+          (subst (HasWords image pc) (append_assoc (address_words a) [ place_word 0x38400000 Bits64 17 ] more) words) old
           λ after last is_last stands address words.
-          on (loads 16 0 (place_word 0x38400000 Bits64 17) last omega (omega only (is_last, sizes))
+          on (loads 16 0 (place_word 0x38400000 Bits64 17) last omega (omega only (is_last, few_address a, sizes))
             (is_load_there 17 (omega only) Bits64) (there after.registers address) words stands
-            λ after stands has more. rest after (last + 4) (omega only is_last) stands has more)
+            λ after stands has more. rest after (last + 4)
+              (omega only (is_last, length-append (address_words a) [ place_word 0x38400000 Bits64 17 ])) stands has more)
 run_source {s} (Imm n) pc fits _ sizes words old rest =
     let (same, is_word) = immediate_is n fits in
     run_constant 17 (sign_extended n) pc (omega only) (scratch_isn't_ours (omega only))
