@@ -124,6 +124,11 @@ def edits_of(prove, name, it):
         case "WRONG_ROUTINES", (_, _, file, old, new, _): return [(file, [(old, new)])], None
         case "WRONG_PROGRAMS", (_, file, pairs, module): return [(file, pairs)], module
         case "WRONG_CODE", (_, file, old, new, *_): return [(file, [(old, new)])], None
+        case "WRONG_LIMITS", (_, old, new):  # in all of FORMS alike, but the second may lack the text. What goes along is in one of them
+            has = lambda f, text: (at := place(f)) and text in text_of(at)
+            along = [(next((f for f in prove.FORMS if has(f, a)), prove.FORMS[1]), [(a, b)]) for a, b in prove.LIMITS_ALONG.get(it[0], [])]
+            return [(f, [(old, new)]) for f in prove.FORMS if f != prove.FORMS[1] or has(f, old)] + along, None
+        case ("WRONG_ENCODER" | "WRONG_WRITER"), (_, old, new, _): return [(prove.ENCODER if name == "WRONG_ENCODER" else prove.WRITER, [(old, new)])], None
         case "WRONG_ORDER", _: return [], None  # order/'s own script holds its texts, and makes all the changes in memory
     return None
 
@@ -135,7 +140,7 @@ def of_prove(prove):
             try: found = edits_of(prove, name, it)
             except (TypeError, ValueError): found = None
             if found is None: fault(f"{line_of(PROVE, name + ' = ')}: preflight.py doesn't know the shape of {name}. Teach it in edits_of"); break
-            for file, pairs in found[0]: edit(PROVE, it[0], file, pairs, name != "WRONG_PROGRAMS")
+            for file, pairs in found[0]: edit(PROVE, it[0], file, pairs, name not in ("WRONG_PROGRAMS", "WRONG_LIMITS"))
             if found[1] and found[1] not in modules(): fault(f"{row(PROVE, it[0])}: no module is named {found[1]}")
     for name, (file, pairs) in prove.PROOFS.items(): edit(PROVE, name, file, pairs, True)
     for name, file in (("ODD_CODE", prove.WRITER), ("WORD_WITH_STUB", prove.FIELDS), ("FIELD_WITH_STUB", prove.REFERENCES), ("PLAIN_LOAD", prove.LINES)):
