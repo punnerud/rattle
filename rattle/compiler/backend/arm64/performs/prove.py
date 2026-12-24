@@ -1591,15 +1591,9 @@ WRONG = [
     ("the encoder shifts long lanes right by V17", LANE_CODE, "registers(0x6EE04400, d, 17, 16)", "registers(0x6EE04400, d, 17, 17)", "arm64_performs theorem"),
 ]
 
-# Mistakes that these theorems don't catch, since they are about one thread and say nothing of the order between threads.
-# Each has to be accepted. If one is refused, the theorems have come to say more, or the proof no longer fits the variant.
-# The order between threads needs a proof of its own (M7.4), and that one has to refuse them.
-UNORDERED = [
-    ("a compare-exchange has no barrier", A + "performs/specs/Forms/Syncing.antt", [
-        (form("Syncing"), "0xD50339BF", "0xD503201F"), (A + "performs/src/syncing.rt", "0xD50339BF", "0xD503201F"),
-        (lemma("Exchanging"), "0xD50339BF", "0xD503201F"), (lemma("Exchanging"), "(richer Richer.barrier)", "hint"),
-        (lemma("Exchanging"), "from Arm64.Decode use ", "from Arm64.Decode use hint, ")], None, None),
-]
+# Mistakes that these theorems don't catch, since they are about one thread. None is known now: a compare-exchange without its barrier
+# is refused above, since the processor's model asks for the barrier.
+UNORDERED = []
 WRONG += UNORDERED
 
 
