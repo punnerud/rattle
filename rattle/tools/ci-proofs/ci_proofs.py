@@ -33,7 +33,7 @@ GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 1
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "codegen": 210}
 # The changes that prove.py tries one at a time, each in a function of its own.
-SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord",
+SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord", "field_with_stub": "a reference that may get a stub",
           "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
 # Those that try several, with the lists that name them. A name comes with what it is about, as the first of each list is a comment.
 SEVERAL = {"wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")), "wrong_routines": ("the runtime", ("WRONG_ROUTINES",))}

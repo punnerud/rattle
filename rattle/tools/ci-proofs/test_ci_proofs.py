@@ -40,6 +40,7 @@ def stand_in(prove, seen, out):
             return "\n".join(f"--> x/arm64/theory/lemmas/{m}.antt" for *_, m in prove.WRONG_MODEL)
         if differs(tree, prove.WRITER) and (crate, step) == ("assembler", "theorem"): return "assembler-not_loadable"
         if differs(tree, prove.FIELDS) and (crate, step) == ("object", "contracts"): return "--> x/object/lemmas/Stubs.antt"
+        if differs(tree, prove.REFERENCES) and (crate, step) == ("assembler", "contracts"): return "--> x/assembler/lemmas/Symbols.antt"
         if differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns"
         if (crate, step) == ("first_value", "typing") and "pos 1" in text_of(f"{tree}/{prove.CRATES[crate][0]}/proofs/Invariants.antt"):
             return "COUNT doesn't have the type and first value"

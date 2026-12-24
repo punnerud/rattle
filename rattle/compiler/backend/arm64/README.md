@@ -80,7 +80,7 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 - those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - each of 2 false claims about whole programs, and of 3 wrong functions of `codegen`, is refused at the claim or contract that it breaks,
-- a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
+- a stub for an ARM64 reference is refused, and so are a reference whose field may get one and a plain load where the tables' listings ask for an ordered one,
 - a thread local whose description has the wrong first value is refused by `typing`, after `theorem` has accepted it,
 - a word of no form, and routines that aren't made of words, are refused in the function that makes them,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
