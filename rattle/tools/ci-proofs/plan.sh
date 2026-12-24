@@ -21,6 +21,11 @@ check "the list of crates that depend on the target is right" python3 -B rattle/
 check "the jobs together run what prove.py runs" python3 -B $own/test_ci_proofs.py
 test=rattle/compiler/backend/arm64/quick/test_prove.py
 if [ -e $test ]; then check "what quick/prove.py says that it will run fits together" python3 -B $test; fi
+# Two of the original's own checks that concern ARM64 too. The job `x86-original` runs them as well, but that is no part of `all`.
+if find --version 2>/dev/null | grep -q GNU; then
+  check "the trusted definitions stay apart from the lemmas" python3 -B $own/trusted.py
+  check "no spec names a lemma module, on ARM64" python3 -B $own/lemmas.py arm64
+fi
 if [ ${#failed[@]} -gt 0 ]; then printf 'FAILED: %s\n' "${failed[@]}"; exit 1; fi
 [ "$(uname)" = Linux ] || echo "This isn't Linux, so tests that need it may have been skipped above, and they still have to pass there."
 echo "all of the plan's checks passed on $(git rev-parse HEAD) with the parts $parts"

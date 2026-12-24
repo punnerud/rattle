@@ -78,6 +78,16 @@ variant that breaks `flat`'s code goes through its whole theorem, so those are s
 ground of its own, as its logic has one layer more. **It hasn't been run yet.** The tests compare the commands with the script's, with a
 stand-in for the compiler, and not their order: a job proves theorems after all contracts, and the script crate by crate.
 
+## The parts of a round, and the part `shared`
+
+We prove macOS only. A round is `all o3 quick shared`. The parts `x86`, `x86-all` and `x86-tests` are a run of their own,
+`x86 x86-all x86-tests`, which holds up no round. Its verdict says that it is no full check.
+
+`shared` has the theorem of each crate that the Mac compiler is built from, that no script of ARM64 checks, and that has no change
+of ours below it. `ci_proofs.py shared` lists them from the build files and prove.py's lists. Its jobs are `x86-shared-*`, as they
+run the original's files with the target x86_64-linux, like every step of the ARM64 parts. The crates that UNCHECKED.md names
+are in no part. Of the library only `heap` is in it: the theorems of the library for macOS aren't checked by any job here.
+
 ## The part `x86-all`
 
 `all` proves the crates in `X86`, and `check.sh` those that ARM64 changes. The compiler has many more. `x86-all` has the x86-64 theorem

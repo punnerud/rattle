@@ -318,6 +318,10 @@ class Steps(unittest.TestCase):
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])
             self.assertFalse([c for c in more if c[0] == "logic"])
             print(f"\nx86-all: theorems of {len(proved)} crates")
+            # The crates of part shared get their theorems from jobs of their own, on the same ground.
+            of_shared = [c for job in ci_proofs.jobs(["shared"]) for c in played(job, at + "/out-shared", **tools)[0] if job != "x86-ground"]
+            self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in of_shared if c[0] == "theorem"), sorted(ci_proofs.the_shared()))
+            print(f"shared: theorems of {len(ci_proofs.the_shared())} crates")
             # The compiler's own tests, each with `--tests` on its own steps alone, where the build has that.
             of_tests = [c for job in ci_proofs.jobs(["x86-tests"])[1:] for c in played(job, at + "/out", **tools)[0]]
             labels = ci_proofs.crates_of_tests()
@@ -1083,8 +1087,21 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
             said = subprocess.run(words, env=env, check=True, capture_output=True, text=True).stdout.strip()
             self.assertEqual(said, "", f"{of or 'the baseline'}'s statements.tsv lacks these")
 
+    def test_every_crate_that_ships_with_a_theorem_is_in_a_part(self):
+        """By the steps that the jobs of our rounds have, and not by the list that the part shared is made from."""
+        ships = ci_proofs.shipped()
+        theirs = [c for c in ships if c not in ci_proofs.without_theorem(ships)]
+        steps = [s.split() for its in ci_proofs.expected(["arm64", "o3", "quick", "shared"]).values() for s in its]
+        proved = {s[1] for s in steps if s[-1] == "theorem"}
+        nowhere = [c for c in theirs if c not in proved and c not in ci_proofs.said_unchecked()]
+        # Their theorems for macOS are in check.sh alone, as the README says. A new crate of the library has to be named here.
+        self.assertEqual(sorted(nowhere), sorted(c for c in ("access", "alloc", "core", "global", "os", "std")))
+        of_shared = {s[1] for job, its in ci_proofs.expected(["shared"]).items() if job != "x86-ground" for s in (it.split() for it in its)}
+        self.assertFalse(of_shared & set(ci_proofs.said_unchecked()))
+        self.assertLessEqual(of_shared, set(ships))
+
     def test_ci_proofs(self):
-        for bad in ("", "arm", "recheck", "all x86"):
+        for bad in ("", "arm", "recheck", "all arm64"):
             with self.assertRaises(SystemExit): ci_proofs.asked(bad)
         self.assertEqual(ci_proofs.asked("all"), list(ci_proofs.PARTS))
         self.assertEqual(ci_proofs.asked("all x86-all"), [*ci_proofs.PARTS, "x86-all"])
