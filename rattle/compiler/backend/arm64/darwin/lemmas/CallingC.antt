@@ -6,14 +6,15 @@
 from Arm64.Decode use Instr, add_stack, decode, richer
 use Arm64.Execute
 from Arm64.Execute use access_of, execute, is_predictable
-from Arm64.Richer use ahead, moves, pair, pair_vector
 use Arm64.Richer
+from Arm64.Richer use ahead, moves, pair, pair_vector
 from Arm64.State use Registers, with_pc, with_reg
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 use Rattle.arm64_darwin.specs.Lemmas.Entering
 from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
 use Rattle.arm64_darwin.specs.Lemmas.Library
-from Rattle.arm64_darwin.specs.Lemmas.Library use fewer, find, found, is_without, still_without, without
+from Rattle.arm64_darwin.specs.Lemmas.Library use
+    fewer, find, found, is_without, still_without, without
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
 from Rattle.arm64_theory.specs.Lemmas.Operands use same_load, same_store
 from Rattle.assembler.specs.Follows use Allows, Runs
@@ -22,7 +23,7 @@ from Rattle.assembler.specs.Machine use load, stored
 from RattleFunction.Processor use Cpu, Image, plain
 from native.Bool use eqb
 from native.List use get_or, length
-from std.Bool use Bool, false, true
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
@@ -30,12 +31,12 @@ from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
 -- ## Words in a row
 
-abbrev pub row : List ℕ → (at : ℕ) → (ram : ℕ → ℕ) → ℕ → ℕ
+abbrev pub row : List ℕ → (at : ℕ) (ram : ℕ → ℕ) → ℕ → ℕ
 row [] _ ram = ram
 row (word ∷ rest) at ram = row rest (at + 8) (stored 8 at word ram)
 
-pub row_writes : (words : List ℕ) (at : ℕ) (ram : ℕ → ℕ)
-    → Writes at (8 * length words) ram (row words at ram)
+pub row_writes :
+    (words : List ℕ) (at : ℕ) (ram : ℕ → ℕ) → Writes at (8 * length words) ram (row words at ram)
 row_writes [] at ram = record { keeps = λ _ _. refl }
 row_writes (word ∷ rest) at ram = record {
   keeps = λ a apart.
@@ -53,8 +54,8 @@ row_has (word ∷ rest) at ram zero _ fits =
     ∙ load-stored 8 at word ram
     ∙ omega only fits
 row_has (word ∷ rest) at ram (suc i) inside fits =
-    ap (λ place. load 8 place (row rest (at + 8) (stored 8 at word ram)))
-      (omega : at + 8 * suc i ≡ at + 8 + 8 * i)
+    let same : at + 8 * suc i ≡ at + 8 + 8 * i = omega in
+    ap (λ place. load 8 place (row rest (at + 8) (stored 8 at word ram))) same
     ∙ row_has rest (at + 8) (stored 8 at word ram) i (omega only inside) fits
 
 -- ## Steps
@@ -199,8 +200,8 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       → Allows (plain readable writable) (wanted (some (Execute.writes low 8)))
       → ((after : Cpu Registers) → At (suc k) sp known (stored 8 low a ram) after → Goes after)
       → Goes now
-  stores_one {sp} {address} {a} {known} {ram} {now} k t n offset low knows is_near word means n_plain
-        has_n has_t (is_low_one, fits) allowed rest =
+  stores_one {sp} {address} {a} {known} {ram} {now} k t n offset low knows is_near word means
+        n_plain has_n has_t (is_low_one, fits) allowed rest =
       let x = now.registers.x in
       let at_n : x n % 2 ^ 64 ≡ address = found n known x has_n knows.has in
       let place : (x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ low =
@@ -274,3 +275,48 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
           has = knows.has;
           has_ram = knows.has_ram;
         }))
+
+  -- `STP` of two vectors: only where they go is claimed.
+  pub stores_vectors :
+      {word sp address : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k t u n offset low : ℕ)
+      → At k sp known ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (richer (pair_vector false (ahead n offset) t u))
+      → eqb n 31 ≡ false
+      → find n known ≡ some address
+      → (low ≡ address + offset) × (low + 32 < 2 ^ 64)
+      → Allows (plain readable writable) (wanted (some (Execute.writes low 32)))
+      → ((new : ℕ → ℕ)
+          → Writes low 32 ram new
+          → (after : Cpu Registers) → At (suc k) sp known new after
+          → Goes after)
+      → Goes now
+  stores_vectors {sp} {address} {known} {ram} {now} k t u n offset low knows is_near word means
+        n_plain has_n (is_low_one, fits) allowed rest =
+      let x = now.registers.x in
+      let a = now.registers.q t % 2 ^ 128 in
+      let b = now.registers.q u % 2 ^ 128 in
+      let at_n : x n % 2 ^ 64 ≡ address = found n known x has_n knows.has in
+      let place : (x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ low =
+        rw at_n (omega only (is_low_one, fits)) in
+      let next : (low + 16) % 2 ^ 64 ≡ low + 16 = omega only fits in
+      Entering.step {readable = readable} {writable = writable} Goal base sp
+        {i = richer (pair_vector false (ahead n offset) t u)} knows.at (omega only is_aligned) word
+        means refl (rw (n_plain, place) allowed)
+        (rest (stored 16 (low + 16) b (stored 16 low a ram))
+          (record {
+            keeps = λ at outside.
+                (stored_writes 16 (low + 16) b (stored 16 low a ram)).keeps at (omega only outside)
+                ∙ (stored_writes 16 low a ram).keeps at (omega only outside);
+          })
+          _
+          (record {
+            at = rw knows.at (omega only (is_low, is_near));
+            has_sp = knows.has_sp;
+            has = knows.has;
+            has_ram =
+                rw (n_plain, place, next, knows.has_ram, same_store 16 low a ram)
+                  (same_store 16 (low + 16) b (stored 16 low a ram));
+          }))
