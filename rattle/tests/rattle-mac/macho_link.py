@@ -287,6 +287,8 @@ BAD = {
     "shared relocations": (make(sections=[(DATA, b"__data", 0, 0, 0, 0, None, None, 0)], relocations=[(0, 0, 2, 1, BRANCH26)]), "parts that overlap"),
     "zeros over 4 GiB": (make(sections=[(DATA, b"b%d" % it, 0, 2**32 - 1, 0, 0, 0, 0, 1) for it in range(2)]), "and macOS only starts one that takes fewer than 2147483648 (2 GiB)"),
     "two symbol tables": (make(tables=2), "two symbol tables"),
+    # The linker's own `__got` is the 256th.
+    "255 sections and a GOT": (make([MAIN, (7, 1, 0, 0, 0)], text=LOADS, sections=[(DATA, b"s%d" % it, 0, 1, 0, 0, 0, 0, 1) for it in range(254)], relocations=[(0, 1, 2, 1, GOT_PAGE21), (4, 1, 2, 1, GOT_PAGEOFF12)]), "more than 255 sections"),
     "300 sections": (make(sections=[(DATA, b"s%d" % it, 0, 1, 0, 0, 0, 0, 1) for it in range(300)]), "more than 255 sections"),
     "40000 symbols of one long name": (make([MAIN] + [(7, 0x24, 0, 0, 0)] * 40000, strings=b"\0_main\0" + b"a" * 40000 + b"\0"), "names share too much"),
     "4000 sections of one relocation list": (make(sections=[(b"__DWARF", b"x", 0, 0, 0, 0, None, None, 0)] * 4000, relocations=[(0, 8, 2, 0, ADDEND)] * 16000), "parts that overlap"),

@@ -38,6 +38,8 @@
 
 ghost { from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from Rattle.macho.specs.Linking use HasSymbol, IsInOutput, IsResolved, IsTarget, IsWorld };
+ghost { from Rattle.link.specs.Link use IsAlignment };
+ghost { from Rattle.macho.specs.Reading use AreRead };
 ghost { from RattleLemmas.Results use IfOk };
 ghost { from native.List use length };
 ghost { from std.Path use ◌≡◌ };
@@ -196,7 +198,9 @@ struct Output {
 }
 
 impl Output {
-    fn new(segment: usize, name: [u8; 16], kind: u32, attributes: u32, appearance: usize) -> Self {
+    fn new(segment: usize, name: [u8; 16], kind: u32, attributes: u32, appearance: usize) -> Self
+        ensures { result.size ≡ 0 }
+    {
         let group = group_of(segment, &name, kind);
         Output {
             segment,
@@ -638,12 +642,12 @@ pub fn write(
     // __LINKEDIT.
     let rebase = rebase_opcodes(&mut fixups.rebases, segments.as_slice())?;
     let bind = bind_opcodes(&mut fixups.binds, imports.as_slice(), is_weak.as_slice(), segments.as_slice())?;
+    if order.len() > MAX_SECTIONS {
+        return Err(String::from("the executable would have more than 255 sections"));
+    }
     let mut ordinal = vec![0u8; outputs.len()];
     for position in 0..order.len() {
         ordinal[order[position]] = (position + 1) as u8;
-    }
-    if order.len() > MAX_SECTIONS {
-        return Err(String::from("the executable would have more than 255 sections"));
     }
     let table = symbol_table(&world, outputs.as_slice(), ordinal.as_slice(), imports.as_slice(), is_weak.as_slice());
     let mut indirect: Vec<u8> = Vec::new();
@@ -972,7 +976,9 @@ fn local_key(resolution: Resolution) -> u64 {
 }
 
 /// Joins the sections of each segment and name, and says where each object's section goes.
-fn gather(inputs: &[MachInput], parsed: &[Parsed]) -> Result<(Vec<Output>, Vec<Vec<Place>>), String> {
+fn gather(inputs: &[MachInput], parsed: &[Parsed]) -> Result<(Vec<Output>, Vec<Vec<Place>>), String>
+    requires { AreRead inputs.now parsed.now }
+{
     let mut outputs: Vec<Output> = Vec::new();
     let mut places: Vec<Vec<Place>> = Vec::with_capacity(parsed.len());
     for number in 0..parsed.len() {
@@ -1051,7 +1057,9 @@ fn same_name(a: &[u8; 16], b: &[u8; 16]) -> bool {
 }
 
 /// Each external symbol that an object defines, by name.
-fn definitions(inputs: &[MachInput], parsed: &[Parsed]) -> Result<HashMap<Vec<u8>, (usize, usize)>, String> {
+fn definitions(inputs: &[MachInput], parsed: &[Parsed]) -> Result<HashMap<Vec<u8>, (usize, usize)>, String>
+    requires { AreRead inputs.now parsed.now }
+{
     let mut defined: HashMap<Vec<u8>, (usize, usize)> = HashMap::new();
     for number in 0..parsed.len() {
         let bytes = inputs[number].bytes.as_slice();
@@ -1082,7 +1090,9 @@ fn imports_of(
     inputs: &[MachInput],
     parsed: &[Parsed],
     defined: &HashMap<Vec<u8>, (usize, usize)>,
-) -> Result<(Vec<Vec<u8>>, Vec<bool>, Vec<usize>), String> {
+) -> Result<(Vec<Vec<u8>>, Vec<bool>, Vec<usize>), String>
+    requires { AreRead inputs.now parsed.now }
+{
     let mut names: Vec<(Vec<u8>, bool, usize)> = Vec::new();
     for number in 0..parsed.len() {
         let bytes = inputs[number].bytes.as_slice();
@@ -1127,7 +1137,9 @@ fn resolutions_of(
     parsed: &[Parsed],
     defined: &HashMap<Vec<u8>, (usize, usize)>,
     import_index: &HashMap<Vec<u8>, usize>,
-) -> Result<Vec<Vec<Resolution>>, String> {
+) -> Result<Vec<Vec<Resolution>>, String>
+    requires { AreRead inputs.now parsed.now }
+{
     let mut all = Vec::with_capacity(parsed.len());
     for number in 0..parsed.len() {
         let bytes = inputs[number].bytes.as_slice();
@@ -1616,18 +1628,26 @@ fn put_segment(
     protection: u32,
     sections: u32,
     flags: u32,
-) {
+)
+    requires { (sections < 2 ^ 8) × (length name.now ≤ 16) }
+{
     put_u32s(out, &[LC_SEGMENT_64, 72 + 80 * sections]);
     put_name(out, name);
     put_u64s(out, &[address, vm_size, offset, file_size]);
     put_u32s(out, &[protection, protection, sections, flags]);
 }
 
-fn put_padded(out: &mut Vec<u8>, text: &[u8], size: u64) {
+fn put_padded(out: &mut Vec<u8>, text: &[u8], size: u64)
+    requires { (length text.now ≤ size) × (length out.old + size < 2 ^ 64) }
+    ensures { length out.new ≡ length out.old + size }
+{
     out.extend_from_slice(text);
     out.resize(out.len() + (size as usize - text.len()), 0);
 }
 
-fn rounded(value: u64, align: u64) -> u64 {
+fn rounded(value: u64, align: u64) -> u64
+    requires { IsAlignment align × (value + align ≤ 2 ^ 64) }
+    ensures { (value ≤ result) × (result < value + align) }
+{
     value + padding_at(value, align)
 }
