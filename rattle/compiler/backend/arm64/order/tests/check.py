@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, LISTED, TOUCHED, MAPPED, REUSED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Listed", "Touched", "Mapped", "Reused"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, TOUCHED, MAPPED, REUSED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Touched", "Mapped", "Reused"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -70,8 +70,9 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("nothing passes an STLR", TURNS, "Acquires g x ⊎ (In x g.size × (g.kind x ≡ swap_store) × (g.by_system x ≡ false))\n      → Ob g x y", "Acquires g x ⊎ Releases g x\n      → Ob g x y", "nothing_passes"),
     # Threads that take turns.
     ("nothing orders what is before a failed compare-exchange, as without the barrier", WEAK,
-     "→ HasNeeds t k → Writes t j\n        → weak.place t i < weak.place t j",
-     "→ HasNeeds t k → Writes t j\n        → 0 ≤ 0", "doesn't_stop"),
+     "→ code.is_fenced t k (weak.gave t) ≡ true → Writes t j\n        → weak.place t i < weak.place t j",
+     "→ code.is_fenced t k (weak.gave t) ≡ true → Writes t j\n        → 0 ≤ 0", "doesn't_stop"),
+    ("a failed compare-exchange orders without its barrier", WEAK, "→ code.is_fenced t k (weak.gave t) ≡ true → Writes t j", "→ code.is_fenced t k (weak.gave t) ≡ code.is_fenced t k (weak.gave t) → Writes t j", "drawn_is_kept"),
     ("a store needn't come after what it needs", WEAK,
      "weak.needs t i j → i < j → weak.place t i < weak.place t j",
      "weak.needs t i j → i < j → 0 ≤ 0", "writes_right"),
@@ -124,8 +125,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
      "g.by_system x ≡ false → g.by_system w ≡ false → Ob x w",
      "g.by_system x ≡ false → g.by_system w ≡ false → Ob w x", "lands_after"),
     ("an STLR orders what is before it with what is after it", WEAK,
-     "atomic t k ≡ true → HasNeeds t k → Writes t j",
-     "atomic t k ≡ true → single t k ≡ false → Writes t j", "drawn_is_kept"),
+     "atomic t k ≡ true → HasNeeds t k\n        → code.is_fenced t k (weak.gave t) ≡ true",
+     "atomic t k ≡ true → single t k ≡ false\n        → code.is_fenced t k (weak.gave t) ≡ true", "drawn_is_kept"),
     ("the barrier may come after the store", DRAWN,
      "(g.slot f < d.number t j)",
      "(g.slot f < suc (d.number t j))", "lands_after"),
@@ -195,8 +196,12 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a store may leave another value", OF_RUN, "            × (g.value (r.store t n a) ≡ steps.leaves (r.before t n) (got t n) a)", "            × (g.value (r.store t n a) ≡ g.value (r.store t n a))", "its_value"),
     ("a load may be said to store", OF_RUN, "may_store (loads _ _ _) it = it ≡ false", "may_store (loads _ _ _) it = Unit", "left_is"),
     ("an update that stores nothing may leave something else", OF_RUN, "in_all parts.limit (does_here t n) a ≡ true → steps.leaves (r.before t n) (got t n) a ≡ got t n a", "in_all parts.limit (does_here t n) a ≡ true → got t n a ≡ got t n a", "wrote_it"),
-    ("the barrier after a CASAL that fails may be missing", OF_RUN, "(steps.orders (r.before t m) ≡ some load_fence)", "(m ≡ m)", "is_drawn"),
-    ("the barrier after a CASAL that fails may come too late", OF_RUN, "× (n < m) × (m < later) ×", "× (n < m) × (m ≤ later) ×", "parted_by"),
+    ("an update that has to store may leave it out", OF_RUN, "→ steps.may_fail (r.before t n) ≡ false\n          → r.stores_too t n ≡ true", "→ steps.may_fail (r.before t n) ≡ false\n          → is_update (does_here t n) ≡ true", "is_drawn"),
+    ("what is after a compare-exchange needn't be a barrier", STEPPED, "(orders (next s bytes) ≡ some load_fence)", "(orders (next s bytes) ≡ orders (next s bytes))", "is_drawn"),
+    ("the first example has a NOP after its CASALB", MEETS, "(cond (eqb pc 4) 0xD50339BF", "(cond (eqb pc 4) 0xD503201F", "barriers"),
+    ("the compiler's barrier stands only where the CASAL fails", COMPILED,
+     "(cond (eqb pc 8) 0xD50339BF (cond (eqb pc 12) 0xEB11001F\n      (cond (eqb pc 16) 0xAA1103E0 ",
+     "(cond (eqb pc 8) 0xEB11001F (cond (eqb pc 12) 0x54000040\n      (cond (eqb pc 16) 0xD50339BF ", "has_barrier"),
     ("a barrier's event may be of another kind", OF_RUN, "× In f g.size × (g.kind f ≡ kind) ×", "× In f g.size × (g.kind f ≡ g.kind f) ×", "fence_at"),
     ("any word is a barrier", ON_ARM64, "(some load_fence) none)\n\n", "(some load_fence) (some fence))\n\n", "barrier_is"),
     ("DMB ISHST is a barrier for loads", ON_ARM64, "cond (eqb word 0xD50339BF) (some load_fence) none", "cond (eqb word 0xD5033ABF) (some load_fence) none", "barrier_is"),
@@ -227,24 +232,15 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("DMB ISHLD around a call is enough", OF_RUN, "× (n < m) × (m < later) × (steps.orders (r.before t m) ≡ some fence)", "× (n < m) × (m < later) × (steps.orders (r.before t m) ≡ some load_fence)", "parted_by"),
     ("a store may depend on a load across a call", FOLLOWED, "from < n → n ≤ to → (arm64", "from < n → n < to → (arm64", "some_call"),
     ("the second example has no barrier after its call", BOTH, "(cond (eqb pc 32) 0xD5033BBF", "(cond (eqb pc 32) 0xD50339BF", "barrier_b5"),
-    ("the second example's CASALB stores another value", BOTH, "(cond (eqb n 2) 7", "(cond (eqb n 2) 8", "swap_here"),
+    ("the second example's LDADDALB adds 1", BOTH, "cond (eqb n 0) 1 (cond (eqb n 1) 1 ", "cond (eqb n 0) 1 (cond (eqb n 1 || eqb n 2) 1 ", "swap_here"),
     ("the second example's last store needs no load", BOTH, "(cond (eqb pc 8) 0x38400003", "(cond (eqb pc 8) 0x38400001", "needs_it"),
     ("the second example's store isn't STLRB", BOTH, "0x089FFC01", "0x38000001", "a1"),
     # The compiler's forms.
-    ("the barrier after a failed CASAL is a NOP", FENCED, "pub has_barrier : word_at (at + 16) ≡ 0xD50339BF", "pub has_barrier : word_at (at + 16) ≡ 0xD503201F", "leads_to_barrier"),
-    ("B.NE goes over the barrier", FENCED, "* 2 ^ 10) 0xEB11001F 0x54000040\n  encodes size", "* 2 ^ 10) 0xEB11001F 0x54000041\n  encodes size", "encodes"),
-    ("the comparison is with X16", FENCED, "* 2 ^ 10) 0xEB11001F 0x54000040\n  encodes size", "* 2 ^ 10) 0xEB10001F 0x54000040\n  encodes size", "encodes"),
-    ("the optimizer compares 32 bits after a CASAL of 64", FENCED, "optimizes : Compares bits64 17 0xAA0003F1 0xEB11001F", "optimizes : Compares bits64 17 0xAA0003F1 0x6B11001F", "optimizes"),
-    ("a jump may lead in between a form's words", FENCED, "(n ≡ suc m) × ((at_step t m).pc ≡ from)", "(n ≡ suc m) × ((at_step t m).pc ≡ (at_step t m).pc)", "leads_to_barrier"),
-    ("the drawing may leave out a store that the model makes", FENCED, "r.ran t n → decode (word_at (at_step t n).pc) ≡ some i\n      → is_update (does (some (chip i)) (at_step t n)) ≡ true\n      → r.stores_too t n", "r.ran t n → decode (word_at (at_step t n).pc) ≡ some i\n      → is_update (does (some (chip i)) (at_step t n)) ≡ true\n      → r.stores_too t (suc n)", "leads_to_barrier"),
+    ("a jump may lead in between a form's words", FENCED, "(n ≡ suc m) × ((at_step t m).pc ≡ from)", "(n ≡ suc m) × ((at_step t m).pc ≡ (at_step t m).pc)", "before_first"),
     ("a store that Arm lets a failed CASAL make changes a table's word", TABLES, "word_of executable before (g.location store) ≡ g.value store\n", "g.value store ≡ g.value store\n", "changes_nothing"),
     ("nothing is asked before the call", FENCED, "pub has_barrier : word_at at ≡ 0xD5033BBF", "pub has_barrier : word_at at ≡ word_at at", "before_first"),
     ("nothing is asked after the call", FENCED, "pub has_other : word_at (at + 8) ≡ 0xD5033BBF", "pub has_other : word_at (at + 8) ≡ word_at (at + 8)", "after_second"),
-    ("16 bits are put aside for a CASALB", COMPILED, "0xD3401C11", "0xD3403C11", "is_exchange"),
     ("the program has no barrier after the call", COMPILED, "(cond (eqb pc 28) 0xD5033BBF", "(cond (eqb pc 28) 0xD503201F", "is_called"),
-    ("other bits are asked not to be a CASAL's", LISTED, "% 2 ^ 9 ≡ 71)", "% 2 ^ 9 ≡ 70)", "no_casal_bits"),
-    ("a list may have a NOP for the encoder's barrier", LISTED, "0xEB11001F ∷ 0x54000040 ∷ 0xD50339BF ∷ rest", "0xEB11001F ∷ 0x54000040 ∷ 0xD503201F ∷ rest", "in_form"),
-    ("a distance isn't said to be data", LISTED, "IsData (data_word _ _) zero = Unit", "IsData (data_word _ _) zero = ⊥", "in_form"),
     # What an instruction touches.
     ("an instruction doesn't go on by the last byte that it loads", TOUCHED, "address ≤ a → a < address + size → one a ≡ other a", "address ≤ a → suc a < address + size → one a ≡ other a", "same_load"),
     ("a store leaves its own last byte", TOUCHED, "Spares (some (writes address size)) a = (address + size ≤ 2 ^ 64) × ¬ ((address ≤ a) × (a < address + size))", "Spares (some (writes address size)) a = (address + size ≤ 2 ^ 64) × ¬ ((address ≤ a) × (suc a < address + size))", "leaves_the_rest"),
@@ -270,7 +266,6 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a refused mapping answers 0", CALLS, "(answer s 0) no_pages\n", "(answer s 0) 0\n", "refused_whole"),
     ("a refused mapping stores zeros at what it answers", CALLS, "(cond (eqb (s.x 0) no_pages) 0 (pages_in", "(cond (eqb (s.x 0) 0) 0 (pages_in", "is_what"),
     ("the words of a call may have no second step", FENCED, "× (word_at (pc + 2 ^ 64) ≡ suc (word_at pc))", "× (word_at pc ≡ word_at pc)", "is_fenced_after"),
-    ("the drawing may leave out what the kernel stores in its table", FENCED, "StoresAsItMay = (t n : ℕ) → r.ran t n → may_store (does (op_of (word_at (at_step t n).pc)) (at_step t n)) (r.stores_too t n)", "StoresAsItMay = (t n : ℕ) → r.ran t n → r.ran t n", "is_fenced"),
     ("the second example's call never gives the page back", BOTH, "(cond (eqb pc (2 ^ 64 + 44)) 0x100000015 0)", "(cond (eqb pc (2 ^ 64 + 44)) 0x100000014 0)", "b4"),
     ("the second example's table is stored before what the call leaves in the page", BOTH, "in_order = of_event 0 1 2 5 3 4 6 7 8 9 10 11 12 13 14", "in_order = of_event 0 1 2 5 3 4 6 7 12 8 9 10 11 13 14", "is_a_run"),
     ("the rules forbid the late load without the barrier before an unmapping", REUSED, "never_loads_late : IsAllowed (loads_late true) → ⊥", "never_loads_late : IsAllowed (loads_late false) → ⊥", "never_loads_late"),
