@@ -8,13 +8,15 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌
 from Rattle.image_theory.specs.Image use Assembled
 from Rattle.image_theory.specs.Lemmas.Spots use found_below
 from Rattle.o3_bytes.specs.Lemmas.Kept use has_room, still_written
+from Rattle.o3_bytes.specs.Lemmas.Linking use is_one_word
 from Rattle.o3_bytes.specs.Lemmas.Lists use get_elem?-append
 from Rattle.o3_bytes.specs.Lines use Line, Referent, pool, pool_byte, referent_of, symbol
-from Rattle.o3_bytes.specs.Relocated use Relocated, Waits, Written, reference
+from Rattle.o3_bytes.specs.Relocated use Relocated, Waits, Written, field_of, reference
 from Rattle.o3_emit.specs.Internal use IsEncoded, line_of, pool_of
 from Rattle.o3_emit.types use line-Line as Source-Line
 from Rattle.object.specs.Code use AreInside, width
-from Rattle.object.types use relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.object.types use
+    relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from native.Decide use dec_lt
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, length-map
 from std.List use List, [], map, ◌++◌, ◌∷◌
@@ -48,11 +50,12 @@ mod _ (lines : List Line) (ends : List ℕ) where
   pub record Filled (count constants : ℕ) (relocations : List (Relocation Symbol)) : Type 0 where
     pub has_pool : (end : ℕ) → WaitsBelow count pool end → 0 < constants
     pub lists_each : (it : Symbol) (end : ℕ)
-        → WaitsBelow count (symbol it) end
-        → (i : ℕ) × (get_elem? relocations i ≡ some (reference it end))
+        → (own : WaitsBelow count (symbol it) end)
+        → (i : ℕ) × (get_elem? relocations i ≡ some (reference it (field_of own.line) end))
     pub lists_only : (i : ℕ) (it : Relocation Symbol)
         → get_elem? relocations i ≡ some it
-        → (end : ℕ) × WaitsBelow count (symbol it.target) end × (it ≡ reference it.target end)
+        → (end : ℕ) × (own : WaitsBelow count (symbol it.target) end)
+          × (it ≡ reference it.target (field_of own.line) end)
 
   pub none_yet : (constants : ℕ) → Filled 0 constants []
   none_yet _ = record {
@@ -128,7 +131,8 @@ mod _ {lines : List Line} {ends : List ℕ} {count : ℕ} where
 
       pub lists : (own : Symbol)
           → referent_of line ≡ some (symbol own)
-          → Filled lines ends (suc count) constants (relocations ++ [ reference own (get_or ends count 0) ])
+          → Filled lines ends (suc count) constants 
+              (relocations ++ [ reference own (field_of line) (get_or ends count 0) ])
       lists own refers = record {
         has_pool = λ end it. filled.has_pool end (waited_before (λ same. cc) it);
         lists_each = λ other end it. elim (before_or_now it) [
@@ -137,7 +141,7 @@ mod _ {lines : List Line} {ends : List ℕ} {count : ℕ} where
               (i, get_elem?-append relocations _ i _ listed)
           | inr now ↦
               let same : own ≡ other = cc only (refers, ap referent_of now.0 ∙ it.refers) in
-              (length relocations, rw (← same, ← now.1) (last_is_found _ relocations))
+              (length relocations, rw (← same, ← now.0, ← now.1) (last_is_found _ relocations))
         ];
         lists_only = λ i it listed. elim (earlier_or_last _ relocations i it listed) [
           | inl earlier ↦
@@ -179,10 +183,10 @@ mod _ {source : List Source-Line} {encoded ends : List ℕ} (it : IsEncoded sour
       omega only (room, it.has_ends.1 count (is_index count line is_line), it.is_whole.0,
         it.is_assembled.inside (suc count))
 
-  abbrev waits_below : {own : Symbol} {end : ℕ}
-      → Waits lines it.piece own end
+  abbrev waits_below : {own : Symbol} {field : Field} {end : ℕ}
+      → Waits lines it.piece own field end
       → WaitsBelow lines ends (length source) (symbol own) end
-  waits_below (i, line, is_line, refers, ends_there) = record {
+  waits_below (i, line, is_line, refers, _, ends_there) = record {
     index = i;
     line = line;
     is_below = is_index i line is_line;
@@ -191,10 +195,11 @@ mod _ {source : List Source-Line} {encoded ends : List ℕ} (it : IsEncoded sour
     ends_there = it.has_ends.1 i (is_index i line is_line) ∙ sym ends_there;
   }
 
-  abbrev waits : {own : Symbol} {end : ℕ}
-      → WaitsBelow lines ends (length source) (symbol own) end
-      → Waits lines it.piece own end
-  waits own = (own.index, own.line, own.is_line, own.refers,
+  abbrev waits : {target : Symbol} {field : Field} {end : ℕ}
+      (own : WaitsBelow lines ends (length source) (symbol target) end)
+      → field ≡ field_of own.line
+      → Waits lines it.piece target field end
+  waits own is_field = (own.index, own.line, own.is_line, own.refers, is_field,
       sym own.ends_there ∙ it.has_ends.1 own.index own.is_below)
 
   pub are_inside : {count constants size : ℕ} {relocations : List (Relocation Symbol)}
@@ -204,7 +209,7 @@ mod _ {source : List Source-Line} {encoded ends : List ℕ} (it : IsEncoded sour
   are_inside {relocations = relocations} filled is_longer i default is_index =
       let (_, own, same) = filled.lists_only i _ (get_elem?-eq-get_or relocations default is_index) in
       omega only (is_inside own.index own.line _ own.is_line own.refers, own.ends_there, is_longer,
-        ap (λ r. r.offset + width r.field) same)
+        ap (λ r. r.offset + width r.field) same, is_one_word own.line)
 
   abbrev start : ℕ
   start = (length encoded + 15) / 16 * 16
@@ -243,7 +248,10 @@ mod _ {source : List Source-Line} {encoded ends : List ℕ} (it : IsEncoded sour
     pool_fits = omega only is_last;
     has_header = inl (omega only it.is_whole.1);
     has_pool = has_pool;
-    lists_each = λ own end waiting. filled.lists_each own end (waits_below waiting);
+    lists_each = λ own field end waiting.
+        rw (waiting.4) (filled.lists_each own end (waits_below waiting));
     lists_only = λ i own listed.
-        let (end, waiting, same) = filled.lists_only i own listed in (end, waits waiting, same);
+        let (end, waiting, same) = filled.lists_only i own listed in
+        let is_field : own.field ≡ field_of waiting.line = ap (λ r. r.field) same in
+        (end, waits waiting is_field, same ∙ ap (λ field. reference own.target field end) (sym is_field));
   }

@@ -149,7 +149,7 @@ WRONG = [
         (NAMING, "goes (branch_if (opposite_code c) 6) first (is_branch 6 _", "goes (branch_if (opposite_code c) 5) first (is_branch 5 _"),
         (NAMING, "signed 21 (4 * 6)", "signed 21 (4 * 5)")], None, "o3_bytes/Naming"),
     # The linker may give a `Near` a stub of x86 code, and nothing is known of what that does here: see `Reaches` in assembler/specs/Loaded.antt.
-    ("references by x86-64's field, which can get a stub", SPELLING, ("types use NearWord,", "field_of _ = NearWord"), ("types use Near,", "field_of _ = Near"), "Referring"),
+    ("references by x86-64's field, which can get a stub", SPELLING, ("types use Branch26, NearWord,", "field_of _ = NearWord"), ("types use Branch26, Near,", "field_of _ = Near"), "Referring"),
     ("a far jump by one word", SPELLING, "(eqb size 8)", "(eqb size 9)", "flat_emission/Leaping"),
     ("later code may read PF", SPELLING, "claims _ Flag.pf = false", "claims _ Flag.pf = true", "flat_emission/Rights"),
     # x86's atomic addition sets the flags, and LDADDAL sets none.
@@ -180,8 +180,9 @@ WRONG = [
     ("the marker isn't looked for", Q + "src/encode/finish.rt", "            has_none = false;", "            has_none = true;", "Finish"),
     ("refused code is handed out all the same", Q + "src/encode.rt", "finish::has_no_refusal(&laid.bytes)", "finish::has_no_refusal(&self.whole)", "Finishing"),
     ("an instruction without words leaves nothing", Q + "src/encode.rt", "        self.four(1);", "        self.four(0);", "Encode"),
-    ("a call without the load of its distance", Q + "src/encode/control.rt", "0x1000_00D0);\n    out.word(0x9800_0091);", "0x1000_00D0);\n    out.word(0xD503_201F);", "Control"),
-    ("a call by another field than the lines say", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "    for_call(out);\n    out.refer(Field::Near, symbol);", "Control"),
+    ("a call that pushes nothing", Q + "src/encode/control.rt", "    out.word(NEXT);\n    out.word(PUSH);\n}", "    out.word(NEXT);\n    out.word(0xD503_201F);\n}", "Control"),
+    ("the encoder's calls return to their last word", Q + "src/encode/control.rt", "NEXT: u32 = 0x1000_0070", "NEXT: u32 = 0x1000_0050", "Control"),
+    ("a call by another field than the lines say", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::Branch26, symbol);", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "Control"),
 ]
 
 
