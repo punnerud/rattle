@@ -85,8 +85,8 @@ wording was needed for it: a byte that one thread is about to read plainly may o
   `logic/semantics/machine/src/History.antt` agrees but for two cases (`MayMix` in `refinement/threads/src/Mixing.antt`): two `SeqCst` updates, and a
   compare-exchange as the only one that may write. The theorem says nothing of a source that does either. All other pairs are
   proved to be on the same bytes, the runtime's own words among them: tables, slots and spare pages (`atomics_match`).
-- **`to_system`: the way from the program's call to `munmap` itself.** The theorem takes a program that gives pages back. It asks that the import's
-  words reach `munmap` with the same request, and that is still to be proved. A call also has to lie between two `DMB ISH`, which only
+- **`to_system`: the way from the program's call to libSystem itself.** The theorem takes a program that gives pages back, waits, wakes or yields.
+  It asks that the import's words reach the function with the same request, and that is still to be proved. For `munmap`, the call also has to lie between two `DMB ISH`, which only
   `unmap_pages` does so far: a thread's end and a start that fails have the first alone.
 
 It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started later. A
@@ -134,9 +134,14 @@ outside the image (`AreOutside`). For macOS itself that is where `dyld` puts lib
   (`AreOutside`). There `word_at` is 0, which `decode` has no instruction for. Inside the image that kernel serves only the two traps, a word of
   zeros and `BRK #1`, and `decode` has neither. So no word of the model asks for a service.
 
-**So a thread is followed only up to its next jump into libSystem, unless it is for `munmap`.** A run has only words of the model and calls of
-`munmap` (`is_known` in `OfRun`). At another call it may stop, but nothing here goes on after it: not after a wait, a wake or `sched_yield`, so not
-through a contended lock either.
+**So a thread is followed only up to its next jump into libSystem, unless it is to unmap, wait, wake or yield.** A run has only words of the model
+and these calls (`is_known` in `OfRun`). At another call it may stop, but nothing here goes on after it, such as `mmap` or `pthread_create`.
+
+**A wait, a wake and a yield touch no memory of the program and order nothing here** (`call_of_others` in `Calls`). The original's machine lets a wait
+come back at any time, whatever the word holds (`skips_sleep`), and a waiting thread of ours always does that. So we needn't say what the kernel
+read, and assume nothing of the order between a wake and the thread that it wakes. The lock's own atomics have to give that order, as they do for a
+wait that comes back for no reason. What we do assume is that the call changes no byte that the program uses, and that it comes back as C says, with
+anything in X0. Nothing here says that a sleeping thread is ever woken: the theorem is about races, not about getting on.
 
 **A system call needs a full barrier on both sides** (`Walled` in `Drawn`), as it's neither LDAR, STLR nor a swap. With one before it only, a
 word that it stores could still land after a later load of the same thread. The one before is a `DMB ISH` of ours. The one after is a
@@ -236,7 +241,7 @@ another unmaps it has a race, here and on x86. This is our own assumption about 
 
 **The answers of `munmap`** (`answers_fit` in [`InProcess.antt`](../theorems/lemmas/InProcess.antt)). A run has its answers fixed beforehand, and the proof
 needs that the kernel may give them at each call, in every order of the turns. That is no assumption about macOS. `IsDarwin` says which form an answer
-has. [`Loosest.antt`](../darwin/lemmas/Loosest.antt) takes any kernel of which it holds and lets it also give every answer to `munmap` that has the form.
+has. [`Loosest.antt`](../darwin/lemmas/Loosest.antt) takes any kernel of which it holds and lets it also give every answer to these calls that has the form.
 Then `IsDarwin` holds of the looser kernel (`still_darwin`), each run under the first is a run under it with the same steps and answers (`runs_there`),
 and it gives what the proof needs (`fits`). `NoRaces` is about the words alone and names no kernel, so `never_race_on_macos` has it for a process under
 its own kernel. It asks `linked`, `starts` and `to_system` of the looser one, and a proof of these from `IsDarwin` gives that.
@@ -249,7 +254,7 @@ its own kernel. It asks `linked`, `starts` and `to_system` of the looser one, an
 - *What would break it.* An answer other than 0 and -1, a lost SP, X19 to X29 or low half of V8 to V15, a return to another place than X30, a failure
   after some of the pages are gone, or pages that go after the call is back.
 
-Mapping pages isn't here, nor are waits, wakes, thread starts and values through other calls.
+Mapping pages isn't here, nor are thread starts and values through other calls.
 
 `OfRun` is trusted in the same way as `Graph`: it says what we take a run to be. Three of its conditions are about the code
 and not about the processor. A failed CASAL has the word `DMB ISHLD` after it, before the thread's next access, a call lies between two `DMB ISH`, and LDAR, STLR and the updates

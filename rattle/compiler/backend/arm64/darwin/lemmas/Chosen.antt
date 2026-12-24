@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- **The words that `Safe.antt` is about, on macOS.** Its `word_at` is ours to choose. `chosen` has the image's word where the image has one, the
--- stand-in for `munmap` at the import that calls it (`is_call`), and 0 everywhere else. Then three of the theorem's premises hold: `is_image`,
+-- stand-ins at the imports of `munmap` (`is_call`) and of a wait, a wake or a yield (`is_other`), and 0 everywhere else. Then three of the theorem's premises hold: `is_image`,
 -- `none_outside`, and `asks`, that no word of the model asks for a service. The last is of the kernel in `System.antt`.
 --
 -- A program asks macOS by a jump to a function of libSystem. These are outside the image, so the word there is 0, which `decode` has no
@@ -13,7 +13,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌
 from Rattle.arm64_darwin.specs.Lemmas.System use AreOutside, all_calls, byte_is as holds_byte, call_at, found_there, is_byte, service_at, traps, word_is
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use Call, break_word, symbol_of
-from Rattle.arm64_order.specs.Lemmas.Calls use call_of_munmap
+from Rattle.arm64_order.specs.Lemmas.Calls use call_of_munmap, call_of_others, is_for_call
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
 use Rattle.assembler.specs.Lemmas.Running
 from RattleFunction.Processor use Image
@@ -26,7 +26,7 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, get_or, none, none-ne-some, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
-mod _ (image : Image) (is_call : (address : ℕ) → Bool) where
+mod _ (image : Image) (is_call is_other : (address : ℕ) → Bool) where
   abbrev has_code : (address : ℕ) → Bool
   has_code a =
       is_some (image.bytes a) && in_range image.code a && in_range image.code (a + 1) && in_range image.code (a + 2) && in_range image.code (a + 3)
@@ -38,10 +38,12 @@ mod _ (image : Image) (is_call : (address : ℕ) → Bool) where
   word_there a = byte_at a + 256 * (byte_at (a + 1) + 256 * (byte_at (a + 2) + 256 * byte_at (a + 3)))
 
   abbrev pub chosen : (address : ℕ) → ℕ
-  chosen a = cond (is_call a) call_of_munmap (cond (has_code a) (word_there a) 0)
+  chosen a = cond (is_call a) call_of_munmap (cond (is_other a) call_of_others (cond (has_code a) (word_there a) 0))
 
-  no_call : (a : ℕ) → eqb (chosen a) call_of_munmap ≡ false → is_call a ≡ false
-  no_call a isnt = by_bool (is_call a) (λ is. absurd (grind only (rw is at isnt))) (λ no. no)
+  no_call : (a : ℕ) → is_for_call (chosen a) ≡ false → (is_call a ≡ false) × (is_other a ≡ false)
+  no_call a isnt = by_bool (is_call a)
+      (λ is. absurd (grind only (rw is at isnt)))
+      (λ no. by_bool (is_other a) (λ is. absurd (grind only (rw (no, is) at isnt))) (λ none_too. (no, none_too)))
 
   byte_is : (a : ℕ) (byte : ℕ) → image.bytes a ≡ some byte → byte_at a ≡ byte
   byte_is a byte is = ap (λ found. get_or found 0) is
@@ -57,27 +59,29 @@ mod _ (image : Image) (is_call : (address : ℕ) → Bool) where
         omega only (byte_is a _ at_first, byte_is (a + 1) _ (has.byte 1 omega), byte_is (a + 2) _ (has.byte 2 omega),
           byte_is (a + 3) _ (has.byte 3 omega), has.is_word))
 
-  pub is_image : (address word : ℕ) → HasWord image address word → (chosen address ≡ word) ⊎ (chosen address ≡ call_of_munmap)
+  pub is_image : (address word : ℕ) → HasWord image address word → (chosen address ≡ word) ⊎ (is_for_call (chosen address) ≡ true)
   is_image a word has = by_bool (is_call a)
       (λ is. inr (rw is refl))
-      (λ no. inl (rw (no, (is_there a word has).0) (is_there a word has).1))
+      (λ no. by_bool (is_other a)
+        (λ is. inr (rw (no, is) refl))
+        (λ none_too. inl (rw (no, none_too, (is_there a word has).0) (is_there a word has).1)))
 
   no_instr : (word : ℕ) (i : Instr) → decode word ≡ none → decode word ≡ some i → ⊥
   no_instr word i never is = none-ne-some i (sym never ∙ is)
 
   -- Where there is no code of the image, the word is 0.
-  without_code : (a : ℕ) (i : Instr) → has_code a ≡ false → eqb (chosen a) call_of_munmap ≡ false → decode (chosen a) ≡ some i → ⊥
+  without_code : (a : ℕ) (i : Instr) → has_code a ≡ false → is_for_call (chosen a) ≡ false → decode (chosen a) ≡ some i → ⊥
   without_code a i none_there isnt is =
-      let zero_there : chosen a ≡ 0 = rw (no_call a isnt, none_there) refl in
+      let zero_there : chosen a ≡ 0 = rw ((no_call a isnt).0, (no_call a isnt).1, none_there) refl in
       no_instr 0 i traps.0 (ap decode (sym zero_there) ∙ is)
 
-  pub none_outside : (address : ℕ) (i : Instr) → image.bytes address ≡ none → eqb (chosen address) call_of_munmap ≡ false
+  pub none_outside : (address : ℕ) (i : Instr) → image.bytes address ≡ none → is_for_call (chosen address) ≡ false
       → decode (chosen address) ≡ some i → ⊥
   none_outside a i no_byte = without_code a i (rw no_byte refl)
 
   mod _ (address_of : Name → ℕ) (abi : Running.Abi arm64_chip) (outside : AreOutside address_of image) where
     -- One of the two traps has no instruction, and so no word of the model is one.
-    no_trap : (a word : ℕ) (i : Instr) → word < 2 ^ 32 → decode word ≡ none → eqb (chosen a) call_of_munmap ≡ false → decode (chosen a) ≡ some i
+    no_trap : (a word : ℕ) (i : Instr) → word < 2 ^ 32 → decode word ≡ none → is_for_call (chosen a) ≡ false → decode (chosen a) ≡ some i
         → word_is image a word ≡ false
     no_trap a word i fits never isnt is = by_bool (word_is image a word)
         (λ trap. absurd (no_instr word i never (ap decode (sym (it_is trap)) ∙ is)))
@@ -102,9 +106,9 @@ mod _ (image : Image) (is_call : (address : ℕ) → Bool) where
               byte = λ i low. (one_byte (image.bytes (a + i)) (word / 256 ^ i % 256) (in_range image.code (a + i)) (at_byte i low trap)).0;
               is_code = λ i low. (one_byte (image.bytes (a + i)) (word / 256 ^ i % 256) (in_range image.code (a + i)) (at_byte i low trap)).1;
             } in
-            rw (no_call a isnt, (is_there a word has).0) (is_there a word has).1
+            rw ((no_call a isnt).0, (no_call a isnt).1, (is_there a word has).0) (is_there a word has).1
 
-    pub asks : (s : Registers) (i : Instr) → eqb (chosen s.pc) call_of_munmap ≡ false → decode (chosen s.pc) ≡ some i
+    pub asks : (s : Registers) (i : Instr) → is_for_call (chosen s.pc) ≡ false → decode (chosen s.pc) ≡ some i
         → service_at address_of image abi s ≡ none
     asks s i isnt is = by_found (call_at address_of image abi s.pc) refl
       where

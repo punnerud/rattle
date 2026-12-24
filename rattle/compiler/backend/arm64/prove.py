@@ -683,6 +683,10 @@ WRONG_THEOREMS = [
     ("a word of the model may ask the system", [("decode (word_at s.pc) ≡ some i\n        → host.kernel.service_at s ≡ none", "decode (word_at s.pc) ≡ none\n        → host.kernel.service_at s ≡ none")], "InProcess"),
     ("the system may give another answer than the run has", [("host.kernel.Resumes asker (result_of s) (returned s)", "host.kernel.Resumes asker (negsuc 1) (returned s)")], "InProcess"),
     ("the last call before an access may have any answer", [("    → n ≤ parts.number t ((run", "    → n < parts.number t ((run")], "InProcess"),
+    ("a thread may be asleep", [("sleeps_at address (now.tasks id) ≡ false\n", "sleeps_at address (now.tasks id) ≡ sleeps_at address (now.tasks id)\n")], "Landed"),
+    ("a call without memory may be any call", [("  pub only_returns : OnlyReturns service\n", "  pub only_returns : service ≡ service\n")], "InProcess"),
+    ("a wake may wake a thread", [("wakes_some (λ _. false) result", "wakes_some (λ _. true) result")], "Others"),
+    ("a wait's answer may be another than the run has", [("(pos 0) (returned_from_others s))", "(negsuc 1) (returned_from_others s))")], "InProcess"),
     ("a looser kernel may lack an answer that the first gives", [("host.kernel.Resumes before result after ⊎ Also", "Also before result after ⊎ Also")], "Looser"),
     ("a word of the model may stand outside the image", [("        → decode (word_at address) ≡ some i → ⊥)", "        → decode (word_at address) ≡ some i → i ≡ i)")], "InProcess"),
     ("the pieces needn't reach all of a program's memory", [("(is_wide : 2 ^ 47 ≤ parts.limit)", "(is_wide : 2 ^ 46 ≤ parts.limit)")], "InProcess"),
@@ -700,7 +704,7 @@ def wrong_theorems(tree, proof):
     for name, edits, module in WRONG_THEOREMS:
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        file = f"theorems/lemmas/{module}.antt" if module in ("Acting", "AtOnce", "Freed", "InProcess", "Landed", "Looser", "Pieces", "Safe", "Unmapped") else LINKING
+        file = f"theorems/lemmas/{module}.antt" if module in ("Acting", "AtOnce", "Freed", "InProcess", "Landed", "Looser", "Others", "Pieces", "Safe", "Unmapped") else LINKING
         at = changed(tree, file, edits)
         code, said = Proof(tree, keep).contracts("arm64_theorems")
         os.remove(at); os.symlink(f"{HERE}/{file}", at)
@@ -851,11 +855,11 @@ WRONG_MACOS = [
     ("only a comment in `Chosen`", "darwin/lemmas/Chosen.antt", [("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
     ("an import may change X19", "theorems/lemmas/InProcess.antt", [("pub kept : (number : ℕ) → 19 ≤ number", "pub kept : (number : ℕ) → 20 ≤ number")], "Answers"),
     ("the looser kernel may give an answer of another form", "darwin/lemmas/Loosest.antt", [
-        ("before result after)\n\n", "before (negsuc 5) after)\n\n"), ("from RattleIntegers.Integer use ℤ", "from RattleIntegers.Integer use negsuc, ℤ")], "Loosest"),
+        ("AtCall service before × Returns service before result after", "AtCall service before × Returns service before (negsuc 5) after"), ("from RattleIntegers.Integer use ℤ", "from RattleIntegers.Integer use negsuc, ℤ")], "Loosest"),
     ("the looser kernel may answer another call so", "darwin/lemmas/Loosest.antt", [
-        ("AtMunmap s = s.pc ≡ address_of (symbol_of unmaps_pages)", "AtMunmap s = s.pc ≡ address_of (symbol_of maps_pages)"),
-        ("argument, service_for, symbol_of, unmaps_pages", "argument, maps_pages, service_for, symbol_of, unmaps_pages")], "Loosest"),
-    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a) 0)\n", "(word_there a) 0xD503201F)\n")], "Chosen"),
+        ("× (s.pc ≡ address_of (symbol_of call)) ×", "× (s.pc ≡ address_of (symbol_of maps_pages)) ×"),
+        ("gives_way, service_for,", "gives_way, maps_pages, service_for,")], "Loosest"),
+    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a) 0))\n", "(word_there a) 0xD503201F))\n")], "Chosen"),
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
         ("chosen a = cond (is_call a) call_of_munmap", "chosen a = cond (is_call a) 0xD503201F")], "Chosen"),
 ]
