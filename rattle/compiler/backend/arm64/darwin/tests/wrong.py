@@ -108,7 +108,7 @@ wrong = {
     "a loop that enters before its test": (LX, "0x14000006", "0x14000001", "fills_in"),
     "a list that starts at its end": (LM, "offset = 16; field = NearWord; target = Marker PointersStart", "offset = 16; field = NearWord; target = Marker PointersEnd", "filled_in"),
     "a list without its last entry": (LJ, "i < length list_bytes → readable", "i + 24 < length list_bytes → readable", "is_listed"),
-    "thread locals with an alignment of 16 KiB": ("lemmas/Image.antt", "→ layout.sizes.widest.align ≡ 4096", "→ layout.sizes.widest.align ≡ 16384", "each_copy_fits"),
+    "thread locals with an alignment of 16 KiB": ("lemmas/Image.antt", "→ layout.sizes.widest.align ≡ 4096", "→ layout.sizes.widest.align ≡ 16384", "by_kind"),
     "a constant that points elsewhere": (LW, "≡ address_in the_image callee_symbol", "≡ address_in the_image main_symbol", "is_whole_program"),
     # The program whose contract states its status.
     "a contract that says 54": (LH, "IsCorrect the_sum 0 (gives 55)", "IsCorrect the_sum 0 (gives 54)", "sum_is_correct"),
