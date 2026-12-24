@@ -7,11 +7,15 @@
 `antt nf` computes the headers, the table and the names. The code calls `_exit` or `write` by way of the table, so
 it only works if macOS puts the segments and the pointers where the model says. The signature is made here: it's the
 one part that the model leaves open. The last runs are of files with one thing wrong."""
-import hashlib, os, re, shutil, struct, subprocess, sys, tempfile
+import hashlib, os, re, resource, shutil, struct, subprocess, sys, tempfile
 sys.dont_write_bytecode = True
 import project
 PAGE = 16384
 LOCALS = 3 * PAGE  # the first thread local, from the code
+
+LIMIT = 450_000_000 * 1024  # of addresses for each program. macOS refuses less than about 436,000,000 KiB.
+
+def limited(): resource.setrlimit(resource.RLIMIT_AS, (LIMIT, LIMIT))
 
 def signature(data, name=b"small"):
     """From roscopeco/rattle da0d20e22, `macho.rt`: a directory with a hash of each 4 KiB."""
@@ -46,24 +50,26 @@ there = fill_words {first} {end} {base}
 """, ["there"], project.WORDS)[0]
 
 SIZE, RESERVE = 2**23, 4112  # the stack that `main` gets, and how far from its end the limit is
+BOUNDS = 3 * PAGE + 8192  # where the start says what the program is given, from the code
 
 def open_words(settings, table, main):
     """Any program's start, from `lemmas/Words.antt`. Its list of pointers is empty."""
-    first, end, base = (n % 2**32 for n in (-PAGE - 20, -PAGE - 44, -2 * PAGE - 68))
+    inputs = 108  # The words that look at what the program is given come first.
+    first, end, base = (n % 2**32 for n in (-PAGE - 20 - inputs, -PAGE - 44 - inputs, -2 * PAGE - 68 - inputs))
     return normal(f"""from Prim.Native.Nat use ℕ
-from Rattle.arm64_darwin.specs.Lemmas.Words use fill_words, open_words, start_words
+from Rattle.arm64_darwin.specs.Lemmas.Words use fill_words, input_words, open_words, start_words
 from std.List use List
 
 there : List ℕ
-there = fill_words {first} {end} {base}
-    (start_words {settings - 120} (open_words {table - 160} {main - 292} {SIZE} {RESERVE}))
+there = input_words {BOUNDS - 84} (fill_words {first} {end} {base}
+    (start_words {settings - 120 - inputs} (open_words {table - 160 - inputs} {main - 292 - inputs} {SIZE} {RESERVE})))
 """, ["there"], project.WORDS)[0]
 
 def opened():
-    """Trials of any program's start. `main` is 336 bytes after the start's first byte."""
-    table, begin = 8 * PAGE, 336
+    """Trials of any program's start. `main` is 444 bytes after the start's first byte."""
+    table, begin = 8 * PAGE, 444
     start = open_words(3 * PAGE, table, begin)
-    if len(start) != 81: sys.exit(f"the start has {len(start)} words")
+    if len(start) != 108: sys.exit(f"the start has {len(start)} words")
     back = [0xF8408490, 0xD61F0200]  # LDR X16, [X4], #8; BR X16
     def file(main, changes=()):
         code = list(start)
@@ -80,9 +86,18 @@ def opened():
     given = [0x910003E9, 0xCB04012A, 0xD280010B, 0xF2A0002B, 0xEB0B015F, 0x9A9F17E0,
              0x9100208A, 0xCB0F014A, 0xD29DFE0B, 0xF2A00FEB, 0xEB0B015F, 0x9A9F17EB, 0x8B0B0400,
              0xF10001DF, 0x9A9F17EB, 0x8B0B0800, 0xEB09019F, 0x9A9F17EB, 0x8B0B0C00, *back]
-    signal, less = 35 + 8, 35 + 18
+    signal, less = 62 + 8, 62 + 18
     full = {str(i): "x" * 1000 for i in range(1000)}
-    return [("start, main", file([0xD2800540, *back]), None, 42), ("start, SIGPIPE", file(pipe), None, 42),
+    # What the start code found: the variables' bytes + twice the lists' + the first byte of a variable and of an argument.
+    found = [adr(9, BOUNDS - begin), 0xF940052A, 0xF940092B, 0xCB0A0160, 0xF9400D21, 0xF9401522, 0xCB010042, 0x8B020400,
+             0x3940014A, 0x8B0A0000, 0xF940012B, 0x3940016B, 0x8B0B0000, *back]
+    def sum_of(arguments, variables):
+        return (sum(len(f"{k}={v}") + 1 for k, v in variables.items()) + 16 * (1 + len(arguments) + len(variables) + 2)
+                + ord(next(iter(variables))[0]) + ord("/")) % 256
+    many = ["", "b" * 5000, "", *map(str, range(2000)), ""]
+    lists = [("start, one variable", [], {"A": "1"}), ("start, two arguments", ["", "xyz"], {"B": ""}), ("start, many of both", many, full)]
+    return [*[(name, file(found), variables, sum_of(arguments, variables), arguments) for name, arguments, variables in lists],
+            ("start, main", file([0xD2800540, *back]), None, 42), ("start, SIGPIPE", file(pipe), None, 42),
             ("start, all the stack", file(deep), None, 44), ("start, all the stack below a full environment", file(deep), full, 44),
             ("start, what main is given", file(given), None, 15),
             ("start, another signal ignored", file(pipe, [(signal, 0xD28001A0, 0xD28001C0)]), None, -13),
@@ -164,14 +179,14 @@ def main():
                  ("unknown function", leave, ["__exiu"], (), None), ("no pointers", leave, ["__exit"], [(4 * PAGE, bytes(8))], None)]
         for name, code, imports, changes, want in cases:
             path = make(at, name.replace(" ", "_"), code, imports, changes, 10 * PAGE if "main" in name else 6 * PAGE)
-            r = subprocess.run([path], capture_output=True, timeout=20); got = (r.returncode, r.stdout)
+            r = subprocess.run([path], capture_output=True, timeout=20, preexec_fn=limited); got = (r.returncode, r.stdout)
             ok = got == want if want else r.returncode < 0
             print(f"{'as expected' if ok else 'WRONG'}: {name}: exit {r.returncode}, output {r.stdout!r}"); bad += not ok
             if not ok: print(r.stderr.decode()[:800])
             if name == "say" and sys.argv[1:2] == ["--keep"]: shutil.copy(path, sys.argv[2])
-        for name, code, environment, want in opened():
+        for name, code, environment, want, *arguments in opened():
             path = make(at, "opened", code, ["__exit", "_sigaction", "_raise"], (), 10 * PAGE)
-            r = subprocess.run([path], capture_output=True, timeout=20, env=environment)
+            r = subprocess.run([path, *(arguments or [[]])[0]], capture_output=True, timeout=20, preexec_fn=limited, env=environment)
             print(f"{'as expected' if r.returncode == want else 'WRONG'}: {name}: exit {r.returncode}"); bad += r.returncode != want
             os.remove(path)
     sys.exit(bad != 0)

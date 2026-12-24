@@ -378,7 +378,10 @@ haven't been made again since the routines for `write` and `exit_group` came in.
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
 says, and runs them. Five of them have the start code of `Words.antt` before a `main` written by hand, which looks at what
 it was given, fills the registers that it needn't keep, uses its stack down to the limit, or follows two
-pointers that the loop filled in.
+pointers that the loop filled in. Eight more trials have the start code of `Opening.antt`, and three of its scan: a `main`
+reads what the start code recorded, with one variable, with an empty argument and an empty variable, and with 2004
+arguments beside 1000 variables of a kilobyte. All 22 went as expected on macOS 26.7.2, each with a limit of 20 seconds and
+of 450,000,000 KiB of addresses.
 
 ## Origins
 
