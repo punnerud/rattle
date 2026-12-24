@@ -125,7 +125,8 @@ threads is covered yet.
 - **Foreign functions** may be in the program if each has code that is shown to do what MIR says of it
   (`HoldsForeign`), wherever libSystem is. That code may call the C functions in the list `called`. The model has only
   those that compute a number from their arguments (`Computes`): they come back, call nothing of the program's, leave its
-  memory alone and may change `errno`. **No C function has such a proof yet**, so no program that calls C is covered.
+  memory alone and may change `errno`. **Only one call has such
+  a proof**, `getpid()` in the example `AskingWhole.antt`, so no other program that calls C is covered.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
   function with any other system call, a mapping, a thread, a wait or a wake in it. A panic with a message calls `write`,
   so it passes only with that routine. A bare `abort` always passes, since the backend has a trap for it.

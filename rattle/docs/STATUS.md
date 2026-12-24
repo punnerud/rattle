@@ -162,6 +162,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     and its words are written out in the proof. The words that the opt-in compiler links are others, and are refused there.
     Open: arguments to C, in registers and above all **on the stack**, where the routine moves SP; **callbacks**, from C into
     the program; C functions that read or write the program's memory; `errno`; and other calls and errors.
+    What we assume about foreign C is that each function does what its contract says (`HoldsForeign`), and with it that C
+    has enough room below the stack pointer that it's called with. The original assumes the same. A guard page is below
+    that room, but nothing proves that C stays above it.
     Open: the thread attributes, `pthread_attr_init`, `_setdetachstate`, `_setstacksize` and `_destroy`. They
     count as libSystem's behaviour, as number 12 of [`logic/darwin`](../logic/darwin/README.md), but no proof
     uses that number yet. It would take a service in the thread model for a call that writes only bytes of
