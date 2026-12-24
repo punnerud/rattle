@@ -7,19 +7,19 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, LISTED, TOUCHED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Listed", "Touched"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, LISTED, TOUCHED, MAPPED, REUSED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Listed", "Touched", "Mapped", "Reused"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
-    ("a load after a swap isn't ordered after its store", GRAPH, "after_swap : {r w y : ℕ} → Pair r w → Before w y → Accesses y → Ob w y",
-     "after_swap : {r w y : ℕ} → Pair r w → Before w y → Accesses y → Ob r y", "reads_after"),
+    ("a load after a swap isn't ordered after its store", GRAPH, "after_swap : {r w y : ℕ} → Pair r w → g.by_system w ≡ false → Before w y → Accesses y → Ob w y",
+     "after_swap : {r w y : ℕ} → Pair r w → g.by_system w ≡ false → Before w y → Accesses y → Ob r y", "reads_after"),
     ("a swap may read its own store", GRAPH, "g.slot r ≤ g.slot w → ⊥", "g.slot r < g.slot w → ⊥", "reads_after"),
     ("a missed store of another thread says nothing", GRAPH, "missed : {r w : ℕ} → Misses r w → Apart r w → Ob r w",
      "missed : {r w : ℕ} → Misses r w → Apart r w → Ob w r", "misses_before"),
     ("a store may land inside a swap", GRAPH, "Overwrites own w → Apart r own) → ⊥", "Overwrites own w → Apart r own) → Ob r v", "acts_at_once"),
     ("a thread may miss its own store", GRAPH, "not_missed : (w r : ℕ) → Before w r → Misses r w → ⊥",
      "not_missed : (w r : ℕ) → Before w r → Misses r w → Ob w r", "misses_before"),
-    ("a plain store may write the word", ORDER, "⊎ (g.kind w ≡ swap_store)\n", "⊎ Stores g w\n", "stores_in_order"),
+    ("a plain store may write the word", ORDER, "⊎ ((g.kind w ≡ swap_store) × (g.by_system w ≡ false))\n", "⊎ Stores g w\n", "stores_in_order"),
     ("the word needn't be fixed", FIXED, "          → cache.is_fixed (states.tables (suc (at.place known))) address ≡ true\n", "          → true ≡ true\n", "sees_fixed"),
     ("the load is only later in its thread", FIXED, "          → Ob g known q\n", "          → (g.thread known ≡ g.thread q) × g.slot known < g.slot q\n", "sees_fixed"),
     ("a swap that stores sees its own store", FIXED, "(states.tables (at.place w)) address\n      swaps_state r w", "(states.tables (suc (at.place w))) address\n      swaps_state r w", "swaps_state"),
@@ -67,7 +67,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("an address that the store doesn't need", NEEDS, "× ((step : ℕ) → step ≤ step_of store → (bytes : Bytes)", "× ((step : ℕ) → step ≤ suc (step_of store) → (bytes : Bytes)", "acts_alike"),
     # The threads' turns.
     ("an LDAR may come before the STLR before it", GRAPH, "→ Before w r → Acquires r → Ob w r", "→ Before w r → Acquires r → Ob w w", "in_program_order"),
-    ("nothing passes an STLR", TURNS, "Acquires g x ⊎ (In x g.size × (g.kind x ≡ swap_store))\n      → Ob g x y", "Acquires g x ⊎ Releases g x\n      → Ob g x y", "nothing_passes"),
+    ("nothing passes an STLR", TURNS, "Acquires g x ⊎ (In x g.size × (g.kind x ≡ swap_store) × (g.by_system x ≡ false))\n      → Ob g x y", "Acquires g x ⊎ Releases g x\n      → Ob g x y", "nothing_passes"),
     # Threads that take turns.
     ("nothing orders what is before a failed compare-exchange, as without the barrier", WEAK,
      "→ HasNeeds t k → Writes t j\n        → weak.place t i < weak.place t j",
@@ -156,15 +156,18 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("an atomic load may be plain", DRAWN,
      "Reading t j a → Acquires g (d.load t j a)",
      "Reading t j a → Loads g (d.load t j a)", "goes_first"),
-    ("a call needs no barrier before it", DRAWN, "is_front : Fences g front", "is_front : In front g.size", "before_wall"),
-    ("the barrier before a call may be a DMB ISHLD", DRAWN, "is_front : Fences g front", "is_front : LoadFences g front", "before_wall"),
-    ("the barrier after a call may be a DMB ISHLD", DRAWN, "is_back : Fences g back", "is_back : LoadFences g back", "after_wall"),
-    ("the barrier before a call may come before earlier accesses", DRAWN,
-     "(i : ℕ) → i < j → d.number t i < g.slot front",
-     "(i : ℕ) → suc i < j → d.number t i < g.slot front", "before_wall"),
-    ("the barrier after a call may come after later accesses", DRAWN,
-     "d.there t k → j < k → g.slot back < d.number t k",
-     "d.there t k → suc j < k → g.slot back < d.number t k", "after_wall"),
+    ("a call needs no barrier before it", DRAWN, "(f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (d.number t i < g.slot f) × (g.slot f < d.number t j)",
+     "(f : ℕ) × In f g.size × (g.thread f ≡ suc t) × (d.number t i < g.slot f) × (g.slot f < d.number t j)", "before_wall"),
+    ("the barrier before a call may be a DMB ISHLD", DRAWN, "(f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (d.number t i < g.slot f) × (g.slot f < d.number t j)",
+     "(f : ℕ) × LoadFences g f × (g.thread f ≡ suc t) × (d.number t i < g.slot f) × (g.slot f < d.number t j)", "before_wall"),
+    ("the barrier after a call may be a DMB ISHLD", DRAWN, "(f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (d.number t j < g.slot f) × (g.slot f < d.number t k)",
+     "(f : ℕ) × LoadFences g f × (g.thread f ≡ suc t) × (d.number t j < g.slot f) × (g.slot f < d.number t k)", "after_wall"),
+    ("the barrier before a call may come before earlier accesses", DRAWN, "(f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (d.number t i < g.slot f) × (g.slot f < d.number t j)",
+     "(f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (g.slot f ≤ d.number t i) × (g.slot f < d.number t j)", "before_wall"),
+    ("the barrier after a call may come after later accesses", DRAWN, "(f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (d.number t j < g.slot f) × (g.slot f < d.number t k)",
+     "(f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (d.number t j < g.slot f) × (d.number t k ≤ g.slot f)", "after_wall"),
+    ("the kernel's update may be taken for a CASAL's", DRAWN, "→ (g.by_system (d.store t j a) ≡ false) ⊎ (Walled t j ×",
+     "→ (g.by_system (d.store t j a) ≡ g.by_system (d.store t j a)) ⊎ (Walled t j ×", "from_a_write"),
     ("what was loaded is another store's value", PASSING, "source = row 0 0 0 2 0 0 0 0;", "source = row 0 0 0 0 0 0 0 0;", "is_a_run"),
     ("the store is said not to need what was loaded", PASSING, "Wants (suc zero) zero (suc zero) = Unit", "Wants (suc zero) zero (suc zero) = ⊥", "follows"),
     # The accesses of the ARM64 model.
@@ -220,9 +223,9 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("munmap doesn't keep X19", CALLS, "ltb 18 n && ltb n 30", "ltb 19 n && ltb n 30", "left_b5"),
     ("munmap touches nothing", CALLS, "some (writes (s.x 0 % 2 ^ 64) (freed_size s))", "none", "b3"),
     ("how much a call frees needn't be the same", NEEDS, "→ Feels (size_in (word step) bytes) (place_of from)", "→ Feels (address_in (word step) bytes) (place_of from)", "acts_alike"),
-    ("the barrier before a call may come too early", OF_RUN, "× (n < m) × (m < call) ×", "× (n ≤ m) × (m < call) ×", "goes"),
-    ("the barrier after a call may come too late", OF_RUN, "× (call < m) × (m < n) ×", "× (call < m) × (m ≤ n) ×", "goes"),
-    ("DMB ISHLD around a call is enough", OF_RUN, "× (call < m) × (m < n) × (steps.orders (r.before t m) ≡ some fence)", "× (call < m) × (m < n) × (steps.orders (r.before t m) ≡ some load_fence)", "goes"),
+    ("the barrier before a call may come too early", OF_RUN, "× (n < m) × (m < call) ×", "× (n ≤ m) × (m < call) ×", "walled"),
+    ("the barrier after a call may come too late", OF_RUN, "× (call < m) × (m < n) ×", "× (call < m) × (m ≤ n) ×", "walled"),
+    ("DMB ISHLD around a call is enough", OF_RUN, "× (call < m) × (m < n) × (steps.orders (r.before t m) ≡ some fence)", "× (call < m) × (m < n) × (steps.orders (r.before t m) ≡ some load_fence)", "walled"),
     ("a store may depend on a load across a call", FOLLOWED, "from < n → n ≤ to → (arm64", "from < n → n < to → (arm64", "some_call"),
     ("the second example has no barrier after its call", BOTH, "(cond (eqb pc 32) 0xD5033BBF", "(cond (eqb pc 32) 0xD50339BF", "barrier_b4"),
     ("the second example's CASALB stores another value", BOTH, "(cond (eqb n 2) 7", "(cond (eqb n 2) 8", "swap_here"),
@@ -253,6 +256,19 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a step that orders may have several pieces", STEPPED, "→ (does_order d ≡ true → parts.first t (suc n) ≡ suc (parts.first t n))\n    → ((a", "→ (does_order d ≡ true → d ≡ d)\n    → ((a", "fits_it"),
     ("a race may be between accesses that no thread can come to", PAIRED, "    pub other_can : code.can other (s.slot other) (s.gave other) ≡ true\n", "    pub other_can : code.can other (suc (s.slot other)) (s.gave other) ≡ true\n", "race"),
     ("a byte that the run on ARM64 touches may be in none of its pieces", OF_RUN, "            × (touches parts.limit (does_here t n) (parts.offset t (r.piece_of t n a)) (parts.size t (r.piece_of t n a)) a ≡ true)\n", "            × (in_all parts.limit (does_here t n) a ≡ true)\n", "each_fits"),
+    # A page that goes from one thread to another by way of the kernel's table.
+    ("a mapping ignores the table", CALLS, "      && are_free bytes (entry_of (answer s 0)) (pages_in (size_asked s)))", "      && true)", "refused_whole"),
+    ("a mapping ignores the table, and the old owner still has the page", CALLS, "      && are_free bytes (entry_of (answer s 0)) (pages_in (size_asked s)))", "      && true)", "gets_nothing"),
+    ("a mapping takes its pages and stores no zeros", CALLS, "page_access clears s = some (writes (s.x 0 % 2 ^ 64) (cond (eqb (s.x 0) 0) 0 (pages_in (size_asked s) * page_bytes)))", "page_access clears s = none", "is_what"),
+    ("a mapping stores no zeros, in the order where the page goes over", CALLS, "page_access clears s = some (writes (s.x 0 % 2 ^ 64) (cond (eqb (s.x 0) 0) 0 (pages_in (size_asked s) * page_bytes)))", "page_access clears s = none", "loads_zero_there"),
+    ("a mapping takes those of its pages that are free", CALLS, "cond (is_granted s bytes && has_entry", "cond (true && has_entry", "refused_whole"),
+    ("a mapping asks only for its first page", CALLS, "eqb (bytes (entry + count)) 0 && are_free bytes entry count", "eqb (bytes entry) 0", "one_is_taken"),
+    ("an unmapping leaves the page with its owner", CALLS, "(size_asked s) a) 0 (bytes a)", "(size_asked s) a) 1 (bytes a)", "is_given_there"),
+    ("the old owner has no barrier before its call", MAPPED, "(cond (eqb pc 4) 0xD5033BBF", "(cond (eqb pc 4) 0xD503201F", "walls_a"),
+    ("the new owner has no barrier after its call", MAPPED, "(cond (eqb pc 48) 0xD5033BBF", "(cond (eqb pc 48) 0xD503201F", "walls_b"),
+    ("without barriers the new owner can't load the old value", REUSED, "never_with_barriers : IsAllowed (hands_over true) → ⊥", "never_with_barriers : IsAllowed (hands_over false) → ⊥", "never_with_barriers"),
+    ("with barriers it can", REUSED, "IsFormed (hands_over false) × IsAllowed (hands_over false)", "IsFormed (hands_over true) × IsAllowed (hands_over true)", "old_value_without_barriers"),
+    ("the kernel's updates order what is around them", REUSED, "by_system = λ n. ltb 2 n && ltb n 9;", "by_system = λ _. false;", "old_value_without_barriers"),
 ]
 
 

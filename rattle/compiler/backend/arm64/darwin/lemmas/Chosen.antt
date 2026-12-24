@@ -13,7 +13,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌
 from Rattle.arm64_darwin.specs.Lemmas.System use AreOutside, all_calls, byte_is as holds_byte, call_at, found_there, is_byte, service_at, traps, word_is
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use Call, break_word, symbol_of
-from Rattle.arm64_order.specs.Lemmas.Calls use call_of_munmap, call_of_others, is_for_call
+from Rattle.arm64_order.specs.Lemmas.Calls use call_of_munmap, call_of_others, is_for_call, is_for_pages
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
 use Rattle.assembler.specs.Lemmas.Running
 from RattleFunction.Processor use Image
@@ -38,7 +38,7 @@ mod _ (image : Image) (is_call is_other : (address : ℕ) → Bool) where
   word_there a = byte_at a + 256 * (byte_at (a + 1) + 256 * (byte_at (a + 2) + 256 * byte_at (a + 3)))
 
   abbrev pub chosen : (address : ℕ) → ℕ
-  chosen a = cond (is_call a) call_of_munmap (cond (is_other a) call_of_others (cond (has_code a) (word_there a) 0))
+  chosen a = cond (is_call a) call_of_munmap (cond (is_other a) call_of_others (cond (has_code a) (word_there a % 2 ^ 32) 0))
 
   no_call : (a : ℕ) → is_for_call (chosen a) ≡ false → (is_call a ≡ false) × (is_other a ≡ false)
   no_call a isnt = by_bool (is_call a)
@@ -59,12 +59,29 @@ mod _ (image : Image) (is_call is_other : (address : ℕ) → Bool) where
         omega only (byte_is a _ at_first, byte_is (a + 1) _ (has.byte 1 omega), byte_is (a + 2) _ (has.byte 2 omega),
           byte_is (a + 3) _ (has.byte 3 omega), has.is_word))
 
+  -- A word has 32 bits.
+  its_low : (a word : ℕ) → HasWord image a word → word_there a % 2 ^ 32 ≡ word
+  its_low a word has = omega only ((is_there a word has).1, has.is_word)
+
+  -- Neither of the stand-ins is for the kernel's table.
+  pub no_pages : (address : ℕ) → is_for_pages (chosen address) ≡ false
+  no_pages a = by_bool (is_call a)
+      (λ is. rw is refl)
+      (λ no. by_bool (is_other a)
+        (λ is. rw (no, is) refl)
+        (λ none_too. by_bool (has_code a)
+          (λ has. rw (no, none_too, has) (low (word_there a)))
+          (λ none_there. rw (no, none_too, none_there) refl)))
+    where
+      low : (n : ℕ) → is_for_pages (n % 2 ^ 32) ≡ false
+      low _ = grind_qf
+
   pub is_image : (address word : ℕ) → HasWord image address word → (chosen address ≡ word) ⊎ (is_for_call (chosen address) ≡ true)
   is_image a word has = by_bool (is_call a)
       (λ is. inr (rw is refl))
       (λ no. by_bool (is_other a)
         (λ is. inr (rw (no, is) refl))
-        (λ none_too. inl (rw (no, none_too, (is_there a word has).0) (is_there a word has).1)))
+        (λ none_too. inl (rw (no, none_too, (is_there a word has).0) (its_low a word has))))
 
   no_instr : (word : ℕ) (i : Instr) → decode word ≡ none → decode word ≡ some i → ⊥
   no_instr word i never is = none-ne-some i (sym never ∙ is)
@@ -106,7 +123,7 @@ mod _ (image : Image) (is_call is_other : (address : ℕ) → Bool) where
               byte = λ i low. (one_byte (image.bytes (a + i)) (word / 256 ^ i % 256) (in_range image.code (a + i)) (at_byte i low trap)).0;
               is_code = λ i low. (one_byte (image.bytes (a + i)) (word / 256 ^ i % 256) (in_range image.code (a + i)) (at_byte i low trap)).1;
             } in
-            rw ((no_call a isnt).0, (no_call a isnt).1, (is_there a word has).0) (is_there a word has).1
+            rw ((no_call a isnt).0, (no_call a isnt).1, (is_there a word has).0) (its_low a word has)
 
     pub asks : (s : Registers) (i : Instr) → is_for_call (chosen s.pc) ≡ false → decode (chosen s.pc) ≡ some i
         → service_at address_of image abi s ≡ none
