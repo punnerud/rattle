@@ -71,23 +71,50 @@ pub fn compile<'a>(
         key: None,
         placed: &placed,
         is_small,
+        is_far: false,
     };
     if names_gaps(&function.generics, layouts) {
         way.key = key_for(function);
     }
-    match compile_with(id, function, layouts, signatures, proved_only, way, scratch) {
+    match compile_in_a_form(id, function, layouts, signatures, proved_only, way, scratch) {
         Err(Refusal::Unsupported) => way.room = room_for(function, layouts)?,
         other => return other,
     }
 
     way.placed = &[];
     if way.room > 0 && way.key.is_some() {
-        match compile_with(id, function, layouts, signatures, proved_only, way, scratch) {
+        match compile_in_a_form(id, function, layouts, signatures, proved_only, way, scratch) {
             Err(Refusal::Unsupported) => {}
             other => return other,
         }
     }
     way.key = None;
+    compile_in_a_form(id, function, layouts, signatures, proved_only, way, scratch)
+}
+
+/// Compiles with short jumps, and again with long ones if the code is too large for those.
+fn compile_in_a_form<'a>(
+    id: ItemId,
+    function: &'a Function<'a>,
+    layouts: &'a Layouts<'a>,
+    signatures: &'a Signatures<'a>,
+    proved_only: bool,
+    mut way: Way<'_>,
+    scratch: &mut Scratch,
+) -> Result<Compiled, Refusal>
+    ensures is_compiled {
+        IfOk result λ it.
+          proved_only ≡ true
+          → IsCompiled id function.now layouts.now it.code it.slots signatures.now
+    }
+    ensures has_bytes { IfOk result λ it. 0 < length it.code.bytes }
+{
+    way.is_far = false;
+    match compile_with(id, function, layouts, signatures, proved_only, way, scratch) {
+        Err(Refusal::LargeCode) if Instruction::HAS_NEAR_JUMPS => {}
+        other => return other,
+    }
+    way.is_far = true;
     compile_with(id, function, layouts, signatures, proved_only, way, scratch)
 }
 
@@ -113,11 +140,13 @@ fn compile_with<'a>(
     let table = first_table(function, layouts, way, scratch)?;
 
     let Buffers {
-        body,
-        prologue,
+        mut body,
+        mut prologue,
         homes,
         mut scopes,
     } = scratch.take();
+    body.use_far(way.is_far);
+    prologue.use_far(way.is_far);
     let mut codegen = Codegen::new(
         id,
         function,
