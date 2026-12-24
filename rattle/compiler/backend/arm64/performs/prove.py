@@ -419,6 +419,13 @@ WRONG = [
     ("a single fills the lowest 64 bits", SCALARS, "low_lane_word Float.F32 d = three_registers 0x6E040400", "low_lane_word Float.F32 d = three_registers 0x6E080400", "arm64_performs contracts"),
     ("the first operand's other bits aren't copied", SCALARS, "cond (eqb d first) [ low_lane_word f d ]", "cond (eqb d d) [ low_lane_word f d ]", "arm64_performs contracts"),
     ("the encoder doesn't copy the first operand", SCALAR_CODE, "if dst.n == first.n {", "if dst.n == dst.n {", "arm64_performs theorem"),
+    ("a sum of floats is a difference", SCALARS, "some (three_registers (0x1E202800 + if_double f) 16 x y)", "some (three_registers (0x1E203800 + if_double f) 16 x y)", "arm64_performs contracts"),
+    ("a sum takes the second operand's NaN first", SCALARS, "some (three_registers (0x1E202800 + if_double f) 16 x y)", "some (three_registers (0x1E202800 + if_double f) 16 y x)", "arm64_performs contracts"),
+    ("a difference is taken the other way", SCALARS, "some (three_registers (0x1E203800 + if_double f) 16 x y)", "some (three_registers (0x1E203800 + if_double f) 16 y x)", "arm64_performs contracts"),
+    ("a quotient of doubles is of singles", SCALARS, "some (three_registers (0x1E201800 + if_double f) 16 x y)", "some (three_registers 0x1E201800 16 x y)", "arm64_performs contracts"),
+    ("the root is of the first operand", SCALARS, "some (three_registers (opcode + if_double f) 16 y 0)", "some (three_registers (opcode + if_double f) 16 x 0)", "arm64_performs contracts"),
+    ("a floor is a ceiling", SCALARS, "unary_opcode FloatUn.Floor = some 0x1E254000", "unary_opcode FloatUn.Floor = some 0x1E24C000", "arm64_performs contracts"),
+    ("the encoder multiplies where it should divide", SCALAR_CODE, "registers(0x1E201800 + double", "registers(0x1E200800 + double", "arm64_performs theorem"),
 ]
 
 
