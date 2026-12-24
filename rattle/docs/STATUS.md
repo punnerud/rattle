@@ -161,7 +161,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - **Wrong variants: 35 were refused on GitHub, without reuse, but only 22 of those refusals show that the variant is wrong.** 13 are at a
         claim, 8 at the changed function's own promise and 1 at which instruction the word is. The other 13 show nothing: nine were refused
         only because a lemma still spells the old text, and four because a name in the proof was gone. We found that on 24 December, after
-        the box was ticked, and are rewriting them. None was accepted, and the theorems don't rest on them. A control was accepted, as it should be.
+        the box was ticked, and have rewritten them. The latest check on GitHub, below, refused all 42 on the list at that time, and all count.
+        None was accepted, and the theorems don't rest on them. A control was accepted, as it should be.
       - **AnTT's second checker** read the terms of the M1's check again with two kernels: 32 theorems, 23 of Quick's and 9 that it
         shares with O3. None of them rests on an axiom.
         It read the terms of GitHub's run too, on an M3 Pro, with the same result: both kernels accept all 32, and no statement differs.
@@ -308,6 +309,26 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     It accepted the ARM64 theorems of 22 crates for the proved baseline and the x86-64 theorems of the 13 main crates, with the contracts they need and the `typing` step after each.
     It refused 17 wrong variants of the ARM64 baseline and six errors in the model of ARM64. It doesn't cover what the compiler itself writes for ARM64, nor the compiler that we ship.
     For ARM64, `assembler` (31 of 32 modules) and `x64_linking` (14 of 28) are accepted in part. `macho` had no theorem at that commit. The x86-64 theorems of the other crates weren't run.
+    **The latest check on GitHub**, 24 December, of commit c41dd63d3: every proof step is accepted, for the baseline, Quick and O3 on ARM64 and for x86-64.
+    It is put together: steps that [a run on commit 48c848af1](https://github.com/punnerud/rattle-mpe/actions/runs/51622051167) had proved from nothing were reused, and [the second run](https://github.com/punnerud/rattle-mpe/actions/runs/51649530042) checked the rest.
+    The code and the proofs here have changed since c41dd63d3, so this check isn't of this version. Its proofs are accepted on our own Macs, with stored results
+    ([x86-64](../compiler/backend/arm64/darwin/README.md)). GitHub has still to check this version.
+    A full run from nothing on one commit comes before the next release. **Neither run is green**, because of wrong variants, which have to be refused. No proof step was refused, and no wrong variant was accepted but those below.
+    - In the first run, five jobs with wrong variants failed because the variants were badly written: `arm64-wrong` 1, 2, 3 and 4, and `o3-wrong` 6. They were rewritten and passed in the second.
+    - In the second, `o3-wrong` 10 is red. Its variant "a store of a 16-bit constant writes 32" was refused, but our script read only the first error, and that one doesn't show the false claim. The second does. The script reads every error now, and counts this one.
+
+    | Wrong variants, second run | Refused, and the script counts it | Refused, not counted | Accepted, since the theorems say nothing of order |
+    | --- | --- | --- | --- |
+    | Baseline | 43 | 0 | 4 |
+    | Model of the processor | 6 | 0 | 0 |
+    | O3 | 356 | 1 | 1 |
+    | Quick | 42 | 0 | 0 |
+
+    Three of the baseline's 43 show only that a premise is used.
+    **What it doesn't show:** two things are accepted that a proof of memory order would refuse: a compare-exchange without its barrier, and a plain load in the place of `LDAR`.
+    These theorems are about one thread. The order between threads is M7.4 and isn't done.
+    The original's `lemmas_test` fails on the port. No proof is wrong because of it, but some definitions under `lemmas/`, which that test lets a reader of the specs skip, are part of what our theorems say.
+    AnTT's record of its Miri run is out of date: the unsafe code of the proved kernel got macOS's `mmap` numbers after it was made. Miri has to run again, and it stands in for `mmap`, so it won't check those numbers for Linux or for macOS.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.

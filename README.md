@@ -83,6 +83,7 @@ would get past those proofs. The order between threads needs a proof of its own,
 - [ ] Upstream's test suites, the oldest supported macOS, and releases tested on a clean Mac
 
 The whole check of today's proofs passed on GitHub for the first time on 2026-12-24, from nothing: [865 steps in 17 jobs](https://github.com/punnerud/rattle-mpe/actions/runs/51455722352). It doesn't cover what the compiler itself writes for ARM64.
+A later check covers the baseline, Quick and O3 generators too. All its proofs are accepted, put together from [two](https://github.com/punnerud/rattle-mpe/actions/runs/51622051167) [runs](https://github.com/punnerud/rattle-mpe/actions/runs/51649530042). Neither run is green: some of the deliberately wrong variants, which test the check itself, were badly written or misjudged by our script ([details](rattle/docs/STATUS.md)).
 
 **[Detailed status](rattle/docs/STATUS.md)**: what is proved for each point, what is left, and the test counts.
 

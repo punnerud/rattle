@@ -104,8 +104,8 @@ routines and threads on macOS, aren't among the 40.
 
 Quick has a check of its own, which `check.sh` doesn't run: `quick/prove.py OUT`, with the same settings. It takes about two hours on an
 Apple M1, for the contracts of 96 crates, and theorem and typing of 41. With `--wrong` it also tries wrong variants. In the
-[run on GitHub](../../../docs/STATUS.md) 35 were refused, but 13 of those refusals show nothing. The 13 have been rewritten since, and the whole
-list hasn't been run together after that.
+[run on GitHub](../../../docs/STATUS.md) 35 were refused, but 13 of those refusals show nothing. The 13 have been rewritten since, and a later
+run refused all 42 on the list at that time, and all count. The list has 43 now, which haven't been run together.
 
 ### What is left out
 
