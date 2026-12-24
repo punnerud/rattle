@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- The routines of a linked program that calls `read`, `write` and `exit_group`, as the original's theorem about
--- threads asks for them. `Uses` says which of the three it's linked with. The others are never reached, which
--- `Quiet.antt` has found in the program's MIR.
+-- threads asks for them, and the six of a program that starts threads (`Threading.antt`). `Uses` says which it's linked
+-- with. The others are never reached, which `Quiet.antt` has found in the program's MIR.
 --
 -- SP has room for libSystem here because the promise says so (`Kept.antt`), not as a premise.
 
@@ -21,9 +21,12 @@ from Rattle.arm64_darwin.specs.Lemmas.Routed use
     loads_write, moving_code, named
 from Rattle.arm64_darwin.specs.Lemmas.Served use
     are_their_own, does_leave, does_read, does_write, read_row, write_row
+from Rattle.arm64_darwin.specs.Lemmas.Threading use ThreadImports, ThreadRoutines, is_placed, serves_threads
+from Rattle.arm64_darwin.specs.Lemmas.ToldThreads use threads_told
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
     IsDarwin, MayCall, break_word, exits, reads_file, symbol_of as symbol_for_call, writes_file
+from Rattle.arm64_darwin.specs.Threads use HasRoom, HasThreads
 from Rattle.arm64_darwin.specs.Told use as_told
 from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.assembler.specs.Encoding use code_bytes
@@ -75,10 +78,11 @@ pub record HasRoutines (uses : Uses) (among : List Definition) : Type 0 where
       uses.writes ≡ true → HasRoutine among (Runtime (named "write")) (moving_code loads_write)
   pub leaves :
       uses.leaves ≡ true → HasRoutine among (Runtime (named "exit_group")) (leaving_code loads_exit)
+  pub threads : uses.threads ≡ true → ThreadRoutines among
 
 mod _ (mapped : Mapped) (address_of_function : Name → ℕ) where
   -- And where each of them finds libSystem's function.
-  pub record HasImports (uses : Uses) : Type 0 where
+  pub record HasImports (quiet : Quiet) (uses : Uses) : Type 0 where
     pub reads :
         uses.reads ≡ true → IsImported mapped 16 (address_of_function (symbol_for_call reads_file))
     pub writes :
@@ -91,30 +95,7 @@ mod _ (mapped : Mapped) (address_of_function : Name → ℕ) where
         uses.reads || uses.writes ≡ true → IsImported mapped 40 (address_of_function add_symbol)
     pub leaves :
         uses.leaves ≡ true → IsImported mapped 0 (address_of_function (symbol_for_call exits))
-
-  -- The linker has a routine at a multiple of 16, and the table close to it.
-  is_placed : (name : Runtimes) (code : Code) (size : ℕ)
-      → HasRoutine (items mapped) (Runtime name) code
-      → size_of (Kinds.Code code) ≡ size
-      → has_near code.relocations ≡ true
-      → IsPlaced mapped (Runtime name) size
-  is_placed name code size (it, is_listed, same, is) has_size nears =
-      let offset = mapped.program.offset in
-      let held = has_item mapped is_listed in
-      let first : start_of_item offset it ≡ offset (Runtime name) = ap offset same in
-      let own_size : size_of it.contents ≡ size = ap size_of is ∙ has_size in
-      let slot : start_of_item offset it % 16 ≡ 0 = elim held.starts_a_slot [
-        | inl (_, local) ↦ absurd (cc only (local, same))
-        | inr starts ↦ starts
-      ] in
-      let near : offset (Marker LocalsEnd) < 2 ^ 31 = held.reaches (rw is nears) in
-      let inside = (item_is_inside mapped is_listed).1 in
-      record {
-        is_aligned = omega only (first, slot, mapped.program.has_bounds.is_aligned.0);
-        is_below = omega only (first, own_size, inside);
-        is_near = omega only near;
-        is_low = omega only (stack_is_above mapped, mapped.stack_is_above);
-      }
+    pub threads : uses.threads ≡ true → ThreadImports mapped quiet address_of_function
 
 -- ## The routines
 
@@ -147,7 +128,12 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
       (abi_of (darwin_chip quiet) (Hosted.linking quiet source mapped space is_space compiled))
       kernel
       (Hosted.image quiet source mapped space is_space compiled)
-      address_of_function may_call) where
+      address_of_function may_call)
+    (uses : Uses)
+    (has_threads : uses.threads ≡ true
+      → HasThreads
+          (abi_of (darwin_chip quiet) (Hosted.linking quiet source mapped space is_space compiled))
+          kernel address_of_function may_call) where
   abbrev the_linking : Linking
   the_linking = Hosted.linking quiet source mapped space is_space compiled
 
@@ -157,19 +143,20 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
   abbrev symbols : Routine → Option Symbol
   symbols = Hosted.symbol_for quiet source mapped space is_space compiled
 
-  -- What every thread promises of its registers.
+  -- What every thread promises of its registers. With threads, there is room for more of libSystem.
   abbrev pub Good : processor.Registers → Type 0
-  Good registers = MayCall may_call registers.sp
+  Good registers =
+      MayCall may_call registers.sp × (uses.threads ≡ true → HasRoom may_call registers.sp)
 
   -- Its kernel is macOS, with every failure told by Linux's number.
   abbrev pub plain : Build processor
-  plain = Hosted.build quiet source mapped space is_space compiled (as_told kernel) false
+  plain = Hosted.build quiet source mapped space is_space compiled (as_told kernel) uses.threads
 
   abbrev pub own : Build (kept processor Good)
   own = own_build Good plain
 
-  mod _ (uses : Uses) (routines : HasRoutines uses (items mapped))
-      (imports : HasImports mapped address_of_function uses) where
+  mod _ (routines : HasRoutines uses (items mapped))
+      (imports : HasImports mapped address_of_function quiet uses) where
     mod _ (region : Region) (known : Knowledge own) (start : Cpu (KeptRegisters processor Good))
         (is_region : IsRegion own region) where
       abbrev IsCalledBy : (name : String) → List Value → Type 0
@@ -225,13 +212,13 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
       by_reading used operands values same =
           let has = routines.reads used in
           let place =
-            is_placed mapped address_of_function (named "read") (moving_code loads_read) 376 has
+            is_placed mapped (named "read") (moving_code loads_read) 376 has
               (moving_size loads_read) refl in
           by_row "read" operands values (call_of read_row) are_their_own.0 (
             does_read {quiet = quiet} {interface = interface_of the_linking} plain
               compiled.is_for_x86 kernel refl address_of_function may_call darwin region
               (plain_known Good plain known) (bare processor Good start)
-              (plain_region Good plain is_region) start.registers.1 operands values
+              (plain_region Good plain is_region) start.registers.1.0 operands values
               (front_of operands values same) {base = address_of mapped (Runtime (named "read"))}
               (entry "read", place.is_aligned, omega only (place.is_below, place.is_low))
               (has_transfer mapped space symbols {slot = 16} loads_read has (omega only)
@@ -245,13 +232,13 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
       by_writing used operands values same =
           let has = routines.writes used in
           let place =
-            is_placed mapped address_of_function (named "write") (moving_code loads_write) 376 has
+            is_placed mapped (named "write") (moving_code loads_write) 376 has
               (moving_size loads_write) refl in
           by_row "write" operands values (call_of write_row) are_their_own.1 (
             does_write {quiet = quiet} {interface = interface_of the_linking} plain
               compiled.is_for_x86 kernel refl address_of_function may_call darwin region
               (plain_known Good plain known) (bare processor Good start)
-              (plain_region Good plain is_region) start.registers.1 operands values
+              (plain_region Good plain is_region) start.registers.1.0 operands values
               (front_of operands values same) {base = address_of mapped (Runtime (named "write"))}
               (entry "write", place.is_aligned, omega only (place.is_below, place.is_low))
               (has_transfer mapped space symbols {slot = 24} loads_write has (omega only)
@@ -265,13 +252,13 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
       by_leaving used operands values same =
           let has = routines.leaves used in
           let place =
-            is_placed mapped address_of_function (named "exit_group") (leaving_code loads_exit) 36
+            is_placed mapped (named "exit_group") (leaving_code loads_exit) 36
               has (leaving_size loads_exit) refl in
           by_row "exit_group" operands values exit_group are_their_own.2 (
             does_leave {quiet = quiet} {interface = interface_of the_linking} plain
               compiled.is_for_x86 kernel refl address_of_function may_call darwin region
               (plain_known Good plain known) (bare processor Good start)
-              (plain_region Good plain is_region) start.registers.1 operands values same
+              (plain_region Good plain is_region) start.registers.1.0 operands values same
               {base = address_of mapped (Runtime (named "exit_group"))}
               (entry "exit_group", place.is_aligned, omega only (place.is_below, place.is_low))
               λ holds.
@@ -304,17 +291,37 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
                   as_named "exit_group" (grind_qf only is_it)
                     (by_leaving (grind_qf only is_it) operands values same)
 
+      -- The six routines.
+      threaded : uses.threads ≡ true
+          → (o : Builtin) (routine : Routine) (arguments : List Value)
+          → IsRoutine o routine arguments
+          → may_perform (record { calls = λ _. false; asks = true }) (inl o) ≡ true
+          → IsCalled own (setting_of own region) known routine arguments start
+          → Does own region known routine arguments start o
+      threaded used =
+          serves_threads quiet source mapped space is_space compiled (as_told kernel)
+            address_of_function may_call Good (λ _ good. good.1 used) darwin.is_quiet
+            darwin.finds_error darwin.is_not_run (threads_told (has_threads used))
+            (routines.threads used) (imports.threads used) uses.threads used region known start
+            is_region
+
       pub serves : (o : Builtin) (routine : Routine) (arguments : List Value)
           → IsRoutine o routine arguments
           → may_perform (allowed uses) (inl o) ≡ true
           → IsCalled own (setting_of own region) known routine arguments start
           → Does own region known routine arguments start o
-      serves _ _ _ IsRoutine.maps never = cc only never
-      serves _ _ _ IsRoutine.unmaps never = cc only never
-      serves _ _ _ IsRoutine.remaps never = cc only never
-      serves _ _ _ IsRoutine.spawns never = cc only never
-      serves _ _ _ IsRoutine.waits never = cc only never
-      serves _ _ _ IsRoutine.wakes never = cc only never
+      serves o routine arguments IsRoutine.maps used =
+          threaded used o routine arguments IsRoutine.maps refl
+      serves o routine arguments IsRoutine.unmaps used =
+          threaded used o routine arguments IsRoutine.unmaps refl
+      serves o routine arguments IsRoutine.remaps used =
+          threaded used o routine arguments IsRoutine.remaps refl
+      serves o routine arguments IsRoutine.spawns used =
+          threaded used o routine arguments IsRoutine.spawns refl
+      serves o routine arguments IsRoutine.waits used =
+          threaded used o routine arguments IsRoutine.waits refl
+      serves o routine arguments IsRoutine.wakes used =
+          threaded used o routine arguments IsRoutine.wakes refl
       serves _ _ _ (IsRoutine.calls_system {name} {operands}) is_allowed =
           by_name name operands operands (inl refl) is_allowed
       serves _ _ _ (IsRoutine.calls_system_with_six {name} {operands}) is_allowed =

@@ -8,7 +8,9 @@
 
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Chip use Quiet, add_symbol, darwin_chip, error_symbol, quiet_of
+from Rattle.arm64_darwin.specs.Chip use
+    Quiet, add_symbol, darwin_chip, detach_symbol, error_symbol, mapping_symbol, quiet_of,
+    self_symbol, task_symbol
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Lemmas.Begun use main_begins
 from Rattle.arm64_darwin.specs.Lemmas.Calling use status
@@ -33,12 +35,16 @@ use Rattle.arm64_darwin.specs.Lemmas.Placed
 from Rattle.arm64_darwin.specs.Lemmas.Placed use Fits
 from Rattle.arm64_darwin.specs.Lemmas.Promise use NeverWrites, keeps_of_sp
 from Rattle.arm64_darwin.specs.Lemmas.Quiet use AreAll, Uses, allowed, keeps_to
+from Rattle.arm64_darwin.specs.Lemmas.Routed use IsImported
 from Rattle.arm64_darwin.specs.Lemmas.Serving use HasImports, HasRoutines, has_stubs
 from Rattle.arm64_darwin.specs.Lemmas.Start use then_runs
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
     IsDarwin, MayCall, argument, break_word, exits, library_room, on_stack, reads_file, service_for,
     sets_action, symbol_of as symbol_for_call, writes_file
+from Rattle.arm64_darwin.specs.Threads use
+    HasRoom, HasThreads, close_symbol, create_symbol, exit_symbol, map_symbol, unmap_symbol,
+    wait_symbol, wake_symbol, yield_symbol
 from Rattle.arm64_darwin.specs.Told use as_told, told_count
 from Rattle.arm64_darwin.specs.Writing use file_of
 from Rattle.arm64_loading.specs.Image use Image, address_in
@@ -80,6 +86,7 @@ from Rattle.x64_linking.specs.Lemmas.Foreign use holds_no_foreign
 from Rattle.x64_linking.specs.Lemmas.Serving use growth_for, serves_tables
 from Rattle.x64_linking.specs.Objects use Choices, FitsBackend, HoldsCode
 from Rattle.x64_linking.specs.Statics use HoldsStatics
+from Rattle.x64_refinement.specs.Convention use reserved_stack
 from Rattle.x64_refinement.specs.Linking use abi_of
 use RattleBehavior.Behavior
 from RattleBehavior.Behavior use all_statics
@@ -156,6 +163,12 @@ pub record Suits (source : Behavior.Source) (objects : List Object) : Type 1 whe
   pub routines : HasRoutines uses (definitions_of objects)
   pub has_stack : source.config.stack_size ≤ 2 ^ 46
 
+-- What the six routines of `Threading.antt` call, in the order of the table of imports, from the seventh name on.
+abbrev pub thread_names : List Name
+thread_names = [
+    map_symbol, close_symbol, create_symbol, unmap_symbol, self_symbol, detach_symbol, exit_symbol,
+    wait_symbol, yield_symbol, wake_symbol, mapping_symbol, task_symbol ]
+
 -- What the driver asks `dyld` for. The start code needs the first two, and a routine its own.
 pub record HasNames (uses : Uses) (names : List Name) : Type 0 where
   pub are_enough : 1 < length names
@@ -169,14 +182,20 @@ pub record HasNames (uses : Uses) (names : List Name) : Type 0 where
       uses.reads || uses.writes ≡ true → (4 < length names) × (get_or names 4 [] ≡ error_symbol)
   pub adds :
       uses.reads || uses.writes ≡ true → (5 < length names) × (get_or names 5 [] ≡ add_symbol)
+  pub threads :
+      uses.threads ≡ true
+      → (k : ℕ) → k < 12
+      → (6 + k < length names) × (get_or names (6 + k) [] ≡ get_or thread_names k [])
 
 -- How much the program's thread locals take.
 abbrev pub locals_in : Layout → ℕ
 locals_in layout = address_of layout (Marker LocalsEnd) - address_of layout (Marker LocalsStart)
 
--- What a thread would take besides its stack. None starts, but the original's theorem wants the number.
-abbrev pub Covers : Layout → RuntimeConfig → Type 0
-Covers layout config = (locals_in layout + 4128 + 4095) / 4096 * 4096 ≤ config.thread_overhead
+-- What a thread takes besides its stack, at most. The original's theorem wants a number for a program that starts none too.
+abbrev pub Covers : Uses → Layout → RuntimeConfig → Type 0
+Covers uses layout config =
+    cond uses.threads (locals_in layout + 36919) ((locals_in layout + 4128 + 4095) / 4096 * 4096)
+    ≤ config.thread_overhead
 
 -- The process as `dyld` leaves it, with this stack for `main`.
 abbrev pub first_process :
@@ -204,7 +223,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
     {names : List Name} {file : Bytes} {process : Process} (linked : IsLinked objects names file)
     (loaded : IsLoaded (file_of file) process)
     (small : HasSmallLocals linked.layout (definitions_of objects))
-    (covers : Covers linked.layout source.config) (has_names : HasNames suits.uses names)
+    (covers : Covers suits.uses linked.layout source.config) (has_names : HasNames suits.uses names)
     (may_call : Name → (stack_pointer : ℕ) → Bool) where
   -- Where the process has the two functions that show nothing, and with room below SP as for the others.
   abbrev pub quiet : Quiet
@@ -305,7 +324,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
 
     mod _ (kernel : Kernel at_first) where
       abbrev pub the_host : Host at_first
-      the_host = host quiet source there no_space no_space_is compiled (as_told kernel)
+      the_host = host quiet source there no_space no_space_is compiled (as_told kernel) suits.uses.threads
 
       -- The stack's place, if there is one.
       abbrev pub Place : Type 0
@@ -344,7 +363,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
         own_kernel = as_told own_macos
 
         abbrev pub own_build : Build own_processor
-        own_build = Hosted.build quiet source there space is_space compiled own_kernel false
+        own_build = Hosted.build quiet source there space is_space compiled own_kernel suits.uses.threads
 
       abbrev pub layouts : Layouts the_host (declaring source copies)
       layouts = record {
@@ -365,6 +384,12 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
               (darwin_chip quiet)
               (Hosted.linking quiet source there no_space no_space_is compiled))
             kernel image process.address_of may_call)
+          (has_threads : suits.uses.threads ≡ true
+            → HasThreads
+                (abi_of
+                    (darwin_chip quiet)
+                    (Hosted.linking quiet source there no_space no_space_is compiled))
+                  kernel process.address_of may_call)
           (gives_room : (name : Name) (stack_pointer : ℕ)
             → on_stack process.stack name stack_pointer ≡ true
             → may_call name stack_pointer ≡ true)
@@ -390,15 +415,50 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
           finds_error = is_darwin.finds_error;
         }
 
+        threads_at : (place : Place)
+            → suits.uses.threads ≡ true
+            → HasThreads
+                (abi_of
+                  (darwin_chip quiet)
+                  (Hosted.linking quiet source there (space place) (is_space place) compiled))
+                (own_macos place) process.address_of may_call
+        threads_at _ used =
+            let has = has_threads used in
+            record {
+              serves_wait = has.serves_wait;
+              serves_wake_one = has.serves_wake_one;
+              serves_wake_all = has.serves_wake_all;
+              serves_create = has.serves_create;
+              is_created = has.is_created;
+              serves_map = has.serves_map;
+              serves_mapping = has.serves_mapping;
+              is_mapped = has.is_mapped;
+              serves_close = has.serves_close;
+              serves_exit = has.serves_exit;
+              serves_yield = has.serves_yield;
+              serves_unmap = has.serves_unmap;
+              returns = has.returns;
+              keeps_stack = has.keeps_stack;
+              new_stack_has_room = has.new_stack_has_room;
+              begins = has.begins;
+            }
+
         -- What each thread promises: SP has room for libSystem. No step breaks it.
+        abbrev HasRoomAt : (stack_pointer : ℕ) → Type 0
+        HasRoomAt stack_pointer =
+            MayCall may_call stack_pointer
+            × (suits.uses.threads ≡ true → HasRoom may_call stack_pointer)
+
         abbrev Good : Registers → Type 0
-        Good registers = MayCall may_call registers.sp
+        Good registers = HasRoomAt registers.sp
 
         keeps_good : Keeps at_first Good the_host
         keeps_good =
-            keeps_of_sp (MayCall may_call) the_host never_writes
+            keeps_of_sp HasRoomAt the_host never_writes
               (λ before after _ (own, _, resumes). is_darwin.keeps_stack before after own resumes)
-              is_darwin.new_stack_has_room
+              λ parent child forks.
+                (is_darwin.new_stack_has_room parent child forks,
+                  λ used. (has_threads used).new_stack_has_room parent child forks)
 
         locals_are : locals_size (linked_of there) ≡ locals_in linked.layout
         locals_are = omega only (linked_at linked loaded small (Marker LocalsEnd) 0,
@@ -409,16 +469,48 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
         locals_are_small =
             omega only ((has_item there suits.is_listed).reaches (rw suits.is_start refl))
 
+        covers_too :
+            Hosted.overhead quiet source there no_space no_space_is compiled (as_told kernel)
+                suits.uses.threads
+              ≤ source.config.thread_overhead
+        covers_too =
+            let locals = locals_size (linked_of there) in
+            elim suits.uses.threads
+              as (λ b.
+                cond b (locals_in linked.layout + 36919)
+                    ((locals_in linked.layout + 4128 + 4095) / 4096 * 4096)
+                  ≤ source.config.thread_overhead
+                → cond b (locals + 36919)
+                    ((locals + reserved_stack source.program + 16 + 4095) / 4096 * 4096)
+                  ≤ source.config.thread_overhead) [
+                | true ↦ λ covers. omega only (locals_are, covers)
+                | false ↦ λ covers. omega only (locals_are, covers)
+              ]
+              covers
+
         links : (place : Place) → IsLinkedBut Good (layouts.build place)
         links place =
             Hosted.is_linked quiet source there (space place) (is_space place) compiled
-              (own_kernel place) false Good (omega only (locals_are, covers))
+              (own_kernel place) suits.uses.threads Good covers_too
               (omega only
                   (Placed.claims_none suits.can the_image floor fits suits.has_tables copies),
                 suits.has_stack, omega only locals_are_small)
 
         -- Where the stack has a place, the page after the program has the whole table.
-        imports : Place → HasImports there process.address_of suits.uses
+        thread_import : Place
+            → suits.uses.threads ≡ true
+            → (k : ℕ) → k < 12
+            → IsImported there (48 + 8 * k) (process.address_of (get_or thread_names k []))
+        thread_import place used k few = record {
+          is_small = omega only few;
+          is_constant = λ i few_too. grind_qf only (few, few_too, place);
+          has_address =
+              has_import (6 + k) (48 + 8 * k) (get_or thread_names k []) (omega only)
+                (has_names.threads used k few);
+          is_address = omega only (loaded.has_library (get_or thread_names k []));
+        }
+
+        imports : Place → HasImports there process.address_of quiet suits.uses
         imports place = record {
           reads = λ used. record {
             is_small = omega only;
@@ -453,13 +545,31 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
                   (omega only has_names.are_enough, has_names.has_exit);
             is_address = omega only (loaded.has_library (symbol_for_call exits));
           };
+          threads = λ used.
+              let at = thread_import place used in
+              record {
+                spawning = record {
+                  maps = at 0 omega;
+                  closes = at 1 omega;
+                  creates = at 2 omega;
+                  unmaps = at 3 omega;
+                  knows_itself = at 4 omega;
+                  detaches_itself = at 5 omega;
+                  exits = at 6 omega;
+                };
+                sleeps = at 7 omega;
+                yields = at 8 omega;
+                wakes = at 9 omega;
+                to_map = at 10 omega;
+                to_know_task = at 11 omega;
+              };
         }
 
         stubs : (place : Place) → Stubs (kept_build Good (layouts.build place))
         stubs place =
             has_stubs quiet source there (space place) (is_space place) compiled (own_macos place)
-              process.address_of may_call (darwin_at place) suits.uses suits.routines
-              (imports place) suits.overflow suits.panic suits.functions suits.has_all
+              process.address_of may_call (darwin_at place) suits.uses (threads_at place)
+              suits.routines (imports place) suits.overflow suits.panic suits.functions suits.has_all
               suits.no_foreign suits.keeps
 
         -- ## The start code's surroundings
@@ -550,6 +660,10 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
               to_find = gives error_symbol;
               to_add = gives add_symbol;
             }
+
+        is_good_first : HasRoomAt sp
+        is_good_first =
+            (has_room_first, λ _ symbol _. gives_room symbol sp (grind_qf only stack_is_known))
 
         mod _ (given : Option Range) where
           abbrev readable : (address : ℕ) → Bool
@@ -790,7 +904,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
               } in
               let has_pages =
                 Hosted.loaded_too quiet source there here (is_space place) compiled
-                  (own_kernel place) false
+                  (own_kernel place) suits.uses.threads
                   (is_loaded_there there here symbols (own_kernel place) source (is_space place)
                     (omega only suits.size_fits, omega only place) statics cache.empty
                     (Placed.is_finished suits.can the_image floor fits suits.has_tables copies
@@ -806,7 +920,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
                   refl refl (omega only (first_local_is_low, places)) suits.fits.is_for_x86
                   (omega only (place, stack_is_known)) (omega only (place, stack_is_known))
                   (omega only (suits.size_fits, place)) (omega only places) process.address_of
-                  may_call (own_macos place) refl (darwin_at place) refl
+                  may_call (own_macos place) refl (darwin_at place) refl Good (λ _ good. good.0)
                   (λ readable writable last at keeps.
                     Opened.ends_at_exit suits.can the_image suits.start suits.is_listed
                       suits.is_named main_symbol suits.size 4112 suits.is_start refl are_small
@@ -864,7 +978,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
             let symbols = Hosted.symbol_for quiet source there no_space no_space_is compiled in
             record {
               registers = process.registers;
-              is_good = has_room_first;
+              is_good = is_good_first;
               is_new = record {
                 one_task = refl;
                 no_others = λ _. refl;
@@ -971,8 +1085,11 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
             λ inside. loaded.stack_is_writable address (grind_qf only (inside, is_high.1, ends)))
         λ below. rw below λ never. absurd (grind_qf only never)
 
-  -- The result, for a program that calls no more of macOS than `read`, `write` and `exit_group`. `kernel` is any
-  -- behaviour of the system that `IsDarwin` allows. MIR sees each of its failures with Linux's number for the error.
+  -- The result, for a program that calls no more of macOS than `read`, `write` and `exit_group`, and what the six
+  -- routines for threads and pages call. `kernel` is any behaviour of the system that `IsDarwin` allows, and `HasThreads`
+  -- for a program with those six. MIR sees each of its failures with Linux's number for the error.
+  --
+  -- With threads this is about a machine with x86's memory order, which ARM64 is weaker than.
   --
   -- `may_call` says where libSystem has the room that it needs. It has to say yes where `dyld` starts the process:
   -- 64 KiB, below an SP that is a multiple of 16.
@@ -987,6 +1104,15 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
         kernel
         (image stack_end stack_end_fits)
         process.address_of may_call)
+      (has_threads : suits.uses.threads ≡ true
+        → HasThreads
+            (abi_of (darwin_chip quiet) (
+              Hosted.linking quiet source
+                (there stack_end stack_end_fits)
+                (no_space stack_end stack_end_fits)
+                (no_space_is stack_end stack_end_fits)
+                (compiled stack_end stack_end_fits)))
+            kernel process.address_of may_call)
       (gives_room : (name : Name) (stack_pointer : ℕ)
         → on_stack process.stack name stack_pointer ≡ true
         → may_call name stack_pointer ≡ true)
@@ -1007,11 +1133,11 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
             let same : given_stack ≡ some (range (stack_end - suits.size) suits.size) =
               ap (λ test. only_if test (range (stack_end - suits.size) suits.size)) above in
             subst⁻¹ Follows same (
-              follows_above stack_end stack_end_fits kernel is_darwin gives_room never_writes
+              follows_above stack_end stack_end_fits kernel is_darwin has_threads gives_room never_writes
                 (has_place above) safe))
           λ below.
             let same : given_stack ≡ none =
               ap (λ test. only_if test (range (stack_end - suits.size) suits.size)) below in
             subst⁻¹ Follows same (
-              follows_below stack_end stack_end_fits kernel is_darwin gives_room never_writes below
+              follows_below stack_end stack_end_fits kernel is_darwin has_threads gives_room never_writes below
                 safe)

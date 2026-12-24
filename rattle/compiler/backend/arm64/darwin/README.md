@@ -48,9 +48,12 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Routed.antt` | `has_transfer` and `has_exit`: a linked program with the code of these routines has what `Transferring` and `Leaving` ask for | proved |
 | `lemmas/Lifting.antt` | A processor whose registers keep a promise, and what a run of it says of the plain one | proved |
 | `lemmas/Kept.antt` | `follows_with_promise`: the original's theorem about threads, where every routine may count on such a promise | proved |
+| `lemmas/Mapping.antt`, `Granted.antt`, `Remapping.antt` | `does_kept_map` and `does_kept_remap`: the words of `map_pages` and `remap_pages` do what the original asks of them | proved |
+| `lemmas/ToldThreads.antt` | `threads_told`: what `HasThreads` promises holds too once failures have Linux's numbers | proved |
+| `lemmas/Threading.antt` | `serves_threads`: a linked program with the six routines for pages and threads has what the original asks of each | proved |
 | `lemmas/Serving.antt` | `has_stubs`: a linked program with these routines has all the stubs that the original's theorem asks for | proved |
 | `lemmas/Quiet.antt` | `keeps_to`: a check that a program's MIR asks the system for no more than this | proved |
-| `lemmas/Correct.antt` | `program_follows`: the process of any program that calls no more than `read`, `write` and `exit_group` follows its source | proved |
+| `lemmas/Correct.antt` | `program_follows`: the process of any program that calls no more than `read`, `write` and `exit_group`, and may map pages and use threads, follows its source | proved |
 | `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `add_checked_implements`: the second meets every premise of `arm64_implements`. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
 | `lemmas/Reading.antt` | Safety, step by step, of a `main` that loops, calls and loads from a static | proved |
 | `lemmas/Table.antt`, `TableCode.antt` | A `main` with a loop over a static table and a call, that it's safe, and its code | proved |
@@ -102,7 +105,7 @@ returned in X0.
 allows that for any call, so no proof about MIR excludes it. The theorem is also about MIR and the code side by side,
 which is what `Reaches` means: it isn't yet one run of the processor from the entry point to the end.
 
-## Any program that calls no more than `read`, `write` and `exit_group`
+## Any program that calls no more than `read`, `write` and `exit_group`, with or without threads
 
 `program_follows` (`lemmas/Correct.antt`) isn't about one program. It takes any source and objects with `Suits`, any file
 that `write` makes of them, any process that loads it and any kernel with `IsDarwin`. If MIR allows no fault (`IsSafe`),
@@ -110,16 +113,21 @@ the process does only what the source allows: every state that its threads reach
 (`FollowsSource`), from the entry point on.
 
 **On macOS a spawn may also be refused because the system wouldn't close the guard**, the pages below the new thread's
-stack. A refused spawn is one that was refused a thread or memory, and here "a thread" includes this. No program with
-threads is covered yet.
+stack. A refused spawn is one that was refused a thread or memory, and here "a thread" includes this.
+
+**For a program with threads this isn't yet a claim about a Mac.** `program_follows` takes one now (`Uses.threads`), but
+its machine has the memory order of x86, and an ARM64 processor allows more (see [What is assumed](#what-is-assumed)).
+There is also no such program here that meets every premise, as `SayingWhole.antt` has for one without threads.
+Such a program needs one premise more, `HasThreads`: what macOS promises of the functions that the six routines call.
 
 - **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
-  function with any other system call, a mapping, a thread, a wait or a wake in it. A panic with a message calls `write`,
+  function with any other system call in it, and one with a mapping, a thread, a wait or a wake unless the program is
+  linked with the six routines for those. A program has all six or none. A panic with a message calls `write`,
   so it passes only with that routine. A bare `abort` always passes, since the backend has a trap for it.
 - **`HasNames`** says which import is which: `_exit`, `sigaction`, then `read` and `write` if they are used, and
-  `__error` and `OSAtomicAdd32` if either is.
+  `__error` and `OSAtomicAdd32` if either is. With threads, `thread_names` follow from the seventh on.
 - **A failure is told with Linux's number for the error**, since that is what `std` compares it with. libSystem gives -1
   and puts its own number in `errno`. The routine then asks `__error` where that is and `OSAtomicAdd32` what is there, and
   looks it up in a table of its own (`LastError.antt`), which is the one of `std`. A number that isn't in it is told as
@@ -180,7 +188,7 @@ calls, mappings and threads, so it is left for the steps that need it.
 bytes, and gives back its result. `Routed.antt` finds the words in a linked program, and `Serving.antt` gives them to the
 theorem above.
 
-- **What isn't covered**: every other system call, pages, threads, waits, wakes, arguments, environment and C. A program
+- **What isn't covered**: every other system call, arguments, environment and C. A program
   with one of those is refused by the check, and still goes through the runtime's C code.
 - The runtime that ships still makes these calls through its own C code. These routines give the same error numbers, and
   don't replace it yet.
@@ -196,8 +204,6 @@ theorem above.
 - The first two programs are without variables, thread locals and arguments, and neither `main` reads the constant.
   `Starts.antt` is about any program with that start code and no thread locals.
 - That the first program returns 42 isn't stated by itself. Of the second, the status is stated.
-- Nothing ties this to the source language yet, as `FollowsSource` does for x86. That needs the runtime's other
-  calls of libSystem: memory, threads and waiting.
 - A plan holds one table of 1 to 2048 imports, names below 1 KiB, a file below 4 GiB and no alignment past
   16 KiB. `Complete.antt` also wants no thread locals.
 - An alignment above 16 KiB can't be promised, since `dyld` slides by whole pages. So `write` refuses a
@@ -211,8 +217,8 @@ theorem above.
 
 ### The routines that call libSystem
 
-`wait`, `wake`, `unmap_pages` and `map_pages` of the opt-in compiler are proved for each call by itself. No program's theorem uses
-them yet. What that takes for granted:
+The six routines of the opt-in compiler for pages and threads are proved for each call, and `program_follows` uses them
+for a program that has them. What that takes for granted:
 
 - **`__ulock_wait2` and `__ulock_wake`** do as `UlockWait.antt` and `UlockWake.antt` in `logic/darwin` say. They
   aren't public: that text is from XNU's published source, and a later macOS may change them. The public calls that do
@@ -263,7 +269,8 @@ processor's model, `add_stack`: `ADD` of a constant where a register is SP, so `
 last, so no other word changes its meaning, and `tests/run.py` compares it with a real processor.
 
 The model has plain loads and stores where threads need atomic ones, and gives them the memory order of x86. So
-nothing here is about memory that threads share. The three programs have one thread. Of macOS this folder assumes the
+nothing here is about memory that threads share on ARM64: for a program with threads, `program_follows` is a theorem about
+this model only. The programs here have one thread. Of macOS this folder assumes the
 following.
 
 **The file** (`MachO.antt`)

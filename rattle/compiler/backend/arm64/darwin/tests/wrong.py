@@ -205,6 +205,7 @@ wrong |= {
 }
 # What a spawn does, in the caller and the new thread.
 SP1, SP2, TH = "lemmas/Spawns.antt", "lemmas/Spawned.antt", "specs/Threads.antt"
+QU, HO, CO, HW = "lemmas/Quiet.antt", "lemmas/Hosted.antt", "lemmas/Correct.antt", "lemmas/HearingWhole.antt"
 PR, AP, AW, TX, HO = (f"lemmas/{name}.antt" for name in ("Promise", "Apart", "ApartWitness", "ThreadExample", "Hosted"))
 wrong |= {
     "a guard of 4 KiB": (SP1, "is_guard : build.host.guard ≡ 16384", "is_guard : build.host.guard ≡ 4096", "does_kept_spawn"),
@@ -231,14 +232,23 @@ wrong |= {
 # `map_pages`: the rule for its request, and the routine's words.
 MP, CH = "lemmas/Mapping.antt", "specs/Chip.antt"
 wrong |= {
-    "a start that the mask isn't clear of": (TH, "(start % suc mask ≡ 0)", "(start % 16384 ≡ 0)", "runs_map"),
-    "pages for the mask instead of the size": (TH, "→ kernel.service_at registers ≡ some (maps (x 2))", "→ kernel.service_at registers ≡ some (maps (x 3))", "maps_one_aligned"),
-    "an answer in the upper half of X0": (TH, "    (int (after.x 0) ≡ 0) × (after.x map_start ≡ start)", "    (after.x 0 / 2 ^ 32 ≡ 0) × (after.x map_start ≡ start)", "after_mapping"),
+    "a start that the mask isn't clear of": (TH, "(start % suc mask ≡ 0)", "(start % 16384 ≡ 0)", "by_start"),
+    "pages for the mask instead of the size": (TH, "→ kernel.service_at registers ≡ some (maps (x 2))", "→ kernel.service_at registers ≡ some (maps (x 3))", "both_threads"),
+    "an answer in the upper half of X0": (TH, "    (int (after.x 0) ≡ 0) × (after.x map_start ≡ start)", "    (after.x 0 < 2 ^ 32) × (after.x map_start ≡ start)", "after_mapping"),
     "a start that is there before the call": (CH, "→ load 8 (before.registers.x map_place) after.bytes ≡", "→ load 8 (before.registers.x map_place) before.bytes ≡", "after_mapping"),
-    "a mapping call that wants a 1 in its bytes": (CH, "× (load 8 place cpu.bytes ≡ 0))", "× (load 8 place cpu.bytes ≡ 1))", "runs_map"),
+    "a mapping call that wants a 1 in its bytes": (CH, "× (load 8 place cpu.bytes ≡ 0))", "× (load 8 place cpu.bytes ≡ 1))", "asks"),
     "a size read from the bytes for the start": (MP, "0, 0xF85F0262, 0xD2A00408", "0, 0xF85F8262, 0xD2A00408", "gets_ready"),
     "a page's mask for every size": (MP, "0xD2A00408, 0xD1000503,", "0xD2A00408, 0xD287FFE3,", "gets_ready"),
     "a start read before the call": (MP, "0xD2800065, 0, 0x2A0003E8, 0xD2800000,\n    0xB5000048, 0xF85F8260,", "0xD2800065, 0, 0x2A0003E8, 0xF85F8260,\n    0xB5000048, 0xD2800000,", "reads_answer"),
+    # Threads in a program's theorem.
+    "a check that lets threads through without their routines": (QU, "  asks = uses.threads;", "  asks = true;", "threaded"),
+    "a host that closes no page below a thread": (HO, "            guard = cond spawns 16384 0;", "            guard = cond spawns 0 0;", "serves_one"),
+    "a new thread that is handed two words": (HO, "            handed = cond spawns 3 0;", "            handed = cond spawns 2 0;", "has_spawn"),
+    "the two mapping functions in each other's places": (CO, "mapping_symbol, task_symbol ]", "task_symbol, mapping_symbol ]", "imports"),
+    "a thread that takes less than its guard and its page": (CO, "cond uses.threads (locals_in layout + 36919)", "cond uses.threads (locals_in layout + 20535)", "covers_too"),
+    "a new thread's room that nothing promises": (CO, "λ used. (has_threads used).new_stack_has_room parent child forks", "λ used _ _. (is_darwin.new_stack_has_room parent child forks).to_add", "keeps_good"),
+    "transfers among the services with no number": (TH, "is_transfer (finds_transfer _) = true", "is_transfer (finds_transfer _) = false", "tells_nothing"),
+    "a program that says it has threads, and has none of their code": (HW, "threads = false }", "threads = true }", "the_case"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]
