@@ -189,7 +189,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 359 wrong variants refused and two controls
+This proves everything that these theorems need, with no axiom, and has to see 358 wrong variants refused and two controls
 accepted. **All 239 that there were at `5f1f21c37` were refused there on GitHub**, compared by name. Before that they were refused at
 `184664777`, 135 of them on an Apple M1 and 104 on an M3 Pro with a store of earlier results, and each refusal was read by hand. Eight were
 made sharper after that (`3d5c580ae`) and ran again. Those that came later, for the newer forms, haven't all run.
