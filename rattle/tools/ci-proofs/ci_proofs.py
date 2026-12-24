@@ -762,7 +762,8 @@ def model(prove, result):
     prove.run = measured(result)
     tree = prove.OUT + "/wrong-tree"
     prove.lay_out(tree)
-    prove.changed(tree, prove.EXECUTE, [(old, new) for _, old, new, _ in prove.WRONG_MODEL])
+    if hasattr(prove, "lay_wrong_model"): prove.lay_wrong_model(tree)
+    else: prove.changed(tree, prove.EXECUTE, [(old, new) for _, old, new, _ in prove.WRONG_MODEL])
     proof = prove.Proof(tree, prove.OUT + "/wrong")
     proof.logic()
     for crate in [*prove.below("arm64_theory"), "arm64_theory"]:
