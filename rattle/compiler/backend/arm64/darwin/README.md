@@ -72,6 +72,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Asking.antt`, `AskingProgram.antt`, `AskingCode.antt`, `AdapterCode.antt` | A `main` that calls `getpid` through `extern "C"`, that it's safe, its code, and the adapter's | proved |
 | `lemmas/AskingWhole.antt` | `asking_program_follows` and `asking_program_runs`: the same of that program | proved |
 | `lemmas/Copying.antt` | `copying_is_not_covered`: the check that no word writes SP refuses a `_call_c` that copies arguments to the stack | proved |
+| `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for keep their promises | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
@@ -255,6 +256,27 @@ What an ARM64 entry beside `x86_64` in `logic/semantics/language/src/Target.antt
 calls and `linux_calls`, the size of a page (4 KiB there, 16 KiB here), the memory order of `RattleMachine`, and
 each premise that says `is_for_x86` (`FitsBackend`). None of that matters to a program without system
 calls, mappings and threads, so it is left for the steps that need it.
+
+## The way in from C
+
+C reaches the program's code through `_enter`: when it calls back, and when it calls a function of a Rattle library.
+`enter_gives_back` (`EnteredWhole.antt`) follows all its 74 words on the processor's model. C gets back SP, X19 to X30 and
+V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
+
+- **The words are the runtime's.** `is_what_is_written` says that they are what `enter` in `runtime/specs/Darwin.antt`
+  writes, and `has_enter` that a linked program has them, with a `BL` to each of the two routines that the linker chose.
+- **X21 and X22 don't matter.** The program's code may use them as it likes. `_enter` finds its frame again by the word at the
+  SP that the code got, and the frame has all of C's registers, these two as well.
+- **Premises**, none of them proved here:
+  - `_lend` and `_take_back` come back to where they were called from, with SP as it was. In the block they write only the
+    40 bytes from 224 on that are for them.
+  - What `_lend` gives is a stack that may be written, away from the block (`Lent`).
+  - The program's code comes back with SP as it got it.
+- **It also takes for granted that the code leaves two places alone**, and that C that it calls does: the 8 bytes at the SP
+  that it got, and the 272 bytes at the end of the block, with C's registers and what `_lend` wrote. Nothing
+  proves this of the program's code yet, and of C it's an assumption.
+- **Not said**: what the code does with the arguments, that a panic ends the program before C is reached, and anything
+  about `from_c`, by which a thread's end comes in.
 
 ## `read`, `write` and `exit_group`
 
