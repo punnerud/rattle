@@ -60,7 +60,8 @@ wrong = {
     "an entry point elsewhere": (IM, "plan.entry ≡ start\n", "plan.entry ≡ start_of sizes Text\n", "starts_at_start"),
     "start code that counts from a word too early": (LX, "0x100000B0", "0x10000090", "by_words"),  # inside `start_runs`
     "start code that stores the wrong register": (LX + " " + LT, "0xF8000211", "0xF8000210", "stores_start"),
-    "start code with half the tables": (LX + " " + LT, "0xD2A20011", "0xD2A10011", "takes_size"),
+    "start code with half the tables": (LX, "all_tables = 0xD2A20011", "all_tables = 0xD2A10011", "takes_all"),
+    "a page of tables taken for two": (LX, "page_of_tables = 0xD2820011", "page_of_tables = 0xD2840011", "takes_page"),
     "start code that skips a word of the settings": (LX + " " + LT, "0xF8008211", "0xF8010211", "stores_size"),
     "settings a little too far below": (LT, "start + 44 < settings", "start < settings", "lands"),
     "libSystem's room larger than the stack": (D, "process.stack.start + 2 ^ 16 ≤", "process.stack.start + 2 ^ 24 ≤", "is_loaded"),

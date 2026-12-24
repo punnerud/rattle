@@ -37,12 +37,12 @@ def start_words(settings, table, room, main, entries=0):
     page before the code begins with."""
     first, end, base = (n % 2**32 for n in (-PAGE - 20, -PAGE + 24 * entries - 44, -2 * PAGE - 68))
     return normal(f"""from Prim.Native.Nat use ℕ
-from Rattle.arm64_darwin.specs.Lemmas.Words use enter_words, fill_words, start_words
+from Rattle.arm64_darwin.specs.Lemmas.Words use all_tables, enter_words, fill_words, start_words
 from std.List use List
 
 there : List ℕ
 there = fill_words {first} {end} {base}
-    (start_words {settings - 120} (enter_words {table - 164} {room - 188} {LOCALS - 232} {main - 264}))
+    (start_words all_tables {settings - 120} (enter_words {table - 164} {room - 188} {LOCALS - 232} {main - 264}))
 """, ["there"], project.WORDS)[0]
 
 SIZE, RESERVE = 2**23, 4112  # the stack that `main` gets, and how far from its end the limit is
@@ -51,12 +51,12 @@ def open_words(settings, table, main):
     """Any program's start, from `lemmas/Words.antt`. Its list of pointers is empty."""
     first, end, base = (n % 2**32 for n in (-PAGE - 20, -PAGE - 44, -2 * PAGE - 68))
     return normal(f"""from Prim.Native.Nat use ℕ
-from Rattle.arm64_darwin.specs.Lemmas.Words use fill_words, open_words, start_words
+from Rattle.arm64_darwin.specs.Lemmas.Words use fill_words, open_words, page_of_tables, start_words
 from std.List use List
 
 there : List ℕ
 there = fill_words {first} {end} {base}
-    (start_words {settings - 120} (open_words {table - 160} {main - 292} {SIZE} {RESERVE}))
+    (start_words page_of_tables {settings - 120} (open_words {table - 160} {main - 292} {SIZE} {RESERVE}))
 """, ["there"], project.WORDS)[0]
 
 def opened():
@@ -144,8 +144,8 @@ def main():
     # X15 - the room is 4112, X4 % 16 is 8, and X14 + the address of the first local is the room + 61440.
     given = started([adr(9, room - begin), 0xCB0901E0, 0xD344FC00, 0x92400C8A, 0x8B0A0000, adr(11, LOCALS - begin - 20),
                      0x8B0B01CB, 0xCB09016B, 0xD34CFD6B, 0x8B0B0000, *back])
-    # The settings that the start code wrote: the first word - its address, and the second / 4096.
-    told = started([adr(9, settings - begin), 0xF9400120, 0xCB090000, 0xF9400521, 0xD34CFC21, 0x8B010000, *back])
+    # The settings that the start code wrote: the first word - its address, and the second / 2^28.
+    told = started([adr(9, settings - begin), 0xF9400120, 0xCB090000, 0xF9400521, 0xD35CFC21, 0x8B010000, *back])
     # Two constants with pointers, 256 bytes into the variables: to the code after `main`, and to the first variable. `main`
     # goes where the first says, and that code gives the byte that the second points to, a `v`.
     spot = 3 * PAGE + 256

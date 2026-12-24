@@ -9,7 +9,7 @@ use Arm64.Execute
 from Arm64.Execute use access_of, execute, is_predictable, signed
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Lemmas.Words use start_words, store_words
+from Rattle.arm64_darwin.specs.Lemmas.Words use all_tables, page_of_tables, start_words, store_words
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
 from Rattle.arm64_theory.specs.Lemmas.Operands use same_load, same_store
 from Rattle.arm64_theory.specs.Lemmas.Steps use
@@ -27,8 +27,17 @@ from std.Option use some
 from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
 
 -- What the settings hold once it is done.
-abbrev pub told_ram : (settings : ℕ) (ram : ℕ → ℕ) → ℕ → ℕ
-told_ram settings ram = stored 8 (settings + 8) (2 ^ 28) (stored 8 settings (settings + 128) ram)
+abbrev pub told_ram : (settings size : ℕ) (ram : ℕ → ℕ) → ℕ → ℕ
+told_ram settings size ram = stored 8 (settings + 8) size (stored 8 settings (settings + 128) ram)
+
+-- What the two words for a size mean.
+pub takes_all : decode all_tables ≡ some (movz 17 4096 1)
+unfolding decode
+takes_all = refl
+
+pub takes_page : decode page_of_tables ≡ some (movz 17 4096 0)
+unfolding decode
+takes_page = refl
 
 record Here (pc base temporary sp : ℕ) (ram : ℕ → ℕ) (now : Cpu Registers) : Type 0 where
   at : now.registers.pc ≡ pc
@@ -51,10 +60,11 @@ lands : (start settings : ℕ)
 lands start settings a b c d = grind_qf only (a, b, c, d)
 
 mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start settings sp : ℕ}
-    {ram : ℕ → ℕ} {more : List ℕ} (is_aligned : start % 4 ≡ 0) (is_low : start + 44 < 2 ^ 47)
+    {ram : ℕ → ℕ} {more : List ℕ} {sized part size : ℕ} (takes : decode sized ≡ some (movz 17 4096 part))
+    (is_size : 4096 * 2 ^ (16 * part) % 2 ^ 64 ≡ size) (is_aligned : start % 4 ≡ 0) (is_low : start + 44 < 2 ^ 47)
     (settings_are_low : settings + 16 < 2 ^ 47) (is_near : start + 44 < settings + 2 ^ 31)
     (is_near_too : settings < start + 2 ^ 31)
-    (words : HasWords image start (start_words (distance (start + 20) settings) more))
+    (words : HasWords image start (start_words sized (distance (start + 20) settings) more))
     (has_gap : load 4 (start + 16) ram ≡ distance (start + 20) settings)
     (can_read : Allows (plain readable writable) (wanted (some (Execute.reads (start + 16) 4))))
     (can_write : (offset : ℕ)
@@ -63,7 +73,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
           (plain readable writable)
           (wanted (some (Execute.writes (settings + offset) 8)))) where
   abbrev Goal : Cpu Registers → Type 0
-  Goal = IsReady (start + 40) sp (told_ram settings ram)
+  Goal = IsReady (start + 40) sp (told_ram settings size ram)
 
   abbrev Goes : Cpu Registers → Type 0
   Goes = Runs arm64_chip image (plain readable writable) Goal
@@ -83,7 +93,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
   -- One word after the other, from the last.
   stores_size : (now : Cpu Registers)
       → HasWord image (start + 36) 0xF8008211
-      → Here (start + 36) settings (2 ^ 28) sp (stored 8 settings (settings + 128) ram) now
+      → Here (start + 36) settings size sp (stored 8 settings (settings + 128) ram) now
       → Goes now
   unfolding decode
   stores_size now word here =
@@ -96,28 +106,28 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
           keeps_stack = here.has_sp;
           has_ram =
               rw (place, here.has_temporary, here.has_ram)
-                (same_store 8 (settings + 8) (2 ^ 28) (stored 8 settings (settings + 128) ram));
+                (same_store 8 (settings + 8) size (stored 8 settings (settings + 128) ram));
         }))
 
   takes_size : (now : Cpu Registers)
-      → HasWord image (start + 32) 0xD2A20011
+      → HasWord image (start + 32) sized
       → HasWord image (start + 36) 0xF8008211
       → Here (start + 32) settings (settings + 128) sp (stored 8 settings (settings + 128) ram) now
       → Goes now
   unfolding decode
   takes_size now word next here =
-      step {i = movz 17 4096 1} here.at (omega only is_aligned) word refl refl tt (
+      step {i = movz 17 4096 part} here.at (omega only is_aligned) word takes refl tt (
         stores_size _ next (record {
           at = rw here.at (omega only is_low);
           has_sp = here.has_sp;
           has_base = here.has_base;
-          has_temporary = refl;
+          has_temporary = is_size;
           has_ram = here.has_ram;
         }))
 
   stores_start : (now : Cpu Registers)
       → HasWord image (start + 28) 0xF8000211
-      → HasWord image (start + 32) 0xD2A20011
+      → HasWord image (start + 32) sized
       → HasWord image (start + 36) 0xF8008211
       → Here (start + 28) settings (settings + 128) sp ram now
       → Goes now
@@ -140,7 +150,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
         }))
 
   finds_tables : (now : Cpu Registers)
-      → HasWords image (start + 24) (store_words more)
+      → HasWords image (start + 24) (store_words sized more)
       → Here (start + 24) settings 128 sp ram now
       → Goes now
   unfolding decode
@@ -157,14 +167,14 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
           }))
 
   takes_offset : (now : Cpu Registers)
-      → HasWords image (start + 20) (0xD2801011 ∷ store_words more)
+      → HasWords image (start + 20) (0xD2801011 ∷ store_words sized more)
       → (temporary : ℕ) → Here (start + 20) settings temporary sp ram now
       → Goes now
   unfolding decode
   takes_offset now (then word rest) _ here =
       step {i = movz 17 128 0} here.at (omega only is_aligned) word refl refl tt (
         finds_tables _
-          (subst (λ at. HasWords image at (store_words more)) {x = start + 20 + 4} (omega only)
+          (subst (λ at. HasWords image at (store_words sized more)) {x = start + 20 + 4} (omega only)
             rest)
           (record {
             at = rw here.at (omega only is_low);
@@ -180,7 +190,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
   finds_settings : (now : Cpu Registers)
       → HasWord image (start + 8) 0x8B110210
       → HasWord image (start + 12) 0x14000002
-      → HasWords image (start + 20) (0xD2801011 ∷ store_words more)
+      → HasWords image (start + 20) (0xD2801011 ∷ store_words sized more)
       → Here (start + 8) (start + 20) (signed 32 gap % 2 ^ 64) sp ram now
       → Goes now
   unfolding decode gap
@@ -210,7 +220,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
   unfolding decode gap
   start_runs now at same_sp same = by_words words
     where
-      by_words : HasWords image start (start_words (distance (start + 20) settings) more) → Goes now
+      by_words : HasWords image start (start_words sized (distance (start + 20) settings) more) → Goes now
       by_words (then first (then second (then third (then fourth (then _ rest))))) =
           let next : (now.registers.pc + 4) % 2 ^ 64 ≡ start + 4 = rw at (omega only is_low) in
           let place : ((now.registers.pc + 4) % 2 ^ 64 + signed 21 (4 * 3)) % 2 ^ 64 ≡ start + 16 =
@@ -219,7 +229,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
             step {i = ldrsw_literal 17 3} next (omega only is_aligned) second refl refl
               (rw place can_read)
               (finds_settings _ (word_at (omega only) third) (word_at (omega only) fourth)
-                (subst (λ at. HasWords image at (0xD2801011 ∷ store_words more))
+                (subst (λ at. HasWords image at (0xD2801011 ∷ store_words sized more))
                   {x = start + 4 + 4 + 4 + 4 + 4} (omega only) rest)
                 (record {
                   at = rw next (omega only is_low);
