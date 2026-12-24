@@ -136,7 +136,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - **Checked from nothing in one piece**, on an Apple M1, 24 December, commit `f82b3df69`, with an empty store: contracts for 96
         crates, and theorem and typing for the 41 with code that ours reaches. x86-64's proofs of the four crates of Quick that we
         changed were accepted too, with a store of earlier results.
-        GitHub: VERDICT OF RUN 51555847911 GOES HERE.
+      - **Checked on GitHub too**, on the same commit, in [run 51555847911](https://github.com/punnerud/rattle-mpe/actions/runs/51555847911):
+        accepted, 678 steps and no faults. All of Quick's own steps ran there. The 219 that it took from the baseline's run are the
+        baseline's. GitHub shows it as red, as it does each run of only some parts.
       - **35 wrong variants** were refused, each at the claim that it breaks, and a control was accepted. These ran with a store.
       - **AnTT's second checker** read the terms of the M1's check again with two kernels: 32 theorems, 23 of Quick's and 9 that it
         shares with O3. None of them rests on an axiom.
@@ -158,7 +160,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - 47 modules of 8 crates aren't read for ARM64, 11 of them among `flat`'s 1318. Each is
         [named, with what stands in for it](../compiler/backend/arm64/README.md#what-quick-leaves-out).
       - The theorems of five crates (`flat_ir`, `static_loads`, `mir_library`, `specializer` and `flat`) have premises about hidden fields of
-        library types. Only a program's verdict supplies those. No verdict has been made for the compiler on ARM64, so there they are assumed.
+        library types. Only a program's verdict supplies those. No verdict has been made for the compiler on ARM64, so there they
+        are assumed.
       - That folding reads of constant statics keeps what a program does, and that the finished program joins the right functions (M7.8).
       - The order that other threads see (M7.4). Of an atomic access it's shown what it does for one thread. The processor's model is
         trusted, as for the baseline.

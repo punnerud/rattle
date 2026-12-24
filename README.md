@@ -61,8 +61,9 @@ the answers compared. The package `rattle-native` is experimental, and proves no
 
 The port builds and runs programs, and is still experimental. Every ARM64 instruction that the baseline compiler in this
 repository writes now comes from a proved encoder, and so does every one that Quick writes in a build with `--proved-quick`.
-Programs from the proved Quick are still [larger and much slower](rattle/docs/STATUS.md) than from the released one. **That isn't yet a proof of a finished program**: the runtime, macOS linking,
-threads and calls to the system are still trusted. That is what the rest of M7 is for.
+Programs from the proved Quick are still [larger and much slower](rattle/docs/STATUS.md) than from the released one. **That
+isn't yet a proof of a finished program**: the runtime, macOS linking, threads and calls to the system are still trusted. That
+is what the rest of M7 is for.
 
 - [x] Native compiler and proof driver, Quick development builds (M5), optimized O3 builds (M6, opt-in)
 - [x] Files, processes, threads, sockets, C and Rust calls, static libraries
