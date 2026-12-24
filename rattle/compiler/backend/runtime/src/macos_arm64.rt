@@ -22,11 +22,16 @@
 //! the names are only for people, and this needs no `format!`. The writer names the start `_main`.
 //!
 //! The theorems about this runtime are that it never panics, so each routine fits its words, each
-//! jump has its label and each relocation lies in its routine. None says what a routine does: the
+//! jump has its label and each relocation lies in its routine. `object` also promises what the code is
+//! made of (`IsMade`): words of `runtime_words`, each with a meaning in the model, and what the proved
+//! encoder writes. None says what a routine does: the
 //! model runs x86-64 code only.
 
+ghost { from Rattle.runtime.specs.Made use IsMade, IsOfWords, IsStart };
 ghost { from Rattle.runtime.specs.Routines use AreFew };
 ghost { from Rattle.runtime.specs.Words use IsWhole };
+ghost { from Rattle.runtime_words.specs.Words use AreWords };
+ghost { from RattleLemmas.Quantifiers use All };
 
 mod pushed;
 mod routines;
@@ -76,6 +81,7 @@ pub fn object(
     reserve: u32,
 ) -> Object
     requires { AreFew fills.now.ids fills.now.holes }
+    ensures { All (IsMade fills.now.ids fills.now.holes main.symbol) result.definitions }
 {
     let tables = crate::table_bytes(defaults.table_space());
     let entry = main.symbol();
@@ -121,6 +127,7 @@ pub fn object(
 /// The start's two halves, with the tables between them.
 fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u32) -> Code
     requires { AreFew fills.now.ids fills.now.holes }
+    ensures { IsStart fills.now.ids fills.now.holes main result }
 {
     let slots = crate::slots::END as u32;
     let mut asm = Assembler::new();
@@ -143,6 +150,10 @@ fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u32
 /// (see [`ForeignRoutines`]), and those that differ. Each spawned thread has `foreign` bytes for C.
 pub fn foreign_routines(reserve: u32, foreign: u64, main: Symbol) -> ForeignRoutines
     ensures { result.reserve ≤ reserve + 256 }
+    ensures are_words {
+        AreWords result.call_c.bytes × AreWords result.enter.bytes × AreWords result.spawn.bytes
+        × AreWords result.end_thread.bytes × AreWords result.call_drop_locals.bytes
+    }
 {
     let code = code_reserve(reserve);
     let room = foreign.max(PTHREAD_STACK_BYTES).min(MOST_FOREIGN_BYTES) / 16 * 16;
@@ -157,12 +168,16 @@ pub fn foreign_routines(reserve: u32, foreign: u64, main: Symbol) -> ForeignRout
 }
 
 /// `b` to this C function, which only a branch or a pointer gets to.
-pub fn jump_to_c(name: &str) -> Code {
+pub fn jump_to_c(name: &str) -> Code
+    ensures { AreWords result.bytes }
+{
     code_of(&routines::jump(), Symbol::Function(foreign_id(name)))
 }
 
 /// `ret`, for a C function that does nothing.
-pub fn return_to_c() -> Code {
+pub fn return_to_c() -> Code
+    ensures { AreWords result.bytes }
+{
     Code::new(runtime_words::RET.bits().to_le_bytes().to_vec(), Vec::new())
 }
 
@@ -196,7 +211,9 @@ pub struct ForeignRoutines {
 pub use pushed::SPAWN;
 
 /// A routine that calls this C function with up to six words and gives its answer, if `PUSHES`.
-pub fn calling_c(name: &'static str, main: Symbol) -> Code {
+pub fn calling_c(name: &'static str, main: Symbol) -> Code
+    ensures { AreWords result.bytes }
+{
     code_of(&pushed::calling(name), main)
 }
 
@@ -233,6 +250,7 @@ fn spawn_code(reserve: u32) -> Words
 
 fn routine(symbol: Runtime, name: &str, words: &Words, main: Symbol) -> Definition
     requires { IsWhole words.now }
+    ensures { IsOfWords symbol result }
 {
     crate::routine(symbol, name, code_of(words, main))
 }
@@ -255,6 +273,7 @@ fn imports(main: Declaration, fills: &Fills) -> Vec<Declaration> {
 fn code_of(words: &Words, main: Symbol) -> Code
     requires { IsWhole words.now }
     ensures { length result.bytes ≡ 4 * words.now.count }
+    ensures are_words { AreWords result.bytes }
 {
     if !words.is_whole() {
         panic!("runtime: a macOS routine doesn't fit its words");
