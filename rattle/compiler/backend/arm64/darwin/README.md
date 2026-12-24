@@ -268,12 +268,14 @@ V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
 - **X21 and X22 don't matter.** The program's code may use them as it likes. `_enter` finds its frame again by the word at the
   SP that the code got, and the frame has all of C's registers, these two as well.
 - **Premises about our own code**: `_lend`, the program's code and `_take_back` each come to the word after the call to it. They
-  may ask the kernel on the way (`Way`). That these two routines do come there, from their own words, isn't proved yet.
+  may ask the kernel on the way (`Way`), and what the thread may read and write can be something else afterwards, as when
+  `_lend` maps a stack. After each of them the thread still has the block, the frame and the 4096 bytes below the block (`IsReady`).
+  **None of this is proved from the two routines' own words**, and no contract says yet which words they are.
 - **That they leave SP and `_enter`'s frame alone is no premise where they run with rights that leave the frame out**
   (`code_keeps`, `lend_keeps`, `take_back_keeps`, by `Within.antt`): no step of theirs writes SP or what they may not write.
-  So far this covers a stretch that asks the kernel for nothing.
-- **An assumption about C**: C that the program's code calls leaves two places alone, the 8 bytes at the SP that the code
-  got, and the 272 bytes at the end of the block, with C's registers and what `_lend` wrote.
+  This covers only a stretch that asks the kernel for nothing. `_lend` asks it when it maps a stack, and so may the program's
+  code, so for those it is still a premise.
+- **What it assumes about C** is 22 [below](#what-is-assumed).
 - **Not said**: what the code does with the arguments, that a panic ends the program before C is reached, and anything
   about `from_c`, by which a thread's end comes in.
 
@@ -466,6 +468,12 @@ following.
     and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
 21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16.
+
+**For code that C calls** (`HasRun` in `CalledFromC.antt`, a premise of `enter_gives_back`)
+
+22. C that the program's code calls in turn leaves two places alone: the 8 bytes at the SP that the code got from `_enter`, and
+    the 272 bytes at the end of `_enter`'s block, with C's registers and what `_lend` wrote. `program_follows` doesn't use
+    this: it says nothing of a program that C calls back.
 
 **A read with no room** is a `pread` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
