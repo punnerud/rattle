@@ -27,6 +27,7 @@ LT3, LB2, LL2, LS2 = "lemmas/Transferring.antt", "lemmas/Library.antt", "lemmas/
 LV2, LG2 = "lemmas/Serving.antt", "lemmas/Routed.antt"
 LN, SC, LF2 = "specs/LastError.antt", "specs/Chip.antt", "lemmas/Failing.antt"
 LT4, LD, LF = "lemmas/Tabled.antt", "lemmas/Distance.antt", "lemmas/Loose.antt"
+LZ1, LZ2, LZ3 = "lemmas/Hearing.antt", "lemmas/HearingWhole.antt", "lemmas/Reading.antt"
 LY1, LY2, LY3 = "lemmas/Saying.antt", "lemmas/SayingCode.antt", "lemmas/SayingWhole.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
@@ -143,6 +144,11 @@ wrong |= {
     "an image of 64 MiB": (LF, "→ from ≤ 2 ^ 25\n    → to ≤ 2 ^ 25\n", "→ from ≤ 2 ^ 26\n    → to ≤ 2 ^ 26\n", "is_short"),
     "a distance that isn't at a word": (LF, "eqb (first.offset % 4) 0", "eqb (first.offset % 2) 0", "relocated"),
     # The program that writes and exits.
+    "a read past the static": (LZ1, "copy 0, constant Ty.usize 3", "copy 0, constant Ty.usize 4", "speaks"),
+    "a read into what may not be written": (LZ1, "holding = memory_with true", "holding = memory_with false", "stores_it"),
+    "a program that reads, said not to": (LZ2, "record { reads = true;", "record { reads = false;", "the_case"),
+    "write's import where read's should be": (LZ2, "symbol_for_call reads_file", "symbol_for_call writes_file", "the_case"),
+    "an access that the thread hasn't seen": (LZ3, "history.accesses → history.views 0 n ≡ true", "history.accesses → n ≡ n", "records"),
     "a write past the static": (LY1, "copy 0, constant Ty.usize 3", "copy 0, constant Ty.usize 4", "speaks"),
     "a write whose bytes are others": (LY1, "[ [ 7, 14, 21 ] ]", "[ [ 7, 14, 22 ] ]", "speaks"),
     "a program that doesn't exit": (LY1, '(Mir.system_call "exit_group")', '(Mir.system_call "close")', "speaks"),

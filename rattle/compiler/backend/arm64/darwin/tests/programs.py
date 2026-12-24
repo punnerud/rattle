@@ -106,6 +106,7 @@ def definitions():
               "table outline": ("Objects", "table_outline", "unfolding table_outline items built_in_bytes child_id table_compiled"),
               "saying outline": ("Objects", "saying_outline", "unfolding saying_outline items built_in_bytes child_id saying_compiled"),
               "write": ("Objects", "written_code (moving_code loads_write)", "unfolding code_bytes little_endian"),
+              "read": ("Objects", "written_code (moving_code loads_read)", "unfolding code_bytes little_endian"),
               "exit": ("Objects", "written_code (leaving_code loads_exit)", "unfolding code_bytes little_endian"),
               "saying": ("SayingCode", "written_code main_code", SAYING),
               "opening": ("Objects", "written_code opening", "unfolding code_bytes little_endian"),
@@ -123,8 +124,8 @@ def definitions():
             bytes([3, 16]): "slot 4", bytes([3, 1]): f"slot {TRAP}", **{bytes([3, 10, n]): f"slot {n + 5}" for n in range(256)}}
     for program in chosen:
         items = list(symbols(parts[f"{program} outline" if program in ("table", "saying") else "outline"]))
-        # Their names are hashes, and `write` comes first.
-        code |= dict(zip([symbol for symbol, _ in items if symbol[:2] == bytes([3, 9])], ("write", "exit"), strict=True))
+        # Their names are hashes. They are in the order of Slots.antt.
+        code |= dict(zip([symbol for symbol, _ in items if symbol[:2] == bytes([3, 9])], ("write", "exit", "read"), strict=True))
         if program in ("table", "saying"): code |= {bytes([3, 0]): "opening", bytes([3, 12]): "panic"}
         out = struct.pack("<I", len(items))
         for symbol, rest in items:
@@ -146,7 +147,7 @@ def run(*words):
 
 def failing(work):
     """The routine for `write`, called where it fails. Its three distances are the assembler's to fill in."""
-    words = struct.unpack("<94I", parts["write"]); gaps = (45, 52, 59)
+    words = struct.unpack_from("<94I", parts["write"], 4); gaps = (45, 52, 59)
     if any(words[at] for at in gaps): sys.exit("the routine's distances aren't where they should be")
     (work / "routine.inc").write_text("".join('".long ' + ("_imports - (. + 4)" if at in gaps else hex(word)) + '\\n"\n' for at, word in enumerate(words)))
     subprocess.run(["cc", "-w", "-I", work, "-o", work / "failing", crate / "tests/programs/failing.c"], check=True)
