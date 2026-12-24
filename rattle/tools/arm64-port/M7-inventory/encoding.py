@@ -201,12 +201,19 @@ def from_spec(spec):
     for op in relative(): out.update(spec.call("relative_words", [op]))
     for i in with_offsets(range(-256, 256)): out.update(spec.words(i))
     for i in with_constants([FAR, -1, 0]): out.update(spec.words(i))
-    # Each of a constant's four parts by itself takes every value, in each register that one is put in.
+    # Each of a constant's four parts by itself takes every value, in each register that one is put in. So does `MOVN`'s.
     for d in range(18):
-        for part in range(4):
-            word = spec.call("part_word", [0xF2800000 if part else 0xD2800000, d, 0, part])
-            assert spec.call("part_word", [0xF2800000 if part else 0xD2800000, d, 0xFFFF << 16 * part, part]) == word + (0xFFFF << 5)
+        for part, op in ((0, 0xD2800000), (0, 0x92800000), *((part, 0xF2800000) for part in (1, 2, 3))):
+            word = spec.call("part_word", [op, d, 0, part])
+            assert spec.call("part_word", [op, d, 0xFFFF << 16 * part, part]) == word + (0xFFFF << 5)
             out.update(range(word, word + (1 << 21), 32))
+    # Every sum that fits in one word, in the registers that `sum_words` is given.
+    for d, base in {(w % 32, w >> 5 & 31) for i in with_constants([1]) for w in spec.words(i) if w & 0xFFFFFC00 == 0x91000400}:
+        for op, of in ((0x91000000, lambda n: n), (0xD1000000, lambda n: 2 ** 64 - n)):
+            word = op + base * 32 + d
+            assert all(spec.call("sum_words", [d, base, of(n)]) == [word + n * 1024] for n in (*(1 << i for i in range(12)), 4095))
+            assert len(spec.call("sum_words", [d, base, of(4096)])) > 1
+            out.update(range(word + 1024 * (op == 0xD1000000), word + (1 << 22), 1024))
     return out
 
 
@@ -220,7 +227,8 @@ def from_list():
             if covers.given(base | k): out.add(base | k)
             if not k: return
             k = k - 1 & bits
-    for top in (0xD2800000, 0xF2A00000, 0xF2C00000, 0xF2E00000): let(top, 0x1FFFFF)
+    for top in (0xD2800000, 0x92800000, 0xF2A00000, 0xF2C00000, 0xF2E00000): let(top, 0x1FFFFF)
+    for top in (0x91000000, 0xD1000000): let(top, 0x3FFFFF)
     for op in (0x38400000, 0x38000000):
         for size in range(4): let(op | size << 30, 0x1FF3FF)
     for op in (0x3CC00000, 0x3C800000): let(op, 0x1FF3FF)
