@@ -146,19 +146,23 @@ is_at last is has =
     ap (λ pc. at (flags_of last) pc last.registers.sp last.registers.x last.registers.q last.bytes) is
     ∙ ap (λ sp. at (flags_of last) _ sp last.registers.x last.registers.q last.bytes) has
 
+-- A way of getting from `now` to where `Then` holds: it has the processor's own steps, and can be put together. So the parts
+-- between `_enter`'s words may ask the kernel or wait for a thread, if the way has that.
+pub record Way (Own : (Cpu Registers → Type 0) → Cpu Registers → Type 0) : Type 1 where
+  pub Goes : (Cpu Registers → Type 0) → Cpu Registers → Type 0
+  pub is_done : {Then : Cpu Registers → Type 0} {now : Cpu Registers} → Then now → Goes Then now
+  pub then_own : {Then : Cpu Registers → Type 0} {now : Cpu Registers} → Own (Goes Then) now → Goes Then now
+  pub then_on : {Then Also : Cpu Registers → Type 0} {now : Cpu Registers}
+      → ((last : Cpu Registers) → Then last → Goes Also last)
+      → Goes Then now
+      → Goes Also now
+
 mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) {image : Image}
     {readable writable : (address : ℕ) → Bool} (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base < 2 ^ 47)
     (block : ℕ) (is_block : (block % 16 ≡ 0) × (4096 ≤ block))
     (owns : Owns {readable = readable} {writable = writable} (block - 4096) 4592) where
-  abbrev pub Goes : (Cpu Registers → Type 0) → Cpu Registers → Type 0
-  Goes = Runs (turning_with has_room may_move quiet) image (plain readable writable)
-
-  and_then : {Then Also : Cpu Registers → Type 0} {now : Cpu Registers}
-      → ((last : Cpu Registers) → Then last → Goes Also last)
-      → Goes Then now
-      → Goes Also now
-  and_then so (arrives there) = so _ there
-  and_then so (advances may goes) = advances may λ after step. and_then so (goes after step)
+  abbrev pub Own : (Cpu Registers → Type 0) → Cpu Registers → Type 0
+  Own = Runs (turning_with has_room may_move quiet) image (plain readable writable)
 
   -- `before` is what memory had when the routine began, and `Lends` what else it promises of what it leaves.
   pub record HasLent (Lends : (ram : ℕ → ℕ) → Type 0) (before : ℕ → ℕ) (last : Cpu Registers) : Type 0 where
@@ -199,135 +203,155 @@ mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (qu
         (last.registers.q 0 ≡ load 16 (block + 96) answered) × (last.registers.q 1 ≡ load 16 (block + 96 + 16) answered)
         × (last.registers.q 2 ≡ load 16 (block + 128) answered) × (last.registers.q 3 ≡ load 16 (block + 128 + 16) answered)
 
-  -- `flags` are the flags at the time, which nothing here reads.
-  pub comes_back : (Lends Leaves : (ram : ℕ → ℕ) → Type 0) (flags : Flags) (x q ram : ℕ → ℕ)
-      → ((k : ℕ) → k < 33 → HasWord image (base + 4 * k) (get_or entry_words k 0))
-      → ((j : ℕ) → j < 14 → HasWord image (base + 4 * (j + 34)) (get_or goes_words j 0))
-      → ((j : ℕ) → j < 8 → HasWord image (base + 4 * (j + 48)) (get_or again_words j 0))
-      → ((j : ℕ) → j < 17 → HasWord image (base + 4 * (j + 57)) (get_or back_words j 0))
-      → (may_move (block + 496) (block + 272) ≡ true) × (may_move (block + 272) block ≡ true)
-        × (may_move block (block - 4080) ≡ true) × (may_move (block - 4080) (block + 272) ≡ true)
-        × (may_move (block + 272) (block + 496) ≡ true)
-      -- `_lend`, from the branch to it.
-      → Goes (HasLent Lends (when_asked block x q ram (base + 136)))
-        (at flags (base + 132) (block - 4080) (asked block x q ram (base + 136)) q (when_asked block x q ram (base + 136)))
-      -- The code that C asked for. It finds the arguments in the block.
-      → ((then : Flags) (x' q' lent : ℕ → ℕ)
-          → Lent {readable = readable} {writable = writable} may_move block lent
-          → Same block 224 (when_asked block x q ram (base + 136)) lent
-          → load 8 (block + 264) lent ≡ x 16 % 2 ^ 64
-          → Goes (HasRun Leaves (load 8 (block + 248) lent - 16) (when_handed base block lent))
-            (at then (x 16 % 2 ^ 64) (load 8 (block + 248) lent - 16) (handed base block lent x') q'
-              (when_handed base block lent)))
-      -- `_take_back`, from the branch to it. What `_lend` left is still there.
-      → ((then : Flags) (x' q' lent now : ℕ → ℕ) (mark : ℕ)
-          → Lends lent
-          → Same (block + 224) 272 lent now
-          → Goes (HasTaken (stored 8 (block - 8) ((base + 228) % 2 ^ 64) now))
-            (at then (base + 224) (block - 4080) (returned base block mark now x') q'
-              (stored 8 (block - 8) ((base + 228) % 2 ^ 64) now)))
-      → Goes (IsBackInC x q Leaves) (at flags (base + 0) (block + 496) x q ram)
-  comes_back Lends Leaves flags x q ram entry goes again back may lends runs takes =
-      asks has_room may_move quiet (IsBackInC x q Leaves) flags base is_aligned is_low block is_block owns entry
-        (may.0, may.1, may.2)
-        (and_then after_lent lends)
-    where
-      at_least : 4096 ≤ block
-      at_least = is_block.1
+  mod _ (way : Way Own) where
+    -- `flags` are the flags at the time, which nothing here reads.
+    pub comes_back : (Lends Leaves : (ram : ℕ → ℕ) → Type 0) (flags : Flags) (x q ram : ℕ → ℕ)
+        → ((k : ℕ) → k < 33 → HasWord image (base + 4 * k) (get_or entry_words k 0))
+        → ((j : ℕ) → j < 14 → HasWord image (base + 4 * (j + 34)) (get_or goes_words j 0))
+        → ((j : ℕ) → j < 8 → HasWord image (base + 4 * (j + 48)) (get_or again_words j 0))
+        → ((j : ℕ) → j < 17 → HasWord image (base + 4 * (j + 57)) (get_or back_words j 0))
+        → (may_move (block + 496) (block + 272) ≡ true) × (may_move (block + 272) block ≡ true)
+          × (may_move block (block - 4080) ≡ true) × (may_move (block - 4080) (block + 272) ≡ true)
+          × (may_move (block + 272) (block + 496) ≡ true)
+        -- `_lend`, from the branch to it.
+        → way.Goes (HasLent Lends (when_asked block x q ram (base + 136)))
+          (at flags (base + 132) (block - 4080) (asked block x q ram (base + 136)) q (when_asked block x q ram (base + 136)))
+        -- The code that C asked for. It finds the arguments in the block.
+        → ((then : Flags) (x' q' lent : ℕ → ℕ)
+            → Lent {readable = readable} {writable = writable} may_move block lent
+            → Same block 224 (when_asked block x q ram (base + 136)) lent
+            → load 8 (block + 264) lent ≡ x 16 % 2 ^ 64
+            → way.Goes (HasRun Leaves (load 8 (block + 248) lent - 16) (when_handed base block lent))
+              (at then (x 16 % 2 ^ 64) (load 8 (block + 248) lent - 16) (handed base block lent x') q'
+                (when_handed base block lent)))
+        -- `_take_back`, from the branch to it. What `_lend` left is still there.
+        → ((then : Flags) (x' q' lent now : ℕ → ℕ) (mark : ℕ)
+            → Lends lent
+            → Same (block + 224) 272 lent now
+            → way.Goes (HasTaken (stored 8 (block - 8) ((base + 228) % 2 ^ 64) now))
+              (at then (base + 224) (block - 4080) (returned base block mark now x') q'
+                (stored 8 (block - 8) ((base + 228) % 2 ^ 64) now)))
+        → way.Goes (IsBackInC x q Leaves) (at flags (base + 0) (block + 496) x q ram)
+    comes_back Lends Leaves flags x q ram entry goes again back may lends runs takes =
+        way.then_own (asks has_room may_move quiet (way.Goes Final) flags base is_aligned is_low block is_block owns entry
+          (may.0, may.1, may.2)
+          (arrives (way.then_on after_lent lends)))
+      where
+        Final : Cpu Registers → Type 0
+        Final = IsBackInC x q Leaves
 
-      user : block + 496 < 2 ^ 47
-      user = omega only (owns.is_user, is_block)
+        at_least : 4096 ≤ block
+        at_least = is_block.1
 
-      asked_ram : ℕ → ℕ
-      asked_ram = when_asked block x q ram (base + 136)
+        user : block + 496 < 2 ^ 47
+        user = omega only (owns.is_user, is_block)
 
-      after_taken : (answered : ℕ → ℕ)
-          → Same (block + 272) 224 (when_framed block x q ram) answered
-          → Leaves answered
-          → (last : Cpu Registers)
-          → HasTaken (stored 8 (block - 8) ((base + 228) % 2 ^ 64) answered) last
-          → Goes (IsBackInC x q Leaves) last
-      after_taken answered kept is_left last taken =
-          let now = last.bytes in
-          let pushed = stored_writes 8 (block - 8) ((base + 228) % 2 ^ 64) answered in
-          let framed : Same (block + 272) 224 (when_framed block x q ram) now = λ a above below.
-            taken.keeps_frame a (omega only above) (omega only below) ∙ pushed.keeps a (omega only above)
-            ∙ kept a above below in
-          let same_block : Same block 224 answered now = λ a above below.
-            taken.keeps_block a above below ∙ pushed.keeps a (omega only (above, at_least)) in
-          let own = last.registers in
-          subst⁻¹ (Goes (IsBackInC x q Leaves)) (is_at last taken.is_there taken.has_sp)
-            (gives_back has_room may_move quiet (IsBackInC x q Leaves) (flags_of last) base is_aligned is_low block
-              is_block owns own.x own.q now back (may.3, may.4)
-              (arrives (record {
-                is_there =
-                    omega only
-                      (word_back block x q ram at_least 1 (block + 280) (x 30) framed omega omega refl,
-                        load-lt 8 (block + 280) now);
-                has_sp = refl;
-                keeps_words = (word_back block x q ram at_least 2 (block + 288) (x 19) framed omega omega refl, (word_back block x q ram at_least 3 (block + 288 + 8) (x 20) framed omega omega refl, (word_back block x q ram at_least 4 (block + 304) (x 21) framed omega omega refl, (word_back block x q ram at_least 5 (block + 304 + 8) (x 22) framed omega omega refl, (word_back block x q ram at_least 6 (block + 320) (x 23) framed omega omega refl, (word_back block x q ram at_least 7 (block + 320 + 8) (x 24) framed omega omega refl, (word_back block x q ram at_least 8 (block + 336) (x 25) framed omega omega refl, (word_back block x q ram at_least 9 (block + 336 + 8) (x 26) framed omega omega refl, (word_back block x q ram at_least 10 (block + 352) (x 27) framed omega omega refl, (word_back block x q ram at_least 11 (block + 352 + 8) (x 28) framed omega omega refl, (word_back block x q ram at_least 0 (block + 272) (x 29) framed omega omega refl, tt)))))))))));
-                keeps_vectors = (vector_back block x q ram at_least 0 (block + 368) (q 8) framed omega omega refl, (vector_back block x q ram at_least 1 (block + 368 + 16) (q 9) framed omega omega refl, (vector_back block x q ram at_least 2 (block + 400) (q 10) framed omega omega refl, (vector_back block x q ram at_least 3 (block + 400 + 16) (q 11) framed omega omega refl, (vector_back block x q ram at_least 4 (block + 432) (q 12) framed omega omega refl, (vector_back block x q ram at_least 5 (block + 432 + 16) (q 13) framed omega omega refl, (vector_back block x q ram at_least 6 (block + 464) (q 14) framed omega omega refl, (vector_back block x q ram at_least 7 (block + 464 + 16) (q 15) framed omega omega refl, tt))))))));
-                answered = answered;
-                is_left = is_left;
-                has_words =
-                    (same_word 8 block same_block omega omega, same_word 8 (block + 8) same_block omega omega);
-                has_vectors =
-                    (same_word 16 (block + 96) same_block omega omega, same_word 16 (block + 96 + 16) same_block omega omega,
-                      same_word 16 (block + 128) same_block omega omega,
-                      same_word 16 (block + 128 + 16) same_block omega omega);
-              })))
+        asked_ram : ℕ → ℕ
+        asked_ram = when_asked block x q ram (base + 136)
 
-      -- `lent` is memory as `_lend` left it.
-      after_run : (lent : ℕ → ℕ)
-          → Same (block + 264) 232 asked_ram lent
-          → Lent {readable = readable} {writable = writable} may_move block lent
-          → Lends lent
-          → (last : Cpu Registers)
-          → HasRun Leaves (load 8 (block + 248) lent - 16) (when_handed base block lent) last
-          → Goes (IsBackInC x q Leaves) last
-      after_run lent kept has_lent lends last run =
-          let mark = load 8 (block + 248) lent - 16 in
-          let top = load 8 (block + 224) lent / 16 * 16 in
-          let now = last.bytes in
-          let own = last.registers in
-          let is_mark : load 8 mark now ≡ block =
-            same_word 8 mark run.keeps_word omega omega
-            ∙ load_unchanged 8 mark (stored_writes 8 (top - 8) ((base + 192) % 2 ^ 64) (marked base block lent))
-              (omega only (has_lent.are_two, has_lent.has_top, has_lent.has_width))
-            ∙ load-stored 8 mark (block % 2 ^ 64) lent
-            ∙ omega only (user, is_block) in
-          let still : Same (block + 224) 272 lent now = λ a above below.
-            run.keeps_frame a above below
-            ∙ (stored_writes 8 (top - 8) ((base + 192) % 2 ^ 64) (marked base block lent)).keeps a
-              (omega only (has_lent.is_beside, has_lent.has_top, above, below))
-            ∙ (stored_writes 8 mark (block % 2 ^ 64) lent).keeps a
-              (omega only (has_lent.is_apart, has_lent.has_width, above, below)) in
-          subst⁻¹ (Goes (IsBackInC x q Leaves)) (is_at last run.is_there run.has_sp)
-            (asks_again has_room may_move quiet (IsBackInC x q Leaves) (flags_of last) base is_aligned is_low block
-              is_block owns mark again
-              (omega only (has_lent.is_whole, has_lent.has_width), omega only has_lent.is_high) has_lent.may_look is_mark
-              (has_lent.may_return, may.2)
-              (and_then
-                (after_taken now
-                  (λ a above below.
-                    still a (omega only above) (omega only below) ∙ kept a (omega only above) (omega only below)
-                    ∙ frame_stays block x q ram at_least (base + 136) a above below)
-                  run.leaves)
-                (takes (flags_of last) own.x own.q lent now mark lends still)))
+        after_taken : (answered : ℕ → ℕ)
+            → Same (block + 272) 224 (when_framed block x q ram) answered
+            → Leaves answered
+            → (last : Cpu Registers)
+            → HasTaken (stored 8 (block - 8) ((base + 228) % 2 ^ 64) answered) last
+            → way.Goes Final last
+        after_taken answered kept is_left last taken =
+            let now = last.bytes in
+            let pushed = stored_writes 8 (block - 8) ((base + 228) % 2 ^ 64) answered in
+            let framed : Same (block + 272) 224 (when_framed block x q ram) now = λ a above below.
+              taken.keeps_frame a (omega only above) (omega only below) ∙ pushed.keeps a (omega only above)
+              ∙ kept a above below in
+            let same_block : Same block 224 answered now = λ a above below.
+              taken.keeps_block a above below ∙ pushed.keeps a (omega only (above, at_least)) in
+            let own = last.registers in
+            subst⁻¹ (way.Goes Final) (is_at last taken.is_there taken.has_sp)
+              (way.then_own (gives_back has_room may_move quiet (way.Goes Final) (flags_of last) base is_aligned is_low block
+                is_block owns own.x own.q now back (may.3, may.4)
+                (arrives (way.is_done (record {
+                  is_there =
+                      omega only
+                        (word_back block x q ram at_least 1 (block + 280) (x 30) framed omega omega refl,
+                          load-lt 8 (block + 280) now);
+                  has_sp = refl;
+                  keeps_words = (word_back block x q ram at_least 2 (block + 288) (x 19) framed omega omega refl, (word_back block x q ram at_least 3 (block + 288 + 8) (x 20) framed omega omega refl, (word_back block x q ram at_least 4 (block + 304) (x 21) framed omega omega refl, (word_back block x q ram at_least 5 (block + 304 + 8) (x 22) framed omega omega refl, (word_back block x q ram at_least 6 (block + 320) (x 23) framed omega omega refl, (word_back block x q ram at_least 7 (block + 320 + 8) (x 24) framed omega omega refl, (word_back block x q ram at_least 8 (block + 336) (x 25) framed omega omega refl, (word_back block x q ram at_least 9 (block + 336 + 8) (x 26) framed omega omega refl, (word_back block x q ram at_least 10 (block + 352) (x 27) framed omega omega refl, (word_back block x q ram at_least 11 (block + 352 + 8) (x 28) framed omega omega refl, (word_back block x q ram at_least 0 (block + 272) (x 29) framed omega omega refl, tt)))))))))));
+                  keeps_vectors = (vector_back block x q ram at_least 0 (block + 368) (q 8) framed omega omega refl, (vector_back block x q ram at_least 1 (block + 368 + 16) (q 9) framed omega omega refl, (vector_back block x q ram at_least 2 (block + 400) (q 10) framed omega omega refl, (vector_back block x q ram at_least 3 (block + 400 + 16) (q 11) framed omega omega refl, (vector_back block x q ram at_least 4 (block + 432) (q 12) framed omega omega refl, (vector_back block x q ram at_least 5 (block + 432 + 16) (q 13) framed omega omega refl, (vector_back block x q ram at_least 6 (block + 464) (q 14) framed omega omega refl, (vector_back block x q ram at_least 7 (block + 464 + 16) (q 15) framed omega omega refl, tt))))))));
+                  answered = answered;
+                  is_left = is_left;
+                  has_words =
+                      (same_word 8 block same_block omega omega, same_word 8 (block + 8) same_block omega omega);
+                  has_vectors =
+                      (same_word 16 (block + 96) same_block omega omega, same_word 16 (block + 96 + 16) same_block omega omega,
+                        same_word 16 (block + 128) same_block omega omega,
+                        same_word 16 (block + 128 + 16) same_block omega omega);
+                })))))
 
-      after_lent : (last : Cpu Registers) → HasLent Lends asked_ram last → Goes (IsBackInC x q Leaves) last
-      after_lent last lent =
-          let now = last.bytes in
-          let own = last.registers in
-          let lands : load 8 (block + 264) now ≡ x 16 % 2 ^ 64 =
-            same_word 8 (block + 264) lent.keeps_frame omega omega ∙ has_code block x q ram at_least (base + 136) in
-          subst⁻¹ (Goes (IsBackInC x q Leaves)) (is_at last lent.is_there lent.has_sp)
-            (goes_there has_room may_move quiet (IsBackInC x q Leaves) (flags_of last) base is_aligned is_low block
-              is_block owns goes lent.has_lent
-              (subst⁻¹
-                (λ to. Goes (IsBackInC x q Leaves)
-                  (at (flags_of last) to (load 8 (block + 248) now - 16) (handed base block now own.x) own.q
-                    (when_handed base block now)))
-                lands
-                (and_then (after_run now lent.keeps_frame lent.has_lent lent.lends)
-                  (runs (flags_of last) own.x own.q now lent.has_lent lent.keeps_block lands))))
+        -- `lent` is memory as `_lend` left it.
+        after_run : (lent : ℕ → ℕ)
+            → Same (block + 264) 232 asked_ram lent
+            → Lent {readable = readable} {writable = writable} may_move block lent
+            → Lends lent
+            → (last : Cpu Registers)
+            → HasRun Leaves (load 8 (block + 248) lent - 16) (when_handed base block lent) last
+            → way.Goes Final last
+        after_run lent kept has_lent lends last run =
+            let mark = load 8 (block + 248) lent - 16 in
+            let top = load 8 (block + 224) lent / 16 * 16 in
+            let now = last.bytes in
+            let own = last.registers in
+            let is_mark : load 8 mark now ≡ block =
+              same_word 8 mark run.keeps_word omega omega
+              ∙ load_unchanged 8 mark (stored_writes 8 (top - 8) ((base + 192) % 2 ^ 64) (marked base block lent))
+                (omega only (has_lent.are_two, has_lent.has_top, has_lent.has_width))
+              ∙ load-stored 8 mark (block % 2 ^ 64) lent
+              ∙ omega only (user, is_block) in
+            let still : Same (block + 224) 272 lent now = λ a above below.
+              run.keeps_frame a above below
+              ∙ (stored_writes 8 (top - 8) ((base + 192) % 2 ^ 64) (marked base block lent)).keeps a
+                (omega only (has_lent.is_beside, has_lent.has_top, above, below))
+              ∙ (stored_writes 8 mark (block % 2 ^ 64) lent).keeps a
+                (omega only (has_lent.is_apart, has_lent.has_width, above, below)) in
+            subst⁻¹ (way.Goes Final) (is_at last run.is_there run.has_sp)
+              (way.then_own (asks_again has_room may_move quiet (way.Goes Final) (flags_of last) base is_aligned is_low block
+                is_block owns mark again
+                (omega only (has_lent.is_whole, has_lent.has_width), omega only has_lent.is_high) has_lent.may_look is_mark
+                (has_lent.may_return, may.2)
+                (arrives (way.then_on
+                  (after_taken now
+                    (λ a above below.
+                      still a (omega only above) (omega only below) ∙ kept a (omega only above) (omega only below)
+                      ∙ frame_stays block x q ram at_least (base + 136) a above below)
+                    run.leaves)
+                  (takes (flags_of last) own.x own.q lent now mark lends still)))))
+
+        after_lent : (last : Cpu Registers) → HasLent Lends asked_ram last → way.Goes Final last
+        after_lent last lent =
+            let now = last.bytes in
+            let own = last.registers in
+            let lands : load 8 (block + 264) now ≡ x 16 % 2 ^ 64 =
+              same_word 8 (block + 264) lent.keeps_frame omega omega ∙ has_code block x q ram at_least (base + 136) in
+            subst⁻¹ (way.Goes Final) (is_at last lent.is_there lent.has_sp)
+              (way.then_own (goes_there has_room may_move quiet (way.Goes Final) (flags_of last) base is_aligned is_low block
+                is_block owns goes lent.has_lent
+                (subst⁻¹
+                  (λ to. Own (way.Goes Final)
+                    (at (flags_of last) to (load 8 (block + 248) now - 16) (handed base block now own.x) own.q
+                      (when_handed base block now)))
+                  lands
+                  (arrives (way.then_on (after_run now lent.keeps_frame lent.has_lent lent.lends)
+                    (runs (flags_of last) own.x own.q now lent.has_lent lent.keeps_block lands))))))
+
+  -- The simplest way is the processor's own steps alone.
+  pub and_then : {Then Also : Cpu Registers → Type 0} {now : Cpu Registers}
+      → ((last : Cpu Registers) → Then last → Own Also last)
+      → Own Then now
+      → Own Also now
+  and_then so (arrives there) = so _ there
+  and_then so (advances may goes) = advances may λ after step. and_then so (goes after step)
+
+  pub own_way : Way Own
+  own_way = record {
+    Goes = Own;
+    is_done = arrives;
+    then_own = and_then (λ _ rest. rest);
+    then_on = and_then;
+  }

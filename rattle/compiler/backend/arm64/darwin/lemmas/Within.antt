@@ -1,0 +1,187 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Code that runs with few rights leaves all that it may not write, and it leaves SP. So if the program's code runs with rights
+-- that leave out `_enter`'s frame and the word at its SP, that is all that `_enter` asks of it.
+
+from Arm64.Decode use Instr, decode
+from Arm64.Execute use Access, access_of, execute, reads, updates, writes
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use
+    MayCallOnItself, MayCallQuietly, MayMap, Quiet, Silent, adds_zero, asks_error, closes_map, darwin_chip,
+    detaches_itself, gets_task, gives_start, goes_to_ask, opens_map, place_of, tells_id, tells_self, tells_task
+from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function
+from Rattle.arm64_darwin.specs.Lemmas.Promise use sp_stays
+from Rattle.arm64_darwin.specs.Turning use turning_chip
+from Rattle.arm64_order.specs.Lemmas.Touched use Spares, leaves_the_rest
+from Rattle.arm64_processor.specs.Lemmas.Steps use same_word
+from Rattle.arm64_theory.specs.Chip use machine_of, wanted
+from Rattle.assembler.specs.Follows use AllPass, Allows, Runs, advances, arrives
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub is_writer : Silent → Bool
+is_writer tells_id = true
+is_writer closes_map = true
+is_writer _ = false
+
+-- ## More rights
+
+mod _ {readable writable readable' writable' : (address : ℕ) → Bool}
+    (reads_more : (a : ℕ) → readable a ≡ true → readable' a ≡ true)
+    (writes_more : (a : ℕ) → writable a ≡ true → writable' a ≡ true) where
+  allows_more : (access : Option Access)
+      → Allows (plain readable writable) (wanted access)
+      → Allows (plain readable' writable') (wanted access)
+  allows_more none _ = tt
+  allows_more (some (reads _ _)) all =
+      record { each = λ a from to. reads_more a (all.each a from to); is_low = all.is_low }
+  allows_more (some (writes _ _)) all =
+      record { each = λ a from to. writes_more a (all.each a from to); is_low = all.is_low }
+  allows_more (some (updates _ _)) never = absurd never
+
+  maps_more : {quiet : Quiet} {now : Cpu Registers}
+      → MayMap quiet (plain readable writable) now
+      → MayMap quiet (plain readable' writable') now
+  maps_more (inl knows) = inl knows
+  maps_more (inr (inl (there, may, has_room, is_zero))) =
+      inr (inl (there, (λ a inside. (reads_more a (may a inside).0, writes_more a (may a inside).1)), has_room, is_zero))
+  maps_more (inr (inr (there, may))) = inr (inr (there, λ a inside. writes_more a (may a inside)))
+
+  may_with_more : {quiet : Quiet} {image : Image} {now : Cpu Registers}
+      → (darwin_chip quiet).MayRun image (plain readable writable) now
+      → (darwin_chip quiet).MayRun image (plain readable' writable') now
+  may_with_more (inl (i, keeps, (next, follows, allowed))) =
+      inl (i, keeps, (next, follows, allows_more _ allowed))
+  may_with_more (inr (inl (_, outside, which))) = inr (inl (tt, outside, which))
+  may_with_more (inr (inr (inl (outside, there, may)))) =
+      inr (inr (inl (outside, there, λ a inside. writes_more a (may a inside))))
+  may_with_more {quiet} {now = now} (inr (inr (inr (outside, may)))) =
+      inr (inr (inr (outside, maps_more {quiet = quiet} {now = now} may)))
+
+-- ## What a step leaves
+
+-- The two places where libSystem writes for a thread are no other function's, so what may run there is that write.
+pub record WritesApart (quiet : Quiet) : Type 0 where
+  pub id_isnt : (silent : Silent) → is_writer silent ≡ false → ¬ (quiet.writes_id ≡ place_of quiet silent)
+  pub start_isnt : (silent : Silent) → is_writer silent ≡ false → ¬ (quiet.tells_map ≡ place_of quiet silent)
+  pub are_two : ¬ (quiet.writes_id ≡ quiet.tells_map)
+  pub id_computes_nothing : quiet.computes quiet.writes_id ≡ none
+  pub start_computes_nothing : quiet.computes quiet.tells_map ≡ none
+
+mod _ {readable writable : (address : ℕ) → Bool} where
+  spares : (access : Option Access) (a : ℕ)
+      → Allows (plain readable writable) (wanted access)
+      → writable a ≡ false
+      → Spares access a
+  spares none _ _ _ = tt
+  spares (some (reads _ _)) _ _ _ = tt
+  spares (some (writes address size)) a all isnt =
+      (omega only all.is_low, λ it. false≢true (sym isnt ∙ all.each a it.0 it.1))
+  spares (some (updates _ _)) _ never _ = absurd never
+
+  outside_of : (place a : ℕ)
+      → ((b : ℕ) → in_range (range place 8) b ≡ true → writable b ≡ true)
+      → writable a ≡ false
+      → in_range (range place 8) a ≡ false
+  outside_of place a may isnt = go (in_range (range place 8) a) refl
+    where
+      go : (b : Bool) → in_range (range place 8) a ≡ b → in_range (range place 8) a ≡ false
+      go false is = is
+      go true is = absurd (false≢true (sym isnt ∙ may a is))
+
+  -- A quiet call isn't where a write is.
+  isnt_quiet : (quiet : Quiet) (now : Registers) (place : ℕ)
+      → ((silent : Silent) → is_writer silent ≡ false → ¬ (place ≡ place_of quiet silent))
+      → quiet.computes place ≡ none
+      → now.pc ≡ place
+      → MayCallQuietly quiet.has_room quiet now ⊎ MayCallOnItself quiet now
+      → ⊥
+  isnt_quiet _ _ _ other _ is (inl (_, inl there)) = other asks_error refl (sym is ∙ there)
+  isnt_quiet _ _ _ other _ is (inl (_, inr (inl (there, _)))) = other adds_zero refl (sym is ∙ there)
+  isnt_quiet quiet _ _ _ nothing is (inl (_, inr (inr computes))) =
+      false≢true (sym (ap (λ at. is_some (quiet.computes at)) is ∙ ap is_some nothing) ∙ computes)
+  isnt_quiet _ _ _ other _ is (inr (_, inl there)) = other tells_self refl (sym is ∙ there)
+  isnt_quiet _ _ _ other _ is (inr (_, inr (there, _))) = other detaches_itself refl (sym is ∙ there)
+
+  pub step_leaves : {quiet : Quiet} {image : Image} (before after : Cpu Registers)
+      → WritesApart quiet
+      → (darwin_chip quiet).MayRun image (plain readable writable) before
+      → (darwin_chip quiet).Step image (plain readable writable) before after
+      → (a : ℕ) → writable a ≡ false → after.bytes a ≡ before.bytes a
+  step_leaves {quiet} {image} before after _ (inl (i, _, (next, _, allowed))) (inl (other, seen, same)) a isnt =
+      let same_instr : other ≡ i =
+        cc only (seen.means, next.means, ap decode (same_word seen.has_word next.has_word)) in
+      ap (λ (cpu : Cpu Registers). cpu.bytes a) same
+      ∙ ap (λ it. (execute it (machine_of before)).bytes a) same_instr
+      ∙ leaves_the_rest i before.registers before.bytes a (spares _ a allowed isnt)
+  step_leaves {quiet} {image} _ _ _ (inl (_, _, (next, _, _))) (inr (inl (outside, _, _))) _ _ =
+      absurd (no_function quiet image next.has_word outside)
+  step_leaves {quiet} {image} _ _ _ (inl (_, _, (next, _, _))) (inr (inr (inl (outside, _)))) _ _ =
+      absurd (no_function quiet image next.has_word outside)
+  step_leaves {quiet} {image} _ _ _ (inl (_, _, (next, _, _))) (inr (inr (inr (outside, _)))) _ _ =
+      absurd (no_function quiet image next.has_word outside)
+  step_leaves {quiet} {image} _ _ _ (inr (inl (_, outside, _))) (inl (_, seen, _)) _ _ =
+      absurd (no_function quiet image seen.has_word outside)
+  step_leaves {quiet} {image} _ _ _ (inr (inr (inl (outside, _, _)))) (inl (_, seen, _)) _ _ =
+      absurd (no_function quiet image seen.has_word outside)
+  step_leaves {quiet} {image} _ _ _ (inr (inr (inr (outside, _)))) (inl (_, seen, _)) _ _ =
+      absurd (no_function quiet image seen.has_word outside)
+  step_leaves _ _ _ (inr _) (inr (inl (_, _, same))) a _ = ap (λ (bytes : ℕ → ℕ). bytes a) same
+  step_leaves {quiet} before _ apart (inr (inl (_, _, which))) (inr (inr (inl (_, wrote)))) _ _ =
+      absurd (isnt_quiet quiet before.registers _ apart.id_isnt apart.id_computes_nothing wrote.is_there which)
+  step_leaves before _ _ (inr (inr (inl (_, _, may)))) (inr (inr (inl (_, wrote)))) a isnt =
+      wrote.others a (outside_of _ a may isnt)
+  step_leaves _ _ apart (inr (inr (inr (_, may)))) (inr (inr (inl (_, wrote)))) a isnt =
+      absurd (elim may [
+        | inl (there, _, _) ↦ apart.id_isnt tells_task refl (sym wrote.is_there ∙ there)
+        | inr (inl (there, _, _, _)) ↦ apart.id_isnt opens_map refl (sym wrote.is_there ∙ there)
+        | inr (inr (there, _)) ↦ apart.are_two (sym wrote.is_there ∙ there)
+      ])
+  step_leaves _ _ _ (inr _) (inr (inr (inr (_, gets_task _ same _ _ _)))) a _ = ap (λ (bytes : ℕ → ℕ). bytes a) same
+  step_leaves _ _ _ (inr _) (inr (inr (inr (_, goes_to_ask _ is)))) a _ = ap (λ (cpu : Cpu Registers). cpu.bytes a) is
+  step_leaves {quiet} before _ apart (inr (inl (_, _, which))) (inr (inr (inr (_, gives_start wrote)))) _ _ =
+      absurd (isnt_quiet quiet before.registers _ apart.start_isnt apart.start_computes_nothing wrote.is_there which)
+  step_leaves _ _ apart (inr (inr (inl (_, there, _)))) (inr (inr (inr (_, gives_start wrote)))) _ _ =
+      absurd (apart.are_two (sym there ∙ wrote.is_there))
+  step_leaves _ _ apart (inr (inr (inr (_, may)))) (inr (inr (inr (_, gives_start wrote)))) a isnt =
+      elim may [
+        | inl (there, _, _) ↦ absurd (apart.start_isnt tells_task refl (sym wrote.is_there ∙ there))
+        | inr (inl (there, _, _, _)) ↦ absurd (apart.start_isnt opens_map refl (sym wrote.is_there ∙ there))
+        | inr (inr (_, writes_there)) ↦ wrote.others a (outside_of _ a writes_there isnt)
+      ]
+
+-- ## A whole run
+
+-- Code that runs with `readable` and `writable` runs with more too, where SP may move. When it's done, SP is where it was, and what it
+-- couldn't write is as it was.
+pub record IsKept (writable : (address : ℕ) → Bool) (before : Cpu Registers) (Then : Cpu Registers → Type 0)
+    (last : Cpu Registers) : Type 0 where
+  pub is_done : Then last
+  pub has_sp : last.registers.sp ≡ before.registers.sp
+  pub leaves : (a : ℕ) → writable a ≡ false → last.bytes a ≡ before.bytes a
+
+mod _ {readable writable readable' writable' : (address : ℕ) → Bool}
+    (reads_more : (a : ℕ) → readable a ≡ true → readable' a ≡ true)
+    (writes_more : (a : ℕ) → writable a ≡ true → writable' a ≡ true)
+    {quiet : Quiet} (may_move : (from to : ℕ) → Bool) (apart : WritesApart quiet) {image : Image} where
+  pub stays_within : {Then : Cpu Registers → Type 0} {now : Cpu Registers}
+      → Runs (darwin_chip quiet) image (plain readable writable) Then now
+      → Runs (turning_chip may_move quiet) image (plain readable' writable') (IsKept writable now Then) now
+  stays_within {Then} {now} runs = go now runs refl (λ _ _. refl)
+    where
+      go : (here : Cpu Registers)
+          → Runs (darwin_chip quiet) image (plain readable writable) Then here
+          → here.registers.sp ≡ now.registers.sp
+          → ((a : ℕ) → writable a ≡ false → here.bytes a ≡ now.bytes a)
+          → Runs (turning_chip may_move quiet) image (plain readable' writable') (IsKept writable now Then) here
+      go _ (arrives there) same_sp same = arrives (record { is_done = there; has_sp = same_sp; leaves = same })
+      go here (advances may goes) same_sp same =
+          advances (inl (may_with_more reads_more writes_more {quiet = quiet} may)) λ after step.
+            go after (goes after step) (sp_stays {quiet = quiet} (plain readable writable) here after may step ∙ same_sp)
+              (λ a isnt. step_leaves here after apart may step a isnt ∙ same a isnt)

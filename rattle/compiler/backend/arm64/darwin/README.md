@@ -72,7 +72,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Asking.antt`, `AskingProgram.antt`, `AskingCode.antt`, `AdapterCode.antt` | A `main` that calls `getpid` through `extern "C"`, that it's safe, its code, and the adapter's | proved |
 | `lemmas/AskingWhole.antt` | `asking_program_follows` and `asking_program_runs`: the same of that program | proved |
 | `lemmas/Copying.antt` | `copying_is_not_covered`: the check that no word writes SP refuses a `_call_c` that copies arguments to the stack | proved |
-| `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for keep their promises | proved, on those premises |
+| `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
@@ -267,14 +267,13 @@ V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
   writes, and `has_enter` that a linked program has them, with a `BL` to each of the two routines that the linker chose.
 - **X21 and X22 don't matter.** The program's code may use them as it likes. `_enter` finds its frame again by the word at the
   SP that the code got, and the frame has all of C's registers, these two as well.
-- **Premises**, none of them proved here:
-  - `_lend` and `_take_back` come back to where they were called from, with SP as it was. In the block they write only the
-    40 bytes from 224 on that are for them.
-  - What `_lend` gives is a stack that may be written, away from the block (`Lent`).
-  - The program's code comes back with SP as it got it.
-- **It also takes for granted that the code leaves two places alone**, and that C that it calls does: the 8 bytes at the SP
-  that it got, and the 272 bytes at the end of the block, with C's registers and what `_lend` wrote. Nothing
-  proves this of the program's code yet, and of C it's an assumption.
+- **Premises about our own code**: `_lend`, the program's code and `_take_back` each come to the word after the call to it. They
+  may ask the kernel on the way (`Way`). That these two routines do come there, from their own words, isn't proved yet.
+- **That they leave SP and `_enter`'s frame alone is no premise where they run with rights that leave the frame out**
+  (`code_keeps`, `lend_keeps`, `take_back_keeps`, by `Within.antt`): no step of theirs writes SP or what they may not write.
+  So far this covers a stretch that asks the kernel for nothing.
+- **An assumption about C**: C that the program's code calls leaves two places alone, the 8 bytes at the SP that the code
+  got, and the 272 bytes at the end of the block, with C's registers and what `_lend` wrote.
 - **Not said**: what the code does with the arguments, that a panic ends the program before C is reached, and anything
   about `from_c`, by which a thread's end comes in.
 
