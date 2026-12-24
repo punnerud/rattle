@@ -144,6 +144,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         of them were made sharper after that commit, and those versions ran on an M3 Pro with a store.
       - **AnTT's second checker** read the terms of the M1's check again with two kernels: 32 theorems, 23 of Quick's and 9 that it
         shares with O3. None of them rests on an axiom.
+        It read the terms of GitHub's run too, on an M3 Pro, with the same result: both kernels accept all 32, and no statement differs.
       - **Tests.** With the compiler built from `98afe3731`, the original's series gives the recorded result in all 960 rows: 913 pass, 28 are skipped and 19 fail. Four of the 19
         fail for another reason than on record: three need more memory than macOS gives a program, and one, with over 2 GiB of code,
         wasn't compiled in 20 minutes. Two Macs at GitHub built the same compiler and library, byte for byte, as each other
