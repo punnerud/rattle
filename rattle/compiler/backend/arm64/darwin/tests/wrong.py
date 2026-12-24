@@ -99,7 +99,7 @@ wrong = {
     "a slide of half a page": (LH, "a_process it 0 refl", "a_process it 8192 refl", "exists"),
     "room for Linux's smaller pages only": ("lemmas/Placing.antt", "footprint_in_pages 16384", "footprint_in_pages 4096", "sizes_there"),
     "a branch past the tables": (LI, "field = Branch26; target = Runtime Overflow", "field = Branch26; target = Runtime Settings", "has_targets"),
-    "a branch that may go anywhere": (LI, "is_call r.field && is_code_here r.target", "is_call r.field && has_slot r.target", "code_arrives"),
+    "a branch that may go anywhere": (LI, "is_call r.field && is_code_here r.target", "is_call r.field && has_slot r.target", "each_arrives_there"),
     "a branch with a shorter reach": (LI, "is_call Branch26 = true", "is_call Cond19 = true", "is_a_branch"),
     "tables that a branch reaches across": ("lemmas/Sample.antt", "(is_layout_there all is_complete.can_lay_out fits_pages.fits are_plain) refl", "refl", "sample"),
     "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
