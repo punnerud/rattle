@@ -8,6 +8,7 @@ from RattleBehavior.Behavior use Ledger, overflowed
 from RattleBehavior.Budget use Resource
 from RattleDenotation.Coroutine use inside
 from RattleFunction.Processor use Cpu, Processor, Rights, atomic, plain, reads, updates, writes
+from RattleFunction.Proofs.Blocks use by_test
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, in_range, is_inside, range
 from RattleLanguage.Options use is_some
@@ -85,15 +86,15 @@ still_writes_only rights action allowed are_bytes so_far address =
         rw found (are_bytes address n found))
 
 pub data Move (processor : Processor) : Type 0 where
-  entering resuming : Move processor
+  entering : Move processor
   stepping stepping_within : Rights → Cpu processor.Registers → Move processor
   telling : Size → (place : ℕ) → Cpu processor.Registers → Move processor
   claiming : (probe : ℕ) → processor.Registers → Move processor
+  setting_up : (is_set : processor.Registers → Bool) → processor.Registers → Move processor
 
 mod _ {processor : Processor} (host : Host processor) where
   abbrev pub Outcome : Move processor → Type 0
   Outcome entering = Unit
-  Outcome resuming = Unit
   Outcome (stepping rights cpu) =
       (after : Cpu processor.Registers) × processor.Step host.image rights cpu after
   Outcome (stepping_within rights cpu) =
@@ -107,6 +108,9 @@ mod _ {processor : Processor} (host : Host processor) where
       (after : processor.Registers) × (host.kernel.Resumes before (negsuc 13) after
         ⊎ ((bytes : ℕ → ℕ) × AreFree host (stack_above host probe) bytes
             × host.kernel.Resumes before (negsuc 21) after))
+  Outcome (setting_up is_set before) =
+      (after : processor.Registers) × host.kernel.Resumes before (pos 0) after
+      × (is_set after ≡ false)
 
   same_answer : (size : Size) (place : ℕ) (old new : ℕ → ℕ)
       → ((address : ℕ) → in_range (answer_at size place) address ≡ true → new address ≡ old address)
@@ -166,8 +170,9 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
         | inr granted ↦ bound_of (if_granted granted.0 way.0 granted.1 granted.2)
       ]
   bound_of (gives_up _) = above entering λ _. least_bound
-  bound_of (has_prepared _ _ _ _) =
-      above entering λ _. above resuming λ _. above entering λ _. least_bound
+  bound_of {cpu} (has_prepared _ is_set _ _ _ if_not) =
+      above entering
+        λ _. above (setting_up is_set cpu.registers) λ way. bound_of (if_not way.0 way.1 way.2)
 
   mod _ (bound : Bound (Outcome host)) (registers : processor.Registers) where
     abbrev pub GoesOn : (given : Option Range) (view : ℕ → ℕ) (result : ℤ) → Type 0
@@ -326,7 +331,7 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
       → processor.MayRun host.image (rights_in rest) cpu
   may_run_in (prepares_more may_run _) _ = may_run
   may_run_in (prepares_within _ _ may_run _) _ = may_run
-  may_run_in (has_prepared _ _ is_service _) no_service =
+  may_run_in (has_prepared _ _ _ is_service _ _) no_service =
       absurd (none-ne-some _ (sym no_service ∙ is_service))
   may_run_in (asks_for_size _ _ _ is_service _) no_service =
       absurd (none-ne-some _ (sym no_service ∙ is_service))
@@ -359,13 +364,11 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
       → (smaller : Bound (Outcome host)) × IsUnder (Outcome host) smaller (bound_of rest)
         × (own : Service) × (host.kernel.service_at cpu.registers ≡ some own)
         × IsServed smaller cpu.registers given flag buffer cpu.bytes (found_in seen own) entered
-  on_entering (has_prepared settings is_loaded own next) _ _ _ _ _ =
-      (above resuming λ _. above entering λ _. least_bound, (tt, inl refl), sets_up settings, own,
-        (is_loaded,
-        λ after went. elim (next after went) [
-          | inl done ↦ inl (tt, done)
-          | inr overflows ↦ inr (gives_up overflows, (tt, inl refl))
-        ]))
+  on_entering (has_prepared settings is_set is_loaded own next if_not) _ _ _ _ _ = (_,
+      (tt, inl refl), sets_up settings, own, (is_loaded,
+      λ after went.
+        by_test (is_set after) (λ is. inl (tt, next after went is))
+          λ isnt. inr (if_not after went isnt, ((after, went, isnt), inl refl))))
   on_entering (asks_for_size size place is_writable own next) _ _ _ _ _ = (_, (tt, inl refl),
       reads_size size place, own, (is_writable,
       λ told has_answer after went.
@@ -496,7 +499,7 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
             within.writes address (permits_writes rights last allowed address is_written))
           (subst (IsUnder (Outcome host) (bound_of (next _ went wrote))) is_bound
             ((_, went, wrote), inl refl))
-    on_retiring (has_prepared _ _ is_service _) _ _ _ _ no_service _ _ _ _ _ _ =
+    on_retiring (has_prepared _ _ _ is_service _ _) _ _ _ _ no_service _ _ _ _ _ _ =
         absurd (none-ne-some _ (sym no_service ∙ is_service))
     on_retiring (asks_for_size _ _ _ is_service _) _ _ _ _ no_service _ _ _ _ _ _ =
         absurd (none-ne-some _ (sym no_service ∙ is_service))

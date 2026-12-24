@@ -1,0 +1,83 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the linker promises of a file that Linux's loader maps, as bytes in memory.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+use Rattle.link.specs.Loading
+from Rattle.link.specs.Loading use HasBytes
+from Rattle.link.specs.Memory use HasItem, HasProgram
+from Rattle.object.specs.Object use Definition, Object
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Mapped use HoldsAll, HoldsItem
+from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use Spans
+from X86.Base.Bits use Byte, toNat
+use X86.Base.Table
+use X86.Std.BitVec
+use X86User.Abi.Elf
+from X86User.Linux.Execve.Loaded use Launch, ProcessImage, ProcessImage-Valid, ProcessImage-byteAt
+from X86User.Linux.State use Boot, UserPage-promised
+from X86User.Machine.AddressSpace use Mapping-allows, lookup
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub byte_or_zero : Option Byte → ℕ
+byte_or_zero (some it) = toNat it
+byte_or_zero none = 0
+
+abbrev pub ram_of : ProcessImage → (address : ℕ) → ℕ
+ram_of process address = byte_or_zero (ProcessImage-byteAt process address)
+
+is_a_byte : (found : Option Byte) → byte_or_zero found < 256
+is_a_byte (some it) = BitVec.toNat_lt it
+is_a_byte none = omega
+
+pub ram_has_bytes : (process : ProcessImage) (address : ℕ) → ram_of process address < 256
+ram_has_bytes process address = is_a_byte (ProcessImage-byteAt process address)
+
+mod _ {process : ProcessImage} {boot : Boot} {file : Elf.File} {launch : Launch}
+    (valid : ProcessImage-Valid process boot file launch) where
+  pub ram_holds : {address n : ℕ} {rights : Loading.Rights}
+      → Loading.HasByte process address rights n
+      → ram_of process address ≡ n
+  unfolding ProcessImage-byteAt lookup Mapping-allows UserPage-promised
+  ram_holds has =
+      let (_, page, contents, _) =
+        valid.segments has.segment has.offset has.is_listed has.contains in
+      rw (← has.is_at, Table.get_ofFn, rw has.has_rights.0 at page, contents) has.is_byte
+
+  pub spans_of : {address : ℕ} {rights : Loading.Rights} {bytes : List ℕ}
+      → HasBytes process address rights bytes
+      → Spans (ram_of process) address bytes
+  spans_of has i inside = ram_holds (has.byte i inside)
+
+  pub item_of : {offset : Symbol → ℕ} {base : ℕ} {it : Definition}
+      → HasItem offset process base it
+      → HoldsItem offset (ram_of process) base it
+  item_of item = record {
+    has_bytes = spans_of item.has_bytes;
+    has_size = item.has_size;
+    is_aligned = item.is_aligned;
+    starts_a_slot = item.starts_a_slot;
+    base_is_aligned = item.base_is_aligned;
+    fits_each_copy = item.fits_each_copy;
+    is_in_range = item.is_in_range;
+    reaches = item.reaches;
+  }
+
+  abbrev pub program_of :
+      {objects : List Object} → HasProgram objects process → HoldsAll objects (ram_of process)
+  program_of it = record {
+    base = it.base;
+    offset = it.offset;
+    has_bounds = it.has_bounds;
+    has_items = λ k d inside. item_of (it.has_items k d inside);
+    are_disjoint = it.are_disjoint;
+    has_labels = it.has_labels;
+    has_text = it.has_text;
+    has_cache = it.has_cache;
+    cache_is_zeros = spans_of it.cache_is_zeros;
+    locals_are_zeros = spans_of it.locals_are_zeros;
+    has_pointers = (spans_of it.has_pointers.0, it.has_pointers.1);
+  }

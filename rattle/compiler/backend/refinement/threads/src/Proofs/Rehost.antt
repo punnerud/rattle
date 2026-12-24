@@ -13,16 +13,17 @@ from RattleLanguage.Options use is_some
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use Action, Holds, Log, assigned, lets_write, locks, seen_by
 from RattleThreads.Kernel use
-    Service, changes_pages, claims_stack, discards, found_in, remaps, unmaps, whole_pages
+    Service, changes_pages, claims_stack, closes, discards, found_in, remaps, unmaps, whole_pages
 from RattleThreads.Machine use
     Host, KernelStep, Label, MayBeAlone, MayRetire, Phase, Process, ProcessStep, Task, UserStep,
-    abandons, absent, acts, answered, begins, by_kernel, by_user, charged, clobbers, clobbers_early,
-    copies, ends, entered, enters, executing, flushes, flushes_early, gathers, grants_pages,
-    grants_stack, grants_thread, has_advised, has_copied, has_discarded, has_set_up, has_told,
-    has_yielded, in_kernel, is_new, keeps_pages, leaves, moves_pages, ready, refuses_move,
-    refuses_pages, refuses_stack, refuses_thread, removes_pages, replies, reserves_pages, resumes,
-    retires, retries, sends, set_up, settles, skips_sleep, sleeps, sleeps_at, starts_discard,
-    stops_sleeping, takes_advice, tells_size, uses_stack, wakes_some, withdraws, woken_up, working
+    abandons, absent, acts, answered, begins, by_kernel, by_user, charged, clobbers,
+    clobbers_early, copies, ends, entered, enters, executing, flushes, flushes_early, gathers,
+    grants_pages, grants_stack, grants_thread, has_advised, has_closed, has_copied, has_discarded,
+    has_set_up, has_told, has_yielded, in_kernel, is_new, keeps_pages, leaves, moves_pages, ready,
+    refuses_closing, refuses_move, refuses_pages, refuses_stack, refuses_thread, removes_pages,
+    replies, reserves_pages, resumes, retires, retries, sends, set_up, settles, skips_sleep,
+    sleeps, sleeps_at, starts_closing, starts_discard, stops_sleeping, takes_advice, tells_size,
+    uses_stack, wakes_some, withdraws, woken_up, working
 from RattleThreads.Proofs.Foresight use Foresees, Foresight, KeepsProphecy, phase_of
 from RattleThreads.Proofs.Forward use Forward
 from RattleThreads.Proofs.MainStack use same_main_stack
@@ -33,7 +34,7 @@ from RattleThreads.Start use HasSameCode, with_cache, with_pages
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.List use [], ◌∷◌
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, fun_ext, refl, subst, sym, transport, ◌∙◌, ◌≡◌
 
 abbrev pub is_executing : {processor : Processor} → Task processor → Bool
@@ -267,6 +268,26 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
           λ other address. not (in_range (whole_pages part) address) && seen.stable other address;
     }
 
+    -- These pages aren't those of the executable, so the view loses them too.
+    set_aside : (part : Range)
+        → ((address : ℕ)
+            → in_range (whole_pages part) address ≡ true
+            → in_range pages address ≡ false)
+        → View cache pages now.tasks
+            (λ address. not (in_range (whole_pages part) address) && now.mapped address)
+            (λ other address. not (in_range (whole_pages part) address) && now.stable other address)
+    set_aside part apart = record {
+      own_tasks = view.own_tasks;
+      own_mapped = λ address. not (in_range (whole_pages part) address) && view.own_mapped address;
+      own_stable = λ other address.
+          not (in_range (whole_pages part) address) && view.own_stable other address;
+      same_tasks = view.same_tasks;
+      has_pages = λ address. grind_qf only (apart address, view.has_pages address);
+      are_apart = λ address is_mapped. view.are_apart address (grind_qf only is_mapped);
+      are_stable = λ other address does either.
+          grind_qf only (either, apart address, view.are_stable other address does);
+    }
+
     kernel_step :
         {registers : processor.Registers} {service : Service} {phase next : Phase}
         {after : Process processor}
@@ -282,12 +303,13 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
               → in_range (whole_pages part) address ≡ true
               → in_range pages address ≡ false)
           × ((part : Range) (address : ℕ)
-              → service ≡ discards part
+              → (service ≡ discards part) ⊎ (service ≡ closes part)
               → phase ≡ entered
               → in_range (whole_pages part) address ≡ true
               → in_range pages address ≡ false)
         → (later : ViewOf cache pages after) × KernelStep wider seen id registers service phase next
             (viewed cache pages after later)
+    unfolding set_aside
     kernel_step (grants_pages {size} start aligned low high free) _ =
         (record {
           own_tasks = view.own_tasks;
@@ -324,25 +346,24 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
                 }))
             (fun_ext λ address. grind_qf only tt) (removes_pages result drained))
     kernel_step {registers} (starts_discard {part} drained) spares =
-        let apart = λ (address : ℕ). spares.3 part address refl refl in
-        (record {
-          own_tasks = view.own_tasks;
-          own_mapped =
-              λ address. not (in_range (whole_pages part) address) && view.own_mapped address;
-          own_stable = λ other address.
-              not (in_range (whole_pages part) address) && view.own_stable other address;
-          same_tasks = view.same_tasks;
-          has_pages = λ address. grind_qf only (apart address, view.has_pages address);
-          are_apart = λ address is_mapped. view.are_apart address (grind_qf only is_mapped);
-          are_stable = λ other address does either.
-              grind_qf only (either, apart address, view.are_stable other address does);
-        },
+        let apart = λ (address : ℕ). spares.3 part address (inl refl) refl in
+        (set_aside part apart,
           subst
             (λ leaving.
               KernelStep wider seen id registers (discards part) entered working
                 (record (without part) { leaving = leaving }))
             (fun_ext λ address. grind_qf only (apart address)) (starts_discard drained))
     kernel_step (has_discarded result) _ = (view, has_discarded result)
+    kernel_step {registers} (starts_closing {part} drained) spares =
+        let apart = λ (address : ℕ). spares.3 part address (inr refl) refl in
+        (set_aside part apart,
+          subst
+            (λ leaving.
+              KernelStep wider seen id registers (closes part) entered working
+                (record (without part) { leaving = leaving }))
+            (fun_ext λ address. grind_qf only (apart address)) (starts_closing drained))
+    kernel_step (has_closed number) _ = (view, has_closed number)
+    kernel_step (refuses_closing error) _ = (view, refuses_closing error)
     kernel_step (moves_pages {part} {size} start aligned low high free) spares =
         let old = in_range (whole_pages part) in
         let new = in_range (whole_pages (range start size)) in
@@ -452,11 +473,21 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
                       has_task (
                         is_task ∙ λ i. in_kernel registers (is_remap i) (has_entered i)))).is_mapped
                     address inside)),
-              λ part address is_discard has_entered inside. view.are_apart address (
-                grind_qf only (
-                  sound.discarding registers part address
-                    (has_task (is_task ∙ λ i. in_kernel registers (is_discard i) (has_entered i)))
-                    inside))) in
+              λ part address is_either has_entered inside. view.are_apart address (
+                elim is_either [
+                  | inl is_discard ↦
+                      grind_qf only (
+                        sound.discarding registers part address
+                          (has_task (
+                            is_task ∙ λ i. in_kernel registers (is_discard i) (has_entered i)))
+                          inside)
+                  | inr is_closing ↦
+                      grind_qf only (
+                        sound.closing registers part address
+                          (has_task (
+                            is_task ∙ λ i. in_kernel registers (is_closing i) (has_entered i)))
+                          inside)
+                ])) in
         (paused cache pages it.0 id (in_kernel registers service next) refl,
           by_kernel (has_task is_task) it.1)
     process_step (flushes oldest rest is_buffer) _ = (view, flushes oldest rest is_buffer)
@@ -529,6 +560,11 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
                 claimed address, view.has_pages address, view.are_apart address);
           still_leaving = λ registers part address is_task inside.
               grind_qf only (sound.still_leaving registers part address (has_task is_task) inside);
+          closing = λ registers part address is_task inside.
+              grind_qf only (sound.closing registers part address (has_task is_task) inside,
+                claimed address, view.has_pages address, view.are_apart address);
+          still_closed = λ registers part address is_task inside.
+              grind_qf only (sound.still_closed registers part address (has_task is_task) inside);
           remapping = λ registers part size is_task.
               let may = sound.remapping registers part size (has_task is_task) in
               record {

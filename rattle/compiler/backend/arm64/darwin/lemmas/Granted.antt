@@ -1,0 +1,133 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the program's operation `map_pages` is promised (`DoesMap`, in the thread model), from the routine's words.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use max, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Answering use IsAt, has_frame
+from Rattle.arm64_darwin.specs.Lemmas.Kept use own_build, plain_known, plain_region, within_kept
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use KeptRegisters, bare, kept
+from Rattle.arm64_darwin.specs.Lemmas.Mapping use map_words, runs_map
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.Spawned use requests_kept
+from Rattle.arm64_darwin.specs.Lemmas.Stub use v
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use FindsError
+from Rattle.arm64_darwin.specs.Threads use HasRoom, HasThreads
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.runtime_theory.specs.Lemmas.Words use read_u64
+from Rattle.x64_refinement.specs.Convention use in_word
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleDenotation.Intrinsics use null
+from RattleFunction.Processor use Cpu, Routine
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Syntax use u64
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Value, int, ptr
+from RattleMemory.Memory use pointer_into
+from RattleThreads.Build use Build, IsRegion, Region, setting_of
+from RattleThreads.Stubs use
+    DoesMap, HasImage, IsCalled, Knowledge, MakesRoomWith
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- It never asks for nothing.
+is_most : (size : ℕ) → (size ≡ 0 → max 1 size ≡ 1) × (¬ (size ≡ 0) → max 1 size ≡ size)
+is_most size = (λ is_zero. omega only is_zero, λ is_other. omega only is_other)
+
+mod _ {quiet : Quiet} {interface : Interface} (may_call : Name → ℕ → Bool)
+    (Promised : Registers → Type 0)
+    (gives_room : (registers : Registers) → Promised registers → HasRoom may_call registers.sp)
+    (gives_map_room : (registers : Registers)
+      → Promised registers
+      → quiet.has_map_room registers.sp ≡ true)
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (known : Knowledge (own_build Promised build))
+    (start : Cpu (
+      KeptRegisters
+        (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        Promised))
+    (is_region : IsRegion (own_build Promised build) region)
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64) (address_of : Name → ℕ)
+    (has_threads : HasThreads
+      (abi_for (darwin_chip quiet) interface)
+      build.host.kernel address_of may_call)
+    (finds : FindsError quiet build.host.image) (is_guard : build.host.guard ≡ 16384) where
+  abbrev Plain : Cpu (
+        KeptRegisters
+          (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+          Promised)
+      → Cpu Registers
+  Plain = bare (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)) Promised
+
+  abbrev the_build : Build (
+      kept
+        (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        Promised)
+  the_build = own_build Promised build
+
+  -- One request, and its pages or a null pointer. No region waits for a thread here, so a refusal frees none.
+  pub does_kept_map : {base : ℕ}
+      → IsAt (build.host.image.entry Routine.map_pages) base
+      → HasRoutine build.host.image base map_words
+      → ((ram : ℕ → ℕ)
+          → HasImage build ram
+          → Gets build.host.image ram (base + 4 * 12) quiet.knows_task)
+      → ((ram : ℕ → ℕ)
+          → HasImage build ram
+          → Gets build.host.image ram (base + 4 * 22) quiet.takes_map)
+      → (size : ℕ)
+      → let arguments = [ int u64 (pos size) ] in
+        IsCalled the_build (setting_of the_build region) known Routine.map_pages arguments start
+        → DoesMap the_build region known Routine.map_pages arguments start size
+  does_kept_map {base} placed code to_task to_mapping size (is_at, passed) =
+      let plain = Plain start in
+      let w = v {quiet = quiet} {interface = interface} build region plain in
+      let arguments : List Value = [ int u64 (pos size) ] in
+      let has_size : w 7 ≡ size = omega only (
+        read_u64
+          (((abi_for (darwin_chip quiet) interface).cache build.source.program
+              build.host.image).Describes
+            known.tables)
+          known.memory _ is_for_x86 size (w 7) passed.has_arguments.0) in
+      let is_there : plain.registers.pc ≡ base = cc only (is_at, placed.is_entry) in
+      let is_word : size < 2 ^ 64 = omega only has_size in
+      let frame =
+        has_frame {quiet = quiet} {interface = interface} build region
+          (plain_known Promised build known) plain (plain_region Promised build is_region) is_for_x86
+          address_of may_call has_threads (gives_room start.registers.0 start.registers.1) passed
+          refl in
+      let (if_none, if_some) = is_most size in
+      let runs =
+        runs_map {quiet = quiet} {interface = interface} build region plain base placed.is_aligned
+          placed.is_low frame is_for_x86
+          (omega only (passed.has_limit, passed.is_above_limit))
+          code address_of may_call has_threads (gives_room start.registers.0 start.registers.1)
+          (gives_map_room start.registers.0 start.registers.1) finds to_task to_mapping [ in_word ]
+          (max 1 size) (omega, omega only is_word)
+          (λ is_zero. if_none (sym has_size ∙ is_zero))
+          (λ is_other. if_some (λ is_zero. is_other (has_size ∙ is_zero)) ∙ sym has_size) is_there in
+      inl (
+        requests_kept Promised build
+          (λ cpu gives.
+            (λ error after resumes same.
+                subst
+                  (λ guard.
+                    MakesRoomWith the_build region known Routine.map_pages arguments start guard
+                      (ptr null) after)
+                  (sym is_guard)
+                  (within_kept Promised build
+                    (λ _ points later is_public. points null refl (plain_known Promised build later)
+                      is_public)
+                    after (gives (negsuc error) (Plain after) resumes same).0),
+              λ address block _ _ after resumes same.
+                within_kept Promised build
+                  (λ _ points later is_public.
+                    points (pointer_into block address) refl (plain_known Promised build later)
+                      is_public)
+                  after (gives (pos address) (Plain after) resumes same).0))
+          start runs)

@@ -141,6 +141,12 @@ def edits_of(prove, name, it):
         case "WRONG_THEOREMS", (_, pairs, module):  # the script changes the module's own file, or Linking.antt
             own = f"theorems/lemmas/{module}.antt"
             return [(own if (at := place(own)) and pairs[0][0] in text_of(at) else prove.LINKING, pairs)], module
+        case "WRONG_RACES", (_, pairs, module): return [(f"theorems/lemmas/{module}.antt", pairs)], module
+        case "WRONG_THREADS", (file, _, old, new, _, *more):  # in the thread model. A pair of texts means all from the first to the second
+            its = [(file, old, new), *(edit for edits in more for edit in edits)]
+            return [(f"../refinement/threads/src/{f}.antt", [(a, b)]) for f, a, b in its if isinstance(a, str)], None
+        case "WRONG_SYSTEM", (_, file, pairs, module): return [(os.path.normpath(f"darwin/lemmas/{file}.antt"), pairs)], module
+        case "WRONG_MACOS", (_, file, pairs, module): return [(file, pairs)], module
         case "WRONG_ROUTINES", (_, _, file, old, new, _): return [(file, [(old, new)])], None
         case "WRONG_PROGRAMS", (_, file, pairs, module): return [(file, pairs)], module
         case "WRONG_CODE", (_, file, old, new, *_): return [(file, [(old, new)])], None
@@ -206,10 +212,14 @@ def of_darwin():
     if path not in files(): return
     its = constants(path)
     for name, (of, old, new, *step) in {**its["wrong"], **its.get("controls", {})}.items():
-        for file in of.split():
-            its_file = f"rattle/compiler/backend/macho/{file}" if file.startswith("image/") else f"{A}darwin/{file}"; count("wrong variants' texts")
-            if its_file not in files(): fault(f"{row(path, name)}: there is no {its_file}")
-            elif old not in text_of(its_file): fault(f"{row(path, name)}: {its_file} has 0 of: {old[:120]!r}")
+        paths = [f"rattle/compiler/backend/macho/{file}" if file.startswith("image/") else f"{A}darwin/{file}" for file in of.split()]
+        for it in paths:
+            if it not in files(): fault(f"{row(path, name)}: there is no {it}")
+        there = [it for it in paths if it in files()]; count("wrong variants' texts", len(there))
+        # One text is in each of the files. Of several, each is in at least one.
+        for text in old if isinstance(old, tuple) else (old,):
+            lacks = [it for it in there if text not in text_of(it)]
+            if lacks and (isinstance(old, str) or lacks == there): fault(f"{row(path, name)}: {' and '.join(lacks)} has 0 of: {text[:120]!r}")
         if step and not of.endswith(".rt"): lemma(row(path, name), step[0], (A + "darwin/", "rattle/compiler/backend/macho/"))
     for name in its.get("alarms", []) + its.get("rings", []): lemma(row(path, name), name, (A + "darwin/",))
 

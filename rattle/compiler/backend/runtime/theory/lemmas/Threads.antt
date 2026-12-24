@@ -39,11 +39,12 @@ from RattleLanguage.Syntax use FunctionId, Ty, u8
 from RattleLanguage.Types use Concrete, scalar
 from RattleLanguage.Value use Callee, Pointer, Provenance, Value, ptr, to_function, unit
 from RattleTables.View use View
-from RattleThreads.Build use ArePages, Build, Region, pages_under, region_in, setting_of
+from RattleThreads.Build use
+    ArePages, Build, Region, guarded_by, pages_under, region_in, setting_of
 from RattleThreads.Kernel use ends_process, unmaps
 from RattleThreads.Stubs use
     Begins, Condition, Finishes, HasImage, IsAtLock, IsPublicIn, Knowledge, Leaves, Offers,
-    UnmapsOwn, stack_below
+    Requests, UnmapsOwn, stack_below
 from native.List use get_or
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
@@ -207,19 +208,41 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
             (λ is_empty. (grind_qf only (is_left, is_empty), done.0 is_empty),
               λ is_full. (grind_qf only (is_left, is_full), done.1 is_full)))
 
+    -- No pages are closed below the region, so it asks for the region alone.
+    unmaps_own : {cpu : Cpu chip.Registers}
+        → Requests build scratch
+            (unmaps (pages_under build region))
+            (λ cpu.
+              (result : ℤ) (after : chip.Registers)
+              → build.host.kernel.Resumes cpu.registers result after
+              → Leaves build after)
+            cpu
+        → UnmapsOwn build region cpu
+    unmaps_own {cpu} =
+        subst
+          (λ guard.
+            Requests build scratch
+              (unmaps (guarded_by build guard (pages_under build region)))
+              (λ cpu.
+                (result : ℤ) (after : chip.Registers)
+                → build.host.kernel.Resumes cpu.registers result after
+                → Leaves build after)
+              cpu)
+          (sym built.closes_nothing)
+
     child_ends : (pc : ℕ) (s : Core) (may_offer : Bool)
         → has_default_size build.host.image linked (defaults built) (stack_of region) ≡ may_offer
         → ChildEnds build.host.image linked (defaults built) (stack_of region) pc s
         → At chip (Finishes build 1 region unit) pc s
-    child_ends _ s false differs ends registers shows = inl (
+    child_ends _ s false differs ends registers shows = inl (unmaps_own (
         asks_linux_reading built (λ address. scratch address || (defaults built).constant address) _
           (λ _ wanted. grind_qf only wanted)
           (λ has_image. ends scratch false differs (built.has_default_size.1 s.bytes has_image))
-          means_unmap then_leaves registers shows)
+          means_unmap then_leaves registers shows))
     child_ends pc s true same ends registers shows =
         let size : region.stack.size + build.locals_size ≡ build.region_size 0 =
           grind_qf only (same, built.has_locals.0) in
-        inr (ap (range pages.start) size,
+        inr (built.closes_nothing, ap (range pages.start) size,
           gets_reading built (λ address. scratch address || (defaults built).constant address)
             scratch (λ _. false) _ _ pc s (λ _ wanted. grind_qf only wanted)
             (λ has_image. ends scratch true same (built.has_default_size.1 s.bytes has_image))
@@ -227,7 +250,9 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
               offers 0 (Offers build region 1 (UnmapsOwn build region)) omega
                 (λ _ _ runs. gets built _ runs (
                   offers 1 (UnmapsOwn build region) omega
-                    λ _ _ unmapping. asks_linux built _ unmapping means_unmap then_leaves))
+                    λ _ _ unmapping registers shows.
+                      unmaps_own (
+                        asks_linux built _ unmapping means_unmap then_leaves registers shows)))
                 next last)
             registers shows)
 

@@ -8,7 +8,7 @@ step that isn't run costs no copies. It shares its store with rattle-store.
 
 It leaves out the wrong variants and the comparison with this Mac, and it trusts the store. So it ends with 10 where
 all that it asked for is accepted, and never with 0. A refusal gives 1, and a fault of the store 2."""
-import importlib.util, os, shutil, subprocess, sys, threading, time
+import importlib.util, os, re, shutil, subprocess, sys, threading, time
 sys.dont_write_bytecode = True
 if len(sys.argv) < 2 or sys.argv[1].startswith("-"): sys.exit("usage: quick.py OUT [CRATE or THEOREM...]")
 names = sys.argv[2:]; del sys.argv[2:]
@@ -142,6 +142,21 @@ class Quick(prove.Proof):
         if code: raise prove.Surprise(f"the logic ({layer}) was refused:\n{said[:6000]}")
 
 
+def not_run(found, crates):
+    """What an acceptance says nothing about: crates that this script knows and didn't check, those with only their
+    contracts checked, and O3's and Quick's, which have scripts of their own."""
+    theirs = {}
+    for name, script in (("O3", "performs/prove.py"), ("Quick", "quick/prove.py")):
+        lines = re.search(r'for line in f"""\n(.*?)"""', open(f"{prove.HERE}/{script}").read(), re.S)[1].split("\n")
+        theirs[script] = name, [line.split()[0] for line in lines if line and line.split()[0] not in prove.CRATES]
+    left = [c for c in prove.CRATES if c not in found]
+    below = [c for c in found if c not in crates]
+    return "NOT RUN: " + "; ".join([
+        f"of this script's own crates {', '.join(left) or 'none'}",
+        f"only the contracts of {', '.join(below) or 'none'}",
+        *(f"{name}'s {len(names)} crates, which {script} proves: {', '.join(names)}" for script, (name, names) in theirs.items())]) + "."
+
+
 def main():
     start = time.time()
     crates = []
@@ -163,6 +178,7 @@ def main():
     if in_part: print(f"ACCEPTED IN PART: {', '.join(in_part)}. The modules left out are listed above.")
     print(f"ACCEPTED, BUT THIS IS NO FULL CHECK: {', '.join(crates or prove.THEOREMS)}. Results came from a store, and no wrong "
           "variant was tried. Run check.sh in a new folder before a push to main or a release.")
+    print(not_run(found, crates or list(prove.THEOREMS)))
     sys.exit(ACCEPTED)
 
 

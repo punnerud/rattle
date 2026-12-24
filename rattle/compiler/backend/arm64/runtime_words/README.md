@@ -16,8 +16,8 @@ promises that its finished routines are made of such words (`IsMade` in `../../r
 
 ## The words that aren't pairs
 
-`src/others.rt` has the functions for the 31 forms of the runtime's encoder that aren't pairs: sums and masks, moves, loads and stores of one
-register, jumps, calls, addresses and traps. For a function that takes an offset, `leads` also says that the model reads that same offset out
+`src/others.rt` has the functions for the 32 forms of the runtime's encoder that aren't pairs: sums and masks, moves, loads and stores of one
+register, jumps, calls, addresses, a barrier and traps. For a function that takes an offset, `leads` also says that the model reads that same offset out
 of the word, for every offset that fits.
 
 - `lemmas/Others.antt` has the decoding. `is_page` is `ADRP` with any number of pages, as a linker fills it in. It is also about the first word

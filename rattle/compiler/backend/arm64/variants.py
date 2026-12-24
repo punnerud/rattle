@@ -190,6 +190,15 @@ carries_in : (registers"""),
          "(subst (λ n. decode (next_word 6) ≡ some (adr 16 n)) (omega only sizes) is_next_word.2)",
          "(subst (λ n. decode (next_word 5) ≡ some (adr 16 n)) (omega only sizes) is_next_word.1)"),
     ]),
+    # What the push decodes to follows its word, so what refuses it is the step that has to leave SP alone.
+    ("a push that moves SP", "by_words", TO_THEORY, [
+        (ENCODING,
+         "push_word = 0xF81F8C90",
+         "push_word = 0xF81F8FF0"),
+        (DECODING,
+         "str bits64 pre 16 4 504",
+         "str bits64 pre 16 31 504"),
+    ]),
     ("LDURSB for LDURB", "loads", TO_THEORY, [
         (ENCODING,
          "load_word = memory_word 0x38400000",

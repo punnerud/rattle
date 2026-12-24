@@ -1,0 +1,285 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The processor of a process on macOS: arm64's, and a step for a call of a function that shows nothing.
+--
+-- `__error` and `OSAtomicAdd32` ask the kernel for nothing, show in no trace and change none of the program's memory. A
+-- routine calls them after a request that failed, where the original lets it ask for no other service. So such a call is one
+-- step of the processor here. It is one only outside the program's image, so no step of the program's own code changes.
+--
+-- So are `pthread_self` and `pthread_detach`, by which a thread says that nobody will join it. And `pthread_create` ends with
+-- such a step: the kernel has answered by then, and libSystem writes the new thread's ID where the caller asked for it.
+--
+-- `_kernelrpc_mach_vm_map_trap` has one on each side of its request. The first asks that the 8 bytes for the start are the
+-- caller's own and hold 0. The last writes them, so they are outside the new pages: the bytes that a thread may write of its
+-- own don't grow by a request that is still under way.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.LastError use error_number, error_place
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Follows use Chip
+from Rattle.assembler.specs.Machine use load
+from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
+from RattleLanguage.Bytes use in_range, range
+from native.Bool use leb, ltb
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use none
+from std.Path use ◌≡◌
+
+-- Where libSystem has them.
+pub record Quiet : Type 0 where
+  pub finds_error : ℕ  -- `__error`
+  pub adds : ℕ  -- `OSAtomicAdd32`
+  pub knows_self : ℕ  -- `pthread_self`
+  pub detaches : ℕ  -- `pthread_detach`
+  pub writes_id : ℕ  -- in `pthread_create`, where it writes the ID and returns
+  pub has_room : (sp : ℕ) → Bool  -- as `may_call` in `System.antt`: SP is aligned, and libSystem may write below it
+  pub has_own_room : (sp : ℕ) → Bool  -- for `pthread_self` and `pthread_detach`
+  pub knows_task : ℕ  -- `task_self_trap`
+  pub takes_map : ℕ  -- `_kernelrpc_mach_vm_map_trap`
+  pub asks_map : ℕ  -- in it, where it asks the kernel
+  pub tells_map : ℕ  -- in it, where it writes the start and returns
+  pub has_map_room : (sp : ℕ) → Bool  -- for those two functions
+
+abbrev pub error_symbol : Name  -- __error
+error_symbol = [ 95, 95, 95, 101, 114, 114, 111, 114 ]
+
+abbrev pub add_symbol : Name  -- OSAtomicAdd32
+add_symbol = [ 95, 79, 83, 65, 116, 111, 109, 105, 99, 65, 100, 100, 51, 50 ]
+
+abbrev pub self_symbol : Name  -- pthread_self
+self_symbol = [ 95, 112, 116, 104, 114, 101, 97, 100, 95, 115, 101, 108, 102 ]
+
+abbrev pub detach_symbol : Name  -- pthread_detach
+detach_symbol = [ 95, 112, 116, 104, 114, 101, 97, 100, 95, 100, 101, 116, 97, 99, 104 ]
+
+-- It has no name that a file could import, since those begin with C's underscore. So this one is for us: "created".
+abbrev pub created_place : Name
+created_place = [ 99, 114, 101, 97, 116, 101, 100 ]
+
+abbrev pub task_symbol : Name  -- task_self_trap
+task_symbol = [ 95, 116, 97, 115, 107, 95, 115, 101, 108, 102, 95, 116, 114, 97, 112 ]
+
+abbrev pub mapping_symbol : Name  -- _kernelrpc_mach_vm_map_trap
+mapping_symbol = [
+      95, 95, 107, 101, 114, 110, 101, 108, 114, 112, 99, 95, 109, 97, 99, 104, 95, 118, 109, 95,
+      109, 97, 112, 95, 116, 114, 97, 112 ]
+
+-- Two more names of ours: "mapping" and "mapped".
+abbrev pub mapping_place : Name
+mapping_place = [ 109, 97, 112, 112, 105, 110, 103 ]
+
+abbrev pub mapped_place : Name
+mapped_place = [ 109, 97, 112, 112, 101, 100 ]
+
+-- Each of the places by its name.
+pub data Silent : Type 0 where
+  asks_error : Silent
+  adds_zero : Silent
+  tells_self : Silent
+  detaches_itself : Silent
+  tells_id : Silent
+  tells_task : Silent
+  opens_map : Silent
+  closes_map : Silent
+
+-- Those that change no memory and ask nothing of it.
+abbrev pub is_quiet_call : Silent → Bool
+is_quiet_call asks_error = true
+is_quiet_call adds_zero = true
+is_quiet_call tells_self = true
+is_quiet_call detaches_itself = true
+is_quiet_call _ = false
+
+abbrev pub silent_symbol : Silent → Name
+silent_symbol asks_error = error_symbol
+silent_symbol adds_zero = add_symbol
+silent_symbol tells_self = self_symbol
+silent_symbol detaches_itself = detach_symbol
+silent_symbol tells_id = created_place
+silent_symbol tells_task = task_symbol
+silent_symbol opens_map = mapping_symbol
+silent_symbol closes_map = mapped_place
+
+abbrev pub place_of : Quiet → Silent → ℕ
+place_of quiet asks_error = quiet.finds_error
+place_of quiet adds_zero = quiet.adds
+place_of quiet tells_self = quiet.knows_self
+place_of quiet detaches_itself = quiet.detaches
+place_of quiet tells_id = quiet.writes_id
+place_of quiet tells_task = quiet.knows_task
+place_of quiet opens_map = quiet.takes_map
+place_of quiet closes_map = quiet.tells_map
+
+abbrev pub quiet_of : (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) → Quiet
+quiet_of address_of may_call = record {
+  finds_error = address_of error_symbol;
+  adds = address_of add_symbol;
+  knows_self = address_of self_symbol;
+  detaches = address_of detach_symbol;
+  writes_id = address_of created_place;
+  has_room = λ sp. may_call error_symbol sp && may_call add_symbol sp;
+  has_own_room = λ sp. may_call self_symbol sp && may_call detach_symbol sp;
+  knows_task = address_of task_symbol;
+  takes_map = address_of mapping_symbol;
+  asks_map = address_of mapping_place;
+  tells_map = address_of mapped_place;
+  has_map_room = λ sp. may_call task_symbol sp && may_call mapping_symbol sp;
+}
+
+-- X19 to X29, and what isn't a register: a function that doesn't fail leaves the error alone.
+abbrev pub stays : (number : ℕ) → Bool
+stays number = leb 19 number && ltb number 30
+
+pub record Leaves (before after : Registers) : Type 0 where
+  pub to_caller : after.pc ≡ before.x 30 % 2 ^ 64
+  pub stack : after.sp ≡ before.sp
+  pub registers : (number : ℕ) → stays number ≡ true → after.x number ≡ before.x number
+  pub number : after.x error_number ≡ before.x error_number
+  pub place : after.x error_place ≡ before.x error_place
+  pub doubles :
+      (number : ℕ) → 8 ≤ number → number < 16 → after.q number % 2 ^ 64 ≡ before.q number % 2 ^ 64
+
+-- It adds 0 to the number and gives the sum, in 32 bits. A pointer is all 64 bits of its register.
+abbrev pub Reads : (before : Registers) → Type 0
+Reads before = (before.x 0 % 2 ^ 32 ≡ 0) × (before.x 1 % 2 ^ 64 ≡ before.x error_place % 2 ^ 64)
+
+-- A thread's own ID, and in `pthread_create` where the new one's goes. libSystem keeps both, so they are among a thread's
+-- registers here, as its last error is.
+abbrev pub own_id : ℕ
+own_id = 34
+
+abbrev pub id_place : ℕ
+id_place = 35
+
+pub data Calls (quiet : Quiet) (before : Registers) : (after : Registers) → Type 0 where
+  gets_place : {after : Registers}
+      → before.pc ≡ quiet.finds_error
+      → Leaves before after
+      → after.x 0 ≡ before.x error_place
+      → Calls quiet before after
+  gets_number : {after : Registers}
+      → before.pc ≡ quiet.adds
+      → Reads before
+      → Leaves before after
+      → after.x 0 % 2 ^ 32 ≡ before.x error_number
+      → Calls quiet before after
+  gets_self : {after : Registers}
+      → before.pc ≡ quiet.knows_self
+      → Leaves before after
+      → after.x 0 ≡ before.x own_id
+      → after.x own_id ≡ before.x own_id
+      → Calls quiet before after
+  detaches : {after : Registers}
+      → before.pc ≡ quiet.detaches
+      → Leaves before after
+      → Calls quiet before after
+
+abbrev pub MayCallQuietly : Quiet → Registers → Type 0
+MayCallQuietly quiet before =
+    (quiet.has_room before.sp ≡ true)
+    × ((before.pc ≡ quiet.finds_error) ⊎ ((before.pc ≡ quiet.adds) × Reads before))
+
+-- A thread may only detach itself.
+abbrev pub MayCallOnItself : Quiet → Registers → Type 0
+MayCallOnItself quiet before =
+    (quiet.has_own_room before.sp ≡ true)
+    × ((before.pc ≡ quiet.knows_self)
+      ⊎ ((before.pc ≡ quiet.detaches) × (before.x 0 % 2 ^ 64 ≡ before.x own_id % 2 ^ 64)))
+
+abbrev pub IsPlain : Rights → Type 0
+IsPlain (plain _ _) = Unit
+IsPlain (atomic _) = ⊥
+
+-- It may write those 8 bytes, whatever they become. The answer stays in X0.
+abbrev pub MayWriteId : Rights → (place : ℕ) → Type 0
+MayWriteId (plain _ writable) place =
+    (address : ℕ) → in_range (range place 8) address ≡ true → writable address ≡ true
+MayWriteId (atomic _) _ = ⊥
+
+pub record WritesId (quiet : Quiet) (before after : Cpu Registers) : Type 0 where
+  pub is_there : before.registers.pc ≡ quiet.writes_id
+  pub leaves : Leaves before.registers after.registers
+  pub answer : after.registers.x 0 ≡ before.registers.x 0
+  pub others : (address : ℕ)
+      → in_range (range (before.registers.x id_place) 8) address ≡ false
+      → after.bytes address ≡ before.bytes address
+  pub are_bytes : (address : ℕ) → before.bytes address < 256 → after.bytes address < 256
+
+-- The name of the thread's own task, and for a mapping under way, where its start goes and what it is.
+abbrev pub own_task : ℕ
+own_task = 36
+
+abbrev pub map_place : ℕ
+map_place = 37
+
+abbrev pub map_start : ℕ
+map_start = 38
+
+-- The caller's own bytes: mapped, readable, and no other thread's to write.
+abbrev pub MayUse : Rights → (place : ℕ) → Type 0
+MayUse (plain readable writable) place =
+    (address : ℕ)
+    → in_range (range place 8) address ≡ true
+    → (readable address ≡ true) × (writable address ≡ true)
+MayUse (atomic _) _ = ⊥
+
+abbrev pub MayMap : Quiet → Rights → Cpu Registers → Type 0
+MayMap quiet rights cpu =
+    let place = cpu.registers.x 1 % 2 ^ 64 in
+    ((cpu.registers.pc ≡ quiet.knows_task) × IsPlain rights
+      × (quiet.has_map_room cpu.registers.sp ≡ true))
+    ⊎ ((cpu.registers.pc ≡ quiet.takes_map) × MayUse rights place
+      × (quiet.has_map_room cpu.registers.sp ≡ true)
+      × (load 8 place cpu.bytes ≡ 0))
+    ⊎ ((cpu.registers.pc ≡ quiet.tells_map) × MayWriteId rights (cpu.registers.x map_place))
+
+-- What those 8 bytes hold after a failure isn't said.
+pub record WritesStart (quiet : Quiet) (before after : Cpu Registers) : Type 0 where
+  pub is_there : before.registers.pc ≡ quiet.tells_map
+  pub leaves : Leaves before.registers after.registers
+  pub answer : after.registers.x 0 ≡ before.registers.x 0
+  pub start : before.registers.x 0 % 2 ^ 32 ≡ 0
+      → load 8 (before.registers.x map_place) after.bytes ≡ before.registers.x map_start
+  pub others : (address : ℕ)
+      → in_range (range (before.registers.x map_place) 8) address ≡ false
+      → after.bytes address ≡ before.bytes address
+  pub are_bytes : (address : ℕ) → before.bytes address < 256 → after.bytes address < 256
+
+pub data Maps (quiet : Quiet) (before : Cpu Registers) : (after : Cpu Registers) → Type 0 where
+  gets_task : {after : Cpu Registers}
+      → before.registers.pc ≡ quiet.knows_task
+      → after.bytes ≡ before.bytes
+      → Leaves before.registers after.registers
+      → after.registers.x 0 ≡ before.registers.x own_task
+      → after.registers.x own_task ≡ before.registers.x own_task
+      → Maps quiet before after
+  -- On to the request, with everything as it was.
+  goes_to_ask : {after : Cpu Registers}
+      → before.registers.pc ≡ quiet.takes_map
+      → after ≡ record before { registers = record before.registers { pc = quiet.asks_map } }
+      → Maps quiet before after
+  gives_start : {after : Cpu Registers} → WritesStart quiet before after → Maps quiet before after
+
+abbrev pub darwin_chip : Quiet → Chip
+darwin_chip quiet = record arm64_chip {
+  MayRun = λ image rights cpu.
+      arm64_chip.MayRun image rights cpu
+      ⊎ (IsPlain rights
+          × (image.bytes cpu.registers.pc ≡ none)
+          × (MayCallQuietly quiet cpu.registers ⊎ MayCallOnItself quiet cpu.registers))
+      ⊎ ((image.bytes cpu.registers.pc ≡ none)
+          × (cpu.registers.pc ≡ quiet.writes_id)
+          × MayWriteId rights (cpu.registers.x id_place))
+      ⊎ ((image.bytes cpu.registers.pc ≡ none) × MayMap quiet rights cpu);
+  Step = λ image rights before after.
+      arm64_chip.Step image rights before after
+      ⊎ ((image.bytes before.registers.pc ≡ none)
+          × Calls quiet before.registers after.registers
+          × (after.bytes ≡ before.bytes))
+      ⊎ ((image.bytes before.registers.pc ≡ none) × WritesId quiet before after)
+      ⊎ ((image.bytes before.registers.pc ≡ none) × Maps quiet before after);
+}

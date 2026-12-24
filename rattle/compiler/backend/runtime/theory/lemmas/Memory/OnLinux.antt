@@ -1,0 +1,121 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A linked program in a process that Linux started.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.link.specs.Lemmas.Program use is_complete
+from Rattle.link.specs.Link use CanLink, definitions_of
+from Rattle.link.specs.Memory use HasProgram
+from Rattle.object.specs.Contents use pointers_of, size_of
+from Rattle.object.specs.Object use Definition, Object
+from Rattle.object.types use
+    LocalsEnd, LocalsStart, symbol-Symbol as Symbol, symbol-Symbol as Symbols
+from Rattle.runtime.specs.Inputs use IsInputBounds
+from Rattle.runtime.specs.Object use IsSettings
+from Rattle.runtime_theory.specs.Lemmas.Environment use
+    bounds_of, lists_are_below, lists_start, pointer_is_below_top, ram_has_bytes, ram_of,
+    segment_is_below, strings_are_above, strings_are_below, strings_start, top_is_low
+from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use
+    is_either, lists_symbol, strings_symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn, length-replicate
+from Rattle.runtime_theory.specs.Lemmas.Memory.Loaded use program_of
+from Rattle.runtime_theory.specs.Lemmas.Memory.Mapped use Mapped
+from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use PointerFits
+from Rattle.runtime_theory.specs.Lemmas.Vdso.Loaded use MappedVdso
+from RattleInstances.Program use Instances
+from RattleLanguage.Bytes use in_range, range
+from RattleLemmas.Quantifiers use All
+from X86.Base.Bits use toNat
+use X86User.Abi.Elf
+from X86User.Linux.Execve.Loaded use Launch, ProcessImage, ProcessImage-Valid, ProcessImage-rsp
+from X86User.Linux.State use Boot
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, ◌≡◌
+
+pub record OnLinux : Type 0 where
+  pub objects : List Object
+  pub process : ProcessImage
+  pub boot : Boot
+  pub file : Elf.File
+  pub launch : Launch
+  pub is_valid : ProcessImage-Valid process boot file launch
+  pub program : HasProgram objects process
+  pub has_strings : program.offset strings_symbol ≡ strings_start is_valid - program.base
+  pub has_lists : program.offset lists_symbol ≡ lists_start is_valid - program.base
+  pub can_link : CanLink objects
+  pub pointers_fit :
+      All
+        (λ it. All (PointerFits (size_of it.contents)) (pointers_of it.contents))
+        (definitions_of objects)
+  pub tables : ℕ
+  pub settings : Definition
+  pub has_settings : IsIn (definitions_of objects) settings × IsSettings tables settings
+  pub input_bounds : (it : Definition) × IsIn (definitions_of objects) it × IsInputBounds it
+  pub instances : Instances
+  pub vdso : MappedVdso process
+
+mod _ (linux : OnLinux) where
+  abbrev at : Symbol → ℕ
+  at symbol = linux.program.base + linux.program.offset symbol
+
+  pub image_is_below_stack : at (Symbols.Marker LocalsEnd) ≤ ProcessImage-rsp linux.process
+  image_is_below_stack =
+      let bounds = linux.program.has_bounds in
+      let size =
+        linux.program.offset (Symbols.Marker LocalsEnd)
+        - linux.program.offset (Symbols.Marker LocalsStart) in
+      let last =
+        linux.program.locals_are_zeros.byte (size - 1)
+          (rw length-replicate (omega only bounds.has_locals)) in
+      omega only (last.is_at, bounds.has_locals,
+        segment_is_below linux.is_valid last.segment last.offset last.is_listed last.contains)
+
+  pub strings_are_placed :
+      (at strings_symbol ≡ strings_start linux.is_valid)
+      × (at (Symbols.Marker LocalsEnd) ≤ at strings_symbol)
+  strings_are_placed =
+      omega only (linux.has_strings, image_is_below_stack, strings_are_above linux.is_valid)
+
+  pub lists_are_placed : at lists_symbol ≡ lists_start linux.is_valid
+  lists_are_placed = omega only (linux.has_lists, image_is_below_stack)
+
+  -- What is proved of `Mapped` needs no more of Linux.
+  abbrev pub mapped_of : Mapped
+  mapped_of = record {
+    objects = linux.objects;
+    ram = ram_of linux.process;
+    are_bytes = ram_has_bytes linux.process;
+    program = program_of linux.is_valid linux.program;
+    can_link = is_complete linux.can_link;
+    pointers_fit = linux.pointers_fit;
+    tables = linux.tables;
+    settings = linux.settings;
+    has_settings = linux.has_settings;
+    input_bounds = linux.input_bounds;
+    instances = linux.instances;
+    first_stack =
+        let start = ProcessImage-rsp linux.process in range start (linux.process.stackTop - start);
+    stack_is_above =
+        omega only
+          (image_is_below_stack, pointer_is_below_top linux.is_valid, top_is_low linux.is_valid);
+    stack_limit = toNat linux.launch.stackLimit;
+    bounds = bounds_of linux.is_valid;
+    is_beside = in_range linux.vdso.bytes;
+    beside_is_low = linux.vdso.is_low;
+    constants = range (at (Symbols.Marker LocalsEnd)) 0;
+    constants_are_beside = λ _ never. absurd (grind_qf only never);
+    constants_are_apart = omega only image_is_below_stack;
+    top = at strings_symbol;
+    top_is_above =
+        omega only
+          (strings_are_placed, strings_are_below linux.is_valid, top_is_low linux.is_valid);
+    places_system = λ symbol is. elim (is_either symbol is) [
+      | inl same ↦ omega only (ap at same)
+      | inr same ↦
+          omega only
+            (ap at same, lists_are_placed, strings_are_placed, lists_are_below linux.is_valid)
+    ];
+    targets_land = λ _ _ _. tt;
+  }

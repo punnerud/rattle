@@ -1,0 +1,135 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A thread closes the pages at the bottom of its spare region, and keeps the rest.
+
+from Prim.Native.Nat use ℕ
+from RattleFunction.Processor use Processor
+from RattleLanguage.Bytes use Range, in_range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use assigned
+from RattleThreads.Build use ArePages, Build
+from RattleThreads.Kernel use whole_pages
+from RattleThreads.Proofs.Protocol use Reserve, fresh
+from RattleThreads.Proofs.Sharing.Invariant use
+    Core, Global, Others, Present, Shared, ghost_of, global_of, shared_with
+from RattleThreads.Proofs.Sharing.Pages use keeps_kept, still_assigned
+from RattleThreads.Proofs.Sharing.Regions use
+    core_handed_over, core_revoked, handed_to, rehoused_others, rehoused_present, revoked
+from RattleThreads.Proofs.Sharing.Space use is_backed, spare_of
+from RattleThreads.Proofs.Sharing.Sync use assigned_cases, assigned_elsewhere, assigned_here
+from RattleThreads.Proofs.SharingLaws use Local, Whole, with_local, without_pages
+from std.Bool use false, not, true, ◌&&◌
+from std.List use []
+from std.Logic use inl, inr
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} (build : Build processor) (whole : Whole processor) (id : ThreadId)
+    (own : Local processor) (shared : Shared build whole)
+    (is_local : whole.locals id ≡ some own) where
+  -- First the guard goes back, with nothing said of the rest. Then the rest is the spare region.
+  pub on_close : (all closed rest : Range)
+      → own.spare ≡ some (fresh all)
+      → ArePages build rest
+      → ((address : ℕ)
+          → (in_range (whole_pages closed) address ≡ true
+              → in_range (whole_pages all) address ≡ true)
+            × (in_range (whole_pages rest) address ≡ true
+              → (in_range (whole_pages all) address ≡ true)
+                × (in_range (whole_pages closed) address ≡ false)))
+      → whole.real.buffers id ≡ []
+      → Shared build (
+          with_local build
+            (record whole { mapped = without_pages true closed whole.mapped })
+            id
+            (record own { spare = some (fresh rest) }))
+  on_close all closed rest is_spare are_pages parts drained =
+      let g : Global processor = global_of whole shared.ghost in
+      let mine : Present build g id own = shared.present id own is_local in
+      let others : Others build g whole.locals id = λ other theirs _. shared.present other theirs in
+      let had = mine.settled.has_spare ∙ is_spare in
+      let owned = (shared.core.space.regions.has_spare id (fresh all) had).1 in
+      let without = assigned g.chart.spares id none in
+      let kept_none = keeps_kept build whole id own shared is_local none in
+      let middle = revoked build g closed true g.chart.regions without in
+      let middle_core : Core build middle =
+        core_revoked build g shared.core closed true (spare_of id) g.chart.regions without
+          (λ address inside. owned address ((parts address).0 inside))
+          (λ never. grind_qf only never, λ never. grind_qf only never)
+          (λ _ never. absurd (grind_qf only never)) (λ _ _ had. (had, λ never. grind_qf only never))
+          (λ other region found.
+            let old = still_assigned g.chart.spares id other region found in
+            (old.1, λ same. old.0 (grind_qf only same)))
+          (λ _ _ had. inl had)
+          (λ other _ _ same. subst (λ it. g.real.buffers it ≡ []) (grind_qf only same) drained)
+          kept_none in
+      let area = in_range (whole_pages rest) in
+      let spares = assigned without id (some (fresh rest)) in
+      let after = record middle {
+        chart.owner = handed_to (spare_of id) area middle.chart.owner;
+        chart.spares = spares;
+      } in
+      let still_owned : (address : ℕ) → area address ≡ true
+          → middle.chart.owner address ≡ spare_of id =
+        λ address inside.
+          let it = (parts address).1 inside in
+          grind_qf only (it.1, owned address it.0) in
+      let after_core : Core build after =
+        core_handed_over build middle middle_core area (spare_of id) (spare_of id) g.chart.regions
+          spares middle.mapped middle.count
+          (record {
+            was_owned = still_owned;
+            not_fixed = (λ never. grind_qf only never, λ never. grind_qf only never);
+            is_vacant = λ _ never. absurd (grind_qf only never);
+            more_threads = omega;
+            mapped_outside = λ _ _. refl;
+            mapped_inside = λ address inside.
+                (sym (ap (is_backed build middle.mapped address) (still_owned address inside))
+                    ∙ middle_core.space.regions.backed address,
+                  middle_core.space.regions.in_user_space address);
+            is_known = λ other found address is_heir has_it _ there _.
+                let same : other ≡ id = grind_qf only is_heir in
+                let is_new : fresh rest ≡ found =
+                  some-injective (fresh rest) found (
+                    sym (assigned_here without id (some (fresh rest)))
+                    ∙ ap spares (sym same)
+                    ∙ has_it) in
+                shared.core.aside.known id (fresh all) address had
+                    ((parts address).1
+                      (ap (λ (it : Reserve). in_range (whole_pages it.pages) address) is_new
+                        ∙ there)).0
+                    refl
+                  ∙ ap (λ (it : Reserve). it.value address) is_new;
+            each_region = λ _ _ found. inl (found, λ never. grind_qf only never);
+            each_spare = λ other found has_it.
+                elim (assigned_cases without id (some (fresh rest)) other) [
+                  | inr (differs, same) ↦
+                      inl (sym same ∙ has_it, λ also. differs (grind_qf only also))
+                  | inl (same, is_new) ↦
+                      let is_it = some-injective (fresh rest) found (sym is_new ∙ has_it) in
+                      inr (subst (λ (it : Reserve). ArePages build it.pages) is_it are_pages,
+                        ap spare_of (sym same), λ i. in_range (whole_pages (is_it i).pages))
+                ];
+            keeps_region = λ _ _ had. inl had;
+            spare_is_drained =
+                λ other _ _ same. subst (λ it. g.real.buffers it ≡ []) (grind_qf only same) drained;
+            keeps_kept = λ _ other _ ended _. (ended,
+                assigned_elsewhere without id (some (fresh rest)) other λ same.
+                  none-ne-some own.region
+                    (sym ended ∙ ap g.chart.regions same ∙ mine.settled.has_region));
+          }) in
+      shared_with build (record whole { mapped = without_pages true closed whole.mapped })
+        (ghost_of after) id
+        (record own { spare = some (fresh rest) })
+        after_core
+        (rehoused_others build middle after middle_core.space (λ _ _. refl) whole.locals id
+          (λ other differs _. (refl, assigned_elsewhere without id (some (fresh rest)) other differs))
+          (rehoused_others build g middle shared.core.space (λ _ _. refl) whole.locals id
+            (λ other differs _. (refl, assigned_elsewhere g.chart.spares id none other differs))
+            others))
+        (rehoused_present build middle after middle_core.space (λ _ _. refl) id
+          (record own { spare = none })
+          (some (fresh rest)) refl (assigned_here without id (some (fresh rest)))
+          (rehoused_present build g middle shared.core.space (λ _ _. refl) id own none refl
+            (assigned_here g.chart.spares id none) mine))

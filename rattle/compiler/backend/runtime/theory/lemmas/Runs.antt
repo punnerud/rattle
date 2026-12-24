@@ -16,11 +16,13 @@ from Rattle.assembler.specs.Machine use
     wrap
 from Rattle.assembler.types use
     Add, Alu, Bits64, Cmov, Cmp, Div, Imm, Jump, JumpIf, Lea, Load, LoadAddress, Mem, Mov, MovAbs,
-    Rax, Rdx, Reg, ShiftImm, Shl, Shr, SignExtend, Store, Sub, ZeroExtend,
+    Rax, Rdx, Reg, Relative, ShiftImm, Shl, Shr, SignExtend, Store, Sub, ZeroExtend,
     instruction-Address as Address, instruction-Condition as Condition,
     instruction-Instruction as Instruction, instruction-Register as Register,
-    instruction-Source as Source, instruction-Width as Width
+    instruction-RelativeOp as RelativeOp, instruction-Source as Source,
+    instruction-Width as Width
 from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Jumping use ActsAs, branch_acts, jump_acts
 from RattleFunction.Processor use Access, Image, plain
 from RattleLanguage.Bytes use range
 from std.Bool use Bool, cond, false, true
@@ -168,13 +170,23 @@ loads_far task {to} {s} far next = goes_on task.site.has_code far.code.first tt 
         goes_on task.site.has_code far.code.rest.rest.rest tt tt
           λ _. subst (RunsFrom task to) (loads_target far s) next
 
+-- By an instruction that acts as the jump does, whichever form it has.
+goes_by : (task : Task) {op : RelativeOp} {distance from to : ℕ} {s : Core}
+    → ActsAs op distance task.site.at from to
+    → CanExecute (Relative op distance) to s
+    → RunsFrom task (destination (Relative op distance) to s) s
+    → RunsFrom task from s
+goes_by task {s} acts can next =
+    goes_on task.site.has_code acts.code (acts.can s can) (rw (acts.touches_nothing s) tt)
+      λ result. rw (acts.goes s, acts.changes_nothing result s) next
+
 pub jumps_to : (task : Task) {target from to : ℕ} {s : Core}
     → RefersTo Jump target task.site.at from to
     → IsUserAddress target
     → RunsFrom task target s
     → RunsFrom task from s
-jumps_to task (_, is, lands) is_low next =
-    goes_on task.site.has_code is (rw lands is_low) tt λ _. rw lands next
+jumps_to task code is_low next =
+    goes_by task (jump_acts code) (rw code.2 is_low) (rw code.2 next)
 
 mod _ {task : Task} {Rest : Fragment} {s : Core} where
   pub regroups : {First Second : Fragment}
@@ -342,9 +354,7 @@ mod _ {task : Task} {Rest : Fragment} {s : Core} where
       → Performs task (RefersToLabel Jump label ▹ Rest) s
   jumps label next = record {
     from = λ code.
-        let (_, is, target) = code.first in
-        goes_on task.site.has_code is (rw target (label_is_low task.site.at label)) tt
-          λ _. rw target next;
+        jumps_to task code.first (label_is_low task.site.at label) next;
   }
 
   pub branches_to : {c : Condition} (label : Label)
@@ -354,13 +364,13 @@ mod _ {task : Task} {Rest : Fragment} {s : Core} where
       → Performs task (RefersToLabel (JumpIf c) label ▹ Rest) s
   branches_to {c} label known taken not_taken = record {
     from = λ code.
-        let (_, is, target) = code.first in
+        let target = code.first.2 in
         let either : (b : Bool)
             → test c s.flags ≡ b
             → RunsFrom task (cond b (label_address task.site.at label) code.middle) s =
           elim [ true ↦ taken | false ↦ λ fails. (not_taken fails).from code.rest ] in
-        goes_on task.site.has_code is (rw target (label_is_low task.site.at label), known) tt
-          λ _. rw target (either _ refl);
+        goes_by task (branch_acts code.first) (rw target (label_is_low task.site.at label), known)
+          (rw target (either _ refl));
   }
 
   pub falls_through : {c : Condition} {label : Label}

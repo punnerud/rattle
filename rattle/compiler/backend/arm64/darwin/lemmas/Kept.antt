@@ -1,0 +1,855 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The theorem about threads for a program whose registers keep a promise, such as that SP has room for C.
+--
+-- What a backend and a linker prove is about the plain processor, and knows no promise. Here all of it is taken to
+-- the processor of `Lifting.antt`, which only goes where the promise holds: the functions' code, the start and the
+-- layout. Only the routines are proved there, since only they need the promise. Nothing here is about one chip.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use
+    Keeps, KeptRegisters, ViewOf, bare, kept, kept_host, lifted, viewed
+from RattleBehavior.Behavior use exited, overflowed
+from RattleBehavior.Budget use bytes_for, thread_size
+from RattleDenotation.Operations use Builtin, BuiltinAnswer, Invocation, call, on_memory
+from RattleDenotation.Platform use Event, Exchange, Footprint, SystemCall, calls_in
+from RattleFunction.Cache use Updates
+from RattleFunction.Frames use call_frame
+from RattleFunction.Function use CallSite, CallsThen, Implements, IsEntry, IsExit
+from RattleFunction.Operations use
+    Finds, HasFaulted, IsAtomic, IsLocal, IsOverflowing, IsPanicking, IsRoutine, at_builtin,
+    perform_atomic, perform_local, resumed, routine_result, touched_after
+from RattleFunction.Processor use
+    Cpu, Processor, Rights, Routine, Setting, atomic, function, in_cache, overflow, panic,
+    program_in
+from RattleFunction.Simulation use
+    Executes, HoldsTables, InSync, IsAt, IsCall, IsReturn, IsValid, Reaches, State, Synchronizes,
+    TablesGrow, aborts, after_instruction, after_step, arrives, assumes, by_atomic, by_cache,
+    by_finding, by_instruction, by_memory, by_routine, by_step, faults, panics, plain_rights,
+    synchronizes, the_cache, with_tables
+from RattleInstances.Behavior use IsSafe, Source, as_loaded
+from RattleInstances.Program use initial_memory
+from RattleInstances.Thread use ThreadStep
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Bytes use Bytes, Range, end_of, in_range
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use FunctionId, i64, stack_overflow, table_overflow, u8
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Value, int
+from RattleMachine.Machine use runs_out
+from RattleMachine.Statics use Placement
+from RattleMachine.World use plain_access
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done, impossible
+from RattleThreads.Buffers use Holds
+from RattleThreads.Build use
+    Build, IsRegion, IsRegionSize, Region, guarded_size, setting_of
+from RattleThreads.Kernel use
+    Service, Size, claims_stack, ends_process, memory_size, reads_size, sets_up, stack_limit
+from RattleThreads.Loaded use IsLaidOut, IsLoaded
+from RattleThreads.Machine use
+    Host, IsAnswer, Process, absent, code_bytes, ready, stack_above, with_bytes
+from RattleThreads.Proofs.Theorem use threads_are_correct_with
+from RattleThreads.Runs use FollowsSource
+from RattleThreads.Start use
+    AreWithin, HasAnswer, HasSameCode, IsNew, IsPreparedIn, IsStartWith, Layouts, Prepares,
+    WritesOnly, asks_for_size, asks_for_stack, gives_up, has_prepared, no_pages, prepares_more,
+    prepares_within, rights_with, with_cache
+from RattleThreads.Stubs use
+    Begins, DoesCall, DoesRow, IsCalled, JustReturns, Knowledge, Loads, Requests, RequestsOnly, ReturnsValue,
+    RunsTo, RunsWithin, Stubs, encoding_in, has_run, knows_image, loads_of, runs_one, stack_below
+from RattleThreads.Theorem use IsLinked
+from native.List use get_elem?
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, get_or, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌≡◌
+
+-- ## A routine of the plain processor is one of the processor that keeps the promise
+
+mod _ {processor : Processor} (Good : processor.Registers → Type 0) (build : Build processor) where
+  abbrev pub own_build : Build (kept processor Good)
+  own_build = record {
+    source = build.source;
+    host = kept_host processor Good build.host;
+    region_size = build.region_size;
+    least_region_size = build.least_region_size;
+    locals_size = build.locals_size;
+    locals_align = build.locals_align;
+    thread_pointer_offset = build.thread_pointer_offset;
+    slots = build.slots;
+  }
+
+  abbrev pub plain_known : Knowledge own_build → Knowledge build
+  plain_known known = record { memory = known.memory; tables = known.tables }
+
+  pub plain_region : {region : Region} → IsRegion own_build region → IsRegion build region
+  plain_region it = record {
+    has_stack = it.has_stack;
+    has_room = it.has_room;
+    has_locals = it.has_locals;
+    has_first_local = it.has_first_local;
+    are_apart = it.are_apart;
+  }
+
+  pub runs_kept :
+      {rights : Rights} {Then : Cpu processor.Registers → Type 0}
+      {Goal : Cpu (KeptRegisters processor Good) → Type 0}
+      → ((cpu : Cpu (KeptRegisters processor Good)) → Then (bare processor Good cpu) → Goal cpu)
+      → {now : Cpu processor.Registers} → RunsTo build rights Then now
+      → (cpu : Cpu (KeptRegisters processor Good)) → bare processor Good cpu ≡ now
+      → RunsTo own_build rights Goal cpu
+  runs_kept {Then = Then} so (has_run there) cpu same = has_run (so cpu (subst⁻¹ Then same there))
+  runs_kept so (knows_image goes) cpu same =
+      knows_image λ has_image. runs_kept so (goes (rw (← same) has_image)) cpu same
+  runs_kept {rights} so (runs_one may_run goes) cpu same =
+      runs_one (subst⁻¹ (processor.MayRun build.host.image rights) same may_run) λ after went.
+        runs_kept so
+          (goes (bare processor Good after) (
+            subst (λ now. processor.Step build.host.image rights now (bare processor Good after))
+              same went))
+          after refl
+
+  pub within_kept :
+      {scratch also_reads : ℕ → Bool} {Then : Cpu processor.Registers → Type 0}
+      {Goal : Cpu (KeptRegisters processor Good) → Type 0}
+      → ((cpu : Cpu (KeptRegisters processor Good)) → Then (bare processor Good cpu) → Goal cpu)
+      → (now : Cpu (KeptRegisters processor Good))
+      → RunsWithin build scratch also_reads Then (bare processor Good now)
+      → RunsWithin own_build scratch also_reads Goal now
+  within_kept so now runs = λ readable writable can_write can_read.
+      runs_kept (λ cpu (same, holds). (same, so cpu holds))
+        (runs readable writable can_write can_read) now refl
+
+  mod _ (region : Region) (known : Knowledge own_build) (routine : Routine) (arguments : _)
+      (start : Cpu (KeptRegisters processor Good)) where
+    pub value_kept : (value : Value) (now : Cpu (KeptRegisters processor Good))
+        → ReturnsValue build region
+            (plain_known known)
+            routine arguments
+            (bare processor Good start)
+            value
+            (bare processor Good now)
+        → ReturnsValue own_build region known routine arguments start value now
+    value_kept _ now =
+        within_kept (λ _ returns later is_public. returns (plain_known later) is_public) now
+
+    pub only_kept : (service : Service) (value : Value)
+        → RequestsOnly build region
+            (plain_known known)
+            routine arguments
+            (bare processor Good start)
+            service value
+            (bare processor Good start)
+        → RequestsOnly own_build region known routine arguments start service value start
+    only_kept _ value =
+        within_kept
+          (λ _ (is_due, comes_back). (is_due,
+            λ result after resumes same.
+              value_kept value after (comes_back result (bare processor Good after) resumes same)))
+          start
+
+    pub returning_kept : (value : Value)
+        → JustReturns build region (plain_known known) routine arguments (bare processor Good start) value
+        → JustReturns own_build region known routine arguments start value
+    returning_kept _ = within_kept (λ _ returns later bytes. returns (plain_known later) bytes) start
+
+-- ## MIR and code side by side
+
+mod _ (processor : Processor) (Good : processor.Registers → Type 0) (setting : Setting) where
+  abbrev Own : Processor
+  Own = kept processor Good
+
+  abbrev plain_state : State Own → State processor
+  plain_state now = record {
+    thread = now.thread;
+    memory = now.memory;
+    frames = now.frames;
+    touched = now.touched;
+    steps = now.steps;
+    cpu = bare processor Good now.cpu;
+    tables = now.tables;
+    instructions = now.instructions;
+  }
+
+  synchronizes_outside : {now later : State Own}
+      → Synchronizes Own setting now later
+      → Synchronizes processor setting (plain_state now) (plain_state later)
+  synchronizes_outside (synchronizes {memory} {bytes} {tables} may grow in_sync is_valid) =
+      synchronizes {memory = memory} {bytes = bytes} {tables = tables} may grow in_sync is_valid
+
+  call_inside : {routine : Routine} {arguments : List Value} {now : State Own}
+      → IsCall processor setting routine arguments (plain_state now)
+      → IsCall Own setting routine arguments now
+  call_inside it = record {
+    is_at = it.is_at;
+    in_sync = it.in_sync;
+    passes = it.passes;
+    stack_is_free = it.stack_is_free;
+  }
+
+  call_outside : {routine : Routine} {arguments : List Value} {now : State Own}
+      → IsCall Own setting routine arguments now
+      → IsCall processor setting routine arguments (plain_state now)
+  call_outside it = record {
+    is_at = it.is_at;
+    in_sync = it.in_sync;
+    passes = it.passes;
+    stack_is_free = it.stack_is_free;
+  }
+
+  return_outside :
+      {routine : Routine} {arguments : List Value} {start now : State Own} {result : Value}
+      → IsReturn Own setting routine arguments start result now
+      → IsReturn processor setting routine arguments (plain_state start) result (plain_state now)
+  return_outside it = record {
+    in_sync = it.in_sync;
+    returns = it.returns;
+    memory = it.memory;
+    tables = it.tables;
+  }
+
+  return_inside :
+      {routine : Routine} {arguments : List Value} {start now : State Own} {result : Value}
+      → IsReturn processor setting routine arguments (plain_state start) result (plain_state now)
+      → IsReturn Own setting routine arguments start result now
+  return_inside it = record {
+    in_sync = it.in_sync;
+    returns = it.returns;
+    memory = it.memory;
+    tables = it.tables;
+  }
+
+  mod _ {Goal : State processor → Type 0} {OwnGoal : State Own → Type 0}
+      (so : (now : State Own) → Goal (plain_state now) → OwnGoal now) where
+    reaches_inside : {before : State processor}
+        → Reaches processor setting Goal before
+        → (now : State Own) → plain_state now ≡ before
+        → Reaches Own setting OwnGoal now
+    reaches_inside (arrives there) now same = arrives (so now (subst⁻¹ Goal same there))
+    reaches_inside (faults has) now same =
+        faults (subst⁻¹ (λ (it : State processor). HasFaulted it.thread) same has)
+    reaches_inside (panics is_at is) now same =
+        panics (subst⁻¹ (IsAt processor setting panic) same is_at)
+          (subst⁻¹ (λ (it : State processor). IsPanicking it.thread) same is)
+    reaches_inside (aborts is_at is) now same =
+        aborts (subst⁻¹ (IsAt processor setting overflow) same is_at) (
+          subst⁻¹
+            (λ (it : State processor).
+              IsOverflowing it.thread
+              ⊎ (runs_out it.thread ≡ some stack_overflow)
+              ⊎ (runs_out it.thread ≡ some table_overflow))
+            same is)
+    reaches_inside (assumes goes) now same =
+        assumes λ is_valid.
+          reaches_inside (goes (subst (IsValid processor setting) same is_valid)) now same
+    reaches_inside (by_instruction may goes) now same =
+        by_instruction
+          (subst⁻¹
+            (λ (it : State processor).
+              processor.MayRun setting.image (plain_rights processor setting it) it.cpu)
+            same may)
+          λ cpu step.
+            reaches_inside
+              (goes (bare processor Good cpu) (
+                subst
+                  (λ (it : State processor).
+                    processor.Step setting.image (plain_rights processor setting it) it.cpu
+                      (bare processor Good cpu))
+                  same step))
+              (after_instruction Own setting now cpu)
+              (ap (λ it. after_instruction processor setting it (bare processor Good cpu)) same)
+    reaches_inside (by_cache {access} {callee} depth is_word has_frame next may goes) now same =
+        let grows =
+          λ (tables : processor.Tables) (grown : TablesGrow processor setting now.tables tables).
+            subst (λ (it : State processor). TablesGrow processor setting it.tables tables) same
+              grown in
+        by_cache {access = access} {callee = callee} depth is_word
+          (subst⁻¹ (λ (it : State processor). get_elem? it.frames depth ≡ some call_frame) same
+            has_frame)
+          (λ tables grown. next tables (grows tables grown))
+          (λ tables grown.
+            let (updates, runs) = may tables (grows tables grown) in
+            let (may_run, holds) =
+              subst⁻¹
+                (λ (it : State processor).
+                  Executes processor setting (atomic access)
+                    (with_tables processor setting it tables)
+                    λ cpu.
+                      HoldsTables processor setting (next tables (grows tables grown)) cpu.bytes)
+                same runs in
+            (updates, (may_run, λ cpu step. holds (bare processor Good cpu) step)))
+          λ tables cpu grown step.
+            reaches_inside
+              (goes tables (bare processor Good cpu) (grows tables grown) (
+                subst
+                  (λ (it : State processor).
+                    processor.Step setting.image (atomic access)
+                      (with_tables processor setting it tables).cpu (bare processor Good cpu))
+                  same step))
+              (record (after_instruction Own setting now cpu) {
+                tables = next tables (grows tables grown);
+              })
+              (ap
+                (λ it. record (after_instruction processor setting it (bare processor Good cpu)) {
+                  tables = next tables (grows tables grown);
+                })
+                same)
+    reaches_inside (by_step {thread} step goes) now same =
+        by_step
+          (subst⁻¹ (λ (it : State processor). ThreadStep (program_in setting) it.thread thread) same
+            step)
+          (reaches_inside goes (after_step Own setting now thread now.memory)
+            (ap (λ (it : State processor). after_step processor setting it thread it.memory) same))
+    reaches_inside (by_memory {o} {next} {callers} is_at choice is_local can goes) now same =
+        by_memory
+          (subst⁻¹ (λ (it : State processor). it.thread ≡ at_builtin (on_memory o) next callers)
+            same is_at)
+          choice
+          (subst⁻¹ (λ (it : State processor). IsLocal setting it.memory o choice) same is_local)
+          (λ skipped.
+            subst⁻¹
+              (λ (it : State processor). ¬ (perform_local it.memory o choice skipped ≡ impossible))
+              same (can skipped))
+          λ skipped answer memory does.
+            reaches_inside
+              (goes skipped answer memory (
+                subst
+                  (λ (it : State processor).
+                    perform_local it.memory o choice skipped ≡ done (answer, memory))
+                  same does))
+              (record (after_step Own setting now (resumed (next answer) callers) memory) {
+                touched = touched_after (plain_access o answer) now.touched;
+              })
+              (ap
+                (λ (it : State processor).
+                  record (after_step processor setting it (resumed (next answer) callers) memory) {
+                    touched = touched_after (plain_access o answer) it.touched;
+                  })
+                same)
+    reaches_inside (by_finding {address} {next} finds in_sync goes) now same =
+        by_finding
+          (subst⁻¹ (λ (it : State processor). Finds setting it.thread address next) same finds)
+          (subst⁻¹ (InSync processor setting) same in_sync)
+          λ later provenance synced is_public.
+            reaches_inside
+              (goes (plain_state later) provenance
+                (subst (λ it. Synchronizes processor setting it (plain_state later)) same
+                  (synchronizes_outside synced))
+                is_public)
+              (after_step Own setting later
+                (next (record { address = address; provenance = provenance })) later.memory)
+              refl
+    reaches_inside (by_atomic {access} atomically in_sync may goes) now same =
+        let outside = λ (before : State Own) (synced : Synchronizes Own setting now before).
+          subst (λ it. Synchronizes processor setting it (plain_state before)) same
+            (synchronizes_outside synced) in
+        by_atomic {access = access}
+          (subst⁻¹ (λ (it : State processor). IsAtomic setting it.memory it.thread access) same
+            atomically)
+          (subst⁻¹ (InSync processor setting) same in_sync)
+          (λ before thread memory synced does.
+            let (may_run, in_sync) =
+              may (plain_state before) thread memory (outside before synced) does in
+            (may_run, λ cpu step. in_sync (bare processor Good cpu) step))
+          λ before after thread memory cpu synced does step again.
+            reaches_inside
+              (goes (plain_state before) (plain_state after) thread memory (bare processor Good cpu)
+                (outside before synced) does step (synchronizes_outside again))
+              after refl
+    reaches_inside (by_routine {o} {next} {callers} {routine} {arguments} is_at is called goes) now
+          same =
+        by_routine
+          (subst⁻¹ (λ (it : State processor). it.thread ≡ at_builtin o next callers) same is_at) is
+          (call_inside (subst⁻¹ (IsCall processor setting routine arguments) same called))
+          λ answer later returns.
+            reaches_inside
+              (goes answer (plain_state later) (
+                subst
+                  (λ it.
+                    IsReturn processor setting routine arguments it (routine_result o answer)
+                      (plain_state later))
+                  same (return_outside returns)))
+              (record (after_step Own setting now (resumed (next answer) callers) later.memory) {
+                cpu = later.cpu;
+                tables = later.tables;
+                touched = [];
+              })
+              (ap
+                (λ it.
+                  record (after_step processor setting it (resumed (next answer) callers)
+                    later.memory) {
+                      cpu = bare processor Good later.cpu;
+                      tables = later.tables;
+                      touched = [];
+                    })
+                same)
+
+  entry_outside : {site : CallSite} {now : State Own}
+      → IsEntry Own setting site now
+      → IsEntry processor setting site (plain_state now)
+  entry_outside it = record {
+    has_entered = it.has_entered;
+    is_call = call_outside it.is_call;
+    has_frame = it.has_frame;
+  }
+
+  exit_inside : {site : CallSite} {start now : State Own}
+      → IsExit processor setting site (plain_state start) (plain_state now)
+      → IsExit Own setting site start now
+  exit_inside it = record {
+    result = it.result;
+    is_returning = it.is_returning;
+    is_return = return_inside it.is_return;
+    same_frames = it.same_frames;
+  }
+
+  calls_inside : {Then : State processor → Type 0} {now : State Own}
+      → CallsThen processor setting Then (plain_state now)
+      → CallsThen Own setting (λ after. Then (plain_state after)) now
+  calls_inside (site, entry, next) = (site,
+      record {
+        has_entered = entry.has_entered;
+        is_call = call_inside entry.is_call;
+        has_frame = entry.has_frame;
+      },
+      λ after exit. next (plain_state after) (record {
+        result = exit.result;
+        is_returning = exit.is_returning;
+        is_return = return_outside exit.is_return;
+        same_frames = exit.same_frames;
+      }))
+
+  -- Code that is right on the plain processor is right on the one that keeps the promise.
+  pub implements_inside :
+      (id : FunctionId) → Implements processor setting id → Implements Own setting id
+  implements_inside id implements site start is_its entry =
+      let it = implements site (plain_state start) is_its (entry_outside entry) in
+      record {
+        Invariant = λ now. it.Invariant (plain_state now);
+        at_start = it.at_start;
+        is_kept = λ now holds.
+            reaches_inside
+              (λ next. elim [
+                | inl exit ↦ inl (exit_inside exit)
+                | inr (moved, inl still) ↦ inr (moved, inl still)
+                | inr (moved, inr calls) ↦ inr (moved, inr (calls_inside calls))
+              ])
+              (it.is_kept (plain_state now) holds) now refl;
+      }
+
+-- ## The layout
+
+mod _ {processor : Processor} (Good : processor.Registers → Type 0) (build : Build processor) where
+  own_region : {region : Region} → IsRegion build region → IsRegion (own_build Good build) region
+  own_region it = record {
+    has_stack = it.has_stack;
+    has_room = it.has_room;
+    has_locals = it.has_locals;
+    has_first_local = it.has_first_local;
+    are_apart = it.are_apart;
+  }
+
+  loaded_inside : {region : Region} {statics : Memory} {tables : processor.Tables} {ram : ℕ → ℕ}
+      → IsLoaded build region statics tables ram
+      → IsLoaded (own_build Good build) region statics tables ram
+  loaded_inside it = record {
+    has_bytes = it.has_bytes;
+    has_image = it.has_image;
+    has_cache = it.has_cache;
+    has_statics = it.has_statics;
+    statics_agree = it.statics_agree;
+    statics_are_loaded = it.statics_are_loaded;
+    is_region = own_region it.is_region;
+    main_has_region = it.main_has_region;
+    slots_are_empty = it.slots_are_empty;
+    main_locals_are_zero = it.main_locals_are_zero;
+  }
+
+  -- `Begins` for the first thread, where what comes after `main` may count on the promise.
+  abbrev pub BeginsWith :
+      (region : Region) (known : Knowledge build) → Invocation → Cpu processor.Registers → Type 0
+  BeginsWith region known (call callee arguments result_type) first =
+      let setting = setting_of build region in
+      let cache = the_cache processor setting in
+      let below = stack_below build region (end_of region.stack) in
+      Updates cache (λ _. true) cache.empty known.tables
+      → HoldsTables processor setting known.tables first.bytes
+      → RunsWithin build below
+          (λ address. in_cache build.host.image address && cache.is_fixed known.tables address)
+          (λ start.
+            (way : ℕ) × let routine = function callee result_type way in
+              IsCalled build setting known routine arguments start
+              × ((later : Knowledge build) (result : Value) (last : Cpu processor.Registers)
+                  → Good last.registers
+                  → processor.Returns setting (encoding_in build later) routine arguments start
+                      result last
+                  → (code : ℕ) → result ≡ int u8 (pos code)
+                  → Requests build below (ends_process (exited code)) (λ _. Unit) last))
+          first
+
+  pub begins_inside :
+      (region : Region) (known : Knowledge (own_build Good build)) (main : Invocation)
+      (now : Cpu (KeptRegisters processor Good))
+      → BeginsWith region (plain_known Good build known) main (bare processor Good now)
+      → Begins (own_build Good build) 0 region known main now
+  begins_inside region known (call callee arguments result_type) now begins = λ grown holds.
+      within_kept Good build
+        (λ start (way, (called, finishes)). (way, (called,
+          λ later result last returns code is_code.
+            within_kept Good build (λ _ asks. asks) last
+              (finishes (plain_known Good build later) result (bare processor Good last)
+                last.registers.1 returns code is_code))))
+        now (begins grown holds)
+
+  -- All that a linked program has but its routines.
+  pub record IsLinkedBut : Type 1 where
+    pub implements : (region : Region)
+        → IsRegion build region
+        → (f : FunctionId) → Implements processor (setting_of build region) f
+    pub is_laid_out : IsLaidOut build
+    pub region_fits : (asked : ℕ)
+        → IsRegionSize build (build.region_size asked)
+          × (bytes_for (guarded_size build (build.region_size asked)) ≤ thread_size build.source.config asked)
+          × (bytes_for (guarded_size build (build.region_size asked)) ≡ 0
+              → bytes_for (asked + build.source.config.thread_overhead) ≡ 0)
+    pub is_x86 : build.source.program.declarations.target ≡ x86_64
+    pub same_calls :
+        (name : String) → build.host.system_calls name ≡ build.source.program.system_calls name
+    pub ignores_refusals : (name : String) (row : SystemCall) (trace : List Event) (it : Exchange)
+        → build.host.system_calls name ≡ some row
+        → row.allows trace it ≡ row.allows (calls_in trace) it
+
+  linked_inside : IsLinkedBut → Stubs (own_build Good build) → IsLinked (own_build Good build)
+  linked_inside it stubs = record {
+    implements = λ region is_region f.
+        implements_inside processor Good (setting_of build region) f
+          (it.implements region (plain_region Good build is_region) f);
+    stubs = stubs;
+    is_laid_out = record {
+      has_locals = it.is_laid_out.has_locals;
+      has_align = it.is_laid_out.has_align;
+      locals_fit = it.is_laid_out.locals_fit;
+      locals_are_apart = it.is_laid_out.locals_are_apart;
+      is_in_user_space = it.is_laid_out.is_in_user_space;
+      writable_is_loaded = it.is_laid_out.writable_is_loaded;
+      image_is_loaded = it.is_laid_out.image_is_loaded;
+      cache_is_loaded = it.is_laid_out.cache_is_loaded;
+      slots_are_loaded = it.is_laid_out.slots_are_loaded;
+    };
+    region_fits = it.region_fits;
+    is_x86 = it.is_x86;
+    same_calls = it.same_calls;
+    ignores_refusals = it.ignores_refusals;
+  }
+
+-- ## A system call
+
+mod _ {processor : Processor} (Good : processor.Registers → Type 0) (build : Build processor)
+    (region : Region) (known : Knowledge (own_build Good build)) (routine : Routine)
+    (arguments : List Value) (start : Cpu (KeptRegisters processor Good)) where
+  abbrev the_known : Knowledge build
+  the_known = plain_known Good build known
+
+  abbrev the_start : Cpu processor.Registers
+  the_start = bare processor Good start
+
+  row_inside :
+      (name : String) (row : SystemCall) (loads : Loads) (header list : Bytes)
+      (footprint : Footprint)
+      → DoesRow build region the_known routine arguments the_start name row loads header list
+          footprint
+      → DoesRow
+          (own_build Good build)
+          region known routine arguments start name row loads header list footprint
+  row_inside _ _ _ _ _ _ (inl (is_plain, (exits, code, is_code, asks))) =
+      inl (is_plain, (exits, code, is_code, within_kept Good build (λ _ is_due. is_due) start asks))
+  row_inside _ _ _ _ _ _
+        (inr (stays, sent, filled, lent, lent_inside, built, contents, built_inside, find, finds,
+          asks)) =
+      inr (stays, sent, filled, lent, lent_inside, built, contents, built_inside, find, finds,
+        within_kept Good build
+          (λ _ (is_due, (has_built, has_return, comes_back)). (is_due, (has_built, has_return,
+            λ result fits after resumed same.
+              value_kept Good build region known routine arguments start (int i64 result) after
+                (comes_back result fits (bare processor Good after) resumed same))))
+          start asks)
+
+  pub call_kept : (name : String) (operands : List Value) (row : SystemCall)
+      → DoesCall build region the_known routine arguments the_start name operands row
+      → DoesCall (own_build Good build) region known routine arguments start name operands row
+  call_kept name operands row (is_shared, next) = (is_shared,
+      λ header has_header if_empty.
+        let (list_is_shared, rows) = next header has_header if_empty in
+        (list_is_shared,
+          λ list footprint has_list found.
+            row_inside name row (loads_of row operands header) header list footprint
+              (rows list footprint has_list found)))
+
+-- ## The start
+
+mod _ {processor : Processor} (Good : processor.Registers → Type 0) (host : Host processor) where
+  abbrev own_host : Host (kept processor Good)
+  own_host = kept_host processor Good host
+
+  mod _ {Then : Range → Cpu processor.Registers → Type 0}
+      {OwnThen : Range → Cpu (KeptRegisters processor Good) → Type 0}
+      (so : (pages : Range) (cpu : Cpu (KeptRegisters processor Good))
+        → Then pages (bare processor Good cpu)
+        → OwnThen pages cpu) where
+    prepares_inside : {given : Option Range} {before : Cpu processor.Registers}
+        → Prepares host Then given before
+        → (now : Cpu (KeptRegisters processor Good)) → bare processor Good now ≡ before
+        → Prepares own_host OwnThen given now
+    prepares_inside {given} (prepares_more may goes) now same =
+        prepares_more (subst⁻¹ (processor.MayRun host.image (rights_with host given)) same may)
+          λ after step.
+            prepares_inside
+              (goes (bare processor Good after) (
+                subst
+                  (λ it.
+                    processor.Step host.image (rights_with host given) it
+                      (bare processor Good after))
+                  same step))
+              after refl
+    prepares_inside {given} (prepares_within rights within may goes) now same =
+        prepares_within rights
+          (record {
+            reads = within.reads;
+            writes = within.writes;
+            reads_enough = within.reads_enough;
+          })
+          (subst⁻¹ (processor.MayRun host.image rights) same may)
+          λ after step writes.
+            prepares_inside
+              (goes (bare processor Good after)
+                (subst (λ it. processor.Step host.image rights it (bare processor Good after)) same
+                  step)
+                (subst (λ (it : Cpu processor.Registers). WritesOnly rights it.bytes after.bytes)
+                  same writes))
+              after refl
+    prepares_inside (asks_for_size size place is_writable asks goes) now same =
+        asks_for_size size place is_writable
+          (subst⁻¹
+            (λ (it : Cpu processor.Registers).
+              host.kernel.service_at it.registers ≡ some (reads_size size place))
+            same asks)
+          λ after resumed answer.
+            prepares_inside
+              (goes (bare processor Good after)
+                (subst
+                  (λ (it : Cpu processor.Registers).
+                    host.kernel.Resumes it.registers (pos 0) after.registers.0)
+                  same resumed)
+                (subst
+                  (λ (it : Cpu processor.Registers). HasAnswer host size place it.bytes after.bytes)
+                  same
+                  (record {
+                    is_answer = is_answer_outside size place after.bytes answer.is_answer;
+                    has_bytes = answer.has_bytes;
+                    keeps_rest = answer.keeps_rest;
+                  })))
+              after refl
+      where
+        is_answer_outside : (size : Size) (place : ℕ) (bytes : ℕ → ℕ)
+            → IsAnswer own_host size place bytes
+            → IsAnswer host size place bytes
+        is_answer_outside stack_limit _ _ it = it
+        is_answer_outside memory_size _ _ _ = tt
+    prepares_inside (asks_for_stack probe asks is_inside refused granted) now same =
+        asks_for_stack probe
+          (subst⁻¹
+            (λ (it : Cpu processor.Registers).
+              host.kernel.service_at it.registers ≡ some (claims_stack probe))
+            same asks)
+          is_inside
+          (λ after resumed.
+            prepares_inside
+              (refused after.0 (
+                subst
+                  (λ (it : Cpu processor.Registers).
+                    host.kernel.Resumes it.registers (negsuc 13) after.0)
+                  same resumed))
+              (record now { registers = after })
+              (ap (λ (it : Cpu processor.Registers). record it { registers = after.0 }) same))
+          λ bytes after are_free resumed.
+            prepares_inside
+              (granted bytes after.0 are_free (
+                subst
+                  (λ (it : Cpu processor.Registers).
+                    host.kernel.Resumes it.registers (negsuc 21) after.0)
+                  same resumed))
+              (record {
+                registers = after;
+                bytes = with_bytes (stack_above host probe) bytes now.bytes;
+              })
+              (ap
+                (λ (it : Cpu processor.Registers). record {
+                  registers = after.0;
+                  bytes = with_bytes (stack_above host probe) bytes it.bytes;
+                })
+                same)
+    prepares_inside (gives_up asks) now same = gives_up (
+        subst⁻¹
+          (λ (it : Cpu processor.Registers).
+            host.kernel.service_at it.registers ≡ some (ends_process overflowed))
+          same asks)
+    prepares_inside {given} (has_prepared settings is_set are_loaded asks works fails) now same =
+        let resumed_outside =
+          λ (after : KeptRegisters processor Good)
+              (resumed : host.kernel.Resumes now.registers.0 (pos 0) after.0).
+            subst
+              (λ (it : Cpu processor.Registers). host.kernel.Resumes it.registers (pos 0) after.0)
+              same resumed in
+        let next = λ (after : KeptRegisters processor Good).
+          ap (λ (it : Cpu processor.Registers). record it { registers = after.0 }) same in
+        has_prepared settings (λ registers. is_set registers.0) are_loaded
+          (subst⁻¹
+            (λ (it : Cpu processor.Registers).
+              host.kernel.service_at it.registers ≡ some (sets_up settings))
+            same asks)
+          (λ after resumed set.
+            let (is_given, then_there) = works after.0 (resumed_outside after resumed) set in
+            (is_given,
+              so (get_or given no_pages) (record now { registers = after })
+                (subst⁻¹ (Then (get_or given no_pages)) (next after) then_there)))
+          λ after resumed unset.
+            prepares_inside (fails after.0 (resumed_outside after resumed) unset)
+              (record now { registers = after }) (next after)
+
+  mod _ {source : Source} (layouts : Layouts host source) where
+    abbrev own_layouts : Layouts own_host source
+    own_layouts = record {
+      Place = layouts.Place;
+      pages = layouts.pages;
+      cache = layouts.cache;
+      build = λ place. own_build Good (layouts.build place);
+      main_region = layouts.main_region;
+      has_source = layouts.has_source;
+      has_host = λ place.
+          ap (kept_host (with_cache processor (layouts.cache place)) Good) (layouts.has_host place);
+      has_same_code = λ place.
+          let it = layouts.has_same_code place in
+          record {
+            bytes = it.bytes;
+            may_run = λ rights cpu may. it.may_run rights (bare processor Good cpu) may;
+            step = λ rights before after step.
+                it.step rights (bare processor Good before) (bare processor Good after) step;
+          };
+    }
+
+    -- `IsPreparedIn`, where what comes after `main` may count on the promise.
+    abbrev pub IsPreparedWith : (pages : Range) → Cpu processor.Registers → Type 0
+    IsPreparedWith pages cpu =
+        (place : layouts.Place) × (layouts.pages place ≡ pages)
+        × (placement : Placement source.program.declarations.target) × (statics : Memory)
+        × (initial_memory (as_loaded source.config source.program) placement ≡ done statics)
+        × let build = layouts.build place in
+          let cache =
+            (with_cache processor (layouts.cache place)).cache build.source.program
+              build.host.image in
+          (tables : processor.Tables) × Updates cache (λ _. true) cache.empty tables
+          × IsLoaded build (layouts.main_region place) statics tables cpu.bytes
+          × BeginsWith Good build (layouts.main_region place)
+              (record { memory = statics; tables = tables }) build.source.main cpu
+
+    prepared_inside : (pages : Range) (cpu : Cpu (KeptRegisters processor Good))
+        → IsPreparedWith pages (bare processor Good cpu)
+        → IsPreparedIn own_host own_layouts pages cpu
+    prepared_inside pages cpu
+          (place, same_pages, placement, statics, is_initial, (tables, grown, loaded, begins)) =
+        let build = layouts.build place in
+        (place, same_pages, placement, statics, is_initial, (tables, grown,
+          loaded_inside Good build loaded,
+          begins_inside Good build (layouts.main_region place)
+            (record { memory = statics; tables = tables }) build.source.main cpu begins))
+
+    -- `IsStartWith`, with that in it, and first registers that keep the promise.
+    pub record IsStartKept (given : Option Range) (first : Process processor) : Type 0 where
+      pub registers : processor.Registers
+      pub is_good : Good registers
+      pub is_new : IsNew first
+      pub is_ready : first.tasks 0 ≡ ready registers
+      pub no_stores : first.memory.buffers 0 ≡ []
+      pub has_stack : first.has_stack ≡ is_some given
+      pub has_pages : (address : ℕ)
+          → is_some given ≡ true
+          → (first.mapped address ≡ in_range (get_or given no_pages) address)
+            × (in_range first.main_stack address ≡ in_range (get_or given no_pages) address)
+      pub pages_are_apart : (address : ℕ)
+          → in_range (get_or given no_pages) address ≡ true
+          → host.is_loaded address ≡ false
+      pub none_leaving : (address : ℕ) → first.leaving address ≡ false
+      pub has_bytes : (address : ℕ) → first.memory.ram address < 256
+      pub has_code : Holds first.memory.ram (code_bytes host.image)
+      pub code_is_fixed : (address : ℕ)
+          → is_some (code_bytes host.image address) ≡ true
+          → (host.is_loaded address ≡ true) × (host.is_loaded_writable address ≡ false)
+      pub writable_is_loaded :
+          (address : ℕ) → host.is_loaded_writable address ≡ true → host.is_loaded address ≡ true
+      pub requests_are_not_run : (rights : Rights) (cpu : Cpu processor.Registers)
+          → processor.MayRun host.image rights cpu
+          → host.kernel.service_at cpu.registers ≡ none
+      pub placement : Placement source.program.declarations.target
+      pub statics : Memory
+      pub is_initial :
+          initial_memory (as_loaded source.config source.program) placement ≡ done statics
+      pub prepares :
+          Prepares host IsPreparedWith given
+            (record { registers = registers; bytes = first.memory.ram })
+
+    mod _ (keeps : Keeps processor Good host) {given : Option Range} {first : Process processor}
+        (start : IsStartKept given first) where
+      abbrev first_view : ViewOf processor Good host keeps first
+      first_view = record {
+        own_tasks =
+            λ id. elim id [ zero ↦ ready (start.registers, start.is_good) | suc _ ↦ absent ];
+        same_tasks = elim [ zero ↦ sym start.is_ready | suc n ↦ sym (start.is_new.no_others n) ];
+        has_asked = elim [ zero ↦ tt | suc _ ↦ tt ];
+      }
+
+      abbrev seen : Process (kept processor Good)
+      seen = viewed processor Good host keeps first first_view
+
+      starts_inside : IsStartWith own_host own_layouts given seen
+      starts_inside = record {
+        registers = (start.registers, start.is_good);
+        is_new = record {
+          one_task = start.is_new.one_task;
+          no_others = λ _. refl;
+          no_other_stores = start.is_new.no_other_stores;
+          no_trace = start.is_new.no_trace;
+          is_running = start.is_new.is_running;
+          asks_nothing = start.is_new.asks_nothing;
+        };
+        is_ready = refl;
+        no_stores = start.no_stores;
+        has_stack = start.has_stack;
+        has_pages = start.has_pages;
+        pages_are_apart = start.pages_are_apart;
+        none_leaving = start.none_leaving;
+        has_bytes = start.has_bytes;
+        has_code = start.has_code;
+        code_is_fixed = start.code_is_fixed;
+        writable_is_loaded = start.writable_is_loaded;
+        requests_are_not_run =
+            λ rights cpu may. start.requests_are_not_run rights (bare processor Good cpu) may;
+        placement = start.placement;
+        statics = start.statics;
+        is_initial = start.is_initial;
+        prepares = prepares_inside prepared_inside start.prepares _ refl;
+      }
+
+      -- The result. The promise is one that every step keeps (`Keeps`). The routines may count on it, and
+      -- so may the end of the process, but what follows is about the plain process.
+      pub follows_with_promise :
+          ((place : layouts.Place) → IsLinkedBut Good (layouts.build place))
+          → ((place : layouts.Place) → Stubs (own_build Good (layouts.build place)))
+          → IsSafe source
+          → FollowsSource host source first
+      follows_with_promise linked stubs safe = lifted processor Good host keeps first first_view (
+          threads_are_correct_with (kept processor Good) own_host source own_layouts given seen
+            (λ place. linked_inside Good (layouts.build place) (linked place) (stubs place))
+            starts_inside safe)

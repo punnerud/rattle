@@ -299,8 +299,9 @@ def split(names, count, weight):
 
 
 def changes(prove):
-    """Every wrong variant that prove.py tries on finished outputs: words, theorems, and the single ones."""
+    """Every wrong variant that prove.py tries on finished outputs: words, theorems, macOS's routines, the thread model, and the single ones."""
     return ([("word", name) for name, *_ in prove.WRONG_WORDS] + [("theorem", name) for name, *_ in prove.WRONG_THEOREMS]
+            + [("system", name) for name, *_ in getattr(prove, "WRONG_SYSTEM", ())] + [("threads", name) for _, name, *_ in getattr(prove, "WRONG_THREADS", ())]
             + [("single", name) for name in SINGLE if hasattr(prove, name)] + [("several", name) for name in SEVERAL if hasattr(prove, name)])
 
 
@@ -323,6 +324,12 @@ def several(prove, name):
     """The steps of a function that tries several."""
     about, lists = SEVERAL[name]
     return [f"arm64 {'control accepted' if it[-1] is None else 'wrong one refused'}: {about}, {it[0]}" for l in lists for it in getattr(prove, l)]
+
+
+def controls_of(prove):
+    """The variants that have to be accepted, by name."""
+    return (control_theorems(prove) | {name for name, *_, module in getattr(prove, "WRONG_SYSTEM", ()) if module is None}
+            | {row[1] for row in getattr(prove, "WRONG_THREADS", ()) if row[4] is None})
 
 
 @functools.cache
@@ -376,7 +383,7 @@ def steps_of(job):
         return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
     if re.search(r"-(theorems|all)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
     if "-wrong-" in job:
-        controls = control_theorems(prove)
+        controls = controls_of(prove)
         its = group(prove, job)
         found = [said_accepted(prove, n) if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for k, n in its if k != "several"]
         for kind, name in its: found += several(prove, name) if kind == "several" else []
@@ -747,9 +754,13 @@ def wrong(prove, tree, job, result):
     of = lambda kind: {n for k, n in its if k == kind}
     prove.WRONG_WORDS = [w for w in prove.WRONG_WORDS if w[0] in of("word")]
     prove.WRONG_THEOREMS = [w for w in prove.WRONG_THEOREMS if w[0] in of("theorem")]
+    system = [w for w in getattr(prove, "WRONG_SYSTEM", ()) if w[0] in of("system")]
+    threads = [w for w in getattr(prove, "WRONG_THREADS", ()) if w[1] in of("threads")]
     with contextlib.redirect_stdout(Lines(sys.stdout, see)):
         if prove.WRONG_WORDS: prove.wrong_words(tree, proof)
         if prove.WRONG_THEOREMS: prove.wrong_theorems(tree, proof)
+        if system: prove.WRONG_SYSTEM = system; prove.wrong_system(tree, proof)
+        if threads: prove.WRONG_THREADS = threads; prove.wrong_threads()
         for name in SINGLE:
             if name in of("single"): getattr(prove, name)(tree, proof)
         for name in of("several"):

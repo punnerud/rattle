@@ -21,7 +21,7 @@ from RattleThreads.Buffers use
     after_action, assigned, lets_read, lets_write, moved_memory, no_patch, patched, replayed,
     seen_by, stores
 from RattleThreads.Kernel use
-    IsEnough, Kernel, LentStack, Service, Size, Transfer, advises, claims_stack, discards,
+    IsEnough, Kernel, LentStack, Service, Size, Transfer, advises, claims_stack, closes, discards,
     ends_process, ends_thread, filled_with, fits_buffers, found_in, in_lent, kernel_fills,
     kernel_writes, maps, memory_size, reads_size, remaps, request_for, sent_from, sets_up,
     stack_limit, starts_thread, transfers, unmaps, waits, wakes, whole_pages, yields
@@ -41,6 +41,21 @@ pub record Host (processor : Processor) : Type 1 where
   pub is_loaded_writable : (address : ℕ) → Bool
   pub stack_limit : ℕ
   pub stack_room : Range  -- what the main stack may claim, from the top down
+  -- What the system's routine asks the kernel to unmap of a range that the program unmaps. Linux's asks
+  -- for all of it. A system with larger pages can ask only for those that lie whole in it.
+  pub freed : Range → Range
+  pub freed_is_inside : (part : Range)
+      → part.start % 4096 ≡ 0
+      → (address : ℕ)
+      → in_range (whole_pages (freed part)) address ≡ true
+      → in_range (whole_pages part) address ≡ true
+  -- How many words the caller leaves for a new thread, at the end of the stack that it starts on. Linux
+  -- gives the thread the caller's registers, so there are none. A system that gives it one word needs more.
+  pub handed : ℕ
+  -- How many bytes below a new thread's region the system closes, so that a stack that grows too far
+  -- faults. They are mapped and unmapped with the region. Linux closes none.
+  pub guard : ℕ
+  pub guard_is_pages : guard % 4096 ≡ 0
 
 -- How far the kernel has got with a service.
 pub data Phase : Type 0 where
@@ -312,6 +327,22 @@ mod _ {processor : Processor} (host : Host processor) where
           })
       has_discarded : {part : Range} (result : ℤ)
           → KernelStep registers (discards part) working (answered result) now
+      -- The pages are out of use even if the call fails.
+      starts_closing : {part : Range}
+          → now.memory.buffers id ≡ []
+          → KernelStep registers (closes part) entered working (record now {
+            mapped = λ address. not (in_range (whole_pages part) address) && now.mapped address;
+            leaving = λ address. in_range (whole_pages part) address || now.leaving address;
+            stable = λ other address.
+                not (in_range (whole_pages part) address) && now.stable other address;
+          })
+      has_closed : {part : Range} (number : ℕ)
+          → KernelStep registers (closes part) working (answered (pos number)) now
+      -- Only a spawn closes pages, so a system that won't has refused a thread.
+      refuses_closing : {part : Range} (error : ℕ)
+          → KernelStep registers (closes part) working (answered (negsuc error)) (record now {
+            ledger.refused_threads = suc now.ledger.refused_threads;
+          })
       grants_thread : (child : processor.Registers) (number : ℕ)
           → now.memory.buffers id ≡ []
           → host.kernel.Forks registers child

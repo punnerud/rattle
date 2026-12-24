@@ -1,0 +1,471 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The start code of any program, after the settings: up to the call of `sigaction`, from there to `main`,
+-- and from `main` to `_exit`. It is run here on the model of the processor.
+--
+-- Where it can't go on it stops at a trap, which ends the process as an overflow does.
+
+from Arm64.Decode use
+    add, add_stack, adr, bits64, br, decode, decode_more, ldr, ldrsw_literal, lsrv, movz, richer,
+    shift_by, str, sub, sum, unscaled
+use Arm64.Execute
+from Arm64.Execute use signed
+use Arm64.Richer
+from Arm64.Richer use decode_richer
+use Arm64.RicherRuns
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use
+    CanFind, Knows, finds, jumps, keeping, sets, step, word_of
+from Rattle.arm64_darwin.specs.Lemmas.Words use all_tables, fill_words, open_words, start_words
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, wanted
+from Rattle.arm64_theory.specs.Lemmas.Operands use same_load, same_store
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use Allows, Runs
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.object.specs.Code use Code, distance, little_endian, overwrite, relocate
+from Rattle.object.types use
+    LoadAddress, LocalsEnd, Marker, NearWord, PointersEnd, PointersStart, Runtime, Settings,
+    symbol-Symbol as Symbol
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLists.Cases use by_test
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub trap_after_call : ℕ
+trap_after_call = 56
+
+abbrev pub trap_after_test : ℕ
+trap_after_test = 88
+
+-- What `sigaction` finds, and what the rest needs once it has returned.
+abbrev pub asking : (base table leave : ℕ) → List (ℕ × ℕ)
+asking base table leave =
+    [ (30, base + 52), (2, 0), (1, base + 164), (0, 13), (20, table), (19, leave) ]
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (base sp table main size reserve : ℕ)
+    (words : HasWords image base
+      (open_words (distance (base + 20) table) (distance (base + 152) main) size reserve))
+    (is_aligned : base % 4 ≡ 0) (is_low : base + 184 < 2 ^ 47) where
+  abbrev Goes : Cpu Registers → Type 0
+  Goes = Runs arm64_chip image (plain readable writable) Goal
+
+  abbrev Is : (offset : ℕ) → List (ℕ × ℕ) → (ℕ → ℕ) → Cpu Registers → Type 0
+  Is offset = Knows (base + offset) sp
+
+  word : (k : ℕ)
+      → k < 46
+      → HasWord image (base + 4 * k) (
+          get_or
+            (open_words (distance (base + 20) table) (distance (base + 152) main) size reserve)
+            k 0)
+  word k inside = word_of words k (omega only inside)
+
+  abbrev only_first : {offset : ℕ} {known kept : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → (Entering.AllOf known now.registers.x → Entering.AllOf kept now.registers.x)
+      → Is offset known ram now
+      → Is offset kept ram now
+  only_first = keeping {image = image} {readable = readable} {writable = writable} Goal base sp
+
+  -- ## Up to the call
+
+  pub asks : {now : Cpu Registers} (ram : ℕ → ℕ) (leave ignore : ℕ)
+      → CanFind {image = image} {readable = readable} {writable = writable} Goal base sp 0 table ram
+      → Allows (plain readable writable) (wanted (some (Execute.reads table 8)))
+        × Allows (plain readable writable) (wanted (some (Execute.reads (table + 8) 8)))
+      → (load 8 table ram ≡ leave) × (load 8 (table + 8) ram ≡ ignore)
+      → Is 0 [] ram now
+      → ((after : Cpu Registers) → Knows ignore sp (asking base table leave) ram after → Goes after)
+      → Goes now
+  unfolding decode
+  asks ram leave ignore can_find can_read (has_leave, has_ignore) knows rest =
+      let table_low : table + 16 < 2 ^ 64 = omega only can_find.are_low in
+      finds Goal base sp 0 {known = []} knows can_find (word 0 (omega only)) (word 1 (omega only))
+        (word 2 (omega only)) (word 3 (omega only)) (refl, refl)
+        λ now a.
+          let first : (now.registers.x 16 % 2 ^ 64 + signed 9 0) % 2 ^ 64 ≡ table =
+            rw a.has.0 (omega only table_low) in
+          sets Goal base sp {value = leave} {i = ldr bits64 unscaled 19 16 0} 20 24 19 _ a
+            (is_aligned, refl, omega only is_low, refl) (word 5 (omega only)) refl refl
+            (rw first can_read.0) refl
+            (rw (first, a.has_ram, same_load 8 table ram, has_leave)
+              (omega only (load-lt 8 table ram, has_leave)))
+            refl
+            λ now b.
+              let second : (now.registers.x 16 % 2 ^ 64 + signed 9 8) % 2 ^ 64 ≡ table + 8 =
+                rw b.has.1.0 (omega only table_low) in
+              sets Goal base sp {value = ignore} {i = ldr bits64 unscaled 17 16 8} 24 28 17 _ b
+                (is_aligned, refl, omega only is_low, refl) (word 6 (omega only)) refl refl
+                (rw second can_read.1) refl
+                (rw (second, b.has_ram, same_load 8 (table + 8) ram, has_ignore)
+                  (omega only (load-lt 8 (table + 8) ram, has_ignore)))
+                refl
+                λ now c.
+                  sets Goal base sp {value = table} {i = sum add 20 16 31} 28 32 20 _ c
+                    (is_aligned, refl, omega only is_low, refl) (word 7 (omega only)) refl refl tt
+                    refl (rw c.has.1.1.0 (omega only table_low)) refl
+                    λ now d.
+                      sets Goal base sp {value = 13} {i = movz 0 13 0}
+                        {known = [ (20, table), (17, ignore), (19, leave) ]} 32 36 0 _
+                        (only_first (λ all. (all.0, (all.1.0, (all.1.1.0, tt)))) d)
+                        (is_aligned, refl, omega only is_low, refl) (word 8 (omega only)) refl refl
+                        tt refl refl refl
+                        λ now e.
+                          sets Goal base sp {value = base + 164} {i = adr 1 128} 36 40 1 _ e
+                            (is_aligned, refl, omega only is_low, refl) (word 9 (omega only)) refl
+                            refl tt refl (rw e.at (omega only is_low)) refl
+                            λ now f.
+                              sets Goal base sp {value = 0} {i = movz 2 0 0} 40 44 2 _ f
+                                (is_aligned, refl, omega only is_low, refl) (word 10 (omega only))
+                                refl refl tt refl refl refl
+                                λ now g.
+                                  sets Goal base sp {value = base + 52} {i = adr 30 8} 44 48 30 _ g
+                                    (is_aligned, refl, omega only is_low, refl)
+                                    (word 11 (omega only)) refl refl tt refl
+                                    (rw g.at (omega only is_low)) refl
+                                    λ now h.
+                                      let there = h.has.1.1.1.1 in
+                                      step Goal base sp {i = br 17} h.at (omega only is_aligned)
+                                        (word 12 (omega only)) refl refl tt
+                                        (rest _ (record {
+                                          at = there.1.0;
+                                          has_sp = h.has_sp;
+                                          has = (h.has.0, (h.has.1.0, (h.has.1.1.0, (h.has.1.1.1.0,
+                                              (there.0, (there.1.1.0, tt))))));
+                                          has_ram = h.has_ram;
+                                        }))
+
+  -- ## From there to `main`
+
+  -- Where libSystem's part of the stack starts. Below it is `main`'s.
+  abbrev pub floor : ℕ
+  floor = sp - 65536
+
+  abbrev pub back : ℕ
+  back = base + 152
+
+  abbrev pub with_return : (ram : ℕ → ℕ) → ℕ → ℕ
+  with_return = stored 8 (floor - 8) back
+
+  -- What `main` finds.
+  abbrev pub given : (leave : ℕ) → List (ℕ × ℕ)
+  given leave = [ (4, floor - 8), (14, 0), (15, floor - size + reserve), (13, leave), (12, sp) ]
+
+  -- Past a trap, or at it.
+  skips :
+      {now : Cpu Registers} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} (k t : ℕ) (wide : Bool)
+      (encoded : ℕ)
+      → (decode encoded ≡ some (richer (Richer.branch_zero wide 2 t))) × (4 * k + 8 < 184)
+      → HasWord image (base + 4 * k) encoded
+      → Is (4 * k) known ram now
+      → ((after : Cpu Registers)
+          → after.registers ≡ record now.registers { pc = base + (4 * k + 4) }
+          → after.bytes ≡ ram
+          → eqb (RicherRuns.low wide now.registers t) 0 ≡ false
+          → Goes after)
+      → ((after : Cpu Registers)
+          → Is (4 * k + 8) known ram after
+          → eqb (RicherRuns.low wide now.registers t) 0 ≡ true
+          → Goes after)
+      → Goes now
+  skips {now} k t wide _ (means, inside) has knows stops goes_on =
+      step Goal base sp {i = richer (Richer.branch_zero wide 2 t)} knows.at (omega only is_aligned)
+        has means refl tt
+        (by_test (eqb (RicherRuns.low wide now.registers t) 0)
+          (λ zero.
+            goes_on _
+              (record {
+                at = rw (zero, knows.at) (omega only (is_low, inside));
+                has_sp = knows.has_sp;
+                has = knows.has;
+                has_ram = knows.has_ram;
+              })
+              zero)
+          λ other.
+            let next : (now.registers.pc + 4) % 2 ^ 64 ≡ base + (4 * k + 4) =
+              omega only (knows.at, is_low, inside) in
+            stops _ (rw (other, next) refl) knows.has_ram other)
+
+  mod _ (ram : ℕ → ℕ) (leave : ℕ) (stack_is_low : sp < 2 ^ 47) (has_room : 65536 + size + 8 ≤ sp)
+      (sizes_are_small : (size < 2 ^ 31) × (reserve < 2 ^ 31)) (table_is_low : table < 2 ^ 47)
+      (has_sizes : (load 4 (base + 160) ram ≡ size) × (load 4 (base + 180) ram ≡ reserve))
+      (can_read_sizes : Allows
+          (plain readable writable)
+          (wanted (some (Execute.reads (base + 160) 4)))
+        × Allows (plain readable writable) (wanted (some (Execute.reads (base + 180) 4)))) where
+    abbrev Before : List (ℕ × ℕ)
+    Before = [ (20, table), (19, leave) ]
+
+    -- Either way the program hasn't started, so the trap is an overflow before `main`.
+    abbrev pub Stops : (place : ℕ) → Cpu Registers → Type 0
+    Stops place after = (after.registers.pc ≡ base + place) × (after.bytes ≡ ram)
+
+    compares : {now : Cpu Registers}
+        → Is 60 Before ram now
+        → ((after : Cpu Registers) → Stops trap_after_test after → floor < table → Goes after)
+        → ((after : Cpu Registers)
+            → Is 92 [ (4, floor), (12, sp), (20, table), (19, leave) ] ram after
+            → table ≤ floor
+            → Goes after)
+        → Goes now
+    unfolding decode decode_more decode_richer
+    compares knows stops goes_on =
+        sets Goal base sp {value = sp} {i = add_stack 12 31 0} 60 64 12 _ knows
+          (is_aligned, refl, omega only is_low, refl) (word 15 (omega only)) refl refl tt refl
+          (rw knows.has_sp (omega only stack_is_low)) refl
+          λ now a.
+            sets Goal base sp {value = 65536} {i = movz 17 1 1} 64 68 17 _ a
+              (is_aligned, refl, omega only is_low, refl) (word 16 (omega only)) refl refl tt refl
+              refl refl
+              λ now b.
+                sets Goal base sp {value = floor} {i = sum sub 4 12 17} 68 72 4 _ b
+                  (is_aligned, refl, omega only is_low, refl) (word 17 (omega only)) refl refl tt
+                  refl (rw (b.has.0, b.has.1.0) (omega only (stack_is_low, has_room))) refl
+                  λ now c.
+                    sets Goal base sp {value = (floor + (2 ^ 64 - table)) % 2 ^ 64}
+                      {i = sum sub 17 4 20} {known = (4, floor) ∷ (12, sp) ∷ Before} 72 76 17 _
+                      (only_first (λ all. (all.0, all.1.1)) c)
+                      (is_aligned, refl, omega only is_low, refl) (word 18 (omega only)) refl refl
+                      tt refl
+                      (rw (c.has.0, c.has.1.1.1.0) (omega only (stack_is_low, table_is_low))) refl
+                      λ now d.
+                        sets Goal base sp {value = 63} {i = movz 13 63 0} 76 80 13 _ d
+                          (is_aligned, refl, omega only is_low, refl) (word 19 (omega only)) refl
+                          refl tt refl refl refl
+                          λ now e.
+                            sets Goal base sp {value = (floor + (2 ^ 64 - table)) % 2 ^ 64 / 2 ^ 63}
+                              {i = shift_by lsrv 17 17 13} {known = (4, floor) ∷ (12, sp) ∷ Before}
+                              80 84 17 _ (only_first (λ all. all.1.1) e)
+                              (is_aligned, refl, omega only is_low, refl) (word 20 (omega only))
+                              refl refl tt refl (rw (e.has.0, e.has.1.0) (omega only)) refl
+                              λ now f.
+                                skips 21 17 true 0xB4000051 (refl, omega only)
+                                  (word 21 (omega only)) f
+                                  (λ after same bytes other.
+                                    stops after (ap (λ (r : Registers). r.pc) same, bytes)
+                                      (grind_qf only
+                                        (rw f.has.0 at other, stack_is_low, table_is_low)))
+                                  λ after g zero.
+                                    goes_on after (only_first (λ all. all.1) g) (
+                                      grind_qf only
+                                        (rw f.has.0 at zero, stack_is_low, table_is_low))
+
+    calls : {now : Cpu Registers}
+        → Is 124 (given leave) ram now
+        → CanFind {image = image} {readable = readable} {writable = writable} Goal base sp 132 main
+            (with_return ram)
+        → Allows (plain readable writable) (wanted (some (Execute.writes (floor - 8) 8)))
+        → ((after : Cpu Registers)
+            → Knows main sp (given leave) (with_return ram) after
+            → Goes after)
+        → Goes now
+    unfolding decode
+    calls knows can_find_main can_write rest =
+        sets Goal base sp {value = back} {i = adr 16 28} 124 128 16 _ knows
+          (is_aligned, refl, omega only is_low, refl) (word 31 (omega only)) refl refl tt refl
+          (rw knows.at (omega only is_low)) refl
+          λ now a.
+            let place : (now.registers.x 4 % 2 ^ 64 + signed 9 0) % 2 ^ 64 ≡ floor - 8 =
+              rw a.has.1.0 (omega only stack_is_low) in
+            step Goal base sp {i = str bits64 unscaled 16 4 0} a.at (omega only is_aligned)
+              (word 32 (omega only)) refl refl (rw place can_write)
+              (jumps Goal base sp 132 {known = given leave} {ram = with_return ram}
+                (record {
+                  at = rw a.at (omega only is_low);
+                  has_sp = a.has_sp;
+                  has = a.has.1;
+                  has_ram = rw (place, a.has.0, a.has_ram) (same_store 8 (floor - 8) back ram);
+                })
+                can_find_main (word 33 (omega only)) (word 34 (omega only)) (word 35 (omega only))
+                (word 36 (omega only)) (refl, refl) rest)
+
+    gives : {now : Cpu Registers}
+        → Is 92 [ (4, floor), (12, sp), (20, table), (19, leave) ] ram now
+        → CanFind {image = image} {readable = readable} {writable = writable} Goal base sp 132 main
+            (with_return ram)
+        → Allows (plain readable writable) (wanted (some (Execute.writes (floor - 8) 8)))
+        → ((after : Cpu Registers)
+            → Knows main sp (given leave) (with_return ram) after
+            → Goes after)
+        → leave < 2 ^ 64
+        → Goes now
+    unfolding decode
+    gives knows can_find_main can_write rest leave_is_low =
+        sets Goal base sp {value = leave} {i = sum add 13 19 31} 92 96 13 _ knows
+          (is_aligned, refl, omega only is_low, refl) (word 23 (omega only)) refl refl tt refl
+          (rw knows.has.1.1.1.0 (omega only leave_is_low)) refl
+          λ now a.
+            let place : (now.registers.pc + signed 21 (4 * 16)) % 2 ^ 64 ≡ base + 160 =
+              rw a.at (omega only is_low) in
+            sets Goal base sp {value = size} {i = ldrsw_literal 17 16}
+              {known = [ (13, leave), (4, floor), (12, sp) ]} 96 100 17 _
+              (only_first (λ all. (all.0, (all.1.0, (all.1.1.0, tt)))) a)
+              (is_aligned, refl, omega only is_low, refl) (word 24 (omega only)) refl refl
+              (rw place can_read_sizes.0) refl
+              (ap (λ n. signed 32 n % 2 ^ 64) {y = size}
+                  (rw (place, a.has_ram) (same_load 4 (base + 160) ram ∙ has_sizes.0))
+                ∙ grind_qf only sizes_are_small)
+              refl
+              λ now b.
+                sets Goal base sp {value = floor - size} {i = sum sub 15 4 17} 100 104 15 _ b
+                  (is_aligned, refl, omega only is_low, refl) (word 25 (omega only)) refl refl tt
+                  refl (rw (b.has.0, b.has.1.1.0) (omega only (stack_is_low, has_room))) refl
+                  λ now c.
+                    let place : (now.registers.pc + signed 21 (4 * 19)) % 2 ^ 64 ≡ base + 180 =
+                      rw c.at (omega only is_low) in
+                    sets Goal base sp {value = reserve} {i = ldrsw_literal 17 19}
+                      {known = [ (15, floor - size), (13, leave), (4, floor), (12, sp) ]} 104 108 17
+                      _ (only_first (λ all. (all.0, all.1.1)) c)
+                      (is_aligned, refl, omega only is_low, refl) (word 26 (omega only)) refl refl
+                      (rw place can_read_sizes.1) refl
+                      (ap (λ n. signed 32 n % 2 ^ 64) {y = reserve}
+                          (rw (place, c.has_ram) (same_load 4 (base + 180) ram ∙ has_sizes.1))
+                        ∙ grind_qf only sizes_are_small)
+                      refl
+                      λ now d.
+                        sets Goal base sp {value = floor - size + reserve} {i = sum add 15 15 17}
+                          {known = [ (13, leave), (4, floor), (12, sp) ]} 108 112 15 _
+                          (only_first (λ all. all.1.1) d)
+                          (is_aligned, refl, omega only is_low, refl) (word 27 (omega only)) refl
+                          refl tt refl
+                          (rw (d.has.0, d.has.1.0) (omega only (stack_is_low, sizes_are_small)))
+                          refl
+                          λ now e.
+                            sets Goal base sp {value = 0} {i = movz 14 0 0} 112 116 14 _ e
+                              (is_aligned, refl, omega only is_low, refl) (word 28 (omega only))
+                              refl refl tt refl refl refl
+                              λ now f.
+                                sets Goal base sp {value = 8} {i = movz 17 8 0} 116 120 17 _ f
+                                  (is_aligned, refl, omega only is_low, refl) (word 29 (omega only))
+                                  refl refl tt refl refl refl
+                                  λ now g.
+                                    sets Goal base sp {value = floor - 8} {i = sum sub 4 4 17}
+                                      {known = [
+                                        (14, 0),
+                                        (15, floor - size + reserve),
+                                        (13, leave),
+                                        (12, sp),
+                                      ]}
+                                      120 124 4 _
+                                      (only_first
+                                        (λ all.
+                                          (all.1.0, (all.1.1.0, (all.1.1.1.0, all.1.1.1.1.1))))
+                                        g)
+                                      (is_aligned, refl, omega only is_low, refl)
+                                      (word 30 (omega only)) refl refl tt refl
+                                      (rw (g.has.0, g.has.1.1.1.1.0)
+                                        (omega only (stack_is_low, has_room)))
+                                      refl λ now h. calls h can_find_main can_write rest
+
+    -- Once `sigaction` has returned.
+    pub goes_to_main : {now : Cpu Registers}
+        → Is 52 Before ram now
+        → (table ≤ floor
+            → CanFind {image = image} {readable = readable} {writable = writable} Goal base sp 132
+                main
+                (with_return ram))
+        → (table ≤ floor
+            → Allows (plain readable writable) (wanted (some (Execute.writes (floor - 8) 8))))
+        → leave < 2 ^ 64
+        → ((after : Cpu Registers) → Stops trap_after_test after → floor < table → Goes after)
+        → ((after : Cpu Registers)
+            → Knows main sp (given leave) (with_return ram) after
+            → table ≤ floor
+            → Goes after)
+        → eqb (now.registers.x 0 % 2 ^ 32) 0 ≡ true
+        → Goes now
+    unfolding decode decode_more decode_richer
+    goes_to_main knows can_find_main can_write leave_is_low stops rest worked =
+        skips 13 0 false 0x34000040 (refl, omega only) (word 13 (omega only)) knows
+          (λ _ _ _ other. absurd (grind_qf only (worked, other)))
+          λ now a _. compares a stops λ now b is_above.
+            gives b (can_find_main is_above) (can_write is_above) (λ after c. rest after c is_above)
+              leave_is_low
+
+    -- The other way goes to a trap at once.
+    pub goes_to_trap : {now : Cpu Registers}
+        → Is 52 Before ram now
+        → eqb (now.registers.x 0 % 2 ^ 32) 0 ≡ false
+        → ((after : Cpu Registers) → Stops trap_after_call after → Goes after)
+        → Goes now
+    unfolding decode decode_more decode_richer
+    goes_to_trap knows failed stops =
+        skips 13 0 false 0x34000040 (refl, omega only) (word 13 (omega only)) knows
+          (λ after same bytes _. stops after (ap (λ (r : Registers). r.pc) same, bytes))
+          λ _ _ zero. absurd (grind_qf only (failed, zero))
+
+  -- ## From `main` to `_exit`
+
+  pub leaves : {now : Cpu Registers} (leave : ℕ)
+      → now.registers.pc ≡ back
+      → now.registers.x 13 % 2 ^ 64 ≡ leave
+      → ((after : Cpu Registers)
+          → after.registers.pc ≡ leave
+          → after.registers.sp ≡ now.registers.sp
+          → after.registers.x 0 ≡ now.registers.x 0
+          → after.bytes ≡ now.bytes
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more decode_richer
+  leaves _ at has_leave rest =
+      step Goal base sp {i = br 13} at (omega only is_aligned) (word 38 (omega only)) refl refl tt
+        (rest _ has_leave refl refl refl)
+
+-- ## The code
+
+-- `size` is how much stack `main` has, and `reserve` how much of that its limit leaves free.
+abbrev pub opening_code : (main : Symbol) (size reserve : ℕ) → Code
+opening_code main size reserve = record {
+  bytes = code_bytes (fill_words 0 0 0 (start_words all_tables 0 (open_words 0 0 size reserve)));
+  relocations = [
+    record { offset = 16; field = NearWord; target = Marker PointersStart },
+    record { offset = 40; field = NearWord; target = Marker PointersEnd },
+    record { offset = 64; field = NearWord; target = Marker LoadAddress },
+    record { offset = 116; field = NearWord; target = Runtime Settings },
+    record { offset = 156; field = NearWord; target = Marker LocalsEnd },
+    record { offset = 288; field = NearWord; target = main },
+  ];
+}
+
+pub opening_is_whole :
+    (main : Symbol) (size reserve : ℕ) → length (opening_code main size reserve).bytes ≡ 324
+unfolding code_bytes little_endian
+opening_is_whole _ _ _ = refl
+
+-- `at` is the first word of all.
+abbrev pub opening_words : (offset : Symbol → ℕ) (main : Symbol) (size reserve at : ℕ) → List ℕ
+opening_words offset main size reserve at =
+    fill_words (distance (at + 20) (offset (Marker PointersStart)))
+      (distance (at + 44) (offset (Marker PointersEnd)))
+      (distance (at + 68) (offset (Marker LoadAddress)))
+      (start_words all_tables (distance (at + 120) (offset (Runtime Settings))) (
+        open_words (distance (at + 160) (offset (Marker LocalsEnd)))
+          (distance (at + 292) (offset main)) size reserve))
+
+-- What the linker makes of it.
+pub opening_filled_in : (offset : Symbol → ℕ) (main : Symbol) (size reserve at : ℕ)
+    → let code = opening_code main size reserve in
+      relocate offset at code.relocations code.bytes
+      ≡ code_bytes (opening_words offset main size reserve at)
+unfolding code_bytes little_endian overwrite
+opening_filled_in offset main size reserve at =
+    let to = λ (n : ℕ) (symbol : Symbol). distance n (offset symbol) in
+    let f : at + 16 + 4 ≡ at + 20 = omega only in
+    let g : at + 40 + 4 ≡ at + 44 = omega only in
+    let h : at + 64 + 4 ≡ at + 68 = omega only in
+    let a : at + 116 + 4 ≡ at + 120 = omega only in
+    let b : at + 156 + 4 ≡ at + 160 = omega only in
+    let c : at + 288 + 4 ≡ at + 292 = omega only in
+    λ i. code_bytes (
+      fill_words (to (f i) (Marker PointersStart)) (to (g i) (Marker PointersEnd))
+        (to (h i) (Marker LoadAddress))
+        (start_words all_tables (to (a i) (Runtime Settings))
+          (open_words (to (b i) (Marker LocalsEnd)) (to (c i) main) size reserve)))

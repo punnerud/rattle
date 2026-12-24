@@ -2,57 +2,55 @@
 
 -- What the start code has to do before `main`, and what it needs of the program for that.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.arm64_linking.specs.Mapped use is_fixed
-from Rattle.arm64_loading.specs.Image use BranchesAreWhole, Image, address_in
-from Rattle.assembler.specs.Machine use load, stored
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_loading.specs.Image use Image, address_in
+from Rattle.assembler.specs.Machine use load
 from Rattle.link.specs.Link use IsComplete, definitions_of
-from Rattle.object.specs.Contents use pointers_of, size_of
+from Rattle.object.specs.Contents use size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
-from Rattle.object.types use
-    Settings, contents-Contents as Kinds, contents-Pointer as Pointer, symbol-Symbol as Symbol,
-    symbol-Symbol as Symbols
-from RattleTables.Table use IsIn
+from Rattle.object.types use Settings, symbol-Symbol as Symbols
+from Rattle.runtime.specs.Inputs use IsInputBounds
+from Rattle.runtime.specs.Object use IsSettings
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use is_fixed
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use entries_of
+from Rattle.runtime_theory.specs.Lemmas.Start use Entry, filled_in
+from RattleLemmas.Lists use flat_map
 from std.Bool use true
-from std.List use List, [], ◌∷◌
+from std.List use List
 from std.Path use ◌≡◌
 
-mod _ (address : Symbol → ℕ) where
-  abbrev pub fill_pointers : (start : ℕ) → List Pointer → (ram : ℕ → ℕ) → ℕ → ℕ
-  fill_pointers _ [] ram = ram
-  fill_pointers start (it ∷ rest) ram =
-      fill_pointers start rest (stored 8 (start + it.offset) (address it.target + it.addend) ram)
+-- Every pointer that the linker listed, in its order.
+abbrev pub entries_in : {objects : List Object} → Image objects → List Entry
+entries_in {objects} image =
+    flat_map (entries_of image.program.base image.program.offset) (definitions_of objects)
 
-  abbrev pub fill_in : Definition → (ram : ℕ → ℕ) → ℕ → ℕ
-  fill_in it = fill_pointers (address (symbol_of it)) (pointers_of it.contents)
-
-  -- Every pointer that the linker listed, in its order.
-  abbrev pub fill_all : List Definition → (ram : ℕ → ℕ) → ℕ → ℕ
-  fill_all [] ram = ram
-  fill_all (it ∷ rest) ram = fill_all rest (fill_in it ram)
+-- The loader's memory with all of those filled in.
+abbrev pub filled_ram : {objects : List Object} → Image objects → (address : ℕ) → ℕ
+filled_ram image = filled_in image.program.base (entries_in image) image.ram
 
 pub record CanStart (objects : List Object) : Type 0 where
   pub can_link : IsComplete objects
   pub tables : ℕ
   pub has_room : 4096 ≤ tables
   pub settings : Definition
-  pub has_settings :
-      IsIn settings (definitions_of objects) × (symbol_of settings ≡ Symbols.Runtime Settings)
-      × (settings.contents ≡ Kinds.Zeroed (128 + tables) 8)
+  pub has_settings : IsIn (definitions_of objects) settings × IsSettings tables settings
+  pub input_bounds : (it : Definition) × IsIn (definitions_of objects) it × IsInputBounds it
 
 -- `ram` is memory when `main` starts. The start code may do as it likes with variables, the cache and
 -- the stack, as long as it fills in the constants and says where the tables go.
 pub record Started {objects : List Object} (can : CanStart objects) (image : Image objects)
     (ram : (address : ℕ) → ℕ) : Type 0 where
   pub are_bytes : (address : ℕ) → ram address < 256
-  pub are_whole : BranchesAreWhole image
   pub fills : (it : Definition) (i : ℕ)
-      → IsIn it (definitions_of objects)
+      → IsIn (definitions_of objects) it
       → is_fixed it.contents ≡ true
       → i < size_of it.contents
       → ram (address_in image (symbol_of it) + i)
-        ≡ fill_all (address_in image) (definitions_of objects) image.ram
-            (address_in image (symbol_of it) + i)
+        ≡ filled_ram image (address_in image (symbol_of it) + i)
+  -- The third word is how much stack the process claimed.
   pub told :
       let start = address_in image (Symbols.Runtime Settings) in
-      (load 8 start ram ≡ start + 128) × (load 8 (start + 8) ram ≡ can.tables)
+      (load 8 start ram ≡ start + 128)
+      × (load 8 (start + 8) ram ≡ can.tables)
+      × (load 8 (start + 16) ram ≤ 2 ^ 46)

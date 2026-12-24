@@ -1,0 +1,114 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a thread holds while it maps a region with pages to close below it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleBehavior.Budget use Resource, RuntimeConfig, mapped_bytes, unmappings
+from RattleFunction.Processor use Processor
+from RattleInstances.Program use Program
+from RattleLanguage.Bytes use Range, end_of, range
+from RattleMachine.Thread use Thread
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Build use ArePages, Build, IsRegionSize, past_guard, guarded_by
+from RattleThreads.Kernel use closes, whole_pages
+from RattleThreads.Proofs.Guards use all_of
+from RattleThreads.Proofs.Protocol use
+    Spare, being_mapped, fresh, mapped_with, no_spare, reserved, unclosed
+from RattleThreads.Proofs.Steps.Accounts use in_advance, in_arrears, leftovers, region_of
+from RattleThreads.Proofs.Steps.Invariant use IsUnderWay, closing, was_closing
+from RattleThreads.Proofs.Steps.Owing use owed_by
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub none_is_left : (guard : ℕ) (all pages : Range) → leftovers (some (mapped_with guard all pages)) ≡ 0
+none_is_left zero _ _ = refl
+none_is_left (suc _) _ _ = refl
+
+pub owes_no_guard : (guard : ℕ) (all pages : Range)
+    → owed_by guard (some (mapped_with guard all pages)) ≡ none
+owes_no_guard zero _ _ = refl
+owes_no_guard (suc _) _ _ = refl
+
+pub is_in_advance : (config : RuntimeConfig) (thread : Thread) (guard : ℕ) (all pages : Range)
+    (resource : Resource)
+    → in_advance config (some thread) (some (mapped_with guard all pages)) resource
+      ≡ in_advance config (some thread) (some being_mapped) resource
+is_in_advance _ _ zero _ _ mapped_bytes = refl
+is_in_advance _ _ (suc _) _ _ mapped_bytes = refl
+is_in_advance _ _ zero _ _ _ = refl
+is_in_advance _ _ (suc _) _ _ _ = refl
+
+pub is_in_arrears : (id : ThreadId) (guard : ℕ) (all pages : Range) (resource : Resource)
+    → in_arrears id (some (mapped_with guard all pages)) resource
+      ≡ in_arrears id (some being_mapped) resource
+is_in_arrears _ zero _ _ unmappings = refl
+is_in_arrears _ (suc _) _ _ unmappings = refl
+is_in_arrears _ zero _ _ _ = refl
+is_in_arrears _ (suc _) _ _ _ = refl
+
+mod _ {processor : Processor} (build : Build processor) where
+  pub maps_all : (guard : ℕ) (pages : Range)
+      → region_of (mapped_with guard (guarded_by build guard pages) pages)
+        ≡ some (fresh (guarded_by build guard pages))
+  maps_all zero _ = refl
+  maps_all (suc _) _ = refl
+
+  -- Both what was mapped and the region in it are whole pages.
+  pub are_regions : (guard : ℕ)
+      → guard % 4096 ≡ 0
+      → (start size : ℕ)
+      → start % 4096 ≡ 0
+      → 4096 ≤ start
+      → end_of (whole_pages (range start (guarded_by build guard (range 0 size)).size)) + 4096
+        ≤ 2 ^ 47
+      → IsRegionSize build size
+      → ArePages build (range (past_guard build guard start) size)
+        × ArePages build (range start (guarded_by build guard (range 0 size)).size)
+  are_regions zero _ _ _ aligned low high is_size =
+      ((aligned, low, omega high, is_size), (aligned, low, omega high, is_size))
+  are_regions (suc n) whole start size aligned low high is_size =
+      ((omega (aligned, whole), omega low, omega high, is_size),
+        (aligned, low, omega high, (omega (whole, is_size.0), omega is_size.1)))
+
+  rest_of : (guard : ℕ) (pages : Range)
+      → 0 < guard
+      → guard ≤ pages.start
+      → let part = range (pages.start - guard) guard in
+        range (end_of part) ((guarded_by build guard pages).size - part.size) ≡ pages
+  rest_of zero _ never _ = absurd (omega never)
+  rest_of (suc n) pages _ low =
+      let start : pages.start - suc n + suc n ≡ pages.start = omega low in
+      let size : suc n + pages.size - suc n ≡ pages.size = omega in
+      λ i. range (start i) (size i)
+
+  pub is_closing : (guard : ℕ) (pages : Range)
+      → 0 < guard
+      → guard ≤ pages.start
+      → IsUnderWay
+          (closes (range (pages.start - guard) guard))
+          (unclosed (guarded_by build guard pages))
+          (reserved (fresh pages))
+  is_closing guard pages positive low =
+      subst
+        (λ rest.
+          IsUnderWay
+            (closes (range (pages.start - guard) guard))
+            (unclosed (guarded_by build guard pages))
+            (reserved (fresh rest)))
+        (rest_of guard pages positive low) closing
+
+  pub holds_rest : (guard : ℕ) (pages : Range)
+      → 0 < guard
+      → guard ≤ pages.start
+      → {before during : Spare}
+      → IsUnderWay (closes (range (pages.start - guard) guard)) before during
+      → before ≡ unclosed (guarded_by build guard pages)
+      → during ≡ reserved (fresh pages)
+  holds_rest guard pages positive low way has_spare =
+      let part = range (pages.start - guard) guard in
+      let was = was_closing way in
+      let same : was.0 ≡ guarded_by build guard pages = cc only (was.1, has_spare) in
+      was.2
+      ∙ ap (λ all. reserved (fresh (range (end_of part) (all.size - part.size)))) same
+      ∙ ap (λ rest. reserved (fresh rest)) (rest_of guard pages positive low)

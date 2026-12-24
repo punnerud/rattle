@@ -1,0 +1,158 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `remap_pages` on macOS: it asks for nothing and gives a null pointer, so the program copies what it has.
+
+from Arm64.Decode use bits64, br, decode, decode_more, ldr, movz, post
+from Arm64.Richer use decode_richer
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Answering use IsAt, has_frame
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Kept use
+    own_build, plain_known, plain_region, returning_kept
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use KeptRegisters, bare, kept
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use given
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.Stub use HasFrame, as_asked, can_pop, first, scratch, v
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Threads use HasRoom, HasThreads
+from Rattle.arm64_theory.specs.Lemmas.Operands use same_load
+from Rattle.assembler.specs.Follows use arrives, core_of
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use load
+from Rattle.runtime_theory.specs.Lemmas.Words use write_pointer
+from Rattle.x64_refinement.specs.Convention use HasReturned, Passing, in_word
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleDenotation.Intrinsics use null
+from RattleFunction.Processor use Cpu, Routine
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use u64
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Pointer, Value, int, ptr
+from RattleThreads.Build use Build, IsRegion, Region, setting_of
+from RattleThreads.Stubs use
+    DoesRemap, IsCalled, JustReturns, Knowledge, RunsWithin, encoding_in
+from std.Bool use Bool, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Path use refl, ◌≡◌
+
+abbrev pub remap_words : List ℕ
+remap_words = [ 0xD2800000, 0xF8408490, 0xD61F0200 ]
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (start : Cpu Registers) (base : ℕ) (is_aligned : base % 4 ≡ 0)
+    (is_low : base + 4096 < 2 ^ 47)
+    (frame : HasFrame {quiet = quiet} {interface = interface} build region start)
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64) where
+  abbrev w : ℕ → ℕ
+  w = v {quiet = quiet} {interface = interface} build region start
+
+  abbrev HasNull : List Passing → Cpu Registers → Type 0
+  HasNull parameters last =
+      (later : Knowledge build) (bytes : ℕ → ℕ)
+      → HasReturned (setting_of build region) (record { parameters = parameters; result = in_word })
+          (first {quiet = quiet} {interface = interface} build region start) (encoding_in build later)
+          (ptr null) last.registers.pc
+          (core_of (darwin_chip quiet) (record last { bytes = bytes }))
+
+  pub runs_remap : (parameters : List Passing)
+      → HasRoutine build.host.image base remap_words
+      → start.registers.pc ≡ base
+      → RunsWithin build (scratch {quiet = quiet} {interface = interface} build region start)
+          (λ _. false) (HasNull parameters) start
+  unfolding decode decode_more decode_richer
+  runs_remap parameters code is_there readable writable may_write may_read =
+      let own = scratch {quiet = quiet} {interface = interface} build region start in
+      let sp = start.registers.sp in
+      let Goal : Cpu Registers → Type 0 = λ last.
+        ((a : ℕ) → own a ≡ false → last.bytes a ≡ start.bytes a) × HasNull parameters last in
+      let pops = can_pop {quiet = quiet} {interface = interface} build region start frame in
+      as_asked {quiet = quiet} {interface = interface} build region start (
+        Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+          {value = 0} {i = movz 0 0 0} {known = given w} 0 0 _
+          (record {
+            at = omega only is_there;
+            has_sp = refl;
+            has = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt)))))))))));
+            has_ram = refl;
+          })
+          omega (code 0 omega refl) refl refl refl refl refl
+          λ now a.
+            let has_top : now.registers.x 4 % 2 ^ 64 ≡ w 4 = a.has.1.0 in
+            Entering.step {readable = readable} {writable = writable} Goal base sp
+              {i = ldr bits64 post 16 4 8} a.at (omega only is_aligned) (code 1 omega refl) refl refl
+              (rw has_top (record {
+                each = λ address above below.
+                    may_read address (rw (may_write address (pops.each address above below)) refl);
+                is_low = pops.is_low;
+              }))
+              (Entering.step {readable = readable} {writable = writable} Goal base sp
+                {pc = base + 4 * 2} {i = br 16} (rw a.at (omega only is_low)) (omega only is_aligned)
+                (code 2 omega refl) refl refl tt
+                (arrives (λ _ _. rw a.has_ram refl,
+                  λ later bytes. record {
+                    has_result =
+                        write_pointer
+                          (((abi_for (darwin_chip quiet) interface).cache build.source.program
+                              build.host.image).Describes
+                            later.tables)
+                          later.memory _ is_for_x86 null _ omega tt (rw a.has.0 refl);
+                    is_back =
+                        (rw (has_top, a.has_ram, same_load 8 (w 4) start.bytes)
+                            (omega only frame.can_return),
+                          rw has_top (omega only frame.is_low));
+                    keeps_registers = rw (a.has.1.1.1.1.1.1.1.0, a.has.1.1.1.1.1.1.0,
+                        a.has.1.1.1.1.1.0, a.has.1.1.1.1.0, a.has.1.1.1.0, a.has.1.1.0);
+                  }))))
+
+mod _ {quiet : Quiet} {interface : Interface} (may_call : Name → ℕ → Bool)
+    (Promised : Registers → Type 0)
+    (gives_room : (registers : Registers) → Promised registers → HasRoom may_call registers.sp)
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (known : Knowledge (own_build Promised build))
+    (start : Cpu (
+      KeptRegisters
+        (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        Promised))
+    (is_region : IsRegion (own_build Promised build) region)
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64) (address_of : Name → ℕ)
+    (has_threads : HasThreads
+      (abi_for (darwin_chip quiet) interface)
+      build.host.kernel address_of may_call) where
+  abbrev Plain : Cpu (
+        KeptRegisters
+          (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+          Promised)
+      → Cpu Registers
+  Plain = bare (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)) Promised
+
+  abbrev the_build : Build (
+      kept
+        (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        Promised)
+  the_build = own_build Promised build
+
+  pub does_kept_remap : {base : ℕ}
+      → IsAt (build.host.image.entry Routine.remap_pages) base
+      → HasRoutine build.host.image base remap_words
+      → (p : Pointer) (size new_size : ℕ)
+      → let arguments = [ ptr p, int u64 (pos size), int u64 (pos new_size) ] in
+        IsCalled the_build (setting_of the_build region) known Routine.remap_pages arguments start
+        → DoesRemap the_build region known Routine.remap_pages arguments start p size new_size
+  does_kept_remap {base} placed code p size new_size (is_at, passed) =
+      let plain = Plain start in
+      let is_there : plain.registers.pc ≡ base = cc only (is_at, placed.is_entry) in
+      let frame =
+        has_frame {quiet = quiet} {interface = interface} build region
+          (plain_known Promised build known) plain (plain_region Promised build is_region) is_for_x86
+          address_of may_call has_threads (gives_room start.registers.0 start.registers.1) passed
+          refl in
+      inl (
+        returning_kept Promised build region known Routine.remap_pages
+          [ ptr p, int u64 (pos size), int u64 (pos new_size) ] start (ptr null)
+          (runs_remap {quiet = quiet} {interface = interface} build region plain base placed.is_aligned
+            placed.is_low frame is_for_x86 [ in_word, in_word, in_word ] code is_there))

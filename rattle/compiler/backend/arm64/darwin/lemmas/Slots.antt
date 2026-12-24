@@ -1,28 +1,36 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- The runtime's routines and constants, a compiled `main`, a trap and the settings, with some start code,
--- the room for `main`'s stack and one more function before them, are a program that the linker takes.
+-- the room for `main`'s stack, one more function, the routines for `write`, `exit_group` and `read`, and a piece of code
+-- with two branches before them, are a program that the linker takes.
 --
 -- The items but those two are those of `arm64_witness` in roscopeco/rattle, commit da0d20e22, which gives each a
 -- slot.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
 from Rattle.arm64_darwin.specs.Lemmas.Bytes use AreBytes, same_byte
 from Rattle.arm64_darwin.specs.Lemmas.Entering use room_symbol
+from Rattle.arm64_darwin.specs.Lemmas.Routed use
+    leaving_code, loads_exit, loads_read, loads_write, moving_code, named
 from Rattle.arm64_darwin.specs.Lemmas.Sample use AllArrive, IsFine, IsSmall
 from Rattle.arm64_witness.specs.Lemmas.Function use
     add_checked_code, is_compiled as callee_compiled, is_what_the_compiler_wrote
 from Rattle.arm64_witness.specs.Lemmas.Layout use
     code_in, constants_slot, contents_in, definition_in, each_passes, function_slot, is_own_slot,
-    items, lines_in, settings_slot, slot_of, space, symbol_in, trap_slot, up_to
+    items, lines_in, settings_slot, slot_of, space, symbol_in, trap_code, trap_fits, trap_slot,
+    up_to
 from Rattle.arm64_witness.specs.Lemmas.Listing use
-    FitsSlot, code_of, draft_of, is_usable, relocated_bytes
+    AreAtWords, FitsSlot, code_of, draft_of, each_at_word, is_usable, relocated_bytes
 from Rattle.arm64_witness.specs.Lemmas.Routines use
     compare_lines, copy_lines, fill_lines, lines_of, remainder_lines
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.base.specs.Item use child_id, item_id
 from Rattle.limits.specs.TheConstants use MAX_IMAGE_BYTES, MAX_OFFSET
 from Rattle.link.specs.Link use
-    AllTargets, Defines, IsDefined, MayUse, declared_symbols, definitions_of, is_code, suits
-from Rattle.object.specs.Code use AllSlide, AreInside, Code, slides
+    AllTargets, Defines, IsDefined, MayUse, can_jump_to, declared_symbols, definitions_of, is_code,
+    is_jump, is_thread_local, is_whole, suits
+from Rattle.object.specs.Code use AllSlide, AreInside, Code, little_endian, slides
 from Rattle.object.specs.Contents use pointers_of, relocations_of, size_of
 from Rattle.object.specs.Lemmas.Relocate use length-relocate
 from Rattle.object.specs.Object use Definition, Object, symbol_of
@@ -31,31 +39,37 @@ from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
     Abs64, Address, AddressOrStub, AdrpAdd, AdrpLdr, Branch26, Branch26OrStub, Cond19, Cond19OrStub,
     Copy, FarHigh, FarLow, MovWide, Near, NearOrStub, NearWord, Overflow, Runtime, Settings, Start,
-    Table, WordHigh, WordLow, contents-Contents as Kinds, contents-Pointer as Pointer,
+    SystemCall, Table, WordHigh, WordLow, contents-Contents as Kinds, contents-Pointer as Pointer,
     relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
-from Rattle.table_listings.types use Emit, Line
+from Rattle.runtime.specs.Inputs use bounds_symbol
+from Rattle.table_listings.types use Line
 from Rattle.tables.specs.Listings use listed
 from Rattle.tables.specs.Stubs use read_variant_lines, write_tag_lines
-from Rattle.x64_refinement.specs.Instructions use Ud2
 from RattleLanguage.Options use all
 from RattleLemmas.Quantifiers use All, AllPairs, Any, Contains
+from RattleLemmas.Text use codes
 from RattleTableAssembly.Assembly use Code as Procedure
 from RattleTableAssembly.Compile use power_of_two
 from RattleTableAssembly.Listings use listings, number_of
 from RattleTables.BuiltIn use built_in_bytes
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, get_or, length, length-replicate
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## What the code refers to
 
+abbrev pub call_id : (name : String) → ℕ
+call_id name = item_id [ codes name ]
+
 abbrev pub has_slot : Symbol → Bool
 has_slot (Runtime Settings) = true
 has_slot (Runtime Overflow) = true
 has_slot (Runtime (Table index)) = ltb index 256
+has_slot (Runtime (SystemCall id)) =
+    eqb id (call_id "write") || (eqb id (call_id "exit_group") || eqb id (call_id "read"))
 has_slot (Symbol.Function id) = ltb id 2
 has_slot (Symbol.Static id) = eqb id 1
 has_slot (Symbol.Marker _) = true  -- The linker defines these.
@@ -65,6 +79,9 @@ has_slot _ = false
 abbrev is_code_here : Symbol → Bool
 is_code_here (Symbol.Function id) = eqb id 0 || eqb id 1
 is_code_here (Runtime Overflow) = true
+is_code_here (Runtime (Table index)) = ltb index 256 && not (eqb index 253)  -- a slot in between has constants
+is_code_here (Runtime (SystemCall id)) =
+    eqb id (call_id "write") || (eqb id (call_id "exit_group") || eqb id (call_id "read"))
 is_code_here _ = false
 
 abbrev is_call : Field → Bool
@@ -73,7 +90,8 @@ is_call _ = false
 
 -- It reaches across 2 GiB, or it is a branch to the program's code.
 abbrev gets_there : Relocation Symbol → Bool
-gets_there r = leb MAX_OFFSET (reach r.field) || (is_call r.field && is_code_here r.target)
+gets_there r =
+    (leb MAX_OFFSET (reach r.field) && not (is_jump r.field)) || (is_call r.field && is_code_here r.target)
 
 abbrev pub have_slots : List (Relocation Symbol) → Bool
 have_slots [] = true
@@ -81,7 +99,7 @@ have_slots (first ∷ rest) =
     slides first.field && (gets_there first && has_slot first.target) && have_slots rest
 
 -- Each names one of these, in a field that reaches it.
-each_has : (all : List (Relocation Symbol)) (k : ℕ) (default : Relocation Symbol)
+pub each_has : (all : List (Relocation Symbol)) (k : ℕ) (default : Relocation Symbol)
     → have_slots all ≡ true
     → k < length all
     → let r = get_or all k default in
@@ -109,6 +127,38 @@ is_a_branch Abs64 never = absurd (cc only never)
 is_a_branch (Branch26OrStub _) never = absurd (cc only never)
 is_a_branch (Cond19OrStub _) never = absurd (cc only never)
 is_a_branch NearWord never = absurd (cc only never)
+
+-- What the linker asks of each: a `B` or `BL` is at a word, and goes to code.
+is_whole_there : (r : Relocation Symbol)
+    → gets_there r ≡ true
+    → r.offset % 4 ≡ 0
+    → is_whole r ≡ true
+is_whole_there r there at_word =
+    let either : (is_jump r.field ≡ false) ⊎ (can_jump_to r.target ≡ true) = by r.field r.target there in
+    grind_qf only (either, at_word)
+  where
+    goes_on : (symbol : Symbol) → is_code_here symbol ≡ true → can_jump_to symbol ≡ true
+    goes_on (Symbol.Function _) _ = refl
+    goes_on (Runtime _) _ = refl
+    goes_on (Symbol.Static _) never = absurd (cc only never)
+    goes_on (Symbol.ThreadLocal _) never = absurd (cc only never)
+    goes_on (Symbol.Marker _) never = absurd (cc only never)
+    goes_on _ _ = refl
+
+    by : (field : Field) (symbol : Symbol)
+        → ((leb MAX_OFFSET (reach field) && not (is_jump field)) || (is_call field && is_code_here symbol)) ≡ true
+        → (is_jump field ≡ false) ⊎ (can_jump_to symbol ≡ true)
+    by Branch26 symbol there = inr (goes_on symbol (grind_qf only there))
+    by (Branch26OrStub _) _ never = absurd (grind_qf only never)
+    by _ _ _ = inl refl
+
+each_is_whole : (relocations : List (Relocation Symbol))
+    → have_slots relocations ≡ true
+    → AreAtWords relocations
+    → All (λ r. is_whole r ≡ true) relocations
+each_is_whole relocations closed at_words k default inside =
+    is_whole_there (get_or relocations k default) (each_has relocations k default closed inside).2
+      (at_words k default inside)
 
 abbrev IsClosed : List Line → Type 0
 IsClosed lines = have_slots (code_of lines).relocations ≡ true
@@ -150,12 +200,8 @@ write_tag_is_closed : IsClosed write_tag_lines
 unfolding code_of draft_of write_tag_lines
 write_tag_is_closed = refl
 
-trap_is_closed : IsClosed [ Emit Ud2 ]
-unfolding code_of draft_of
-trap_is_closed = refl
-
 -- What holds of both holds of the one that is taken.
-pick : {A : Type 0} (P : A → Type 0) (test : Bool) (first second : A)
+pub pick : {A : Type 0} (P : A → Type 0) (test : Bool) (first second : A)
     → P first
     → P second
     → P (cond test first second)
@@ -164,18 +210,20 @@ pick _ false _ _ _ is = is
 
 -- ## Items
 
-abbrev unnamed : Symbol → Contents → Definition
+abbrev pub unnamed : Symbol → Contents → Definition
 unnamed symbol contents = record {
   declaration = record { symbol = symbol; name = []; interface = [] };
   contents = contents;
 }
 
-code_is_fine : (symbol : Symbol) (code : Code)
+pub code_is_fine : (symbol : Symbol) (code : Code)
     → suits symbol (Kinds.Code code) ≡ true
     → FitsSlot code
+    → have_slots code.relocations ≡ true
     → IsFine (unnamed symbol (Kinds.Code code))
-code_is_fine symbol code suited fits = record {
-  is_placeable = ((suited, λ _ _ never. absurd (omega only never)), (omega only, refl));
+code_is_fine symbol code suited fits closed = record {
+  is_placeable = ((suited, λ _ _ never. absurd (omega only never),
+      each_is_whole code.relocations closed fits.at_words), (omega only, refl));
   is_plain = (omega only, λ never. cc only never);
   has_few_pointers = omega only;
   is_small = λ _. omega only fits.has_room;
@@ -183,7 +231,7 @@ code_is_fine symbol code suited fits = record {
   are_bytes = λ offset. relocated_bytes offset _ code.relocations code.bytes fits.are_bytes;
 }
 
-tested : (bytes : List ℕ) → all (λ n. ltb n 256) bytes ≡ true → AreBytes bytes
+pub tested : (bytes : List ℕ) → all (λ n. ltb n 256) bytes ≡ true → AreBytes bytes
 tested [] _ _ = omega only
 tested (_ ∷ _) good zero = grind_qf only good
 tested (_ ∷ rest) good (suc i) = tested rest (grind_qf only good) i
@@ -211,9 +259,10 @@ declares (_ ∷ rest) (suc k) default symbol inside is =
 abbrev pub room_item : Definition
 room_item = unnamed room_symbol (Kinds.Zeroed 65536 4096)
 
-room_is_fine : IsFine room_item
+pub room_is_fine : IsFine room_item
 room_is_fine = record {
-  is_placeable = ((refl, λ _ _ never. absurd (omega only never)), (omega only, refl));
+  is_placeable = ((refl, λ _ _ never. absurd (omega only never),
+      λ _ _ never. absurd (omega only never)), (omega only, refl));
   is_plain = (omega only, λ never. cc only never);
   has_few_pointers = omega only;
   is_small = λ never. absurd (cc only never);
@@ -246,9 +295,9 @@ pointer_fits : (k : ℕ) (default : Pointer)
 pointer_fits zero _ _ = (omega only, omega only)
 pointer_fits (suc _) _ never = absurd (omega only never)
 
-pointing_is_fine : IsFine pointing_item
+pub pointing_is_fine : IsFine pointing_item
 pointing_is_fine = record {
-  is_placeable = ((refl, pointer_fits), (omega only, refl));
+  is_placeable = ((refl, pointer_fits, λ _ _ never. absurd (omega only never)), (omega only, refl));
   is_plain = (omega only, λ never. cc only never);
   has_few_pointers = omega only;
   is_small = λ never. absurd (cc only never);
@@ -277,6 +326,7 @@ branching_fits : FitsSlot branching_code
 branching_fits = record {
   has_room = omega only;
   slide = its_slide;
+  at_words = each_at_word branching_code.relocations refl;
   are_inside = its_inside;
   are_bytes = tested [ 0, 0, 0, 0x94, 0, 0, 0, 0x14 ] refl;
 }
@@ -292,18 +342,208 @@ branching_fits = record {
     its_inside (suc (suc _)) _ never = absurd (omega only never)
 
 branching_is_fine : IsFine branching_item
-branching_is_fine = code_is_fine branching_symbol branching_code refl branching_fits
+branching_is_fine = code_is_fine branching_symbol branching_code refl branching_fits refl
 
-callee_is_fine : IsFine callee_item
-callee_is_fine = code_is_fine callee_symbol add_checked_code refl callee_compiled.0
 
 callee_is_closed : have_slots add_checked_code.relocations ≡ true
 callee_is_closed = rw is_what_the_compiler_wrote.1 refl
 
-mod _ (main : Code) (main_fits : FitsSlot main)
+callee_is_fine : IsFine callee_item
+callee_is_fine = code_is_fine callee_symbol add_checked_code refl callee_compiled.0 callee_is_closed
+
+-- The routines that ask libSystem to read, to write and to end the process. A program needn't call them.
+abbrev pub write_symbol : Symbol
+write_symbol = Runtime (named "write")
+
+abbrev pub leave_symbol : Symbol
+leave_symbol = Runtime (named "exit_group")
+
+abbrev pub read_symbol : Symbol
+read_symbol = Runtime (named "read")
+
+abbrev pub read_item : Definition
+read_item = unnamed read_symbol (Kinds.Code (moving_code loads_read))
+
+abbrev pub write_item : Definition
+write_item = unnamed write_symbol (Kinds.Code (moving_code loads_write))
+
+abbrev pub leave_item : Definition
+leave_item = unnamed leave_symbol (Kinds.Code (leaving_code loads_exit))
+
+writing_fits : FitsSlot (moving_code loads_write)
+unfolding code_bytes little_endian
+writing_fits = record {
+  has_room = omega only;
+  slide = slide_all;
+  are_inside = inside_all;
+  at_words = each_at_word (moving_code loads_write).relocations refl;
+  are_bytes = tested (moving_code loads_write).bytes refl;
+}
+  where
+    slide_all : AllSlide (moving_code loads_write).relocations
+    slide_all zero _ _ = refl
+    slide_all (suc zero) _ _ = refl
+    slide_all (suc (suc zero)) _ _ = refl
+    slide_all (suc (suc (suc _))) _ never = absurd (omega only never)
+
+    inside_all : AreInside (moving_code loads_write).relocations 376
+    inside_all zero _ _ = omega only
+    inside_all (suc zero) _ _ = omega only
+    inside_all (suc (suc zero)) _ _ = omega only
+    inside_all (suc (suc (suc _))) _ never = absurd (omega only never)
+
+reading_fits : FitsSlot (moving_code loads_read)
+unfolding code_bytes little_endian
+reading_fits = record {
+  has_room = omega only;
+  slide = slide_all;
+  are_inside = inside_all;
+  at_words = each_at_word (moving_code loads_read).relocations refl;
+  are_bytes = tested (moving_code loads_read).bytes refl;
+}
+  where
+    slide_all : AllSlide (moving_code loads_read).relocations
+    slide_all zero _ _ = refl
+    slide_all (suc zero) _ _ = refl
+    slide_all (suc (suc zero)) _ _ = refl
+    slide_all (suc (suc (suc _))) _ never = absurd (omega only never)
+
+    inside_all : AreInside (moving_code loads_read).relocations 376
+    inside_all zero _ _ = omega only
+    inside_all (suc zero) _ _ = omega only
+    inside_all (suc (suc zero)) _ _ = omega only
+    inside_all (suc (suc (suc _))) _ never = absurd (omega only never)
+
+leaving_fits : FitsSlot (leaving_code loads_exit)
+unfolding code_bytes little_endian
+leaving_fits = record {
+  has_room = omega only;
+  slide = slide_all;
+  are_inside = inside_all;
+  at_words = each_at_word (leaving_code loads_exit).relocations refl;
+  are_bytes = tested (leaving_code loads_exit).bytes refl;
+}
+  where
+    slide_all : AllSlide (leaving_code loads_exit).relocations
+    slide_all zero _ _ = refl
+    slide_all (suc _) _ never = absurd (omega only never)
+
+    inside_all : AreInside (leaving_code loads_exit).relocations 36
+    inside_all zero _ _ = omega only
+    inside_all (suc _) _ never = absurd (omega only never)
+
+write_is_fine : IsFine write_item
+write_is_fine = code_is_fine write_symbol (moving_code loads_write) refl writing_fits refl
+
+read_is_fine : IsFine read_item
+read_is_fine = code_is_fine read_symbol (moving_code loads_read) refl reading_fits refl
+
+leave_is_fine : IsFine leave_item
+leave_is_fine = code_is_fine leave_symbol (leaving_code loads_exit) refl leaving_fits refl
+
+-- Their names are numbers, and not the same.
+calls_differ : ¬ (write_symbol ≡ leave_symbol)
+unfolding child_id
+calls_differ = λ same.
+    let number : Symbol → ℕ = elim [ Runtime (SystemCall id) ↦ id | _ ↦ 0 ] in
+    absurd (false≢true (sym (ap (λ symbol. eqb (number symbol) (call_id "write")) same)))
+
+read_differs : ¬ (write_symbol ≡ read_symbol)
+unfolding child_id
+read_differs = λ same.
+    let number : Symbol → ℕ = elim [ Runtime (SystemCall id) ↦ id | _ ↦ 0 ] in
+    absurd (false≢true (sym (ap (λ symbol. eqb (number symbol) (call_id "write")) same)))
+
+read_isnt_leave : ¬ (leave_symbol ≡ read_symbol)
+unfolding child_id
+read_isnt_leave = λ same.
+    let number : Symbol → ℕ = elim [ Runtime (SystemCall id) ↦ id | _ ↦ 0 ] in
+    absurd (false≢true (sym (ap (λ symbol. eqb (number symbol) (call_id "exit_group")) same)))
+
+-- ## Items that a program picks
+
+-- One with a symbol that no slot has, and that nothing but data refers to.
+pub record Extra (symbol : Symbol) : Type 0 where
+  pub contents : Contents
+  pub is_fine : IsFine (unnamed symbol contents)
+  pub is_closed : have_slots (relocations_of contents) ≡ true
+  pub points : (k : ℕ) (default : Pointer)
+      → k < length (pointers_of contents)
+      → has_slot (get_or (pointers_of contents) k default).target ≡ true
+  pub is_shared : is_thread_local contents ≡ false
+  pub is_short : size_of contents ≤ 2 ^ 16
+  pub are_inside : AreInside (relocations_of contents) (size_of contents)
+  pub is_apart :
+      (slot_of symbol ≡ 1)
+      × ¬ (symbol ≡ Runtime Copy)
+      × ¬ (symbol ≡ Runtime Start)
+      × ¬ (symbol ≡ callee_symbol)
+      × ¬ (symbol ≡ bounds_symbol)
+      × ¬ (symbol ≡ write_symbol)
+      × ¬ (symbol ≡ leave_symbol)
+      × ¬ (symbol ≡ read_symbol)
+      × ¬ (symbol ≡ branching_symbol)
+
+abbrev pub item_of : {symbol : Symbol} → Extra symbol → Definition
+item_of {symbol} it = unnamed symbol it.contents
+
+abbrev pub the_room : Extra room_symbol
+the_room = record {
+  contents = room_item.contents;
+  is_fine = room_is_fine;
+  is_closed = refl;
+  points = λ _ _ never. absurd (omega only never);
+  is_shared = refl;
+  is_short = omega only;
+  are_inside = λ _ _ never. absurd (omega only never);
+  is_apart = (refl, λ never. cc only never, λ never. cc only never, λ never. cc only never,
+      λ never. cc only never, λ never. cc only never, λ never. cc only never,
+      λ never. cc only never, λ never. cc only never);
+}
+
+pub its_target_has_slot :
+    (k : ℕ) (default : Pointer) → k < 1 → has_slot (get_or its_pointers k default).target ≡ true
+its_target_has_slot zero _ _ = refl
+its_target_has_slot (suc _) _ never = absurd (omega only never)
+
+abbrev pub the_pointing : Extra pointing_symbol
+the_pointing = record {
+  contents = pointing_item.contents;
+  is_fine = pointing_is_fine;
+  is_closed = refl;
+  points = its_target_has_slot;
+  is_shared = refl;
+  is_short = omega only;
+  are_inside = λ _ _ never. absurd (omega only never);
+  is_apart = (refl, λ never. cc only never, λ never. cc only never, λ never. cc only never,
+      λ never. cc only never, λ never. cc only never, λ never. cc only never,
+      λ never. cc only never, λ never. cc only never);
+}
+
+-- What the original's start code writes its inputs' bounds to. Nothing here has inputs yet.
+abbrev pub bounds_item : Definition
+bounds_item = unnamed bounds_symbol (Kinds.Zeroed 48 8)
+
+bounds_are_fine : IsFine bounds_item
+bounds_are_fine = record {
+  is_placeable = ((refl, λ _ _ never. absurd (omega only never),
+      λ _ _ never. absurd (omega only never)), (omega only, refl));
+  is_plain = (omega only, λ never. cc only never);
+  has_few_pointers = omega only;
+  is_small = λ never. absurd (cc only never);
+  keeps_size = λ _. length-replicate 48 0;
+  are_bytes = λ _. same_byte 48 0 (omega only);
+}
+
+-- The tables of an ordinary Mac program.
+pub usual_tables : space ≤ 2 ^ 28
+usual_tables = omega only
+
+mod _ (tables : ℕ) (are_tables : tables ≤ 2 ^ 28) (first : Extra room_symbol) {other_symbol : Symbol} (other : Extra other_symbol)
+    (differ : ¬ (room_symbol ≡ other_symbol)) (main : Code) (main_fits : FitsSlot main)
     (main_is_closed : have_slots main.relocations ≡ true) where
   abbrev pub at_slot : (slot : ℕ) → Definition
-  at_slot = definition_in main main_fits
+  at_slot = definition_in main main_fits tables
 
   abbrev code_there : (slot : ℕ) → Code
   code_there = code_in main main_fits
@@ -316,20 +556,20 @@ mod _ (main : Code) (main_fits : FitsSlot main)
       pick IsClosed (eqb slot 2) _ _ fill_is_closed (
         pick IsClosed (eqb slot 3) _ _ compare_is_closed (
           pick IsClosed (eqb slot 4) _ _ remainder_is_closed (
-            pick IsClosed (eqb slot trap_slot) _ _ trap_is_closed (
-              pick IsClosed (eqb (slot - 5) 254) _ _ read_variant_is_closed (
-                pick IsClosed (eqb (slot - 5) 255) _ _ write_tag_is_closed
-                  (each_listing listings (slot - 5) listings_are_closed)))))))
+            pick IsClosed (eqb (slot - 5) 254) _ _ read_variant_is_closed (
+              pick IsClosed (eqb (slot - 5) 255) _ _ write_tag_is_closed
+                (each_listing listings (slot - 5) listings_are_closed))))))
 
   code_is_closed : (slot : ℕ) → have_slots (code_there slot).relocations ≡ true
   code_is_closed slot =
-      pick (λ (code : Code). have_slots code.relocations ≡ true) (eqb slot function_slot) main
-        (code_of (lines_there slot)) main_is_closed (lines_are_closed slot)
+      let Closed : Code → Type 0 = λ code. have_slots code.relocations ≡ true in
+      pick Closed (eqb slot function_slot) main _ main_is_closed
+        (pick Closed (eqb slot trap_slot) trap_code _ refl (lines_are_closed slot))
 
   code_fits : (slot : ℕ) → FitsSlot (code_there slot)
-  code_fits slot =
-      pick FitsSlot (eqb slot function_slot) main (code_of (lines_there slot)) main_fits
-        (is_usable (lines_there slot) (each_passes main main_fits slot)).fits
+  code_fits slot = pick FitsSlot (eqb slot function_slot) main _ main_fits (
+      pick FitsSlot (eqb slot trap_slot) trap_code _ trap_fits
+        (is_usable (lines_there slot) (each_passes main main_fits slot)).fits)
 
   suits_code : (slot : ℕ) (code : Code) → suits (symbol_in slot) (Kinds.Code code) ≡ true
   suits_code slot code =
@@ -344,7 +584,8 @@ mod _ (main : Code) (main_fits : FitsSlot main)
 
   constants_are_fine : IsFine (at_slot constants_slot)
   constants_are_fine = record {
-    is_placeable = ((refl, λ _ _ never. absurd (omega only never)), (omega only, refl));
+    is_placeable = ((refl, λ _ _ never. absurd (omega only never),
+      λ _ _ never. absurd (omega only never)), (omega only, refl));
     is_plain = (omega only, λ never. cc only never);
     has_few_pointers = omega only;
     is_small = λ never. absurd (cc only never);
@@ -354,12 +595,13 @@ mod _ (main : Code) (main_fits : FitsSlot main)
 
   settings_are_fine : IsFine (at_slot settings_slot)
   settings_are_fine = record {
-    is_placeable = ((refl, λ _ _ never. absurd (omega only never)), (omega only, refl));
+    is_placeable = ((refl, λ _ _ never. absurd (omega only never),
+      λ _ _ never. absurd (omega only never)), (omega only, refl));
     is_plain = (omega only, λ never. cc only never);
     has_few_pointers = omega only;
     is_small = λ never. absurd (cc only never);
-    keeps_size = λ _. length-replicate (128 + space) 0;
-    are_bytes = λ _. same_byte (128 + space) 0 (omega only);
+    keeps_size = λ _. length-replicate (128 + tables) 0;
+    are_bytes = λ _. same_byte (128 + tables) 0 (omega only);
   }
 
   slot_is_fine : (slot : ℕ) → IsFine (at_slot slot)
@@ -372,41 +614,51 @@ mod _ (main : Code) (main_fits : FitsSlot main)
         | inl is ↦ subst⁻¹ (λ n. IsFine (at_slot n)) is constants_are_fine
         | inr (inl is) ↦ subst⁻¹ (λ n. IsFine (at_slot n)) is settings_are_fine
         | inr (inr (a, b)) ↦
-            let is_code : contents_in main main_fits slot ≡ Kinds.Code (code_there slot) =
+            let is_code : contents_in main main_fits tables slot ≡ Kinds.Code (code_there slot) =
               let not_constants : eqb slot constants_slot ≡ false = grind_qf only a in
               let not_settings : eqb slot settings_slot ≡ false = grind_qf only b in
               rw (not_constants, not_settings) in
             subst⁻¹ (λ contents. IsFine (unnamed (symbol_in slot) contents)) is_code
               (code_is_fine (symbol_in slot) (code_there slot) (suits_code slot (code_there slot))
-                (code_fits slot))
+                (code_fits slot) (code_is_closed slot))
       ]
 
   -- ## The program
 
   at_index : (count k : ℕ) (default : Definition)
       → k < count
-      → get_or (up_to main main_fits count ++ []) k default ≡ at_slot (count - k)
+      → get_or (up_to main main_fits tables count ++ []) k default ≡ at_slot (count - k)
   at_index zero _ _ never = absurd (omega only never)
   at_index (suc count) zero _ _ = ap at_slot {x = suc count} {y = suc count - 0} (omega only)
   at_index (suc count) (suc k) default inside =
       at_index count k default (omega only inside)
       ∙ ap at_slot {x = count - k} {y = suc count - suc k} (omega only)
 
-  their_number : (count : ℕ) → length (up_to main main_fits count ++ []) ≡ count
+  their_number : (count : ℕ) → length (up_to main main_fits tables count ++ []) ≡ count
   their_number zero = refl
   their_number (suc count) = ap suc (their_number count)
 
   abbrev pub Slotted : List Definition
-  Slotted = items main main_fits
+  Slotted = items main main_fits tables
 
   mod _ (start : Code) (start_fits : FitsSlot start)
       (start_is_closed : have_slots start.relocations ≡ true) where
     abbrev pub start_item : Definition
     start_item = unnamed (Runtime Start) (Kinds.Code start)
 
-    abbrev the_object : Object
+    abbrev pub the_object : Object
     the_object = record {
-      definitions = start_item ∷ room_item ∷ callee_item ∷ pointing_item ∷ branching_item ∷ Slotted;
+      definitions =
+          start_item
+          ∷ item_of first
+          ∷ callee_item
+          ∷ item_of other
+          ∷ bounds_item
+          ∷ write_item
+          ∷ leave_item
+          ∷ read_item
+          ∷ branching_item
+          ∷ Slotted;
       imports = [];
     }
 
@@ -414,30 +666,39 @@ mod _ (main : Code) (main_fits : FitsSlot main)
     program = [ the_object ]
 
     -- The item at an index, and what is known of it.
-    number_of_items : length (definitions_of program) ≡ 268
+    pub number_of_items : length (definitions_of program) ≡ 272
     unfolding items
-    number_of_items = ap (λ n. suc (suc (suc (suc (suc n))))) (their_number settings_slot)
+    number_of_items = ap (λ n. suc (suc (suc (suc (suc (suc (suc (suc (suc n))))))))) (their_number settings_slot)
 
     item_at : (k : ℕ) (default : Definition)
         → k < 263
-        → get_or (definitions_of program) (suc (suc (suc (suc (suc k))))) default ≡ at_slot (263 - k)
+        → get_or (definitions_of program) (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))) default
+          ≡ at_slot (263 - k)
     unfolding items
     item_at k default inside = at_index settings_slot k default inside
 
-    each_item : (P : Definition → Type 0)
+    pub each_item : (P : Definition → Type 0)
         → P start_item
-        → P room_item
+        → P (item_of first)
         → P callee_item
-        → P pointing_item
+        → P (item_of other)
+        → P bounds_item
+        → P write_item
+        → P leave_item
+        → P read_item
         → P branching_item
         → ((slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → P (at_slot slot))
         → All P (definitions_of program)
-    each_item _ first _ _ _ _ _ zero _ _ = first
-    each_item _ _ second _ _ _ _ (suc zero) _ _ = second
-    each_item _ _ _ third _ _ _ (suc (suc zero)) _ _ = third
-    each_item _ _ _ _ fourth _ _ (suc (suc (suc zero))) _ _ = fourth
-    each_item _ _ _ _ _ fifth _ (suc (suc (suc (suc zero)))) _ _ = fifth
-    each_item P _ _ _ _ _ later (suc (suc (suc (suc (suc k))))) default inside =
+    each_item _ one _ _ _ _ _ _ _ _ _ zero _ _ = one
+    each_item _ _ one _ _ _ _ _ _ _ _ (suc zero) _ _ = one
+    each_item _ _ _ one _ _ _ _ _ _ _ (suc (suc zero)) _ _ = one
+    each_item _ _ _ _ one _ _ _ _ _ _ (suc (suc (suc zero))) _ _ = one
+    each_item _ _ _ _ _ one _ _ _ _ _ (suc (suc (suc (suc zero)))) _ _ = one
+    each_item _ _ _ _ _ _ one _ _ _ _ (suc (suc (suc (suc (suc zero))))) _ _ = one
+    each_item _ _ _ _ _ _ _ one _ _ _ (suc (suc (suc (suc (suc (suc zero)))))) _ _ = one
+    each_item _ _ _ _ _ _ _ _ one _ _ (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ = one
+    each_item _ _ _ _ _ _ _ _ _ one _ (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ = one
+    each_item P _ _ _ _ _ _ _ _ _ later (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))) default inside =
         let within : k < 263 = omega only (inside, number_of_items) in
         subst⁻¹ P (item_at k default within) (later (263 - k) (omega only within))
 
@@ -448,7 +709,8 @@ mod _ (main : Code) (main_fits : FitsSlot main)
     slot_is_defined slot symbol inside is =
         let k = 263 - slot in
         let same : 263 - k ≡ slot = omega only inside in
-        (suc (suc (suc (suc (suc k)))), at_slot slot, omega only (inside, number_of_items),
+        (suc (suc (suc (suc (suc (suc (suc (suc (suc k)))))))), at_slot slot,
+          omega only (inside, number_of_items),
           item_at k (at_slot slot) (omega only inside) ∙ ap at_slot same, is)
 
     table_symbol : (index : ℕ) → index < 256 → symbol_in (5 + index) ≡ Runtime (Table index)
@@ -469,11 +731,10 @@ mod _ (main : Code) (main_fits : FitsSlot main)
         (symbol : Symbol) → Defines program symbol → Contains (declared_symbols the_object) symbol
     own_use symbol defined =
         let (k, it, inside, is_it, is) =
-          subst (Any λ (it : Definition). symbol_of it ≡ symbol)
-            (append-nil (start_item ∷ room_item ∷ callee_item ∷ pointing_item ∷ branching_item ∷ Slotted)) defined in
+          subst (Any λ (it : Definition). symbol_of it ≡ symbol) (append-nil the_object.definitions)
+            defined in
         let (within, same) =
-          declares (start_item ∷ room_item ∷ callee_item ∷ pointing_item ∷ branching_item ∷ Slotted) k it symbol
-            inside (ap symbol_of is_it ∙ is) in
+          declares the_object.definitions k it symbol inside (ap symbol_of is_it ∙ is) in
         (k, within, same)
 
     may_use : (symbol : Symbol) → has_slot symbol ≡ true → MayUse program the_object symbol
@@ -487,9 +748,20 @@ mod _ (main : Code) (main_fits : FitsSlot main)
           | inr is ↦
               own_use _ (2, callee_item, omega only number_of_items, refl, ap Symbol.Function is)
         ]
+    may_use (Runtime (SystemCall id)) good =
+        let cases : (call_id "write" ≡ id) ⊎ ((call_id "exit_group" ≡ id) ⊎ (call_id "read" ≡ id)) =
+          grind_qf only good in
+        elim cases [
+          | inl is ↦
+              (5, write_item, omega only number_of_items, refl, ap (λ n. Runtime (SystemCall n)) is)
+          | inr (inl is) ↦
+              (6, leave_item, omega only number_of_items, refl, ap (λ n. Runtime (SystemCall n)) is)
+          | inr (inr is) ↦
+              (7, read_item, omega only number_of_items, refl, ap (λ n. Runtime (SystemCall n)) is)
+        ]
     may_use (Symbol.Static id) good =
         let same : id ≡ 1 = grind_qf only good in
-        rw same (own_use room_symbol (1, room_item, omega only number_of_items, refl, refl))
+        rw same (own_use room_symbol (1, item_of first, omega only number_of_items, refl, refl))
     may_use (Symbol.Marker _) _ = tt
     may_use (Runtime (Table index)) good =
         let inside : index < 256 = grind_qf only good in
@@ -502,17 +774,31 @@ mod _ (main : Code) (main_fits : FitsSlot main)
         pick Closed (eqb slot constants_slot) _ _ refl
           (pick Closed (eqb slot settings_slot) _ _ refl (code_is_closed slot))
 
-    slot_has_no_pointers : (slot : ℕ) → length (pointers_of (at_slot slot).contents) ≡ 0
+    pub slot_has_no_pointers : (slot : ℕ) → length (pointers_of (at_slot slot).contents) ≡ 0
     slot_has_no_pointers slot =
         let None : Contents → Type 0 = λ contents. length (pointers_of contents) ≡ 0 in
         pick None (eqb slot constants_slot) _ _ refl
           (pick None (eqb slot settings_slot) _ _ refl refl)
 
-    points_well : (k : ℕ) (default : Pointer)
-        → k < 1
-        → MayUse program the_object (get_or its_pointers k default).target
-    points_well zero _ _ = may_use callee_symbol refl
-    points_well (suc _) _ never = absurd (omega only never)
+    extra_targets :
+        {symbol : Symbol} (it : Extra symbol) → AllTargets (MayUse program the_object) (item_of it)
+    extra_targets it =
+        (λ k default inside.
+            let has = each_has (relocations_of it.contents) k default it.is_closed inside in
+            (has.0, may_use (get_or (relocations_of it.contents) k default).target has.1),
+          λ k default inside.
+            may_use (get_or (pointers_of it.contents) k default).target
+              (it.points k default inside))
+
+    own_targets : (it : Definition) (code : Code)
+        → it.contents ≡ Kinds.Code code
+        → have_slots code.relocations ≡ true
+        → AllTargets (MayUse program the_object) it
+    own_targets it code is closed =
+        (rw is λ k default inside.
+            let has = each_has code.relocations k default closed inside in
+            (has.0, may_use (get_or code.relocations k default).target has.1),
+          rw is λ _ _ never. absurd (omega only never))
 
     has_targets : All (AllTargets (MayUse program the_object)) (definitions_of program)
     has_targets =
@@ -521,16 +807,17 @@ mod _ (main : Code) (main_fits : FitsSlot main)
               let has = each_has start.relocations k default start_is_closed inside in
               (has.0, may_use (get_or start.relocations k default).target has.1),
             λ _ _ never. absurd (omega only never))
-          (λ _ _ never. absurd (omega only never), λ _ _ never. absurd (omega only never))
+          (extra_targets first)
           (λ k default inside.
               let has = each_has add_checked_code.relocations k default callee_is_closed inside in
               (has.0, may_use (get_or add_checked_code.relocations k default).target has.1),
             λ _ _ never. absurd (omega only never))
-          (λ _ _ never. absurd (omega only never), points_well)
-          (λ k default inside.
-              let has = each_has branching_code.relocations k default refl inside in
-              (has.0, may_use (get_or branching_code.relocations k default).target has.1),
-            λ _ _ never. absurd (omega only never))
+          (extra_targets other)
+          (λ _ _ never. absurd (omega only never), λ _ _ never. absurd (omega only never))
+          (own_targets write_item (moving_code loads_write) refl refl)
+          (own_targets leave_item (leaving_code loads_exit) refl refl)
+          (own_targets read_item (moving_code loads_read) refl refl)
+          (own_targets branching_item branching_code refl refl)
           λ slot _.
             (λ k default inside.
                 let all = relocations_of (at_slot slot).contents in
@@ -562,8 +849,9 @@ mod _ (main : Code) (main_fits : FitsSlot main)
 
     later : (symbol : Symbol)
         → ((slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → symbol ≢ symbol_in slot)
-        → (j : ℕ) (default : Definition) → suc (suc (suc (suc (suc j)))) < length (definitions_of program)
-        → symbol ≢ symbol_of (get_or (definitions_of program) (suc (suc (suc (suc (suc j))))) default)
+        → (j : ℕ) (default : Definition)
+        → suc (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) < length (definitions_of program)
+        → symbol ≢ symbol_of (get_or (definitions_of program) (suc (suc (suc (suc (suc (suc (suc (suc (suc j))))))))) default)
     later symbol apart j default inside =
         let within : j < 263 = omega only (inside, number_of_items) in
         subst⁻¹ (λ (it : Definition). symbol ≢ symbol_of it) (item_at j default within)
@@ -576,29 +864,83 @@ mod _ (main : Code) (main_fits : FitsSlot main)
     are_distinct zero (suc (suc zero)) _ _ _ = λ never. cc only never
     are_distinct (suc zero) (suc (suc zero)) _ _ _ = λ never. cc only never
     are_distinct (suc (suc _)) (suc (suc zero)) _ never _ = absurd (omega only never)
-    are_distinct zero (suc (suc (suc zero))) _ _ _ = λ never. cc only never
-    are_distinct (suc zero) (suc (suc (suc zero))) _ _ _ = λ never. cc only never
-    are_distinct (suc (suc zero)) (suc (suc (suc zero))) _ _ _ = λ never. cc only never
+    are_distinct zero (suc (suc (suc zero))) _ _ _ = λ same. other.is_apart.2 (sym same)
+    are_distinct (suc zero) (suc (suc (suc zero))) _ _ _ = differ
+    are_distinct (suc (suc zero)) (suc (suc (suc zero))) _ _ _ = λ same. other.is_apart.3 (sym same)
     are_distinct (suc (suc (suc _))) (suc (suc (suc zero))) _ never _ = absurd (omega only never)
     are_distinct zero (suc (suc (suc (suc zero)))) _ _ _ = λ never. cc only never
     are_distinct (suc zero) (suc (suc (suc (suc zero)))) _ _ _ = λ never. cc only never
     are_distinct (suc (suc zero)) (suc (suc (suc (suc zero)))) _ _ _ = λ never. cc only never
-    are_distinct (suc (suc (suc zero))) (suc (suc (suc (suc zero)))) _ _ _ = λ never. cc only never
+    are_distinct (suc (suc (suc zero))) (suc (suc (suc (suc zero)))) _ _ _ = other.is_apart.4
     are_distinct (suc (suc (suc (suc _)))) (suc (suc (suc (suc zero)))) _ never _ =
         absurd (omega only never)
-    are_distinct zero (suc (suc (suc (suc (suc j))))) default _ inside =
-        later (Runtime Start) (is_apart (Runtime Start) refl λ never. cc only never) j default
-          inside
-    are_distinct (suc zero) (suc (suc (suc (suc (suc j))))) default _ inside =
+    are_distinct zero (suc (suc (suc (suc (suc zero))))) _ _ _ = λ never. cc only never
+    are_distinct (suc zero) (suc (suc (suc (suc (suc zero))))) _ _ _ = λ never. cc only never
+    are_distinct (suc (suc zero)) (suc (suc (suc (suc (suc zero))))) _ _ _ = λ never. cc only never
+    are_distinct (suc (suc (suc zero))) (suc (suc (suc (suc (suc zero))))) _ _ _ = other.is_apart.5
+    are_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc (suc (suc zero))))) _ _ _ =
+        λ never. cc only never
+    are_distinct (suc (suc (suc (suc (suc _))))) (suc (suc (suc (suc (suc zero))))) _ never _ =
+        absurd (omega only never)
+    are_distinct zero (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ = λ never. cc only never
+    are_distinct (suc zero) (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ = λ never. cc only never
+    are_distinct (suc (suc zero)) (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ =
+        λ never. cc only never
+    are_distinct (suc (suc (suc zero))) (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ =
+        other.is_apart.6
+    are_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ =
+        λ never. cc only never
+    are_distinct (suc (suc (suc (suc (suc zero))))) (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ =
+        calls_differ
+    are_distinct (suc (suc (suc (suc (suc (suc _)))))) (suc (suc (suc (suc (suc (suc zero)))))) _
+          never _ =
+        absurd (omega only never)
+    are_distinct zero (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ = λ never. cc only never
+    are_distinct (suc zero) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ =
+        λ never. cc only never
+    are_distinct (suc (suc zero)) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ =
+        λ never. cc only never
+    are_distinct (suc (suc (suc zero))) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ =
+        other.is_apart.7
+    are_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ =
+        λ never. cc only never
+    are_distinct (suc (suc (suc (suc (suc zero))))) (suc (suc (suc (suc (suc (suc (suc zero))))))) _
+          _ _ =
+        read_differs
+    are_distinct (suc (suc (suc (suc (suc (suc zero))))))
+          (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ =
+        read_isnt_leave
+    are_distinct (suc (suc (suc (suc (suc (suc (suc _)))))))
+          (suc (suc (suc (suc (suc (suc (suc zero))))))) _ never _ =
+        absurd (omega only never)
+    are_distinct zero (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ _ = λ never. cc only never
+    are_distinct (suc zero) (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ _ = λ never. cc only never
+    are_distinct (suc (suc zero)) (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ _ = λ never. cc only never
+    are_distinct (suc (suc (suc zero))) (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ _ = other.is_apart.8
+    are_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ _ = λ never. cc only never
+    are_distinct (suc (suc (suc (suc (suc zero))))) (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ _ = λ never. cc only never
+    are_distinct (suc (suc (suc (suc (suc (suc zero)))))) (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ _ = λ never. cc only never
+    are_distinct (suc (suc (suc (suc (suc (suc (suc zero))))))) (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ _ = λ never. cc only never
+    are_distinct (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ never _ = absurd (omega only never)
+    are_distinct zero (suc (suc (suc (suc (suc (suc (suc (suc (suc j))))))))) default _ inside =
+        later (Runtime Start) (is_apart (Runtime Start) refl λ never. cc only never) j default inside
+    are_distinct (suc zero) (suc (suc (suc (suc (suc (suc (suc (suc (suc j))))))))) default _ inside =
         later room_symbol (is_apart room_symbol refl λ never. cc only never) j default inside
-    are_distinct (suc (suc zero)) (suc (suc (suc (suc (suc j))))) default _ inside =
+    are_distinct (suc (suc zero)) (suc (suc (suc (suc (suc (suc (suc (suc (suc j))))))))) default _ inside =
         later callee_symbol callee_is_apart j default inside
-    are_distinct (suc (suc (suc zero))) (suc (suc (suc (suc (suc j))))) default _ inside =
-        later pointing_symbol (is_apart pointing_symbol refl λ never. cc only never) j default
-          inside
-    are_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc (suc (suc j))))) default _ inside =
+    are_distinct (suc (suc (suc zero))) (suc (suc (suc (suc (suc (suc (suc (suc (suc j))))))))) default _ inside =
+        later other_symbol (is_apart other_symbol other.is_apart.0 other.is_apart.1) j default inside
+    are_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc (suc (suc (suc (suc (suc (suc j))))))))) default _ inside =
+        later bounds_symbol (is_apart bounds_symbol refl λ never. cc only never) j default inside
+    are_distinct (suc (suc (suc (suc (suc zero))))) (suc (suc (suc (suc (suc (suc (suc (suc (suc j))))))))) default _ inside =
+        later write_symbol (is_apart write_symbol refl λ never. cc only never) j default inside
+    are_distinct (suc (suc (suc (suc (suc (suc zero)))))) (suc (suc (suc (suc (suc (suc (suc (suc (suc j))))))))) default _ inside =
+        later leave_symbol (is_apart leave_symbol refl λ never. cc only never) j default inside
+    are_distinct (suc (suc (suc (suc (suc (suc (suc zero))))))) (suc (suc (suc (suc (suc (suc (suc (suc (suc j))))))))) default _ inside =
+        later read_symbol (is_apart read_symbol refl λ never. cc only never) j default inside
+    are_distinct (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) (suc (suc (suc (suc (suc (suc (suc (suc (suc j))))))))) default _ inside =
         later branching_symbol branching_is_apart j default inside
-    are_distinct (suc (suc (suc (suc (suc i))))) (suc (suc (suc (suc (suc j))))) default before inside =
+    are_distinct (suc (suc (suc (suc (suc (suc (suc (suc (suc i))))))))) (suc (suc (suc (suc (suc (suc (suc (suc (suc j))))))))) default before inside =
         let within : j < 263 = omega only (inside, number_of_items) in
         let earlier : i < 263 = omega only (before, within) in
         λ same.
@@ -610,46 +952,73 @@ mod _ (main : Code) (main_fits : FitsSlot main)
             is_own_slot (263 - j) (omega only within))
 
     pub settings_are_next : (default : Definition)
-        → (5 < length (definitions_of program))
-          × (get_or (definitions_of program) 5 default ≡ at_slot settings_slot)
+        → (9 < length (definitions_of program))
+          × (get_or (definitions_of program) 9 default ≡ at_slot settings_slot)
     settings_are_next default = (omega only number_of_items, item_at 0 default (omega only))
 
+    pub has_no_locals : All (λ it. is_thread_local it.contents ≡ false) (definitions_of program)
+    has_no_locals =
+        each_item (λ it. is_thread_local it.contents ≡ false) refl first.is_shared refl
+          other.is_shared refl refl refl refl refl
+          λ slot _.
+            let Shared : Contents → Type 0 = λ contents. is_thread_local contents ≡ false in
+            pick Shared (eqb slot constants_slot) _ _ refl
+              (pick Shared (eqb slot settings_slot) _ _ refl refl)
+
+    pub are_all_closed :
+        All (λ (it : Definition). have_slots (relocations_of it.contents) ≡ true)
+          (definitions_of program)
+    are_all_closed =
+        each_item (λ (it : Definition). have_slots (relocations_of it.contents) ≡ true)
+          start_is_closed first.is_closed callee_is_closed other.is_closed refl refl refl refl refl
+          λ slot _. relocations_are_closed slot
+
     -- Every item but the settings, which end with the tables, takes 64 KiB at most.
-    slot_is_small : (slot : ℕ) → size_of (at_slot slot).contents ≤ 2 ^ 16 + cond (eqb slot settings_slot) (2 ^ 28) 0
+    no_larger : (test : Bool) (size : ℕ)
+        → size ≤ 2 ^ 16 + cond test tables 0
+        → size ≤ 2 ^ 16 + cond test (2 ^ 28) 0
+    no_larger true _ few = omega only (few, are_tables)
+    no_larger false _ few = few
+
+    slot_is_small : (slot : ℕ) → size_of (at_slot slot).contents ≤ 2 ^ 16 + cond (eqb slot settings_slot) tables 0
     slot_is_small slot =
-        let size = 2 ^ 16 + cond (eqb slot settings_slot) (2 ^ 28) 0 in
+        let size = 2 ^ 16 + cond (eqb slot settings_slot) tables 0 in
         let least : 2 ^ 16 ≤ size = omega only in
         let Small : Contents → Type 0 = λ contents. size_of contents ≤ size in
         let code = (code_fits slot).has_room.1 in
         let cases : (slot ≡ settings_slot) ⊎ (eqb slot settings_slot ≡ false) = grind_qf only tt in
         elim cases [
           | inl is ↦
-              subst⁻¹ (λ n. size_of (at_slot n).contents ≤ 2 ^ 16 + cond (eqb n settings_slot) (2 ^ 28) 0)
+              subst⁻¹ (λ n. size_of (at_slot n).contents ≤ 2 ^ 16 + cond (eqb n settings_slot) tables 0)
                 is (omega only)
           | inr isnt ↦
               pick Small (eqb slot constants_slot) _ _ (omega only (constants_are_few, least))
                 (rw isnt (omega only code))
         ]
 
-    sizes_are : (k : ℕ) (default : Definition)
+    pub sizes_are : (k : ℕ) (default : Definition)
         → k < length (definitions_of program)
         → size_of (get_or (definitions_of program) k default).contents
-          ≤ 2 ^ 16 + cond (eqb k 5) (2 ^ 28) 0
+          ≤ 2 ^ 16 + cond (eqb k 9) tables 0
     sizes_are zero _ _ = omega only start_fits.has_room
-    sizes_are (suc zero) _ _ = omega only
+    sizes_are (suc zero) _ _ = omega only first.is_short
     sizes_are (suc (suc zero)) _ _ = omega only callee_compiled.0.has_room
-    sizes_are (suc (suc (suc zero))) _ _ = omega only
+    sizes_are (suc (suc (suc zero))) _ _ = omega only other.is_short
     sizes_are (suc (suc (suc (suc zero)))) _ _ = omega only
-    sizes_are (suc (suc (suc (suc (suc k))))) default inside =
+    sizes_are (suc (suc (suc (suc (suc zero))))) _ _ = omega only writing_fits.has_room
+    sizes_are (suc (suc (suc (suc (suc (suc zero)))))) _ _ = omega only leaving_fits.has_room
+    sizes_are (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ = omega only reading_fits.has_room
+    sizes_are (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ = omega only
+    sizes_are (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))) default inside =
         let within : k < 263 = omega only (inside, number_of_items) in
-        let same : eqb (263 - k) settings_slot ≡ eqb (suc (suc (suc (suc (suc k))))) 5 =
+        let same : eqb (263 - k) settings_slot ≡ eqb (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))) 9 =
           grind_qf only within in
         subst⁻¹
           (λ (it : Definition).
-            size_of it.contents ≤ 2 ^ 16 + cond (eqb (suc (suc (suc (suc (suc k))))) 5) (2 ^ 28) 0)
+            size_of it.contents ≤ 2 ^ 16 + cond (eqb (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))) 9) tables 0)
           (item_at k default within)
           (subst
-            (λ (last : Bool). size_of (at_slot (263 - k)).contents ≤ 2 ^ 16 + cond last (2 ^ 28) 0) same
+            (λ (last : Bool). size_of (at_slot (263 - k)).contents ≤ 2 ^ 16 + cond last tables 0) same
             (slot_is_small (263 - k)))
 
     -- ## Branches
@@ -663,14 +1032,49 @@ mod _ (main : Code) (main_fits : FitsSlot main)
     code_at_slot slot symbol inside is is_its =
         let k = 263 - slot in
         let same : 263 - k ≡ slot = omega only inside in
-        (suc (suc (suc (suc (suc k)))), at_slot slot, omega only (inside, number_of_items),
+        (suc (suc (suc (suc (suc (suc (suc (suc (suc k)))))))), at_slot slot, omega only (inside, number_of_items),
           item_at k (at_slot slot) (omega only inside) ∙ ap at_slot same, (is, is_its))
+
+    is_table_symbol : (index : ℕ) → index < 256 → symbol_in (5 + index) ≡ Runtime (Table index)
+    is_table_symbol index inside =
+        let slot = 5 + index in
+        let (a, b, c, d, e, f, g) : (eqb slot 1 ≡ false)
+            × (eqb slot 2 ≡ false)
+            × (eqb slot 3 ≡ false)
+            × (eqb slot 4 ≡ false)
+            × (eqb slot function_slot ≡ false)
+            × (eqb slot trap_slot ≡ false)
+            × (eqb slot settings_slot ≡ false) =
+          grind_qf only inside in
+        rw (a, b, c, d, e, f, g)
+          (ap (λ (n : ℕ). Runtime (Table n)) {x = 5 + index - 5} {y = index} (omega only))
+
+    is_table_code : (index : ℕ)
+        → (index < 256) × ¬ (index ≡ 253)
+        → is_code (at_slot (5 + index)).contents ≡ true
+    is_table_code index inside =
+        let not_constants : eqb (5 + index) constants_slot ≡ false = grind_qf only inside in
+        let not_settings : eqb (5 + index) settings_slot ≡ false = grind_qf only inside in
+        rw (not_constants, not_settings) refl
 
     goes_to_code : (symbol : Symbol)
         → is_code_here symbol ≡ true
         → Any (λ (it : Definition). (symbol_of it ≡ symbol) × (is_code it.contents ≡ true))
             (definitions_of program)
     goes_to_code (Runtime Overflow) _ = code_at_slot trap_slot _ (omega only) refl refl
+    goes_to_code (Runtime (Table index)) good =
+        let inside : (index < 256) × ¬ (index ≡ 253) = grind_qf only good in
+        code_at_slot (5 + index) _ (omega only inside) (is_table_symbol index inside.0)
+          (is_table_code index inside)
+    goes_to_code (Runtime (SystemCall id)) good =
+        let cases : (id ≡ call_id "write") ⊎ (id ≡ call_id "exit_group") ⊎ (id ≡ call_id "read") =
+          grind_qf only good in
+        let as_call = λ (n : ℕ). Runtime (SystemCall n) in
+        elim cases [
+          | inl is ↦ (5, write_item, omega only number_of_items, refl, (ap as_call (sym is), refl))
+          | inr (inl is) ↦ (6, leave_item, omega only number_of_items, refl, (ap as_call (sym is), refl))
+          | inr (inr is) ↦ (7, read_item, omega only number_of_items, refl, (ap as_call (sym is), refl))
+        ]
     goes_to_code (Symbol.Function id) good =
         let cases : (0 ≡ id) ⊎ (1 ≡ id) = grind_qf only good in
         elim cases [
@@ -679,20 +1083,28 @@ mod _ (main : Code) (main_fits : FitsSlot main)
         ]
     goes_to_code _ never = absurd (cc only never)
 
+    each_arrives_there : (it : Definition)
+        → AreInside (relocations_of it.contents) (size_of it.contents)
+        → have_slots (relocations_of it.contents) ≡ true
+        → AllArrive program it
+    each_arrives_there it within closed k default inside =
+        let all = relocations_of it.contents in
+        let r = get_or all k default in
+        let has = each_has all k default closed inside in
+        let cases : (MAX_OFFSET ≤ reach r.field)
+            ⊎ ((is_call r.field ≡ true) × (is_code_here r.target ≡ true)) =
+          grind_qf only has.2 in
+        (omega only (within k default inside), elim cases [
+          | inl far ↦ inl far
+          | inr (is, here) ↦ inr (is_a_branch r.field is, goes_to_code r.target here)
+        ])
+
     code_arrives : (symbol : Symbol) (code : Code)
         → FitsSlot code
         → have_slots code.relocations ≡ true
         → AllArrive program (unnamed symbol (Kinds.Code code))
-    code_arrives _ code fits closed k default inside =
-        let r = get_or code.relocations k default in
-        let has = each_has code.relocations k default closed inside in
-        let cases : (MAX_OFFSET ≤ reach r.field)
-            ⊎ ((is_call r.field ≡ true) × (is_code_here r.target ≡ true)) =
-          grind_qf only has.2 in
-        (omega only (fits.are_inside k default inside), elim cases [
-          | inl far ↦ inl far
-          | inr (is, here) ↦ inr (is_a_branch r.field is, goes_to_code r.target here)
-        ])
+    code_arrives symbol code fits closed =
+        each_arrives_there (unnamed symbol (Kinds.Code code)) fits.are_inside closed
 
     slot_arrives : (slot : ℕ) → AllArrive program (at_slot slot)
     slot_arrives slot =
@@ -705,19 +1117,25 @@ mod _ (main : Code) (main_fits : FitsSlot main)
     is_small = record {
       are_few = omega only number_of_items;
       are_fine =
-          each_item IsFine (code_is_fine (Runtime Start) start refl start_fits) room_is_fine
-            callee_is_fine pointing_is_fine branching_is_fine λ slot _. slot_is_fine slot;
+          each_item IsFine (code_is_fine (Runtime Start) start refl start_fits start_is_closed) first.is_fine
+            callee_is_fine other.is_fine bounds_are_fine write_is_fine leave_is_fine read_is_fine
+            branching_is_fine
+            λ slot _. slot_is_fine slot;
       are_distinct = are_distinct;
       has_start = (0, start_item, omega only number_of_items, refl, refl);
       has_imports = no_imports;
       has_targets = each_object;
-      tables = 5;
-      sizes = sizes_are;
+      tables = 9;
+      sizes = λ k default inside. no_larger (eqb k 9) _ (sizes_are k default inside);
       each_arrives =
           each_item (AllArrive program) (code_arrives (Runtime Start) start start_fits start_is_closed)
-            (λ _ _ never. absurd (omega only never))
+            (each_arrives_there (item_of first) first.are_inside first.is_closed)
             (code_arrives callee_symbol add_checked_code callee_compiled.0 callee_is_closed)
+            (each_arrives_there (item_of other) other.are_inside other.is_closed)
             (λ _ _ never. absurd (omega only never))
+            (code_arrives write_symbol (moving_code loads_write) writing_fits refl)
+            (code_arrives leave_symbol (leaving_code loads_exit) leaving_fits refl)
+            (code_arrives read_symbol (moving_code loads_read) reading_fits refl)
             (code_arrives branching_symbol branching_code branching_fits refl) λ slot _. slot_arrives slot;
     }
       where
@@ -731,7 +1149,6 @@ mod _ (main : Code) (main_fits : FitsSlot main)
               (λ (object : Object). All (AllTargets (MayUse program object)) object.definitions)
               program
         each_object zero _ _ =
-            subst (All (AllTargets (MayUse program the_object)))
-              (append-nil (start_item ∷ room_item ∷ callee_item ∷ pointing_item ∷ branching_item ∷ Slotted))
+            subst (All (AllTargets (MayUse program the_object))) (append-nil the_object.definitions)
               has_targets
         each_object (suc _) _ never = absurd (omega only never)

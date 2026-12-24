@@ -1,0 +1,280 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `spawn` in a linked program: what `Spawns.antt` asks of the image, from the linker's placement of the file.
+
+from Arm64.Decode use bits64, decode, decode_more, ldr, richer, unscaled
+from Arm64.Richer use call, decode_richer
+from Arm64.RicherRuns use extended
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
+from Rattle.arm64_darwin.specs.Lemmas.Child use child_words
+from Rattle.arm64_darwin.specs.Lemmas.Entering use word_of
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets, near_words
+use Rattle.arm64_darwin.specs.Lemmas.Routed
+from Rattle.arm64_darwin.specs.Lemmas.Routed use
+    IsImported, IsPlaced, calls_stub, front_of, words_are
+use Rattle.arm64_darwin.specs.Lemmas.Sleeping
+from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use
+    count_at, further, gap_at, has_child, has_parent, is_linked, linked_fit, linked_words, low_word,
+    page_word, points_at, spawn_code, target_of
+from Rattle.arm64_darwin.specs.Lemmas.Spawning use spawn_words
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Threads use
+    close_symbol, create_symbol, exit_symbol, map_symbol, unmap_symbol
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, word_at
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Machine use load
+from Rattle.link.specs.Link use is_from_linux
+from Rattle.object.specs.Code use distance, little_endian
+from Rattle.object.types use
+    FirstLocal, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, Marker, Runtime, Settings, Spawn,
+    symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, address_of as address_in, image_end, image_of, items
+from Rattle.runtime_theory.specs.Lemmas.Memory.Space use
+    IsSpace, holds_settings, settings_are_in_image
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from RattleFunction.Processor use Image, Routine
+from RattleLanguage.Options use is_some
+from RattleThreads.Buffers use Holds
+from native.List use drop, get_or, length
+from std.Bool use false, true
+from std.List use List, ◌++◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+-- Where the table of imports has the seven functions.
+pub record HasImports (mapped : Mapped) (address_of : Name → ℕ) (knows_self detaches : ℕ) : Type 0 where
+  pub maps : IsImported mapped 48 (address_of map_symbol)
+  pub closes : IsImported mapped 56 (address_of close_symbol)
+  pub creates : IsImported mapped 64 (address_of create_symbol)
+  pub unmaps : IsImported mapped 72 (address_of unmap_symbol)
+  pub knows_itself : IsImported mapped 80 knows_self
+  pub detaches_itself : IsImported mapped 88 detaches
+  pub exits : IsImported mapped 96 (address_of exit_symbol)
+
+mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
+    (has : Routed.HasRoutine (items mapped) (Runtime Spawn) spawn_code)
+    (placed : IsPlaced mapped (Runtime Spawn) 708)
+    (is_short : mapped.program.offset (Marker LocalsEnd) < 2 ^ 31) where
+  abbrev the_image : Image
+  the_image = image_of mapped space symbol_for
+
+  abbrev pub base : ℕ
+  base = address_in mapped (Runtime Spawn)
+
+  abbrev offset : Symbol → ℕ
+  offset = mapped.program.offset
+
+  abbrev at : ℕ
+  at = offset (Runtime Spawn)
+
+  is_long : length (code_bytes (linked_words offset at)) ≡ 4 * length (linked_words offset at)
+  unfolding code_bytes little_endian
+  is_long = refl
+
+  words : HasWords the_image base (linked_words offset at)
+  words =
+      words_are mapped space symbol_for spawn_code (linked_words offset at) has (is_linked offset at)
+        (linked_fit offset at) is_long
+
+  pub code : Sleeping.HasRoutine the_image base spawn_words
+  code = has_parent offset at words
+
+  pub child_code : Sleeping.HasRoutine the_image (base + 340) child_words
+  child_code = has_child offset at words
+
+  -- ## Addresses
+
+  points_to : (k d : ℕ)
+      → k < 170
+      → d < 31
+      → is_from_linux (target_of k) ≡ false
+      → HasWord the_image (base + 4 * k) (page_word d (count_at offset at k))
+      → HasWord the_image (base + 4 * suc k) (low_word d (offset (target_of k) % 2 ^ 12))
+      → Points the_image (base + 4 * k) d (address_in mapped (target_of k))
+  points_to k d few small is_ours has_page has_add =
+      let bounds = mapped.program.has_bounds in
+      let within : offset (target_of k) ≤ offset (Marker LocalsEnd) =
+        bounds.last (target_of k) is_ours in
+      let start = mapped.program.base in
+      let below : base + 708 ≤ image_end mapped = placed.is_below in
+      let place : start + (at + 4 * k) ≡ base + 4 * k = omega only tt in
+      subst (λ place. Points the_image place d (address_in mapped (target_of k))) place
+        (points_at start (at + 4 * k) d (offset (target_of k)) bounds.is_aligned.0 small
+          (omega only (below, few, placed.is_low, within))
+          (omega only (below, few, is_short, within))
+          (word_at (omega only tt) has_page) (word_at (omega only tt) has_add))
+
+  few : (k : ℕ) → k < 177 → HasWord the_image (base + 4 * k) (get_or (linked_words offset at) k 0)
+  few k inside = word_of words k inside
+
+  pub to_settings : Points the_image (base + 4 * 8) 9 (address_in mapped (Runtime Settings))
+  to_settings =
+      points_to 8 9 (omega only) (omega only) refl (few 8 (omega only)) (few 9 (omega only))
+
+  pub to_end : Points the_image (base + 4 * 15) 9 (address_in mapped (Marker LocalsEnd))
+  to_end =
+      points_to 15 9 (omega only) (omega only) refl (few 15 (omega only)) (few 16 (omega only))
+
+  pub to_start : Points the_image (base + 4 * 17) 10 (address_in mapped (Marker LocalsStart))
+  to_start =
+      points_to 17 10 (omega only) (omega only) refl (few 17 (omega only)) (few 18 (omega only))
+
+  pub to_end_again : Points the_image (base + 4 * 50) 9 (address_in mapped (Marker LocalsEnd))
+  to_end_again =
+      points_to 50 9 (omega only) (omega only) refl (few 50 (omega only)) (few 51 (omega only))
+
+  pub to_start_again : Points the_image (base + 4 * 52) 10 (address_in mapped (Marker LocalsStart))
+  to_start_again =
+      points_to 52 10 (omega only) (omega only) refl (few 52 (omega only)) (few 53 (omega only))
+
+  pub to_align : Points the_image (base + 340 + 4 * 13) 9 (address_in mapped (Marker LocalsAlign))
+  to_align =
+      subst (λ place. Points the_image place 9 (address_in mapped (Marker LocalsAlign))) {x = base + 4 * 98}
+        (omega only)
+        (points_to 98 9 (omega only) (omega only) refl (few 98 (omega only)) (few 99 (omega only)))
+
+  pub to_load : Points the_image (base + 340 + 4 * 15) 12 (address_in mapped (Marker LoadAddress))
+  to_load =
+      subst (λ place. Points the_image place 12 (address_in mapped (Marker LoadAddress))) {x = base + 4 * 100}
+        (omega only)
+        (points_to 100 12 (omega only) (omega only) refl (few 100 (omega only)) (few 101 (omega only)))
+
+  pub to_first : Points the_image (base + 340 + 4 * 22) 12 (address_in mapped (Marker FirstLocal))
+  to_first =
+      subst (λ place. Points the_image place 12 (address_in mapped (Marker FirstLocal))) {x = base + 4 * 107}
+        (omega only)
+        (points_to 107 12 (omega only) (omega only) refl (few 107 (omega only)) (few 108 (omega only)))
+
+  pub to_locals_end : Points the_image (base + 340 + 4 * 31) 9 (address_in mapped (Marker LocalsEnd))
+  to_locals_end =
+      subst (λ place. Points the_image place 9 (address_in mapped (Marker LocalsEnd))) {x = base + 4 * 116}
+        (omega only)
+        (points_to 116 9 (omega only) (omega only) refl (few 116 (omega only)) (few 117 (omega only)))
+
+  pub to_locals_start : Points the_image (base + 340 + 4 * 33) 10 (address_in mapped (Marker LocalsStart))
+  to_locals_start =
+      subst (λ place. Points the_image place 10 (address_in mapped (Marker LocalsStart))) {x = base + 4 * 118}
+        (omega only)
+        (points_to 118 10 (omega only) (omega only) refl (few 118 (omega only)) (few 119 (omega only)))
+
+  -- ## Calls
+
+  -- From the `BL` at word `k` to the stub at word `n`.
+  calls_by : {slot destination : ℕ} (k n imm26 word load_word : ℕ) (ram : ℕ → ℕ)
+      → (k < n) × (n ≤ 170)
+      → HasWord the_image (base + 4 * k) word
+      → decode word ≡ some (richer (call imm26))
+      → extended 28 64 (4 * imm26) ≡ 4 * (n - k)
+      → decode load_word ≡ some (ldr bits64 unscaled 16 16 slot)
+      → HasWords the_image (base + 4 * n) (near_words (gap_at offset at (n + 4)) load_word)
+      → IsImported mapped slot destination
+      → Holds ram the_image.bytes
+      → Gets the_image ram (base + 4 * k) destination
+  calls_by {slot} {destination} k n imm26 word load_word ram inside has_word means goes loads stub
+        imported holds =
+      calls_stub mapped space symbol_for {symbol = Runtime Spawn} {slot = slot} {destination = destination} 708 k n
+        imm26 word load_word ram placed (omega only inside) has_word means goes loads stub imported holds
+
+  stub_at : (n load_word : ℕ) (rest : List ℕ)
+      → HasWords the_image (base + 4 * n) (near_words (gap_at offset at (n + 4)) load_word ++ rest)
+      → HasWords the_image (base + 4 * n) (near_words (gap_at offset at (n + 4)) load_word)
+  stub_at n load_word rest = front_of (near_words (gap_at offset at (n + 4)) load_word) rest
+
+  mod _ {address_of : Name → ℕ} {knows_self detaches : ℕ}
+      (imports : HasImports mapped address_of knows_self detaches) (ram : ℕ → ℕ)
+      (holds : Holds ram the_image.bytes) where
+    pub maps : Gets the_image ram (base + 4 * 40) (address_of map_symbol)
+    unfolding decode decode_more decode_richer
+    maps =
+        calls_by {slot = 48} 40 128 88 0x94000058 0xF8430210 ram (omega only) (few 40 (omega only))
+          refl refl refl
+          (stub_at 128 0xF8430210 (drop 135 (linked_words offset at))
+            (further offset at 128 (linked_words offset at) words))
+          imports.maps holds
+
+    pub closes : Gets the_image ram (base + 4 * 47) (address_of close_symbol)
+    unfolding decode decode_more decode_richer
+    closes =
+        calls_by {slot = 56} 47 135 88 0x94000058 0xF8438210 ram (omega only) (few 47 (omega only))
+          refl refl refl
+          (stub_at 135 0xF8438210 (drop 142 (linked_words offset at))
+            (further offset at 135 (linked_words offset at) words))
+          imports.closes holds
+
+    pub creates : Gets the_image ram (base + 4 * 67) (address_of create_symbol)
+    unfolding decode decode_more decode_richer
+    creates =
+        calls_by {slot = 64} 67 142 75 0x9400004b 0xF8440210 ram (omega only) (few 67 (omega only))
+          refl refl refl
+          (stub_at 142 0xF8440210 (drop 149 (linked_words offset at))
+            (further offset at 142 (linked_words offset at) words))
+          imports.creates holds
+
+    pub gives_back : Gets the_image ram (base + 4 * 74) (address_of unmap_symbol)
+    unfolding decode decode_more decode_richer
+    gives_back =
+        calls_by {slot = 72} 74 149 75 0x9400004b 0xF8448210 ram (omega only) (few 74 (omega only))
+          refl refl refl
+          (stub_at 149 0xF8448210 (drop 156 (linked_words offset at))
+            (further offset at 149 (linked_words offset at) words))
+          imports.unmaps holds
+
+    pub knows : Gets the_image ram (base + 340 + 4 * 2) (knows_self)
+    unfolding decode decode_more decode_richer
+    knows =
+        subst (λ place. Gets the_image ram place (knows_self)) {x = base + 4 * 87} (omega only) (
+          calls_by {slot = 80} 87 156 69 0x94000045 0xF8450210 ram (omega only) (few 87 (omega only))
+          refl refl refl
+          (stub_at 156 0xF8450210 (drop 163 (linked_words offset at))
+            (further offset at 156 (linked_words offset at) words))
+          imports.knows_itself holds)
+
+    pub detaches_it : Gets the_image ram (base + 340 + 4 * 3) (detaches)
+    unfolding decode decode_more decode_richer
+    detaches_it =
+        subst (λ place. Gets the_image ram place (detaches)) {x = base + 4 * 88} (omega only) (
+          calls_by {slot = 88} 88 163 75 0x9400004b 0xF8458210 ram (omega only) (few 88 (omega only))
+          refl refl refl
+          (stub_at 163 0xF8458210 (drop 170 (linked_words offset at))
+            (further offset at 163 (linked_words offset at) words))
+          imports.detaches_itself holds)
+
+    pub ends_with : Gets the_image ram (base + 340 + 4 * 40) (address_of unmap_symbol)
+    unfolding decode decode_more decode_richer
+    ends_with =
+        subst (λ place. Gets the_image ram place (address_of unmap_symbol)) {x = base + 4 * 125} (omega only) (
+          calls_by {slot = 72} 125 149 24 0x94000018 0xF8448210 ram (omega only) (few 125 (omega only))
+          refl refl refl
+          (stub_at 149 0xF8448210 (drop 156 (linked_words offset at))
+            (further offset at 149 (linked_words offset at) words))
+          imports.unmaps holds)
+
+    pub leaves_by : Gets the_image ram (base + 340 + 4 * 42) (address_of exit_symbol)
+    unfolding decode decode_more decode_richer
+    leaves_by =
+        subst (λ place. Gets the_image ram place (address_of exit_symbol)) {x = base + 4 * 127} (omega only) (
+          calls_by {slot = 96} 127 170 43 0x9400002b 0xF8460210 ram (omega only) (few 127 (omega only))
+          refl refl refl
+          (stub_at 170 0xF8460210 (drop 177 (linked_words offset at))
+            (further offset at 170 (linked_words offset at) words))
+          imports.exits holds)
+
+  -- ## The settings
+
+  mod _ (is_space : IsSpace mapped space) where
+    pub settings_in_image : (i : ℕ) → i < 8
+        → is_some (the_image.bytes (address_in mapped (Runtime Settings) + 16 + i)) ≡ true
+    settings_in_image i small =
+        ap is_some
+          (settings_are_in_image mapped space symbol_for
+            (address_in mapped (Runtime Settings) + 16 + i) (grind_qf only small))
+
+    pub has_default : (ram : ℕ → ℕ) → Holds ram the_image.bytes
+        → load 8 (address_in mapped (Runtime Settings) + 16) ram ≡ space.stack_size
+    has_default ram holds =
+        (holds_settings mapped space is_space ram
+          λ address inside.
+            holds address _ (settings_are_in_image mapped space symbol_for address inside)).2

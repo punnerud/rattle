@@ -1,0 +1,279 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The routine `spawn` does what the thread model asks of a spawn (`DoesSpawn`), in the caller and in the new thread. The
+-- premises are what the link gives (`HasSpawn`), what the caller gives, and what is taken of macOS (`HasThreads`).
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip, detach_symbol, quiet_of, self_symbol
+from Rattle.arm64_darwin.specs.Lemmas.Answering use has_frame
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
+from Rattle.arm64_darwin.specs.Lemmas.Beginning use HasWaysIn, starts
+from Rattle.arm64_darwin.specs.Lemmas.Child use child_words
+from Rattle.arm64_darwin.specs.Lemmas.Handing use handed_words
+from Rattle.arm64_darwin.specs.Lemmas.Kept use own_build, plain_known, plain_region
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use KeptRegisters, bare, kept
+from Rattle.arm64_darwin.specs.Lemmas.Parent use maps_region
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.Spawned use begins_kept, maps_region_kept
+use Rattle.arm64_darwin.specs.Lemmas.Spawned
+from Rattle.arm64_darwin.specs.Lemmas.Spawning use asked_or, mapped_size, spawn_words
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets
+from Rattle.arm64_darwin.specs.Lemmas.Stub use v
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use FindsError
+from Rattle.arm64_darwin.specs.Threads use
+    HasRoom, HasThreads, close_symbol, create_symbol, exit_symbol, map_symbol, to_detach, to_know_self,
+    unmap_symbol
+from Rattle.assembler.specs.Follows use core_of
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_unchanged, stored_writes
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use Core, load, stored
+from Rattle.assembler.types use Rdi, Rdx, Rsi
+from Rattle.runtime_theory.specs.Lemmas.Requests use same_word
+from Rattle.runtime_theory.specs.Lemmas.Words use read_pointer, read_u64
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleDenotation.Operations use call
+from RattleFunction.Processor use Cpu, Rights, Routine
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use Ty, u64
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Callee, Pointer, Provenance, int, ptr, to_function
+from RattleThreads.Build use Build, IsRegion, Region, region_in, setting_of
+from RattleThreads.Stubs use DoesSpawn, HasImage, IsCalled, Knowledge
+from std.Bool use Bool, true
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The three words that the caller leaves, read back.
+reads_handed : (from function argument mapping : ℕ)
+    → (function < 2 ^ 64) × (argument < 2 ^ 64) × (mapping < 2 ^ 64)
+    → let words = handed_words from function argument mapping in
+      (load 8 from words ≡ function)
+      × (load 8 (from + 8) words ≡ argument)
+      × (load 8 (from + 16) words ≡ mapping)
+reads_handed from function argument mapping are_words =
+    let one = stored 8 from function λ _. 0 in
+    let two = stored 8 (from + 8) argument one in
+    (past from (from + 16) mapping two (inl (omega only tt))
+        ∙ past from (from + 8) argument one (inl (omega only tt))
+        ∙ there from function (λ _. 0) are_words.0,
+      past (from + 8) (from + 16) mapping two (inl (omega only tt))
+        ∙ there (from + 8) argument one are_words.1,
+      there (from + 16) mapping two are_words.2)
+  where
+    past : (at place word : ℕ) (ram : ℕ → ℕ)
+        → (at + 8 ≤ place) ⊎ (place + 8 ≤ at)
+        → load 8 at (stored 8 place word ram) ≡ load 8 at ram
+    past at place word ram apart = load_unchanged 8 at (stored_writes 8 place word ram) apart
+
+    there : (place word : ℕ) (ram : ℕ → ℕ)
+        → word < 2 ^ 64
+        → load 8 place (stored 8 place word ram) ≡ word
+    there place word ram fits = load-stored 8 place word ram ∙ omega only fits
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (address_of : Name → ℕ) where
+  -- What a linked program with this routine has.
+  pub record HasSpawn : Type 0 where
+    pub base : ℕ
+    pub is_entry : build.host.image.entry Routine.spawn ≡ some base
+    pub is_aligned : base % 4 ≡ 0
+    pub is_low : base + 4500 < 2 ^ 47
+    pub code : HasRoutine build.host.image base spawn_words
+    pub child_code : HasRoutine build.host.image (base + 340) child_words
+    pub reaches : (ram : ℕ → ℕ)
+        → HasImage build ram
+        → Gets build.host.image ram (base + 4 * 40) (address_of map_symbol)
+          × Gets build.host.image ram (base + 4 * 47) (address_of close_symbol)
+          × Gets build.host.image ram (base + 4 * 67) (address_of create_symbol)
+          × Gets build.host.image ram (base + 4 * 74) (address_of unmap_symbol)
+    pub child_reaches : (ram : ℕ → ℕ)
+        → HasImage build ram
+        → Gets build.host.image ram (base + 340 + 4 * 2) quiet.knows_self
+          × Gets build.host.image ram (base + 340 + 4 * 3) quiet.detaches
+          × Gets build.host.image ram (base + 340 + 4 * 40) (address_of unmap_symbol)
+          × Gets build.host.image ram (base + 340 + 4 * 42) (address_of exit_symbol)
+    -- Where the thread locals and the settings are.
+    pub locals_start : ℕ
+    pub locals_end : ℕ
+    pub align_end : ℕ
+    pub load_address : ℕ
+    pub first_local : ℕ
+    pub settings : ℕ
+    pub default : ℕ
+    pub to_settings : Points build.host.image (base + 4 * 8) 9 settings
+    pub to_end : Points build.host.image (base + 4 * 15) 9 locals_end
+    pub to_start : Points build.host.image (base + 4 * 17) 10 locals_start
+    pub to_end_again : Points build.host.image (base + 4 * 50) 9 locals_end
+    pub to_start_again : Points build.host.image (base + 4 * 52) 10 locals_start
+    pub to_align : Points build.host.image (base + 340 + 4 * 13) 9 align_end
+    pub to_load : Points build.host.image (base + 340 + 4 * 15) 12 load_address
+    pub to_first : Points build.host.image (base + 340 + 4 * 22) 12 first_local
+    pub to_locals_end : Points build.host.image (base + 340 + 4 * 31) 9 locals_end
+    pub to_locals_start : Points build.host.image (base + 340 + 4 * 33) 10 locals_start
+    pub are_locals : (locals_start ≤ locals_end) × (locals_end < 2 ^ 47)
+    pub are_symbols : (load_address < align_end) × (align_end < 2 ^ 47) × (first_local < 2 ^ 47)
+    pub locals_are_whole : (locals_end - locals_start) % 16 ≡ 0
+    pub in_image : (i : ℕ) → i < 8 → is_some (build.host.image.bytes (settings + 16 + i)) ≡ true
+    pub settings_are_low : settings + 24 < 2 ^ 47
+    pub is_default : (ram : ℕ → ℕ) → HasImage build ram → load 8 (settings + 16) ram ≡ default
+    -- What the build says of them.
+    pub has_locals : build.locals_size ≡ locals_end - locals_start
+    pub has_align : build.locals_align ≡ align_end - load_address
+    pub has_offset : build.thread_pointer_offset ≡ 2 ^ 64 - first_local
+    pub has_size : (asked : ℕ)
+        → 16384 + build.region_size asked
+          ≡ mapped_size (asked_or default asked) (locals_end - locals_start)
+    pub is_guard : build.host.guard ≡ 16384
+    pub is_handed : build.host.handed ≡ 3
+    pub has_ways_in : HasWaysIn {quiet = quiet} {interface = interface} build
+
+mod _ {quiet : Quiet} {interface : Interface} (may_call : Name → ℕ → Bool)
+    (Good : Registers → Type 0)
+    (gives_room : (registers : Registers) → Good registers → HasRoom may_call registers.sp)
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (known : Knowledge (own_build Good build))
+    (start : Cpu (
+      KeptRegisters
+        (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        Good))
+    (is_region : IsRegion (own_build Good build) region)
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64) (address_of : Name → ℕ)
+    (is_quiet : quiet ≡ quiet_of address_of may_call)
+    (finds : FindsError quiet build.host.image)
+    (is_not_run : (rights : Rights) (cpu : Cpu Registers)
+      → (darwin_chip quiet).MayRun build.host.image rights cpu
+      → build.host.kernel.service_at cpu.registers ≡ none)
+    (has_threads : HasThreads
+      (abi_for (darwin_chip quiet) interface)
+      build.host.kernel address_of may_call) where
+  abbrev the_build : Build (
+      kept
+        (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        Good)
+  the_build = own_build Good build
+
+  abbrev plain_start : Cpu Registers
+  plain_start =
+      bare (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        Good start
+
+  abbrev Described : Provenance → Type 0
+  Described =
+      ((abi_for (darwin_chip quiet) interface).cache build.source.program build.host.image).Describes
+        known.tables
+
+  pub does_kept_spawn : HasSpawn {quiet = quiet} {interface = interface} build address_of
+      → (callee : Callee) (origin : ℕ) (argument : Pointer) (asked : ℕ)
+      → let arguments =
+          [ ptr (record { address = origin; provenance = to_function origin callee }), ptr argument,
+            int u64 (pos asked) ] in
+        IsCalled the_build (setting_of the_build region) known Routine.spawn arguments start
+        → DoesSpawn the_build region known Routine.spawn arguments start
+            (call callee [ ptr argument ] (scalar Ty.unit)) asked
+  does_kept_spawn it callee origin argument asked (is_at, passed) =
+      let first : Core = core_of (darwin_chip quiet) plain_start in
+      let declarations = build.source.program.declarations in
+      let (has_origin, is_function) =
+        read_pointer Described known.memory declarations is_for_x86
+          (record { address = origin; provenance = to_function origin callee }) (first.register Rdi)
+          omega passed.has_arguments.0 in
+      let (has_argument, is_public) =
+        read_pointer Described known.memory declarations is_for_x86 argument (first.register Rsi)
+          omega passed.has_arguments.1.0 in
+      let has_asked : first.register Rdx ≡ asked = omega only (
+        read_u64 Described known.memory declarations is_for_x86 asked (first.register Rdx)
+          passed.has_arguments.1.1.0) in
+      let frame =
+        has_frame {quiet = quiet} {interface = interface} build region
+          (plain_known Good build known) plain_start
+          (plain_region Good build is_region) is_for_x86 address_of may_call has_threads
+          (gives_room start.registers.0 start.registers.1) passed refl in
+      let w : ℕ → ℕ = v {quiet = quiet} {interface = interface} build region plain_start in
+      let locals : ℕ = it.locals_end - it.locals_start in
+      let size : ℕ = build.region_size asked in
+      let total : ℕ = mapped_size (asked_or it.default (w 2)) locals in
+      let is_total : total ≡ 16384 + size =
+        ap (λ n. mapped_size (asked_or it.default n) locals) has_asked ∙ sym (it.has_size asked) in
+      let sizes = sized (asked_or it.default asked) locals in
+      let has_room : (size % 16384 ≡ 0) × (locals + 4128 ≤ size) =
+        omega only (it.has_size asked, sizes) in
+      let from : ℕ → ℕ = λ address. total + address - locals - 24 in
+      let words : ℕ → ℕ → ℕ = λ address. handed_words (from address) (w 7) (w 6) address in
+      let Child : ℕ → Cpu Registers → Type 0 =
+        λ address.
+          Spawned.Child {quiet = quiet} {interface = interface} Good build region known start
+            callee origin argument asked it.is_guard it.is_handed (words address)
+            (range (address + 16384) size) in
+      inl (
+        maps_region_kept {quiet = quiet} {interface = interface} Good build region known start
+          callee origin argument asked it.is_guard it.is_handed words from total is_total
+          (omega only (has_room, it.has_locals))
+          (λ address. omega only (is_total, it.has_locals, has_room))
+          (maps_region {quiet = quiet} {interface = interface} build region plain_start it.base
+            it.is_aligned (omega only it.is_low) frame is_for_x86
+            (omega only (is_region.has_stack, passed.has_limit, passed.is_above_limit)) it.code
+            address_of may_call has_threads
+            (gives_room start.registers.0 start.registers.1) (λ ram image. (it.reaches ram image).3)
+            (λ ram image. (it.reaches ram image).2) (λ ram image. (it.reaches ram image).1) finds
+            (omega only passed.is_aligned) it.locals_start it.locals_end it.settings it.default
+            it.to_settings it.to_end it.to_start it.to_end_again it.to_start_again it.are_locals
+            (omega only it.locals_are_whole) it.in_image it.settings_are_low
+            (it.is_default plain_start.bytes) (λ ram image. (it.reaches ram image).0)
+            (cc only (is_at, it.is_entry)) Child
+            λ address asking is_mapped asks n later child forks keeps_public handed.
+              let new : Region = region_in build (range (address + 16384) size) in
+              let began = has_threads.begins asking.registers child.registers.0 asks.at_create forks in
+              let room = has_threads.new_stack_has_room asking.registers child.registers.0 forks in
+              let top : ℕ = address + 16384 + (size - locals) in
+              let is_from : from address ≡ top - 24 = omega only (is_total, has_room) in
+              let same_words : (a : ℕ)
+                  → in_range (range (from address) 24) a ≡ true
+                  → child.bytes a ≡ words address a =
+                λ a inside. handed a (grind_qf only (inside, is_from, it.has_locals, has_room)) in
+              let word : (place : ℕ)
+                  → (from address ≤ place) × (place ≤ from address + 16)
+                  → load 8 place child.bytes ≡ load 8 place (words address) =
+                λ place inside.
+                  same_word {scratch = in_range (range (from address) 24)} (words address) child.bytes
+                    same_words
+                    (record {
+                      each = λ _ above below. grind_qf only (above, below, inside);
+                      is_low = omega only (inside, is_from, is_mapped, is_total);
+                    }) in
+              let read =
+                reads_handed (from address) (w 7) (w 6) address (omega, omega, omega only is_mapped) in
+              begins_kept {quiet = quiet} {interface = interface} Good build n new later callee
+                argument child
+                (starts {quiet = quiet} {interface = interface} build
+                  (bare (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+                    Good child)
+                  (it.base + 340) (omega only it.is_aligned) (omega only it.is_low) it.child_code finds
+                  (rw (is_quiet, room self_symbol to_know_self, room detach_symbol to_detach) refl)
+                  address_of may_call has_threads is_not_run is_for_x86 it.child_reaches it.align_end
+                  it.load_address it.first_local it.locals_start it.locals_end it.to_align it.to_load
+                  it.to_first it.to_locals_end it.to_locals_start it.are_symbols it.are_locals
+                  it.has_locals it.locals_are_whole it.has_align it.has_offset it.is_guard
+                  it.has_ways_in address size (is_mapped.0, has_room.0)
+                  (has_room.1, omega only (is_mapped, is_total))
+                  Good gives_room (plain_known Good build later) callee origin argument
+                  (keeps_public (to_function origin callee) is_function)
+                  (keeps_public argument.provenance is_public)
+                  (began.at_routine ∙ asks.has_routine)
+                  (rw (began.has_argument, asks.has_words) (omega only (is_from, is_mapped, is_total)))
+                  (rw (← is_from)
+                    (word (from address) (omega only tt) ∙ read.0 ∙ has_origin,
+                      word (from address + 8) (omega only tt) ∙ read.1 ∙ has_argument,
+                      word (from address + 16) (omega only tt) ∙ read.2))
+                  (rw (← has_origin) omega, rw (← has_argument) omega))))
+    where
+      sized : (asked locals : ℕ)
+          → (mapped_size asked locals % 16384 ≡ 0) × (locals + 20512 ≤ mapped_size asked locals)
+      sized asked locals = omega only tt

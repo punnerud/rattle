@@ -3,7 +3,7 @@
 
 -- The invariant between a process and MIR's machine.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌-◌
 from Prim.Native.String use String
 from RattleBehavior.Behavior use Ledger
 from RattleBehavior.Budget use Usage
@@ -16,7 +16,7 @@ from RattleFunction.Operations use at_builtin, is_readable, is_writable, resumed
 from RattleFunction.Processor use Processor, Rights, atomic, plain, updates, writes
 from RattleFunction.Simulation use InSync, IsValid, State, Synchronizes
 from RattleIntegers.Integer use pos, ℤ
-from RattleLanguage.Bytes use Range, range
+from RattleLanguage.Bytes use Range, end_of, range
 from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use i64
 from RattleLanguage.Target use x86_64
@@ -39,13 +39,13 @@ from RattleThreads.Proofs.Foresight use Tags
 from RattleThreads.Proofs.Lending use MayLend, SameBeside, lent_for
 from RattleThreads.Proofs.Protocol use
     AreShared, CodeMove, MayTransfer, Protocol, Sequel, Serves, Spare, atomically, being_mapped,
-    clears, discarded, is_ahead, may_advise, no_spare, offers, on_cache, plainly, takes,
-    transfer_with, with_registers
+    discarded, fills, fresh, is_ahead, may_advise, no_spare, offers, on_cache, plainly, reserved,
+    takes, transfer_with, unclosed, with_registers
 from RattleThreads.Proofs.SharingLaws use
     HasGot, HasTouched, Local, SharingLaws, Whole, cache_of, rights_of
 from RattleThreads.Proofs.Steps.Accounts use Balances, Excuses, region_of
 from RattleThreads.Proofs.Steps.Mir use StaysSafe
-from RattleThreads.Proofs.Steps.Owing use Owes
+from RattleThreads.Proofs.Steps.Owing use Owed, Owes, Side, Table, for_own, for_spare, owed_by, owed_for_own
 from RattleThreads.Proofs.Steps.Sleepers use Naps, naps_of, no_naps
 from RattleThreads.Stubs use Loads, transfer_of, with_built
 from RattleTrees.Node use ret
@@ -176,21 +176,42 @@ open_call name row built loads footprint sent = record {
 pub data IsUnderWay : Service → (before during : Spare) → Type 0 where
   mapping : {size : ℕ} → IsUnderWay (Service.maps size) no_spare being_mapped
   advising : {part : Range} → IsUnderWay (Service.advises part) may_advise no_spare
+  closing : {part all : Range}
+      → IsUnderWay (Service.closes part) (unclosed all)
+          (reserved (fresh (range (end_of part) (all.size - part.size))))
 
-abbrev pub spares_for : Service → Spare × Spare
-spares_for (Service.advises _) = (may_advise, no_spare)
-spares_for _ = (no_spare, being_mapped)
+pub was_mapping : {size : ℕ} {before during : Spare}
+    → IsUnderWay (Service.maps size) before during
+    → (before ≡ no_spare) × (during ≡ being_mapped)
+was_mapping mapping = (refl, refl)
 
-pub spares_of : {service : Service} {before during : Spare}
-    → IsUnderWay service before during
-    → (before ≡ (spares_for service).0) × (during ≡ (spares_for service).1)
-spares_of mapping = (refl, refl)
-spares_of advising = (refl, refl)
+pub was_advising : {part : Range} {before during : Spare}
+    → IsUnderWay (Service.advises part) before during
+    → (before ≡ may_advise) × (during ≡ no_spare)
+was_advising advising = (refl, refl)
+
+pub was_closing : {part : Range} {before during : Spare}
+    → IsUnderWay (Service.closes part) before during
+    → (all : Range) × (before ≡ unclosed all)
+      × (during ≡ reserved (fresh (range (end_of part) (all.size - part.size))))
+was_closing (closing {all = all}) = (all, refl, refl)
 
 -- How long a thread's code may run before its MIR moves.
 pub data Delay (Rank : Type 0) : Type 0 where
   unranked : Delay Rank
   in_code in_service : Rank → Delay Rank
+
+mod _ {processor : Processor} where
+  abbrev pub starts_at : Option (Local processor) → Option ℕ
+  starts_at (some own) = some own.region.stack.start
+  starts_at none = none
+
+  abbrev pub owed_of : (guard : ℕ) → ThreadId → Slice processor → Side → Option Owed
+  owed_of guard id slice for_own = owed_for_own guard id (starts_at slice.own)
+  owed_of guard _ slice for_spare = owed_by guard slice.spare
+
+  abbrev pub owed_in : (guard : ℕ) → Ghost processor → Table
+  owed_in guard ghost id = owed_of guard id (slice_of ghost id)
 
 mod _ {processor : Processor} (given : Premises processor) where
   abbrev pub IsShorter : (new old : Delay given.protocol.Rank) → Type 0
@@ -252,9 +273,9 @@ mod _ {processor : Processor} (given : Premises processor) where
     rights_for _ now (plainly _) = rights_of given.build id (local_of region spare now)
     rights_for _ _ (on_cache access _ _ _ _ _ _) = atomic access
     rights_for _ _ (atomically access _ _ _) = atomic access
-    rights_for _ _ (takes index _ _ _ _) = atomic (updates (slot_at given.build index))
-    rights_for _ _ (clears _ word _ _ _) = atomic (writes word)
-    rights_for _ _ (offers index _ _ _ _ _ _ _ _ _) = atomic (updates (slot_at given.build index))
+    rights_for _ _ (takes index _ _ _ _ _) = atomic (updates (slot_at given.build index))
+    rights_for _ _ (fills _ _ word _ _ _) = atomic (writes word)
+    rights_for _ _ (offers index _ _ _ _ _ _ _ _ _ _) = atomic (updates (slot_at given.build index))
 
     abbrev pub ObeysFrom : Delay given.protocol.Rank → State processor → Type 0
     ObeysFrom delay now =
@@ -502,6 +523,7 @@ mod _ {processor : Processor} (given : Premises processor) where
       (delays : ThreadId → Delay given.protocol.Rank) (ghost : Ghost processor) : Type 0 where
     pub books : Books now.task_count now.trace now.ledger ghost
     pub shared : given.Shared (whole_of (scene_of now tags) ghost)
-    pub owes : Owes now.mapped now.leaving ghost.spares
+    pub owes :
+        Owes given.build.host.guard now.mapped now.leaving (owed_in given.build.host.guard ghost)
     pub behaves :
         (id : ThreadId) → Behaves id (now.tasks id) (delays id) (now.stable id) (slice_of ghost id)

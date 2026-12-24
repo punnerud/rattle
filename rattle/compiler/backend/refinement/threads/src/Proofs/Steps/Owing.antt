@@ -1,27 +1,65 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- The pages that threads have discarded, and have yet to unmap.
+-- The pages that are out of use, and that a thread has yet to unmap: those that it has discarded, and
+-- those that are closed below its own region and below its spare one.
 
-from Prim.Native.Nat use ℕ
-from RattleFunction.Proofs.Blocks use by_equality
-from RattleLanguage.Bytes use Range, in_range
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleFunction.Processor use Processor
+from RattleFunction.Proofs.Blocks use by_equality, by_test
+from RattleLanguage.Bytes use Range, in_range, range
 from RattleMemory.Memory use ThreadId
+from RattleThreads.Build use Build, guarded_by
 from RattleThreads.Kernel use whole_pages
-from RattleThreads.Proofs.Protocol use Spare, discarded
-from std.Bool use Bool, false, false≢true, not, true, ◌&&◌, ◌||◌
+from RattleThreads.Proofs.Guards use guard_and_pages
+from RattleThreads.Proofs.Protocol use Spare, discarded, left_over, reserved
+from RattleThreads.Proofs.SharingLaws use without_pages
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.Option use Option, none, none-ne-some, some, some-injective
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
 
-abbrev pub owed_by : Option Spare → Option Range
-owed_by (some (discarded part)) = some part
-owed_by _ = none
+-- What a thread owes them for.
+pub data Side : Type 0 where
+  for_own for_spare : Side
 
-abbrev pub OwesNoMore : (old new : Option Spare) → Type 0
-OwesNoMore old new = (part : Range) → owed_by new ≡ some part → owed_by old ≡ some part
+pub data Owed : Type 0 where
+  parted : Range → Owed  -- these pages
+  guards : (start : ℕ) → Owed  -- those that are closed below the region that starts here
 
-pub owes_nothing : {old new : Option Spare} → owed_by new ≡ none → OwesNoMore old new
-owes_nothing is_none part never = absurd (none-ne-some part (sym is_none ∙ never))
+abbrev pub Table : Type 0
+Table = ThreadId → Side → Option Owed
+
+abbrev pub closed_below : (guard start : ℕ) → Option Owed
+closed_below zero _ = none
+closed_below (suc _) start = some (guards start)
+
+abbrev pub owed_by : (guard : ℕ) → Option Spare → Option Owed
+owed_by _ (some (discarded part)) = some (parted part)
+owed_by guard (some (reserved it)) = closed_below guard it.pages.start
+owed_by guard (some (left_over it)) = closed_below guard it.pages.start
+owed_by _ _ = none
+
+-- The main thread's region isn't one that a spawn mapped.
+abbrev pub owed_for_own : (guard : ℕ) → ThreadId → (start : Option ℕ) → Option Owed
+owed_for_own guard (suc _) (some start) = closed_below guard start
+owed_for_own _ _ _ = none
+
+pub owes_for_own : (guard : ℕ) (id : ThreadId) (start : ℕ)
+    → ¬ (id ≡ 0)
+    → owed_for_own guard id (some start) ≡ closed_below guard start
+owes_for_own _ zero _ not_main = absurd (not_main refl)
+owes_for_own _ (suc _) _ _ = refl
+
+pub owes_without_region : (guard : ℕ) (id : ThreadId) → owed_for_own guard id none ≡ none
+owes_without_region _ zero = refl
+owes_without_region _ (suc _) = refl
+
+abbrev pub OwesNoMore : (old new : Option Owed) → Type 0
+OwesNoMore old new = (it : Owed) → new ≡ some it → old ≡ some it
+
+pub owes_nothing : {old new : Option Owed} → new ≡ none → OwesNoMore old new
+owes_nothing is_none it never = absurd (none-ne-some it (sym is_none ∙ never))
 
 abbrev pub IsAway : (mapped leaving : ℕ → Bool) (address : ℕ) → Type 0
 IsAway mapped leaving address = (leaving address ≡ true) × (mapped address ≡ false)
@@ -30,120 +68,382 @@ abbrev pub StaysAway : (mapped leaving new_mapped new_leaving : ℕ → Bool) �
 StaysAway mapped leaving new_mapped new_leaving =
     (address : ℕ) → IsAway mapped leaving address → IsAway new_mapped new_leaving address
 
-abbrev pub IsOwed : (spares : ThreadId → Option Spare) → ThreadId → (address : ℕ) → Type 0
-IsOwed spares id address =
-    (part : Range) × (owed_by (spares id) ≡ some part)
-    × (in_range (whole_pages part) address ≡ true)
+by_side : (one other : Side) {Goal : Type 0} → (one ≡ other → Goal) → (¬ (one ≡ other) → Goal) → Goal
+by_side for_own for_own same _ = same refl
+by_side for_spare for_spare same _ = same refl
+by_side for_own for_spare _ differs = differs λ never. cc only never
+by_side for_spare for_own _ differs = differs λ never. cc only never
 
-pub record Owes (mapped leaving : ℕ → Bool) (spares : ThreadId → Option Spare) : Type 0 where
-  pub away :
-      (id : ThreadId) (address : ℕ) → IsOwed spares id address → IsAway mapped leaving address
-  pub apart : (id other : ThreadId) (address : ℕ)
-      → IsOwed spares id address
-      → IsOwed spares other address
-      → other ≡ id
+by_key : (id : ThreadId) (side : Side) (other : ThreadId) (other_side : Side) {Goal : Type 0}
+    → ((other ≡ id) × (other_side ≡ side) → Goal)
+    → (¬ ((other ≡ id) × (other_side ≡ side)) → Goal)
+    → Goal
+by_key id side other other_side same differs =
+    by_equality other id
+      (λ is_id.
+        by_side other_side side (λ is_side. same (is_id, is_side))
+          λ not_side. differs λ it. not_side it.1)
+      λ not_id. differs λ it. not_id it.0
 
-mod _ {mapped leaving : ℕ → Bool} {spares : ThreadId → Option Spare}
-    (owes : Owes mapped leaving spares) where
-  pub owes_less : (new_mapped new_leaving : ℕ → Bool) (new : ThreadId → Option Spare)
-      → ((id : ThreadId) → OwesNoMore (spares id) (new id))
-      → ((id : ThreadId) (address : ℕ)
-          → IsOwed new id address
-          → IsAway mapped leaving address
-          → IsAway new_mapped new_leaving address)
-      → Owes new_mapped new_leaving new
-  owes_less _ _ new fewer stays =
-      let was : (id : ThreadId) (address : ℕ) → IsOwed new id address → IsOwed spares id address =
-        λ id _ it. (it.0, fewer id it.0 it.1, it.2) in
-      record {
-        away = λ id address it. stays id address it (owes.away id address (was id address it));
-        apart = λ id other address it theirs.
-            owes.apart id other address (was id address it) (was other address theirs);
-      }
+pub owes_guards : (guard start : ℕ) → 0 < guard → closed_below guard start ≡ some (guards start)
+owes_guards zero _ never = absurd (omega never)
+owes_guards (suc _) _ _ = refl
 
-  mod _ (id : ThreadId) (part : Range) (new : ThreadId → Option Spare)
-      (others : (other : ThreadId) → ¬ (other ≡ id) → new other ≡ spares other) where
-    abbrev inside : ℕ → Bool
-    inside = in_range (whole_pages part)
+mod _ (guard : ℕ) where
+  abbrev pub pages_of : Owed → Range
+  pages_of (parted part) = part
+  pages_of (guards start) = range (start - guard) guard
 
-    was_owed : (other : ThreadId) (address : ℕ)
-        → ¬ (other ≡ id)
-        → IsOwed new other address
-        → IsOwed spares other address
-    was_owed other _ differs it = (it.0, ap owed_by (sym (others other differs)) ∙ it.1, it.2)
+  abbrev pub IsOwed : (owed : Table) → ThreadId → Side → (address : ℕ) → Type 0
+  IsOwed owed id side address =
+      (it : Owed) × (owed id side ≡ some it)
+      × (in_range (whole_pages (pages_of it)) address ≡ true)
 
-    -- The pages were mapped, so nobody owed them.
-    pub owes_discarded :
-        owed_by (new id) ≡ some part
-        → ((address : ℕ) → inside address ≡ true → mapped address ≡ true)
-        → Owes
-            (λ address. not (inside address) && mapped address)
-            (λ address. inside address || leaving address)
-            new
-    owes_discarded is_owed were_mapped =
-        let is_inside : (other : ThreadId) (address : ℕ)
-            → other ≡ id
-            → IsOwed new other address
-            → inside address ≡ true =
-          λ _ address same it.
-            ap (λ pages. in_range (whole_pages pages) address)
-              (some-injective part it.0
-                (sym is_owed ∙ ap (λ who. owed_by (new who)) (sym same) ∙ it.1))
-            ∙ it.2 in
-        let not_both : (mine other : ThreadId) (address : ℕ)
-            → mine ≡ id
-            → ¬ (other ≡ id)
-            → IsOwed new mine address
-            → ¬ (IsOwed new other address) =
-          λ mine other address same differs it theirs. false≢true (
-            sym (owes.away other address (was_owed other address differs theirs)).1
-            ∙ were_mapped address (is_inside mine address same it)) in
-        record {
-          away = λ other address it.
-              by_equality other id
-                (λ same.
-                  let here = is_inside other address same it in
-                  (grind_qf only here, grind_qf only here))
-                λ differs.
-                  let old = owes.away other address (was_owed other address differs it) in
-                  (grind_qf only old.0, grind_qf only old.1);
-          apart = λ one other address it theirs.
-              by_equality one id
-                (λ mine.
-                  by_equality other id (λ also. also ∙ sym mine)
-                    λ differs. absurd (not_both one other address mine differs it theirs))
-                λ not_mine.
-                  by_equality other id
-                    (λ also. absurd (not_both other one address also not_mine theirs it))
-                    λ differs.
-                      owes.apart one other address (was_owed one address not_mine it)
-                        (was_owed other address differs theirs);
-        }
+  -- A guard lies whole below its region.
+  abbrev pub Fits : Owed → Type 0
+  Fits (parted _) = Unit
+  Fits (guards start) = guard ≤ start
 
-    -- What the others owe lies elsewhere.
-    pub owes_released : (new_mapped new_leaving : ℕ → Bool)
-        → owed_by (spares id) ≡ some part
-        → owed_by (new id) ≡ none
-        → ((address : ℕ)
-            → inside address ≡ false
+  pub record Owes (mapped leaving : ℕ → Bool) (owed : Table) : Type 0 where
+    pub away : (id : ThreadId) (side : Side) (address : ℕ)
+        → IsOwed owed id side address
+        → IsAway mapped leaving address
+    pub apart : (id : ThreadId) (side : Side) (other : ThreadId) (other_side : Side) (address : ℕ)
+        → IsOwed owed id side address
+        → IsOwed owed other other_side address
+        → (other ≡ id) × (other_side ≡ side)
+    pub fits : (id : ThreadId) (side : Side) (it : Owed) → owed id side ≡ some it → Fits it
+
+  mod _ {mapped leaving : ℕ → Bool} {owed : Table} (owes : Owes mapped leaving owed) where
+    -- What is owed after a step was owed before it, by this thread for this. That may have been another:
+    -- a new thread owes the pages that its parent owed.
+    pub owes_moved : (new_mapped new_leaving : ℕ → Bool) (new : Table)
+        (from : ThreadId → Side → ThreadId) (was_for : ThreadId → Side → Side)
+        → ((id : ThreadId) (side : Side)
+            → OwesNoMore (owed (from id side) (was_for id side)) (new id side))
+        → ((id : ThreadId) (side : Side) (other : ThreadId) (other_side : Side)
+            → (one : Owed) → new id side ≡ some one
+            → (two : Owed) → new other other_side ≡ some two
+            → from other other_side ≡ from id side
+            → was_for other other_side ≡ was_for id side
+            → (other ≡ id) × (other_side ≡ side))
+        → ((id : ThreadId) (side : Side) (address : ℕ)
+            → IsOwed new id side address
             → IsAway mapped leaving address
             → IsAway new_mapped new_leaving address)
         → Owes new_mapped new_leaving new
-    owes_released new_mapped new_leaving had has_none stays =
-        let not_mine : (other : ThreadId) (address : ℕ)
-            → IsOwed new other address
-            → ¬ (other ≡ id) =
-          λ _ _ it same.
-            none-ne-some it.0 (sym has_none ∙ ap (λ who. owed_by (new who)) (sym same) ∙ it.1) in
-        owes_less new_mapped new_leaving new
-          (λ other pages found.
-            by_equality other id
-              (λ same. absurd (
-                none-ne-some pages
-                  (sym has_none ∙ ap (λ who. owed_by (new who)) (sym same) ∙ found)))
-              λ differs. ap owed_by (sym (others other differs)) ∙ found)
-          λ other address it.
-            let differs = not_mine other address it in
-            let elsewhere : ¬ (inside address ≡ true) = λ here. differs (
-              owes.apart id other address (part, had, here) (was_owed other address differs it)) in
-            stays address (grind_qf only elsewhere)
+    owes_moved _ _ new from was_for fewer once stays =
+        let was : (id : ThreadId) (side : Side) (address : ℕ)
+            → IsOwed new id side address
+            → IsOwed owed (from id side) (was_for id side) address =
+          λ id side _ it. (it.0, fewer id side it.0 it.1, it.2) in
+        record {
+          away = λ id side address it.
+              stays id side address it
+                (owes.away (from id side) (was_for id side) address (was id side address it));
+          apart = λ id side other other_side address it theirs.
+              let same =
+                owes.apart (from id side) (was_for id side) (from other other_side)
+                  (was_for other other_side) address (was id side address it)
+                  (was other other_side address theirs) in
+              once id side other other_side it.0 it.1 theirs.0 theirs.1 same.0 same.1;
+          fits = λ id side it found.
+              owes.fits (from id side) (was_for id side) it (fewer id side it found);
+        }
+
+    pub owes_less : (new_mapped new_leaving : ℕ → Bool) (new : Table)
+        → ((id : ThreadId) (side : Side) → OwesNoMore (owed id side) (new id side))
+        → ((id : ThreadId) (side : Side) (address : ℕ)
+            → IsOwed new id side address
+            → IsAway mapped leaving address
+            → IsAway new_mapped new_leaving address)
+        → Owes new_mapped new_leaving new
+    owes_less new_mapped new_leaving new fewer stays =
+        owes_moved new_mapped new_leaving new (λ id _. id) (λ _ side. side) fewer
+          (λ _ _ _ _ _ _ _ _ same also. (same, also)) stays
+
+    mod _ (id : ThreadId) (side : Side) (mine : Owed) (new : Table)
+        (others : (other : ThreadId) (other_side : Side)
+          → ¬ ((other ≡ id) × (other_side ≡ side))
+          → OwesNoMore (owed other other_side) (new other other_side)) where
+      abbrev inside : ℕ → Bool
+      inside = in_range (whole_pages (pages_of mine))
+
+      was_owed : (other : ThreadId) (other_side : Side) (address : ℕ)
+          → ¬ ((other ≡ id) × (other_side ≡ side))
+          → IsOwed new other other_side address
+          → IsOwed owed other other_side address
+      was_owed other other_side _ differs it =
+          (it.0, others other other_side differs it.0 it.1, it.2)
+
+      -- The pages were mapped, so nobody owed them.
+      pub owes_set_aside :
+          new id side ≡ some mine
+          → Fits mine
+          → ((address : ℕ) → inside address ≡ true → mapped address ≡ true)
+          → Owes
+              (λ address. not (inside address) && mapped address)
+              (λ address. inside address || leaving address)
+              new
+      owes_set_aside is_owed mine_fits were_mapped =
+          let is_mine : (other : ThreadId) (other_side : Side) (it : Owed)
+              → (other ≡ id) × (other_side ≡ side)
+              → new other other_side ≡ some it
+              → mine ≡ it =
+            λ _ _ it same found.
+              some-injective mine it
+                (sym is_owed ∙ (λ i. new (sym same.0 i) (sym same.1 i)) ∙ found) in
+          let is_inside : (other : ThreadId) (other_side : Side) (address : ℕ)
+              → (other ≡ id) × (other_side ≡ side)
+              → IsOwed new other other_side address
+              → inside address ≡ true =
+            λ other other_side address same it.
+              ap (λ owes. in_range (whole_pages (pages_of owes)) address)
+                (is_mine other other_side it.0 same it.1)
+              ∙ it.2 in
+          let not_both : (one : ThreadId) (one_side : Side) (other : ThreadId) (other_side : Side)
+              (address : ℕ)
+              → (one ≡ id) × (one_side ≡ side)
+              → ¬ ((other ≡ id) × (other_side ≡ side))
+              → IsOwed new one one_side address
+              → ¬ (IsOwed new other other_side address) =
+            λ one one_side other other_side address same differs it theirs. false≢true (
+              sym (
+                owes.away other other_side address
+                  (was_owed other other_side address differs theirs)).1
+              ∙ were_mapped address (is_inside one one_side address same it)) in
+          record {
+            away = λ other other_side address it.
+                by_key id side other other_side
+                  (λ same.
+                    let here = is_inside other other_side address same it in
+                    (grind_qf only here, grind_qf only here))
+                  λ differs.
+                    let old =
+                      owes.away other other_side address
+                        (was_owed other other_side address differs it) in
+                    (grind_qf only old.0, grind_qf only old.1);
+            apart = λ one one_side other other_side address it theirs.
+                by_key id side one one_side
+                  (λ is_mine.
+                    by_key id side other other_side
+                      (λ also. (also.0 ∙ sym is_mine.0, also.1 ∙ sym is_mine.1))
+                      λ differs. absurd (
+                        not_both one one_side other other_side address is_mine differs it theirs))
+                  λ not_mine.
+                    by_key id side other other_side
+                      (λ also. absurd (
+                        not_both other other_side one one_side address also not_mine theirs it))
+                      λ differs.
+                        owes.apart one one_side other other_side address
+                          (was_owed one one_side address not_mine it)
+                          (was_owed other other_side address differs theirs);
+            fits = λ other other_side it found.
+                by_key id side other other_side
+                  (λ same. subst Fits (is_mine other other_side it same found) mine_fits)
+                  λ differs.
+                    owes.fits other other_side it (others other other_side differs it found);
+          }
+
+      -- What is owed for anything else lies elsewhere.
+      pub owes_released : (new_mapped new_leaving : ℕ → Bool)
+          → owed id side ≡ some mine
+          → new id side ≡ none
+          → ((address : ℕ)
+              → inside address ≡ false
+              → IsAway mapped leaving address
+              → IsAway new_mapped new_leaving address)
+          → Owes new_mapped new_leaving new
+      owes_released new_mapped new_leaving had has_none stays =
+          let not_mine : (other : ThreadId) (other_side : Side) (it : Owed)
+              → new other other_side ≡ some it
+              → ¬ ((other ≡ id) × (other_side ≡ side)) =
+            λ _ _ it found same.
+              none-ne-some it
+                (sym has_none ∙ (λ i. new (sym same.0 i) (sym same.1 i)) ∙ found) in
+          owes_less new_mapped new_leaving new
+            (λ other other_side it found.
+              others other other_side (not_mine other other_side it found) it found)
+            λ other other_side address it.
+              let differs = not_mine other other_side it.0 it.1 in
+              let elsewhere : ¬ (inside address ≡ true) = λ here. differs (
+                owes.apart id side other other_side address (mine, had, here)
+                  (was_owed other other_side address differs it)) in
+              stays address (grind_qf only elsewhere)
+
+pub stays_away : (mapped leaving : ℕ → Bool) (removes : Bool) (part : Range) (address : ℕ)
+    → in_range (whole_pages part) address ≡ false
+    → IsAway mapped leaving address
+    → IsAway (without_pages removes part mapped) (without_pages removes part leaving) address
+stays_away _ _ true _ _ outside away = (grind_qf only (outside, away), grind_qf only away)
+stays_away _ _ false _ _ _ away = away
+
+-- A region goes back with the pages that are closed below it, which were out of use already.
+pub owes_unmapped :
+    {processor : Processor} (build : Build processor) (guard : ℕ) {mapped leaving : ℕ → Bool}
+    {owed : Table}
+    → guard % 4096 ≡ 0
+    → Owes guard mapped leaving owed
+    → (id : ThreadId) (side : Side) (pages : Range) (new : Table)
+    → ((other : ThreadId) (other_side : Side)
+        → ¬ ((other ≡ id) × (other_side ≡ side))
+        → OwesNoMore (owed other other_side) (new other other_side))
+    → owed id side ≡ closed_below guard pages.start
+    → new id side ≡ none
+    → ((address : ℕ) → in_range (whole_pages pages) address ≡ true → mapped address ≡ true)
+    → (removes : Bool)
+    → let all = guarded_by build guard pages in
+      (without_pages removes pages mapped ≡ without_pages removes all mapped)
+      × Owes guard (without_pages removes all mapped) (without_pages removes all leaving) new
+      × ((address : ℕ)
+          → in_range (whole_pages all) address ≡ true
+          → mapped address || leaving address ≡ true)
+owes_unmapped _ zero {mapped} {leaving} _ owes id side pages new others _ is_none were_mapped
+      removes =
+    (refl,
+      owes_less zero owes (without_pages removes pages mapped) (without_pages removes pages leaving)
+        new
+        (λ other other_side.
+          by_key id side other other_side
+            (λ same. owes_nothing ((λ i. new (same.0 i) (same.1 i)) ∙ is_none))
+            (others other other_side))
+        λ _ _ address _ away.
+          stays_away mapped leaving removes pages address
+            (grind_qf only (away, were_mapped address)) away,
+      λ address inside. grind_qf only (were_mapped address inside))
+owes_unmapped build (suc n) {mapped} {leaving} whole owes id side pages new others had is_none
+      were_mapped removes =
+    let mine = guards pages.start in
+    let low : suc n ≤ pages.start = owes.fits id side mine had in
+    let below = range (pages.start - suc n) (suc n) in
+    let split = guard_and_pages build (suc n) pages whole low in
+    let away : (address : ℕ)
+        → in_range (whole_pages below) address ≡ true
+        → IsAway mapped leaving address =
+      λ address inside. owes.away id side address (mine, had, inside) in
+    (same_without removes below (λ address inside. (away address inside).1) split,
+      owes_released (suc n) owes id side mine new others
+        (without_pages removes (guarded_by build (suc n) pages) mapped)
+        (without_pages removes (guarded_by build (suc n) pages) leaving)
+        had is_none
+        λ address outside it.
+          stays_away mapped leaving removes (guarded_by build (suc n) pages) address
+            (grind_qf only (split address, outside, it, were_mapped address))
+            it,
+      λ address inside.
+        by_test (in_range (whole_pages below) address)
+          (λ closed. grind_qf only (away address closed))
+          λ outside. grind_qf only (split address, inside, outside, were_mapped address))
+  where
+    same_without : (does : Bool) (below : Range)
+        → ((address : ℕ) → in_range (whole_pages below) address ≡ true → mapped address ≡ false)
+        → ((address : ℕ)
+            → in_range (whole_pages (guarded_by build (suc n) pages)) address
+              ≡ (in_range (whole_pages below) address || in_range (whole_pages pages) address))
+        → without_pages does pages mapped
+          ≡ without_pages does (guarded_by build (suc n) pages) mapped
+    same_without true below are_gone split = fun_ext λ address.
+        by_test (in_range (whole_pages below) address)
+          (λ closed. rw (are_gone address closed) (grind_qf only tt))
+          λ outside. grind_qf only (split address, outside)
+    same_without false _ _ _ = refl
+
+-- A new thread's region was the parent's spare one, and the child owes what is closed below it.
+mod _ (guard : ℕ) {mapped leaving : ℕ → Bool} {owed : Table} (owes : Owes guard mapped leaving owed)
+    (id child : ThreadId) (new : Table) (is_other : ¬ (child ≡ id)) where
+  abbrev owed_from : ThreadId → Side → ThreadId
+  owed_from other for_own = cond (eqb other child) id other
+  owed_from other for_spare = other
+
+  abbrev owed_as : ThreadId → Side → Side
+  owed_as other for_own = cond (eqb other child) for_spare for_own
+  owed_as _ for_spare = for_spare
+
+  pub owes_handed_over :
+      new child for_own ≡ owed id for_spare
+      → new child for_spare ≡ none
+      → new id for_spare ≡ none
+      → OwesNoMore (owed id for_own) (new id for_own)
+      → ((other : ThreadId) (side : Side)
+          → ¬ (other ≡ child)
+          → ¬ (other ≡ id)
+          → OwesNoMore (owed other side) (new other side))
+      → Owes guard mapped leaving new
+  owes_handed_over takes_over child_has_none has_none mine others =
+      owes_moved guard owes mapped leaving new owed_from owed_as fewer once λ _ _ _ _ away. away
+    where
+      at_least : (other : ThreadId) (side : Side)
+          → ¬ (other ≡ child)
+          → OwesNoMore (owed other side) (new other side)
+      at_least other side not_child =
+          by_equality other id
+            (λ same.
+              subst (λ it. OwesNoMore (owed it side) (new it side)) (sym same)
+                (elim side as (λ side. OwesNoMore (owed id side) (new id side)) [
+                  | for_own ↦ mine
+                  | for_spare ↦ owes_nothing has_none
+                ]))
+            (others other side not_child)
+
+      is_from_child : (other : ThreadId)
+          → other ≡ child
+          → (owed_from other for_own ≡ id) × (owed_as other for_own ≡ for_spare)
+      is_from_child other same =
+          let is_child = (eqb-eq-true_iff other child).1 same in (rw is_child refl, rw is_child refl)
+
+      is_from_same : (other : ThreadId)
+          → ¬ (other ≡ child)
+          → (owed_from other for_own ≡ other) × (owed_as other for_own ≡ for_own)
+      is_from_same other differs =
+          let not_child = (eqb-eq-false_iff other child).1 differs in
+          (rw not_child refl, rw not_child refl)
+
+      fewer : (other : ThreadId) (side : Side)
+          → OwesNoMore (owed (owed_from other side) (owed_as other side)) (new other side)
+      fewer other for_own =
+          by_equality other child
+            (λ same.
+              rw ((eqb-eq-true_iff other child).1 same)
+                (λ _ found. sym takes_over ∙ ap (λ it. new it for_own) (sym same) ∙ found))
+            λ differs. rw ((eqb-eq-false_iff other child).1 differs) (at_least other for_own differs)
+      fewer other for_spare =
+          by_equality other child
+            (λ same.
+              owes_nothing (ap (λ it. new it for_spare) same ∙ child_has_none))
+            (at_least other for_spare)
+
+      once : (one : ThreadId) (side : Side) (other : ThreadId) (other_side : Side)
+          → (it : Owed) → new one side ≡ some it
+          → (theirs : Owed) → new other other_side ≡ some theirs
+          → owed_from other other_side ≡ owed_from one side
+          → owed_as other other_side ≡ owed_as one side
+          → (other ≡ one) × (other_side ≡ side)
+      once _ for_spare _ for_spare _ _ _ _ same _ = (same, refl)
+      once one for_own other for_spare _ _ theirs found same as_same =
+          by_equality one child
+            (λ is_child.
+              absurd (none-ne-some theirs (
+                sym has_none
+                ∙ ap (λ it. new it for_spare) (sym (same ∙ (is_from_child one is_child).0))
+                ∙ found)))
+            λ differs. absurd (cc only (as_same, (is_from_same one differs).1))
+      once one for_spare other for_own it found _ _ same as_same =
+          by_equality other child
+            (λ is_child.
+              absurd (none-ne-some it (
+                sym has_none
+                ∙ ap (λ it. new it for_spare) (sym (sym same ∙ (is_from_child other is_child).0))
+                ∙ found)))
+            λ differs. absurd (cc only (as_same, (is_from_same other differs).1))
+      once one for_own other for_own _ _ _ _ same as_same =
+          by_equality one child
+            (λ is_child.
+              by_equality other child (λ also. (also ∙ sym is_child, refl))
+                λ differs. absurd (
+                  cc only (as_same, (is_from_same other differs).1, (is_from_child one is_child).1)))
+            λ not_one.
+              by_equality other child
+                (λ is_child. absurd (
+                  cc only (as_same, (is_from_same one not_one).1, (is_from_child other is_child).1)))
+                λ differs.
+                  (sym (is_from_same other differs).0 ∙ same ∙ (is_from_same one not_one).0, refl)

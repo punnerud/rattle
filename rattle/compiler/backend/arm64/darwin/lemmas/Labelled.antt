@@ -5,46 +5,42 @@
 --
 -- After `witness/lemmas/Function.antt` in roscopeco/rattle, commit da0d20e22, whose steps have no labels.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌
+from Rattle.arm64_darwin.specs.Lemmas.Bytes use AreBytes
 from Rattle.arm64_witness.specs.Lemmas.Listing use
-    FitsSlot, Labels, Tracks, follows, is_fine, label_count, labels_after, opened, relocated_bytes,
+    FitsSlot, Labels, Tracks, are_at_words, each_at_word, follows, is_fine, label_count, labels_after, opened, relocated_bytes,
     slot_size, starts, with_symbol
 from Rattle.assembler.specs.Assembler use
-    Appends, Binds, Draft, Fragment, Given, GoesByStub, Is, Meets, Nothing, Placement, Refers, RefersTo,
-    RefersToLabel, RefersToSymbol, Separately, WithLabel, empty, from_far, from_near, label_address,
-    label_offset, ◌▹◌
+    Appends, Binds, Draft, Fragment, Given, Is, IsValid, Meets, Nothing, Placement, RefersToLabel,
+    RefersToSymbol, Separately, WithLabel, empty, label_offset, ◌▹◌
 from Rattle.assembler.specs.Encoding use encode, near_opcode, relative_opcode
-from Rattle.assembler.specs.Instructions use
-    Call, FarCall, FarJump, FarJumpIf, Instruction, Jump, JumpIf, LoadAddress, RelativeOp
+from Rattle.assembler.specs.Instructions use Instruction, RelativeOp
 from Rattle.assembler.specs.Lemmas.Appends use
-    appends_nothing, finished_meets, length-resolved, with_binding, with_instruction, with_jump, ◌▸◌
+    appends_nothing, finished_meets, weaken, with_binding, with_instruction, with_jump, ◌▸◌
+from Rattle.assembler.specs.Lemmas.Joins use appends_code, separately, valid_with_code, with_code
 from Rattle.assembler.specs.Lemmas.Symbols use with_reference
-from Rattle.object.specs.Code use AreInside, Code, relocate
+from Rattle.object.specs.Code use AllSlide, AreInside, Code, relocate, slides
 from Rattle.object.specs.Lemmas.Relocate use length-relocate
-from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.object.types use relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from Rattle.table_listings.types use Bind, Emit, Goto
+from RattleLanguage.Options use all
 from native.Bool use eqb, ltb
-from native.List use length
+from native.List use length, length-append
 from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
-from std.Path use ap, refl, subst, sym, ◌≡◌
+from std.Path use refl, subst, subst⁻¹, ◌≡◌
 
 -- ## Steps
 
--- A symbol's address may take a way round, and then nothing says that the code after it comes later.
-abbrev pub is_direct : RelativeOp → Bool
-is_direct (LoadAddress _) = false
-is_direct _ = true
-
 pub data Step : Type 0 where
   does : Instruction → Step
-  refers : (op : RelativeOp) → is_direct op ≡ true → Symbol → Step
+  refers : RelativeOp → Symbol → Step
   goes : RelativeOp → (label : ℕ) → Step
   binds : (label : ℕ) → Step
 
 abbrev pub IsStep : Step → Fragment
 IsStep (does i) = Is i
-IsStep (refers op _ symbol) = RefersToSymbol op symbol
+IsStep (refers op symbol) = RefersToSymbol op symbol
 IsStep (goes op label) = RefersToLabel op label
 IsStep (binds label) = Binds label
 
@@ -54,7 +50,7 @@ AreSteps (first ∷ rest) = IsStep first ▹ AreSteps rest
 
 abbrev with_step : Draft → Step → Draft
 with_step draft (does i) = with_instruction draft i
-with_step draft (refers op _ symbol) = with_reference draft op symbol
+with_step draft (refers op symbol) = with_reference draft op symbol
 with_step draft (goes op label) = with_jump draft op label
 with_step draft (binds label) = with_binding draft label
 
@@ -64,7 +60,7 @@ with_steps draft (first ∷ rest) = with_steps (with_step draft first) rest
 
 abbrev step_size : Step → ℕ
 step_size (does i) = length (encode i)
-step_size (refers op _ _) = length (relative_opcode op) + 4
+step_size (refers op _) = length (relative_opcode op) + 4
 step_size (goes op _) = length (near_opcode op) + 4
 step_size (binds _) = 0
 
@@ -74,7 +70,7 @@ steps_size (first ∷ rest) = step_size first + steps_size rest
 
 abbrev step_is_fine : Step → (size : ℕ) → Labels → Bool
 step_is_fine (does i) = is_fine (Emit i)
-step_is_fine (refers _ _ _) = λ _ _. true
+step_is_fine (refers _ _) = λ _ _. true
 step_is_fine (goes op label) = is_fine (Goto op label)
 step_is_fine (binds label) = is_fine (Bind label)
 
@@ -94,7 +90,7 @@ follow_one : (step : Step) {draft : Draft} {size : ℕ} {labels : Labels}
     → Tracks (with_step draft step) (size + step_size step) (labels_then step size labels)
       × Appends draft (with_step draft step) (IsStep step)
 follow_one (does i) so_far fine = follows so_far (Emit i) fine
-follow_one (refers op _ symbol) so_far _ = with_symbol so_far op symbol
+follow_one (refers op symbol) so_far _ = with_symbol so_far op symbol
 follow_one (goes op label) so_far fine = follows so_far (Goto op label) fine
 follow_one (binds label) so_far fine = follows so_far (Bind label) fine
 
@@ -117,12 +113,17 @@ follow (first ∷ rest) {draft} {size} {labels} so_far fine =
 unfoldable pub draft_for : List Step → Draft
 draft_for = with_steps (opened label_count)
 
-unfoldable pub code_for : List Step → Code
-code_for steps =
-    let draft = draft_for steps in
-    record draft.code {
-      bytes = relocate (label_offset draft.labels) 0 draft.jumps draft.code.bytes;
-    }
+abbrev pub finished : Draft → Code
+finished draft = record draft.code {
+  bytes = relocate (label_offset draft.labels) 0 draft.jumps draft.code.bytes;
+}
+
+-- The body has labels of its own. So it's finished before it's joined to what sets up the frame.
+unfoldable pub joined_for : (front body : List Step) → Draft
+joined_for front body = with_code (draft_for front) (finished (draft_for body))
+
+unfoldable pub code_for : (front body : List Step) → Code
+code_for front body = finished (joined_for front body)
 
 -- ## Fragments that are steps
 
@@ -131,47 +132,15 @@ pub record Coded (fragment : Fragment) : Type 0 where
   pub meets : (rest : List Step) (at : Placement) (from to : ℕ)
       → AreSteps (before rest) at from to
       → (fragment ▹ AreSteps rest) at from to
-  pub goes_up :
-      (rest : List Step) (at : Placement) (from to : ℕ) (it : AreSteps (before rest) at from to)
-      → from ≤ (meets rest at from to it).middle
-
-reference_goes_up : (op : RelativeOp) {address : ℕ} {at : Placement} {from to : ℕ}
-    → RefersTo op address at from to
-    → from ≤ to
-reference_goes_up Jump it = omega only it.1.code.ends
-reference_goes_up (JumpIf _) it = omega only it.1.code.ends
-reference_goes_up Call it = omega only it.1.code.ends
-reference_goes_up FarCall it = omega only it.1.ends
-reference_goes_up (LoadAddress _) it = omega only it.1.ends
-reference_goes_up FarJump it = omega only it.1.ends
-reference_goes_up (FarJumpIf _) it = omega only it.1.ends
-
-pub step_goes_up : (step : Step) (at : Placement) (from to : ℕ) → IsStep step at from to → from ≤ to
-step_goes_up (does _) _ _ _ it = omega only it.ends
-step_goes_up (goes op _) _ from to it = reference_goes_up op it
-step_goes_up (binds _) _ _ _ it = omega only it.0
-step_goes_up (refers (LoadAddress _) never _) _ _ _ _ = absurd (cc only never)
-step_goes_up (refers op _ _) _ _ _ (from_near it) = reference_goes_up op it
-step_goes_up (refers Call _ _) _ _ _ (from_far it) = reference_goes_up Call it.leaves
-step_goes_up (refers FarCall _ _) _ _ _ (from_far it) = reference_goes_up FarCall it.leaves
-step_goes_up (refers Jump _ _) _ _ _ (from_far it) = reference_goes_up Jump it.leaves
-step_goes_up (refers (JumpIf c) _ _) _ _ _ (from_far it) = reference_goes_up (JumpIf c) it.leaves
-step_goes_up (refers FarJump _ _) _ _ _ (from_far it) = reference_goes_up FarJump it.leaves
-step_goes_up (refers (FarJumpIf c) _ _) _ _ _ (from_far it) = reference_goes_up (FarJumpIf c) it.leaves
 
 abbrev pub step : (one : Step) → Coded (IsStep one)
-step one = record {
-  before = λ rest. one ∷ rest;
-  meets = λ _ _ _ _ it. it;
-  goes_up = λ _ at from _ it. step_goes_up one at from it.middle it.first;
-}
+step one = record { before = λ rest. one ∷ rest; meets = λ _ _ _ _ it. it }
 
 abbrev pub emit : {i : Instruction} → Coded (Is i)
 emit {i} = step (does i)
 
-abbrev pub refer :
-    {op : RelativeOp} {symbol : Symbol} → is_direct op ≡ true → Coded (RefersToSymbol op symbol)
-refer {op} {symbol} direct = step (refers op direct symbol)
+abbrev pub refer : {op : RelativeOp} {symbol : Symbol} → Coded (RefersToSymbol op symbol)
+refer {op} {symbol} = step (refers op symbol)
 
 abbrev pub go : {op : RelativeOp} {label : ℕ} → Coded (RefersToLabel op label)
 go {op} {label} = step (goes op label)
@@ -183,7 +152,6 @@ abbrev pub nothing : Coded Nothing
 nothing = record {
   before = λ rest. rest;
   meets = λ _ _ from _ it. record { middle = from; first = refl; rest = it };
-  goes_up = λ _ _ _ _ _. omega only tt;
 }
 
 infixr 20 ◌then◌
@@ -198,10 +166,6 @@ abbrev pub ◌then◌ : {First Next : Fragment} → Coded First → Coded Next �
         first = record { middle = early.middle; first = early.first; rest = late.first };
         rest = late.rest;
       };
-  goes_up = λ rest at from to it.
-      let early = first.meets (next.before rest) at from to it in
-      omega only (first.goes_up (next.before rest) at from to it,
-        next.goes_up rest at early.middle to early.rest);
 }
 
 -- The same steps, for a fragment that asks no more.
@@ -218,7 +182,6 @@ as_well gives inside = record {
         first = gives at from found.middle found.first;
         rest = found.rest;
       };
-  goes_up = inside.goes_up;
 }
 
 abbrev pub given :
@@ -229,234 +192,104 @@ abbrev pub labelled :
     {fragment : ℕ → Fragment} (label : ℕ) → Coded (fragment label) → Coded (WithLabel fragment)
 labelled label = as_well λ _ _ _ code. record { label = label; code = code }
 
--- ## Code with a place of its own
-
-abbrev binds_it : (label : ℕ) → List Step → Bool
-binds_it _ [] = false
-binds_it label (binds other ∷ rest) = eqb other label || binds_it label rest
-binds_it label (_ ∷ rest) = binds_it label rest
-
--- One that these go to is among those that all of them bind.
-abbrev stays_inside : (all : List Step) → Step → Bool
-stays_inside all (goes _ label) = binds_it label all
-stays_inside _ _ = true
-
-abbrev pub stay_inside : (all : List Step) → List Step → Bool
-stay_inside _ [] = true
-stay_inside all (first ∷ rest) = stays_inside all first && stay_inside all rest
-
-all_go_up :
-    (steps : List Step) (at : Placement) (from to : ℕ) → AreSteps steps at from to → from ≤ to
-all_go_up [] _ _ _ is = omega only is
-all_go_up (first ∷ rest) at from to it =
-    omega only
-      (step_goes_up first at from it.middle it.first, all_go_up rest at it.middle to it.rest)
-
-is_later : (label : ℕ) (steps : List Step) (at : Placement) (from to : ℕ)
-    → AreSteps steps at from to
-    → binds_it label steps ≡ true
-    → from ≤ label_address at label
-is_later _ [] _ _ _ _ never = absurd (cc only never)
-is_later label (first ∷ rest) at from to it bound =
-    let up = step_goes_up first at from it.middle it.first in
-    let later = is_later label rest at it.middle to it.rest in here first up later it.first bound
-  where
-    here : (first : Step)
-        → from ≤ it.middle
-        → (binds_it label rest ≡ true → it.middle ≤ label_address at label)
-        → IsStep first at from it.middle
-        → binds_it label (first ∷ rest) ≡ true
-        → from ≤ label_address at label
-    here (binds other) up later is bound =
-        elim (eqb other label) as (λ same. eqb other label ≡ same → from ≤ label_address at label) [
-          | true ↦ λ same.
-              let its : other ≡ label = grind_qf only same in
-              omega only (subst (λ n. label_address at n ≡ from) its is.1)
-          | false ↦ λ other_one. omega only (up, later (grind_qf only (other_one, bound)))
-        ]
-          refl
-    here (does _) up later _ bound = omega only (up, later bound)
-    here (refers _ _ _) up later _ bound = omega only (up, later bound)
-    here (goes _ _) up later _ bound = omega only (up, later bound)
-
-mod _ (at : Placement) (base : ℕ) (is_after : at.base ≤ base)
-    (is_inside : base ≤ at.image.end) where
-  abbrev apart : Placement
-  apart = record {
-    image = at.image;
-    base = base;
-    offset = λ label. label_address at label - base;
-    has_label = λ label. omega only (is_after, is_inside, at.has_label label);
-  }
-
-  same : {i : Instruction} {from to : ℕ} → Is i at from to → Is i apart from to
-  same it = record {
-    has_text = it.has_text;
-    ends = it.ends;
-    in_range = it.in_range;
-    is_aligned = it.is_aligned;
-  }
-
-  same_reference : (op : RelativeOp) {distance from to : ℕ}
-      → Refers op distance at from to
-      → Refers op distance apart from to
-  same_reference Jump it = record { is_far = it.is_far; code = same it.code }
-  same_reference (JumpIf _) it = record { is_far = it.is_far; code = same it.code }
-  same_reference Call it = record { is_far = it.is_far; code = same it.code }
-  same_reference FarCall it = same it
-  same_reference (LoadAddress _) it = same it
-  same_reference FarJump it = same it
-  same_reference (FarJumpIf _) it = same it
-
-  same_way : {op : RelativeOp} {address from to : ℕ}
-      → RefersTo op address at from to
-      → RefersTo op address apart from to
-  same_way {op} (distance, it, lands) = (distance, same_reference op it, lands)
-
-  same_stub : {op : RelativeOp} {address from to : ℕ}
-      → GoesByStub op address at from to
-      → GoesByStub op address apart from to
-  same_stub it = record {
-    stub = it.stub;
-    stub_end = it.stub_end;
-    leaves = same_way it.leaves;
-    goes_on =
-        let loads = it.goes_on.first in
-        let code = loads.code in
-        record {
-          middle = it.goes_on.middle;
-          first = record {
-            low = loads.low;
-            high = loads.high;
-            code = record {
-              middle = code.middle;
-              first = same code.first;
-              rest = record {
-                middle = code.rest.middle;
-                first = same code.rest.first;
-                rest = record {
-                  middle = code.rest.rest.middle;
-                  first = same code.rest.rest.first;
-                  rest = same code.rest.rest.rest;
-                };
-              };
-            };
-            lands = loads.lands;
-          };
-          rest = same it.goes_on.rest;
-        };
-  }
-
-  same_step : (all : List Step) (step : Step) (from to : ℕ)
-      → stays_inside all step ≡ true
-      → base ≤ from
-      → ((label : ℕ) → binds_it label all ≡ true → base ≤ label_address at label)
-      → IsStep step at from to
-      → IsStep step apart from to
-  same_step _ (does _) _ _ _ _ _ it = same it
-  same_step _ (goes op label) _ _ stays _ later (distance, it, lands) =
-      (distance, same_reference op it, omega only (lands, later label stays))
-  same_step _ (binds _) _ _ _ up _ it = (it.0, omega only (it.1, up))
-  same_step _ (refers _ _ _) _ _ _ _ _ (from_near it) = from_near (same_way it)
-  same_step _ (refers (LoadAddress _) never _) _ _ _ _ _ _ = absurd (cc only never)
-  same_step _ (refers Call _ _) _ _ _ _ _ (from_far it) = from_far (same_stub it)
-  same_step _ (refers FarCall _ _) _ _ _ _ _ (from_far it) = from_far (same_stub it)
-  same_step _ (refers Jump _ _) _ _ _ _ _ (from_far it) = from_far (same_stub it)
-  same_step _ (refers (JumpIf _) _ _) _ _ _ _ _ (from_far it) = from_far (same_stub it)
-  same_step _ (refers FarJump _ _) _ _ _ _ _ (from_far it) = from_far (same_stub it)
-  same_step _ (refers (FarJumpIf _) _ _) _ _ _ _ _ (from_far it) = from_far (same_stub it)
-
-  same_steps : (all steps : List Step) (from to : ℕ)
-      → stay_inside all steps ≡ true
-      → base ≤ from
-      → ((label : ℕ) → binds_it label all ≡ true → base ≤ label_address at label)
-      → AreSteps steps at from to
-      → AreSteps steps apart from to
-  same_steps _ [] _ _ _ _ _ is = is
-  same_steps all (first ∷ rest) from to stay up later it =
-      let stays : stays_inside all first ≡ true = grind_qf only stay in
-      record {
-        middle = it.middle;
-        first = same_step all first from it.middle stays up later it.first;
-        rest =
-            same_steps all rest it.middle to (grind_qf only stay)
-              (omega only (up, step_goes_up first at from it.middle it.first)) later it.rest;
-      }
-
 -- ## The function
 
-abbrev pub fits : List Step → Bool
-fits steps =
+abbrev are_assembled : List Step → Bool
+are_assembled steps =
     are_fine steps 0 (opened label_count).labels
-    && ltb 0 (steps_size steps)
     && ltb (steps_size steps) slot_size
+    && eqb (steps_size steps % 4) 0
 
--- The steps, which end in the image.
-abbrev Within : List Step → Fragment
-Within steps at from to = AreSteps steps at from to × (at.base ≤ from) × (to ≤ at.image.end)
+abbrev all_slide : List (Relocation Symbol) → Bool
+all_slide = all λ (it : Relocation Symbol). slides it.field
 
-pub has_code : {First Second : Fragment} (first : Coded First) (second : Coded Second)
-    → let body = second.before [] in
-      let steps = first.before body in
-      fits steps ≡ true
-      → stay_inside body body ≡ true
-      → FitsSlot (code_for steps) × Meets (code_for steps) (First ▹ Separately Second)
-unfolding code_for draft_for
-has_code {First} {Second} first second good stay =
-    let body = second.before [] in
-    let steps = first.before body in
+abbrev pub fits : (front body : List Step) → Bool
+fits front body =
+    are_assembled front
+    && are_assembled body
+    && ltb 0 (steps_size front + steps_size body)
+    && ltb (steps_size front + steps_size body) slot_size
+    && all_slide (code_for front body).relocations
+    && are_at_words (code_for front body).relocations
+    && all (λ n. ltb n 256) (code_for front body).bytes
+
+each_slides :
+    (relocations : List (Relocation Symbol)) → all_slide relocations ≡ true → AllSlide relocations
+each_slides [] _ _ _ never = absurd (omega only never)
+each_slides (_ ∷ _) good zero _ _ = grind_qf only good
+each_slides (_ ∷ rest) good (suc k) default inside =
+    each_slides rest (grind_qf only good) k default (omega only inside)
+
+are_all_bytes : (bytes : List ℕ) → all (λ n. ltb n 256) bytes ≡ true → AreBytes bytes
+are_all_bytes [] _ _ = omega only
+are_all_bytes (_ ∷ _) good zero = grind_qf only good
+are_all_bytes (_ ∷ rest) good (suc i) = are_all_bytes rest (grind_qf only good) i
+
+record Assembled (steps : List Step) (fragment : Fragment) : Type 0 where
+  has_size : length (draft_for steps).code.bytes ≡ steps_size steps
+  valid : IsValid (draft_for steps)
+  is_supported : (draft_for steps).is_supported ≡ true
+  appends : Appends empty (draft_for steps) fragment
+
+assembled : {fragment : Fragment} (coded : Coded fragment)
+    → are_assembled (coded.before []) ≡ true
+    → Assembled (coded.before []) fragment
+unfolding draft_for
+assembled {fragment} coded good =
+    let steps = coded.before [] in
     let (opening, opens) = starts label_count in
     let (_, last, adds) = follow steps opening (grind_qf only good) in
-    let draft = with_steps (opened label_count) steps in
-    let offset = label_offset draft.labels in
-    let room : (0 < steps_size steps) × (steps_size steps < slot_size) = grind_qf only good in
-    let same = length-relocate offset 0 draft.jumps draft.code.bytes last.valid.jumps in
+    record {
+      has_size = omega only last.has_size;
+      valid = last.valid;
+      is_supported = last.is_supported;
+      appends = weaken (opens ▸ adds) λ at from to both.
+          let here = subst (λ start. AreSteps steps at start to) both.first both.rest in
+          let found = coded.meets [] at from to here in
+          subst⁻¹ (fragment at from) found.rest found.first;
+    }
+
+pub has_code : {First Second : Fragment} (first : Coded First) (second : Coded Second)
+    → let front = first.before [] in
+      let body = second.before [] in
+      fits front body ≡ true
+      → FitsSlot (code_for front body) × Meets (code_for front body) (First ▹ Separately Second)
+unfolding code_for joined_for
+has_code {First} {Second} first second good =
+    let front = first.before [] in
+    let body = second.before [] in
+    let before = assembled first (grind_qf only good) in
+    let after = assembled second (grind_qf only good) in
+    let own = finished (draft_for body) in
+    let own_offset = label_offset (draft_for body).labels in
+    let own_size : length own.bytes ≡ length (draft_for body).code.bytes =
+      length-relocate own_offset 0 (draft_for body).jumps (draft_for body).code.bytes
+        after.valid.jumps in
+    let small : steps_size body < slot_size = grind_qf only good in
+    let own_meets : Meets own Second =
+      finished_meets Second after.valid (omega only (after.has_size, small)) after.is_supported
+        (λ _. omega only (after.has_size, small)) after.appends in
+    let own_inside : AreInside own.relocations (length own.bytes) =
+      subst⁻¹ (AreInside own.relocations) own_size after.valid.relocations in
+    let words : steps_size body % 4 ≡ 0 = grind_qf only good in
+    let is_whole : length own.bytes % 4 ≡ 0 = omega only (own_size, after.has_size, words) in
+    let valid = valid_with_code own before.valid own_inside is_whole in
+    let draft = joined_for front body in
+    let joined = length-append (draft_for front).code.bytes own.bytes in
+    let room : (0 < steps_size front + steps_size body)
+        × (steps_size front + steps_size body < slot_size) =
+      grind_qf only good in
+    let same =
+      length-relocate (label_offset draft.labels) 0 draft.jumps draft.code.bytes valid.jumps in
     (record {
-      has_room = omega only (same, last.has_size, room);
-      slide = last.slide;
-      are_inside = subst (AreInside draft.code.relocations) (sym same) last.valid.relocations;
-      are_bytes = relocated_bytes offset 0 draft.jumps draft.code.bytes last.are_bytes;
+      has_room = omega only (same, joined, own_size, before.has_size, after.has_size, room);
+      slide = each_slides draft.code.relocations (grind_qf only good);
+      at_words = each_at_word draft.code.relocations (grind_qf only good);
+      are_inside = subst⁻¹ (AreInside draft.code.relocations) same valid.relocations;
+      are_bytes = are_all_bytes (finished draft).bytes (grind_qf only good);
     },
-      λ image base loaded.
-        let ends : Appends empty draft (Within steps) = record {
-          keeps = λ at placed. (opens ▸ adds).keeps at placed;
-          adds = λ at placed.
-              let both = (opens ▸ adds).adds at placed in
-              (subst (λ from. AreSteps steps at from (at.base + length draft.code.bytes)) both.first
-                  both.rest,
-                omega only tt,
-                omega only (placed.is_loaded.is_inside, length-resolved at last.valid));
-        } in
-        let it =
-          finished_meets (Within steps) last.valid (omega only (last.has_size, room))
-            last.is_supported (λ _. omega only (last.has_size, room)) ends image base loaded in
-        let at : Placement = record {
-          image = image;
-          base = base;
-          offset = it.offset;
-          has_label = it.has_label;
-        } in
-        let early = first.meets body at base it.to it.meets.0 in
-        let middle = early.middle in
-        let up : base ≤ middle = first.goes_up body at base it.to it.meets.0 in
-        let is_low : middle ≤ image.end =
-          omega only (all_go_up body at middle it.to early.rest, it.meets.2) in
-        let alone =
-          same_steps at middle up is_low body body middle it.to stay (omega only)
-            (λ label bound. is_later label body at middle it.to early.rest bound) early.rest in
-        let late = second.meets [] (apart at middle up is_low) middle it.to alone in
-        record {
-          offset = it.offset;
-          has_label = it.has_label;
-          to = it.to;
-          meets = record {
-            middle = middle;
-            first = early.first;
-            rest = record {
-              offset = (apart at middle up is_low).offset;
-              has_label = (apart at middle up is_low).has_label;
-              to = late.middle;
-              meets = late.first;
-            };
-          };
-        })
+      finished_meets (First ▹ Separately Second) valid
+        (omega only (joined, own_size, before.has_size, after.has_size, room)) before.is_supported
+        (λ _. omega only (joined, own_size, before.has_size, after.has_size, room))
+        (before.appends
+          ▸ separately own Second own_meets (appends_code own before.valid own_inside is_whole)))

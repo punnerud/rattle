@@ -1,0 +1,218 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A new thread from its three words to its function: the limit, the thread pointer, and a stack whose first word is where
+-- the function comes back.
+
+from Arm64.Decode use
+    add, adr, bits64, br, decode, decode_more, ldr, madd, movz, pre, richer, str, sub, sub_immediate,
+    sum, udiv, unscaled
+from Arm64.Richer use Bitwise, bitwise_constant, decode_richer
+from Arm64.Execute use signed
+from Arm64.State use Registers
+from Prim.Native.Nat use bit_and, compare, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.arm64_darwin.specs.Lemmas.Asking
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points, narrows
+from Rattle.arm64_darwin.specs.Lemmas.Child use child_words
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use without
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Operands use same_load, same_store
+from Rattle.assembler.specs.Follows use AllPass, Runs
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Machine use load, stored
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from native.Bits use bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_and-zero
+from native.Compare use is_eq
+from native.Nat use div-le_self, div-mul-le_self
+from std.Bool use Bool, cond, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- A multiple of 16 has nothing in the bits that the mask clears.
+masked : (n : ℕ) → n % 16 ≡ 0 → n < 2 ^ 64 → bit_and n 18446744073709551600 ≡ n
+masked n is_whole is_word =
+    let low : bit_and n 18446744073709551600 % 2 ^ 4 ≡ 0 =
+      bit_and-mod-two-pow 4 n 18446744073709551600 ∙ bit_and-zero (n % 2 ^ 4) in
+    let high : bit_and n 18446744073709551600 / 2 ^ 4 ≡ n / 2 ^ 4 % 2 ^ 60 =
+      bit_and-div-two-pow 4 n 18446744073709551600 ∙ bit_and-two-pow-sub-one 60 (n / 2 ^ 4) in
+    omega only (low, high, is_whole, is_word)
+
+-- The first thread local's place, as the thread model rounds it.
+abbrev pub rounded : (top align : ℕ) → ℕ
+rounded top align = (top + (align - 1)) / align * align
+
+-- What the function finds. X17 has where its code starts.
+abbrev pub ready : (base mapping argument function top align first_local entry : ℕ) → List (ℕ × ℕ)
+ready base mapping argument function top align first_local entry = [
+  (4, top - 8), (16, base + 4 * 31), (17, entry), (5, 0),
+  (14, (rounded top align + (2 ^ 64 - first_local)) % 2 ^ 64), (15, mapping + 20496), (3, mapping),
+  (7, argument), (10, function),
+]
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Then : Cpu Registers → Type 0)
+    (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47)
+    (code : HasRoutine image base child_words) (ram : ℕ → ℕ) where
+  abbrev At : (k : ℕ) → List (ℕ × ℕ) → Cpu Registers → Type 0
+  At k known = Knows (base + 4 * k) sp known ram
+
+  abbrev Goes : Cpu Registers → Type 0
+  Goes = Runs arm64_chip image (plain readable writable) Then
+
+  -- Words 8 to 30.
+  pub leads : (words mapping argument function top align_end load_address first_local entry : ℕ)
+      → Points image (base + 4 * 13) 9 align_end
+      → Points image (base + 4 * 15) 12 load_address
+      → Points image (base + 4 * 22) 12 first_local
+      → (load_address < align_end) × (align_end < 2 ^ 47) × (first_local < 2 ^ 47)
+      → (top % 16 ≡ 0) × (8 ≤ top) × (top < 2 ^ 47) × (mapping < 2 ^ 47)
+      → (8 ≤ function) × (function < 2 ^ 64)
+      → AllPass readable (range (function - 8) 8)
+      → load 8 (function - 8) ram ≡ entry
+      → AllPass writable (range (top - 8) 8)
+      → ((after : Cpu Registers)
+          → Knows entry sp
+              (ready base mapping argument function top (align_end - load_address) first_local entry)
+              (stored 8 (top - 8) (base + 4 * 31) ram) after
+          → Goes after)
+      → {now : Cpu Registers}
+      → At 8 [ (0, top), (3, mapping), (7, argument), (10, function), (19, words) ] now
+      → Goes now
+  unfolding decode decode_more decode_richer
+  leads words mapping argument function top align_end load_address first_local entry to_align to_load
+        to_first are_symbols is_top is_function can_read is_entry can_write rest knows =
+      let align : ℕ = align_end - load_address in
+      Asking.spells {readable = readable} {writable = writable} Then base sp is_aligned is_low 8 15
+          20496 0 0 0 knows omega refl
+          (record {
+            are_small = (omega, omega, omega, omega);
+            first = 0xD28A020F;
+            second = 0xF2A0000F;
+            third = 0xF2C0000F;
+            fourth = 0xF2E0000F;
+            has_first = code 8 omega refl;
+            has_second = code 9 omega refl;
+            has_third = code 10 omega refl;
+            has_fourth = code 11 omega refl;
+            first_means = refl;
+            second_means = refl;
+            third_means = refl;
+            fourth_means = refl;
+          })
+        λ _ a.
+      Library.gives {readable = readable} {writable = writable} Then base sp is_aligned is_low
+          {value = mapping + 20496} {i = sum add 15 15 3} 12 15 _ a omega (code 12 omega refl) refl
+          refl refl refl (rw (a.has.0, a.has.1.1.0) (omega only is_top))
+        λ _ b.
+      Asking.points {readable = readable} {writable = writable} Then base sp is_aligned is_low 13 9 b
+          omega refl to_align
+        λ _ c.
+      Asking.points {readable = readable} {writable = writable} Then base sp is_aligned is_low 15 12 c
+          omega refl to_load
+        λ _ d.
+      Library.gives {readable = readable} {writable = writable} Then base sp is_aligned is_low
+          {value = align} {i = sum sub 9 9 12} 17 9 _ d omega (code 17 omega refl) refl refl refl refl
+          (rw (d.has.1.0, d.has.0) (omega only are_symbols))
+        λ _ e.
+      Library.gives {readable = readable} {writable = writable} Then base sp is_aligned is_low
+          {value = align - 1} {i = sub_immediate 11 9 1} 18 11 _ e omega (code 18 omega refl) refl refl
+          refl refl (rw e.has.0 (omega only are_symbols))
+        λ _ f.
+      Library.gives {readable = readable} {writable = writable} Then base sp is_aligned is_low
+          {value = top + (align - 1)} {i = sum add 11 0 11} 19 11 _ f omega (code 19 omega refl) refl
+          refl refl refl (rw (f.has.0, f.has.1.1.1.1.0) (omega only (are_symbols, is_top)))
+        λ _ g.
+      Library.gives {readable = readable} {writable = writable} Then base sp is_aligned is_low
+          {value = (top + (align - 1)) / align} {i = udiv 11 11 9} 20 11 _ g omega
+          (code 20 omega refl) refl refl refl refl
+          (rw (g.has.0, g.has.1.0) (divided (top + (align - 1)) align (omega only are_symbols)
+              (omega only (are_symbols, is_top))))
+        λ _ h.
+      Library.gives {readable = readable} {writable = writable} Then base sp is_aligned is_low
+          {value = rounded top align} {i = madd 11 11 9 31} 21 11 _ h omega (code 21 omega refl) refl
+          refl refl refl (rw (h.has.0, h.has.1.0) (omega only (is_rounded, are_symbols, is_top)))
+        λ _ i.
+      Asking.points {readable = readable} {writable = writable} Then base sp is_aligned is_low 22 12 i
+          omega refl to_first
+        λ _ j.
+      Library.gives {readable = readable} {writable = writable} Then base sp is_aligned is_low
+          {value = (rounded top align + (2 ^ 64 - first_local)) % 2 ^ 64} {i = sum sub 14 11 12} 24 14 _
+          j omega (code 24 omega refl) refl refl refl refl
+          (rw (j.has.1.0, j.has.0) (omega only (are_symbols, is_rounded, is_top)))
+        λ _ l.
+      Library.gives {readable = readable} {writable = writable} Then base sp is_aligned is_low
+          {value = top} {i = richer (bitwise_constant true Bitwise.and 18446744073709551600 4 0)} 25 4 _
+          l omega (code 25 omega refl) refl refl refl refl
+          (rw (l.has.1.1.1.1.1.0, in_word, masked top is_top.0 (omega only is_top)) (omega only is_top))
+        λ _ m.
+      Library.gives {readable = readable} {writable = writable} Then base sp is_aligned is_low
+          {value = 0} {i = movz 5 0 0} 26 5 _ m omega (code 26 omega refl) refl refl refl refl omega
+        λ now_n n.
+      Entering.sets {readable = readable} {writable = writable} Then base sp {value = entry}
+          {i = ldr bits64 unscaled 17 10 504} 108 112 17 _ n
+          (is_aligned, omega, omega only is_low, omega) (code 27 omega refl) refl refl
+          (rw (at_entry now_n n) can_read) refl
+          (rw (at_entry now_n n, n.has_ram, same_load 8 (function - 8) ram, is_entry)
+            (omega only (load-lt 8 (function - 8) ram, is_entry)))
+          refl
+        λ _ o.
+      Library.gives {readable = readable} {writable = writable} Then base sp is_aligned is_low
+          {value = base + 4 * 31} {i = adr 16 12} 28 16 _ o omega (code 28 omega refl) refl refl refl
+          refl (rw o.at (omega only is_low))
+        λ now_p p.
+      let q =
+        narrows
+          [ (4, top), (16, base + 4 * 31), (17, entry), (5, 0),
+            (14, (rounded top align + (2 ^ 64 - first_local)) % 2 ^ 64), (15, mapping + 20496),
+            (3, mapping), (7, argument), (10, function) ]
+          [ (16, base + 4 * 31), (17, entry), (5, 0), (4, top),
+            (14, (rounded top align + (2 ^ 64 - first_local)) % 2 ^ 64), (12, first_local),
+            (11, rounded top align), (9, align), (15, mapping + 20496), (0, top), (3, mapping),
+            (7, argument), (10, function), (19, words) ]
+          (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))))) p in
+      let below : (now_p.registers.x 4 % 2 ^ 64 + signed 9 504) % 2 ^ 64 ≡ top - 8 =
+        rw q.has.0 (omega only is_top) in
+      Entering.step {readable = readable} {writable = writable} Then base sp
+        {i = str bits64 pre 16 4 504} q.at
+        (omega only is_aligned) (code 29 omega refl) refl refl (rw below can_write)
+        (Entering.step {readable = readable} {writable = writable} Then base sp
+          {pc = base + 4 * 30} {i = br 17} (rw q.at (omega only is_low)) (omega only is_aligned)
+          (code 30 omega refl) refl refl tt
+          (rest _ (record {
+            at = q.has.1.1.0;
+            has_sp = q.has_sp;
+            has = (rw below (omega only is_top), q.has.1);
+            has_ram =
+                rw (below, q.has.1.0, q.has_ram)
+                  (same_store 8 (top - 8) (base + 4 * 31) ram);
+          })))
+    where
+      align_of : ℕ
+      align_of = align_end - load_address
+
+      in_word : top % 2 ^ 64 ≡ top
+      in_word = omega only is_top
+
+      -- As `UDIV` does it, which gives 0 for a division by 0.
+      divided : (n by : ℕ)
+          → 0 < by
+          → n < 2 ^ 64
+          → cond (is_eq (compare by 0)) 0 (n / by) % 2 ^ 64 ≡ n / by
+      divided n zero never _ = absurd (omega only never)
+      divided n (suc by) _ is_word = grind_qf only (div-le_self n (suc by), is_word)
+
+      is_rounded : rounded top align_of ≤ top + (align_of - 1)
+      is_rounded = div-mul-le_self (top + (align_of - 1)) align_of
+
+      at_entry : {known : List (ℕ × ℕ)} (now : Cpu Registers)
+          → At 27
+              ((5, 0) ∷ (4, top)
+                ∷ (14, (rounded top align_of + (2 ^ 64 - first_local)) % 2 ^ 64) ∷ (12, first_local)
+                ∷ (11, rounded top align_of) ∷ (9, align_of) ∷ (15, mapping + 20496) ∷ (0, top)
+                ∷ (3, mapping) ∷ (7, argument) ∷ (10, function) ∷ known)
+              now
+          → (now.registers.x 10 % 2 ^ 64 + signed 9 504) % 2 ^ 64 ≡ function - 8
+      at_entry now n = rw n.has.1.1.1.1.1.1.1.1.1.1.0 (omega only is_function)

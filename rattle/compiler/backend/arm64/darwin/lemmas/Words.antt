@@ -8,24 +8,28 @@ from std.List use List, [], ◌∷◌
 
 -- ## The settings
 
-abbrev pub store_words : (rest : List ℕ) → List ℕ
-store_words rest =
+-- The size of the program's tables, which the start code writes in the settings: 256 MiB.
+abbrev pub all_tables : ℕ
+all_tables = 0xD2A20011  -- MOV X17, #0x10000000
+
+abbrev pub store_words : (sized : ℕ) (rest : List ℕ) → List ℕ
+store_words sized rest =
     0x8B110211  -- ADD X17, X16, X17
     ∷ 0xF8000211  -- STUR X17, [X16]
-    ∷ 0xD2A20011  -- MOV X17, #0x10000000
+    ∷ sized
     ∷ 0xF8008211  -- STUR X17, [X16, #8]
     ∷ rest
 
 -- The settings are as far from the word after the distance as it says.
-abbrev pub start_words : (gap : ℕ) (rest : List ℕ) → List ℕ
-start_words gap rest =
+abbrev pub start_words : (sized gap : ℕ) (rest : List ℕ) → List ℕ
+start_words sized gap rest =
     0x100000B0  -- ADR X16, the address after the distance
     ∷ 0x98000071  -- LDRSW X17, the distance
     ∷ 0x8B110210  -- ADD X16, X16, X17
     ∷ 0x14000002  -- B past the distance
     ∷ gap
     ∷ 0xD2801011  -- MOV X17, #128
-    ∷ store_words rest
+    ∷ store_words sized rest
 
 -- ## The rest
 
@@ -49,7 +53,7 @@ jump_words gap rest =
 
 abbrev pub leave_words : List ℕ
 leave_words = [
-  0x9100019F,  -- MOV SP, X12
+  0xD503201F,  -- NOP: SP is as the start code left it, since no instruction that runs writes it
   0xD61F01A0,  -- BR X13
 ]
 
@@ -106,3 +110,62 @@ fill_words to_first to_end to_base rest = address_words to_first (
         ∷ address_words to_base (
             0x14000006  -- B to the test
             ∷ turn_words rest)))
+
+-- ## Any program's start
+
+-- After the settings: it asks libSystem to ignore SIGPIPE, and gives `main` a part of the stack that the
+-- process has. Libsystem keeps the 64 KiB next to SP. What has to last over the call is in X19 and X20,
+-- since C's convention keeps those.
+
+-- `_exit` is the first import and `sigaction` the second.
+abbrev pub ask_words : (to_table : ℕ) (rest : List ℕ) → List ℕ
+ask_words to_table rest = address_words to_table (
+    0xF8400213  -- LDUR X19, [X16]
+    ∷ 0xF8408211  -- LDUR X17, [X16, #8]
+    ∷ 0x8B1F0214  -- MOV X20, X16
+    ∷ 0xD28001A0  -- MOV X0, #13
+    ∷ 0x10000401  -- ADR X1, the action
+    ∷ 0xD2800002  -- MOV X2, #0
+    ∷ 0x1000005E  -- ADR X30, the word after the next
+    ∷ 0xD61F0220  -- BR X17
+    ∷ rest)
+
+-- Where the two traps are reached, the process gives up: SIGPIPE isn't ignored, or the stack isn't
+-- above the program.
+abbrev pub place_words : (rest : List ℕ) → List ℕ
+place_words rest =
+    0x34000040  -- CBZ W0, past the trap
+    ∷ 0xD4200020  -- BRK #1
+    ∷ 0x910003EC  -- MOV X12, SP
+    ∷ 0xD2A00031  -- MOV X17, #65536
+    ∷ 0xCB110184  -- SUB X4, X12, X17
+    ∷ 0xCB140091  -- SUB X17, X4, X20
+    ∷ 0xD28007ED  -- MOV X13, #63
+    ∷ 0x9ACD2631  -- LSR X17, X17, X13
+    ∷ 0xB4000051  -- CBZ X17, past the trap
+    ∷ 0xD4200020  -- BRK #1
+    ∷ rest
+
+-- X15 is the least that X4 may be. The thread pointer in X14 is 0, as thread locals stay in the image.
+abbrev pub give_words : (rest : List ℕ) → List ℕ
+give_words rest =
+    0x8B1F026D  -- MOV X13, X19
+    ∷ 0x98000211  -- LDRSW X17, the stack's size
+    ∷ 0xCB11008F  -- SUB X15, X4, X17
+    ∷ 0x98000271  -- LDRSW X17, the reserve
+    ∷ 0x8B1101EF  -- ADD X15, X15, X17
+    ∷ 0xD280000E  -- MOV X14, #0
+    ∷ 0xD2800111  -- MOV X17, #8
+    ∷ 0xCB110084  -- SUB X4, X4, X17
+    ∷ rest
+
+-- The action of 16 bytes ignores a signal.
+abbrev pub open_words : (to_table to_main size reserve : ℕ) → List ℕ
+open_words to_table to_main size reserve = ask_words to_table (
+    place_words (give_words (
+      0x100000F0  -- ADR X16, where `main` returns to
+      ∷ 0xF8000090  -- STUR X16, [X4]
+      ∷ jump_words to_main (
+          0xD61F01A0  -- BR X13
+          ∷ 0xD4200020  -- BRK #1, since `_exit` doesn't return
+          ∷ size ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ reserve ∷ []))))

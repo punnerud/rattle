@@ -1,0 +1,303 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The six routines of a program that starts threads, waits, wakes or maps pages: a linked program has their code, and each
+-- does what the original's theorem about threads asks of it. `Serving.antt` puts them beside the system calls.
+--
+-- A program has all six or none. The guard below a new thread's region is part of the host then, so `map_pages` alone
+-- couldn't be proved for a program without `spawn`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip, quiet_of
+from Rattle.arm64_darwin.specs.Lemmas.Answering use IsAt
+from Rattle.arm64_darwin.specs.Lemmas.Granted use does_kept_map
+use Rattle.arm64_darwin.specs.Lemmas.Hosted
+from Rattle.arm64_darwin.specs.Lemmas.Kept use own_build
+use Rattle.arm64_darwin.specs.Lemmas.Lifting
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use KeptRegisters
+from Rattle.arm64_darwin.specs.Lemmas.Promise use does_kept_unmap, does_kept_wait, does_kept_wake
+from Rattle.arm64_darwin.specs.Lemmas.Remapping use does_kept_remap, remap_words
+use Rattle.arm64_darwin.specs.Lemmas.Routed
+from Rattle.arm64_darwin.specs.Lemmas.Routed use
+    HasRoutine, IsImported, IsPlaced, all_fit, words_are
+from Rattle.arm64_darwin.specs.Lemmas.ShortCode use
+    map_code, map_is_there, map_size, unmap_code, unmap_is_there, unmap_size, wait_code,
+    wait_is_there, wait_size, wake_code, wake_is_there, wake_size
+use Rattle.arm64_darwin.specs.Lemmas.Sleeping
+from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use agreed, spawn_code
+from Rattle.arm64_darwin.specs.Lemmas.SpawnHosted use has_spawn
+use Rattle.arm64_darwin.specs.Lemmas.SpawnLinked
+from Rattle.arm64_darwin.specs.Lemmas.Spawns use does_kept_spawn
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use FindsError
+from Rattle.arm64_darwin.specs.Threads use
+    HasRoom, HasThreads, to_know_task, to_map, wait_symbol, wake_symbol, yield_symbol
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.link.specs.Placement use start_of_item
+from Rattle.object.specs.Code use Code, has_near, little_endian
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.types use
+    LocalsEnd, MapPages, Marker, RemapPages, Runtime, Spawn, UnmapPages, Wait, Wake,
+    contents-Contents as Kinds, symbol-Runtime as Runtimes, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Routines use Hole
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
+    Mapped, address_of, has_item, image_end, image_of, item_is_inside, items, stack_is_above
+from Rattle.runtime_theory.specs.Lemmas.Memory.Space use IsSpace
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from Rattle.runtime_theory.specs.Lemmas.Theorem.Compiled use IsCompiled
+from Rattle.x64_refinement.specs.Linking use abi_of, interface_of
+use RattleBehavior.Behavior
+from RattleDenotation.Operations use Builtin
+from RattleFunction.Operations use IsRoutine
+from RattleFunction.Processor use Cpu, Processor, Rights, Routine
+from RattleInstances.Calls use Allows
+from RattleInstances.Proofs.Calls.Trees use may_perform
+from RattleLanguage.Value use Value
+from RattleThreads.Build use Build, IsRegion, Region, setting_of
+from RattleThreads.Kernel use Kernel
+from RattleThreads.Stubs use Does, IsCalled, Knowledge
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, []
+from std.Logic use inl, inr
+from std.Option use Option, none
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- ## What is linked with it
+
+abbrev pub remap_code : Code
+remap_code = record { bytes = code_bytes remap_words; relocations = [] }
+
+pub record ThreadRoutines (among : List Definition) : Type 0 where
+  pub maps : HasRoutine among (Runtime MapPages) map_code
+  pub unmaps : HasRoutine among (Runtime UnmapPages) unmap_code
+  pub remaps : HasRoutine among (Runtime RemapPages) remap_code
+  pub spawns : HasRoutine among (Runtime Spawn) spawn_code
+  pub waits : HasRoutine among (Runtime Wait) wait_code
+  pub wakes : HasRoutine among (Runtime Wake) wake_code
+
+mod _ (mapped : Mapped) where
+  -- The table of imports, from the ninth word on. `spawn` has the first seven of these, and `unmap_pages` one of those.
+  pub record ThreadImports (quiet : Quiet) (address_of_function : Name → ℕ) : Type 0 where
+    pub spawning :
+        SpawnLinked.HasImports mapped address_of_function quiet.knows_self quiet.detaches
+    pub sleeps : IsImported mapped 104 (address_of_function wait_symbol)
+    pub yields : IsImported mapped 112 (address_of_function yield_symbol)
+    pub wakes : IsImported mapped 120 (address_of_function wake_symbol)
+    pub to_map : IsImported mapped 128 quiet.takes_map
+    pub to_know_task : IsImported mapped 136 quiet.knows_task
+
+  -- The linker has a routine at a multiple of 16, and the table close to it.
+  pub is_placed : (name : Runtimes) (code : Code) (size : ℕ)
+      → HasRoutine (items mapped) (Runtime name) code
+      → size_of (Kinds.Code code) ≡ size
+      → has_near code.relocations ≡ true
+      → IsPlaced mapped (Runtime name) size
+  is_placed name code size (it, is_listed, same, is) has_size nears =
+      let offset = mapped.program.offset in
+      let held = has_item mapped is_listed in
+      let first : start_of_item offset it ≡ offset (Runtime name) = ap offset same in
+      let own_size : size_of it.contents ≡ size = ap size_of is ∙ has_size in
+      let slot : start_of_item offset it % 16 ≡ 0 = elim held.starts_a_slot [
+        | inl (_, local) ↦ absurd (cc only (local, same))
+        | inr starts ↦ starts
+      ] in
+      let near : offset (Marker LocalsEnd) < 2 ^ 31 = held.reaches (rw is nears) in
+      let inside = (item_is_inside mapped is_listed).1 in
+      record {
+        is_aligned = omega only (first, slot, mapped.program.has_bounds.is_aligned.0);
+        is_below = omega only (first, own_size, inside);
+        is_near = omega only near;
+        is_low = omega only (stack_is_above mapped, mapped.stack_is_above);
+      }
+
+-- ## The routines
+
+wake_length : size_of (Kinds.Code wake_code) ≡ 132
+wake_length = wake_size
+
+wait_length : size_of (Kinds.Code wait_code) ≡ 172
+wait_length = wait_size
+
+unmap_length : size_of (Kinds.Code unmap_code) ≡ 188
+unmap_length = unmap_size
+
+map_length : size_of (Kinds.Code map_code) ≡ 200
+map_length = map_size
+
+spawn_length : size_of (Kinds.Code spawn_code) ≡ 708
+unfolding code_bytes little_endian
+spawn_length = refl
+
+mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Space)
+    (is_space : IsSpace mapped space) {holes : List Hole}
+    (compiled : IsCompiled source (darwin_chip quiet) mapped [] holes)
+    (kernel : Kernel (Hosted.processor quiet source mapped space is_space compiled))
+    (address_of_function : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool)
+    (Good : (Hosted.processor quiet source mapped space is_space compiled).Registers → Type 0)
+    (gives_room : (registers : (Hosted.processor quiet source mapped space is_space compiled).Registers)
+      → Good registers
+      → HasRoom may_call registers.sp)
+    (is_quiet : quiet ≡ quiet_of address_of_function may_call)
+    (finds : FindsError quiet (Hosted.image quiet source mapped space is_space compiled))
+    (is_not_run : (rights : Rights)
+        (cpu : Cpu (Hosted.processor quiet source mapped space is_space compiled).Registers)
+      → (darwin_chip quiet).MayRun
+          (Hosted.image quiet source mapped space is_space compiled)
+          rights cpu
+      → kernel.service_at cpu.registers ≡ none)
+    (has_threads : HasThreads
+      (abi_of (darwin_chip quiet) (Hosted.linking quiet source mapped space is_space compiled))
+      kernel address_of_function may_call)
+    (routines : ThreadRoutines (items mapped))
+    (imports : ThreadImports mapped quiet address_of_function) where
+  abbrev processor : Processor
+  processor = Hosted.processor quiet source mapped space is_space compiled
+
+  abbrev symbols : Routine → Option Symbol
+  symbols = Hosted.symbol_for quiet source mapped space is_space compiled
+
+  -- `spawns` is the build's own word for this kind of program.
+  abbrev plain : (spawns : Bool) → Build processor
+  plain spawns = Hosted.build quiet source mapped space is_space compiled kernel spawns
+
+  abbrev own : (spawns : Bool) → Build (Lifting.kept processor Good)
+  own spawns = own_build Good (plain spawns)
+
+  -- The mapping call needs room for the two functions that it calls.
+  gives_map_room : (registers : processor.Registers)
+      → Good registers
+      → quiet.has_map_room registers.sp ≡ true
+  gives_map_room registers good =
+      let room = gives_room registers good in
+      subst⁻¹ (λ (it : Quiet). it.has_map_room registers.sp ≡ true) is_quiet
+        (rw (room _ to_know_task, room _ to_map) refl)
+
+  serves_one : (region : Region) (known : Knowledge (own true))
+      (start : Cpu (KeptRegisters processor Good))
+      → IsRegion (own true) region
+      → (o : Builtin) (routine : Routine) (arguments : List Value)
+      → IsRoutine o routine arguments
+      → may_perform (record { calls = λ _. false; asks = true }) (inl o) ≡ true
+      → IsCalled (own true) (setting_of (own true) region) known routine arguments start
+      → Does (own true) region known routine arguments start o
+  unfolding std.Option.bind code_bytes little_endian
+  serves_one region known start is_region _ _ _ (IsRoutine.maps {size}) _ called =
+      let placed =
+        is_placed mapped MapPages map_code 200 routines.maps map_length refl in
+      let ((code, knowing), mapping) =
+        map_is_there mapped space symbols routines.maps placed imports.to_know_task
+          imports.to_map in
+      does_kept_map {quiet = quiet}
+        {interface = interface_of (Hosted.linking quiet source mapped space is_space compiled)}
+        may_call Good gives_room gives_map_room (plain true) region known start is_region
+        compiled.is_for_x86 address_of_function has_threads finds refl
+        {base = address_of mapped (Runtime MapPages)}
+        (record {
+          is_entry = refl;
+          is_aligned = placed.is_aligned;
+          is_low = omega only (placed.is_below, placed.is_low);
+        })
+        code (λ ram image. knowing ram image.1) (λ ram image. mapping ram image.1) size called
+  serves_one region known start is_region _ _ _ (IsRoutine.unmaps {pointer} {size}) _ called =
+      let placed =
+        is_placed mapped UnmapPages unmap_code 188 routines.unmaps unmap_length refl in
+      let (code, reaches) =
+        unmap_is_there mapped space symbols routines.unmaps placed imports.spawning.unmaps in
+      does_kept_unmap {quiet = quiet}
+        {interface = interface_of (Hosted.linking quiet source mapped space is_space compiled)}
+        may_call Good gives_room (plain true) region known start is_region compiled.is_for_x86
+        address_of_function has_threads {base = address_of mapped (Runtime UnmapPages)}
+        (record {
+          is_entry = refl;
+          is_aligned = placed.is_aligned;
+          is_low = omega only (placed.is_below, placed.is_low);
+        })
+        code (λ image. reaches start.bytes image.1) (λ _. refl) pointer size called
+  serves_one region known start is_region _ _ _ (IsRoutine.remaps {pointer} {size} {new_size}) _
+        called =
+      let symbol = Runtime RemapPages in
+      let offset = mapped.program.offset in
+      let words =
+        words_are mapped space symbols remap_code remap_words routines.remaps refl
+          (all_fit remap_words refl) refl in
+      let (it, is_listed, same, is) = routines.remaps in
+      let held = has_item mapped is_listed in
+      let first : start_of_item offset it ≡ offset symbol =
+        ap offset same in
+      let own_size : size_of it.contents ≡ 12 =
+        ap size_of is ∙ refl in
+      let slot : start_of_item offset it % 16 ≡ 0 = elim held.starts_a_slot [
+        | inl (_, local) ↦ absurd (cc only (local, same))
+        | inr starts ↦ starts
+      ] in
+      let inside = (item_is_inside mapped is_listed).1 in
+      does_kept_remap {quiet = quiet}
+        {interface = interface_of (Hosted.linking quiet source mapped space is_space compiled)}
+        may_call Good gives_room (plain true) region known start is_region compiled.is_for_x86
+        address_of_function has_threads {base = address_of mapped symbol}
+        (record {
+          is_entry = refl;
+          is_aligned = omega only (first, slot, mapped.program.has_bounds.is_aligned.0);
+          is_low =
+              omega only (first, own_size, inside, stack_is_above mapped, mapped.stack_is_above);
+        })
+        (agreed offset (offset symbol) remap_words remap_words refl words) pointer size new_size
+        called
+  serves_one region known start is_region _ _ _
+        (IsRoutine.spawns {callee} {origin} {argument} {asked}) _ called =
+      let placed = is_placed mapped Spawn spawn_code 708 routines.spawns spawn_length refl in
+      let (it, is_listed, _, is) = routines.spawns in
+      let is_short : mapped.program.offset (Marker LocalsEnd) < 2 ^ 31 =
+        (has_item mapped is_listed).reaches (rw is refl) in
+      does_kept_spawn {quiet = quiet}
+        {interface = interface_of (Hosted.linking quiet source mapped space is_space compiled)}
+        may_call Good gives_room (plain true) region known start is_region compiled.is_for_x86
+        address_of_function is_quiet finds is_not_run has_threads
+        (has_spawn quiet source mapped space is_space compiled kernel address_of_function
+          routines.spawns placed is_short imports.spawning)
+        callee origin argument asked called
+  serves_one region known start is_region _ _ _
+        (IsRoutine.waits {pointer} {expected} {has_timeout} {nanoseconds}) _ called =
+      let placed = is_placed mapped Wait wait_code 172 routines.waits wait_length refl in
+      let ((code, sleeping), yielding) =
+        wait_is_there mapped space symbols routines.waits placed imports.sleeps imports.yields in
+      does_kept_wait {quiet = quiet}
+        {interface = interface_of (Hosted.linking quiet source mapped space is_space compiled)}
+        may_call Good gives_room (plain true) region known start is_region compiled.is_for_x86
+        address_of_function has_threads {base = address_of mapped (Runtime Wait)}
+        (record {
+          is_entry = refl;
+          is_aligned = placed.is_aligned;
+          is_low = omega only (placed.is_below, placed.is_low);
+        })
+        code (λ image. sleeping start.bytes image.1) (λ image. yielding start.bytes image.1)
+        pointer expected has_timeout nanoseconds called
+  serves_one region known start is_region _ _ _ (IsRoutine.wakes {address} {count}) _ called =
+      let placed = is_placed mapped Wake wake_code 132 routines.wakes wake_length refl in
+      let (code, reaches) =
+        wake_is_there mapped space symbols routines.wakes placed imports.wakes in
+      does_kept_wake {quiet = quiet}
+        {interface = interface_of (Hosted.linking quiet source mapped space is_space compiled)}
+        may_call Good gives_room (plain true) region known start is_region compiled.is_for_x86
+        address_of_function has_threads {base = address_of mapped (Runtime Wake)}
+        (record {
+          is_entry = refl;
+          is_aligned = placed.is_aligned;
+          is_low = omega only (placed.is_below, placed.is_low);
+        })
+        code (λ image. reaches start.bytes image.1) address count called
+  serves_one _ _ _ _ _ _ _ IsRoutine.calls_system never _ = cc only never
+  serves_one _ _ _ _ _ _ _ IsRoutine.calls_system_with_six never _ = cc only never
+
+  pub serves_threads : (spawns : Bool)
+      → spawns ≡ true
+      → (region : Region) (known : Knowledge (own spawns))
+        (start : Cpu (KeptRegisters processor Good))
+      → IsRegion (own spawns) region
+      → (o : Builtin) (routine : Routine) (arguments : List Value)
+      → IsRoutine o routine arguments
+      → may_perform (record { calls = λ _. false; asks = true }) (inl o) ≡ true
+      → IsCalled (own spawns) (setting_of (own spawns) region) known routine arguments start
+      → Does (own spawns) region known routine arguments start o
+  serves_threads true _ = serves_one
+  serves_threads false never = cc only never

@@ -3,7 +3,7 @@
 
 -- Inside one of the linker's routines: up to a request, on from its answer, and back to the caller.
 
-from Prim.Native.Nat use suc, ℕ, ◌<◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from RattleDenotation.Operations use on_memory
 from RattleFunction.Agreement use Agree, IsWellFormed, MayBecome
 from RattleFunction.Cache use Updates, no_updates
@@ -18,8 +18,9 @@ from RattleLanguage.MemoryOp use MemoryOp
 from RattleLanguage.Value use Pointer, Value, unit
 from RattleMachine.Thread use Thread
 from RattleMemory.Memory use Memory, ThreadId
-from RattleThreads.Build use Build, Region, kept_at, setting_of, source_in
+from RattleThreads.Build use Build, Region, guarded, kept_at, setting_of, source_in
 from RattleThreads.Kernel use LentStack, Service, advises, in_lent, unmaps
+from RattleThreads.Proofs.Guards use guards_none
 from RattleThreads.Proofs.Lending use MayLend, SameBeside, still_agrees
 from RattleThreads.Proofs.Protocol use
     Reserve, Spare, discarded, for_advice, for_release, for_unreserve, left_over, may_advise,
@@ -30,8 +31,8 @@ from RattleThreads.Proofs.Solo.Ranks use if_resumed
 from RattleThreads.Proofs.Solo.Slots use by_taking
 from RattleThreads.Proofs.Solo.Stretches use after_stretch, free_is_private, moved
 from RattleThreads.Stubs use
-    Condition, IsPublicIn, Knowledge, MakesRoom, OnResult, Releases, Requests, RequestsOnly,
-    ReturnsOn, RunsWithin, encoding_in, provenance_of, stack_below
+    Condition, IsPublicIn, Knowledge, MakesRoom, MakesRoomWith, OnResult, Releases, Requests,
+    RequestsOnly, ReturnsOn, ReturnsValue, RunsWithin, encoding_in, provenance_of, stack_below
 from std.Bool use Bool, false, false≢true, true
 from std.List use List, []
 from std.Option use Option, some
@@ -261,7 +262,7 @@ mod _ (thread : Thread) (Then : Condition build) (m : ℕ)
   pub unreserving : (spare : Reserve) (later : State processor) (n : ℕ)
       → InStub later.memory later.cpu.bytes later.tables
       → Requests build scratch
-          (unmaps spare.pages)
+          (unmaps (guarded build spare.pages))
           (λ cpu. (result : ℤ) → OnResult build scratch result Then cpu)
           later.cpu
       → Tail given id region (left_over spare) (answered_at thread later m n)
@@ -272,7 +273,7 @@ mod _ (thread : Thread) (Then : Condition build) (m : ℕ)
         } in
         let plan : Tail given id region (left_over spare)
             (moved (answered_at thread later m n) cpu k) =
-          after_code (some (unmaps spare.pages)) holds.0 (if_resumed cpu.registers)
+          after_code (some (unmaps (guarded build spare.pages))) holds.0 (if_resumed cpu.registers)
             (λ _. no_spare) (λ way. answered_at thread (after way.1) m k)
             (λ _ next.
               for_unreserve spare refl
@@ -282,11 +283,12 @@ mod _ (thread : Thread) (Then : Condition build) (m : ℕ)
         (plan, plan)
 
   releasing : (index : ℕ)
+      → build.host.guard ≡ 0
       → index < 2
       → (later : State processor) (n : ℕ) → InStub later.memory later.cpu.bytes later.tables
       → Releases build scratch index Then later.cpu
       → Tail given id region no_spare (answered_at thread later m n)
-  releasing index below later n inside gets =
+  releasing index no_guard below later n inside gets =
       in_stub_gets (answered_at thread later m n) _ inside gets λ cpu k still locks.
         let after = λ (registers : processor.Registers). record later {
           cpu = record cpu { registers = registers };
@@ -296,9 +298,16 @@ mod _ (thread : Thread) (Then : Condition build) (m : ℕ)
             (λ address.
               Requests build scratch (unmaps (kept_at build address))
                 λ last. (result : ℤ) → OnResult build scratch result Then last)
-            below locks (λ registers. rest (after registers) (suc k) still)
-            λ address registers _.
-              unreserving (used (kept_at build address)) (after registers) (suc k) still in
+            no_guard below locks (λ registers. rest (after registers) (suc k) still)
+            λ address registers _ asks.
+              let pages = kept_at build address in
+              unreserving (used pages) (after registers) (suc k) still
+                (subst
+                  (λ part.
+                    Requests build scratch (unmaps part)
+                      (λ last. (result : ℤ) → OnResult build scratch result Then last)
+                      (record cpu { registers = registers }))
+                  (sym (guards_none build build.host.guard pages no_guard)) asks) in
         (plan, plan)
 
 pub making_room : (thread : Thread) (value : Value) (m : ℕ)
@@ -307,14 +316,25 @@ pub making_room : (thread : Thread) (value : Value) (m : ℕ)
     → (later : State processor) (n : ℕ) → InStub later.memory later.cpu.bytes later.tables
     → MakesRoom build region (known_in build start) routine arguments start.cpu value later.cpu
     → Tail given id region no_spare (answered_at thread later m n)
-making_room thread value m is_known goes_on =
-    releasing thread _ m
-      (releasing thread _ m
-        (λ later n still gets.
-          until_return thread value later m n still gets (is_known (known_in build later))
-            goes_on)
-        1 omega)
-      0 omega
+making_room thread value m is_known goes_on later n inside = with_guard build.host.guard refl
+  where
+    returns : (later : State processor) (n : ℕ)
+        → InStub later.memory later.cpu.bytes later.tables
+        → ReturnsValue build region (known_in build start) routine arguments start.cpu value
+            later.cpu
+        → Tail given id region no_spare (answered_at thread later m n)
+    returns later n still gets =
+        until_return thread value later m n still gets (is_known (known_in build later)) goes_on
+
+    with_guard : (guard : ℕ)
+        → build.host.guard ≡ guard
+        → MakesRoomWith build region (known_in build start) routine arguments start.cpu guard value
+            later.cpu
+        → Tail given id region no_spare (answered_at thread later m n)
+    with_guard zero no_guard =
+        releasing thread _ m (releasing thread _ m returns 1 no_guard omega) 0 no_guard omega later
+          n inside
+    with_guard (suc _) _ = returns later n inside
 
 -- Linux granted the pages, and the stub says how to back them.
 pub advising :

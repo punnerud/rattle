@@ -1,0 +1,289 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That SP has room for C at each routine isn't a premise about programs, but a promise that threads keep.
+--
+-- A thread begins with room below SP. No instruction that a thread runs writes SP (`KeepsSp`, which the
+-- proof of each step gives), and C gives it back. So the promise holds wherever a thread is. A routine then has it from the type of
+-- the registers that it starts with, and `follows_if_kept` takes the theorem back to the plain process.
+
+from Arm64.Decode use Instr, decode
+from Arm64.Execute use execute
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use
+    Calls, Maps, Quiet, darwin_chip, detaches, gets_number, gets_place, gets_self, gets_task,
+    gives_start, goes_to_ask
+from Rattle.arm64_darwin.specs.Freed use freed_on_darwin
+from Rattle.arm64_darwin.specs.Lemmas.Answering use
+    IsAt, does_unmap, does_wait, does_wake, requests_unmap
+from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function, runs_code
+from Rattle.arm64_darwin.specs.Lemmas.Kept use
+    only_kept, own_build, plain_known, plain_region, returning_kept
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use
+    Keeps, KeptRegisters, ViewOf, bare, kept, kept_host, lifted, viewed
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine, wait_words, wake_words
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets
+from Rattle.arm64_darwin.specs.Lemmas.Unmapping use unmap_words
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Threads use
+    HasRoom, HasThreads, NeedsRoom, by_numbers, unmap_symbol, wait_symbol, wake_symbol, yield_symbol
+from Rattle.arm64_processor.specs.Lemmas.Steps use same_word
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, machine_of, writes_sp
+from Rattle.arm64_theory.specs.Lemmas.StackPointer use keeps_sp
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleFunction.Operations use wake_count
+from RattleFunction.Processor use Cpu, Image, Rights, Routine
+from RattleInstances.Behavior use Source
+from RattleIntegers.Integer use pos, ℤ
+from RattleLanguage.Bytes use Range
+from RattleLanguage.Syntax use u32, u64
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Pointer, bool, int, ptr, unit
+from RattleThreads.Build use Build, IsRegion, Region, setting_of
+from RattleThreads.Kernel use IsEnough, wakes
+from RattleThreads.Machine use Host, Process, absent, ready
+from RattleThreads.Runs use FollowsSource
+from RattleThreads.Stubs use
+    DoesUnmap, DoesWait, HasImage, IsCalled, Knowledge, RequestsOnly
+from std.Bool use Bool, false
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Nor does a function that shows nothing.
+keeps_stack_too :
+    {quiet : Quiet} {before after : Registers} → Calls quiet before after → after.sp ≡ before.sp
+keeps_stack_too (gets_place _ leaves _) = leaves.stack
+keeps_stack_too (gets_number _ _ leaves _) = leaves.stack
+keeps_stack_too (gets_self _ leaves _ _) = leaves.stack
+keeps_stack_too (detaches _ leaves) = leaves.stack
+
+keeps_stack_mapping : {quiet : Quiet} {before after : Cpu Registers}
+    → Maps quiet before after
+    → after.registers.sp ≡ before.registers.sp
+keeps_stack_mapping (gets_task _ _ leaves _ _) = leaves.stack
+keeps_stack_mapping (goes_to_ask _ is) = ap (λ (cpu : Cpu Registers). cpu.registers.sp) is
+keeps_stack_mapping (gives_start writes) = writes.leaves.stack
+
+-- An instruction that runs leaves SP, since that is part of what it takes to run (`KeepsSp`).
+leaves_there : {quiet : Quiet} {image : Image} {rights : Rights} {before after : Cpu Registers}
+    → arm64_chip.MayRun image rights before
+    → (darwin_chip quiet).Step image rights before after
+    → after.registers.sp ≡ before.registers.sp
+leaves_there {quiet} {image} {rights} {before} (i, keeps, (next, allowed)) step =
+    let (other, seen, same) = runs_code quiet image {rights = rights} (i, keeps, (next, allowed)) step in
+    let same_instr : other ≡ i =
+      cc only (seen.means, next.means, ap decode (same_word seen.has_word next.has_word)) in
+    ap (λ (cpu : Cpu Registers). cpu.registers.sp) same
+    ∙ ap (λ it. (execute it (machine_of before)).registers.sp) same_instr
+    ∙ keeps_sp i (machine_of before) keeps.leaves
+
+-- So no step of a thread's own changes SP.
+pub step_keeps_sp :
+    {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)} {image : Image}
+    (rights : Rights) (before after : Cpu Registers)
+    → (processor_of (darwin_chip quiet) abi).MayRun image rights before
+    → (processor_of (darwin_chip quiet) abi).Step image rights before after
+    → after.registers.sp ≡ before.registers.sp
+step_keeps_sp {quiet} {image = image} rights before after may step =
+    let elsewhere : image.bytes before.registers.pc ≡ none → after.registers.sp ≡ before.registers.sp =
+      λ outside.
+        elim step [
+          | inl (_, next, _) ↦ absurd (no_function quiet image next.has_word outside)
+          | inr (inl (_, called, _)) ↦ keeps_stack_too called
+          | inr (inr (inl (_, writes))) ↦ writes.leaves.stack
+          | inr (inr (inr (_, maps))) ↦ keeps_stack_mapping maps
+        ] in
+    elim may [
+      | inl can ↦ leaves_there {quiet = quiet} {rights = rights} can step
+      | inr (inl (_, outside, _)) ↦ elsewhere outside
+      | inr (inr (inl (outside, _, _))) ↦ elsewhere outside
+      | inr (inr (inr (outside, _))) ↦ elsewhere outside
+    ]
+
+-- Whatever a thread promises of its SP alone, it keeps.
+pub keeps_of_sp :
+    {quiet : Quiet} (Ok : (sp : ℕ) → Type 0) {abi : Running.Abi (darwin_chip quiet)}
+    (host : Host (processor_of (darwin_chip quiet) abi))
+    → ((before after : Registers) (result : ℤ)
+        → host.kernel.Resumes before result after
+        → after.sp ≡ before.sp)
+    → ((parent child : Registers) → host.kernel.Forks parent child → Ok child.sp)
+    → Keeps (processor_of (darwin_chip quiet) abi) (λ registers. Ok registers.sp) host
+keeps_of_sp Ok {abi = abi} host keeps_stack new_stack = record {
+  steps = λ rights before after may step good.
+      subst⁻¹ Ok (step_keeps_sp {abi = abi} rights before after may step) good;
+  comes_back = λ before after result _ resumes good.
+      subst⁻¹ Ok (keeps_stack before after result resumes) good;
+  starts = λ parent child _ forks _. new_stack parent child forks;
+}
+
+mod _ (may_call : Name → ℕ → Bool) where
+  -- What a thread promises of its registers.
+  abbrev pub Good : Registers → Type 0
+  Good registers = HasRoom may_call registers.sp
+
+  mod _ {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)}
+      (host : Host (processor_of (darwin_chip quiet) abi)) where
+    pub keeps_promise : {address_of : Name → ℕ}
+        → HasThreads abi host.kernel address_of may_call
+        → Keeps (processor_of (darwin_chip quiet) abi) Good host
+    keeps_promise has_threads =
+        keeps_of_sp (HasRoom may_call) host has_threads.keeps_stack
+          has_threads.new_stack_has_room
+
+    mod _ {address_of : Name → ℕ} (has_threads : HasThreads abi host.kernel address_of may_call) where
+      abbrev Seen : Process (processor_of (darwin_chip quiet) abi) → Type 0
+      Seen =
+          ViewOf (processor_of (darwin_chip quiet) abi) Good host (keeps_promise has_threads)
+
+      -- A process with one thread, which has room.
+      pub first_view :
+          (first : Process (processor_of (darwin_chip quiet) abi)) (registers : Registers)
+          → first.tasks 0 ≡ ready registers
+          → ((n : ℕ) → first.tasks (suc n) ≡ absent)
+          → Good registers
+          → Seen first
+      first_view first registers is_ready no_others good = record {
+        own_tasks = λ id. elim id [ zero ↦ ready (registers, good) | suc _ ↦ absent ];
+        same_tasks = elim [ zero ↦ sym is_ready | suc n ↦ sym (no_others n) ];
+        has_asked = elim [ zero ↦ tt | suc _ ↦ tt ];
+      }
+
+      -- So the theorem about threads that keep the promise is one about macOS's plain process.
+      pub follows_if_kept :
+          {source : Source} (first : Process (processor_of (darwin_chip quiet) abi))
+          (view : Seen first)
+          → FollowsSource (kept_host (processor_of (darwin_chip quiet) abi) Good host) source (
+              viewed
+                (processor_of (darwin_chip quiet) abi)
+                Good host
+                (keeps_promise has_threads)
+                first view)
+          → FollowsSource host source first
+      follows_if_kept first view inner =
+          lifted (processor_of (darwin_chip quiet) abi) Good host (keeps_promise has_threads)
+            first view inner
+
+-- ## What a thread has when it begins
+
+-- `dyld` leaves 64 KiB below the first thread's SP, so no function may need more.
+pub has_numbers : (needs : Name → ℕ) (floor sp : ℕ)
+    → sp % 16 ≡ 0
+    → floor + 65536 ≤ sp
+    → ((symbol : Name) → NeedsRoom symbol → needs symbol ≤ 65536)
+    → HasRoom (by_numbers needs floor) sp
+has_numbers needs floor sp is_aligned has_room are_small symbol which =
+    grind_qf only (is_aligned, has_room, are_small symbol which)
+
+-- ## The routines, without a premise about SP
+
+-- What a thread promises may be more than the room that these need.
+
+mod _ {quiet : Quiet} {interface : Interface} (may_call : Name → ℕ → Bool)
+    (Promised : Registers → Type 0)
+    (gives_room : (registers : Registers) → Promised registers → HasRoom may_call registers.sp)
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (known : Knowledge (own_build Promised build))
+    (start : Cpu (
+      KeptRegisters
+        (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        Promised))
+    (is_region : IsRegion (own_build Promised build) region)
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64) (address_of : Name → ℕ)
+    (has_threads : HasThreads
+      (abi_for (darwin_chip quiet) interface)
+      build.host.kernel address_of may_call) where
+  abbrev plain_start : Cpu Registers
+  plain_start =
+      bare (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        Promised start
+
+  abbrev the_build : Build (
+      kept
+        (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+        Promised)
+  the_build = own_build Promised build
+
+  pub does_kept_wake : {base : ℕ}
+      → IsAt (build.host.image.entry Routine.wake) base
+      → HasRoutine build.host.image base wake_words
+      → (HasImage build start.bytes
+          → Gets build.host.image start.bytes (base + 4 * 16) (address_of wake_symbol))
+      → (address : ℕ) (count : Option ℕ)
+      → let arguments = [ int u64 (pos address), int u32 (pos (wake_count count)) ] in
+        IsCalled the_build (setting_of the_build region) known Routine.wake arguments start
+        → (asked : Option ℕ) × IsEnough count asked
+          × RequestsOnly the_build region known Routine.wake arguments start
+              (wakes address asked)
+              unit start
+  does_kept_wake placed code reaches address count called =
+      let (asked, enough, only) =
+        does_wake {quiet = quiet} {interface = interface} build region
+          (plain_known Promised build known) plain_start
+          (plain_region Promised build is_region) is_for_x86 address_of may_call has_threads
+          (gives_room start.registers.0 start.registers.1) placed code reaches address count called in
+      (asked, enough,
+        only_kept Promised build region known Routine.wake
+          [ int u64 (pos address), int u32 (pos (wake_count count)) ] start _ _ only)
+
+  pub does_kept_wait : {base : ℕ}
+      → IsAt (build.host.image.entry Routine.wait) base
+      → HasRoutine build.host.image base wait_words
+      → (HasImage build start.bytes
+          → Gets build.host.image start.bytes (base + 4 * 17) (address_of wait_symbol))
+      → (HasImage build start.bytes
+          → Gets build.host.image start.bytes (base + 4 * 19) (address_of yield_symbol))
+      → (p : Pointer) (expected : ℕ) (has_timeout : Bool) (nanoseconds : ℕ)
+      → let arguments =
+          [ ptr p, int u32 (pos expected), bool has_timeout, int u64 (pos nanoseconds) ] in
+        IsCalled the_build (setting_of the_build region) known Routine.wait arguments start
+        → DoesWait the_build region known Routine.wait arguments start p expected has_timeout
+  does_kept_wait placed code sleeping yielding p expected has_timeout nanoseconds called =
+      let (is_shared, does) =
+        does_wait {quiet = quiet} {interface = interface} build region
+          (plain_known Promised build known) plain_start
+          (plain_region Promised build is_region) is_for_x86 address_of may_call has_threads
+          (gives_room start.registers.0 start.registers.1) placed code sleeping
+          yielding p expected has_timeout nanoseconds
+          called in
+      (is_shared,
+        elim does [
+          | inl (timeout, is_some_time, reads_shared, only) ↦ inl (timeout, is_some_time,
+              reads_shared,
+              only_kept Promised build region known Routine.wait
+                [ ptr p, int u32 (pos expected), bool has_timeout, int u64 (pos nanoseconds) ] start
+                _ _ only)
+          | inr (has_one, only) ↦ inr (has_one,
+              only_kept Promised build region known Routine.wait
+                [ ptr p, int u32 (pos expected), bool has_timeout, int u64 (pos nanoseconds) ] start
+                _ _ only)
+        ])
+
+  pub does_kept_unmap : {base : ℕ}
+      → IsAt (build.host.image.entry Routine.unmap_pages) base
+      → HasRoutine build.host.image base unmap_words
+      → (HasImage build start.bytes
+          → Gets build.host.image start.bytes (base + 4 * 29) (address_of unmap_symbol))
+      → ((part : Range) → build.host.freed part ≡ freed_on_darwin part)
+      → (p : Pointer) (size : ℕ)
+      → let arguments = [ ptr p, int u64 (pos size) ] in
+        IsCalled the_build (setting_of the_build region) known Routine.unmap_pages arguments start
+        → DoesUnmap the_build region known Routine.unmap_pages arguments start p size
+  does_kept_unmap placed code reaches frees p zero called =
+      returning_kept Promised build region known Routine.unmap_pages
+        [ ptr p, int u64 (pos 0) ] start unit
+        (does_unmap {quiet = quiet} {interface = interface} build region
+          (plain_known Promised build known) plain_start
+          (plain_region Promised build is_region) is_for_x86 address_of may_call has_threads
+          (gives_room start.registers.0 start.registers.1) placed code reaches frees p 0 called)
+  does_kept_unmap placed code reaches frees p (suc fewer) called = λ _. inl (
+      only_kept Promised build region known Routine.unmap_pages
+        [ ptr p, int u64 (pos (suc fewer)) ] start _ _
+        (requests_unmap {quiet = quiet} {interface = interface} build region
+          (plain_known Promised build known) plain_start
+          (plain_region Promised build is_region) is_for_x86 address_of may_call has_threads
+          (gives_room start.registers.0 start.registers.1) placed code reaches frees p (suc fewer) omega called))

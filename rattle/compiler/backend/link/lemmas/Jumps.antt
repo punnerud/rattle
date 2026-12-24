@@ -1,0 +1,127 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- An arm64 `b` or `bl` lies a whole number of words from its target.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌
+from Rattle.link.specs.Lemmas.Lists use All-flat_map_iff
+from Rattle.link.specs.Lemmas.References use AllTargets-weaken
+from Rattle.link.specs.Link use
+    AllTargets, Defines, IsComplete, IsDefined, MayUse, can_jump_to, declared_symbols, definitions_of,
+    is_from_runtime, is_jump, is_whole, suits
+from Rattle.object.specs.Contents use relocations_of
+from Rattle.object.specs.Object use Declaration, Definition, Object, symbol_of
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use
+    Marker, contents-Contents as Kinds, relocation-Relocation as Relocation, symbol-Symbol as Symbols, symbol-Symbol as Symbol
+from RattleLemmas.Proofs.Quantifiers use
+    All-Contains, All-map, Any_of_Contains, Contains-append_cases, Contains-get_or
+from RattleLemmas.Quantifiers use All, Contains
+from RattleLemmas.Tests use IsTrue
+from native.List use get_or, length
+from std.Bool use Bool, false, true
+from std.List use List, map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Only code refers to anything by a distance, and a thread local isn't code.
+not_local : (symbol : Symbol) (contents : Contents) (id : ℕ)
+    → IsTrue (suits symbol contents)
+    → symbol ≡ Symbols.ThreadLocal id
+    → 0 < length (relocations_of contents)
+    → ⊥
+not_local symbol (Kinds.Code code) id suited is _ =
+    absurd (cc only (subst (λ it. IsTrue (suits it (Kinds.Code code))) is suited))
+not_local _ _ _ _ _ some = absurd (omega only some)
+
+mod _ {objects : List Object} (complete : IsComplete objects) (offset : Symbol → ℕ)
+    -- `Memory` says so of a program for Linux, and `item_starts_a_slot` of each layout.
+    (starts : All
+        (λ it. ((id : ℕ) × (symbol_of it ≡ Symbols.ThreadLocal id)) ⊎ (offset (symbol_of it) % 16 ≡ 0))
+        (definitions_of objects)) where
+  abbrev IsReached : Symbol → Type 0
+  IsReached symbol = can_jump_to symbol ≡ true → Defines objects symbol
+
+  defined_there : (object : Object) (symbol : Symbol)
+      → All (IsDefined objects) object.imports
+      → All (λ it. Defines objects (symbol_of it)) object.definitions
+      → MayUse objects object symbol
+      → IsReached symbol
+  defined_there object symbol imports own = by symbol
+    where
+      declared : (symbol : Symbol) → Contains (declared_symbols object) symbol → Defines objects symbol
+      declared symbol listed =
+          let of_import : Declaration → Symbol = λ it. it.symbol in
+          elim (Contains-append_cases (map symbol_of object.definitions) (map of_import object.imports)
+              symbol listed) [
+            | inl it ↦ All-Contains (Defines objects) (map symbol_of object.definitions) symbol
+                (All-map (Defines objects) symbol_of object.definitions own) it
+            | inr it ↦ All-Contains (Defines objects) (map of_import object.imports) symbol
+                (All-map (Defines objects) of_import object.imports λ k d inside.
+                  let (i, item, is_index, is_there, same) = imports k d inside in
+                  (i, item, is_index, is_there, ap of_import same)) it
+          ]
+
+      by : (symbol : Symbol) → MayUse objects object symbol → IsReached symbol
+      by (Marker _) _ never = absurd (cc only never)
+      by (Symbols.Static id) may _ =
+          let symbol = Symbols.Static id in
+          (elim (is_from_runtime symbol)
+            as (λ test.
+              (elim test as (λ _. Type 0) [
+                | true ↦ Defines objects symbol
+                | false ↦ Contains (declared_symbols object) symbol
+              ])
+              → Defines objects symbol) [
+                | true ↦ λ has. has
+                | false ↦ declared symbol
+              ]) may
+      by (Symbols.Runtime _) has _ = has
+      by symbol listed _ = declared symbol listed
+
+  reached : All (AllTargets IsReached) (definitions_of objects)
+  reached =
+      let all = definitions_of objects in
+      let Own = λ (it : Definition). Defines objects (symbol_of it) in
+      let Used = AllTargets IsReached in
+      let parts = λ (object : Object). object.definitions in
+      let own : All Own all = λ k d inside.
+        let it = get_or all k d in
+        Any_of_Contains (λ (other : Definition). symbol_of other ≡ symbol_of it) all it
+          (Contains-get_or all k d inside) refl in
+      (All-flat_map_iff Used parts objects).1 λ k object inside.
+        let it = get_or objects k object in
+        AllTargets-weaken (MayUse objects it) IsReached
+          (λ symbol. defined_there it symbol (complete.has_imports k object inside)
+            ((All-flat_map_iff Own parts objects).0 own k object inside))
+          it.definitions (complete.has_targets k object inside)
+
+  -- `can_jump_to` leaves out the thread locals, so each target starts at a multiple of 16.
+  target_is_whole : (symbol : Symbol) → can_jump_to symbol ≡ true → Defines objects symbol → offset symbol % 16 ≡ 0
+  target_is_whole symbol can (k, it, inside, is_there, same) =
+      let is : symbol_of (get_or (definitions_of objects) k it) ≡ symbol = ap symbol_of is_there ∙ same in
+      elim (starts k it inside) [
+        | inl (id, local) ↦
+            absurd (cc only (subst (λ s. can_jump_to s ≡ true) (sym is ∙ local) can))
+        | inr whole ↦ subst (λ s. offset s % 16 ≡ 0) is whole
+      ]
+
+  pub jumps_are_whole :
+      All
+        (λ it.
+          All
+            (λ r. is_jump r.field ≡ true → offset r.target % 4 ≡ (offset (symbol_of it) + r.offset) % 4)
+            (relocations_of it.contents))
+        (definitions_of objects)
+  jumps_are_whole k d inside j default is_index jumps =
+      let it = get_or (definitions_of objects) k d in
+      let r = get_or (relocations_of it.contents) j default in
+      let ((suited, _, whole), _) = complete.can_lay_out.are_placeable k d inside in
+      let its : (r.offset % 4 ≡ 0) × (can_jump_to r.target ≡ true) =
+        grind_qf only (whole j default is_index, jumps) in
+      let target = target_is_whole r.target its.1 (((reached k d inside).0 j default is_index).1 its.1) in
+      elim (starts k d inside) [
+        | inl (id, local) ↦
+            absurd (not_local (symbol_of it) it.contents id suited local (omega only is_index))
+        | inr start ↦ omega only (start, its.0, target)
+      ]

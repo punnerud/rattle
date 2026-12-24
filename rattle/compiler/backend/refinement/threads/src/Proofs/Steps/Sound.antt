@@ -21,30 +21,34 @@ from RattleMachine.Proofs.Progress use by_option
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use
     Holds, Log, lets_read, lets_write, locks, patched, replayed, seen_by, through
-from RattleThreads.Build use Region, pages_under, setting_of
+from RattleThreads.Build use Region, guarded, pages_under, setting_of
 from RattleThreads.Kernel use
-    Service, Transfer, claims_stack, discards, kernel_reads, kernel_writes, remaps, transfers,
-    waits, whole_pages
+    Service, Transfer, claims_stack, closes, discards, kernel_reads, kernel_writes, remaps,
+    transfers, waits, whole_pages
 from RattleThreads.Machine use
     Phase, Process, Task, abandoned, absent, answered, asking, asleep, copying, entered, executing,
     in_kernel, is_new, withdrawn, working
 from RattleThreads.Proofs.Foresight use Tags
+from RattleThreads.Proofs.Guards use guard_and_pages
 from RattleThreads.Proofs.Lending use still_returns
 from RattleThreads.Proofs.Protocol use
-    MayTransfer, Sequel, Serves, Spare, for_abort, for_discard, for_end, for_release, for_remap,
-    for_transfer, for_unmap, for_unreserve, for_wait, same_sent, transfer_in
+    MayTransfer, Sequel, Serves, Spare, for_abort, for_close, for_discard, for_end, for_release,
+    for_remap, for_transfer, for_unmap, for_unreserve, for_wait, fresh, same_sent, transfer_in
 from RattleThreads.Proofs.SharingLaws use HasGot, Local, NoOtherGot, PlainLaws, ReadsAlone
 from RattleThreads.Proofs.Steps.Accounts use region_of
 from RattleThreads.Proofs.Steps.Alone use own_rights, permits_writing, replays_last, runs_alone
 from RattleThreads.Proofs.Steps.Calling use could_get_reply, makes_request
+from RattleThreads.Proofs.Steps.Guarded use holds_rest
 from RattleThreads.Proofs.Steps.Invariant use
-    Awaits, Behaves, Books, Core, Delay, Ghost, IsExecuting, IsIn, IsLeaving, IsLiving, IsSetUp,
-    Premises, Scene, Slice, advising, leaving, leaving_rights, living, local_of, mapping, scene_of,
-    sequel_of, slice_of, unborn, whole_of, with_bytes
+    closing, Awaits, Behaves, Books, Core, Delay, Ghost, IsExecuting, IsIn, IsLeaving, IsLiving, IsSetUp,
+    IsUnderWay, Premises, Scene, Slice, advising, leaving, leaving_rights, living, local_of,
+    mapping, scene_of, sequel_of, slice_of, starts_at, unborn, whole_of, with_bytes
 from RattleThreads.Proofs.Steps.Moves use Inside, IsAwake, defined_of, inside_of, plain_of, sync_of
 from RattleThreads.Proofs.Steps.Outcomes use
     NoOtherReads, NoOtherWrites, is_also_readable, no_other_reads, or_left
-from RattleThreads.Proofs.Steps.Owing use owed_by
+from RattleThreads.Proofs.Steps.Owing use
+    for_own, for_spare, guards, owed_by, owed_for_own, owes_for_own, owes_guards, owes_nothing,
+    owes_unmapped, parted
 from RattleThreads.Proofs.Steps.Serving use gives_no_pages, has_entered, is_living
 from RattleThreads.Proofs.Steps.Transfers use is_holding
 from RattleThreads.Proofs.Steps.User use bare_image, leaves_alone, may_be_alone, sees_image
@@ -54,7 +58,7 @@ from RattleThreads.Runs use
 from std.Bool use Bool, false, false≢true, true, ◌||◌
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, some
+from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 update_reads : (rights : Rights) (address : ℕ)
@@ -208,6 +212,8 @@ mod _ {processor : Processor} (given : Premises processor) (scene : Scene) where
       living_holds (in_kernel _ _ working) (inl (_, _, _, (mapping, _), _)) pinned =
           absurd (false≢true pinned)
       living_holds (in_kernel _ _ working) (inl (_, _, _, (advising, _), _)) pinned =
+          absurd (false≢true pinned)
+      living_holds (in_kernel _ _ working) (inl (_, _, _, (closing, _), _)) pinned =
           absurd (false≢true pinned)
       living_holds (in_kernel _ _ working) (inr (_, is_it, _, _, _)) pinned = absurd (false≢true
             (ap (λ it. kernel_reads it address || kernel_writes it address) (sym is_it) ∙ pinned))
@@ -492,27 +498,40 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
         λ never. absurd (false≢true never))
   serves_soundly _ address (for_unmap pointer size next callers is_at in_sync _) is_in awake =
       let inside = inside_of given id core is_in in
+      let sync = sync_of given id inside in_sync in
+      let defined =
+        defined_of given id inside awake (plain (MemoryOp.unmap_pages pointer size)) next callers
+          is_at in
       (λ never. absurd (false≢true never),
         λ does. or_left _ (
-          ((sync_of given id inside in_sync).on_unmap pointer size (
-              defined_of given id inside awake (plain (MemoryOp.unmap_pages pointer size)) next
-                callers is_at)).0
-            address does))
+          (sync.on_unmap pointer size defined).0 address (
+            given.build.host.freed_is_inside (range pointer.address size)
+              (sync.unmaps_pages pointer size defined) address does)))
   serves_soundly _ address (for_release part _ _ is_spare _ _) is_in _ =
       (λ never. absurd (false≢true never),
         λ does.
-          let had = ap owed_by (is_in.has_spare ∙ ap some is_spare) in
-          grind_qf only (core.owes.away id address (part, had, does)).0)
+          let had = ap (owed_by given.build.host.guard) (is_in.has_spare ∙ ap some is_spare) in
+          grind_qf only (core.owes.away id for_spare address (parted part, had, does)).0)
   serves_soundly _ address (for_unreserve part is_spare _) is_in _ =
       (λ never. absurd (false≢true never),
-        λ does. or_left _ (
-          (plain_of given id (inside_of given id core is_in)).has_regions part.pages address
-            (inl (part, ap region_of is_spare, refl)) does))
+        (owes_unmapped given.build given.build.host.guard given.build.host.guard_is_pages core.owes
+          id for_spare part.pages (λ _ _. none) (λ _ _ _. owes_nothing refl)
+          (ap (owed_by given.build.host.guard) (is_in.has_spare ∙ ap some is_spare)) refl
+          (λ address.
+            (plain_of given id (inside_of given id core is_in)).has_regions part.pages address
+              (inl (part, ap region_of is_spare, refl)))
+          true).2 address)
   serves_soundly {region} _ address (for_end _ is_child _ _ _ _ _) is_in _ =
       (λ never. absurd (false≢true never),
-        λ does. or_left _ (
-          (plain_of given id (inside_of given id core is_in)).has_regions
-            (pages_under given.build region) address (inr (refl, is_child)) does))
+        (owes_unmapped given.build given.build.host.guard given.build.host.guard_is_pages core.owes
+          id for_own (pages_under given.build region) (λ _ _. none) (λ _ _ _. owes_nothing refl)
+          (ap (λ own. owed_for_own given.build.host.guard id (starts_at own)) is_in.own
+            ∙ owes_for_own given.build.host.guard id region.stack.start is_child)
+          refl
+          (λ address.
+            (plain_of given id (inside_of given id core is_in)).has_regions
+              (pages_under given.build region) address (inr (refl, is_child)))
+          true).2 address)
   serves_soundly _ _ _ _ _ =
       (λ never. absurd (false≢true never), λ never. absurd (false≢true never))
 
@@ -543,6 +562,18 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
           defined_of given id inside awake (plain (MemoryOp.unmap_pages pointer size)) next callers
             is_at)).0
 
+    may_close : {part : Range}
+        → Serves given.build id region sequel spare state (closes part)
+        → (address : ℕ) → in_range (whole_pages part) address ≡ true
+        → now.mapped address ≡ true
+    may_close (for_close pages _ _ _ _ _ _ has_spare _ is_low _ _) address closed =
+        let guard = given.build.host.guard in
+        let all = guarded given.build pages in
+        (plain_of given id (inside_of given id core is_in)).has_regions all address
+          (inl (fresh all, ap region_of has_spare, refl)) (
+            guard_and_pages given.build guard pages given.build.host.guard_is_pages is_low address
+            ∙ rw closed refl)
+
     pub remaps_alone : {part : Range} {size : ℕ}
         → Serves given.build id region sequel spare state (remaps part size)
         → (address : ℕ) → in_range (whole_pages part) address ≡ true
@@ -564,6 +595,22 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
           no_race = unpinned address λ variant same.
               no_other_reads given id the_scene variant.ghost address (alone variant same);
         }
+
+  owes_closed :
+      {region : Region} {state : State processor} {sequel : Sequel given.build} {part : Range}
+      {before during : Spare}
+      → IsUnderWay (closes part) before during
+      → Serves given.build id region sequel before state (closes part)
+      → ghost.spares id ≡ some during
+      → (address : ℕ) → in_range (whole_pages part) address ≡ true
+      → now.leaving address ≡ true
+  owes_closed way (for_close pages _ _ _ _ _ has_guard has_spare _ is_low _ _) holds address
+        inside =
+      let guard = given.build.host.guard in
+      let is_during = holds_rest given.build guard pages has_guard is_low way has_spare in
+      let had =
+        ap (owed_by guard) (holds ∙ ap some is_during) ∙ owes_guards guard pages.start has_guard in
+      (core.owes.away id for_spare address (guards pages.start, had, inside)).0
 
   record TaskIsSound (task : Task processor) : Type 0 where
     main_stays : id ≡ 0 → is_leaving task ≡ false
@@ -757,8 +804,17 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
           | inl (_, _, _, (way, _), _) ↦ elim way [ ]
           | inr (owed, is_part, _, has_spare, _) ↦
               let same : owed ≡ part = cc only is_part in
-              let had = ap owed_by has_spare ∙ ap some same in
-              (core.owes.away id address (part, had, inside)).0
+              let had = ap (owed_by given.build.host.guard) has_spare ∙ ap (λ it. some (parted it)) same in
+              (core.owes.away id for_spare address (parted part, had, inside)).0
+        ];
+    closing = λ _ _ address is_task inside.
+        let it = has_entered given id core is_task tt in
+        rw is_set_up.2 (grind_qf only (may_close it.is_in it.awake it.serves address inside));
+    still_closed = λ _ part address is_task inside.
+        elim (is_living given id core is_task λ never. never) [
+          | inl (_, _, it, (way, has_asked), offer) ↦
+              owes_closed way offer (it.is_in.has_spare ∙ ap some has_asked) address inside
+          | inr (_, never, _, _, _) ↦ absurd (cc only never)
         ];
     remapping = λ _ _ _ is_task.
         let it = has_entered given id core is_task tt in

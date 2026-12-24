@@ -74,7 +74,7 @@ stand-in for the compiler, and not their order: a job proves theorems after all 
 ## The part `x86-all`
 
 `all` proves the crates in `X86`, and `check.sh` those that ARM64 changes. The compiler has many more. `x86-all` has the x86-64 theorem
-of each crate under `compiler/` that isn't in `X86`: 193 now. **It hasn't been run yet.** Start it with `-f parts=x86-all`. It ends
+of each crate under `compiler/` that isn't in `X86`: 194 now. **It hasn't been run yet.** Start it with `-f parts=x86-all`. It ends
 with exit code 10 even if all is accepted, since it is no full check.
 
 - **The list comes from the build files**: every `theorem_test` outside folders of tests, and the crates below that are proved without one.

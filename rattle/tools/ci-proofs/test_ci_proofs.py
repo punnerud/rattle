@@ -70,8 +70,14 @@ def stand_in(prove, seen, out):
             if isinstance(its, tuple) and has_steps(tree, its[1]): return in_lemma(tree, claim, its[1]) if claim and f"{crate} {step}" == its[0][-1] else ""
         text = differs(tree, prove.ENCODING)
         if text and (crate, step) == ("arm64_theory", "contracts"):
-            its = [module for _, old, new, module in prove.EVERY_WORD if text == edited(prove.ENCODING, [(old, new)])]
-            if its: return f"--> x/arm64/theory/lemmas/{its[0]}.antt"
+            # A control changes the same word as a wrong one, and more besides. So the one with most changes is meant.
+            its = []
+            for name, old, new, module in prove.EVERY_WORD:
+                edits = {}
+                for file, a, b in [(prove.ENCODING, old, new), *prove.ALONG.get(name, [])]: edits.setdefault(file, []).append((a, b))
+                if all(differs(tree, file) == edited(file, pairs) for file, pairs in edits.items()): its.append((len(edits), module))
+            module = max(its, key=lambda it: it[0])[1] if its else None
+            if module: return f"--> x/arm64/theory/lemmas/{module}.antt"
         if differs(tree, prove.EXECUTE) and (crate, step) == ("arm64_theory", "contracts"):
             if hasattr(prove, "MODEL_CLAIMS"): return "\n".join(in_lemma(tree, prove.MODEL_CLAIMS[name], [(f"theory/lemmas/{m}.antt",)]) for name, *_, m in prove.WRONG_MODEL)
             return "\n".join(f"--> x/arm64/theory/lemmas/{m}.antt" for *_, m in prove.WRONG_MODEL)
@@ -83,10 +89,19 @@ def stand_in(prove, seen, out):
         if hasattr(prove, "LINES") and differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns\nfound 1 error"
         if (crate, step) == ("first_value", "typing") and "pos 1" in text_of(f"{tree}/{prove.CRATES[crate][0]}/proofs/Invariants.antt"):
             return "COUNT doesn't have the type and first value"
-        text = differs(tree, prove.LINKING) if hasattr(prove, "LINKING") else ""
-        if text and (crate, step) == ("arm64_theorems", "contracts"):
-            module, = [m for _, edits, m in prove.EVERY_THEOREM if text == edited(prove.LINKING, edits)]
-            if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
+        if (crate, step) == ("arm64_theorems", "contracts"):
+            for file in ["theorems/lemmas/" + f for f in os.listdir(f"{prove.HERE}/theorems/lemmas")]:
+                text = differs(tree, file)
+                if not text: continue
+                module = next((m for _, edits, m in getattr(prove, "WRONG_RACES", ())
+                               if all(a in text_of(f"{prove.HERE}/{file}") for a, _ in edits) and text == edited(file, edits)), None)
+                if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
+        for _, file, edits, module in getattr(prove, "WRONG_MACOS", ()):
+            if module and (crate, step) == ("arm64_darwin", "contracts") and differs(tree, file) == edited(file, edits): return f"--> x/arm64/darwin/lemmas/{module}.antt"
+        if (crate, step) == ("arm64_darwin", "contracts"):
+            for _, file, edits, module in prove.EVERY_ROUTINE:
+                at = os.path.normpath(f"darwin/lemmas/{file}.antt")
+                if differs(tree, at) == edited(at, edits) and module: return f"--> x/arm64/darwin/lemmas/{module}.antt"
         if hasattr(prove, "WRONG_LIMITS"):
             if differs(tree, prove.FORMS[2]) and (crate, step) == ("arm64_processor", "contracts"): return f"--> x/arm64/{prove.FORMS[2]}"
             if (text := differs(tree, prove.ENCODER)) and (crate, step) == ("assembler", "theorem"):
@@ -106,6 +121,13 @@ def stand_in(prove, seen, out):
         for edits, want in prove.QUICK_WRONG:
             if want and want[:2] == (crate, step) and has_edits(tree, edits): return f"error: the goal fails\n --> x/another/{want[2]}.antt:1:1"
     prove.EVERY_WORD, prove.EVERY_THEOREM = list(prove.WRONG_WORDS), list(prove.WRONG_THEOREMS)
+    prove.EVERY_ROUTINE = list(getattr(prove, "WRONG_SYSTEM", ()))
+    def check_library(folder):
+        for file, _, old, new, module, *_ in getattr(prove, "WRONG_THREADS", ()):
+            if module and text_of(f"{folder}/src/{file}.antt") == text_of(f"{prove.REPO}/{prove.REFINEMENT}/threads/src/{file}.antt").replace(old, new):
+                return 1, "".join(f"threads/src/{m}.antt: 3 declaration(s) admitted, 1 rejected\n" for m in (module, "Proofs/Theorem"))
+        return 0, ""
+    prove.check_library = check_library
     def run(words, cwd):
         step, crate = words[1], words[words.index("--crate-name") + 1]
         seen.append(tuple(w.replace(out, "OUT") for w in words[1:]))
@@ -140,6 +162,10 @@ def play(what, out):
     ci_proofs.measured, prove.run = note, run
     class Told: returncode, stdout = 1, ""
     prove.compare = lambda model, seed, count, *more: (count - 1, Told) if model.startswith(prove.OUT) else (count, type("Agrees", (), {"returncode": 0, "stdout": ""}))
+    def order(tree=None, proof=None):  # it starts a script of its own, which has no use for a stand-in
+        for name, *_, where in prove.WRONG_ORDER: print(f"refused in {where}: {name}")
+        return len(prove.WRONG_ORDER)
+    if hasattr(prove, "WRONG_ORDER"): prove.order = order
     with contextlib.redirect_stdout(said):
         if what == "whole":
             sys.argv = ["prove.py", out, "--slow"]
@@ -256,13 +282,13 @@ class Steps(unittest.TestCase):
             self.assertFalse(set(ci_proofs.UNPROVED) & set(named("theorem")))
             self.assertLessEqual(set(ci_proofs.UNPROVED), set(named("contracts")))
             self.assertFalse(any(gone for r in results_of(at + "/out") for _, gone in r.get("left_out", {}).values()))
-            # The rest of the compiler. Together with X86 it is every theorem_test outside folders of tests, and three crates that have none.
+            # The rest of the compiler. Together with X86 it is every theorem_test outside folders of tests, and four crates that have none.
             more = [c for job in ci_proofs.jobs(["x86-all"])[1:] for c in played(job, at + "/out", **tools)[0]]
             proved = [c[c.index("--crate-name") + 1] for c in more if c[0] == "theorem"]
             # Each job reports the steps that the plan has for it. The real jobs take hours, and the verdict comes after all of them.
             self.assertEqual({r["job"]: sorted(r["steps"]) for r in results_of(at + "/out")}, {j: sorted(s) for j, s in ci_proofs.expected(["x86", "x86-all"]).items()})
             tested = [label.split(":")[-1] for label in ci_proofs.theorem_tests()[0]]
-            self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source"]))
+            self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source", "runtime_words"]))
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])
             self.assertFalse([c for c in more if c[0] == "logic"])
             print(f"\nx86-all: theorems of {len(proved)} crates")

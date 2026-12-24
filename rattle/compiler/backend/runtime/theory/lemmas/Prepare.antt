@@ -18,8 +18,7 @@ from Rattle.runtime.specs.Inputs use bounds_symbol
 from Rattle.runtime.specs.Launch use StartCode, UsesMemory, max_stack
 from Rattle.runtime.specs.Object use breakpoint, ignore_action
 from Rattle.runtime.specs.Routines use CallsMain
-from Rattle.runtime_theory.specs.Built use
-    first_local, locals_start, region_size_for, settings_address
+from Rattle.runtime_theory.specs.Built use first_local, region_size_for, settings_address
 from Rattle.runtime_theory.specs.Lemmas.Asking use shows_resumed
 from Rattle.runtime_theory.specs.Lemmas.Bounds use Bounds, beside_bounds, with_bounds
 from Rattle.runtime_theory.specs.Lemmas.Bridge use
@@ -33,7 +32,7 @@ from Rattle.runtime_theory.specs.Lemmas.Requests use Goal, resume
 from Rattle.runtime_theory.specs.Lemmas.Runs use Runs, Site
 from Rattle.runtime_theory.specs.Lemmas.Start use
     Entry, HasEntries, HasRecorded, IsReady, Space, filled_in, gets_ready, ignore_words,
-    load_address, runs_start, told_bytes, with_settings
+    launched_ram, load_address, runs_start, with_settings
 from Rattle.runtime_theory.specs.Lemmas.Threads use site_of
 from Rattle.runtime_theory.specs.Lemmas.Vdso.Lookup use HasLookedUp, may_record
 from Rattle.runtime_theory.specs.Lemmas.Vdso.Page use CanLookUp
@@ -47,7 +46,6 @@ from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Syntax use i64
 from RattleLanguage.Value use from_bits
 from RattleThreads.Buffers use lets_read, lets_write
-from RattleThreads.Build use Region
 from RattleThreads.Kernel use memory_size, stack_limit
 from RattleThreads.Machine use Host, stack_above, with_bytes
 from RattleThreads.Start use
@@ -66,13 +64,6 @@ has_error : (word error : ℕ)
     → word ≡ 2 ^ 64 - (error + 1)
 has_error _ _ is_word same = grind_qf
 
-abbrev pub main_region : Linked → Space → Region
-main_region linked it = record {
-  stack = it.stack;
-  locals = locals_start linked;
-  first_local = first_local linked;
-}
-
 abbrev pub main_stack : Linked → (reserve : ℕ) → Space → Stack
 main_stack linked reserve it = record {
   base = it.stack.start;
@@ -80,13 +71,6 @@ main_stack linked reserve it = record {
   top = end_of it.stack;
   locals = first_local linked;
 }
-
--- Memory once the stack is claimed and the settings are filled in.
-abbrev pub launched_ram : Linked → Space → (ram : ℕ → ℕ) (address : ℕ) → ℕ
-launched_ram linked it ram =
-    let at = settings_address linked in
-    with_settings at it
-      (with_bytes it.stack it.on_stack (with_bytes (range at 112) (told_bytes it) ram))
 
 pub region_is_allowed : (config : RuntimeConfig) (default least asked : ℕ)
     → (least + 4095) / 4096 * 4096 ≤ config.thread_overhead
@@ -247,21 +231,22 @@ mod _ (chip : Chip) (abi : Running.Abi chip) (host : Host (processor_of chip abi
               let same : action + (address - action) ≡ address = omega only inside in
               can.text_is_loaded address _
                 (rw same at (can.action.byte (address - action) (omega only inside))) in
-          has_prepared (range action 32)
+          has_prepared (range action 32) (λ _. true)
             (λ address inside. (has_action address (grind_qf only inside)).1)
             (can.is_linux.ignores waiting pc action linked request.call shows.is_at
               (subst⁻¹ (Names (ignore_words action)) shows.register request.names)
               (has_action action omega).0 can.has_code can.action)
-            λ after resumes.
+            (λ after resumes _.
               let (is_next, _, keeps) =
                 can.is_linux.resumes waiting after pc _ request.call shows.is_at resumes in
-              inl (refl,
+              (refl,
                 subst⁻¹ (λ bytes. Then space.stack (record { registers = after; bytes = bytes }))
                   request.has_bytes
                   (is_final.is_prepared site.at request.to after refl (rw is_next request.code) (
                     rw (keeps Rbx refl, keeps Rsp refl, keeps R15 refl, keeps R14 refl,
                         shows.register)
-                      request.on_stack)))
+                      request.on_stack))))
+            λ _ _ never. absurd (cc only never)
 
       fills : (pc : ℕ) (s : Core)
           → AreBytes s.bytes
