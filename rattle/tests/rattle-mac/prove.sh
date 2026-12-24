@@ -7,17 +7,21 @@
 #
 #   std  M4.3's example on std (prove-std.crates), built with --prove and without it:
 #        1. --prove exits 0, and OUT is the driver's executable, byte for byte (its --output, OUT.build/prove/);
-#        2. every object that the driver lists (objects.tsv) is what its recorded words (NAME.object.words)
-#           compile to when run again here, and std's words have --feature std/linux-calls, the feature it was
-#           proved with; without that feature, std compiles to other bytes, and those are the unproved build's
-#           std (its selfbuild store): the proved build has the Linux-call layer, the unproved one libSystem's;
+#        2. the verdict wrote it, and no source was compiled again;
 #        3. both programs exit 42.
+#   changed  two crates without std, one of whose sources becomes another program when the verdict has ended. The
+#        driver's program is still the proved one and exits 42. With --objects, which compiles the sources, the
+#        driver refuses and leaves no program.
 #   io   a proved hello on std (prove-io.crates), built with --prove and without it: both print
 #        `Hello, world!`; with RATTLE_SHIM_LOG=2, the proved one's write goes through the runtime's shim (the
 #        Linux-call layer) and the unproved one's doesn't (std's libSystem layer).
 #   c    the same crates and a C file that they don't call (prove-c.crates): the driver stops before the link
 #        (--no-link), and build.sh links exactly the driver's objects, in its order (link.objects against
 #        objects.tsv), and its runtime C half, with the C object; OUT exits 42 and the C constructor's line shows.
+#        Every object that the driver lists is what its recorded words (NAME.object.words) compile to when run
+#        again here, and std's words have --feature std/linux-calls, the feature it was proved with; without that
+#        feature, std compiles to other bytes, and those are the unproved build's std (its selfbuild store): the
+#        proved build has the Linux-call layer, the unproved one libSystem's.
 #   ffi  tests/ffi/rust/handles with its Rust crate (handles.crates), whose own crate calls Rust: a verdict for
 #        aarch64-macos takes no foreign code, so the prover refuses it, build.sh exits 5 and writes no OUT. (If
 #        a later prover takes it, OUT must link the driver's objects and exit 42.)
@@ -27,9 +31,9 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/../../tools/rattle-mac/build.sh
-[ $# -ge 1 ] || { sed -n '5,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || { sed -n '5,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 work=$1; shift
-cases=${*:-std io c ffi}
+cases=${*:-changed std io c ffi}
 mkdir -p "$work" && work=$(cd "$work" && pwd)
 RATTLE_BIN=${RATTLE_BIN:-$(command -v rattle || true)}
 [ -x "$RATTLE_BIN" ] || { echo "prove.sh: no rattle (set RATTLE_BIN)" >&2; exit 2; }
@@ -58,8 +62,49 @@ again() {
   nice -n 10 "$RATTLE_BIN" object "${w[@]}" > "$2.log" 2>&1
 }
 
+# answers CRATE FUNCTION GOAL...: a proof that leaves these goals to the solver
+answers() {
+  local crate=$1 function=$2 goal
+  shift 2
+  printf '%s\n' 'from RattleGenerated.Prelude use ThisTarget' 'mod proofs ⦃this_target : ThisTarget⦄ where'
+  for goal; do echo "from Rattle.$crate.crate.needs use $function-$goal-goal"; done
+  for goal; do printf '%s\n' "pub $function-$goal {𝓁} : $function-$goal-goal {𝓁}" "$function-$goal known = grind_qf"; done
+}
+
 for c in $cases; do
   case $c in
+  changed)
+    d=$work/changed driver=${RATTLE_PROVE:-$here/../../tools/prove/rattle-prove}
+    rm -rf "$d"; mkdir -p "$d"
+    answers low next overflow_add-result returns > "$d/low.Lib.antt"
+    answers app main next-requires > "$d/app.Lib.antt"
+    echo '#![total] fn main() -> u8 { low::next(41) }' > "$d/app.rt"
+    # A compiler whose verdict, once it holds, is followed by another low.rt.
+    cat > "$d/rattle" << 'END'
+#!/bin/bash
+"$RATTLE_BIN" "$@" || exit
+[ "$1" != verdict ] || echo '#![total] pub fn next(n: u8) -> u8 { n - 34 }' > "$CHANGED"
+END
+    chmod +x "$d/rattle"
+    for way in mir objects; do
+      echo '#![total] pub fn next(n: u8) -> u8 requires { n < 42 } ensures { result ≤ 42 } { n + 1 }' > "$d/low.rt"
+      more=(); [ $way = mir ] || more=(--objects "$d/objects.tsv")
+      # shellcheck disable=SC2086
+      CHANGED=$d/low.rt "$driver" --rattle "$d/rattle" --work "$d/$way" --library-crates core,global ${RATTLE_PROVE_ARGS:-} \
+        --proof low/Lib.antt="$d/low.Lib.antt" --proof app/Lib.antt="$d/app.Lib.antt" --output "$d/app-$way" \
+        ${more[@]+"${more[@]}"} low="$d/low.rt" app="$d/app.rt",low > "$d/$way.log" 2>&1
+      st=$?
+      grep -q 'n - 34' "$d/low.rt"
+      check "changed/$way-changed" $? "the source changed after the verdict"
+      if [ $way = mir ]; then
+        check changed/mir "$st" "the driver exits $st ($d/$way.log)"
+        s=$(run "$d/app-$way"); [ "$s" = 42 ]; check changed/mir-runs $? "the program is the proved one and exits $s"
+      else
+        [ "$st" != 0 ] && [ ! -e "$d/app-$way" ] && grep -q 'low: a source changed after the proofs began' "$d/$way.log"
+        check changed/objects $? "the driver refuses with exit $st, and there is no program"
+      fi
+    done
+    ;;
   std)
     d=$work/std
     rm -rf "$d"; mkdir -p "$d"
@@ -69,29 +114,12 @@ for c in $cases; do
     [ $st = 0 ] || continue
     cmp -s "$d/app" "$d/app.build/prove/app"
     check std/driver-executable $? "OUT is the driver's executable, byte for byte (sha256 $(sha "$d/app"), $(sha "$d/app.build/prove/app"))"
-    list=$d/app.build/prove/objects.tsv
-    while IFS=$'\t' read -r kind name dir; do
-      [ "$kind" = crate ] || continue
-      words=$dir/$name.object.words
-      [ -f "$words" ] || { check "std/object-$name" 1 "no $words"; continue; }
-      again "$words" "$d/again-$name.rto"
-      cmp -s "$d/again-$name.rto" "$dir/$name.rto"
-      check "std/object-$name" $? "$name.rto ($(sha "$dir/$name.rto")) is what its recorded words compile to"
-    done < "$list"
-    stdir=$(awk -F '\t' '$1 == "crate" && $2 == "std" { print $3 }' "$list")
-    paste -s -d ' ' "$stdir/std.object.words" | grep -q -- '--feature std/linux-calls'
-    check std/feature $? "std's object words have --feature std/linux-calls"
-    again "$stdir/std.object.words" "$d/std-libsystem.rto" drop-feature
-    ! cmp -s "$d/std-libsystem.rto" "$stdir/std.rto"
-    check std/feature-matters $? "without the feature, std compiles to other bytes ($(sha "$d/std-libsystem.rto"))"
+    ! grep -qE '^rattle-prove: [a-z_]+: (object|link)$' "$d/app.build/prove.log" && [ ! -e "$d/app.build/prove/objects.tsv" ]
+    check std/from-mir $? "the verdict wrote it, with no compile step after it"
     "$build" "$here/prove-std.crates" -o "$d/app-unproved" "${opts[@]}" > "$d/unproved.build.log" 2>&1
     st=$?
     check std/unproved "$st" "build.sh without --prove exit $st ($d/unproved.build.log)"
     if [ $st = 0 ]; then
-      store=$(sed -n 's/^rattle-mac: rattle .*, store \(.*\), work .*/\1/p' "$d/unproved.build.log")
-      key=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["keys"]["std"])' "$d/app-unproved.build/last-build.json")
-      cmp -s "$store/crates/std/$key/std.object" "$d/std-libsystem.rto"
-      check std/unproved-std $? "the unproved build's std object is the libSystem one, not the proved one"
       s=$(run "$d/app-unproved"); [ "$s" = 42 ]; check std/unproved-runs $? "the unproved program exits $s"
     fi
     s=$(run "$d/app"); [ "$s" = 42 ]; check std/runs $? "the proved program exits $s"
@@ -138,6 +166,29 @@ for c in $cases; do
     s=$(cd "$d" && perl -e 'alarm 60; exec @ARGV' "$d/app" 2> "$d/app.stderr" > /dev/null < /dev/null; echo $?)
     [ "$s" = 42 ] && grep -q 'the C object is linked' "$d/app.stderr"
     check c/runs $? "the program exits $s, and its C constructor ran: $(cat "$d/app.stderr")"
+    while IFS=$'\t' read -r kind name dir; do
+      [ "$kind" = crate ] || continue
+      words=$dir/$name.object.words
+      [ -f "$words" ] || { check "c/object-$name" 1 "no $words"; continue; }
+      again "$words" "$d/again-$name.rto"
+      cmp -s "$d/again-$name.rto" "$dir/$name.rto"
+      check "c/object-$name" $? "$name.rto ($(sha "$dir/$name.rto")) is what its recorded words compile to"
+    done < "$list"
+    stdir=$(awk -F '\t' '$1 == "crate" && $2 == "std" { print $3 }' "$list")
+    paste -s -d ' ' "$stdir/std.object.words" | grep -q -- '--feature std/linux-calls'
+    check c/feature $? "std's object words have --feature std/linux-calls"
+    again "$stdir/std.object.words" "$d/std-libsystem.rto" drop-feature
+    ! cmp -s "$d/std-libsystem.rto" "$stdir/std.rto"
+    check c/feature-matters $? "without the feature, std compiles to other bytes ($(sha "$d/std-libsystem.rto"))"
+    "$build" "$here/prove-std.crates" -o "$d/app-unproved" "${opts[@]}" > "$d/unproved.build.log" 2>&1
+    st=$?
+    check c/unproved "$st" "build.sh without --prove exit $st ($d/unproved.build.log)"
+    if [ $st = 0 ]; then
+      store=$(sed -n 's/^rattle-mac: rattle .*, store \(.*\), work .*/\1/p' "$d/unproved.build.log")
+      key=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["keys"]["std"])' "$d/app-unproved.build/last-build.json")
+      cmp -s "$store/crates/std/$key/std.object" "$d/std-libsystem.rto"
+      check c/unproved-std $? "the unproved build's std object is the libSystem one, not the proved one"
+    fi
     ;;
   ffi)
     d=$work/ffi

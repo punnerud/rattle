@@ -16,10 +16,10 @@
 #   6. link       `rattle link --unproved --target aarch64-macos` (a Mach-O object with `_main`).
 #   7. mac-link   cc -arch arm64 linked.o shim.o threads.o C-objects librattle_foreign.a, then codesign -v.
 #                 With --self-link, P5.1's writer instead of cc (see README: what it cannot carry).
-# With --prove, the proof driver (tools/prove/rattle-prove) proves the Rattle crates and compiles them itself, from
-# the sources that its verdict holds for, std with the feature it was proved with (std/linux-calls: Linux's calls,
-# through the runtime's shim). Step 2 is skipped. Without Rust or C, OUT is the executable that the driver links;
-# with them, steps 3 to 7 link the driver's objects (and its C half) with theirs.
+# With --prove, the proof driver (tools/prove/rattle-prove) proves the Rattle crates and compiles them itself, std with
+# the feature it was proved with (std/linux-calls: Linux's calls, through the runtime's shim). Step 2 is skipped.
+# Without Rust or C, OUT is what the driver's verdict compiled from the MIR that it checked; with them, the driver
+# compiles the sources, and steps 3 to 7 link its objects (and its C half) with theirs.
 #
 # Options:
 #   -o OUT                 the executable (required)
@@ -258,8 +258,7 @@ fi
 
 # --- 0. --prove: the driver proves the Rattle crates, and OUT is built from what it proved --------------------
 # The driver gets the Rattle crates only, as `NAME=FOLDER,DEPENDENCY...` with the library's left out; Rust and C
-# crates are never proved. It compiles every Rattle crate itself (`object --baseline`), from the sources that the
-# verdict holds for, and std with the --feature it was proved with. selfbuild's store is not used under --prove:
+# crates are never proved. It compiles the Rattle crates itself, and std with the --feature it was proved with. selfbuild's store is not used under --prove:
 # its std is the unproved one, which calls libSystem directly.
 rust_importers=$(for r in $(q 'print(" ".join(r["root"] for r in p["rattle"] if not r["library"]))'); do
   grep -rlqs 'extern "Rust"' "$(dirname "$r")" && echo "$r"; done)
@@ -307,8 +306,7 @@ if [ $prove = 1 ]; then
          folder=$pdir/stage/$name; fi
     specs+=("$name=$folder${deps:+,$deps}")
   done < <(q 'print("\n".join("%s\t%s\t%s" % (r["name"], r["root"], ",".join(r["direct"])) for r in p["rattle"] if not r["library"]))')
-  # The driver writes the executable (and the MIR that the verdict checked, beside it as .mir) in the work folder,
-  # under OUT's name, since an ad hoc signature names the file. OUT is removed first: a refused proof leaves none.
+  # The driver writes the executable in the work folder, under OUT's name, since an ad hoc signature names the file. OUT is removed first: a refused proof leaves none.
   proved=$pdir/$(basename "$out") proved_objects=$pdir/objects.tsv
   rm -f "$out" "$proved" "$proved_objects"
   if [ "$validate" = 1 ]; then
@@ -330,7 +328,9 @@ if [ $prove = 1 ]; then
     pargs=(--rattle "$RATTLE_BIN" --source "$tree" --work "$pdir/work")
     proof_mode_args=(--target aarch64-macos --output "$proved_mir" --mir)
   else
-    pargs=(--rattle "$RATTLE_BIN" --source "$tree" --output "$proved" --work "$pdir/work" --objects "$proved_objects")
+    pargs=(--rattle "$RATTLE_BIN" --source "$tree" --output "$proved" --work "$pdir/work")
+    # Without these, the driver's verdict compiles the MIR that it proved. With them, the sources are compiled again.
+    [ $foreign$validate = 00 ] || pargs+=(--objects "$proved_objects")
     [ $foreign = 0 ] || pargs+=(--no-link)
   fi
   t=$(now)
@@ -369,10 +369,11 @@ if [ $prove = 1 ]; then
     check_with_rustc
     exit 0
   fi
-  [ -s "$proved_objects" ] || fail_prove "the driver listed no objects ($proved_objects)"
-  std_note=
-  awk -F '\t' '$1 == "crate" && $2 == "std" { found = 1 } END { exit !found }' "$proved_objects" &&
-    std_note=" (std with --feature std/linux-calls: its system calls go through the runtime's shim)"
+  std_note=" (std with --feature std/linux-calls: its system calls go through the runtime's shim)"
+  if [ $foreign$validate != 00 ]; then
+    [ -s "$proved_objects" ] || fail_prove "the driver listed no objects ($proved_objects)"
+    awk -F '\t' '$1 == "crate" && $2 == "std" { found = 1 } END { exit !found }' "$proved_objects" || std_note=
+  fi
   if [ $foreign = 0 ]; then
     [ -x "$proved" ] || fail_prove "the driver wrote no executable $proved"
     if [ "$validate" = 1 ]; then
@@ -403,8 +404,13 @@ with open(sys.argv[1]) as report, open(sys.argv[2], "rb") as image, open(sys.arg
     else
       cp "$proved" "$out" && codesign -v "$out" 2> "$work/codesign.log" || { cat "$work/codesign.log" >&2; die "codesign -v rejects $out"; }
     fi
-    say "proved: $out is the driver's executable, compiled from the sources that the verdict holds for$std_note;" \
-      "its objects: $proved_objects"
+    if [ "$validate" = 1 ]; then
+      say "proved: $out is the driver's executable, compiled from the sources that the verdict holds for$std_note;" \
+        "its objects: $proved_objects"
+    else
+      say "proved: $out is the driver's executable, compiled from the MIR that the verdict verified$std_note;" \
+        "no theorem covers the file or the runtime in C"
+    fi
     say "built $out in $(since "$t_all") s"
     [ $check = 1 ] || exit 0
     check_with_rustc
