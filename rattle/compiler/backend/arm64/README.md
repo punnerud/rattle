@@ -104,12 +104,15 @@ what they give the compiler (`parts.py`), so it doesn't matter why a module is m
 | Crate | Checked | Left out | Why |
 | --- | --- | --- | --- |
 | `refinement/linux` (`linux`) | 36 of 149 modules, and only `contracts` | All about an x86 process: 97 of the 113 are in `lemmas/Follows/` | They need `x86_processor` |
-| `runtime/theory` (`runtime_theory`) | 42 of 72 modules | What Linux's routines and start do on x86: `Built`, `Linux`, `Asking`, `Claiming`, `Locking`, `Memory/`, `Messages`, `Prepare`, `Report`, `Routines` with `Calling` and `Regions`, `Simple`, `Slots`, `Spawn`, `Startup`, `Theorem`, `Threads`, `Vdso/` | They need `x86_processor` or `assembler_theory`, or `lemmas/Bridge`, which `over/`'s `Follows` doesn't fit |
+| `runtime/theory` (`runtime_theory`) | 42 of 72 modules | What Linux's routines and start do on x86: `Built`, `Linux`, `Asking`, `Bridge`, `Claiming`, `Locking`, `File`, `FirstMemory` and `OnLinux` of `Memory/`, `Messages`, `Prepare`, `Report`, `Routines` with `Calling` and `Regions`, `Simple`, `Slots`, `Spawn`, `Startup`, `Theorem`, `Threads`, `Vdso/` | They need `x86_processor` or `assembler_theory`, or `lemmas/Bridge`, which `over/`'s `Follows` doesn't fit |
 | `codegen/common/linking` (`x64_linking`) | 27 of 29 modules | `lemmas/Theorem` and `lemmas/Stubs` | The theorem about x86's Linux, and an x86 stub |
 | `x86/assembler` (`assembler`) | 31 of 32 modules | `lemmas/Stubs`: code that was given the linker's stubs does what it did before | Not used by the port: see below |
 | `codegen` | 138 of 139 modules | `specs/Lemmas/AnyClaim`: a claim that is verified of a program's MIR also holds of the built file | Not used by the port: see below. So it is not shown for ARM64 |
 
-The original leaves out neither of the last two, as both hold for x86-64. Here both are in `over/absent`:
+`runtime_theory` has only lemmas and no function, so its row in `statements.tsv`, that all its functions meet their contracts, says nothing
+by itself. AnTT checks the lemmas of the 42 modules. What they show for a program is in the theorems that use them, as `linked_image`.
+
+The original leaves out neither of the table's last two, as both hold for x86-64. Here both are in `over/absent`:
 
 - **`Stubs`.** Only `x64_linking`'s `Stubs` uses it, which is left out as well. `link` gives stubs only in an image of 2 GiB or
   more. The link for macOS never does, and refuses a program of that size. No theorem here rests on it: `HasCodeOf` is about images of at most
