@@ -144,6 +144,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         of them were made sharper after that commit, and those versions ran on an M3 Pro with a store.
       - **AnTT's second checker** read the terms of the M1's check again with two kernels: 32 theorems, 23 of Quick's and 9 that it
         shares with O3. None of them rests on an axiom.
+        It read the terms of GitHub's run too, on an M3 Pro, with the same result: both kernels accept all 32, and no statement differs.
       - **Tests.** With the compiler built from `98afe3731`, the original's series gives the recorded result in all 960 rows: 913 pass, 28 are skipped and 19 fail. Four of the 19
         fail for another reason than on record: three need more memory than macOS gives a program, and one, with over 2 GiB of code,
         wasn't compiled in 20 minutes. Two Macs at GitHub built the same compiler and library, byte for byte, as each other
@@ -212,7 +213,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     specifications now describe the ARM64 relocations, page sizes and reach. The linker's x86 theorem is accepted in full,
     and so are those of the baseline code generator, the runtime and programs that call C. The object format's
     theorem is accepted too. [What writes Mach-O files](../compiler/backend/macho/README.md) is a crate of its own,
-    and **nothing in it is proved yet**. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. The proved ARM64 baseline uses the same linker, object format and runtime. For it, [`macho_image`](../compiler/backend/macho/image/README.md) writes
+    and **it has no theorem yet**: four of its modules are proved by themselves, and 42 functions aren't. An unproved function has no
+    bounds check at run time, so the test that links damaged objects doesn't show that the linker is memory-safe. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. The proved ARM64 baseline uses the same linker, object format and runtime. For it, [`macho_image`](../compiler/backend/macho/image/README.md) writes
     signed executables from the linker's layout, with a proof of what the file holds. The compiler doesn't use that writer yet.
     The x86 theorems of `resolve` and of `adapters`, the code between C and Rattle, are accepted again after the port broke them.
     For the release of 2026-12-23 the 13 main x86-64 theorems, those of the 8 crates below them that the port changed, and ARM64's were checked from nothing, with the compiler's `typing` step after each. 175 more crates with a theorem, which the port hasn't changed but for the list of targets, weren't run again, nor were the 96 in test folders.

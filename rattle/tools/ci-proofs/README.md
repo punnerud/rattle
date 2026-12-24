@@ -38,8 +38,8 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
-| `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10 | What `performs/prove.py OUT --wrong` does, only if the part `o3` is named | `build`, then `o3-ground` |
-| `quick-ground`, `quick-theorems` 1 to 4, `quick-wrong` 1 to 10 | What `quick/prove.py OUT --wrong` does, only if the part `quick` is named | `build`, then `quick-ground` |
+| `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
+| `quick-ground`, `quick-theorems` 1 to 4, `quick-wrong` 1 to 10, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
 | `hardware` | The model against a Mac's processor. It checks no proof, and Linux can't do it | |
 | `verdict` | Fails unless every step has its result | all |
@@ -151,8 +151,9 @@ crate say `accepted in part: N of M modules`, and the verdict names the crates i
 x86-64 nothing may be left out.
 
 **`macho` has no theorem**, and `cli` and `rattle` call it. It claims that its public functions never panic, and the theorems of those
-two rest on that claim. The verdict says so in its first line. Only `macho`'s contracts step runs here. `plan` fails if a crate in `X86` has no
-`proofs/`, or if `macho` gets one.
+two rest on that claim. The verdict says so in its first line. Only `macho`'s contracts step runs here: some of its modules have
+proofs, which `compiler/backend/macho/check.py` checks. `plan` fails if a crate in `X86` has no theorem, or if `macho` gets a
+`theorem_test`.
 
 With fewer parts than all, it ends with exit code 10 even if all that was asked for was accepted, as `quick.py` does.
 So such a run is red, and its summary says that it was no full check.
@@ -222,7 +223,9 @@ proof. It sees that
 - the tools' key changes with a file, its mode, the target of a link and the runner's image, and not with a proof,
 - tools from another workflow, a fork or a pull request are passed over, and so are damaged ones,
 - a job that gets a damaged archive from this run fetches it again, at most twice, and stops if it is still damaged,
-- `statements.tsv` has a row for every theorem of `prove.py`.
+- `statements.tsv` has a row for every theorem of `prove.py`,
+- [UNCHECKED.md](../arm64-port/M7/UNCHECKED.md) names each crate of the compiler that has code, rests on a file of ours, and has no
+  theorem in the lists of the three scripts on ARM64. A name that no longer belongs there is a fault too.
 
 They can't see that a row is out of date. Its hash is of the statement as AnTT has elaborated it, so only the terms can tell, and
 `recheck` is the first job that compares them. If a change touches what a crate promises, or a definition that its statement

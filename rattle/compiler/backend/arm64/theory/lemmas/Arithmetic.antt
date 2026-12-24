@@ -12,15 +12,15 @@ from Rattle.arm64_processor.specs.Chip use arm64_chip, cpu_of, machine_of, wante
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use
     is_adcs, is_add, is_adds, is_ands, is_cfinv, is_eor, is_mul, is_orr, is_sbcs, is_subs, number-lt
 from Rattle.arm64_processor.specs.Lemmas.Operands use
-    immediate_is, moves_on, run_constant, run_source, scratch_isn't_ours
+    immediate_is, moves_on, run_constant, run_source, run_sum, scratch_isn't_ours
 from Rattle.arm64_theory.specs.Lemmas.Registers use DoesIn, Site, after_write, is_done, sets
 from Rattle.arm64_processor.specs.Lemmas.Steps use
     Goes, HasWords, Stands, ends, fills, first_step, forgets_flags, is_no_hole, no_hole, on, opens,
     reads_register, register-lt, then, word_at, writes_aside
 from Rattle.assembler.specs.Encoding use
     FitsTypes, IsI32, SourceFitsTypes, alu_words, condition_code, constant_words, number,
-    sign_extended, source_words, three_registers, supports, words_of
-from Rattle.assembler.specs.Lemmas.Words use few_access
+    sign_extended, source_words, sum_words, three_registers, supports, words_of
+from Rattle.assembler.specs.Lemmas.Words use few_access, few_constant, few_sum
 from Rattle.assembler.specs.Follows use Allows, HasExecuted, Runs
 from Rattle.assembler.specs.Instructions use
     Bits64,    AboveOrEqual, Adc, Add, Address, Below, Alu, AluOp, And, Cmp, Condition, Equal, GreaterOrEqual, Imm, Imul, Instruction, Lea, Less, Mov, MovAbs, NoParity,
@@ -183,7 +183,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
       → Does i to s now
   constant {i} {pc} {to} {s} {now} r n word are_words (same, fits) gives goes site =
       run_constant (number r) n pc (omega only (number-lt r)) (λ _ is_other. is_other)
-        (rw same fits, site.sizes.0, omega only (size, site.sizes))
+        (rw same fits, site.sizes.0, omega only (size, few_constant (number r) n, site.sizes))
         (subst (HasWords image pc) (are_words ∙ sym (append-nil (constant_words (number r) n))) site.words)
         (opens (number r) site.stands)
         λ after last is_last stands has _.
@@ -192,7 +192,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
               (subst (λ at. Stands no_hole (set_register r word s) at after) (omega only (is_last, size))
                 (fills r word (omega only (has, same, fits)) stands)))
     where
-      size : to ≡ pc + 16
+      size : to ≡ pc + 4 * length (constant_words (number r) n)
       size = omega only (site.ends, ap length are_words)
 
   pub does_constant : (r : Register) (n pc to : ℕ) (s : Core) (now : Cpu Registers)
@@ -213,36 +213,23 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
       → Site image readable writable (Lea r a) pc to s now
       → Does (Lea r a) to s now
   does_lea r a pc to s now fits site =
-      run_constant 16 (sign_extended a.offset) pc (omega only) (scratch_isn't_ours (omega only))
-        (rw (immediate_is a.offset fits).0 (immediate_is a.offset fits).1, site.sizes.0,
-          omega only (site.ends, site.sizes))
-        site.words site.stands
-        λ after last is_last stands has words. on (adds after last is_last stands has words)
-    where
-      adds : (after : Cpu Registers) (last : ℕ)
-          → last ≡ pc + 16
-          → Stands no_hole s last after
-          → after.registers.x 16 ≡ sign_extended a.offset
-          → HasWords image last [ three_registers 0x8B000000 (number r) (number a.base) 16 ]
-          → Does (Lea r a) to s after
-      adds after last is_last stands has (then first _) =
-          first_step (word_at stands.is_at first) (omega only (stands.is_at, is_last, site.sizes))
-            (is_add (number r) (number a.base) 16 (omega only (number-lt r, number-lt a.base))) refl tt
-            (is_done (Lea r a) to s tt refl
-              (sets r (effective a s)
-                (wrap (total (reg after.registers (number a.base)) (after.registers.x 16 % 2 ^ 64) 0))
-                (omega only (is_last, site.ends)) site.sizes.1
-                (rw (reads_register a.base (is_no_hole a.base) stands, has,
-                    (immediate_is a.offset fits).0)
-                  (omega only (immediate_is a.offset fits).1))
-                stands))
+      let (same, is_word) = immediate_is a.offset fits in
+      let n = sign_extended a.offset in
+      let few = few_sum (number r) (number a.base) n in
+      run_sum (number r) a.base n pc (omega only (number-lt r)) (λ _ is_other. is_other) (λ _ _ it. opens (number r) it)
+        (rw same is_word, site.sizes.0, omega only (site.ends, few, site.sizes))
+        (subst (HasWords image pc) (sym (append-nil (sum_words (number r) (number a.base) n))) site.words) site.stands
+        λ after last is_last stands has _.
+          is_done (Lea r a) to s tt refl
+            (subst (λ at. Stands no_hole (set_register r (effective a s) s) at after) (omega only (is_last, site.ends))
+              (fills r (effective a s) (has ∙ ap (λ it. Small.wrap (s.register a.base + it)) same) stands))
 
 -- ## Two operands
 
 some_words : (from : Source) → (0 < length (source_words from)) × (length (source_words from) ≤ 6)
 some_words (Source.Reg _) = (omega, omega)
 some_words (Source.Mem a) = few_access 0x38400000 Bits64 17 a
-some_words _ = (omega, omega)
+some_words (Source.Imm n) = omega only (few_constant 17 (sign_extended n))
 
 abbrev pub source_fits : Source → Type 0
 source_fits from = SourceFitsTypes from

@@ -30,7 +30,7 @@ from Rattle.arm64_processor.specs.Lemmas.Steps use
     AreWords, Stands, no_hole, HasWords, and_word, has_words, no_words, stands
 from Rattle.assembler.specs.Assembler use Is, Placement
 from Rattle.assembler.specs.Encoding use
-    FitsTypes, InRange, access_words, ordered_words, address_words, is_near_base, is_near_wide, place_word, wide_access, wide_place, wide_word, alu_words, atomic_word, last_bit, code_bytes, condition_code, double_bit, limit_word, constant_words, encode, extension_word, inverted_code,
+    FitsTypes, InRange, access_words, ordered_words, address_words, is_near_base, is_near_wide, place_word, wide_access, wide_place, wide_word, alu_words, atomic_word, last_bit, code_bytes, condition_code, double_bit, limit_word, constant_words, part_word, short_sum, sum_words, encode, extension_word, inverted_code,
     memory_word, number, relative_words, sign_extended, source_words, supports, three_registers, words_of, xmm_number
 from Rattle.assembler.specs.Follows use
     Allows, Follows, HasCode, HasExecuted, HasImage, ReadsImage, Runs, Shows, Suits
@@ -47,7 +47,8 @@ from Rattle.assembler.specs.Lemmas.Words use length-words
 from Rattle.assembler.specs.Loaded use HasText
 from Rattle.assembler.specs.Machine use CanExecute, Core, access_of
 from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain
-from native.Bool use ltb
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from native.Bool use leb, ltb
 from native.List use length
 from RattleLemmas.Tests use if◌then◌else◌
 from std.Bool use Bool, cond, false, true
@@ -60,10 +61,46 @@ append_words : {first rest : List ℕ} → AreWords first → AreWords rest → 
 append_words no_words rest = rest
 append_words (and_word is_word more) rest = and_word is_word (append_words more rest)
 
-constants : (d n : ℕ) → d < 32 → AreWords (constant_words d n)
+pub constants : (d n : ℕ) → d < 32 → AreWords (constant_words d n)
 constants d n is_number =
-    and_word (omega only is_number)
-      (and_word (omega only is_number) (and_word (omega only is_number) (and_word (omega only is_number) no_words)))
+    by_size (ltb n (2 ^ 16)) (ltb n (2 ^ 32)) (leb (2 ^ 64 - 2 ^ 16) n) (leb (2 ^ 64 - 2 ^ 32) n)
+  where
+    part : (opcode n place : ℕ) → (opcode ≤ 0xF2800000) × (place < 4) → part_word opcode d n place < 2 ^ 32
+    part opcode n place fits = omega only (fits, is_number)
+
+    by_size : (a b c e : Bool)
+        → AreWords (
+          cond a [ part_word 0xD2800000 d n 0 ] (
+            cond b [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1 ] (
+              cond c [ part_word 0x92800000 d (2 ^ 64 - 1 - n) 0 ] (
+                cond e [ part_word 0x92800000 d (2 ^ 64 - 1 - n) 0, part_word 0xF2800000 d n 1 ]
+                  [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1, part_word 0xF2800000 d n 2,
+                    part_word 0xF2800000 d n 3 ]))))
+    by_size true _ _ _ = and_word (part 0xD2800000 n 0 (omega only)) no_words
+    by_size false true _ _ =
+        and_word (part 0xD2800000 n 0 (omega only)) (and_word (part 0xF2800000 n 1 (omega only)) no_words)
+    by_size false false true _ = and_word (part 0x92800000 (2 ^ 64 - 1 - n) 0 (omega only)) no_words
+    by_size false false false true =
+        and_word (part 0x92800000 (2 ^ 64 - 1 - n) 0 (omega only)) (and_word (part 0xF2800000 n 1 (omega only)) no_words)
+    by_size false false false false =
+        and_word (part 0xD2800000 n 0 (omega only)) (and_word (part 0xF2800000 n 1 (omega only)) (
+          and_word (part 0xF2800000 n 2 (omega only)) (and_word (part 0xF2800000 n 3 (omega only)) no_words)))
+
+sums : (d : ℕ) (base : Register) (n : ℕ) → d < 32 → AreWords (sum_words d (number base) n)
+sums d base n is_number = by_size (ltb n 4096) (ltb (2 ^ 64 - 4096) n) refl refl
+  where
+    by_size : (a b : Bool)
+        → ltb n 4096 ≡ a
+        → ltb (2 ^ 64 - 4096) n ≡ b
+        → AreWords (
+          cond a [ short_sum 0x91000000 d (number base) n ] (
+            cond b [ short_sum 0xD1000000 d (number base) (2 ^ 64 - n) ]
+              (constant_words 16 n ++ [ three_registers 0x8B000000 d (number base) 16 ])))
+    by_size true _ is _ = and_word (omega only (is_number, number-lt base, lt_of_ltb n 4096 is)) no_words
+    by_size false true _ is =
+        and_word (omega only (is_number, number-lt base, lt_of_ltb (2 ^ 64 - 4096) n is)) no_words
+    by_size false false _ _ =
+        append_words (constants 16 n (omega only)) (and_word (omega only (is_number, number-lt base)) no_words)
 
 memories : (opcode : ℕ) (w : Width) (t : ℕ) (a : Address)
     → (opcode ≤ 0x38400000) × (t < 32)
@@ -111,9 +148,7 @@ xmm-lt Xmm0 = omega
 xmm-lt _ = omega
 
 addresses : (a : Address) → AreWords (address_words a)
-addresses a =
-    append_words (constants 16 (sign_extended a.offset) (omega only))
-      (and_word (omega only (number-lt a.base)) no_words)
+addresses a = sums 16 a.base (sign_extended a.offset) (omega only)
 
 places : (opcode : ℕ) (w : Width) (t : ℕ)
     → (opcode ≤ 0x38400000) × (t < 32)
@@ -199,9 +234,7 @@ are_words (Mov r (Reg from)) _ =
 are_words (Mov r (Mem a)) _ = accesses 0x38400000 Bits64 (number r) a (omega only (number-lt r))
 are_words (Mov r (Imm n)) _ = constants (number r) (sign_extended n) (omega only (number-lt r))
 are_words (MovAbs r n) _ = constants (number r) n (omega only (number-lt r))
-are_words (Lea r a) _ =
-    append_words (constants 16 (sign_extended a.offset) (omega only))
-      (and_word (omega only (number-lt r, number-lt a.base)) no_words)
+are_words (Lea r a) _ = sums (number r) a.base (sign_extended a.offset) (omega only (number-lt r))
 are_words (Load r w a) _ = accesses 0x38400000 w (number r) a (omega only (number-lt r))
 are_words (Store w a r) _ = accesses 0x38000000 w (number r) a (omega only (number-lt r))
 are_words (LoadAcquire r w a) _ = ordered_accesses 0x08DFFC00 w (number r) a (omega only (number-lt r))
@@ -231,8 +264,7 @@ are_words (CallIndirect r) _ =
 are_words (JumpIndirect r) _ = and_word (omega only (number-lt r)) no_words
 are_words Ret _ = and_word (omega only) (and_word (omega only) no_words)
 are_words (LeaWide r n) _ =
-    append_words (constants 16 (if ltb n (2 ^ 31) then n else n + (2 ^ 64 - 2 ^ 32)) (omega only))
-      (and_word (omega only (number-lt r)) no_words)
+    sums (number r) r (if ltb n (2 ^ 31) then n else n + (2 ^ 64 - 2 ^ 32)) (omega only (number-lt r))
 are_words (ShiftImm Shl r _) _ = and_word (omega only) (and_word (omega only (number-lt r)) no_words)
 are_words (ShiftImm Shr r _) _ = and_word (omega only) (and_word (omega only (number-lt r)) no_words)
 are_words (ShiftImm Sar r _) _ = and_word (omega only) (and_word (omega only (number-lt r)) no_words)

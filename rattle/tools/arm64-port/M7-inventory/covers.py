@@ -191,6 +191,8 @@ THEOREMS = [
     ("is_orr", 0xAA000000, D | N | M, None), ("is_eor", 0xCA000000, D | N | M, None), ("is_ands", 0xEA000000, D | N | M, None),
     ("is_add", 0x8B000000, D | N | M, None), ("is_adds", 0xAB000000, D | N | M, None), ("is_subs", 0xEB000000, D | N | M, None),
     ("is_mul", 0x9B007C00, D | N | M, None), ("is_csel", 0x9A800000, D | N | M | COND, None), ("is_movz", 0xD2800000, D | IMM16, None),
+    ("is_movn", 0x92800000, D | IMM16, lambda w: at(w, 0, 5) != 31),
+    *[(name, op, D | N | 4095 << 10, lambda w: 31 not in (at(w, 0, 5), at(w, 5, 5))) for name, op in (("is_short_add", 0x91000000), ("is_short_sub", 0xD1000000))],
     ("is_movk", 0xF2800000, D | IMM16 | 3 << 21, None), ("is_load", 0x38400000, SIZE | D | N | IMM9, ours), ("is_store", 0x38000000, SIZE | D | N | IMM9, ours),
     ("is_ubfm", 0xD3400000, D | N | 63 << 10, lambda w: same(w) and last(w)), ("is_sbfm", 0x93400000, D | N | 63 << 10, lambda w: same(w) and last(w)),
     ("is_shift", 0x9AC02000, D | N | M | 3 << 10, lambda w: at(w, 10, 2) < 3), ("is_next_word", 0x10000070, 0, None), ("is_next_word", 0x100000B0, 0, None),
@@ -284,7 +286,9 @@ def given(w):
     """Is this one of the proved encoder's words? Those with a constant or an offset are told by their fields."""
     if w in GIVEN: return True
     d, n = at(w, 0, 5), at(w, 5, 5)
-    if w >> 21 in (0xD2800000 >> 21, *(0xF2800000 + (p << 21) >> 21 for p in range(1, 4))): return d < 18
+    if w >> 21 in (0xD2800000 >> 21, 0x92800000 >> 21, *(0xF2800000 + (p << 21) >> 21 for p in range(1, 4))): return d < 18
+    # `sum_words`. It writes no `SUB` of 0.
+    if w >> 22 in (0x91000000 >> 22, 0xD1000000 >> 22): return d < 17 and n < 16 and (w >> 30 & 1 == 0 or at(w, 10, 12) > 0)
     if w & 0x3FE00C00 in (0x38400000, 0x38000000): return n < 16 and (d < 16 or d == 17 and w >> 21 == 0xF8400000 >> 21)
     # The first of two has offsets below 240, and the second has 16 more.
     if w & 0xFFE00C00 in (0x3CC00000, 0x3C800000):
