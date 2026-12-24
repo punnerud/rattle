@@ -747,11 +747,16 @@ def wrong_limits(tree, proof):
 
 
 # The routines that call libSystem. Where a routine's words change, so does what is said of them, if the change is about more than the words.
+# Each routine's proof names its words, so a row that changes a word changes the name too. What is refused is what the word does.
 WRONG_SYSTEM = [
     ("only a comment about a routine", "Sleeping", [("-- ## The words.", "-- ## Words.")], None),
-    ("a routine that loses the limit of the stack", "Library", [("move 26 14, move 27 15 ]", "move 26 14, move 27 14 ]")], "Library"),
-    ("a `wake` that wakes one where all are asked for", "Sleeping", [("0xB4000068, 0xD2802020, 0xF2A02000,", "0xB4000068, 0xD2800020, 0xF2A02000,")], "Sleeping"),
-    ("a `wait` that sleeps for ever if its timeout is over", "Sleeping", [("move 3 1, 0xB4000103,", "move 3 1, 0xD503201F,")], "Sleeping"),
+    ("a routine that loses the limit of the stack", "Library", [("move 26 14, move 27 15 ]", "move 26 14, move 27 14 ]"),
+     ("moves 6 27 15 f omega (word 6 omega) refl refl refl (fits_all 15) rest", "moves 6 27 14 f omega (word 6 omega) refl refl refl (fits_all 14) rest")], "Library"),
+    ("a `wake` that wakes one where all are asked for", "Sleeping", [("0xB4000068, 0xD2802020, 0xF2A02000,", "0xB4000068, 0xD2800020, 0xF2A02000,"),
+     ("{value = 257}", "{value = 1}"), ("{i = movz 0 257 0}", "{i = movz 0 1 0}")], "Sleeping"),
+    ("a `wait` that sleeps for ever if its timeout is over", "Sleeping", [("move 3 1, 0xB4000103,", "move 3 1, 0xB4000023,"),  # it goes on to the next word in both cases
+     ("start.registers.sp is_aligned is_low 11 3 8 19 e omega", "start.registers.sp is_aligned is_low 11 3 1 12 e omega"),
+     ("(for_none has_flag) (for_some has_flag)", "(for_some has_flag) (for_some has_flag)")], "Sleeping"),
     ("an `unmap_pages` that takes the rest of its last page", "../specs/Freed",
      [("inner_end address size = (address + size + 4095)", "inner_end address size = (address + size + 16383)")], "Unmapping"),
     ("an `unmap_pages` that takes the start of its first page", "../specs/Freed",
@@ -801,6 +806,18 @@ def check_library(folder):
     return r.returncode, r.stdout + r.stderr
 
 
+def shows_in(module, said, text_of):
+    """Whether an error in this module says that its claim is false now, by the rule in `refused.py`. AnTT's own form is read as the
+    compiler writes it."""
+    said = re.sub(r"(?m)^(\S+\.antt):(\d+):(\d+): (?!note|warning|DependsOnUnadmitted)\w+: (.*)$", r"error: \4\n --> \1:\2:\3", said)
+    for error in re.split(r"^.*?error: ", said, flags=re.M)[1:]:
+        at = re.search(rf"--> (\S*/{re.escape(module)}\.antt):(\d+)", error)
+        if not at or not refused.shows(error): continue
+        text = text_of(at[1]) or ""
+        if not refused.in_signature(text, int(at[2]), refused.named_at(text, int(at[2]))): return True
+    return False
+
+
 def wrong_threads():
     """In a copy of the library, with links to those that it stands on."""
     tree = OUT + "/wrong-threads"
@@ -823,12 +840,15 @@ def wrong_threads():
             if not old or whole.count(old) != 1: raise Surprise(f"no such text for: {name}")
             with open(at, "w") as out: out.write(whole.replace(old, new))
         code, said = check_library(f"{tree}/{REFINEMENT}/threads")
-        refused = re.findall(r"threads/src/([\w/]+)\.antt: \d+ declaration\(s\) admitted, [1-9]\d* rejected", said)
+        gone = re.findall(r"threads/src/([\w/]+)\.antt: \d+ declaration\(s\) admitted, [1-9]\d* rejected", said)
         if module is None:
             if code: raise Surprise(f"the control was refused: {name}:\n{said[-3000:]}")
             print(f"accepted: control, {name}", flush=True)
-        elif module not in refused or "Proofs/Theorem" not in refused: raise Surprise(f"{name}: refused in {refused}, not in {module} and the theorem")
-        else: print(f"refused in {module} and the theorem: {name}", flush=True)
+        else:
+            refused.keep(OUT + "/said", name, said)
+            if module not in gone or "Proofs/Theorem" not in gone: raise Surprise(f"{name}: refused in {gone}, not in {module} and the theorem")
+            if not shows_in(module, said, text_in(tree)): raise Surprise(f"{name}: what {module} says shows nothing: read {OUT}/said")
+            print(f"refused in {module} and the theorem: {name}", flush=True)
         for at, whole in was.items():
             with open(at, "w") as out: out.write(whole)
     shutil.rmtree(tree)
@@ -846,12 +866,15 @@ def wrong_in(tree, proof, crate, variants):
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         at = changed(tree, file, edits)
         code, said = Proof(tree, keep).contracts(crate)
+        shown = module and code and shows_in(module, said, text_in(tree))
         os.remove(at); os.symlink(f"{HERE}/{file}", at)
+        if module: refused.keep(OUT + "/said", name, said)
         if module is None:
             if code: raise Surprise(f"the control was refused: {name}:\n{said[:3000]}")
             print(f"accepted: control, {name}", flush=True)
         elif not code: raise Surprise(f"accepted, but wrong: {name}")
         elif module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
+        elif not shown: raise Surprise(f"{name}: what {module} says shows nothing: read {OUT}/said")
         else: print(f"refused in {module}: {name}", flush=True)
     shutil.rmtree(keep, ignore_errors=True)  # with no variants there is none
     return sum(1 for *_, module in variants if module)
