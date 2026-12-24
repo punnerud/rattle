@@ -472,12 +472,12 @@ that `program_follows` is about.
 It also has 18 changes to what `threads_never_race` says: that a step leaves the other threads' pictures as they are, that no two
 threads race along a run, and that two atomics on a common byte are on the same bytes unless the source mixes sizes.
 
-The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. On x86 they
-have only had a trial: 46 of 47 crates checked with `--trial`, with these changes and without them, on a tree that was
-a mix of branches and not `main`. 43 were accepted on both sides. The other three failed on both, at the same
-functions: `hosted` (`enter-return_stack_a64`), `codegen` (`program-link_hosted_mach_object` and
-`program-whole_mach_object`) and `cli` (`disk-warn`). The last crate, `prover`, couldn't be checked on either side.
-A run of x86's full theorems on `main` is still to come.
+The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. They were checked
+for x86-64 on an M1 on 24 December 2026, with everything else that has changed since `main`: contracts, theorem and typing of 76
+of the 77 crates that have a theorem and that a change reaches, `rattle` among them. The last, `proof_terms`, has its contracts
+accepted, and its theorem was still being checked when this was written. The run used stored results, so it wasn't from nothing, and AnTT's
+second checker hasn't read it. 38 of the crates were checked at `63fd5984a`, and the others at `f48b8d648`, after
+a change to a proof of `runtime_theory` that doesn't reach the 38.
 
 `tests/programs.py OUT` lets `write` make the files of the five programs from the objects that the theorems are about,
 which the prover computes in about a quarter of an hour. It runs the files and asks `codesign` about the signature.

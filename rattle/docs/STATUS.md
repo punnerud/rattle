@@ -109,6 +109,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   rules another thread may then see an earlier load as if it came after what follows the exchange, which Rattle's memory model doesn't allow for a
   sequentially consistent exchange. We tried the case on an M1 and an M3 Pro and never saw it, which doesn't show that it can't happen. The
   repair is written and is being checked. The proved encoders write the barrier.
+  **More to read than in the original:** there, a reader can skip every crate's `lemmas/`, and a test (`compiler/lemmas_test.sh`) checks that no spec
+  or contract uses a definition from there. It passes in the original and fails on our port, for ARM64 and x86-64. No proof is wrong because of it. But some definitions
+  under `lemmas/` are part of what our theorems and contracts say, for whole programs, O3, Quick and the assembler. Whoever reads the specs must read
+  [these](../compiler/backend/arm64/README.md#definitions-to-read-under-lemmas) too, with the definitions that they use. It is to be fixed before the next release.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [x] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -222,9 +226,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         those from its store. The other 337 were accepted on GitHub all the same, and only the comparison lacks them.
       - **Wrong variants: 239 were refused, but only 151 of those refusals show that the variant is wrong.** 63 are at the changed function's
         postcondition, 70 at a claim about what the instruction does or needs, and 18 at which instruction the word is. The other 88 were
-        refused only because a lemma still spells the old word, which shows nothing. We found that after the box was ticked, and are
-        rewriting them. No wrong variant was accepted, and the theorems don't rest on them: what's missing is the evidence that the proof
-        catches those 88 mistakes. Two controls were accepted, as they should be.
+        refused only because a lemma still spells the old word, which shows nothing. We found that after the box was ticked. They have been
+        rewritten since. On a Mac, partly with the proof store, each was then refused for a reason that shows the mistake, and GitHub hasn't run
+        them yet. No wrong variant that these theorems should catch was accepted, and the theorems don't rest on them. Two controls were accepted, as they should be.
       - **AnTT's second checker** read O3's theorems on GitHub too, with two kernels: 23 theorems, none of them on an axiom.
       - **Tests.** Of 921 of the original's tests with native O3, 900 pass and 21 fail. 19 of these fail with the baseline too. The other two,
         `ffi/reserve` and `ffi/chosen_reserve`, differ from the baseline: they recurse without end and have to run out of stack, and O3 makes

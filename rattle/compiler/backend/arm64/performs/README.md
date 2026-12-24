@@ -198,8 +198,12 @@ controls accepted. An exchange without its barrier was accepted until the proces
 `3d5c580ae`, and on GitHub at `5f1f21c37`. **But only 151 of the
 refusals show that the variant is wrong**: 63 at the changed function's postcondition, 70 at a claim about what the
 instruction does or needs, and 18 at which instruction the word is. The other 88 change a specification or a lemma, and were
-refused only because a lemma still spells the old word, which shows nothing. Our first reading missed that. They're being rewritten.
- `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
+refused only because a lemma still spells the old word, which shows nothing. Our first reading missed that. They have been rewritten since, and so have later ones with the same weakness. On a Mac, partly with
+the proof store, each was then refused for a reason that shows the mistake, and none was accepted. That reading is ours, and GitHub hasn't run them yet.
+[`refused.py`](../refused.py) now judges each refusal, and `prove.py` fails where one shows nothing. It reads one text alone, so it can still take a
+refusal that is only about form.
+
+`runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
 `runs/memory.py` do the same for loads, stores, addresses and arithmetic with memory, and `runs/symbols.rt` and
 `runs/symbols.py` for lines that name a symbol, with the last word filled in by the assembler.

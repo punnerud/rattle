@@ -81,12 +81,18 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
   for a program on each,
 - `targets.tsv` names every crate with a theorem that depends on the target, by `cfg`, `#![targets]` or its specs,
 - those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
-- each of 14 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
-- each of 21 wrong variants of the last theorems is refused, among them those about several accesses in one instruction and about a safe source's
-  threads in turns,
-- each of 2 false claims about whole programs, and of 3 wrong functions of `codegen`, is refused at the claim or contract that it breaks,
-- a stub for an ARM64 reference is refused, and so are a reference whose field may get one and a plain load where the tables' listings ask for an ordered one,
-- a linker that takes a branch which is too far is refused, and so is one that asks whether a branch reaches across half the image,
+- each of 3 wrong words is refused in the lemma about it, and a change to a comment is accepted,
+- each of 8 wrong limits between two forms of a constant or a sum is refused: 6 since the register would hold another number, and 2 since 4096
+  doesn't fit in twelve bits,
+- each of 2 wrong functions of the assembler's writer, and of 3 of `codegen`, is refused at its contract,
+- each of 17 wrong variants with a proof of their own is refused, at the claim or contract that they break. For 4 of them that says only that the
+  model has no instruction for the word,
+- 3 more refusals say only that a premise is used, not that anything is wrong: that the image is at most 2 GiB, that the program is closed, and
+  that a register holds a word,
+- changes to the order of memory accesses alone are **accepted**, since these theorems say nothing of order,
+- a stub for an ARM64 reference is refused, and so is a reference whose field may get one,
+- the variants that came after that run are in `variants.py` and [`darwin/tests/wrong.py`](darwin/tests/wrong.py), and have no count here before
+  they have run and their texts are read: among them those about a branch that is too far,
 - a thread local whose description has the wrong first value is refused by `typing`, after `theorem` has accepted it,
 - a word of no form, and routines that aren't made of words, are refused in the function that makes them,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
@@ -96,9 +102,15 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 
 With `--slow` it also puts the other six errors in the model at once, and sees the proofs refuse each.
 
+The wrong variants here were last run at `4ce453ddd` on 24 December 2026, one at a time and with stored results for what they didn't change, and not by
+one run of `prove.py`. `refused.py` can't tell when a refusal only says that a premise is used, so Claude, which also wrote these proofs, read each
+text and judged it. Of 40 refusals 37 show that the change is wrong, and 3 that a premise is used. The wrong models, and the variants of the
+routines and threads on macOS, aren't among the 40.
+
 Quick has a check of its own, which `check.sh` doesn't run: `quick/prove.py OUT`, with the same settings. It takes about two hours on an
-Apple M1, for the contracts of 96 crates, and theorem and typing of 41. With `--wrong` it also sees 35 wrong variants refused,
-but 13 of the refusals [show nothing yet](../../../docs/STATUS.md).
+Apple M1, for the contracts of 96 crates, and theorem and typing of 41. With `--wrong` it also tries wrong variants. In the
+[run on GitHub](../../../docs/STATUS.md) 35 were refused, but 13 of those refusals show nothing. The 13 have been rewritten since, and the whole
+list hasn't been run together after that.
 
 ### What is left out
 
@@ -256,6 +268,24 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - `can_be_started`: for any loaded image, memory can be as `Started` asks.
 - `add_checked_implements`: a program meets every premise of `arm64_implements`, so that theorem isn't empty. It
   is a file that `macho_image` writes, in a process, and has no foreign function.
+
+### Definitions to read under `lemmas/`
+
+In the original, whoever reads what a crate of the compiler promises can skip its `lemmas/`. A test, `compiler/lemmas_test.sh`, checks that no spec
+or contract uses a definition from there. It passes in the original (`3237c1496`) and **fails here**, for ARM64 and for x86-64. No proof is wrong because of
+that. But these definitions are part of what our theorems and contracts say, so read them along with the specs, and the definitions that they use:
+
+| What uses them | Definitions under `lemmas/` |
+| --- | --- |
+| Whole programs: `theorems/specs/Runs`, `loading/specs/Started` and `Image` | `arm64_loading`: `mapped`, `space_in`, `is_space` in `Mapping`. `arm64_theorems`: `arm64_host` in `Linking`, of which only `linking` is used. `x64_linking`: `setting_at` in `Tables`. `runtime_theory`: `Entry`, `filled_in` in `Start`, and in `Memory/` `is_fixed` (`Items`), `IsIn` (`Lists`), `entries_of` (`Pointers`), `ram_of` (`Loaded`), `HoldsAll` (`Mapped`) |
+| O3: `performs/specs/Branches`, `Checked` of `o3_emit`, `Relocated` of `o3_bytes`, and contracts of `performs` and `o3_emit` | `arm64_performs`: `AreRead`, `Flows`, `consults` in `Stepping`, `AllIn`, `Eithers`, `IsAfter`, `IsButs`, `IsIn`, `IsOperationAfter`, `IsSetIf`, `Passing`, `has` in `Passes`, `Placed` in `Storing` |
+| Quick: `Internal/Writing/Formed`, `Target` of its machine, and a contract in `encode/vectors.rt` | `flat_emission`: `IsForm` in `Encoding/Covered`, `to_all` in `Encoding/Spread`. `o3_bytes`: `hushed`, `unflagged` in `Single` |
+| The assembler, for ARM64 and x86-64: `Targets` of `assembler` and of the baseline | `assembler`: `weaken` and its operator `▸` in `Appends` |
+| O3 and Quick for x86-64: `Processor` of `o3_bytes`, `Target` of Quick's machine | `x86_processor`: `permission_allows` in `Attempt`, and `Execute`, which only `Processor` uses |
+
+A script that looks for whole paths to `lemmas/` found these, so there may be more. The test itself prints fewer: it skips nine of our
+crates, whose `BUILD.bazel` has no name (`arm64_darwin`, `arm64_decoding`, `arm64_loading`, `arm64_performs`, `arm64_processor`,
+`arm64_runtime_words`, `arm64_theorems`, `arm64_theory` and `arm64_witness`). Both are to be fixed before the next release.
 
 ## What is assumed
 

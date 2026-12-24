@@ -360,18 +360,23 @@ WRONG = [
          "if_adds op own = elim op [ AluOp.Cmp ↦ own | AluOp.Add ↦ own | _ ↦ none ]"),
         (form("Operands"), "    if_compares op (fetched (operand_log wide) place (cond (is_ours n.n)",
          "    if_adds op (fetched (operand_log wide) place (cond (is_ours n.n)"),
+        (lemma("Operands"), "Memory use allowed, can_read, load_bytes", "Memory use allowed, can_read, can_write, load_bytes"),
         (lemma("Operands"), "    test_judges : (wide : Bool)",
          "    adds_judge : (wide : Bool)\n"
          "        → Fetching (plain_op (Op.AluTo AluOp.Add (own_width wide) (Rm.Mem place) n)) (own_width wide) place\n"
          "          (judges wide AluOp.Cmp loaded (kept n.n))\n"
          "    adds_judge true = record {\n"
          "      runs = λ next core after. by_test (allowed can_read core.perm 8 (address core.gpr place))\n"
-         "        (λ may. rw may λ ran. (refl, sym (same_some ran)))\n"
+         "        (λ may. by_test (allowed can_write core.perm 8 (address core.gpr place))\n"
+         "          (λ writes. rw (may, writes) λ ran. (refl, sym (same_some ran)))\n"
+         "          λ writes_not. rw (may, writes_not) λ never. absurd (cc only never))\n"
          "        λ may_not. rw may_not λ never. absurd (cc only never);\n"
          "    }\n"
          "    adds_judge false = record {\n"
          "      runs = λ next core after. by_test (allowed can_read core.perm 4 (address core.gpr place))\n"
-         "        (λ may. rw may λ ran. (refl, sym (same_some ran)))\n"
+         "        (λ may. by_test (allowed can_write core.perm 4 (address core.gpr place))\n"
+         "          (λ writes. rw (may, writes) λ ran. (refl, sym (same_some ran)))\n"
+         "          λ writes_not. rw (may, writes_not) λ never. absurd (cc only never))\n"
          "        λ may_not. rw may_not λ never. absurd (cc only never);\n"
          "    }\n"
          "\n"
@@ -816,8 +821,12 @@ WRONG = [
     ], None, "arm64_performs contracts"),
     ("the encoder's ANDNPS clears in the other operand", A + "performs/src/lanes.rt", "of_three(0x4E601C00, d, second, first)", "of_three(0x4E601C00, d, first, second)", "arm64_performs theorem"),
     ("the encoder adds lanes of another width", A + "performs/src/lanes.rt", "Width::W16 => 0x400000,", "Width::W16 => 0x800000,", "arm64_performs theorem"),
-    ("a shift of lanes up goes one place too far", LANE_SHIFTS, "ShiftOp.Shl lane count = lane + count", "ShiftOp.Shl lane count = lane + count + 1", "arm64_performs contracts"),
-    ("a shift of lanes down counts up", LANE_SHIFTS, "lane_shift_part _ lane count = 2 * lane - count", "lane_shift_part _ lane count = lane + count", "arm64_performs contracts"),
+    ("a shift of lanes up goes one place too far", LANE_SHIFTS, [(LANE_SHIFTS, "ShiftOp.Shl lane count = lane + count", "ShiftOp.Shl lane count = lane + count + 1"),
+        *((lemma("LaneShifts"), f"is_shl_{n} ({n} + count)", f"is_shl_{n} ({n} + count + 1)") for n in (16, 32, 64)),
+        (lemma("LaneShifts"), "lane + count - lane ≡ count", "lane + count + 1 - lane ≡ count")], None, "arm64_performs contracts"),
+    ("a shift of lanes down counts up", LANE_SHIFTS, [(LANE_SHIFTS, "lane_shift_part _ lane count = 2 * lane - count", "lane_shift_part _ lane count = lane + count"),
+        *((lemma("LaneShifts"), f"shr_{n} ({2 * n} - count)", f"shr_{n} ({n} + count)") for n in (16, 32, 64)),
+        (lemma("LaneShifts"), "2 * lane - (2 * lane - count) ≡ count", "2 * lane - (lane + count) ≡ count")], None, "arm64_performs contracts"),
     ("lanes shifted down without a sign keep one", LANE_SHIFTS, [
         (LANE_SHIFTS, "ShiftOp.Shr = 0x6F000400", "ShiftOp.Shr = 0x4F000400"),
         (A + "performs/lemmas/LaneShifts.antt", "is_ushr_", "is_sshr_"),
@@ -832,12 +841,26 @@ WRONG = [
         (A + "performs/lemmas/LaneShifts.antt", "Richer.shift_right_signed ", "Richer.shift_right "),
         (A + "performs/lemmas/LaneShifts.antt", "ShiftOp.Sar = Richer.shift_right_signed\n", "ShiftOp.Sar = Richer.shift_right\n"),
     ], None, "arm64_performs contracts"),
-    ("lanes of 16 bits are shifted as lanes of 32", LANE_SHIFTS, "shifted_lane Width.W16 = 16", "shifted_lane Width.W16 = 32", "arm64_performs contracts"),
+    ("lanes of 16 bits are shifted as lanes of 32", LANE_SHIFTS, [(LANE_SHIFTS, "shifted_lane Width.W16 = 16", "shifted_lane Width.W16 = 32"),
+        *((lemma("LaneShifts"), a, b) for a, b in [("(count < 16)", "(count < 32)"), ("is_shl_16 (16 + count)", "is_shl_32 (32 + count)"),
+            ("is_ushr_16 (32 - count)", "is_ushr_32 (64 - count)"), ("is_sshr_16 (32 - count)", "is_sshr_32 (64 - count)"), ("_count 16 count", "_count 32 count"),
+            ("shift_left 1 count", "shift_left 2 count"), ("shift_right 1 count", "shift_right 2 count"), ("shift_right_signed 1 count", "shift_right_signed 2 count"),
+            # The same claim, written out, so that the refusal names the instruction.
+            ("→ IsRead ShiftOp.Shl w →", "→ ((d n count : ℕ) → (0 < count) × (count < shifted_lane w) × (d < 16) × (n < 16)\n"
+                "    → decode (word ShiftOp.Shl w d n count) ≡ some (richer (Richer.shift_left (log_of w) count d n))) →")])],
+        None, "arm64_performs contracts"),
     ("the encoder shifts lanes the other way", LANE_SHIFT_CODE, "ShiftOp::Shr => (0x6F000400, 2 * lane - count)", "ShiftOp::Shr => (0x4F005400, lane + count)", "arm64_performs theorem"),
     ("the encoder shifts the lanes of its target", LANE_SHIFT_CODE, "src.n * 32 + dst.n", "dst.n * 32 + dst.n", "arm64_performs theorem"),
     ("the encoder shifts lanes by their whole width", LANE_SHIFT_CODE, "count >= lane", "count > lane", "arm64_performs theorem"),
-    ("a pack begins with the second source", PACKING, "opcode + first * 32 + 16, opcode + 0x40000000 + second * 32 + 16", "opcode + second * 32 + 16, opcode + 0x40000000 + first * 32 + 16", "arm64_performs contracts"),
-    ("a pack's second half clears the first", PACKING, "opcode + 0x40000000 + second", "opcode + second", "arm64_performs contracts"),
+    ("a pack begins with the second source", PACKING, [(PACKING, "opcode + first * 32 + 16, opcode + 0x40000000 + second * 32 + 16", "opcode + second * 32 + 16, opcode + 0x40000000 + first * 32 + 16"),
+        (lemma("Packing"), "cut false cut log 16 first.n", "cut false cut log 16 second.n"), (lemma("Packing"), "it.low_half first.n small.1", "it.low_half second.n small.2"),
+        (lemma("Packing"), "cut true cut log 16 second.n", "cut true cut log 16 first.n"), (lemma("Packing"), "it.upper_half second.n small.2", "it.upper_half first.n small.1"),
+    ], None, "arm64_performs contracts"),
+    ("a pack's second half clears the first", PACKING, [(PACKING, "opcode + 0x40000000 + second", "opcode + second"),
+        (lemma("Packing"), "(cut_opcode op + 0x40000000) true cut log", "(cut_opcode op) false cut log"), (lemma("Packing"), "cut true cut log", "cut false cut log"),
+        (lemma("Packing"), "(made x % 2 ^ 128 % 2 ^ 64 + 2 ^ 64 * made y)", "made y"),  # what is left in V16
+        *((lemma("Packing"), f"upper_half = is_{it}2_", f"upper_half = is_{it}_") for it in ("sqxtn", "sqxtun")),
+    ], None, "arm64_performs contracts"),
     ("a pack without a sign keeps one", PACKING, [
         (PACKING, "PackedOp.Packuswb = 0x2E212800", "PackedOp.Packuswb = 0x0E214800"),
         (A + "performs/lemmas/Packing.antt", "Cuts PackedOp.Packuswb Cut.sqxtun 0", "Cuts PackedOp.Packuswb Cut.sqxtn 0"),
@@ -845,7 +868,10 @@ WRONG = [
         (A + "performs/lemmas/Packing.antt", "upper_half = is_sqxtun2_8", "upper_half = is_sqxtn2_8"),
         (A + "performs/lemmas/Packing.antt", "packs_8 Cut.sqxtun", "packs_8 Cut.sqxtn"),
     ], None, "arm64_performs contracts"),
-    ("a pack to 16 bits makes bytes", PACKING, "PackedOp.Packssdw = 0x0E614800", "PackedOp.Packssdw = 0x0E214800", "arm64_performs contracts"),
+    ("a pack to 16 bits makes bytes", PACKING, [(PACKING, "PackedOp.Packssdw = 0x0E614800", "PackedOp.Packssdw = 0x0E214800"),
+        (lemma("Packing"), "Cuts PackedOp.Packssdw Cut.sqxtn 1", "Cuts PackedOp.Packssdw Cut.sqxtn 0"), (lemma("Packing"), "low_half = is_sqxtn_16", "low_half = is_sqxtn_8"),
+        (lemma("Packing"), "is_sqxtn2_16;\n  opcode_fits = omega;\n  half_fits = λ a. four_fit _", "is_sqxtn2_8;\n  opcode_fits = omega;\n  half_fits = λ a. eight_fit _"),
+    ], None, "arm64_performs contracts"),
     ("the encoder packs its first source twice", PACKING_CODE, "second.n * 32", "first.n * 32", "arm64_performs theorem"),
     ("the encoder's pack with a sign has none", PACKING_CODE, "PackedOp::Packssdw => 0x0E614800", "PackedOp::Packssdw => 0x2E612800", "arm64_performs theorem"),
     ("the lower lanes in turn are the upper", LANES, [
@@ -1448,7 +1474,8 @@ WRONG = [
     ("an access with an index leaves out its offset", MEMORY, [
         (MEMORY, "eqb by 0 && (", "true && ("), (MEMORY_LEMMA, "both (eqb by 0) _ has", "both true _ has"),
     ], None, "arm64_performs contracts"),
-    ("an access takes an index that isn't the program's", MEMORY, "is_ours index.n)) && has_one_word", "true)) && has_one_word", "arm64_performs contracts"),
+    ("an access takes an index that isn't the program's", MEMORY, [(MEMORY, "is_ours index.n)) && has_one_word", "true)) && has_one_word"),
+        (MEMORY_LEMMA, "is_ours index.n)) && has_one_word", "true)) && has_one_word")], None, "arm64_performs contracts"),
     ("the sum before an access sets the flags", MEMORY, "three_registers 0x8B000000 16 n m + by", "three_registers 0xAB000000 16 n m + by", "arm64_performs contracts"),
     ("the encoder scales an index by the access's size for a scale of one", MEMORY_CODE, "if shift == 0 { 0 } else { 0x1000 }", "if log == 0 { 0 } else { 0x1000 }", "arm64_performs theorem"),
     ("the encoder takes the index for the base", MEMORY_CODE, "index.n * 0x10000 + base.n * 32", "base.n * 0x10000 + index.n * 32", "arm64_performs theorem"),
@@ -1458,11 +1485,8 @@ WRONG = [
     ("a mask of signs folds by fifteen places", MASKS, [(form("Masks"), "0xAA503A10", "0xAA503E10"),
         (lemma("Masks"), "0xAA503A10 ≡ some (folded 16 14)", "0xAA503E10 ≡ some (folded 16 15)"),
         (lemma("Masks"), "goes (folded 16 14)", "goes (folded 16 15)"),
-        (lemma("Masks"), "abbrev folds : ℕ → ℕ",
-         "abbrev folds_low : ℕ → ℕ\n"
-         "folds_low word = down 28 (down 15 (down 7 word))\n"
-         "\n"
-         "abbrev folds : ℕ → ℕ"), (lemma("Masks"), "folds (tops % 2 ^ 128 % 2 ^ 64)", "folds_low (tops % 2 ^ 128 % 2 ^ 64)")], None,
+        # In what the lemmas say of a folded byte too, so that this is what fails.
+        (lemma("Masks"), "down 28 (down 14 (down 7 word))", "down 28 (down 15 (down 7 word))")], None,
         "arm64_performs contracts"),
     ("a mask of signs takes each byte's second bit", MASKS, [(form("Masks"), "0x6F090410 + n * 32", "0x6F0A0410 + n * 32"),
         (lemma("Masks"), "0x6F090410 + n * 32", "0x6F0A0410 + n * 32"), (lemma("Masks"), "Richer.shift_right 0 7 16", "Richer.shift_right 0 6 16"),
