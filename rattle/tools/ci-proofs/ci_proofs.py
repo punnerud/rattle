@@ -848,9 +848,34 @@ def parts_of(results):
 def origins(results): return sorted({run for r in results for run in r.get("reused", {}).values()})
 
 
-def broken(results, tools):
+def lists(side, at):
+    """The sums of the lists of the logic's sums. prove.py writes them from the commit's sources, and no step makes them. So the verdict
+    works them out by itself, in prove.py's own way and without running a step, and trusts no job's word for them."""
+    os.makedirs(at, exist_ok=True); at = os.path.realpath(at)
+    load(at).ANTT = shutil.which("true")  # laying out the tree prints a crate's source with it, which isn't logic
+    if side in SCRIPTS: its = load_script(side, at); prove = its.prove; (its.lay_out_all if side == "quick" else prove.lay_out)(at + "/tree"); Proof = prove.Proof
+    elif side == "x86": prove = load(at); Proof = for_x86(prove); lay_out_x86(prove, at + "/tree")
+    else: prove = load(at); prove.only_contracts(); prove.lay_out(at + "/tree"); Proof = prove.Proof
+    Proof(at + "/tree", at + "/proved").logic(lambda *_: None)
+    import layers  # beside prove.py, which `load` has put in the path
+    return {f"hashes-{l}": sum_of(f"{at}/proved/hashes-{l}") for l in layers.LAYERS}
+
+
+def lists_read(results):
+    """`lists` of each side of the check that read one. Each has a process of its own, as they change prove.py in different ways."""
+    found = {}
+    for side in sorted({r["job"].split("-")[0] for r in results for it in r.get("kept", {}).values() if any(n.startswith("hashes-") for n in it.get("reads", {}))}):
+        with tempfile.TemporaryDirectory() as at:
+            r = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), "lists", side, at], capture_output=True, text=True, env={**os.environ, "GENERATED": os.environ.get("GENERATED", "/none")})
+        # Without them, whatever read one is a fault.
+        if r.returncode: print(f"::error::the lists of {side}: {r.stderr[-3000:]}", file=sys.stderr, flush=True)
+        else: found[side] = json.loads(r.stdout.splitlines()[-1])
+    return found
+
+
+def broken(results, tools, lists={}):
     """Where a check that is put together has something of unknown origin: another checker, a step taken that doesn't count, or one that
-    read a file which no step here made or took."""
+    read a file which no step here made or took, and which isn't the list in `lists` for its side."""
     its = pin.pin()
     found = [f"{name} has the sum {sum or 'of nothing'}, and pin.json says {its[name]}" for name, sum in tools.items() if sum != its[name]]
     made = {(n, sum) for r in results for it in r.get("kept", {}).values() for n, sum in it["files"].items()}
@@ -859,7 +884,8 @@ def broken(results, tools):
             taken = r["reused"].get(name)
             if taken and (it["run"] != taken or not counts(it)): found.append(f"{r['job']}: {name} is from run {taken}, and doesn't count as proved from nothing")
             if not taken and it["run"] != r["run"]: found.append(f"{r['job']}: {name} is noted as from run {it['run']}, and not as taken")
-            found += [f"{r['job']}: {name} read a {n} that no step here made or took" for n, sum in it.get("reads", {}).items() if (n, sum) not in made]
+            found += [f"{r['job']}: {name} read a {n} that no step here made or took" for n, sum in it.get("reads", {}).items()
+                      if (n, sum) not in made and lists.get(r["job"].split("-")[0], {}).get(n) != sum]
         found += [f"{r['job']}: {name} was taken, and nothing says from where" for name in r.get("reused", {}) if name not in r.get("kept", {})]
     return found
 
@@ -907,8 +933,13 @@ def verdict(parts, folder, needs):
     commit, run = os.environ["COMMIT"], os.environ["RUN"]
     tools = {k: os.environ.get(k.upper() + "_SUM", "") for k in ("rattle", "antt", "antt_core")}
     want = expected(parts)
-    found = faults(want, results, json.load(open(needs)), commit, run, tools, os.environ.get("REUSE") in ("yes", "together"))
-    if TOGETHER: found += broken(results, tools)
+    needs, from_mac = json.load(open(needs)), ""
+    if TOGETHER and "hardware" in want and needs.get("hardware", {}).get("result") == "skipped":
+        import hardware as mac  # taken here once more, and not on the plan's word
+        try: results.append(mac.take(want["hardware"]) | {"commit": commit, "run": run}); from_mac = pin.pin()["run"]; needs["hardware"] = {"result": "success"}
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e: print(f"::error::the test on a Mac: {e} {getattr(e, 'stderr', '') or ''}", file=sys.stderr, flush=True)
+    found = faults(want, results, needs, commit, run, tools, os.environ.get("REUSE") in ("yes", "together"))
+    if TOGETHER: found += broken(results, tools, lists_read(results))
     reused, count = sum(len(r.get("reused", {})) for r in results), sum(len(r["commands"]) for r in results)
     is_full = set(parts) >= set(PARTS) and not reused
     lists = [r["left_out"] for r in results if "left_out" in r]
@@ -920,6 +951,7 @@ def verdict(parts, folder, needs):
         head = (f"ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: {count - reused} of {count} steps ran now, and {reused} are from "
                 f"{'runs ' + ', '.join(origins(results)) if reused else 'no other run'}" + ("" if set(parts) >= set(PARTS) else f". ONLY THE PARTS {' '.join(parts)}")
                 + (f". Accepted in part: {', '.join(in_part)}" if in_part else ""))
+    if from_mac and not found: head += f". The model's test on a Mac didn't run now, and is from run {from_mac}, as nothing that it rests on has changed"
     rests = [f"{' and '.join(above)} rest on {c}, which has no theorem" for c, above in UNPROVED.items()] if "x86" in parts else []
     if rests and not found: head += ". " + ". ".join(rests)
     source = os.environ.get("TOOLS_FROM", "")
@@ -961,6 +993,7 @@ def main():
         case ["pack", job, out, archive]: pack(job, out, archive)
         case ["unpack", archive, out, *sum] if len(sum) < 2: unpack_or_fetch(archive, out, *sum)
         case ["earlier", job, folder]: earlier(job, folder)
+        case ["lists", side, at]: print(json.dumps(lists(side, at)))
         case ["verdict", parts, folder, needs]: verdict(asked(parts), folder, needs)
         case _: sys.exit(__doc__)
 

@@ -124,7 +124,7 @@ The key covers the compiler, which has AnTT in it, the options, the logic, the i
 the same compiler, also if that run had refused steps, and takes those with the same key whose files still have their sums, if they were run by the same `one_step.py`. So
 
 - **a branch that changes the compiler's own code gains nothing here**, because its compiler is another one,
-- the wrong variants, the wrong models, `recheck` and `hardware` always run,
+- the wrong variants, the wrong models, `recheck` and `hardware` always run ([one exception](#put-together-from-steps-proved-from-nothing) for `hardware`),
 - such a run ends with exit code 10 and `ACCEPTED, N OF M STEPS REUSED from runs ...`, never as a full check. The verdict refuses reused
   steps in any other run.
 
@@ -162,8 +162,13 @@ too. Each entry in a job's result has the run and the commit that first ran the 
 - each file that it wrote still has its sha256.
 
 All else runs, and the verdict fails if a step was taken that doesn't count, or read a file that no step of the run made or took. What such a run itself runs
-doesn't count for the next one. Only runs that were started on main are looked at, and the one that `pin.json` names: a branch's run is
+doesn't count for the next one. The lists of the logic's sums, `hashes-*`, are made by no step. The verdict works them out itself from the commit's sources, and compares. Only runs that were started on main are looked at, and the one that `pin.json` names: a branch's run is
 made by the branch's own workflow. A Mac's store is never read.
+
+**The test on a Mac.** `hardware` compares the ARM64 model with a Mac's processor. It rests on the model, the test, AnTT and the logic, and not on the
+compiler. `hardware.py` makes a key of those, at this commit and at the one of `pin.json`. If they are the same, and the pin's run has a whole result, no Mac is
+asked for: the verdict takes that result, and its first line names the run. If not, the test runs. The key doesn't have the Mac or its C compiler. A
+run that isn't put together always runs the test.
 
 **The pinned checker.** The key has the compiler's bytes, and those change with each edit of its sources. So the check is done by one fixed compiler, with AnTT and
 `antt-core`, whose sums are in `pin.json`. The commit's own compiler is built in the same run, but it checks nothing. **So a pass says that the pinned compiler
@@ -172,7 +177,7 @@ accepts the new sources. Whether the new one accepts them is said by the next fu
 The pin has to move, after a run with `from_nothing`,
 
 - when AnTT, the logic, the bootstrap, or code of the compiler that a check's answer may rest on changes. `plan` finds this with `pin.py guard`, and stops. Not
-  counted are the backend's crates that no proving step rests on, the files of `cli` that only build programs, and the Mac's runtime. A file that it doesn't know counts,
+  counted are the backend's crates that no proving step rests on, the files of `cli` that only build programs, and the Mac's runtime. A file that it doesn't know counts, and so does one that a counted link leads to,
 - when the pinned checker can't read the new sources,
 - before each release, where the release's own compiler does the checking.
 
@@ -247,7 +252,7 @@ outputs are a few GB. How much is free without it isn't known until the next run
   on a Mac with one thread, and its contracts 2.2 GB, sampled every ten seconds. What `rattle`'s theorem takes isn't measured yet.
 - **A theorem isn't split.** `--only` proves some of a crate's functions, but no step joins such results into the
   crate's theorem.
-- **No Mac is free.** Then `hardware` fails. Run the failed jobs again.
+- **No Mac is free.** Then `hardware` fails. Run the failed jobs again. A run that is put together needs a Mac only if the model or its test has changed.
 
 ## The library's proofs for macOS
 

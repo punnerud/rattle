@@ -54,16 +54,26 @@ def is_guarded(path, folders, used):
     return crate is None or crate in used
 
 
+def behind_links(folders, used):
+    """What the guarded links lead to: some sources are links to third_party, and git's list of changes has only the file itself."""
+    links = [p for p in tools.tracked() if os.path.islink(f"{REPO}/{p}") and is_guarded(p, folders, used)]
+    return {os.path.relpath(os.path.realpath(f"{REPO}/{p}"), REPO) for p in links}
+
+
 def changed(old, new):
     names = subprocess.run(["git", "-C", REPO, "diff", "--name-only", "--no-renames", "-z", old, new], check=True, capture_output=True, text=True).stdout.split("\0")
     folders, used = crates()
-    return [n for n in names if n and is_guarded(n, folders, used)]
+    behind = behind_links(folders, used)
+    return [n for n in names if n and (is_guarded(n, folders, used) or any(n == t or n.startswith(t + "/") for t in behind))]
+
+
+def have(commit):
+    if subprocess.run(["git", "-C", REPO, "cat-file", "-e", commit + "^{commit}"], capture_output=True).returncode:
+        subprocess.run(["git", "-C", REPO, "fetch", "--quiet", "--depth", "1", "origin", commit], check=True)
 
 
 def guard():
-    old = pin()["commit"]
-    if subprocess.run(["git", "-C", REPO, "cat-file", "-e", old + "^{commit}"], capture_output=True).returncode:
-        subprocess.run(["git", "-C", REPO, "fetch", "--quiet", "--depth", "1", "origin", old], check=True)
+    have(old := pin()["commit"])
     if found := changed(old, "HEAD"):
         print("\n".join(found))
         raise SystemExit(f"::error::{len(found)} files that a check's answer may rest on have changed since the pinned checker was built from {old}. "

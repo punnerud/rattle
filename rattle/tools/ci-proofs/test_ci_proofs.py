@@ -402,6 +402,53 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertIn(f"ACCEPTED, {ran} OF {ran} STEPS REUSED from runs 1, BUT THIS IS NO FULL CHECK FROM NOTHING", said.getvalue().splitlines()[0])
             print(f"\n{ran} steps of a ground job, all taken by a second run")
 
+    def test_the_verdict_works_out_the_lists_of_the_logic(self):
+        with tempfile.TemporaryDirectory() as at:
+            read = lambda job: {"job": job, "kept": {"one contracts": {"reads": {"hashes-whole": "5"}}}}
+            its = ci_proofs.lists_read([read("arm64-ground"), read("x86-theorems-1"), {"job": "recheck"}])
+            self.assertEqual({side: set(l) for side, l in its.items()}, {side: {f"hashes-{l}" for l in ("base", "front", "backend", "whole")} for side in ("arm64", "x86")})
+            self.assertNotEqual(its["arm64"]["hashes-whole"], its["x86"]["hashes-whole"])  # only one has the ARM64 model
+            self.assertEqual(its["arm64"]["hashes-base"], its["x86"]["hashes-base"])
+            self.assertEqual(ci_proofs.lists_read([{"job": "arm64-ground", "kept": {"one contracts": {"reads": {"one.interface": "5"}}}}]), {})
+
+    def test_the_result_from_a_mac(self):
+        import hardware
+        text = text_of(f"{ci_proofs.REPO}/{hardware.TEST}")
+        parts, modules = hardware.parts_of_test(text)
+        self.assertNotIn("layers", modules)
+        for what, old, new, same in (("a comment", "def lay_model(tree):", "# more\ndef lay_model(tree):", True), ("a crate", "\ndef libraries():", "\ndef libraries():\n    print()", True), ("a case count", "count=1500", "count=1", False),
+                                     ("a helper", 'shutil.copytree(HERE + "/model"', 'shutil.copytree(HERE + "/other"', False), ("a seed", "RUNS_HERE = [(1, [])", "RUNS_HERE = [(9, [])", False),
+                                     ("a wrong model", '("CFINV does nothing"', '("CFINV does little"', False), ("another reading of the logic", "\ndef compare(", "\nEXECUTE = 'other'\ndef compare(", False)):
+            with self.subTest(what):
+                self.assertEqual(text.count(old), 1)
+                self.assertEqual(hardware.parts_of_test(text.replace(old, new))[0] == parts, same)
+        with self.assertRaisesRegex(ValueError, "another form"): hardware.parts_of_test(text.replace("    if slow:\n", "    if slow or 1:\n"))
+        # The key has what a link leads to, and changes with it.
+        all, found = hardware.files_of("HEAD")
+        there = os.path.relpath(os.path.realpath(f"{ci_proofs.REPO}/rattle/logic/semantics/integers/src/Integer.antt"), ci_proofs.REPO)
+        self.assertTrue(there.startswith("rattle/third_party/") and there in found)
+        self.assertFalse({p for p in found if p.startswith("rattle/compiler/") and not p.startswith("rattle/compiler/backend/arm64/model/")})
+        before = hardware.key("HEAD")
+        with unittest.mock.patch.object(hardware, "files_of", lambda commit: (all | {there: "another"}, found)): self.assertNotEqual(hardware.key("HEAD"), before)
+        with unittest.mock.patch.object(hardware, "files_of", lambda commit: (all | {"README.md": "another"}, found)): self.assertEqual(hardware.key("HEAD"), before)
+        steps, its = ci_proofs.steps_of("hardware"), hardware.pin.pin()
+        good = {"job": "hardware", "commit": its["commit"], "run": its["run"], "finished": True, "reused": {}, "steps": {s: "accepted" for s in steps}, "commands": [], "used": {}, "made": {}, "kept": {}}
+        self.assertEqual(hardware.fault(good, steps), "")
+        for what, more in {"another run": {"run": "1"}, "another commit": {"commit": "0"}, "not finished": {"finished": False}, "taken itself": {"reused": {"a": "1"}}, "a step less": {"steps": {s: "accepted" for s in steps[1:]}},
+                           "a step more": {"steps": good["steps"] | {"more": "accepted"}}, "a wrong model accepted": {"steps": good["steps"] | {steps[1]: "refused"}}}.items():
+            with self.subTest(what): self.assertNotEqual(hardware.fault(good | more, steps), "")
+        with unittest.mock.patch.object(hardware, "key", lambda commit: commit), self.assertRaisesRegex(ValueError, "has changed since"): hardware.take(steps)
+        # The verdict takes it itself, and a job that was skipped without that is a fault.
+        with tempfile.TemporaryDirectory() as at:
+            os.makedirs(at + "/results"); put(at + "/needs", json.dumps({"plan": {"result": "success"}, "hardware": {"result": "skipped"}}))
+            def gone(steps): raise ValueError("no such artifact")
+            for take, together, code in (lambda steps: json.loads(json.dumps(good)), True, 0), (gone, True, 1), (lambda steps: good, False, 1):
+                said = io.StringIO()
+                with unittest.mock.patch.object(hardware, "take", take), unittest.mock.patch.multiple(ci_proofs, TOGETHER=together, broken=lambda *_: []), contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as end:
+                    ci_proofs.verdict(["hardware"], at + "/results", at + "/needs")
+                self.assertEqual(end.exception.code, code or 10, said.getvalue()[:900])
+                self.assertEqual(f"is from run {its['run']}, as nothing that it rests on has changed" in said.getvalue().splitlines()[0], not code)
+
     def test_what_makes_a_step_run_again(self):
         """Each kind of input is changed once, and the step has to run again. The compiler is a stand-in that refuses a source with the word `wrong`."""
         with tempfile.TemporaryDirectory() as at:
@@ -484,6 +531,12 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertIn("doesn't count", ci_proofs.broken(of(run="3"), sums)[0])
             self.assertIn("nothing says from where", ci_proofs.broken([low, top | {"kept": {}}], sums)[0])
             self.assertIn("that no step here made or took", ci_proofs.broken([top], sums)[0])
+            # No step makes the lists of the logic's sums. The verdict's own sums decide, for the side that read one, and no job's word does.
+            read = top | {"kept": {"one theorem": entry | {"reads": entry["reads"] | {"hashes-whole": "5"}}}}
+            for what, lists, more in (("the same", {"x86": {"hashes-whole": "5"}}, {}), ("another sum", {"x86": {"hashes-whole": "6"}}, {}), ("another list", {"x86": {"hashes-base": "5"}}, {}),
+                                      ("another side's", {"arm64": {"hashes-whole": "5"}}, {}), ("none", {}, {}), ("only a job's word", {}, {"lists": {"hashes-whole": "5"}})):
+                with self.subTest(what):
+                    self.assertEqual(ci_proofs.broken([low | more, read], sums, lists), [] if what == "the same" else ["x86-theorems-1: one theorem read a hashes-whole that no step here made or took"])
             self.assertIn("pin.json says", ci_proofs.broken([low, top], sums | {"rattle": "0"})[0])
             put(at + "/r.json", json.dumps(again | {"commands": [["one theorem (reused)", 0, 0, 0, 0], ["two theorem", 0, 1, 1, 1]]})); put(at + "/needs", "{}"); os.makedirs(at + "/results"); os.replace(at + "/r.json", at + "/results/r.json")
             heard = io.StringIO()
@@ -571,6 +624,14 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                      "rattle/compiler/backend/a_new_crate/src/lib.rt", "rattle/compiler/a_new_crate/src/lib.rt"): self.assertTrue(counts(path), path)
         for path in ("rattle/library/std/src/lib.rt", "rattle/compiler/backend/macho/src/lib.rt", "rattle/compiler/backend/runtime/darwin/shim.c", "rattle/compiler/backend/arm64/prove.py", "rattle/compiler/lower/proofs/Any.antt",
                      "rattle/compiler/cli/rattle/src/build.rt", "rattle/tools/ci-proofs/ci_proofs.py", "README.md"): self.assertFalse(counts(path), path)
+        # A guarded link leads to a file of third_party, and that one counts as well. Its neighbours that no such link names don't.
+        behind, link = ci_proofs.pin.behind_links(folders, used), "rattle/logic/semantics/integers/src/Integer.antt"
+        there = os.path.relpath(os.path.realpath(f"{ci_proofs.REPO}/{link}"), ci_proofs.REPO)
+        self.assertTrue(there.startswith("rattle/third_party/") and there in behind)
+        names = [there, "rattle/third_party/a_new_one/LICENSE", "README.md", link]
+        with unittest.mock.patch.object(ci_proofs.pin, "behind_links", lambda *_: behind), unittest.mock.patch.object(ci_proofs.pin.subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], 0, "\0".join(names) + "\0", "")), \
+                unittest.mock.patch.object(ci_proofs.pin, "crates", lambda: (folders, used)):
+            self.assertEqual(ci_proofs.pin.changed("a", "b"), [there, link])
         its = ci_proofs.pin.pin()
         self.assertEqual([len(its[k]) for k in ("rattle", "antt", "antt_core", "commit")], [64, 64, 64, 40])
 
