@@ -248,10 +248,11 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   CASAL, LDAR and STLR. The processor's model lets no other word make an atomic access, nor an update whose result goes to XZR,
   which wouldn't acquire (`Orders` in [`Chip.antt`](processor/specs/Chip.antt)). LLVM's O3 isn't covered.
 - **The kernel's table of pages**, which only [`order/`](order/README.md) uses. All mappings and unmappings in a process happen one at a time, each
-  sees the table the one before left, and a page is given out only if it's free there, and as zeros. In xnu-12377.1.9 `vm_map_enter` and
-  `vm_map_remove_guard` take `vm_map_lock(map)`. An unmapping is done with the page before the table shows it as free, and a mapping has its place in the
-  table before the zeros land, for which we found the lock's release and acquire. We haven't followed every path through them, and Apple promises none
-  of it.
+  sees the table the one before left, and a page is given out only if it's free there. In xnu-12377.1.9 `vm_map_enter` and
+  `vm_map_remove_guard` take `vm_map_lock(map)`. An unmapping is done with the page before the table shows it as free (`vm_map_delete` calls `pmap_remove`
+  under the lock). A page given to a process reads as zero, whatever was there before: the kernel stores the zeros at the first access, in
+  `vm_fault_internal`, which takes the same lock first. The rule (`in_the_call` in [`Graph.antt`](order/specs/Graph.antt)) orders only the kernel's own two steps in one call, and nothing of the
+  program's. We didn't follow `vm_fault_page`, `vm_fault_zero_page`, maps marked `no_zero_fill` or pages zeroed beforehand, and Apple promises none of it.
 - **Runs that go on for ever.** The theorem about threads assumes that only finitely many accesses come before any one, so that a
   store is seen after some time. That is our own assumption: we haven't found Arm's words for it. For a run that ends,
   nothing of the kind is assumed.

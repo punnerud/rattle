@@ -675,23 +675,31 @@ WRONG_THEOREMS = [
     # Pages that a thread gives back.
     ("a thread may still use a page that is gone", [("    pub isnt_stable : (id : ThreadId) → now.stable id address ≡ false", "    pub isnt_stable : (id : ThreadId) → now.stable id address ≡ now.stable id address")], "Landed"),
     ("a page may be given back twice", [("× ((a : ℕ) → in_range (whole_pages part) a ≡ true → ¬ (IsGone host now a))", "× ((a : ℕ) → a ≡ a → ¬ (IsGone host now a))")], "Freed"),
-    ("a call that keeps its pages gives them back", [("(removes_pages result (landed.nothing_waits t))", "(keeps_pages result (landed.nothing_waits t))")], "Freed"),
+    ("a call that keeps its pages gives them back", [("(removes_pages result (landed.nothing_waits t))", "(keeps_pages result (landed.nothing_waits t))"), ("in_kernel, ready, removes_pages,", "in_kernel, keeps_pages, ready,")], "Freed"),
     ("a mapped page may be the program's own", [("abbrev pub IsApart : Process processor → Type 0\n  IsApart now = (address : ℕ) → now.mapped address || now.leaving address ≡ true", "abbrev pub IsApart : Process processor → Type 0\n  IsApart now = (address : ℕ) → now.mapped address && now.leaving address ≡ true")], "Unmapped"),
-    ("the turns free a page that the process keeps", [("abbrev pub asked_for : Registers → Range\nasked_for s = range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 64)", "abbrev pub asked_for : Registers → Range\nasked_for s = range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 32)")], "InProcess"),
-    ("two threads may give back one page", [("    pub once : (one two : ThreadId) → ¬ (one ≡ two) →", "    pub once : (one two : ThreadId) → ¬ (one ≡ suc one) →")], "InProcess"),
-    ("a byte may differ for no reason", [("(now.memory.ram a ≡ s.memory a) ⊎ IsGone host now a", "(now.memory.ram a ≡ s.memory a) ⊎ (a ≡ a)")], "InProcess"),
+    ("the turns free a page that the process keeps", [("abbrev pub asked_for : Registers → Range\nasked_for s = range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 64)", "abbrev pub asked_for : Registers → Range\nasked_for s = range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 32)")], "Asking"),
+    ("two threads may give back one page", [("(IsGone host next a × ¬ (IsGone host now a))\n    pub", "(IsGone host next a × (IsGone host now a → IsGone host now a))\n    pub")], "Tabled"),
+    # The kernel's table, and the two steps that a call has.
+    ("a page's zeros are taken to be there before they are stored", [("left = λ a. in_range (cleared r) a }", "left = λ _. false }"), ("          left_in = λ _ left. left;\n", "          left_in = λ _ left. absurd (false≢true left);\n")], "InProcess"),
+    ("a mapping has zeros for one page less than the table gives", [("(cond (eqb word no_pages) 0 (pages_in macos size * 2 ^ 14))\n\nabbrev pub cleared", "(cond (eqb word no_pages) 0 ((pages_in macos size - 1) * 2 ^ 14))\n\nabbrev pub cleared")], "Asking"),
+    ("a mapping has zeros for one page more", [("(cond (eqb word no_pages) 0 (pages_in macos size * 2 ^ 14))\n\nabbrev pub cleared", "(cond (eqb word no_pages) 0 ((pages_in macos size + 1) * 2 ^ 14))\n\nabbrev pub cleared")], "Asking"),
+    ("a call that unmaps may give half a page", [("× (s.x 1 % 2 ^ 64 % 2 ^ 14 ≡ 0)", "× (s.x 1 % 2 ^ 64 % 2 ^ 13 ≡ 0)")], "Asking"),
+    ("the system may stand at a call's second step", [("pub asks_nothing : (s : Registers) → IsSecond (word_at s.pc) → host.kernel.service_at s ≡ none", "pub asks_nothing : (s : Registers) → IsSecond (word_at s.pc) → host.kernel.service_at s ≡ host.kernel.service_at s")], "InProcess"),
+    ("a mapping may be refused where the kernel gives a page", [("mapped_result word = cond (eqb word no_pages) (negsuc 0) (pos word)", "mapped_result word = cond (eqb word no_pages) (negsuc 0) (negsuc 0)")], "InProcess"),
+    ("a byte may differ for no reason", [("(now.memory.ram a ≡ s.memory a) ⊎ (IsGone host now a ⊎ (2 ^ 65 ≤ a))", "(now.memory.ram a ≡ s.memory a) ⊎ (IsGone host now a ⊎ (2 ^ 46 ≤ a))")], "InProcess"),
     ("a word of the model may ask the system", [("decode (word_at s.pc) ≡ some i\n        → host.kernel.service_at s ≡ none", "decode (word_at s.pc) ≡ none\n        → host.kernel.service_at s ≡ none")], "InProcess"),
-    ("the system may give another answer than the run has", [("host.kernel.Resumes asker (result_of s) (returned s)", "host.kernel.Resumes asker (negsuc 1) (returned s)")], "InProcess"),
+    ("the system may give another answer than the run has", [("host.kernel.Resumes asker (result_of s) (returned (next_in_call (s.x 0) s))", "host.kernel.Resumes asker (negsuc 1) (returned (next_in_call (s.x 0) s))")], "InProcess"),
     ("the last call before an access may have any answer", [("    → n ≤ parts.number t ((run", "    → n < parts.number t ((run")], "InProcess"),
     ("a thread may be asleep", [("sleeps_at address (now.tasks id) ≡ false\n", "sleeps_at address (now.tasks id) ≡ sleeps_at address (now.tasks id)\n")], "Landed"),
     ("a call without memory may be any call", [("  pub only_returns : OnlyReturns service\n", "  pub only_returns : service ≡ service\n")], "InProcess"),
     ("a thread may ask the system on its way to a goal", [("→ host.kernel.service_at cpu.registers ≡ none)", "→ host.kernel.service_at cpu.registers ≡ host.kernel.service_at cpu.registers)")], "Moving"),
     ("the processor alone may find other bytes than the process has", [("      → now.tasks t ≡ ready cpu.registers → now.memory.ram ≡ cpu.bytes\n", "      → now.tasks t ≡ ready cpu.registers → now.memory.ram ≡ now.memory.ram\n")], "Moving"),
-    ("a wake may wake a thread", [("wakes_some (λ _. false) result", "wakes_some (λ _. true) result")], "Others"),
+    ("a wake may wake a thread", [("wakes_some (λ _. false) result", "wakes_some (λ _. true) result"), ("from std.Bool use false, false≢true\n", "from std.Bool use false, false≢true, true\n")], "Others"),
     ("a wait's answer may be another than the run has", [("(pos 0) (returned_from_others s))", "(negsuc 1) (returned_from_others s))")], "InProcess"),
     ("a looser kernel may lack an answer that the first gives", [("host.kernel.Resumes before result after ⊎ Also", "Also before result after ⊎ Also")], "Looser"),
     ("a word of the model may stand outside the image", [("        → decode (word_at address) ≡ some i → ⊥)", "        → decode (word_at address) ≡ some i → i ≡ i)")], "InProcess"),
-    ("the pieces needn't reach all of a program's memory", [("(is_wide : 2 ^ 47 ≤ parts.limit)", "(is_wide : 2 ^ 46 ≤ parts.limit)")], "InProcess"),
+    ("the pieces needn't reach all of a program's memory", [("(is_wide : table_at macos + table_size macos ≤ parts.limit)", "(is_wide : 2 ^ 46 ≤ parts.limit)")], "InProcess"),
+    ("the pieces needn't reach all of the kernel's table", [("(is_wide : table_at macos + table_size macos ≤ parts.limit)", "(is_wide : table_at macos + 1 ≤ parts.limit)")], "InProcess"),
     ("a store may stay in the buffer", [("one_step id landed.goes_on (flushes it [] waits)", "(_, stays)")], "Landed"),
     ("a thread may act while its own stores wait", [("    pub nothing_waits : (id : ThreadId) → now.memory.buffers id ≡ []", "    pub nothing_waits : (id : ThreadId) → now.memory.buffers id ≡ now.memory.buffers id")], "Landed"),
     ("a step's log leaves out its last piece", [("→ AreAll i s found_here (log_of first count h)", "→ AreAll i s found_here (log_of first (count - 1) h)")], "Pieces"),
@@ -706,7 +714,7 @@ def wrong_theorems(tree, proof):
     for name, edits, module in WRONG_THEOREMS:
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        file = f"theorems/lemmas/{module}.antt" if module in ("Acting", "AtOnce", "Freed", "InProcess", "Landed", "Looser", "Moving", "Others", "Pieces", "Safe", "Unmapped") else LINKING
+        file = f"theorems/lemmas/{module}.antt" if module in ("Acting", "Asking", "AtOnce", "Freed", "Granted", "InProcess", "Landed", "Looser", "Moving", "Others", "Pieces", "Safe", "Tabled", "Unmapped") else LINKING
         at = changed(tree, file, edits)
         code, said = Proof(tree, keep).contracts("arm64_theorems")
         os.remove(at); os.symlink(f"{HERE}/{file}", at)
@@ -859,11 +867,11 @@ WRONG_MACOS = [
     ("the looser kernel may give an answer of another form", "darwin/lemmas/Loosest.antt", [
         ("AtCall service before × Returns service before result after", "AtCall service before × Returns service before (negsuc 5) after"), ("from RattleIntegers.Integer use ℤ", "from RattleIntegers.Integer use negsuc, ℤ")], "Loosest"),
     ("the looser kernel may answer another call so", "darwin/lemmas/Loosest.antt", [
-        ("× (s.pc ≡ address_of (symbol_of call)) ×", "× (s.pc ≡ address_of (symbol_of maps_pages)) ×"),
-        ("gives_way, service_for,", "gives_way, maps_pages, service_for,")], "Loosest"),
-    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a) 0))\n", "(word_there a) 0xD503201F))\n")], "Chosen"),
+        ("× (s.pc ≡ address_of (symbol_of call)) ×", "× (s.pc ≡ address_of (symbol_of maps_pages)) ×")], "Loosest"),
+    ("the second step of a mapping stands at an unmapping", "darwin/lemmas/Chosen.antt", [("to_give (cond (eqb first to_take) to_clear 0)", "to_give (cond (eqb first to_take) to_give 0)")], "Chosen"),
+    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a % 2 ^ 32) 0)))\n", "(word_there a % 2 ^ 32) 0xD503201F)))\n")], "Chosen"),
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
-        ("chosen a = cond (is_call a) call_of_munmap", "chosen a = cond (is_call a) 0xD503201F")], "Chosen"),
+        ("      cond (is_unmap a) to_spoil", "      cond (is_unmap a) 0xD503201F"), ("unmaps_here : chosen a ≡ to_spoil", "unmaps_here : chosen a ≡ 0xD503201F")], "Chosen"),
 ]
 
 

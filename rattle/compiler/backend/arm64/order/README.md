@@ -85,7 +85,7 @@ wording was needed for it: a byte that one thread is about to read plainly may o
   `logic/semantics/machine/src/History.antt` agrees but for two cases (`MayMix` in `refinement/threads/src/Mixing.antt`): two `SeqCst` updates, and a
   compare-exchange as the only one that may write. The theorem says nothing of a source that does either. All other pairs are
   proved to be on the same bytes, the runtime's own words among them: tables, slots and spare pages (`atomics_match`).
-- **`to_system`: the way from the program's call to libSystem itself.** The theorem takes a program that gives pages back, waits, wakes or yields.
+- **`to_system`: the way from the program's call to libSystem itself.** The theorem takes a program that maps pages, gives them back, waits, wakes or yields.
   It asks that the import's words reach the function with the same request, and that is still to be proved. One half is done:
   [`Moving.antt`](../theorems/lemmas/Moving.antt) takes what the processor does alone (`Runs`) to steps of the process. For `munmap`, the call also has to lie between two `DMB ISH`, which only
   `unmap_pages` does so far: a thread's end and a start that fails have the first alone.
@@ -135,8 +135,8 @@ outside the image (`AreOutside`). For macOS itself that is where `dyld` puts lib
   (`AreOutside`). There `word_at` is 0, which `decode` has no instruction for. Inside the image that kernel serves only the two traps, a word of
   zeros and `BRK #1`, and `decode` has neither. So no word of the model asks for a service.
 
-**So a thread is followed only up to its next jump into libSystem, unless it is to unmap, wait, wake or yield.** A run has only words of the model
-and these calls (`is_known` in `OfRun`). At another call it may stop, but nothing here goes on after it, such as `mmap` or `pthread_create`.
+**So a thread is followed only up to its next jump into libSystem, unless it is to map, unmap, wait, wake or yield.** A run has only words of the model
+and these calls (`is_known` in `OfRun`). At another call it may stop, but nothing here goes on after it, such as `write` or `pthread_create`.
 
 **A wait, a wake and a yield touch no memory of the program and order nothing here** (`call_of_others` in `Calls`). The original's machine lets a wait
 come back at any time, whatever the word holds (`skips_sleep`), and a waiting thread of ours always does that. So we needn't say what the kernel
@@ -200,7 +200,7 @@ only, `M7-arm-events`.
 |---|---|
 | `Stepped` | Makes the threads' `Code` from any machine that takes steps. An access is a piece of a step, as LDP has two |
 | `OnArm64` | The ARM64 model as such a machine, by `access_of` and `execute`. Its kinds are shown to be those of `Words` |
-| `Calls` | `munmap`, which a thread runs where a word would be |
+| `Calls` | `munmap` and `mmap` in two steps each, which a thread runs where a word would be |
 | `Touched` | An instruction goes on by the bytes that it loads and no others, and leaves all but those that it stores. `theorems/lemmas/Acting.antt` builds on it |
 | `Settled`, `Needed` | A write depends only on the loads it needs, from `acts_alike` of `Needs`, and in what ways it does |
 | `OfRun` | What a run on several processors is: steps of the model, with an event for each byte that they load or store |
@@ -209,7 +209,7 @@ only, `M7-arm-events`.
 | `ByWords` | The same where the graph has the words' own dependencies and no others, so nothing is asked of them (`words_in_turns`) |
 | `Meets` | A run that meets all of it (`meets_all`, `meets_by_words`): a CASALB that fails, its barrier, an LDP, and a store of one of the LDP's registers |
 | `Mapped`, `Reused` | A page that one thread unmaps and another then gets, by the kernel's table of pages |
-| `Both` | A run where two threads do something and the theorem holds (`both_in_turns`). One finds its own store by way of the other's CASALB, and the other calls `munmap` |
+| `Both` | A run where two threads do something and the theorem holds (`both_in_turns`). One finds its own store by way of the other's CASALB, and the other calls `munmap`, in two steps by a small kernel |
 
 A store needs an access and not a whole step. The second half of an LDP gives the second register only, and the second half
 of an STP stores the second register only, so Arm promises no dependency by way of the other half. `Needs` first went by the
@@ -231,30 +231,33 @@ the program. AnTT has no rule that each question has an answer, so it has to be 
 A barrier is a step of the model, by its word: `barrier_of` knows `DMB ISH` and `DMB ISHLD`. A graph has a fence for each such step and no
 others (`fences_it`, `fenced_by`), so none can be made up.
 
-**`munmap` is a plain store of 0 to each byte that it frees**, between two `DMB ISH`. The original has the same for races: `plain_access` in
+**`munmap` is two steps, between two `DMB ISH`.** The first is a plain store to each byte that it frees and may leave anything there, and the second marks
+the pages as free in the kernel's table, [described below](#a-page-that-goes-from-one-thread-to-another). The original has the store for races: `plain_access` in
 `logic/semantics/machine/src/World.antt` says that `unmap_pages` writes the whole range. So a program where one thread touches a page while
 another unmaps it has a race, here and on x86. This is our own assumption about macOS (`Calls`), and Apple promises none of it:
 - the call is taken from where the thread branches to it until it is back, so the import's own load of the function's address is part of it. No
   thread writes that word once the program has started,
 - what it frees is X0 and X1 as they are at the call. `unmap_pages` rounds them to whole pages of 16 KiB before that,
 - it answers 0 or -1, and may leave anything in the registers that C lets a call change (`returned`). If it fails, it frees nothing,
-- a load from a freed page gives 0 here, where a processor faults. A safe program has no such load,
+- a load from a freed page gives what the kernel left there, where a processor faults. A safe program has no such load,
 - where a store needs a load across the call, the two barriers order them (`by_fence`), and no dependency through the system is claimed.
 
-**The answers of `munmap`** (`answers_fit` in [`InProcess.antt`](../theorems/lemmas/InProcess.antt)). A run has its answers fixed beforehand, and the proof
+**The answers of `munmap` and `mmap`** (`answers_fit` in [`InProcess.antt`](../theorems/lemmas/InProcess.antt)). A run has its answers fixed beforehand, and the proof
 needs that the kernel may give them at each call, in every order of the turns. That is no assumption about macOS. `IsDarwin` says which form an answer
 has. [`Loosest.antt`](../darwin/lemmas/Loosest.antt) takes any kernel of which it holds and lets it also give every answer to these calls that has the form.
 Then `IsDarwin` holds of the looser kernel (`still_darwin`), each run under the first is a run under it with the same steps and answers (`runs_there`),
 and it gives what the proof needs (`fits`). `NoRaces` is about the words alone and names no kernel, so `never_race_on_macos` has it for a process under
 its own kernel. It asks `linked`, `starts` and `to_system` of the looser one, and a proof of these from `IsDarwin` gives that.
 - *What Apple says.* The manual page `munmap(2)` promises 0 on success and otherwise -1 with `errno`, and that the pages can't be referred to
-  afterwards. It says nothing of the registers, which are the C convention's, nor of what a failed call has done.
+  afterwards. `mmap(2)` promises the start or `MAP_FAILED`. It says nothing of the registers, which are the C convention's, nor of what a failed call has done.
 - *What the source does.* We read xnu-12377.1.9, the newest that Apple had published, and no Mac runs exactly that. `munmap` gives 0 or `EINVAL`. A
   range with a hole gives 0, though the manual page says `EINVAL`. The entries go one by one, and one kind of refusal can come after some are gone: at a
   permanent mapping inside a submap (`vm_map_delete`). Pages that `mmap` gave us aren't that, as far as we can see.
 - *What we assume beyond the form.* A call that fails has freed nothing, and one that gives 0 has freed the whole range before the thread goes on.
 - *What would break it.* An answer other than 0 and -1, a lost SP, X19 to X29 or low half of V8 to V15, a return to another place than X30, a failure
   after some of the pages are gone, or pages that go after the call is back.
+
+### A page that goes from one thread to another
 
 **A page can go from one thread to another by way of the kernel.** [`Mapped.antt`](lemmas/Mapped.antt) has the first two threads that do it: one
 stores to a page and unmaps it, and the other asks for a mapping and loads from what it gets. What it takes of macOS is this, and the order inside a call that is described below:
@@ -317,7 +320,29 @@ The theorems in turns, `no_races` among them, use neither. `new_page_on_arm64` u
 - *Accesses that began before.* If another thread may still be reading the page when it is unmapped, that is a race, and `NoRaces` rules it out. So we claim nothing
   of what the TLBI and DSB in `pmap_remove` do for it.
 
-**It isn't joined to a process yet.** `Safe.antt` asks that no word is for the table (`no_pages`), and still has `munmap` as one store of 0.
+**It is joined to a process.** The theorem of `Safe.antt` takes a program that maps and unmaps pages by these steps. The original's process does such a call
+in its own steps, and has no table. [`Tabled.antt`](../theorems/lemmas/Tabled.antt) says what holds between the two all the time:
+- what the table has as free is gone in the process,
+- what a thread is giving back is gone in the process from the call's first step on, and stays taken in the table until the second,
+- what the table has given a thread that still stores zeros there is gone in the process, taken in the table, and no other thread's.
+
+**The process gets a mapping's pages with the last zero, all at once** (`finish` in `InProcess`). No thread can tell the difference, as a safe program touches no page
+that is gone. Two calls never race: only one thread can give a page back, only one is owed it, and two accesses to the table are both atomic and have the
+same bytes (`two_systems`). A program's word meets neither, as the pages are gone for it and the table lies past all that it reaches (`word_and_system`).
+
+What that asks (`HasPageCalls`):
+- the word for a call's first step stands at the import, and the one for its second step 2^64 further on. **The model alone doesn't keep a thread from going there**, as
+  its `BR` takes whatever a register has. In a process none does: nothing of the image is there, the system serves nothing there, and no added step runs there (`never_second`).
+  [`Chosen.antt`](../darwin/lemmas/Chosen.antt) proves it for words that it chooses, given that the image has no byte past 2^64 and that the added steps run below that,
+- at the point where the turns begin, the table has nothing as free that the process still has (`tabled` in `IsSame`). A table with nothing free will do,
+- a call that unmaps gives whole pages of 16 KiB. It is part of `to_system`.
+
+Some limits:
+- the process gives pages of 4 KiB, as the original has them, and the kernel ones of 16 KiB. The rest of the last page is no thread's in the process, though macOS lets it be used,
+- a call that fails to unmap is taken to have lost its pages in the process, though not in the table. The original's machine lets the system do either, so a safe
+  source can't count on them,
+- **a whole ARM64 graph is shown for an unmapping only**, by a kernel with a page of one byte and a table of two (`tiny`, in `Both`). For a mapping, the
+  premises are shown met in orders of turns (`Mapped`).
 
 What the allocator hands from thread to thread without a call is listed in [`HANDOVERS.md`](HANDOVERS.md), and isn't proved.
 
@@ -344,7 +369,7 @@ are of aligned words.
 - **The threads aren't joined to the compiler's code yet.** The accesses of a program now come from the ARM64 model, see
   [below](#from-a-run-of-the-model). What is left is:
   - that the compiler's own words meet the conditions about the code, each for all programs. The examples show that they can be met,
-  - the other calls of the system: `mmap`, `__ulock_wait` and `__ulock_wake`, and thread starts.
+  - thread starts, and the calls of the system that a thread isn't followed past.
 - The model has no LDXR or STXR, no DMB of other kinds, and no LDADDAL or SWPAL whose result goes to XZR, which isn't an acquire. Neither encoder writes those.
 
 ## Checking it

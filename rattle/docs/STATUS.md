@@ -219,17 +219,18 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       sizes in one of the two ways that MIR allows: two `SeqCst` updates, or a compare-exchange as the only one that may write. This is a premise
       of the theorem (`never_mixes`) and not one of our assumptions, so M7.4 isn't done while it stands. For all other atomics, and for the
       runtime's own words, it is proved that they are on the same bytes. We searched the library, the runtime and the compiler and found no such use.
-    - [ ] **Gap: calls of the system.** The same theorem takes a program that calls `munmap`, waits, wakes or yields, but only on the premise that the import's words reach the function with
+    - [ ] **Gap: calls of the system.** The same theorem takes a program that calls `munmap` or `mmap`, waits, wakes or yields, but only on the premise that the import's words reach the function with
       the same request (`to_system`). It doesn't hold where `munmap` has a barrier on one side alone, as at a
       thread's end.
     - [ ] **Pages that go from one thread to another by way of the kernel.** Shown for two threads, one that unmaps a page and one that maps it:
       no order of turns has a race, and the new owner loads 0 on ARM64 ([`Mapped.antt`](../compiler/backend/arm64/order/lemmas/Mapped.antt)).
-      It isn't joined to a process yet, so the theorem above says nothing of a program that maps pages.
+      The theorem above takes a program that does this: the process's calls and the kernel's table are joined (`Tabled.antt`, `InProcess.antt`). Accepted with stored results
+      only, so far. A whole ARM64 graph is shown for an unmapping, by a small kernel, and for a mapping only orders of turns.
       It rests on two assumptions about macOS. The first: all mappings and unmappings in a process happen one at a time, each sees the table the one before
-      left, and a page is given out only if it's free there, and as zeros. In xnu-12377.1.9 `vm_map_enter` and `vm_map_remove_guard` take
-      `vm_map_lock(map)`. The second: an unmapping is done with the page before the table shows it as free, and a mapping has its place in the table
-      before the zeros land. The program's own barriers aren't enough without that, which is shown (`Reused.antt`). The lock's acquire and release are
-      what we found for it. We haven't followed every path there, and Apple promises none of it.
+      left, and a page is given out only if it's free there. In xnu-12377.1.9 `vm_map_enter` and `vm_map_remove_guard` take
+      `vm_map_lock(map)`. The second: an unmapping is done with the page before the table shows it as free, and a page given to a process reads as zero,
+      whatever was there before. The program's own barriers aren't enough without that, and it isn't enough without them, which is shown (`Reused.antt`).
+      The lock's acquire and release are what we found for it. We haven't followed every path there, and Apple promises none of it.
     - [ ] The memory that the allocator hands from one thread to another without a call. [Listed](../compiler/backend/arm64/order/HANDOVERS.md)
       with the word that should order each, by reading only.
     - [ ] Thread starts, and system calls other than these. The theorem takes one point of the run where all threads exist already, so it says nothing
