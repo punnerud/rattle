@@ -1,0 +1,362 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a spawn does, for the caller and the new thread together: `DoesSpawn`, for threads that keep the promise about SP.
+--
+-- `Parent` and `Beginning` are about the plain processor. Here both are taken to the one that keeps the promise, as
+-- `Promise` does it for routines with one request.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Answered use HasAnswered
+from Rattle.arm64_darwin.specs.Lemmas.Beginning use StartsWith
+from Rattle.arm64_darwin.specs.Lemmas.Kept use own_build, plain_known, within_kept
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use KeptRegisters, bare, kept
+from Rattle.arm64_darwin.specs.Lemmas.Promise use Good
+from Rattle.arm64_darwin.specs.Lemmas.Stub use scratch
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.x64_refinement.specs.Convention use in_word
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleDenotation.Operations use Invocation, call
+from RattleFunction.Processor use Cpu, Processor, Routine
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use Range, end_of, range
+from RattleLanguage.Syntax use Ty, u64
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use
+    Callee, Pointer, Provenance, Value, bool, int, ptr, to_function
+from RattleThreads.Build use ArePages, Build, Region, guarded_by, past_guard, region_in
+from RattleThreads.Kernel use Service, closes, maps, starts_thread, unmaps
+from RattleThreads.Stubs use
+    Begins, Closes, Condition, GivesBack, HandsOver, IfHanded, IsPublicIn, Knowledge, Leaves,
+    MakesRoom, MakesRoomWith, MapsRegion, OnResult, Requests, ReturnsValue, RunsWithin,
+    StartsThread, Stores, has_left, leaves_next, stack_below
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Path use refl, subst, subst⁻¹, sym, ◌≡◌
+
+-- ## To the processor whose registers keep a promise
+
+mod _ {processor : Processor} (Good : processor.Registers → Type 0) (build : Build processor) where
+  abbrev Own : Processor
+  Own = kept processor Good
+
+  abbrev PlainOf : Cpu (KeptRegisters processor Good) → Cpu processor.Registers
+  PlainOf = bare processor Good
+
+  -- A thread without a stack that gets to its end does so with the promise too.
+  pub leaves_kept : {plain : processor.Registers}
+      → Leaves build plain
+      → (own : KeptRegisters processor Good) → own.0 ≡ plain
+      → Leaves (own_build Good build) own
+  leaves_kept (has_left ends) own same = has_left (rw same ends)
+  leaves_kept (leaves_next is_none may goes) own same =
+      leaves_next (rw same is_none) (λ bytes has_image. rw same (may bytes has_image))
+        λ bytes after has_image step.
+          leaves_kept (goes bytes (PlainOf after) has_image (rw same at step)) after.registers refl
+
+  pub requests_kept : {own : ℕ → Bool} {service : Service} {Then : Condition build}
+      {Goal : Condition (own_build Good build)}
+      → ((cpu : Cpu (KeptRegisters processor Good)) → Then (PlainOf cpu) → Goal cpu)
+      → (now : Cpu (KeptRegisters processor Good))
+      → Requests build own service Then (PlainOf now)
+      → Requests (own_build Good build) own service Goal now
+  requests_kept so now =
+      within_kept Good build (λ cpu (is_due, after). (is_due, so cpu after)) now
+
+  pub result_kept : {own : ℕ → Bool} {result : ℤ} {Then : Condition build}
+      {Goal : Condition (own_build Good build)}
+      → ((cpu : Cpu (KeptRegisters processor Good)) → Then (PlainOf cpu) → Goal cpu)
+      → (now : Cpu (KeptRegisters processor Good))
+      → OnResult build own result Then (PlainOf now)
+      → OnResult (own_build Good build) own result Goal now
+  result_kept so now it = λ after resumes same. so after (it (PlainOf after) resumes same)
+
+  pub stores_kept : {own : ℕ → Bool} {words : ℕ → ℕ} {Then : Condition build}
+      {Goal : Condition (own_build Good build)} (count from : ℕ)
+      → ((cpu : Cpu (KeptRegisters processor Good)) → Then (PlainOf cpu) → Goal cpu)
+      → (now : Cpu (KeptRegisters processor Good))
+      → Stores build own words count from Then (PlainOf now)
+      → Stores (own_build Good build) own words count from Goal now
+  stores_kept zero _ so now it = so now it
+  stores_kept (suc count) from so now it =
+      within_kept Good build
+        (λ cpu once has_image.
+          let (may, goes) = once has_image in
+          (may,
+            λ after step.
+              let (is_stored, others) = goes (PlainOf after) step in
+              (is_stored,
+                stores_kept count (from + 8) so (record cpu { registers = after.registers }) others)))
+        now it
+
+mod _ {quiet : Quiet} {interface : Interface} (may_call : Name → ℕ → Bool)
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))) where
+  abbrev the_processor : Processor
+  the_processor = processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)
+
+  abbrev the_build : Build (kept the_processor (Good may_call))
+  the_build = own_build (Good may_call) build
+
+  abbrev Plain : Cpu (KeptRegisters the_processor (Good may_call)) → Cpu Registers
+  Plain = bare the_processor (Good may_call)
+
+  -- The new thread, from libSystem's call to its end.
+  pub begins_kept : (n : ℕ) (region : Region) (known : Knowledge the_build) (callee : Callee)
+      (argument : Pointer) (child : Cpu (KeptRegisters the_processor (Good may_call)))
+      → StartsWith {quiet = quiet} {interface = interface} build (Good may_call) region
+          (plain_known (Good may_call) build known) callee argument (Plain child)
+      → Begins the_build (suc n) region known (call callee [ ptr argument ] (scalar Ty.unit)) child
+  begins_kept n region known callee argument child starts = λ is_reachable holds.
+      within_kept (Good may_call) build
+        (λ _ (way, (called, finishes)). (way, (called,
+          λ later result last returned.
+            inl (
+              requests_kept (Good may_call) build
+                (λ _ ends result after resumes.
+                  leaves_kept (Good may_call) build (ends result after.0 resumes) after refl)
+                last
+                (finishes (plain_known (Good may_call) build later) result (Plain last)
+                  last.registers.1 returned)))))
+        child (starts is_reachable holds)
+
+  mod _ (region : Region) (known : Knowledge the_build)
+      (start : Cpu (KeptRegisters the_processor (Good may_call))) (callee : Callee) (origin : ℕ)
+      (argument : Pointer) (asked : ℕ) (is_guard : build.host.guard ≡ 16384)
+      (is_handed : build.host.handed ≡ 3) where
+    abbrev arguments : List Value
+    arguments = [ ptr (record { address = origin; provenance = to_function origin callee }),
+        ptr argument, int u64 (pos asked) ]
+
+    abbrev invocation : Invocation
+    invocation = call callee [ ptr argument ] (scalar Ty.unit)
+
+    abbrev own : ℕ → Bool
+    own = scratch {quiet = quiet} {interface = interface} build region (Plain start)
+
+    abbrev Says : Bool → Condition build
+    Says answer =
+        RunsWithin build own (λ _. false)
+          (HasAnswered {quiet = quiet} {interface = interface} build region (Plain start) answer
+            [ in_word, in_word, in_word ])
+
+    abbrev Answers : Bool → Condition the_build
+    Answers answer = ReturnsValue the_build region known Routine.spawn arguments start (bool answer)
+
+    says_kept : (answer : Bool) (cpu : Cpu (KeptRegisters the_processor (Good may_call)))
+        → Says answer (Plain cpu)
+        → Answers answer cpu
+    says_kept _ cpu =
+        within_kept (Good may_call) build
+          (λ _ gives later is_public. gives (plain_known (Good may_call) build later) is_public) cpu
+
+    -- No region waits for a thread where the system closes pages below one.
+    makes_room : (cpu : Cpu (KeptRegisters the_processor (Good may_call)))
+        → Says false (Plain cpu)
+        → MakesRoom the_build region known Routine.spawn arguments start (bool false) cpu
+    makes_room cpu says =
+        subst
+          (λ guard.
+            MakesRoomWith the_build region known Routine.spawn arguments start guard (bool false) cpu)
+          (sym is_guard) (says_kept false cpu says)
+
+    -- The whole mapping goes back, with the guard.
+    gives_back : (address size : ℕ) (cpu : Cpu (KeptRegisters the_processor (Good may_call)))
+        → Requests build own
+            (unmaps (range address (16384 + size)))
+            (λ cpu. (result : ℤ) → OnResult build own result (Says false) cpu)
+            (Plain cpu)
+        → GivesBack the_build region known Routine.spawn arguments start
+            (range (address + 16384) size) cpu
+    gives_back address size cpu asks =
+        let same : address + 16384 - 16384 ≡ address = omega only tt in
+        subst
+          (λ guard.
+            Requests the_build own (unmaps (guarded_by build guard (range (address + 16384) size)))
+              (λ cpu.
+                (result : ℤ)
+                → OnResult the_build own result
+                    (MakesRoom the_build region known Routine.spawn arguments start (bool false)) cpu)
+              cpu)
+          (sym is_guard)
+          (subst⁻¹
+            (λ from.
+              Requests the_build own (unmaps (range from (16384 + size)))
+                (λ cpu.
+                  (result : ℤ)
+                  → OnResult the_build own result
+                      (MakesRoom the_build region known Routine.spawn arguments start (bool false))
+                      cpu)
+                cpu)
+            same
+            (requests_kept (Good may_call) build
+              (λ cpu it result. result_kept (Good may_call) build makes_room cpu (it result)) cpu
+              asks))
+
+    -- What the new thread owes, as `StartsThread` says it, in a state of the plain processor.
+    abbrev pub Child : (words : ℕ → ℕ) (new : Range) → Condition build
+    Child words new cpu =
+        (n : ℕ) (later : Knowledge the_build)
+        (child : Cpu (KeptRegisters the_processor (Good may_call)))
+        → build.host.kernel.Forks cpu.registers child.registers.0
+        → ((it : Provenance)
+            → IsPublicIn the_build known it
+            → IsPublicIn the_build later it)
+        → IfHanded the_build 3 words (region_in the_build new) child.bytes
+            (Begins the_build (suc n) (region_in the_build new) later invocation child)
+
+    -- `Parent`'s conclusion. `total` is what it maps, of which the region has `size`.
+    abbrev pub GivesPages : (address total : ℕ) → Condition build
+    GivesPages address total =
+        Requests build own
+          (unmaps (range address total))
+          (λ cpu. (result : ℤ) → OnResult build own result (Says false) cpu)
+
+    abbrev pub Starts : (words : ℕ → ℕ) (address total size : ℕ) → Condition build
+    Starts words address total size =
+        Requests build own starts_thread λ cpu.
+          ((number : ℕ) → OnResult build own (pos (suc number)) (Says true) cpu)
+          × ((error : ℕ) → OnResult build own (negsuc error) (GivesPages address total) cpu)
+          × Child words (range (address + 16384) size) cpu
+
+    abbrev pub Mapping : (words : ℕ → ℕ → ℕ) (from : ℕ → ℕ) (total size : ℕ) → Condition build
+    Mapping words from total size cpu =
+        ((error : ℕ) → OnResult build own (negsuc error) (Says false) cpu)
+        × ((address : ℕ)
+            → total + address < 2 ^ 47
+            → OnResult build own (pos address)
+                (Requests build own (closes (range address 16384)) λ cpu.
+                  ((error : ℕ)
+                    → OnResult build own (negsuc error) (GivesPages address total) cpu)
+                  × ((number : ℕ)
+                      → OnResult build own (pos number)
+                          (Stores build own (words address) 3 (from address)
+                            (Starts (words address) address total size))
+                          cpu))
+                cpu)
+
+    starts_kept : (words : ℕ → ℕ) (address size : ℕ)
+        (cpu : Cpu (KeptRegisters the_processor (Good may_call)))
+        → Starts words address (16384 + size) size (Plain cpu)
+        → StartsThread the_build region known Routine.spawn arguments start 3 words invocation
+            (range (address + 16384) size) cpu
+    starts_kept words address size cpu =
+        requests_kept (Good may_call) build
+          (λ cpu (is_started, is_refused, child).
+            (λ number.
+                result_kept (Good may_call) build (says_kept true) cpu (is_started number),
+              λ error.
+                result_kept (Good may_call) build (gives_back address size) cpu (is_refused error),
+              child))
+          cpu
+
+    -- `DoesSpawn`'s first way, for the parent and the thread.
+    pub maps_region_kept : (words : ℕ → ℕ → ℕ) (from : ℕ → ℕ) (total : ℕ)
+        → total ≡ 16384 + build.region_size asked
+        → 24 + build.locals_size ≤ build.region_size asked
+        → ((address : ℕ)
+            → from address
+              ≡ address + 16384 + (build.region_size asked - build.locals_size) - 24)
+        → Requests build own
+            (maps total)
+            (Mapping words from total (build.region_size asked))
+            (Plain start)
+        → MapsRegion the_build region known Routine.spawn arguments start invocation asked start
+    maps_region_kept words from total is_total has_place is_from runs =
+        subst Maps (sym is_guard) (
+          requests_kept (Good may_call) build
+            (λ cpu (is_refused, is_mapped).
+              (λ error.
+                  result_kept (Good may_call) build makes_room cpu (is_refused error),
+                λ address are_pages.
+                  result_kept (Good may_call) build (closes_kept address) cpu
+                    (is_mapped address (omega only are_pages))))
+            start
+            (subst
+              (λ whole. Requests build own (maps whole) (Mapping words from whole size) (Plain start))
+              is_total runs))
+      where
+        size : ℕ
+        size = build.region_size asked
+
+        Maps : (guard : ℕ) → Type 0
+        Maps guard =
+            Requests the_build own (maps (guarded_by the_build guard (range 0 size)).size)
+              (λ cpu.
+                ((error : ℕ)
+                  → OnResult the_build own (negsuc error)
+                      (MakesRoom the_build region known Routine.spawn arguments start (bool false)) cpu)
+                × ((address : ℕ)
+                    → let new = range (past_guard the_build guard address) size in
+                      ArePages the_build new
+                      → OnResult the_build own (pos address)
+                          (Closes the_build region known Routine.spawn arguments start guard
+                            invocation new)
+                          cpu))
+              start
+
+        hands_kept : (address : ℕ) (cpu : Cpu (KeptRegisters the_processor (Good may_call)))
+            → Stores build own (words address) 3 (from address)
+                (Starts (words address) address (16384 + size) size) (Plain cpu)
+            → HandsOver the_build region known Routine.spawn arguments start build.host.handed
+                invocation (range (address + 16384) size) cpu
+        hands_kept address cpu stores =
+            subst
+              (λ count.
+                HandsOver the_build region known Routine.spawn arguments start count invocation
+                  (range (address + 16384) size) cpu)
+              (sym is_handed)
+              (words address, omega only has_place,
+                subst
+                  (λ place.
+                    Stores the_build own (words address) 3 place
+                      (StartsThread the_build region known Routine.spawn arguments start 3
+                        (words address) invocation (range (address + 16384) size))
+                      cpu)
+                  (is_from address)
+                  (stores_kept (Good may_call) build
+                    {Then = Starts (words address) address (16384 + size) size} 3 (from address)
+                    (starts_kept (words address) address size) cpu stores))
+
+        closes_kept : (address : ℕ) (cpu : Cpu (KeptRegisters the_processor (Good may_call)))
+            → Requests build own
+                (closes (range address 16384))
+                (λ cpu.
+                  ((error : ℕ) → OnResult build own (negsuc error) (GivesPages address (16384 + size)) cpu)
+                  × ((number : ℕ)
+                      → OnResult build own (pos number)
+                          (Stores build own (words address) 3 (from address)
+                            (Starts (words address) address (16384 + size) size))
+                          cpu))
+                (Plain cpu)
+            → Closes the_build region known Routine.spawn arguments start 16384 invocation
+                (range (address + 16384) size) cpu
+        closes_kept address cpu asks =
+            let same : address + 16384 - 16384 ≡ address = omega only tt in
+            subst⁻¹
+              (λ low.
+                Requests the_build own (closes (range low 16384))
+                  (λ cpu.
+                    ((error : ℕ)
+                      → OnResult the_build own (negsuc error)
+                          (GivesBack the_build region known Routine.spawn arguments start
+                            (range (address + 16384) size))
+                          cpu)
+                    × ((number : ℕ)
+                        → OnResult the_build own (pos number)
+                            (HandsOver the_build region known Routine.spawn arguments start
+                              build.host.handed invocation (range (address + 16384) size))
+                            cpu))
+                  cpu)
+              same
+              (requests_kept (Good may_call) build
+                (λ cpu (is_refused, is_closed).
+                  (λ error.
+                      result_kept (Good may_call) build (gives_back address size) cpu
+                        (is_refused error),
+                    λ number.
+                      result_kept (Good may_call) build (hands_kept address) cpu
+                        (is_closed number)))
+                cpu asks)

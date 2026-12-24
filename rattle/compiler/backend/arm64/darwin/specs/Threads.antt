@@ -3,11 +3,11 @@
 
 -- What the runtime needs of macOS for threads: `HasThreads`, beside `IsDarwin`.
 --
--- The numbers are in `logic/darwin`. Here is where arm64 code has them, and how a thread begins and ends. Nothing
--- proves yet that there is such a kernel, and nothing uses it yet.
+-- The numbers are in `logic/darwin`. Here is where arm64 code has them, and how a thread begins and ends. `Lemmas.Spawns`
+-- and `Lemmas.Promise` use it. Nothing proves yet that there is such a kernel.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip, detach_symbol, id_place, self_symbol
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
@@ -22,14 +22,17 @@ use RattleDarwin.UlockWait
 use RattleDarwin.UlockWake
 from RattleDarwin.Words use int
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Bytes use range
+from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use only_if
+from RattleMemory.Memory use ThreadId
 from RattleThreads.Kernel use
     Kernel, Service, closes, ends_thread, maps, starts_thread, unmaps, waits, wakes, yields
+from RattleThreads.Machine use Host, Process, Task, absent, executing, in_kernel, ready
+from RattleThreads.Runs use ProcessSteps
 from native.Bool use eqb, leb
-from std.Bool use Bool, true, ◌&&◌
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from std.List use [], ◌∷◌
-from std.Option use none, some
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 -- The names in the file have C's underscore in front.
@@ -90,7 +93,7 @@ pub record Created (quiet : Quiet) (before : Registers) (result : ℤ) (after : 
   pub keeps_doubles :
       (number : ℕ) → 8 ≤ number → number < 16 → after.q number % 2 ^ 64 ≡ before.q number % 2 ^ 64
 
--- A new thread at its routine. Its stack is libSystem's, and apart from all of MIR's.
+-- A new thread at its routine. Its stack is libSystem's (see `StacksAreApart`).
 pub record Begins (parent child : Registers) : Type 0 where
   pub at_routine : child.pc ≡ argument parent 2
   pub has_argument : child.x 0 ≡ argument parent 3
@@ -183,3 +186,34 @@ pub record HasThreads {quiet : Quiet} (abi : Running.Abi (darwin_chip quiet))
       → parent.pc ≡ address_of create_symbol
       → kernel.Forks parent child
       → Begins parent child
+
+-- ## Where libSystem's stacks are
+
+-- What C uses of the stack that SP is on: this many bytes below SP, and this many from SP up, where its caller's frames
+-- and what `pthread_exit` needs of the thread are.
+abbrev pub stack_around : (below above sp : ℕ) → Range
+stack_around below above sp = range (sp - below) (below + above)
+
+mod _ {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)} where
+  abbrev pub registers_in : Task (processor_of (darwin_chip quiet) abi) → Option Registers
+  registers_in (ready registers) = some registers
+  registers_in (executing registers _) = some registers
+  registers_in (in_kernel registers _ _) = some registers
+  registers_in absent = none
+
+  -- An assumption about macOS, which nothing here can show, since the model has no memory for these stacks: `mmap` gives
+  -- no page of a thread's libSystem stack, and `pthread_create` gives a new thread a stack where the program has
+  -- nothing mapped. So at each time, each thread's stack is apart from all that the program has mapped, also from
+  -- the pages that it has closed.
+  abbrev pub StacksAreApart :
+      (host : Host (processor_of (darwin_chip quiet) abi)) (below above : ℕ)
+      (first : Process (processor_of (darwin_chip quiet) abi)) → Type 0
+  StacksAreApart host below above first =
+      (labels : _) (now : Process (processor_of (darwin_chip quiet) abi))
+      → ProcessSteps host first labels now
+      → now.ended ≡ none
+      → (id : ThreadId) (registers : Registers)
+      → registers_in (now.tasks id) ≡ some registers
+      → (address : ℕ)
+      → in_range (stack_around below above registers.sp) address ≡ true
+      → now.mapped address || now.leaving address ≡ false

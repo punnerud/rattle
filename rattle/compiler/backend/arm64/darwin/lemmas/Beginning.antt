@@ -1,0 +1,371 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A new thread's whole life outside its function, as `Begins` asks for it: from libSystem's call of the routine to the
+-- function's first instruction, and from the function's return to the thread's end.
+--
+-- After `child_begins` in `runtime/theory/lemmas/Threads.antt`.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Answering use continues
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
+from Rattle.arm64_darwin.specs.Lemmas.Child use child_words, detached, reads_words
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+from Rattle.arm64_darwin.specs.Lemmas.Finishing use finishes
+from Rattle.arm64_darwin.specs.Lemmas.Leading use leads, ready, rounded
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.Stub use Reaches, goes_on
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use FindsError
+from Rattle.arm64_darwin.specs.Threads use HasRoom, HasThreads, exit_symbol, unmap_symbol
+from Rattle.assembler.specs.Follows use AllPass, arrives, core_of
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, stored_writes
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use Core, load, stored
+from Rattle.assembler.types use R10, R14, R15, Rsp
+from Rattle.runtime_theory.specs.Lemmas.Words use write_pointer
+use Rattle.x64_refinement.specs.Convention
+from Rattle.x64_refinement.specs.Convention use
+    CountsAgree, HasArguments, HasDescriptor, Signature, arguments_end, none_taken, result_place
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleDenotation.Operations use call
+from RattleFunction.Cache use Updates
+from RattleFunction.Processor use Cpu, Encoding, Rights, Routine, Setting, in_cache
+from RattleFunction.Proofs.Blocks use by_test
+from RattleFunction.Simulation use HoldsTables, the_cache
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use end_of, range
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use Callee, Pointer, Provenance, Value, ptr, to_function
+from RattleTables.View use View
+from RattleThreads.Build use Build, Region, aligned_up, guarded_by, pages_under, region_in, setting_of
+from RattleThreads.Stubs use
+    Condition, HasImage, IsCalled, IsPublicIn, Knowledge, Leaves, Requests, RunsWithin, UnmapsOwn, encoding_in,
+    has_run, knows_image, stack_below
+from RattleThreads.Kernel use unmaps
+from native.List use get_or
+from native.Nat use div-add-mod
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))) where
+  -- The word before a function pointer's target is a way into the function. As upstream's `IsDescriptor`, but
+  -- with the entry's address in place of a symbol.
+  pub record IsWayIn (known : Knowledge build) (bytes : ℕ → ℕ) (origin : ℕ) (callee : Callee) : Type 0 where
+    pub way : ℕ  -- one less than the routine's
+    pub entry : ℕ
+    pub has_entry :
+        build.host.image.entry (Routine.function callee (scalar Ty.unit) (suc way)) ≡ some entry
+    pub has_code : load 8 (origin - 8) bytes ≡ entry
+    pub has_room : 8 ≤ origin
+    pub is_readable :
+        AllPass
+          (λ address.
+            is_some (build.host.image.bytes address)
+            || in_cache build.host.image address
+              && ((abi_for (darwin_chip quiet) interface).cache build.source.program build.host.image).is_fixed
+                  known.tables address)
+          (range (origin - 8) 8)
+    pub is_in_cache :
+        CountsAgree build.source.program callee
+        → HasDescriptor (interface.view known.tables callee) callee origin
+
+  abbrev pub HasWaysIn : Type 0
+  HasWaysIn =
+      (region : Region) (known : Knowledge build) (bytes : ℕ → ℕ) (origin : ℕ) (callee : Callee)
+      → let cache = (abi_for (darwin_chip quiet) interface).cache build.source.program build.host.image in
+        Updates cache (λ _. true) cache.empty known.tables
+        → HoldsTables
+            (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+            (setting_of build region) known.tables bytes
+        → HasImage build bytes
+        → IsPublicIn build known (to_function origin callee)
+        → IsWayIn known bytes origin callee
+
+  abbrev Described : Knowledge build → Provenance → Type 0
+  Described known =
+      ((abi_for (darwin_chip quiet) interface).cache build.source.program build.host.image).Describes
+        known.tables
+
+  -- What `Begins` asks of a thread that isn't the first, for one that keeps a promise about its registers.
+  abbrev pub StartsWith :
+      (Good : Registers → Type 0) (region : Region) (known : Knowledge build) (callee : Callee)
+      (argument : Pointer) → Condition build
+  StartsWith Good region known callee argument first =
+      let setting = setting_of build region in
+      let own = processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface) in
+      let cache = the_cache own setting in
+      Updates cache (λ _. true) cache.empty known.tables
+      → HoldsTables own setting known.tables first.bytes
+      → RunsWithin build (stack_below build region (end_of region.stack))
+          (λ address. in_cache build.host.image address && cache.is_fixed known.tables address)
+          (λ start.
+            (way : ℕ) × let routine = Routine.function callee (scalar Ty.unit) way in
+              IsCalled build setting known routine [ ptr argument ] start
+              × ((later : Knowledge build) (result : Value) (last : Cpu Registers)
+                  → Good last.registers
+                  → own.Returns setting (encoding_in build later) routine [ ptr argument ] start result
+                      last
+                  → UnmapsOwn build region last))
+          first
+
+  mod _ (setting : Setting) where
+    -- The registers are as the convention wants them, for a function that takes and gives at most a word.
+    is_start : {s : Core} (signature : Signature) (Stands : Encoding) (is_own : ℕ → Bool) (view : View)
+        (callee : Callee) (arguments : List Value) (result : Concrete) {top : ℕ}
+        → (s.register Rsp ≡ top - 8) × (top % 16 ≡ 0) × (setting.stack.start + 4128 ≤ top)
+        → arguments_end setting signature s ≡ s.register Rsp + 8 + 8 * 0
+        → result_place setting signature s result ≡ range (s.register Rsp + 8 + 8 * 0) 0
+        → end_of setting.stack ≡ top
+        → s.register R14 ≡ setting.thread_pointer % 2 ^ 64
+        → s.register R15 ≡ setting.stack.start + 4112
+        → load 8 (s.register Rsp) s.bytes < 2 ^ 47
+        → top < 2 ^ 47
+        → HasArguments setting signature s Stands is_own signature.parameters arguments none_taken
+        → (CountsAgree setting.program callee → HasDescriptor view callee (s.register R10))
+        → Convention.IsStart setting signature s Stands is_own view callee arguments result
+    is_start _ _ _ _ _ _ _ is_top is_end no_place has_end is_pointer is_limit can_return is_low
+          has_arguments has_descriptor = record {
+      has_arguments = has_arguments;
+      has_descriptor = has_descriptor;
+      has_result_place = rw no_place (record {
+        is_above = omega only (is_end, is_top, has_end, is_low);
+        each = λ _ inside. grind_qf only inside;
+      });
+      can_return = can_return;
+      is_aligned = omega only is_top;
+      has_thread_pointer = is_pointer;
+      has_limit = is_limit;
+      is_above_limit = omega only (is_limit, is_top);
+    }
+
+  mod _ (child : Cpu Registers) (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47)
+      (code : HasRoutine build.host.image base child_words)
+      (finds : FindsError quiet build.host.image)
+      (has_own_room : quiet.has_own_room child.registers.sp ≡ true)
+      (address_of : Name → ℕ) (may_call : Name → ℕ → Bool)
+      (has_threads : HasThreads
+        (abi_for (darwin_chip quiet) interface)
+        build.host.kernel address_of may_call)
+      (is_not_run : (rights : Rights) (cpu : Cpu Registers)
+        → (darwin_chip quiet).MayRun build.host.image rights cpu
+        → build.host.kernel.service_at cpu.registers ≡ none)
+      (is_for_x86 : build.source.program.declarations.target ≡ x86_64)
+      (reaches : (ram : ℕ → ℕ)
+        → HasImage build ram
+        → Reaches build.host.image ram (base + 4 * 2) quiet.knows_self
+          × Reaches build.host.image ram (base + 4 * 3) quiet.detaches
+          × Reaches build.host.image ram (base + 4 * 40) (address_of unmap_symbol)
+          × Reaches build.host.image ram (base + 4 * 42) (address_of exit_symbol))
+      (align_end load_address first_local locals_start locals_end : ℕ)
+      (to_align : Points build.host.image (base + 4 * 13) 9 align_end)
+      (to_load : Points build.host.image (base + 4 * 15) 12 load_address)
+      (to_first : Points build.host.image (base + 4 * 22) 12 first_local)
+      (to_locals_end : Points build.host.image (base + 4 * 31) 9 locals_end)
+      (to_locals_start : Points build.host.image (base + 4 * 33) 10 locals_start)
+      (are_symbols : (load_address < align_end) × (align_end < 2 ^ 47) × (first_local < 2 ^ 47))
+      (are_locals : (locals_start ≤ locals_end) × (locals_end < 2 ^ 47))
+      (has_locals : build.locals_size ≡ locals_end - locals_start)
+      (locals_are_whole : (locals_end - locals_start) % 16 ≡ 0)
+      (has_align : build.locals_align ≡ align_end - load_address)
+      (has_offset : build.thread_pointer_offset ≡ 2 ^ 64 - first_local)
+      (is_guard : build.host.guard ≡ 16384) (has_ways_in : HasWaysIn) where
+    -- `size` bytes above a guard, which starts at `mapping`.
+    mod _ (mapping size : ℕ)
+        (are_pages : (mapping % 16384 ≡ 0) × (size % 16384 ≡ 0))
+        (has_room : (locals_end - locals_start + 4128 ≤ size) × (mapping + 16384 + size < 2 ^ 47)) where
+      abbrev pub region : Region
+      region = region_in build (range (mapping + 16384) size)
+
+      abbrev pub top : ℕ
+      top = mapping + 16384 + (size - (locals_end - locals_start))
+
+      abbrev scratch : ℕ → Bool
+      scratch = stack_below build region (end_of region.stack)
+
+      is_top : (top % 16 ≡ 0) × (mapping + 20512 ≤ top) × (top < 2 ^ 47)
+      is_top = omega only (are_pages, locals_are_whole, has_room)
+
+      ends_at_top : end_of region.stack ≡ top
+      ends_at_top = rw has_locals refl
+
+      own_part : (from count : ℕ) → mapping + 16384 ≤ from → from + count ≤ top
+          → AllPass scratch (range from count)
+      own_part from count low high = record {
+        each = λ _ above below. grind_qf only (above, below, low, high, ends_at_top);
+        is_low = omega only (high, is_top);
+      }
+
+      same_first : region.first_local
+          ≡ (top + (align_end - load_address - 1)) / (align_end - load_address) * (align_end - load_address)
+      unfolding aligned_up
+      same_first =
+          let align : ℕ = align_end - load_address in
+          let last : ℕ = top + (align - 1) in
+          let parts = div-add-mod last align in
+          rw (has_locals, has_align) (omega only parts)
+
+      same_pointer :
+          (rounded top (align_end - load_address) + (2 ^ 64 - first_local)) % 2 ^ 64
+          ≡ (region.first_local + build.thread_pointer_offset) % 2 ^ 64
+      same_pointer = rw (same_first, has_offset) refl
+
+      same_range : {a b c d : ℕ} → a ≡ b → c ≡ d → range a c ≡ range b d
+      same_range one two = rw (one, two) refl
+
+      -- The guard and the region are one mapping.
+      is_all : range mapping (locals_end - locals_start + top - mapping)
+          ≡ guarded_by build build.host.guard (pages_under build region)
+      is_all =
+          rw (is_guard, has_locals)
+            (same_range (omega only tt) (omega only (has_room, are_locals)))
+
+      own_unmapped : {last : Cpu Registers}
+          → Requests build scratch
+              (unmaps (range mapping (locals_end - locals_start + top - mapping)))
+              (λ cpu.
+                (result : ℤ) (after : Registers)
+                → build.host.kernel.Resumes cpu.registers result after
+                → Leaves build after)
+              last
+          → UnmapsOwn build region last
+      own_unmapped {last} =
+          subst
+            (λ part.
+              Requests build scratch (unmaps part)
+                (λ cpu.
+                  (result : ℤ) (after : Registers)
+                  → build.host.kernel.Resumes cpu.registers result after
+                  → Leaves build after)
+                last)
+            is_all
+
+      -- From where libSystem starts it, with its three words in place.
+      pub starts : (known : Knowledge build) (callee : Callee) (origin : ℕ) (argument : Pointer)
+          → IsPublicIn build known (to_function origin callee)
+          → IsPublicIn build known argument.provenance
+          → child.registers.pc ≡ base
+          → child.registers.x 0 % 2 ^ 64 ≡ top - 24
+          → (load 8 (top - 24) child.bytes ≡ origin)
+            × (load 8 (top - 24 + 8) child.bytes ≡ argument.address)
+            × (load 8 (top - 24 + 16) child.bytes ≡ mapping)
+          → (origin < 2 ^ 64) × (argument.address < 2 ^ 64)
+          → StartsWith (λ registers. HasRoom may_call registers.sp) region known callee argument child
+      starts known callee origin argument is_function is_public is_there has_words words_are are_words
+            is_reachable holds_tables readable writable may_write may_read =
+          let sp = child.registers.sp in
+          let ram = child.bytes in
+          let can_read : AllPass readable (range (top - 24) 24) =
+            let mine = own_part (top - 24) 24 (omega only is_top) (omega only is_top) in
+            record {
+              each = λ a above below.
+                  may_read a (rw (may_write a (mine.each a above below)) refl);
+              is_low = mine.is_low;
+            } in
+          let can_push : AllPass writable (range (top - 8) 8) =
+            let mine = own_part (top - 8) 8 (omega only is_top) (omega only is_top) in
+            record {
+              each = λ a above below. may_write a (mine.each a above below);
+              is_low = mine.is_low;
+            } in
+          knows_image λ has_image.
+            let to = reaches ram has_image in
+            let it =
+              has_ways_in region known ram origin callee is_reachable holds_tables has_image
+                is_function in
+            let can_find : AllPass readable (range (origin - 8) 8) = record {
+              each = λ a above below.
+                  may_read a (grind_qf only (it.is_readable.each a above below));
+              is_low = it.is_readable.is_low;
+            } in
+            continues (
+              detached {quiet = quiet} {interface = interface} build region child base is_aligned is_low code finds has_own_room
+                {readable = readable} {writable = writable}
+                (λ a inside. may_read a (grind_qf only inside)) ram (top - 24) (omega only is_top) to.0
+                to.1
+                (record {
+                  at = is_there ∙ omega only;
+                  has_sp = refl;
+                  has = (has_words, tt);
+                  has_ram = refl;
+                }))
+              λ _ at_words.
+                goes_on {quiet = quiet} {interface = interface} build region child {Middle = At it.entry} (
+                  reads_words {quiet = quiet} {interface = interface} build region child base is_aligned is_low code finds has_own_room
+                    {readable = readable} {writable = writable}
+                    (λ a inside. may_read a (grind_qf only inside)) ram {Then = At it.entry} (top - 24)
+                    origin argument.address mapping (omega only is_top) can_read words_are
+                    (λ after there.
+                      leads {readable = readable} {writable = writable} (At it.entry) base sp is_aligned
+                        is_low code ram (top - 24) mapping argument.address origin top align_end
+                        load_address first_local it.entry to_align to_load to_first are_symbols
+                        (is_top.0, omega only is_top, is_top.2, omega only is_top)
+                        (it.has_room, are_words.0) can_find it.has_code can_push
+                        (λ _ ready_there. arrives ready_there)
+                        (subst
+                          (λ end.
+                            Knows (base + 4 * 8) sp
+                              [ (0, end), (3, mapping), (7, argument.address), (10, origin),
+                                (19, top - 24) ]
+                              ram after)
+                          (let same : top - 24 + 24 ≡ top = omega only is_top in same) there))
+                    at_words)
+                  λ now given.
+                    let returns : load 8 (now.registers.x 4 % 2 ^ 64) now.bytes ≡ base + 4 * 31 =
+                      rw (given.has.0, given.has_ram)
+                        (load-stored 8 (top - 8) (base + 4 * 31) ram ∙ omega only is_low) in
+                    has_run (
+                      λ address outside. rw given.has_ram (others address outside),
+                      (suc it.way,
+                        ((it.has_entry ∙ ap some (sym given.at),
+                          is_start (setting_of build region) _ _ _ _ callee [ ptr argument ]
+                            (scalar Ty.unit)
+                            (given.has.0, is_top.0, omega only is_top) refl
+                            (by_test interface.returns_by_size (λ is. rw is refl) λ is. rw is refl)
+                            ends_at_top (given.has.1.1.1.1.0 ∙ same_pointer)
+                            (given.has.1.1.1.1.1.0 ∙ omega only) (rw returns (omega only is_low))
+                            is_top.2
+                            (write_pointer (Described known) known.memory
+                                build.source.program.declarations is_for_x86 argument _ omega is_public
+                                given.has.1.1.1.1.1.1.1.0,
+                              tt)
+                            (rw given.has.1.1.1.1.1.1.1.1.0 it.is_in_cache)),
+                          λ later result last has_room_there returned.
+                            own_unmapped (
+                              finishes {quiet = quiet} {interface = interface} build region base
+                                last.registers.sp is_aligned is_low code address_of may_call has_threads
+                                has_room_there is_not_run (λ now_ram image. (reaches now_ram image).2)
+                                (λ now_ram image. (reaches now_ram image).3) scratch locals_start
+                                locals_end mapping top to_locals_end to_locals_start are_locals
+                                (omega only is_top, is_top.2)
+                                (are_pages.0, omega only (are_pages, has_room, are_locals))
+                                (record {
+                                  at = returned.is_back.0 ∙ returns;
+                                  has_sp = refl;
+                                  has =
+                                      (ap (λ saved. get_or saved 0 0) returned.keeps_registers
+                                          ∙ given.has.1.1.1.1.1.1.0,
+                                        (returned.is_back.1 ∙ rw given.has.0 (omega only is_top), tt));
+                                  has_ram = refl;
+                                })))))
+        where
+          At : ℕ → Cpu Registers → Type 0
+          At entry =
+              Knows entry child.registers.sp
+                (ready base mapping argument.address origin top (align_end - load_address) first_local
+                  entry)
+                (stored 8 (top - 8) (base + 4 * 31) child.bytes)
+
+          others : (address : ℕ)
+              → scratch address ≡ false
+              → stored 8 (top - 8) (base + 4 * 31) child.bytes address ≡ child.bytes address
+          others address outside =
+              (stored_writes 8 (top - 8) (base + 4 * 31) child.bytes).keeps address
+                (grind_qf only (outside, ends_at_top, is_top))
