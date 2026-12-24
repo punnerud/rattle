@@ -1,17 +1,18 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Builds an executable from all its crates' MIR, as a verdict does, but with no proofs.
+//! Builds an executable from all its crates' MIR, with no proofs: as a verdict does, or for `aarch64-macos` from objects.
 
-use crate::{config, proved};
+use super::crates::Crate;
+use crate::{bodies, config, proved};
 use backend::Program;
-use base::ItemId;
+use base::{ItemId, Name};
 use cli::arguments::Arguments;
+use cli::stored::Input;
 use cli::{disk, messages, steps};
 use codegen::{Named, Unit};
 use mir_library::Bodies;
 use pool::Pool;
-use resolve::BuildTarget;
 
 const FOR_FOREIGN_CODE: &str =
     "note: to call foreign code, link what `object -O3 --whole-program` writes";
@@ -23,22 +24,7 @@ pub fn write_executable(
     bodies: &[Bodies],
     pool: &Pool,
 ) -> Result<(), String> {
-    // This whole-program writer always produces a Linux ELF executable.
-    if arguments.target == BuildTarget::Arm64Macos {
-        return Err(String::from(
-            "error: native -O3 is unavailable for aarch64-macos. Use --baseline or tools/rattle-mac/build.sh --o3 for experimental LLVM code generation.",
-        ));
-    }
-    let (mut crates, mut foreign) = (Vec::new(), Vec::new());
-    for it in bodies {
-        crates.push(unit_of(it)?);
-        foreign.append(&mut it.foreign().to_vec());
-    }
-    for unit in &crates {
-        crate::foreign::check_ids(unit, &foreign)?;
-    }
-    steps::check_ids(&crates, arguments.crate_name)?;
-
+    let (crates, foreign) = checked_units(arguments, bodies)?;
     let main = ItemId::root(arguments.crate_name).child("main");
     let program = Program {
         crates: &crates,
@@ -61,6 +47,58 @@ pub fn write_executable(
         return Err(message);
     }
     Err(format!("{message}\n{FOR_FOREIGN_CODE}"))
+}
+
+/// For `aarch64-macos`: each crate's object, as `object -O3` writes it over the crates below it, and then the link of
+/// all other builds. With `--whole-program` there is one object. The bodies come in the order of the crates.
+#[never_panics]
+#[unconfined]
+pub fn link_objects(
+    arguments: &Arguments<'_>,
+    listed: &[Crate<'_>],
+    mut bodies: Vec<Bodies>,
+    pool: &Pool,
+) -> Result<(), String> {
+    checked_units(arguments, &bodies)?;
+    let mut workers = config::workers(arguments, config::of(arguments), pool)?;
+    // Now those below a crate come after it, as `object` gets them.
+    bodies.reverse();
+    let mut inputs = Vec::new();
+    if arguments.is_whole_program {
+        let program = [bodies::joined(arguments.crate_name, bodies)?];
+        let name = arguments.crate_name;
+        let object = bodies::compile_one(arguments, name, &program, &mut workers, pool)?;
+        inputs.push(Input::Loaded(object));
+    } else {
+        let mut rest = bodies.as_slice();
+        for it in listed.iter().rev() {
+            let object = bodies::compile_one(arguments, it.name, rest, &mut workers, pool)?;
+            inputs.push(Input::Loaded(object));
+            let Some((_, below)) = rest.split_first() else {
+                break;
+            };
+            rest = below;
+        }
+    }
+    steps::link_inputs(arguments, inputs, pool)
+}
+
+/// The crates' code, if no two items have one id, and what they declare of foreign code.
+#[never_panics]
+fn checked_units(
+    arguments: &Arguments<'_>,
+    bodies: &[Bodies],
+) -> Result<(Vec<Unit>, Vec<Name>), String> {
+    let (mut crates, mut foreign) = (Vec::new(), Vec::new());
+    for it in bodies {
+        crates.push(unit_of(it)?);
+        foreign.append(&mut it.foreign().to_vec());
+    }
+    for unit in &crates {
+        crate::foreign::check_ids(unit, &foreign)?;
+    }
+    steps::check_ids(&crates, arguments.crate_name)?;
+    Ok((crates, foreign))
 }
 
 #[never_panics]

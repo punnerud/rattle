@@ -1,0 +1,649 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Counts of zeros, the lowest set bit, `ANDN` and `BT`.
+
+from Arm64.Decode use Instr, clz, decode, decode_more, rbit, richer
+from Arm64.Execute use invert, reversed, wrap, zeros_above
+use Arm64.Richer as Richer
+from Arm64.RicherRuns use reversed_bits, zeros_above as short_zeros_above
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_clz, is_rbit
+from Rattle.arm64_performs.specs.Forms.Bits use
+    after_bit, after_three, andn_words, bit_words, bits_list, bits_words, both_word, clear_word, three_words, turn_word
+from Rattle.arm64_performs.specs.Forms.Common use Origin, flip, is_ours
+from Rattle.arm64_performs.specs.Forms.Operations use at_width, short_word
+from Rattle.arm64_performs.specs.Forms.Shifts use end_word
+from Rattle.arm64_performs.specs.Forms.ShiftsBy use shift_by_word
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op, seen
+from Rattle.arm64_performs.specs.Lemmas.Operations use cut, is_quiet, is_result, quiet, quiet_is_plain, result, width_of
+from Rattle.arm64_performs.specs.Lemmas.Products use Wrote, wrote_aside, wrote_here, wrote_ours
+from Rattle.arm64_performs.specs.Lemmas.Shifts use digit_of, lowest_64, seen_fits, turned_by
+from Rattle.arm64_performs.specs.Lemmas.ShiftsBy use as_size, is_shifting, moved, shifting, shifts_by_are_sound, word_fits
+from Rattle.arm64_performs.specs.Lemmas.Short use is_short, short
+from Rattle.arm64_performs.specs.Lemmas.Sites use Site, Sound, are_ours, goes, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, reads, shows, stands
+from Rattle.arm64_performs.specs.Lemmas.Steps use does_flip
+from Rattle.arm64_performs.specs.Lemmas.Turns use is_end
+from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions, shown_flag
+from Rattle.arm64_performs.specs.Words use origin
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Counting use leading, reversed-lt, trailing
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words, on, then
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.machine.types use Reg, Size
+from Rattle.x64.specs.Bitwise use bit_flags, bits_flags, bits_val, three_flags, three_val
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Flags use Flags, Is, flag, word
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use AluOp, BitOp, BitsOp, Inst, Op-Type as Op, Rm, ThreeOp
+from Rattle.x64_theory.specs.Lemmas.Shifts use bits_blsi, bits_blsr, bits_lzcnt, bits_tzcnt, three_andn
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Bits use count_leading_zeros, count_trailing_zeros
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use Permission
+from RattleLemmas.Processor use at, set_flags, set_gpr
+from RattleLemmas.Proofs.Bits.Counting use count_leading_zeros-le, count_trailing_zeros-le
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Widths use bits, w32, w64
+from RattleLemmas.Words use wrapping_sub
+from RattleLists.Cases use both_true, guarded, same_some
+from RattleX86Words.Proofs.Bits use bit-eq-test_bit
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from X86.Base.Bits use bit, toNat
+from native.Bits use bit_and-le_left, test_bit, test_bit_def
+from native.Bool use eqb
+from native.List use length
+from native.Nat use mod-eq_of_lt
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The words
+
+abbrev AreFields : (d n m : ℕ) → Type 0
+AreFields d n m = (d < 32) × (n < 32) × (m < 32)
+
+abbrev turning : (wide counts : Bool) → (d n : ℕ) → Instr
+turning true true d n = clz d n
+turning true false d n = rbit d n
+turning false counts d n = richer (Richer.turn false (cond counts Richer.clz Richer.rbit) d n)
+
+mod _ (d n : ℕ) (small : (d < 32) × (n < 32)) where
+  mod _ where
+    unfolding decode
+
+    half_passes : (counts : Bool) → decode (turn_word false counts d n) ≡ decode_more (turn_word false counts d n)
+    half_passes true = grind_qf only small
+    half_passes false = grind_qf only small
+
+  mod _ where
+    unfolding Richer.decode_richer
+
+    is_half_by : (w : ℕ) (counts : Bool)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b11010) × (w / 2 ^ 23 % 2 ^ 6 ≡ 0b110101) × (w / 2 ^ 23 % 2 ^ 8 ≡ 0b10110101)
+          × (w / 2 ^ 21 % 2 ^ 8 ≡ 0b11010110)
+        → (w / 2 ^ 21 % 2 ^ 10 ≡ 0b1011010110) × (w / 2 ^ 21 % 2 ^ 11 ≡ 0b01011010110)
+          × (w / 2 ^ 12 % 2 ^ 19 ≡ cond counts 0b1011010110000000001 0b1011010110000000000)
+          × (w / 2 ^ 10 % 2 ^ 21 ≡ cond counts 0b101101011000000000100 0b101101011000000000000)
+        → (w / 2 ^ 10 % 2 ^ 2 ≡ 0) × (w / 2 ^ 31 % 2 ^ 1 ≡ 0)
+        → (w / 2 ^ 0 % 2 ^ 5 ≡ d) × (w / 2 ^ 5 % 2 ^ 5 ≡ n)
+        → Richer.decode_richer w ≡ some (Richer.turn false (cond counts Richer.clz Richer.rbit) d n)
+    is_half_by w true group kind low registers =
+        rw (group.0, group.1, group.2, group.3, kind.0, kind.1, kind.2, kind.3, low.0, low.1, registers.0, registers.1) refl
+    is_half_by w false group kind low registers =
+        rw (group.0, group.1, group.2, group.3, kind.0, kind.1, kind.2, kind.3, low.0, low.1, registers.0, registers.1) refl
+
+  mod _ where
+    unfolding decode_more
+
+    half_follows : (counts : Bool) (it : Richer.Richer)
+        → Richer.decode_richer (turn_word false counts d n) ≡ some it
+        → decode_more (turn_word false counts d n) ≡ some (richer it)
+    half_follows true it is = grind_qf only (small, is)
+    half_follows false it is = grind_qf only (small, is)
+
+  is_turning : (wide counts : Bool) → decode (turn_word wide counts d n) ≡ some (turning wide counts d n)
+  is_turning true true = is_clz d n small
+  is_turning true false = is_rbit d n small
+  is_turning false true =
+      half_passes true ∙ half_follows true _ (
+        is_half_by _ true (omega only small, omega only small, omega only small, omega only small)
+          (omega only small, omega only small, omega only small, omega only small)
+          (omega only small, omega only small) (omega only small, omega only small))
+  is_turning false false =
+      half_passes false ∙ half_follows false _ (
+        is_half_by _ false (omega only small, omega only small, omega only small, omega only small)
+          (omega only small, omega only small, omega only small, omega only small)
+          (omega only small, omega only small) (omega only small, omega only small))
+
+abbrev clearing : (wide : Bool) → (d n m : ℕ) → Instr
+clearing wide d n m = richer (Richer.bitwise wide Richer.Bitwise.and true Richer.lsl 0 d n m)
+
+mod _ (d n m : ℕ) (small : AreFields d n m) where
+  mod _ where
+    unfolding decode
+
+    clear_passes : (wide : Bool) → decode (clear_word wide d n m) ≡ decode_more (clear_word wide d n m)
+    clear_passes true = grind_qf only small
+    clear_passes false = grind_qf only small
+
+  mod _ where
+    unfolding Richer.decode_richer
+
+    is_clear_by : (w : ℕ) (wide : Bool)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b01010) × (w / 2 ^ 22 % 2 ^ 2 ≡ 0) × (w / 2 ^ 21 % 2 ^ 1 ≡ 1)
+        → (w / 2 ^ 31 % 2 ^ 1 ≡ cond wide 1 0) × (w / 2 ^ 29 % 2 ^ 2 ≡ 0)
+        → w / 2 ^ 10 % 2 ^ 6 ≡ 0
+        → (w / 2 ^ 0 % 2 ^ 5 ≡ d) × (w / 2 ^ 5 % 2 ^ 5 ≡ n) × (w / 2 ^ 16 % 2 ^ 5 ≡ m)
+        → Richer.decode_richer w ≡ some (Richer.bitwise wide Richer.Bitwise.and true Richer.lsl 0 d n m)
+    is_clear_by w true kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, by, registers.0, registers.1, registers.2) refl
+    is_clear_by w false kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, by, registers.0, registers.1, registers.2) refl
+
+  mod _ where
+    unfolding decode_more
+
+    clear_follows : (wide : Bool) (it : Richer.Richer)
+        → Richer.decode_richer (clear_word wide d n m) ≡ some it
+        → decode_more (clear_word wide d n m) ≡ some (richer it)
+    clear_follows true it is = grind_qf only (small, is)
+    clear_follows false it is = grind_qf only (small, is)
+
+  is_clearing : (wide : Bool) → decode (clear_word wide d n m) ≡ some (clearing wide d n m)
+  is_clearing true =
+      clear_passes true ∙ clear_follows true _ (
+        is_clear_by _ true (omega only small, omega only small, omega only small) (omega only small, omega only small)
+          (omega only small) (omega only small, omega only small, omega only small))
+  is_clearing false =
+      clear_passes false ∙ clear_follows false _ (
+        is_clear_by _ false (omega only small, omega only small, omega only small) (omega only small, omega only small)
+          (omega only small) (omega only small, omega only small, omega only small))
+
+-- ## The numbers
+
+-- What a turn leaves of `a`.
+abbrev turned : (wide counts : Bool) → (a : ℕ) → ℕ
+turned true true a = zeros_above 64 a
+turned true false a = reversed 64 a
+turned false true a = short_zeros_above 32 (a % 2 ^ 32)
+turned false false a = reversed_bits 32 (a % 2 ^ 32)
+
+-- The model has both under two names.
+same_reversed : (count a : ℕ) → reversed_bits count a ≡ reversed count a
+unfolding reversed_bits reversed
+same_reversed zero a = refl
+same_reversed (suc count) a = ap (a % 2 * 2 ^ count +◌) (same_reversed count (a / 2))
+
+same_zeros : (count a : ℕ) → short_zeros_above count a ≡ zeros_above count a
+unfolding short_zeros_above zeros_above
+same_zeros zero _ = refl
+same_zeros (suc count) a = ap (λ (it : ℕ). cond (eqb (a / 2 ^ count % 2) 1) 0 (suc it)) (same_zeros count a)
+
+leads : (wide : Bool) (a : ℕ) → a < 2 ^ 64
+    → turned wide true a % 2 ^ 64 ≡ bits_val BitsOp.Lzcnt (width_of wide) (seen wide a)
+leads true a fits =
+    ap (◌% 2 ^ 64) (leading 64 a fits) ∙ mod-eq_of_lt (omega only (count_leading_zeros-le 64 a)) ∙ sym (bits_lzcnt w64 a fits)
+leads false a fits =
+    let below : a % 2 ^ 32 < 2 ^ 32 = omega only [] in
+    ap (◌% 2 ^ 64) (same_zeros 32 (a % 2 ^ 32) ∙ leading 32 (a % 2 ^ 32) below)
+    ∙ mod-eq_of_lt (omega only (count_leading_zeros-le 32 (a % 2 ^ 32)))
+    ∙ sym (bits_lzcnt w32 (a % 2 ^ 32) below)
+
+around_fits : (wide : Bool) (a : ℕ) → turned wide false a < 2 ^ 64
+around_fits true a = reversed-lt 64 a
+around_fits false a = rw (same_reversed 32 (a % 2 ^ 32)) (omega only (reversed-lt 32 (a % 2 ^ 32)))
+
+trails : (wide : Bool) (a : ℕ) → a < 2 ^ 64
+    → turned wide true (turned wide false a) % 2 ^ 64 ≡ bits_val BitsOp.Tzcnt (width_of wide) (seen wide a)
+trails true a fits =
+    ap (◌% 2 ^ 64) (trailing 64 a) ∙ mod-eq_of_lt (omega only (count_trailing_zeros-le 64 a)) ∙ sym (bits_tzcnt w64 a fits)
+trails false a fits =
+    let low = a % 2 ^ 32 in
+    let below : low < 2 ^ 32 = omega only [] in
+    let same : reversed_bits 32 low % 2 ^ 32 ≡ reversed 32 low =
+      ap (◌% 2 ^ 32) (same_reversed 32 low) ∙ mod-eq_of_lt (reversed-lt 32 low) in
+    ap (◌% 2 ^ 64) (same_zeros 32 (reversed_bits 32 low % 2 ^ 32) ∙ ap (zeros_above 32) same ∙ trailing 32 low)
+    ∙ mod-eq_of_lt (omega only (count_trailing_zeros-le 32 low))
+    ∙ sym (bits_tzcnt w32 low below)
+
+both_are : (wide : Bool) (a b value : ℕ) → (a < 2 ^ 64) × (b < 2 ^ 64) → cut wide b ≡ value
+    → result wide AluOp.And a b % 2 ^ 64 ≡ bit_and (seen wide a) value
+both_are true a b value fits is =
+    mod-eq_of_lt (omega only (bit_and-le_left a b, fits)) ∙ ap (bit_and a) (omega only (is, fits))
+both_are false a b value fits is =
+    mod-eq_of_lt (omega only (bit_and-le_left (a % 2 ^ 32) (b % 2 ^ 32 * 2 ^ 0 % 2 ^ 32))) ∙ ap (bit_and (a % 2 ^ 32)) (omega only is)
+
+abbrev one_less : ℕ → ℕ
+one_less a = wrap (a + invert 1 + 1)
+
+abbrev negated : ℕ → ℕ
+negated a = wrap (0 + invert a + 1)
+
+lowest_gone : (wide : Bool) (a : ℕ) → a < 2 ^ 64
+    → result wide AluOp.And a (one_less a) % 2 ^ 64 ≡ bits_val BitsOp.Blsr (width_of wide) (seen wide a)
+lowest_gone true a fits =
+    both_are true a (one_less a) (wrapping_sub w64 a 1) (fits, omega only []) (omega only fits) ∙ sym (bits_blsr w64 a fits)
+lowest_gone false a fits =
+    both_are false a (one_less a) (wrapping_sub w32 (a % 2 ^ 32) 1) (fits, omega only []) (omega only fits)
+    ∙ sym (bits_blsr w32 (a % 2 ^ 32) (omega only []))
+
+lowest_alone : (wide : Bool) (a : ℕ) → a < 2 ^ 64
+    → result wide AluOp.And a (negated a) % 2 ^ 64 ≡ bits_val BitsOp.Blsi (width_of wide) (seen wide a)
+lowest_alone true a fits =
+    both_are true a (negated a) (wrapping_sub w64 0 a) (fits, omega only []) (omega only fits) ∙ sym (bits_blsi w64 a fits)
+lowest_alone false a fits =
+    both_are false a (negated a) (wrapping_sub w32 0 (a % 2 ^ 32)) (fits, omega only []) (omega only fits)
+    ∙ sym (bits_blsi w32 (a % 2 ^ 32) (omega only []))
+
+abbrev cleared : (wide : Bool) → (a b : ℕ) → ℕ
+cleared true a b = bit_and (a % 2 ^ 64) (2 ^ 64 - 1 - b % 2 ^ 64 * 2 ^ 0 % 2 ^ 64)
+cleared false a b = bit_and (a % 2 ^ 32) (2 ^ 32 - 1 - b % 2 ^ 32 * 2 ^ 0 % 2 ^ 32)
+
+clears : (wide : Bool) (a b : ℕ) → (a < 2 ^ 64) × (b < 2 ^ 64)
+    → cleared wide a b % 2 ^ 64 ≡ three_val ThreeOp.Andn (width_of wide) (seen wide a) (seen wide b)
+clears true a b fits =
+    mod-eq_of_lt (omega only (bit_and-le_left (a % 2 ^ 64) (2 ^ 64 - 1 - b % 2 ^ 64 * 2 ^ 0 % 2 ^ 64)))
+    ∙ ap (λ (it : ℕ). bit_and it (2 ^ 64 - 1 - b % 2 ^ 64 * 2 ^ 0 % 2 ^ 64)) (mod-eq_of_lt fits.0)
+    ∙ ap (bit_and a) (omega only fits) ∙ sym (three_andn w64 a b fits.0 fits.1)
+clears false a b fits =
+    mod-eq_of_lt (omega only (bit_and-le_left (a % 2 ^ 32) (2 ^ 32 - 1 - b % 2 ^ 32 * 2 ^ 0 % 2 ^ 32)))
+    ∙ ap (bit_and (a % 2 ^ 32)) (omega only [])
+    ∙ sym (three_andn w32 (a % 2 ^ 32) (b % 2 ^ 32) (omega only []) (omega only []))
+
+-- The bit that `BT` finds is the lowest one of what is moved down.
+finds : (wide : Bool) (a by : ℕ) → (a < 2 ^ 64) × (by < 2 ^ 64)
+    → (moved wide false a by < 2 ^ 64)
+      × (eqb (moved wide false a by % 2) 1 ≡ bit (word (width_of wide) (seen wide a)) (by % bits (width_of wide)))
+finds true a by fits =
+    (omega only (div_below a (by % 64), fits),
+      sym (bit-eq-test_bit (word w64 a) (by % 64)
+        ∙ ap (λ (it : ℕ). test_bit it (by % 64)) (toNat-ofNat_of_lt 64 a fits.0)
+        ∙ test_bit_def a (by % 64)))
+  where
+    div_below : (a k : ℕ) → a / 2 ^ k < suc a
+    div_below a k = grind_qf only (native.Nat.div-le_self a (2 ^ k))
+finds false a by fits =
+    (omega only [],
+      ap (λ (it : ℕ). eqb (it % 2) 1) (mod-eq_of_lt (below (a % 2 ^ 32) (by % 2 ^ 32 % 32) (omega only [])))
+      ∙ ap (λ (k : ℕ). eqb (a % 2 ^ 32 / 2 ^ k % 2) 1) {x = by % 2 ^ 32 % 32} {y = by % 32} (omega only [])
+      ∙ sym (bit-eq-test_bit (word w32 (a % 2 ^ 32)) (by % 32)
+        ∙ ap (λ (it : ℕ). test_bit it (by % 32)) (toNat-ofNat_of_lt 32 (a % 2 ^ 32) (omega only []))
+        ∙ test_bit_def (a % 2 ^ 32) (by % 32)))
+  where
+    below : (a k : ℕ) → a < 2 ^ 32 → a / 2 ^ k < 2 ^ 32
+    below a k fits = omega only (native.Nat.div-le_self a (2 ^ k), fits)
+
+-- ## One step at a time
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} (now : Cpu Registers) (pc : ℕ)
+    (is_at : now.registers.pc ≡ pc) (is_aligned : pc % 4 ≡ 0) where
+  abbrev After : (d word : ℕ) → Type 0
+  After d word = (later : Cpu Registers) → Wrote d word now later → Runs arm64_chip image (plain readable writable) Then later
+
+  abbrev Now : Type 0
+  Now = Goes image (plain readable writable) Then now
+
+  turn_goes : (wide counts : Bool) (d n : ℕ) → (d < 32) × (n < 32)
+      → HasWord image pc (turn_word wide counts d n)
+      → After d (turned wide counts (reg now.registers n))
+      → Now
+  turn_goes true true d n small word rest =
+      goes (turning true true d n) word (is_turning d n small true true) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+  turn_goes true false d n small word rest =
+      goes (turning true false d n) word (is_turning d n small true false) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+  turn_goes false true d n small word rest =
+      goes {now = now} (turning false true d n) word (is_turning d n small false true) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+  turn_goes false false d n small word rest =
+      goes {now = now} (turning false false d n) word (is_turning d n small false false) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+
+  both_goes : (wide : Bool) (d n m : ℕ) → AreFields d n m
+      → HasWord image pc (both_word wide d n m)
+      → After d (result wide AluOp.And (reg now.registers n) (reg now.registers m))
+      → Now
+  both_goes true d n m small word rest =
+      goes (quiet true AluOp.And d n m) word (is_quiet d n m small true AluOp.And tt) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+  both_goes false d n m small word rest =
+      goes (quiet false AluOp.And d n m) word (is_quiet d n m small false AluOp.And tt) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+
+  clear_goes : (wide : Bool) (d n m : ℕ) → AreFields d n m
+      → HasWord image pc (clear_word wide d n m)
+      → After d (cleared wide (reg now.registers n) (reg now.registers m))
+      → Now
+  clear_goes true d n m small word rest =
+      goes (clearing true d n m) word (is_clearing d n m small true) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+  clear_goes false d n m small word rest =
+      goes (clearing false d n m) word (is_clearing d n m small false) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+
+  less_goes : (n : ℕ) → n < 31
+      → HasWord image pc (short_word true true false 16 n 1)
+      → After 16 (one_less (reg now.registers n))
+      → Now
+  less_goes n small word rest =
+      goes (short true true false 16 n 1) word (is_short 16 n 1 (omega only [], small, omega only []) true true false λ _. omega only [])
+        refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+
+  negates_goes : (n : ℕ) → n < 32
+      → HasWord image pc (three_registers 0xCB000000 16 31 n)
+      → After 16 (negated (reg now.registers n))
+      → Now
+  negates_goes n small word rest =
+      goes (quiet true AluOp.Sub 16 31 n) word (is_quiet 16 31 n (omega only [], omega only [], small) true AluOp.Sub tt)
+        refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+
+  down_goes : (wide : Bool) (n m : ℕ) → (n < 32) × (m < 32)
+      → HasWord image pc (shift_by_word wide false 16 n m)
+      → After 16 (moved wide false (reg now.registers n) (reg now.registers m))
+      → Now
+  down_goes true n m small word rest =
+      goes (shifting true false 16 n m) word (is_shifting true false 16 n m (omega only [], small.0, small.1)) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+  down_goes false n m small word rest =
+      goes (shifting false false 16 n m) word (is_shifting false false 16 n m (omega only [], small.0, small.1)) refl refl is_at is_aligned
+        (rest _ (record { goes_on = (refl, refl, refl); x_is = refl; keeps_flags = (refl, refl, refl, refl) }))
+
+-- ## The lists
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    (now : Cpu Registers) (pc next : ℕ) (is_at : now.registers.pc ≡ pc) (is_aligned : pc % 4 ≡ 0) (is_low : next < 2 ^ 47)
+    (stands_for : Stands core now.registers.x now.registers.q now.bytes) (wide : Bool) (d n : ℕ)
+    (small : (d < 16) × (n < 16)) (fits : core.gpr n < 2 ^ 64) where
+  abbrev a : ℕ
+  a = core.gpr n
+
+  abbrev Leaves : (value : ℕ) → Type 0
+  Leaves value = (later : Cpu Registers)
+      → later.registers.pc ≡ next
+      → Stands (set_gpr core d value) later.registers.x later.registers.q later.bytes
+      → Then later
+
+  abbrev Ends : Type 0
+  Ends = Goes image (plain readable writable) Then now
+
+  old_is : reg now.registers n ≡ a
+  old_is = reads {s = now.registers} n small.1 stands_for
+
+  leading_goes : HasWords image pc [ turn_word wide true d n ] → next ≡ pc + 4
+      → Leaves (bits_val BitsOp.Lzcnt (width_of wide) (seen wide a))
+      → Ends
+  leading_goes (then w0 _) ends_at rest =
+      turn_goes now pc is_at is_aligned wide true d n (omega only small) w0 λ one wrote.
+      arrives (rest one (omega only (wrote.goes_on.0, is_at, ends_at, is_low))
+        (wrote_ours (bits_val BitsOp.Lzcnt (width_of wide) (seen wide a)) wrote (rw old_is (leads wide a fits)) stands_for))
+
+  trailing_goes : HasWords image pc [ turn_word wide false 16 n, turn_word wide true d 16 ] → next ≡ pc + 8
+      → Leaves (bits_val BitsOp.Tzcnt (width_of wide) (seen wide a))
+      → Ends
+  trailing_goes (then w0 (then w1 _)) ends_at rest =
+      turn_goes now pc is_at is_aligned wide false 16 n (omega only small) w0 λ one wrote.
+      let stands_one = wrote_aside wrote (omega only []) stands_for in
+      let around : reg one.registers 16 ≡ turned wide false a =
+        wrote_here wrote (omega only [], around_fits wide (reg now.registers n)) ∙ ap (turned wide false) old_is in
+      on (turn_goes one (pc + 4) (omega only (wrote.goes_on.0, is_at, ends_at, is_low)) (omega only is_aligned)
+        wide true d 16 (omega only small) w1 λ two wrote_last.
+      arrives (rest two (omega only (wrote_last.goes_on.0, wrote.goes_on.0, is_at, ends_at, is_low))
+        (wrote_ours (bits_val BitsOp.Tzcnt (width_of wide) (seen wide a)) wrote_last (rw around (trails wide a fits)) stands_one)))
+
+  -- `AND` with what the first word left in X16.
+  with_spare_goes : (spare value : ℕ) → spare < 2 ^ 64
+      → result wide AluOp.And a spare % 2 ^ 64 ≡ value
+      → (one : Cpu Registers) → Wrote 16 spare now one
+      → HasWord image (pc + 4) (both_word wide d n 16) → next ≡ pc + 8
+      → Leaves value
+      → Runs arm64_chip image (plain readable writable) Then one
+  with_spare_goes spare value spare_fits is one wrote word ends_at rest =
+      let stands_one = wrote_aside wrote (omega only []) stands_for in
+      let spare_is : reg one.registers 16 ≡ spare = wrote_here wrote (omega only [], spare_fits) in
+      let same : reg one.registers n ≡ a = reads {s = one.registers} n small.1 stands_one in
+      on (both_goes one (pc + 4) (omega only (wrote.goes_on.0, is_at, ends_at, is_low)) (omega only is_aligned)
+        wide d n 16 (omega only small) word λ two wrote_last.
+      arrives (rest two (omega only (wrote_last.goes_on.0, wrote.goes_on.0, is_at, ends_at, is_low))
+        (wrote_ours value wrote_last (rw (same, spare_is) is) stands_one)))
+
+  lowest_goes : HasWords image pc [ short_word true true false 16 n 1, both_word wide d n 16 ] → next ≡ pc + 8
+      → Leaves (bits_val BitsOp.Blsr (width_of wide) (seen wide a))
+      → Ends
+  lowest_goes (then w0 (then w1 _)) ends_at rest =
+      less_goes now pc is_at is_aligned n (omega only small) w0 λ one wrote.
+      with_spare_goes (one_less (reg now.registers n)) (bits_val BitsOp.Blsr (width_of wide) (seen wide a)) (omega only [])
+        (rw old_is (lowest_gone wide a fits)) one wrote w1 ends_at rest
+
+  alone_goes : HasWords image pc [ three_registers 0xCB000000 16 31 n, both_word wide d n 16 ] → next ≡ pc + 8
+      → Leaves (bits_val BitsOp.Blsi (width_of wide) (seen wide a))
+      → Ends
+  alone_goes (then w0 (then w1 _)) ends_at rest =
+      negates_goes now pc is_at is_aligned n (omega only small) w0 λ one wrote.
+      with_spare_goes (negated (reg now.registers n)) (bits_val BitsOp.Blsi (width_of wide) (seen wide a)) (omega only [])
+        (rw old_is (lowest_alone wide a fits)) one wrote w1 ends_at rest
+
+  list_goes : (op : BitsOp) (own : List ℕ)
+      → bits_list wide op d n ≡ some own
+      → HasWords image pc own → next ≡ pc + 4 * length own
+      → Leaves (bits_val op (width_of wide) (seen wide a))
+      → Ends
+  list_goes BitsOp.Popcnt own never has ends_at rest = absurd (none-ne-some own never)
+  list_goes BitsOp.Lzcnt own is has ends_at rest =
+      leading_goes (rw (same_some is) has) (ends_at ∙ rw (← same_some is) refl) rest
+  list_goes BitsOp.Tzcnt own is has ends_at rest =
+      trailing_goes (rw (same_some is) has) (ends_at ∙ rw (← same_some is) refl) rest
+  list_goes BitsOp.Blsi own is has ends_at rest =
+      alone_goes (rw (same_some is) has) (ends_at ∙ rw (← same_some is) refl) rest
+  list_goes BitsOp.Blsr own is has ends_at rest =
+      lowest_goes (rw (same_some is) has) (ends_at ∙ rw (← same_some is) refl) rest
+
+turn_fits : (wide counts : Bool) (d n : ℕ) → (d < 32) × (n < 32) → turn_word wide counts d n < 2 ^ 32
+turn_fits true true _ _ small = omega only small
+turn_fits true false _ _ small = omega only small
+turn_fits false true _ _ small = omega only small
+turn_fits false false _ _ small = omega only small
+
+both_fits : (wide : Bool) (d n m : ℕ) → AreFields d n m → both_word wide d n m < 2 ^ 32
+both_fits true _ _ _ small = omega only small
+both_fits false _ _ _ small = omega only small
+
+clear_fits : (wide : Bool) (d n m : ℕ) → AreFields d n m → clear_word wide d n m < 2 ^ 32
+clear_fits true _ _ _ small = omega only small
+clear_fits false _ _ _ small = omega only small
+
+list_fits : (wide : Bool) (op : BitsOp) (d n : ℕ) (own : List ℕ) → (d < 16) × (n < 16)
+    → bits_list wide op d n ≡ some own → AreWords own
+list_fits wide BitsOp.Popcnt d n own small never = absurd (none-ne-some own never)
+list_fits wide BitsOp.Lzcnt d n own small is =
+    subst AreWords (same_some is) (and_word (turn_fits wide true d n (omega only small)) no_words)
+list_fits wide BitsOp.Tzcnt d n own small is =
+    subst AreWords (same_some is) (and_word (turn_fits wide false 16 n (omega only small))
+      (and_word (turn_fits wide true d 16 (omega only small)) no_words))
+list_fits wide BitsOp.Blsi d n own small is =
+    subst AreWords (same_some is) (and_word (omega only small)
+      (and_word (both_fits wide d n 16 (omega only small)) no_words))
+list_fits wide BitsOp.Blsr d n own small is =
+    subst AreWords (same_some is) (and_word (omega only small)
+      (and_word (both_fits wide d n 16 (omega only small)) no_words))
+
+-- ## The instructions
+
+-- Where every flag is lost, no later code reads one.
+lost_shows : {host : Host} {core : Core} {next : ℕ} (d value : ℕ) (flags : Flags) (perm : ℕ → Permission) (later : Cpu Registers)
+    → later.registers.pc ≡ next
+    → Stands (set_gpr core d value) later.registers.x later.registers.q later.bytes
+    → ((f : Flag) → host.is_read next f ≡ true → false ≡ true)
+    → Shows host (set_flags (set_gpr (record core { perm = perm }) d value) flags) next later
+lost_shows d value flags perm later is_there stands_for none_read =
+    shows is_there (λ f is_read. absurd (false≢true (none_read f is_read)))
+      (record { gpr = stands_for.gpr; vec = stands_for.vec; same_bytes = stands_for.same_bytes })
+
+abbrev counting : (wide : Bool) → BitsOp → (d n : Reg) → Inst
+counting wide op d n = plain_op (Op.Bits op (as_size wide) d (Rm.Reg n))
+
+abbrev without : (wide : Bool) → (d n by : Reg) → Inst
+without wide d n by = plain_op (Op.Three ThreeOp.Andn (as_size wide) d (Rm.Reg n) by)
+
+abbrev testing : (wide : Bool) → (d by : Reg) → Inst
+testing wide d by = plain_op (Op.Bit BitOp.Test (as_size wide) d by)
+
+mod _ (d n : Reg) (next : ℕ) (core : Core) where
+  unfolding exec perform meaning
+
+  counting_runs : (wide : Bool) (op : BitsOp)
+      → exec (counting wide op d n) next core
+        ≡ some (at next (set_flags (set_gpr core d.n (bits_val op (width_of wide) (seen wide (core.gpr n.n))))
+          (bits_flags op (width_of wide) (seen wide (core.gpr n.n)))))
+  counting_runs true op = refl
+  counting_runs false op = refl
+
+  without_runs : (wide : Bool) (by : Reg)
+      → exec (without wide d n by) next core
+        ≡ some (at next (set_flags
+          (set_gpr core d.n (three_val ThreeOp.Andn (width_of wide) (seen wide (core.gpr n.n)) (seen wide (core.gpr by.n))))
+          (three_flags ThreeOp.Andn (width_of wide) (seen wide (core.gpr n.n)) (seen wide (core.gpr by.n)) core.flags)))
+  without_runs true by = refl
+  without_runs false by = refl
+
+  testing_runs : (wide : Bool)
+      → exec (testing wide d n) next core
+        ≡ some (at next (set_flags core
+          (bit_flags (width_of wide) (seen wide (core.gpr d.n)) (core.gpr n.n % bits (width_of wide)))))
+  testing_runs true = refl
+  testing_runs false = refl
+
+count_is_sound : (sets wide : Bool) (op : BitsOp) (d n : Reg)
+    → Sound sets (counting wide op d n)
+      (cond (not sets && (is_ours d.n && is_ours n.n)) (bits_list wide op d.n n.n) none)
+count_is_sound true _ _ _ _ = refused
+count_is_sound false wide op d n = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (all, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+      let small = are_ours d.n n.n all in
+      list_goes {core = core} cpu here next shown.rip site.is_aligned site.is_low (stands shown) wide d.n n.n small (well.0 n.n)
+        op code is site.has_words site.ends_at
+        λ later is_there stands_for.
+          subst (λ (last : State). Shows host last.core last.pc later) (same_some (sym (counting_runs d n next _ wide op) ∙ ran))
+            (lost_shows d.n _ _ _ later is_there stands_for site.flags.passes);
+  fits = λ code same.
+      let (all, is) = guarded (is_ours d.n && is_ours n.n) _ code same in
+      list_fits wide op d.n n.n code (are_ours d.n n.n all) is;
+}
+
+without_is_sound : (sets wide : Bool) (d n by : Reg)
+    → Sound sets (without wide d n by)
+      (cond (not sets && (is_ours d.n && (is_ours n.n && is_ours by.n))) (some [ clear_word wide d.n n.n by.n ]) none)
+without_is_sound sets wide d n by = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (all, is) = guarded (not sets && (is_ours d.n && (is_ours n.n && is_ours by.n))) _ code same in
+      let small = three_ours all in
+      let is_words = same_some is in
+      elim (subst (HasWords image here) (sym is_words) site.has_words) [
+        | then w0 _ ↦
+          clear_goes cpu here shown.rip site.is_aligned wide d.n n.n by.n (omega only small) w0 λ later wrote.
+          let ends_at : next ≡ here + 4 = site.ends_at ∙ rw (← is_words) refl in
+          let value = three_val ThreeOp.Andn (width_of wide) (seen wide (core.gpr n.n)) (seen wide (core.gpr by.n)) in
+          arrives (
+            subst (λ (last : State). Shows host last.core last.pc later) (same_some (sym (without_runs d n next _ wide by) ∙ ran))
+              (lost_shows d.n value _ _ later (omega only (wrote.goes_on.0, shown.rip, ends_at, site.is_low))
+                (wrote_ours value wrote
+                  (rw (reads {s = cpu.registers} n.n small.1 (stands shown), reads {s = cpu.registers} by.n small.2 (stands shown))
+                    (clears wide (core.gpr n.n) (core.gpr by.n) (well.0 n.n, well.0 by.n)))
+                  (stands shown))
+                site.flags.passes))
+      ];
+  fits = λ code same.
+      let (all, is) = guarded (not sets && (is_ours d.n && (is_ours n.n && is_ours by.n))) _ code same in
+      subst AreWords (same_some is) (and_word (clear_fits wide d.n n.n by.n (omega only (three_ours all))) no_words);
+}
+  where
+    three_ours : (not sets && (is_ours d.n && (is_ours n.n && is_ours by.n))) ≡ true → (d.n < 16) × (n.n < 16) × (by.n < 16)
+    three_ours all =
+        let (own, others) = both_true (is_ours d.n) _ (both_true (not sets) _ all).1 in
+        let (one, two) = both_true (is_ours n.n) _ others in
+        (lt_of_ltb d.n 16 own, lt_of_ltb n.n 16 one, lt_of_ltb by.n 16 two)
+
+test_is_sound : (sets wide : Bool) (d by : Reg)
+    → Sound sets (testing wide d by)
+      (cond (is_ours d.n && is_ours by.n) (some [ shift_by_word wide false 16 d.n by.n, end_word 16, flip ]) none)
+test_is_sound sets wide d by = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (ours, is) = guarded (is_ours d.n && is_ours by.n) _ code same in
+      let small = are_ours d.n by.n ours in
+      let is_words = same_some is in
+      let ends_at : next ≡ here + 12 = site.ends_at ∙ rw (← is_words) refl in
+      elim (subst (HasWords image here) (sym is_words) site.has_words) [
+        | then w0 (then w1 (then w2 _)) ↦
+          down_goes cpu here shown.rip site.is_aligned wide d.n by.n (omega only small) w0 λ one wrote.
+          let stands_one = wrote_aside wrote (omega only []) (stands shown) in
+          let (fits, finds_it) = finds wide (core.gpr d.n) (core.gpr by.n) (well.0 d.n, well.0 by.n) in
+          let same_moved : moved wide false (reg cpu.registers d.n) (reg cpu.registers by.n) ≡ moved wide false (core.gpr d.n) (core.gpr by.n) =
+            rw (reads {s = cpu.registers} d.n small.0 (stands shown), reads {s = cpu.registers} by.n small.1 (stands shown)) refl in
+          let spare_is : reg one.registers 16 ≡ moved wide false (core.gpr d.n) (core.gpr by.n) =
+            wrote_here wrote (omega only [], rw same_moved fits) ∙ same_moved in
+          let carries : not (not (digit_of (turned_by (reg one.registers 16) 63) 1))
+              ≡ bit (word (width_of wide) (seen wide (core.gpr d.n))) (core.gpr by.n % bits (width_of wide)) =
+            rw spare_is (lowest_64 (moved wide false (core.gpr d.n) (core.gpr by.n)) fits ∙ finds_it) in
+          on (goes (richer (Richer.set_flags 63 2 16)) w1 (is_end 16 (omega only [])) refl refl
+            (omega only (wrote.goes_on.0, shown.rip, ends_at, site.is_low)) (omega only site.is_aligned) (on (
+            does_flip _ (here + 4 + 4) (omega only (wrote.goes_on.0, shown.rip, ends_at, site.is_low)) (omega only site.is_aligned) w2 (arrives (
+              subst (λ (last : State). Shows host last.core last.pc _) (same_some (sym (testing_runs d by next _ wide) ∙ ran))
+                (shows (omega only (wrote.goes_on.0, shown.rip, ends_at, site.is_low))
+                  (right host one.registers (core.gpr d.n) (core.gpr by.n) here next site.flags.passes carries)
+                  (record { gpr = stands_one.gpr; vec = stands_one.vec; same_bytes = stands_one.same_bytes })))))))
+      ];
+  fits = λ code same.
+      let (ours, is) = guarded (is_ours d.n && is_ours by.n) _ code same in
+      let small = are_ours d.n by.n ours in
+      subst AreWords (same_some is) (and_word (word_fits wide false 16 d.n by.n (omega only small))
+        (and_word (omega only []) (and_word (omega only []) no_words)));
+}
+  where
+    right : (host : Host) (s : Registers) (a k here next : ℕ)
+        → ((f : Flag) → host.is_read next f ≡ true → elim (after_bit f) [
+            | Origin.kept ↦ host.is_read here f ≡ true
+            | Origin.set ↦ Unit
+            | Origin.lost ↦ false ≡ true
+          ])
+        → not (not (digit_of (turned_by (reg s 16) 63) 1)) ≡ bit (word (width_of wide) (seen wide a)) (k % bits (width_of wide))
+        → (f : Flag) → host.is_read next f ≡ true
+        → Is (shown_flag (record s { c = not (digit_of (turned_by (reg s 16) 63) 1) }) f)
+          (flag (bit_flags (width_of wide) (seen wide a) (k % bits (width_of wide))) f)
+    right host s a k here next passes is Flag.cf _ = is
+    right host s a k here next passes is Flag.pf is_read = absurd (false≢true (passes Flag.pf is_read))
+    right host s a k here next passes is Flag.af is_read = absurd (false≢true (passes Flag.af is_read))
+    right host s a k here next passes is Flag.zf is_read = absurd (false≢true (passes Flag.zf is_read))
+    right host s a k here next passes is Flag.sf is_read = absurd (false≢true (passes Flag.sf is_read))
+    right host s a k here next passes is Flag.of is_read = absurd (false≢true (passes Flag.of is_read))
+
+pub bits_are_sound : (sets : Bool) (op : BitsOp) (s : Size) (d : Reg) (src : Rm)
+    → Sound sets (plain_op (Op.Bits op s d src)) (bits_words sets op s d src)
+bits_are_sound sets op Size.S64 d (Rm.Reg n) = count_is_sound sets true op d n
+bits_are_sound sets op Size.S32 d (Rm.Reg n) = count_is_sound sets false op d n
+bits_are_sound _ _ _ _ (Rm.Mem _) = refused
+
+pub three_are_sound : (sets : Bool) (op : ThreeOp) (s : Size) (d : Reg) (src : Rm) (by : Reg)
+    → Sound sets (plain_op (Op.Three op s d src by)) (three_words sets op s d src by)
+three_are_sound sets ThreeOp.Andn Size.S64 d (Rm.Reg n) by = without_is_sound sets true d n by
+three_are_sound sets ThreeOp.Andn Size.S32 d (Rm.Reg n) by = without_is_sound sets false d n by
+three_are_sound sets ThreeOp.Andn _ _ (Rm.Mem _) _ = refused
+three_are_sound sets ThreeOp.Pdep s d src by = shifts_by_are_sound sets ThreeOp.Pdep s d src by
+three_are_sound sets ThreeOp.Pext s d src by = shifts_by_are_sound sets ThreeOp.Pext s d src by
+three_are_sound sets ThreeOp.Shlx s d src by = shifts_by_are_sound sets ThreeOp.Shlx s d src by
+three_are_sound sets ThreeOp.Shrx s d src by = shifts_by_are_sound sets ThreeOp.Shrx s d src by
+three_are_sound sets ThreeOp.Sarx s d src by = shifts_by_are_sound sets ThreeOp.Sarx s d src by
+
+pub bit_is_sound : (sets : Bool) (op : BitOp) (s : Size) (d by : Reg)
+    → Sound sets (plain_op (Op.Bit op s d by)) (bit_words op s d by)
+bit_is_sound sets BitOp.Test Size.S64 d by = test_is_sound sets true d by
+bit_is_sound sets BitOp.Test Size.S32 d by = test_is_sound sets false d by
+bit_is_sound _ BitOp.Set _ _ _ = refused
+bit_is_sound _ BitOp.Flip _ _ _ = refused

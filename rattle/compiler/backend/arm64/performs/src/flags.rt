@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The flags that an instruction reads, and those that its words leave right.
+//!
+//! x86-64 sets some flags that no words here do, and where nothing reads a flag, shorter words leave it wrong.
+
+ghost {
+    from Rattle.arm64_performs.specs.Lemmas.Passes use AllIn, Eithers, IsAfter, IsButs, IsIn, IsOperationAfter, IsSetIf, Passing
+};
+ghost { from Rattle.arm64_performs.specs.Lemmas.Stepping use consults };
+ghost { from Rattle.x64.specs.Flags use tested as tests };
+
+use x64::{AluOp, Cond, Inst, Op, ShiftOp, SyncOp, ThreeOp, UnaryOp};
+
+/// Some of the flags.
+#[derive(Clone, Copy)]
+pub struct Flags {
+    pub cf: bool,
+    pub pf: bool,
+    pub zf: bool,
+    pub sf: bool,
+    pub of: bool,
+}
+
+pub const NONE: Flags = Flags { cf: false, pf: false, zf: false, sf: false, of: false };
+const ALL: Flags = Flags { cf: true, pf: true, zf: true, sf: true, of: true };
+const CARRY: Flags = Flags { cf: true, ..NONE };
+/// All that arithmetic leaves right. A64 has no parity.
+const INTEGERS: Flags = Flags { pf: false, ..ALL };
+
+impl Flags {
+    pub fn or(self, other: Flags) -> Flags
+        ensures { Eithers self other result }
+    {
+        Flags {
+            cf: self.cf || other.cf,
+            pf: self.pf || other.pf,
+            zf: self.zf || other.zf,
+            sf: self.sf || other.sf,
+            of: self.of || other.of,
+        }
+    }
+
+    pub fn but(self, other: Flags) -> Flags
+        ensures { IsButs self other result }
+    {
+        Flags {
+            cf: self.cf && !other.cf,
+            pf: self.pf && !other.pf,
+            zf: self.zf && !other.zf,
+            sf: self.sf && !other.sf,
+            of: self.of && !other.of,
+        }
+    }
+
+    /// Whether each of these is in the other.
+    pub fn is_in(self, other: Flags) -> bool
+        ensures { result ≡ true → IsIn self other }
+    {
+        (!self.cf || other.cf)
+            && (!self.pf || other.pf)
+            && (!self.zf || other.zf)
+            && (!self.sf || other.sf)
+            && (!self.of || other.of)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct After {
+    /// The words set these as x86-64 does.
+    pub set: Flags,
+    /// These are as they were, on both. The rest are lost.
+    pub kept: Flags,
+}
+
+const LOST: After = After { set: NONE, kept: NONE };
+const KEPT: After = After { set: NONE, kept: ALL };
+
+/// `sets`: whether code may read the flags later.
+pub fn after(sets: bool, inst: &Inst) -> After
+    ensures { IsAfter sets inst.now result }
+{
+    match inst {
+        Inst::Op { op, .. } => after_operation(sets, op),
+        Inst::Sync { op: SyncOp::Add, .. } => LOST,
+        Inst::Sync { op: SyncOp::CompareSwap, .. } => After { set: INTEGERS, kept: NONE },
+        _ => KEPT,
+    }
+}
+
+fn after_operation(sets: bool, op: &Op) -> After
+    ensures { IsOperationAfter sets op.now result }
+{
+    match op {
+        Op::Alu { op, .. } | Op::AluTo { op, .. } | Op::AluImm { op, .. } => {
+            set_if(sets || matches!(op, AluOp::Cmp), INTEGERS)
+        }
+        Op::Test { .. }
+        | Op::TestImm { .. }
+        | Op::Imul { .. }
+        | Op::ImulImm { .. }
+        | Op::Wide { .. } => set_if(true, INTEGERS),
+        Op::Unary { op, .. } => match op {
+            UnaryOp::Neg => set_if(sets, INTEGERS),
+            UnaryOp::Not | UnaryOp::Swap => KEPT,
+            // x86-64 keeps CF here, and no words of ours do.
+            UnaryOp::Inc | UnaryOp::Dec => set_if(sets, Flags { cf: false, ..INTEGERS }),
+        },
+        Op::Shift { op: ShiftOp::Rol, .. } => After {
+            set: if sets { Flags { of: true, ..CARRY } } else { NONE },
+            kept: Flags { cf: false, of: false, ..ALL },
+        },
+        Op::Shift { .. } => set_if(sets, INTEGERS),
+        Op::Bits { .. } => set_if(sets, INTEGERS),
+        Op::Three { op: ThreeOp::Andn, .. } => LOST,
+        Op::Bit { .. } => set_if(true, CARRY),
+        _ => KEPT,
+    }
+}
+
+fn set_if(sets: bool, set: Flags) -> After
+    ensures { IsSetIf sets set result }
+{
+    After { set: if sets { set } else { NONE }, kept: NONE }
+}
+
+pub fn read_by(inst: &Inst) -> Flags
+    ensures { AllIn result (consults inst.now) }
+{
+    match inst {
+        Inst::Op { op: Op::Set { cond, .. }, .. } | Inst::Op { op: Op::Cmov { cond, .. }, .. } => {
+            tested(*cond)
+        }
+        Inst::Op { op: Op::Alu { op, .. }, .. }
+        | Inst::Op { op: Op::AluTo { op, .. }, .. }
+        | Inst::Op { op: Op::AluImm { op, .. }, .. } => match op {
+            AluOp::Adc | AluOp::Sbb => CARRY,
+            _ => NONE,
+        },
+        _ => NONE,
+    }
+}
+
+pub fn tested(cond: Cond) -> Flags
+    ensures { AllIn result (tests cond) }
+{
+    match cond {
+        Cond::O | Cond::No => Flags { of: true, ..NONE },
+        Cond::B | Cond::Ae => CARRY,
+        Cond::E | Cond::Ne => Flags { zf: true, ..NONE },
+        Cond::Be | Cond::A => Flags { zf: true, ..CARRY },
+        Cond::S | Cond::Ns => Flags { sf: true, ..NONE },
+        Cond::P | Cond::Np => Flags { pf: true, ..NONE },
+        Cond::L | Cond::Ge => Flags { sf: true, of: true, ..NONE },
+        Cond::Le | Cond::G => Flags { zf: true, sf: true, of: true, ..NONE },
+    }
+}
+
+/// Whether the words leave the flags right that are read from the next instruction on, if those in `here` are.
+pub fn passes(sets: bool, inst: &Inst, here: Flags, next: Flags) -> bool
+    ensures { result ≡ true → Passing sets inst.now here next }
+{
+    let after = after(sets, inst);
+    let old = next.but(after.set);
+    old.is_in(after.kept) && old.is_in(here)
+}

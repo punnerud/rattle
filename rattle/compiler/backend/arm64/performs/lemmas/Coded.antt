@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- An operation has the same words with VEX as without. The two differ above bit 128 of the vector registers, where no
+-- register of A64 stands for anything, so `Shows` says nothing of it.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound
+from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.x64.specs.Exec use exec, exec_op
+from Rattle.x64.specs.State use Core, State
+from Rattle.x64.types use Coding, Inst, Op-Type as Op
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleLemmas.Processor use at, set_high
+from RattleLemmas.Proofs.Options use by_bind
+from RattleLists.Cases use same_some
+from std.Bool use Bool
+from std.List use List
+from std.Option use Option, some
+from std.Path use refl, subst, ◌≡◌
+
+then_runs :
+    {image : Image} {rights : Rights} {First Second : Cpu Registers → Type 0} {now : Cpu Registers}
+    → ((after : Cpu Registers) → First after → Second after)
+    → Runs arm64_chip image rights First now
+    → Runs arm64_chip image rights Second now
+then_runs so (Runs.arrives there) = Runs.arrives (so _ there)
+then_runs so (Runs.advances may goes) = Runs.advances may λ after went. then_runs so (goes after went)
+
+-- Whatever is above bit 128.
+any_above : {host : Host} {core : Core} {high : ℕ → ℕ} {pc : ℕ} {cpu : Cpu Registers}
+    → Shows host (set_high core high) pc cpu → Shows host core pc cpu
+any_above shown = record { rip = shown.rip; gpr = shown.gpr; flags = shown.flags; vec = shown.vec; bytes = shown.bytes }
+
+plain_runs : (op : Op) (next : ℕ) (core done : Core)
+    → exec_op op core ≡ some done
+    → exec (Inst.Op Coding.Plain op) next core ≡ some (at next (set_high done core.high))
+unfolding exec
+plain_runs op next core done found = rw found refl
+
+vex_runs : (op : Op) (next : ℕ) (core : Core) (after : State)
+    → exec (Inst.Op Coding.Vex op) next core ≡ some after
+    → (done : Core) × (exec_op op core ≡ some done) × (at next done ≡ after)
+unfolding exec
+vex_runs op next core after ran = by_bind (exec_op op core) _ ran λ done found rest. (done, found, same_some rest)
+
+pub either_coding_is_sound : (sets : Bool) (coding : Coding) (op : Op) (own : Option (List ℕ))
+    → Sound sets (Inst.Op Coding.Plain op) own
+    → Sound sets (Inst.Op coding op) own
+either_coding_is_sound _ Coding.Plain _ _ sound = sound
+either_coding_is_sound sets Coding.Vex op own sound = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let start : Core = record core { perm = permissions image (plain readable writable) } in
+      let (done, found, is_after) = vex_runs op next start after ran in
+      let goes = sound.does host image here next code same
+        (record {
+          has_words = site.has_words; is_aligned = site.is_aligned; ends_at = site.ends_at; is_low = site.is_low;
+          flags = record { passes = site.flags.passes; leaves = site.flags.leaves; reads = site.flags.reads };
+        })
+        readable writable low core cpu _ well shown (plain_runs op next start done found) in
+      subst (λ (last : State). (arm64_chip.MayRun image (plain readable writable) cpu)
+          × ((later : Cpu Registers) → arm64_chip.Step image (plain readable writable) cpu later
+            → Runs arm64_chip image (plain readable writable) (Shows host last.core last.pc) later))
+        is_after
+        (goes.0, λ later step. then_runs (λ _ there. any_above there) (goes.1 later step));
+  fits = sound.fits;
+}

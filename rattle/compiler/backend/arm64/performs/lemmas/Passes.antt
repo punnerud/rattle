@@ -1,0 +1,122 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `src/flags.rt` finds of an instruction's flags, and that it is enough for `Flows`.
+--
+-- The x86-64 encoder has nothing like it, since its instructions set all the flags that they are said to.
+
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, Flows, LeavesFlags, consults
+from Rattle.arm64_performs.specs.Shown use Host
+from Rattle.arm64_performs.specs.Words use Origin, operation_origin, origin
+from Rattle.arm64_performs.types use flags-After as After, flags-Flags as Flags
+from Rattle.x64.types use Inst, Op-Type as Op
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌∙◌, ◌≡◌
+
+-- Nothing here reads the others, so none is ever said to be read.
+abbrev pub has : Flags → Flag → Bool
+has it Flag.cf = it.cf
+has it Flag.pf = it.pf
+has it Flag.zf = it.zf
+has it Flag.sf = it.sf
+has it Flag.of = it.of
+has _ _ = false
+
+abbrev pub is_set : Origin → Bool
+is_set Origin.set = true
+is_set _ = false
+
+abbrev pub is_kept : Origin → Bool
+is_kept Origin.kept = true
+is_kept _ = false
+
+-- For each flag, spelled out so that a case is a goal of its own.
+abbrev pub Every : (Flag → Type 0) → Type 0
+Every Holds = Holds Flag.cf × Holds Flag.pf × Holds Flag.zf × Holds Flag.sf × Holds Flag.of
+
+pub every : {Holds : Flag → Type 0} → Every Holds → (these : Flags) (f : Flag) → has these f ≡ true → Holds f
+every all _ Flag.cf _ = all.0
+every all _ Flag.pf _ = all.1
+every all _ Flag.zf _ = all.2
+every all _ Flag.sf _ = all.3
+every all _ Flag.of _ = all.4
+every _ _ _ never = absurd (false≢true never)
+
+abbrev pub Eithers : (one other both : Flags) → Type 0
+Eithers one other both = Every λ f. has both f ≡ (has one f || has other f)
+
+abbrev pub IsButs : (these those left : Flags) → Type 0
+IsButs these those left = Every λ f. has left f ≡ (has these f && not (has those f))
+
+abbrev pub IsIn : (these those : Flags) → Type 0
+IsIn these those = Every λ f. has these f ≡ true → has those f ≡ true
+
+abbrev pub AllIn : Flags → List Flag → Type 0
+AllIn _ [] = Unit
+AllIn these (f ∷ rest) = (has these f ≡ true) × AllIn these rest
+
+abbrev pub Follows : (Flag → Origin) → After → Type 0
+Follows from it = Every λ f. (has it.set f ≡ is_set (from f)) × (has it.kept f ≡ is_kept (from f))
+
+abbrev pub IsAfter : (sets : Bool) → Inst → After → Type 0
+IsAfter sets inst it = Follows (origin sets inst) it
+
+abbrev pub IsOperationAfter : (sets : Bool) → Op → After → Type 0
+IsOperationAfter sets op it = Follows (operation_origin sets op) it
+
+abbrev pub IsSetIf : (sets : Bool) → Flags → After → Type 0
+IsSetIf sets set it = Every λ f. (has it.set f ≡ (sets && has set f)) × (has it.kept f ≡ false)
+
+-- A flag that is read next is set as x86-64 sets it, or was right before and is kept.
+abbrev pub Passes : (from : Flag → Origin) → (here next : Flags) → Flag → Type 0
+Passes from here next f =
+    has next f ≡ true → (is_set (from f) ≡ true) ⊎ ((is_kept (from f) ≡ true) × (has here f ≡ true))
+
+abbrev pub Passing : (sets : Bool) → Inst → (here next : Flags) → Type 0
+Passing sets inst here next = Every (Passes (origin sets inst) here next)
+
+-- ## At addresses
+
+-- These flags are those that code reads from an address on.
+abbrev pub Says : Host → (address : ℕ) → Flags → Type 0
+Says host address these = (f : Flag) → host.is_read address f ≡ has these f
+
+pub all_read : (host : Host) (here : ℕ) (these : Flags) (read : List Flag)
+    → Says host here these → AllIn these read → AreRead host here read
+all_read _ _ _ [] _ _ = tt
+all_read host here these (f ∷ rest) says all =
+    (says f ∙ all.0, all_read host here these rest says all.1)
+
+abbrev Carried : (from : Origin) → (read : Bool) → Type 0
+Carried from read = elim from [
+  | Origin.kept ↦ read ≡ true
+  | Origin.set ↦ Unit
+  | Origin.lost ↦ false ≡ true
+]
+
+carried : (from : Origin) (read : Bool)
+    → (is_set from ≡ true) ⊎ ((is_kept from ≡ true) × (read ≡ true)) → Carried from read
+carried Origin.kept _ (inl it) = absurd (false≢true it)
+carried Origin.kept _ (inr it) = it.1
+carried Origin.set _ _ = tt
+carried Origin.lost _ (inl it) = it
+carried Origin.lost _ (inr it) = it.0
+
+-- What `Written` asks of a line with an instruction. `leaves` is asked for apart: only a jump through a register has it.
+pub flows : (host : Host) (sets : Bool) (it : Inst) (here next : ℕ) (now later : Flags)
+    → Says host here now
+    → ((f : Flag) → host.is_read next f ≡ true → has later f ≡ true)
+    → Passing sets it now later
+    → AllIn now (consults it)
+    → LeavesFlags host it here
+    → Flows host sets it here next
+flows host sets it here next now later says within passing reads leaves = record {
+  passes = λ f is_read.
+      carried (origin sets it f) (host.is_read here f)
+        (rw (says f) (every {Holds = Passes (origin sets it) now later} passing later f (within f is_read) (within f is_read)));
+  leaves = leaves;
+  reads = all_read host here now (consults it) says reads;
+}

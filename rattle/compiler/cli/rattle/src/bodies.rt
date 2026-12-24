@@ -16,6 +16,7 @@ use codegen::BuildError;
 use limits::CompilationConfig;
 use link_versions::Versions;
 use mir_library::{Bodies, LoadError, Visible};
+use o3_worker::Worker;
 use object::Object;
 use pool::Pool;
 
@@ -113,15 +114,29 @@ pub fn object(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
 fn compile(arguments: &Arguments<'_>, crates: Vec<Bodies>, pool: &Pool) -> Result<Object, String> {
     let config = config::of(arguments);
     let mut workers = config::workers(arguments, config, pool)?;
-    let (name, limits) = (arguments.crate_name, arguments.limits);
-    let outcome = objects::compile(name, &crates, config, limits, &mut workers, pool);
-    accepted(arguments, outcome)
+    compile_one(arguments, arguments.crate_name, &crates, &mut workers, pool)
+}
+
+/// The same for a crate with this name.
+#[never_panics]
+#[unconfined]
+pub(crate) fn compile_one(
+    arguments: &Arguments<'_>,
+    name: &str,
+    crates: &[Bodies],
+    workers: &mut Vec<Worker>,
+    pool: &Pool,
+) -> Result<Object, String> {
+    let config = config::of(arguments);
+    let outcome = objects::compile(name, crates, config, arguments.limits, workers, pool);
+    accepted(arguments, name, outcome)
 }
 
 #[never_panics]
 #[unconfined]
 fn accepted(
     arguments: &Arguments<'_>,
+    name: &str,
     outcome: Result<objects::Compiled, BuildError>,
 ) -> Result<Object, String> {
     let compiled = worded(arguments, outcome)?;
@@ -130,7 +145,7 @@ fn accepted(
     {
         return Err(format!("error: {}", messages::build_error(&retry.error, "main")));
     }
-    noted(compiled, arguments.wants_notes())
+    noted(compiled, arguments.wants_notes_of(name))
 }
 
 #[never_panics]
@@ -237,8 +252,13 @@ fn as_one(
         crates.push(bodies);
     }
     check_versions(&all)?;
+    joined(arguments.crate_name, crates)
+}
 
-    let mut roots = vec![ItemId::root(arguments.crate_name).child("main")];
+/// The crates as one.
+#[never_panics]
+pub(crate) fn joined(name: &str, crates: Vec<Bodies>) -> Result<Bodies, String> {
+    let mut roots = vec![ItemId::root(name).child("main")];
     'crates: for bodies in &crates {
         driver::add_crossings(bodies.functions(), bodies.declarations(), &mut roots);
     }

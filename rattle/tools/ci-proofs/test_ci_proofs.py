@@ -273,11 +273,12 @@ class Steps(unittest.TestCase):
             tools = stand_in_tools(at)
             whole, _ = played(part + "-whole", at + "/out", **tools)
             subprocess.run(["rm", "-rf", at + "/out"], check=True)
-            ours = [c for j in ci_proofs.jobs([part]) for c in played(j, at + "/out", JOBS="3" if j == part + "-ground" else "1", **tools)[0]]
+            ours = [c for j in ci_proofs.jobs([part]) if not j.endswith("-recheck") for c in played(j, at + "/out", JOBS="3" if j == part + "-ground" else "1", **tools)[0]]
             self.assertEqual(collections.Counter(whole), collections.Counter(ours))
+            self.reads_its_statements_again(part, at, tools)
             want, its = ci_proofs.expected([part]), results_of(at + "/out")
-            sums = {k: ci_proofs.sum_of(tools[k.upper()]) for k in ("rattle", "antt")}
-            needs = {n: {"result": "success"} for n in ("plan", "build", part + "-ground", part + "-theorems", part + "-wrong")}
+            sums = {k: ci_proofs.sum_of(p) for k, p in (("rattle", tools["RATTLE"]), ("antt", tools["ANTT"]), ("antt_core", at + "/antt-core"))}
+            needs = {n: {"result": "success"} for n in ("plan", "build", part + "-ground", part + "-theorems", part + "-wrong", part + "-recheck")}
             self.assertEqual(ci_proofs.faults(want, its, needs, "c" * 40, "1", sums), [])
             print(f"\n{ci_proofs.SCRIPTS[part][0]} --wrong runs {len(whole)} commands, and the jobs the same")
             # With a compiler that accepts every wrong variant, each is a fault of its own, and only the control stands.
@@ -287,6 +288,37 @@ class Steps(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             steps = json.loads(text_of(f"{at}/out/{job}.json"))["steps"]
             self.assertEqual(steps, {s: "accepted" if "control" in s else "shows nothing" for s in want[job]})
+
+    def reads_its_statements_again(self, part, at, tools):
+        """With a stand-in for antt-core that shows the listed statements. The job's first result is of a run where one has changed."""
+        folder, job = os.path.dirname(ci_proofs.SCRIPTS[part][0]), part + "-recheck"
+        ask = "import sys; sys.dont_write_bytecode = True; import recheck; recheck.os.path.isdir = lambda _: True; print(*recheck.inputs([*recheck.THEOREMS, *recheck.SHARED]))"
+        env = {**os.environ, **tools, "PYTHONPATH": ci_proofs.ARM64}
+        for it in subprocess.run([sys.executable, "-B", "-c", ask, at + "/out", "--of", folder], env=env, check=True, capture_output=True, text=True).stdout.split():
+            os.makedirs(it, exist_ok=True)
+        rows = "".join(text_of(p) for p in (f"{ci_proofs.ARM64}/{f}/statements.tsv" for f in ("performs", "quick")) if os.path.exists(p))
+        put(at + "/rows", rows)
+        put(at + "/antt-core", f"""#!{sys.executable}
+import sys
+rows = dict(l.split("\\t") for l in open({at + "/rows"!r}).read().splitlines() if not l.startswith("#"))
+names = [n for w, n in zip(sys.argv, sys.argv[1:]) if w == "--show"]
+for n in names: print(f'-- content hash of the statement of "{{n}}": {{rows[n]}}; 0 level parameters\\n-- it rests on 1 other item; axioms: none')
+print("checked: 1 item\\npassed")
+""")
+        os.chmod(at + "/antt-core", 0o755)
+        def its():
+            r = subprocess.run([sys.executable, "-B", ci_proofs.__file__, "run", job, at + "/out"], env={**env, "ANTT_CORE": at + "/antt-core"}, capture_output=True, text=True)
+            return r.returncode, json.loads(text_of(f"{at}/out/{job}.json"))
+        first = next(l for l in text_of(f"{ci_proofs.ARM64}/{folder}/statements.tsv").splitlines() if not l.startswith("#"))
+        name, hash = first.split("\t")
+        put(at + "/rows", rows.replace(first, name + "\t" + "0" * 64))
+        code, result = its()
+        self.assertNotEqual(code, 0)
+        self.assertEqual((result["steps"], result["finished"]), ({}, False))
+        self.assertIn(name + " has another statement", result["fault"])
+        put(at + "/rows", rows)
+        code, result = its()
+        self.assertEqual((code, result["steps"]), (0, {part + " recheck statements": "accepted"}))
 
     def test_a_damaged_download_is_fetched_again(self):
         with tempfile.TemporaryDirectory() as at:
@@ -485,6 +517,20 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                     with contextlib.redirect_stdout(said), self.assertRaises(SystemExit): ci_proofs.verdict(name, at + "/none", at + "/needs")
                 finally: ci_proofs.faults = faults
                 self.assertEqual("cli and rattle rest on macho, which has no theorem" in said.getvalue().splitlines()[0], is_said)
+
+    def test_every_crate_is_checked_or_named(self):
+        """The list as it is, and then with a name too few, one too many, and one twice."""
+        ask = "import sys; sys.dont_write_bytecode = True; import ci_proofs; ci_proofs.UNCHECKED = sys.argv[1]; print(len(ci_proofs.same_unchecked()))"
+        text = text_of(ci_proofs.UNCHECKED)
+        with tempfile.TemporaryDirectory() as at:
+            def its(changed):
+                put(at + "/list.md", changed)
+                r = subprocess.run([sys.executable, "-B", "-c", ask, at + "/list.md"], cwd=ci_proofs.HERE, capture_output=True, text=True)
+                return r.returncode, r.stdout.strip() or r.stderr.strip()
+            self.assertEqual(its(text), (0, str(len(ci_proofs.said_unchecked()))))
+            self.assertTrue(its(text.replace("`apply`", "it"))[1].startswith("apply has code and rests on a file of ours"))
+            self.assertTrue(its(text.replace("`apply`", "`apply`, `link`"))[1].startswith("link is in UNCHECKED.md, but it is checked"))
+            self.assertEqual(its(text.replace("`apply`", "`apply`, `rewrite`"))[1], "rewrite is in UNCHECKED.md twice")
 
     def test_recheck_lists_every_theorem(self):
         """`recheck` starts late, and stops before it reads any term if statements.tsv lacks one of prove.py's theorems."""

@@ -213,6 +213,15 @@ not given to the driver.
 - **The machine code is trusted too.** The arm64 baseline generator, `cc`/ld, rustc and LLVM have no proof
   (Rattle's backend proofs are about x86-64). `--check-with-rustc` is a test, not a proof.
 
+### Native O3 source builds
+
+`--native-o3` runs `rattle build -O3` on all the sources: the original's optimizer, not LLVM as with `--o3`. It writes one
+object per crate, as `object -O3` does, or with `--whole-program` one for all. A function that O3 declines gets Quick's code, or the one-pass generator's if Quick
+declines it too, and the build names each in crates of yours. It needs a compiler from tools/release/build-native.sh with
+`--proved-quick`; others refuse `-O3`. No proof is checked in such a build. C files and refused options are as with `--quick`.
+
+    bash tools/rattle-mac/build.sh tests/rattle-mac/sync.crates --native-o3 -o /tmp/sync-o3
+
 ### Experimental Quick source builds
 
 Build a native compiler using tools/release/build-native.sh with --proved-quick. Quick's encoder is then the

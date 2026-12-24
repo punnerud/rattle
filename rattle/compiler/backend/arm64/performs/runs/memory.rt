@@ -3,9 +3,9 @@
 //! Prints what the encoder writes for loads, stores, addresses and arithmetic with memory: a case's name and its place in memory, then its bytes.
 
 use arm64_performs::try_encode;
-use machine::{Reg, Scale, Size, Width};
+use machine::{Reg, Scale, Size, Vreg, Width};
 use std::{print, println};
-use x64::{AluOp, Coding, Cond, Imm, Inst, Mem, Narrow, Op, Rm, SyncOp, UnaryOp};
+use x64::{AluOp, Coding, Cond, Imm, Inst, LaneOp, Mem, Narrow, Op, Rm, ShiftOp, SyncOp, UnaryOp, Whole, Xm};
 
 fn show(name: &str, bits: u32, t: u32, place: Mem, op: Op) {
     encode(name, bits, t, place, false, op);
@@ -15,14 +15,48 @@ fn encode(name: &str, bits: u32, t: u32, place: Mem, sets: bool, op: Op) {
     line(name, bits, t, place, sets, Inst::Op { coding: Coding::Plain, op });
 }
 
-fn line(name: &str, bits: u32, t: u32, place: Mem, sets: bool, inst: Inst) {
-    let mut out = [0xEEu8; 68];
+/// 16 bytes to V1, and one half of it to the register. Then the register to both halves of V1, and those to memory.
+fn vectors(coding: Coding, t: u32, mem: Mem) {
+    let (s, v, r) = (Size::S64, Vreg { n: 1 }, Reg { n: t });
+    let load = Op::VecLoad { dst: v, src: mem };
+    let back = Op::FromXmm { s, dst: r, src: v };
+    let twice = Op::Vector { by: Whole::Lanes { op: LaneOp::UnpackLow, w: Width::W64 }, dst: v, first: v, src: Xm::Xmm { xmm: v } };
+    several("lower", t, mem, coding, [load, back, back]);
+    several("upper", t, mem, coding, [load, Op::Pshufd { dst: v, src: v, order: 0xEE }, back]);
+    several("halves", t, mem, coding, [Op::ToXmm { s, dst: v, src: r }, twice, Op::VecStore { dst: mem, src: v }]);
+}
+
+fn several(name: &str, t: u32, place: Mem, coding: Coding, ops: [Op; 3]) {
+    let mut out = [0xEEu8; 196];
+    let mut at = 0;
+    start(name, 64, t, place);
+    for op in ops {
+        match try_encode(false, &Inst::Op { coding, op }, &mut out, at) {
+            Some(end) => at = end,
+            None => {
+                println!(" refused");
+                return;
+            }
+        }
+    }
+    for i in 0..at {
+        print!(" {}", out[i]);
+    }
+    println!("");
+}
+
+fn start(name: &str, bits: u32, t: u32, place: Mem) {
     print!("{} {} {}", name, bits, t);
     match place {
         Mem::Base { base, disp } => print!(" base {} 0 1 {}", base.n, disp),
         Mem::Indexed { base, index, scale, disp } => print!(" indexed {} {} {} {}", base.n, index.n, factor(scale), disp),
         Mem::Scaled { index, scale, disp } => print!(" scaled 0 {} {} {}", index.n, factor(scale), disp),
     }
+}
+
+fn line(name: &str, bits: u32, t: u32, place: Mem, sets: bool, inst: Inst) {
+    let mut out = [0xEEu8; 68];
+    start(name, bits, t, place);
     match try_encode(sets, &inst, &mut out, 0) {
         Some(end) => {
             for i in 0..end {
@@ -53,6 +87,8 @@ fn all(t: u32, mem: Mem) {
             line(name, bits, t, mem, false, Inst::Sync { op, w, mem, reg: r });
         }
     }
+    vectors(Coding::Plain, t, mem);
+    vectors(Coding::Vex, t, mem);
     show("load", 32, t, mem, Op::Mov { s: Size::S32, dst: r, src: Rm::Mem { mem } });
     show("load", 64, t, mem, Op::Mov { s: Size::S64, dst: r, src: Rm::Mem { mem } });
     show("load", 8, t, mem, Op::Movzx { from: Narrow::N8, dst: r, src: Rm::Mem { mem } });
@@ -108,9 +144,7 @@ fn arithmetic(t: u32, mem: Mem) {
         }
     }
     for value in [0, 4095, 4096, 0x12345678, -1, -65537, 0x7FFFFFFF] {
-        for (name, op) in [("cmp", AluOp::Cmp), ("add", AluOp::Add)] {
-            integer("by", name, 64, t, mem, value as i64 as u64, Op::AluImm { op, dst: place, imm: Imm::I64 { value } });
-        }
+        integer("by", "cmp", 64, t, mem, value as i64 as u64, Op::AluImm { op: AluOp::Cmp, dst: place, imm: Imm::I64 { value } });
         integer("by", "test", 64, t, mem, value as i64 as u64, Op::TestImm { a: place, imm: Imm::I64 { value } });
         let bits = value as u32;
         integer("by", "cmp", 32, t, mem, bits as u64, Op::AluImm { op: AluOp::Cmp, dst: place, imm: Imm::I32 { bits } });
@@ -120,6 +154,29 @@ fn arithmetic(t: u32, mem: Mem) {
         integer("by", "test", 16, t, mem, half as u64, Op::TestImm { a: place, imm: Imm::I16 { bits: half } });
         integer("by", "cmp", 8, t, mem, byte as u64, Op::AluImm { op: AluOp::Cmp, dst: place, imm: Imm::I8 { bits: byte } });
         integer("by", "test", 8, t, mem, byte as u64, Op::TestImm { a: place, imm: Imm::I8 { bits: byte } });
+    }
+}
+
+/// What writes to memory with a constant.
+fn changes(t: u32, mem: Mem) {
+    let place = Rm::Mem { mem };
+    for value in [4095, 4096, 0x12345678, -65537] {
+        let bits = value as u32;
+        let (half, byte) = ((bits % 0x10000) as u16, (bits % 0x100) as u8);
+        for (name, op) in [
+            ("add", AluOp::Add), ("or", AluOp::Or), ("and", AluOp::And), ("sub", AluOp::Sub), ("xor", AluOp::Xor),
+        ] {
+            integer("by", name, 64, t, mem, value as i64 as u64, Op::AluImm { op, dst: place, imm: Imm::I64 { value } });
+            integer("by", name, 32, t, mem, bits as u64, Op::AluImm { op, dst: place, imm: Imm::I32 { bits } });
+            integer("by", name, 16, t, mem, half as u64, Op::AluImm { op, dst: place, imm: Imm::I16 { bits: half } });
+            integer("by", name, 8, t, mem, byte as u64, Op::AluImm { op, dst: place, imm: Imm::I8 { bits: byte } });
+        }
+    }
+    for (name, op) in [("shl", ShiftOp::Shl), ("shr", ShiftOp::Shr), ("rol", ShiftOp::Rol), ("sar", ShiftOp::Sar)] {
+        for count in [0, 1, 7, 31, 32, 33, 63, 64] {
+            integer("by", name, 64, t, mem, count as u64, Op::Shift { op, s: Size::S64, dst: place, count });
+            integer("by", name, 32, t, mem, count as u64, Op::Shift { op, s: Size::S32, dst: place, count });
+        }
     }
 }
 
@@ -147,6 +204,7 @@ fn main() {
             all(t, Mem::Base { base, disp });
             if some {
                 arithmetic(t, Mem::Base { base, disp });
+                changes(t, Mem::Base { base, disp });
                 constants(t, Mem::Base { base, disp });
             }
             for scale in [Scale::X1, Scale::X2, Scale::X4, Scale::X8] {
@@ -155,6 +213,8 @@ fn main() {
                 if some {
                     arithmetic(t, Mem::Indexed { base, index, scale, disp });
                     arithmetic(t, Mem::Scaled { index, scale, disp });
+                    changes(t, Mem::Indexed { base, index, scale, disp });
+                    changes(t, Mem::Scaled { index, scale, disp });
                     constants(t, Mem::Indexed { base, index, scale, disp });
                     constants(t, Mem::Scaled { index, scale, disp });
                 }
