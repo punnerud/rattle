@@ -203,6 +203,18 @@ wrong |= {
     "a signature a byte too early": (I, "file.resize(plan.signature as usize, 0)", "file.resize(plan.signature as usize - 1, 0)", "write"),
     "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),
 }
+# What a spawn does, in the caller and the new thread.
+SP1, SP2, TH = "lemmas/Spawns.antt", "lemmas/Spawned.antt", "specs/Threads.antt"
+wrong |= {
+    "a guard of 4 KiB": (SP1, "is_guard : build.host.guard ≡ 16384", "is_guard : build.host.guard ≡ 4096", "does_kept_spawn"),
+    "two words for the thread": (SP1, "is_handed : build.host.handed ≡ 3", "is_handed : build.host.handed ≡ 2", "does_kept_spawn"),
+    "a mapping without room for its guard": (SP1, "→ 16384 + build.region_size asked\n", "→ build.region_size asked\n", "does_kept_spawn"),
+    "a thread pointer a word off": (SP1, "≡ 2 ^ 64 - first_local", "≡ 2 ^ 64 - first_local - 8", "does_kept_spawn"),
+    "a thread that starts at its argument": (TH, "at_routine : child.pc ≡ argument parent 2", "at_routine : child.pc ≡ argument parent 3", "does_kept_spawn"),
+    "a thread that is given its routine": (TH, "has_argument : child.x 0 ≡ argument parent 3", "has_argument : child.x 0 ≡ argument parent 2", "does_kept_spawn"),
+    "a new stack without room": (TH, "kernel.Forks parent child → HasRoom may_call child.sp", "kernel.Forks parent child → HasRoom may_call parent.sp", "keeps_promise"),
+    "a stack in the pages that are closed": (TH, "→ now.mapped address || now.leaving address ≡ false", "→ now.mapped address ≡ false", "unmaps_no_stack"),
+}
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]
 

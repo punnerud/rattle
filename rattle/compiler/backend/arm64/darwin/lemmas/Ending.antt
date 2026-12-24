@@ -7,8 +7,10 @@
 -- SP never left it. So libSystem's `munmap` still has a stack to return on, and from there to the end only registers and the image's
 -- bytes are used: any memory may have changed, and none is written (`Leaves`).
 
-from Arm64.Decode use Instr, br, decode, decode_more, movz, richer
-from Arm64.Execute use access_of, execute, is_predictable
+from Arm64.Decode use
+    Instr, add, adr, bits64, br, branch, decode, decode_more, ldr, ldrsw_literal, movz, richer, sum,
+    unscaled
+from Arm64.Execute use access_of, execute, is_predictable, signed
 from Arm64.Richer use Transfer, ahead, call, decode_richer, moves, page_address
 from Arm64.RicherRuns use extended
 from Arm64.State use Registers
@@ -18,13 +20,17 @@ from Rattle.arm64_darwin.specs.Lemmas.Asking use same_load_bytes
 from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_code
 from Rattle.arm64_darwin.specs.Lemmas.Child use child_words
 from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
-from Rattle.arm64_darwin.specs.Lemmas.Stub use Reaches
+from Rattle.arm64_darwin.specs.Lemmas.Entering use lands, word_of
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets, IsNear, near_words
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use Reaches
 from Rattle.arm64_theory.specs.Chip use HasWord, cpu_of, machine_of, wanted
+from Rattle.arm64_theory.specs.Lemmas.Operands use same_load
 from Rattle.arm64_theory.specs.Lemmas.Steps use goes_one_way, may_run, word_at
 from Rattle.assembler.specs.Follows use AllPass, Allows
 from Rattle.assembler.specs.Lemmas.Bytes use load_cong
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Machine use load
+from Rattle.object.specs.Code use distance
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleFunction.Processor use Cpu, Image, Rights, plain
 from RattleLanguage.Bytes use range
@@ -32,8 +38,9 @@ from RattleLanguage.Options use is_some
 from RattleThreads.Build use Build
 from RattleThreads.Kernel use ends_thread
 from RattleThreads.Stubs use HasImage, Leaves, has_left, leaves_next
+from native.List use get_or
 from std.Bool use Bool, false, true
-from std.Logic use inl
+from std.Logic use inl, inr
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
@@ -47,13 +54,13 @@ fixed_byte (some n) _ _ _ one other = one n refl ∙ sym (other n refl)
 
 mod _ {quiet : Quiet} {interface : Interface}
     (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))) where
-  same_word : (place : ℕ) (one other : ℕ → ℕ)
+  same_word : (size place : ℕ) (one other : ℕ → ℕ)
       → HasImage build one
       → HasImage build other
-      → ((i : ℕ) → i < 8 → is_some (build.host.image.bytes (place + i)) ≡ true)
-      → load 8 place one ≡ load 8 place other
-  same_word place one other has has_too are_fixed =
-      load_cong 8 place place other one λ i inside.
+      → ((i : ℕ) → i < size → is_some (build.host.image.bytes (place + i)) ≡ true)
+      → load size place one ≡ load size place other
+  same_word size place one other has has_too are_fixed =
+      load_cong size place place other one λ i inside.
         ap (◌% 256)
           (fixed_byte (build.host.image.bytes (place + i)) (are_fixed i inside) (one (place + i))
             (other (place + i)) (λ n. has.1 (place + i) n) (λ n. has_too.1 (place + i) n))
@@ -100,17 +107,17 @@ mod _ {quiet : Quiet} {interface : Interface}
         (code : HasRoutine build.host.image base child_words)
         -- Any memory that has the image will do.
         (ram : ℕ → ℕ) (has_image : HasImage build ram)
-        (it : Reaches build.host.image ram (base + 4 * 42) exit_place)
+        (way : Gets build.host.image ram (base + 4 * 42) exit_place)
         (ends : (registers : Registers)
           → registers.pc ≡ exit_place
           → registers.sp ≡ sp
           → build.host.kernel.service_at registers ≡ some ends_thread) where
       -- The linker's three words, from its first.
-      from_stub : (registers : Registers)
+      from_stub : (it : Reaches build.host.image ram (base + 4 * 42) exit_place) (registers : Registers)
           → registers.pc ≡ it.stub
           → registers.sp ≡ sp
           → Leaves build registers
-      from_stub registers at has_sp =
+      from_stub it registers at has_sp =
           leaves_one (richer (page_address it.imm21 16)) (word_at at it.has_page)
             (rw at it.is_aligned) it.page_means refl tt
             λ _ _. at_load _ (rw at (omega only it.is_low)) has_sp (rw at (omega only tt))
@@ -145,8 +152,133 @@ mod _ {quiet : Quiet} {interface : Interface}
                 λ later has_it.
                   at_jump _ (rw at (omega only it.is_low)) has_sp
                     (rw (at_slot, same_load_bytes 8 it.slot later,
-                        same_word it.slot later ram has_it has_image it.slot_is_fixed, it.holds)
+                        same_word 8 it.slot later ram has_it has_image it.slot_is_fixed, it.holds)
                       (omega only it.destination_is_low))
+
+      -- The routine's own seven, of which the fifth is a distance and the sixth depends on the import.
+      from_near : (near : IsNear build.host.image ram (base + 4 * 42) exit_place)
+          (registers : Registers)
+          → registers.pc ≡ near.stub
+          → registers.sp ≡ sp
+          → Leaves build registers
+      unfolding decode
+      from_near near registers at has_sp =
+          leaves_one (adr 16 20) (word_at at (word_at (omega only) (word 0 (omega only)))) (rw at near.stub_is_aligned) refl
+            refl tt
+            λ _ _.
+              at_distance _ (rw at (omega only low)) has_sp (rw at (omega only low))
+        where
+          low : near.stub + 28 < 2 ^ 47
+          low = near.stub_is_low
+
+          word : (k : ℕ)
+              → k < 7
+              → HasWord build.host.image (near.stub + 4 * k)
+                  (get_or (near_words (distance (near.stub + 20) near.table) near.load_word) k 0)
+          word k inside = word_of near.has_words k inside
+
+          at_jump : (registers : Registers)
+              → registers.pc ≡ near.stub + 24
+              → registers.sp ≡ sp
+              → registers.x 16 % 2 ^ 64 ≡ exit_place
+              → Leaves build registers
+          at_jump registers at has_sp has_place =
+              leaves_one (br 16) (word_at at (word_at (omega only) (word 6 (omega only))))
+                (rw at (omega only near.stub_is_aligned)) refl refl tt
+                λ _ _. has_left (ends _ has_place has_sp)
+
+          at_slot : (registers : Registers)
+              → registers.pc ≡ near.stub + 20
+              → registers.sp ≡ sp
+              → registers.x 16 % 2 ^ 64 ≡ near.table
+              → Leaves build registers
+          at_slot registers at has_sp has_table =
+              let slot = near.table + near.slot in
+              let there : (registers.x 16 % 2 ^ 64 + signed 9 near.slot) % 2 ^ 64 ≡ slot =
+                rw has_table (grind_qf only (near.slot_is_small, near.slot_is_low)) in
+              leaves_one (ldr bits64 unscaled 16 16 near.slot) (word_at at (word_at (omega only) (word 5 (omega only))))
+                (rw at (omega only near.stub_is_aligned)) near.load_means refl
+                (rw there (record {
+                  each = λ byte above below.
+                      let same : byte ≡ slot + (byte - slot) = omega only above in
+                      rw same (near.slot_is_fixed (byte - slot) (omega only (above, below)));
+                  is_low = near.slot_is_low;
+                }))
+                λ later has_it.
+                  at_jump _ (rw at (omega only low)) has_sp
+                    (rw (there, same_load 8 slot later,
+                        same_word 8 slot later ram has_it has_image near.slot_is_fixed, near.holds)
+                      (omega only near.destination_is_low))
+
+          at_branch : (registers : Registers)
+              → registers.pc ≡ near.stub + 12
+              → registers.sp ≡ sp
+              → registers.x 16 % 2 ^ 64 ≡ near.table
+              → Leaves build registers
+          at_branch registers at has_sp has_table =
+              leaves_one (branch 2) (word_at at (word_at (omega only) (word 3 (omega only))))
+                (rw at (omega only near.stub_is_aligned)) refl refl tt
+                λ _ _. at_slot _ (rw at (omega only low)) has_sp has_table
+
+          at_sum : (registers : Registers)
+              → registers.pc ≡ near.stub + 8
+              → registers.sp ≡ sp
+              → registers.x 16 % 2 ^ 64 ≡ near.stub + 20
+              → registers.x 17 % 2 ^ 64
+                ≡ signed 32 (distance (near.stub + 20) near.table) % 2 ^ 64
+              → Leaves build registers
+          at_sum registers at has_sp has_from has_gap =
+              leaves_one (sum add 16 16 17) (word_at at (word_at (omega only) (word 2 (omega only))))
+                (rw at (omega only near.stub_is_aligned)) refl refl tt
+                λ _ _.
+                  at_branch _ (rw at (omega only low)) has_sp
+                    (rw (has_from, has_gap)
+                      (ap (◌% 2 ^ 64)
+                          (lands (near.stub + 20) near.table (omega only low)
+                            (omega only near.slot_is_low) near.is_close.0 near.is_close.1)
+                        ∙ omega only near.slot_is_low))
+
+          at_distance : (registers : Registers)
+              → registers.pc ≡ near.stub + 4
+              → registers.sp ≡ sp
+              → registers.x 16 % 2 ^ 64 ≡ near.stub + 20
+              → Leaves build registers
+          at_distance registers at has_sp has_from =
+              let place : (registers.pc + signed 21 (4 * 3)) % 2 ^ 64 ≡ near.stub + 16 =
+                rw at (omega only low) in
+              leaves_one (ldrsw_literal 17 3) (word_at at (word_at (omega only) (word 1 (omega only))))
+                (rw at (omega only near.stub_is_aligned)) refl refl
+                (rw place (record {
+                  each = λ byte above below.
+                      let same : byte ≡ near.stub + 16 + (byte - (near.stub + 16)) =
+                        omega only above in
+                      rw same (
+                        near.distance_is_fixed (byte - (near.stub + 16)) (omega only (above, below)));
+                  is_low = omega only low;
+                }))
+                λ later has_it.
+                  at_sum _ (rw at (omega only low)) has_sp has_from
+                    (ap (λ n. signed 32 n % 2 ^ 64)
+                      (rw place (
+                        same_load 4 (near.stub + 16) later
+                        ∙ same_word 4 (near.stub + 16) later ram has_it has_image
+                            near.distance_is_fixed
+                        ∙ near.has_distance)))
+
+      -- Either way, from the call.
+      from_call : Gets build.host.image ram (base + 4 * 42) exit_place
+          → (registers : Registers)
+          → registers.pc ≡ base + 4 * 42
+          → registers.sp ≡ sp
+          → Leaves build registers
+      from_call (inl it) registers at has_sp =
+          leaves_one (richer (call it.imm26)) (word_at at it.has_word) (rw at (omega only is_aligned))
+            it.means refl tt
+            λ _ _. from_stub it _ (rw at it.leads) has_sp
+      from_call (inr near) registers at has_sp =
+          leaves_one (richer (call near.imm26)) (word_at at near.has_word)
+            (rw at (omega only is_aligned)) near.means refl tt
+            λ _ _. from_near near _ (rw at near.leads) has_sp
 
       -- From word 41, which is after the answer about the pages.
       pub leaves : (registers : Registers)
@@ -157,13 +289,4 @@ mod _ {quiet : Quiet} {interface : Interface}
       leaves registers at has_sp =
           leaves_one (movz 0 0 0) (word_at at (code 41 omega refl)) (rw at (omega only is_aligned)) refl
             refl tt
-            λ _ _. at_call _ (rw at (omega only is_low)) has_sp
-        where
-          at_call : (registers : Registers)
-              → registers.pc ≡ base + 4 * 42
-              → registers.sp ≡ sp
-              → Leaves build registers
-          at_call registers at has_sp =
-              leaves_one (richer (call it.imm26)) (word_at at it.has_word)
-                (rw at (omega only is_aligned)) it.means refl tt
-                λ _ _. from_stub _ (rw at it.leads) has_sp
+            λ _ _. from_call way _ (rw at (omega only is_low)) has_sp
