@@ -171,6 +171,9 @@ QUIET_CODE = A + "performs/src/quietly.rt"
 BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
 BITS_LEMMA, SHIFTS_BY_LEMMA = A + "performs/lemmas/Bits.antt", A + "performs/lemmas/ShiftsBy.antt"
+MASKS, MASK_CODE = A + "performs/specs/Forms/Masks.antt", A + "performs/src/masks.rt"
+LANE_CODE, SHIFT_CODE = A + "performs/src/lanes.rt", A + "performs/src/shifts.rt"
+SHIFTS_BY_CODE = A + "performs/src/shifts_by.rt"
 COMPARING = A + "performs/lemmas/Comparing.antt"
 ADC_ASKS = "_ false = record { runs = λ _ _ _ is. rw is refl; needs = λ _ _ is. rw is refl; origins = λ _ _. refl; asks = λ _ _ read. read"
 COMPILE = O + "src/lib.rt"
@@ -453,21 +456,13 @@ WRONG = [
     ("BT keeps ZF", BITS, "after_bit Flag.cf = Origin.set\n", "after_bit Flag.cf = Origin.set\nafter_bit Flag.zf = Origin.kept\n", "arm64_performs contracts"),
     ("BT leaves CF itself in C", BITS, "end_word 16, flip ]", "end_word 16, 0xD503201F ]", "arm64_performs contracts"),
     # The lemmas say these words too, so each changes both where a name or a register is what is wrong.
-    ("a count's words say CF of the result's old number", BITS, [(at, "[ zero_test wide n, turn_word wide true d n, judge_word d ]", "[ zero_test wide d, turn_word wide true d n, judge_word d ]") for at in (BITS, BITS_LEMMA)],
-     None, "arm64_performs contracts"),
-    ("the source is tested after LZCNT", BITS, [(at, "[ zero_test wide n, turn_word wide true d n, judge_word d ]", "[ turn_word wide true d n, zero_test wide n, judge_word d ]") for at in (BITS, BITS_LEMMA)],
-     None, "arm64_performs contracts"),
-    ("TZCNT's flags are those of LZCNT", BITS, [(at, "turn_word wide true d 16, judge_word d ]", "turn_word wide true d 16, judge_word 16 ]") for at in (BITS, BITS_LEMMA)],
-     None, "arm64_performs contracts"),
+    ("X16 is compared with zero and not the register", OPERATIONS, "(at_width wide 0xF1000000) 31 n 0", "(at_width wide 0xF1000000) 31 16 0", "arm64_performs contracts"),
+    ("X16 is judged and not the count", BITS, "judge_word d = 0xFA5F1000 + d * 32", "judge_word d = 0xFA5F1000 + 16 * 32", "arm64_performs contracts"),
     ("a count is compared where the source is zero", BITS, "judge_word d = 0xFA5F1000", "judge_word d = 0xFA5F0000", "arm64_performs contracts"),
     ("a source of zero leaves ZF set", BITS, "judge_word d = 0xFA5F1000", "judge_word d = 0xFA5F1004", "arm64_performs contracts"),
     ("a count is compared with one", BITS, "judge_word d = 0xFA5F1000", "judge_word d = 0xFA411800", "arm64_performs contracts"),
-    ("a count from memory counts X16", BITS, [
-        (BITS, "(all_bits_list sets (is_long s) op d.n 17)", "(all_bits_list sets (is_long s) op d.n 16)"),
-        *[(BITS_LEMMA, old, old.replace("17", "16")) for old in ("wide op d.n 17", "(Rm.Mem place) 17 {host")]], None, "arm64_performs contracts"),
     ("a count from memory loads 64 bits for 32", BITS, "fetched (operand_log (is_long s))", "fetched (operand_log true)", "arm64_performs contracts"),
-    ("a shift from memory shifts X16", SHIFTS_BY, [
-        (at, "d.n 17 by.n", "d.n 16 by.n") for at in (SHIFTS_BY, SHIFTS_BY_LEMMA)], None, "arm64_performs contracts"),
+    ("a shift from memory shifts X16", SHIFTS_BY, "shift_by_word (is_long s) goes_up d.n 17 by.n", "shift_by_word (is_long s) goes_up d.n 16 by.n", "arm64_performs contracts"),
     ("a shift from memory loads 64 bits for 32", SHIFTS_BY, "fetched (operand_log (is_long s))", "fetched (operand_log true)", "arm64_performs contracts"),
     ("BSWAP turns each half of 64 bits by itself", UNARY, "0xDAC00C00", "0xDAC00800", "arm64_performs contracts"),
     ("BSWAP of 32 bits turns pairs of bytes", UNARY, "0x5AC00800", "0x5AC00400", "arm64_performs contracts"),
@@ -487,7 +482,7 @@ WRONG = [
         (QUIETLY, "Nat use ℕ, ◌%◌", "Nat use ℕ, ◌%◌, ◌-◌"),
     ], None, "arm64_performs contracts"),
     ("the encoder has words for RORX by zero places", QUIET_CODE, " || by == 0 {", " {", "arm64_performs theorem"),
-    ("the encoder puts MULX's halves in each other's place", QUIET_CODE, "registers(0x9B007C00, low.n, 2, reg.n), registers(0xAA000000, high.n, 31, 16)", "registers(0x9B007C00, high.n, 2, reg.n), registers(0xAA000000, low.n, 31, 16)", "arm64_performs theorem"),
+    ("the encoder puts MULX's halves in each other's place", QUIET_CODE, "registers(0x9B007C00, low, 2, by), registers(0xAA000000, high, 31, 16)", "registers(0x9B007C00, high, 2, by), registers(0xAA000000, low, 31, 16)", "arm64_performs theorem"),
     ("the encoder counts RORX's places by 64 on 32 bits", QUIET_CODE, "(0x13800000, count as u32 % 32)", "(0x13800000, count as u32 % 64)", "arm64_performs theorem"),
     ("the lower half comes twice", VECTORS, "0x4EC07800", "0x4EC03800", "arm64_performs contracts"),
     ("another order takes the upper half twice", VECTORS, "eqb order 0xEE", "eqb order 0x44", "arm64_performs contracts"),
@@ -563,7 +558,7 @@ WRONG = [
     ("a number is converted as one without a sign", SCALARS, "from_integer_opcode Float.F64 Size.S64 = 0x9E620000", "from_integer_opcode Float.F64 Size.S64 = 0x9E630000", "arm64_performs contracts"),
     ("a single comes where a double is asked for", SCALARS, "from_integer_opcode Float.F64 Size.S32 = 0x1E620000", "from_integer_opcode Float.F64 Size.S32 = 0x1E220000", "arm64_performs contracts"),
     ("a single fills the lowest 64 bits", SCALARS, "low_lane_word Float.F32 d = three_registers 0x6E040400", "low_lane_word Float.F32 d = three_registers 0x6E080400", "arm64_performs contracts"),
-    ("the first operand's other bits aren't copied", SCALARS, "cond (eqb d first) [ low_lane_word f d ]", "cond (eqb d d) [ low_lane_word f d ]", "arm64_performs contracts"),
+    ("the first operand's other bits aren't copied", SCALARS, "0x4EA01C00 d first first", "0x4EA01C00 d d d", "arm64_performs contracts"),
     ("the encoder doesn't copy the first operand", SCALAR_CODE, "if dst.n == first.n {", "if dst.n == dst.n {", "arm64_performs theorem"),
     ("a sum of floats is a difference", SCALARS, "some (three_registers (0x1E202800 + if_double f) 16 x y)", "some (three_registers (0x1E203800 + if_double f) 16 x y)", "arm64_performs contracts"),
     ("a sum takes the second operand's NaN first", SCALARS, "some (three_registers (0x1E202800 + if_double f) 16 x y)", "some (three_registers (0x1E202800 + if_double f) 16 y x)", "arm64_performs contracts"),
@@ -597,7 +592,26 @@ WRONG = [
         (SCALARS, "compare_word f 7 5", "compare_word f 6 5"), (COMPARING, " 7 5 ", " 6 5 "), (COMPARING, "holds 7", "holds 6")],
         None, "arm64_performs contracts"),
     ("a comparison of floats leaves SF as x86 does", SCALARS, "after_comparison Flag.zf = Origin.set\n", "after_comparison Flag.zf = Origin.set\nafter_comparison Flag.sf = Origin.set\n", "arm64_performs contracts"),
-    ("the encoder compares two floats the other way round", SCALAR_CODE, "xmm.n * 0x10000 + a.n * 0x20", "a.n * 0x10000 + xmm.n * 0x20", "arm64_performs theorem"),
+    ("the encoder compares two floats the other way round", SCALAR_CODE, "b * 0x10000 + a * 0x20", "a * 0x10000 + b * 0x20", "arm64_performs theorem"),
+    ("a mask of signs folds by fifteen places", MASKS, "0xAA503A10", "0xAA503E10", "arm64_performs contracts"),
+    ("a mask of signs takes each byte's second bit", MASKS, "0x6F090410 + n * 32", "0x6F0A0410 + n * 32", "arm64_performs contracts"),
+    ("a mask of signs has the lower bytes above", MASKS, "0xB3781E30", "0xB3781E11", "arm64_performs contracts"),
+    ("the encoder folds the upper bytes by seven twice", MASK_CODE, "d: 0xAA513A31", "d: 0xAA511E31", "arm64_performs theorem"),
+    ("a blend takes the first operand where the bit is set", LANES, "three_registers 0x6E601C00 d second first", "three_registers 0x6E601C00 d first second", "arm64_performs contracts"),
+    ("a blend chooses by each byte's second bit", LANES, "0x4F090400 + d * 32 + d", "0x4F0A0400 + d * 32 + d", "arm64_performs contracts"),
+    ("the encoder blends into a register that is a source", LANE_CODE, "if d == first || d == second {", "if d == first {", "arm64_performs theorem"),
+    ("a shift down with a sign has none", SHIFTS_BY, "at_width wide 0x9AC02800", "at_width wide 0x9AC02400", "arm64_performs contracts"),
+    ("the encoder shifts the count with the sign kept", SHIFTS_BY_CODE, "registers(opcode, dst.n, reg.n, by.n)", "registers(opcode, dst.n, by.n, reg.n)", "arm64_performs theorem"),
+    ("a shift by a constant doesn't keep the sign", SHIFTS, "cond wide 0x9340FC00 0x13007C00", "cond wide 0xD340FC00 0x53007C00", "arm64_performs contracts"),
+    ("SAR leaves flags where they are read later", SHIFTS, "(cond sets none (some [ signed_down_word", "(cond sets (some [ signed_down_word wide d.n (count % places wide) ]) (some [ signed_down_word", "arm64_performs contracts"),
+    ("the encoder's SAR has words where flags are read later", SHIFT_CODE, "        if sets {\n            return None;\n        }\n        let opcode = if wide { 0x9340FC00 }", "        let opcode = if wide { 0x9340FC00 }", "arm64_performs theorem"),
+    ("a product with memory has its lower half above", QUIETLY, "three_registers 0x9B007C00 l 2 m, three_registers 0xAA000000 h 31 16", "three_registers 0x9B007C00 h 2 m, three_registers 0xAA000000 l 31 16", "arm64_performs contracts"),
+    ("the encoder multiplies X16 for what was in memory", QUIET_CODE, "halves(high.n, low.n, 17)", "halves(high.n, low.n, 16)", "arm64_performs theorem"),
+    ("the lowest byte goes in every half word", LANES, "spread_code Width.W8 = 1", "spread_code Width.W8 = 2", "arm64_performs contracts"),
+    ("a spread takes the first operand's lane", LANES, "d second (spread_code w)", "d first (spread_code w)", "arm64_performs contracts"),
+    ("the encoder spreads 32 bits for 64", LANE_CODE, "Width::W64 => of_three(0x4E000400, d, second, 8)", "Width::W64 => of_three(0x4E000400, d, second, 4)", "arm64_performs theorem"),
+    ("a comparison with memory compares with V0", SCALARS, "compare_word f 14 0 a.n 16, compare_word f 7 5 a.n 16", "compare_word f 14 0 a.n 0, compare_word f 7 5 a.n 0", "arm64_performs contracts"),
+    ("the encoder compares V0 with what was in memory", SCALAR_CODE, "comparing(f, a.n, 16)", "comparing(f, 0, 16)", "arm64_performs theorem"),
 ]
 
 
