@@ -2,11 +2,12 @@
 
 -- That SP has room for C at each routine isn't a premise about programs, but a promise that threads keep.
 --
--- A thread begins with room below SP. No word of the image's code writes SP (`NeverWrites`, which a program's own
--- check gives), and C gives it back. So the promise holds wherever a thread is. A routine then has it from the type of
+-- A thread begins with room below SP. No instruction that a thread runs writes SP (`KeepsSp`, which the
+-- proof of each step gives), and C gives it back. So the promise holds wherever a thread is. A routine then has it from the type of
 -- the registers that it starts with, and `follows_if_kept` takes the theorem back to the plain process.
 
 from Arm64.Decode use Instr, decode
+from Arm64.Execute use execute
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use
@@ -15,6 +16,7 @@ from Rattle.arm64_darwin.specs.Chip use
 from Rattle.arm64_darwin.specs.Freed use freed_on_darwin
 from Rattle.arm64_darwin.specs.Lemmas.Answering use
     IsAt, does_unmap, does_wait, does_wake, requests_unmap
+from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function, runs_code
 from Rattle.arm64_darwin.specs.Lemmas.Kept use
     only_kept, own_build, plain_known, plain_region, returning_kept
 from Rattle.arm64_darwin.specs.Lemmas.Lifting use
@@ -25,8 +27,9 @@ from Rattle.arm64_darwin.specs.Lemmas.Unmapping use unmap_words
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.Threads use
     HasRoom, HasThreads, NeedsRoom, by_numbers, unmap_symbol, wait_symbol, wake_symbol, yield_symbol
-from Rattle.arm64_theory.specs.Chip use HasWord, machine_of
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, machine_of
 from Rattle.arm64_theory.specs.Lemmas.StackPointer use keeps_sp, writes_sp
+from Rattle.arm64_theory.specs.Lemmas.Steps use same_word
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
@@ -47,7 +50,7 @@ from RattleThreads.Stubs use
 from std.Bool use Bool, false
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr
-from std.Option use Option, some
+from std.Option use Option, none, some
 from std.Path use ap, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## No word writes SP
@@ -76,37 +79,54 @@ keeps_stack_mapping (gets_task _ _ leaves _ _) = leaves.stack
 keeps_stack_mapping (goes_to_ask _ is) = ap (λ (cpu : Cpu Registers). cpu.registers.sp) is
 keeps_stack_mapping (gives_start writes) = writes.leaves.stack
 
+-- An instruction that runs leaves SP, since that is part of what it takes to run (`KeepsSp`).
+leaves_there : {quiet : Quiet} {image : Image} {rights : Rights} {before after : Cpu Registers}
+    → arm64_chip.MayRun image rights before
+    → (darwin_chip quiet).Step image rights before after
+    → after.registers.sp ≡ before.registers.sp
+leaves_there {quiet} {image} {rights} {before} (i, keeps, next, allowed) step =
+    let (other, seen, same) = runs_code quiet image {rights = rights} (i, keeps, next, allowed) step in
+    let same_instr : other ≡ i =
+      cc only (seen.means, next.means, ap decode (same_word seen.has_word next.has_word)) in
+    ap (λ (cpu : Cpu Registers). cpu.registers.sp) same
+    ∙ ap (λ it. (execute it (machine_of before)).registers.sp) same_instr
+    ∙ keeps_sp i (machine_of before) keeps.leaves
+
 -- So no step of a thread's own changes SP.
 pub step_keeps_sp :
     {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)} {image : Image}
-    → NeverWrites image
-    → (rights : Rights) (before after : Cpu Registers)
+    (rights : Rights) (before after : Cpu Registers)
+    → (processor_of (darwin_chip quiet) abi).MayRun image rights before
     → (processor_of (darwin_chip quiet) abi).Step image rights before after
     → after.registers.sp ≡ before.registers.sp
-step_keeps_sp never _ before _ step = elim step [
-  | inl (i, next, same) ↦
-      -- By its value, so that a weaker promise is refused with an example.
-      let is_other = never _ _ i next.is_aligned next.has_word next.means in
-      ap (λ (cpu : Cpu Registers). cpu.registers.sp) same
-      ∙ keeps_sp i (machine_of before) (grind_qf only is_other)
-  | inr (inl (_, called, _)) ↦ keeps_stack_too called
-  | inr (inr (inl (_, writes))) ↦ writes.leaves.stack
-  | inr (inr (inr (_, maps))) ↦ keeps_stack_mapping maps
-]
+step_keeps_sp {quiet} {image = image} rights before after may step =
+    let elsewhere : image.bytes before.registers.pc ≡ none → after.registers.sp ≡ before.registers.sp =
+      λ outside.
+        elim step [
+          | inl (_, next, _) ↦ absurd (no_function quiet image next.has_word outside)
+          | inr (inl (_, called, _)) ↦ keeps_stack_too called
+          | inr (inr (inl (_, writes))) ↦ writes.leaves.stack
+          | inr (inr (inr (_, maps))) ↦ keeps_stack_mapping maps
+        ] in
+    elim may [
+      | inl can ↦ leaves_there {quiet} {rights = rights} can step
+      | inr (inl (_, outside, _)) ↦ elsewhere outside
+      | inr (inr (inl (outside, _))) ↦ elsewhere outside
+      | inr (inr (inr (outside, _))) ↦ elsewhere outside
+    ]
 
 -- Whatever a thread promises of its SP alone, it keeps.
 pub keeps_of_sp :
     {quiet : Quiet} (Ok : (sp : ℕ) → Type 0) {abi : Running.Abi (darwin_chip quiet)}
     (host : Host (processor_of (darwin_chip quiet) abi))
-    → NeverWrites host.image
     → ((before after : Registers) (result : ℤ)
         → host.kernel.Resumes before result after
         → after.sp ≡ before.sp)
     → ((parent child : Registers) → host.kernel.Forks parent child → Ok child.sp)
     → Keeps (processor_of (darwin_chip quiet) abi) (λ registers. Ok registers.sp) host
-keeps_of_sp Ok {abi = abi} host never keeps_stack new_stack = record {
-  steps = λ rights before after _ step good.
-      subst⁻¹ Ok (step_keeps_sp {abi = abi} never rights before after step) good;
+keeps_of_sp Ok {abi = abi} host keeps_stack new_stack = record {
+  steps = λ rights before after may step good.
+      subst⁻¹ Ok (step_keeps_sp {abi = abi} rights before after may step) good;
   comes_back = λ before after result _ resumes good.
       subst⁻¹ Ok (keeps_stack before after result resumes) good;
   starts = λ parent child _ forks _. new_stack parent child forks;
@@ -120,18 +140,16 @@ mod _ (may_call : Name → ℕ → Bool) where
   mod _ {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)}
       (host : Host (processor_of (darwin_chip quiet) abi)) where
     pub keeps_promise : {address_of : Name → ℕ}
-        → NeverWrites host.image
         → HasThreads abi host.kernel address_of may_call
         → Keeps (processor_of (darwin_chip quiet) abi) Good host
-    keeps_promise never has_threads =
-        keeps_of_sp (HasRoom may_call) host never has_threads.keeps_stack
+    keeps_promise has_threads =
+        keeps_of_sp (HasRoom may_call) host has_threads.keeps_stack
           has_threads.new_stack_has_room
 
-    mod _ {address_of : Name → ℕ} (never : NeverWrites host.image)
-        (has_threads : HasThreads abi host.kernel address_of may_call) where
+    mod _ {address_of : Name → ℕ} (has_threads : HasThreads abi host.kernel address_of may_call) where
       abbrev Seen : Process (processor_of (darwin_chip quiet) abi) → Type 0
       Seen =
-          ViewOf (processor_of (darwin_chip quiet) abi) Good host (keeps_promise never has_threads)
+          ViewOf (processor_of (darwin_chip quiet) abi) Good host (keeps_promise has_threads)
 
       -- A process with one thread, which has room.
       pub first_view :
@@ -154,11 +172,11 @@ mod _ (may_call : Name → ℕ → Bool) where
               viewed
                 (processor_of (darwin_chip quiet) abi)
                 Good host
-                (keeps_promise never has_threads)
+                (keeps_promise has_threads)
                 first view)
           → FollowsSource host source first
       follows_if_kept first view inner =
-          lifted (processor_of (darwin_chip quiet) abi) Good host (keeps_promise never has_threads)
+          lifted (processor_of (darwin_chip quiet) abi) Good host (keeps_promise has_threads)
             first view inner
 
 -- ## What a thread has when it begins
