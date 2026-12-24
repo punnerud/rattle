@@ -109,6 +109,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [ ] **Baseline generator.** [One theorem](../tools/arm64-port/M7-follows/README.md) shows that ARM64 words for the
       integer, float, vector, memory and call forms keep the original's processor contract. The compiler
       uses that encoder, which is roscopeco's with our changes. Still open: the whole check from nothing, and speed and size measured.
+      This box is about words with a meaning: each word that the compiler writes comes from a proved encoder. What the runtime's
+      routines do with those words is M7.6.
     - [ ] **Quick.** Its own encoder isn't proved for ARM64 yet.
     - [ ] **O3.** Its own forms aren't proved for ARM64 yet.
 
@@ -160,6 +162,15 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     So far a program can only end; other calls, C's calling convention and errors are left.
+    - [ ] **What a call from C keeps.** C calls our code at the program's start, in a new thread, through a callback and to
+      drop a thread's locals. After each, x19 to x29, sp and the low halves of v8 to v15 have to be as before. No proof says so
+      yet: the runtime's contracts count the words of these routines and say that each has a meaning, not what they do.
+      A fault showed the gap. None of the four saved v8 to v15, and every proof was accepted. The baseline never uses
+      those registers, but the new Quick does, and `beside-c` then failed. They are saved now, and
+      [`float-callbacks`](../tests/rattle-mac/float-callbacks/src/main.rt) tests it.
+      - [ ] The frame: its exact words, run on the processor's model, give those registers back if the frame's memory and
+        x22 are untouched in between.
+      - [ ] The whole way in: what runs in between leaves both alone, for each of the four.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
     for the original's O3 passes reuses their proofs unchanged, up to the checked register
