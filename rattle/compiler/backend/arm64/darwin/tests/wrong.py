@@ -205,6 +205,7 @@ wrong |= {
 }
 # What a spawn does, in the caller and the new thread.
 SP1, SP2, TH = "lemmas/Spawns.antt", "lemmas/Spawned.antt", "specs/Threads.antt"
+PR, AP, AW, TX, HO = (f"lemmas/{name}.antt" for name in ("Promise", "Apart", "ApartWitness", "ThreadExample", "Hosted"))
 wrong |= {
     "a guard of 4 KiB": (SP1, "is_guard : build.host.guard ≡ 16384", "is_guard : build.host.guard ≡ 4096", "does_kept_spawn"),
     "two words for the thread": (SP1, "is_handed : build.host.handed ≡ 3", "is_handed : build.host.handed ≡ 2", "does_kept_spawn"),
@@ -213,7 +214,18 @@ wrong |= {
     "a thread that starts at its argument": (TH, "at_routine : child.pc ≡ argument parent 2", "at_routine : child.pc ≡ argument parent 3", "does_kept_spawn"),
     "a thread that is given its routine": (TH, "has_argument : child.x 0 ≡ argument parent 3", "has_argument : child.x 0 ≡ argument parent 2", "does_kept_spawn"),
     "a new stack without room": (TH, "kernel.Forks parent child → HasRoom may_call child.sp", "kernel.Forks parent child → HasRoom may_call parent.sp", "keeps_promise"),
-    "a stack in the pages that are closed": (TH, "→ now.mapped address || now.leaving address ≡ false", "→ now.mapped address ≡ false", "unmaps_no_stack"),
+    # Where libSystem's stacks are, and that SP stays there.
+    "mmap that may give a living thread's stack": (TH, "          → now.mapped address ≡ false\n          → next.mapped address ≡ false\n", "          → now.mapped address ≡ false\n          → now.mapped address ≡ false\n", "after_step"),
+    "a new stack in the pages that are closed": (TH, "→ next.mapped address || next.leaving address ≡ false", "→ next.mapped address ≡ false", "after_step"),
+    "words that write SP": (PR, "    → writes_sp i ≡ false\n", "    → writes_sp i ≡ writes_sp i\n", "step_keeps_sp"),
+    "a byte more than 64 KiB below the first SP": (AP, "    → below ≤ 65536\n", "    → below ≤ 65537\n", "main_stack_is_apart"),
+    "a run whose mmap gives the child's stack": (AW, "given = 2 ^ 32", "given = child_sp", "runs_apart"),
+    # One kernel for all that is taken of macOS.
+    "a thread that begins at an odd SP": (TX, "sp = 2 ^ 41 + 2 ^ 21; x", "sp = 2 ^ 41 + 2 ^ 21 + 8; x", "starts_one"),
+    "a wake that is a wait": (TX, "at_function wake_symbol 0x1000001", "at_function wait_symbol 0x1000001", "wakes_one_there"),
+    # The build of a linked program that spawns.
+    "a build with two words for the thread": (HO, "cond spawns 3 0", "cond spawns 2 0", "has_spawn"),
+    "a build with a guard of 32 KiB": (HO, "cond spawns 16384 0", "cond spawns 32768 0", "has_spawn"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]

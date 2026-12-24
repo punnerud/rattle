@@ -223,6 +223,15 @@ them yet. What that takes for granted:
   threads that do is carried over to the plain process (`Lifting.antt`).
 - **No word of the code writes SP** (`NeverWrites`), which a check of the linked program shows (`Scanned.antt`). It is
   for programs without C. Today's start code and `spawn` write SP, so no whole program passes the check yet.
+- **Where libSystem's stacks are** (`KeepsStacks`): `pthread_create` gives a new thread a stack where the program has
+  nothing mapped, and `mmap` gives none of it away while the thread lives. This is asked of each step of the run that macOS
+  makes. Of every step that the model allows it would be false, since the model's `mmap` may give any free pages
+  (`may_give_the_stack`). That SP stays there is proved (`Apart.antt`). For the first thread it covers at most 64 KiB below
+  SP, where `main`'s stack ends. No theorem about a program takes it: it is what makes "C changes none of the program's memory"
+  fair to assume. `tests/rattle-mac/spawns/stacks.c` compares SP with what is mapped while a program runs, which is a
+  measurement and no proof.
+- **These premises don't contradict each other**: `ThreadExample.antt` has one kernel that is as `IsDarwin` and `HasThreads`
+  say, with a thread that starts another, maps a page, waits and wakes. That macOS is like it stays an assumption.
 - **The import's address is in the image** (`slot_is_fixed`), as bytes that never change. The original's image doesn't
   have those bytes yet.
 - **`munmap` of 0 bytes fails and changes nothing.** `unmap_pages` asks for that when no page of 16 KiB lies whole in
