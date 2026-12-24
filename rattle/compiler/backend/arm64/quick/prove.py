@@ -132,7 +132,9 @@ WRONG = [
     ("the marker isn't looked for", Q + "src/encode/finish.rt", "            has_none = false;", "            has_none = true;", "Finish"),
     ("refused code is handed out all the same", Q + "src/encode.rt", "        if !is_whole {\n            return None;\n        }\n", "", "Finishing"),
     ("an instruction without words leaves nothing", Q + "src/encode.rt", "        if end == 0 {\n            self.refuse();\n        } else {", "        if end == 0 {\n        } else {", "Encode"),
-    ("a call without the load of its distance", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::Near, symbol);", "    out.refer(Field::Near, symbol);", "Control"),
+    ("a call without the load of its distance", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "    out.refer(Field::NearWord, symbol);", "Control"),
+    # Both fields have the same distance, so only the specification's choice of one refuses this. The Mach-O writer takes no `Near` in ARM64 code.
+    ("a call by x86-64's field for the distance", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "    for_call(out);\n    out.refer(Field::Near, symbol);", "Control"),
 ]
 
 
