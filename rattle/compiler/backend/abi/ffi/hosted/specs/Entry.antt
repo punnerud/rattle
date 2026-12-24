@@ -5,21 +5,22 @@
 
 from Prim.Native.Nat use ℕ
 from Rattle.assembler.specs.Assembler use
-    Binds, Fragment, Is, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
+    Binds, Fragment, Is, Label, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
 from Rattle.assembler.specs.Targets use size_scale
 from Rattle.assembler.types use
-    Add, Alu, Bits64, Call, Cmp, Equal, Imm, JumpIf, Lea, Locked, Mem, Mov, NotEqual, R12, R13, R14, R15,
-    Rax, Rbp, Rbx, Rcx, Rdi, Reg, Ret, Rsi, Store, Sub, Swap, instruction-Address as Address,
+    AboveOrEqual, Add, Alu, And, Below, Bits32, Bits64, Call, Cmp, Equal, Imm, Jump, JumpIf, Lea, Less, LoadAddress, Locked, Mem, Mov, NotEqual, R12, R13, R14, R15,
+    Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Reg, Ret, Rsi, Rsp, Store, Sub, Swap, ZeroExtend, instruction-Address as Address,
     instruction-Register as Register
 from Rattle.base.specs.Item use child_id, item_id
 from Rattle.base.specs.Text use Text
 from Rattle.core.specs.Numbers.Int use wrapped
-from Rattle.object.types use Panic, Runtime, UnmapPages, symbol-Symbol as Symbol
+from Rattle.object.types use MapPages, Overflow, Panic, Runtime, UnmapPages, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Routines use MapsStack
 from RattleIntegers.Integer use negsuc, pos, ℤ, ◌-ℤ◌
 from RattleLemmas.Text use codes
 from native.Bool use eqb
-from std.Bool use Bool
-from std.List use [], ◌∷◌
+from std.Bool use Bool, cond
+from std.List use [], ◌++◌, ◌∷◌
 
 -- `adapters::PUSHES`: the encoder whose calls push has a stack beside C's, and its instructions may take four times the room.
 abbrev pub pushes : Bool
@@ -101,3 +102,138 @@ TakesBack note = WithLabel λ borrowed.
     ▹ Swaps (at R12 (pos 16)) Rbx
     ▹ FreesSpare
     ▹ Is Ret
+
+-- ## `_lend`
+
+-- `libc_routine` names the routine of ours that calls this function on C's stack.
+abbrev pub libc_routine : Text → Symbol
+libc_routine name = routine (codes "_c_" ++ name)
+
+abbrev pub CallsLibc : Text → Fragment
+CallsLibc name =
+    cond pushes (RefersToSymbol Call (libc_routine name))
+      (RefersToSymbol Call (Symbol.Function (child_id (item_id [ codes "extern" ]) name)))
+
+-- One more than the pthread key.
+abbrev pub key : Symbol
+key = Symbol.Static (child_id (child_id (item_id [ codes "extern" ]) (codes "main")) (codes "key"))
+
+abbrev pub LoadsKey : Fragment
+LoadsKey =
+    RefersToSymbol (LoadAddress Rdi) key
+    ▹ Is (Mov Rdi (Mem (at Rdi (pos 0))))
+    ▹ Is (Alu Sub Rdi (Imm (pos 1)))
+    ▹ RefersToSymbol (JumpIf Below) (Symbol.Runtime Panic)
+
+abbrev pub FindsRecord : Fragment
+FindsRecord = WithLabel λ found.
+    LoadsKey
+    ▹ CallsLibc (codes "pthread_getspecific")
+    ▹ Is (Alu Cmp Rax (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf NotEqual) found
+    ▹ RefersToSymbol Call (routine (codes "_adopt_thread"))
+    ▹ Binds found
+    ▹ Is (Mov R12 (Reg Rax))
+    ▹ Is (Alu And R12 (Imm (negsuc 1)))
+
+abbrev pub ChecksRoom : Fragment
+ChecksRoom =
+    Is (Mov Rcx (Mem (at Rax (pos 8))))
+    ▹ Is (Alu Add Rcx (Imm (pos 65536)))
+    ▹ Is (Alu Cmp Rsp (Reg Rcx))
+    ▹ RefersToSymbol (JumpIf Below) (Symbol.Runtime Overflow)
+
+abbrev pub TakesNote : (note : Address) → Label → Fragment
+TakesNote note elsewhere =
+    Is (Mov Rax (Mem (at R12 (pos 8))))
+    ▹ Is (Alu Cmp Rax (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf Equal) elsewhere
+    ▹ Is (Mov Rcx (Mem (at Rax (pos 8))))
+    ▹ Is (Alu Cmp Rsp (Reg Rcx))
+    ▹ RefersToLabel (JumpIf Below) elsewhere
+    ▹ Is (Mov Rcx (Mem (at Rax (pos 16))))
+    ▹ Is (Alu Cmp Rsp (Reg Rcx))
+    ▹ RefersToLabel (JumpIf AboveOrEqual) elsewhere
+    ▹ ChecksRoom
+    ▹ Is (Mov R15 (Mem (at Rax (pos 0))))
+    ▹ Is (Mov Rcx (Imm (pos 0)))
+    ▹ Swaps note Rcx
+    ▹ Is (Alu Cmp Rcx (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf Equal) elsewhere
+    ▹ Stores (at Rbp (pos 0)) Rcx
+    ▹ Stores (at Rbp (pos 8)) R15
+    ▹ Clears (at Rbp (pos 32))
+
+abbrev pub UnmapsIfFailed : Label → Fragment
+UnmapsIfFailed failed = WithLabel λ succeeded.
+    Is (ZeroExtend Rax Bits32)
+    ▹ Is (Alu Cmp Rax (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf Equal) succeeded
+    ▹ UnmapsRegion
+    ▹ RefersToLabel Jump failed
+    ▹ Binds succeeded
+
+-- On macOS `MapPages` maps it, and on Linux the runtime's own call.
+abbrev pub MapsRegion : Label → Fragment
+MapsRegion failed =
+    LoadsMappingSize Rsi
+    ▹ cond pushes
+      (Is (Mov Rdi (Reg Rsi))
+        ▹ RefersToSymbol Call (Symbol.Runtime MapPages)
+        ▹ Is (Alu Cmp Rax (Imm (pos 0)))
+        ▹ RefersToLabel (JumpIf Equal) failed)
+      (MapsStack ▹ Is (Alu Cmp Rax (Imm (pos 0))) ▹ RefersToLabel (JumpIf Less) failed)
+    ▹ Is (Lea Rbx (at Rax (pos 1048576)))
+    ▹ Is (Mov Rdi (Reg Rax))
+    ▹ Is (Mov Rsi (Imm (pos 1048576)))
+    ▹ Is (Mov Rdx (Imm (pos 0)))
+    ▹ CallsLibc (codes "mprotect")
+    ▹ UnmapsIfFailed failed
+
+abbrev pub MapsPair : (reserve : ℤ) → Label → Fragment
+MapsPair reserve failed =
+    MapsRegion failed
+    ▹ Is (Mov R14 (Reg Rbx))
+    ▹ MapsRegion failed
+    ▹ FindsPair
+    ▹ Stores (at R15 (pos 8)) R14
+    ▹ Is (Alu Add R14 (Reg R13))
+    ▹ Stores (at R15 (pos 16)) R14
+    ▹ Is (Lea Rcx (at Rbx reserve))
+    ▹ Stores (at R15 (pos 0)) Rcx
+    ▹ Stores (at R15 (pos 24)) R12
+    ▹ Stores (at R15 (pos 32)) Rbx
+
+abbrev pub LendsPair : Fragment
+LendsPair =
+    FindsPair
+    ▹ Clears (at Rbx (pos 0))
+    ▹ Stores (at Rbp (pos 0)) R15
+    ▹ Stores (at Rbp (pos 32)) R15
+    ▹ Is (Mov Rcx (Mem (at R15 (pos 0))))
+    ▹ Stores (at Rbp (pos 8)) Rcx
+    ▹ Is (Mov Rcx (Mem (at R15 (pos 16))))
+    ▹ Stores (at Rbp (pos 24)) Rcx
+    ▹ CountsOpen (pos 1)
+    ▹ Stores (at R12 (pos 8)) R15
+
+abbrev pub Lends : (note : Address) (reserve : ℤ) → Fragment
+Lends note reserve = WithLabel λ elsewhere. WithLabel λ mapped. WithLabel λ failed.
+    Is (Mov Rbp (Reg Rdi))
+    ▹ FindsRecord
+    ▹ Is (Mov Rax (Mem (at R12 (pos 0))))
+    ▹ Stores (at Rbp (pos 16)) Rax
+    ▹ TakesNote note elsewhere
+    ▹ Is Ret
+    ▹ Binds elsewhere
+    ▹ LoadsBorrowedSize
+    ▹ Is (Mov Rbx (Imm (pos 0)))
+    ▹ Swaps (at R12 (pos 16)) Rbx
+    ▹ Is (Alu Cmp Rbx (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf NotEqual) mapped
+    ▹ MapsPair reserve failed
+    ▹ Binds mapped
+    ▹ LendsPair
+    ▹ Is Ret
+    ▹ Binds failed
+    ▹ RefersToSymbol Jump (Symbol.Runtime Overflow)
