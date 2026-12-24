@@ -1,15 +1,17 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- Lines that name a symbol, in the words of the baseline's. The last word is how far the symbol is from the words'
--- end. The code loads it, so these lines take more from the scene than its rights: that the image may be read, and
--- that memory holds it.
+-- Lines that name a symbol, in the words of the baseline's. A call's last word is a `BL`. The last word of any other is
+-- how far the symbol is from the words' end. The code loads it, so these lines take more from the scene than its rights:
+-- that the image may be read, and that memory holds it.
 
-from Arm64.Decode use add, adr, br, branch, branch_if, decode, ldrsw_literal, sum
+from Arm64.Decode use add, adr, br, branch, branch_if, decode, ldrsw_literal, richer, sum
 from Arm64.Execute use holds as chip_holds, signed, wrap
+from Arm64.Richer use call
+from Arm64.RicherRuns use extended
 from Arm64.State use Registers as Registers', with_pc
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use
-    is_add, is_br, is_call_load, is_distance_load, is_next_word, is_skip
+    is_add, is_br, is_call, is_distance_load, is_next_word, is_skip
 from Rattle.arm64_performs.specs.Forms.Common use code_of, opposite_code
 from Rattle.arm64_performs.specs.Lemmas.Branches use AreAlike, is_branch, is_opposite, opposite-lt, tests_alike
 from Rattle.arm64_performs.specs.Lemmas.Sites use goes
@@ -19,7 +21,7 @@ from Rattle.arm64_performs.specs.Symbols use address_words, branch_to_words
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
 from Rattle.arm64_theory.specs.Lemmas.Control use may_read_word, reads_word
 from Rattle.arm64_theory.specs.Lemmas.Steps use Goes, HasWords, ends, first_step, on, then, word_at
-from Rattle.assembler.specs.Encoding use next_word, relative_words, three_registers
+from Rattle.assembler.specs.Encoding use is_near_jump, last_word, next_word, relative_words, three_registers
 from Rattle.assembler.specs.Follows use Allows, arrives
 use Rattle.assembler.specs.Follows
 from Rattle.assembler.specs.Instructions use Call, Jump
@@ -42,16 +44,20 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, none-ne-some, some
 from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
 
-is_far_word : decode (next_word 6) ≡ some (adr 16 24)
-unfolding decode
-is_far_word = refl
-
 -- Within 2 GiB, the distance leads to the symbol.
 pub lands_at : (next to : ℕ)
     → (next < 2 ^ 47) × (to < 2 ^ 47)
     → (next < to + 2 ^ 31) × (to < next + 2 ^ 31)
     → wrap (next + signed 32 (distance next to)) ≡ to
 lands_at next to low near = grind_qf only (low, near)
+
+-- `BL` counts words from itself, and the distance counts bytes from the end of it.
+lands_by_link : (distance next to : ℕ)
+    → (is_near_jump distance ≡ true) × (distance < 2 ^ 32)
+    → (4 ≤ next) × (next < 2 ^ 47) × (next % 4 ≡ 0) × (to < 2 ^ 47)
+    → wrap (next + signed 32 distance) ≡ to
+    → (next - 4 + extended 28 64 (4 * ((distance + 4) / 4 % 2 ^ 26))) % 2 ^ 64 ≡ to
+lands_by_link distance next to near sizes lands_there = grind_qf only (near, sizes, lands_there)
 
 reads_none : (here next : ℕ) → Keeps quiet here next
 reads_none _ _ _ never = absurd (false≢true never)
@@ -158,41 +164,38 @@ mod _ (host : Host) (image : Image) (here : ℕ) (is_aligned : here % 4 ≡ 0) (
                 (hushed shown) (reads_none here target) is_there _ refl
                 (record { gpr = stands_for.gpr; vec = stands_for.vec; same_bytes = stands_for.same_bytes }) flags))
 
+  -- `BL` goes as far as its distance says, and the callee gets the address after it on the stack.
   pub call_to_acts : (target distance next : ℕ)
-      → HasWords image here (relative_words Call ++ [ distance ])
-      → next ≡ here + 24
-      → next < 2 ^ 47
+      → HasWords image here (relative_words Call ++ [ last_word Call distance ])
+      → (is_near_jump distance ≡ true) × (distance < 2 ^ 32)
+      → next ≡ here + 12
+      → (next < 2 ^ 47) × (target < 2 ^ 47)
       → wrap (next + signed 32 distance) ≡ target
       → From host image here (calling false target next)
-  call_to_acts target distance next (then first (then second (then third (then fourth (then fifth (then sixth ends))))))
-      is_next ends_low lands_there =
+  call_to_acts target distance next (then first (then second (then third ends))) near is_next sizes lands_there =
       from_acts_in host image here (calling false target next) λ readable writable core cpu after given well shown ran.
         let (may, is_after) =
           push_effect (outside (record core { perm = permissions image (plain readable writable) })) target next after ran in
-        finds image readable writable cpu here 24 4 17 distance target (next_word 6) 0x98000091 given is_far_word
-          is_call_load (omega, omega, omega) shown.rip (omega only (is_aligned, is_next, ends_low)) first second third
-          (word_at omega sixth) (rw is_next at lands_there)
-          λ later word is_target is_there x same flags. on (
-            puts host image here is_aligned readable writable given.0 core later next (here + 12) is_there
-              (omega only (is_aligned, is_low))
-              (rw (x, same.0, same.1) (aside 17 word omega (aside 17 _ omega (aside 16 _ omega (stands shown)))))
-              (rw x (omega only (is_next, ends_low))) may (word_at omega fourth) λ last is_last stands_for kept more. on (
-                goes (br 17) fifth (is_br 17 omega) refl refl (omega only is_last) (omega only is_aligned) (arrives (
+        goes (adr 16 12) first is_next_word.0 refl refl shown.rip is_aligned (on (
+          puts host image here is_aligned readable writable given.0 core _ next (here + 4)
+            (omega only (shown.rip, is_next, sizes)) (omega only (is_aligned, is_next, sizes))
+            (aside 16 _ omega (stands shown)) (omega only (shown.rip, is_next, sizes)) may (word_at omega second)
+            λ last is_last stands_for kept more. on (
+              goes (richer (call field)) (word_at omega third) (is_call field (omega only [])) refl refl is_last
+                (omega only is_aligned) (arrives (
                   rw is_after (unflagged host refl (
-                    lands quiet image here is_aligned readable writable given.0 (outside core) cpu _ target
-                      (hushed shown) (reads_none here target) (rw (kept, x) is_target) _ refl
-                      (record { gpr = stands_for.gpr; vec = stands_for.vec; same_bytes = stands_for.same_bytes })
-                      λ f. more f ∙ same_flag f later.registers cpu.registers flags))))))
+                    lands quiet image here is_aligned readable writable given.0 (outside core) cpu _ target (hushed shown)
+                      (reads_none here target)
+                      (ap (λ (at : ℕ). (at + extended 28 64 (4 * field)) % 2 ^ 64) {y = next - 4}
+                          (omega only (is_last, is_next))
+                        ∙ lands_by_link distance next target near (omega only (is_aligned, is_next, sizes)) lands_there)
+                      _ refl
+                      (let old = aside 30 ((last.registers.pc + 4) % 2 ^ 64) omega stands_for in
+                        record { gpr = old.gpr; vec = old.vec; same_bytes = old.same_bytes })
+                      λ f. grind_qf only (more f))))))))
     where
-      same_flag : (f : Flag) (a b : Registers')
-          → (a.n ≡ b.n) × (a.z ≡ b.z) × (a.c ≡ b.c) × (a.v ≡ b.v)
-          → shown_flag a f ≡ shown_flag b f
-      same_flag Flag.cf a b same = ap not same.2
-      same_flag Flag.pf a b same = same.3
-      same_flag Flag.af a b same = refl
-      same_flag Flag.zf a b same = same.1
-      same_flag Flag.sf a b same = same.0
-      same_flag Flag.of a b same = same.3
+      field : ℕ
+      field = (distance + 4) / 4 % 2 ^ 26
 
   pub address_of_acts : (r target distance next : ℕ) → r < 16
       → HasWords image here (address_words r ++ [ distance ])
