@@ -4,6 +4,17 @@
 the memory before what the second does. It's from reading `library/heap/src` at this branch's commit. Threads of the program and other parts of the runtime
 aren't in it.
 
+## To prove first: a page's `owner`
+
+**A thread must never read its own id as the `owner` of a page that it has given up.** `free` (`local.rt`) compares the two to choose between freeing at home and
+`free_remote`. If it went wrong, two threads would change the page's plain lists at once, so this is a possible fault and not only a gap in the proof.
+
+From reading the source, we have found no run where it goes wrong. No thread is given an id that another has had (`shared::new_id`), and only `enter` writes a
+heap's id into a page, on the heap's own thread. The one that gives up the page stores `NO_OWNER` itself (`give_up` in `abandoned.rt`), and a thread doesn't load a value older
+than its own last store to the same word. That is `not_missed` in `Graph`, and needs no barrier. What a proof has to add:
+- that each way out of a heap goes through `give_up`, or ends the heap so that its id is never compared again
+- that the word is still the same one: a page whose memory went back to the system and came again has a new `owner`, and no block of the old one is still live
+
 The words on ARM64: `swap` is SWPAL, `compare_exchange` is CASAL with `DMB ISHLD` where it fails, `fetch_add` is LDADDAL, `atomic_store` is STLR and
 `atomic_load` is LDAR.
 
@@ -30,7 +41,7 @@ taken by the `swap` that follows.
   one, and that is the update being one step, in no need of any order. The id is written into a page's `owner` and compared there.
 - **`owner` of a page** (`atomic_store`, `atomic_load`). A thread that frees a block compares it with its own id, to choose between freeing at home and
   `free_remote`. Only the thread with an id writes that id, so finding one's own is one's own doing. Any other answer leads to `thread_free`, which orders by
-  itself. **To prove:** that a stale answer is never the thread's own id for a page that it has given up.
+  itself. What is left to prove is at the top.
 - **`hints.rt`** (`MARKS`, `IS_MARKED`, `TURN`, `START`, `FILLED`; `Relaxed`). They are bits, counts and indexes into fixed tables, and every index is taken
   modulo the table's size or has a bound in its contract. They say which stack to look at first. The segment itself is then taken from that stack, by the
   `swap` in the table above. A wrong mark costs a visit or hides room.

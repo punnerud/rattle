@@ -8,18 +8,18 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Arm64.State use Registers
 from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, fence
 from Rattle.arm64_order.specs.Lemmas.Drawn use
-    Depends, Drawing, IsDrawn, P, by_another, by_dependency, by_fence, by_order, by_update, drawn_weak, found, own_store_before,
+    Depends, Drawing, IsDrawn, P, by_another, by_dependency, by_fence, by_order, by_parted, by_update, drawn_weak, found, own_store_before,
     own_store_wrote
 from Rattle.arm64_order.specs.Lemmas.InTurns use InTurns
-from Rattle.arm64_order.specs.Lemmas.Machine use There, drawing, is_drawn
+from Rattle.arm64_order.specs.Lemmas.Machine use There, drawing, is_drawn, loads_there, parted_by, plain_of
 from Rattle.arm64_order.specs.Lemmas.Needed use
     IsOwn, Need, NeedsIt, Reads, Way, Writes, depends, by_update as by_an_update, directly, in_order, it_reads, itself, needs_later, no_later,
     parted, passed, same, settled, way_of
-from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, does_here, gave, in_all, in_the_step, it_can
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Kept, Run, SameCall, does_here, table_and_page, gave, in_all, in_the_step, it_can
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
 from Rattle.arm64_order.specs.Lemmas.Paired use NoRaces
 from Rattle.arm64_order.specs.Lemmas.Places use loads
-from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code, laws, not_both
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts, code, does_load, does_order, laws, loads as a_load, not_both, quiet, remakes, stores, updates
 from Rattle.arm64_order.specs.Lemmas.Threads use History
 from Rattle.arm64_order.specs.Lemmas.Whole use KeepsTo, Ordered, does_as_in_turns, on_arm64
 from native.Decide use dec_lt, ℕ_discrete
@@ -27,6 +27,23 @@ from std.Bool use Bool, false, true
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
 from std.Path use refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- What comes just before a step at the table, in one call, is a store to a page, and that loads nothing.
+not_both_ways : (d e f : Does) → table_and_page d e ≡ true → table_and_page e f ≡ true → does_load d ≡ true → does_order f ≡ false → ⊥
+not_both_ways quiet _ _ wrong _ _ _ = grind only wrong
+not_both_ways (a_load _ _ _) _ _ wrong _ _ _ = grind only wrong
+not_both_ways (updates _ _) _ _ wrong _ _ _ = grind only wrong
+not_both_ways (stores _ _ _) _ _ _ _ wrong _ = grind only wrong
+not_both_ways (remakes _ _) (stores false _ _) (remakes _ _) _ _ _ wrong = grind only wrong
+not_both_ways (remakes _ _) (stores false _ _) quiet _ wrong _ _ = grind only wrong
+not_both_ways (remakes _ _) (stores false _ _) (a_load _ _ _) _ wrong _ _ = grind only wrong
+not_both_ways (remakes _ _) (stores false _ _) (updates _ _) _ wrong _ _ = grind only wrong
+not_both_ways (remakes _ _) (stores false _ _) (stores _ _ _) _ wrong _ _ = grind only wrong
+not_both_ways (remakes _ _) (stores true _ _) _ wrong _ _ _ = grind only wrong
+not_both_ways (remakes _ _) quiet _ wrong _ _ _ = grind only wrong
+not_both_ways (remakes _ _) (a_load _ _ _) _ wrong _ _ _ = grind only wrong
+not_both_ways (remakes _ _) (updates _ _) _ wrong _ _ _ = grind only wrong
+not_both_ways (remakes _ _) (remakes _ _) _ wrong _ _ _ = grind only wrong
 
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
     (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
@@ -153,24 +170,47 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
             by_fence its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
               (laws (arm64 word_at) start parts).covers_low t i j f is_j (low, kind) thread (omega only (after, slot)) (omega only (until, slot))
 
-        across : (n : ℕ) → parts.number t i < n → n ≤ parts.number t j → (arm64 word_at).calls (r.before t n) ≡ true → Pl t i < Pl t j
-        across n low high is_call = elim (dec_lt n (parts.number t j)) [
+        does_at : (n : ℕ) → Does
+        does_at n = does_here (arm64 word_at) start parts g r t n
+
+        before_it : (n : ℕ) → parts.number t i < n → n ≤ parts.number t j → (arm64 word_at).calls (r.before t n) ≡ true
+            → Kept (arm64 word_at) start parts g r t (parts.number t i) n
+        before_it n low high is_call =
+            let byte = its_byte i is_i in
+            has.is_fenced_before t (parts.number t i) n byte.0 (is_run.from_the_start t (parts.number t j) n is_j.1 high) low is_call byte.1
+
+        across : does_load (does_at (parts.number t i)) ≡ true → does_order (does_at (parts.number t j)) ≡ false → (n : ℕ) → parts.number t i < n → n ≤ parts.number t j → (arm64 word_at).calls (r.before t n) ≡ true → Pl t i < Pl t j
+        across its_load plain_j n low high is_call = elim (dec_lt n (parts.number t j)) [
           | yes less ↦
               let byte = its_byte j is_j in
-              let (m, after, until, is_dmb) = has.is_fenced_after t n (parts.number t j) byte.0 is_j.1 less is_call byte.1 in
-              between m (omega only (low, after)) until is_dmb
+              elim (has.is_fenced_after t n (parts.number t j) byte.0 is_j.1 less is_call byte.1) [
+                | inl (m, after, until, is_dmb) ↦ between m (omega only (low, after)) until is_dmb
+                | inr after ↦
+                    -- `j` is what a call does to its page, so `n` is at the table, and what comes just before that loads nothing.
+                    elim (before_it n low high is_call) [
+                      | inl (m, after, until, is_dmb) ↦ between m after (omega only (until, high)) is_dmb
+                      | inr before ↦ absurd (not_both_ways _ _ _ before.3 after.3 its_load plain_j)
+                    ]
+              ]
           | no not_less ↦
-              let byte = its_byte i is_i in
-              let (m, after, until, is_dmb) = has.is_fenced_before t (parts.number t i) n byte.0
-                  (is_run.from_the_start t (parts.number t j) n is_j.1 high) low is_call byte.1 in
-              between m after (omega only (until, high)) is_dmb
+              elim (before_it n low high is_call) [
+                | inl (m, after, until, is_dmb) ↦ between m after (omega only (until, high)) is_dmb
+                | inr in_call ↦
+                    let is_n : n ≡ parts.number t j = omega only (not_less, high) in
+                    by_parted its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+                      (laws (arm64 word_at) start parts).covers_low t i j is_j
+                      (in_order word_at start parts gives Keeps t i j (needs_later it)) (omega only (low, is_n))
+                      (parted_by (arm64 word_at) start parts g r is_run first has is_known t i j is_i is_j
+                        (inr (subst (λ n. SameCall (arm64 word_at) start parts g r t (parts.number t i) n) is_n in_call)))
+              ]
         ]
 
         by_kind : (b : Bool) → (code (arm64 word_at) start parts).is_atomic t j (gives t) ≡ b → Pl t i < Pl t j
         by_kind true orders = by_order its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
             (laws (arm64 word_at) start parts).covers_low t i j is_j stores (in_order word_at start parts gives Keeps t i j (needs_later it)) orders
         by_kind false plain = elim (some_call t (parts.number t i) (parts.number t j)) [
-          | inl call ↦ across call.0 call.1 call.2 call.3
+          | inl call ↦ across (loads_there (arm64 word_at) start parts g r is_run first has is_known t i is_i reads.1.0 reads.1.1)
+              (plain_of (arm64 word_at) start parts g r is_run first has is_known t j is_j plain) call.0 call.1 call.2 call.3
           | inr none_is ↦
             by_dependency its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
             (laws (arm64 word_at) start parts).covers_low t i j is_j stores (in_order word_at start parts gives Keeps t i j (needs_later it))

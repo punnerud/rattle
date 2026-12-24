@@ -17,8 +17,8 @@ from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
--- What the kernel does of a mapping and of an unmapping, in two steps each with a `DMB ISH` between them. A stub has three words, so those
--- three stand for it.
+-- What the kernel does of a mapping and of an unmapping, in two steps right after each other. A stub has more words, and these two numbers
+-- stand for them.
 pub data PageStep : Type 0 where
   takes : PageStep  -- marks pages in the table that no one has
   clears : PageStep  -- and stores zeros to them
@@ -112,8 +112,22 @@ freed_size s = cond (eqb (answer s 0) 0) (s.x 1 % 2 ^ 64) 0
 --
 -- **This is what we take of macOS, and Apple promises none of it:** all mappings and unmappings in a process happen one at a time, each
 -- sees the table the one before left, and a page is given out only if it's free there, and as zeros. In xnu-12377.1.9 `vm_map_enter`
--- and `vm_map_remove_guard` take `vm_map_lock(map)`. The `DMB ISH` between the two steps of a call is the second thing that we take of it, and
--- `Reused` shows that the program's own barriers aren't enough without it.
+-- and `vm_map_remove_guard` take `vm_map_lock(map)`.
+--
+-- **The second thing that we take of it** is `in_the_call` in `Graph`: the two steps of one call come in their order for every thread. `Reused`
+-- shows that the program's own barriers aren't enough without it, and that it isn't enough without them.
+-- - An unmapping has done what it does to the page before the table shows it as free. `vm_map_delete` calls `pmap_remove` under the lock, and
+--   `vm_map_remove_and_unlock` gives the lock up after that, with release.
+-- - A page given to a process reads as zero, whatever was there before. The kernel doesn't store the zeros in the call but at the first access,
+--   which any thread may make. It is right to have them as a step of the mapping because no access can find the page before they are there:
+--   it faults until then. That fault, `vm_fault_internal`, takes the same lock as a reader (`vm_map_lock_read`, with acquire) before it looks
+--   for the mapping. So it comes after the call that made the mapping, and that one after the unmapping that freed the address.
+-- - What we read: that function takes a page (`vm_page_grab_options`) and stores zeros to it (`vm_page_zero_fill`), with the lock still held.
+--   What we didn't follow: a fault that goes by `vm_fault_page` and `vm_fault_zero_page`, maps marked `no_zero_fill`, and whether a page from the
+--   free list may have been zeroed beforehand. The sentence above covers those too, but we have no source for it there.
+--
+-- An access of another thread's that began before the unmapping and isn't done would be a race, and `NoRaces` rules it out, as an unmapping counts
+-- as a write to the page. So nothing is claimed of what TLBI and DSB in `pmap_remove` do for it.
 abbrev pub page_bytes : ℕ
 page_bytes = 2 ^ 14
 
@@ -149,8 +163,8 @@ is_granted s bytes =
 abbrev pub granted : Registers → Bytes → ℕ
 granted s bytes = cond (is_granted s bytes) (answer s 0) 0
 
-abbrev pub in_the_call : (result : ℕ) → Registers → Registers
-in_the_call result s = record s { x = λ n. cond (eqb n 0) result (s.x n); pc = s.pc + 4 }
+abbrev pub next_in_call : (result : ℕ) → Registers → Registers
+next_in_call result s = record s { x = λ n. cond (eqb n 0) result (s.x n); pc = s.pc + 4 }
 
 -- A call that fails may never have taken the lock, so it isn't in the table's order.
 abbrev pub page_access : PageStep → Registers → Option Access
@@ -167,9 +181,9 @@ page_sets spoils s _ = λ _. answer s 69 % 256
 page_sets gives s bytes = λ a. cond (has_entry (s.x 0 % 2 ^ 64) (size_asked s) a) 0 (bytes a)
 
 abbrev pub after_pages : PageStep → Registers → Bytes → Registers
-after_pages takes s bytes = in_the_call (granted s bytes) s
+after_pages takes s bytes = next_in_call (granted s bytes) s
 after_pages clears s _ = returned_with (s.x 0) s
-after_pages spoils s _ = in_the_call (s.x 0) s
+after_pages spoils s _ = next_in_call (s.x 0) s
 after_pages gives s _ = returned s
 
 abbrev pub accesses_of : Op → Registers → Option Access

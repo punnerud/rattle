@@ -8,9 +8,9 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Graph use
-    Accesses, Acquires, Fences, Graph, In, IsAllowed, IsFormed, LoadFences, Loads, Misses, Overwrites, Pair, ReadsFrom, Releases, Stores,
-    after_acquire, after_fence, after_load_fence, after_swap, before_fence, before_load_fence, before_release, depended, in_one, initial,
-    release_acquire, release_store, swap_load, swap_store, swaps
+    Accesses, Acquires, Fences, Graph, In, InOneCall, IsAllowed, IsFormed, LoadFences, Loads, Misses, Overwrites, Pair, ReadsFrom, Releases, Stores,
+    after_acquire, after_fence, after_load_fence, after_swap, before_fence, before_load_fence, before_release, depended, in_one, in_the_call,
+    initial, release_acquire, release_store, same_place, swap_load, swap_store, swaps
 from Rattle.arm64_order.specs.Lemmas.Order use Placed
 from Rattle.arm64_order.specs.Lemmas.Paired use same_bool
 from Rattle.arm64_order.specs.Lemmas.Places use is, loads
@@ -93,14 +93,18 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
   abbrev pub IsAtomic : (t j : ℕ) → Type 0
   IsAtomic t j = code.is_atomic t j (d.gave t) ≡ true
 
-  -- An access of its thread that is neither LDAR, STLR nor a swap, such as a call that unmaps a page. All before it comes before
-  -- a full barrier, `DMB ISH` or one that has it in it, and all after it comes after another. One barrier isn't enough: a store
-  -- with one before it may still land after a later load.
+  -- Two accesses of a thread with a full barrier between them, `DMB ISH` or one that has it in it, or that are the two steps of one call.
+  abbrev pub Parted : (t i j : ℕ) → Type 0
+  Parted t i j =
+      ((f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (d.number t i < g.slot f) × (g.slot f < d.number t j))
+      ⊎ ((d.stores_too t i ≡ true) × (d.stores_too t j ≡ true)
+        × ((a b : ℕ) → Covering t i a → Covering t j b → InOneCall g (d.store t i a) (d.store t j b)))
+
+  -- An access of its thread that is neither LDAR, STLR nor a swap, such as a call that unmaps a page. It is parted from all before it and
+  -- from all after it. One side isn't enough: a store with a barrier before it may still land after a later load.
   pub record Walled (t j : ℕ) : Type 0 where
-    pub all_before : (i : ℕ) → i < j
-        → (f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (d.number t i < g.slot f) × (g.slot f < d.number t j)
-    pub all_after : (k : ℕ) → d.there t k → j < k
-        → (f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (d.number t j < g.slot f) × (g.slot f < d.number t k)
+    pub all_before : (i : ℕ) → i < j → Parted t i j
+    pub all_after : (k : ℕ) → d.there t k → j < k → Parted t j k
 
   pub record ByUpdate (t i j : ℕ) : Type 0 where
     pub between : ℕ
@@ -146,6 +150,9 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
     pub numbers_rise : (t i j : ℕ) → i ≤ j → d.number t i ≤ d.number t j
     pub atomics_alone : (t i j : ℕ) → d.there t j → i < j → IsAtomic t i ⊎ IsAtomic t j → d.number t i < d.number t j
     pub bytes_once : (t i j a : ℕ) → d.there t j → i < j → Covering t i a → Covering t j a → d.number t i < d.number t j
+    -- Of a load and a later store to the byte, both are the program's or they are parted.
+    pub own_order : (t i j a : ℕ) → d.there t j → i < j → Reading t i a → d.stores_too t j ≡ true → Covering t j a
+        → ((g.by_system (d.load t i a) ≡ false) × (g.by_system (d.store t j a) ≡ false)) ⊎ Parted t i j
     -- `DMB ISHLD` comes after each CASAL that fails.
     pub is_fenced : (t k j a : ℕ) → d.there t j → k < j → IsAtomic t k → code.only_loads t k (d.gave t) ≡ false → Reading t k a
         → d.stores_too t k ≡ false
@@ -341,11 +348,17 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
         let from = at.keeps (after_fence fences (thread ∙ sym its_j.1.0, omega only (its_j.1.1, until)) its_j.0) in
         omega only (to, from)
 
+    when_parted : Parted d first t i j → P t i < P t j
+    when_parted (inl (f, fences, thread, after, until)) = through f fences thread after until
+    when_parted (inr (stores_i, stores_j, it)) =
+        let ordered = at.keeps (in_the_call (it (main t i) (main t j) (main_covered t i is_i) (main_covered t j is_j))) in
+        omega only (ordered, ap at.place (is_store t i (main t i) stores_i), ap at.place (is_store t j (main t j) stores_j))
+
     before_wall : Walled d first t j → P t i < P t j
-    before_wall it = let (f, fences, thread, after, until) = it.all_before i earlier in through f fences thread after until
+    before_wall it = when_parted (it.all_before i earlier)
 
     after_wall : Walled d first t i → P t i < P t j
-    after_wall it = let (f, fences, thread, after, until) = it.all_after j is_j earlier in through f fences thread after until
+    after_wall it = when_parted (it.all_after j is_j earlier)
 
     goes_before : IsAtomic d first t j → d.stores_too t j ≡ true → P t i < P t j
     goes_before atomic stores = elim (drawn.releases t j (main t j) is_j atomic stores (main_covered t j is_j)) [
@@ -567,10 +580,35 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
             never (no isn't) _ kind _ _ = isn't kind
             never (yes _) same _ by_word nothing = grind only (same, by_word, nothing, it.root.wrote)
 
+    -- A later store of the thread's to the byte comes after the load.
+    lands_after : (i : ℕ) → Found t i → g.slot r < g.slot (d.store t i a) → at.place r < at.place (d.store t i a)
+    lands_after i it less = by_kind (drawn.own_order t j i a it.there later reads it.stores it.covers)
+      where
+        its_store : Stores g (d.store t i a) × Of d first t i a (d.store t i a)
+        its_store = drawn.stores t i a it.there it.stores it.covers
+
+        later : j < i
+        later = elim (dec_lt j i) [
+          | yes low ↦ low
+          | no high ↦ absurd (omega only (less, it.slot, its.1.1, drawn.numbers_rise t i j (omega only high)))
+        ]
+
+        by_kind : ((g.by_system r ≡ false) × (g.by_system (d.store t i a) ≡ false)) ⊎ Parted d first t j i → at.place r < at.place (d.store t i a)
+        by_kind (inl (loads_by, stores_by)) =
+            at.keeps (same_place (inl its.0) (its.1.0 ∙ sym it.thread, less) its_store.0 (its.1.2 ∙ sym its_store.1.2) loads_by stores_by)
+        by_kind (inr (inl (f, fences, thread, after, until))) =
+            let to = at.keeps (before_fence (inl its.0) (its.1.0 ∙ sym thread, omega only (its.1.1, after)) fences) in
+            let from = at.keeps (after_fence fences (thread ∙ sym it.thread, omega only (it.slot, until)) (inr its_store.0)) in
+            omega only (to, from)
+        by_kind (inr (inr (updates, _, one))) =
+            let to = at.keeps (swaps (a_pair t j a is_there updates reads)) in
+            let from = at.keeps (in_the_call (one a a (code.reads_covered t j a (d.gave t) reads) it.covers)) in
+            omega only (to, from)
+
     not_later_than : (i : ℕ) → from ≡ some (t, i) → i < j
     not_later_than i is_from =
         let it = found_it t i is_from in
-        let less = root_not_later g formed allowed at silent is_silent (g.source r) r (d.store t i a) from_it it.root
+        let less = root_not_later g formed allowed at silent is_silent (g.source r) r (d.store t i a) from_it it.root (lands_after i it)
           (it.thread ∙ sym its.1.0) in
         elim (dec_lt i j) [
           | yes low ↦ low
@@ -581,7 +619,7 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
     own_before : (i : ℕ) → from ≡ some (t, i) → d.number t i < d.number t j
     own_before i is_from =
         let it = found_it t i is_from in
-        omega only (root_not_later g formed allowed at silent is_silent (g.source r) r (d.store t i a) from_it it.root
+        omega only (root_not_later g formed allowed at silent is_silent (g.source r) r (d.store t i a) from_it it.root (lands_after i it)
           (it.thread ∙ sym its.1.0), it.slot, its.1.1)
 
     seen_after : (u i : ℕ) → from ≡ some (u, i) → (¬ (u ≡ t)) ⊎ (¬ (d.store u i a ≡ g.source r)) → P u i < P t j
@@ -800,6 +838,10 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
         | yes it ↦ it
         | no other ↦ absurd (omega only (after, until, drawn.numbers_rise t j i (omega only other)))
       ]
+
+  -- Or that are the two steps of a call.
+  pub by_parted : (t i j : ℕ) → d.there t j → i < j → d.number t i < d.number t j → Parted d first t i j → P t i < P t j
+  by_parted t i j is_j earlier less = when_parted t i j (before is_j earlier) is_j less
 
   pub by_dependency : (t i j : ℕ) → d.there t j → d.stores_too t j ≡ true → i < j → Depends d first t i j → P t i < P t j
   by_dependency t i j is_j stores less it = needed_first t i j (before is_j less) is_j it.0 it.1.0 it.1.1 stores it.2

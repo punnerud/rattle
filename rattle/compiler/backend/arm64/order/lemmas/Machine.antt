@@ -4,17 +4,17 @@
 -- about what the ARM64 model does, and only what a store needs is left to say, which `Needed` does.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.arm64_order.specs.Graph use Graph, Fences, acquire_load, fence, load_fence, release_store, swap_load, swap_store
-from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, Of, Walled
+from Rattle.arm64_order.specs.Graph use Graph, Fences, acquire_load, fence, load_fence, plain_store, release_store, swap_load, swap_store
+from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, Of, Parted, Walled
 from Rattle.arm64_order.specs.Lemmas.OfRun use
-    HasEvents, IsRun, Run, does_here, gave, got, in_all, in_the_step, is_update, load_kind, may_store, state_is, store_kind
+    HasEvents, IsRun, Kept, Run, SameCall, table_and_page, does_here, gave, got, in_all, in_the_step, is_update, load_kind, may_store, state_is, store_kind
 from Rattle.arm64_order.specs.Lemmas.Stepped use
     Does, Parts, Steps, at_slot, both_true, code, covered, does_load, does_order, found_value, is_acquire_load, loads, not_both, own, puts,
     is_remake, quiet, remakes, stores, touches, updates, written
 from Rattle.arm64_order.specs.Lemmas.Threads use Code, History
 from native.Bool use eqb
 from native.Decide use dec_le, ℕ_discrete
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -120,6 +120,26 @@ update_it_is (stores _ _ _) _ _ wrong = grind only wrong
 update_it_is (updates _ _) _ _ _ = refl
 update_it_is (remakes _ _) _ _ _ = refl
 
+-- One of the two is a swap's store, the other a plain one, and both store.
+two_kinds : (d e : Does) → table_and_page d e ≡ true
+    → (((store_kind d ≡ swap_store) × (store_kind e ≡ plain_store)) ⊎ ((store_kind d ≡ plain_store) × (store_kind e ≡ swap_store)))
+      × ((stores_too : Bool) → may_store d stores_too → stores_too ≡ true) × ((stores_too : Bool) → may_store e stores_too → stores_too ≡ true)
+two_kinds (remakes _ _) (stores false _ _) _ = (inl (refl, refl), (λ _ it. it), (λ _ it. it))
+two_kinds (stores false _ _) (remakes _ _) _ = (inr (refl, refl), (λ _ it. it), (λ _ it. it))
+two_kinds quiet _ wrong = grind only wrong
+two_kinds (loads _ _ _) _ wrong = grind only wrong
+two_kinds (updates _ _) _ wrong = grind only wrong
+two_kinds (stores true _ _) _ wrong = grind only wrong
+two_kinds (stores false _ _) quiet wrong = grind only wrong
+two_kinds (stores false _ _) (loads _ _ _) wrong = grind only wrong
+two_kinds (stores false _ _) (updates _ _) wrong = grind only wrong
+two_kinds (stores false _ _) (stores _ _ _) wrong = grind only wrong
+two_kinds (remakes _ _) quiet wrong = grind only wrong
+two_kinds (remakes _ _) (loads _ _ _) wrong = grind only wrong
+two_kinds (remakes _ _) (updates _ _) wrong = grind only wrong
+two_kinds (remakes _ _) (remakes _ _) wrong = grind only wrong
+two_kinds (remakes _ _) (stores true _ _) wrong = grind only wrong
+
 both : {one other : Bool} → one ≡ true → other ≡ true → one && other ≡ true
 both first second = rw (first, second) refl
 
@@ -202,10 +222,16 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
             both_true (does_load (D t j)) (Cov a)
               (subst (λ s. does_load (steps.does s) && covered steps start parts t j (steps.does s) a ≡ true) here it)
 
+        pub loads_there : (a : ℕ) → (code steps start parts).reads t j (gave steps start parts g r t) a ≡ true → does_load (D t j) ≡ true
+        loads_there a it = (reads_of a it).0
+
         to_reads : (a : ℕ) → does_load (D t j) ≡ true → Cov a ≡ true
             → (code steps start parts).reads t j (gave steps start parts g r t) a ≡ true
         to_reads a one other =
             subst⁻¹ (λ s. does_load (steps.does s) && covered steps start parts t j (steps.does s) a ≡ true) here (both one other)
+
+        pub plain_of : (code steps start parts).is_atomic t j (gave steps start parts g r t) ≡ false → does_order (D t j) ≡ false
+        plain_of it = subst (λ s. does_order (steps.does s) ≡ false) here it
 
         orders_of : (code steps start parts).is_atomic t j (gave steps start parts g r t) ≡ true → does_order (D t j) ≡ true
         orders_of it = subst (λ s. does_order (steps.does s) ≡ true) here it
@@ -336,24 +362,40 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
         → (f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (g.slot f ≡ m)
     fence_at t m ran it = let (f, low, kind, thread, slot) = has.fences_it t m fence ran it in (f, (low, kind), thread, slot)
 
+    -- What `HasEvents` says of two steps, for an access of each.
+    pub parted_by : (t i j : ℕ) → There t i → There t j → Kept steps start parts g r t (step_of t i) (step_of t j) → Parted drawing first t i j
+    parted_by t i j _ is_j (inl (m, after, until, is_dmb)) =
+        let (f, fences, thread, slot) = fence_at t m (is_run.from_the_start t (step_of t j) m is_j.1 (omega only until)) is_dmb in
+        inl (f, fences, thread, omega only (after, slot), omega only (until, slot))
+    parted_by t i j is_i is_j (inr (next, call_i, call_j, kinds)) =
+        let (which, stores_i, stores_j) = two_kinds (D t i) (D t j) kinds in
+        let one = stores_i (r.stores_too t (step_of t i)) (has.which_store t (step_of t i) is_i.1) in
+        let two = stores_j (r.stores_too t (step_of t j)) (has.which_store t (step_of t j) is_j.1) in
+        inr (one, two, λ a b covers_a covers_b.
+          let in_a = in_it t i is_i a (cov_of t i is_i a covers_a) in
+          let in_b = in_it t j is_j b (cov_of t j is_j b covers_b) in
+          let x = has.stores_it t (step_of t i) a is_i.1 one in_a in
+          let y = has.stores_it t (step_of t j) b is_j.1 two in_b in
+          (x.0, y.0, has.stores_by t (step_of t i) a is_i.1 one in_a ∙ call_i, has.stores_by t (step_of t j) b is_j.1 two in_b ∙ call_j,
+            x.2.0 ∙ sym y.2.0, y.2.1 ∙ next ∙ ap suc (sym x.2.1), elim which [
+              | inl it ↦ inl (x.1 ∙ it.0, y.1 ∙ it.1)
+              | inr it ↦ inr (x.1 ∙ it.0, y.1 ∙ it.1)
+            ]))
+
     -- The kernel's update lies between the barriers of its call.
     walled : (t j : ℕ) → There t j → does_order (D t j) ≡ true → calls_at t j ≡ true → Walled drawing first t j
     walled t j is_j orders calls = record {
       all_before = λ i less.
           let is_i = from_the_start t j i is_j (omega only less) in
           let byte = is_run.not_empty t (step_of t i) i is_i.1 (parts.is_begun t i) is_i.0 in
-          let (m, after, until, is_dmb) = has.is_fenced_before t (step_of t i) (step_of t j) byte.0 is_j.1
+          parted_by t i j is_i is_j (has.is_fenced_before t (step_of t i) (step_of t j) byte.0 is_j.1
             (rises_past t i j less (λ same. alone_in t i j is_i is_j same (inr orders))) calls
-            (in_the_step parts.limit (D t i) (parts.offset t i) (parts.size t i) byte.0 byte.1) in
-          let (f, fences, thread, slot) = fence_at t m (is_run.from_the_start t (step_of t j) m is_j.1 (omega only until)) is_dmb in
-          (f, fences, thread, omega only (after, slot), omega only (until, slot));
+            (in_the_step parts.limit (D t i) (parts.offset t i) (parts.size t i) byte.0 byte.1));
       all_after = λ k is_k less.
           let byte = is_run.not_empty t (step_of t k) k is_k.1 (parts.is_begun t k) is_k.0 in
-          let (m, after, until, is_dmb) = has.is_fenced_after t (step_of t j) (step_of t k) byte.0 is_k.1
+          parted_by t j k is_j is_k (has.is_fenced_after t (step_of t j) (step_of t k) byte.0 is_k.1
             (rises_past t j k less (λ same. alone_in t j k is_j is_k same (inl orders))) calls
-            (in_the_step parts.limit (D t k) (parts.offset t k) (parts.size t k) byte.0 byte.1) in
-          let (f, fences, thread, slot) = fence_at t m (is_run.from_the_start t (step_of t k) m is_k.1 (omega only until)) is_dmb in
-          (f, fences, thread, omega only (after, slot), omega only (until, slot));
+            (in_the_step parts.limit (D t k) (parts.offset t k) (parts.size t k) byte.0 byte.1));
     }
 
     owner_is : (t n a thread slot location : ℕ) → thread ≡ suc t → slot ≡ n → location ≡ a
@@ -468,6 +510,22 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
             is_its t i is_i a (cov_of t i is_i a one)
             ∙ ap (λ m. r.piece_of t m a) same
             ∙ sym (is_its t j is_j a (cov_of t j is_j a other)));
+      own_order = λ t i j a is_j less reads stores_too covers.
+          let is_i = from_the_start t j i is_j (omega only less) in
+          let two = reads_of t i is_i a reads in
+          let in_i = in_it t i is_i a two.1 in
+          let cov_j = cov_of t j is_j a covers in
+          let in_j = in_it t j is_j a cov_j in
+          let past = rises_past t i j less (λ same.
+            is_its t i is_i a two.1 ∙ ap (λ m. r.piece_of t m a) same ∙ sym (is_its t j is_j a cov_j)) in
+          by_flag (calls_at t i || calls_at t j) refl
+            (λ one_does. parted_by t i j is_i is_j (elim (either_one (calls_at t i) (calls_at t j) one_does) [
+              | inl calls ↦ has.is_fenced_after t (step_of t i) (step_of t j) a is_j.1 past calls in_j
+              | inr calls ↦ has.is_fenced_before t (step_of t i) (step_of t j) a is_j.1 past calls in_i
+            ]))
+            (λ neither.
+              let no_call = neither_one (calls_at t i) (calls_at t j) neither in
+              (has.loads_by t (step_of t i) a is_i.1 two.0 in_i ∙ no_call.0, has.stores_by t (step_of t j) a is_j.1 stores_too in_j ∙ no_call.1));
       is_fenced = λ t k j a is_j less atomic not_ldar reads fails.
           let is_k = from_the_start t j k is_j (omega only less) in
           let two = reads_of t k is_k a reads in
@@ -491,6 +549,14 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
       starts_with = has.starts_with;
     }
       where
+        either_one : (one two : Bool) → one || two ≡ true → (one ≡ true) ⊎ (two ≡ true)
+        either_one true _ _ = inl refl
+        either_one false _ it = inr it
+
+        neither_one : (one two : Bool) → one || two ≡ false → (one ≡ false) × (two ≡ false)
+        neither_one true _ wrong = grind only wrong
+        neither_one false _ it = (refl, it)
+
         by_flag : {A B : Type 0} {it : Bool} (b : Bool) → it ≡ b → (it ≡ true → B) → (it ≡ false → A) → A ⊎ B
         by_flag true is yes_it _ = inr (yes_it is)
         by_flag false is _ not_it = inl (not_it is)
