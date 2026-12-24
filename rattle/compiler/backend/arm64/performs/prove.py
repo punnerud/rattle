@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""prove.py OUT [--from CRATE] [--wrong [--about FILE...]]: proves the optimizer's leaf forms on ARM64, up to a whole function.
+"""prove.py OUT [--from CRATE] [--wrong [--about FILE...]]: proves the optimizer on ARM64.
 
 It takes $RATTLE and $ANTT, and writes only in OUT, which needs 5 GB. It lays out ../prove.py's tree. Nothing comes from a
 cache, but for --from, which keeps what an earlier run proved before that crate. --wrong also sees each wrong variant
@@ -108,6 +108,11 @@ o3 {B}codegen/optimizing core layout x64_backend o3_graph o3_interface o3_refine
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission", "o3_emit")
+# What stands on them, up to the whole of O3. No variant is tried there: a wrong word is refused in the goals.
+TOP = "o3"
+# Theorems that ../recheck.py also looks up by name: every instruction's words, and what an assembled function does.
+NAMED = {"arm64_performs": ["specs.Lemmas.Encodes.words_are_sound", "specs.Lemmas.Encodes.syncs_are_sound"],
+         "o3_emission": ["specs.Lemmas.Theorem.assembled_is_emitted"]}
 EXAMPLES = tuple(f"emission/bytes/lemmas/{name}.antt" for name in ("Witness", "Looping", "Calling", "Tables"))
 OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
@@ -129,6 +134,8 @@ STEPPING = A + "performs/lemmas/Stepping.antt"
 BEHAVES, CLOBBERING = O + "emission/bytes/specs/Behaves.antt", O + "emission/theory/lemmas/Calls/Clobbering.antt"
 RELOCATED, PROCESSOR = O + "emission/bytes/specs/Relocated.antt", O + "emission/bytes/specs/Processor.antt"
 LINKING = O + "emission/bytes/lemmas/Linking.antt"
+STUBS_ARE_REFUSED = [(LINKING, "absurd (cc only stub)", "absurd (true≢false (sym stub))"),
+                     (LINKING, "from std.List use List,", "from std.Bool use true≢false\nfrom std.List use List,")]
 FLAGS = A + "performs/src/flags.rt"
 PASS, LISTING = O + "emit/src/encode.rt", O + "emit/src/relocate.rt"
 WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
@@ -153,6 +160,7 @@ QUIETLY = A + "performs/specs/Forms/Quietly.antt"
 QUIET_CODE = A + "performs/src/quietly.rt"
 BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
+BITS_LEMMA, SHIFTS_BY_LEMMA = A + "performs/lemmas/Bits.antt", A + "performs/lemmas/ShiftsBy.antt"
 WRONG = [
     ("only a comment", COMMON, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
     ("the carry isn't inverted after ADDS", OPERATIONS, "0xAB000000) d d m, flip", "0xAB000000) d d m, 0xD503201F", "arm64_performs contracts"),
@@ -303,8 +311,10 @@ WRONG = [
     ("a flag that was wrong before may be read after", FLAGS, "old.is_in(after.kept) && old.is_in(here)", "old.is_in(after.kept)", "arm64_performs theorem"),
     ("a flag that the words lose may be read after", FLAGS, "old.is_in(after.kept) && old.is_in(here)", "old.is_in(here)", "arm64_performs theorem"),
     # The specification and the lemma both allow it here, and what is left to refuse is that a stub is x86-64 code.
-    ("the linker may lead a distance to a symbol through a stub", RELOCATED, [(RELOCATED, "NearWord", "Near"), (LINKING, "NearWord", "Near")],
-     None, "o3_bytes contracts"),
+    # With the short proof, `cc` doesn't say what fails. The explicit one is accepted for our field, and shows it for x86's.
+    ("only another proof that no stub is on the way", LINKING, STUBS_ARE_REFUSED, None, None),
+    ("the linker may lead a distance to a symbol through a stub", RELOCATED, [
+        (RELOCATED, "NearWord", "Near"), (LINKING, "NearWord", "Near"), *STUBS_ARE_REFUSED], None, "o3_bytes contracts"),
     # The lemma says these words too, so each changes both. What memory or a flag then holds is what is left to refuse.
     ("a change of memory stores X16", CHANGED, [
         (CHANGED, "0x38000000 log 17", "0x38000000 log 16"), (CHANGED_LEMMA, "0x38000000 log 17", "0x38000000 log 16"),
@@ -328,11 +338,35 @@ WRONG = [
     ("the encoder shifts memory where a flag is read later", CHANGED_CODE, "if sets || by == 0 ||", "if by == 0 ||", "arm64_performs theorem"),
     ("with VEX a comparison keeps the flags", WORDS_FOR, "origin sets (Inst.Op _ op) f = operation_origin sets op f", "origin sets (Inst.Op _ op) f = Origin.kept", "arm64_performs contracts"),
     ("with VEX the general registers may hold anything", A + "performs/lemmas/Coded.antt", "Shows host (set_high core high) pc cpu", "Shows host (record core { gpr = high }) pc cpu", "arm64_performs contracts"),
-    ("a count keeps the flags", A + "performs/specs/Words.antt", "(Op.Bits _ _ _ _) _ = Origin.lost", "(Op.Bits _ _ _ _) _ = Origin.kept", "arm64_performs contracts"),
+    ("a count keeps the flags", BITS, "after_bits sets BitsOp.Lzcnt f = cond sets (after_integers f) Origin.lost", "after_bits sets BitsOp.Lzcnt f = Origin.kept", "arm64_performs contracts"),
     ("BT moves the bit up", BITS, "shift_by_word (is_long s) false 16", "shift_by_word (is_long s) true 16", "arm64_performs contracts"),
     ("BT keeps ZF", BITS, "after_bit Flag.cf = Origin.set\n", "after_bit Flag.cf = Origin.set\nafter_bit Flag.zf = Origin.kept\n", "arm64_performs contracts"),
     ("BT leaves CF itself in C", BITS, "end_word 16, flip ]", "end_word 16, 0xD503201F ]", "arm64_performs contracts"),
-    ("the encoder counts where a flag is read later", BITS_CODE, "if sets || dst.n >= 16 || reg.n >= 16 {", "if dst.n >= 16 || reg.n >= 16 {", "arm64_performs theorem"),
+    # The lemmas say these words too, so each changes both where a name or a register is what is wrong.
+    ("a count's words say CF of the result's old number", BITS, [(at, "[ zero_test wide n, turn_word wide true d n, judge_word d ]", "[ zero_test wide d, turn_word wide true d n, judge_word d ]") for at in (BITS, BITS_LEMMA)],
+     None, "arm64_performs contracts"),
+    ("the source is tested after LZCNT", BITS, [(at, "[ zero_test wide n, turn_word wide true d n, judge_word d ]", "[ turn_word wide true d n, zero_test wide n, judge_word d ]") for at in (BITS, BITS_LEMMA)],
+     None, "arm64_performs contracts"),
+    ("TZCNT's flags are those of LZCNT", BITS, [(at, "turn_word wide true d 16, judge_word d ]", "turn_word wide true d 16, judge_word 16 ]") for at in (BITS, BITS_LEMMA)],
+     None, "arm64_performs contracts"),
+    ("a count is compared where the source is zero", BITS, "judge_word d = 0xFA5F1000", "judge_word d = 0xFA5F0000", "arm64_performs contracts"),
+    ("a source of zero leaves ZF set", BITS, "judge_word d = 0xFA5F1000", "judge_word d = 0xFA5F1004", "arm64_performs contracts"),
+    ("a count is compared with one", BITS, "judge_word d = 0xFA5F1000", "judge_word d = 0xFA411800", "arm64_performs contracts"),
+    ("a count from memory counts X16", BITS, [
+        (BITS, "(all_bits_list sets (is_long s) op d.n 17)", "(all_bits_list sets (is_long s) op d.n 16)"),
+        *[(BITS_LEMMA, old, old.replace("17", "16")) for old in ("wide op d.n 17", "(Rm.Mem place) 17 {host")]], None, "arm64_performs contracts"),
+    ("a count from memory loads 64 bits for 32", BITS, "fetched (operand_log (is_long s))", "fetched (operand_log true)", "arm64_performs contracts"),
+    ("a shift from memory shifts X16", SHIFTS_BY, [
+        (at, "d.n 17 by.n", "d.n 16 by.n") for at in (SHIFTS_BY, SHIFTS_BY_LEMMA)], None, "arm64_performs contracts"),
+    ("a shift from memory loads 64 bits for 32", SHIFTS_BY, "fetched (operand_log (is_long s))", "fetched (operand_log true)", "arm64_performs contracts"),
+    ("BSWAP turns each half of 64 bits by itself", UNARY, "0xDAC00C00", "0xDAC00800", "arm64_performs contracts"),
+    ("BSWAP of 32 bits turns pairs of bytes", UNARY, "0x5AC00800", "0x5AC00400", "arm64_performs contracts"),
+    ("the encoder counts without flags where 32 bits' are read later", BITS_CODE, "    if sets {\n        let judge", "    if sets && wide {\n        let judge", "arm64_performs theorem"),
+    ("the encoder compares the source and not the count", BITS_CODE, "0xFA5F1000 + d * 32", "0xFA5F1000 + n * 32", "arm64_performs theorem"),
+    ("the encoder counts X16 for what was in memory", BITS_CODE, "counts(sets, wide, op, d.n, 17)", "counts(sets, wide, op, d.n, 16)", "arm64_performs theorem"),
+    ("the encoder shifts X16 for what was in memory", A + "performs/src/shifts_by.rt", "goes_up, dst.n, 17, by.n", "goes_up, dst.n, 16, by.n", "arm64_performs theorem"),
+    ("the encoder's BSWAP of 64 bits is that of 32", INTEGER_CODE, "0xDAC00C00 } else { 0x5AC00800", "0x5AC00800 } else { 0x5AC00800", "arm64_performs theorem"),
+    ("BLSI is taken to set the flags", FLAGS, "BitsOp::Tzcnt | BitsOp::Popcnt, .. }", "BitsOp::Tzcnt | BitsOp::Popcnt | BitsOp::Blsi, .. }", "arm64_performs theorem"),
     ("the encoder counts from the wrong end", BITS_CODE, "(0x5AC00000, 0x5AC01000, 0x0A000000)", "(0x5AC01000, 0x5AC00000, 0x0A000000)", "arm64_performs theorem"),
     ("the encoder tests a bit of the wrong register", BITS_CODE, "registers(lsrv, 16, dst.n, at.n)", "registers(lsrv, 16, at.n, dst.n)", "arm64_performs theorem"),
     ("MULX has a sign", QUIETLY, "0x9BC07C00 16 2 m", "0x9B407C00 16 2 m", "arm64_performs contracts"),
@@ -455,15 +489,10 @@ def refusal(said, file):
         if file.endswith(".rt"): return place, reason, "has goals that its tactic doesn't prove" in reason
         # A tactic that gives values for which the goal fails has shown the claim false, wherever it stands.
         first = re.split(r"^.*?error: ", said, maxsplit=2, flags=re.M)[1] if at == errors[0][1] else ""
-        if re.search(r"\bthe goal fails, where it asks for\b[^\n]*\n?[^\n]* at `", first): return place, reason, True
+        if re.search(r"\bthe goal fails, (?:where it asks for\b[^\n]*\n?[^\n]* )?at `", first): return place, reason, True
         return place, reason, "/lemmas/" in file and re.search("expected type|the two types", reason) is not None
     about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
     return place, reason, not about_text
-
-
-def crates_needed():
-    """The crates below the goals and the goals themselves, in the order that they are proved."""
-    return list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
 
 
 def one_wrong(tree, proof, variant):
@@ -515,7 +544,7 @@ def wrong(tree, proof):
 def left_out(proof):
     """How many modules each crate has and which the compiler isn't given, if that is what left_out.tsv here says."""
     parts.RECORD = os.path.dirname(os.path.realpath(__file__)) + "/left_out.tsv"
-    found = parts.left_out(proof, CRATES, crates_needed(), GOALS)
+    found = parts.left_out(proof, CRATES, crates_needed(), theorems_needed())
     if said := parts.differs(found, OUT, True): raise Surprise(said)
     return found
 
@@ -540,6 +569,16 @@ def asked(may_choose=False):
     return start, bool(words)
 
 
+def crates_needed():
+    """The goals, TOP and the crates below them, in the order that they are proved."""
+    return list(dict.fromkeys(c for g in (*GOALS, TOP) for c in below(g) + [g]))
+
+
+def theorems_needed():
+    """Those of crates_needed() that get `theorem` too. ../prove.py has the theorems of the baseline's crates."""
+    return [c for c in prove.theorems_needed(crates_needed()) if c not in prove.THEOREMS]
+
+
 def main():
     start, tries_wrong = asked(True)
     tree = OUT + "/tree"
@@ -550,16 +589,16 @@ def main():
     found = left_out(proof)
     if said := parts.told(found): print(said, flush=True)
     proof.logic()
-    crates = crates_needed()
+    crates, with_theorem = crates_needed(), theorems_needed()
     if start: crates = crates[crates.index(start):]
     for crate in crates:
         said = check(proof, crate, "contracts")
         if said: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
-    for crate in [c for c in GOALS if c in crates]:
+    for crate in [c for c in with_theorem if c in crates]:
         said = check(proof, crate, "theorem")
         if said: raise Surprise(said)
     whole = [c for c in crates if not found[c][1]]
-    print(f"accepted: contracts of {len(whole)} crates and theorems of {', '.join(c for c in GOALS if c in whole)}", flush=True)
+    print(f"accepted: contracts of {len(whole)} crates and theorems of {', '.join(c for c in with_theorem if c in whole)}", flush=True)
     for c in crates:
         if c not in whole: print(f"{parts.verdict(c, found)}", flush=True)
     if tries_wrong: wrong(tree, proof)
