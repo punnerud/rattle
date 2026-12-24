@@ -1,0 +1,255 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `_call_c` from its first word to its return, with the C function between its two halves. The function gets its
+-- arguments in registers, computes a number, and leaves the program's memory alone.
+
+use Arm64.Execute
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use
+    Calls, Computes, KeepsForC, Quiet, Silent, adds_zero, asks_error, closes_map, detaches,
+    detaches_itself, gets_computed, gets_number, gets_place, gets_self, gets_task, gives_start,
+    goes_to_ask, loose_chip, opens_map, place_of, tells_id, tells_self, tells_task
+use Rattle.arm64_darwin.specs.Lemmas.CallingBack
+from Rattle.arm64_darwin.specs.Lemmas.CallingBack use IsBack, back_words
+from Rattle.arm64_darwin.specs.Lemmas.CallingC use value_of
+use Rattle.arm64_darwin.specs.Lemmas.CallingOut
+from Rattle.arm64_darwin.specs.Lemmas.CallingOut use HasPlaces, at_c, handed, out_words, reserve
+from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function, runs_code
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.assembler.specs.Follows use AllPass, Runs, advances, arrives
+from Rattle.assembler.specs.Machine use load
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use is_some
+from native.List use get_or
+from std.Bool use Bool, true
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A run of the program's own code, and on from there.
+pub follows :
+    {quiet : Quiet} {image : Image} {rights : Rights} {Middle Then : Cpu Registers → Type 0}
+    {now : Cpu Registers}
+    → Runs arm64_chip image rights Middle now
+    → ((last : Cpu Registers) → Middle last → Runs (loose_chip quiet) image rights Then last)
+    → Runs (loose_chip quiet) image rights Then now
+follows (arrives there) rest = rest _ there
+follows {quiet = quiet} {image = image} (advances may goes) rest =
+    advances (inl may) λ after step. follows (goes after (runs_code quiet image may step)) rest
+
+-- The step of a function that isn't the program's own.
+quietly : {quiet : Quiet} {image : Image} {rights : Rights} {before after : Cpu Registers}
+    → image.bytes before.registers.pc ≡ none
+    → ((which : Silent) → ¬ (before.registers.pc ≡ place_of quiet which))
+    → (loose_chip quiet).Step image rights before after
+    → Calls quiet before.registers after.registers × (after.bytes ≡ before.bytes)
+quietly {quiet = quiet} {image = image} outside _ (inl (_, next, _)) =
+    absurd (no_function quiet image next.has_word outside)
+quietly _ _ (inr (inl (_, calls, same))) = (calls, same)
+quietly _ differs (inr (inr (inl (_, writes)))) = absurd (differs tells_id writes.is_there)
+quietly _ differs (inr (inr (inr (_, gets_task at _ _ _ _)))) = absurd (differs tells_task at)
+quietly _ differs (inr (inr (inr (_, goes_to_ask at _)))) = absurd (differs opens_map at)
+quietly _ differs (inr (inr (inr (_, gives_start writes)))) =
+    absurd (differs closes_map writes.is_there)
+
+-- Where a function that computes stands, that is the only answer.
+computed : {quiet : Quiet} {before after : Registers} {callee : ℕ} {function : Computes}
+    → before.pc ≡ callee
+    → quiet.computes callee ≡ some function
+    → ((which : Silent) → ¬ (callee ≡ place_of quiet which))
+    → Calls quiet before after
+    → KeepsForC before after × (after.x 0 % 2 ^ function.bits ≡ function.gives before.x)
+computed at _ differs (gets_place is _ _) = absurd (differs asks_error (sym at ∙ is))
+computed at _ differs (gets_number is _ _ _) = absurd (differs adds_zero (sym at ∙ is))
+computed at _ differs (gets_self is _ _ _) = absurd (differs tells_self (sym at ∙ is))
+computed at _ differs (detaches is _) = absurd (differs detaches_itself (sym at ∙ is))
+computed {quiet} {before} {after} at computes _ (gets_computed {function = other} found keeps is) =
+    (keeps,
+      subst (λ (it : Computes). after.x 0 % 2 ^ it.bits ≡ it.gives before.x)
+        (some-injective _ _ (sym found ∙ ap quiet.computes at ∙ computes)) is)
+
+mod _ (v : ℕ → ℕ) (sp : ℕ) (ram : ℕ → ℕ) where
+  -- The note, what it saves with the return address above, and the block.
+  abbrev pub IsOurs : (address : ℕ) → Type 0
+  IsOurs address =
+      ((v 15 - reserve ≤ address) × (address < v 15 - reserve + 8))
+      ⊎ ((v 4 - 96 ≤ address) × (address < v 4 + 8))
+      ⊎ ((v 10 ≤ address) × (address < v 10 + 224))
+
+  pub record HasRoom (readable writable : (address : ℕ) → Bool) : Type 0 where
+    pub fits_all : (number : ℕ) → v number < 2 ^ 64
+    pub are_apart :
+        (reserve ≤ v 15)
+        × (v 15 - reserve + 8 ≤ v 4 - 96)
+        × (96 < v 4)
+        × (v 4 + 8 ≤ v 10)
+        × (v 10 + 224 < 2 ^ 47)
+    pub may_use :
+        (address : ℕ) → IsOurs address → (readable address ≡ true) × (writable address ≡ true)
+
+  -- What it has done, and what C was given.
+  pub record HasCalled (function : Computes) (last : Cpu Registers) : Type 0 where
+    pub answer : ℕ
+    pub second : ℕ
+    pub given : ℕ → ℕ
+    pub is_given :
+        AllOf
+          [
+            (0, load 8 (v 10) ram),
+            (1, load 8 (v 10 + 8) ram),
+            (2, load 8 (v 10 + 16) ram),
+            (3, load 8 (v 10 + 24) ram),
+            (4, load 8 (v 10 + 32) ram),
+            (5, load 8 (v 10 + 40) ram),
+            (6, load 8 (v 10 + 48) ram),
+            (7, load 8 (v 10 + 56) ram),
+          ]
+          given
+    pub is_answer : answer % 2 ^ function.bits ≡ function.gives given
+    pub is_back : IsBack v sp ram answer second last
+
+  mod _ {readable writable : (address : ℕ) → Bool} (room : HasRoom readable writable) where
+    ours : (low size : ℕ)
+        → ((address : ℕ) → low ≤ address → address < low + size → IsOurs address)
+        → low + size < 2 ^ 47
+        → AllPass readable (range low size) × AllPass writable (range low size)
+    ours low size are_ours is_low =
+        (record {
+          each = λ address above below. (room.may_use address (are_ours address above below)).0;
+          is_low = is_low;
+        },
+          record {
+            each = λ address above below. (room.may_use address (are_ours address above below)).1;
+            is_low = is_low;
+          })
+
+    apart :
+        (reserve ≤ v 15)
+        × (v 15 - reserve + 8 ≤ v 4 - 96)
+        × (96 < v 4)
+        × (v 4 + 8 ≤ v 10)
+        × (v 10 + 224 < 2 ^ 47)
+    apart = room.are_apart
+
+    of_note :
+        AllPass readable (range (v 15 - reserve) 8) × AllPass writable (range (v 15 - reserve) 8)
+    of_note = ours (v 15 - reserve) 8 (λ _ above below. inl (above, below)) (omega only apart)
+
+    of_saved : (low size : ℕ)
+        → (v 4 - 96 ≤ low) × (low + size ≤ v 4 + 8)
+        → AllPass readable (range low size) × AllPass writable (range low size)
+    of_saved low size inside =
+        ours low size
+          (λ _ above below. inr (inl (omega only (above, inside), omega only (below, inside))))
+          (omega only (apart, inside))
+
+    of_block : (low size : ℕ)
+        → (v 10 ≤ low) × (low + size ≤ v 10 + 224)
+        → AllPass readable (range low size) × AllPass writable (range low size)
+    of_block low size inside =
+        ours low size
+          (λ _ above below. inr (inr (omega only (above, inside), omega only (below, inside))))
+          (omega only (apart, inside))
+
+    has_places : HasPlaces v sp ram readable writable
+    has_places = record {
+      fits_all = room.fits_all;
+      are_apart = (omega only apart, omega only apart, omega only apart, omega only apart,
+          omega only apart, omega only apart);
+      may_save =
+          λ i few. (of_saved (v 4 - 96 + 16 * i) 16 (omega only few, omega only (few, apart))).1;
+      may_note = of_note.1;
+      may_read_one = λ i few. (of_block (v 10 + 8 * i) 8 (omega only few, omega only few)).0;
+      may_read_two = λ i few. (of_block (v 10 + 8 * i) 16 (omega only few, omega only few)).0;
+      may_read_four = λ i few. (of_block (v 10 + 8 * i) 32 (omega only few, omega only few)).0;
+    }
+
+    -- `goes_there` is the way from the address in the block to the function: nothing, or a stub.
+    pub calls_c :
+        {quiet : Quiet} {image : Image} {function : Computes} {now : Cpu Registers}
+        (base callee destination to_panic : ℕ)
+        → base % 4 ≡ 0
+        → base < 2 ^ 47
+        → ((k : ℕ) → k < 26 → HasWord image (base + 4 * k) (get_or out_words k 0))
+        → ((k : ℕ)
+            → k < 19
+            → HasWord image (base + 4 * (k + 26)) (get_or (back_words to_panic) k 0))
+        → load 8 (v 10 + 72) ram ≡ callee
+        → callee < 2 ^ 64
+        → ((before : Cpu Registers)
+            → Knows callee sp
+                (at_c v sp ram (base + 4 * 26))
+                (CallingOut.when_noted v sp ram)
+                before
+            → Runs arm64_chip image
+                (plain readable writable)
+                (Knows destination sp
+                  (at_c v sp ram (base + 4 * 26))
+                  (CallingOut.when_noted v sp ram))
+                before)
+        → image.bytes destination ≡ none
+        → quiet.computes destination ≡ some function
+        → ((which : Silent) → ¬ (destination ≡ place_of quiet which))
+        → ((n : ℕ) → n % 2 ^ 64 % 2 ^ function.bits ≡ n % 2 ^ function.bits)
+        → Knows (base + 4 * 0) sp (handed v) ram now
+        → Runs (loose_chip quiet) image (plain readable writable) (HasCalled function) now
+    calls_c {quiet} {image} {function} base callee destination to_panic is_aligned is_low has_out
+          has_back has_callee callee_fits goes_there is_outside computes differs is_narrow knows =
+        follows {quiet = quiet}
+          (CallingOut.calls v sp ram {readable = readable} {writable = writable}
+            (Knows destination sp (at_c v sp ram (base + 4 * 26)) (CallingOut.when_noted v sp ram))
+            base is_aligned is_low has_places has_callee callee_fits has_out knows goes_there)
+          λ before there.
+            let outside : image.bytes before.registers.pc ≡ none =
+              ap image.bytes there.at ∙ is_outside in
+            let is_there : is_some (quiet.computes before.registers.pc) ≡ true =
+              ap is_some (ap quiet.computes there.at ∙ computes) in
+            advances
+              (inr (inl (tt, outside, inl (refl, inr (inr is_there)))))
+              λ after step.
+                let (called, same_ram) =
+                  quietly {quiet = quiet} {image = image} {rights = plain readable writable} outside
+                    (λ which same. differs which (sym there.at ∙ same)) step in
+                let (keeps, is) = computed {quiet = quiet} there.at computes differs called in
+                let answer : ℕ = after.registers.x 0 % 2 ^ 64 in
+                let second : ℕ = after.registers.x 1 % 2 ^ 64 in
+                let stays = keeps.registers in
+                follows {quiet = quiet}
+                  (CallingBack.comes_back v sp ram answer second {readable = readable}
+                    {writable = writable} (IsBack v sp ram answer second) base is_aligned is_low
+                    has_places (omega, omega) of_note.0
+                    (of_saved (v 4) 8 (omega only tt, omega only tt)).0
+                    (λ i few.
+                      let place = v 4 - 96 + 8 * (2 * i) in
+                      (of_saved place 16 (omega only few, omega only (few, apart))).0)
+                    (of_block (v 10) 16 (omega only tt, omega only tt)).1
+                    (λ i few.
+                      (of_block (v 10 + (96 + 32 * i)) 32 (omega only few, omega only few)).1)
+                    {to_panic = to_panic} has_back
+                    (record {
+                      at = keeps.to_caller ∙ value_of 30 there refl;
+                      has_sp = keeps.stack ∙ there.has_sp;
+                      has = (refl, (refl, (rw (stays 29 refl) (value_of 29 there refl),
+                          (rw (stays 20 refl) (value_of 20 there refl),
+                          (rw (stays 19 refl) (value_of 19 there refl), tt)))));
+                      has_ram = same_ram ∙ there.has_ram;
+                    })
+                    λ _ back. arrives back)
+                  λ _ back.
+                    let first_place : v 10 + 8 * 0 ≡ v 10 = omega only tt in
+                    arrives (record {
+                      answer = answer;
+                      second = second;
+                      given = before.registers.x;
+                      is_given =
+                          (value_of 0 there refl ∙ ap (λ place. load 8 place ram) first_place,
+                            (value_of 1 there refl, (value_of 2 there refl, (value_of 3 there refl,
+                            (value_of 4 there refl, (value_of 5 there refl, (value_of 6 there refl,
+                            (value_of 7 there refl, tt))))))));
+                      is_answer = is_narrow (after.registers.x 0) ∙ is;
+                      is_back = back;
+                    })

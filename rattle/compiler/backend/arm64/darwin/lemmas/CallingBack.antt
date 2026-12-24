@@ -1,0 +1,399 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `_call_c` from the word that C returns to until it returns itself. It clears the note, hands over what C answered, and
+-- takes back what it saved. C is trusted with X19, X20, X21, X29 and SP, and with nothing else.
+
+from Arm64.Decode use bits64, br, decode, decode_more, ldr, post, richer, sub, sum
+use Arm64.Execute
+from Arm64.Richer use decode_richer, sum_constant
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.arm64_darwin.specs.Lemmas.CallingC
+from Rattle.arm64_darwin.specs.Lemmas.CallingC use row_has, row_writes, value_of
+use Rattle.arm64_darwin.specs.Lemmas.CallingOut
+from Rattle.arm64_darwin.specs.Lemmas.CallingOut use HasPlaces, kept_words, reserve
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use move
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, wanted
+from Rattle.arm64_theory.specs.Lemmas.Operands use same_load
+from Rattle.assembler.specs.Follows use Allows, Runs
+from Rattle.assembler.specs.Lemmas.Bytes use
+    Writes, load-lt, load-stored, load_unchanged, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from RattleFunction.Processor use Cpu, Image, plain
+from native.List use get_or
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- From word 26. Word 31 goes to the panic for a call that came back out of order, so where it goes is left open.
+abbrev pub back_words : (to_panic : ℕ) → List ℕ
+back_words to_panic = [
+  0xF9400289,  -- LDR X9, [X20]
+  0xF900029F,  -- STR XZR, [X20]
+  0xB4000089,  -- CBZ X9 to word 32
+  0xCB1D0129,  -- SUB X9, X9, X29
+  0xB4000049,  -- CBZ X9 to word 32
+  to_panic,
+  0xA9000660,  -- STP X0, X1, [X19]
+  0xAD030660,  -- STP Q0, Q1, [X19, #96]
+  0xAD040E62,  -- STP Q2, Q3, [X19, #128]
+  move 4 29,
+  0xA9411483,  -- LDP X3, X5, [X4, #16]
+  0xA942348C,  -- LDP X12, X13, [X4, #32]
+  0xA9433C8E,  -- LDP X14, X15, [X4, #48]
+  0xA9445093,  -- LDP X19, X20, [X4, #64]
+  0xA9455895,  -- LDP X21, X22, [X4, #80]
+  0xA940789D,  -- LDP X29, X30, [X4]
+  0x91018084,  -- ADD X4, X4, #96
+  0xF8408490,
+  0xD61F0200,
+]
+
+abbrev AllFit : List ℕ → Type 0
+AllFit [] = Unit
+AllFit (word ∷ rest) = (word < 2 ^ 64) × AllFit rest
+
+any_of : (words : List ℕ) → AllFit words → (i : ℕ) → get_or words i 0 < 2 ^ 64
+any_of [] _ _ = omega only tt
+any_of (_ ∷ _) (first, _) zero = first
+any_of (_ ∷ rest) (_, others) (suc i) = any_of rest others i
+
+mod _ (v : ℕ → ℕ) (sp : ℕ) (ram : ℕ → ℕ) (answer second : ℕ) where
+  abbrev save : ℕ
+  save = CallingOut.save v sp ram
+
+  abbrev note : ℕ
+  note = CallingOut.note v sp ram
+
+  abbrev block : ℕ
+  block = CallingOut.block v sp ram
+
+  abbrev when_saved : ℕ → ℕ
+  when_saved = CallingOut.when_saved v sp ram
+
+  abbrev when_noted : ℕ → ℕ
+  when_noted = CallingOut.when_noted v sp ram
+
+  abbrev when_cleared : ℕ → ℕ
+  when_cleared = stored 8 note 0 when_noted
+
+  -- What it has done when it returns.
+  pub record IsBack (last : Cpu Registers) : Type 0 where
+    pub is_there : last.registers.pc ≡ load 8 (v 4) ram
+    pub has_popped : last.registers.x 4 % 2 ^ 64 ≡ v 4 + 8
+    pub has_sp : last.registers.sp ≡ sp
+    pub has_kept :
+        AllOf
+          [
+            (3, v 3),
+            (5, v 5),
+            (12, v 12),
+            (13, v 13),
+            (14, v 14),
+            (15, v 15),
+            (19, v 19),
+            (20, v 20),
+            (21, v 21),
+            (22, v 22),
+            (29, v 29),
+            (30, v 30),
+          ]
+          last.registers.x
+    pub has_answer : load 8 (v 10) last.bytes ≡ answer
+    pub leaves : (a : ℕ)
+        → (a < v 15 - reserve) ⊎ (v 15 - reserve + 8 ≤ a)
+        → (a < v 4 - 96) ⊎ (v 4 ≤ a)
+        → (a < v 10) ⊎ (v 10 + 224 ≤ a)
+        → last.bytes a ≡ ram a
+
+  mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+      (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base < 2 ^ 47)
+      (places : HasPlaces v sp ram readable writable)
+      (are_words : (answer < 2 ^ 64) × (second < 2 ^ 64))
+      (may_read_note : Allows
+        (plain readable writable)
+        (wanted (some (Execute.reads (v 15 - reserve) 8))))
+      (may_return : Allows (plain readable writable) (wanted (some (Execute.reads (v 4) 8))))
+      (may_restore : (i : ℕ)
+        → i < 6
+        → Allows
+            (plain readable writable)
+            (wanted (some (Execute.reads (v 4 - 96 + 8 * (2 * i)) 16))))
+      (may_answer : Allows (plain readable writable) (wanted (some (Execute.writes (v 10) 16))))
+      (may_answers : (i : ℕ)
+        → i < 2
+        → Allows
+            (plain readable writable)
+            (wanted (some (Execute.writes (v 10 + (96 + 32 * i)) 32)))) where
+    abbrev Goes : Cpu Registers → Type 0
+    Goes = Runs arm64_chip image (plain readable writable) Goal
+
+    apart :
+        (reserve ≤ v 15)
+        × (note + 8 ≤ save)
+        × (0 < save)
+        × (96 ≤ v 4)
+        × (v 4 + 8 ≤ block)
+        × (block + 224 < 2 ^ 64)
+    apart = places.are_apart
+
+    fits_there : (i : ℕ) → i < 12 → get_or (kept_words v) i 0 < 2 ^ 64
+    fits_there i inside =
+        any_of (kept_words v) (places.fits_all 29, (places.fits_all 30, (places.fits_all 3,
+            (places.fits_all 5, (places.fits_all 12, (places.fits_all 13, (places.fits_all 14,
+            (places.fits_all 15, (places.fits_all 19, (places.fits_all 20, (places.fits_all 21,
+            (places.fits_all 22, tt))))))))))))
+          i
+
+    has_saved : {last : ℕ → ℕ}
+        → Writes block 224 when_cleared last
+        → (i : ℕ) → i < 12
+        → load 8 (save + 8 * i) last ≡ get_or (kept_words v) i 0
+    has_saved changed i inside =
+        load_unchanged 8 (save + 8 * i) changed (inl (omega only (apart, inside)))
+        ∙ load_unchanged 8 (save + 8 * i) (stored_writes 8 note 0 when_noted)
+            (inr (omega only apart))
+        ∙ load_unchanged 8 (save + 8 * i) (stored_writes 8 note save when_saved)
+            (inr (omega only apart))
+        ∙ row_has (kept_words v) save ram i inside (fits_there i inside)
+
+    goes_back :
+        {last : ℕ → ℕ} → Writes block 224 when_cleared last → load 8 (v 4) last ≡ load 8 (v 4) ram
+    goes_back changed =
+        load_unchanged 8 (v 4) changed (inl (omega only apart))
+        ∙ load_unchanged 8 (v 4) (stored_writes 8 note 0 when_noted) (inr (omega only apart))
+        ∙ load_unchanged 8 (v 4) (stored_writes 8 note save when_saved) (inr (omega only apart))
+        ∙ load_unchanged 8 (v 4) (row_writes (kept_words v) save ram) (inr (omega only apart))
+
+    leaves_rest : {last : ℕ → ℕ}
+        → Writes block 224 when_cleared last
+        → (a : ℕ) → (a < v 15 - reserve) ⊎ (v 15 - reserve + 8 ≤ a)
+        → (a < v 4 - 96) ⊎ (v 4 ≤ a)
+        → (a < v 10) ⊎ (v 10 + 224 ≤ a)
+        → last a ≡ ram a
+    leaves_rest changed a no_note not_saved no_block =
+        changed.keeps a no_block
+        ∙ (stored_writes 8 note 0 when_noted).keeps a no_note
+        ∙ (stored_writes 8 note save when_saved).keeps a no_note
+        ∙ (row_writes (kept_words v) save ram).keeps a (omega only (not_saved, apart))
+
+    abbrev when_told : ℕ → ℕ
+    when_told = stored 8 (block + 8) second (stored 8 block answer when_cleared)
+
+    all_changes : (ram_b ram_c : ℕ → ℕ)
+        → Writes (block + 96) 32 when_told ram_b
+        → Writes (block + 128) 32 ram_b ram_c
+        → Writes block 224 when_cleared ram_c
+    all_changes ram_b ram_c to_b to_c = record {
+      keeps = λ a outside.
+          to_c.keeps a (omega only outside)
+          ∙ to_b.keeps a (omega only outside)
+          ∙ (stored_writes 8 (block + 8) second (stored 8 block answer when_cleared)).keeps a
+              (omega only outside)
+          ∙ (stored_writes 8 block answer when_cleared).keeps a (omega only outside);
+    }
+
+    is_answer : (ram_b ram_c : ℕ → ℕ)
+        → Writes (block + 96) 32 when_told ram_b
+        → Writes (block + 128) 32 ram_b ram_c
+        → load 8 block ram_c ≡ answer
+    is_answer ram_b ram_c to_b to_c =
+        load_unchanged 8 block to_c (inl (omega only tt))
+        ∙ load_unchanged 8 block to_b (inl (omega only tt))
+        ∙ load_unchanged 8 block
+            (stored_writes 8 (block + 8) second (stored 8 block answer when_cleared))
+            (inl (omega only tt))
+        ∙ load-stored 8 block answer when_cleared
+        ∙ omega only are_words
+
+    pub comes_back : {now : Cpu Registers} {to_panic : ℕ}
+        → ((k : ℕ)
+            → k < 19
+            → HasWord image (base + 4 * (k + 26)) (get_or (back_words to_panic) k 0))
+        → Knows
+            (base + 4 * 26)
+            sp
+            [ (0, answer), (1, second), (29, save), (20, note), (19, block) ]
+            when_noted now
+        → ((last : Cpu Registers) → IsBack last → Goes last)
+        → Goes now
+    unfolding decode decode_more decode_richer
+    comes_back {now} word knows rest =
+        CallingC.loads_one {readable = readable} {writable = writable} Goal base is_aligned is_low
+          26 9 20 0 note knows omega (word 0 omega) refl refl refl
+          (omega only (apart, places.fits_all 15)) may_read_note
+          (load-stored 8 note save when_saved ∙ omega only (apart, places.fits_all 4))
+          (omega only (apart, places.fits_all 4))
+          λ now_1 g_1.
+            CallingC.stores_one {readable = readable} {writable = writable} Goal base is_aligned
+              is_low 27 31 20 0 note g_1 omega (word 1 omega) refl refl refl (inl (refl, refl))
+              (omega only (apart, places.fits_all 15)) places.may_note
+              λ _ g_2.
+                Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+                  is_low 28 9 4 32 g_2 omega (word 2 omega) refl refl refl (omega only is_low)
+                  (λ is_zero. absurd (omega only (is_zero, apart)))
+                  λ _ now_3 g_3.
+                    Library.gives {readable = readable} {writable = writable} Goal base sp
+                      is_aligned is_low {value = 0} {i = sum sub 9 9 29} 29 9 _ g_3 omega
+                      (word 3 omega) refl refl refl refl
+                      (let is_1 : now_3.registers.x 9 % 2 ^ 64 ≡ save = value_of 9 g_3 refl in
+                        let is_2 : now_3.registers.x 29 % 2 ^ 64 ≡ save = value_of 29 g_3 refl in
+                        rw (is_1, is_2) (omega only (apart, places.fits_all 4)))
+                      λ _ g_4.
+                        Library.branches {readable = readable} {writable = writable} Goal base sp
+                          is_aligned is_low 30 9 2 32 g_4 omega (word 4 omega) refl refl refl
+                          (omega only is_low)
+                          (λ _ now_5 g_5.
+                            CallingC.stores_pair {readable = readable} {writable = writable} Goal
+                              base is_aligned is_low 32 0 1 19 0 block (block + 8) g_5 omega
+                              (word 6 omega) refl (refl, refl, refl) refl refl refl
+                              (omega only apart) may_answer
+                              λ _ g_6.
+                                CallingC.stores_vectors {readable = readable} {writable = writable}
+                                  Goal base is_aligned is_low 33 0 1 19 96 (block + 96) g_6 omega
+                                  (word 7 omega) refl refl refl (omega only apart)
+                                  (may_answers 0 omega)
+                                  λ ram_b to_b _ g_7.
+                                    CallingC.stores_vectors {readable = readable}
+                                      {writable = writable} Goal base is_aligned is_low 34 2 3 19
+                                      128 (block + 128) g_7 omega (word 8 omega) refl refl refl
+                                      (omega only apart) (may_answers 1 omega)
+                                      λ ram_c to_c _ g_8.
+                                        let changed = all_changes ram_b ram_c to_b to_c in
+                                        Library.moves {readable = readable} {writable = writable}
+                                          Goal base sp is_aligned is_low 35 4 29 g_8 omega
+                                          (word 9 omega) refl refl refl
+                                          (omega only (apart, places.fits_all 4))
+                                          λ _ g_10.
+                                            CallingC.loads_pair {readable = readable}
+                                              {writable = writable} Goal base is_aligned is_low 36 3
+                                              5 4 16 (save + 8 * 2) (save + 8 * 3) g_10 omega
+                                              (word 10 omega) refl refl refl refl
+                                              (omega only (apart, places.fits_all 4))
+                                              (may_restore 1 omega)
+                                              (has_saved changed 2 omega, has_saved changed 3 omega)
+                                              (places.fits_all 3, places.fits_all 5)
+                                              λ _ g_11.
+                                                CallingC.loads_pair {readable = readable}
+                                                  {writable = writable} Goal base is_aligned is_low
+                                                  37 12 13 4 32 (save + 8 * 4) (save + 8 * 5) g_11
+                                                  omega (word 11 omega) refl refl refl refl
+                                                  (omega only (apart, places.fits_all 4))
+                                                  (may_restore 2 omega) (has_saved changed 4 omega,
+                                                    has_saved changed 5 omega)
+                                                  (places.fits_all 12, places.fits_all 13)
+                                                  λ _ g_12.
+                                                    CallingC.loads_pair {readable = readable}
+                                                      {writable = writable} Goal base is_aligned
+                                                      is_low 38 14 15 4 48 (save + 8 * 6)
+                                                      (save + 8 * 7) g_12 omega (word 12 omega) refl
+                                                      refl refl refl
+                                                      (omega only (apart, places.fits_all 4))
+                                                      (may_restore 3 omega)
+                                                      (has_saved changed 6 omega,
+                                                        has_saved changed 7 omega)
+                                                      (places.fits_all 14, places.fits_all 15)
+                                                      λ _ g_13.
+                                                        CallingC.loads_pair {readable = readable}
+                                                          {writable = writable} Goal base is_aligned
+                                                          is_low 39 19 20 4 64 (save + 8 * 8)
+                                                          (save + 8 * 9) g_13 omega (word 13 omega)
+                                                          refl refl refl refl
+                                                          (omega only (apart, places.fits_all 4))
+                                                          (may_restore 4 omega)
+                                                          (has_saved changed 8 omega,
+                                                            has_saved changed 9 omega)
+                                                          (places.fits_all 19, places.fits_all 20)
+                                                          λ _ g_14.
+                                                            CallingC.loads_pair
+                                                            {readable = readable}
+                                                            {writable = writable} Goal base
+                                                            is_aligned is_low 40 21 22 4 80
+                                                            (save + 8 * 10) (save + 8 * 11) g_14
+                                                            omega (word 14 omega) refl refl refl
+                                                            refl
+                                                            (omega only (apart, places.fits_all 4))
+                                                            (may_restore 5 omega)
+                                                            (has_saved changed 10 omega,
+                                                            has_saved changed 11 omega)
+                                                            (places.fits_all 21, places.fits_all 22)
+                                                            λ _ g_15.
+                                                            CallingC.loads_pair
+                                                            {readable = readable}
+                                                            {writable = writable} Goal base
+                                                            is_aligned is_low 41 29 30 4 0
+                                                            (save + 8 * 0) (save + 8 * 1) g_15 omega
+                                                            (word 15 omega) refl refl refl refl
+                                                            (omega only (apart, places.fits_all 4))
+                                                            (may_restore 0 omega)
+                                                            (has_saved changed 0 omega,
+                                                            has_saved changed 1 omega)
+                                                            (places.fits_all 29, places.fits_all 30)
+                                                            λ now_16 g_16.
+                                                            Library.gives {readable = readable}
+                                                            {writable = writable} Goal base sp
+                                                            is_aligned is_low {value = v 4}
+                                                            {i = richer
+                                                            (sum_constant true false false 96 4 4)}
+                                                            42 4 _ g_16 omega (word 16 omega) refl
+                                                            refl refl refl
+                                                            (let is_1 : now_16.registers.x 4
+                                                            % 2 ^ 64
+                                                            ≡ save =
+                                                            value_of 4 g_16 refl in
+                                                            rw is_1
+                                                            (omega only (apart, places.fits_all 4)))
+                                                            λ now_17 g_17.
+                                                            Entering.step {readable = readable}
+                                                            {writable = writable} Goal base sp
+                                                            {i = ldr bits64 post 16 4 8} g_17.at
+                                                            (omega only is_aligned) (word 17 omega)
+                                                            refl refl
+                                                            (let is_1 : now_17.registers.x 4
+                                                            % 2 ^ 64
+                                                            ≡ v 4 =
+                                                            value_of 4 g_17 refl in
+                                                            rw is_1 may_return)
+                                                            (Entering.step {readable = readable}
+                                                            {writable = writable} Goal base sp
+                                                            {pc = base + 4 * 44} {i = br 16}
+                                                            (rw g_17.at (omega only is_low))
+                                                            (omega only is_aligned) (word 18 omega)
+                                                            refl refl tt
+                                                            let at_top : now_17.registers.x 4
+                                                            % 2 ^ 64
+                                                            ≡ v 4 =
+                                                            value_of 4 g_17 refl in
+                                                            rest _ (record {
+                                                            is_there =
+                                                            rw (at_top, g_17.has_ram,
+                                                            same_load 8 (v 4) ram_c,
+                                                            goes_back changed)
+                                                            (omega only (load-lt 8 (v 4) ram));
+                                                            has_popped =
+                                                            rw at_top (omega only apart);
+                                                            has_sp = g_17.has_sp;
+                                                            has_kept = (value_of 3 g_17 refl,
+                                                            (value_of 5 g_17 refl,
+                                                            (value_of 12 g_17 refl,
+                                                            (value_of 13 g_17 refl,
+                                                            (value_of 14 g_17 refl,
+                                                            (value_of 15 g_17 refl,
+                                                            (value_of 19 g_17 refl,
+                                                            (value_of 20 g_17 refl,
+                                                            (value_of 21 g_17 refl,
+                                                            (value_of 22 g_17 refl,
+                                                            (value_of 29 g_17 refl,
+                                                            (value_of 30 g_17 refl, tt))))))))))));
+                                                            has_answer =
+                                                            rw g_17.has_ram
+                                                            (is_answer ram_b ram_c to_b to_c);
+                                                            leaves =
+                                                            rw g_17.has_ram (leaves_rest changed);
+                                                            })))
+                          λ other. absurd (other refl)

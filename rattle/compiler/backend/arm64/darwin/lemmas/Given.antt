@@ -1,0 +1,292 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The arguments and the environment of a process, as the start code finds them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Dyld use HasStrings, string_at, strings_size
+from Rattle.arm64_darwin.specs.Lemmas.Listed use passes
+from Rattle.arm64_darwin.specs.Lemmas.Noting use
+    HasGiven, HasList, HasText, HasTexts, count_bytes, places_of, words_for
+from Rattle.arm64_darwin.specs.MachO use number
+from Rattle.assembler.specs.Lemmas.Bytes use stored-load
+from Rattle.assembler.specs.Machine use load
+from Rattle.runtime_theory.specs.Lemmas.Bounds use HoldsEach, addresses_from, bounds_from, words_of
+from Rattle.runtime_theory.specs.Lemmas.Bytes use stored_byte
+from Rattle.x64_refinement.specs.Convention use word_bytes
+from Rattle.x64_refinement.specs.Lemmas.Values use word_bytes-stored
+from RattleLinuxInputs.Inputs use pointers_to, terminated
+from native.Bool use eqb
+from native.List use get_or, length, length-append
+from std.Bool use Bool, cond, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub number_is_load : (count : ℕ) (ram : ℕ → ℕ) (at : ℕ)
+    → ((address : ℕ) → ram address < 256)
+    → load count at ram ≡ number count ram at
+unfolding load
+number_is_load zero _ _ _ = refl
+number_is_load (suc count) ram at are_bytes =
+    omega only (are_bytes at, number_is_load count ram (at + 1) are_bytes)
+
+pub same_size : (strings : List (List ℕ)) → strings_size strings ≡ length (terminated strings)
+same_size [] = refl
+same_size (first ∷ rest) = omega only (count_bytes first rest, same_size rest)
+
+mod _ (readable : (address : ℕ) → Bool) (ram : ℕ → ℕ) where
+  pub gives_list : (strings : List (List ℕ)) (at start : ℕ)
+      → (0 < start) × (at + 8 * length strings + 8 < 2 ^ 47)
+      → ((address : ℕ)
+          → (at ≤ address) × (address < at + 8 * length strings + 8)
+          → readable address ≡ true)
+      → ((index : ℕ)
+          → index < length strings
+          → load 8 (at + 8 * index) ram ≡ string_at start strings index)
+      → load 8 (at + 8 * length strings) ram ≡ 0
+      → HasList readable ram (places_of strings start) at
+  gives_list [] at start low may _ ends =
+      let same : at + 8 * 0 ≡ at = omega only in
+      (passes readable at 8 (omega only low) λ i few. may (at + i) (omega only few), rw same at ends)
+  gives_list (first ∷ rest) at start low may points ends =
+      let same : at + 8 * 0 ≡ at = omega only in
+      (passes readable at 8 (omega only low) λ i few. may (at + i) (omega only few),
+        rw same at (points 0 (omega only)), low.0,
+        gives_list rest (at + 8) (start + length first + 1) (omega only low)
+          (λ address inside. may address (omega only inside))
+          (λ index few.
+            let next : at + 8 + 8 * index ≡ at + 8 * suc index = omega only in
+            rw next (points (suc index) (omega only few)))
+          (let last : at + 8 + 8 * length rest ≡ at + 8 * suc (length rest) = omega only in
+            rw last ends))
+
+  gives_text : (text : List ℕ) (at : ℕ)
+      → at + length text + 1 < 2 ^ 47
+      → ((address : ℕ) → (at ≤ address) × (address < at + length text + 1) → readable address ≡ true)
+      → ((i : ℕ) → i ≤ length text → ram (at + i) ≡ get_or text i 0)
+      → ((i : ℕ) → i < length text → (0 < get_or text i 0) × (get_or text i 0 < 256))
+      → HasText readable ram text at
+  gives_text [] at low may byte _ =
+      let same : at + 0 ≡ at = omega only in
+      (passes readable at 1 (omega only low) λ i few. may (at + i) (omega only few),
+        rw same at (byte 0 (omega only)))
+  gives_text (first ∷ rest) at low may byte is_text =
+      let same : at + 0 ≡ at = omega only in
+      let is_first = is_text 0 (omega only) in
+      (passes readable at 1 (omega only low) λ i few. may (at + i) (omega only few),
+        rw same at (byte 0 (omega only)), is_first.0, is_first.1,
+        gives_text rest (at + 1) (omega only low) (λ address inside. may address (omega only inside))
+          (λ i few.
+            let next : at + 1 + i ≡ at + suc i = omega only in
+            rw next (byte (suc i) (omega only few)))
+          λ i few. is_text (suc i) (omega only few))
+
+  pub gives_texts : (strings : List (List ℕ)) (start : ℕ)
+      → start + strings_size strings < 2 ^ 47
+      → ((address : ℕ)
+          → (start ≤ address) × (address < start + strings_size strings)
+          → readable address ≡ true)
+      → ((index i : ℕ)
+          → index < length strings
+          → i ≤ length (get_or strings index [])
+          → ram (string_at start strings index + i) ≡ get_or (get_or strings index []) i 0)
+      → ((index i : ℕ)
+          → index < length strings
+          → i < length (get_or strings index [])
+          → let byte = get_or (get_or strings index []) i 0 in (0 < byte) × (byte < 256))
+      → HasTexts readable ram strings start
+  gives_texts [] _ _ _ _ _ = tt
+  gives_texts (first ∷ rest) start low may byte is_text =
+      (gives_text first start (omega only low) (λ address inside. may address (omega only inside))
+          (λ i few. byte 0 i (omega only) few) (λ i few. is_text 0 i (omega only) few),
+        gives_texts rest (start + length first + 1) (omega only low)
+          (λ address inside. may address (omega only inside))
+          (λ index i few. byte (suc index) i (omega only few))
+          λ index i few. is_text (suc index) i (omega only few))
+
+-- Where the strings lie. With none of them, the start code says that they are right after the lists.
+abbrev pub start_for : (arguments environment : List (List ℕ)) (list start : ℕ) → ℕ
+start_for arguments environment list start =
+    cond (eqb (length arguments + length environment) 0) (list + 16) start
+
+abbrev pub all_strings : (arguments environment : List (List ℕ)) → ℕ
+all_strings arguments environment = strings_size arguments + strings_size environment
+
+pub gives_given : (readable : (address : ℕ) → Bool) (ram : ℕ → ℕ)
+    → ((address : ℕ) → ram address < 256)
+    → (arguments environment : List (List ℕ)) (list start : ℕ)
+    → HasStrings ram list start arguments
+    → HasStrings ram (list + 8 * suc (length arguments)) (start + strings_size arguments) environment
+    → (0 < list)
+      × (length arguments < 2 ^ 31)
+      × (list + 8 * suc (length arguments) + 8 * suc (length environment) ≤ start)
+      × (start + all_strings arguments environment < 2 ^ 47)
+    → ((address : ℕ)
+        → (list ≤ address) × (address < start + all_strings arguments environment)
+        → readable address ≡ true)
+    → HasGiven {readable = readable} ram arguments environment list
+        (start_for arguments environment list start)
+gives_given readable ram are_bytes arguments environment list start of_arguments of_variables fits may =
+    record {
+      arguments_there =
+          gives_list readable ram arguments list from (omega only (fits, bounds))
+            (λ address inside. may address (omega only (inside, fits)))
+            (λ index few.
+              number_is_load 8 ram (list + 8 * index) are_bytes
+              ∙ of_arguments.points index few
+              ∙ ap (λ at. string_at at arguments index) (sym (same (omega only few))))
+            (number_is_load 8 ram (list + 8 * length arguments) are_bytes ∙ of_arguments.ends);
+      variables_there =
+          gives_list readable ram environment variables (from + length (terminated arguments))
+            (omega only (fits, bounds))
+            (λ address inside. may address (omega only (inside, fits)))
+            (λ index few.
+              number_is_load 8 ram (variables + 8 * index) are_bytes
+              ∙ of_variables.points index few
+              ∙ ap (λ at. string_at at environment index)
+                  (omega only (same (omega only few), same_size arguments)))
+            (number_is_load 8 ram (variables + 8 * length environment) are_bytes
+              ∙ of_variables.ends);
+      argument_texts =
+          gives_texts readable ram arguments from (omega only (fits, bounds))
+            (λ address inside.
+              may address (omega only (inside, fits, bounds, none_there arguments)))
+            (λ index i few inside.
+              ap (λ at. ram (string_at at arguments index + i)) (same (omega only few))
+              ∙ of_arguments.byte index i few inside)
+            of_arguments.is_text;
+      variable_texts =
+          gives_texts readable ram environment (from + length (terminated arguments))
+            (omega only (fits, bounds, same_size arguments))
+            (λ address inside.
+              may address (
+                omega only (inside, fits, bounds, none_there environment, same_size arguments)))
+            (λ index i few inside.
+              ap (λ at. ram (string_at at environment index + i))
+                (omega only (same (omega only few), same_size arguments))
+              ∙ of_variables.byte index i few inside)
+            of_variables.is_text;
+      are_few = omega only fits;
+      are_low = omega only (fits, bounds, same_size arguments, same_size environment);
+      where_none = λ none_at_all. grind_qf only none_at_all;
+    }
+  where
+    from : ℕ
+    from = start_for arguments environment list start
+
+    variables : ℕ
+    variables = list + 8 * suc (length arguments)
+
+    same : 0 < length arguments + length environment → from ≡ start
+    same some = grind_qf only some
+
+    bounds : (list + 16 ≤ from) × (from ≤ start)
+    bounds = grind_qf only fits
+
+    none_there : (strings : List (List ℕ)) → (length strings ≡ 0) ⊎ (0 < length strings)
+    none_there strings = omega only
+
+-- ## As the original's lemmas take them
+
+last_byte : (byte i : ℕ) → i ≡ 0 → byte < 256 → byte ≡ word_bytes byte i
+last_byte byte i is_first small = rw is_first (omega only small)
+
+mod _ (ram : ℕ → ℕ) (are_bytes : (address : ℕ) → ram address < 256) where
+  holds_number : (at : ℕ) (i : ℕ) → i < 8 → ram (at + i) ≡ word_bytes (load 8 at ram) i
+  holds_number at i few =
+      let word = load 8 at ram in
+      omega only (stored-load 8 at at ram i few, word_bytes-stored 8 at word i ram few,
+        are_bytes (at + i), stored_byte 8 at word ram (at + i))
+
+  pub holds_list : {readable : (address : ℕ) → Bool} (strings : List (List ℕ)) (at start : ℕ)
+      (more : List ℕ)
+      → HasList readable ram (places_of strings start) at
+      → HoldsEach 8 ram more (at + 8 * length strings + 8)
+      → HoldsEach 8 ram (addresses_from start strings ++ more) at
+  holds_list [] at _ more (_, is_null) later =
+      (λ i few. holds_number at i few ∙ ap (λ word. word_bytes word i) is_null,
+        subst (HoldsEach 8 ram more) (omega only) later)
+  holds_list (first ∷ rest) at start more (_, is_first, _, others) later =
+      (λ i few. holds_number at i few ∙ ap (λ word. word_bytes word i) is_first,
+        holds_list rest (at + 8) (start + length first + 1) more others
+          (subst (HoldsEach 8 ram more) (omega only) later))
+
+  holds_text : {readable : (address : ℕ) → Bool} (text : List ℕ) (at : ℕ) (others more : List ℕ)
+      → HasText readable ram text at
+      → HoldsEach 1 ram (others ++ more) (at + length text + 1)
+      → HoldsEach 1 ram ((text ++ 0 ∷ others) ++ more) at
+  holds_text [] at others more (_, is_zero) later =
+      (λ i few. ap ram (omega only few) ∙ is_zero ∙ last_byte 0 i (omega only few) omega,
+        subst (HoldsEach 1 ram (others ++ more)) (omega only) later)
+  holds_text (first ∷ rest) at others more (_, is_first, _, small, has) later =
+      (λ i few. ap ram (omega only few) ∙ is_first ∙ last_byte first i (omega only few) small,
+        holds_text rest (at + 1) others more has
+          (subst (HoldsEach 1 ram (others ++ more)) (omega only) later))
+
+  pub holds_texts : {readable : (address : ℕ) → Bool} (strings : List (List ℕ)) (at : ℕ)
+      (more : List ℕ)
+      → HasTexts readable ram strings at
+      → HoldsEach 1 ram more (at + length (terminated strings))
+      → HoldsEach 1 ram (terminated strings ++ more) at
+  holds_texts [] at more _ later = subst (HoldsEach 1 ram more) (omega only) later
+  holds_texts (first ∷ rest) at more (has, others) later =
+      holds_text first at (terminated rest) more has
+        (holds_texts rest (at + length first + 1) more others
+          (subst (HoldsEach 1 ram more) (omega only (count_bytes first rest)) later))
+
+-- In any memory that has the same bytes there.
+pub holds_elsewhere : (size : ℕ) (old new : ℕ → ℕ) (numbers : List ℕ) (at : ℕ)
+    → ((address : ℕ)
+        → (at ≤ address) × (address < at + size * length numbers)
+        → new address ≡ old address)
+    → HoldsEach size old numbers at
+    → HoldsEach size new numbers at
+holds_elsewhere _ _ _ [] _ _ _ = tt
+holds_elsewhere size old new (_ ∷ rest) at same (first, others) =
+    let more : size * length (0 ∷ rest) ≡ size + size * length rest = grind_qf in
+    (λ i few. same (at + i) (omega only (few, more)) ∙ first i few,
+      holds_elsewhere size old new rest (at + size)
+        (λ address inside. same address (omega only (inside, more))) others)
+
+pub count_pointers : (offset : ℕ) (strings : List (List ℕ))
+    → length (pointers_to offset strings) ≡ suc (length strings)
+count_pointers _ [] = refl
+count_pointers offset (first ∷ rest) = ap suc (count_pointers (offset + length first + 1) rest)
+
+count_addresses :
+    (start : ℕ) (strings : List (List ℕ)) → length (addresses_from start strings) ≡ suc (length strings)
+count_addresses _ [] = refl
+count_addresses start (first ∷ rest) = ap suc (count_addresses (start + length first + 1) rest)
+
+-- How many pointers there are in the two lists together, with their nulls.
+pub list_size : (start : ℕ) (arguments environment : List (List ℕ))
+    → length
+        (addresses_from start arguments
+          ++ (addresses_from (start + length (terminated arguments)) environment ++ []))
+      ≡ suc (length arguments) + suc (length environment)
+list_size start arguments environment =
+    let middle = start + length (terminated arguments) in
+    omega only (
+      length-append (addresses_from start arguments) (addresses_from middle environment ++ []),
+      length-append (addresses_from middle environment) [], count_addresses start arguments,
+      count_addresses middle environment)
+
+-- What the start code records is what the original's says.
+pub same_words : (arguments environment : List (List ℕ)) (list start : ℕ)
+    → words_of (bounds_from start list arguments environment)
+      ≡ words_for arguments environment list start
+same_words arguments environment list start =
+    let middle = length (terminated arguments) in
+    let argv = pointers_to 0 arguments in
+    let one : start + 0 ≡ start = omega only in
+    let three : start + length (terminated arguments ++ terminated environment)
+        ≡ start + middle + length (terminated environment) =
+      omega only (length-append (terminated arguments) (terminated environment)) in
+    let four : list + 0 ≡ list = omega only in
+    let five : list + 8 * length argv ≡ list + 8 * suc (length arguments) =
+      omega only (count_pointers 0 arguments) in
+    let six : list + 8 * length (argv ++ pointers_to middle environment)
+        ≡ list + 8 * suc (length arguments) + 8 * length environment + 8 =
+      omega only (length-append argv (pointers_to middle environment), count_pointers 0 arguments,
+        count_pointers middle environment) in
+    λ i. [ one i, start + middle, three i, four i, five i, six i ]

@@ -1,0 +1,788 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The first words of the start code, which record where the program's inputs lie. They are run here on the
+-- model of the processor.
+
+from Arm64.Decode use
+    add, bits64, bits8, branch_nonzero, decode, decode_more, ldr, post, richer, str, sum, unscaled
+use Arm64.Execute
+from Arm64.Execute use signed
+use Arm64.Richer
+from Arm64.Richer use decode_richer
+use Arm64.RicherRuns
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Entering use
+    AllOf, At, CanFind, Goes, Knows, finds, keeping, sets, step, word_of
+from Rattle.arm64_darwin.specs.Lemmas.Words use input_words
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Operands use same_load, same_store
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
+from Rattle.assembler.specs.Follows use AllPass
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.runtime_theory.specs.Lemmas.Bounds use with_words
+from RattleFunction.Processor use Cpu, Image
+from RattleLanguage.Bytes use range
+from RattleLinuxInputs.Inputs use terminated
+from RattleLists.Cases use by_test
+from native.Bool use eqb
+from native.List use get_or, length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Lists and strings in memory
+
+mod _ (readable : (address : ℕ) → Bool) (ram : ℕ → ℕ) where
+  -- Numbers of 8 bytes from `at` on, none of them zero, and then a zero.
+  abbrev pub HasList : (numbers : List ℕ) (at : ℕ) → Type 0
+  HasList [] at = AllPass readable (range at 8) × (load 8 at ram ≡ 0)
+  HasList (first ∷ rest) at =
+      AllPass readable (range at 8) × (load 8 at ram ≡ first) × (0 < first) × HasList rest (at + 8)
+
+  -- The bytes of a string, none of them zero, and then a zero.
+  abbrev pub HasText : (text : List ℕ) (at : ℕ) → Type 0
+  HasText [] at = AllPass readable (range at 1) × (ram at ≡ 0)
+  HasText (first ∷ rest) at =
+      AllPass readable (range at 1)
+      × (ram at ≡ first)
+      × (0 < first)
+      × (first < 256)
+      × HasText rest (at + 1)
+
+  -- Strings one right after another.
+  abbrev pub HasTexts : (texts : List (List ℕ)) (at : ℕ) → Type 0
+  HasTexts [] _ = Unit
+  HasTexts (first ∷ rest) at = HasText first at × HasTexts rest (at + length first + 1)
+
+  -- Where a list ends.
+  list_ends :
+      (numbers : List ℕ) (at : ℕ) → HasList numbers at → HasList [] (at + 8 * length numbers)
+  list_ends [] at has = subst (HasList []) {x = at} (omega only) has
+  list_ends (_ ∷ rest) at (_, _, _, has) =
+      subst (HasList []) {x = at + 8 + 8 * length rest} (omega only) (list_ends rest (at + 8) has)
+
+-- Where each of them starts.
+abbrev pub places_of : (texts : List (List ℕ)) (at : ℕ) → List ℕ
+places_of [] _ = []
+places_of (first ∷ rest) at = at ∷ places_of rest (at + length first + 1)
+
+pub count_places : (texts : List (List ℕ)) (at : ℕ) → length (places_of texts at) ≡ length texts
+count_places [] _ = refl
+count_places (first ∷ rest) at = ap suc (count_places rest (at + length first + 1))
+
+pub count_bytes : (first : List ℕ) (rest : List (List ℕ))
+    → length (terminated (first ∷ rest)) ≡ length first + 1 + length (terminated rest)
+count_bytes first rest = length-append first (0 ∷ terminated rest) ∙ omega only
+
+-- The six words that tell where all of it lies, in the order that a program finds them in.
+abbrev pub words_for : (arguments environment : List (List ℕ)) (list start : ℕ) → List ℕ
+words_for arguments environment list start =
+    let middle = start + length (terminated arguments) in
+    let variables = list + 8 * suc (length arguments) in
+    [ start, middle, middle + length (terminated environment), list, variables,
+      variables + 8 * length environment + 8 ]
+
+-- The last string, and the pointer to it, which is at `slot`.
+record HasLast (readable : (address : ℕ) → Bool) (ram : ℕ → ℕ) (slot end : ℕ) : Type 0 where
+  place : ℕ
+  text : List ℕ
+  can_read : AllPass readable (range slot 8)
+  points : load 8 slot ram ≡ place
+  is_some : 0 < place
+  is_there : HasText readable ram text place
+  is_last : place + length text + 1 ≡ end
+
+has_last :
+    (readable : (address : ℕ) → Bool) (ram : ℕ → ℕ) (first : List ℕ) (rest : List (List ℕ))
+    (list start : ℕ)
+    → HasList readable ram (places_of (first ∷ rest) start) list
+    → HasTexts readable ram (first ∷ rest) start
+    → HasLast readable ram (list + 8 * length rest) (start + length (terminated (first ∷ rest)))
+has_last readable ram first [] list start (may, points, is_more, _) (there, _) =
+    subst (λ slot. HasLast readable ram slot (start + length (terminated [ first ]))) {x = list}
+      (omega only)
+      (record {
+        place = start;
+        text = first;
+        can_read = may;
+        points = points;
+        is_some = is_more;
+        is_there = there;
+        is_last = omega only (count_bytes first []);
+      })
+has_last readable ram first (second ∷ rest) list start (_, _, _, others) (_, texts) =
+    let found =
+      has_last readable ram second rest (list + 8) (start + length first + 1) others texts in
+    subst (λ slot. HasLast readable ram slot (start + length (terminated (first ∷ second ∷ rest))))
+      {x = list + 8 + 8 * length rest} (omega only)
+      (record {
+        place = found.place;
+        text = found.text;
+        can_read = found.can_read;
+        points = found.points;
+        is_some = found.is_some;
+        is_there = found.is_there;
+        is_last = omega only (found.is_last, count_bytes first (second ∷ rest));
+      })
+
+one_byte : (ram : ℕ → ℕ) (at : ℕ) → Execute.load 1 at ram ≡ ram at % 256
+unfolding Execute.load
+one_byte ram at = omega only
+
+-- What the lists and the strings have to be. A process with neither has nothing for the bounds to tell of,
+-- and the code puts them all after the lists.
+pub record HasGiven {readable : (address : ℕ) → Bool} (ram : ℕ → ℕ)
+    (arguments environment : List (List ℕ)) (list start : ℕ) : Type 0 where
+  pub arguments_there : HasList readable ram (places_of arguments start) list
+  pub variables_there :
+      HasList readable ram
+        (places_of environment (start + length (terminated arguments)))
+        (list + 8 * suc (length arguments))
+  pub argument_texts : HasTexts readable ram arguments start
+  pub variable_texts : HasTexts readable ram environment (start + length (terminated arguments))
+  pub are_few : length arguments < 2 ^ 32
+  pub are_low :
+      (list + 8 * suc (length arguments) + 8 * length environment + 8 < 2 ^ 47)
+      × (start + length (terminated arguments) + length (terminated environment) < 2 ^ 47)
+  pub where_none : length arguments + length environment ≡ 0 → start ≡ list + 16
+
+-- ## The code
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (at sp to_bounds : ℕ) {more : List ℕ} (words : HasWords image at (input_words to_bounds more))
+    (is_aligned : at % 4 ≡ 0) (is_low : at + 108 < 2 ^ 47) where
+  word : (k : ℕ) → k < 27 → HasWord image (at + 4 * k) (get_or (input_words to_bounds more) k 0)
+  word k inside = word_of words k (omega only inside)
+
+  abbrev Does : Cpu Registers → Type 0
+  Does = Goes {image = image} {readable = readable} {writable = writable} Goal at sp
+
+  abbrev Is : (offset : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  Is = At {image = image} {readable = readable} {writable = writable} Goal at sp
+
+  abbrev only_these : {offset : ℕ} {known kept : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → (AllOf known now.registers.x → AllOf kept now.registers.x)
+      → Is offset known ram now
+      → Is offset kept ram now
+  only_these = keeping {image = image} {readable = readable} {writable = writable} Goal at sp
+
+  mod _ (ram : ℕ → ℕ) (count list variables : ℕ)
+      (are_low : (list < 2 ^ 47) × (variables < 2 ^ 47)) where
+    abbrev Given : List (ℕ × ℕ)
+    Given = [ (0, count), (1, list), (2, variables) ]
+
+    -- ### Past the null of the second list
+
+    reads_next : (from : ℕ) (now : Cpu Registers)
+        → from + 8 < 2 ^ 47
+        → AllPass readable (range from 8)
+        → Is 4 ((9, from) ∷ Given) ram now
+        → ((after : Cpu Registers)
+            → Is 8 ((10, load 8 from ram) ∷ (9, from + 8) ∷ Given) ram after
+            → Does after)
+        → Does now
+    unfolding decode
+    reads_next from now low may knows rest =
+        let nine : now.registers.x 9 % 2 ^ 64 ≡ from = knows.has.0 in
+        step Goal at sp {i = ldr bits64 post 10 9 8} knows.at (omega only is_aligned)
+          (word 1 (omega only)) refl refl (rw nine may)
+          (rest _ (record {
+            at = rw knows.at (omega only is_low);
+            has_sp = knows.has_sp;
+            has =
+                (rw (nine, knows.has_ram)
+                    (ap (◌% 2 ^ 64) (same_load 8 from ram) ∙ omega only (load-lt 8 from ram)),
+                  (rw nine (omega only low), knows.has.1));
+            has_ram = knows.has_ram;
+          }))
+
+    passes_list : (numbers : List ℕ) (from : ℕ) (now : Cpu Registers)
+        → from + 8 * length numbers + 8 < 2 ^ 47
+        → HasList readable ram numbers from
+        → Is 4 ((9, from) ∷ Given) ram now
+        → ((after : Cpu Registers)
+            → Is 12 ((9, from + 8 * length numbers + 8) ∷ Given) ram after
+            → Does after)
+        → Does now
+    unfolding decode decode_more
+    passes_list [] from now low (may, is_null) knows rest =
+        reads_next from now (omega only low) may knows λ now a.
+          let zero_there : eqb (now.registers.x 10 % 2 ^ 64) 0 ≡ true =
+            grind_qf only (a.has.0, is_null) in
+          let same : from + 8 ≡ from + 8 * 0 + 8 = omega only in
+          step Goal at sp {i = branch_nonzero 10 524287} a.at (omega only is_aligned)
+            (word 2 (omega only)) refl refl tt
+            (rest _ (record {
+              at = rw (zero_there, a.at) (omega only is_low);
+              has_sp = a.has_sp;
+              has = (a.has.1.0 ∙ same, a.has.1.1);
+              has_ram = a.has_ram;
+            }))
+    passes_list (first ∷ others) from now low (may, is_first, is_more, has) knows rest =
+        reads_next from now (omega only low) may knows λ now a.
+          let some_there : eqb (now.registers.x 10 % 2 ^ 64) 0 ≡ false =
+            grind_qf only (a.has.0, is_first, is_more) in
+          let same : from + 8 + 8 * length others + 8 ≡ from + 8 * suc (length others) + 8 =
+            omega only in
+          step Goal at sp {i = branch_nonzero 10 524287} a.at (omega only is_aligned)
+            (word 2 (omega only)) refl refl tt
+            (passes_list others (from + 8) _ (omega only low) has
+              (record {
+                at = rw (some_there, a.at) (omega only is_low);
+                has_sp = a.has_sp;
+                has = a.has.1;
+                has_ram = a.has_ram;
+              })
+              λ after b. rest after (record {
+                at = b.at;
+                has_sp = b.has_sp;
+                has = (b.has.0 ∙ same, b.has.1);
+                has_ram = b.has_ram;
+              }))
+
+    -- ### To the end of the last string
+
+    mod _ (after : ℕ) (after_is_low : after < 2 ^ 47) where
+      abbrev Later : List (ℕ × ℕ)
+      Later = (9, after) ∷ Given
+
+      reads_byte : (from : ℕ) (now : Cpu Registers)
+          → from + 1 < 2 ^ 47
+          → AllPass readable (range from 1)
+          → Is 32 ((11, from) ∷ Later) ram now
+          → ((next : Cpu Registers)
+              → Is 36 ((10, ram from % 256) ∷ (11, from + 1) ∷ Later) ram next
+              → Does next)
+          → Does now
+      unfolding decode
+      reads_byte from now low may knows rest =
+          let eleven : now.registers.x 11 % 2 ^ 64 ≡ from = knows.has.0 in
+          step Goal at sp {i = ldr bits8 post 10 11 1} knows.at (omega only is_aligned)
+            (word 8 (omega only)) refl refl (rw eleven may)
+            (rest _ (record {
+              at = rw knows.at (omega only is_low);
+              has_sp = knows.has_sp;
+              has = (rw (eleven, knows.has_ram) (ap (◌% 2 ^ 64) (one_byte ram from) ∙ omega only),
+                  (rw eleven (omega only low), knows.has.1));
+              has_ram = knows.has_ram;
+            }))
+
+      passes_text : (text : List ℕ) (from : ℕ) (now : Cpu Registers)
+          → from + length text + 1 < 2 ^ 47
+          → HasText readable ram text from
+          → Is 32 ((11, from) ∷ Later) ram now
+          → ((next : Cpu Registers)
+              → Is 40 ((11, from + length text + 1) ∷ Later) ram next
+              → Does next)
+          → Does now
+      unfolding decode decode_more
+      passes_text [] from now low (may, is_null) knows rest =
+          reads_byte from now (omega only low) may knows λ now a.
+            let zero_there : eqb (now.registers.x 10 % 2 ^ 64) 0 ≡ true =
+              grind_qf only (a.has.0, is_null) in
+            let same : from + 1 ≡ from + 0 + 1 = omega only in
+            step Goal at sp {i = branch_nonzero 10 524287} a.at (omega only is_aligned)
+              (word 9 (omega only)) refl refl tt
+              (rest _ (record {
+                at = rw (zero_there, a.at) (omega only is_low);
+                has_sp = a.has_sp;
+                has = (a.has.1.0 ∙ same, a.has.1.1);
+                has_ram = a.has_ram;
+              }))
+      passes_text (first ∷ others) from now low (may, is_first, is_more, small, has) knows rest =
+          reads_byte from now (omega only low) may knows λ now a.
+            let some_there : eqb (now.registers.x 10 % 2 ^ 64) 0 ≡ false =
+              grind_qf only (a.has.0, is_first, is_more, small) in
+            let same : from + 1 + length others + 1 ≡ from + suc (length others) + 1 = omega only in
+            step Goal at sp {i = branch_nonzero 10 524287} a.at (omega only is_aligned)
+              (word 9 (omega only)) refl refl tt
+              (passes_text others (from + 1) _ (omega only low) has
+                (record {
+                  at = rw (some_there, a.at) (omega only is_low);
+                  has_sp = a.has_sp;
+                  has = a.has.1;
+                  has_ram = a.has_ram;
+                })
+                λ next b. rest next (record {
+                  at = b.at;
+                  has_sp = b.has_sp;
+                  has = (b.has.0 ∙ same, b.has.1);
+                  has_ram = b.has_ram;
+                }))
+
+      -- From where X11 has the pointer to the last one.
+      passes_last : {slot end : ℕ} (last : HasLast readable ram slot end) (now : Cpu Registers)
+          → end < 2 ^ 47
+          → Is 32 ((11, load 8 slot ram) ∷ Later) ram now
+          → ((next : Cpu Registers) → Is 40 ((11, end) ∷ Later) ram next → Does next)
+          → Does now
+      passes_last last now low knows rest =
+          passes_text last.text last.place now (omega only (last.is_last, low)) last.is_there
+            (only_these (λ all. (all.0 ∙ last.points, all.1)) knows)
+            λ next b. rest next (only_these (λ all. (all.0 ∙ last.is_last, all.1)) b)
+
+      -- Where there is a variable, the last pointer is right before the null.
+      finds_variable : {slot end : ℕ} (last : HasLast readable ram slot end) (now : Cpu Registers)
+          → slot + 16 ≡ after
+          → end < 2 ^ 47
+          → Is 12 Later ram now
+          → ((next : Cpu Registers) → Is 40 ((11, end) ∷ Later) ram next → Does next)
+          → Does now
+      unfolding decode decode_more
+      finds_variable {slot} last now is_slot low knows rest =
+          let place : (now.registers.x 9 % 2 ^ 64 + signed 9 496) % 2 ^ 64 ≡ slot =
+            rw knows.has.0 (omega only (is_slot, after_is_low)) in
+          sets Goal at sp {value = load 8 slot ram} {i = ldr bits64 unscaled 11 9 496} 12 16 11 _
+            knows (is_aligned, refl, omega only is_low, refl) (word 3 (omega only)) refl refl
+            (rw place last.can_read) refl
+            (rw (place, knows.has_ram, same_load 8 slot ram) (omega only (load-lt 8 slot ram))) refl
+            λ now a.
+              let some_there : eqb (now.registers.x 11 % 2 ^ 64) 0 ≡ false =
+                grind_qf only (a.has.0, last.points, last.is_some) in
+              step Goal at sp {i = branch_nonzero 11 4} a.at (omega only is_aligned)
+                (word 4 (omega only)) refl refl tt
+                (passes_last last _ low
+                  (record {
+                    at = rw (some_there, a.at) (omega only is_low);
+                    has_sp = a.has_sp;
+                    has = a.has;
+                    has_ram = a.has_ram;
+                  })
+                  rest)
+
+      -- Where there is none, that is the first list's null.
+      finds_none : (now : Cpu Registers) (slot : ℕ)
+          → slot + 16 ≡ after
+          → HasList readable ram [] slot
+          → Is 12 Later ram now
+          → ((next : Cpu Registers) → Is 24 ((11, after) ∷ Later) ram next → Does next)
+          → Does now
+      unfolding decode decode_more
+      finds_none now slot is_slot (may, is_null) knows rest =
+          let place : (now.registers.x 9 % 2 ^ 64 + signed 9 496) % 2 ^ 64 ≡ slot =
+            rw knows.has.0 (omega only (is_slot, after_is_low)) in
+          sets Goal at sp {value = 0} {i = ldr bits64 unscaled 11 9 496} 12 16 11 _ knows
+            (is_aligned, refl, omega only is_low, refl) (word 3 (omega only)) refl refl
+            (rw place may) refl (rw (place, knows.has_ram, same_load 8 slot ram, is_null) refl) refl
+            λ now a.
+              let zero_there : eqb (now.registers.x 11 % 2 ^ 64) 0 ≡ true = grind_qf only a.has.0 in
+              step Goal at sp {i = branch_nonzero 11 4} a.at (omega only is_aligned)
+                (word 4 (omega only)) refl refl tt
+                (sets Goal at sp {value = after} {i = sum add 11 9 31} {known = Later} 20 24 11 _
+                  (record {
+                    at = rw (zero_there, a.at) (omega only is_low);
+                    has_sp = a.has_sp;
+                    has = a.has.1;
+                    has_ram = a.has_ram;
+                  })
+                  (is_aligned, refl, omega only is_low, refl) (word 5 (omega only)) refl refl tt
+                  refl (rw a.has.1.0 (omega only after_is_low)) refl rest)
+
+      finds_argument : {slot end : ℕ} (last : HasLast readable ram slot end) (now : Cpu Registers)
+          → slot + 24 ≡ after
+          → (0 < count) × (count < 2 ^ 32)
+          → end < 2 ^ 47
+          → Is 24 ((11, after) ∷ Later) ram now
+          → ((next : Cpu Registers) → Is 40 ((11, end) ∷ Later) ram next → Does next)
+          → Does now
+      unfolding decode decode_more decode_richer
+      finds_argument {slot} last now is_slot is_more low knows rest =
+          let zero_not : eqb (RicherRuns.low false now.registers 0) 0 ≡ false =
+            grind_qf only (knows.has.1.1.0, is_more) in
+          step Goal at sp {i = richer (Richer.branch_zero false 4 0)} knows.at
+            (omega only is_aligned) (word 6 (omega only)) refl refl tt
+            (reads_it _ (record {
+              at = rw (zero_not, knows.at) (omega only is_low);
+              has_sp = knows.has_sp;
+              has = knows.has.1;
+              has_ram = knows.has_ram;
+            }))
+        where
+          reads_it : (now : Cpu Registers) → Is 28 Later ram now → Does now
+          reads_it now a =
+              let place : (now.registers.x 9 % 2 ^ 64 + signed 9 488) % 2 ^ 64 ≡ slot =
+                rw a.has.0 (omega only (is_slot, after_is_low)) in
+              sets Goal at sp {value = load 8 slot ram} {i = ldr bits64 unscaled 11 9 488} 28 32 11
+                _ a (is_aligned, refl, omega only is_low, refl) (word 7 (omega only)) refl refl
+                (rw place last.can_read) refl
+                (rw (place, a.has_ram, same_load 8 slot ram) (omega only (load-lt 8 slot ram))) refl
+                λ now b. passes_last last now low b rest
+
+      no_argument : (now : Cpu Registers)
+          → count ≡ 0
+          → Is 24 ((11, after) ∷ Later) ram now
+          → ((next : Cpu Registers) → Is 40 ((11, after) ∷ Later) ram next → Does next)
+          → Does now
+      unfolding decode decode_more decode_richer
+      no_argument now none knows rest =
+          let is_zero : eqb (RicherRuns.low false now.registers 0) 0 ≡ true =
+            grind_qf only (knows.has.1.1.0, none) in
+          step Goal at sp {i = richer (Richer.branch_zero false 4 0)} knows.at
+            (omega only is_aligned) (word 6 (omega only)) refl refl tt
+            (rest _ (record {
+              at = rw (is_zero, knows.at) (omega only is_low);
+              has_sp = knows.has_sp;
+              has = knows.has;
+              has_ram = knows.has_ram;
+            }))
+
+    -- ### Where the strings and the variables start
+
+    -- `other` where the word is null.
+    abbrev or_else : (word other : ℕ) → ℕ
+    or_else word other = cond (eqb word 0) other word
+
+    mod _ (after end : ℕ) (are_low_too : (after < 2 ^ 47) × (end < 2 ^ 47)) where
+      abbrev Ended : List (ℕ × ℕ)
+      Ended = (11, end) ∷ (9, after) ∷ Given
+
+      takes_middle : (now : Cpu Registers)
+          → AllPass readable (range variables 8)
+          → Is 40 Ended ram now
+          → ((next : Cpu Registers)
+              → Is 52 ((12, or_else (load 8 variables ram) end) ∷ Ended) ram next
+              → Does next)
+          → Does now
+      unfolding decode decode_more
+      takes_middle now may knows rest =
+          let word_there = load 8 variables ram in
+          let place : (now.registers.x 2 % 2 ^ 64 + signed 9 0) % 2 ^ 64 ≡ variables =
+            rw knows.has.1.1.1.1.0 (omega only are_low) in
+          sets Goal at sp {value = word_there} {i = ldr bits64 unscaled 12 2 0} 40 44 12 _ knows
+            (is_aligned, refl, omega only is_low, refl) (word 10 (omega only)) refl refl
+            (rw place may) refl
+            (rw (place, knows.has_ram, same_load 8 variables ram)
+              (omega only (load-lt 8 variables ram)))
+            refl
+            λ now a.
+              step Goal at sp {i = branch_nonzero 12 2} a.at (omega only is_aligned)
+                (word 11 (omega only)) refl refl tt
+                (by_test (eqb word_there 0)
+                  (λ zero.
+                    let zero_there : eqb (now.registers.x 12 % 2 ^ 64) 0 ≡ true = rw a.has.0 zero in
+                    sets Goal at sp {value = end} {i = sum add 12 11 31} {known = Ended} 48 52 12 _
+                      (record {
+                        at = rw (zero_there, a.at) (omega only is_low);
+                        has_sp = a.has_sp;
+                        has = a.has.1;
+                        has_ram = a.has_ram;
+                      })
+                      (is_aligned, refl, omega only is_low, refl) (word 12 (omega only)) refl refl
+                      tt refl (rw a.has.1.0 (omega only are_low_too)) refl
+                      λ next b. rest next (
+                        only_these
+                          (λ all. (all.0 ∙ sym (ap (λ is. cond is end word_there) zero), all.1)) b))
+                  λ some_there.
+                    let not_zero : eqb (now.registers.x 12 % 2 ^ 64) 0 ≡ false =
+                      rw a.has.0 some_there in
+                    rest _ (record {
+                      at = rw (not_zero, a.at) (omega only is_low);
+                      has_sp = a.has_sp;
+                      has = (a.has.0 ∙ sym (ap (λ is. cond is end word_there) some_there), a.has.1);
+                      has_ram = a.has_ram;
+                    }))
+
+      takes_start : (middle : ℕ) (now : Cpu Registers)
+          → middle < 2 ^ 64
+          → AllPass readable (range list 8)
+          → Is 52 ((12, middle) ∷ Ended) ram now
+          → ((next : Cpu Registers)
+              → Is 64 ((13, or_else (load 8 list ram) middle) ∷ (12, middle) ∷ Ended) ram next
+              → Does next)
+          → Does now
+      unfolding decode decode_more
+      takes_start middle now small may knows rest =
+          let word_there = load 8 list ram in
+          let place : (now.registers.x 1 % 2 ^ 64 + signed 9 0) % 2 ^ 64 ≡ list =
+            rw knows.has.1.1.1.1.0 (omega only are_low) in
+          sets Goal at sp {value = word_there} {i = ldr bits64 unscaled 13 1 0} 52 56 13 _ knows
+            (is_aligned, refl, omega only is_low, refl) (word 13 (omega only)) refl refl
+            (rw place may) refl
+            (rw (place, knows.has_ram, same_load 8 list ram) (omega only (load-lt 8 list ram))) refl
+            λ now a.
+              step Goal at sp {i = branch_nonzero 13 2} a.at (omega only is_aligned)
+                (word 14 (omega only)) refl refl tt
+                (by_test (eqb word_there 0)
+                  (λ zero.
+                    let zero_there : eqb (now.registers.x 13 % 2 ^ 64) 0 ≡ true = rw a.has.0 zero in
+                    sets Goal at sp {value = middle} {i = sum add 13 12 31}
+                      {known = (12, middle) ∷ Ended} 60 64 13 _
+                      (record {
+                        at = rw (zero_there, a.at) (omega only is_low);
+                        has_sp = a.has_sp;
+                        has = a.has.1;
+                        has_ram = a.has_ram;
+                      })
+                      (is_aligned, refl, omega only is_low, refl) (word 15 (omega only)) refl refl
+                      tt refl (rw a.has.1.0 (omega only small)) refl
+                      λ next b. rest next (
+                        only_these
+                          (λ all. (all.0 ∙ sym (ap (λ is. cond is middle word_there) zero), all.1))
+                          b))
+                  λ some_there.
+                    let not_zero : eqb (now.registers.x 13 % 2 ^ 64) 0 ≡ false =
+                      rw a.has.0 some_there in
+                    rest _ (record {
+                      at = rw (not_zero, a.at) (omega only is_low);
+                      has_sp = a.has_sp;
+                      has = (a.has.0 ∙ sym (ap (λ is. cond is middle word_there) some_there),
+                          a.has.1);
+                      has_ram = a.has_ram;
+                    }))
+
+      -- ### The six stores
+
+      mod _ (start middle bounds : ℕ) (bounds_are_low : bounds + 48 < 2 ^ 47)
+          (may : (offset : ℕ) → offset ≤ 40 → AllPass writable (range (bounds + offset) 8)) where
+        abbrev Found : List (ℕ × ℕ)
+        Found = (16, bounds) ∷ (13, start) ∷ (12, middle) ∷ Ended
+
+        records : {code : ℕ} (k t offset value : ℕ) (before : ℕ → ℕ) (now : Cpu Registers)
+            → (offset ≤ 40) × (k < 27) × (signed 9 offset ≡ offset)
+            → HasWord image (at + 4 * k) code
+            → decode code ≡ some (str bits64 unscaled t 16 offset)
+            → eqb t 31 ≡ false
+            → (AllOf Found now.registers.x → now.registers.x t % 2 ^ 64 ≡ value)
+            → Is (4 * k) Found before now
+            → ((next : Cpu Registers)
+                → Is (4 * k + 4) Found (stored 8 (bounds + offset) value before) next
+                → Does next)
+            → Does now
+        records k t offset value before now (few, inside, is_offset) has means no_zero of knows
+              rest =
+            let place : (now.registers.x 16 % 2 ^ 64 + signed 9 offset) % 2 ^ 64 ≡ bounds + offset =
+              rw (knows.has.0, is_offset) (omega only (bounds_are_low, few)) in
+            step Goal at sp {i = str bits64 unscaled t 16 offset} knows.at (omega only is_aligned)
+              has means refl (rw place (may offset few))
+              (rest _ (record {
+                at = rw knows.at (omega only (is_low, inside));
+                has_sp = knows.has_sp;
+                has = knows.has;
+                has_ram =
+                    rw (place, no_zero, of knows.has, knows.has_ram)
+                      (same_store 8 (bounds + offset) value before);
+              }))
+
+        records_all : (now : Cpu Registers)
+            → Is 84 Found ram now
+            → ((next : Cpu Registers)
+                → Is 108 []
+                    (with_words [ start, middle, end, list, variables, after ] bounds ram)
+                    next
+                → Does next)
+            → Does now
+        unfolding decode
+        records_all now knows rest =
+            let first : bounds ≡ bounds + 0 = omega only in
+            records 21 13 0 start ram now (omega only, omega only, refl) (word 21 (omega only)) refl
+              refl (λ all. all.1.0) knows
+              λ now a.
+                records 22 12 8 middle _ now (omega only, omega only, refl) (word 22 (omega only))
+                  refl refl (λ all. all.1.1.0) a
+                  λ now b.
+                    records 23 11 16 end _ now (omega only, omega only, refl) (word 23 (omega only))
+                      refl refl (λ all. all.1.1.1.0) b
+                      λ now c.
+                        records 24 1 24 list _ now (omega only, omega only, refl)
+                          (word 24 (omega only)) refl refl (λ all. all.1.1.1.1.1.1.0) c
+                          λ now d.
+                            records 25 2 32 variables _ now (omega only, omega only, refl)
+                              (word 25 (omega only)) refl refl (λ all. all.1.1.1.1.1.1.1.0) d
+                              λ now e.
+                                records 26 9 40 after _ now (omega only, omega only, refl)
+                                  (word 26 (omega only)) refl refl (λ all. all.1.1.1.1.0) e
+                                  λ now f. rest now (record {
+                                    at = f.at;
+                                    has_sp = f.has_sp;
+                                    has = tt;
+                                    has_ram = f.has_ram ∙ in_a_row bounds ram;
+                                  })
+          where
+            in_a_row : (at : ℕ) (ram : ℕ → ℕ)
+                → stored 8 (at + 40) after (
+                    stored 8 (at + 32) variables (
+                      stored 8 (at + 24) list (
+                        stored 8
+                          (at + 16)
+                          end
+                          (stored 8 (at + 8) middle (stored 8 (at + 0) start ram)))))
+                  ≡ with_words [ start, middle, end, list, variables, after ] at ram
+            in_a_row at ram =
+                let zero_more : at + 0 ≡ at = omega only in
+                let two : at + 16 ≡ at + 8 + 8 = omega only in
+                let three : at + 24 ≡ at + 8 + 8 + 8 = omega only in
+                let four : at + 32 ≡ at + 8 + 8 + 8 + 8 = omega only in
+                let five : at + 40 ≡ at + 8 + 8 + 8 + 8 + 8 = omega only in
+                λ i. stored 8 (five i) after (
+                  stored 8 (four i) variables (
+                    stored 8 (three i) list (
+                      stored 8 (two i) end
+                        (stored 8 (at + 8) middle (stored 8 (zero_more i) start ram)))))
+
+  -- ## All of it
+
+  pub notes : (ram : ℕ → ℕ) (arguments environment : List (List ℕ)) (list start bounds : ℕ)
+      → HasGiven {readable = readable} ram arguments environment list start
+      → CanFind {image = image} {readable = readable} {writable = writable} Goal at sp 64 bounds ram
+      → (bounds + 48 < 2 ^ 47)
+        × ((offset : ℕ) → offset ≤ 40 → AllPass writable (range (bounds + offset) 8))
+      → (now : Cpu Registers)
+      → Is 0 [ (0, length arguments), (1, list), (2, list + 8 * suc (length arguments)) ] ram now
+      → ((next : Cpu Registers)
+          → Is 108 [] (with_words (words_for arguments environment list start) bounds ram) next
+          → Does next)
+      → Does now
+  unfolding decode
+  notes ram arguments environment list start bounds given can_find (bounds_low, may) now knows
+        rest =
+      sets Goal at sp {value = variables} {i = sum add 9 2 31} 0 4 9 _ knows
+        (is_aligned, refl, omega only is_low, refl) (word 0 (omega only)) refl refl tt refl
+        (rw knows.has.1.1.0 (omega only lists_low)) refl
+        λ now a.
+          passes_list ram count list variables lists_low (places_of environment middle) variables
+            now (omega only (counted, given.are_low)) given.variables_there a
+            λ now b.
+              finds_end environment arguments now refl refl
+                (only_these (λ all. (all.0 ∙ ap (λ n. variables + 8 * n + 8) counted, all.1)) b)
+                λ now c.
+                  takes_middle ram count list variables lists_low after end both_low now
+                    (starts_readable (places_of environment middle) variables given.variables_there)
+                    c
+                    λ now d.
+                      takes_start ram count list variables lists_low after end both_low middle now
+                        (omega only given.are_low)
+                        (starts_readable (places_of arguments start) list given.arguments_there)
+                        (only_these (λ all. (all.0 ∙ is_middle environment refl, all.1)) d)
+                        λ now e.
+                          finds Goal at sp 64
+                            (only_these (λ all. (all.0 ∙ is_start arguments refl, all.1)) e)
+                            can_find (word 16 (omega only)) (word 17 (omega only))
+                            (word 18 (omega only)) (word 19 (omega only)) (refl, refl)
+                            λ now f.
+                              records_all ram count list variables lists_low after end both_low
+                                start middle bounds bounds_low may now f rest
+    where
+      count : ℕ
+      count = length arguments
+
+      middle : ℕ
+      middle = start + length (terminated arguments)
+
+      end : ℕ
+      end = middle + length (terminated environment)
+
+      variables : ℕ
+      variables = list + 8 * suc (length arguments)
+
+      after : ℕ
+      after = variables + 8 * length environment + 8
+
+      counted : length (places_of environment middle) ≡ length environment
+      counted = count_places environment middle
+
+      lists_low : (list < 2 ^ 47) × (variables < 2 ^ 47)
+      lists_low = omega only given.are_low
+
+      both_low : (after < 2 ^ 47) × (end < 2 ^ 47)
+      both_low = omega only given.are_low
+
+      starts_readable : (numbers : List ℕ) (at : ℕ)
+          → HasList readable ram numbers at
+          → AllPass readable (range at 8)
+      starts_readable [] _ has = has.0
+      starts_readable (_ ∷ _) _ has = has.0
+
+      is_middle : (those : List (List ℕ))
+          → those ≡ environment
+          → or_else ram count list variables lists_low (load 8 variables ram) end ≡ middle
+      is_middle [] same =
+          let null : load 8 variables ram ≡ 0 =
+            (subst (λ all. HasList readable ram (places_of all middle) variables) (sym same)
+              given.variables_there).1 in
+          let nothing : length (terminated environment) ≡ 0 =
+            sym (ap (λ all. length (terminated all)) same) in
+          rw null (omega only nothing)
+      is_middle (_ ∷ _) same =
+          let has =
+            subst (λ all. HasList readable ram (places_of all middle) variables) (sym same)
+              given.variables_there in
+          grind_qf only (has.1, has.2)
+
+      is_start : (those : List (List ℕ))
+          → those ≡ arguments
+          → or_else ram count list variables lists_low (load 8 list ram) middle ≡ start
+      is_start [] same =
+          let null : load 8 list ram ≡ 0 =
+            (subst (λ all. HasList readable ram (places_of all start) list) (sym same)
+              given.arguments_there).1 in
+          let nothing : length (terminated arguments) ≡ 0 =
+            sym (ap (λ all. length (terminated all)) same) in
+          rw null (omega only nothing)
+      is_start (_ ∷ _) same =
+          let has =
+            subst (λ all. HasList readable ram (places_of all start) list) (sym same)
+              given.arguments_there in
+          grind_qf only (has.1, has.2)
+
+      finds_end : (variables_too arguments_too : List (List ℕ)) (now : Cpu Registers)
+          → variables_too ≡ environment
+          → arguments_too ≡ arguments
+          → Is 12 ((9, after) ∷ Given ram count list variables lists_low) ram now
+          → ((next : Cpu Registers)
+              → Is 40 (Ended ram count list variables lists_low after end both_low) ram next
+              → Does next)
+          → Does now
+      finds_end (first ∷ others) _ now same _ knows rest =
+          let last : HasLast readable ram (variables + 8 * length others) end =
+            subst
+              (λ all.
+                HasLast readable ram (variables + 8 * length others)
+                  (middle + length (terminated all)))
+              same
+              (has_last readable ram first others variables middle
+                (subst (λ all. HasList readable ram (places_of all middle) variables) (sym same)
+                  given.variables_there)
+                (subst (λ all. HasTexts readable ram all middle) (sym same)
+                  given.variable_texts)) in
+          finds_variable ram count list variables lists_low after both_low.0 last now
+            (omega only (ap length same)) both_low.1 knows rest
+      finds_end [] [] now no_variables no_arguments knows rest =
+          let null : HasList readable ram [] list =
+            subst (λ all. HasList readable ram (places_of all start) list) (sym no_arguments)
+              given.arguments_there in
+          let at_start : start ≡ list + 16 =
+            given.where_none (omega only (ap length no_variables, ap length no_arguments)) in
+          let is_after : after ≡ end = omega only (at_start, ap length no_variables,
+            ap length no_arguments, ap (λ all. length (terminated all)) no_variables,
+            ap (λ all. length (terminated all)) no_arguments) in
+          finds_none ram count list variables lists_low after both_low.0 now list
+            (omega only (ap length no_variables, ap length no_arguments)) null knows
+            λ now a.
+              no_argument ram count list variables lists_low after both_low.0 now
+                (sym (ap length no_arguments)) a
+                λ next b. rest next (only_these (λ all. (all.0 ∙ is_after, all.1)) b)
+      finds_end [] (first ∷ others) now no_variables same knows rest =
+          let has =
+            subst (λ all. HasList readable ram (places_of all start) list) (sym same)
+              given.arguments_there in
+          let counted_too = count_places (first ∷ others) start in
+          let null : HasList readable ram [] (list + 8 * suc (length others)) =
+            subst (HasList readable ram []) (omega only counted_too)
+              (list_ends readable ram (places_of (first ∷ others) start) list has) in
+          let nothing = ap (λ all. length (terminated all)) no_variables in
+          let last : HasLast readable ram (list + 8 * length others) end =
+            subst (HasLast readable ram (list + 8 * length others))
+              {x = start + length (terminated (first ∷ others))}
+              (omega only (nothing, ap (λ all. length (terminated all)) same))
+              (has_last readable ram first others list start has
+                (subst (λ all. HasTexts readable ram all start) (sym same) given.argument_texts)) in
+          finds_none ram count list variables lists_low after both_low.0 now
+            (list + 8 * suc (length others)) (omega only (ap length no_variables, ap length same))
+            null knows
+            λ now a.
+              finds_argument ram count list variables lists_low after both_low.0 last now
+                (omega only (ap length no_variables, ap length same))
+                (omega only (ap length same, given.are_few)) both_low.1 a rest

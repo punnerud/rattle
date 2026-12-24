@@ -8,21 +8,24 @@
 from Arm64.Decode use decode
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Called use AreApart, Called, calling, computes_at, room_for
 from Rattle.arm64_darwin.specs.Chip use
-    Silent, adds_zero, asks_error, closes_map, darwin_chip, detaches_itself, opens_map, place_of,
-    quiet_of, silent_symbol, tells_id, tells_self, tells_task
+    Silent, add_symbol, adds_zero, asks_error, closes_map, darwin_chip, detaches_itself,
+    error_symbol, opens_map, place_of, silent_symbol, tells_id, tells_self, tells_task
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
     Call, IsDarwin, Returns, argument, break_word, exits, gives_way, maps_pages, reads_file,
-    service_for, sets_action, symbol_of, unmaps_pages, waits_on, wakes_all, wakes_one, writes_file
+    reads_nothing, service_for, sets_action, symbol_of, unmaps_pages, waits_on, wakes_all,
+    wakes_one, writes_file
 from Rattle.arm64_theory.specs.Chip use HasWord
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from RattleBehavior.Behavior use overflowed, panicked
 from RattleFunction.Processor use Image
 from RattleLanguage.Bytes use in_range
-from RattleLanguage.Options use find
+from RattleLanguage.Options use find, is_some
 from RattleLists.Cases use both_true, by_test as by_bool
+from RattleTables.Table use IsIn
 from RattleThreads.Kernel use Kernel, Service, ends_process
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true, ◌&&◌
@@ -32,8 +35,8 @@ from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev pub all_calls : List Call
-all_calls = [ exits, maps_pages, unmaps_pages, reads_file, writes_file, waits_on, wakes_one,
-    wakes_all, gives_way, sets_action ]
+all_calls = [ exits, maps_pages, unmaps_pages, reads_file, reads_nothing, writes_file, waits_on,
+    wakes_one, wakes_all, gives_way, sets_action ]
 
 -- `dyld` finds each of the functions somewhere else.
 pub record AreDistinct (address_of : Name → ℕ) : Type 0 where
@@ -66,8 +69,38 @@ word_is image address word =
     && byte_is image address word 2
     && byte_is image address word 3
 
-mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (image : Image)
-    (abi : Running.Abi (darwin_chip (quiet_of address_of may_call))) where
+-- The functions that compute a number are outside the program too, and none is one that the kernel serves here.
+pub record AreBeside (address_of : Name → ℕ) (called : List Called) (image : Image) : Type 0 where
+  pub no_byte : (it : Called) → IsIn it called → image.bytes (address_of it.name) ≡ none
+  pub no_call : (it : Called)
+      → IsIn it called
+      → (call : Call) → ¬ (address_of (symbol_of call) ≡ address_of it.name)
+
+pub none_called : {address_of : Name → ℕ} → AreApart address_of []
+none_called = record { does = λ _ never. absurd never; differs = λ _ never. absurd never }
+
+pub none_beside : {address_of : Name → ℕ} {image : Image} → AreBeside address_of [] image
+none_beside = record { no_byte = λ _ never. absurd never; no_call = λ _ never. absurd never }
+
+-- An address that something computes at is that of one of them.
+pub whose : (address_of : Name → ℕ) (called : List Called) (address : ℕ)
+    → is_some (computes_at address_of called address) ≡ true
+    → (it : Called) × IsIn it called × (address ≡ address_of it.name)
+whose _ [] _ never = absurd (cc only never)
+whose address_of (first ∷ rest) address has =
+    by_bool (eqb address (address_of first.name)) (λ is. (first, inl refl, grind_qf only is))
+      λ isnt.
+        let (it, inside, same) = whose address_of rest address (rw isnt at has) in
+        (it, inr inside, same)
+
+enough_room : (may_call : Name → (sp : ℕ) → Bool) (called : List Called) (sp : ℕ)
+    → room_for may_call called sp ≡ true
+    → (may_call error_symbol sp ≡ true) × (may_call add_symbol sp ≡ true)
+enough_room _ [] _ room = grind_qf only room
+enough_room may_call (_ ∷ rest) sp room = enough_room may_call rest sp (grind_qf only room)
+
+mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called)
+    (image : Image) (abi : Running.Abi (darwin_chip (calling address_of may_call called))) where
   abbrev pub call_at : (address : ℕ) → Option Call
   call_at address = find (λ call. eqb address (address_of (symbol_of call))) all_calls
 
@@ -83,7 +116,8 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
   ]
 
   -- No thread starts another here. `ThreadSystem` has the kernel with threads.
-  abbrev pub darwin_kernel : Kernel (processor_of (darwin_chip (quiet_of address_of may_call)) abi)
+  abbrev pub darwin_kernel :
+      Kernel (processor_of (darwin_chip (calling address_of may_call called)) abi)
   darwin_kernel = record {
     service_at = service_at;
     Resumes = λ before result after.
@@ -110,6 +144,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
   always_found _ maps_pages is never = grind_qf only (is, never)
   always_found _ unmaps_pages is never = grind_qf only (is, never)
   always_found _ reads_file is never = grind_qf only (is, never)
+  always_found _ reads_nothing is never = grind_qf only (is, never)
   always_found _ writes_file is never = grind_qf only (is, never)
   always_found _ waits_on is never = grind_qf only (is, never)
   always_found _ wakes_one is never = grind_qf only (is, never)
@@ -143,7 +178,8 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
       omega only (byte 0 omega is_0, byte 1 omega is_1, byte 2 omega is_2, byte 3 omega is_3,
         has.is_word, fits)
 
-  mod _ (distinct : AreDistinct address_of) (outside : AreOutside address_of image) where
+  mod _ (distinct : AreDistinct address_of) (outside : AreOutside address_of image)
+      (apart : AreApart address_of called) (beside : AreBeside address_of called image) where
     finds_call : (address : ℕ) (call : Call)
         → address ≡ address_of (symbol_of call)
         → call_at address ≡ some call
@@ -178,10 +214,9 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
 
     nothing_there : (registers : Registers)
         → image.bytes registers.pc ≡ none
-        → (which : Silent)
-        → registers.pc ≡ address_of (silent_symbol which)
+        → ((call : Call) → ¬ (address_of (symbol_of call) ≡ registers.pc))
         → service_at registers ≡ none
-    nothing_there registers is_none which at =
+    nothing_there registers is_none isnt =
         rw (no_call_there (call_at registers.pc) refl, no_word registers.pc 0 is_none,
             no_word registers.pc break_word is_none)
           refl
@@ -191,10 +226,10 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
         no_call_there none same = same
         no_call_there (some call) same =
             let is = found_there registers.pc all_calls call same in
-            absurd (distinct.no_silent call which (sym is ∙ at))
+            absurd (isnt call (sym is))
 
     named : (which : Silent)
-        → place_of (quiet_of address_of may_call) which ≡ address_of (silent_symbol which)
+        → place_of (calling address_of may_call called) which ≡ address_of (silent_symbol which)
     named asks_error = refl
     named adds_zero = refl
     named tells_self = refl
@@ -204,12 +239,24 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
     named opens_map = refl
     named closes_map = refl
 
+    at_silent : (registers : Registers) (which : Silent)
+        → image.bytes registers.pc ≡ none
+        → registers.pc ≡ address_of (silent_symbol which)
+        → service_at registers ≡ none
+    at_silent registers which is_none at =
+        nothing_there registers is_none λ call same. distinct.no_silent call which (same ∙ at)
+
     pub is_darwin : IsDarwin abi darwin_kernel image address_of may_call
     is_darwin = record {
       is_quiet = refl;
+      asks_room = λ sp room. enough_room may_call called sp room;
       finds_error = record {
         outside = λ which. ap image.bytes (named which) ∙ outside.silent which;
         among = λ a b same. distinct.silent a b (sym (named a) ∙ same ∙ named b);
+        are_others = λ address computes.
+            let (it, inside, at) = whose address_of called address computes in
+            (ap image.bytes at ∙ beside.no_byte it inside,
+              λ which same. apart.differs it inside which (sym at ∙ same ∙ named which));
       };
       is_not_run = λ _ cpu. elim [
         | inl may_run ↦
@@ -223,22 +270,26 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
                 λ isnt. isnt in
             rw (no_call next.has_word, differs 0 omega traps.0, differs break_word omega traps.1)
               refl
-        | inr (inl (_, outside_image, inl (_, inl at))) ↦
-            nothing_there cpu.registers outside_image asks_error at
-        | inr (inl (_, outside_image, inl (_, inr (at, _)))) ↦
-            nothing_there cpu.registers outside_image adds_zero at
+        | inr (inl (_, outside_image, inl (_, which))) ↦ elim which [
+            | inl at ↦ at_silent cpu.registers asks_error outside_image at
+            | inr (inl (at, _)) ↦ at_silent cpu.registers adds_zero outside_image at
+            | inr (inr computes) ↦
+                let (it, inside, at) = whose address_of called cpu.registers.pc computes in
+                nothing_there cpu.registers outside_image
+                  λ call same. beside.no_call it inside call (same ∙ at)
+          ]
         | inr (inl (_, outside_image, inr (_, inl at))) ↦
-            nothing_there cpu.registers outside_image tells_self at
+            at_silent cpu.registers tells_self outside_image at
         | inr (inl (_, outside_image, inr (_, inr (at, _)))) ↦
-            nothing_there cpu.registers outside_image detaches_itself at
+            at_silent cpu.registers detaches_itself outside_image at
         | inr (inr (inl (outside_image, at, _))) ↦
-            nothing_there cpu.registers outside_image tells_id at
+            at_silent cpu.registers tells_id outside_image at
         | inr (inr (inr (outside_image, inl (at, _, _)))) ↦
-            nothing_there cpu.registers outside_image tells_task at
+            at_silent cpu.registers tells_task outside_image at
         | inr (inr (inr (outside_image, inr (inl (at, _, _, _))))) ↦
-            nothing_there cpu.registers outside_image opens_map at
+            at_silent cpu.registers opens_map outside_image at
         | inr (inr (inr (outside_image, inr (inr (at, _))))) ↦
-            nothing_there cpu.registers outside_image closes_map at
+            at_silent cpu.registers closes_map outside_image at
       ];
       panics = λ registers has. rw (no_call has, has_all has) refl;
       overflows = λ registers has.

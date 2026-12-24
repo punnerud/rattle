@@ -309,7 +309,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [M7-validate](../tools/arm64-port/M7-validate/) then assumes the full helper contract.
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
-    So far a program can only end; other calls, C's calling convention and errors are left.
+    One program that calls C is proved too: `getpid()`, then its exit. The call takes no arguments and doesn't call back,
+    and its words are written out in the proof. The words that the opt-in compiler links are others, and are refused there.
+    Open: arguments to C, in registers and above all **on the stack**, where the routine moves SP; **callbacks**, from C into
+    the program; C functions that read or write the program's memory; `errno`; and other calls and errors.
+    What we assume about foreign C is that each function does what its contract says (`HoldsForeign`), and with it that C
+    has enough room below the stack pointer that it's called with. The original assumes the same. A guard page is below
+    that room, but nothing proves that C stays above it.
     A program that C doesn't call spawns without thread attributes, so nothing has to be assumed of those.
     Open: a program that C may call still spawns by our C, `rattle_darwin_spawn_beside`, which uses them.
     Open: `codegen`'s theorem ends at a file for Linux. Most of what is needed for a Mac file exists. `macho_image` has a

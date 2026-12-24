@@ -26,10 +26,13 @@ LO1, LO2, LC1 = "lemmas/Opening.antt", "lemmas/Opened.antt", "lemmas/Correct.ant
 LU, LK, LT1, LT2 = "lemmas/Quiet.antt", "lemmas/Checked.antt", "lemmas/Table.antt", "lemmas/TableWhole.antt"
 LT3, LB2, LL2, LS2 = "lemmas/Transferring.antt", "lemmas/Library.antt", "lemmas/Leaving.antt", "lemmas/Served.antt"
 LV2, LG2 = "lemmas/Serving.antt", "lemmas/Routed.antt"
-LN, SC, LF2 = "specs/LastError.antt", "specs/Chip.antt", "lemmas/Failing.antt"
+LN, SC, LF2, TD = "specs/LastError.antt", "specs/Chip.antt", "lemmas/Failing.antt", "specs/Told.antt"
 LT4 = "lemmas/Tabled.antt"
 LZ1, LZ2, LZ3 = "lemmas/Hearing.antt", "lemmas/HearingWhole.antt", "lemmas/Reading.antt"
 LY1, LY2, LY3 = "lemmas/Saying.antt", "lemmas/SayingCode.antt", "lemmas/SayingWhole.antt"
+CO, CB = "lemmas/CallingOut.antt", "lemmas/CallingBack.antt"
+CW, CE = "lemmas/CallingWhole.antt", "lemmas/CallingExample.antt"
+CA, AK, AC, AW = "specs/Called.antt", "lemmas/Asking.antt", "lemmas/AdapterCode.antt", "lemmas/AskingWhole.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -106,7 +109,7 @@ wrong = {
     "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
     "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use"),
     "two items with one symbol": (LI, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
-    "a program without a room": (LI, "∷ item_of first\n          ∷ callee_item", "∷ callee_item", "number_of_items"),
+    "a program without a room": (LI, "∷ item_of first\n            ∷ callee_item", "∷ callee_item", "number_of_items"),
     # The loop that fills in the pointers of constants.
     "a list read in steps of 16": (LX, "0xF840852C", "0xF841052C", "reads_target"),
     "a pointer written over the list": (LX, "0xF800016C", "0xF800012C", "adds"),
@@ -172,35 +175,87 @@ wrong |= {
     "an entry point at another symbol": (I, "Symbol::Runtime(Runtime::Start)", "Symbol::Runtime(Runtime::Overflow)", "write"),
     "a table a byte too early": (P, "zeros,\n", "zeros: zeros - 1,\n", "plan-"),
     "a body a byte too late": (I, "file.resize(PAGE, 0)", "file.resize(PAGE + 1, 0)", "write"),
-    "a callee that changes X27": (S, "leb 19 number && ltb number 30", "leb 19 number && ltb number 27", "runs_transfer"),
-    "a callee that changes SP": (S, "keeps_stack : after.sp ≡ before.sp", "keeps_stack : after.sp ≡ after.sp", "runs_transfer"),
+    "a callee that changes X27": (S, "leb 19 number && ltb number 30", "leb 19 number && ltb number 27", "asks_it"),
+    "a callee that changes SP": (S, "keeps_stack : after.sp ≡ before.sp", "keeps_stack : after.sp ≡ after.sp", "asks_it"),
     "a failure that gives 0": (S, "moves_bytes (negsuc _) word = word ≡ failed_long", "moves_bytes (negsuc _) word = word ≡ 0", "stands_for"),
     # The number of a failure.
-    "macOS's number told as it is": (LN, "told (negsuc n) = negsuc (linux_number (suc n) - 1)", "told (negsuc n) = negsuc n", "fails_with"),
+    "macOS's number told as it is": (LN, "told_with numbers (negsuc n) = minus (numbers (suc n))", "told_with numbers (negsuc n) = negsuc n", "fails_with"),
     "a routine that skips the table": (LF2, "0x38606A00,  -- LDRB W0, [X16, X0]", "0xAA0003E0,  -- MOV X0, X0", "finds"),
     "a table with 11 for macOS's 11": (LG2, "0x230A0908", "0x0B0A0908", "table_is_there"),
     "a table that has no unknown error": (LN, "unknown_error = 5", "unknown_error = 6", "table_is_there"),
-    "an errno that is read after another call": (LG2, "0x9400001B", "0x94000014", "has_transfer"),
+    "an errno that is read after another call": (LG2, "0x9400001B", "0x94000014", "has_body"),
     "a `__error` that may change errno": (SC, "  pub number : after.x error_number ≡ before.x error_number\n", "  pub number : after.x error_number ≡ after.x error_number\n", "goes_on_at"),
     "an answer that says nothing of errno": (S, "tells (negsuc n) number = (number ≡ suc n) × (number < 2 ^ 31)", "tells (negsuc n) number = (number ≡ number) × (number < 2 ^ 31)", "fails_with"),
     "a quiet call in the program's code": (SC, "      ⊎ (IsPlain rights\n          × (image.bytes cpu.registers.pc ≡ none)", "      ⊎ (IsPlain rights\n          × (image.bytes cpu.registers.pc ≡ image.bytes cpu.registers.pc)", "is_darwin"),
     "`__error` at the address of `OSAtomicAdd32`": (S, "≡ place_of quiet b → a ≡ b", "≡ place_of quiet b → a ≡ a", "finds_place"),
     "`write`'s import for `__error`": (LC1, "has_import 4 32", "has_import 3 24", "imports"),
-    "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "runs_transfer"),
+    # A read with no room.
+    "one that asks for `read`, which takes a datagram": (LG2, "loads_empty = 0xF8430210", "loads_empty = 0xF8410210", "has_read"),
+    "one that goes on as any other": (LT3, "empty_word = 0xB4000BE2", "empty_word = 0xD503201F", "runs_read"),
+    "one that hides a bad file number": (LN, "eqb number 6 ||", "eqb number 9 ||", "tables_are_there"),
+    "one at an offset that the caller left": (LT3, "move 19 4, move 3 2", "move 19 4, move 3 4", "from_empty_front"),
+    "one that loses X3": (LT3, "(base + 4 * 95) (move 20 3)", "(base + 4 * 95) (move 20 2)", "runs_read"),
+    "any read told as one with no room": (TD, "&& eqb (get_or it.arguments 1 1) 0", "&& eqb 0 0", "runs_read"),
+    "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "from_front"),
     "a routine that doesn't save X15": (LB2 + " " + LT3, "move 27 15", "move 27 14", "keeps"),
-    "a routine that asks for no room": (LT3, "(has_room : MayCall may_call start.registers.sp)", "(has_room : MayCall may_call start.registers.pc)", "runs_transfer"),
+    "a routine that asks for no room": (LT3, "(has_room : MayCall quiet may_call start.registers.sp)", "(has_room : MayCall quiet may_call start.registers.pc)", "asks_it"),
+    # A call of C.
+    "a C function that changes X29": (SC, "leb 19 number && ltb number 30", "leb 19 number && ltb number 29", "calls_c"),
+    "a call that saves its return address under the note": (CW, "(v 15 - reserve + 8 ≤ v 4 - 96)", "(v 15 - reserve ≤ v 4 - 96)", "has_places"),
+    "a block that has the return address in it": (CW, "(v 4 + 8 ≤ v 10)", "(v 4 ≤ v 10)", "has_places"),
+    "a call that gives back another X30": (CB, "(30, v 30),", "(30, v 29),", "comes_back"),
+    "a call that doesn't save X22": (CO, "v 19, v 20, v 21, v 22 ]", "v 19, v 20, v 21, v 21 ]", "calls"),
+    # The word, its instruction and the step's reasons change together, so what is refused is the claim.
+    "a call that reads X12 where X3 is": (CB,
+        ("0xA9411483,", "5 4 16 (save + 8 * 2) (save + 8 * 3) g_10 omega", "(may_restore 1 omega)",
+         "(has_saved changed 2 omega, has_saved changed 3 omega)", "(places.fits_all 3, places.fits_all 5)"),
+        ("0xA9421483,", "5 4 32 (save + 8 * 4) (save + 8 * 5) g_10 omega", "(may_restore 2 omega)",
+         "(has_saved changed 4 omega, has_saved changed 5 omega)", "(places.fits_all 12, places.fits_all 13)"),
+        "comes_back"),
+    # Nothing here is about the note that `_call_c` clears: `IsBack` leaves that place out.
+    "a C function that is given the second word for the first": (CW, "(0, load 8 (v 10) ram),", "(0, load 8 (v 10 + 8) ram),", "calls_c"),
+    "the block with another address": (CE, ("code_start getpid_at getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at λ _. 0)"),
+        ("code_start (getpid_at + 4) getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
+    "a function at another address than the call goes to": (CE, ("code_start getpid_at getpid_at 0", "(λ _ there. arrives there)"),
+        ("code_start getpid_at (getpid_at + 4) 0", "(λ _ there. arrives (record { at = omega only there.at; has_sp = there.has_sp; has = there.has; has_ram = there.has_ram }))"), "gets_its_number"),
+    "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "gets_its_number"),
+    # A program that calls C.
+    # That a program with the `_call_c` that moves SP isn't covered is a theorem, `copying_is_not_covered`.
+    "a stub that loads another place of the page": (AC, ("load_word = 0xF8438210", "unscaled 16 16 56)"),
+        ("load_word = 0xF8430210", "unscaled 16 16 48)"), "helpers"),
+    "a C function with another's place in the page": (AK, "slot = 56", "slot = 48", "its_slot"),
+    "a stub for the adapter's `_call_c`": (AW, ("adapter_id\n              call_id stub_id", "HasHelpers definitions getpid call_id stub_id"),
+        ("adapter_id\n              stub_id call_id", "HasHelpers definitions getpid stub_id call_id"), "helpers"),
+    "a C function whose result depends on what it is given": (AK, "gives = λ _. answer }", "gives = λ x. x 0 }", "is_constant"),
+    "a C function without room": (CE, "calling example_address (λ _ _. true)", "calling example_address (λ _ sp. ltb sp (2 ^ 42))", "gets_its_number"),
+    "a chip that doesn't know the C function": (CA, "computes = computes_at address_of called;", "computes = λ _. none;", "calls_c_inside"),
+    "a C function at `OSAtomicAdd32`": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 79, 83, 65, 116, 111, 109, 105, 99, 65, 100, 100, 51, 50 ]", "gets_its_number"),
+    "a C function in the program's code": (CE, "getpid_at = example_address getpid.name", "getpid_at = 2 ^ 32 + 2 ^ 14 + 4", "gets_its_number"),
     "an exit with the buffer as code": (LL2 + " " + LS2, "(move 0 7)", "(move 0 6)", "runs_exit"),
+    # The arguments and the environment.
+    "a scan that takes the null for the last variable": (LX, "0xF85F012B", "0xF85F812B", "finds_variable"),
+    "a scan that takes the wrong argument": (LX, "0xF85E812B", "0xF85E012B", "reads_it"),
+    "a scan that skips every other byte": (LX, "0x3840156A", "0x3840256A", "reads_byte"),
+    "no strings, and their end elsewhere": (LX, "0x8B1F012B", "0x8B1F014B", "finds_none"),
+    "the variables' place for the arguments'": (LX, "0xF800020D", "0xF800020C", "records_all"),
+    "strings that don't follow one another": (D, "HasStrings process.bytes (x 2) variables process", "HasStrings process.bytes (x 2) (variables + 1) process", "given_there"),
+    "a list that may lie at SP": (D, "(process.registers.sp + 8 ≤ x 1)", "(process.registers.sp ≤ x 1)", "given_is_known"),
+    "strings past the stack": (D, "(variables + strings_size process.environment < end_of process.stack)", "(variables + strings_size process.environment < user_end)", "given_is_known"),
+    "arguments and variables swapped": (LC1, "arguments = process.arguments; environment = process.environment", "arguments = process.environment; environment = process.arguments", "is_launched"),
+    "a stack below a program with arguments": (LC1, "→ end + 65536 ≤ process.registers.sp", "→ end ≤ process.registers.sp", "none_below"),
+    "a variable that isn't the one in memory": ("lemmas/Loads.antt", "the_environment = [ [ 65, 61, 49 ] ]", "the_environment = [ [ 65, 61, 50 ] ]", "variable_there"),
     # Programs with these routines.
     "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
-    "a new thread without room": (S, "→ MayCall may_call child.sp", "→ MayCall may_call parent.sp", "keeps_good"),
+    "a new thread without room": (S, "→ MayCall quiet may_call child.sp", "→ MayCall quiet may_call parent.sp", "keeps_good"),
+    "a promise about the first thread only": (LC1, "is_good = is_good_first;", "is_good = λ _. refl;", "starts"),
     "libSystem without the room that dyld leaves": (LC1, "→ on_stack process.stack name stack_pointer ≡ true\n            →", "→ on_stack process.stack name (stack_pointer + 8) ≡ true\n            →", "has_room_first"),
     "read's import for write": (LC1, "has_import 3 24", "has_import 2 16", "imports"),
     "write without a routine": (LV2, "→ HasRoutine among (Runtime (named \"write\")) (moving_code loads_write)", "→ Unit {0}", "by_writing"),
-    "read's stub in write's place": (LV2, "(Runtime (named \"write\")) (moving_code loads_write)", "(Runtime (named \"write\")) (moving_code loads_read)", "by_writing"),
+    "exit's stub in write's place": (LV2, "(Runtime (named \"write\")) (moving_code loads_write)", "(Runtime (named \"write\")) (moving_code loads_exit)", "by_writing"),
     "a check that lets writev pass": (LU, "same_name name \"write\"", "same_name name \"writev\"", "by_name"),
     "an import past the table's page": (LG2, "slot < 256", "slot < 257", "gets_near"),
-    "a stub that is a word early": (LG2, "0x94000020", "0x9400001F", "has_transfer"),
-    "write's row for read": (LS2, "does_move write_row writes_file", "does_move read_row writes_file", "does_write"),
+    "a stub that is a word early": (LG2, "0x94000020", "0x9400001F", "has_body"),
+    "write's row for read": (LS2, "values are_listed.1", "values are_listed.0", "does_write"),
     "a signature a byte too early": (I, "file.resize(plan.signature as usize, 0)", "file.resize(plan.signature as usize - 1, 0)", "write"),
     "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),
 }
@@ -285,8 +340,8 @@ solved = {
     "a stack of more than macOS promises": (LC1, "suits.size suits.size_fits.1 high", "suits.size (omega only suits.size_fits) high"),
     "a new thread without room": (LC1, "(is_darwin.new_stack_has_room parent child forks,",
         "(record {\n                    of_call = λ call. grind_qf only ((is_darwin.new_stack_has_room parent child forks).of_call call);"
-        "\n                    to_find = grind_qf only ((is_darwin.new_stack_has_room parent child forks).to_find);"
-        "\n                    to_add = grind_qf only ((is_darwin.new_stack_has_room parent child forks).to_add);\n                  },"),
+        "\n                    quietly = grind_qf only ((is_darwin.new_stack_has_room parent child forks).quietly);"
+        "\n                    fits = grind_qf only ((is_darwin.new_stack_has_room parent child forks).fits);\n                  },"),
     "a new stack without room": (PR, "          has_threads.new_stack_has_room\n",
         "          (λ parent child forks symbol needs. grind_qf only (has_threads.new_stack_has_room parent child forks symbol needs))\n"),
     "a quiet call in the program's code": (PR, "| inr (inl (_, outside, _)) ↦ elsewhere outside", "| inr (inl (_, outside, _)) ↦ elsewhere (grind_qf only outside)"),
@@ -300,7 +355,7 @@ for name, (file, old, new) in solved.items():
     wrong[name] = (f"{path} {file}", (before, old), (after, new), steps_at.get(name, step))
 controls["the steps that the solver is given"] = (" ".join(dict.fromkeys(file for file, *_ in solved.values())),
     tuple(old for _, old, _ in solved.values()), tuple(new for *_, new in solved.values()))
-alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]
+alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits", "has_room"]; rings = ["finds_one"]
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
 proof.must = lambda *_: None  # It has checked the logic already, and only its words are needed.
@@ -368,6 +423,12 @@ def changed(text, old, new):
     for a, b in zip(old, new) if isinstance(old, tuple) else [(old, new)]: text = text.replace(a, b)
     return text
 
+def keep(name, said):
+    """The whole text of a refusal, to be read: it shows something only where it's about what the code does, or what a word
+    means, and not where a lemma spells the old word, a name is missing or types no longer fit."""
+    os.makedirs(f"{prove.OUT}/refusals", exist_ok=True)
+    open(f"{prove.OUT}/refusals/{re.sub(r'[^A-Za-z0-9]+', '-', name).strip('-')}.txt", "w").write(said)
+
 for name, (path, old, *_) in {**wrong, **controls}.items():
     if isinstance(old, tuple):
         for text in old:
@@ -379,6 +440,7 @@ bad = 0
 for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not names else [])]:
     path, old, new, *step = controls.get(name) or wrong[name]
     code, said, found = check({file: changed(read(file), old, new) for file in path.split()})
+    keep(name, said)
     if name in controls: good = code == 0; text = "accepted" if good else "REFUSED"
     else:
         # A change that can't even be read shows nothing, as where it names what no `use` line brings in.
@@ -391,6 +453,7 @@ for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not na
     bad += not good; print(f"{'ok ' if good else 'BAD'} {name}: {text}", flush=True)
 if not names or "alarms" in names:
     code, said, found = check({"lemmas/Alarm.antt": read("tests/Alarm.antt"), "specs/Lemmas.antt": read("specs/Lemmas.antt") + "pub mod Alarm\n"})
+    keep("alarms", said)
     # It must be `grind` that gives up at each, and nothing else that is refused.
     errors = re.split(r"(?m)^error: ", said)[1:]
     good = set(found) == set(alarms) and len(errors) == len(alarms) and all("`grind`" in e for e in errors)

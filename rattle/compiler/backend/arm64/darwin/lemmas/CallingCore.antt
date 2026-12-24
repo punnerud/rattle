@@ -1,0 +1,225 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A call of `_call_c`, as code sees it that only knows the registers of `Machine.antt`. It is stated for any chip, so an
+-- adapter's proof can use it on the chip of the program that it is linked into.
+
+from Arm64.Decode use bits64, decode, ldr, unscaled
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Called use Called, IsReady, calling, suiting
+from Rattle.arm64_darwin.specs.Chip use
+    Computes, Quiet, Silent, adds_zero, asks_error, closes_map, detaches_itself, opens_map,
+    place_of, silent_symbol, tells_id, tells_self, tells_task
+from Rattle.arm64_darwin.specs.Lemmas.CallingBack use IsBack
+from Rattle.arm64_darwin.specs.Lemmas.CallingC use row_writes
+from Rattle.arm64_darwin.specs.Lemmas.CallingCode use HasCall, has_stub, stub_code
+from Rattle.arm64_darwin.specs.Lemmas.CallingOut use kept_words, reserve, when_noted, when_saved
+use Rattle.arm64_darwin.specs.Lemmas.CallingWhole
+from Rattle.arm64_darwin.specs.Lemmas.CallingWhole use HasRoom, calls_c
+from Rattle.arm64_darwin.specs.Lemmas.Near use goes_through
+from Rattle.arm64_darwin.specs.Lemmas.Stub use ImageIsRead
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.assembler.specs.Encoding use number
+from Rattle.assembler.specs.Follows use Chip, HasCode, HasImage, Runs, Shows, advances, arrives, core_of
+from Rattle.assembler.specs.Instructions use R10, R12, R13, R14, R15, Rbp, Rbx, Register, Rsp
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, stored_writes
+from Rattle.assembler.specs.Loaded use IsLoaded, Linked
+from Rattle.assembler.specs.Machine use Core, load
+from Rattle.object.types use LocalsEnd, Marker
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from std.Bool use Bool, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The note, what it saves with the return address above, and the block.
+abbrev pub IsOurs : Core → (address : ℕ) → Type 0
+IsOurs s address =
+    ((s.register R15 - reserve ≤ address) × (address < s.register R15 - reserve + 8))
+    ⊎ ((s.register Rsp - 96 ≤ address) × (address < s.register Rsp + 8))
+    ⊎ ((s.register R10 ≤ address) × (address < s.register R10 + 224))
+
+pub record MayCallC (image : Image) (readable writable : (address : ℕ) → Bool) (stub : ℕ) (s : Core)
+    : Type 0 where
+  pub are_apart :
+      (reserve ≤ s.register R15)
+      × (s.register R15 - reserve + 8 ≤ s.register Rsp - 96)
+      × (96 < s.register Rsp)
+      × (s.register Rsp + 8 ≤ s.register R10)
+      × (s.register R10 + 224 < 2 ^ 47)
+  pub may_use :
+      (address : ℕ) → IsOurs s address → (readable address ≡ true) × (writable address ≡ true)
+  pub has_callee : load 8 (s.register R10 + 72) s.bytes ≡ stub
+  pub is_read : ImageIsRead image readable
+  pub has_image : HasImage image s.bytes
+  pub is_apart : (address : ℕ) → IsOurs s address → image.bytes address ≡ none
+
+-- What it leaves. `given` is what C had in X0 to X7.
+pub record HasCalledC (function : Computes) (before : Core) (pc : ℕ) (after : Core) : Type 0 where
+  pub is_there : pc ≡ load 8 (before.register Rsp) before.bytes
+  pub has_popped : after.register Rsp ≡ before.register Rsp + 8
+  pub keeps_rbx : after.register Rbx ≡ before.register Rbx
+  pub keeps_rbp : after.register Rbp ≡ before.register Rbp
+  pub keeps_r12 : after.register R12 ≡ before.register R12
+  pub keeps_r13 : after.register R13 ≡ before.register R13
+  pub keeps_r14 : after.register R14 ≡ before.register R14
+  pub keeps_r15 : after.register R15 ≡ before.register R15
+  pub given : ℕ → ℕ
+  pub is_answer :
+      load 8 (before.register R10) after.bytes % 2 ^ function.bits ≡ function.gives given
+  pub leaves :
+      (address : ℕ) → ¬ (IsOurs before address) → after.bytes address ≡ before.bytes address
+
+abbrev pub CallsC : (chip : Chip) → Image → (function : Computes) (call_c stub : ℕ) → Type 0
+CallsC chip image function call_c stub =
+    (readable writable : (address : ℕ) → Bool) (registers : chip.Registers) (s : Core)
+    → Shows chip registers call_c s
+    → MayCallC image readable writable stub s
+    → Runs chip image (plain readable writable)
+        (λ last. HasCalledC function s (chip.program_counter last.registers) (core_of chip last))
+        (record { registers = registers; bytes = s.bytes })
+
+follows_on :
+    {chip : Chip} {image : Image} {rights : Rights} {Then Also : Cpu chip.Registers → Type 0}
+    → ((last : Cpu chip.Registers) → Then last → Also last)
+    → {now : Cpu chip.Registers}
+    → Runs chip image rights Then now
+    → Runs chip image rights Also now
+follows_on gives (arrives there) = arrives (gives _ there)
+follows_on gives (advances may goes) =
+    advances may λ after step. follows_on gives (goes after step)
+
+cases : (low size address : ℕ)
+    → (address < low) ⊎ (low + size ≤ address) ⊎ ((low ≤ address) × (address < low + size))
+cases _ _ _ = omega
+
+outside : (low size address : ℕ)
+    → ¬ ((low ≤ address) × (address < low + size))
+    → (address < low) ⊎ (low + size ≤ address)
+outside low size address not_inside = elim (cases low size address) [
+  | inl below ↦ inl below
+  | inr (inl past) ↦ inr past
+  | inr (inr inside) ↦ absurd (not_inside inside)
+]
+
+-- The memory that C finds still has the image, since nothing of ours is in it.
+still_has_image : {image : Image} (v : ℕ → ℕ) (sp : ℕ) (ram : ℕ → ℕ)
+    → ((address : ℕ) → CallingWhole.IsOurs v sp ram address → image.bytes address ≡ none)
+    → (96 < v 4)
+    → HasImage image ram
+    → HasImage image (when_noted v sp ram)
+still_has_image {image} v sp ram apart is_high holds address n found =
+    let never = λ (ours : CallingWhole.IsOurs v sp ram address).
+      none-ne-some n (sym (apart address ours) ∙ found) in
+    let note_is_apart = outside (v 15 - reserve) 8 address λ inside. never (inl inside) in
+    let saved_is_apart =
+      outside (v 4 - 96) 96 address
+        λ inside. never (inr (inl (inside.0, omega only (inside.1, is_high)))) in
+    (stored_writes 8 (v 15 - reserve) (v 4 - 96) (when_saved v sp ram)).keeps address note_is_apart
+    ∙ (row_writes (kept_words v) (v 4 - 96) ram).keeps address saved_is_apart
+    ∙ holds address n found
+
+-- The stub that a called function is reached by. One of its words has the function's slot in it.
+pub record HasStubFor (it : Called) (linked : Linked) (stub : ℕ) : Type 0 where
+  pub load_word : ℕ
+  pub is_word : load_word < 2 ^ 32
+  pub means : decode load_word ≡ some (ldr bits64 unscaled 16 16 it.slot)
+  pub is_loaded : IsLoaded linked stub (stub_code load_word)
+
+mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called) where
+  abbrev quiet : Quiet
+  quiet = calling address_of may_call called
+
+  not_silent : {address : ℕ}
+      → ((which : Silent) → ¬ (address ≡ address_of (silent_symbol which)))
+      → (which : Silent)
+      → ¬ (address ≡ place_of quiet which)
+  not_silent differs asks_error = differs asks_error
+  not_silent differs adds_zero = differs adds_zero
+  not_silent differs tells_self = differs tells_self
+  not_silent differs detaches_itself = differs detaches_itself
+  not_silent differs tells_id = differs tells_id
+  not_silent differs tells_task = differs tells_task
+  not_silent differs opens_map = differs opens_map
+  not_silent differs closes_map = differs closes_map
+
+  -- The stub leads from its own address to the function that `dyld` found.
+  pub calls_c_inside : {image : Image} {linked : Linked} (it : Called) (call_c stub : ℕ)
+      → HasCode image linked
+      → HasCall image call_c
+      → HasStubFor it linked stub
+      → IsReady address_of called image (linked.address (Marker LocalsEnd)) it
+      → ((n : ℕ) → n % 2 ^ 64 % 2 ^ it.does.bits ≡ n % 2 ^ it.does.bits)
+      → CallsC (suiting address_of may_call called).chip image it.does call_c stub
+  calls_c_inside {image} {linked} it call_c stub code there has_own_stub ready is_narrow readable
+        writable registers s shows may =
+      let own = registers in
+      let v : ℕ → ℕ = λ n. own.x n % 2 ^ 64 in
+      let is = λ (r : Register). ap (λ (all : Register → ℕ). all r) shows.register in
+      let at_rsp : v 4 ≡ s.register Rsp = is Rsp in
+      let at_block : v 10 ≡ s.register R10 = is R10 in
+      let at_limit : v 15 ≡ s.register R15 = is R15 in
+      let apart = may.are_apart in
+      let ours : (address : ℕ) → CallingWhole.IsOurs v own.sp s.bytes address → IsOurs s address =
+        λ address inside. elim inside [
+          | inl it ↦ inl (omega only (it, at_limit), omega only (it, at_limit))
+          | inr (inl it) ↦ inr (inl (omega only (it, at_rsp), omega only (it, at_rsp)))
+          | inr (inr it) ↦ inr (inr (omega only (it, at_block), omega only (it, at_block)))
+        ] in
+      let room : HasRoom v own.sp s.bytes readable writable = record {
+        fits_all = λ number. omega;
+        are_apart = (omega only (apart, at_limit), omega only (apart, at_limit, at_rsp),
+            omega only (apart, at_rsp), omega only (apart, at_rsp, at_block),
+            omega only (apart, at_block));
+        may_use = λ address inside. may.may_use address (ours address inside);
+      } in
+      follows_on
+        (λ last (called : CallingWhole.HasCalled v own.sp s.bytes it.does last).
+          let back = called.is_back in
+          let (rbx, (rbp, (r12, (r13, (r14, (r15, _)))))) = back.has_kept in
+          record {
+            is_there = back.is_there ∙ ap (λ at. load 8 at s.bytes) at_rsp;
+            has_popped = back.has_popped ∙ ap (λ at. at + 8) at_rsp;
+            keeps_rbx = rbx ∙ is Rbx;
+            keeps_rbp = rbp ∙ is Rbp;
+            keeps_r12 = r12 ∙ is R12;
+            keeps_r13 = r13 ∙ is R13;
+            keeps_r14 = r14 ∙ is R14;
+            keeps_r15 = r15 ∙ is R15;
+            given = called.given;
+            is_answer =
+                ap (λ at. load 8 at last.bytes % 2 ^ it.does.bits) (sym at_block)
+                ∙ ap (λ word. word % 2 ^ it.does.bits) back.has_answer
+                ∙ called.is_answer;
+            leaves = λ address not_ours.
+                back.leaves address
+                  (outside (v 15 - reserve) 8 address
+                    λ inside. not_ours (ours address (inl inside)))
+                  (elim (outside (v 4 - 96) 104 address λ inside.
+                    not_ours
+                      (ours address (inr (inl (inside.0, omega only (inside.1, apart, at_rsp)))))) [
+                        | inl below ↦ inl below
+                        | inr past ↦ inr (omega only (past, apart, at_rsp))
+                      ])
+                  (outside (v 10) 224 address λ inside. not_ours (ours address (inr (inr inside))));
+          })
+        (calls_c v own.sp s.bytes room {quiet = quiet} {image = image} {function = it.does} call_c
+          stub (address_of it.name) there.to_panic there.is_aligned there.is_low there.has_out
+          there.has_back (ap (λ at. load 8 (at + 72) s.bytes) at_block ∙ may.has_callee)
+          (subst (λ word. word < 2 ^ 64) may.has_callee (load-lt 8 (s.register R10 + 72) s.bytes))
+          (λ before knows.
+            goes_through {readable = readable} {writable = writable} _ own.sp may.is_read
+              (has_stub (when_noted v own.sp s.bytes) code has_own_stub.is_loaded
+                has_own_stub.is_word has_own_stub.means ready.slot_is_small ready.has_address
+                (still_has_image {image = image} v own.sp s.bytes
+                  (λ address inside. may.is_apart address (ours address inside))
+                  (omega only (apart, at_rsp)) may.has_image))
+              (refl, refl) knows λ _ after. arrives after)
+          ready.is_outside ready.does (not_silent ready.differs) is_narrow
+          (record {
+            at = shows.is_at ∙ omega;
+            has_sp = refl;
+            has = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+                (refl, (refl, (refl, tt))))))))))))));
+            has_ram = refl;
+          }))
