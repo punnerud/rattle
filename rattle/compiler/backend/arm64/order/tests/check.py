@@ -96,7 +96,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("an older store may come after a newer one", WEAK,
      "        → weak.place u i < weak.place v k\n",
      "        → 0 ≤ 0\n", "newer"),
-    ("a thread may miss its own store", WEAK,
+    ("a thread may miss its own store in the weaker rules", WEAK,
      "        → Older a (weak.from t j a) t i → ⊥\n",
      "        → Older a (weak.from t j a) t i → 0 ≤ 0\n", "not_newer_next"),
     ("a thread's stores may land in another order", WEAK,
@@ -172,7 +172,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
      "  pub is_begun : (thread slot : ℕ) → first thread (number thread slot) ≤ suc slot\n", "same_at"),
     ("a step finds what a later access gave", STEPPED, "        (now slot address)\n", "        (now (suc slot) address)\n", "same_found"),
     ("an access may be of another step than the one it lies in", STEPPED, "slot < first thread (suc step) → number thread slot ≡ step", "slot < first thread (suc step) → step ≡ step", "alike_by_access"),
-    ("LDAR is a plain load", ON_ARM64, "is_ldar (chip (richer (load_acquire _ _ _))) = true", "is_ldar (chip (richer (load_acquire _ _ _))) = false", "load_kind"),
+    ("the pieces of LDAR are plain loads", ON_ARM64, "is_ldar (chip (richer (load_acquire _ _ _))) = true", "is_ldar (chip (richer (load_acquire _ _ _))) = false", "load_kind"),
     ("a plain store is STLR", ON_ARM64, "is_stlr _ = false", "is_stlr _ = true", "store_kind"),
     ("a load counts as a store", ON_ARM64, "in_kind i (some (reads address size)) = loads (is_ldar i) address size",
      "in_kind i (some (reads address size)) = stores (is_ldar i) address size", "is_as_said"),
@@ -303,4 +303,4 @@ def main():
             if subprocess.run([root + "/litmus"], timeout=300).returncode: sys.exit("the litmus tests found a surprise")
 
 
-main()
+if __name__ == "__main__": main()

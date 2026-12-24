@@ -38,7 +38,8 @@ SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "a
 SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord", "field_with_stub": "a reference that may get a stub",
           "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
 # Those that try several, with the lists that name them. A name comes with what it is about, as the first of each list is a comment.
-SEVERAL = {"wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")), "wrong_routines": ("the runtime", ("WRONG_ROUTINES",))}
+SEVERAL = {"wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")), "wrong_routines": ("the runtime", ("WRONG_ROUTINES",)),
+           "order": ("order/", ("WRONG_ORDER",))}
 
 
 def load(out="/none"):
@@ -271,7 +272,7 @@ def guess(prove, crate):
 def group(prove, job):
     kind, number = re.fullmatch(r"(.*)-(\d+)", job).groups()
     if kind == "x86-all": return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
-    if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: {"word": 3, "several": 10}.get(c[0], 2))[int(number) - 1]
+    if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: 40 if c[1] == "order" else {"word": 3, "several": 10}.get(c[0], 2))[int(number) - 1]
     return split(list(prove.THEOREMS), GROUPS[kind], lambda c: SECONDS.get(c, 60))[int(number) - 1]
 
 
@@ -307,7 +308,7 @@ def steps_of(job):
         return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
     if re.search(r"-(theorems|all)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
     if "-wrong-" in job:
-        controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
+        controls = {it[0] for it in prove.WRONG_WORDS + prove.WRONG_THEOREMS if it[-1] is None}
         its = group(prove, job)
         found = [f"arm64 control accepted: {n}" if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for k, n in its if k != "several"]
         for kind, name in its: found += several(prove, name) if kind == "several" else []

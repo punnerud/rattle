@@ -33,7 +33,7 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `build` | The compiler, AnTT, `antt-core` and the three sources that the build computes | the seed |
 | `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py` | `build` |
 | `arm64-theorems` 1 to 4 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
-| `arm64-wrong` 1 to 4 | The wrong encodings, wrong last theorems and other wrong variants, with their controls | `arm64-ground` |
+| `arm64-wrong` 1 to 4 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are a group by themselves. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |

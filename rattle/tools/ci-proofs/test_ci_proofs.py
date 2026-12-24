@@ -43,8 +43,14 @@ def stand_in(prove, seen, out):
     def answer(tree, crate, step):
         text = differs(tree, prove.ENCODING)
         if text and (crate, step) == ("arm64_theory", "contracts"):
-            its = [module for _, old, new, module in prove.EVERY_WORD if text == edited(prove.ENCODING, [(old, new)])]
-            if its: return f"--> x/arm64/theory/lemmas/{its[0]}.antt"
+            # A control changes the same word as a wrong one, and more besides. So the one with most changes is meant.
+            its = []
+            for name, old, new, module in prove.EVERY_WORD:
+                edits = {}
+                for file, a, b in [(prove.ENCODING, old, new), *prove.ALONG.get(name, [])]: edits.setdefault(file, []).append((a, b))
+                if all(differs(tree, file) == edited(file, pairs) for file, pairs in edits.items()): its.append((len(edits), module))
+            module = max(its, key=lambda it: it[0])[1] if its else None
+            if module: return f"--> x/arm64/theory/lemmas/{module}.antt"
         if differs(tree, prove.EXECUTE) and (crate, step) == ("arm64_theory", "contracts"):
             return "\n".join(f"--> x/arm64/theory/lemmas/{m}.antt" for *_, m in prove.WRONG_MODEL)
         if differs(tree, prove.WRITER) and (crate, step) == ("assembler", "theorem"): return "assembler-not_loadable"
@@ -53,10 +59,13 @@ def stand_in(prove, seen, out):
         if differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns\nfound 1 error"
         if (crate, step) == ("first_value", "typing") and "pos 1" in text_of(f"{tree}/{prove.CRATES[crate][0]}/proofs/Invariants.antt"):
             return "COUNT doesn't have the type and first value"
-        text = differs(tree, prove.LINKING)
-        if text and (crate, step) == ("arm64_theorems", "contracts"):
-            module, = [m for _, edits, m in prove.EVERY_THEOREM if text == edited(prove.LINKING, edits)]
-            if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
+        if (crate, step) == ("arm64_theorems", "contracts"):
+            for file in ["theorems/lemmas/" + f for f in os.listdir(f"{prove.HERE}/theorems/lemmas")]:
+                text = differs(tree, file)
+                if not text: continue
+                module, = [m for _, edits, m in prove.EVERY_THEOREM
+                           if all(a in text_of(f"{prove.HERE}/{file}") for a, _ in edits) and text == edited(file, edits)]
+                if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
         if hasattr(prove, "WRONG_PROGRAMS") and crate == "codegen":
             for _, file, edits, module in prove.WRONG_PROGRAMS:
                 if step == "contracts" and module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"
@@ -104,6 +113,10 @@ def play(what, out):
     ci_proofs.measured, prove.run = note, run
     class Told: returncode, stdout = 1, ""
     prove.compare = lambda model, seed, count, *more: (count - 1, Told) if model.startswith(prove.OUT) else (count, type("Agrees", (), {"returncode": 0, "stdout": ""}))
+    def order(tree=None, proof=None):  # it starts a script of its own, which has no use for a stand-in
+        for name, *_, where in prove.WRONG_ORDER: print(f"refused in {where}: {name}")
+        return len(prove.WRONG_ORDER)
+    if hasattr(prove, "WRONG_ORDER"): prove.order = order
     with contextlib.redirect_stdout(said):
         if what == "whole":
             sys.argv = ["prove.py", out, "--slow"]
