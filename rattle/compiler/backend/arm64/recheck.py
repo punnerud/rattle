@@ -32,19 +32,31 @@ import layers, prove
 PROVED = prove.OUT + "/proved"
 
 
-def theorems(of):
-    """Each crate whose theorem is checked again, with the theorems in it that have a name: where they are, or that alone."""
-    if not of: return prove.THEOREMS
-    found = importlib.util.spec_from_file_location(of, f"{prove.HERE}/{of}/prove.py")
-    script = importlib.util.module_from_spec(found)
-    found.loader.exec_module(script)  # it adds its crates to prove.CRATES, and quick's a layer to layers.LAYERS
-    return {c: getattr(script, "NAMED", {}).get(c, []) for c in script.GOALS}
-
-
 def list_of(of): return f"{prove.HERE}/{of}/statements.tsv" if of else prove.HERE + "/statements.tsv"
 
 
-THEOREMS, LIST = theorems(OF), list_of(OF)
+def rows_of(of):
+    """The list's rows, or none if there is no list yet."""
+    if not os.path.exists(list_of(of)): return {}
+    return dict(l.split("\t") for l in open(list_of(of)).read().splitlines() if not l.startswith("#"))
+
+
+def theorems(of):
+    """Each crate whose theorem is checked again, with the theorems in it that have a name: where they are, or that alone. A
+    theorem takes the contracts of the crates below as given, so theirs are needed too. Those with a row in the baseline's
+    list aren't here, and those that quick shares with performs are in performs' list only: the second result."""
+    if not of: return prove.THEOREMS, {}
+    found = importlib.util.spec_from_file_location(of, f"{prove.HERE}/{of}/prove.py")
+    script = importlib.util.module_from_spec(found)
+    found.loader.exec_module(script)  # it adds its crates to prove.CRATES, and quick's a layer to layers.LAYERS
+    def its(script):
+        needed = script.theorems_needed() if hasattr(script, "theorems_needed") else script.GOALS
+        return {c: getattr(script, "NAMED", {}).get(c, []) for c in needed if c not in prove.THEOREMS}
+    own, others = its(script), its(script.performs) if of == "quick" else {}
+    return {c: n for c, n in own.items() if c not in others}, {c: n for c, n in others.items() if c in own}
+
+
+(THEOREMS, SHARED), LIST = theorems(OF), list_of(OF)
 KERNEL = os.environ.get("KERNEL", "both")
 AXIOMS = "Prim.Axiom.ac,Prim.Axiom.lem"  # AnTT's library declares them. No theorem of ours may rest on one.
 
@@ -94,7 +106,7 @@ def is_it(row, crate, name):
 
 def left_out(names, of_all=None):
     """The theorems of prove.py that the list lacks: each one that has a name, and each crate's own."""
-    return [f"{c}: {n}" for c, n in wanted(of_all or THEOREMS) if not any(is_it(m, c, n) for m in names)]
+    return [f"{c}: {n}" for c, n in wanted(THEOREMS if of_all is None else of_all) if not any(is_it(m, c, n) for m in names)]
 
 
 def full_name(crate, name):
@@ -214,23 +226,36 @@ def wrong(listed):
         if by_kernel < 2: raise prove.Surprise("the kernel refused too few of the damaged files: change PLACES")
 
 
+def write(of, listed):
+    text = open(list_of(of)).read() if os.path.exists(list_of(of)) else ""
+    head = "".join(l + "\n" for l in text.splitlines() if l.startswith("#")) or "# SPDX-License-Identifier: Apache-2.0\n"
+    open(list_of(of), "w").write(head + "".join(f"{n}\t{h}\n" for n, h in listed.items()))
+
+
 def main():
-    text = open(LIST).read() if os.path.exists(LIST) else ""
-    listed = dict(l.split("\t") for l in text.splitlines() if not l.startswith("#"))
+    listed, others = rows_of(OF), rows_of("performs") if SHARED else {}
+    shared = {row: hash for row, hash in others.items() if any(is_it(row, c, n) for c, n in wanted(SHARED))}
     if "--write" in OPTIONS:
-        listed.update({full_name(c, n): "" for c, n in wanted(THEOREMS) if not any(is_it(m, c, n) for m in listed)})
-    if gone := left_out(listed): raise prove.Surprise(f"statements.tsv lacks {', '.join(gone)}")
+        for rows, its in ((listed, THEOREMS), (shared, SHARED)):
+            rows.update({full_name(c, n): "" for c, n in wanted(its) if not any(is_it(m, c, n) for m in rows)})
+    if gone := left_out(shared, SHARED): raise prove.Surprise(f"performs/statements.tsv lacks {', '.join(gone)}")
+    if gone := left_out(listed, THEOREMS): raise prove.Surprise(f"statements.tsv lacks {', '.join(gone)}")
     start = time.time()
-    code, said = core(inputs(list(THEOREMS)), list(listed), "--hashes")
+    code, said = core(inputs([*THEOREMS, *SHARED]), [*listed, *shared], "--hashes")
     open(f"{prove.OUT}/recheck{OF and '-' + OF}.txt", "w").write(said)
     if "--write" in OPTIONS and not code:
-        head = "".join(l + "\n" for l in text.splitlines() if l.startswith("#")) or "# SPDX-License-Identifier: Apache-2.0\n"
         found = statements(said)
-        if gone := [n for n in listed if n not in found]: raise prove.Surprise(f"not shown: {', '.join(gone)}")
-        listed = {n: found[n][0] for n in listed}
-        open(LIST, "w").write(head + "".join(f"{n}\t{h}\n" for n, h in listed.items()))
-    if its := faults(listed, code, said): raise prove.Surprise("\n".join(its))
-    print(f"accepted by the kernel ({KERNEL}): {len(listed)} statements, {re.search(r'^checked: (.*)$', said, re.M)[1]}, {time.time() - start:.0f} s", flush=True)
+        if gone := [n for n in [*listed, *shared] if n not in found]: raise prove.Surprise(f"not shown: {', '.join(gone)}")
+        listed, new = {n: found[n][0] for n in listed}, {n: found[n][0] for n in shared if not shared[n]}
+        write(OF, listed)
+        shared.update(new)  # a shared row that is there already has to agree, and only performs' own run changes it
+        if new: write("performs", {**others, **new})
+    if its := faults({**listed, **shared}, code, said): raise prove.Surprise("\n".join(its))
+    count = len(listed) + len(shared)
+    print(f"accepted by the kernel ({KERNEL}): {count} statements, {re.search(r'^checked: (.*)$', said, re.M)[1]}, {time.time() - start:.0f} s", flush=True)
+    for of in ("", "performs", "quick"):
+        rows = len(rows_of(of)) - (len(shared) if of == "performs" else 0)
+        if of != OF: print(f"  not checked by this run: {f'{rows} statements' if os.path.exists(list_of(of)) else 'nothing is listed'} of {of or 'the baseline'}", flush=True)
     if "--wrong" in OPTIONS: wrong(listed)
 
 

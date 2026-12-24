@@ -335,6 +335,16 @@ def asked(may_choose=False):
     return start, bool(words)
 
 
+def crates_needed():
+    """The crates below the goals and the goals themselves, in the order that they are proved."""
+    return list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
+
+
+def theorems_needed():
+    """Those of crates_needed() that get `theorem` too. ../prove.py has the theorems of the baseline's crates."""
+    return [c for c in prove.theorems_needed(crates_needed()) if c not in prove.THEOREMS]
+
+
 def main():
     start, tries_wrong = asked(True)
     tree = OUT + "/tree"
@@ -343,15 +353,15 @@ def main():
     lay_out(tree)
     proof = Proof(tree, OUT + "/proved")
     proof.logic()
-    crates = list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
+    crates, with_theorem = crates_needed(), theorems_needed()
     if start: crates = crates[crates.index(start):]
     for crate in crates:
         said = check(proof, crate, "contracts")
         if said: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
-    for crate in [c for c in GOALS if c in crates]:
+    for crate in [c for c in with_theorem if c in crates]:
         said = check(proof, crate, "theorem")
         if said: raise Surprise(said)
-    print(f"accepted: contracts of {len(crates)} crates and theorems of {', '.join(c for c in GOALS if c in crates)}", flush=True)
+    print(f"accepted: contracts of {len(crates)} crates and theorems of {', '.join(c for c in with_theorem if c in crates)}", flush=True)
     if tries_wrong: wrong(tree, proof)
 
 

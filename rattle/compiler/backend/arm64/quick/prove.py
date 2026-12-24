@@ -59,6 +59,9 @@ flat {Q[:-1]} core layout tables recipes x64_refinement x64_backend o3_graph o3_
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("flat_sweeping", "flat_emission", "flat")
+# Theorems that ../recheck.py also looks up by name: what Quick's code does, and that its words are what was selected.
+NAMED = {"flat_emission": ["specs.Lemmas.Theorem.selected_is_written", "specs.Lemmas.Encoding.Covered.form_is_spelled"],
+         "flat_stages": ["specs.Lemmas.Theorem.flat_is_correct", "specs.Lemmas.Theorem.flat_code_is_correct"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -223,32 +226,10 @@ def left_out(proof):
     return found
 
 
-def sources(crate, *folders):
-    """The crate's files in these folders, in order, as lay_out links them: from over/ where it has one, and not those in over/absent.
-    This needs no tree and no compiler."""
-    absent, found = set(open(prove.HERE + "/over/absent").read().split()), {}
-    for root in (prove.REPO + "/rattle", prove.HERE + "/over"):
-        for folder in folders:
-            at = f"{CRATES[crate][0]}/{folder}"
-            found |= {f"{at}/{f}": f"{root}/{at}/{f}" for f in prove.files(f"{root}/{at}")}
-    return [found[f] for f in sorted(found) if f not in absent]
+sources, is_ours = prove.sources, prove.is_ours
 
 
-def is_ours(crate):
-    """Whether a file of ours reaches it. The others have the original's theorems about the same sources and logic."""
-    files = [*prove.files(prove.HERE + "/over"), *open(prove.HERE + "/over/absent").read().split()]
-    return any(CRATES[c][0].startswith(A) or any(f.startswith(CRATES[c][0] + "/") for f in files) for c in below(crate) + [crate])
-
-
-def has_code(crate):
-    """Whether it has functions, or answers about them, which only `theorem` reads."""
-    if any(f.endswith(".antt") for f in sources(crate, "proofs")): return True
-    return any(f.endswith(".rt") and re.search(r"\bfn \w", open(f).read()) for f in sources(crate, "src"))
-
-
-def theorems_needed():
-    """Those of crates_needed() that get `theorem` too, which runs `typing` after it: they have code, and a file of ours reaches them."""
-    return [c for c in crates_needed() if is_ours(c) and has_code(c)]
+def theorems_needed(): return prove.theorems_needed(crates_needed())
 
 
 def tell(proved, only_stated, originals, found):
