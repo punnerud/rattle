@@ -161,6 +161,7 @@ QUIET_CODE = A + "performs/src/quietly.rt"
 BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
 BITS_LEMMA, SHIFTS_BY_LEMMA = A + "performs/lemmas/Bits.antt", A + "performs/lemmas/ShiftsBy.antt"
+COMPARING = A + "performs/lemmas/Comparing.antt"
 WRONG = [
     ("only a comment", COMMON, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
     ("the carry isn't inverted after ADDS", OPERATIONS, "0xAB000000) d d m, flip", "0xAB000000) d d m, 0xD503201F", "arm64_performs contracts"),
@@ -465,6 +466,14 @@ WRONG = [
     ("a double is made where a single is asked for", SCALARS, "to_format_opcode Float.F32 = 0x1E624000", "to_format_opcode Float.F32 = 0x1E22C000", "arm64_performs contracts"),
     ("a fused sum keeps the first operand's other bits", SCALAR_CODE, "xmm.n), f, dst, dst)", "xmm.n), f, dst, first)", "arm64_performs theorem"),
     ("the encoder makes a single where a double is asked for", SCALAR_CODE, "{ 0x1E624000 } else { 0x1E22C000 }", "{ 0x1E624000 } else { 0x1E624000 }", "arm64_performs theorem"),
+    ("floats that can't be compared come out as unequal", COMPARING, [
+        (SCALARS, "compare_word f 7 5", "compare_word f 7 1"), (COMPARING, " 7 5 ", " 7 1 "), (COMPARING, "flags_from 5", "flags_from 1")],
+        None, "arm64_performs contracts"),
+    ("floats are compared again only if they can't be", COMPARING, [
+        (SCALARS, "compare_word f 7 5", "compare_word f 6 5"), (COMPARING, " 7 5 ", " 6 5 "), (COMPARING, "holds 7", "holds 6")],
+        None, "arm64_performs contracts"),
+    ("a comparison of floats leaves SF as x86 does", SCALARS, "after_comparison Flag.zf = Origin.set\n", "after_comparison Flag.zf = Origin.set\nafter_comparison Flag.sf = Origin.set\n", "arm64_performs contracts"),
+    ("the encoder compares two floats the other way round", SCALAR_CODE, "xmm.n * 0x10000 + a.n * 0x20", "a.n * 0x10000 + xmm.n * 0x20", "arm64_performs theorem"),
 ]
 
 
