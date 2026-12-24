@@ -6,6 +6,9 @@
 # from this checkout, and stage 1 compiles stage 2, which is the whole compiler with the prover. Stages 3 to 5 only make
 # it faster. Without a seed AnTT would have to compile stage 1, which took 4 hours on a Mac.
 #
+# With KEEP=FOLDER it also packs AnTT and the image there, each under a key of all its input (tools.py). With TAKE=yes it first looks for
+# those in an earlier run, and builds only what isn't there. ci-proofs.yml sets both. Without them all is built here.
+#
 # With RATTLE_TARGET=aarch64-macos, stage 2 writes ARM64 code for macOS, but it runs on Linux too. Its sources are then
 # the same as those of the compiler that build-native.sh makes.
 set -euo pipefail
@@ -33,9 +36,42 @@ compile() {
 }
 
 say() { echo "$(date -u +%T) $*"; }
-mkdir -p build/stage1 build/stage2
+tools() { python3 -B tools/ci-proofs/tools.py "$@"; }
+
+# take PART FOLDER [INPUT..]: gets the part from an earlier run with the same input, and notes its key.
+take() {
+  [ "${KEEP:-}" ] || return 1
+  local run
+  key=$(tools key "$1" "${@:3}") && [ "$key" ] || exit 2
+  [ "${TAKE:-}" = yes ] && run=$(tools fetch "$1-$key" "$2") || { rm -rf "$2"; mkdir -p "$2"; return 1; }
+  say "$1 reused from run $run, same input: $key"
+}
+
+# keep PART FOLDER: packs it for later runs. It isn't kept again if it was taken.
+keep() {
+  [ "${KEEP:-}" ] || return 0
+  mkdir -p "$KEEP"
+  tools keep "$1-$key" "$2" "$KEEP/$1.tar.zst"
+  echo "$1=$1-$key" >> "$GITHUB_OUTPUT"
+}
+
+mkdir -p build/stage1 build/stage2 build/cargo/release build/cargo-core/release
 say "AnTT"
-build_antt --config profile.release.lto=false --config profile.release.codegen-units=16
+if take antt build/kept-antt; then
+  install build/kept-antt/antt build/cargo/release/antt
+  install build/kept-antt/antt-core build/cargo-core/release/antt-core
+  # The image's build is offline, and the crates came with AnTT's.
+  env -C ../antt cargo fetch --locked
+else
+  build_antt --config profile.release.lto=false --config profile.release.codegen-units=16
+  say "antt-core, as arm64/README.md builds it"
+  # One of its crates is in C, and has the time of the build in it.
+  env -u RUSTC_WRAPPER -u RUSTFLAGS -u CARGO_TARGET_DIR SOURCE_DATE_EPOCH=0 -C ../antt \
+    cargo build --release --package antt-core --target-dir "$PWD/build/cargo-core"
+  mkdir -p build/kept-antt
+  install build/cargo/release/antt build/cargo-core/release/antt-core build/kept-antt
+  keep antt build/kept-antt
+fi
 generate_sources
 say "stage 1, by the seed"
 target=${RATTLE_TARGET:-x86_64-linux}
@@ -46,12 +82,16 @@ say "stage 2, by stage 1, for $target"
 export RATTLE_TARGET=$target
 compile_with_prover build/stage1/bootstrap build/stage2
 say "the image: AnTT as a part of the compiler"
-build_image
+if take image build/kept-image build/stage2/{antt.shims,rattle.imports}; then
+  mkdir -p "$(dirname "$image")"
+  install build/kept-image/image "$image"
+else
+  build_image
+  mkdir -p build/kept-image
+  install "$image" build/kept-image/image
+  keep image build/kept-image
+fi
 link build/stage1/bootstrap build/stage2 rattle --image $image
-say "antt-core, as arm64/README.md builds it"
-env -u RUSTC_WRAPPER -u RUSTFLAGS -u CARGO_TARGET_DIR -C ../antt \
-  cargo build --release --package antt-core --target-dir "$PWD/build/cargo-core"
-
 install build/stage2/rattle build/cargo/release/antt build/cargo-core/release/antt-core "$out"
 mkdir -p "$out/generated"
 cp -R build/compiler "$out/generated/"

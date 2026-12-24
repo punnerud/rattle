@@ -1,0 +1,112 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The libSystem functions that `rattle interpret` has on aarch64-macos, for std and for any other caller.
+//!
+//! The interpreter runs no foreign code, but it has a few of Linux's kernel calls. Each function here has a libSystem
+//! function's name and answers as that one does, by one of those calls: the result, or -1 with Darwin's number in
+//! `errno`. `rattle interpret` runs it in the other's place. Nothing else calls these, so they are in no program.
+//!
+//! The four errors that the interpreter's calls give, EINTR, EBADF, EFAULT and EINVAL, have the same numbers on both
+//! systems. A buffer that isn't the program's own is a fault, where the real call would answer with EFAULT.
+
+use crate::cell::Cell;
+use crate::intrinsics;
+use crate::os::linux;
+use crate::sys::darwin::Timespec;
+
+const EINVAL: i32 = 22;
+
+/// Darwin refuses to read or write more in one call.
+const MOST_BYTES: usize = 0x7fff_ffff;
+
+/// Of a `timespec`.
+const TIME_BYTES: usize = 16;
+
+crate::thread_local! {
+    static ERRNO: Cell<i32> = const { Cell::new(0) };
+}
+
+#[partial]
+fn fails(errno: i32) -> isize {
+    ERRNO.set(errno);
+    -1
+}
+
+/// From minus an errno to what C sees. As there, a call that succeeds leaves `errno` as it was.
+#[partial]
+fn answer(result: isize) -> isize {
+    if result < 0 { fails((-result) as i32) } else { result }
+}
+
+#[partial]
+pub(crate) fn __error() -> *mut i32 {
+    ERRNO.with(|errno| errno.as_ptr())
+}
+
+#[partial]
+pub(crate) unsafe fn read(file: i32, buffer: *mut u8, size: usize) -> isize {
+    if size > MOST_BYTES {
+        return fails(EINVAL);
+    }
+    answer(unsafe { intrinsics::read(file.cast_unsigned(), buffer, size) })
+}
+
+#[partial]
+pub(crate) unsafe fn write(file: i32, bytes: *const u8, size: usize) -> isize {
+    if size > MOST_BYTES {
+        return fails(EINVAL);
+    }
+    answer(unsafe { intrinsics::write(file.cast_unsigned(), bytes, size) })
+}
+
+/// The process's parent sees the low 8 bits of the status.
+#[partial]
+pub(crate) unsafe fn _exit(status: i32) {
+    linux::exit_group((status & 0xff) as u8)
+}
+
+/// Linux's number for the clock that is most like one of Darwin's.
+fn linux_clock(clock: u32) -> Option<u32> {
+    match clock {
+        // CLOCK_REALTIME
+        0 => Some(0),
+        // CLOCK_MONOTONIC_RAW and CLOCK_MONOTONIC_RAW_APPROX
+        4 | 5 => Some(4),
+        // CLOCK_MONOTONIC counts the time that the machine sleeps, as Linux's CLOCK_BOOTTIME does.
+        6 => Some(7),
+        // CLOCK_UPTIME_RAW and CLOCK_UPTIME_RAW_APPROX don't, as Linux's CLOCK_MONOTONIC.
+        8 | 9 => Some(1),
+        // CLOCK_PROCESS_CPUTIME_ID
+        12 => Some(2),
+        // CLOCK_THREAD_CPUTIME_ID
+        16 => Some(3),
+        _ => None,
+    }
+}
+
+#[partial]
+pub(crate) unsafe fn clock_gettime(clock: u32, time: *mut u8) -> i32 {
+    let clock = match linux_clock(clock) {
+        Some(it) => it,
+        None => return fails(EINVAL) as i32,
+    };
+    let time = unsafe { core::slice::from_raw_parts_mut(time, TIME_BYTES) };
+    answer(linux::clock_gettime(clock, time)) as i32
+}
+
+/// Linux writes what is left only if a signal cut the sleep short, and so does Darwin.
+#[partial]
+pub(crate) unsafe fn nanosleep(asked: *const Timespec, left: *mut Timespec) -> i32 {
+    if asked.is_null() {
+        // Linux's answer is EFAULT.
+        return fails(EINVAL) as i32;
+    }
+    let asked = unsafe { core::slice::from_raw_parts(asked as *const u8, TIME_BYTES) };
+    let left = if left.is_null() {
+        None
+    } else {
+        Some(unsafe { core::slice::from_raw_parts_mut(left as *mut u8, TIME_BYTES) })
+    };
+    answer(linux::nanosleep(Some(asked), left)) as i32
+}

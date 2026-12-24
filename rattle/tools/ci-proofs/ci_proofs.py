@@ -7,10 +7,12 @@
     ci_proofs.py run JOB OUT                    runs a job's steps. Its result is OUT/JOB.json, also if it fails
     ci_proofs.py pack JOB OUT ARCHIVE           packs what later jobs need from a job, and notes the archive's sum
     ci_proofs.py unpack ARCHIVE OUT [SUM]       unpacks it, if it has that sum
+    ci_proofs.py earlier JOB FOLDER             fetches what an earlier run of this job left, if the same compiler ran in it
     ci_proofs.py verdict PARTS RESULTS NEEDS    fails unless every expected step was accepted. NEEDS is GitHub's `needs`, as a file
 
 PARTS is some of: arm64 x86 recheck hardware x86-all o3. `all` is the first four, and `all o3` adds one. The steps are prove.py's own functions, so an edit to that
-script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run."""
+script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run. With $EARLIER, a folder from `earlier`,
+`run` takes the steps from there whose whole input is the same. That is never a full check from nothing."""
 import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -338,8 +340,8 @@ def expected(parts):
 class Result:
     """A job's result, written after each step, so that a job that is ended leaves what it had."""
     def __init__(self, job, at):
-        self.at, self.lock = f"{at}/{job}.json", threading.RLock()  # a ground job runs several steps at once
-        self.has = {"job": job, "commit": os.environ["COMMIT"], "run": os.environ["RUN"], "finished": False, "steps": {}, "commands": [], "used": {}, "made": {}}
+        self.at, self.lock = f"{os.path.abspath(at)}/{job}.json", threading.RLock()  # a ground job runs several steps at once
+        self.has = {"job": job, "commit": os.environ["COMMIT"], "run": os.environ["RUN"], "finished": False, "steps": {}, "commands": [], "used": {}, "made": {}, "kept": {}, "reused": {}}
         for tool in ("RATTLE", "ANTT", "ANTT_CORE"):
             if os.path.isfile(os.environ.get(tool, "")): self.has["used"][tool.lower()] = sum_of(os.environ[tool])
         self.write()
@@ -352,26 +354,96 @@ class Result:
     def step(self, name, result="accepted"):
         with self.lock: self.has["steps"][name] = result; self.write()
 
+    def step_from(self, name, seconds):
+        """One that wasn't run."""
+        with self.lock: self.has["commands"].append([name + " (reused)", 0, round(seconds, 1), 0, 0]); self.write()
+
     def command(self, name, code, seconds, usage):
         peak = usage.ru_maxrss // (1024 if sys.platform == "linux" else 1 << 20)
         with self.lock: self.has["commands"].append([name, code, round(seconds, 1), round(usage.ru_utime + usage.ru_stime, 1), peak]); self.write()
 
 
-def measured(result, note=lambda crate, step, code: None):
-    """prove.py's `run`, which also notes the time and the peak memory."""
+class Kept:
+    """The key of each step that is accepted, and the sums of what it wrote, as rattle-store has them. With an earlier run's folder, a step
+    with the same key is taken from there. A step that can't be given a key just runs."""
+    def __init__(self, result, earlier=None):
+        spec = importlib.util.spec_from_file_location("rattle_store", REPO + "/rattle/tools/rattle-store/rattle-store.py")
+        self.store = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.store)
+        self.folder = tempfile.TemporaryDirectory()
+        self.hashes, self.lock, self.result, self.earlier, self.old = self.store.Hashes(self.folder.name), threading.Lock(), result, earlier, {}
+        if earlier:
+            with open(earlier + "/result.json") as f: said = json.load(f)
+            if said["used"]["rattle"] != result.has["used"]["rattle"]: raise SystemExit("the earlier run had another compiler")
+            self.old = {name: {"run": said["run"], **it} for name, it in said["kept"].items()}
+
+    def key(self, words, cwd, started=None):
+        """The key, what its messages depend on besides, and the outputs. None for a step that has no key."""
+        with self.lock:
+            os.chdir(cwd)  # a step names its sources from there, and all of a job's steps have the same
+            try: key, lines, outputs = self.store.key_of(words[0], words[1:], self.hashes, started)
+            except (self.store.Unknown, OSError, self.store.sqlite3.Error) as e: print(f"  no key: {e}", flush=True); return None
+        return key, lines[-1], outputs, next(l for l in lines if l.startswith("started from "))
+
+    def written(self, outputs):
+        """Every file and folder of the step by its name. The prover's own cache too, as recheck.py reads the terms in it."""
+        found = {os.path.basename(p): p for p in self.store.results(outputs).values()}
+        for to in outputs.values():
+            if os.path.exists(to + ".cache"): found[os.path.basename(to) + ".cache"] = to + ".cache"
+        return found
+
+    def take(self, name, found):
+        """The run that the result is from, or nothing."""
+        old = self.old.get(name)
+        if not old or not found or old["key"] != found[0] or (old["said"] and old["exact"] != found[1]): return None
+        at = {os.path.dirname(os.path.abspath(to)) for to in found[2].values()}
+        if len(at) != 1: return None
+        with self.lock:
+            for n, sum in old["files"].items():
+                path = f"{self.earlier}/proved/{n}"
+                if not os.path.exists(path) or self.hashes.any(path) != sum: print(f"  {name}: {n} isn't what the earlier run made, so the step runs", flush=True); return None
+            to, = at
+            for n in old["files"]:
+                self.store.remove(f"{to}/{n}"); self.store.clone(f"{self.earlier}/proved/{n}", f"{to}/{n}")
+        self.note(name, old)
+        return old["run"]
+
+    def keep(self, name, words, cwd, before, said):
+        if not before or self.key(words, cwd, before[3]) != before: return  # a file changed while it ran
+        with self.lock: sums = {n: self.hashes.any(p) for n, p in self.written(before[2]).items()}
+        self.note(name, {"run": self.result.has["run"], "key": before[0], "exact": before[1], "said": bool(said), "files": sums})
+
+    def note(self, name, it):
+        with self.result.lock: self.result.has["kept"][name] = it
+
+
+def measured(result, note=lambda crate, step, code: None, kept=None):
+    """prove.py's `run`, which also notes the time and the peak memory. `kept` is for steps that a later run may take."""
     def run(words, cwd):
         start = time.time()
+        name = f"{words[words.index('--crate-name') + 1]} {words[1]}"
+        before = kept and kept.key(words, cwd)
+        if kept and (origin := kept.take(name, before)):
+            with result.lock: result.has["reused"][name] = origin
+            print(f"  {name}: from run {origin}", flush=True)
+            result.step_from(name, time.time() - start); note(*name.split(), 0)
+            return 0, ""
         with tempfile.TemporaryFile() as said:
             p = subprocess.Popen(words, cwd=cwd, stdin=subprocess.DEVNULL, stdout=said, stderr=subprocess.STDOUT)
             _, status, usage = os.wait4(p.pid, 0)
             p.returncode = code = os.waitstatus_to_exitcode(status)
             said.seek(0); text = said.read().decode(errors="replace")
         step, crate = words[1], words[words.index("--crate-name") + 1]
-        result.command(f"{crate} {step}", code, time.time() - start, usage)
+        if kept and not code: kept.keep(name, words, cwd, before, text)
+        result.command(name, code, time.time() - start, usage)
         note(crate, step, code)
         if code < 0: text += f"\nended by signal {-code}, which may mean too little memory"
         return code, text
     return run
+
+
+def may_keep(job):
+    """Jobs whose steps a later run may take. The wrong variants always run, and `recheck` always reads all terms."""
+    return re.search(r"-(ground|theorems|all)(-|$)", job) is not None
 
 
 class Lines(io.TextIOBase):
@@ -417,7 +489,7 @@ def x86_all(prove, Proof, tree, crates, result):
     if gone := prove.parts.told(found): raise prove.Surprise(gone)
     def note(crate, step, code):
         if step in ("theorem", "typing"): result.step(f"x86 {crate} {step}", "refused" if code else "accepted")
-    prove.run = measured(result, note)
+    prove.run = measured(result, note, result.keeps)
     memory = lambda c: int(attribute(rule_of(folder_of(prove.CRATES[c][0]), c), "proof_megabytes") or 0)
     refused = []
     for crate in sorted(crates, key=memory):  # the largest last, since one that takes all memory can end the job
@@ -464,7 +536,7 @@ def ground(prove, Proof, tree, result):
     prove.parts.left_out = lambda *_: found  # `prove` asks again, below, when it has no THEOREMS
     def note(crate, step, code):
         if not code and step != "logic": result.step(f"{side} {crate} {step}", outcome(prove, crate, step, found))
-    prove.run = measured(result, note)
+    prove.run = measured(result, note, result.keeps)
     logic(prove, proof, side, result)
     crates, prove.THEOREMS = list(prove.THEOREMS), {}  # with none, `prove` stops at the contracts
     prove.prove(proof, crates)
@@ -481,7 +553,7 @@ def run_o3(job, out, result):
     found = o3.left_out(proof)
     def note(crate, step, code):
         if step != "logic": result.step(f"o3 {crate} {step}", "refused" if code else outcome(prove, crate, step, found))
-    prove.run = measured(result, note)
+    prove.run = measured(result, note, result.keeps)
     def must(crate, step):
         if said := o3.check(proof, crate, step): raise prove.Surprise(f"{crate} {step} was refused:\n{said[:6000]}")
     if job == "o3-ground":
@@ -571,6 +643,8 @@ def run(job, out):
     import layers
     assert not layers.COPIES
     result, start = Result(job, out), time.time()
+    earlier = os.path.abspath(os.environ["EARLIER"]) if os.environ.get("EARLIER") else ""
+    result.keeps = Kept(result, earlier or None) if may_keep(job) and "rattle" in result.has["used"] else None
     if os.path.exists(out + "/used.json"): result.has["used"] |= json.load(open(out + "/used.json"))
     tree = prove.OUT + "/tree"
     try:
@@ -592,7 +666,7 @@ def run(job, out):
                 found, left_out = {}, prove.parts.left_out
                 def kept(*words): found.update(left_out(*words)); return found
                 prove.parts.left_out = kept
-                prove.run = measured(result, lambda crate, step, code: result.step(f"{side} {crate} {step}", "refused" if code else outcome(prove, crate, step, found)))
+                prove.run = measured(result, lambda crate, step, code: result.step(f"{side} {crate} {step}", "refused" if code else outcome(prove, crate, step, found)), result.keeps)
                 prove.prove(given(Proof, prove)(tree, prove.OUT + "/proved"), group(prove, job))
         missing = [s for s in fresh("steps", job).splitlines() if not result.has["steps"].get(s, "").startswith("accepted")]
         if missing: raise prove.Surprise(f"no result for {', '.join(missing)}")
@@ -610,16 +684,42 @@ def sum_of(path):
 
 
 def pack(job, out, archive):
-    """A ground job hands on all of proved/, and a theorem job only its own theorems."""
+    """A ground job hands on all of proved/, and the others only what their own steps wrote. A job that has failed gives no sum, so none
+    of this run's jobs can start from it. It is for a later run, which may take the steps that were accepted."""
     result = json.load(open(f"{out}/{job}.json"))
-    if not result["finished"]: raise SystemExit(f"{job} didn't finish, so nothing is handed on")
-    names = sorted(os.listdir(out + "/proved"))
-    if "-theorems-" in job: names = [n for n in names if ".theorem" in n]
+    names = sorted(os.listdir(out + "/proved")) if os.path.isdir(out + "/proved") else []
+    own = {n for it in result["kept"].values() for n in it["files"]}
+    if not job.endswith("-ground"): names = [n for n in names if ".theorem" in n or n in own]
+    if not result["finished"]: names = [n for n in names if n in own]
     if not names: raise SystemExit("nothing to pack")
     subprocess.run(["tar", "--create", "--use-compress-program", "zstd -T0 -3", "--file", archive, "--directory", out, *(f"proved/{n}" for n in names)], check=True)
     result["made"][os.path.basename(archive)] = sum_of(archive)
     with open(f"{out}/{job}.json", "w") as f: json.dump(result, f, indent=1)
-    print(f"sum={result['made'][os.path.basename(archive)]}")
+    print(f"sum={result['made'][os.path.basename(archive)]}" if result["finished"] else f"{job} didn't finish, so no job of this run may use this")
+
+
+def earlier(job, folder):
+    """What the newest run with this very compiler left of the job. A fault here only means that all steps run."""
+    import tools
+    repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
+    try:
+        for run in tools.runs_with(f"result-{job}", repo):
+            if run == os.environ["RUN"]: continue
+            shutil.rmtree(folder, ignore_errors=True)
+            tools.download(run, f"result-{job}", folder + "/said", repo)
+            with open(f"{folder}/said/{job}.json") as f: said = json.load(f)
+            sum = said["made"].get(job + ".tar.zst")
+            if (said["job"], said["run"], said["used"].get("rattle")) != (job, run, own) or not said.get("kept") or not sum: continue
+            try: tools.download(run, job, folder + "/in", repo)
+            except subprocess.CalledProcessError: continue  # it is kept for a shorter time than the result
+            with contextlib.redirect_stdout(sys.stderr): unpack(f"{folder}/in/{job}.tar.zst", folder, sum)
+            shutil.move(f"{folder}/said/{job}.json", folder + "/result.json")
+            print(f"{job}: run {run} has {len(said['kept'])} steps by the same compiler, of commit {said['commit']}")
+            return
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, SystemExit) as e:
+        print(f"::warning::{job}: an earlier run couldn't be read, so every step runs: {e} {getattr(e, 'stderr', '') or ''}")
+    shutil.rmtree(folder, ignore_errors=True)
+    print(f"{job}: no earlier run with this compiler has steps to take")
 
 
 def unpack(archive, out, sum=None):
@@ -641,7 +741,10 @@ def parts_of(results):
             for r in results if "left_out" in r for crate, (_, gone) in r["left_out"].items() if gone for step in ("contracts", "theorem", "typing")}
 
 
-def faults(want, results, needs, commit, run, tools):
+def origins(results): return sorted({run for r in results for run in r.get("reused", {}).values()})
+
+
+def faults(want, results, needs, commit, run, tools, may_reuse=False):
     """Everything that keeps this from being a pass. `want` has each job with its steps."""
     ids = {"plan"} | {re.sub(r"-\d+$", "", job) for job in want}  # GitHub's jobs, each with all of its groups
     if ids - {"plan", "hardware"}: ids.add("build")
@@ -659,6 +762,7 @@ def faults(want, results, needs, commit, run, tools):
             if name == "antt" and r["job"] == "hardware": continue  # that job is on a Mac, and builds its own
             if sum != (tools | made).get(name): found.append(f"{r['job']}: used {name} with the sum {sum}, which no job of this run made")
         if r["job"] != "hardware" and not {"rattle", "antt"} <= set(r["used"]): found.append(f"{r['job']}: doesn't say which compiler it used")
+        if r.get("reused") and not may_reuse: found.append(f"{r['job']}: steps of runs {', '.join(origins([r]))}, and this run may take none")
     in_part = parts_of(results)
     for job, steps in want.items():
         if job not in by_job: found.append(f"{job}: no result at all")
@@ -683,16 +787,20 @@ def verdict(parts, folder, needs):
     commit, run = os.environ["COMMIT"], os.environ["RUN"]
     tools = {k: os.environ.get(k.upper() + "_SUM", "") for k in ("rattle", "antt", "antt_core")}
     want = expected(parts)
-    found = faults(want, results, json.load(open(needs)), commit, run, tools)
-    is_full = set(parts) >= set(PARTS)
+    found = faults(want, results, json.load(open(needs)), commit, run, tools, os.environ.get("REUSE") == "yes")
+    reused, count = sum(len(r.get("reused", {})) for r in results), sum(len(r["commands"]) for r in results)
+    is_full = set(parts) >= set(PARTS) and not reused
     lists = [r["left_out"] for r in results if "left_out" in r]
     in_part = [f"{c} ({n - len(gone)} of {n} modules)" for l in lists for c, (n, gone) in l.items() if gone]
     full = "ACCEPTED: the full check" + (f", with crates accepted in part: {', '.join(in_part)}" if in_part else "")
-    head = "FAILED" if found else full if is_full else f"ACCEPTED, BUT THIS IS NO FULL CHECK: only {' '.join(parts)}" + (f". Accepted in part: {', '.join(in_part)}" if in_part else "")
+    head = "FAILED" if found else full if is_full else ("ACCEPTED" + (f", {reused} OF {count} STEPS REUSED from runs {', '.join(origins(results))}" if reused else "") + f", BUT THIS IS NO FULL CHECK{' FROM NOTHING' if reused else ''}: "
+        + ("the parts " if reused else "only ") + ' '.join(parts)) + (f". Accepted in part: {', '.join(in_part)}" if in_part else "")
     rests = [f"{' and '.join(above)} rest on {c}, which has no theorem" for c, above in UNPROVED.items()] if "x86" in parts else []
     if rests and not found: head += ". " + ". ".join(rests)
+    source = os.environ.get("TOOLS_FROM", "")
+    built = f"run {source} built from the same input, so it wasn't built again," if source else "this run built"
     said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
-            f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which this run built from that commit. "
+            f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. "
             "**The compiler that we ship for the Mac didn't run here, so a pass says nothing about that binary.**", ""]
     if os.path.exists(O3) and "o3" not in parts: said += ["**What performs/prove.py proves of the optimizer wasn't checked here**: that is part `o3`.", ""]
     if more := not_here(parts): said += ["What isn't in this about x86-64:", "", *("- " + m for m in more), ""]
@@ -718,6 +826,7 @@ def main():
         case ["run", job, out]: run(job, out)
         case ["pack", job, out, archive]: pack(job, out, archive)
         case ["unpack", archive, out, *sum] if len(sum) < 2: unpack(archive, out, *sum)
+        case ["earlier", job, folder]: earlier(job, folder)
         case ["verdict", parts, folder, needs]: verdict(asked(parts), folder, needs)
         case _: sys.exit(__doc__)
 
