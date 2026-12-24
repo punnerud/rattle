@@ -43,7 +43,7 @@ wrong = {
     "an action that is read elsewhere": (S, "Sigaction.asks image.bytes (x 0) (x 1)", "Sigaction.asks image.bytes (x 0) (x 1 + 4)", "asks_to_ignore"),
     "a sigaction that never fails": (S, "Gives (sets_up _) _ word = Sigaction.Gives word", "Gives (sets_up _) _ word = int word ≡ 0", "has_answer"),
     "two calls with one name": (S, "115, 95, 97, 108, 108 ]", "115, 95, 97, 110, 121 ]", "found_call"),
-    "libSystem in the program's code": (LE, "example_address name = 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", "are_outside"),
+    "libSystem in the program's code": (LE, "example_address name = 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", "calls_are_outside"),
     "pages that aren't whole": (LE, "[ 2 ^ 42 ]", "[ 2 ^ 42 + 4096 ]", "gets_pages"),
     "SP not at 16": (LE, "2 ^ 41 + 2 ^ 20;", "2 ^ 41 + 2 ^ 20 + 8;", "asks_for_pages"),
     "no room for libSystem": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 21", "asks_for_pages"),
