@@ -4,7 +4,7 @@
 -- stand-ins at the imports of `munmap` (`is_unmap`), of `mmap` (`is_map`) and of a wait, a wake or a yield (`is_other`), and 0 everywhere else. For a
 -- call that maps or unmaps, the second step stands 2^64 further on, where the image has nothing and no function is (`is_low`, `are_low`). Then the
 -- theorem's premises on the words hold: `is_image`, `none_outside`, `asks`, that no word of the model asks for a service, and those of
--- `HasPageCalls`. What is said of services is of the kernel in `System.antt`.
+-- `HasPageCalls`. A barrier of the image is never taken for a call. What is said of services is of the kernel in `System.antt`.
 --
 -- A program asks macOS by a jump to a function of libSystem. These are outside the image, so the word there is 0, which `decode` has no
 -- instruction for. Inside the image that kernel serves only the two traps, and `decode` has neither.
@@ -35,7 +35,7 @@ from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, get_or, none, none-ne-some, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_low : (a : ℕ) → 2 ^ 64 ≤ a → image.bytes a ≡ none) where
   abbrev has_code : (address : ℕ) → Bool
@@ -48,9 +48,14 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
   abbrev word_there : (address : ℕ) → ℕ
   word_there a = byte_at a + 256 * (byte_at (a + 1) + 256 * (byte_at (a + 2) + 256 * byte_at (a + 3)))
 
+  -- Where the image has `DMB ISHLD`, that is the word, whatever the place is said to be. A thread that comes from a CASAL is to meet it.
+  abbrev is_barrier : (address : ℕ) → Bool
+  is_barrier a = has_code a && eqb (word_there a) 0xD50339BF
+
   abbrev first_word : (address : ℕ) → ℕ
   first_word a =
-      cond (is_unmap a) to_spoil (cond (is_map a) to_take (cond (is_other a) call_of_others (cond (has_code a) (word_there a % 2 ^ 32) 0)))
+      cond (is_barrier a) 0xD50339BF (
+        cond (is_unmap a) to_spoil (cond (is_map a) to_take (cond (is_other a) call_of_others (cond (has_code a) (word_there a % 2 ^ 32) 0))))
 
   abbrev second_word : (first : ℕ) → ℕ
   second_word first = cond (eqb first to_spoil) to_give (cond (eqb first to_take) to_clear 0)
@@ -69,15 +74,20 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
 
   place_of : (a : ℕ) → Place a
   place_of a = by_bool (ltb a (2 ^ 64))
-      (λ low. by_bool (is_unmap a)
-        (λ is. unmaps_here (rw (low, is) refl))
-        (λ no_unmap. by_bool (is_map a)
-          (λ is. maps_here (rw (low, no_unmap, is) refl))
-          (λ no_map. by_bool (is_other a)
-            (λ is. others_here (rw (low, no_unmap, no_map, is) refl))
-            (λ no_other. by_bool (has_code a)
-              (λ has. word_here has (rw (low, no_unmap, no_map, no_other, has) refl))
-              (λ hasn't. nothing_here (inl hasn't) (rw (low, no_unmap, no_map, no_other, hasn't) refl))))))
+      (λ low. by_bool (is_barrier a)
+        (λ is.
+          let (has, same) = both_true _ _ is in
+          let word : word_there a ≡ 0xD50339BF = grind_qf only same in
+          word_here has (rw (low, is, word) refl))
+        (λ no_barrier. by_bool (is_unmap a)
+          (λ is. unmaps_here (rw (low, no_barrier, is) refl))
+          (λ no_unmap. by_bool (is_map a)
+            (λ is. maps_here (rw (low, no_barrier, no_unmap, is) refl))
+            (λ no_map. by_bool (is_other a)
+              (λ is. others_here (rw (low, no_barrier, no_unmap, no_map, is) refl))
+              (λ no_other. by_bool (has_code a)
+                (λ has. word_here has (rw (low, no_barrier, no_unmap, no_map, no_other, has) refl))
+                (λ hasn't. nothing_here (inl hasn't) (rw (low, no_barrier, no_unmap, no_map, no_other, hasn't) refl)))))))
       (λ not_low.
         let high : 2 ^ 64 ≤ a = grind_qf only not_low in
         by_bool (eqb (first_word (a - 2 ^ 64)) to_spoil)
@@ -136,6 +146,17 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
     | nothing_here (inr high) _ ↦ absurd (low_word a word has high)
     | second_here _ is ↦ inr (second_calls (chosen a) is)
   ]
+
+  -- **No place that stands for a call has the barrier as the image's word**, whatever the image is.
+  pub isn't_barrier : (a : ℕ) → is_for_call (chosen a) ≡ true → HasWord image a 0xD50339BF → ⊥
+  isn't_barrier a call has =
+      let (code, word) = is_there a 0xD50339BF has in
+      let is : is_barrier a ≡ true = rw (code, word) refl in
+      by_bool (ltb a (2 ^ 64))
+        (λ low.
+          let barrier : chosen a ≡ 0xD50339BF = rw (low, is) refl in
+          false≢true (sym (ap is_for_call barrier) ∙ call))
+        (λ not_low. low_word a 0xD50339BF has (grind_qf only not_low))
 
   no_instr : (word : ℕ) (i : Instr) → decode word ≡ none → decode word ≡ some i → ⊥
   no_instr word i never is = none-ne-some i (sym never ∙ is)
@@ -217,18 +238,16 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
   not_in_image a second = is_low a (is_high a second)
 
   -- Together they are what `Safe.antt` asks, for a processor that runs nothing of its own there.
-  pub has_page_calls : (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi)) → host.image.bytes ≡ image.bytes
+  pub has_page_calls : (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi)) → host.image ≡ image
       → ((s : Registers) → IsSecond (chosen s.pc) → host.kernel.service_at s ≡ none)
       → ((rights : Rights) (cpu : Processor.Cpu Registers) → more.MayRun host.image rights cpu → cpu.registers.pc < 2 ^ 64)
-      -- A fact of the finished image: no stub begins with `DMB ISHLD`.
-      → ((a : ℕ) → is_for_call (chosen a) ≡ true → HasWord host.image a 0xD50339BF → ⊥)
       → HasPageCalls more abi host chosen
-  has_page_calls more abi host same asks_nothing runs_low isn't_barrier = record {
+  has_page_calls more abi host same asks_nothing runs_low = record {
     taking = taking;
     spoiling = spoiling;
     no_others = no_others;
-    isn't_barrier = isn't_barrier;
-    not_in_image = λ a second. ap (λ bytes. bytes a) same ∙ not_in_image a second;
+    isn't_barrier = λ a call has. isn't_barrier a call (subst (λ image. HasWord image a 0xD50339BF) same has);
+    not_in_image = λ a second. ap (λ (image : Image). image.bytes a) same ∙ not_in_image a second;
     asks_nothing = asks_nothing;
     isn't_run = λ rights cpu runs second. omega only (runs_low rights cpu runs, is_high cpu.registers.pc second);
   }

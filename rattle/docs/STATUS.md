@@ -105,10 +105,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
   baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the older O3 builds (`--m6-…`) still use
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
-  **A known fault in the older encoder, also in the release of 23 December:** it writes no barrier after a compare-exchange that fails. By Arm's
+  **A known fault in the release of 23 December,** which has the older encoder: it writes no barrier after a compare-exchange that fails. By Arm's
   rules another thread may then see an earlier load as if it came after what follows the exchange, which Rattle's memory model doesn't allow for a
   sequentially consistent exchange. We tried the case on an M1 and an M3 Pro and never saw it, which doesn't show that it can't happen. The
-  repair is written and is being checked. The proved encoders write the barrier.
+  older encoder writes the barrier after every compare-exchange now, as the proved ones do, but no release has that yet.
   **What a reader can skip:** every crate's `lemmas/`, as in the original. The original's test of that (`compiler/lemmas_test.sh`) passes on our port, for ARM64
   and x86-64. Before this version it failed here. The statement about whole programs was written anew for this. The new one gives the old one, which is
   proved. That the old one gives the new one [isn't shown](../compiler/backend/arm64/README.md#definitions-to-read-under-lemmas-none).
@@ -297,7 +297,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [x] Each run in turns is a run of the original's process in which every store lands at once
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)). So a safe source gives the premise that no run in turns has a
       race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the two gaps below. Accepted with
-      stored results only, so far. All 41 wrong variants of these proofs are refused. 11 of them show that a wrong step is found out. The other 30
+      stored results only, so far. All 45 wrong variants of these proofs are refused. 14 of them show that a wrong step is found out. The other 31
       weaken what a proof is given, and show only that it is used.
     - [ ] A program that meets all premises of `never_race_in_turns` at once. None is shown, so the theorem isn't shown to say something of any
       program. The examples in `order` meet only the premises there, for their own words. On macOS the model's kernel first needs
@@ -325,14 +325,20 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [ ] **The barrier after a compare-exchange.** `DMB ISHLD` is the next word after every `CASAL` that the baseline, Quick and O3 write, and
       it always runs. The processor's model takes no step at a `CASAL` without it (`IsFollowed` in
       [`Chip.antt`](../compiler/backend/arm64/processor/specs/Chip.antt)), so each generator's own proof has to show it, and the theorem above gets the
-      barrier in each run in turns from that (`keeps_barriers`). Accepted with stored results only, so far. **Gap:** the theorem also asks that no
-      place that stands for a call begins with that word (`isn't_barrier`). No finished program is shown to meet that.
+      barrier in each run in turns from that (`keeps_barriers`). The theorem also asks that no place that stands for a call has that word in the
+      image. `Chosen.antt` now picks the words so that this holds for every image (`isn't_barrier`). Accepted with stored results only, so far.
     - [ ] **The atomic words of Quick and O3** have their own emitter, `performs/src/syncing.rt`. Each instruction's words give just one acquire,
-      release or swap ([`Ordered.antt`](../compiler/backend/arm64/performs/lemmas/Ordered.antt)). **Gap:** that these words stand so in a
-      finished program isn't joined to the order proof yet.
+      release or swap ([`Ordered.antt`](../compiler/backend/arm64/performs/lemmas/Ordered.antt)).
+    - [ ] **From MIR to the words**, for the baseline, Quick and O3. Wherever a thread carries out an atomic operation or a fence of MIR, the word
+      there is `LDAR`, `STLR`, `SWPAL`, `LDADDAL` or `CASAL`. It makes just that access, and a `CASAL` has its barrier as the next word
+      ([`InCode.antt`](../compiler/backend/arm64/theorems/lemmas/InCode.antt), and for each generator
+      [`Generated.antt`](../compiler/backend/arm64/theorems/lemmas/Generated.antt)). It follows from what each generator's own proof
+      already promises, and holds with the steps that macOS adds. It says nothing of words that no thread runs. Accepted with stored results only, so far.
+      Four of the 45 wrong variants above are about this: three are refused at the claim, and one only shows that the premise about the
+      system is used. Two more, about `Chosen.antt` and macOS's own steps (`Silent.antt`), are refused at the claim too.
     - [ ] **Gap: atomics in C.** The runtime's C code uses them, such as `threads.c`. The C compiler chooses the words, and no theorem of ours covers them.
-    - [ ] **Gap: the older encoder has no barrier after a compare-exchange that fails.** `--compact` and O3 without `--proved-quick` use it.
-      By Arm's rules a load before such a compare-exchange may then be ordered after what follows it. We haven't seen that happen.
+    - **An exception, by name: the older encoder.** `--compact`, `--quick-arm64` and O3 without `--proved-quick` use it. It writes the barrier after
+      every compare-exchange, which a test checks, but nothing is proved about it.
     - Wrong variants, sorted by what their refusals show. Order between threads: 183 refused, of which 50 break the code or what a word means, 98
       show only that the proof uses a premise, and 35 show nothing. The theorem about a process: 47 refused, with 11, 35 and 1. AnTT alone
       refused them, with stored results, on copies of the files.

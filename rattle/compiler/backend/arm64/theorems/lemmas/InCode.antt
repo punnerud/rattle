@@ -1,0 +1,203 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Every atomic of MIR is an ordered word in the code, whichever generator wrote it.** The order proof needs LDAR, STLR, SWPAL, LDADDAL or
+-- CASAL there, with `DMB ISHLD` as the next word after a CASAL.
+--
+-- The baseline, Quick and O3 each prove the original's `Simulation`. In one, MIR passes an atomic by `by_atomic` alone, and there the
+-- processor must have the right to that access as an atomic one. Our processor gives it only to those words. So the three need no proofs of
+-- their own.
+--
+-- It is about the words that a thread comes to. Nothing is said of a word that no thread runs.
+
+from Arm64.Decode use Instr, casal, ldaddal, richer, swpal
+from Arm64.Execute use access_of, wrap
+from Arm64.Richer use load_acquire, store_release
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.arm64_processor.specs.Chip use HasWord, IsFollowed, IsNext, Orders, arm64_chip, wanted
+from Rattle.assembler.specs.Follows use Allows, Chip
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Running use Abi
+from RattleDenotation.Operations use Builtin, BuiltinAnswer, atomic, fence, on_world
+from RattleFunction.Operations use Finds, IsRoutine, at_builtin
+use RattleFunction.Processor
+from RattleFunction.Processor use Cpu, Image, Processor, Setting, program_in, reads, updates, writes
+from RattleFunction.Simulation use
+    Reaches, State, Synchronizes, TablesGrow, aborts, arrives, assumes, by_atomic, by_cache, by_finding, by_instruction, by_memory, by_routine,
+    by_step, faults, panics, with_tables
+from RattleFunction.Function use Simulation
+from RattleFunction.Operations use perform_atomic
+from RattleInstances.Thread use ThreadStep
+from RattleMachine.Thread use Thread
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done
+from native.Bool use eqb
+from std.Bool use false
+from std.Option use Option, none, some
+from std.Path use ap, subst, ◌≡◌
+
+-- ## The words
+
+-- Which instruction an atomic access is. The kind that isn't listed is refused, so a plain LDR, STR or CAS is none.
+abbrev pub IsOrderedAs : Processor.Access → Instr → Type 0
+IsOrderedAs (reads _) (richer (load_acquire _ _ _)) = Unit
+IsOrderedAs (writes _) (richer (store_release _ _ _)) = Unit
+IsOrderedAs (updates _) (swpal _ _ t _) = eqb t 31 ≡ false
+IsOrderedAs (updates _) (ldaddal _ _ t _) = eqb t 31 ≡ false
+IsOrderedAs (updates _) (casal _ own _ _) = eqb own 31 ≡ false
+IsOrderedAs _ _ = ⊥
+
+-- Nothing stands between a CASAL and its barrier.
+abbrev pub HasBarrier : Image → (address : ℕ) → Instr → Type 0
+HasBarrier image address (casal _ _ _ _) = HasWord image (wrap (address + 4)) 0xD50339BF
+HasBarrier _ _ _ = Unit
+
+pub record IsOrderedWord (image : Image) (cpu : Cpu Registers) (access : Processor.Access) : Type 0 where
+  pub i : Instr
+  pub is_there : IsNext image cpu.registers i
+  pub is_ordered : IsOrderedAs access i
+  pub has_barrier : HasBarrier image cpu.registers.pc i
+  pub makes : wanted (access_of i cpu.registers) ≡ some access
+
+-- ## The right to an atomic access
+
+pub is_ordered_word : (image : Image) (access : Processor.Access) (cpu : Cpu Registers)
+    → arm64_chip.MayRun image (Processor.atomic access) cpu
+    → IsOrderedWord image cpu access
+is_ordered_word image access cpu (i, _, (next, followed, (orders, allows))) = record {
+  i = i;
+  is_there = next;
+  is_ordered = by_kind i orders (makes_it (wanted (access_of i cpu.registers)) allows);
+  has_barrier = barrier i followed;
+  makes = makes_it (wanted (access_of i cpu.registers)) allows;
+}
+  where
+    makes_it : (made : Option Processor.Access) → Allows (Processor.atomic access) made → made ≡ some access
+    makes_it (some made) (same, _, _) = ap some same
+    makes_it none never = absurd never
+
+    IsFound : Option Processor.Access → Instr → Type 0
+    IsFound (some found) i = IsOrderedAs found i
+    IsFound none _ = Unit
+
+    by_kind : (i : Instr) → Orders i → wanted (access_of i cpu.registers) ≡ some access → IsOrderedAs access i
+    by_kind (richer (load_acquire w t n)) _ is =
+        subst (λ found. IsFound found (richer (load_acquire w t n))) is tt
+    by_kind (richer (store_release w t n)) _ is =
+        subst (λ found. IsFound found (richer (store_release w t n))) is tt
+    by_kind (swpal w s t n) is_kept is = subst (λ found. IsFound found (swpal w s t n)) is is_kept
+    by_kind (ldaddal w s t n) is_kept is = subst (λ found. IsFound found (ldaddal w s t n)) is is_kept
+    by_kind (casal w own new n) is_kept is = subst (λ found. IsFound found (casal w own new n)) is is_kept
+    by_kind _ never _ = absurd never
+
+    barrier : (i : Instr) → IsFollowed image cpu.registers i → HasBarrier image cpu.registers.pc i
+    barrier (casal _ _ _ _) has = has
+    barrier _ _ = tt
+
+-- ## A function's code
+
+abbrev pub IsAtAtomic : Thread → Type 0
+IsAtAtomic (at_builtin (on_world (atomic _ _ _ _)) _ _) = Unit
+IsAtAtomic (at_builtin (on_world fence) _ _) = Unit
+IsAtAtomic _ = ⊥
+
+-- ARM64 with other rights and steps, as an operating system adds some.
+abbrev pub with_steps : (MayRun : Image → Processor.Rights → Cpu Registers → Type 0)
+    (Step : Image → Processor.Rights → (before after : Cpu Registers) → Type 0) → Chip
+with_steps MayRun Step = record arm64_chip { MayRun = MayRun; Step = Step }
+
+-- None of those that it adds makes an atomic access.
+abbrev pub AddsNoAtomic : (MayRun : Image → Processor.Rights → Cpu Registers → Type 0) → Type 0
+AddsNoAtomic MayRun =
+    (image : Image) (access : Processor.Access) (cpu : Cpu Registers)
+    → MayRun image (Processor.atomic access) cpu
+    → arm64_chip.MayRun image (Processor.atomic access) cpu
+
+mod _ (MayRun : Image → Processor.Rights → Cpu Registers → Type 0) (Step : Image → Processor.Rights → (before after : Cpu Registers) → Type 0)
+    (abi : Abi (with_steps MayRun Step)) (setting : Setting) where
+  abbrev The : Processor
+  The = processor_of (with_steps MayRun Step) abi
+
+  -- Along all that this proof says of the code: where MIR makes an atomic access, or the code one to its cache, the code is at an ordered
+  -- word that makes just that access, whatever other threads have done. And where MIR goes on in any other way, it isn't at an atomic.
+  unfoldable pub AtomicsAreOrdered : {Goal : State The → Type 0} {now : State The} → Reaches The setting Goal now → Type 0
+  AtomicsAreOrdered (assumes next) = (valid : _) → AtomicsAreOrdered (next valid)
+  AtomicsAreOrdered (by_instruction _ next) = (cpu : Cpu Registers) (step : _) → AtomicsAreOrdered (next cpu step)
+  AtomicsAreOrdered {now = now} (by_cache {access = access} _ _ _ _ _ rest) =
+      ((tables : The.Tables) → TablesGrow The setting now.tables tables
+        → IsOrderedWord setting.image (with_tables The setting now tables).cpu access)
+      × ((tables : The.Tables) (cpu : Cpu Registers) (grown : _) (step : _) → AtomicsAreOrdered (rest tables cpu grown step))
+  AtomicsAreOrdered {now = now} (by_step _ rest) = (IsAtAtomic now.thread → ⊥) × AtomicsAreOrdered rest
+  AtomicsAreOrdered {now = now} (by_memory _ _ _ _ rest) =
+      (IsAtAtomic now.thread → ⊥) × ((skipped : ℕ) (answer : _) (memory : Memory) (is : _) → AtomicsAreOrdered (rest skipped answer memory is))
+  AtomicsAreOrdered {now = now} (by_finding _ _ rest) =
+      (IsAtAtomic now.thread → ⊥) × ((later : State The) (provenance : _) (syncs : _) (is : _) → AtomicsAreOrdered (rest later provenance syncs is))
+  AtomicsAreOrdered {now = now} (by_atomic {access = access} _ _ _ rest) =
+      ((before : State The) (thread : Thread) (memory : Memory)
+        → Synchronizes The setting now before
+        → perform_atomic before.thread before.memory ≡ done (thread, memory)
+        → IsOrderedWord setting.image before.cpu access)
+      × ((before after : State The) (thread : Thread) (memory : Memory) (cpu : Cpu Registers) (syncs : _) (is : _) (step : _) (again : _)
+          → AtomicsAreOrdered (rest before after thread memory cpu syncs is step again))
+  AtomicsAreOrdered {now = now} (by_routine _ _ _ rest) =
+      (IsAtAtomic now.thread → ⊥) × ((answer : _) (later : State The) (returned : _) → AtomicsAreOrdered (rest answer later returned))
+  AtomicsAreOrdered _ = Unit
+
+  mod _ (adds_none : AddsNoAtomic MayRun) where
+    no_step : {thread next : Thread} → ThreadStep (program_in setting) thread next → IsAtAtomic thread → ⊥
+    no_step (ThreadStep.chooses _ _ _ _) never = never
+    no_step (ThreadStep.reserves _ _ _) never = never
+    no_step (ThreadStep.calls _ _ _) never = never
+    no_step (ThreadStep.returns _ _ _) never = never
+
+    no_finding : {thread : Thread} {address : ℕ} {next : _} → Finds setting thread address next → IsAtAtomic thread → ⊥
+    no_finding Finds.finds_exposed never = never
+    no_finding (Finds.finds_thread_local _) never = never
+
+    no_routine : {o : Builtin} {routine : _} {arguments : _} {next : BuiltinAnswer o → _} {callers : _}
+        → IsRoutine o routine arguments → IsAtAtomic (at_builtin o next callers) → ⊥
+    no_routine IsRoutine.maps never = never
+    no_routine IsRoutine.unmaps never = never
+    no_routine IsRoutine.remaps never = never
+    no_routine IsRoutine.spawns never = never
+    no_routine IsRoutine.waits never = never
+    no_routine IsRoutine.wakes never = never
+    no_routine IsRoutine.calls_system never = never
+    no_routine IsRoutine.calls_system_with_six never = never
+
+    pub atomics_are_ordered : {Goal : State The → Type 0} {now : State The} (reaches : Reaches The setting Goal now) → AtomicsAreOrdered reaches
+    unfolding AtomicsAreOrdered
+    atomics_are_ordered (arrives _) = tt
+    atomics_are_ordered (faults _) = tt
+    atomics_are_ordered (panics _ _) = tt
+    atomics_are_ordered (aborts _ _) = tt
+    atomics_are_ordered (assumes next) = λ valid. atomics_are_ordered (next valid)
+    atomics_are_ordered (by_instruction _ next) = λ cpu step. atomics_are_ordered (next cpu step)
+    atomics_are_ordered {now = now} (by_cache {access = access} _ _ _ _ may rest) =
+        (λ tables grown.
+          let cpu : Cpu Registers = (with_tables The setting now tables).cpu in
+          is_ordered_word setting.image access cpu (adds_none setting.image access cpu (may tables grown).1.0),
+          λ tables cpu grown step. atomics_are_ordered (rest tables cpu grown step))
+    atomics_are_ordered (by_step step rest) = (no_step step, atomics_are_ordered rest)
+    atomics_are_ordered (by_memory is _ _ _ rest) =
+        (λ at. subst IsAtAtomic is at, λ skipped answer memory done. atomics_are_ordered (rest skipped answer memory done))
+    atomics_are_ordered (by_finding finds _ rest) =
+        (no_finding finds, λ later provenance syncs is. atomics_are_ordered (rest later provenance syncs is))
+    atomics_are_ordered (by_atomic {access = access} _ _ may rest) =
+        (λ before thread memory syncs is.
+          is_ordered_word setting.image access before.cpu
+            (adds_none setting.image access before.cpu (may before thread memory syncs is).0),
+          λ before after thread memory cpu syncs is step again.
+            atomics_are_ordered (rest before after thread memory cpu syncs is step again))
+    atomics_are_ordered (by_routine {o = o} {next = next} {callers = callers} is routine _ rest) =
+        (λ at. no_routine {o = o} {next = next} {callers = callers} routine (subst IsAtAtomic is at),
+          λ answer later returned. atomics_are_ordered (rest answer later returned))
+
+    -- **For all that is proved of a function, from its start, from the head of each loop and after each call.**
+    pub in_a_function : {start : State The} {Done : State The → Type 0} (runs : Simulation The setting start Done)
+        (now : State The) (kept : runs.Invariant now)
+        → AtomicsAreOrdered (runs.is_kept now kept)
+    in_a_function runs now kept = atomics_are_ordered (runs.is_kept now kept)
+
+pub arm64_adds_none : AddsNoAtomic arm64_chip.MayRun
+arm64_adds_none _ _ _ may = may
