@@ -60,7 +60,8 @@ A commit without that script has no such part, and `plan` says so. If a commit h
 wasn't checked. **It hasn't been run yet.** The tests see that the jobs run the script's own commands, with a stand-in for the compiler.
 
 A wrong variant that is accepted, or refused for another reason than its claim, is a fault by its own name, and the others in its job are
-still tried.
+still tried. Some change only the order in which threads see something, and the theorems say nothing of that. The scripts list those, and ask that they are
+accepted. The verdict names them. The whole text of each refusal that the scripts keep is in the job's result, in the folder `said`.
 
 ## The part `quick`
 

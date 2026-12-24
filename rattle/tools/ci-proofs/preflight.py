@@ -97,28 +97,47 @@ def place(name):
         if os.path.exists(f"{ROOT}/{path}"): return path
 
 
-PROVE = A + "prove.py"
+PROVE, VARIANTS = A + "prove.py", A + "variants.py"
 
 
-def edit(script, name, file, pairs, once):
-    """Makes the edits one after another, as the scripts do."""
+def edit(script, name, file, pairs, once, changed=None):
+    """Makes the edits one after another, as the scripts do. `changed` has the texts of the files after a row's earlier edits."""
+    changed = {} if changed is None else changed
     path = place(file); count("wrong variants' texts", len(pairs))
     if not path: return fault(f"{row(script, name)}: there is no {file}")
-    text = text_of(path)
+    text = changed.get(path) or text_of(path)
     for old, new in pairs:
         n = text.count(old)
         if not n or (once and n > 1): fault(f"{row(script, name)}: {path} has {n} of: {old[:120]!r}")
         text = text.replace(old, new)
+    changed[path] = text
+
+
+NAMED = r"(?m)^\s*(?:(?:pub(?:\(crate\))?|abbrev|const|unsafe) )*(?:fn %s\b|%s :(?: |$))"
+
+
+def of_theorem(prove, name, steps, edits, claim):
+    """A variant that brings a proof of its own: its steps, its edits in their order, and the lemma that has to refuse it, which it may bring too."""
+    for step in steps:
+        crate, _, kind = step.partition(" ")
+        if crate not in prove.CRATES or kind not in ("contracts", "theorem"): fault(f"{row(VARIANTS, name)}: {step} isn't a crate and a step")
+    changed = {}
+    for file, old, new in edits: edit(VARIANTS, name, file, [(old, new)], True, changed)
+    if claim is None: return
+    count("lemmas that have to refuse")
+    if not any(re.search(NAMED % (re.escape(claim), re.escape(claim)), text) for text in changed.values()) and claim not in declared("rattle/compiler/backend/"):
+        fault(f"{row(VARIANTS, name)}: nothing declares {claim}")
 
 
 def edits_of(prove, name, it):
     """The edits of a row in one of prove.py's lists, as (file, pairs), and the module that has to refuse it, if the row names one."""
     match name, it:
         case "WRONG_WORDS", (_, old, new, module):
-            along = prove.ALONG.get(it[0], [])  # one edit, or a list of them
+            along = getattr(prove, "ALONG", {}).get(it[0], [])  # one edit, or a list of them
             return [(prove.ENCODING, [(old, new)]), *((f, [(a, b)]) for f, a, b in (along if isinstance(along, list) else [along]))], module
         case "WRONG_MODEL", (_, old, new, module): return [(prove.EXECUTE, [(old, new)])], module
         case "WRONG_RICHER", (_, file, old, new, _): return [(file, [(old, new)])], None
+        case "WRONG_THEOREMS", (_, ([str(), *_] as steps, edits), claim): of_theorem(prove, it[0], steps, edits, claim); return [], None
         case "WRONG_THEOREMS", (_, pairs, module):  # the script changes the module's own file, or Linking.antt
             own = f"theorems/lemmas/{module}.antt"
             return [(own if (at := place(own)) and pairs[0][0] in text_of(at) else prove.LINKING, pairs)], module
@@ -144,7 +163,11 @@ def of_prove(prove):
             for file, pairs in found[0]: edit(PROVE, it[0], file, pairs, name not in ("WRONG_PROGRAMS", "WRONG_LIMITS"))
             if found[1] and found[1] not in modules(): fault(f"{row(PROVE, it[0])}: no module is named {found[1]}")
     for name, (file, pairs) in prove.PROOFS.items(): edit(PROVE, name, file, pairs, True)
-    for name, file in (("ODD_CODE", prove.WRITER), ("WORD_WITH_STUB", prove.FIELDS), ("FIELD_WITH_STUB", prove.REFERENCES), ("PLAIN_LOAD", prove.LINES)):
+    for name, claim in getattr(prove, "MODEL_CLAIMS", {}).items(): lemma(row(PROVE, name), claim, (A + "theory/lemmas/",))
+    if (its := set(getattr(prove, "MODEL_CLAIMS", {}))) and its != {name for name, *_ in prove.WRONG_MODEL}: fault(f"{line_of(PROVE, 'MODEL_CLAIMS = ')}: doesn't name the same as WRONG_MODEL")
+    for name, file in (("ODD_CODE", "WRITER"), ("WORD_WITH_STUB", "FIELDS"), ("FIELD_WITH_STUB", "REFERENCES"), ("PLAIN_LOAD", "LINES")):
+        if not hasattr(prove, name): continue
+        file = getattr(prove, file)
         old = getattr(prove, name)[0]; count("wrong variants' texts"); path = place(file)
         if not path or text_of(path).count(old) != 1: fault(f"{line_of(PROVE, name + ' = ')}: {path or file} has {text_of(path).count(old) if path else 0} of: {old[:120]!r}")
 
@@ -152,11 +175,15 @@ def of_prove(prove):
 def of_script(its, part, crates):
     """performs/prove.py's and quick/prove.py's rows: a name, a file, the text, what takes its place, and who refuses it."""
     script = A + ("performs/prove.py" if part == "o3" else "quick/prove.py")
-    for name, file, old, new, where in its.WRONG:
+    for name, file, old, new, where, *more in its.WRONG:
         if new is None or (part == "o3" and not isinstance(old, str)):
             for f in dict.fromkeys(f for f, *_ in old): edit(script, name, f, [(a, b) for g, a, b in old if g == f], False)
         else: edit(script, name, file, [(old, new)] if isinstance(old, str) else list(zip(old, new, strict=True)), False)
         if where is None: continue
+        if more and more[0]:  # the lemma where, which the variant may bring too
+            count("lemmas that have to refuse")
+            brought = "" if isinstance(old, str) else "\n".join(b for *_, b in old)
+            if not re.search(NAMED % (re.escape(more[0]), re.escape(more[0])), brought) and more[0] not in declared("rattle/compiler/backend/"): fault(f"{row(script, name)}: nothing declares {more[0]}")
         if part == "o3":
             crate, _, step = where.partition(" ")
             if crate not in crates or step not in ("contracts", "theorem"): fault(f"{row(script, name)}: {where} isn't a crate and a step")

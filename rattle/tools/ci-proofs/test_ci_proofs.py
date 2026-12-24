@@ -34,6 +34,11 @@ def stand_in(prove, seen, out):
         text = text_of(f"{prove.HERE}/{file}")
         for old, new in pairs: text = text.replace(old, new)
         return text
+    def has_steps(tree, edits):
+        """Whether the tree has these edits, made one after another."""
+        texts = {}
+        for file, old, new in edits: texts[file] = (texts.get(file) or text_of(f"{prove.HERE}/{file}")).replace(old, new)
+        return all(differs(tree, file) == text for file, text in texts.items())
     def has_edits(tree, edits, count=-1):
         """Whether the tree has these edits, each with its file, and in all of those files no more."""
         texts = {}
@@ -42,22 +47,43 @@ def stand_in(prove, seen, out):
             text = texts.get(file) or text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}")
             texts[file] = text.replace(old, new, count)
         return all(differs(tree, "over/" + file) == text for file, text in texts.items())
+    def in_lemma(tree, claim, edits):
+        """An error past the statement of the lemma, where refused.py lets it count."""
+        its = prove.refused
+        def at(path):
+            text = text_of(path)
+            for n in range(1, text.count("\n") + 2):
+                if its.named_at(text, n) == claim and not its.in_signature(text, n, claim): return f"error: the goal fails\n --> {os.path.relpath(path, tree)}:{n}:1"
+        changed = [os.path.normpath(f"{tree}/{file[5:] if file.startswith('over/') else prove.A + file}") for file in dict.fromkeys(f for f, *_ in edits)]
+        # Else in another file of the same crate: its folders are src, specs, lemmas and proofs.
+        crates = dict.fromkeys(re.sub(r"/(src|specs|lemmas|proofs)/.*", "", path) for path in changed)
+        near = [f"{f}/{n}" for c in crates for f, folders, names in os.walk(c, followlinks=True) if not folders.sort() for n in sorted(names) if n.endswith((".antt", ".rt"))]
+        return next(filter(None, map(at, [*changed, *near])), None) or f"error: no lemma {claim} is in the crates that the variant changes"
     def answer(tree, crate, step):
+        said = answered(tree, crate, step)
+        if not said or said.startswith("error:") or "\nerror:" in said: return said
+        # refused.py reads why a step was refused, so the text has to be one that counts.
+        place = re.search(r"--> (\S+)", said)
+        return f"error: the goal fails, {' '.join(said.split())}\n --> {place[1] if place else 'x/another/Claim.antt'}:1:1\n"
+    def answered(tree, crate, step):
+        for _, its, claim in prove.EVERY_THEOREM:
+            if isinstance(its, tuple) and has_steps(tree, its[1]): return in_lemma(tree, claim, its[1]) if claim and f"{crate} {step}" == its[0][-1] else ""
         text = differs(tree, prove.ENCODING)
         if text and (crate, step) == ("arm64_theory", "contracts"):
             its = [module for _, old, new, module in prove.EVERY_WORD if text == edited(prove.ENCODING, [(old, new)])]
             if its: return f"--> x/arm64/theory/lemmas/{its[0]}.antt"
         if differs(tree, prove.EXECUTE) and (crate, step) == ("arm64_theory", "contracts"):
+            if hasattr(prove, "MODEL_CLAIMS"): return "\n".join(in_lemma(tree, prove.MODEL_CLAIMS[name], [(f"theory/lemmas/{m}.antt",)]) for name, *_, m in prove.WRONG_MODEL)
             return "\n".join(f"--> x/arm64/theory/lemmas/{m}.antt" for *_, m in prove.WRONG_MODEL)
         if (text := differs(tree, prove.WRITER)) and (crate, step) == ("assembler", "theorem"):
             own = [why for _, old, new, why in getattr(prove, "WRONG_WRITER", ()) if text == edited(prove.WRITER, [(old, new)])]
             return f"assembler-impl-Assembler-{own[0]}-returns" if own else "assembler-not_loadable"
         if differs(tree, prove.FIELDS) and (crate, step) == ("object", "contracts"): return "--> x/object/lemmas/Stubs.antt"
         if differs(tree, prove.REFERENCES) and (crate, step) == ("assembler", "contracts"): return "--> x/assembler/lemmas/Symbols.antt"
-        if differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns\nfound 1 error"
+        if hasattr(prove, "LINES") and differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns\nfound 1 error"
         if (crate, step) == ("first_value", "typing") and "pos 1" in text_of(f"{tree}/{prove.CRATES[crate][0]}/proofs/Invariants.antt"):
             return "COUNT doesn't have the type and first value"
-        text = differs(tree, prove.LINKING)
+        text = differs(tree, prove.LINKING) if hasattr(prove, "LINKING") else ""
         if text and (crate, step) == ("arm64_theorems", "contracts"):
             module, = [m for _, edits, m in prove.EVERY_THEOREM if text == edited(prove.LINKING, edits)]
             if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
@@ -70,14 +96,15 @@ def stand_in(prove, seen, out):
             for _, file, edits, module in prove.WRONG_PROGRAMS:
                 if step == "contracts" and module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"
             if step == "theorem" and all(differs(tree, file) for _, file, *_ in prove.WRONG_CODE):
-                return "".join(f"\nerror: {claim}" for *_, claim in prove.WRONG_CODE)
+                return "".join(f"\nerror: the goal fails, {claim}\n --> x/another/Claim.antt:1:1" for *_, claim in prove.WRONG_CODE)
         for _, its, file, old, new, why in getattr(prove, "WRONG_ROUTINES", ()):
-            if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: {why}"
-        for _, file, old, new, where in prove.O3_WRONG:
+            if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: the goal fails, {why}\n --> x/another/Claim.antt:1:1"
+        for _, file, old, new, where, *lemma in prove.O3_WRONG:
             if where == f"{crate} {step}" and (has_edits(tree, [(file, old, new)], 1) if isinstance(old, str) else has_edits(tree, old)):
-                return "error: the goal is false\n --> x/another/Claim.antt:1"
+                if lemma and lemma[0]: return in_lemma(tree, lemma[0], [(f"over/{f}", *_) for f, *_ in ([(file, old, new)] if isinstance(old, str) else old)])
+                return "error: the goal fails\n --> x/another/Claim.antt:1:1"
         for edits, want in prove.QUICK_WRONG:
-            if want and want[:2] == (crate, step) and has_edits(tree, edits): return f"error: the goal is false\n --> x/another/{want[2]}.antt:1"
+            if want and want[:2] == (crate, step) and has_edits(tree, edits): return f"error: the goal fails\n --> x/another/{want[2]}.antt:1:1"
     prove.EVERY_WORD, prove.EVERY_THEOREM = list(prove.WRONG_WORDS), list(prove.WRONG_THEOREMS)
     def run(words, cwd):
         step, crate = words[1], words[words.index("--crate-name") + 1]
@@ -782,6 +809,24 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         self.assertIn("no such file", ci_proofs.other_scripts([job | {"scripts": {base + "gone.py": "0"}}])[0])
         named = ci_proofs.behind_the_variants([job, {"job": "o3-ground", "scripts": {base + "other.py": "0"}}])
         self.assertEqual((set(named), base + "targets.py" in named["o3"], base + "other.py" in named["o3"]), ({"o3"}, True, False))
+
+    def test_a_variant_with_a_proof_of_its_own(self):
+        import preflight
+        class Its: CRATES, WRONG_THEOREMS = {"arm64_theory": []}, [("x, as the theorem says nothing of order", (["arm64_theory contracts"], []), None), ("y", (["arm64_theory contracts"], []), None)]
+        self.assertEqual([ci_proofs.said_accepted(Its, n) for n, *_ in Its.WRONG_THEOREMS], ["arm64 wrong one accepted: x, as the theorem says nothing of order", "arm64 control accepted: y"])
+        self.assertEqual([ci_proofs.weight_of(Its, c) for c in (("theorem", "y"), ("word", "z"))], [150, 150])
+        row = ["p", "f.antt", "a", "b", None]
+        self.assertEqual([ci_proofs.variant_name("o3", r, [row]) for r in (row, ["q", *row[1:]], ["r", *row[1:4], "c contracts", None])], ["o3 wrong one accepted: p", "o3 control accepted: q", "o3 wrong one refused: r"])
+        def told(steps, edits, claim):
+            preflight.faults.clear(); preflight.of_theorem(Its, "a row", steps, edits, claim); return " ".join(preflight.faults)
+        with unittest.mock.patch.multiple(preflight, text_of=lambda path: "old : A\n", place=lambda name: name, row=lambda *_: "here", declared=lambda _: {"known"}):
+            both = [("f", "old", "new"), ("f", "new", "newer")]  # the second fits only after the first
+            self.assertEqual(told(["arm64_theory contracts"], both, "newer"), "")
+            self.assertEqual(told(["arm64_theory contracts"], both, "known"), "")
+            self.assertIn("nothing declares old", told(["arm64_theory contracts"], both, "old"))
+            self.assertIn("f has 0 of: 'new'", told(["arm64_theory contracts"], both[1:], None))
+            self.assertIn("gone contracts isn't a crate and a step", told(["gone contracts"], [], None))
+        preflight.faults.clear()
 
     def test_the_verdict_says_what_is_unproved(self):
         with tempfile.TemporaryDirectory() as at:

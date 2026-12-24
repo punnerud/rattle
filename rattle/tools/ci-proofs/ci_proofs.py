@@ -48,6 +48,9 @@ SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "
 # Those that try several, with the lists that name them. A name comes with what it is about, as the control among them is a comment.
 SEVERAL = {"wrong_limits": ("a constant", ("WRONG_LIMITS", "WRONG_ENCODER", "WRONG_WRITER")), "wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")),
            "wrong_routines": ("the runtime", ("WRONG_ROUTINES",))}
+# How a row of the baseline's script ends that is wrong and still accepted, and the seconds for a variant by the crate of its last step.
+NO_ORDER = "says nothing of order"
+LAST_STEP = {"arm64_theory": 150, "codegen": 170, "arm64_theorems": 20, "runtime": 180, "adapters": 105}
 
 
 OPENED = {os.path.abspath(__file__)}  # each .py file that this process has opened, or its .pyc, so also one that a script loads in a way of its own
@@ -298,7 +301,22 @@ def split(names, count, weight):
 def changes(prove):
     """Every wrong variant that prove.py tries on finished outputs: words, theorems, and the single ones."""
     return ([("word", name) for name, *_ in prove.WRONG_WORDS] + [("theorem", name) for name, *_ in prove.WRONG_THEOREMS]
-            + [("single", name) for name in SINGLE] + [("several", name) for name in SEVERAL if hasattr(prove, name)])
+            + [("single", name) for name in SINGLE if hasattr(prove, name)] + [("several", name) for name in SEVERAL if hasattr(prove, name)])
+
+
+def control_theorems(prove): return {name for name, _, module in prove.WRONG_THEOREMS if module is None}
+def of_order(prove): return {name for name in control_theorems(prove) if name.endswith(NO_ORDER)}
+
+
+def said_accepted(prove, name): return f"arm64 {'wrong one accepted' if name in of_order(prove) else 'control accepted'}: {name}"
+
+
+def weight_of(prove, change):
+    """Seconds, from a few logs. A variant that brings a proof of its own says which steps it runs, and the last takes most of the time."""
+    kind, name = change
+    its = next((it for n, it, _ in prove.WRONG_THEOREMS if n == name), None) if kind == "theorem" else None
+    if its and isinstance(its, tuple): return LAST_STEP.get(its[0][-1].split()[0], 150)
+    return {"word": 150, "several": 500}.get(kind, 100)
 
 
 def several(prove, name):
@@ -322,7 +340,7 @@ def guess(prove, crate):
 def group(prove, job):
     kind, number = re.fullmatch(r"(.*)-(\d+)", job).groups()
     if kind == "x86-all": return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
-    if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: {"word": 3, "several": 10}.get(c[0], 2))[int(number) - 1]
+    if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: weight_of(prove, c))[int(number) - 1]
     return split(list(prove.THEOREMS), GROUPS[kind], lambda c: SECONDS.get(c, 60))[int(number) - 1]
 
 
@@ -358,9 +376,9 @@ def steps_of(job):
         return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
     if re.search(r"-(theorems|all)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
     if "-wrong-" in job:
-        controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
+        controls = control_theorems(prove)
         its = group(prove, job)
-        found = [f"arm64 control accepted: {n}" if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for k, n in its if k != "several"]
+        found = [said_accepted(prove, n) if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for k, n in its if k != "several"]
         for kind, name in its: found += several(prove, name) if kind == "several" else []
         if ("single", "first_value") in its: found.append(f"arm64 control accepted: {SINGLE['first_value']}")
         return ["arm64 control accepted: only a comment"] * any(k == "word" for k, _ in its) + found
@@ -378,10 +396,12 @@ def script_steps(job):
         return [f"{part} modules left out are the recorded ones"] + [f"{part} {l} logic" for l in layers.LAYERS] + [f"{part} {c} {s}" for c in its.crates_needed() for s in ("interface", "codegen-interface", "contracts")]
     if job.endswith("-recheck"): return [f"{part} recheck statements"]
     if "-theorems" in job: return [f"{part} {c} {s}" for c in script_theorems(its, job) for s in ("theorem", "typing")]
-    return [variant_name(part, variant) for variant in script_wrong(its, job)]
+    return [variant_name(part, variant, getattr(its, "UNORDERED", ())) for variant in script_wrong(its, job)]
 
 
-def variant_name(part, variant): return f"{part} {'wrong one refused' if variant[-1] else 'control accepted'}: {variant[0]}"
+def variant_name(part, variant, unordered=()):
+    """A row has a name, a file, the text, what takes its place, who refuses it, and maybe the lemma where."""
+    return f"{part} {'wrong one refused' if variant[4] else 'wrong one accepted' if variant in unordered else 'control accepted'}: {variant[0]}"
 
 
 def script_theorems(its, job):
@@ -708,7 +728,7 @@ def run_script(job, out, result):
     else:
         prove.run, failed = measured(result), []
         for variant in script_wrong(its, job):
-            name = variant_name(part, variant)
+            name = variant_name(part, variant, getattr(its, "UNORDERED", ()))
             try: its.one_wrong(tree, proof, variant)
             except prove.Surprise as e: failed.append(variant[0]); result.step(name, "shows nothing"); print(f"FAILED: {e}", flush=True)
             else: result.step(name)
@@ -716,9 +736,9 @@ def run_script(job, out, result):
 
 
 def wrong(prove, tree, job, result):
-    controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
+    unseen = of_order(prove)
     def see(line):
-        if m := re.fullmatch(r"accepted: control, (.*)", line): result.step(f"arm64 control accepted: {about}{m[1]}")
+        if m := re.fullmatch(r"accepted: control, (.*)", line): result.step(said_accepted(prove, m[1]) if m[1] in unseen else f"arm64 control accepted: {about}{m[1]}")
         elif m := re.fullmatch(r"refused in [^:]*: (.*)", line): result.step(f"arm64 wrong one refused: {about}{m[1]}")
     about = ""
     prove.run = measured(result)
@@ -749,9 +769,11 @@ def model(prove, result):
         proof.interface(crate)
         code, said = proof.contracts(crate)
         if code and crate != "arm64_theory": raise prove.Surprise(f"{crate} was refused:\n{said[:3000]}")
-    refused = prove.refused_in(said) if code else set()
+    # An older script has no lemmas by name, and then the module has to do.
+    if hasattr(prove, "not_in_claim"): missing = {name for name, *_ in prove.WRONG_MODEL for it in prove.not_in_claim(tree, said) if it.startswith(name + ": ")}
+    else: missing = {name for name, *_, module in prove.WRONG_MODEL if module not in prove.refused_in(said)}
     for name, *_, module in prove.WRONG_MODEL:
-        if module in refused: result.step(f"arm64 wrong model refused by the proofs: {name}"); print(f"refused in {module}: {name}")
+        if code and name not in missing: result.step(f"arm64 wrong model refused by the proofs: {name}"); print(f"refused in {module}: {name}")
         else: raise prove.Surprise(f"the wrong model wasn't refused in {module}: {name}")
 
 
@@ -1101,6 +1123,8 @@ def verdict(parts, folder, needs):
         if part not in parts and os.path.exists(f"{ARM64}/{path}"): said += [f"**What {path} proves of {about} wasn't checked here**" + (f": that is part `{part}`." if has_script(part) else "."), ""]
     if more := not_here(parts): said += ["What isn't in this about x86-64:", "", *("- " + m for m in more), ""]
     said += ["```", *found[:200], "```", ""] if found else []
+    if unseen := sorted(s for r in results for s in r["steps"] if " wrong one accepted: " in s):
+        said += ["Wrong changes that no theorem here catches. The scripts list them, and ask that they are accepted:", "", *(f"- {s.replace(' wrong one accepted', '')}" for s in unseen), ""]
     if behind := behind_the_variants(results):
         said += ["The scripts that the jobs with wrong variants loaded:", "", *(f"- `{part}`: " + ", ".join(f"{p.removeprefix('rattle/compiler/')} ({sum[:16]})" for p, sum in sorted(its.items())) for part, its in sorted(behind.items())), ""]
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
