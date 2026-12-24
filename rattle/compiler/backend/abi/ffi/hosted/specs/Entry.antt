@@ -1,0 +1,103 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The code of the routines that lend C's callers a stack, as fragments. Each is what `finish_short` says of the instructions that
+-- `src/beside.rt` emits, so the encoder's own theorem says what the words do.
+
+from Prim.Native.Nat use ℕ
+from Rattle.assembler.specs.Assembler use
+    Binds, Fragment, Is, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
+from Rattle.assembler.specs.Targets use size_scale
+from Rattle.assembler.types use
+    Add, Alu, Bits64, Call, Cmp, Equal, Imm, JumpIf, Lea, Locked, Mem, Mov, NotEqual, R12, R13, R14, R15,
+    Rax, Rbp, Rbx, Rcx, Rdi, Reg, Ret, Rsi, Store, Sub, Swap, instruction-Address as Address,
+    instruction-Register as Register
+from Rattle.base.specs.Item use child_id, item_id
+from Rattle.base.specs.Text use Text
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.object.types use Panic, Runtime, UnmapPages, symbol-Symbol as Symbol
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌-ℤ◌
+from RattleLemmas.Text use codes
+from native.Bool use eqb
+from std.Bool use Bool
+from std.List use [], ◌∷◌
+
+-- `adapters::PUSHES`: the encoder whose calls push has a stack beside C's, and its instructions may take four times the room.
+abbrev pub pushes : Bool
+pushes = eqb size_scale 4
+
+abbrev pub at : Register → ℤ → Address
+at base offset = record { base = base; offset = offset }
+
+-- The note is `reserve` bytes below the limit in R15.
+abbrev pub note : (reserve : ℤ) → Address
+note reserve = at R15 (wrapped 32 (pos 0 -ℤ reserve))
+
+-- What `routine` in `src/routines.rt` names.
+abbrev pub routine : Text → Symbol
+routine name = Symbol.Function (child_id (child_id (item_id [ codes "extern" ]) (codes "main")) name)
+
+abbrev pub Stores : Address → Register → Fragment
+Stores word value = Is (Store Bits64 word value)
+
+abbrev pub Swaps : Address → Register → Fragment
+Swaps word register = Is (Locked Swap Bits64 word register)
+
+abbrev pub Clears : Address → Fragment
+Clears word = Is (Mov Rcx (Imm (pos 0))) ▹ Stores word Rcx
+
+-- `change` is 1 or -1. The record has the number at 40.
+abbrev pub CountsOpen : (change : ℤ) → Fragment
+CountsOpen change =
+    Is (Mov Rcx (Mem (at R12 (pos 40)))) ▹ Is (Alu Add Rcx (Imm change)) ▹ Stores (at R12 (pos 40)) Rcx
+
+abbrev pub FindsPair : Fragment
+FindsPair = Is (Mov R15 (Reg Rbx)) ▹ Is (Alu Add R15 (Reg R13)) ▹ Is (Alu Sub R15 (Imm (pos 64)))
+
+abbrev pub LoadsCRegion : Fragment
+LoadsCRegion = FindsPair ▹ Is (Mov R14 (Mem (at R15 (pos 8))))
+
+abbrev pub LoadsBorrowedSize : Fragment
+LoadsBorrowedSize = RefersToSymbol Call (routine (codes "_borrowed_size"))
+
+-- A region in RBX has a guard of 1 MiB below it, and its size without that is in R13.
+abbrev pub LoadsMappingSize : Register → Fragment
+LoadsMappingSize to = Is (Lea to (at R13 (pos 1048576)))
+
+abbrev pub UnmapsRegion : Fragment
+UnmapsRegion =
+    Is (Mov Rdi (Reg Rbx))
+    ▹ Is (Alu Sub Rdi (Imm (pos 1048576)))
+    ▹ LoadsMappingSize Rsi
+    ▹ RefersToSymbol Call (Symbol.Runtime UnmapPages)
+
+abbrev pub FreesSpare : Fragment
+FreesSpare = WithLabel λ done.
+    Is (Alu Cmp Rbx (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf Equal) done
+    ▹ LoadsBorrowedSize
+    ▹ When pushes LoadsCRegion
+    ▹ UnmapsRegion
+    ▹ When pushes (Is (Mov Rbx (Reg R14)) ▹ UnmapsRegion)
+    ▹ Binds done
+
+abbrev pub TakesBack : (note : Address) → Fragment
+TakesBack note = WithLabel λ borrowed.
+    Is (Mov Rbp (Reg Rdi))
+    ▹ Is (Mov Rbx (Mem (at Rbp (pos 32))))
+    ▹ Is (Alu Cmp Rbx (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf NotEqual) borrowed
+    ▹ Is (Mov R15 (Mem (at Rbp (pos 8))))
+    ▹ Is (Mov Rax (Mem (at Rbp (pos 0))))
+    ▹ Swaps note Rax
+    ▹ Is (Alu Cmp Rax (Imm (pos 0)))
+    ▹ RefersToSymbol (JumpIf NotEqual) (Symbol.Runtime Panic)
+    ▹ Is Ret
+    ▹ Binds borrowed
+    ▹ Is (Mov R12 (Mem (at Rbx (pos 24))))
+    ▹ Is (Mov Rcx (Mem (at R12 (pos 32))))
+    ▹ Stores (at R12 (pos 8)) Rcx
+    ▹ CountsOpen (negsuc 0)
+    ▹ Is (Mov Rbx (Mem (at Rbx (pos 32))))
+    ▹ Swaps (at R12 (pos 16)) Rbx
+    ▹ FreesSpare
+    ▹ Is Ret
