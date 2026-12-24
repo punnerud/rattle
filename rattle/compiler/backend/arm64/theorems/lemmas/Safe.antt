@@ -26,10 +26,11 @@ from Rattle.arm64_order.specs.Lemmas.Paired use NoRaces
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code
 from Rattle.arm64_order.specs.Lemmas.Threads use begins
 from Rattle.arm64_order.specs.Lemmas.Whole use Ordered
-from Rattle.arm64_processor.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_processor.specs.Chip use HasWord
 from Rattle.arm64_theorems.specs.Lemmas.InProcess use CallsReach, IsSame, no_races
 from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, goes_twice
 from Rattle.arm64_theorems.specs.Lemmas.Unmapped use IsApart, stay, stays_apart
+from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
 from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
 from RattleInstances.Behavior use IsSafe, Source
 from RattleLanguage.Bytes use Range
@@ -49,9 +50,9 @@ from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use sym, ◌∙◌, ◌≡◌
 
-mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (source : Source)
+mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (source : Source)
     -- What the original asks.
-    (layouts : Layouts host source) (given : Option Range) (first : Process (processor_of arm64_chip abi))
+    (layouts : Layouts host source) (given : Option Range) (first : Process (processor_of (wider more) abi))
     (linked : (place : layouts.Place) → IsLinked (layouts.build place)) (starts : IsStartWith host layouts given first) (safe : IsSafe source)
     -- The two gaps.
     (never_mixes : ¬ MayMix source)
@@ -59,17 +60,19 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (source
     -- The words that run are the image's, but for the imports that stand for a call of `munmap`. No word of the model asks the system.
     (is_image : (address word : ℕ) → HasWord host.image address word
         → (word_at address ≡ word) ⊎ (word_at address ≡ call_of_munmap))
+    (none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → eqb (word_at address) call_of_munmap ≡ false
+        → decode (word_at address) ≡ some i → ⊥)
     (asks : (s : Registers) (i : Instr) → eqb (word_at s.pc) call_of_munmap ≡ false → decode (word_at s.pc) ≡ some i
         → host.kernel.service_at s ≡ none)
     -- The system has given the first thread its stack, as macOS does.
     (has_stack : is_some given ≡ true)
     -- From here on the threads that there are take turns, each in pieces that `parts` says.
-    (origin : Process (processor_of arm64_chip abi)) (before : List Label) (path : ProcessSteps host first before origin)
-    (to_system : CallsReach abi host word_at origin)
+    (origin : Process (processor_of (wider more) abi)) (before : List Label) (path : ProcessSteps host first before origin)
+    (to_system : CallsReach more abi host word_at origin)
     (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : 2 ^ 47 ≤ parts.limit) where
   pub never_races : NeverRaces host origin source
   never_races =
-      let from_first = threads_never_race (processor_of arm64_chip abi) host source layouts given first linked starts safe in
+      let from_first = threads_never_race (processor_of (wider more) abi) host source layouts given first linked starts safe in
       record {
         has_no_race = λ labels now steps goes_on.
             let (all, whole) = goes_twice host (before, path) (labels, steps) in
@@ -79,12 +82,12 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (source
             from_first.keeps_reads all now whole goes_on mover label after step still;
       }
 
-  sound_from_first : (now : Process (processor_of arm64_chip abi)) → Goes host first now → now.ended ≡ none → (id : ThreadId)
+  sound_from_first : (now : Process (processor_of (wider more) abi)) → Goes host first now → now.ended ≡ none → (id : ThreadId)
       → IsSound host now id
   sound_from_first now (labels, steps) goes_on id =
-      (threads_are_correct_with (processor_of arm64_chip abi) host source layouts given first linked starts safe).is_sound labels now steps goes_on id
+      (threads_are_correct_with (processor_of (wider more) abi) host source layouts given first linked starts safe).is_sound labels now steps goes_on id
 
-  pub sound : (now : Process (processor_of arm64_chip abi)) → Goes host origin now → now.ended ≡ none → (id : ThreadId) → IsSound host now id
+  pub sound : (now : Process (processor_of (wider more) abi)) → Goes host origin now → now.ended ≡ none → (id : ThreadId) → IsSound host now id
   sound now goes = sound_from_first now (goes_twice host (before, path) goes)
 
   starts_apart : IsApart host first
@@ -97,11 +100,11 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (source
   apart = stays_apart host first sound_from_first (stay host first) starts_apart (before, path)
 
   mod _ (ram : (address : ℕ) → ℕ)
-      (as_origin : IsSame abi host word_at is_image asks start parts is_wide origin source never_races sound apart starts.writable_is_loaded to_system
+      (as_origin : IsSame more abi host word_at is_image none_outside asks start parts is_wide origin source never_races sound apart starts.writable_is_loaded to_system
         (begins (code (arm64 word_at) start parts) ram) origin) where
     pub never_race_in_turns : NoRaces (code (arm64 word_at) start parts) ram
     never_race_in_turns =
-        no_races abi host word_at is_image asks start parts is_wide origin source never_races sound apart starts.writable_is_loaded to_system
+        no_races more abi host word_at is_image none_outside asks start parts is_wide origin source never_races sound apart starts.writable_is_loaded to_system
           ram as_origin never_mixes
 
     -- **Each run that Arm's rules allow is one in turns.** The run is a graph of accesses that has these words' (`IsRun`, `HasEvents`).

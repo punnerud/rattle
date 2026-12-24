@@ -674,11 +674,11 @@ WRONG_THEOREMS = [
     ("a source that may mix sizes", [("mod _ (never_mixes : ¬ MayMix source) where", "mod _ (never_mixes : source ≡ source) where")], "InProcess"),
     # Pages that a thread gives back.
     ("a thread may still use a page that is gone", [("    pub isnt_stable : (id : ThreadId) → now.stable id address ≡ false", "    pub isnt_stable : (id : ThreadId) → now.stable id address ≡ now.stable id address")], "Landed"),
-    ("a page may be given back twice", [("× ((a : ℕ) → in_range (whole_pages part) a ≡ true → ¬ (IsGone host now a))", "× ((a : ℕ) → in_range (whole_pages part) a ≡ true → IsGone host now a)")], "Freed"),
+    ("a page may be given back twice", [("× ((a : ℕ) → in_range (whole_pages part) a ≡ true → ¬ (IsGone host now a))", "× ((a : ℕ) → a ≡ a → ¬ (IsGone host now a))")], "Freed"),
     ("a call that keeps its pages gives them back", [("(removes_pages result (landed.nothing_waits t))", "(keeps_pages result (landed.nothing_waits t))")], "Freed"),
     ("a mapped page may be the program's own", [("abbrev pub IsApart : Process processor → Type 0\n  IsApart now = (address : ℕ) → now.mapped address || now.leaving address ≡ true", "abbrev pub IsApart : Process processor → Type 0\n  IsApart now = (address : ℕ) → now.mapped address && now.leaving address ≡ true")], "Unmapped"),
     ("the turns free a page that the process keeps", [("abbrev pub asked_for : Registers → Range\nasked_for s = range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 64)", "abbrev pub asked_for : Registers → Range\nasked_for s = range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 32)")], "InProcess"),
-    ("two threads may give back one page", [("    pub once : (one two : ThreadId) → ¬ (one ≡ two) →", "    pub once : (one two : ThreadId) → one ≡ two → ¬ (one ≡ two) →")], "InProcess"),
+    ("two threads may give back one page", [("    pub once : (one two : ThreadId) → ¬ (one ≡ two) →", "    pub once : (one two : ThreadId) → ¬ (one ≡ suc one) →")], "InProcess"),
     ("a byte may differ for no reason", [("(now.memory.ram a ≡ s.memory a) ⊎ IsGone host now a", "(now.memory.ram a ≡ s.memory a) ⊎ (a ≡ a)")], "InProcess"),
     ("a word of the model may ask the system", [("decode (word_at s.pc) ≡ some i\n        → host.kernel.service_at s ≡ none", "decode (word_at s.pc) ≡ none\n        → host.kernel.service_at s ≡ none")], "InProcess"),
     ("the pieces needn't reach all of a program's memory", [("(is_wide : 2 ^ 47 ≤ parts.limit)", "(is_wide : 2 ^ 46 ≤ parts.limit)")], "InProcess"),

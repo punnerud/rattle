@@ -30,13 +30,14 @@ from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, HasActed, IsGone, IsLan
 from Rattle.arm64_theorems.specs.Lemmas.Pieces use
     IsWhole, action_of, are_all, found_here, is_action, is_found, log_first, log_next, log_of, made, made_given, made_left, same_log, zeros
 from Rattle.arm64_theorems.specs.Lemmas.Unmapped use IsApart, stay, stays_apart
+from Rattle.arm64_theorems.specs.Lemmas.Wider use More, runs_a_word, wider
 from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use is_some
 from RattleMemory.Memory use ThreadId
 use RattleFunction.Processor
-from RattleFunction.Processor use Image, Rights, atomic, plain
+from RattleFunction.Processor use Image, Processor, Rights, atomic, plain
 from RattleThreads.Buffers use
     Action, Buffered, Holds, IsPlain, Log, after_action, lets_read, lets_write, loads, patched, read_by, seen_by, stores, through, written_by
 from RattleThreads.Machine use
@@ -441,46 +442,48 @@ abbrev pub result_of : Registers → ℤ
 result_of s = cond (eqb (answer s 0) 0) (pos 0) (negsuc 0)
 
 -- At the first word of the import, which the program's word stands for. The thread comes to `munmap` itself, and no byte changes.
-pub record ReachesSystem (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (now : Process (processor_of arm64_chip abi))
+pub record ReachesSystem (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (now : Process (processor_of (wider more) abi))
     (t : ThreadId) (s : Registers) : Type 0 where
-  pub next : Process (processor_of arm64_chip abi)
+  pub next : Process (processor_of (wider more) abi)
   pub asker : Registers
   pub moved : HasMoved host now t (ready asker) next
   pub asks_it : host.kernel.service_at asker ≡ some (unmaps (asked_for s))
   pub resumes_there : host.kernel.Resumes asker (result_of s) (returned s)
 
-abbrev pub CallsReach : (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_at : (address : ℕ) → ℕ)
-    (origin : Process (processor_of arm64_chip abi)) → Type 0
-CallsReach abi host word_at origin =
-    (now : Process (processor_of arm64_chip abi)) → Goes host origin now → IsLanded host now → (t : ThreadId) (s : Registers)
-    → now.tasks t ≡ ready s → word_at s.pc ≡ call_of_munmap → ReachesSystem abi host now t s
+abbrev pub CallsReach : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
+    (origin : Process (processor_of (wider more) abi)) → Type 0
+CallsReach more abi host word_at origin =
+    (now : Process (processor_of (wider more) abi)) → Goes host origin now → IsLanded host now → (t : ThreadId) (s : Registers)
+    → now.tasks t ≡ ready s → word_at s.pc ≡ call_of_munmap → ReachesSystem more abi host now t s
 
 -- The pages that a thread has given back, in a call that hasn't returned.
-abbrev pub freeing : {abi : Abi arm64_chip} → Task (processor_of arm64_chip abi) → (address : ℕ) → Bool
+abbrev pub freeing : {processor : Processor} → Task processor → (address : ℕ) → Bool
 freeing (in_kernel _ (unmaps part) (answered _)) = in_range (whole_pages part)
 freeing _ = λ _. false
 
-mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_at : (address : ℕ) → ℕ)
+mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
     -- The words are the image's, but for the places that stand for a call of `munmap`, as `Calls` has it. A thread asks the system only there.
     (is_image : (address word : ℕ) → HasWord host.image address word
         → (word_at address ≡ word) ⊎ (word_at address ≡ call_of_munmap))
+    (none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → eqb (word_at address) call_of_munmap ≡ false
+        → decode (word_at address) ≡ some i → ⊥)
     (asks : (s : Registers) (i : Instr) → eqb (word_at s.pc) call_of_munmap ≡ false → decode (word_at s.pc) ≡ some i
         → host.kernel.service_at s ≡ none)
     (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : 2 ^ 47 ≤ parts.limit)
-    (origin : Process (processor_of arm64_chip abi))
+    (origin : Process (processor_of (wider more) abi))
     (source : Source) (never_races : NeverRaces host origin source)
     -- What the original's theorems say of a call, and that mapped pages aren't the program's own.
-    (sound : (now : Process (processor_of arm64_chip abi)) → Goes host origin now → now.ended ≡ none → (id : ThreadId) → IsSound host now id)
+    (sound : (now : Process (processor_of (wider more) abi)) → Goes host origin now → now.ended ≡ none → (id : ThreadId) → IsSound host now id)
     (apart : IsApart host origin)
     (writable_is_loaded : (address : ℕ) → host.is_loaded_writable address ≡ true → host.is_loaded address ≡ true)
     -- From such a place the thread's words go on to the system, with the same request, and it can answer as `Calls` says.
-    (to_system : CallsReach abi host word_at origin) where
-  races : (labels : List Label) (now : Process (processor_of arm64_chip abi))
+    (to_system : CallsReach more abi host word_at origin) where
+  races : (labels : List Label) (now : Process (processor_of (wider more) abi))
       → ProcessSteps host origin labels now → now.ended ≡ none → HasNoRace host now source
   races = never_races.has_no_race
 
   abbrev The : Type 0
-  The = Process (processor_of arm64_chip abi)
+  The = Process (processor_of (wider more) abi)
 
   abbrev at : (t n : ℕ) → History → Registers
   at t n h = state (arm64 word_at) start parts t n h
@@ -521,6 +524,13 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
   is_no_call : (address : ℕ) → eqb (word_at address) call_of_munmap ≡ false → word_at address ≡ call_of_munmap → ⊥
   is_no_call _ isnt is = grind_qf only (isnt, is)
 
+  in_a_word : (s : Registers) (i : Instr) → Here s i → (rights : Rights) (bytes : ℕ → ℕ)
+      → (wider more).MayRun host.image rights (record { registers = s; bytes = bytes })
+      → arm64_chip.MayRun host.image rights (record { registers = s; bytes = bytes })
+  in_a_word _ _ _ _ _ (inl word) = word
+  in_a_word s i here rights bytes (inr outside) =
+      absurd (none_outside s.pc i (more.is_outside host.image rights (record { registers = s; bytes = bytes }) outside) here.0 here.1)
+
   mod _ (now : The) (from_origin : Goes host origin now) (landed : IsLanded host now) (t : ThreadId) where
     -- The original's theorem says that it can go on, and so what comes next.
     is_next : {s : Registers} {log : Log} {i : Instr} → now.tasks t ≡ executing s log → Here s i
@@ -528,14 +538,14 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
     is_next {s} {log} {i} is_at here =
         let (labels, steps) = from_origin in
         let it = (races labels now steps landed.goes_on).reach t s log is_at in
-        let (j, next, may) = it.is_alone.may_run in
+        let (j, next, may) = in_a_word s i here it.rights it.bytes it.is_alone.may_run in
         let same : j ≡ i = elim (is_image s.pc next.word next.has_word) [
           | inl word_is ↦ grind only (next.means, here.1, word_is)
           | inr is_call ↦ absurd (is_no_call s.pc here.0 is_call)
         ] in
         let mine : IsNext host.image s i = subst (IsNext host.image s) same next in
         (mine, is_low (access_of i s) it.rights
-          (may_access {bytes = RattleThreads.Buffers.replayed log it.bytes} it.rights mine it.is_alone.may_run))
+          (may_access {bytes = RattleThreads.Buffers.replayed log it.bytes} it.rights mine (j, next, may)))
 
     -- A whole step in one piece.
     whole_step : {s : Registers} {i : Instr} → now.tasks t ≡ executing s [] → Here s i
@@ -555,7 +565,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
           (one_leaves (access_of i s) ram (set_bytes i s ram) (leaves_bytes i s ram bytes))
           ((arm64 word_at).next s given)
           (subst (λ then. RattleThreads.Machine.MayRetire host (now.stable t) s [] (in_one i s ram) then) goes_on
-            (in_one_retires abi host (now.stable t) ram next))
+            (in_one_retires more abi host (now.stable t) ram next))
 
     -- A step that has no accesses, though its instruction may read registers and go elsewhere.
     begun : {s : Registers} {i : Instr} → now.tasks t ≡ ready s → Here s i
@@ -564,7 +574,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
 
   -- ### Moves that change no byte
 
-  pub record Moved (now : The) (t : ThreadId) (task : Task (processor_of arm64_chip abi)) (next : The) : Type 0 where
+  pub record Moved (now : The) (t : ThreadId) (task : Task (processor_of (wider more) abi)) (next : The) : Type 0 where
     pub goes : Goes host now next
     pub is_landed : IsLanded host next
     pub here : next.tasks t ≡ task
@@ -572,7 +582,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
     pub ram : (a : ℕ) → next.memory.ram a ≡ now.memory.ram a
     pub gone : (a : ℕ) → IsGone host now a → IsGone host next a
 
-  moved_twice : {now mid next : The} {t : ThreadId} {one other : Task (processor_of arm64_chip abi)}
+  moved_twice : {now mid next : The} {t : ThreadId} {one other : Task (processor_of (wider more) abi)}
       → Moved now t one mid → Moved mid t other next → Moved now t other next
   moved_twice first later = record {
     goes = goes_twice host first.goes later.goes;
@@ -583,10 +593,10 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
     gone = λ a it. later.gone a (first.gone a it);
   }
 
-  by_moved : {now next : The} {t : ThreadId} {task : Task (processor_of arm64_chip abi)} → HasMoved host now t task next → Moved now t task next
+  by_moved : {now next : The} {t : ThreadId} {task : Task (processor_of (wider more) abi)} → HasMoved host now t task next → Moved now t task next
   by_moved it = record { goes = it.goes; is_landed = it.is_landed; here = it.here; there = it.there; ram = it.ram; gone = it.gone }
 
-  stays_there : {now : The} {t : ThreadId} {task : Task (processor_of arm64_chip abi)} → IsLanded host now → now.tasks t ≡ task
+  stays_there : {now : The} {t : ThreadId} {task : Task (processor_of (wider more) abi)} → IsLanded host now → now.tasks t ≡ task
       → Moved now t task now
   stays_there landed is_at = record {
     goes = ([], RattleThreads.Runs.stays); is_landed = landed; here = is_at; there = λ _ _. refl; ram = λ _. refl; gone = λ _ it. it;
@@ -616,7 +626,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
       ]
 
   -- One more thread gives pages back, and they weren't gone before.
-  freed_too : {now next : The} {t : ThreadId} {task : Task (processor_of arm64_chip abi)} → IsFreed now → Moved now t task next
+  freed_too : {now next : The} {t : ThreadId} {task : Task (processor_of (wider more) abi)} → IsFreed now → Moved now t task next
       → ((a : ℕ) → freeing task a ≡ true → IsGone host next a × ¬ (IsGone host now a))
       → IsFreed next
   freed_too {now} {next} {t} freed moved new = record {
@@ -639,7 +649,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
       old : (u : ThreadId) (a : ℕ) → ¬ (u ≡ t) → freeing (next.tasks u) a ≡ true → freeing (now.tasks u) a ≡ true
       old u a differs it = subst (λ task. freeing task a ≡ true) (moved.there u differs) it
 
-  silent : {now next : The} {t : ThreadId} {action : Action} {task : Task (processor_of arm64_chip abi)}
+  silent : {now next : The} {t : ThreadId} {action : Action} {task : Task (processor_of (wider more) abi)}
       → ((a : ℕ) → written_by action a ≡ none) → HasActed host now t action task next → Moved now t task next
   silent {now = now} nothing acted = record {
     goes = acted.goes;
@@ -731,7 +741,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
   turns_code = code (arm64 word_at) start parts
 
   -- In a call that has given its pages back, with zeros still to come for `order`.
-  pub record IsCalling (task : Task (processor_of arm64_chip abi)) (t j : ℕ) (h : History) : Type 0 where
+  pub record IsCalling (task : Task (processor_of (wider more) abi)) (t j : ℕ) (h : History) : Type 0 where
     pub n : ℕ
     pub is_call : IsCall (at t n h)
     pub from : parts.first t n ≤ j
@@ -741,7 +751,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
     pub resumes_there : host.kernel.Resumes asker (result_of (at t n h)) (returned (at t n h))
 
   -- Before its access `j`: between two steps, or in a step that has it, with the step's earlier pieces done.
-  pub data Stands (task : Task (processor_of arm64_chip abi)) (t j : ℕ) (h : History) : Type 0 where
+  pub data Stands (task : Task (processor_of (wider more) abi)) (t j : ℕ) (h : History) : Type 0 where
     between : (n : ℕ) → parts.first t n ≡ j → task ≡ ready (at t n h) → Stands task t j h
     inside : (n : ℕ) (i : Instr) → Here (at t n h) i
         → parts.first t n ≤ j → j < parts.first t (suc n)
@@ -749,7 +759,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
         → Stands task t j h
     calling : IsCalling task t j h → Stands task t j h
 
-  pub record IsInside (task : Task (processor_of arm64_chip abi)) (t j : ℕ) (h : History) : Type 0 where
+  pub record IsInside (task : Task (processor_of (wider more) abi)) (t j : ℕ) (h : History) : Type 0 where
     pub n : ℕ
     pub i : Instr
     pub is_here : Here (at t n h) i
@@ -757,7 +767,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
     pub to : j < parts.first t (suc n)
     pub is_at : task ≡ executing (at t n h) (log_of i (at t n h) parts t n (parts.first t n) (j - parts.first t n) h)
 
-  abbrev pub IsWithin : (task : Task (processor_of arm64_chip abi)) (t j : ℕ) (h : History) → Type 0
+  abbrev pub IsWithin : (task : Task (processor_of (wider more) abi)) (t j : ℕ) (h : History) → Type 0
   IsWithin task t j h = IsInside task t j h ⊎ IsCalling task t j h
 
   -- What `can` says of a step that the thread has come to.
@@ -771,13 +781,13 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
   can_in t j h can =
       grind_qf only (both_true (all_below (suc (parts.number t j)) (λ n. knows_it (arm64 word_at) start parts t n (at t n h))) _ can).1
 
-  none_ready : {task : Task (processor_of arm64_chip abi)} {s : Registers} → task ≡ ready s → (a : ℕ) → freeing task a ≡ true → ⊥
+  none_ready : {task : Task (processor_of (wider more) abi)} {s : Registers} → task ≡ ready s → (a : ℕ) → freeing task a ≡ true → ⊥
   none_ready is a it = false≢true (ap (λ task. freeing task a) (sym is) ∙ it)
 
-  none_begun : {task : Task (processor_of arm64_chip abi)} {s : Registers} {log : Log} → task ≡ executing s log → (a : ℕ) → freeing task a ≡ true → ⊥
+  none_begun : {task : Task (processor_of (wider more) abi)} {s : Registers} {log : Log} → task ≡ executing s log → (a : ℕ) → freeing task a ≡ true → ⊥
   none_begun is a it = false≢true (ap (λ task. freeing task a) (sym is) ∙ it)
 
-  here_too : {now next : The} {t : ThreadId} {task : Task (processor_of arm64_chip abi)} → Moved now t task next → Moved now t (next.tasks t) next
+  here_too : {now next : The} {t : ThreadId} {task : Task (processor_of (wider more) abi)} → Moved now t task next → Moved now t (next.tasks t) next
   here_too it = record { goes = it.goes; is_landed = it.is_landed; here = refl; there = it.there; ram = it.ram; gone = it.gone }
 
   come_inside : (now : The) → Goes host origin now → IsLanded host now → ((a : ℕ) → now.memory.ram a < 256) → IsFreed now
@@ -899,7 +909,8 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
         let log = log_of it.i S parts t it.n (parts.first t it.n) (j - parts.first t it.n) before in
         let reached = (races labels now steps landed.goes_on).reach t S log it.is_at in
         let allowed =
-          may_access {bytes = RattleThreads.Buffers.replayed log reached.bytes} reached.rights is_low_next.0 reached.is_alone.may_run in
+          may_access {bytes = RattleThreads.Buffers.replayed log reached.bytes} reached.rights is_low_next.0
+            (in_a_word S it.i it.is_here reached.rights reached.bytes reached.is_alone.may_run) in
         let loads_it = has_got it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a (sym (reads_is a) ∙ reads_it) in
         let there = reached.is_alone.can_read a (lets_load (access_of it.i S) reached.rights allowed a loads_it) in
         grind_qf only (there, is_gone.isnt_loaded, is_gone.isnt_stable t)
@@ -1018,15 +1029,15 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
 
       act_part : does_order D ≡ false → (next : The) × Acted now t j given next
       act_part orders_not = elim (dec_lt (suc j) (parts.first t (suc it.n))) [
-        | yes more ↦
+        | yes not_last ↦
             let (next, acted) =
               act_and_land host now landed t is_there action finds puts_bytes
-                (piece_acts abi host (now.stable t) is_low_next.0 is_plain action is_mine) in
+                (piece_acts more abi host (now.stable t) is_low_next.0 is_plain action is_mine) in
             (next, record {
               goes = acted.goes;
               is_landed = acted.is_landed;
               stands =
-                  inside it.n it.i (subst⁻¹ (λ s. Here s it.i) at_same it.is_here) (omega only it.from) more (
+                  inside it.n it.i (subst⁻¹ (λ s. Here s it.i) at_same it.is_here) (omega only it.from) not_last (
                     acted.here ∙ ap (executing S) longer
                     ∙ ap (λ s. executing s (log_of it.i s parts t it.n first_slot (suc j - first_slot) given)) (sym at_same));
               there = acted.there;
@@ -1046,7 +1057,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
             let (next, acted) =
               retire_and_land host now landed t is_there action finds puts_bytes
                 (execute it.i (record { registers = S; bytes = sees })).registers
-                (last_retires abi host (now.stable t) is_low_next.0 is_plain action _ all) in
+                (last_retires more abi host (now.stable t) is_low_next.0 is_plain action _ all) in
             (next, record {
               goes = acted.goes;
               is_landed = acted.is_landed;
@@ -1114,7 +1125,8 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
           let log = log_of it.i S parts t it.n (parts.first t it.n) (j - parts.first t it.n) before in
           let reached = (races labels now steps landed.goes_on).reach t S log it.is_at in
           let allowed =
-            may_access {bytes = RattleThreads.Buffers.replayed log reached.bytes} reached.rights is_low_next.0 reached.is_alone.may_run in
+            may_access {bytes = RattleThreads.Buffers.replayed log reached.bytes} reached.rights is_low_next.0
+            (in_a_word S it.i it.is_here reached.rights reached.bytes reached.is_alone.may_run) in
           let puts_it = has_put it.i parts.limit (parts.offset t j) (parts.size t j) (access_of it.i S) a _ _ v (sym (writes_is a) ∙ writes_it) in
           let there = reached.is_alone.can_write a (lets_store (access_of it.i S) reached.rights allowed a puts_it) in
           elim (either_true (host.is_loaded_writable a) (now.stable t a) there) [
@@ -1237,7 +1249,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
     pub freed : IsFreed now
 
   -- A move of one thread that changes no byte leaves the others where they are.
-  still_same : {s : State} {now next : The} {t : ThreadId} {task : Task (processor_of arm64_chip abi)}
+  still_same : {s : State} {now next : The} {t : ThreadId} {task : Task (processor_of (wider more) abi)}
       → IsSame s now → Moved now t task next
       → Stands (next.tasks t) t (s.slot t) (s.gave t)
       → IsFreed next
@@ -1468,8 +1480,10 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
                 let first = now_races.reach one S1 log_1 it.is_at in
                 let second = now_races.reach two S2 log_2 its.is_at in
                 settle it.i its.i S1 S2 a first.rights second.rights
-                  (may_be {bytes = RattleThreads.Buffers.replayed log_1 first.bytes} first.rights next_1 first.is_alone.may_run)
-                  (may_be {bytes = RattleThreads.Buffers.replayed log_2 second.bytes} second.rights next_2 second.is_alone.may_run)
+                  (may_be {bytes = RattleThreads.Buffers.replayed log_1 first.bytes} first.rights next_1
+                    (in_a_word S1 it.i it.is_here first.rights first.bytes first.is_alone.may_run))
+                  (may_be {bytes = RattleThreads.Buffers.replayed log_2 second.bytes} second.rights next_2
+                    (in_a_word S2 its.i its.is_here second.rights second.bytes second.is_alone.may_run))
                   stores_1 touch_2
                   (λ is_plain. now_races.writes_alone one two differs S1 S2 log_1 log_2 it.is_at its.is_at is_plain a)
                   (λ is_plain. now_races.writes_alone two one (λ is. differs (sym is)) S2 S1 log_2 log_1 its.is_at it.is_at is_plain a)
@@ -1504,7 +1518,7 @@ mod _ (abi : Abi arm64_chip) (host : Host (processor_of arm64_chip abi)) (word_a
                         (one_holds (access_of it.i S1) now.memory.ram (set_bytes it.i S1 now.memory.ram))
                         (one_leaves (access_of it.i S1) now.memory.ram (set_bytes it.i S1 now.memory.ram)
                           (leaves_bytes it.i S1 now.memory.ram same.bytes)))
-                      (in_one_retires abi host (now.stable one) now.memory.ram next_1)) in
+                      (in_one_retires more abi host (now.stable one) now.memory.ram next_1)) in
                 let (now_races, keeps) =
                   never_races.keeps_reads same.from_origin.0 now same.from_origin.1 same.landed.goes_on one _ _ retired same.landed.goes_on in
                 judged now_races λ _ is_plain reads_it.
