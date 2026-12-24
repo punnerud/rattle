@@ -1,0 +1,260 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The adapter that a program calls `getpid` through: a frame of its own, the block for `_call_c`, the call, and the
+-- number back in `rax`. It is run here an instruction at a time, from its first to its return.
+--
+-- The C function takes nothing, and gives 32 bits that are the same each time: `Computes` in `Chip.antt`.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Computes
+from Rattle.arm64_darwin.specs.Lemmas.CallingCore use CallsC, HasCalledC, IsOurs, MayCallC
+from Rattle.arm64_darwin.specs.Lemmas.CallingOut use reserve
+from Rattle.assembler.specs.Assembler use Fragment, Is, Meets, Placement, RefersToSymbol, ◌▹◌
+from Rattle.assembler.specs.Follows use AllPass, Chip, Runs, Shows, advances, arrives, core_of
+from Rattle.assembler.specs.Instructions use
+    Add, Address, Alu, Bits32, Bits64, Call, Cmp, Double, FromXmm, Imm, Instruction, JumpIf, Less,
+    Load, LoadAddress, Mov, MovAbs, R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi,
+    Rdx, Reg, Register, Ret, Rsi, Rsp, SignExtend, Store, Xmm, Xmm0, Xmm1, Xmm2, Xmm3, Xmm4, Xmm5,
+    Xmm6, Xmm7
+from Rattle.assembler.specs.Lemmas.Bytes use
+    load-lt, load-stored, load_cong, load_unchanged, stored_writes
+from Rattle.assembler.specs.Lemmas.Running use
+    From, Goal, Runner, World, after_a_step, after_an_instruction, assume_valid, end_is_low,
+    forget_instruction, forget_step, from_state, has_aborted, may_read, moved, rights_of, run,
+    run_branch_out, run_call, run_load_address, same_address, state_of, symbol_is_low, take_step,
+    the_processor, world_of
+from Rattle.assembler.specs.Loaded use IsLoaded, Linked, sign_extend
+from Rattle.assembler.specs.Machine use Core, flip_sign, load, push, set_register, stored, wrap
+from Rattle.object.types use Overflow, Runtime, symbol-Symbol as Symbol
+from Rattle.x64_refinement.specs.Host use Host, StartsCall, runner_of
+from RattleDenotation.Operations use for_frame, reserve as reserves_room
+from RattleFunction.Agreement use IsWellFormed, has_byte, is_private
+from RattleFunction.Function use CallSite, IsExit
+from RattleFunction.Operations use is_writable
+from RattleFunction.Processor use Cpu, Image, overflow
+from RattleFunction.Proofs.Blocks use any_at
+from RattleFunction.Proofs.Frame use byte_is_in_range, private_unless_owned, stack_is_low
+from RattleFunction.Simulation use Reaches, State, by_instruction
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use end_of, in_range, range
+from RattleLanguage.Options use any, is_some
+from native.Bool use leb, ltb, ltb-eq-false_iff
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Its instructions
+
+abbrev pub at_rsp : (offset : ℕ) → Address
+at_rsp offset = record { base = Rsp; offset = pos offset }
+
+-- What Rattle's caller passed, kept in the frame. A float goes by way of `rax`.
+pub data Save : Type 0 where
+  saves : (offset : ℕ) (from : Register) → Save
+  lifts : (from : Xmm) → Save
+
+abbrev pub save_fragment : Save → Fragment
+save_fragment (saves offset from) = Is (Store Bits64 (at_rsp offset) from)
+save_fragment (lifts from) = Is (FromXmm Double Rax from)
+
+abbrev pub saving : List Save → Fragment → Fragment
+saving [] rest = rest
+saving (first ∷ others) rest = save_fragment first ▹ saving others rest
+
+abbrev pub frame_size : ℕ
+frame_size = 360
+
+abbrev pub is_inside_frame : Save → Bool
+is_inside_frame (saves offset _) = leb (offset + 8) frame_size
+is_inside_frame (lifts _) = true
+
+abbrev pub are_inside_frame : List Save → Bool
+are_inside_frame [] = true
+are_inside_frame (first ∷ others) = is_inside_frame first && are_inside_frame others
+
+abbrev pub all_saved : List Save
+all_saved = [ saves 240 Rdi, saves 248 Rsi, saves 256 Rdx, saves 264 Rcx, saves 272 R8,
+    saves 280 R9, lifts Xmm0, saves 288 Rax, lifts Xmm1, saves 296 Rax, lifts Xmm2, saves 304 Rax,
+    lifts Xmm3, saves 312 Rax, lifts Xmm4, saves 320 Rax, lifts Xmm5, saves 328 Rax, lifts Xmm6,
+    saves 336 Rax, lifts Xmm7, saves 344 Rax, saves 352 R11 ]
+
+-- From C's answer in the block.
+abbrev pub answering : Fragment
+answering =
+    Is (Load Rcx Bits32 (at_rsp 0))
+    ▹ Is (Store Bits32 (at_rsp 224) Rcx)
+    ▹ Is (Load Rax Bits32 (at_rsp 224))
+    ▹ Is (SignExtend Rax Bits32)
+    ▹ Is (Alu Add Rsp (Imm (pos 360)))
+    ▹ Is Ret
+
+abbrev pub calling_out : (call_c stub : Symbol) → Fragment
+calling_out call_c stub =
+    RefersToSymbol (LoadAddress Rax) stub
+    ▹ Is (Store Bits64 (at_rsp 72) Rax)
+    ▹ Is (Mov Rax (Imm (pos 0)))
+    ▹ Is (Store Bits64 (at_rsp 80) Rax)
+    ▹ Is (Mov R10 (Reg Rsp))
+    ▹ RefersToSymbol Call call_c
+    ▹ answering
+
+-- 112 bytes below the frame are for what `_call_c` saves and its return address.
+abbrev pub adapter : (call_c stub : Symbol) → Fragment
+adapter call_c stub =
+    Is (MovAbs Rax (2 ^ 64 - 472))
+    ▹ Is (Alu Add Rax (Reg Rsp))
+    ▹ Is (Alu Cmp Rax (Reg R15))
+    ▹ RefersToSymbol (JumpIf Less) (Runtime Overflow)
+    ▹ Is (Alu Add Rax (Imm (pos 112)))
+    ▹ Is (Mov Rsp (Reg Rax))
+    ▹ saving all_saved (calling_out call_c stub)
+
+-- ## Code that runs on the chip alone
+
+-- What the chip does in some steps, the thread does without a move of MIR's.
+pub run_on_chip :
+    {linked : Linked} {runner : Runner linked} {goal : Goal runner} {w : World runner} {pc : ℕ}
+    {s : Core} (Then : Cpu runner.chip.Registers → Type 0)
+    → ((registers : runner.chip.Registers)
+        → Shows runner.chip registers pc s
+        → Runs runner.chip runner.setting.image
+            (rights_of w)
+            Then
+            (record { registers = registers; bytes = s.bytes }))
+    → ((last : Cpu runner.chip.Registers)
+        → Then last
+        → From goal w (runner.chip.program_counter last.registers) (core_of runner.chip last))
+    → From goal w pc s
+run_on_chip {runner = runner} {goal = goal} {w = w} Then runs rest = record {
+  reaches = λ registers steps count shows counts. goes _ steps count counts (runs registers shows);
+}
+  where
+    goes : (now : Cpu runner.chip.Registers) (steps count : ℕ)
+        → (goal.steps ≤ steps) × (goal.instructions ≤ count)
+        → Runs runner.chip runner.setting.image (rights_of w) Then now
+        → Reaches
+            (the_processor runner)
+            runner.setting goal.Holds
+            (state_of w now.registers now.bytes steps count)
+    goes now steps count counts (arrives there) =
+        (rest now there).reaches now.registers steps count
+          (record {
+            is_at = refl;
+            register = refl;
+            xmm = refl;
+            wide = refl;
+            flags = runner.follows.has_unknown_flags _;
+          })
+          counts
+    goes now steps count counts (advances may next) =
+        by_instruction may
+          λ after went. goes after steps (suc count) (omega only counts) (next after went)
+
+-- ## Its frame
+
+-- What holds from the frame's making until its end, but in the call: `low` is where the thread's stack starts.
+pub record InFrame (low : ℕ) (first now : Core) : Type 0 where
+  pub has_rsp : now.register Rsp ≡ first.register Rsp - frame_size
+  pub has_limit : first.register R15 ≡ low + 4112
+  pub has_room : low + 4112 + 472 ≤ first.register Rsp
+  pub is_low : first.register Rsp + 8 < 2 ^ 47
+  pub rbx : now.register Rbx ≡ first.register Rbx
+  pub rbp : now.register Rbp ≡ first.register Rbp
+  pub r12 : now.register R12 ≡ first.register R12
+  pub r13 : now.register R13 ≡ first.register R13
+  pub r14 : now.register R14 ≡ first.register R14
+  pub r15 : now.register R15 ≡ first.register R15
+  pub leaves : (address : ℕ)
+      → (address < low) ⊎ (first.register Rsp ≤ address)
+      → now.bytes address ≡ first.bytes address
+
+-- The part of the stack that is the adapter's own, with the return address above it.
+abbrev pub IsFree : (low : ℕ) (first : Core) (allows : (address : ℕ) → Bool) → Type 0
+IsFree low first allows =
+    (address : ℕ) → low ≤ address → address < first.register Rsp + 8 → allows address ≡ true
+
+in_frame : {low : ℕ} {first : Core} (allows : (address : ℕ) → Bool) (start size : ℕ)
+    → IsFree low first allows
+    → (low ≤ start) × (start + size ≤ first.register Rsp + 8) × (first.register Rsp + 8 < 2 ^ 47)
+    → AllPass allows (range start size)
+in_frame allows start size free inside = record {
+  each =
+      λ address above below. free address (omega only (above, inside)) (omega only (below, inside));
+  is_low = omega only inside;
+}
+
+-- A place in the frame doesn't wrap around.
+frame_place : {low : ℕ} {first now : Core} (offset : ℕ)
+    → InFrame low first now
+    → offset < 4096
+    → wrap (now.register Rsp + offset) ≡ first.register Rsp - frame_size + offset
+frame_place offset frame small = omega only (frame.has_rsp, frame.has_room, frame.is_low, small)
+
+-- A store there.
+stays_in_frame : {low : ℕ} {first now : Core} (count offset word : ℕ)
+    → InFrame low first now
+    → offset + count ≤ frame_size
+    → InFrame low first
+        (record now { bytes = stored count (wrap (now.register Rsp + offset)) word now.bytes })
+stays_in_frame {low} {first} {now} count offset word frame small = record {
+  has_rsp = frame.has_rsp;
+  has_limit = frame.has_limit;
+  has_room = frame.has_room;
+  is_low = frame.is_low;
+  rbx = frame.rbx;
+  rbp = frame.rbp;
+  r12 = frame.r12;
+  r13 = frame.r13;
+  r14 = frame.r14;
+  r15 = frame.r15;
+  leaves = λ address apart.
+      (stored_writes count (wrap (now.register Rsp + offset)) word now.bytes).keeps address
+        (omega only (frame_place offset frame (omega only small), apart, small, frame.has_room))
+      ∙ frame.leaves address apart;
+}
+
+-- `rax` and `rcx` aren't kept.
+with_rax : {low : ℕ} {first now : Core} (word : ℕ)
+    → InFrame low first now
+    → InFrame low first (set_register Rax word now)
+with_rax _ frame = record {
+  has_rsp = frame.has_rsp;
+  has_limit = frame.has_limit;
+  has_room = frame.has_room;
+  is_low = frame.is_low;
+  rbx = frame.rbx;
+  rbp = frame.rbp;
+  r12 = frame.r12;
+  r13 = frame.r13;
+  r14 = frame.r14;
+  r15 = frame.r15;
+  leaves = frame.leaves;
+}
+
+mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : World runner} (low : ℕ)
+    (first : Core) (writes : IsFree low first (is_writable runner.setting w.memory w.touched)) where
+  run_saves : (list : List Save) {rest : Fragment} {from to : ℕ} {now : Core}
+      → are_inside_frame list ≡ true
+      → saving list rest at from to
+      → InFrame low first now
+      → ((next : ℕ) (after : Core)
+          → rest at next to
+          → InFrame low first after
+          → From goal w next after)
+      → From goal w from now
+  run_saves [] _ code frame then = then _ _ code frame
+  run_saves (saves offset source ∷ others) {now = now} inside code frame then =
+      let small : offset + 8 ≤ frame_size = grind_qf only inside in
+      run code.first tt
+        (in_frame {low = low} {first = first} (is_writable runner.setting w.memory w.touched) _ 8
+          writes (omega only (frame_place offset frame (omega only small), small, frame.has_room),
+            omega only (frame_place offset frame (omega only small), small, frame.has_room),
+            frame.is_low))
+        refl
+        (run_saves others (grind_qf only inside) code.rest
+          (stays_in_frame 8 offset (now.register source) frame small) then)
+  run_saves (lifts source ∷ others) inside code frame then =
+      run code.first tt tt refl
+        (run_saves others (grind_qf only inside) code.rest (with_rax _ frame) then)
