@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Runs the lines that name a symbol on this processor, each with the distance filled in, to a symbol before it and to one
+"""Runs the lines that name a symbol on this processor, each with its last word filled in, to a symbol before it and to one
 after it, and compares where it went, every register, the flags and the stack with what x86-64 says.
 
     symbols.py PROGRAM WORK
@@ -28,7 +28,8 @@ extern void case{k}(W *); extern char there{k}[];
         refused += 1
         continue
     if name == "address" and int(number) > 15: raise SystemExit(f"accepted: {line}")
-    if own[-4:] != ["0"] * 4: raise SystemExit(f"the last word isn't the distance: {line}")
+    # `BL` of itself, or a distance of 0.
+    if own[-4:] != (["0", "0", "0", "148"] if name == "call" else ["0"] * 4): raise SystemExit(f"another last word: {line}")
     for back in (0, 1):
         k = len(table)
         there = f"_there{k}:\\n mov x17, #1\\n b _end{k}\\n"
@@ -36,7 +37,7 @@ extern void case{k}(W *); extern char there{k}[];
         asm.append(f'''__asm__(".text\\n.globl _there{k}, _next{k}\\n.p2align 2\\n{there if back else ""}_case{k}:\\n stp x29, x30, [sp, #-32]!\\n str x19, [sp, #16]\\n mov x19, x0\\n"
 " ldr x16, [x19, #128]\\n msr nzcv, x16\\n"
 "{''.join(f" ldp x{i}, x{i+1}, [x19, #{8*i}]\\n" for i in range(0, 16, 2))}"
-" .byte {','.join(own[:-4])}\\n .long _there{k} - _next{k}\\n_next{k}:\\n mov x17, #0\\n b _end{k}\\n{"" if back else there}_end{k}:\\n"
+" .byte {','.join(own[:-4])}\\n {f"bl _there{k}" if name == "call" else f".long _there{k} - _next{k}"}\\n_next{k}:\\n mov x17, #0\\n b _end{k}\\n{"" if back else there}_end{k}:\\n"
 "{''.join(f" stp x{i}, x{i+1}, [x19, #{8*i}]\\n" for i in range(0, 16, 2))}"
 " mrs x16, nzcv\\n str x16, [x19, #128]\\n str x17, [x19, #136]\\n ldr x19, [sp, #16]\\n ldp x29, x30, [sp], #32\\n ret\\n");
 extern void case{k}(W *); extern char there{k}[], next{k}[];
