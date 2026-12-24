@@ -194,12 +194,17 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 
         `atomics` takes the same time with each, so it says little. The cause: one instruction without proved words sends the whole function,
         with all that is inlined in it, to Quick or the baseline. In `numbers` that is all of `main`. The next release waits until this is better.
-      - **Checked from nothing on GitHub**, commit `5f1f21c37`: [run 51574876837, steps, jobs, result]. Before that, O3's 15 crates were
-        accepted on an Apple M1, on 24 December, in several runs that shared one store which started empty. That was for the code before it
-        was joined with Quick's last changes, which changed what is known of the flags after a count of zeros.
-      - **239 wrong variants** were refused, each refusal read by hand, and two controls accepted, on the code before it was joined.
-        [Those that the joining touched ran again: which, where.]
-      - **AnTT's second checker** read the M1's terms with two kernels: 23 theorems, none of them on an axiom. [The same for GitHub's terms.]
+      - **Checked from nothing on GitHub**, 24 December, commit `5f1f21c37`, which has the baseline, Quick and O3 together, for ARM64 and x86-64:
+        [run 51574876837](https://github.com/punnerud/rattle-mpe/actions/runs/51574876837). All 1985 steps in 45 jobs were accepted,
+        and none was reused. 637 of them are O3's: contracts, the theorem and typing of its 15 crates, and what the next two points say.
+        Seven of the 15 have code. The other eight are lemmas that those rest on.
+        **GitHub shows the run as failed**, since one job had no result: the comparison of the processor's model with a real processor.
+        That was run on an M3 Pro [result]; GitHub's own got no Mac and is started again.
+        O3's and Quick's steps were also compared with an earlier run that had a store: 713 have a counterpart there, and it had taken 704 of
+        those from its store. The other 337 were accepted on GitHub all the same, and only the comparison lacks them.
+      - **239 wrong variants** were refused on GitHub, and two controls accepted, as in our own runs before O3 was joined with Quick. In those we
+        read each refusal by hand. GitHub's were compared by name.
+      - **AnTT's second checker** read O3's theorems on GitHub too, with two kernels: 23 theorems, none of them on an axiom.
       - **Tests.** Of 921 of the original's tests with native O3, 900 pass and 21 fail. 19 of these fail with the baseline too. The other two,
         `ffi/reserve` and `ffi/chosen_reserve`, differ from the baseline: they recurse without end and have to run out of stack, and O3 makes
         that recursion a loop, so they never end. The pass that does it is the original's, for x86-64 too. The original doesn't run these
@@ -208,10 +213,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       Not in this box:
       - 13 modules of the original's proofs, all about x86's bytes, processor and linker stubs. No word that O3 writes rests on one, and
         [each is named, with what stands in for it](../compiler/backend/arm64/README.md#what-o3-leaves-out).
+      - The theorems of the six crates `arm64_performs`, `o3_emit`, `to_mid`, `o3_passes`, `o3_pipeline` and `o3` have premises about hidden fields
+        of library types, as Quick's have. No verdict has been made for the compiler on ARM64, so there they are assumed.
       - What the program means as a whole: that the passes on MIR keep it, and that the finished program joins the right functions (M7.7, M7.8).
         27 crates of the compiler have code, rest on a file of ours, and have a theorem that is checked for x86-64 only. They are
         [named here](../tools/arm64-port/M7/UNCHECKED.md), and the step that sends a refused function to Quick is in one of them.
-      - The order that other threads see (M7.4). Of an atomic access it's shown what it does for one thread.
+      - The order that other threads see (M7.4). Of an atomic access it's shown what it does for one thread. The processor's model is
+        trusted, as for the baseline.
       - Loads, stores and arithmetic with memory haven't been compared with C on as many inputs as the rest.
       - O3 uses no vectors of 256 bits, as on an x86-64 processor without AVX2. A constant takes four words, for now.
 
@@ -302,7 +310,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     and fallback paths preserve behavior. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
     for the original's O3 passes reuses their proofs unchanged, up to the checked register
     allocation, for integer sums, comparisons and branches. Two small functions are [proved down to their
-    ARM64 words](../tools/arm64-port/M7-o3-target/). Nothing proves the emitter yet.
+    ARM64 words](../tools/arm64-port/M7-o3-target/). The native emitter is proved now too, as M7.1's O3 box says. Open:
+    the passes on MIR that come first, and the way from a function's code to a whole program.
     Extend the [arithmetic proofs](../tools/arm64-port/M6-proof/README.md)
     to the emitted instructions. [Assembler examples](../tools/arm64-port/M6-lookup/#finding-field-insertion-in-the-original-assembler)
     show how to find a candidate in Clang output and check the corresponding

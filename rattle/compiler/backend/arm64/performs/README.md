@@ -2,11 +2,10 @@
 
 The original's O3 passes choose, allocate and order x86-shaped instructions, and prove what they do with `exec`. This crate
 gives those instructions words of A64, with a proof that the words do what `exec` says. The passes and their proofs stay
-as they are. A compiler with the proved encoder uses it for `object -O3`, and nothing else does.
+as they are. A compiler built with `--proved-quick` uses it for `object -O3` and `build -O3`, and its Quick takes words from it too.
 
 An instruction without words refuses its **whole function**, and so does a flag that is read but can't be supplied, such as PF
-after integer arithmetic. The function then goes to Quick, which takes its words from this crate too, and to the baseline if
-Quick refuses it as well. `-O3` says which functions, and why. In a proved build, a function that the baseline's proof
+after integer arithmetic. The function then goes to Quick, and to the baseline if Quick refuses it as well. `-O3` says which functions, and why. In a proved build, a function that the baseline's proof
 doesn't cover either is an error, `Unproved`, so none gets code without a proof.
 
 O3 chooses no vectors of 256 bits here, as if for an x86-64 processor without AVX2: ARM64's registers have 128.
@@ -25,8 +24,8 @@ processor's model, and does what the instruction it stands for does:
 | `o3_emission` | such lines do what O3's last graph means |
 | `o3_emit` | what the assembling pass gives is `Relocated`, with every place, flag and relocation right |
 
-`o3_given`, `o3_pipeline` and `o3` say that the code does what the function's MIR does, through every pass. They are the
-original's own files, and haven't been checked for ARM64 yet. `backend`, which joins the code of O3, Quick and the baseline
+`o3_given`, `o3_pipeline` and `o3` say that the code does what the MIR that O3 is given does, through every pass. They are the
+original's own files, and are accepted for ARM64 too. The passes on MIR before that [aren't checked for it](../../../../tools/arm64-port/M7/UNCHECKED.md). `backend`, which joins the code of O3, Quick and the baseline
 in one program, has a statement about an x86-64 process on Linux, so that isn't checked for ARM64 either.
 
 | File | What it has |
@@ -171,7 +170,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
 This proves everything that these theorems need, with no axiom, and has to see 239 wrong variants refused and a changed comment
 accepted. **All 239 were refused on 24 December 2026, at `184664777`**, 135 of them on an Apple M1 and 104 on an M3 Pro with a store of earlier
-results, and each refusal was read by hand. Eight were made sharper after that (`3d5c580ae`) and ran again.
+results, and each refusal was read by hand. Eight were made sharper after that (`3d5c580ae`) and ran again. All 239 were refused
+on GitHub too, at `5f1f21c37`, and those were compared by name.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
 `runs/memory.py` do the same for loads, stores, addresses and arithmetic with memory, and `runs/symbols.rt` and
