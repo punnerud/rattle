@@ -16,6 +16,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Unmapping.antt` | `runs_unmap` and `runs_unmap_nothing`: `unmap_pages`, and which pages it leaves | proved |
 | `lemmas/Lifting.antt` | `lifted`: what is proved of threads that keep a promise holds of the plain process | proved |
 | `lemmas/Promise.antt` | `does_kept_wait`, `does_kept_wake` and `does_kept_unmap`, where room below SP is no premise, and `follows_if_kept` | proved |
+| `lemmas/Unread.antt` | `runs_beside_it`: a function may have a distance that is the number of `MOV SP, X12`, since no thread runs it | proved |
 | `lemmas/System.antt` | `is_darwin`: a kernel that is as `IsDarwin` says | proved |
 | `lemmas/Example.antt` | Small code beside a libSystem, where every premise of `IsDarwin` holds | proved |
 | `specs/Writing.antt` | What `parse` finds in a file for which `IsWritten plan body file` holds. That record is [`macho_image`'s](../../macho/image/README.md), which writes such files | no |

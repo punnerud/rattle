@@ -109,7 +109,7 @@ THEOREMS = {
     "o3_graph": ["its functions meet their contracts"],
     "codegen": ["whole programs have code that does what their MIR says"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "never_writes", "one_word_is_refused", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one"],
+    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -478,6 +478,7 @@ WRONG_WORDS = [
     ("SUB for SUBS", "alu_words Sub r = [ three_registers 0xEB000000", "alu_words Sub r = [ three_registers 0xCB000000", "Arithmetic"),
     ("NOP for CFINV after ADDS", "0xAB000000 r r 17, 0xD500401F ]", "0xAB000000 r r 17, 0xD503201F ]", "Arithmetic"),
     ("a return that pops 16 bytes", "pop_word = 0xF8408490", "pop_word = 0xF8410490", "Decoding"),
+    ("a push that moves SP", "push_word = 0xF81F8C90", "push_word = 0xF81F8FF0", "Control"),
     ("no barrier after a CASAL that fails", ", 0x54000040, 0xD50339BF ]", " ]", "Atomic"),
     ("a barrier for stores after a CASAL that fails", "0x54000040, 0xD50339BF", "0x54000040, 0xD5033ABF", "Atomic"),
     ("a barrier after a CASAL that stores", "0x54000040, 0xD50339BF", "0x54000041, 0xD50339BF", "Atomic"),
@@ -492,8 +493,10 @@ WRONG_WORDS = [
     ("LDR for LDAR", "words_of (LoadAcquire r w a) = ordered_words 0x08DFFC00", "words_of (LoadAcquire r w a) = ordered_words 0x39400000", "Ordered"),
     ("STR for STLR", "words_of (StoreRelease w a r) = ordered_words 0x089FFC00", "words_of (StoreRelease w a r) = ordered_words 0x39000000", "Ordered"),
 ]
-# The lemma about lengths names this opcode too. Changed along with it, the refusal comes from the lemma about loads.
-ALONG = {"LDURSB for LDURB": (ENCODING.replace("specs/Encoding", "lemmas/Words"),
+# The lemma about lengths names this opcode too. Changed along with it, the refusal comes from the lemma about loads. What the push decodes to is
+# changed along with its word, so it is refused at the step that runs it, which has to show that it leaves SP.
+ALONG = {"a push that moves SP": ("decoding/lemmas/Decoding.antt", "str bits64 pre 16 4 504", "str bits64 pre 16 31 504"),
+         "LDURSB for LDURB": (ENCODING.replace("specs/Encoding", "lemmas/Words"),
                               "few_words (Load r w a) = omega only (few_access 0x38400000",
                               "few_words (Load r w a) = omega only (few_access 0x38800000")}
 # What the assembler gives when an instruction has no encoding. A byte that nothing refuses would get into a program.
