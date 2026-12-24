@@ -183,8 +183,9 @@ Still asked for, not shown of a compiled program:
   value changes, so an update that stores has a store event for each of its bytes (`stores_it` in `OfRun`).
 
 **Quick and O3 have another emitter.** With `--proved-quick` both take their atomic words from `../performs/src/syncing.rt`, not from the
-assembler, so nothing in `Ordering.antt` is about them. `Exchange` has the two forms of its compare-exchange, and `meets_barrier` holds for them.
-Nothing shows yet that the emitter's words are of these forms, nor that its loads, stores and updates give the right events.
+assembler. `../performs/lemmas/Ordered.antt` says the same of these words as `Ordering.antt` does of the assembler's (`is_ordered`, `is_exchange`,
+`meets_its_barrier`), whatever the instruction, its width, its address and its register are. It is about the words where they stand. That they stand
+so in a finished program isn't joined to it yet.
 
 **The older encoder has no barrier here.** `../assembler/src/machine.rt`, which `--compact` and O3 without `--proved-quick` use, writes nothing
 after a CASAL that fails. The change that adds a barrier isn't in this branch. It moves the result before B.EQ, which is a form that `Exchange` lacks,

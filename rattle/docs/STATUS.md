@@ -239,8 +239,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [ ] **Gap: barriers in a linked program.** The theorem above takes as given that each compare-exchange that stores nothing has a barrier
       before the thread's next access (`HasEvents`). To follow from the assembler's words, it must be shown that no thread runs the
       distance after a jump as code, and that no jump leads in between a compare-exchange's words.
-    - [ ] **Gap: the atomic words of Quick and O3.** They have their own emitter, `performs/src/syncing.rt`. Its theorems are about one thread, and
-      accept a compare-exchange without its barrier. The order proof doesn't cover its words yet.
+    - [ ] **The atomic words of Quick and O3** have their own emitter, `performs/src/syncing.rt`. Each instruction's words give just one acquire,
+      release or swap, and a compare-exchange that stores nothing reaches its barrier
+      ([`Ordered.antt`](../compiler/backend/arm64/performs/lemmas/Ordered.antt)). **Gap:** that these words stand so in a finished program isn't
+      joined to the order proof yet.
     - [ ] **Gap: the older encoder has no barrier after a compare-exchange that fails.** `--compact` and O3 without `--proved-quick` use it.
       By Arm's rules a load before such a compare-exchange may then be ordered after what follows it. We haven't seen that happen.
     - Wrong variants, sorted by what their refusals show. Order between threads: 190 refused, of which 51 break the code or what a word means, 102

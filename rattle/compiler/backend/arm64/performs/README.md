@@ -124,8 +124,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
 - **Memory order.** The processor's model runs one thread and doesn't say in which order other threads see accesses. So what is
   proved of an atomic instruction is that it makes the one indivisible access that `exec` makes, with the same result. That
-  `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier also order memory as x86-64 does is argued by hand. A plain load
-  in the place of `LDAR`, or a `NOP` in the place of the barrier, would be refused only since the theorem names the word.
+  `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier are ordered too is said in [`Ordered.antt`](lemmas/Ordered.antt), by the
+  rules in [`../order`](../order): the words give one acquire, release or swap, and a `CASAL` that stores nothing goes on to its barrier.
   These five are all that `sync_words` has, and any other atomic form refuses its function. A new one needs a place in the
   memory model first. The order itself belongs to M7.4.
 - The loop that writes a function's instructions, and finds its labels. `Relocated` says what it has to give.
