@@ -54,7 +54,7 @@ static_loads {P}statics/pass core codegen folded base goal_lemmas std_lemmas mir
 base_slices compiler/base/slices core std
 specializer {P}quick-specialize core layout recipes mir_library codegen fallback resume specializer_passes specializer_rules folded static_loads base base_slices stack walk goal_lemmas std_lemmas limits mir std
 x64_encode {B}x86/encode core parts x64 machine x64_support goal_lemmas std_lemmas std
-flat {Q[:-1]} core layout tables recipes x64_refinement x64_backend o3_graph o3_interface o3_lanes o3_rules o3_tracking o3_words o3_bytes mid wide_run lanes_theory walk_rules x64_layout_theory x64_select_theory flat_emission flat_ir flat_machine flat_rules flat_stages flat_sweeping fallback object specializer_passes specializer_rules specializer assembler assembler_theory parts x64_encode x64 machine x64_theory base base_slices stack walk goal_lemmas std_lemmas limits mir std arm64_processor arm64_theory arm64_performs
+flat {Q[:-1]} core arm64_leaving layout tables recipes x64_refinement x64_backend o3_graph o3_interface o3_lanes o3_rules o3_tracking o3_words o3_bytes mid wide_run lanes_theory walk_rules x64_layout_theory x64_select_theory flat_emission flat_ir flat_machine flat_rules flat_stages flat_sweeping fallback object specializer_passes specializer_rules specializer assembler assembler_theory parts x64_encode x64 machine x64_theory base base_slices stack walk goal_lemmas std_lemmas limits mir std arm64_processor arm64_theory arm64_performs
 evidence {P}common/evidence core goal_lemmas std
 lanes {B}build/lanes core layout recipes mir_library codegen x64_backend object evidence base goal_lemmas limits mir pool parallel std
 """.split("\n"):
@@ -184,6 +184,8 @@ WRONG = [
     ("targets between two words get through", Q + "src/encode/finish.rt", "labels.item(jump.label).bytes % 4 != 0", "labels.item(jump.label).bytes % 2 != 0", "Finish"),
     ("the marker is looked for in half of the code", Q + "src/encode/finish.rt", "for word in 0..bytes.len() / 4 {", "for word in 0..bytes.len() / 8 {", "Finish"),
     ("refused code is handed out all the same", Q + "src/encode.rt", "finish::has_no_refusal(&laid.bytes)", "finish::has_no_refusal(&self.whole)", "Finishing"),
+    ("only half of the finished code is looked at for X18 to X29", Q + "src/encode.rt", "arm64_leaving::are_low(&bytes)", "arm64_leaving::are_low(&bytes[..bytes.len() / 2])", "Finishing"),
+    ("code that may write X18 to X29 is handed out all the same", Q + "src/encode.rt", "        if !is_low {", "        if !is_low && bytes.is_empty() {", "Finishing"),
     ("an instruction without words leaves nothing", Q + "src/encode.rt", "        self.four(1);", "        self.four(0);", "Encode"),
     ("a call that pushes nothing", Q + "src/encode/control.rt", "    out.word(NEXT);\n    out.word(PUSH);\n}", "    out.word(NEXT);\n    out.word(0xD503_201F);\n}", "Control"),
     ("the encoder's calls return to their last word", Q + "src/encode/control.rt", "NEXT: u32 = 0x1000_0070", "NEXT: u32 = 0x1000_0050", "Control"),
