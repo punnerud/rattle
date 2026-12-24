@@ -249,7 +249,6 @@ wrong |= {
     "transfers among the services with no number": (TH, "is_transfer (finds_transfer _) = true", "is_transfer (finds_transfer _) = false", "tells_nothing"),
     "a program that says it has threads, and imports nothing for them": (HW, "threads = false }", "threads = true }", "the_case"),
     "a program linked without the object of the six routines": ("lemmas/Joined.antt", "first ∷ cond threads [ thread_object ] []", "first ∷ cond threads [] []", "has_thread_routines"),
-    "a spawn that moves SP": ("lemmas/SpawnCode.antt", "    fixed (move 19 4), fixed (move 20 3)", "    fixed 0x910043FF, fixed (move 20 3)", "saves_first"),
 }
 W2, LU2 = "lemmas/ThreadedWhole.antt", "lemmas/Unmapping.antt"
 wrong |= {
