@@ -64,7 +64,8 @@ GOALS = ("flat_sweeping", "flat_emission", "flat")
 # the sweeper leaves a program that does the same, and that a program with its statics filled in does. `flat_rules` has none like
 # that. Its lemmas are parts of the proofs about the functions of `flat`. `flat_machine` has no lemmas, only what the others say.
 # The crates that O3 shares are in the list of ../performs/prove.py.
-NAMED = {"flat_emission": ["specs.Lemmas.Theorem.selected_is_written", "specs.Lemmas.Encoding.Covered.form_is_spelled"],
+NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.Theorem.halves_are_right"],
+         "flat_emission": ["specs.Lemmas.Theorem.selected_is_written", "specs.Lemmas.Encoding.Covered.form_is_spelled"],
          "flat_stages": ["specs.Lemmas.Theorem.flat_is_correct", "specs.Lemmas.Theorem.flat_code_is_correct"],
          "flat_sweeping": ["specs.Lemmas.Theorem.shortens"],
          "folded": ["specs.Lemmas.Theorem.keeps_build", "specs.Lemmas.Theorem.keeps_alone"]}

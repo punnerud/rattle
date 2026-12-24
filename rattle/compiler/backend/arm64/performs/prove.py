@@ -36,9 +36,15 @@ o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission")
-# Theorems that ../recheck.py also looks up by name: every instruction's words, and what an assembled function does.
+# Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
+# lemmas, so the ones that such a crate is there for are named: what the linked words do, what an assembled function does, that it
+# does what the function of Low does, and that steps which match make a right function. `assembler_theory`, `o3_tracking`,
+# `o3_rules` and `o3_lanes` have none like that. Theirs are parts of proofs about the functions of other crates.
 NAMED = {"arm64_performs": ["specs.Lemmas.Encodes.words_are_sound", "specs.Lemmas.Encodes.syncs_are_sound"],
-         "o3_emission": ["specs.Lemmas.Theorem.assembled_is_emitted"]}
+         "o3_bytes": ["specs.Lemmas.Theorem.relocated_behaves", "specs.Lemmas.Theorem.first_line"],
+         "o3_emission": ["specs.Lemmas.Theorem.assembled_is_emitted"],
+         "o3_given": ["specs.Lemmas.Joined.assembled_is_optimized"],
+         "o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.Theorem.halves_are_right"]}
 EXAMPLES = tuple(f"emission/bytes/lemmas/{name}.antt" for name in ("Witness", "Looping", "Calling", "Tables"))
 OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
