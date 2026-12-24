@@ -96,6 +96,9 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 
 With `--slow` it also puts the other six errors in the model at once, and sees the proofs refuse each.
 
+Quick has a check of its own, which `check.sh` doesn't run: `quick/prove.py OUT`, with the same settings. It takes about two hours on an
+Apple M1, for the contracts of 96 crates, and theorem and typing of 41. With `--wrong` it also sees 35 wrong variants refused.
+
 ### What is left out
 
 `accepted` says nothing about a module that the compiler isn't given. `prove.py` and `quick.py` therefore name each one, with
@@ -130,6 +133,9 @@ So each function that Quick compiles has a proof down to its words. Three crates
 picks the baseline where Quick gives up, `specialized` and `backend`. `prove.py` doesn't check these for ARM64, as their statements are
 about a process of x86's Linux and use the last three rows. What isn't shown here is therefore that they join the right functions, that
 the passes before Quick keep a program's meaning as a whole, and that statics and thread locals start with MIR's values in the finished file.
+
+The theorems of `flat_ir`, `static_loads`, `mir_library`, `specializer` and `flat` also have premises about hidden fields of library types. A
+program's verdict supplies such premises. There is none for the compiler on ARM64, so here they are assumed.
 
 ### Where code comes from
 
@@ -172,6 +178,11 @@ checked from nothing, and no result is reused.
 
     (cd ../../../../antt && cargo build --release -p antt-core)
     ANTT_CORE=.../antt-core python3 recheck.py OUT --wrong
+    ANTT_CORE=.../antt-core python3 recheck.py OPTIMIZING_OUT --of performs
+    ANTT_CORE=.../antt-core python3 recheck.py QUICK_OUT --of quick
+
+`--of` takes the crates that `performs/prove.py` or `quick/prove.py` proves, and the folder which that script has filled.
+Their rows are in the `statements.tsv` beside the script.
 
 A pass has these limits:
 

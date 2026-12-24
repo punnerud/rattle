@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests what quick/prove.py says of its work before any of it is run, with no compiler: which crates, theorems and wrong variants.
 Given $ANTT, which lays out the tree, it also compares the sources with those in the tree."""
-import importlib.util, os, sys, tempfile
+import importlib.util, os, re, sys, tempfile
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 has_antt = os.path.isfile(os.environ.get("ANTT", ""))
@@ -18,6 +18,14 @@ with tempfile.TemporaryDirectory() as out:
     names = [name for name, *_ in quick.WRONG]
     assert len(set(names)) == len(names)
     assert [v for v in quick.WRONG if quick.refused_by(v) is None] == quick.WRONG[:1]  # the control, and no other
+    # A theorem that ../recheck.py looks up has to be in a module that is read: `specs.Lemmas.A.b` is `b` of lemmas/A.antt.
+    left_out = {tuple(line.split("\t")[:2]) for line in open(HERE + "/left_out.tsv")}
+    for c, theorem in [(c, t) for c, named in quick.NAMED.items() for t in named]:
+        *module, last = theorem.removeprefix("specs.Lemmas.").split(".")
+        file = "lemmas/" + "/".join(module) + ".antt"
+        assert c in crates and (c, file) not in left_out, (c, theorem)
+        text = "".join(open(at).read() for at in quick.sources(c, "lemmas") if at.endswith("/" + file))
+        assert re.search(rf"^ *pub {last} ", text, re.M), (c, theorem)
     for name, file, old, new, where in quick.WRONG:
         root = quick.prove.REPO + "/rattle/"
         over = quick.prove.HERE + "/over/" + file

@@ -60,15 +60,17 @@ the answers compared. The package `rattle-native` is experimental, and proves no
 ## Status
 
 The port builds and runs programs, and is still experimental. Every ARM64 instruction that the baseline compiler in this
-repository writes now comes from a proved encoder. **That isn't yet a proof of a finished program**: the runtime, macOS linking,
-threads and calls to the system are still trusted. That is what the rest of M7 is for.
+repository writes now comes from a proved encoder, and so does every one that Quick writes in a build with `--proved-quick`.
+Programs from the proved Quick are still [larger and much slower](rattle/docs/STATUS.md) than from the released one. **That
+isn't yet a proof of a finished program**: the runtime, macOS linking, threads and calls to the system are still trusted. That
+is what the rest of M7 is for.
 
 - [x] Native compiler and proof driver, Quick development builds (M5), optimized O3 builds (M6, opt-in)
 - [x] Files, processes, threads, sockets, C and Rust calls, static libraries
 - [ ] **M7**. Prove that the linked ARM64 program does what the verified MIR says
   - [ ] **M7.1** Instructions and their encoding
     - [x] Baseline generator
-    - [ ] Quick
+    - [x] Quick
     - [ ] O3
   - [ ] **M7.2** From MIR to code
   - [ ] **M7.3** Registers and calls
@@ -92,7 +94,7 @@ We have that for two small programs on a Mac so far, built with a compiler that 
 |---|---|---|
 | Your code meets its contracts | Yes | Yes, with the same checker |
 | The machine code does what the source says | Yes | Two small programs |
-| Quick and O3 | Yes | Not yet |
+| Quick and O3 | Yes | Quick's instructions, not whole programs. O3 not yet |
 | Threads | Yes, with x86's order of memory | Not yet. ARM64 may reorder more, so it needs a proof of its own |
 | Calls to the system | Yes, straight to Linux's kernel | Not yet. They go through Apple's library, which is one more step to describe |
 | Programs that call C | [No, an open question](rattle/docs/UPSTREAM.md) | Not yet. We need it, since every Mac program calls Apple's library |
