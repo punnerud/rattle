@@ -27,7 +27,7 @@ LU, LK, LT1, LT2 = "lemmas/Quiet.antt", "lemmas/Checked.antt", "lemmas/Table.ant
 LT3, LB2, LL2, LS2 = "lemmas/Transferring.antt", "lemmas/Library.antt", "lemmas/Leaving.antt", "lemmas/Served.antt"
 LV2, LG2 = "lemmas/Serving.antt", "lemmas/Routed.antt"
 LN, SC, LF2 = "specs/LastError.antt", "specs/Chip.antt", "lemmas/Failing.antt"
-LT4, LD, LF = "lemmas/Tabled.antt", "lemmas/Distance.antt", "lemmas/Loose.antt"
+LT4 = "lemmas/Tabled.antt"
 LZ1, LZ2, LZ3 = "lemmas/Hearing.antt", "lemmas/HearingWhole.antt", "lemmas/Reading.antt"
 LY1, LY2, LY3 = "lemmas/Saying.antt", "lemmas/SayingCode.antt", "lemmas/SayingWhole.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
@@ -63,7 +63,6 @@ wrong = {
     "start code that counts from a word too early": (LX, "0x100000B0", "0x10000090", "by_words"),  # inside `start_runs`
     "start code that stores the wrong register": (LX + " " + LT, "0xF8000211", "0xF8000210", "stores_start"),
     "start code with half the tables": (LX, "all_tables = 0xD2A20011", "all_tables = 0xD2A10011", "takes_all"),
-    "a page of tables taken for two": (LX, "page_of_tables = 0xD2820011", "page_of_tables = 0xD2840011", "takes_page"),
     "start code that skips a word of the settings": (LX + " " + LT, "0xF8008211", "0xF8010211", "stores_size"),
     "settings a little too far below": (LT, "start + 44 < settings", "start < settings", "lands"),
     "libSystem's room larger than the stack": (D, "process.stack.start + 2 ^ 16 ≤", "process.stack.start + 2 ^ 24 ≤", "is_loaded"),
@@ -146,10 +145,6 @@ wrong |= {
     "a status of 41": (LT1, "sum = 42", "sum = 41", "reads"),
     "a list without the called function": (LT4, "functions = [ case.main, add_checked ]", "functions = [ case.main ]", "are_all"),
     # No word writes SP.
-    "distances of 96 MiB": (LD, "(w / 2 ^ 25 < 4)", "(w / 2 ^ 25 < 6)", "is_no_instruction"),
-    "distances back of 64 MiB": (LD, "(w / 2 ^ 25 ≡ 127)", "(w / 2 ^ 25 ≡ 126)", "is_no_instruction"),
-    "an image of 64 MiB": (LF, "→ from ≤ 2 ^ 25\n    → to ≤ 2 ^ 25\n", "→ from ≤ 2 ^ 26\n    → to ≤ 2 ^ 26\n", "is_short"),
-    "a distance that isn't at a word": (LF, "eqb (first.offset % 4) 0", "eqb (first.offset % 2) 0", "relocated"),
     # The program that writes and exits.
     "a read past the static": (LZ1, "copy 0, constant Ty.usize 3", "copy 0, constant Ty.usize 4", "speaks"),
     "a read into what may not be written": (LZ1, "holding = memory_with true", "holding = memory_with false", "stores_it"),
@@ -254,10 +249,7 @@ wrong |= {
     "transfers among the services with no number": (TH, "is_transfer (finds_transfer _) = true", "is_transfer (finds_transfer _) = false", "tells_nothing"),
     "a program that says it has threads, and imports nothing for them": (HW, "threads = false }", "threads = true }", "the_case"),
     "a program linked without the object of the six routines": ("lemmas/Joined.antt", "first ∷ cond threads [ thread_object ] []", "first ∷ cond threads [] []", "has_thread_routines"),
-    "a spawn that moves SP": ("lemmas/SpawnCode.antt", "    fixed (move 19 4), fixed (move 20 3)", "    fixed 0x910043FF, fixed (move 20 3)", "spawn_is_loose"),
-    "an address that is put in SP": ("lemmas/Loose.antt", "(ltb (word % 32) 31 &&", "(ltb (word % 32) 32 &&", "low_leaves"),
-    "a word that is filled in twice": ("lemmas/Loose.antt", " && not (is_touched at rest))", " && not (is_touched at []))", "edits_leave"),
-    "a branch field in any word": ("lemmas/Loose.antt", "is_right branch word = eqb (word / 2 ^ 26) 5 || eqb (word / 2 ^ 26) 37", "is_right branch _ = true", "branch_leaves"),
+    "a spawn that moves SP": ("lemmas/SpawnCode.antt", "    fixed (move 19 4), fixed (move 20 3)", "    fixed 0x910043FF, fixed (move 20 3)", "saves_first"),
 }
 W2, LU2 = "lemmas/ThreadedWhole.antt", "lemmas/Unmapping.antt"
 wrong |= {

@@ -16,9 +16,6 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Unmapping.antt` | `runs_unmap` and `runs_unmap_nothing`: `unmap_pages`, and which pages it leaves | proved |
 | `lemmas/Lifting.antt` | `lifted`: what is proved of threads that keep a promise holds of the plain process | proved |
 | `lemmas/Promise.antt` | `does_kept_wait`, `does_kept_wake` and `does_kept_unmap`, where room below SP is no premise, and `follows_if_kept` | proved |
-| `lemmas/Scanned.antt` | `never_writes`: a check, yes or no, that no word of a linked program's code writes SP | proved |
-| `lemmas/Distance.antt`, `lemmas/Loose.antt` | the same, shown of each item before it's linked, for an image of at most 32 MiB | proved |
-| `lemmas/Routines.antt` | the runtime's routines leave SP alone | proved |
 | `lemmas/System.antt` | `is_darwin`: a kernel that is as `IsDarwin` says | proved |
 | `lemmas/Example.antt` | Small code beside a libSystem, where every premise of `IsDarwin` holds | proved |
 | `specs/Writing.antt` | What `parse` finds in a file for which `IsWritten plan body file` holds. That record is [`macho_image`'s](../../macho/image/README.md), which writes such files | no |
@@ -156,8 +153,7 @@ Such a program needs one premise more, `HasThreads`: what macOS promises of the 
   **Outside, until there is a rule for moving SP and putting it back**: the routines that do so. They are the one that
   calls C with arguments on the stack, the ones that C calls (callbacks and a library's functions), and `enter` of a thread
   that runs on a stack of its own. A program that is linked with one and runs it has no proof here.
-- The programs here that call macOS or start threads still have one page of tables. `rattle` gives a program 256 MiB unless
-  it is told otherwise, as the first small one here has.
+- Every program here has 256 MiB of tables, as `rattle` gives a program unless it is told otherwise.
 - **`gives_room` is a premise**: libSystem's functions have the room that they need where SP is a multiple of 16 with
   64 KiB of the process's stack below it. `IsLoaded` says that `dyld` leaves SP so, and `has_room_first` uses it.
 - **The start code** is another one (`Opening.antt`, 81 words). It fills in the pointers and the settings, asks to

@@ -51,12 +51,12 @@ def open_words(settings, table, main):
     """Any program's start, from `lemmas/Words.antt`. Its list of pointers is empty."""
     first, end, base = (n % 2**32 for n in (-PAGE - 20, -PAGE - 44, -2 * PAGE - 68))
     return normal(f"""from Prim.Native.Nat use ℕ
-from Rattle.arm64_darwin.specs.Lemmas.Words use fill_words, open_words, page_of_tables, start_words
+from Rattle.arm64_darwin.specs.Lemmas.Words use all_tables, fill_words, open_words, start_words
 from std.List use List
 
 there : List ℕ
 there = fill_words {first} {end} {base}
-    (start_words page_of_tables {settings - 120} (open_words {table - 160} {main - 292} {SIZE} {RESERVE}))
+    (start_words all_tables {settings - 120} (open_words {table - 160} {main - 292} {SIZE} {RESERVE}))
 """, ["there"], project.WORDS)[0]
 
 def opened():
