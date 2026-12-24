@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- The invariant implies that no two threads' instructions under way race: what one may write plainly, no other may reach, and what
--- one may read plainly, no other may write. Two exceptions change nothing in memory: a compare-exchange that fails, and a store to a
--- word of the tables that the reader has found filled in.
+-- one may read plainly, no other may write. Two exceptions change nothing that the reader sees (`plain_read_stays`): a compare-exchange
+-- that fails, and a store to a word of the tables that the reader has found filled in.
 --
 -- Two atomics on the same bytes are left out here.
 
@@ -11,7 +11,7 @@ from RattleFunction.Operations use is_writable
 from RattleFunction.Processor use Cpu, Processor, Rights, atomic, in_cache, updates
 from RattleFunction.Proofs.Blocks use by_test
 from RattleMemory.Memory use ThreadId
-from RattleThreads.Buffers use IsPlain, Log, lets_read, lets_write, replayed
+from RattleThreads.Buffers use IsPlain, Log, lets_read, lets_write, replayed, seen_by
 from RattleThreads.Build use setting_of
 from RattleThreads.Machine use Process
 from RattleThreads.Proofs.Foresight use Tags
@@ -19,7 +19,7 @@ from RattleThreads.Proofs.Protocol use CodeMove, atomically, clears, offers, on_
 from RattleThreads.Proofs.SharingLaws use Local, cache_of, rights_of
 from RattleThreads.Proofs.Steps.Alone use own_rights, runs_alone
 from RattleThreads.Proofs.Steps.Invariant use
-    Core, Delay, Ghost, IsExecuting, Premises, rights_for, scene_of, sequel_of, slice_of
+    Core, Delay, Ghost, IsExecuting, Premises, Slice, rights_for, scene_of, sequel_of, slice_of, whole_of
 from RattleThreads.Proofs.Steps.Outcomes use Alone, is_also_readable, or_left
 from RattleThreads.Runs use is_update
 from std.Bool use false, false≢true, true, ◌&&◌
@@ -119,3 +119,20 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
                 (λ isn't. absurd (differs (nobody address writes one own.own own.found (grind_qf only (may_own, isn't)))))
           | inr unchanged ↦ failed_exchange unchanged.0 (λ cpu went. unchanged.1 cpu address went writes)
         ]
+
+-- **Whatever the others do, such a byte stays as the reader sees it.** The invariant holds before and after, and the reader's picture is the
+-- same. So both exceptions above, and a store that lands later, leave the byte as it was.
+mod _ {processor : Processor} (given : Premises processor) {now after : Process processor} {tags later_tags : Tags}
+    {delays later_delays : ThreadId → Delay given.protocol.Rank} {ghost later : Ghost processor}
+    (core : Core given now tags delays ghost) (later_core : Core given after later_tags later_delays later)
+    (one : ThreadId) (same : slice_of later one ≡ slice_of ghost one) where
+  pub plain_read_stays : {start : processor.Registers} {log : Log} (it : Runs given core one start log)
+      → IsPlain (own_rights given one it) → (address : ℕ) → lets_read (own_rights given one it) address ≡ true
+      → seen_by after.memory one address ≡ seen_by now.memory one address
+  plain_read_stays it is_plain address may =
+      let own = plain_is_own given core one it is_plain in
+      let may_own : lets_read (rights_of given.build one own.own) address ≡ true =
+        ap (λ rights. lets_read rights address) (sym own.is_its) ∙ may in
+      let still : later.locals one ≡ some own.own = ap (λ (slice : Slice processor). slice.own) same ∙ own.found in
+      (given.laws.plain_laws (whole_of (scene_of after later_tags) later) one own.own later_core.shared still).sees address may_own
+      ∙ sym ((given.laws.plain_laws (whole_of (scene_of now tags) ghost) one own.own core.shared own.found).sees address may_own)
