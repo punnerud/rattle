@@ -1,0 +1,350 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Loads and stores of one float.
+
+use Arm64.Execute
+use Arm64.Richer as Richer
+use Arm64.RicherRuns as RicherRuns
+from Arm64.Decode use decode, decode_more, richer
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Memory use Way, access_word, by_way, way_to
+from Rattle.arm64_performs.specs.Forms.Vectors use float_access_words, float_load_words, float_log, float_store_words
+from Rattle.arm64_performs.specs.Lemmas.AccessWords use fields, float_access, loads-32, loads-64, moved_by, stores-32, stores-64
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Memory use all_words, last_length, reads_at, stores_alike, stores_low, writes_at
+from Rattle.arm64_performs.specs.Lemmas.Places use Between, is_no_stack, reaches, way_usable
+from Rattle.arm64_performs.specs.Lemmas.RicherBytes use richer_loads, richer_stores
+from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound
+from Rattle.arm64_performs.specs.Lemmas.Ending use ends_well
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, sets_vector, stands
+from Rattle.arm64_performs.specs.Lemmas.Vectors use aside_vector
+from Rattle.arm64_performs.specs.Shown use AreLow, Host, permissions
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, ends, first_step, then, word_at
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.machine.types use Float, Vreg, Width
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.types use Mem-Type as Mem, Op-Type as Op
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use allowed, can_read, can_write, load_bytes, store_bytes, update
+from RattleLemmas.Processor use IsWellFormed, at, set_mem
+from RattleLemmas.Proofs.Memory use load_bytes-lt
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLists.Cases use by_test, guarded, same_some
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The words
+
+abbrev pub bytes_of : Float → ℕ
+bytes_of f = 2 ^ float_log f
+
+mod _ (t n offset : ℕ) (small : (t < 32) × (n < 32) × (offset < 512)) where
+  abbrev word_of : (opcode log : ℕ) → ℕ
+  word_of opcode log = access_word opcode log t n offset
+
+  mod _ where
+    unfolding decode
+    passes : (is_load : Bool) (f : Float)
+        → let w = word_of (cond is_load 0x3C400000 0x3C000000) (float_log f) in decode w ≡ decode_more w
+    passes true Float.F32 = grind_qf only small
+    passes true Float.F64 = grind_qf only small
+    passes false Float.F32 = grind_qf only small
+    passes false Float.F64 = grind_qf only small
+
+  abbrev it_is : (is_load : Bool) → Float → Richer.Richer
+  it_is is_load f = Richer.moves_vector is_load (float_log f) (Richer.ahead n (moved_by offset)) t
+
+  same_word : (top opcode log : ℕ) → opcode + log * 2 ^ 30 ≡ top * 2 ^ 21 → word_of opcode log ≡ float_access top t n offset
+  same_word top opcode log same = omega only same
+
+  read_as : (is_load : Bool) (f : Float)
+      → Richer.decode_richer (word_of (cond is_load 0x3C400000 0x3C000000) (float_log f)) ≡ some (it_is is_load f)
+  read_as true Float.F32 = rw (same_word 0b10111100010 0x3C400000 2 omega) (loads-32 _ t n offset (fields _ t n offset (omega only small)))
+  read_as true Float.F64 = rw (same_word 0b11111100010 0x3C400000 3 omega) (loads-64 _ t n offset (fields _ t n offset (omega only small)))
+  read_as false Float.F32 = rw (same_word 0b10111100000 0x3C000000 2 omega) (stores-32 _ t n offset (fields _ t n offset (omega only small)))
+  read_as false Float.F64 = rw (same_word 0b11111100000 0x3C000000 3 omega) (stores-64 _ t n offset (fields _ t n offset (omega only small)))
+
+  mod _ where
+    unfolding decode_more
+    follows : (is_load : Bool) (f : Float)
+        → decode_more (word_of (cond is_load 0x3C400000 0x3C000000) (float_log f)) ≡ some (richer (it_is is_load f))
+    follows true Float.F32 = grind_qf only (small, read_as true Float.F32)
+    follows true Float.F64 = grind_qf only (small, read_as true Float.F64)
+    follows false Float.F32 = grind_qf only (small, read_as false Float.F32)
+    follows false Float.F64 = grind_qf only (small, read_as false Float.F64)
+
+  is_access : (is_load : Bool) (f : Float)
+      → decode (word_of (cond is_load 0x3C400000 0x3C000000) (float_log f)) ≡ some (richer (it_is is_load f))
+  is_access is_load f = passes is_load f ∙ follows is_load f
+
+-- Both decoders extend an offset in the same way.
+same_offset : (offset : ℕ) → offset < 512 → moved_by offset ≡ Arm64.Execute.signed 9 offset
+same_offset offset small = rw (keeps offset small) refl
+  where
+    keeps : (n : ℕ) → n < 512 → n % 2 ^ 9 ≡ n
+    keeps n less = omega only less
+
+-- ## Bytes
+
+is_float : (memory : ℕ → ℕ) → ((a : ℕ) → memory a < 256) → (f : Float) (place : ℕ)
+    → load_bytes memory (bytes_of f) place % 2 ^ 128 ≡ load_bytes memory (bytes_of f) place
+is_float memory small Float.F32 place = omega only (load_bytes-lt memory small 4 place)
+is_float memory small Float.F64 place = omega only (load_bytes-lt memory small 8 place)
+
+some_bytes : (f : Float) → 0 < bytes_of f
+some_bytes Float.F32 = omega
+some_bytes Float.F64 = omega
+
+-- ## The access
+
+abbrev loaded : Core → Float → (t target : ℕ) → Core
+loaded core f t target = record core { vec = update core.vec t (load_bytes core.mem (bytes_of f) target) }
+
+abbrev kept_in_memory : Core → Float → (t target : ℕ) → Core
+kept_in_memory core f t target = set_mem core (store_bytes core.mem (bytes_of f) target (core.vec t))
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (well : IsWellFormed core) (low : AreLow (plain readable writable)) (f : Float)
+    (t : ℕ) (place : Mem) (way : Way) (pc : ℕ) (is_ours : t < 16) (is_way : way_to place ≡ some way)
+    (it : Between core start start pc) (sizes : (pc % 4 ≡ 0) × (pc + 4 * length way.before + 4 < 2 ^ 47)) where
+  abbrev target : ℕ
+  target = address core.gpr place
+
+  abbrev end : ℕ
+  end = pc + 4 * length way.before + 4
+
+  abbrev Lands : Core → Type 0
+  Lands own = (later : Cpu Registers) → Between own start later end → Runs arm64_chip image (plain readable writable) Then later
+
+  small : (t < 32) × (way.from < 32) × (way.offset < 512)
+  small = let usable = way_usable place way is_way in omega only (is_ours, usable.from, usable.offset)
+
+  loads : HasWords image pc (way.before ++ [ access_word 0x3C400000 (float_log f) t way.from way.offset ])
+      → allowed can_read (permissions image (plain readable writable)) (bytes_of f) target ≡ true
+      → Lands (loaded core f t target)
+      → Goes image (plain readable writable) Then start
+  loads words may rest =
+      reaches well _ place way pc start is_way it (omega only sizes) words λ now is_now is_place left. elim left [
+        | then word ends ↦
+          let there : RicherRuns.address_of (Richer.ahead way.from (moved_by way.offset)) now.registers ≡ target =
+            rw (same_offset way.offset small.2) is_place in
+          let same : RicherRuns.load_bytes (bytes_of f)
+                (RicherRuns.address_of (Richer.ahead way.from (moved_by way.offset)) now.registers) now.bytes
+              ≡ load_bytes core.mem (bytes_of f) target =
+            rw there (richer_loads now.bytes core.mem is_now.stands_for.same_bytes well.2 (bytes_of f) target) in
+          first_step (word_at is_now.is_at word) (omega only (is_now.is_at, sizes)) (is_access t way.from way.offset small true f)
+            (is_no_stack way.from (way_usable place way is_way).from)
+            (rw there (reads_at image readable writable low (bytes_of f) target (some_bytes f) may))
+            (rest _ (record {
+              is_at = omega only (is_now.is_at, sizes);
+              stands_for = sets_vector t _ _ (ap (◌% 2 ^ 128) same ∙ is_float core.mem well.2 f target) is_now.stands_for;
+              flags = is_now.flags;
+            }))
+      ]
+
+  stores : HasWords image pc (way.before ++ [ access_word 0x3C000000 (float_log f) t way.from way.offset ])
+      → allowed can_write (permissions image (plain readable writable)) (bytes_of f) target ≡ true
+      → Lands (kept_in_memory core f t target)
+      → Goes image (plain readable writable) Then start
+  stores words may rest =
+      reaches well _ place way pc start is_way it (omega only sizes) words λ now is_now is_place left. elim left [
+        | then word ends ↦
+          let there : RicherRuns.address_of (Richer.ahead way.from (moved_by way.offset)) now.registers ≡ target =
+            rw (same_offset way.offset small.2) is_place in
+          first_step (word_at is_now.is_at word) (omega only (is_now.is_at, sizes)) (is_access t way.from way.offset small false f)
+            (is_no_stack way.from (way_usable place way is_way).from)
+            (rw there (writes_at image readable writable low (bytes_of f) target (some_bytes f) may))
+            (rest _ (record {
+              is_at = omega only (is_now.is_at, sizes);
+              stands_for = record {
+                gpr = is_now.stands_for.gpr;
+                vec = is_now.stands_for.vec;
+                same_bytes = λ a.
+                    rw (there, richer_stores (bytes_of f) target (now.registers.q t % 2 ^ 128) now.bytes a, is_now.stands_for.vec t is_ours)
+                      (stores_alike (bytes_of f) target (core.vec t) now.bytes core.mem is_now.stands_for.same_bytes a);
+              };
+              flags = is_now.flags;
+            }))
+      ]
+
+-- ## The load into V16, which stands for nothing
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (well : IsWellFormed core) (low : AreLow (plain readable writable)) (f : Float)
+    (place : Mem) (way : Way) (pc : ℕ) (is_way : way_to place ≡ some way) (it : Between core start start pc) (own : List ℕ)
+    (sizes : (pc % 4 ≡ 0) × (pc + 4 * length way.before + 4 < 2 ^ 47)) where
+  pub fetches_float : HasWords image pc (way.before ++ access_word 0x3C400000 (float_log f) 16 way.from way.offset ∷ own)
+      → allowed can_read (permissions image (plain readable writable)) (bytes_of f) (address core.gpr place) ≡ true
+      → ((later : Cpu Registers)
+          → Between core start later (pc + 4 * length way.before + 4)
+          → later.registers.q 16 % 2 ^ 128 ≡ load_bytes core.mem (bytes_of f) (address core.gpr place)
+          → HasWords image (pc + 4 * length way.before + 4) own
+          → Runs arm64_chip image (plain readable writable) Then later)
+      → Goes image (plain readable writable) Then start
+  fetches_float words may rest =
+      reaches well _ place way pc start is_way it (omega only sizes) words λ now is_now is_place left. elim left [
+        | then word others ↦
+          let usable = way_usable place way is_way in
+          let small : (16 < 32) × (way.from < 32) × (way.offset < 512) = omega only (usable.from, usable.offset) in
+          let there : RicherRuns.address_of (Richer.ahead way.from (moved_by way.offset)) now.registers ≡ address core.gpr place =
+            rw (same_offset way.offset small.2) is_place in
+          let same : RicherRuns.load_bytes (bytes_of f)
+                (RicherRuns.address_of (Richer.ahead way.from (moved_by way.offset)) now.registers) now.bytes
+              ≡ load_bytes core.mem (bytes_of f) (address core.gpr place) =
+            rw there (richer_loads now.bytes core.mem is_now.stands_for.same_bytes well.2 (bytes_of f) (address core.gpr place)) in
+          first_step (word_at is_now.is_at word) (omega only (is_now.is_at, sizes)) (is_access 16 way.from way.offset small true f)
+            (is_no_stack way.from usable.from)
+            (rw there (reads_at image readable writable low (bytes_of f) (address core.gpr place) (some_bytes f) may))
+            (rest _ (record {
+              is_at = omega only (is_now.is_at, sizes);
+              stands_for = aside_vector _ is_now.stands_for;
+              flags = is_now.flags;
+            }) (ap (◌% 2 ^ 128) same ∙ is_float core.mem well.2 f (address core.gpr place)) others)
+      ]
+
+-- ## The instructions
+
+-- A register holds more than the store takes.
+low_digit : (value k : ℕ) → k < 8 → value % 2 ^ 64 / 256 ^ k % 256 ≡ value / 256 ^ k % 256
+low_digit value zero _ = omega only
+low_digit value (suc zero) _ = omega only
+low_digit value (suc (suc zero)) _ = omega only
+low_digit value (suc (suc (suc zero))) _ = omega only
+low_digit value (suc (suc (suc (suc zero)))) _ = omega only
+low_digit value (suc (suc (suc (suc (suc zero))))) _ = omega only
+low_digit value (suc (suc (suc (suc (suc (suc zero)))))) _ = omega only
+low_digit value (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = omega only
+low_digit value (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) never = absurd (omega only never)
+
+stores_eight : (memory : ℕ → ℕ) (place value : ℕ)
+    → store_bytes memory 8 place (value % 2 ^ 64) ≡ store_bytes memory 8 place value
+unfolding store_bytes
+stores_eight memory place value = fun_ext λ a. by_test (leb place a && ltb a (place + 8))
+  (λ inside. rw inside (low_digit value (a - place) (grind_qf only inside)))
+  λ outside. rw outside refl
+
+record Accessed (opcode log t : ℕ) (place : Mem) (code : List ℕ) : Type 0 where
+  way : Way
+  is_ours : t < 16
+  is_way : way_to place ≡ some way
+  is_code : code ≡ way.before ++ [ access_word opcode log t way.from way.offset ]
+
+accessed : (opcode : ℕ) (f : Float) (t : Vreg) (place : Mem) (code : List ℕ)
+    → float_access_words opcode f t place ≡ some code
+    → Accessed opcode (float_log f) t.n place code
+accessed opcode f t place code same =
+    let (is_ours, is) = guarded (is_ours t.n) _ code same in
+    by_way_to (way_to place) refl (lt_of_ltb t.n 16 is_ours) is
+  where
+    by_way_to : (found : Option Way) → way_to place ≡ found → t.n < 16 → by_way opcode (float_log f) t.n found ≡ some code
+        → Accessed opcode (float_log f) t.n place code
+    by_way_to none _ _ never = absurd (none-ne-some code never)
+    by_way_to (some way) is_way small is =
+        record { way = way; is_ours = small; is_way = is_way; is_code = sym (same_some is) }
+
+word_fits : (f : Float) (opcode t n offset : ℕ) → opcode ≤ 0x3C400000 → (t < 32) × (n < 32) × (offset < 512)
+    → access_word opcode (float_log f) t n offset < 2 ^ 32
+word_fits Float.F32 opcode t n offset low small = omega only (low, small)
+word_fits Float.F64 opcode t n offset low small = omega only (low, small)
+
+pub float_fetch_fits : (f : Float) (place : Mem) (way : Way) → way_to place ≡ some way
+    → access_word 0x3C400000 (float_log f) 16 way.from way.offset < 2 ^ 32
+float_fetch_fits f place way is_way =
+    let usable = way_usable place way is_way in word_fits f 0x3C400000 16 way.from way.offset omega (omega only (usable.from, usable.offset))
+
+fits : (opcode : ℕ) → opcode ≤ 0x3C400000 → (f : Float) (t : Vreg) (place : Mem) (code : List ℕ)
+    → float_access_words opcode f t place ≡ some code
+    → AreWords code
+fits opcode low f t place code same =
+    let it = accessed opcode f t place code same in
+    let usable = way_usable place it.way it.is_way in
+    rw it.is_code (all_words it.way.before _ usable.before
+      (word_fits f opcode t.n it.way.from it.way.offset low (omega only (it.is_ours, usable.from, usable.offset))))
+
+mod _ (t : Vreg) (place : Mem) (core : Core) (next : ℕ) (after : State) where
+  abbrev at_place : ℕ
+  at_place = address core.gpr place
+
+  loads_it : (f : Float) → exec (plain_op (Op.FloatLoad f t place)) next core ≡ some after
+      → (allowed can_read core.perm (bytes_of f) at_place ≡ true) × (after ≡ at next (loaded core f t.n at_place))
+  unfolding exec perform meaning
+  loads_it Float.F32 = by_test (allowed can_read core.perm 4 at_place)
+    (λ may. rw may λ ran. (refl, sym (same_some ran))) λ may_not. rw may_not λ never. absurd (cc only never)
+  loads_it Float.F64 = by_test (allowed can_read core.perm 8 at_place)
+    (λ may. rw may λ ran. (refl, sym (same_some ran))) λ may_not. rw may_not λ never. absurd (cc only never)
+
+  stores_it : (f : Float) → exec (plain_op (Op.FloatStore f place t)) next core ≡ some after
+      → (allowed can_write core.perm (bytes_of f) at_place ≡ true) × (after ≡ at next (kept_in_memory core f t.n at_place))
+  unfolding exec perform meaning
+  stores_it Float.F32 = by_test (allowed can_write core.perm 4 at_place)
+    (λ may. rw may λ ran.
+      (refl, sym (same_some ran) ∙ ap (λ it. at next (set_mem core it)) (stores_low core.mem Width.W32 at_place (core.vec t.n))))
+    λ may_not. rw may_not λ never. absurd (cc only never)
+  stores_it Float.F64 = by_test (allowed can_write core.perm 8 at_place)
+    (λ may. rw may λ ran.
+      (refl, sym (same_some ran) ∙ ap (λ it. at next (set_mem core it)) (stores_eight core.mem at_place (core.vec t.n))))
+    λ may_not. rw may_not λ never. absurd (cc only never)
+
+mod _ (sets : Bool) (f : Float) (t : Vreg) (place : Mem) (host : Host) (image : Image) (here next : ℕ) (code : List ℕ) where
+  does_load : float_load_words f t place ≡ some code
+      → Site host image here next sets (plain_op (Op.FloatLoad f t place)) code
+      → Does host image here next (plain_op (Op.FloatLoad f t place))
+  does_load same site readable writable low core cpu after well shown ran =
+      let own = accessed 0x3C400000 f t place code same in
+      let count = ap length own.is_code ∙ last_length own.way.before _ in
+      let end : next ≡ here + 4 * length own.way.before + 4 = omega only (site.ends_at, count) in
+      let (may, is_after) = loads_it t place (record core { perm = permissions image (plain readable writable) }) next after f ran in
+      loads {core = core} well low f t.n place own.way here own.is_ours own.is_way
+        (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+        (omega only (site.is_aligned, site.is_low, end))
+        (subst (HasWords image here) own.is_code site.has_words) may
+        λ later done. arrives (
+          rw is_after (ends_well (λ _. refl) site core _ cpu later refl shown
+            (record {
+              is_at = done.is_at ∙ sym end;
+              stands_for = record { gpr = done.stands_for.gpr; vec = done.stands_for.vec; same_bytes = done.stands_for.same_bytes };
+              flags = done.flags;
+            })))
+
+  does_store : float_store_words f place t ≡ some code
+      → Site host image here next sets (plain_op (Op.FloatStore f place t)) code
+      → Does host image here next (plain_op (Op.FloatStore f place t))
+  does_store same site readable writable low core cpu after well shown ran =
+      let own = accessed 0x3C000000 f t place code same in
+      let count = ap length own.is_code ∙ last_length own.way.before _ in
+      let end : next ≡ here + 4 * length own.way.before + 4 = omega only (site.ends_at, count) in
+      let (may, is_after) = stores_it t place (record core { perm = permissions image (plain readable writable) }) next after f ran in
+      stores {core = core} well low f t.n place own.way here own.is_ours own.is_way
+        (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+        (omega only (site.is_aligned, site.is_low, end))
+        (subst (HasWords image here) own.is_code site.has_words) may
+        λ later done. arrives (
+          rw is_after (ends_well (λ _. refl) site core _ cpu later refl shown
+            (record {
+              is_at = done.is_at ∙ sym end;
+              stands_for = record { gpr = done.stands_for.gpr; vec = done.stands_for.vec; same_bytes = done.stands_for.same_bytes };
+              flags = done.flags;
+            })))
+
+pub float_loads_are_sound : (sets : Bool) (f : Float) (t : Vreg) (place : Mem)
+    → Sound sets (plain_op (Op.FloatLoad f t place)) (float_load_words f t place)
+float_loads_are_sound sets f t place = record {
+  does = λ host image here next code same site. does_load sets f t place host image here next code same site;
+  fits = fits 0x3C400000 omega f t place;
+}
+
+pub float_stores_are_sound : (sets : Bool) (f : Float) (place : Mem) (t : Vreg)
+    → Sound sets (plain_op (Op.FloatStore f place t)) (float_store_words f place t)
+float_stores_are_sound sets f place t = record {
+  does = λ host image here next code same site. does_store sets f t place host image here next code same site;
+  fits = fits 0x3C000000 omega f t place;
+}

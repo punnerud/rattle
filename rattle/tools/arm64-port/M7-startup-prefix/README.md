@@ -1,5 +1,9 @@
 # Darwin helper input sizing and C return
 
+**Not checked today:** clang's helper has another layout, and [M7-validate](../M7-validate/) then assumes the full helper
+contract.
+
+
 The optional [prefix certificate](StartupPrefix.antt) checks the linked
 `_rattle_darwin_start` instructions through the first input-buffer mmap and
 the first bounds store. It uses the same observed Clang layout as the
@@ -39,7 +43,7 @@ prefix check must reject it.
   map branch and that X27 designates the first argument byte, with space
   for all strings. `preserved-inputs` checks the MOVs that put the
   bounds pointer into X22 and reserve into X28.
-* `frames` relates the 160-byte frame to the wrapper's 96-byte frame.
+* `frames` relates the 160-byte frame to the wrapper's 224-byte frame.
   `restore` runs the STP/LDP words on abstract stack slots and checks
   X19–X30, SP, the return PC and the X0/X1 result pair. `suffix-return`
   connects that result to the existing successful stack model.
@@ -55,7 +59,7 @@ branches. It does not prove the external strlen implementation or model
 each byte read by that implementation. BL targets are checked for
 consistency, while dyld bindings and external services remain trusted.
 
-The C stack must have at least 256 aligned, writable bytes for the two
+The C stack must have at least 384 aligned, writable bytes for the two
 modeled frames plus room for external calls. The helper body must return
 SP to its saved base and preserve the six slot pairs at offsets 64–159
 as well as the caller's save area. The proof assumes returning diagnostics

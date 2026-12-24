@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- `SHLX` and `SHRX` of a register by another one.
+-- `SHLX` and `SHRX` of a register or memory by a register.
 
 from Arm64.Decode use Instr, decode, decode_more, lslv, lsrv, richer, shift_by
 use Arm64.Execute as Execute
@@ -11,29 +11,38 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^�
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_shift
 from Rattle.arm64_performs.specs.Forms.Common use is_ours
 from Rattle.arm64_performs.specs.Forms.ShiftsBy use shift_by_word, shift_by_words
-from Rattle.arm64_performs.specs.Lemmas.Alone use IsQuiet, later, tested_word_is_sound
-from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
-from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, refused
-from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, reads, sets as sets_register
+from Rattle.arm64_performs.specs.Forms.Memory use width_log
+from Rattle.arm64_performs.specs.Forms.Operands use fetched
+from Rattle.arm64_performs.specs.Lemmas.Alone use IsQuiet, later, passes_all, still_shown, tested_word_is_sound
+from Rattle.arm64_performs.specs.Lemmas.Integers use own_width, plain_op
+from Rattle.arm64_performs.specs.Lemmas.Memory use Quiet, byte_size, is_whole
+from Rattle.arm64_performs.specs.Lemmas.Operands use Ready, keeping_is_sound
+from Rattle.arm64_performs.specs.Lemmas.ShiftsSigned use signed_shifts_are_sound
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, are_ours, goes, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, reads, sets as sets_register, shows
+from Rattle.arm64_performs.specs.Shown use Shows
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words, then
+from Rattle.assembler.specs.Follows use arrives
 from Rattle.machine.specs.Sizes use size
 from Rattle.machine.types use Reg, Size
 from Rattle.x64.specs.Bitwise use three_flags, three_val
 from Rattle.x64.specs.Exec use exec, meaning
-from Rattle.x64.specs.State use Core
-from Rattle.x64.types use Inst, Op-Type as Op, Rm, ThreeOp
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.types use Inst, Mem-Type as Mem, Op-Type as Op, Rm, ThreeOp
 from Rattle.x64_theory.specs.Lemmas.Shifts use three_shlx, three_shrx
 from RattleFunction.Processor use Cpu
 from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use allowed, can_read, load_bytes
 from RattleLemmas.Processor use at, set_gpr
 from RattleLemmas.Proofs.Tests use lt_of_ltb
 from RattleLemmas.Widths use Width
 from RattleLemmas.Words use low_part
-from RattleLists.Cases use both_true
+from RattleLists.Cases use both_true, by_test, guarded, same_some
 from native.Nat use div-le_self
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Option use none, some
-from std.Path use refl, sym, ◌∙◌, ◌≡◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ## The word
 
@@ -43,7 +52,7 @@ AreFields d n m = (d < 32) × (n < 32) × (m < 32)
 abbrev way : (goes_up : Bool) → Richer.Shift
 way goes_up = cond goes_up Richer.lsl Richer.lsr
 
-abbrev shifting : (wide goes_up : Bool) → (d n m : ℕ) → Instr
+abbrev pub shifting : (wide goes_up : Bool) → (d n m : ℕ) → Instr
 shifting true goes_up d n m = shift_by (cond goes_up lslv lsrv) d n m
 shifting false goes_up d n m = richer (Richer.shift_by false (way goes_up) d n m)
 
@@ -80,7 +89,7 @@ mod _ where
   is_narrow_by false d n m w group own registers =
       rw (group.0, group.1, group.2, group.3, own.0, own.1, own.2, own.3, registers.0, registers.1, registers.2) refl
 
-is_shifting : (wide goes_up : Bool) (d n m : ℕ) → AreFields d n m
+pub is_shifting : (wide goes_up : Bool) (d n m : ℕ) → AreFields d n m
     → decode (shift_by_word wide goes_up d n m) ≡ some (shifting wide goes_up d n m)
 is_shifting true true d n m small = (is_shift d n m small).0
 is_shifting true false d n m small = (is_shift d n m small).1
@@ -95,7 +104,7 @@ is_shifting false false d n m small =
         (omega only small, omega only small, omega only small, omega only small)
         (omega only small, omega only small, omega only small))
 
-word_fits : (wide goes_up : Bool) (d n m : ℕ) → AreFields d n m → shift_by_word wide goes_up d n m < 2 ^ 32
+pub word_fits : (wide goes_up : Bool) (d n m : ℕ) → AreFields d n m → shift_by_word wide goes_up d n m < 2 ^ 32
 word_fits true true _ _ _ small = omega only small
 word_fits true false _ _ _ small = omega only small
 word_fits false true _ _ _ small = omega only small
@@ -104,11 +113,11 @@ word_fits false false _ _ _ small = omega only small
 -- ## The number
 
 -- What the word leaves, and what x86's instruction says of the same two registers.
-abbrev moved : (wide goes_up : Bool) → (a by : ℕ) → ℕ
+abbrev pub moved : (wide goes_up : Bool) → (a by : ℕ) → ℕ
 moved true goes_up a by = Execute.shifted (cond goes_up lslv lsrv) a (by % 64)
 moved false goes_up a by = RicherRuns.shifted (way goes_up) 32 (a % 2 ^ 32) (by % 2 ^ 32 % 32) % 2 ^ 32
 
-abbrev as_size : Bool → Size
+abbrev pub as_size : Bool → Size
 as_size wide = cond wide Size.S64 Size.S32
 
 abbrev operation : (goes_up : Bool) → ThreeOp
@@ -172,7 +181,7 @@ shift_is_sound sets wide goes_up d n by =
         let (one, two) = both_true (is_ours n.n) _ others in
         (lt_of_ltb d.n 16 own, lt_of_ltb n.n 16 one, lt_of_ltb by.n 16 two))
       _ (shifting wide goes_up d.n n.n by.n) (becoming wide goes_up d n by)
-      (λ _. refl) (is_quiet wide goes_up d.n n.n by.n)
+      (keeps goes_up) (is_quiet wide goes_up d.n n.n by.n)
       (λ small. (is_shifting wide goes_up d.n n.n by.n (omega only small), word_fits wide goes_up d.n n.n by.n (omega only small)))
       (λ core next. does_shift d n by core next wide goes_up) (λ _. refl)
       λ core cpu small well stands.
@@ -180,6 +189,77 @@ shift_is_sound sets wide goes_up d n by =
           (rw (reads {s = cpu.registers} n.n small.1 stands, reads {s = cpu.registers} by.n small.2 stands)
             (is_asked wide goes_up (core.gpr n.n) (core.gpr by.n) (well.0 n.n, well.0 by.n)))
           stands
+  where
+    keeps : (goes_up : Bool) → Quiet sets (shifts wide goes_up d n by)
+    keeps true = λ _. refl
+    keeps false = λ _. refl
+
+-- ## From memory
+
+abbrev shifts_from : (wide goes_up : Bool) → (d : Reg) (place : Mem) (by : Reg) → Inst
+shifts_from wide goes_up d place by = plain_op (Op.Three (operation goes_up) (as_size wide) d (Rm.Mem place) by)
+
+mod _ (d : Reg) (place : Mem) (by : Reg) (next : ℕ) (core : Core) (after : State) where
+  unfolding exec perform meaning three_flags
+
+  does_shift_from : (wide goes_up : Bool) → exec (shifts_from wide goes_up d place by) next core ≡ some after
+      → (allowed can_read core.perm (byte_size (own_width wide)) (address core.gpr place) ≡ true)
+        × (after ≡ at next (set_gpr core d.n (
+          asked wide goes_up (load_bytes core.mem (byte_size (own_width wide)) (address core.gpr place)) (core.gpr by.n))))
+  does_shift_from true true =
+      by_test (allowed can_read core.perm 8 (address core.gpr place)) (λ may. rw may λ ran. (refl, sym (same_some ran)))
+        λ may_not. rw may_not λ never. absurd (cc only never)
+  does_shift_from true false =
+      by_test (allowed can_read core.perm 8 (address core.gpr place)) (λ may. rw may λ ran. (refl, sym (same_some ran)))
+        λ may_not. rw may_not λ never. absurd (cc only never)
+  does_shift_from false true =
+      by_test (allowed can_read core.perm 4 (address core.gpr place)) (λ may. rw may λ ran. (refl, sym (same_some ran)))
+        λ may_not. rw may_not λ never. absurd (cc only never)
+  does_shift_from false false =
+      by_test (allowed can_read core.perm 4 (address core.gpr place)) (λ may. rw may λ ran. (refl, sym (same_some ran)))
+        λ may_not. rw may_not λ never. absurd (cc only never)
+
+shift_from_is_sound : (sets wide goes_up : Bool) (d : Reg) (place : Mem) (by : Reg)
+    → Sound sets (shifts_from wide goes_up d place by)
+      (fetched (width_log (own_width wide)) place
+        (cond (is_ours d.n && is_ours by.n) (some [ shift_by_word wide goes_up d.n 17 by.n ]) none))
+shift_from_is_sound sets wide goes_up d place by =
+    keeping_is_sound sets (shifts_from wide goes_up d place by) _ (own_width wide) place
+      (λ next core after ran. (does_shift_from d place by next core after wide goes_up ran).0)
+      (λ host image here next readable writable core after words flags is_low well same ran now pc ready has at_words ends_at.
+        let (ours, is) = guarded (is_ours d.n && is_ours by.n) _ words same in
+        let small = are_ours d.n by.n ours in
+        let fields : AreFields d.n 17 by.n = (omega only small, omega only [], omega only small) in
+        let shift = shifting wide goes_up d.n 17 by.n in
+        let quiet = is_quiet wide goes_up d.n 17 by.n in
+        let (goes_on, n_is, z_is, c_is, v_is) = quiet.2 now in
+        let loaded = load_bytes core.mem (byte_size (own_width wide)) (address core.gpr place) in
+        let ends : next ≡ pc + 4 = ends_at ∙ rw (← same_some is) refl in
+        elim (subst (HasWords image pc) (sym (same_some is)) at_words) [
+          | then word _ ↦
+            goes shift word (is_shifting wide goes_up d.n 17 by.n fields) quiet.0 (quiet.1 now.registers) ready.is_at ready.is_aligned
+              (arrives (
+                rw (does_shift_from d place by next _ after wide goes_up ran).1
+                  (shows (goes_on ∙ omega only (ready.is_at, ends, is_low))
+                    (λ f is_read.
+                      still_shown now.registers (later shift now).registers (n_is, z_is, c_is, v_is) core.flags f (ready.flags f
+                        (passes_all {host = host} {sets = sets} {it = shifts_from wide goes_up d place by} {here = here} {next = next}
+                          (keeps goes_up) flags.passes f is_read)))
+                    (let stood = leaves wide goes_up d.n 17 by.n core (asked wide goes_up loaded (core.gpr by.n)) now
+                        (rw (has, reads {s = now.registers} by.n small.1 ready.stands_for)
+                          (is_asked wide goes_up loaded (core.gpr by.n)
+                            (omega only (is_whole core.mem well.2 (own_width wide) (address core.gpr place)), well.0 by.n)))
+                        ready.stands_for in
+                      record { gpr = stood.gpr; vec = stood.vec; same_bytes = stood.same_bytes }))))
+        ])
+      λ words same.
+        let (ours, is) = guarded (is_ours d.n && is_ours by.n) _ words same in
+        let small = are_ours d.n by.n ours in
+        subst AreWords (same_some is) (and_word (word_fits wide goes_up d.n 17 by.n (omega only small, omega only [], omega only small)) no_words)
+  where
+    keeps : (goes_up : Bool) → Quiet sets (shifts_from wide goes_up d place by)
+    keeps true = λ _. refl
+    keeps false = λ _. refl
 
 pub shifts_by_are_sound : (sets : Bool) (op : ThreeOp) (s : Size) (d : Reg) (src : Rm) (by : Reg)
     → Sound sets (plain_op (Op.Three op s d src by)) (shift_by_words op s d src by)
@@ -187,4 +267,9 @@ shifts_by_are_sound sets ThreeOp.Shlx Size.S64 d (Rm.Reg n) by = shift_is_sound 
 shifts_by_are_sound sets ThreeOp.Shlx Size.S32 d (Rm.Reg n) by = shift_is_sound sets false true d n by
 shifts_by_are_sound sets ThreeOp.Shrx Size.S64 d (Rm.Reg n) by = shift_is_sound sets true false d n by
 shifts_by_are_sound sets ThreeOp.Shrx Size.S32 d (Rm.Reg n) by = shift_is_sound sets false false d n by
+shifts_by_are_sound sets ThreeOp.Shlx Size.S64 d (Rm.Mem place) by = shift_from_is_sound sets true true d place by
+shifts_by_are_sound sets ThreeOp.Shlx Size.S32 d (Rm.Mem place) by = shift_from_is_sound sets false true d place by
+shifts_by_are_sound sets ThreeOp.Shrx Size.S64 d (Rm.Mem place) by = shift_from_is_sound sets true false d place by
+shifts_by_are_sound sets ThreeOp.Shrx Size.S32 d (Rm.Mem place) by = shift_from_is_sound sets false false d place by
+shifts_by_are_sound sets ThreeOp.Sarx s d src by = signed_shifts_are_sound sets s d src by
 shifts_by_are_sound _ _ _ _ _ _ = refused

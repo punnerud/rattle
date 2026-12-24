@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Compares the model with this Mac's processor: compare.py ANTT [COUNT [richer]]
 
+Without `richer`, KINDS="f2 f1 fma" in the environment picks kinds of instruction by their names in `case`.
+
 With `richer`, the instructions that only the optimizer's code uses.
 
 It runs random instructions in `cpu.c`, then has AnTT check by computation that the model ends in the same
@@ -8,6 +10,7 @@ registers, flags, program counter and memory. A difference is an AnTT error that
 import os, random, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__)); antt = sys.argv[1]; count = int(sys.argv[2]) if len(sys.argv) > 2 else 600
 random.seed(int(os.environ.get("SEED", "1")))
+ONLY = os.environ.get("KINDS", "").split()
 usable = [i for i in range(30) if i != 18]
 edge = [0, 1, 2, 3, 63, 64, 127, 128, 255, 2**31 - 1, 2**31, 2**32 - 1, 2**32, 2**63 - 1, 2**63, 2**63 + 1, 2**64 - 1, 2**64 - 2]
 value = lambda: random.choice([random.choice(edge), random.getrandbits(64), random.getrandbits(random.randrange(1, 65))])
@@ -30,7 +33,7 @@ def unaligned(sp):
 def case():
     x = [f"{value():x}" for _ in range(30)]
     if random.random() < .2: x[random.choice(usable)] = x[random.choice(usable)]
-    d, n, m, a = reg(), reg(), reg(), reg(); kind = random.choice("logic sum shift madd csel movz movk ubfm sbfm memory memory memory literal adr branch if if br cfinv adc adc ror div div msub umulh csinc extr clz rbit bfm hint stack stack q q atomic atomic atomic nonzero subi ccmp ccmp cnt addv cmeq cmeq dup umov fmov f2 f2 f2 f2 f1 f1 fma fma fma fcmp fcmp scvtf fcvtzs fcvtzs fcvt fcvt nzcv".split())
+    d, n, m, a = reg(), reg(), reg(), reg(); kind = random.choice(ONLY or "logic sum shift madd csel movz movk ubfm sbfm memory memory memory literal adr branch if if br cfinv adc adc ror div div msub umulh csinc extr clz rbit bfm hint stack stack q q atomic atomic atomic nonzero subi ccmp ccmp cnt addv cmeq cmeq dup umov fmov f2 f2 f2 f2 f1 f1 fma fma fma fcmp fcmp scvtf fcvtzs fcvtzs fcvt fcvt nzcv".split())
     v = [f"{value():016x}{value():016x}" for _ in range(32)]; sp = f"{value():x}"
     R = lambda top, low: top << 21 | m << 16 | low << 10 | n << 5 | d
     if kind == "logic": w = R(random.choice([0b10001010000, 0b10101010000, 0b11001010000, 0b11101010000]), 0)

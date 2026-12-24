@@ -16,7 +16,10 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
     t, base, index, by = int(t), int(base), int(index), int(by)
     used = [t] * (side not in ("by", "back") or name == "imul") + [base] * (form != "scaled") + [index] * (form != "base")
     fits = max(used) < 16 and (form == "base" or -65536 < by < 65536 or -256 <= by < 256 or by > 0 and by % 65536 < 256)
-    if side != "none": fits = fits and name != "adc" and (side in ("into", "back") and int(bits) > 16 or name in ("cmp", "test", "put", "imul"))
+    if name in ("shl", "shr", "rol", "sar"): fits = fits and name in ("shl", "shr") and sets == "0" and int(value) % int(bits) != 0
+    elif side != "none":
+        writes = name in ("add", "or", "and", "sub", "xor") and side in ("to", "by") and sets == "0"
+        fits = fits and name != "adc" and (int(bits) > 16 or writes or name in ("cmp", "test", "put", "imul"))
     if name in ("swap", "fetch", "exchange"): fits = fits and int(bits) > 16
     if (own == ["refused"]) == fits: raise SystemExit(f"{'refused' if fits else 'accepted'}: {line}")
     if not fits:
@@ -42,7 +45,7 @@ __asm__(".text\\n.p2align 2\\n_run:\\n stp x29, x30, [sp, #-32]!\\n stp x19, x20
 ''' + "\n".join(f'" .byte {",".join(code[i:i + 20])}\\n"' for i in range(0, len(code), 20)) + ''');
 extern void run(W *, const void *);
 extern const char cases[];
-enum { load_, store_, signed_, lea_, put_, cmov_, acquire_, release_, swap_, fetch_, exchange_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_, imul_ };
+enum { load_, store_, signed_, lea_, put_, cmov_, lower_, upper_, halves_, acquire_, release_, swap_, fetch_, exchange_, tzcnt_, lzcnt_, shlx_, shrx_, inc_, dec_, add_, or_, and_, sub_, xor_, cmp_, test_, imul_, shl_, shr_ };
 enum { none_, into_, to_, by_, back_ };
 static struct { const char *name; int op, side, sets; W number; int size, t, form, base, index, scale; int64_t by; } all[] = {
 ''' + "".join(table) + '''};
@@ -94,9 +97,12 @@ int main(void) {
       case or_: r = a | b; break;
       case and_: case test_: r = a & b; break;
       case xor_: r = a ^ b; break;
+      case shl_: r = value << all[c].number % bits & low; break;
+      case shr_: r = value >> all[c].number % bits; break;
       case imul_: s = sa * sb; r = (W)s & low; cf = of = s != (int64_t)(r << up) >> up; break;
       }
-      if (op != cmp_ && op != test_) want[all[c].t] = r;
+      if (op == imul_ || all[c].side == into_ && op != cmp_ && op != test_) want[all[c].t] = r;
+      else if (op != cmp_ && op != test_) memcpy(hope + (at - (W)cell), &r, all[c].size);
       if (op == imul_) want[16] = (W)!cf << 29 | (W)of << 28, carries += cf, overflows += of;  /* N and Z are undefined on x86. */
       else if (all[c].sets || op == cmp_ || op == test_) { want[16] = flags(r, bits, cf, of); carries += cf; overflows += of; }
     }
@@ -107,6 +113,17 @@ int main(void) {
       of = op == inc_ ? r == (W)1 << (bits - 1) : value == (W)1 << (bits - 1); overflows += of;
       memcpy(hope + (at - (W)cell), &r, all[c].size);
       if (all[c].sets) want[16] = flags(r, bits, 0, of);
+    }
+    else if (op == shlx_ || op == shrx_) {
+      memcpy(&value, (void *)at, all[c].size); int by = now[all[c].number] % bits;
+      want[all[c].t] = op == shlx_ ? value << by & low : value >> by;
+    }
+    else if (op == tzcnt_ || op == lzcnt_) {  /* One time in five there are few bits, or none. */
+      if (k % 5 == 0) { W few = k % 3 ? (W)1 << k % bits : 0; memcpy((void *)at, &few, all[c].size); memcpy(hope, cell, 64); }
+      memcpy(&value, (void *)at, all[c].size); W r = 0;
+      while (r < bits && !(value >> (op == tzcnt_ ? r : bits - 1 - r) & 1)) r++;
+      want[all[c].t] = r;
+      if (all[c].sets) want[16] = (W)(r == 0) << 30 | (W)(value != 0) << 29;
     }
     else if (op == lea_) want[all[c].t] = at & low;
     else if (op == put_) memcpy(hope + (at - (W)cell), &all[c].number, all[c].size);
@@ -124,6 +141,8 @@ int main(void) {
       want[16] = flags(r, bits, a < value, s != (int64_t)(r << up) >> up);
       if (r == 0) memcpy(hope + (at - (W)cell), &now[all[c].t], all[c].size), made++; else want[0] = value;
     }
+    else if (op == upper_) memcpy(&want[all[c].t], (void *)(at + 8), 8);
+    else if (op == halves_) memcpy(hope + (at - (W)cell), &now[all[c].t], 8), memcpy(hope + (at + 8 - (W)cell), &now[all[c].t], 8);
     else if (op == store_ || op == release_) memcpy(hope + (at - (W)cell), &now[all[c].t], all[c].size);
     else {
       memcpy(&value, (void *)at, all[c].size); W old = now[all[c].t] & low;
@@ -132,6 +151,7 @@ int main(void) {
     if (!(op < add_ || all[c].sets || op == cmp_ || op == test_ || op == imul_)) want[16] = 1;  /* Nobody reads them. */
     run(now, cases + 68 * c);
     if (op == imul_) now[16] &= (W)3 << 28;
+    if ((op == tzcnt_ || op == lzcnt_) && all[c].sets) now[16] &= (W)6 << 28;  /* SF and OF are undefined. */
     if (want[16] == 1) now[16] = 1;
     if (op == inc_ || op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; if (!all[c].sets) now[16] = want[16]; }
     if (memcmp(now, want, sizeof want) || memcmp(cell, hope, 64)) { printf("%s differs from C\\n", all[c].name); return 1; }
@@ -142,5 +162,5 @@ int main(void) {
 ''')
 subprocess.run(["clang", "-arch", "arm64", "-O1", "-w", source, "-o", work / "memory"], check=True)
 code = subprocess.run([work / "memory"]).returncode
-print(f"{refused} refused, each a narrow update or compare-exchange, without a form, with a register from X16 on, or with an index and an offset of more than 16 bits")
+print(f"{refused} refused, each narrow, a turn or a shift whose flags are read, without a form, with a register from X16 on, or with an index and an offset of more than 16 bits")
 sys.exit(code)

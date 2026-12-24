@@ -1,0 +1,477 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Two floats are compared, and CF, PF and ZF say what x86 says.
+
+from Arm64.Decode use decode, decode_more, richer
+from Arm64.Execute use holds
+use Arm64.Floats
+from Arm64.Floats use lane
+use Arm64.Richer as Richer
+from Arm64.RicherRuns use flags_from
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from native.List use length, length-append
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Memory use allowed, can_read, load_bytes
+from RattleFunction.Processor use Cpu, Image, plain
+from Rattle.arm64_performs.specs.Lemmas.Places use way_usable
+from Rattle.arm64_performs.specs.Lemmas.FloatAccess use bytes_of, fetches_float, float_fetch_fits
+from Rattle.arm64_performs.specs.Forms.Vectors use float_log
+from Rattle.arm64_performs.specs.Forms.Memory use access_word
+from Rattle.arm64_performs.specs.Forms.Common use Origin, is_ours
+from Rattle.arm64_performs.specs.Forms.Scalars use after_comparison, compare_word, compare_words
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op, both_words
+from Rattle.arm64_performs.specs.Lemmas.Scalars use format_of, lowest, lowest-lt, same_lowest, float_parts
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, are_ours, goes, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows, shown_flag, permissions
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words, on, then, Goes
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.machine.types use Float, Vreg
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Flags use Flags, Is, flag
+from Rattle.x64.specs.Floats use compare_flags
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.types use Inst, Op-Type as Op, Xm, Mem-Type as Mem
+from Rattle.x64_theory.specs.Lemmas.Floats use compare_flags_is
+use RattleIeee.Compare as Compare
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Format, binary32, binary64, is_nan
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Processor use at, set_flags
+from RattleLists.Cases use guarded, same_some, by_test
+from RattleSep.Proofs.Ieee.Bits use nan_bits_is
+from package.X86.State.Control use Flag
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌, ap
+
+-- ## What the flags are. `u`, `l` and `e`: one is no number, the first is less, they are equal.
+
+abbrev compared : (u l e : Bool) → Registers → Registers
+compared u l e s = record s { n = l; z = e; c = not l; v = u }
+
+abbrev twice : (u l e : Bool) → Registers → Registers
+twice u l e s = cond (holds 7 (compared u l e s)) (compared u l e (compared u l e s)) (flags_from 5 (compared u l e s))
+
+abbrev expected : (u l e : Bool) → Flags
+expected u l e = record { cf = some (u || l); pf = some u; zf = some (u || e); sf = some false; of = some false }
+
+agrees : (u l e : Bool) (s : Registers) (f : Flag)
+    → elim (after_comparison f) [ | Origin.set ↦ Is (shown_flag (twice u l e s) f) (flag (expected u l e) f) | _ ↦ true ≡ true ]
+agrees true l e s Flag.cf = refl
+agrees true l e s Flag.pf = refl
+agrees true l e s Flag.zf = refl
+agrees false true e s Flag.cf = refl
+agrees false false e s Flag.cf = refl
+agrees false l e s Flag.pf = refl
+agrees false l e s Flag.zf = refl
+agrees _ _ _ _ Flag.af = refl
+agrees _ _ _ _ Flag.sf = refl
+agrees _ _ _ _ Flag.of = refl
+
+keeps : {core : Core} {bytes : ℕ → ℕ} (u l e : Bool) (s : Registers)
+    → Stands core s.x s.q bytes → Stands core (twice u l e s).x (twice u l e s).q bytes
+keeps true _ _ _ old = old
+keeps false _ _ _ old = old
+
+abbrev unordered : Format → (a b : ℕ) → Bool
+unordered f a b = is_nan (of_bits f a) || is_nan (of_bits f b)
+
+abbrev is_less : Format → (a b : ℕ) → Bool
+is_less f a b = Compare.lt (of_bits f a) (of_bits f b)
+
+abbrev is_same : Format → (a b : ℕ) → Bool
+is_same f a b = Compare.eq (of_bits f a) (of_bits f b)
+
+abbrev flags_of : Float → (a b : ℕ) → Flags
+flags_of f a b = compare_flags (format_of f) (lowest f a) (lowest f b)
+
+is_expected : (f : Float) (a b : ℕ) (own other : ℕ)
+    → lane (format_of f) own ≡ lowest f a
+    → lane (format_of f) other ≡ lowest f b
+    → flags_of f a b
+      ≡ (let F = format_of f in let x = lane F own in let y = lane F other in expected (unordered F x y) (is_less F x y) (is_same F x y))
+is_expected f a b own other first second =
+    rw (first, second)
+      (rw (← nan_bits_is (format_of f) (lowest f a), ← nan_bits_is (format_of f) (lowest f b))
+        (compare_flags_is (format_of f) (lowest f a) (lowest f b) (lowest-lt f a) (lowest-lt f b)))
+
+-- ## The words
+
+-- By the word's fields.
+mod _ where
+  unfolding Richer.decode_richer
+
+  compares-32-by : (w condition nzcv a b : ℕ)
+      → w / 2 ^ 24 % 2 ^ 5 ≡ 0b11110
+      → w / 2 ^ 21 % 2 ^ 8 ≡ 0b11110001
+      → w / 2 ^ 23 % 2 ^ 6 ≡ 0b111100
+      → w / 2 ^ 23 % 2 ^ 8 ≡ 0b111100
+      → w / 2 ^ 21 % 2 ^ 10 ≡ 0b11110001
+      → w / 2 ^ 21 % 2 ^ 11 ≡ 0b11110001
+      → w / 2 ^ 31 % 2 ^ 1 ≡ 0
+      → eqb (w / 2 ^ 12 % 2 ^ 19) 0b1011010110000000000 ≡ false
+      → eqb (w / 2 ^ 10 % 2 ^ 21) 0b101101011000000000010 ≡ false
+      → eqb (w / 2 ^ 10 % 2 ^ 21) 0b101101011000000000100 ≡ false
+      → w / 2 ^ 26 % 2 ^ 6 ≡ 0b111
+      → eqb (w / 2 ^ 10 % 2 ^ 22) 0b1101011000111111000000 ≡ false
+      → eqb (w / 2 ^ 10 % 2 ^ 22) 0b1101011001011111000000 ≡ false
+      → w / 2 ^ 24 % 2 ^ 7 ≡ 0b11110
+      → w / 2 ^ 25 % 2 ^ 5 ≡ 0b1111
+      → eqb (w / 2 ^ 10 % 2 ^ 20) 0b00100011011111111111 ≡ false
+      → eqb (w / 2 ^ 10 % 2 ^ 20) 0b00100010011111111111 ≡ false
+      → eqb w (0xF9800000 + 32 * (w / 2 ^ 5 % 2 ^ 5)) ≡ false
+      → w / 2 ^ 23 % 2 ^ 9 ≡ 0b111100
+      → w / 2 ^ 21 % 2 ^ 1 ≡ 1
+      → w / 2 ^ 10 % 2 ^ 2 ≡ 1
+      → w / 2 ^ 4 % 2 ^ 1 ≡ 0
+      → w / 2 ^ 22 % 2 ^ 1 ≡ 0
+      → w / 2 ^ 12 % 2 ^ 4 ≡ condition
+      → w / 2 ^ 0 % 2 ^ 4 ≡ nzcv
+      → w / 2 ^ 5 % 2 ^ 5 ≡ a
+      → w / 2 ^ 16 % 2 ^ 5 ≡ b
+      → Richer.decode_richer w ≡ some (Richer.compare_floats_if binary32 condition nzcv a b)
+  compares-32-by w condition nzcv a b f0 f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 f21 f22 f23 f24 f25 f26 =
+      rw (f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23, f24, f25, f26) refl
+
+  compares-64-by : (w condition nzcv a b : ℕ)
+      → w / 2 ^ 24 % 2 ^ 5 ≡ 0b11110
+      → w / 2 ^ 21 % 2 ^ 8 ≡ 0b11110011
+      → w / 2 ^ 23 % 2 ^ 6 ≡ 0b111100
+      → w / 2 ^ 23 % 2 ^ 8 ≡ 0b111100
+      → w / 2 ^ 21 % 2 ^ 10 ≡ 0b11110011
+      → w / 2 ^ 21 % 2 ^ 11 ≡ 0b11110011
+      → w / 2 ^ 31 % 2 ^ 1 ≡ 0
+      → eqb (w / 2 ^ 12 % 2 ^ 19) 0b1011010110000000000 ≡ false
+      → eqb (w / 2 ^ 10 % 2 ^ 21) 0b101101011000000000010 ≡ false
+      → eqb (w / 2 ^ 10 % 2 ^ 21) 0b101101011000000000100 ≡ false
+      → w / 2 ^ 26 % 2 ^ 6 ≡ 0b111
+      → eqb (w / 2 ^ 10 % 2 ^ 22) 0b1101011000111111000000 ≡ false
+      → eqb (w / 2 ^ 10 % 2 ^ 22) 0b1101011001011111000000 ≡ false
+      → w / 2 ^ 24 % 2 ^ 7 ≡ 0b11110
+      → w / 2 ^ 25 % 2 ^ 5 ≡ 0b1111
+      → eqb (w / 2 ^ 10 % 2 ^ 20) 0b00100011011111111111 ≡ false
+      → eqb (w / 2 ^ 10 % 2 ^ 20) 0b00100010011111111111 ≡ false
+      → eqb w (0xF9800000 + 32 * (w / 2 ^ 5 % 2 ^ 5)) ≡ false
+      → w / 2 ^ 23 % 2 ^ 9 ≡ 0b111100
+      → w / 2 ^ 21 % 2 ^ 1 ≡ 1
+      → w / 2 ^ 10 % 2 ^ 2 ≡ 1
+      → w / 2 ^ 4 % 2 ^ 1 ≡ 0
+      → w / 2 ^ 22 % 2 ^ 1 ≡ 1
+      → w / 2 ^ 12 % 2 ^ 4 ≡ condition
+      → w / 2 ^ 0 % 2 ^ 4 ≡ nzcv
+      → w / 2 ^ 5 % 2 ^ 5 ≡ a
+      → w / 2 ^ 16 % 2 ^ 5 ≡ b
+      → Richer.decode_richer w ≡ some (Richer.compare_floats_if binary64 condition nzcv a b)
+  compares-64-by w condition nzcv a b f0 f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 f21 f22 f23 f24 f25 f26 =
+      rw (f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23, f24, f25, f26) refl
+
+mod _ (a b : ℕ) (small : (a < 16) × (b < 17)) where
+  mod _ where
+    unfolding decode
+    always-32-passes : decode (compare_word Float.F32 14 0 a b) ≡ decode_more (compare_word Float.F32 14 0 a b)
+    always-32-passes = grind_qf only small
+
+  always-32-fields : Richer.decode_richer (compare_word Float.F32 14 0 a b) ≡ some (Richer.compare_floats_if (format_of Float.F32) 14 0 a b)
+  always-32-fields =
+      compares-32-by (compare_word Float.F32 14 0 a b) 14 0 a b
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+
+  mod _ where
+    unfolding decode_more
+    always-32-follows : decode_more (compare_word Float.F32 14 0 a b) ≡ some (richer (Richer.compare_floats_if (format_of Float.F32) 14 0 a b))
+    always-32-follows = grind_qf only (small, always-32-fields)
+
+  always-32 : decode (compare_word Float.F32 14 0 a b) ≡ some (richer (Richer.compare_floats_if (format_of Float.F32) 14 0 a b))
+  always-32 = always-32-passes ∙ always-32-follows
+
+  mod _ where
+    unfolding decode
+    always-64-passes : decode (compare_word Float.F64 14 0 a b) ≡ decode_more (compare_word Float.F64 14 0 a b)
+    always-64-passes = grind_qf only small
+
+  always-64-fields : Richer.decode_richer (compare_word Float.F64 14 0 a b) ≡ some (Richer.compare_floats_if (format_of Float.F64) 14 0 a b)
+  always-64-fields =
+      compares-64-by (compare_word Float.F64 14 0 a b) 14 0 a b
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+
+  mod _ where
+    unfolding decode_more
+    always-64-follows : decode_more (compare_word Float.F64 14 0 a b) ≡ some (richer (Richer.compare_floats_if (format_of Float.F64) 14 0 a b))
+    always-64-follows = grind_qf only (small, always-64-fields)
+
+  always-64 : decode (compare_word Float.F64 14 0 a b) ≡ some (richer (Richer.compare_floats_if (format_of Float.F64) 14 0 a b))
+  always-64 = always-64-passes ∙ always-64-follows
+
+  compares_always : (f : Float) → decode (compare_word f 14 0 a b) ≡ some (richer (Richer.compare_floats_if (format_of f) 14 0 a b))
+  compares_always Float.F32 = always-32
+  compares_always Float.F64 = always-64
+
+  mod _ where
+    unfolding decode
+    again-32-passes : decode (compare_word Float.F32 7 5 a b) ≡ decode_more (compare_word Float.F32 7 5 a b)
+    again-32-passes = grind_qf only small
+
+  again-32-fields : Richer.decode_richer (compare_word Float.F32 7 5 a b) ≡ some (Richer.compare_floats_if (format_of Float.F32) 7 5 a b)
+  again-32-fields =
+      compares-32-by (compare_word Float.F32 7 5 a b) 7 5 a b
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+
+  mod _ where
+    unfolding decode_more
+    again-32-follows : decode_more (compare_word Float.F32 7 5 a b) ≡ some (richer (Richer.compare_floats_if (format_of Float.F32) 7 5 a b))
+    again-32-follows = grind_qf only (small, again-32-fields)
+
+  again-32 : decode (compare_word Float.F32 7 5 a b) ≡ some (richer (Richer.compare_floats_if (format_of Float.F32) 7 5 a b))
+  again-32 = again-32-passes ∙ again-32-follows
+
+  mod _ where
+    unfolding decode
+    again-64-passes : decode (compare_word Float.F64 7 5 a b) ≡ decode_more (compare_word Float.F64 7 5 a b)
+    again-64-passes = grind_qf only small
+
+  again-64-fields : Richer.decode_richer (compare_word Float.F64 7 5 a b) ≡ some (Richer.compare_floats_if (format_of Float.F64) 7 5 a b)
+  again-64-fields =
+      compares-64-by (compare_word Float.F64 7 5 a b) 7 5 a b
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (omega only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (grind_qf only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+        (omega only small)
+
+  mod _ where
+    unfolding decode_more
+    again-64-follows : decode_more (compare_word Float.F64 7 5 a b) ≡ some (richer (Richer.compare_floats_if (format_of Float.F64) 7 5 a b))
+    again-64-follows = grind_qf only (small, again-64-fields)
+
+  again-64 : decode (compare_word Float.F64 7 5 a b) ≡ some (richer (Richer.compare_floats_if (format_of Float.F64) 7 5 a b))
+  again-64 = again-64-passes ∙ again-64-follows
+
+  compares_again : (f : Float) → decode (compare_word f 7 5 a b) ≡ some (richer (Richer.compare_floats_if (format_of f) 7 5 a b))
+  compares_again Float.F32 = again-32
+  compares_again Float.F64 = again-64
+
+-- ## The instruction
+
+mod _ where
+  unfolding exec perform meaning
+  comparing_runs : (f : Float) (a b : Vreg) (core : Core) (next : ℕ)
+      → exec (plain_op (Op.Ucomis f a (Xm.Xmm b))) next core
+        ≡ some (at next (set_flags core (flags_of f (core.vec a.n) (core.vec b.n))))
+  comparing_runs Float.F32 a b core next = refl
+  comparing_runs Float.F64 a b core next = refl
+
+fits_in_word : (f : Float) (condition nzcv a b : ℕ) → (a < 16) × (b < 17) × (condition < 16) × (nzcv < 16)
+    → compare_word f condition nzcv a b < 2 ^ 32
+fits_in_word Float.F32 condition nzcv a b small = omega only small
+fits_in_word Float.F64 condition nzcv a b small = omega only small
+
+right : (host : Host) (here next : ℕ) (u l e : Bool) (s : Registers) (flags : Flags)
+    → flags ≡ expected u l e
+    → ((f : Flag) → host.is_read next f ≡ true → elim (after_comparison f) [
+        | Origin.kept ↦ host.is_read here f ≡ true
+        | Origin.set ↦ Unit
+        | Origin.lost ↦ false ≡ true
+      ])
+    → (f : Flag) → host.is_read next f ≡ true
+    → Is (shown_flag (twice u l e s) f) (flag flags f)
+right host here next u l e s flags is passes Flag.cf _ = rw is (agrees u l e s Flag.cf)
+right host here next u l e s flags is passes Flag.pf _ = rw is (agrees u l e s Flag.pf)
+right host here next u l e s flags is passes Flag.zf _ = rw is (agrees u l e s Flag.zf)
+right host here next u l e s flags is passes Flag.af is_read = absurd (false≢true (passes Flag.af is_read))
+right host here next u l e s flags is passes Flag.sf is_read = absurd (false≢true (passes Flag.sf is_read))
+right host here next u l e s flags is passes Flag.of is_read = absurd (false≢true (passes Flag.of is_read))
+
+-- The two words, on the registers `a` and `b`, of which `b` holds x86's second operand.
+mod _ (host : Host) (image : Image) (readable writable : ℕ → Bool) (here next pc : ℕ) (f : Float) (a b : ℕ) (core : Core) (second : ℕ)
+    (now : Cpu Registers) (small : (a < 16) × (b < 17)) (is_at : now.registers.pc ≡ pc) (sizes : (pc % 4 ≡ 0) × (next ≡ pc + 8) × (next < 2 ^ 47))
+    (held : Stands core now.registers.x now.registers.q now.bytes) (is_second : lane (format_of f) (now.registers.q b) ≡ lowest f second)
+    (passes : (f : Flag) → host.is_read next f ≡ true → elim (after_comparison f) [
+        | Origin.kept ↦ host.is_read here f ≡ true
+        | Origin.set ↦ Unit
+        | Origin.lost ↦ false ≡ true
+      ]) where
+  compares_go : HasWords image pc [ compare_word f 14 0 a b, compare_word f 7 5 a b ]
+      → Goes image (plain readable writable) (Shows host (set_flags core (flags_of f (core.vec a) second)) next) now
+  compares_go (then w0 (then w1 _)) =
+      let F = format_of f in
+      let x = lane F (now.registers.q a) in
+      let y = lane F (now.registers.q b) in
+      let s = record now.registers { pc = (now.registers.pc + 4) % 2 ^ 64 } in
+      goes (richer (Richer.compare_floats_if F 14 0 a b)) w0 (compares_always a b small f) refl refl is_at
+        (omega only sizes) (on (
+          goes (richer (Richer.compare_floats_if F 7 5 a b)) w1 (compares_again a b small f) refl refl
+            (omega only (is_at, sizes)) (omega only sizes) (arrives (
+              shows (omega only (is_at, sizes))
+                (right host here next (unordered F x y) (is_less F x y) (is_same F x y) s _
+                  (is_expected f (core.vec a) second _ _ (same_lowest f _ _ (held.vec a small.0)) is_second)
+                  passes)
+                (let after_all = keeps (unordered F x y) (is_less F x y) (is_same F x y) s held in
+                  record { gpr = after_all.gpr; vec = after_all.vec; same_bytes = after_all.same_bytes })))))
+
+both_fit : (f : Float) (a b : ℕ) → (a < 16) × (b < 17) → AreWords [ compare_word f 14 0 a b, compare_word f 7 5 a b ]
+both_fit f a b small =
+    and_word (fits_in_word f 14 0 a b (omega only small)) (and_word (fits_in_word f 7 5 a b (omega only small)) no_words)
+
+mod _ where
+  unfolding exec perform meaning
+  comparing_from : (f : Float) (a : Vreg) (place : Mem) (core : Core) (next : ℕ) (after : State)
+      → exec (plain_op (Op.Ucomis f a (Xm.Mem place))) next core ≡ some after
+      → (allowed can_read core.perm (bytes_of f) (address core.gpr place) ≡ true)
+        × (after ≡ at next (set_flags core (flags_of f (core.vec a.n) (load_bytes core.mem (bytes_of f) (address core.gpr place)))))
+  comparing_from Float.F32 a place core next after = by_test (allowed can_read core.perm 4 (address core.gpr place))
+    (λ may. rw may λ ran. (refl, sym (same_some ran))) λ may_not. rw may_not λ never. absurd (cc only never)
+  comparing_from Float.F64 a place core next after = by_test (allowed can_read core.perm 8 (address core.gpr place))
+    (λ may. rw may λ ran. (refl, sym (same_some ran))) λ may_not. rw may_not λ never. absurd (cc only never)
+
+pub comparisons_are_sound : (sets : Bool) (f : Float) (a : Vreg) (b : Xm)
+    → Sound sets (plain_op (Op.Ucomis f a b)) (compare_words f a b)
+comparisons_are_sound sets f a (Xm.Xmm b) = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (ours, is) = guarded (is_ours a.n && is_ours b.n) _ code same in
+      let small = are_ours a.n b.n ours in
+      let is_words = same_some is in
+      let own = record core { perm = permissions image (plain readable writable) } in
+      let held = stands shown in
+      subst (λ (last : State). Goes image (plain readable writable) (Shows host last.core last.pc) cpu) (same_some (sym (comparing_runs f a b own next) ∙ ran))
+        (compares_go host image readable writable here next here f a.n b.n own (core.vec b.n) cpu (omega only small) shown.rip
+          (site.is_aligned, site.ends_at ∙ rw (← is_words) refl, site.is_low)
+          (record { gpr = held.gpr; vec = held.vec; same_bytes = held.same_bytes }) (same_lowest f _ _ (held.vec b.n small.1))
+          site.flags.passes (subst (HasWords image here) (sym is_words) site.has_words));
+  fits = λ code same.
+      let (ours, is) = guarded (is_ours a.n && is_ours b.n) _ code same in
+      let small = are_ours a.n b.n ours in
+      subst AreWords (same_some is) (both_fit f a.n b.n (omega only small));
+}
+comparisons_are_sound sets f a (Xm.Mem place) = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let it = float_parts f place _ code same in
+      let (ours, is) = guarded (is_ours a.n) _ it.words it.is_own in
+      let is_words = same_some is in
+      let sum = length-append it.way.before (access_word 0x3C400000 (float_log f) 16 it.way.from it.way.offset ∷ it.words) in
+      let end : next ≡ here + 4 * length it.way.before + 4 + 8 =
+        omega only (site.ends_at, ap length it.is_code, sum, ap length is_words) in
+      let own = record core { perm = permissions image (plain readable writable) } in
+      let (may, is_after) = comparing_from f a place own next after ran in
+      fetches_float {core = core} well low f place it.way here it.is_way
+        (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) }) it.words
+        (omega only (site.is_aligned, site.is_low, end))
+        (subst (HasWords image here) (sym it.is_code) site.has_words) may
+        λ mid is_mid loaded others.
+          let held = is_mid.stands_for in
+          on (subst (λ (last : State). Goes image (plain readable writable) (Shows host last.core last.pc) mid) (sym is_after)
+            (compares_go host image readable writable here next (here + 4 * length it.way.before + 4) f a.n 16 own
+              (load_bytes core.mem (bytes_of f) (address core.gpr place)) mid (lt_of_ltb a.n 16 ours, omega) is_mid.is_at
+              (omega only site.is_aligned, end, site.is_low)
+              (record { gpr = held.gpr; vec = held.vec; same_bytes = held.same_bytes }) (same_lowest f _ _ loaded) site.flags.passes
+              (subst (HasWords image (here + 4 * length it.way.before + 4)) (sym is_words) others)));
+  fits = λ code same.
+      let it = float_parts f place _ code same in
+      let (ours, is) = guarded (is_ours a.n) _ it.words it.is_own in
+      subst AreWords it.is_code (both_words it.way.before _ (way_usable place it.way it.is_way).before
+        (and_word (float_fetch_fits f place it.way it.is_way)
+          (subst AreWords (same_some is) (both_fit f a.n 16 (lt_of_ltb a.n 16 ours, omega)))));
+}

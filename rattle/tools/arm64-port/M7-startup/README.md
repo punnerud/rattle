@@ -5,19 +5,19 @@ with a retained proof-driver build at `entry.build/prove`. The checker
 verifies the signature, requires the executable to equal the proof driver's
 copy and stages the same complete image used by [M7-validate](../M7-validate).
 The AnTT module is also available as `render(binary, top, symbols)`.
-The thirteen negative tests alter temporary image pages, a proposed instruction path and the frame size.
+The fifteen negative tests alter temporary image pages, a proposed instruction path and the frame size.
 
 [Startup.antt](Startup.antt) locates the unique LC_MAIN in the load
 command chain, checks its size and stack size, and translates its offset
 in file-backed text. The entry must be the unique defined `_main`.
-The proof checks all 60 words of the signed runtime wrapper, their RX
+The proof checks all 68 words of the signed runtime wrapper, their RX
 fetches and branch destinations under a common page slide. Distances are
 read from the image, and the proof shows which symbols they lead to. It specializes
 the interpreter to the exact accepted template. Its partial opcode tests
 are used only under this template.
 
-* The first 21 instructions save the twelve C registers X19–X30 in a
-  96-byte area and issue BL to `_rattle_darwin_start`. The proof checks
+* The first 25 instructions save the twelve C registers X19–X30 and the
+  eight vector registers Q8–Q15 in a 224-byte area and issue BL to `_rattle_darwin_start`. The proof checks
   argc, argv, envp, the addresses of the bounds and settings, the requested
   8 MiB stack and 100 KiB reserve, and the link address.
 * A null top branches to the checked BRK at `_overflow`. Otherwise the
@@ -27,14 +27,17 @@ are used only under this template.
   The final BL must reach the entry thunk and set LR to the AND instruction.
 * On normal return the AND writes X6 modulo 256 to W0. For a u8 this is
   the original result. The wrapper switches back to the C stack, restores
-  all twelve saved registers and SP, and returns to C's original LR.
+  all twenty saved registers and SP, and returns to C's original LR.
   The three retained test executables return 42, 167 and 37 respectively
   for strict subtraction by an immediate, subtraction of two arguments
   and minimum of two arguments.
 
 ## Boundaries
 
-The model uses natural-number registers with 31 denoting SP. It assumes
+The model uses natural-number registers with 31 denoting SP. The same
+bank has each vector register as two 64-bit halves from index 32 on, so
+whatever may change a register between the save and the return may change
+Q8–Q15 too. C only needs their low halves kept. `Exited` has both. It assumes
 valid aligned machine inputs, a writable C frame above its stack limit,
 and a loaded image that matches the verified file at the checked sites.
 `Fits` excludes address wrap and requires a 4096-byte-aligned slide. The
@@ -71,14 +74,14 @@ instruction. `retains` also covers any ordering or repetition of the
 words, including both arms. This projection only models register
 destinations. The caller proof supplies control-flow and value semantics.
 
-`finish` uses the actual X22 on return and loads twelve words from
+`finish` uses the actual X22 on return and loads twenty-eight words from
 post-call bytes. It consumes the caller's byte snapshot, a separated
 C frame and the initial saved words. Separation permits the frame to
 lie either below or above the caller's write interval. Negative tests
 include writes to X22 from either body and skipping an instruction.
 
 
-`frameBytes` starts from an arbitrary byte store and overlays the twelve
+`frameBytes` starts from an arbitrary byte store and overlays the twenty-eight
 64-bit slot values produced by the actual prologue. `frameSaved` recovers
 all aligned words from that image for 64-bit input registers.
 `frameValid` proves byte validity and `untouched` protects all bytes outside

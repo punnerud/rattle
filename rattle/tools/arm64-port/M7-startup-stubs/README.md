@@ -1,5 +1,9 @@
 # Darwin startup imports on Apple Silicon
 
+**Not checked today:** the proofs here import none of the C helper's, but M7-validate takes them only together with
+[M7-startup-policy](../M7-startup-policy/), and clang's helper has another layout now.
+
+
 ```sh
 ANTT=/path/to/antt nice -n 10 python3 -B check.py /path/to/entry --mutations
 ```

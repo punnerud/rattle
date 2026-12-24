@@ -4,6 +4,7 @@
 
     ci_proofs.py plan PARTS                     the jobs for these parts, for $GITHUB_OUTPUT
     ci_proofs.py expected PARTS                 every step that has to have a result
+    ci_proofs.py unchecked                      fails unless UNCHECKED.md names each crate whose theorem isn't checked on ARM64, and no other
     ci_proofs.py run JOB OUT                    runs a job's steps. Its result is OUT/JOB.json, also if it fails
     ci_proofs.py pack JOB OUT ARCHIVE           packs what later jobs need from a job, and notes the archive's sum
     ci_proofs.py unpack ARCHIVE OUT [SUM]       unpacks it, if it has that sum
@@ -22,7 +23,7 @@ PARTS = ("arm64", "x86", "recheck", "hardware")
 # Only when they are named: the x86-64 theorems of the compiler's other crates, and what two scripts prove on ARM64.
 MORE = ("x86-all", "o3", "quick")
 # Those scripts, what each is about, and the functions that a job calls. An older script without them can't be run a part at a time.
-SCRIPTS = {"o3": ("performs/prove.py", "the optimizer", ("left_out", "crates_needed", "one_wrong")),
+SCRIPTS = {"o3": ("performs/prove.py", "the optimizer", ("left_out", "crates_needed", "theorems_needed", "one_wrong")),
            "quick": ("quick/prove.py", "Quick", ("left_out", "crates_needed", "theorems_needed", "refused_by", "one_wrong", "lay_out_all"))}
 # full7: the crates whose x86-64 theorems we run before a release, beside check.sh.
 X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_image link resolve cli rattle".split()
@@ -34,11 +35,14 @@ GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 1
 # Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "codegen": 210}
+# The crates whose theorem isn't checked on ARM64, with what isn't known because of it.
+UNCHECKED = REPO + "/rattle/tools/arm64-port/M7/UNCHECKED.md"
 # The changes that prove.py tries one at a time, each in a function of its own.
 SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord", "field_with_stub": "a reference that may get a stub",
           "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
-# Those that try several, with the lists that name them. A name comes with what it is about, as the first of each list is a comment.
-SEVERAL = {"wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")), "wrong_routines": ("the runtime", ("WRONG_ROUTINES",))}
+# Those that try several, with the lists that name them. A name comes with what it is about, as the control among them is a comment.
+SEVERAL = {"wrong_limits": ("a constant", ("WRONG_LIMITS", "WRONG_ENCODER")), "wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")),
+           "wrong_routines": ("the runtime", ("WRONG_ROUTINES",))}
 
 
 def load(out="/none"):
@@ -157,6 +161,35 @@ def x86_crates(tops=X86_TOPS):
         return name
     for top in tops: add(top)
     return crates
+
+
+def unchecked():
+    """The compiler's crates whose theorem nothing checks on ARM64, though they have code and rest on a file of ours. prove.py's own rule
+    says which those are, and the three scripts' lists say what is checked. No name is left out by how it begins."""
+    its = load_script("quick")  # it loads O3's too
+    prove = its.prove
+    checked = {*prove.THEOREMS, *its.performs.theorems_needed(), *its.theorems_needed()}
+    all, own = x86_crates(), {c: [folder_of(it[0]), *it[1:]] for c, it in prove.CRATES.items()}
+    computed = {c for c, it in all.items() if it[0].startswith("build/")}  # their source isn't in the repository, but it is code
+    prove.CRATES.update({c: [folder_of(it[0]), *it[1:]] for c, it in all.items()})
+    for c, it in own.items(): prove.CRATES[c] = [it[0], *dict.fromkeys([*it[1:], *prove.CRATES[c][1:]])]  # what either says that it uses
+    prove.below.cache_clear()
+    return [c for c in prove.CRATES if c not in checked and prove.is_ours(c) and (c in computed or prove.has_code(c))]
+
+
+def said_unchecked():
+    """The names in UNCHECKED.md, each with what isn't known. A row is `| `crate`, `crate` | why |`."""
+    rows = re.findall(r"^\| (`[^|]*`) \| (.*\S) *\|$", open(UNCHECKED).read(), re.M)
+    return [name for names, _ in rows for name in re.findall(r"`([^`]+)`", names)]
+
+
+def same_unchecked():
+    holes, said = unchecked(), said_unchecked()
+    wrong = [f"{c} has code and rests on a file of ours, and no script checks its theorem: give it one, or say in UNCHECKED.md what isn't known" for c in holes if c not in said]
+    wrong += [f"{c} is in UNCHECKED.md, but it is checked, or rests on nothing of ours: take it out" for c in dict.fromkeys(said) if c not in holes]
+    wrong += [f"{c} is in UNCHECKED.md twice" for c in dict.fromkeys(said) if said.count(c) > 1]
+    if wrong: raise SystemExit("\n".join(wrong))
+    return holes
 
 
 def libraries_of(name):
@@ -296,8 +329,8 @@ def jobs(parts):
     own = {"arm64": ["arm64-ground", *(f"{k}-{i + 1}" for k in ("arm64-theorems", "arm64-wrong") for i in range(GROUPS[k])), "arm64-model"],
            "x86": ["x86-ground", *(f"x86-theorems-{i + 1}" for i in range(GROUPS["x86-theorems"]))],
            "x86-all": ["x86-ground", *(f"x86-all-{i + 1}" for i in range(GROUPS["x86-all"]))],
-           "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"]))],
-           "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k]))],
+           "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"])), "o3-recheck"],
+           "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k])), "quick-recheck"],
            "recheck": ["recheck"], "hardware": ["hardware"]}
     return list(dict.fromkeys(j for p in parts for j in own[p]))
 
@@ -332,6 +365,7 @@ def script_steps(job):
     import layers  # beside prove.py, which `load` has put in the path
     if job.endswith("-ground"):
         return [f"{part} modules left out are the recorded ones"] + [f"{part} {l} logic" for l in layers.LAYERS] + [f"{part} {c} {s}" for c in its.crates_needed() for s in ("interface", "codegen-interface", "contracts")]
+    if job.endswith("-recheck"): return [f"{part} recheck statements"]
     if "-theorems" in job: return [f"{part} {c} {s}" for c in script_theorems(its, job) for s in ("theorem", "typing")]
     return [variant_name(part, variant) for variant in script_wrong(its, job)]
 
@@ -340,9 +374,9 @@ def variant_name(part, variant): return f"{part} {'wrong one refused' if variant
 
 
 def script_theorems(its, job):
-    """O3's few are one job. Of Quick's, `flat` takes most of the time, so it has a job to itself."""
-    if job == "o3-theorems": return list(its.GOALS)
+    """O3's are one job. Of Quick's, `flat` takes most of the time, so it has a job to itself."""
     crates = its.theorems_needed()
+    if job == "o3-theorems": return crates
     rest = split([c for c in crates if c != "flat"], GROUPS["quick-theorems"] - 1, lambda c: guess(its.prove, c))
     return [["flat"], *rest][int(job.split("-")[-1]) - 1]
 
@@ -674,18 +708,21 @@ def hardware(prove, result):
         prove.hardware(); prove.wrong_model(False)
 
 
-def recheck(prove, result):
-    said = io.StringIO()
-    p = subprocess.Popen([sys.executable, "-B", ARM64 + "/recheck.py", prove.OUT, "--wrong"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+def recheck(prove, result, part=""):
+    """For the baseline with wrong ones. For a script of its own only the statements, as --wrong changes the baseline's."""
+    said, name = io.StringIO(), f"{part} recheck".strip()
+    options = ["--of", os.path.dirname(SCRIPTS[part][0])] if part else ["--wrong"]
+    p = subprocess.Popen([sys.executable, "-B", ARM64 + "/recheck.py", prove.OUT, *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     start = time.time()
     for line in p.stdout:
         print(line, end="", flush=True); said.write(line)
-        if line.startswith("accepted by the kernel (both): "): result.step("recheck statements")
+        if line.startswith("accepted by the kernel (both): "): result.step(name + " statements")
     _, status, usage = os.wait4(p.pid, 0)
     p.returncode = code = os.waitstatus_to_exitcode(status)
-    result.command("recheck --wrong", code, time.time() - start, usage)
-    if code or "refused by the kernel" not in said.getvalue(): raise prove.Surprise(f"recheck.py: exit status {code}")
-    result.step("recheck wrong ones refused")
+    result.command(" ".join(["recheck", *options]), code, time.time() - start, usage)
+    if code or not part and "refused by the kernel" not in said.getvalue():
+        raise prove.Surprise(f"recheck.py: exit status {code}\n{said.getvalue()[-3000:]}")
+    if not part: result.step("recheck wrong ones refused")
 
 
 def run(job, out):
@@ -704,6 +741,7 @@ def run(job, out):
         if job.startswith("arm64") and job != "arm64-model":
             prove.only_contracts(); prove.lay_out(tree); prove.fits_together(tree)
         if job == "arm64-ground": ground(prove, prove.Proof, tree, result)
+        elif job.endswith("-recheck"): recheck(prove, result, job.split("-")[0])
         elif job.split("-")[0] in SCRIPTS: run_script(job, out, result)
         elif job == "arm64-model": model(prove, result)
         elif job.startswith("arm64-wrong-"): wrong(prove, tree, job, result)
@@ -892,6 +930,7 @@ def main():
             print("parts=" + " ".join(its))
             for p in PARTS + MORE: print(f"{p}={'yes' if p in its else 'no'}")
             for k, n in GROUPS.items(): print(f"{k + '-groups' * (k in MORE)}={json.dumps(list(range(1, n + 1)))}")
+        case ["unchecked"]: its = same_unchecked(); print(f"UNCHECKED.md names each of the {len(its)} crates whose theorem isn't checked on ARM64")
         case ["steps", job]: print("\n".join(steps_of(job)))
         case ["expected", parts]:
             for job, steps in expected(asked(parts)).items():

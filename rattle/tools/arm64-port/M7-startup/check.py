@@ -103,14 +103,16 @@ def main():
             vm = symbols(binary)['_main'][0] - start
             for label, pos, bit, proof in (
                 ('entry offset', cmd+8, 4, 'header'),
-                ('bounds one page off', start+31, 32, 'arguments'),
-                ('C helper BL', start+80, 1, 'arguments'),
-                ('stack failure B', start+88, 1, 'failed'),
-                ('pointer table eight pages off', start+148, 64, 'setup'),
-                ('pointer table bypass', start+168, 32, 'shape'),
-                ('main BL', start+200, 1, 'call'),
-                ('status register', start+204, 32, 'shape'),
-                ('frame restore', start+232, 1, 'shape'),
+                ('bounds one page off', start+47, 32, 'arguments'),
+                ('C helper BL', start+96, 1, 'arguments'),
+                ('stack failure B', start+104, 1, 'failed'),
+                ('pointer table eight pages off', start+164, 64, 'setup'),
+                ('pointer table bypass', start+184, 32, 'shape'),
+                ('main BL', start+216, 1, 'call'),
+                ('status register', start+220, 32, 'shape'),
+                ('Q8 saved elsewhere', start+30, 1, 'shape'),
+                ('Q8 restored to another register', start+248, 1, 'shape'),
+                ('frame restore', start+264, 1, 'shape'),
                 ('caller writes X22', top['pc']-vm+28, 22, 'clean'),
                 ('callee writes X22', child['pc']-vm+28, 6 ^ 22, 'clean'),
             ):
@@ -129,7 +131,7 @@ def main():
             try:
                 probes = [
                     ('route = [ 0, 1,', 'route = [ 0, 2,', 'edges-checked', 'skipped caller instruction'),
-                    ('frameBytes = fill 12', 'frameBytes = fill 11', 'frameSaved', 'missing C slot'),
+                    ('frameBytes = fill 28', 'frameBytes = fill 27', 'frameSaved', 'missing C slot'),
                 ]
                 if top.get('twice'):
                     # All remaining adjacent PCs are legal. Only tracking the
