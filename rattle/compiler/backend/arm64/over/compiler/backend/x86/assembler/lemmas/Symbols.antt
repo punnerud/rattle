@@ -8,17 +8,17 @@ from Rattle.assembler.specs.Assembler use
     Appends, Draft, GoesByStub, Is, IsValid, Label, LoadsByStub, LoadsFar, Placement, RefersTo,
     RefersToAddress, RefersToLabel, RefersToSymbol, TableJump, field_for, from_near
 from Rattle.assembler.specs.Encoding use
-    InRange, encode, far, number, relative, relative_opcode, supports, words_of
+    InRange, encode, far, last_word, near_opcode, number, relative, relative_opcode, supports, symbol_word, words_of
 from Rattle.assembler.specs.Instructions use
-    Instruction, Jump, JumpIf, JumpIndirect, LeaWide, LoadAddress, Rax, Register, Relative, RelativeOp,
+    Call, FarJump, FarJumpIf, Instruction, Jump, JumpIf, JumpIndirect, LeaWide, LoadAddress, Rax, Register, Relative, RelativeOp,
     Rorx, Rsp
 from Rattle.assembler.specs.Lemmas.Appends use
-    displace-distance, encode-Relative, grows, in_a_form, inside_resolved, length-resolved,
+    displace-distance, encode-Relative, fills_label, grows, in_a_form, inside_resolved, length-resolved,
     length-with_placeholder, link, opcode_is_in_words, resolved, resolved-append, split_text, valid_with_bytes,
     with_placeholder
 from Rattle.assembler.specs.Lemmas.Lengths use length-words
 from Rattle.assembler.specs.Loaded use
-    Detours, HasText, Reaches, displace, rotate_right, routed, sign_extend, through
+    Detours, HasText, Lands, Reaches, displace, rotate_right, routed, sign_extend, through
 from Rattle.assembler.specs.Targets use jump_bytes
 from Rattle.object.specs.Code use
     distance, field_value, fill, is_near, little_endian, overwrite, relocate, width
@@ -87,7 +87,7 @@ pub length-Relative :
     (op : RelativeOp) (n : ℕ)
     → length (encode (Relative (far op) n)) ≡ length (relative_opcode op) + 4
 length-Relative op n = omega only (ap length (encode-Relative op n),
-    length-append (relative_opcode op) (little_endian 4 n), length-little_endian 4 n)
+    length-append (relative_opcode op) (little_endian 4 (last_word (far op) n)), length-little_endian 4 (last_word (far op) n))
 
 pub jump_length : (n : ℕ) → length (encode (Relative Jump n)) ≡ jump_bytes
 unfolding encode
@@ -103,10 +103,14 @@ pub table_jump_size : {at : Placement} {label : Label} {from to : ℕ}
     → to ≡ from + jump_bytes
 table_jump_size (n, code, _) = omega only (code.ends, jump_length n)
 
-far_is_supported : (op : RelativeOp) (n : ℕ) → supports (Relative (far op) n) ≡ true
-far_is_supported Jump _ = refl
-far_is_supported (JumpIf _) _ = refl
-far_is_supported _ _ = refl
+-- Where a symbol is near enough for the word that jumps there, the instruction has an encoding.
+far_is_supported : (op : RelativeOp) (place target : ℕ)
+    → Lands (field_for op) place target
+    → supports (Relative (far op) (distance (place + width (field_for op)) target)) ≡ true
+far_is_supported Call _ _ lands = grind_qf only lands
+far_is_supported Jump _ _ _ = refl
+far_is_supported (JumpIf _) _ _ _ = refl
+far_is_supported _ _ _ _ = refl
 
 -- How far into the instruction its field starts.
 abbrev pub lead : RelativeOp → ℕ
@@ -114,20 +118,28 @@ lead op = length (relative_opcode op)
 
 pub field_is_last :
     (op : RelativeOp) → lead op + width (field_for op) ≡ length (relative_opcode op) + 4
+field_is_last Call = refl
 field_is_last _ = refl
 
 field_is_near : (op : RelativeOp) → is_near (field_for op) ≡ true
 field_is_near Jump = refl
+field_is_near Call = refl
 field_is_near _ = refl
 
-ends_with : (op : RelativeOp) (n : ℕ)
-    → overwrite (length (relative_opcode op)) n (relative op 0) ≡ encode (Relative (far op) n)
-ends_with op n = overwrite-last _ n (relative_opcode op) 0 refl ∙ encode-Relative op n
-
 ends_with_distance : (op : RelativeOp) (place target : ℕ)
-    → fill (field_for op) (lead op) place target (relative op 0)
+    → fill (field_for op) (lead op) place target (relative op (symbol_word op))
       ≡ encode (Relative (far op) (distance (place + width (field_for op)) target))
-ends_with_distance op _ _ = ends_with op _
+unfolding near_opcode relative_opcode
+ends_with_distance Call place target = fills_label Call place target
+ends_with_distance Jump _ _ = overwrite-last _ _ (relative_opcode Jump) 0 refl ∙ encode-Relative Jump _
+ends_with_distance (JumpIf c) _ _ =
+    overwrite-last _ _ (relative_opcode (JumpIf c)) 0 refl ∙ encode-Relative (JumpIf c) _
+ends_with_distance (LoadAddress r) _ _ =
+    overwrite-last _ _ (relative_opcode (LoadAddress r)) 0 refl ∙ encode-Relative (LoadAddress r) _
+ends_with_distance FarJump _ _ =
+    overwrite-last _ _ (relative_opcode FarJump) 0 refl ∙ encode-Relative FarJump _
+ends_with_distance (FarJumpIf c) _ _ =
+    overwrite-last _ _ (relative_opcode (FarJumpIf c)) 0 refl ∙ encode-Relative (FarJumpIf c) _
 
 -- ## Text
 
@@ -148,13 +160,14 @@ mod _ (at : Placement) where
       → HasText at.image.text from (encode (Relative (far op) n))
       → (n < 2 ^ 32) × (to ≡ from + length (relative_opcode op) + 4)
       → from % 4 ≡ 0
+      → supports (Relative (far op) n) ≡ true
       → displace to n ≡ address
       → RefersTo op address at from to
-  refers_by op n has_text (in_range, ends) is_aligned arrives = in_a_form true op _ at _ _ (n,
+  refers_by op n has_text (in_range, ends) is_aligned supported arrives = in_a_form true op _ at _ _ (n,
       record {
         has_text = has_text;
         ends = omega only (ends, length-Relative op n);
-        in_range = (in_range, far_is_supported op n);
+        in_range = (in_range, supported);
         is_aligned = is_aligned;
       },
       arrives)
@@ -164,16 +177,19 @@ mod _ (at : Placement) (target : ℕ) (is_low : target < 2 ^ 47) where
       → (to ≡ place + width (field_for op)) × (place ≡ from + lead op) × (to ≤ at.image.end)
       → from % 4 ≡ 0
       → HasText at.image.text from
-          (fill (through gap (field_for op)) (lead op) place target (relative op 0))
+          (fill (through gap (field_for op)) (lead op) place target (relative op (symbol_word op)))
       → Reaches at.image gap (field_for op) place target
       → RefersToAddress op target at from to
-  refers op none from to place ends is_aligned has_text reaches = from_near (
-      refers_by at op _
+  refers op none from to place ends is_aligned has_text reaches =
+      let near = reaches (omega only ends) in
+      from_near (refers_by at op _
         (subst (HasText at.image.text from) (ends_with_distance op place target) has_text)
         (omega only, omega only (ends, field_is_last op)) is_aligned
+        (far_is_supported op place target near.2)
         (rw (← ends.0)
-          (lands to target (omega only (ends, reaches (omega only ends), at.image.in_user_space)))))
+          (lands to target (omega only (ends, near.0, near.1, at.image.in_user_space)))))
   refers Jump (some gap) from to place ends is_aligned has_text stub = absurd (cc only stub)
+  refers Call (some gap) from to place ends is_aligned has_text stub = absurd (cc only stub)
   refers op (some gap) from to place ends is_aligned has_text stub = absurd (cc only stub)
 
 -- ## Drafts
@@ -181,25 +197,25 @@ mod _ (at : Placement) (target : ℕ) (is_low : target < 2 ^ 47) where
 mod _ (draft : Draft) (op : RelativeOp) (symbol : Symbol) where
   abbrev pub reference : Relocation Symbol
   reference = record {
-    offset = length (with_placeholder draft (relative_opcode op)).code.bytes - width (field_for op);
+    offset = length (with_placeholder draft (relative_opcode op) (symbol_word op)).code.bytes - width (field_for op);
     field = field_for op;
     target = symbol;
   }
 
   abbrev pub with_reference : Draft
-  with_reference = record (with_placeholder draft (relative_opcode op)) {
+  with_reference = record (with_placeholder draft (relative_opcode op) (symbol_word op)) {
     code.relocations = draft.code.relocations ++ [ reference ];
   }
 
   size : length with_reference.code.bytes ≡ length draft.code.bytes + lead op + width (field_for op)
-  size = omega only (length-with_placeholder draft (relative_opcode op),
+  size = omega only (length-with_placeholder draft (relative_opcode op) (symbol_word op),
       length-append draft.code.bytes (relative_opcode op), field_is_last op)
 
 mod _ {draft : Draft} (op : RelativeOp) (symbol : Symbol) (valid : IsValid draft) where
   pub valid_with_reference : IsValid (with_reference draft op symbol)
   valid_with_reference =
       let longer =
-        valid_with_bytes (little_endian 4 0) (ap (◌% 4) (length-little_endian 4 0))
+        valid_with_bytes (little_endian 4 (symbol_word op)) (ap (◌% 4) (length-little_endian 4 (symbol_word op)))
           (valid_with_bytes (relative_opcode op) (opcode_is_in_words op) valid) in
       record {
         is_whole = longer.is_whole;
@@ -216,16 +232,16 @@ mod _ {draft : Draft} (op : RelativeOp) (symbol : Symbol) (valid : IsValid draft
       let more = λ (at : Placement) (detours : Detours).
         let place = at.base + added.offset in
         fill (through (detours place) added.field) (lead op) place (at.image.address symbol)
-          (relative op 0) in
+          (relative op (symbol_word op)) in
       let grown = grows [ added ] more valid valid_with_reference (λ supported. supported) (λ near. near) refl refl λ at detours.
         let route = routed detours at.base in
         ap (link at detours (draft.code.relocations ++ [ added ])) (
           ap (relocate at.offset 0 draft.jumps)
-            (append_assoc draft.code.bytes (relative_opcode op) (little_endian 4 0))
-          ∙ resolved-append at valid (relative op 0))
+            (append_assoc draft.code.bytes (relative_opcode op) (little_endian 4 (symbol_word op)))
+          ∙ resolved-append at valid (relative op (symbol_word op)))
         ∙ rw (map_next route draft.code.relocations added) (
             relocate-more at.image.address at.base (map route draft.code.relocations) (route added)
-              (resolved at draft) (relative op 0) (lead op) (inside_resolved at valid detours)
+              (resolved at draft) (relative op (symbol_word op)) (lead op) (inside_resolved at valid detours)
               (omega only (size draft op symbol, length-resolved at valid))) in
       record {
         keeps = grown.keeps;

@@ -43,7 +43,7 @@ object {B}object core base encoding goal_lemmas std_lemmas limits pool std
 assembler {B}x86/assembler core object base goal_lemmas limits std
 runtime_words {B}runtime/words core goal_lemmas std
 arm64_runtime_words {A}runtime_words core goal_lemmas runtime_words std
-arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object assembler
+arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object assembler runtime_words arm64_runtime_words
 arm64_processor {A}processor core std std_lemmas goal_lemmas limits base object assembler arm64_decoding
 arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding arm64_processor
 table_listings {B}abi/tables/listings core assembler std

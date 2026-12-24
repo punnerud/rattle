@@ -8,14 +8,14 @@
 -- port. There `has_program` is about the process of x86's Linux.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_loading.specs.Image use Image
+from Rattle.arm64_loading.specs.Image use Image, IsNearBranch
 from Rattle.base.specs.Text use Bytes
 from Rattle.limits.specs.TheConstants use MAX_OFFSET
 from Rattle.link.specs.Internal.Bytes use HasAt
 from Rattle.link.specs.Internal.Contents use IsContentsOf
 from Rattle.link.specs.Internal.Elf use body_of, padded
 from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in
-from Rattle.link.specs.Internal.Parts use IsBodyOf
+from Rattle.link.specs.Internal.Parts use IsBodyOf, all_land_in
 from Rattle.link.specs.Internal.Sections use
     end_of, in_pages, locals_end, padded_total, same_section, section_of, size_in, slot_address,
     start_of
@@ -26,7 +26,7 @@ from Rattle.link.specs.Lemmas.Alignment use aligned-add, aligned_for_less, is_pa
 from Rattle.link.specs.Lemmas.Bytes use HasAt-left, HasAt-move, HasAt-right, HasAt-self, HasAt-trans
 from Rattle.link.specs.Lemmas.Contents use contents_have_item, contents_size
 from Rattle.link.specs.Lemmas.Lists use zeros-index
-from Rattle.link.specs.Lemmas.References use has_near-item
+from Rattle.link.specs.Lemmas.References use all_land_in-item, has_near-item
 from Rattle.link.specs.Lemmas.Sections use
     end_of-last, first_local-aligned, first_local-near, inside_or_apart, is_cache-section,
     is_code-section, same_section-iff, start_of-first,
@@ -39,12 +39,14 @@ from Rattle.link.specs.Types.SectionSizes use Sizes
 from Rattle.link.types use
     Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, section-Section as Section
 from Rattle.object.specs.Code use has_near
-from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Contents use relocations_of, size_of
+from Rattle.object.specs.Lemmas.Relocate use all_land-item, branch_is_within
 from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.specs.Stubs use lands
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
-    Cache, Code, Constant, LocalsStart, Marker, PointersEnd, PointersStart, ThreadLocal, Variable,
-    Zeroed
+    Branch26, Cache, Code, Constant, LocalsStart, Marker, PointersEnd, PointersStart, ThreadLocal, Variable,
+    Zeroed, relocation-Field as Field, symbol-Symbol as Symbol
 from RattleLemmas.Lists use flat_map, get_or_zero
 from native.Bool use eqb
 from native.List use get_or, get_or-eq_default, length, length-append, length-replicate, replicate
@@ -72,6 +74,20 @@ is_in_range : (layout : Layout) (start end : ℕ) (contents : Contents)
     → IsInRange (address_in layout) start end contents
 unfolding address_in
 is_in_range layout start end contents in_section = grind_qf
+
+-- The linker checks each branch by itself, so in a large image too it reaches its target.
+near_of : (field : Field) (size place target : ℕ)
+    → (place ≤ size) × (target ≤ size) × (size < 2 ^ 47)
+    → lands field size place target ≡ true
+    → IsNearBranch field place target
+near_of Branch26 size place target (from, to, low) lands =
+    let within = branch_is_within {Target = Symbol} size Branch26 place target refl from to lands in
+    let cases : (place ≤ target) ⊎ (target < place) = omega only in
+    elim cases [
+      | inl ahead ↦ grind_qf only (ahead, from, to, low, within)
+      | inr back ↦ grind_qf only (back, from, to, low, within)
+    ]
+near_of _ _ _ _ _ _ = tt
 
 -- The sections' ends are at multiples of 16384.
 pub are_large_pages : (sizes : Sizes)
@@ -229,10 +245,11 @@ mod _ {layout : Layout} {joined : Bytes} (objects : List Object)
   pub has_image : {base : ℕ} {ram : (address : ℕ) → ℕ}
       → (has_near (all_relocations (definitions_of objects)) ≡ true
           → padded_total layout.sizes ≤ MAX_OFFSET)
+      → all_land_in layout (definitions_of objects) ≡ true
       → HoldsBody layout.sizes body base ram
       → Image objects
   unfolding address_in
-  has_image {base} {ram} reaches holds = record {
+  has_image {base} {ram} reaches each_lands holds = record {
     base = base;
     offset = address_in layout;
     ram = ram;
@@ -283,6 +300,15 @@ mod _ {layout : Layout} {joined : Bytes} (objects : List Object)
           is_in_range = is_in_range layout _ _ it.contents in_section;
           reaches =
               λ near. omega only (reaches (has_near-item (definitions_of objects) k d inside near));
+          nears = λ j default within from to.
+              let relocations = relocations_of it.contents in
+              let r = get_or relocations j default in
+              let total = padded_total layout.sizes in
+              near_of r.field total (address_in layout (symbol_of it) + r.offset) (address_in layout r.target)
+                (omega only (from, layout.sizes.pages), omega only (to, layout.sizes.pages),
+                  omega only (holds.in_user_space, layout.sizes.pages, has_pages))
+                (all_land-item total (address_in layout) (address_in layout (symbol_of it)) relocations j default within
+                  (all_land_in-item layout (definitions_of objects) k d inside each_lands));
         };
     are_disjoint = items_are_disjoint is_layout;
     has_labels = empty_code_labels is_layout;
@@ -293,16 +319,17 @@ mod _ {layout : Layout} {joined : Bytes} (objects : List Object)
   mod _ {base : ℕ} {ram : (address : ℕ) → ℕ}
       (reaches : has_near (all_relocations (definitions_of objects)) ≡ true
         → padded_total layout.sizes ≤ MAX_OFFSET)
+      (each_lands : all_land_in layout (definitions_of objects) ≡ true)
       (holds : HoldsBody layout.sizes body base ram) where
-    pub image_base : (has_image reaches holds).base ≡ base
+    pub image_base : (has_image reaches each_lands holds).base ≡ base
     unfolding has_image
     image_base = refl
 
-    pub image_offset : (has_image reaches holds).offset ≡ address_in layout
+    pub image_offset : (has_image reaches each_lands holds).offset ≡ address_in layout
     unfolding has_image
     image_offset = refl
 
-    pub image_ram : (has_image reaches holds).ram ≡ ram
+    pub image_ram : (has_image reaches each_lands holds).ram ≡ ram
     unfolding has_image
     image_ram = refl
 
