@@ -1,0 +1,109 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Which instructions write none of X18 to X29, and a rule on a word's bits that is enough for it.
+--
+-- macOS keeps X18 for itself, and C's functions have to leave X19 to X29 as they were.
+
+from Arm64.Decode use
+    Instr, Size, adr, bfm, casal, clz, csel, csinc, extr, fcvtzs, fmov_from_d, fmov_from_s, ldaddal, ldr,
+    ldrsw_literal, logic, madd, movk, movz, mrs_nzcv, msub, post, pre, rbit, richer, sbfm, sdiv, shift_by, str,
+    sub_immediate, sum, swpal, ubfm, udiv, umov_d, umulh, unscaled, add_stack
+use Arm64.Richer
+from Arm64.Richer use Place, Richer, Transfer, after_moving, before_moving
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌
+
+-- X30 is the link register, and 31 is SP or nothing.
+abbrev pub is_apart : ℕ → Bool
+is_apart r = ltb r 18 || leb 30 r
+
+abbrev pub place_leaves_high : Place → Bool
+place_leaves_high (before_moving n _) = is_apart n
+place_leaves_high (after_moving n _) = is_apart n
+place_leaves_high _ = true
+
+abbrev pub richer_leaves_high : Richer → Bool
+richer_leaves_high (Richer.bitwise _ _ _ _ _ d _ _) = is_apart d
+richer_leaves_high (Richer.bitwise_constant _ _ _ d _) = is_apart d
+richer_leaves_high (Richer.sum _ _ _ _ _ d _ _) = is_apart d
+richer_leaves_high (Richer.sum_of_half _ _ _ _ d _ _) = is_apart d
+richer_leaves_high (Richer.sum_constant _ _ _ _ d _) = is_apart d
+richer_leaves_high (Richer.sum_carry _ _ _ d _ _) = is_apart d
+richer_leaves_high (Richer.move_wide _ _ _ _ d) = is_apart d
+richer_leaves_high (Richer.field _ _ _ _ d _) = is_apart d
+richer_leaves_high (Richer.extract _ _ d _ _) = is_apart d
+richer_leaves_high (Richer.shift_by _ _ d _ _) = is_apart d
+richer_leaves_high (Richer.product _ _ d _ _ _) = is_apart d
+richer_leaves_high (Richer.long_product _ d _ _ _) = is_apart d
+richer_leaves_high (Richer.high_product _ d _ _) = is_apart d
+richer_leaves_high (Richer.quotient _ _ d _ _) = is_apart d
+richer_leaves_high (Richer.turn _ _ d _) = is_apart d
+richer_leaves_high (Richer.select _ _ _ _ d _ _) = is_apart d
+richer_leaves_high (Richer.page_address _ d) = is_apart d
+richer_leaves_high (Richer.moves Transfer.store _ place _) = place_leaves_high place
+richer_leaves_high (Richer.moves _ _ place t) = is_apart t && place_leaves_high place
+richer_leaves_high (Richer.moves_vector _ _ place _) = place_leaves_high place
+richer_leaves_high (Richer.load_acquire _ t _) = is_apart t
+richer_leaves_high (Richer.int_of_float _ _ d _) = is_apart d
+richer_leaves_high (Richer.take_half d _) = is_apart d
+richer_leaves_high (Richer.sum_constant_at _ _ _ d _) = is_apart d
+richer_leaves_high (Richer.sum_extended _ _ _ _ d _ _) = is_apart d
+richer_leaves_high (Richer.pair true place t u) = is_apart t && is_apart u && place_leaves_high place
+richer_leaves_high (Richer.pair false place _ _) = place_leaves_high place
+richer_leaves_high (Richer.pair_vector _ place _ _) = place_leaves_high place
+richer_leaves_high _ = true
+
+abbrev pub leaves_high : Instr → Bool
+leaves_high (logic _ d _ _) = is_apart d
+leaves_high (sum _ d _ _) = is_apart d
+leaves_high (shift_by _ d _ _) = is_apart d
+leaves_high (madd d _ _ _) = is_apart d
+leaves_high (msub d _ _ _) = is_apart d
+leaves_high (umulh d _ _) = is_apart d
+leaves_high (sdiv d _ _) = is_apart d
+leaves_high (udiv d _ _) = is_apart d
+leaves_high (csel d _ _ _) = is_apart d
+leaves_high (csinc d _ _ _) = is_apart d
+leaves_high (clz d _) = is_apart d
+leaves_high (rbit d _) = is_apart d
+leaves_high (extr d _ _ _) = is_apart d
+leaves_high (movz d _ _) = is_apart d
+leaves_high (movk d _ _) = is_apart d
+leaves_high (ubfm d _ _) = is_apart d
+leaves_high (sbfm d _ _) = is_apart d
+leaves_high (bfm d _ _) = is_apart d
+leaves_high (ldr _ unscaled t _ _) = is_apart t
+leaves_high (ldr _ _ t n _) = is_apart t && is_apart n
+leaves_high (str _ unscaled _ _ _) = true
+leaves_high (str _ _ _ n _) = is_apart n
+leaves_high (ldrsw_literal t _) = is_apart t
+leaves_high (adr d _) = is_apart d
+leaves_high (sub_immediate d _ _) = is_apart d
+leaves_high (swpal _ _ t _) = is_apart t
+leaves_high (ldaddal _ _ t _) = is_apart t
+leaves_high (casal _ own _ _) = is_apart own
+leaves_high (umov_d d _ _) = is_apart d
+leaves_high (fcvtzs _ d _) = is_apart d
+leaves_high (mrs_nzcv t) = is_apart t
+leaves_high (fmov_from_d d _) = is_apart d
+leaves_high (fmov_from_s d _) = is_apart d
+leaves_high (add_stack d _ _) = is_apart d
+leaves_high (richer it) = richer_leaves_high it
+leaves_high _ = true
+
+-- ## The rule
+
+abbrev field : (word low count : ℕ) → ℕ
+field word low count = word / 2 ^ low % 2 ^ count
+
+-- What a word's bits have to be. `B` and `BL` have a distance where the others have a register.
+pub record IsLow (word : ℕ) : Type 0 where
+  pub target : eqb (field word 26 5) 5 ≡ false → is_apart (field word 0 5) ≡ true
+  pub base : field word 27 3 ≡ 7 → field word 24 2 ≡ 0 → field word 21 1 ≡ 0 → field word 10 1 ≡ 1
+      → is_apart (field word 5 5) ≡ true
+  pub pair_base : field word 27 3 ≡ 5 → field word 25 1 ≡ 0 → field word 23 1 ≡ 1
+      → is_apart (field word 5 5) ≡ true
+  pub second : field word 27 3 ≡ 5 → field word 25 1 ≡ 0 → is_apart (field word 10 5) ≡ true
+  pub exchanged : field word 21 9 ≡ 71 → is_apart (field word 16 5) ≡ true
