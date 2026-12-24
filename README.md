@@ -63,7 +63,8 @@ The port builds and runs programs, and is still experimental. Every ARM64 instru
 repository writes now comes from a proved encoder, and so does every one that Quick and native O3 write in a build with `--proved-quick`.
 Programs from both are still [larger, and most are much slower](rattle/docs/STATUS.md), than from the released Quick. **That
 isn't yet a proof of a finished program**: the runtime, macOS linking, threads and calls to the system are still trusted. That
-is what the rest of M7 is for.
+is what the rest of M7 is for. O3's instructions are proved for one thread, so a compare-exchange without its memory barrier
+would get past those proofs. The order between threads needs a proof of its own, M7.4, which is open.
 
 - [x] Native compiler and proof driver, Quick development builds (M5), optimized O3 builds (M6, opt-in)
 - [x] Files, processes, threads, sockets, C and Rust calls, static libraries

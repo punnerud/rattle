@@ -240,8 +240,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - What the program means as a whole: that the passes on MIR keep it, and that the finished program joins the right functions (M7.7, M7.8).
         27 crates of the compiler have code, rest on a file of ours, and have a theorem that is checked for x86-64 only. They are
         [named here](../tools/arm64-port/M7/UNCHECKED.md), and the step that sends a refused function to Quick is in one of them.
-      - The order that other threads see (M7.4). Of an atomic access it's shown what it does for one thread. The processor's model is
-        trusted, as for the baseline.
+      - The order that other threads see. O3's theorems are about one thread, and of an atomic access they show what it does for that thread.
+        **So they don't catch a compare-exchange without its barrier:** we tried that variant, and it's accepted. The code has the barrier.
+        That it's needed, and enough, takes a proof of its own, M7.4, which is open. The processor's model is trusted, as for the baseline.
       - Loads, stores and arithmetic with memory haven't been compared with C on as many inputs as the rest.
       - O3 uses no vectors of 256 bits, as on an x86-64 processor without AVX2. A constant takes four words, for now.
 
