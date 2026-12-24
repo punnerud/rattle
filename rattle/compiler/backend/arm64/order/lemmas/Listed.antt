@@ -5,21 +5,22 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from Arm64.Decode use
-    Index, Instr, Size, adcs, add, add_stack, adds, addv_8b, adr, and, ands, arithmetic, asrv, bfm, bits_from, br,
+    Index, Instr, Size, bits16, bits32, bits64, bits8, adcs, add, add_stack, adds, addv_8b, adr, and, ands, arithmetic, asrv, bfm, bits_from, br,
     branch, branch_if, branch_nonzero, casal, ccmp, cfinv, clz, cmeq_2d, cnt_8b, csel, csinc, decode, decode_more,
     dup_2d, eor, extr, fadd, fcmp, fcvt, fcvtzs, fdiv, fmadd, fmov_from_d, fmov_from_s, fmov_to_d, fmul,
     frintm, frintn, frintp, frintz, fsqrt, fsub, hint, indexed, ldaddal, ldr, ldrsw_literal, ldur_q, logic, lslv, lsrv,
     madd, movk, movz, mrs_nzcv, msr_nzcv, msub, orr, post, pre, rbit, richer, rorv, sbcs, sbfm, scvtf, sdiv, shift_by,
     single, size_of, str, stur_q, sub, sub_immediate, subs, sum, swpal, ubfm, udiv, umov_d, umulh, unscaled
 use Arm64.Richer
-from Rattle.arm64_order.specs.Lemmas.Fenced use Exchange, by_encoder, last_of
+from Rattle.arm64_order.specs.Lemmas.Fenced use Exchange, by_encoder, by_optimizer, by_optimizer_32, last_of
 from Rattle.arm64_order.specs.Lemmas.Paired use true_isn't_false
 from RattleIeee.Float use binary32, binary64
 from native.Bool use eqb, leb
+from native.List use length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.Path use refl, subst, subst⁻¹, ◌≡◌
 
 -- ## Which words can be a CASAL
 
@@ -177,3 +178,144 @@ mod _ (w : ℕ) (isn't : IsOther w) where
     where
       never : IsNone (some (casal size own t n)) → ⊥
       never (other _ wrong) = true_isn't_false wrong
+
+-- ## Lists of words
+
+pub data Formed : List ℕ → Type 0 where
+  no_more : Formed []
+  plain : {word : ℕ} {rest : List ℕ} → IsOther word → Formed rest → Formed (word ∷ rest)
+  -- What a jump loads: data, which can look like anything.
+  data_word : (word : ℕ) {rest : List ℕ} → Formed rest → Formed (word ∷ rest)
+  encoded : (size : Size) (t : ℕ) {word : ℕ} {rest : List ℕ}
+      → (word < 2 ^ 32) × (decode word ≡ some (casal size 0 t 16)) → Formed rest
+      → Formed ((0xD3400011 + last_of size * 2 ^ 10) ∷ word ∷ 0xEB11001F ∷ 0x54000040 ∷ 0xD50339BF ∷ rest)
+  optimized : (t : ℕ) {word : ℕ} {rest : List ℕ}
+      → (word < 2 ^ 32) × (decode word ≡ some (casal bits64 17 t 16)) → Formed rest
+      → Formed (0xAA0003F1 ∷ word ∷ 0xEB11001F ∷ 0x54000060 ∷ 0xD50339BF ∷ rest)
+  optimized_32 : (t : ℕ) {word : ℕ} {rest : List ℕ}
+      → (word < 2 ^ 32) × (decode word ≡ some (casal bits32 17 t 16)) → Formed rest
+      → Formed (0xAA0003F1 ∷ word ∷ 0x6B11001F ∷ 0x54000060 ∷ 0xD50339BF ∷ rest)
+
+pub append_formed : {first rest : List ℕ} → Formed first → Formed rest → Formed (first ++ rest)
+append_formed no_more more = more
+append_formed (plain isn't it) more = plain isn't (append_formed it more)
+append_formed (data_word word it) more = data_word word (append_formed it more)
+append_formed (encoded size t is it) more = encoded size t is (append_formed it more)
+append_formed (optimized t is it) more = optimized t is (append_formed it more)
+append_formed (optimized_32 t is it) more = optimized_32 t is (append_formed it more)
+
+-- Which of the words are data.
+abbrev pub IsData : {words : List ℕ} → Formed words → (place : ℕ) → Type 0
+IsData no_more _ = ⊥
+IsData (plain _ _) zero = ⊥
+IsData (plain _ it) (suc k) = IsData it k
+IsData (data_word _ _) zero = Unit
+IsData (data_word _ it) (suc k) = IsData it k
+IsData (encoded _ _ _ it) (suc (suc (suc (suc (suc k))))) = IsData it k
+IsData (encoded _ _ _ _) _ = ⊥
+IsData (optimized _ _ it) (suc (suc (suc (suc (suc k))))) = IsData it k
+IsData (optimized _ _ _) _ = ⊥
+IsData (optimized_32 _ _ it) (suc (suc (suc (suc (suc k))))) = IsData it k
+IsData (optimized_32 _ _ _) _ = ⊥
+
+mod _ (word_at : (address : ℕ) → ℕ) where
+  abbrev pub ArePlaced : (at : ℕ) → List ℕ → Type 0
+  ArePlaced _ [] = Unit
+  ArePlaced at (word ∷ rest) = (word_at at ≡ word) × ArePlaced (at + 4) rest
+
+  abbrev InForm : (pc : ℕ) → Type 0
+  InForm pc = (at : ℕ) × (pc ≡ at + 4) × Exchange word_at at
+
+  mod _ (size : Size) (own t n : ℕ) where
+    abbrev Is : (pc : ℕ) → Type 0
+    Is pc = decode (word_at pc) ≡ some (casal size own t n)
+
+    isn't_there : {pc word : ℕ} → IsOther word → word_at pc ≡ word → Is pc → InForm pc
+    isn't_there isn't has is = absurd (other_word _ isn't size own t n (subst (λ w. decode w ≡ _) has is))
+
+    aside_isn't : (s : Size) → IsOther (0xD3400011 + last_of s * 2 ^ 10)
+    aside_isn't bits8 = omega
+    aside_isn't bits16 = omega
+    aside_isn't bits32 = omega
+    aside_isn't bits64 = omega
+
+    from_next : (base k : ℕ) → Is (base + 4 * suc k) → Is (base + 4 + 4 * k)
+    from_next base k = subst Is (omega)
+
+    to_next : (base k : ℕ) → InForm (base + 4 + 4 * k) → InForm (base + 4 * suc k)
+    to_next base k = subst InForm (omega)
+
+    -- Each CASAL that isn't data stands in a form.
+    pub in_form : {words : List ℕ} (it : Formed words) (base : ℕ) → ArePlaced base words → base + 4 * length words < 2 ^ 47
+        → (k : ℕ) → k < length words → ¬ IsData it k → Is (base + 4 * k) → InForm (base + 4 * k)
+    in_form no_more _ _ _ k low _ _ = absurd (omega only low)
+    in_form (plain isn't _) base (has, _) _ zero _ _ is =
+        isn't_there isn't (subst⁻¹ (λ a. word_at a ≡ _) (omega) has) is
+    in_form (plain _ it) base (_, more) fits (suc k) low code is =
+        to_next base k (in_form it (base + 4) more (omega only fits) k (omega only low) code (from_next base k is))
+    in_form (data_word _ _) _ _ _ zero _ code _ = absurd (code tt)
+    in_form (data_word _ it) base (_, more) fits (suc k) low code is =
+        to_next base k (in_form it (base + 4) more (omega only fits) k (omega only low) code (from_next base k is))
+    in_form (encoded s t' _ _) base (has_aside, (_, (_, (_, (_, _))))) _ zero _ _ is =
+        isn't_there (aside_isn't s) (subst⁻¹ (λ a. word_at a ≡ _) (omega) has_aside) is
+    in_form (encoded s t' is_it _) base (has_aside, (has_word, (has_compare, (has_branch, (has_barrier, _))))) fits (suc zero) _ _ _ =
+        (base, refl, by_encoder s t' record {
+          is_low = omega only fits;
+          has_aside = has_aside;
+          is_word = subst⁻¹ (λ w. w < 2 ^ 32) has_word is_it.0;
+          is_casal = subst⁻¹ (λ w. decode w ≡ _) has_word is_it.1;
+          has_compare = subst (λ a. word_at a ≡ 0xEB11001F) (omega) has_compare;
+          has_branch = subst (λ a. word_at a ≡ 0x54000040) (omega) has_branch;
+          has_barrier = subst (λ a. word_at a ≡ 0xD50339BF) (omega) has_barrier;
+        })
+    in_form (encoded s t' _ _) base (_, (_, (has_compare, (_, (_, _))))) _ (suc (suc zero)) _ _ is =
+        isn't_there {word = 0xEB11001F} (omega) (subst⁻¹ (λ a. word_at a ≡ 0xEB11001F) (omega) has_compare) is
+    in_form (encoded s t' _ _) base (_, (_, (_, (has_branch, (_, _))))) _ (suc (suc (suc zero))) _ _ is =
+        isn't_there {word = 0x54000040} (omega) (subst⁻¹ (λ a. word_at a ≡ 0x54000040) (omega) has_branch) is
+    in_form (encoded s t' _ _) base (_, (_, (_, (_, (has_barrier, _))))) _ (suc (suc (suc (suc zero)))) _ _ is =
+        isn't_there {word = 0xD50339BF} (omega) (subst⁻¹ (λ a. word_at a ≡ 0xD50339BF) (omega) has_barrier) is
+    in_form (encoded s t' _ it) base (_, (_, (_, (_, (_, more))))) fits (suc (suc (suc (suc (suc k))))) low code is =
+        subst InForm (omega) (
+          in_form it (base + 4 + 4 + 4 + 4 + 4) more (omega only fits) k (omega only low) code (subst Is (omega) is))
+    in_form (optimized t' _ _) base (has_aside, (_, (_, (_, (_, _))))) _ zero _ _ is =
+        isn't_there {word = 0xAA0003F1} (omega) (subst⁻¹ (λ a. word_at a ≡ 0xAA0003F1) (omega) has_aside) is
+    in_form (optimized t' is_it _) base (has_aside, (has_word, (has_compare, (has_branch, (has_barrier, _))))) fits (suc zero) _ _ _ =
+        (base, refl, by_optimizer t' record {
+          is_low = omega only fits;
+          has_aside = has_aside;
+          is_word = subst⁻¹ (λ w. w < 2 ^ 32) has_word is_it.0;
+          is_casal = subst⁻¹ (λ w. decode w ≡ _) has_word is_it.1;
+          has_compare = subst (λ a. word_at a ≡ 0xEB11001F) (omega) has_compare;
+          has_branch = subst (λ a. word_at a ≡ 0x54000060) (omega) has_branch;
+          has_barrier = subst (λ a. word_at a ≡ 0xD50339BF) (omega) has_barrier;
+        })
+    in_form (optimized t' _ _) base (_, (_, (has_compare, (_, (_, _))))) _ (suc (suc zero)) _ _ is =
+        isn't_there {word = 0xEB11001F} (omega) (subst⁻¹ (λ a. word_at a ≡ 0xEB11001F) (omega) has_compare) is
+    in_form (optimized t' _ _) base (_, (_, (_, (has_branch, (_, _))))) _ (suc (suc (suc zero))) _ _ is =
+        isn't_there {word = 0x54000060} (omega) (subst⁻¹ (λ a. word_at a ≡ 0x54000060) (omega) has_branch) is
+    in_form (optimized t' _ _) base (_, (_, (_, (_, (has_barrier, _))))) _ (suc (suc (suc (suc zero)))) _ _ is =
+        isn't_there {word = 0xD50339BF} (omega) (subst⁻¹ (λ a. word_at a ≡ 0xD50339BF) (omega) has_barrier) is
+    in_form (optimized t' _ it) base (_, (_, (_, (_, (_, more))))) fits (suc (suc (suc (suc (suc k))))) low code is =
+        subst InForm (omega) (
+          in_form it (base + 4 + 4 + 4 + 4 + 4) more (omega only fits) k (omega only low) code (subst Is (omega) is))
+    in_form (optimized_32 t' _ _) base (has_aside, (_, (_, (_, (_, _))))) _ zero _ _ is =
+        isn't_there {word = 0xAA0003F1} (omega) (subst⁻¹ (λ a. word_at a ≡ 0xAA0003F1) (omega) has_aside) is
+    in_form (optimized_32 t' is_it _) base (has_aside, (has_word, (has_compare, (has_branch, (has_barrier, _))))) fits (suc zero) _ _ _ =
+        (base, refl, by_optimizer_32 t' record {
+          is_low = omega only fits;
+          has_aside = has_aside;
+          is_word = subst⁻¹ (λ w. w < 2 ^ 32) has_word is_it.0;
+          is_casal = subst⁻¹ (λ w. decode w ≡ _) has_word is_it.1;
+          has_compare = subst (λ a. word_at a ≡ 0x6B11001F) (omega) has_compare;
+          has_branch = subst (λ a. word_at a ≡ 0x54000060) (omega) has_branch;
+          has_barrier = subst (λ a. word_at a ≡ 0xD50339BF) (omega) has_barrier;
+        })
+    in_form (optimized_32 t' _ _) base (_, (_, (has_compare, (_, (_, _))))) _ (suc (suc zero)) _ _ is =
+        isn't_there {word = 0x6B11001F} (omega) (subst⁻¹ (λ a. word_at a ≡ 0x6B11001F) (omega) has_compare) is
+    in_form (optimized_32 t' _ _) base (_, (_, (_, (has_branch, (_, _))))) _ (suc (suc (suc zero))) _ _ is =
+        isn't_there {word = 0x54000060} (omega) (subst⁻¹ (λ a. word_at a ≡ 0x54000060) (omega) has_branch) is
+    in_form (optimized_32 t' _ _) base (_, (_, (_, (_, (has_barrier, _))))) _ (suc (suc (suc (suc zero)))) _ _ is =
+        isn't_there {word = 0xD50339BF} (omega) (subst⁻¹ (λ a. word_at a ≡ 0xD50339BF) (omega) has_barrier) is
+    in_form (optimized_32 t' _ it) base (_, (_, (_, (_, (_, more))))) fits (suc (suc (suc (suc (suc k))))) low code is =
+        subst InForm (omega) (
+          in_form it (base + 4 + 4 + 4 + 4 + 4) more (omega only fits) k (omega only low) code (subst Is (omega) is))
