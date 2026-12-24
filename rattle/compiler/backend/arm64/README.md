@@ -91,6 +91,9 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 
 With `--slow` it also puts the other six errors in the model at once, and sees the proofs refuse each.
 
+Quick has a check of its own, which `check.sh` doesn't run: `quick/prove.py OUT`, with the same settings. It takes about two hours on an
+Apple M1, for the contracts of 96 crates, and theorem and typing of 41. With `--wrong` it also sees 35 wrong variants refused.
+
 ### What is left out
 
 `accepted` says nothing about a module that the compiler isn't given. `prove.py` and `quick.py` therefore name each one, with
@@ -125,6 +128,9 @@ So each function that Quick compiles has a proof down to its words. Three crates
 picks the baseline where Quick gives up, `specialized` and `backend`. `prove.py` doesn't check these for ARM64, as their statements are
 about a process of x86's Linux and use the last three rows. What isn't shown here is therefore that they join the right functions, that
 the passes before Quick keep a program's meaning as a whole, and that statics and thread locals start with MIR's values in the finished file.
+
+The theorems of `flat_ir`, `static_loads`, `mir_library`, `specializer` and `flat` also have premises about hidden fields of library types. A
+program's verdict supplies such premises. There is none for the compiler on ARM64, so here they are assumed.
 
 ### What O3 leaves out
 
@@ -195,7 +201,8 @@ Their rows are in the `statements.tsv` beside the script.
 A pass has these limits:
 
 - **Definitions.** Only a statement's own words are held to `statements.tsv`. What they mean can change without a
-  refusal. The definitions' hashes are in `OUT/recheck.txt`: compare them with the last release's.
+  refusal. The definitions' hashes are in `OUT/recheck.txt`: compare them with the last release's, and read each definition that
+  changed, also under a row that didn't.
 - **Sealing.** The proof of AnTT's proved kernel says nothing of it, and our theorems use it.
 - **Native numbers and texts.** Native code computes with `nat`, `char` and `string`, and is trusted.
 
@@ -242,6 +249,8 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   LDADDAL, SWPAL or CASAL loads and stores with no other thread's store to that address in between. Nothing is
   assumed about two plain accesses. `Suits` in `Follows.antt` lets only these instructions stand for an access that
   the proofs count as atomic, and `arm64_follows` covers the words of each.
+  The final theorem doesn't say so itself: `MayRun` in the processor's model would also let a plain LDR or STR make
+  such an access.
 - **The loader** is the original's model of Linux on x86, with an ELF file.
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.
@@ -302,9 +311,10 @@ compiler's:
 - **Images over 2 GiB.** The linker's stub for a `Near` is x86 code. So what the encoder in `over/` writes has a field
   of its own, `NearWord`, with the same distance. It can't have a stub (`suits_stub`), and code with one such reference
   gets none at all. So the linker refuses an image where it might not reach (`TooFar`), whatever made the image that
-  large, and `far_word_is_refused` in `link` proves it. `IsLoaded` in `over/` also says that no reference goes through
-  a stub. If `suits_stub` allowed one, `object`'s proof that code with stubs has no near reference left would be
-  refused, and `prove.py` checks that.
+  large, and `far_word_is_refused` in `link` proves it. Of a reference through a stub, `IsLoaded` in `over/` says only
+  that its field may have one, which `NearWord`'s may not. It doesn't say that the stub leads to the target. If
+  `suits_stub` allowed one, `object`'s proof that code with stubs has no near reference left would be refused, and
+  `prove.py` checks that.
 
 ## What isn't shown
 
@@ -335,6 +345,9 @@ compiler's:
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux: 14 of the 28 modules of `codegen/common/linking` are
   [left out](#what-is-left-out), and nothing here uses them. `runtime/theory` isn't here at all.
+- **That a linker's stub leads to its function (M7.7, open).** `Reaches` in `over/` says nothing of where a stub goes, and
+  the original's for x86-64 does (`HasStub`). No proof here needs it yet: `linked_implements` is about images without
+  stubs, and `is_loaded` in `linking/lemmas/Items.antt`, which shows `IsLoaded` of a linked image, shows it with none.
 - **Images of 2 GiB or more.** The linker may give those stubs of x86 code, so `HasCodeOf` excludes them. On a Mac the compiler refuses a
   program that takes 2 GiB of memory or more. `HasCodeOf` counts 24 bytes more for each pointer in a static, for a list
   that Mac programs don't have. So with the default table space, about 450 MiB of

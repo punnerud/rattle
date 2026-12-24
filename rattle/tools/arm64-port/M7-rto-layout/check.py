@@ -161,8 +161,8 @@ def check_sources():
             'let odd = contents.size() as u64 % 16;',
             'let extra = contents.align().saturating_sub(1);',
             '(extra / 16 * 16) as u128 + ((odd + extra % 16 + 15) / 16 * 16 - odd) as u128'),
-        'backend/link/src/macho/object.rt': ('text.resize(text.len() + after, 0);',),
-        'backend/link/src/macho/executable.rt': (
+        'backend/macho/src/object.rt': ('text.resize(text.len() + after, 0);',),
+        'backend/macho/src/executable.rt': (
             'const BASE: u64 = 0x1_0000_0000;', 'const PAGE: u64 = 0x4000;',
             'at += padding_at(at, 1u64 << output.align);'),
     }.items():
@@ -231,11 +231,13 @@ def recipe_mutations(root, cmd, binary):
     if supports_recipes(different):
         raise RuntimeError('different binding profile accepted')
     later = binary.index(b'\x73\x24\x90', binds, binds+length)
+    last = binary.rindex(b'\x23\x00\x51\x30\x08\x51\x00', start, start+size)
     for label, pos, value in [
         ('recipe low word', text+6, binary[text+6]^4),
         ('recipe high word', text+10, 1),
         ('descriptor target', table+16, binary[table+16]^4),
-        ('second dyld rebase', start+size-10, 0),
+        ('second dyld rebase', last+4, 0),
+        ('rebase after the end', start+size-1, 0x51),
         ('late binding over descriptor', later+1, 16),
     ]:
         try:

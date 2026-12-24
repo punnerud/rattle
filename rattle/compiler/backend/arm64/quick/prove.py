@@ -60,14 +60,15 @@ flat {Q[:-1]} core layout tables recipes x64_refinement x64_backend o3_graph o3_
 
 GOALS = ("flat_sweeping", "flat_emission", "flat")
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
-# lemmas, so the ones that such a crate is there for are named: what Quick's code does, that its words are what was selected, that
-# the sweeper leaves a program that does the same, and that a program with its statics filled in does. `flat_rules` has none like
-# that. Its lemmas are parts of the proofs about the functions of `flat`. `flat_machine` has no lemmas, only what the others say.
+# lemmas, so the ones that such a crate is there for are named: what Quick's code does, that its words are what was selected, and
+# that the sweeper leaves a program that does the same. `flat_rules` has none like that. Its lemmas are parts of the proofs about
+# the functions of `flat`. `flat_machine` has no lemmas, only what the others say. What `folded` says of a whole build isn't read
+# for ARM64: see "What Quick leaves out" in ../README.md.
 # The crates that O3 shares are in the list of ../performs/prove.py.
-NAMED = {"flat_emission": ["specs.Lemmas.Theorem.selected_is_written", "specs.Lemmas.Encoding.Covered.form_is_spelled"],
+NAMED = {"o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.Theorem.halves_are_right"],
+         "flat_emission": ["specs.Lemmas.Theorem.selected_is_written", "specs.Lemmas.Encoding.Covered.form_is_spelled"],
          "flat_stages": ["specs.Lemmas.Theorem.flat_is_correct", "specs.Lemmas.Theorem.flat_code_is_correct"],
-         "flat_sweeping": ["specs.Lemmas.Theorem.shortens"],
-         "folded": ["specs.Lemmas.Theorem.keeps_build", "specs.Lemmas.Theorem.keeps_alone"]}
+         "flat_sweeping": ["specs.Lemmas.Theorem.shortens"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -143,11 +144,11 @@ WRONG = [
     ("a push through X17", Q + "src/encode/control.rt", "out.word(MOVE + SPARE + (own % 16) as u32 * SECOND);", "out.word(MOVE + 17 + (own % 16) as u32 * SECOND);", "Control"),
     ("a jump that is short a little too far", Q + "src/encode/finish.rt", "distance + 4 < SHORT_REACH", "distance < SHORT_REACH + 8", "Finish"),
     ("a condition turned the wrong way", Q + "src/encode/finish.rt", "        4 => 0,\n        5 => 1,", "        4 => 1,\n        5 => 0,", "Finish"),
-    ("targets between two words get through", Q + "src/encode/finish.rt", "labels.item(jump.label).bytes % 4 != 0 || ", "", "Finish"),
+    ("targets between two words get through", Q + "src/encode/finish.rt", "labels.item(jump.label).bytes % 4 != 0", "labels.item(jump.label).bytes % 2 != 0", "Finish"),
     ("the marker isn't looked for", Q + "src/encode/finish.rt", "            has_none = false;", "            has_none = true;", "Finish"),
-    ("refused code is handed out all the same", Q + "src/encode.rt", "        if !is_whole {\n            return None;\n        }\n", "", "Finishing"),
-    ("an instruction without words leaves nothing", Q + "src/encode.rt", "        if end == 0 {\n            self.refuse();\n        } else {", "        if end == 0 {\n        } else {", "Encode"),
-    ("a call without the load of its distance", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "    out.refer(Field::NearWord, symbol);", "Control"),
+    ("refused code is handed out all the same", Q + "src/encode.rt", "finish::has_no_refusal(&laid.bytes)", "finish::has_no_refusal(&self.whole)", "Finishing"),
+    ("an instruction without words leaves nothing", Q + "src/encode.rt", "        self.four(1);", "        self.four(0);", "Encode"),
+    ("a call without the load of its distance", Q + "src/encode/control.rt", "0x1000_00D0);\n    out.word(0x9800_0091);", "0x1000_00D0);\n    out.word(0xD503_201F);", "Control"),
     ("a call by another field than the lines say", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "    for_call(out);\n    out.refer(Field::Near, symbol);", "Control"),
 ]
 
@@ -211,7 +212,8 @@ def one_wrong(tree, proof, variant):
         raise Surprise(f"{name}: {f'refused by {crate} {step} in {found}' if said else 'accepted'}, not {want or 'accepted'}\n{(said or '')[:3000]}")
     if not want: print(f"accepted: {name}", flush=True); return
     place, reason, shown = performs.refusal(said, file)
-    if not shown: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}")
+    # A fact that the changed code no longer gives is only a name that is gone. That says nothing of the claim.
+    if not shown or "has no field" in reason: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}")
     print(f"refused in {want[2]}, at {place}: {name}\n    {reason}", flush=True)
 
 
