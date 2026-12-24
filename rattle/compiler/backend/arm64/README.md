@@ -1,12 +1,13 @@
 # A proved ARM64 baseline
 
-`assembler/` and `encode/` are what the compiler uses. **No released compiler uses anything else here.** A build of the
-compiler with `--proved-baseline` ([build-native.sh](../../../tools/release/build-native.sh)) takes the encoder in `over/` instead,
-so its programs have the proved generator and encoder. What nothing here covers in such a program:
+The compiler for the Mac ([build-native.sh](../../../tools/release/build-native.sh)) has the encoder in `over/`, so its programs have the
+proved generator and encoder. The older encoder, `assembler/` and `encode/`, isn't proved. Only builds with one of the experimental
+options (`--quick-arm64`, `--m6-...` or `--compact`) have it, and it goes away when they no longer need it. **Releases up to
+2026-12-22b were built with the older one.** What nothing here covers in a program from the new compiler:
 
 - what its start code and the runtime's other routines do. That their words are the intended instructions is proved
   ([`runtime_words/`](runtime_words)),
-- the adapters for calls to and from C, and the runtime's C code: `shim.c` and `threads.c`,
+- what the adapters for calls to and from C do, and the runtime's C code: `shim.c` and `threads.c`,
 - Apple's linker and the stubs that it adds,
 - that `codegen` puts the program together rightly.
 
@@ -18,14 +19,9 @@ words of A64, and AnTT checks that an ARM64 processor follows them.
 the code that its specification asks for, and such code does on ARM64 what its MIR says. The
 functions of `runtime` and of the tables also write what their specifications ask for.
 
-**This doesn't cover what the released compiler writes**, for two reasons:
-
-- The last step, to ARM64 words, is roscopeco's encoder and not the one that the compiler uses. With its own encoder,
-  the compiler's generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those.
-- `codegen`, which puts whole programs together from the generator's code, isn't proved for ARM64.
-
-Both have to be settled before the compiler can offer a proved ARM64 baseline. [What isn't shown](#what-isnt-shown) has
-the rest.
+**This doesn't cover a whole program yet**: `codegen`, which puts programs together from the generator's code, isn't proved for
+ARM64 on this branch. With the older encoder, the generator also takes other paths in a few places (`WRITES_A64`), and no proof
+here covers those. [What isn't shown](#what-isnt-shown) has the rest.
 
 ## Where it is from
 
@@ -56,7 +52,7 @@ Our changes:
   `size_scale`, which bounds on the size of code are multiplied by. It is 1 for x86, and 4 here, as an instruction takes
   at most 15 bytes there and 60 here. So a program can have 2^21 static tables here, and 2^23 on x86.
 
-  The generator is our compiler's own. The encoder isn't (see [below](#what-isnt-shown)).
+  The generator and the encoder are the ones in our compiler (see [below](#what-isnt-shown) for what has another encoder).
 - `#![targets]` in `theory` and in `over/`'s `lib.rt` files names both targets, as in the rest of our compiler.
 - Some names in `witness/lemmas` are `pub` now, for `darwin/`.
 - `darwin/` is ours. For its start code `model/` has one more instruction, `add_stack`: `ADD` of a constant where a
@@ -81,6 +77,7 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - a thread local whose description has the wrong first value is refused by `typing`, after `theorem` has accepted it,
+- a word of no form, and routines that aren't made of words, are refused in the function that makes them,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
 - the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
 - this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
@@ -103,10 +100,16 @@ All modules of the other crates in `THEOREMS` are checked. Of the crates that on
 
 ### Where code comes from
 
-The proofs about words hold for what the encoder and `runtime/words` give. That nothing else writes a word rests on three things:
+The proofs about words hold for what the encoder and `runtime/words` give. That nothing else writes a word rests on four things:
 
 - **Types.** `assembler` takes only instructions, symbols, labels and finished code, as in the original. What isn't the encoder's, in the
   macOS runtime and in the adapters, is made of `runtime_words::Word`. Its field is private, so no other crate can make one from a number.
+- **Theorems about finished routines.** Every `Word` is one of 32 forms, with registers, numbers and distances that its fields have room for
+  (`IsWord`), and `arm64_runtime_words` proves that the model decodes each, or that it ends the process. `macos_arm64::object` promises that
+  each of its definitions has no code, or is made of such words, or is the start: words, the encoder's tables and call of `main`, and words
+  (`IsMade`). The routines that `hosted` takes from there, and the adapters' stubs, promise the same of their code. `prove.py` makes five wrong
+  routines, and each has to be refused in the function where it gets in. No theorem says it of `hosted`'s whole list of definitions,
+  whose other routines are the encoder's. None of this says what a routine does.
 - **A check of the source, which proves nothing.** `object::Code::new` and `Code::checked` take any bytes, as in the original. `raw_code.py`
   finds each use of them in `runtime`, `hosted`, `adapters`, `tables` and `codegen`. A run fails if one isn't in `raw_code.tsv`, with its reason.
   `test_raw_code.py` shows that a new use fails.
@@ -191,11 +194,11 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.
 - **How far code can refer.** In code from the encoder in `over/`, every jump, call and address holds a signed 32-bit
-  distance, so 2 GiB is the real limit, and an image with such code can't be larger. In our compiler's code, BL and B
+  distance, so 2 GiB is the real limit, and an image with such code can't be larger. In the older encoder's code, BL and B
   reach 128 MiB and a conditional branch 1 MiB. ADRP reaches 4 GiB.
 - Foreign functions have to come with a proof.
 - **C that a program calls** keeps x19 to x29 and `sp`: Arm's AAPCS64 promises that under "General-purpose Registers",
-  and Apple's rules follow it. With `--proved-baseline`, `_call_c` finds `sp` again through x29, and what C calls or starts
+  and Apple's rules follow it. `_call_c` finds `sp` again through x29, and what C calls or starts
   (`_enter`, `_end_thread`, the program's start and a thread's) through x21 and x22. All five put `sp` back, and no other
   code changes it. [M7-apple-abi](../../../tools/arm64-port/M7-apple-abi/) has the rules and how C's compiler was compared.
 - The target in the MIR is still `x86_64`, as its layouts and rules for pointers are.
@@ -265,9 +268,9 @@ compiler's:
   - for each plain load of a fixed word, that the store that filled it is ordered before the store that shared the
     table, and that the load comes after an acquire, or a load and a `dmb ish`, that read the latter. `fresh` in
     M7-arm-ob then says that the load can't give an older word.
-- **What our compiler writes.** The generator is our own, but it ends at a list of instructions of the small
-  machine. From there on the proofs are about the encoder in `over/`, which is
-  roscopeco's. Our compiler uses `assembler/` and `encode/`, which no proof here covers.
+- **What a compiler with the older encoder writes.** The generator is the same, but it ends at a list of instructions of the small
+  machine. From there on the proofs are about the encoder in `over/`, which is roscopeco's with our changes. No proof here covers
+  `assembler/` and `encode/`, which the experimental options still use.
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
   no start routine, which `CanStart` asks for.
 - **The functions of the 16 crates that get only `contracts` here**, such as `core`, `std`, `mir` and `base`. That step
