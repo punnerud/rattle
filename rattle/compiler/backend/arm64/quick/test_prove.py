@@ -26,12 +26,13 @@ with tempfile.TemporaryDirectory() as out:
         assert c in crates and (c, file) not in left_out, (c, theorem)
         text = "".join(open(at).read() for at in quick.sources(c, "lemmas") if at.endswith("/" + file))
         assert re.search(rf"^ *pub {last} ", text, re.M), (c, theorem)
-    for name, file, old, new, where in quick.WRONG:
-        root = quick.prove.REPO + "/rattle/"
-        over = quick.prove.HERE + "/over/" + file
-        text = open(over if os.path.exists(over) else root + file).read()
-        for was, now in [(old, new)] if isinstance(old, str) else zip(old, new, strict=True):
-            assert was in text and was != now, (name, was)
+    for v in quick.WRONG:
+        texts = {}
+        for file, was, now in quick.edits_of(v):
+            over = quick.prove.HERE + "/over/" + file
+            text = texts.get(file) or open(over if os.path.exists(over) else quick.prove.REPO + "/rattle/" + file).read()
+            assert was in text and was != now, (v[0], was)
+            texts[file] = text.replace(was, now)
     if has_antt:
         tree = out + "/tree"
         quick.lay_out_all(tree)
