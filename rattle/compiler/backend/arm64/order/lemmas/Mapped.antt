@@ -26,14 +26,21 @@ use Arm64.Execute
 use Arm64.Richer
 use Arm64.RicherRuns
 from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, fence
+from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, of_words, words_in_turns
 from Rattle.arm64_order.specs.Lemmas.Calls use
     are_free, entry_of, granted, has_entry, is_granted, page_bytes, page_sets, pages_in, size_asked, table_at, table_size, takes
+from Rattle.arm64_order.specs.Lemmas.Drawn use drawn_weak
 from Rattle.arm64_order.specs.Lemmas.Feels use blank
+from Rattle.arm64_order.specs.Lemmas.Followed use gives
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
+from Rattle.arm64_order.specs.Lemmas.Machine use There
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
 from Rattle.arm64_order.specs.Lemmas.Paired use Loose, NoRaces
+from Rattle.arm64_order.specs.Lemmas.Whole use Ordered
 from Rattle.arm64_order.specs.Lemmas.Stepped use
-    Does, Parts, both_true, code, covered, does_load, does_order, found, loads, not_both, own, puts, quiet, remakes, state, stores, touches, written
+    Does, Parts, all_true, both_true, code, covered, does_load, does_order, fits_it, fits_step, found, in_all, knows_it, loads, not_both, own, puts, quiet, remakes, state, stores, touches, written
 from Rattle.arm64_order.specs.Lemmas.Threads use
     Allowed, Code, History, State, and_next, at_first, begins, giving, or_else, put, put_other, put_same, run, step, then
 from native.Bool use eqb, ltb
@@ -678,3 +685,242 @@ mod _ (left : ℕ) where
   pub new_page_is_zero : (turns : List ℕ) → 3 ≤ (run its_code first turns).slot 1
       → is_free_in ((run its_code first turns).gave 1) ≡ true → (run its_code first turns).gave 1 2 page ≡ 0
   new_page_is_zero turns done free = (holds turns).read done free
+
+  -- ## The barriers are there
+
+  abbrev IsWall : (t step : ℕ) → History → Type 0
+  IsWall t step now = (arm64 word_at).orders (at_step t step now) ≡ some fence
+
+  abbrev Asks : (t step : ℕ) → History → Type 0
+  Asks t step now = (arm64 word_at).calls (at_step t step now) ≡ true
+
+  abbrev Reaches : (t step a : ℕ) → History → Type 0
+  Reaches t step a now = in_all parts.limit ((arm64 word_at).does (at_step t step now)) a ≡ true
+
+  mod _ (now : History) where
+    unfolding state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes
+
+    walls_a : (IsWall 0 1 now) × (IsWall 0 3 now) × (IsWall 0 5 now)
+    walls_a = (refl, refl, refl)
+
+    walls_b : (IsWall 1 0 now) × (IsWall 1 2 now) × (IsWall 1 4 now)
+    walls_b = (refl, refl, refl)
+
+    still_24 : (s : Registers) → s.pc ≡ 24 → (arm64 word_at).calls s ≡ false
+    still_24 s it = subst⁻¹ (λ (s : Registers). (arm64 word_at).calls s ≡ false) (with_pc s 24 it) refl
+
+    still_56 : (s : Registers) → s.pc ≡ 56 → (arm64 word_at).calls s ≡ false
+    still_56 s it = subst⁻¹ (λ (s : Registers). (arm64 word_at).calls s ≡ false) (with_pc s 56 it) refl
+
+    -- Which steps are the kernel's.
+    calls_a : (step : ℕ) → Asks 0 step now → (step ≡ 2) ⊎ (step ≡ 4)
+    calls_a zero it = grind only it
+    calls_a (suc zero) it = grind only it
+    calls_a (suc (suc zero)) _ = inl refl
+    calls_a (suc (suc (suc zero))) it = grind only it
+    calls_a (suc (suc (suc (suc zero)))) _ = inr refl
+    calls_a (suc (suc (suc (suc (suc zero))))) it = grind only it
+    calls_a (suc (suc (suc (suc (suc (suc more)))))) it = grind only (still_24 (at_step 0 (suc (suc (suc (suc (suc (suc more)))))) now) (ends_a now more), it)
+
+    calls_b : (step : ℕ) → Asks 1 step now → (step ≡ 1) ⊎ (step ≡ 3)
+    calls_b zero it = grind only it
+    calls_b (suc zero) _ = inl refl
+    calls_b (suc (suc zero)) it = grind only it
+    calls_b (suc (suc (suc zero))) _ = inr refl
+    calls_b (suc (suc (suc (suc zero)))) it = grind only it
+    calls_b (suc (suc (suc (suc (suc zero))))) it = grind only it
+    calls_b (suc (suc (suc (suc (suc (suc more)))))) it = grind only (still_56 (at_step 1 (suc (suc (suc (suc (suc (suc more)))))) now) (ends_b now more), it)
+
+    calls_rest : (t step : ℕ) → Asks (suc (suc t)) step now → ⊥
+    calls_rest t step it = grind only (still_24 (at_step (suc (suc t)) step now) (ends_rest now t step), it)
+
+    -- A barrier reaches no byte.
+    no_bytes_a : (step a : ℕ) → (step ≡ 1) ⊎ (step ≡ 3) ⊎ (step ≡ 5) → Reaches 0 step a now → ⊥
+    no_bytes_a step a (inl is) it = grind only (subst (λ step. Reaches 0 step a now) is it)
+    no_bytes_a step a (inr (inl is)) it = grind only (subst (λ step. Reaches 0 step a now) is it)
+    no_bytes_a step a (inr (inr is)) it = grind only (subst (λ step. Reaches 0 step a now) is it)
+
+    no_bytes_b : (step a : ℕ) → (step ≡ 0) ⊎ (step ≡ 2) ⊎ (step ≡ 4) → Reaches 1 step a now → ⊥
+    no_bytes_b step a (inl is) it = grind only (subst (λ step. Reaches 1 step a now) is it)
+    no_bytes_b step a (inr (inl is)) it = grind only (subst (λ step. Reaches 1 step a now) is it)
+    no_bytes_b step a (inr (inr is)) it = grind only (subst (λ step. Reaches 1 step a now) is it)
+
+  -- **What `HasEvents` asks of the words around a call holds of these.** Without it the theorem below would say nothing of them.
+  pub is_fenced_before : (now : History) (t n call a : ℕ) → n < call → Asks t call now → Reaches t n a now
+      → (m : ℕ) × (n < m) × (m < call) × IsWall t m now
+  is_fenced_before now zero n call a low asks reaches = elim (calls_a now call asks) [
+    | inl is_2 ↦ elim (ℕ_discrete n 1) [
+      | yes is ↦ absurd (no_bytes_a now n a (inl is) reaches)
+      | no other ↦ (1, omega only (low, is_2, other), omega only is_2, (walls_a now).0)
+    ]
+    | inr is_4 ↦ elim (ℕ_discrete n 3) [
+      | yes is ↦ absurd (no_bytes_a now n a (inr (inl is)) reaches)
+      | no other ↦ (3, omega only (low, is_4, other), omega only is_4, (walls_a now).1)
+    ]
+  ]
+  is_fenced_before now (suc zero) n call a low asks reaches = elim (calls_b now call asks) [
+    | inl is_1 ↦ absurd (no_bytes_b now n a (inl (omega only (low, is_1))) reaches)
+    | inr is_3 ↦ elim (ℕ_discrete n 2) [
+      | yes is ↦ absurd (no_bytes_b now n a (inr (inl is)) reaches)
+      | no other ↦ (2, omega only (low, is_3, other), omega only is_3, (walls_b now).1)
+    ]
+  ]
+  is_fenced_before now (suc (suc t)) _ call _ _ asks _ = absurd (calls_rest now t call asks)
+
+  pub is_fenced_after : (now : History) (t call n a : ℕ) → call < n → Asks t call now → Reaches t n a now
+      → (m : ℕ) × (call < m) × (m < n) × IsWall t m now
+  is_fenced_after now zero call n a low asks reaches = elim (calls_a now call asks) [
+    | inl is_2 ↦ elim (ℕ_discrete n 3) [
+      | yes is ↦ absurd (no_bytes_a now n a (inr (inl is)) reaches)
+      | no other ↦ (3, omega only is_2, omega only (low, is_2, other), (walls_a now).1)
+    ]
+    | inr is_4 ↦ elim (ℕ_discrete n 5) [
+      | yes is ↦ absurd (no_bytes_a now n a (inr (inr is)) reaches)
+      | no other ↦ (5, omega only is_4, omega only (low, is_4, other), (walls_a now).2)
+    ]
+  ]
+  is_fenced_after now (suc zero) call n a low asks reaches = elim (calls_b now call asks) [
+    | inl is_1 ↦ elim (ℕ_discrete n 2) [
+      | yes is ↦ absurd (no_bytes_b now n a (inr (inl is)) reaches)
+      | no other ↦ (2, omega only is_1, omega only (low, is_1, other), (walls_b now).1)
+    ]
+    | inr is_3 ↦ elim (ℕ_discrete n 4) [
+      | yes is ↦ absurd (no_bytes_b now n a (inr (inr is)) reaches)
+      | no other ↦ (4, omega only is_3, omega only (low, is_3, other), (walls_b now).2)
+    ]
+  ]
+  is_fenced_after now (suc (suc t)) call _ _ _ asks _ = absurd (calls_rest now t call asks)
+
+  -- ## On ARM64
+
+  mod _ (g : Graph) (r : Run (arm64 word_at) (start left) parts g) (is_run : IsRun (arm64 word_at) (start left) parts g r)
+      (has : HasEvents (arm64 word_at) (start left) parts g r first)
+      (is_known : (t j : ℕ) → Dec (There (arm64 word_at) (start left) parts g r is_run first has t j))
+      (is_dependency : (load store : ℕ) → Dec (ByWords word_at (start left) parts g r is_run first has is_known load store)) where
+    abbrev its_graph : Graph
+    its_graph = of_words word_at (start left) parts g r is_run first has is_known is_dependency
+
+    abbrev its_gives : (thread : ℕ) → History
+    its_gives = gives word_at (start left) parts g r is_run first has is_known
+
+    -- **So it is in every run that Arm's rules allow**: if the kernel gave the second thread the page, it loads 0 from it.
+    pub new_page_on_arm64 : IsFormed its_graph → IsAllowed its_graph → Ordered its_graph
+        → There (arm64 word_at) (start left) parts g r is_run first has 1 2 → is_free_in (its_gives 1) ≡ true → its_gives 1 2 page ≡ 0
+    unfolding drawn_weak
+    new_page_on_arm64 formed allowed ordered is_there free =
+        let it = words_in_turns word_at (start left) parts g r is_run first has is_known is_dependency formed allowed ordered no_races in
+        let (n, done) = it.gets_done 1 2 is_there in
+        sym (it.gave n 1 2 page done)
+        ∙ new_page_is_zero (it.turns n) done (ap (λ found. eqb found 0) (it.gave n 1 0 its_entry (omega only done)) ∙ free)
+
+  -- ## Each thread may always go on
+
+  Fits : (t step : ℕ) → History → Type 0
+  Fits t step now = knows_it (arm64 word_at) (start left) parts t step (at_step t step now) ≡ true
+
+  fits_quiet : (t step : ℕ) → fits_step parts t step quiet ≡ true
+  fits_quiet t step = fits_it parts t step quiet (λ wrong. grind only wrong) (λ _ wrong. grind only wrong)
+
+  mod _ (now : History) where
+    unfolding Fits state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes
+
+    is_ok : (t step : ℕ) (d : Does) → (arm64 word_at).knows (at_step t step now) ≡ true → (arm64 word_at).does (at_step t step now) ≡ d
+        → fits_step parts t step d ≡ true → Fits t step now
+    is_ok t step d knows does fits = rw (knows, does, fits) refl
+
+    knows_24 : (s : Registers) → s.pc ≡ 24 → (arm64 word_at).knows s ≡ true
+    knows_24 s it = subst⁻¹ (λ (s : Registers). (arm64 word_at).knows s ≡ true) (with_pc s 24 it) refl
+
+    knows_56 : (s : Registers) → s.pc ≡ 56 → (arm64 word_at).knows s ≡ true
+    knows_56 s it = subst⁻¹ (λ (s : Registers). (arm64 word_at).knows s ≡ true) (with_pc s 56 it) refl
+
+    fits_a : (step : ℕ) → Fits 0 step now
+    fits_a zero = is_ok 0 0 (what 0 0 now) refl refl (fits_it parts 0 0 (what 0 0 now) (λ wrong. grind only wrong) (λ a it. (0, omega, omega, it)))
+    fits_a (suc zero) = is_ok 0 1 quiet refl refl (fits_quiet 0 1)
+    fits_a (suc (suc zero)) =
+        is_ok 0 2 (what 0 1 now) refl refl (fits_it parts 0 2 (what 0 1 now) (λ wrong. grind only wrong) (λ a it. (1, omega, omega, it)))
+    fits_a (suc (suc (suc zero))) = is_ok 0 3 quiet refl refl (fits_quiet 0 3)
+    fits_a (suc (suc (suc (suc zero)))) =
+        is_ok 0 4 (what 0 2 now) refl refl (fits_it parts 0 4 (what 0 2 now) (λ _. refl) (λ a it. (2, omega, omega, it)))
+    fits_a (suc (suc (suc (suc (suc zero))))) = is_ok 0 5 quiet refl refl (fits_quiet 0 5)
+    fits_a (suc (suc (suc (suc (suc (suc more)))))) =
+        is_ok 0 (suc (suc (suc (suc (suc (suc more)))))) quiet (knows_24 (at_step 0 (suc (suc (suc (suc (suc (suc more)))))) now) (ends_a now more))
+          (quiet_24 (at_step 0 (suc (suc (suc (suc (suc (suc more)))))) now) (ends_a now more)) (fits_quiet 0 (suc (suc (suc (suc (suc (suc more)))))))
+
+    zeros_fit : (free : Bool) → fits_step parts 1 3 (stores false (cond free page 0) (cond free page_bytes 0)) ≡ true
+    zeros_fit true = fits_it parts 1 3 (stores false page page_bytes) (λ wrong. grind only wrong) (λ a it. (1, omega, omega, it))
+    zeros_fit false = fits_it parts 1 3 (stores false 0 0) (λ wrong. grind only wrong) (λ a wrong. grind_qf only wrong)
+
+    load_fits : (free : Bool) → fits_step parts 1 5 (loads false (cond free page 0) 1) ≡ true
+    load_fits true = fits_it parts 1 5 (loads false page 1) (λ wrong. grind only wrong) (λ a it. (2, omega, omega, it))
+    load_fits false = fits_it parts 1 5 (loads false 0 1) (λ wrong. grind only wrong) (λ a it. (2, omega, omega, it))
+
+    fits_b : (step : ℕ) → Fits 1 step now
+    fits_b zero = is_ok 1 0 quiet refl refl (fits_quiet 1 0)
+    fits_b (suc zero) = is_ok 1 1 (what 1 0 now) refl refl (fits_it parts 1 1 (what 1 0 now) (λ _. refl) (λ a it. (0, omega, omega, it)))
+    fits_b (suc (suc zero)) = is_ok 1 2 quiet refl refl (fits_quiet 1 2)
+    fits_b (suc (suc (suc zero))) = is_ok 1 3 (what 1 1 now) refl (is_what now 1 1) (zeros_fit (is_free_in now))
+    fits_b (suc (suc (suc (suc zero)))) = is_ok 1 4 quiet refl refl (fits_quiet 1 4)
+    fits_b (suc (suc (suc (suc (suc zero))))) = is_ok 1 5 (what 1 2 now) refl (is_what now 1 2) (load_fits (is_free_in now))
+    fits_b (suc (suc (suc (suc (suc (suc more)))))) =
+        is_ok 1 (suc (suc (suc (suc (suc (suc more)))))) quiet (knows_56 (at_step 1 (suc (suc (suc (suc (suc (suc more)))))) now) (ends_b now more))
+          (quiet_56 (at_step 1 (suc (suc (suc (suc (suc (suc more)))))) now) (ends_b now more)) (fits_quiet 1 (suc (suc (suc (suc (suc (suc more)))))))
+
+  can_a : (j : ℕ) (now : History) → j < 3 → its_code.can 0 j now ≡ true
+  unfolding Fits
+  can_a j now low = rw (all_true (suc (parts.number 0 j)) _ (λ n _. fits_a now n)) (grind_qf only low)
+
+  can_b : (j : ℕ) (now : History) → j < 3 → its_code.can 1 j now ≡ true
+  unfolding Fits
+  can_b j now low = rw (all_true (suc (parts.number 1 j)) _ (λ n _. fits_b now n)) (grind_qf only low)
+
+  -- ## An order in which the page goes over
+
+  abbrev pub one_order : List ℕ
+  one_order = [ 1, 1, 1, 0, 0, 0 ]
+
+  -- The first thread is done before the second begins. The second gets page 2, and loads 0.
+  pub goes_over : Allowed its_code first one_order × (is_free_in ((run its_code first one_order).gave 1) ≡ true)
+      × (what 1 2 ((run its_code first one_order).gave 1) ≡ loads false page 1) × ((run its_code first one_order).gave 1 2 page ≡ 0)
+  unfolding run begins step and_next giving put state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load
+      Arm64.Execute.stored Arm64.RicherRuns.load_bytes ℕ_discrete
+  goes_over = (
+      then {thread = 1} (then {thread = 1} (then {thread = 1} (then {thread = 0} (then {thread = 0} (then {thread = 0} at_first (can_a 0 _ omega)) (can_a 1 _ omega)) (can_a 2 _ omega)) (can_b 0 _ omega)) (can_b 1 _ omega)) (can_b 2 _ omega),
+      refl, refl, refl)
+
+  -- What was there before: the first thread's 7, and then whatever the kernel left.
+  pub was_something_else : ((run its_code first [ 0 ]).memory page ≡ 7) × ((run its_code first [ 0, 0, 0 ]).memory page ≡ left % 256)
+  unfolding run begins step and_next giving put state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load
+      Arm64.Execute.stored Arm64.RicherRuns.load_bytes ℕ_discrete
+  was_something_else = (refl, refl)
+
+  -- And one in which it doesn't: the second thread comes too early, and has no page.
+  abbrev pub too_early : List ℕ
+  too_early = [ 0, 0, 0, 1, 1, 1 ]
+
+  pub is_refused : Allowed its_code first too_early × (is_free_in ((run its_code first too_early).gave 1) ≡ false)
+      × (what 1 1 ((run its_code first too_early).gave 1) ≡ stores false 0 0)
+  unfolding run begins step and_next giving put state found are_free decode decode_more Richer.decode_richer Arm64.Execute.load
+      Arm64.Execute.stored Arm64.RicherRuns.load_bytes ℕ_discrete
+  is_refused = (
+      then {thread = 0} (then {thread = 0} (then {thread = 0} (then {thread = 1} (then {thread = 1} (then {thread = 1} at_first (can_b 0 _ omega)) (can_b 1 _ omega)) (can_b 2 _ omega)) (can_a 0 _ omega)) (can_a 1 _ omega)) (can_a 2 _ omega),
+      refl, refl)
+
+-- ## Several pages, and someone has one of them
+
+-- It would like to have the pages 4, 5 and 6.
+abbrev pub wants_three : Registers
+wants_three = record blank { x = λ n. cond (eqb n 1) (3 * page_bytes) (cond (eqb n 32) (4 * page_bytes) 0) }
+
+abbrev pub with_taken : (which : ℕ) → (address : ℕ) → ℕ
+with_taken which a = cond (eqb a (table_at + which)) 1 0
+
+pub none_of_three : (granted wants_three (with_taken 5) ≡ 0) × ((a : ℕ) → page_sets takes wants_three (with_taken 5) a ≡ with_taken 5 a)
+none_of_three = refused_whole wants_three (with_taken 5) 1 omega (λ wrong. grind only wrong)
+
+-- If it's page 7 that is taken, all three are given, and 7 stays as it was.
+pub all_three_given : (granted wants_three (with_taken 7) ≡ 4 * page_bytes)
+    × (page_sets takes wants_three (with_taken 7) (table_at + 4) ≡ 1) × (page_sets takes wants_three (with_taken 7) (table_at + 5) ≡ 1)
+    × (page_sets takes wants_three (with_taken 7) (table_at + 6) ≡ 1) × (page_sets takes wants_three (with_taken 7) (table_at + 8) ≡ 0)
+unfolding are_free
+all_three_given = (refl, refl, refl, refl, refl)
