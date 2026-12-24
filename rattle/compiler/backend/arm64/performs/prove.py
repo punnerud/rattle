@@ -308,12 +308,14 @@ WRONG = [
          "      not_passes false ∙ not_follows false _ (\n"
          "        is_not_by _ false (omega only small, omega only small, omega only small) (omega only small, omega only small)\n"
          "          (omega only small) (omega only small, omega only small, omega only small))",
+         "  is_or : (wide : Bool) → decode (three_registers (at_width wide 0xAA000000) d 31 d) ≡ some (quiet wide AluOp.Or d 31 d)\n"
+         "  is_or wide = is_quiet_word d 31 d (omega only small) wide AluOp.Or tt\n\n"
          "  is_not : (wide : Bool) → decode (three_registers (at_width wide 0xAA000000) d 31 d) ≡ some (inverted wide d)\n"
-         "  is_not wide = is_quiet_word d 31 d (omega only small) wide AluOp.Or tt"),
+         "  is_not wide = is_or wide"),
         (lemma("Unary"), "inverts_right : [ three_registers (at_width wide 0xAA200000)",
          "inverts_right : [ three_registers (at_width wide 0xAA000000)"),
         (lemma("Unary"), "at_width_fits wide 0xAA200000", "at_width_fits wide 0xAA000000"),
-        (lemma("Unary"), "Lemmas.Operations use ", "Lemmas.Operations use is_quiet as is_quiet_word, ")], None, "arm64_performs contracts"),
+        (lemma("Unary"), "Lemmas.Operations use ", "Lemmas.Operations use quiet, is_quiet as is_quiet_word, ")], None, "arm64_performs contracts"),
     ("a comparison takes memory for the right side", OPERANDS, [
         (form("Operands"), "(operation_words wide true AluOp.Cmp 17 n.n)", "(operation_words wide true AluOp.Cmp n.n 17)"),
         (lemma("Operands"), "(some [ compare_word wide 17 n ])", "(some [ compare_word wide n 17 ])"),
@@ -336,8 +338,12 @@ WRONG = [
          "17 it.way.from 0 w (omega only usable.from)"), (lemma("Operands"), "17 it.way.from it.way.offset", "17 it.way.from 0")], None,
         "arm64_performs contracts"),
     ("an addition to memory has the words of a comparison", OPERANDS, [
+        (form("Operands"), "if_compares op own = elim op [ AluOp.Cmp ↦ own | _ ↦ none ]",
+         "if_compares op own = elim op [ AluOp.Cmp ↦ own | _ ↦ none ]\n\n"
+         "abbrev pub if_adds : AluOp → Option (List ℕ) → Option (List ℕ)\n"
+         "if_adds op own = elim op [ AluOp.Cmp ↦ own | AluOp.Add ↦ own | _ ↦ none ]"),
         (form("Operands"), "    if_compares op (fetched (operand_log wide) place (cond (is_ours n.n)",
-         "    elim op [ AluOp.Cmp ↦ (λ (own : Option (List ℕ)). own) | AluOp.Add ↦ (λ own. own) | _ ↦ (λ _. none) ] (fetched (operand_log wide) place (cond (is_ours n.n)"),
+         "    if_adds op (fetched (operand_log wide) place (cond (is_ours n.n)"),
         (lemma("Operands"), "    test_judges : (wide : Bool)",
          "    adds_judge : (wide : Bool)\n"
          "        → Fetching (plain_op (Op.AluTo AluOp.Add (own_width wide) (Rm.Mem place) n)) (own_width wide) place\n"
