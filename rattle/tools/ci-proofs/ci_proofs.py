@@ -17,7 +17,7 @@ script or to its lists comes along. $COMMIT and $RUN say what is checked, and in
 takes those that a run from nothing ran, by the checker that pin.json names."""
 import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 
-import one_step, pin
+import one_step, own_checks, pin
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../..")
@@ -363,7 +363,7 @@ def asked(text):
 
 def jobs(parts):
     own = {"arm64": ["arm64-ground", *(f"{k}-{i + 1}" for k in ("arm64-theorems", "arm64-wrong") for i in range(GROUPS[k])), "arm64-model"],
-           "x86": ["x86-ground", *(f"x86-theorems-{i + 1}" for i in range(GROUPS["x86-theorems"]))],
+           "x86": ["x86-ground", *(f"x86-theorems-{i + 1}" for i in range(GROUPS["x86-theorems"])), *own_checks.JOBS],
            "x86-all": ["x86-ground", *(f"x86-all-{i + 1}" for i in range(GROUPS["x86-all"]))],
            "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"])), "o3-recheck"],
            "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k])), "quick-recheck"],
@@ -373,6 +373,7 @@ def jobs(parts):
 
 def steps_of(job):
     """What the job has to have accepted, or seen refused."""
+    if job in own_checks.JOBS: return own_checks.steps(job)
     if job.split("-")[0] in SCRIPTS: return script_steps(job)
     prove = load()
     if job.startswith("x86"): for_x86(prove, job.startswith("x86-all-"))
@@ -838,6 +839,8 @@ def run(job, out):
         elif job.startswith("arm64-wrong-"): wrong(prove, tree, job, result)
         elif job == "hardware": hardware(prove, result)
         elif job == "recheck": recheck(prove, result)
+        elif job == "x86-original": own_checks.run_original(result)
+        elif job == "antt-tests": own_checks.run_tests(result)
         else:
             Proof = prove.Proof
             if job.startswith("x86"): Proof = for_x86(prove, job.startswith("x86-all-")); lay_out_x86(prove, tree)
@@ -1072,7 +1075,7 @@ def faults(want, results, needs, commit, run, tools, may_reuse=False):
         for name, sum in r["used"].items():
             if name == "antt" and r["job"] == "hardware": continue  # that job is on a Mac, and builds its own
             if sum != (tools | made).get(name): found.append(f"{r['job']}: used {name} with the sum {sum}, which no job of this run made")
-        if r["job"] != "hardware" and not {"rattle", "antt"} <= set(r["used"]): found.append(f"{r['job']}: doesn't say which compiler it used")
+        if r["job"] not in ("hardware", "antt-tests") and not {"rattle", "antt"} <= set(r["used"]): found.append(f"{r['job']}: doesn't say which compiler it used")
         if r.get("reused") and not may_reuse: found.append(f"{r['job']}: steps of runs {', '.join(origins([r]))}, and this run may take none")
     in_part = parts_of(results)
     for job, steps in want.items():
@@ -1142,6 +1145,7 @@ def verdict(parts, folder, needs):
         said += ["Wrong changes that no theorem here catches. The scripts list them, and ask that they are accepted:", "", *(f"- {s.replace(' wrong one accepted', '')}" for s in unseen), ""]
     if behind := behind_the_variants(results):
         said += ["The scripts that the jobs with wrong variants loaded:", "", *(f"- `{part}`: " + ", ".join(f"{p.removeprefix('rattle/compiler/')} ({sum[:16]})" for p, sum in sorted(its.items())) for part, its in sorted(behind.items())), ""]
+    if tests := own_checks.told(results): said += [*tests, ""]
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
     short, each = reuse(results)
     if reused: said += short

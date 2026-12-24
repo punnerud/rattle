@@ -277,7 +277,7 @@ class Steps(unittest.TestCase):
         with tempfile.TemporaryDirectory() as at:
             at = os.path.realpath(at)
             tools = stand_in_tools(at)
-            commands = [c for job in ci_proofs.jobs(["x86"]) for c in played(job, at + "/out", JOBS="3" if job == "x86-ground" else "1", THREADS="4", **tools)[0]]
+            commands = [c for job in ci_proofs.jobs(["x86"]) if job not in ci_proofs.own_checks.JOBS for c in played(job, at + "/out", JOBS="3" if job == "x86-ground" else "1", THREADS="4", **tools)[0]]
             threads = lambda step: {c[c.index("--threads") + 1] for c in commands if c[0] == step}
             self.assertEqual((threads("logic"), threads("contracts")), ({"4"}, {"2"}))
             named = lambda step: [c[c.index("--crate-name") + 1] for c in commands if c[0] == step]
@@ -292,7 +292,7 @@ class Steps(unittest.TestCase):
             more = [c for job in ci_proofs.jobs(["x86-all"])[1:] for c in played(job, at + "/out", **tools)[0]]
             proved = [c[c.index("--crate-name") + 1] for c in more if c[0] == "theorem"]
             # Each job reports the steps that the plan has for it. The real jobs take hours, and the verdict comes after all of them.
-            self.assertEqual({r["job"]: sorted(r["steps"]) for r in results_of(at + "/out")}, {j: sorted(s) for j, s in ci_proofs.expected(["x86", "x86-all"]).items()})
+            self.assertEqual({r["job"]: sorted(r["steps"]) for r in results_of(at + "/out")}, {j: sorted(s) for j, s in ci_proofs.expected(["x86", "x86-all"]).items() if j not in ci_proofs.own_checks.JOBS})
             tested = [label.split(":")[-1] for label in ci_proofs.theorem_tests()[0]]
             self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source"]))
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])
@@ -938,6 +938,50 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         # Theorems that a part proves can't be called open, and the other way round.
         self.assertIn("the parts prove", found(rows=[(*r[:4], "open", r[5]) if r[1] == "theorem_test" else r for r in rows]))
         self.assertIn("the parts prove", found(rows=[(*r[:4], "part:x86", r[5]) if r[1] == "theorem_test" else r for r in rows]))
+
+    def test_lemmas_test_passes_over_no_crate(self):
+        """lemmas_test.sh finds crates by the names in their build files, and says nothing of one that has none."""
+        import lemmas
+        darwin = lemmas.OURS + "darwin"
+        with tempfile.TemporaryDirectory() as at:
+            lemmas.lay_out(at, True)
+            self.assertEqual(lemmas.name_in(f"{at}/{darwin}/BUILD.bazel"), "arm64_darwin")
+        real = lemmas.name_in
+        for name, said in (None, f"no name: {darwin}"), ("other", f"{darwin}/BUILD.bazel says other, and our scripts say arm64_darwin"):
+            with unittest.mock.patch.object(lemmas, "name_in", lambda build: name if build.endswith(darwin + "/BUILD.bazel") else real(build)):
+                code, text = lemmas.check(True)
+                self.assertEqual(code, 1); self.assertIn(said, text)
+
+    def test_the_trusted_files(self):
+        """The rule's own answer is that all is well. Then with a file too few in its list, one too many, and a library that isn't trusted."""
+        import trusted
+        words, = [w for rule, w in trusted.rules("logic/generated") if rule == "trusted_test"]
+        self.assertEqual(trusted.check("logic/generated", words)[0], [])
+        first, *rest = words["with_proofs"]
+        self.assertEqual(trusted.check("logic/generated", words | {"with_proofs": rest})[0], [first + " imports Proofs/"])
+        self.assertEqual(trusted.check("logic/generated", words | {"with_proofs": [first, *rest, "logic/specs/src/Lib.antt"]})[0], ["logic/specs/src/Lib.antt no longer imports Proofs/"])
+        self.assertIn("logic/triples is below a trusted library", trusted.check("logic/generated", words | {"folders": [f for f in words["folders"] if f != "logic/triples"]})[0])
+
+    def test_the_originals_own_checks(self):
+        import own_checks
+        self.assertEqual(own_checks.counted("test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured\nx\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0"), ([5, 1, 1], 2))
+        self.assertEqual(own_checks.counted("nothing"), ([0, 0, 0], 0))
+        # A project file that lists an axiom which its build file doesn't allow, in a library below.
+        with tempfile.TemporaryDirectory() as at:
+            for name, text in ("a", '{"mounts": {"B": "../b"}, "axioms": ["Prim.Axiom.lem"]}'), ("b", '{"mounts": {"A": "../a"}, "axioms": ["B.any"]}'):
+                os.mkdir(f"{at}/{name}"); put(f"{at}/{name}/antt-project.json", text)
+            self.assertEqual(own_checks.axioms_of(at + "/a") - own_checks.AXIOMS, {"B.any"})
+            put(at + "/b/antt-project.json", '{"\\u0061xioms": ["B.any"]}')
+            with self.assertRaises(ValueError): own_checks.axioms_of(at + "/a")
+        for folder, allowed in own_checks.libraries().items(): self.assertLessEqual(own_checks.axioms_of(f"{ci_proofs.REPO}/rattle/{folder}"), own_checks.AXIOMS | allowed, folder)
+        # cargo's exit code isn't enough: a run with no test, or with one that failed, isn't accepted.
+        with tempfile.TemporaryDirectory() as at:
+            def its(text, code=0):
+                result = ci_proofs.Result("antt-tests", at)
+                with contextlib.redirect_stdout(io.StringIO()): own_checks.run_tests(result, [sys.executable, "-c", f"import sys; print({text!r}); sys.exit({code})"])
+                return list(result.has["steps"].values())
+            self.assertEqual(its("test result: ok. 3 passed; 0 failed; 1 ignored;"), ["accepted"])
+            for text, code in ("", 0), ("test result: ok. 3 passed; 0 failed; 1 ignored;", 1), ("test result: FAILED. 3 passed; 1 failed; 1 ignored;", 0): self.assertEqual(its(text, code), ["refused"])
 
     def test_the_rules_of_a_build_file(self):
         import original

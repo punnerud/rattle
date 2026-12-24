@@ -37,6 +37,8 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
+| `x86-original` | The original's own checks that are no steps of a proof: `reference/check.sh`, `lemmas_test`, `trusted_test` and the AnTT libraries that no logic step reads | `build` |
+| `antt-tests` | AnTT's own `cargo test`, on which everything here rests, but for the tests marked `#[ignore]` | |
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
 | `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
 | `quick-ground`, `quick-theorems` 1 to 4, `quick-wrong` 1 to 10, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
@@ -44,13 +46,17 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `hardware` | The model against a Mac's processor. It checks no proof, and Linux can't do it | |
 | `verdict` | Fails unless every step has its result | all |
 
-With `all`, at most 14 jobs run at once, and one of them on macOS. Only one run goes at a time, and the weekly one beside it.
+With `all`, at most 16 jobs run at once, and one of them on macOS. Only one run goes at a time, and the weekly one beside it.
 
 The jobs call `prove.py`'s own functions. So an edit to its crates, theorems or wrong variants comes along, and `plan`
 fails if `prove.py` gets a step that no job runs.
 
 `check.sh` also proves the library for both targets, with `targets.py --prove`. **No job here does that yet.** `plan` only sees that
 `targets.tsv` names every crate with a theorem that depends on the target.
+
+**The jobs `x86-original` and `antt-tests` haven't been run on Linux yet.** `own_checks.py` runs both, and `original.tsv` says what is left out.
+`lemmas_test` sees that no spec names a module of `lemmas/`, which a reader of the specs may skip. It finds crates by their build files, so
+`lemmas.py` gives it one tree for x86-64 and one for ARM64, and fails if it would pass over a crate.
 
 ## The part `o3`
 

@@ -28,8 +28,9 @@ def names():
 
 def name_in(build):
     """As the test reads it."""
-    found = re.findall(r'^    name = "(\w+)",', open(build).read(), re.M) if os.path.exists(build) else []
-    return found[0] if found else None
+    if not os.path.exists(build): return None
+    with open(build) as f: found = re.search(r'^    name = "(\w+)",', f.read(), re.M)
+    return found and found[1]
 
 
 def lay_out(tree, arm64):
@@ -39,7 +40,8 @@ def lay_out(tree, arm64):
     at = {f: f for f in files if not f.startswith(OURS)}
     if arm64:
         over = OURS + "over/"
-        for f in open(f"{RATTLE}/{over}absent").read().split(): del at[f]
+        with open(f"{RATTLE}/{over}absent") as f: absent = f.read().split()
+        for f in absent: del at[f]
         at |= {f: f for f in files if f.startswith(OURS) and not f.startswith(over)}
         at |= {f.removeprefix(over): f for f in files if f.startswith(over + "compiler/")}
     for to, f in at.items():
@@ -63,7 +65,7 @@ def check(arm64, whole=False):
         except Fault as e: return 1, f"{e}\n"
         test = f"{RATTLE}/compiler/lemmas_test.sh"
         if whole:
-            text = open(test).read().replace("exit 1; }", "bad=1; }") + '[ -z "${bad:-}" ]\n'
+            with open(test) as f: text = f.read().replace("exit 1; }", "bad=1; }") + '[ -z "${bad:-}" ]\n'
             test = tree + "/lemmas_test.sh"
             with open(test, "w") as f: f.write(text)
         its = subprocess.run(["bash", test], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")

@@ -14,7 +14,8 @@ RATTLE = os.path.realpath(HERE + "/../..")
 
 def rules(folder):
     """Each rule of the folder's build file with its arguments, but for those that aren't plain texts and lists."""
-    for n in ast.walk(ast.parse(open(f"{RATTLE}/{folder}/BUILD.bazel").read())):
+    with open(f"{RATTLE}/{folder}/BUILD.bazel") as f: tree = ast.parse(f.read())
+    for n in ast.walk(tree):
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
             words = {}
             for k in n.keywords:
@@ -41,7 +42,7 @@ def check(folder, words):
     below(folder, words["library"].removeprefix(":"), found)
     wrong = [f"{f} is below a trusted library" for f in found
              if f.endswith("/tests") or not (f in words["folders"] or any((f + "/").startswith(b + "/") for b in words["below"]))]
-    code = ast.literal_eval(re.search(r'^_CODE = ("""(?s:.*?)""")', open(f"{RATTLE}/bazel/trusted.bzl").read(), re.M)[1])
+    with open(RATTLE + "/bazel/trusted.bzl") as f: code = ast.literal_eval(re.search(r'^_CODE = ("""(?s:.*?)""")', f.read(), re.M)[1])
     read = [f for lib in words["folders"] if lib in found for f in subprocess.run(["git", "-C", RATTLE, "ls-files", lib + "/src/*.antt"], capture_output=True, text=True, check=True).stdout.split()
             if "/src/Proofs" not in f]
     said = subprocess.run(["bash", "-c", code + '''
