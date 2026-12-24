@@ -10,7 +10,7 @@ import os, re, shutil, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 WORDS, sys.argv = sys.argv, sys.argv[:2]  # it knows no other arguments
-import parts, prove
+import parts, prove, refused
 from prove import A, B, CRATES, OUT, Proof, Surprise, below, lay_out
 
 O = B + "codegen/optimizing/"
@@ -722,32 +722,16 @@ def check(proof, crate, step):
     except Surprise as e: return str(e)
 
 
-def refusal(said, file):
-    """Where the first error is, what it says, and whether it can be about the claim that the change made false. A warning
-    isn't what refuses. An error in the changed file itself, or about names, fields or syntax, shows nothing of the claim, unless
-    it gives values for which a goal fails. But the
-    contract of changed code is in that code's file, so there a goal that isn't proved does, and nothing else. A lemma or an
-    example is refused where it is, for a claim that its proof no longer meets. The others
-    still have to be read: it may be only a text that no longer fits another."""
-    errors = re.findall(r"^.*?error: (.*)\n(?:(?!.*error: ).*\n)*?\s*--> (\S+?):(\d+)", said, re.M)
-    if not errors: return None, said.strip()[:300], False
-    # An example may be refused only because its text no longer fits, so what proves the claim goes first.
-    reason, at, line = next((e for e in errors if not e[1].endswith(EXAMPLES)), errors[0])
-    place, reason = f"{at}:{line}", reason[:300]
-    if file.endswith(at) or at.endswith(file):
-        if file.endswith(".rt"): return place, reason, "has goals that its tactic doesn't prove" in reason
-        # A tactic that gives values for which the goal fails has shown the claim false, wherever it stands.
-        first = re.split(r"^.*?error: ", said, maxsplit=2, flags=re.M)[1] if at == errors[0][1] else ""
-        if re.search(r"\bthe goal fails, (?:where it asks for\b[^\n]*\n?[^\n]* )?at `", first): return place, reason, True
-        return place, reason, "/lemmas/" in file and re.search("expected type|the two types|the two sides differ only where one has", reason) is not None
-    about_text = re.search(r"in scope|has no field|missing field|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
-    return place, reason, not about_text
+def refusal(said, file, text_of=lambda at: "", claim=None):
+    """Where the first error is, what it says, and whether it shows the variant wrong. ../refused.py has the rule."""
+    it = refused.judge(said, text_of, claim, EXAMPLES)
+    return it.place or None, it.reason, it.shown
 
 
 def one_wrong(tree, proof, variant):
     """Tries one of WRONG, and raises Surprise if it is accepted, refused by another step, or shows nothing. The control has
     to be accepted. No step writes what is known of the crates below the goals, so that is only linked."""
-    name, file, old, new, where = variant
+    (name, file, old, new, where), claim = variant[:5], (*variant[5:], None)[0]  # the lemma where it has to fail, if it says so
     goals = GOALS if not where or where.split()[0] in GOALS else (where.split()[0],)
     edits = [(file, old, new)] if isinstance(old, str) else old  # a list changes each place, everywhere it stands
     keep, texts = OUT + "/wrong", {}
@@ -774,9 +758,11 @@ def one_wrong(tree, proof, variant):
             if os.path.lexists(f"{tree}/rattle/{at}"): os.remove(f"{tree}/rattle/{at}")
             os.symlink(source, f"{tree}/rattle/{at}")
         shutil.rmtree(keep, ignore_errors=True)
+    refused.keep(OUT + "/said", name, said)
     if found != where: raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
     if not where: print(f"accepted: {name}", flush=True); return
-    place, reason, shown = refusal(said, file)
+    def text_of(at): return texts.get(at) or (open(f"{tree}/rattle/{at}").read() if os.path.exists(f"{tree}/rattle/{at}") else "")
+    place, reason, shown = refusal(said, file, text_of, claim)
     if not shown: raise Surprise(f"NOT SHOWN by {found}, at {place}: {name}\n    {reason}")
     print(f"refused by {found}, at {place}: {name}\n    {reason}", flush=True)
 
