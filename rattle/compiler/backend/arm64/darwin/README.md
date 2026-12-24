@@ -270,12 +270,16 @@ V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
 - **Premises about our own code**: `_lend`, the program's code and `_take_back` each come to the word after the call to it. They
   may ask the kernel on the way (`Way`), and what the thread may read and write can be something else afterwards, as when
   `_lend` maps a stack. After each of them the thread still has the block, the frame and the 4096 bytes below the block (`IsReady`).
-  **None of this is proved from the two routines' own words**, and no contract says yet which words they are.
+  **None of this is proved from the two routines' own words.** `hosted` proves which instructions each of them is
+  (`Lends` and `TakesBack` in `abi/ffi/hosted/specs/Entry.antt`), but not what those do.
 - **That they leave SP and `_enter`'s frame alone is no premise where they run with rights that leave the frame out**
   (`code_keeps`, `lend_keeps`, `take_back_keeps`, by `Within.antt`): no step of theirs writes SP or what they may not write.
   This covers only a stretch that asks the kernel for nothing. `_lend` asks it when it maps a stack, and so may the program's
   code, so for those it is still a premise.
 - **What it assumes about C** is 22 [below](#what-is-assumed).
+- **Its wrong variants**: `tests/wrong.py` has 7, all refused. 5 of those refusals count: registers that come back from the wrong
+  place, SP off by 16 at the return, V14 and V15 left out, the block kept in X21 while the code runs, and X22 stored in the
+  block's place. The other 2 let the code write the word at its SP, or C's registers in the frame, and show only that these premises are used.
 - **Not said**: what the code does with the arguments, that a panic ends the program before C is reached, and anything
   about `from_c`, by which a thread's end comes in.
 

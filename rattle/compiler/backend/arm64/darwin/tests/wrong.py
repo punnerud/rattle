@@ -228,8 +228,8 @@ wrong |= {
     "`_enter` leaves out V14 and V15": (EN, "0xAD463FEE,  -- LDP", "0xD503201F,  -- LDP", "gives_back"),
     "`_enter` keeps the block in X21 while the code runs": (EN, "0xF94003F5", "0xAA1503F5", "asks_again"),
     "`_enter` puts X22 where the code's SP is": (EN, "0xF81F0FF5", "0xF81F0FF6", "goes_there"),
-    "the code may write the word at its SP": (CC, "keeps_word : Same sp 8 before", "keeps_word : Same sp 0 before", "comes_back"),
-    "the code may write C's registers in the frame": (CC, "keeps_frame : Same (block + 224) 272 before", "keeps_frame : Same (block + 224) 48 before", "comes_back"),
+    "the code may write the word at its SP": (CC, "keeps_word : Same sp 8 before", "keeps_word : Same sp 0 before", "after_run"),
+    "the code may write C's registers in the frame": (CC, "keeps_frame : Same (block + 224) 272 before", "keeps_frame : Same (block + 224) 48 before", "after_run"),
     # A program that calls C.
     # That a program with the `_call_c` that moves SP isn't covered is a theorem, `copying_is_not_covered`.
     "a stub that loads another place of the page": (AC, ("load_word = 0xF8498210", "unscaled 16 16 152)"),
@@ -390,7 +390,8 @@ controls["the steps that the solver is given"] = (" ".join(dict.fromkeys(file fo
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits", "has_room"]; rings = ["finds_one"]
 # Refused because a premise is weaker, and the solver shows a case where the claim is then false: the theorem uses that premise.
 premises = {*solved, "a promise about the first thread only",
-            "a new thread's room that nothing promises"}
+            "a new thread's room that nothing promises",
+            "the code may write the word at its SP", "the code may write C's registers in the frame"}
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
 proof.must = lambda *_: None  # It has checked the logic already, and only its words are needed.
