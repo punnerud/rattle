@@ -356,7 +356,7 @@ WRONG = [
     ("the encoder shifts memory where a flag is read later", CHANGED_CODE, "if sets || by == 0 ||", "if by == 0 ||", "arm64_performs theorem"),
     ("with VEX a comparison keeps the flags", WORDS_FOR, "origin sets (Inst.Op _ op) f = operation_origin sets op f", "origin sets (Inst.Op _ op) f = Origin.kept", "arm64_performs contracts"),
     ("with VEX the general registers may hold anything", A + "performs/lemmas/Coded.antt", "Shows host (set_high core high) pc cpu", "Shows host (record core { gpr = high }) pc cpu", "arm64_performs contracts"),
-    ("a count keeps the flags", A + "performs/specs/Words.antt", "(Op.Bits _ _ _ _) _ = Origin.lost", "(Op.Bits _ _ _ _) _ = Origin.kept", "arm64_performs contracts"),
+    ("a count keeps the flags", BITS, "after_bits sets f = cond sets (after_integers f) Origin.lost", "after_bits sets f = cond sets (after_integers f) Origin.kept", "arm64_performs contracts"),
     ("BT moves the bit up", BITS, "shift_by_word (is_long s) false 16", "shift_by_word (is_long s) true 16", "arm64_performs contracts"),
     ("BT keeps ZF", BITS, "after_bit Flag.cf = Origin.set\n", "after_bit Flag.cf = Origin.set\nafter_bit Flag.zf = Origin.kept\n", "arm64_performs contracts"),
     ("BT leaves CF itself in C", BITS, "end_word 16, flip ]", "end_word 16, 0xD503201F ]", "arm64_performs contracts"),
