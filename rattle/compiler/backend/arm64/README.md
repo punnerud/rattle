@@ -261,7 +261,9 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   X17, with the distance as the last word. The option may be used for some crates only.
   The long form takes 24 bytes where ADR, a push and BL take 12, and has two instructions more. It also
   costs one mispredicted return: the address that is pushed is after the distance, one word past the one that BLR gives
-  the processor to predict from. A program that links without the option shouldn't have it. In the older encoder's code, BL and B
+  the processor to predict from. With the option everywhere, a
+  program that does little but call (fib) took 3.3 times the cycles, a compression 1.14 times, one that counts words 1.47 times and SHA-256 no
+  more than before, on an M3 Pro that ran other work too. A program that links without the option shouldn't have it. In the older encoder's code, BL and B
   reach 128 MiB and a conditional branch 1 MiB. ADRP reaches 4 GiB.
 - Foreign functions have to come with a proof.
 - **C that a program calls** keeps x19 to x29 and `sp`: Arm's AAPCS64 promises that under "General-purpose Registers",
