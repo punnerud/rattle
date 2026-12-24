@@ -185,6 +185,7 @@ not given to the driver.
   `extern "C"` and of constants with the baseline.
 - `RATTLE_BIN=... tests/rattle-mac/verdict-target.sh` checks that a verdict for aarch64-macos needs `--mir`.
 - `RATTLE_BIN=... tests/rattle-mac/near-jumps.sh WORK` checks the encoder's jumps in a function of 128 MiB less four bytes, where one word reaches from end to end, and that 128 MiB takes the long form.
+- `RATTLE_BIN=... tests/rattle-mac/call-kinds.sh WORK [baseline|quick|o3]...` builds a program that calls C, is called by it and starts threads with each part of the compiler, and checks that all calls and returns in it are of one kind: plain branches both, or linking ones answered by `RET`. A mix gives right answers, but the processor mispredicts the returns, so no other test finds it. `call_kinds.py PROGRAM...` checks programs that are built.
 - `RATTLE_BIN=... tests/rattle-mac/large-memory.sh WORK` checks that a program of 2 GiB or more of memory is refused, and that one from 2.04 GB gets a warning ([why](../../tests/rattle-mac/large-programs.md)).
 - `RATTLE_BIN=... tests/rattle-mac/large-data.sh WORK` builds and runs programs with up to 1.76 GB of data in the file, below and above the 1 GiB where Apple's `ld` needs an option that build.sh gives it (about an hour).
 - `RATTLE_BIN=... tests/rattle-mac/large-link.sh WORK` checks what happens above that limit if a later `ld` refuses the option.
