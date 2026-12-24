@@ -9,25 +9,32 @@
     ci_proofs.py unpack ARCHIVE OUT [SUM]       unpacks it, if it has that sum
     ci_proofs.py verdict PARTS RESULTS NEEDS    fails unless every expected step was accepted. NEEDS is GitHub's `needs`, as a file
 
-PARTS is `all`, or some of: arm64 x86 recheck hardware. The steps are prove.py's own functions, so an edit to that
+PARTS is some of: arm64 x86 recheck hardware x86-all o3. `all` is the first four, and `all o3` adds one. The steps are prove.py's own functions, so an edit to that
 script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run."""
-import contextlib, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, time
+import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../..")
 ARM64 = REPO + "/rattle/compiler/backend/arm64"
 PARTS = ("arm64", "x86", "recheck", "hardware")
+# Only when they are named: the x86-64 theorems of the compiler's other crates, and what performs/prove.py proves of the optimizer.
+MORE = ("x86-all", "o3")
+O3 = ARM64 + "/performs/prove.py"
 # full7: the crates whose x86-64 theorems we run before a release, beside check.sh.
-X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho macho_image link resolve cli rattle".split()
+X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_image link resolve cli rattle".split()
+# Crates below those that have no theorem, by their own README.md, and the ones in X86 whose theorems rest on what they claim.
+UNPROVED = {"macho": ["cli", "rattle"]}
 X86_TOPS = ("compiler/cli/rattle", "compiler/backend/link", "compiler/resolve")
 AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step isn't given it, so it must do without.
-GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4}
+GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 12, "o3-wrong": 10}
 # Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "codegen": 210}
 # The changes that prove.py tries one at a time, each in a function of its own.
 SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord",
-          "plain_load": "a plain load of a shared word"}
+          "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
+# Those that try several, with the lists that name them. A name comes with what it is about, as the first of each list is a comment.
+SEVERAL = {"wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE"))}
 
 
 def load(out="/none"):
@@ -41,10 +48,26 @@ def load(out="/none"):
     return prove
 
 
+def load_o3(out="/none"):
+    """performs/prove.py as a module, which adds its crates to prove.py's."""
+    prove = load(out)
+    spec = importlib.util.spec_from_file_location("o3_prove", O3)
+    o3 = importlib.util.module_from_spec(spec)
+    old, sys.argv = sys.argv, ["prove.py", out]
+    try: spec.loader.exec_module(o3)
+    finally: sys.argv = old
+    prove.below.cache_clear()
+    names = [name for name, *_ in o3.WRONG]
+    if len(set(names)) != len(names): raise SystemExit("two of O3's wrong variants have one name")
+    return o3
+
+
 # ---------------------------------------------------------------------------------------------------- x86
 
+@functools.cache
 def rule_of(folder, name):
-    for m in re.finditer(r"^\w+\(\n(.*?)^\)", open(f"{REPO}/rattle/{folder}/BUILD.bazel").read(), re.M | re.S):
+    with open(f"{REPO}/rattle/{folder}/BUILD.bazel") as f: text = f.read()
+    for m in re.finditer(r"^\w+\(\n(.*?)^\)", text, re.M | re.S):
         if f'\n    name = "{name}"' in "\n" + m[1]: return m[1]
     raise SystemExit(f"no rule {folder}:{name}")
 
@@ -52,21 +75,74 @@ def rule_of(folder, name):
 def folder_of(path): return path.removeprefix("build/").removesuffix("/src/main.rt")
 
 
-def x86_crates():
-    """The crates below X86_TOPS as prove.py's CRATES has them, from their BUILD.bazel files. A crate whose source the build
+@functools.cache
+def theorem_tests():
+    """The labels of the crates under compiler/ that a theorem_test proves, and how many more are in folders of tests."""
+    labels, in_tests = [], 0
+    for at, folders, names in os.walk(REPO + "/rattle/compiler"):
+        folders.sort()
+        if "BUILD.bazel" not in names: continue
+        folder = os.path.relpath(at, REPO + "/rattle")
+        with open(at + "/BUILD.bazel") as f: rules = re.findall(r"^theorem_test\(\n(.*?)^\)", f.read(), re.M | re.S)
+        if "tests" in folder.split("/"): in_tests += len(rules); continue
+        labels += [re.sub("^:", folder + ":", re.search(r'\n    crate = "([^"]+)"', "\n" + r)[1]).removeprefix("//") for r in rules]
+    return labels, in_tests
+
+
+def attribute(rule, name):
+    """An attribute of a rule as its text, or nothing."""
+    m = re.search(rf"\n    {name} = (\[.*?\]|[^\n]*?),?\n", "\n" + rule, re.S)
+    return m and m[1]
+
+
+def without_theorem(crates):
+    """Those that the build files give no theorem: no theorem_test, nothing that is proved on a build, and no proofs."""
+    tested = {label.split(":")[-1] for label in theorem_tests()[0]}
+    return [c for c, (path, *_) in crates.items() if c not in tested and attribute(rule_of(folder_of(path), c), "proves_on_build") == "False"
+            and not os.path.isdir(f"{REPO}/rattle/{folder_of(path)}/proofs")]
+
+
+def is_library(crates, c): return crates[c][0].startswith("library/")
+
+
+def others(prove):
+    """The crates of x86-all: all that have a theorem, but for those in X86 and the library's."""
+    none = without_theorem(prove.CRATES)
+    return [c for c in prove.CRATES if c not in X86 and c not in none and not is_library(prove.CRATES, c)]
+
+
+def not_here(parts):
+    """What the parts that ran leave to say about the x86-64 theorems, from the build files."""
+    if "x86-all" not in parts: return []
+    crates, said = x86_crates([*X86_TOPS, *theorem_tests()[0]]), []
+    said += [f"{c} has no theorem, by its BUILD.bazel." for c in without_theorem(crates)]
+    library = [c for c in crates if is_library(crates, c) and not (c in X86 and "x86" in parts)]
+    more = [n for n in sorted(os.listdir(REPO + "/rattle/library")) if n not in crates and n != "third_party" and os.path.isdir(f"{REPO}/rattle/library/{n}")]
+    said.append(f"The library's theorems weren't checked here: {', '.join(library + more)}.")
+    for c in library:
+        if left := attribute(rule_of(folder_of(crates[c][0]), c), "unproved"): said.append(f"{c} has unproved modules, by its BUILD.bazel: {', '.join(re.findall(chr(34) + '([^' + chr(34) + ']+)', left)[::2])}.")
+    if "x86" not in parts: said.append(f"The theorems of part x86 weren't checked here: {', '.join(X86)}.")
+    said.append(f"{theorem_tests()[1]} theorem_tests in folders of tests weren't run.")
+    return said
+
+
+def x86_crates(tops=X86_TOPS):
+    """The crates below these as prove.py's CRATES has them, from their BUILD.bazel files. A crate whose source the build
     computes is under build/."""
     crates = {"core": ["library/core"]}
     def add(label):
         folder, _, name = label.partition(":")
         name = name or folder.split("/")[-1]
-        if name in crates: return name
+        if name in crates:
+            assert folder_of(crates[name][0]) == folder, f"two crates are named {name}"
+            return name
         deps = re.search(r"\n    deps = \[(.*?)\]", "\n" + rule_of(folder, name), re.S)
         its = [add(d) for d in re.findall(r'"//([^"]+)"', deps[1])] if deps else []
         at = f"{REPO}/rattle/{folder}/src/"
         path = folder if os.path.exists(at + "lib.rt") else folder + "/src/main.rt" if os.path.exists(at + "main.rt") else "build/" + folder
         crates[name] = [path, "core", *(d for d in its if d != "core")]
         return name
-    for top in X86_TOPS: add(top)
+    for top in tops: add(top)
     return crates
 
 
@@ -76,12 +152,18 @@ def libraries_of(name):
     return {n: folder for folder, n in re.findall(r'"//([^"]+)": "([^"]+)"', block)}
 
 
-def for_x86(prove):
-    """Turns prove.py into the check of the compiler's own crates, with upstream's assembler and nothing from over/."""
+def for_x86(prove, every=False):
+    """Turns prove.py into the check of the compiler's own crates, with upstream's assembler and nothing from over/. With `every`
+    it is about the crates of x86-all, and not those in X86."""
     import layers
-    prove.CRATES.clear(); prove.CRATES.update(x86_crates())
-    prove.THEOREMS = {c: ["its functions meet their contracts"] for c in X86}
+    prove.CRATES.clear(); prove.CRATES.update(x86_crates([*X86_TOPS, *theorem_tests()[0]] if every else X86_TOPS))
+    prove.THEOREMS = {c: ["its functions meet their contracts"] for c in (others(prove) if every else X86)}
     prove.below.cache_clear()
+    for c in X86:
+        if not os.path.isdir(f"{REPO}/rattle/{folder_of(prove.CRATES[c][0])}/proofs"): raise SystemExit(f"{c} is in X86, and has no proofs/, so no theorem")
+    for c, above in UNPROVED.items():
+        if os.path.isdir(f"{REPO}/rattle/{folder_of(prove.CRATES[c][0])}/proofs"): raise SystemExit(f"{c} is in UNPROVED, and has proofs/ now")
+        if above != (its := [d for d in X86 if c in prove.below(d)]): raise SystemExit(f"UNPROVED: {c} is below {its}, not {above}")
     # //compiler:logic has some libraries that backend_logic lacks. Only the last layer has them.
     whole, backend = libraries_of("logic"), libraries_of("backend_logic")
     more = [(n, f) for n, f in whole.items() if n not in backend]
@@ -94,6 +176,7 @@ def for_x86(prove):
     layer_of = layers.layer_of
     layers.layer_of = lambda c, library, build, model: "base" if c == "logic_hashes" else layer_of(c, library, build.replace("/rattle/build/", "/rattle/"), model)
 
+    prove.UNMEASURED = True
     # The record and over/absent are about the ARM64 tree. Here nothing may be left out.
     left_out = prove.parts.left_out
     def none_left_out(proof, crates, wanted, proved):
@@ -117,8 +200,12 @@ def for_x86(prove):
             axioms = re.search(r"\n    axioms = \[(.*?)\]", rule, re.S)
             asks = re.findall(r'"([^"]+)"', axioms[1]) if axioms else []
             if "\n    unproved = " in rule or asks != AXIOMS.get(crate, []): raise prove.Surprise(f"{crate} asks for something unproved")
+            # needs_type_depth and sliced aren't passed on either, but without them a step only refuses more.
+            for name in ("processor", "crate_features", "debug_assertions", "crate_edition", "crate_env"):
+                if attribute(rule, name): raise prove.Surprise(f"{crate} is proved with {name}, which this step doesn't pass on")
             self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
                                          *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
+            self.typing(crate)
     return Proof
 
 
@@ -147,18 +234,39 @@ def split(names, count, weight):
 def changes(prove):
     """Every wrong variant that prove.py tries on finished outputs: words, theorems, and the single ones."""
     return ([("word", name) for name, *_ in prove.WRONG_WORDS] + [("theorem", name) for name, *_ in prove.WRONG_THEOREMS]
-            + [("single", name) for name in SINGLE])
+            + [("single", name) for name in SINGLE] + [("several", name) for name in SEVERAL if hasattr(prove, name)])
+
+
+def several(prove, name):
+    """The steps of a function that tries several."""
+    about, lists = SEVERAL[name]
+    return [f"arm64 {'control accepted' if it[-1] is None else 'wrong one refused'}: {about}, {it[0]}" for l in lists for it in getattr(prove, l)]
+
+
+@functools.cache
+def size_of(folder):
+    """Bytes of code, specs and proofs."""
+    at = f"{REPO}/rattle/{folder}"
+    return sum(os.path.getsize(f"{f}/{n}") for part in ("src", "specs", "lemmas", "proofs") for f, _, names in os.walk(f"{at}/{part}") for n in names)
+
+
+def guess(prove, crate):
+    """Seconds for the split, until a run has measured them: the crates that we have times for took 8 to 30 for each 100 KB."""
+    return SECONDS.get(crate) or 10 + size_of(folder_of(prove.CRATES[crate][0])) / 5000 * (2 if is_big(prove, crate) else 1)
 
 
 def group(prove, job):
     kind, number = re.fullmatch(r"(.*)-(\d+)", job).groups()
-    if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: 3 if c[0] == "word" else 2)[int(number) - 1]
+    if kind == "x86-all": return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
+    if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: {"word": 3, "several": 10}.get(c[0], 2))[int(number) - 1]
     return split(list(prove.THEOREMS), GROUPS[kind], lambda c: SECONDS.get(c, 60))[int(number) - 1]
 
 
 def asked(text):
-    parts = list(PARTS) if text.split() == ["all"] else text.split()
-    if not parts or set(parts) - set(PARTS): raise SystemExit(f"parts: `all`, or some of {' '.join(PARTS)}")
+    parts = text.split()
+    if parts[:1] == ["all"] and not set(parts[1:]) - set(MORE): parts[:1] = PARTS
+    if not parts or set(parts) - {*PARTS, *MORE}: raise SystemExit(f"parts: some of {' '.join(PARTS + MORE)}, or `all`, which may have {' or '.join(MORE)} after it")
+    if "o3" in parts and not os.path.exists(O3): raise SystemExit("this commit has no performs/prove.py, so there is no part o3")
     if "recheck" in parts and "arm64" not in parts: raise SystemExit("recheck needs arm64, whose terms it reads")
     return parts
 
@@ -166,29 +274,53 @@ def asked(text):
 def jobs(parts):
     own = {"arm64": ["arm64-ground", *(f"{k}-{i + 1}" for k in ("arm64-theorems", "arm64-wrong") for i in range(GROUPS[k])), "arm64-model"],
            "x86": ["x86-ground", *(f"x86-theorems-{i + 1}" for i in range(GROUPS["x86-theorems"]))],
+           "x86-all": ["x86-ground", *(f"x86-all-{i + 1}" for i in range(GROUPS["x86-all"]))],
+           "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"]))],
            "recheck": ["recheck"], "hardware": ["hardware"]}
-    return [j for p in parts for j in own[p]]
+    return list(dict.fromkeys(j for p in parts for j in own[p]))
 
 
 def steps_of(job):
     """What the job has to have accepted, or seen refused."""
+    if job.startswith("o3-"): return o3_steps(job)
     prove = load()
-    if job.startswith("x86"): for_x86(prove)
+    if job.startswith("x86"): for_x86(prove, job.startswith("x86-all-"))
     side = job.split("-")[0]
     ground = list(dict.fromkeys(d for c in prove.THEOREMS for d in [*prove.below(c), c]))
     if job.endswith("-ground"):
         import layers
         return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
-    if "-theorems-" in job: return [f"{side} {c} theorem" for c in group(prove, job)]
+    if re.search(r"-(theorems|all)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
     if "-wrong-" in job:
         controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
         its = group(prove, job)
-        found = [f"arm64 control accepted: {n}" if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for _, n in its]
+        found = [f"arm64 control accepted: {n}" if n in controls else f"arm64 wrong one refused: {SINGLE.get(n, n)}" for k, n in its if k != "several"]
+        for kind, name in its: found += several(prove, name) if kind == "several" else []
+        if ("single", "first_value") in its: found.append(f"arm64 control accepted: {SINGLE['first_value']}")
         return ["arm64 control accepted: only a comment"] * any(k == "word" for k, _ in its) + found
     if job == "arm64-model": return [f"arm64 wrong model refused by the proofs: {n}" for n, *_ in prove.WRONG_MODEL]
     if job == "hardware": return ["hardware model agrees"] + [f"hardware wrong model refused: {n}" for n, *_ in prove.WRONG_MODEL]
     if job == "recheck": return ["recheck statements", "recheck wrong ones refused"]
     raise SystemExit(f"no job {job}")
+
+
+def o3_steps(job):
+    o3 = load_o3()
+    import layers  # beside prove.py, which `load` has put in the path
+    if job == "o3-ground":
+        return ["o3 modules left out are the recorded ones"] + [f"o3 {l} logic" for l in layers.LAYERS] + [f"o3 {c} {s}" for c in o3.crates_needed() for s in ("interface", "codegen-interface", "contracts")]
+    if job == "o3-theorems": return [f"o3 {c} {s}" for c in o3.GOALS for s in ("theorem", "typing")]
+    return [o3_name(variant) for variant in o3_group(o3, job)]
+
+
+def o3_name(variant): return f"o3 {'wrong one refused' if variant[-1] else 'control accepted'}: {variant[0]}"
+
+
+def o3_group(o3, job):
+    """One that `theorem` has to refuse goes through every crate's contracts first."""
+    of = {name: (name, *rest) for name, *rest in o3.WRONG}
+    names = split(list(of), GROUPS["o3-wrong"], lambda n: 5 if (of[n][-1] or "").endswith("theorem") else 2)[int(job.split("-")[-1]) - 1]
+    return [of[n] for n in names]
 
 
 def fresh(*words):
@@ -206,22 +338,23 @@ def expected(parts):
 class Result:
     """A job's result, written after each step, so that a job that is ended leaves what it had."""
     def __init__(self, job, at):
-        self.at = f"{at}/{job}.json"
+        self.at, self.lock = f"{at}/{job}.json", threading.RLock()  # a ground job runs several steps at once
         self.has = {"job": job, "commit": os.environ["COMMIT"], "run": os.environ["RUN"], "finished": False, "steps": {}, "commands": [], "used": {}, "made": {}}
         for tool in ("RATTLE", "ANTT", "ANTT_CORE"):
             if os.path.isfile(os.environ.get(tool, "")): self.has["used"][tool.lower()] = sum_of(os.environ[tool])
         self.write()
 
     def write(self):
-        with open(self.at + ".new", "w") as f: json.dump(self.has, f, indent=1)
-        os.replace(self.at + ".new", self.at)
+        with self.lock:
+            with open(self.at + ".new", "w") as f: json.dump(self.has, f, indent=1)
+            os.replace(self.at + ".new", self.at)
 
     def step(self, name, result="accepted"):
-        self.has["steps"][name] = result; self.write()
+        with self.lock: self.has["steps"][name] = result; self.write()
 
     def command(self, name, code, seconds, usage):
         peak = usage.ru_maxrss // (1024 if sys.platform == "linux" else 1 << 20)
-        self.has["commands"].append([name, code, round(seconds, 1), round(usage.ru_utime + usage.ru_stime, 1), peak]); self.write()
+        with self.lock: self.has["commands"].append([name, code, round(seconds, 1), round(usage.ru_utime + usage.ru_stime, 1), peak]); self.write()
 
 
 def measured(result, note=lambda crate, step, code: None):
@@ -253,7 +386,9 @@ class Lines(io.TextIOBase):
 
 
 def is_big(prove, crate):
-    """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get one."""
+    """Whether upstream gives the crate's proof more memory than most. A theorem takes more with each thread, so these get one,
+    except for ARM64: there the largest took 2.2 GB with one, of 16."""
+    if not getattr(prove, "UNMEASURED", False): return False
     with open(f"{REPO}/rattle/{folder_of(prove.CRATES[crate][0])}/BUILD.bazel") as f: return bool(re.search(r"\n    (large = True|proof_megabytes = )", f.read()))
 
 
@@ -273,9 +408,48 @@ def given(Proof, prove):
     return Given
 
 
+def x86_all(prove, Proof, tree, crates, result):
+    """The theorems of these crates. Unlike in the other jobs, one that is refused doesn't keep the rest from being tried.
+    The contracts of crates that X86_TOPS don't reach aren't in the ground, so they are made here."""
+    own, proof = Proof(tree, prove.OUT + "/proved"), given(Proof, prove)(tree, prove.OUT + "/proved")
+    needed = [d for d in prove.CRATES if any(d == c or d in prove.below(c) for c in crates)]
+    found = prove.parts.left_out(own, prove.CRATES, needed, prove.THEOREMS)
+    if gone := prove.parts.told(found): raise prove.Surprise(gone)
+    def note(crate, step, code):
+        if step in ("theorem", "typing"): result.step(f"x86 {crate} {step}", "refused" if code else "accepted")
+    prove.run = measured(result, note)
+    memory = lambda c: int(attribute(rule_of(folder_of(prove.CRATES[c][0]), c), "proof_megabytes") or 0)
+    refused = []
+    for crate in sorted(crates, key=memory):  # the largest last, since one that takes all memory can end the job
+        try:
+            for d in [*prove.below(crate), crate]:
+                if os.path.exists(f"{own.out}/{d}.contracts"): continue
+                own.interface(d)
+                code, said = own.contracts(d)
+                if code: raise prove.Surprise(f"{d} contracts was refused:\n{said[:6000]}")
+            proof.theorem(crate)
+        except prove.Surprise as e:
+            refused.append(crate)
+            for s in ("theorem", "typing"):
+                if f"x86 {crate} {s}" not in result.has["steps"]: result.step(f"x86 {crate} {s}", "not tried")
+            print(f"REFUSED: {crate}: {e}", flush=True)
+    if refused: raise prove.Surprise(f"refused, with the reasons in the log: {', '.join(refused)}")
+
+
 def outcome(prove, crate, step, found):
     """`accepted`, or how many of the crate's modules that is about, as prove.py says it."""
-    return prove.parts.verdict(crate, found) if step in ("contracts", "theorem") else "accepted"
+    return prove.parts.verdict(crate, found) if step in ("contracts", "theorem", "typing") else "accepted"
+
+
+def logic(prove, proof, side, result):
+    """The logic, one layer after another with all threads. With JOBS over 1 the steps after it get half as many each."""
+    own = proof.must
+    def must(layer, step, *more):
+        own(layer, step, *more)
+        if step == "logic": result.step(f"{side} {layer} logic")
+    proof.must = must
+    proof.logic()
+    if prove.JOBS > 1: prove.THREADS = str(max(1, int(prove.THREADS) // 2))
 
 
 def ground(prove, Proof, tree, result):
@@ -291,21 +465,47 @@ def ground(prove, Proof, tree, result):
     def note(crate, step, code):
         if not code and step != "logic": result.step(f"{side} {crate} {step}", outcome(prove, crate, step, found))
     prove.run = measured(result, note)
-    logic = proof.must
-    def must(layer, step, *more):
-        logic(layer, step, *more)
-        if step == "logic": result.step(f"{side} {layer} logic")
-    proof.must = must
-    proof.logic()
+    logic(prove, proof, side, result)
     crates, prove.THEOREMS = list(prove.THEOREMS), {}  # with none, `prove` stops at the contracts
     prove.prove(proof, crates)
+
+
+def run_o3(job, out, result):
+    """performs/prove.py's own steps: what is below the goals, the goals' theorems, or some of the wrong variants."""
+    import layers
+    o3 = load_o3(out)
+    prove, tree = o3.prove, o3.OUT + "/tree"
+    prove.lay_out(tree)
+    if job == "o3-ground" and os.path.exists(o3.OUT + "/proved"): raise prove.Surprise("there are results here already")
+    proof = prove.Proof(tree, o3.OUT + "/proved")
+    found = o3.left_out(proof)
+    def note(crate, step, code):
+        if step != "logic": result.step(f"o3 {crate} {step}", "refused" if code else outcome(prove, crate, step, found))
+    prove.run = measured(result, note)
+    def must(crate, step):
+        if said := o3.check(proof, crate, step): raise prove.Surprise(f"{crate} {step} was refused:\n{said[:6000]}")
+    if job == "o3-ground":
+        result.has["left_out"] = found
+        result.step("o3 modules left out are the recorded ones")
+        logic(prove, proof, "o3", result)
+        layers.together([(c, prove.below(c), lambda c=c: must(c, "contracts")) for c in o3.crates_needed()], prove.JOBS)
+    elif job == "o3-theorems":
+        for crate in o3.GOALS: must(crate, "theorem")
+    else:
+        prove.run, failed = measured(result), []
+        for variant in o3_group(o3, job):
+            try: o3.one_wrong(tree, proof, variant)
+            except prove.Surprise as e: failed.append(variant[0]); result.step(o3_name(variant), "shows nothing"); print(f"FAILED: {e}", flush=True)
+            else: result.step(o3_name(variant))
+        if failed: raise prove.Surprise(f"wrong variants that show nothing, with the reasons in the log: {'; '.join(failed)}")
 
 
 def wrong(prove, tree, job, result):
     controls = {name for name, _, module in prove.WRONG_THEOREMS if module is None}
     def see(line):
-        if m := re.fullmatch(r"accepted: control, (.*)", line): result.step(f"arm64 control accepted: {m[1]}")
-        elif m := re.fullmatch(r"refused in [^:]*: (.*)", line): result.step(f"arm64 wrong one refused: {m[1]}")
+        if m := re.fullmatch(r"accepted: control, (.*)", line): result.step(f"arm64 control accepted: {about}{m[1]}")
+        elif m := re.fullmatch(r"refused in [^:]*: (.*)", line): result.step(f"arm64 wrong one refused: {about}{m[1]}")
+    about = ""
     prove.run = measured(result)
     proof = prove.Proof(tree, prove.OUT + "/proved")
     its = group(prove, job)
@@ -317,6 +517,9 @@ def wrong(prove, tree, job, result):
         if prove.WRONG_THEOREMS: prove.wrong_theorems(tree, proof)
         for name in SINGLE:
             if name in of("single"): getattr(prove, name)(tree, proof)
+        for name in of("several"):
+            about = SEVERAL[name][0] + ", "
+            getattr(prove, name)(tree, proof)
 
 
 def model(prove, result):
@@ -374,14 +577,16 @@ def run(job, out):
         if job.startswith("arm64") and job != "arm64-model":
             prove.only_contracts(); prove.lay_out(tree); prove.fits_together(tree)
         if job == "arm64-ground": ground(prove, prove.Proof, tree, result)
+        elif job.startswith("o3-"): run_o3(job, out, result)
         elif job == "arm64-model": model(prove, result)
         elif job.startswith("arm64-wrong-"): wrong(prove, tree, job, result)
         elif job == "hardware": hardware(prove, result)
         elif job == "recheck": recheck(prove, result)
         else:
             Proof = prove.Proof
-            if job.startswith("x86"): Proof = for_x86(prove); lay_out_x86(prove, tree)
+            if job.startswith("x86"): Proof = for_x86(prove, job.startswith("x86-all-")); lay_out_x86(prove, tree)
             if job == "x86-ground": ground(prove, Proof, tree, result)
+            elif job.startswith("x86-all-"): x86_all(prove, Proof, tree, group(prove, job), result)
             else:
                 side = job.split("-")[0]
                 found, left_out = {}, prove.parts.left_out
@@ -433,7 +638,7 @@ def unpack(archive, out, sum=None):
 def parts_of(results):
     """What the steps of a crate with modules left out have to say, from the lists of the ground jobs."""
     return {f"{r['job'].split('-')[0]} {crate} {step}": load().parts.verdict(crate, r["left_out"])
-            for r in results if "left_out" in r for crate, (_, gone) in r["left_out"].items() if gone for step in ("contracts", "theorem")}
+            for r in results if "left_out" in r for crate, (_, gone) in r["left_out"].items() if gone for step in ("contracts", "theorem", "typing")}
 
 
 def faults(want, results, needs, commit, run, tools):
@@ -479,14 +684,18 @@ def verdict(parts, folder, needs):
     tools = {k: os.environ.get(k.upper() + "_SUM", "") for k in ("rattle", "antt", "antt_core")}
     want = expected(parts)
     found = faults(want, results, json.load(open(needs)), commit, run, tools)
-    is_full = set(parts) == set(PARTS)
+    is_full = set(parts) >= set(PARTS)
     lists = [r["left_out"] for r in results if "left_out" in r]
     in_part = [f"{c} ({n - len(gone)} of {n} modules)" for l in lists for c, (n, gone) in l.items() if gone]
     full = "ACCEPTED: the full check" + (f", with crates accepted in part: {', '.join(in_part)}" if in_part else "")
     head = "FAILED" if found else full if is_full else f"ACCEPTED, BUT THIS IS NO FULL CHECK: only {' '.join(parts)}" + (f". Accepted in part: {', '.join(in_part)}" if in_part else "")
+    rests = [f"{' and '.join(above)} rest on {c}, which has no theorem" for c, above in UNPROVED.items()] if "x86" in parts else []
+    if rests and not found: head += ". " + ". ".join(rests)
     said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which this run built from that commit. "
             "**The compiler that we ship for the Mac didn't run here, so a pass says nothing about that binary.**", ""]
+    if os.path.exists(O3) and "o3" not in parts: said += ["**What performs/prove.py proves of the optimizer wasn't checked here**: that is part `o3`.", ""]
+    if more := not_here(parts): said += ["What isn't in this about x86-64:", "", *("- " + m for m in more), ""]
     said += ["```", *found[:200], "```", ""] if found else []
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
     print("\n".join(said))
@@ -500,8 +709,8 @@ def main():
         case ["plan", parts]:
             its = asked(parts)
             print("parts=" + " ".join(its))
-            for p in PARTS: print(f"{p}={'yes' if p in its else 'no'}")
-            for k, n in GROUPS.items(): print(f"{k}={json.dumps(list(range(1, n + 1)))}")
+            for p in PARTS + MORE: print(f"{p}={'yes' if p in its else 'no'}")
+            for k, n in GROUPS.items(): print(f"{k + '-groups' * (k in MORE)}={json.dumps(list(range(1, n + 1)))}")
         case ["steps", job]: print("\n".join(steps_of(job)))
         case ["expected", parts]:
             for job, steps in expected(asked(parts)).items():

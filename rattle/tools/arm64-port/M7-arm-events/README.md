@@ -75,7 +75,7 @@ negative run must reject exactly the named theorems.
 
 * The harness checks a unique external PC-relative BR26 relocation to
   `_pthread_create` on a zero-displacement BL. The object supplies the
-  instruction words including the ADR that points 144 bytes ahead to the
+  instruction words including the ADR that points 152 bytes ahead to the
   callback. The words are checked before the harness executes them.
 * `request` models X0 pointing to writable pthread storage at SP, X1 as
   null attributes, X2 as the start address and X3 as the header pointer.

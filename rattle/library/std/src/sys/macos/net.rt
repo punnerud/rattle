@@ -61,6 +61,8 @@ const SO_BROADCAST: i32 = 0x20;
 const SO_SNDTIMEO: i32 = 0x1005;
 const SO_RCVTIMEO: i32 = 0x1006;
 const SO_ERROR: i32 = 0x1007;
+const SO_TYPE: i32 = 0x1008;
+const SOCK_STREAM: u32 = 1;
 const IPPROTO_IP: i32 = 0;
 const IP_TTL: i32 = 4;
 const IP_MULTICAST_TTL: i32 = 10;
@@ -472,14 +474,32 @@ pub(crate) fn sendto(file: u32, bytes: &[u8], flags: u32, address: Option<&[u8]>
     answer(unsafe { darwin_sendto(file.cast_signed(), start, at_most(length), flags, to, darwin_size as u32) })
 }
 
+/// Whether each receive takes a whole message.
+#[partial]
+pub(crate) fn is_datagram(file: i32) -> bool {
+    let mut kind = [0u8; 4];
+    let mut size: u32 = 4;
+    let found = unsafe { darwin_getsockopt(file, SOL_SOCKET, SO_TYPE, kind.as_mut_ptr(), &raw mut size) };
+    found == 0 && u32::from_le_bytes(kind) != SOCK_STREAM
+}
+
+/// Whether a receive with this much room gets a byte of its own, which it doesn't count. With no room, Darwin's answers 0
+/// at once if no datagram has arrived, where Linux waits and takes one. A stream's takes nothing on both.
+#[partial]
+fn needs_a_byte(file: u32, room: usize) -> bool {
+    room == 0 && is_datagram(file.cast_signed())
+}
+
 #[partial]
 pub(crate) fn recvfrom(file: u32, buffer: &mut [u8], flags: u32, address: &mut [u8], size: &mut [u8]) -> isize {
     let flags = match message_flags(flags) {
         Some(it) => it,
         None => return -L_EOPNOTSUPP,
     };
-    let length = buffer.len();
-    let start: *mut u8 = crate::io::start_for(buffer.as_mut_ptr(), length);
+    let mut spare = [0u8; 1];
+    let is_spare = needs_a_byte(file, buffer.len());
+    let length = if is_spare { 1 } else { buffer.len() };
+    let start: *mut u8 = if is_spare { spare.as_mut_ptr() } else { crate::io::start_for(buffer.as_mut_ptr(), length) };
     let mut darwin_address = [0u8; 128];
     let mut darwin_size: u32 = SOCKADDR_STORAGE_BYTES as u32;
     let got = unsafe { darwin_recvfrom(file.cast_signed(), start, at_most(length), flags, darwin_address.as_mut_ptr(), &raw mut darwin_size) };
@@ -487,7 +507,7 @@ pub(crate) fn recvfrom(file: u32, buffer: &mut [u8], flags: u32, address: &mut [
         return failed();
     }
     address_to_linux(&darwin_address, darwin_size, address, size);
-    got
+    if is_spare { 0 } else { got }
 }
 
 #[partial]
@@ -497,6 +517,11 @@ pub(crate) fn recvfrom_no_address(file: u32, buffer: &mut [u8], flags: u32, noth
         Some(it) => it,
         None => return -L_EOPNOTSUPP,
     };
+    if needs_a_byte(file, buffer.len()) {
+        let mut spare = [0u8; 1];
+        let got = unsafe { darwin_recvfrom(file.cast_signed(), spare.as_mut_ptr(), 1, flags, core::ptr::null_mut(), core::ptr::null_mut()) };
+        return if got < 0 { failed() } else { 0 };
+    }
     let length = buffer.len();
     let start: *mut u8 = crate::io::start_for(buffer.as_mut_ptr(), length);
     answer(unsafe { darwin_recvfrom(file.cast_signed(), start, at_most(length), flags, core::ptr::null_mut(), core::ptr::null_mut()) })

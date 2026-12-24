@@ -162,7 +162,9 @@ done | sed -E 's/(..)(..)(..)(..)(..)(..)(..)(..)/\8\7\6\5\4\3\2\1/' | basenc --
 if [ "${BACKEND:-backend}" = backend-a64 ]; then
   # Not an executable by itself: the image [0, bss) with its layout record. link.sh splits it into
   # link/text.bin and link/data.bin and has ld wrap them, with the entry stub and the shim, into a Mach-O.
-  "$BASH" "$here/backend-a64/container/link.sh" executable "$output"
+  # With IMAGE_ONLY=1, OUTPUT is the image, for link.sh to link on a Mac.
+  if [ "${IMAGE_ONLY:-}" = 1 ]; then mv executable "$output"
+  else "$BASH" "$here/backend-a64/container/link.sh" executable "$output"; fi
 else
   chmod +x executable
   mv executable "$output"
