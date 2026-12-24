@@ -4,21 +4,24 @@
 `link_macho_executable` links Mach-O objects into a signed executable. The signature is that of
 [`macho_image`](image/README.md), the crate that writes programs without native objects.
 
-**This crate has no theorem yet**, and so no `theorem_test`:
+**Its theorem says that its functions meet their contracts.** Rattle has no bounds checks at run time, since the proofs replace
+them. So for any input files, no function panics, overflows, or reads or writes outside its memory, and what `reader` accepts has its
+sections, relocations and names inside the file. Nothing says that a function ends.
 
-- Neither the object nor the executable is proved to hold the program that `link` lays out.
-- The public functions and `MachImport::text` are marked `#[never_panics]`, since `cli` calls them and makes that claim
-  for all of its functions. Until that is proved, a theorem of `cli` rests on it.
-- Rattle has no bounds checks at run time, since the proofs replace them. So in the functions that `BUILD.bazel` lists, an index
-  that is wrong for some file isn't a panic: it can read or write other memory. The tests below look for that only as far as
-  it changes the output or crashes.
-- `link` and `codegen` don't depend on this crate, so their theorems don't rest on it.
+What it doesn't say:
 
-On the way there, `format`, `reader`, `exports` and `commons` are proved as a crate of their own: no file makes them panic,
-overflow, or read or write outside their memory, and what `reader` accepts has its sections, relocations and names inside the file. That holds in the linker only when the other modules
-are proved to call them rightly. `BUILD.bazel` lists the functions that are left, and `check.py` sees that the list is exact
-and that wrong variants are refused.
+- That the file holds the program: neither that the object holds what `link` lays out, nor that the executable holds its inputs. For
+  the writer of [`macho_image`](image/README.md) that is proved, and this one is only compared with `ld`.
+- That some refusals can't happen. Those that begin with `internal:` stand where the layout already sees to it, as far as we can tell,
+  but no proof says so. The object writer's `misplaced` and "a GOT slot of a local is an import" are the same. No input is known
+  that gives one, so no test does.
 
-The tests are `tests/rattle-mac/macho_link.py`, which compares with Apple's `ld` and damages objects,
-and calls the size check of `commons` by itself (a file that reaches it takes about 256 MB by estimate, and is not linked in any test),
-and `tests/rattle-mac/self-link`.
+`check.py` proves the crate over the store of `../arm64/prove.py`, and sees that wrong variants of four of its modules are refused.
+
+The tests are `tests/rattle-mac/macho_link.py`, which compares with Apple's `ld` and damages objects, and `tests/rattle-mac/self-link`.
+Some limits take GiB of input to reach. `macho_link.py` tests these in a copy of the crate, where it calls the function by itself, gives
+it a smaller limit or changes one constant: the size of the common symbols, the symbol table, the end of the file's other parts, and
+the number of stubs and GOT slots. These have no test:
+
+- the object writer's limits, 4 GiB of names and 1 TiB in one part,
+- the end of the signature at 4 GiB, which comes after the same check of all that is before it.

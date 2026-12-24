@@ -36,6 +36,22 @@
 //! sections and the LLVM bitcode in rustc's objects are left out, so no `catch` or destructor runs when a panic or an exception unwinds. An
 //! object that has such functions gives a warning.
 
+ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.macho.specs.Gathering use Grows, HaveAllPlaces, IsGathered, IsOutput };
+ghost { from Rattle.macho.specs.Laying use AreStarts, HasRoom, IsLaidOut, IsLinkEdit, IsPart, IsPlaced };
+ghost { from Rattle.macho.specs.Filling use AreFixups, HasSlot, HaveBytes, Keeps };
+ghost { from Rattle.macho.specs.Slots use HasSlotSection, HasSlots, HaveSizes };
+ghost { from Rattle.macho.types use executable-Place as Place };
+ghost { from Rattle.macho.specs.Resolving use AreChecked, AreImports, HaveResolutions };
+ghost { from Rattle.macho.specs.Linking use ArePlaced, HasSymbol, IsInOutput, IsResolved, IsTarget, IsWorld };
+ghost { from Rattle.link.specs.Link use IsAlignment };
+ghost { from Rattle.macho.specs.Reading use AreRead };
+ghost { from RattleLemmas.Quantifiers use All };
+ghost { from RattleLemmas.Results use IfOk };
+ghost { from native.List use get_or, length };
+ghost { from std.List use List };
+ghost { from std.Path use ◌≡◌ };
+
 use super::commons;
 use super::exports::{Export, put_sleb, put_uleb, trie};
 use super::format::{
@@ -43,7 +59,7 @@ use super::format::{
     ARM64_RELOC_GOT_LOAD_PAGEOFF12, ARM64_RELOC_PAGE21, ARM64_RELOC_PAGEOFF12,
     ARM64_RELOC_SUBTRACTOR, ARM64_RELOC_UNSIGNED, CPU_SUBTYPE_ARM64_ALL, CPU_TYPE_ARM64,
     LC_BUILD_VERSION, LC_DYSYMTAB, LC_SEGMENT_64, LC_SYMTAB, MEMORY_LIMIT, MH_MAGIC_64, PLATFORM_MACOS,
-    put_name, put_u32s, put_u64s,
+    put_at, put_name, put_u32s, put_u64s,
 };
 use super::reader;
 use super::reader::{
@@ -59,8 +75,14 @@ const BASE: u64 = 0x1_0000_0000;
 const PAGE: u64 = 0x4000;
 const STUB_BYTES: u64 = 12;
 
+/// The file's offsets are 32-bit numbers.
+const FILE_LIMIT: u64 = 1 << 32;
 /// `n_sect` is a byte.
 const MAX_SECTIONS: usize = 255;
+/// What `sign` takes.
+const MAX_IDENTIFIER: usize = 65536;
+/// The symbols' names, and their entries, each take fewer bytes than this: the file has 32-bit offsets into them.
+const SYMBOLS_LIMIT: u64 = 1 << 32;
 
 const MH_EXECUTE: u32 = 2;
 /// `MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE`.
@@ -102,7 +124,9 @@ const TEXT: usize = 0;
 const DATA_CONST: usize = 1;
 const DATA: usize = 2;
 
-fn segment_name(segment: usize) -> &'static [u8] {
+fn segment_name(segment: usize) -> &'static [u8]
+    ensures { length result.now ≤ 16 }
+{
     if segment == TEXT {
         b"__TEXT"
     } else if segment == DATA_CONST {
@@ -128,6 +152,12 @@ fn text_section(index: usize) -> &'static [u8] {
 }
 
 const NONE: usize = usize::MAX;
+
+/// 8 bytes each make 2 GiB, `MEMORY_LIMIT`.
+const MOST_SLOTS: usize = 1 << 28;
+
+/// More than the slots of a GOT that fits, and less than `NONE`.
+const MAX_SLOTS: usize = 1 << 32;
 
 /// A relocatable object to link, and its name for messages.
 #[derive(Drop)]
@@ -159,7 +189,6 @@ pub struct MachImport {
 
 impl MachImport {
     /// Its name for a message.
-    #[never_panics]
     pub fn text(&self) -> String {
         text(self.name.as_slice())
     }
@@ -185,7 +214,9 @@ struct Output {
 }
 
 impl Output {
-    fn new(segment: usize, name: [u8; 16], kind: u32, attributes: u32, appearance: usize) -> Self {
+    fn new(segment: usize, name: [u8; 16], kind: u32, attributes: u32, appearance: usize) -> Self
+        ensures { (result.size ≡ 0) × (result.align ≡ 0) × (result.segment ≡ segment) × (result.kind ≡ kind) × (result.address ≡ 2 ^ 32) × (result.offset ≡ 0) }
+    {
         let group = group_of(segment, &name, kind);
         Output {
             segment,
@@ -195,7 +226,8 @@ impl Output {
             align: 0,
             size: 0,
             rank: (segment as u64) << 48 | group << 32 | appearance as u64,
-            address: 0,
+            // Until it's laid out.
+            address: BASE,
             offset: 0,
             reserved1: 0,
             reserved2: 0,
@@ -308,9 +340,145 @@ pub fn write(
     entry: &[u8],
     pool: &Pool,
 ) -> Result<MachExecutable, String> {
+    if identifier.len() > MAX_IDENTIFIER {
+        return Err(String::from("the executable's name takes more than 65536 bytes"));
+    }
+    let (mut parsed, mut warnings) = read_all(inputs.as_slice())?;
+    let mut defined = definitions(inputs.as_slice(), parsed.as_slice())?;
+    if add_commons(&mut inputs, &mut parsed, &defined)? {
+        defined = definitions(inputs.as_slice(), parsed.as_slice())?;
+    }
+    let inputs = inputs.as_slice();
+    let (mut outputs, places) = gather(inputs, parsed.as_slice())?;
+    let (imports, is_weak, importers) = imports_of(inputs, parsed.as_slice(), &defined)?;
+    let import_index = places_of(imports.as_slice());
+    let resolutions = resolutions_of(inputs, parsed.as_slice(), &defined, &import_index, imports.len())?;
+    let Some(&entry_place) = defined.get(&entry.to_vec()) else {
+        return Err(format!("no object defines `{}`", text(entry)));
+    };
+    let entry_resolution = definition_at(parsed.as_slice(), entry_place)?;
+
+    let slots = slots_of(inputs, parsed.as_slice(), places.as_slice(), resolutions.as_slice(), imports.len())?;
+    let Slots { got_of_import, stub_of_import, got_imports, stubbed, locals, got_of_local } = slots;
+    let (stubs_output, got_output) = add_slots(&mut outputs, stubbed.len(), got_imports.len() + locals.len());
+
+    let order = order_of(outputs.as_slice());
+    let layout = lay_out(outputs.as_mut_slice(), order.as_slice())?;
+    let starts = starts_of(outputs.as_slice(), places.as_slice());
+    let (tlv_start, tlv_end, has_tlv) = thread_locals_of(outputs.as_slice());
+    let got_address = if got_output == NONE { 0 } else { outputs[got_output].address };
+    let stubs_address = if stubs_output == NONE { 0 } else { outputs[stubs_output].address };
+
+    let world = World {
+        inputs,
+        parsed: parsed.as_slice(),
+        places: places.as_slice(),
+        starts: starts.as_slice(),
+        resolutions: resolutions.as_slice(),
+        got_address,
+        got_of_import: got_of_import.as_slice(),
+        got_of_local: &got_of_local,
+        stubs_address,
+        stub_of_import: stub_of_import.as_slice(),
+        first_local_slot: got_imports.len(),
+        tlv_start,
+        tlv_end,
+    };
+    let mut fixups = fill(
+        &world,
+        outputs.as_mut_slice(),
+        stubs_output,
+        stubbed.as_slice(),
+        got_output,
+        got_imports.as_slice(),
+        locals.as_slice(),
+    )?;
+
+    let edit = link_edit(
+        &world,
+        outputs.as_slice(),
+        order.as_slice(),
+        &layout,
+        &mut fixups,
+        imports.as_slice(),
+        is_weak.as_slice(),
+        stubbed.as_slice(),
+        got_imports.as_slice(),
+        locals.len(),
+    )?;
+    let signature_bytes = sign::size(identifier, edit.signature_offset);
+    let file_bytes = edit.signature_offset + signature_bytes;
+    if file_bytes >= FILE_LIMIT {
+        return Err(too_large(file_bytes));
+    }
+    let versions = versions_of(parsed.as_slice());
+    let Target::At(start) = world.target_of(entry_resolution)? else {
+        return Err(format!("`{}` isn't in a section", text(entry)));
+    };
+    if !is_code_at(outputs.as_slice(), start) {
+        return Err(format!("`{}` isn't code, so the program can't start there", text(entry)));
+    }
+    let (head, uuid_at) = header(
+        &layout,
+        outputs.as_slice(),
+        order.as_slice(),
+        &edit,
+        imports.len(),
+        has_tlv,
+        versions,
+        start,
+        signature_bytes,
+    );
+    if head.len() as u64 != layout.header_bytes {
+        return Err(String::from("internal: the load commands' size is wrong"));
+    }
+
+    let mut file = image(outputs.as_slice(), head.as_slice(), &edit)?;
+    let hashes = identify(&mut file, uuid_at, pool)?;
+    let text_bytes = layout.segments[0].file_size;
+    sign::write(&mut file, identifier, hashes.as_slice(), edit.signature_offset, text_bytes);
+    if file.len() as u64 != file_bytes {
+        return Err(String::from("internal: the signature's size is wrong"));
+    }
+    if let Some(warning) = super::memory_warning(layout.address - BASE) {
+        warnings.push(warning);
+    }
+    let unbound = unbound_of(inputs, imports.as_slice(), is_weak.as_slice(), importers.as_slice());
+    Ok(MachExecutable { bytes: file, warnings, imports: unbound })
+}
+
+/// The place of each name.
+fn places_of(imports: &[Vec<u8>]) -> HashMap<Vec<u8>, usize> {
+    let mut places: HashMap<Vec<u8>, usize> = HashMap::with_capacity(imports.len());
+    for index in 0..imports.len() {
+        places.insert(imports[index].clone(), index);
+    }
+    places
+}
+
+/// What dyld has to find, for the caller.
+fn unbound_of(inputs: &[MachInput], imports: &[Vec<u8>], is_weak: &[bool], importers: &[usize]) -> Vec<MachImport>
+    requires { AreImports (length inputs.now) imports.now is_weak.now importers.now }
+{
+    let mut unbound = Vec::with_capacity(imports.len());
+    for index in 0..imports.len() {
+        unbound.push(MachImport {
+            name: imports[index].clone(),
+            object: inputs[importers[index]].name.clone(),
+            is_weak: is_weak[index],
+        });
+    }
+    unbound
+}
+
+/// Reads the objects, and says what their users should know.
+fn read_all(inputs: &[MachInput]) -> Result<(Vec<Parsed>, Vec<String>), String>
+    ensures { IfOk result λ it. AreChecked inputs.now it.0 }
+{
     let mut parsed: Vec<Parsed> = Vec::with_capacity(inputs.len());
     let mut warnings = Vec::new();
-    for input in inputs.iter() {
+    for number in 0..inputs.len() {
+        let input = &inputs[number];
         let bytes = input.bytes.as_slice();
         match reader::read(bytes) {
             Ok(it) => {
@@ -326,28 +494,74 @@ pub fn write(
             Err(error) => return Err(format!("{} {}", input.name, error)),
         }
     }
-    let mut defined = definitions(inputs.as_slice(), parsed.as_slice())?;
-    if let Some(object) = commons::object_of(inputs.as_slice(), parsed.as_slice(), &defined)? {
-        parsed.push(reader::read(object.bytes.as_slice())?);
-        inputs.push(object);
-        defined = definitions(inputs.as_slice(), parsed.as_slice())?;
-    }
-    let inputs = inputs.as_slice();
-    let (mut outputs, places) = gather(inputs, parsed.as_slice())?;
-    let (imports, is_weak, importers) = imports_of(inputs, parsed.as_slice(), &defined)?;
-    let mut import_index: HashMap<Vec<u8>, usize> = HashMap::with_capacity(imports.len());
-    for index in 0..imports.len() {
-        import_index.insert(imports[index].clone(), index);
-    }
-    let resolutions = resolutions_of(inputs, parsed.as_slice(), &defined, &import_index)?;
-    let Some(&(entry_input, entry_symbol)) = defined.get(&entry.to_vec()) else {
-        return Err(format!("no object defines `{}`", text(entry)));
-    };
+    Ok((parsed, warnings))
+}
 
+/// Adds an object with the common symbols that no object defines, if there are any.
+fn add_commons(
+    inputs: &mut Vec<MachInput>,
+    parsed: &mut Vec<Parsed>,
+    defined: &HashMap<Vec<u8>, (usize, usize)>,
+) -> Result<bool, String>
+    requires { AreChecked inputs.old parsed.old }
+    ensures { AreChecked inputs.new parsed.new }
+{
+    let Some(object) = commons::object_of(inputs.as_slice(), parsed.as_slice(), defined)? else {
+        return Ok(false);
+    };
+    let it = reader::read(object.bytes.as_slice())?;
+    parsed.push(it);
+    inputs.push(object);
+    Ok(true)
+}
+
+/// The definition at `place`, an object and one of its symbols. `definitions` gives no others, which isn't proved.
+fn definition_at(parsed: &[Parsed], place: (usize, usize)) -> Result<Resolution, String>
+    ensures { IfOk result λ it. (imports : ℕ) → IsResolved parsed.now imports it }
+{
+    let (number, index) = place;
+    if number < parsed.len() && index < parsed[number].symbols.len() {
+        let symbol = parsed[number].symbols[index];
+        let kind = symbol.type_bits();
+        if !symbol.is_stab() && (kind == N_SECT || kind == N_ABS) {
+            return Ok(Resolution::Defined(number, index));
+        }
+    }
+    Err(String::from("internal: a definition isn't one"))
+}
+
+/// What the program reaches through a pointer: the slots of the GOT, and the stubs that jump through them.
+#[derive(Drop)]
+struct Slots {
+    /// Each import's slot, or `NONE`.
+    got_of_import: Vec<usize>,
+    /// Each import's stub, or `NONE`.
+    stub_of_import: Vec<usize>,
+    /// The imports with a slot, by name. The locals' slots follow them.
+    got_imports: Vec<usize>,
+    /// The imports with a stub, each of which has a slot.
+    stubbed: Vec<usize>,
+    locals: Vec<Resolution>,
+    /// By `local_key`: which of the locals it is.
+    got_of_local: HashMap<u64, usize>,
+}
+
+fn slots_of(
+    inputs: &[MachInput],
+    parsed: &[Parsed],
+    places: &[Vec<Place>],
+    resolutions: &[Vec<Resolution>],
+    imports: usize,
+) -> Result<Slots, String>
+    requires checked { AreChecked inputs.now parsed.now }
+    requires places { HaveSizes parsed.now places.now }
+    requires resolutions { HaveResolutions parsed.now imports resolutions.now }
+    ensures { IfOk result (HasSlots parsed.now imports) }
+{
     // The GOT holds the imports that are called or loaded, by name, then the defined targets of
     // GOT loads, in the order of their first use. Each called import has a stub.
-    let mut needs_got = vec![false; imports.len()];
-    let mut needs_stub = vec![false; imports.len()];
+    let mut needs_got = vec![false; imports];
+    let mut needs_stub = vec![false; imports];
     let mut locals: Vec<Resolution> = Vec::new();
     let mut got_of_local: HashMap<u64, usize> = HashMap::new();
     for number in 0..inputs.len() {
@@ -394,11 +608,11 @@ pub fn write(
             }
         }
     }
-    let mut got_of_import = vec![NONE; imports.len()];
-    let mut stub_of_import = vec![NONE; imports.len()];
+    let mut got_of_import = vec![NONE; imports];
+    let mut stub_of_import = vec![NONE; imports];
     let mut got_imports: Vec<usize> = Vec::new();
     let mut stubbed: Vec<usize> = Vec::new();
-    for import in 0..imports.len() {
+    for import in 0..imports {
         if needs_got[import] || needs_stub[import] {
             got_of_import[import] = got_imports.len();
             got_imports.push(import);
@@ -408,9 +622,26 @@ pub fn write(
             stubbed.push(import);
         }
     }
-    // The locals' slots follow the imports'.
-    let got_slots = got_imports.len() + locals.len();
-    let stubs_output = if stubbed.is_empty() {
+    // More than fit in the 2 GiB of an executable that macOS starts.
+    if stubbed.len() >= MOST_SLOTS || got_imports.len() >= MOST_SLOTS || locals.len() >= MOST_SLOTS {
+        return Err(String::from("the executable would have 268435456 or more stubs or GOT slots, which take 2 GiB or more"));
+    }
+    Ok(Slots { got_of_import, stub_of_import, got_imports, stubbed, locals, got_of_local })
+}
+
+/// Adds the sections of the stubs and the GOT, if they have any, and gives their places or `NONE`.
+fn add_slots(outputs: &mut Vec<Output>, stubbed: usize, got_slots: usize) -> (usize, usize)
+    requires outputs { (length outputs.old ≤ 255) × All IsOutput outputs.old }
+    requires few { (stubbed < 2 ^ 28) × (got_slots < 2 ^ 29) }
+    ensures {
+        (length outputs.new ≤ 257)
+        × All IsOutput outputs.new
+        × Grows outputs.old outputs.new
+        × HasSlotSection outputs.new result.0 stubbed (12 * stubbed)
+        × HasSlotSection outputs.new result.1 got_slots (8 * got_slots)
+    }
+{
+    let stubs_output = if stubbed == 0 {
         NONE
     } else {
         let index = outputs.len();
@@ -418,7 +649,7 @@ pub fn write(
         name[..7].copy_from_slice(b"__stubs");
         let mut stubs = Output::new(TEXT, name, S_SYMBOL_STUBS, S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS, index);
         stubs.align = 2;
-        stubs.size = STUB_BYTES * stubbed.len() as u64;
+        stubs.size = STUB_BYTES * stubbed as u64;
         stubs.reserved2 = STUB_BYTES as u32;
         outputs.push(stubs);
         index
@@ -432,11 +663,18 @@ pub fn write(
         let mut got = Output::new(DATA_CONST, name, S_NON_LAZY_SYMBOL_POINTERS, 0, index);
         got.align = 3;
         got.size = 8 * got_slots as u64;
+        // The stubs' come first in the table of indirect symbols.
+        got.reserved1 = stubbed as u32;
         outputs.push(got);
         index
     };
+    (stubs_output, got_output)
+}
 
-    // The sections in order, then the segments.
+/// The sections' places in `outputs`, by segment and rank.
+fn order_of(outputs: &[Output]) -> Vec<usize>
+    ensures { (length result ≡ length outputs.now) × All (λ index. index < length outputs.now) result }
+{
     let mut ranked: Vec<(u64, usize)> = Vec::with_capacity(outputs.len());
     for index in 0..outputs.len() {
         ranked.push((outputs[index].rank, index));
@@ -446,19 +684,43 @@ pub fn write(
     for &(_, index) in ranked.iter() {
         order.push(index);
     }
-    let mut counts = [0usize; 3];
-    for &index in order.iter() {
-        counts[outputs[index].segment] += 1;
+    order
+}
+
+/// The segments, and where they end in memory and in the file: `__LINKEDIT` starts there.
+#[derive(Drop)]
+struct Layout {
+    segments: Vec<Segment>,
+    command_count: u64,
+    commands_bytes: u64,
+    /// With the 32 bytes before the commands.
+    header_bytes: u64,
+    address: u64,
+    offset: u64,
+}
+
+/// Gives each output its address and its offset in the file.
+fn lay_out(outputs: &mut [Output], order: &[usize]) -> Result<Layout, String>
+    requires outputs { (length outputs.old ≤ 257) × All IsOutput outputs.old }
+    requires order { (length order.now ≤ 257) × All (λ index. index < length outputs.old) order.now }
+    ensures { IfOk result (IsLaidOut outputs.old outputs.new (length order.now)) }
+{
+    // `__TEXT` holds the header, so it's always there.
+    let mut has_const = false;
+    let mut has_data = false;
+    for index in 0..outputs.len() {
+        let segment = outputs[index].segment;
+        has_const = has_const || segment == DATA_CONST;
+        has_data = has_data || segment == DATA;
     }
-    let mut present = 0u64;
-    let mut section_count = 0u64;
-    for kind in 0..3usize {
-        if counts[kind] > 0 || kind == TEXT {
-            present += 1;
-            section_count += counts[kind] as u64;
-        }
+    let mut present = 1;
+    if has_const {
+        present += 1;
     }
-    let commands_bytes = 72 + 72 * present + 80 * section_count + 72 + 48 + 24 + 80 + DYLINKER_BYTES
+    if has_data {
+        present += 1;
+    }
+    let commands_bytes = 72 + 72 * present + 80 * order.len() as u64 + 72 + 48 + 24 + 80 + DYLINKER_BYTES
         + 24 + 24 + 24 + DYLIB_BYTES + 16;
     let command_count = 1 + present + 1 + 9;
     let header_bytes = 32 + commands_bytes;
@@ -468,15 +730,12 @@ pub fn write(
     let mut file_at = 0u64;
     let mut first = 0usize;
     for kind in 0..3usize {
-        let count = counts[kind];
-        if count == 0 && kind != TEXT {
-            continue;
-        }
         let start = address;
         let start_file = file_at;
         let mut at = if kind == TEXT { start + header_bytes } else { start };
         let mut file_end = start_file + (at - start);
-        for position in first..first + count {
+        let mut position = first;
+        while position < order.len() && outputs[order[position]].segment == kind {
             let output = &mut outputs[order[position]];
             at += padding_at(at, 1u64 << output.align);
             output.address = at;
@@ -487,6 +746,11 @@ pub fn write(
                 output.offset = start_file + (output.address - start);
                 file_end = output.offset + output.size;
             }
+            position += 1;
+        }
+        let count = position - first;
+        if count == 0 && kind != TEXT {
+            continue;
         }
         let vm_size = rounded(at - start, PAGE);
         let file_size = rounded(file_end - start_file, PAGE);
@@ -507,172 +771,267 @@ pub fn write(
             ));
         }
         file_at = start_file + file_size;
-        first += count;
+        first = position;
     }
-    let linkedit_address = address;
-    let linkedit_offset = file_at;
+    if first != order.len() {
+        return Err(String::from("internal: a section has no segment"));
+    }
+    Ok(Layout { segments, command_count, commands_bytes, header_bytes, address, offset: file_at })
+}
 
-    // Where each kept section of each object starts.
-    let mut starts: Vec<Vec<u64>> = Vec::with_capacity(inputs.len());
-    for number in 0..inputs.len() {
-        let mut own = Vec::with_capacity(places[number].len());
-        for place in places[number].iter() {
-            own.push(if place.output == NONE { 0 } else { outputs[place.output].address + place.offset });
-        }
-        starts.push(own);
+/// Where each kept section of an object starts, and 0 for the others.
+fn own_starts(outputs: &[Output], places: &[Place]) -> Vec<u64>
+    requires outputs { All IsPlaced outputs.now }
+    requires places { HasRoom outputs.now places.now }
+    ensures { AreStarts places.now result }
+{
+    let mut starts = Vec::with_capacity(places.len());
+    for index in 0..places.len() {
+        let place = places[index];
+        starts.push(if place.output == NONE { 0 } else { outputs[place.output].address + place.offset });
     }
-    let mut tlv_start = u64::MAX;
-    let mut tlv_end = 0u64;
-    let mut has_tlv = false;
-    for output in outputs.iter() {
-        if output.kind == S_THREAD_LOCAL_REGULAR || output.kind == S_THREAD_LOCAL_ZEROFILL {
-            if output.address < tlv_start {
-                tlv_start = output.address;
-            }
-            if output.address + output.size > tlv_end {
-                tlv_end = output.address + output.size;
-            }
-        }
-        has_tlv = has_tlv || output.kind == S_THREAD_LOCAL_VARIABLES;
-    }
-    let got_address = if got_output == NONE { 0 } else { outputs[got_output].address };
-    let stubs_address = if stubs_output == NONE { 0 } else { outputs[stubs_output].address };
+    starts
+}
 
-    // The sections' bytes.
+/// The same for each object.
+fn starts_of(outputs: &[Output], places: &[Vec<Place>]) -> Vec<Vec<u64>>
+    requires outputs { All IsPlaced outputs.now }
+    requires places { All (HasRoom outputs.now) places.now }
+    ensures {
+        (length result ≡ length places.now)
+        × ((number : ℕ) (own : List ℕ) (its : List Place)
+          → number < length result → AreStarts (get_or places.now number its) (get_or result number own))
+    }
+{
+    let mut starts: Vec<Vec<u64>> = Vec::with_capacity(places.len());
+    for number in 0..places.len() {
+        starts.push(own_starts(outputs, places[number].as_slice()));
+    }
+    starts
+}
+
+/// Where the thread-local template starts and ends, and whether the program has thread-local variables.
+fn thread_locals_of(outputs: &[Output]) -> (u64, u64, bool)
+    requires { All IsPlaced outputs.now }
+{
+    let mut start = u64::MAX;
+    let mut end = 0u64;
+    let mut has_variables = false;
     for index in 0..outputs.len() {
-        if !is_zerofill(outputs[index].kind) {
-            outputs[index].data = vec![0u8; outputs[index].size as usize];
-        }
-    }
-    for number in 0..inputs.len() {
-        let bytes = inputs[number].bytes.as_slice();
-        for index in 0..parsed[number].sections.len() {
-            let place = places[number][index];
-            let section = &parsed[number].sections[index];
-            if place.output == NONE || section.is_zerofill() {
-                continue;
+        let output = &outputs[index];
+        if output.kind == S_THREAD_LOCAL_REGULAR || output.kind == S_THREAD_LOCAL_ZEROFILL {
+            if output.address < start {
+                start = output.address;
             }
-            let from = section.offset as usize;
-            let to = place.offset as usize;
-            let size = section.size as usize;
-            outputs[place.output].data[to..to + size].copy_from_slice(&bytes[from..from + size]);
+            if output.address + output.size > end {
+                end = output.address + output.size;
+            }
+        }
+        has_variables = has_variables || output.kind == S_THREAD_LOCAL_VARIABLES;
+    }
+    (start, end, has_variables)
+}
+
+impl<'a> World<'a> {
+    /// The address of a definition, or the import.
+    fn target_of(&self, resolution: Resolution) -> Result<Target, String>
+        requires world { IsWorld self.now }
+        requires resolved { IsResolved self.now.parsed.now (length self.now.got_of_import.now) resolution }
+        ensures { IfOk result (IsTarget (length self.now.got_of_import.now)) }
+    {
+        match resolution {
+            Resolution::Defined(number, index) => {
+                let object = &self.parsed[number];
+                let symbol = object.symbols[index];
+                if symbol.type_bits() == N_ABS {
+                    return Ok(Target::Fixed(symbol.value));
+                }
+                let section = symbol.section as usize - 1;
+                if self.places[number][section].output == NONE {
+                    return Err(format!(
+                        "{} refers to `{}`, in a section that isn't linked",
+                        self.inputs[number].name,
+                        text(reader::symbol_name(self.inputs[number].bytes.as_slice(), &symbol))
+                    ));
+                }
+                let offset = symbol.value - object.sections[section].address;
+                Ok(Target::At(self.starts[number][section] + offset))
+            }
+            Resolution::Import(import) => Ok(Target::Import(import)),
+            Resolution::Header => Ok(Target::At(BASE)),
+            Resolution::Unusable => Err(String::from("a reference to a symbol of an unknown kind")),
         }
     }
 
-    let world = World {
-        inputs,
-        parsed: parsed.as_slice(),
-        places: places.as_slice(),
-        starts: starts.as_slice(),
-        resolutions: resolutions.as_slice(),
-        got_address,
-        got_of_import: got_of_import.as_slice(),
-        got_of_local: &got_of_local,
-        stubs_address,
-        stub_of_import: stub_of_import.as_slice(),
-        first_local_slot: got_imports.len(),
-        tlv_start,
-        tlv_end,
-    };
+    /// What symbol `index` of object `number` refers to.
+    fn target(&self, number: usize, index: u32) -> Result<Target, String>
+        requires world { IsWorld self.now }
+        requires has_symbol { HasSymbol self.now number index }
+        ensures { IfOk result (IsTarget (length self.now.got_of_import.now)) }
+    {
+        self.target_of(self.resolutions[number][index as usize])
+    }
+
+    /// The GOT slot of what symbol `index` of object `number` stands for.
+    fn got_slot(&self, number: usize, index: u32) -> Result<u64, String>
+        requires world { IsWorld self.now }
+        requires has_symbol { HasSymbol self.now number index }
+    {
+        let slot = match self.resolutions[number][index as usize] {
+            Resolution::Import(import) => self.got_of_import[import],
+            // It has the header's key, and may not get the header's slot.
+            Resolution::Unusable => return Err(String::from("a GOT load of a symbol of an unknown kind")),
+            resolution => match self.got_of_local.get(&local_key(resolution)) {
+                Some(&local) if local < MAX_SLOTS => self.first_local_slot + local,
+                _ => return Err(String::from("a GOT load of a symbol of an unknown kind")),
+            },
+        };
+        if slot >= MAX_SLOTS {
+            return Err(String::from("internal: a GOT load of an import that has no slot"));
+        }
+        Ok(self.got_address + 8 * slot as u64)
+    }
+}
+
+/// The outputs' bytes, but for those of zeros, and what dyld has to do to them.
+fn fill(
+    world: &World<'_>,
+    outputs: &mut [Output],
+    stubs_output: usize,
+    stubbed: &[usize],
+    got_output: usize,
+    got_imports: &[usize],
+    locals: &[Resolution],
+) -> Result<Fixups, String>
+    requires world { IsWorld world.now }
+    requires outputs { All IsPlaced outputs.old × HaveAllPlaces outputs.old world.now.parsed.now world.now.places.now }
+    requires stubs { HasSlotSection outputs.old stubs_output (length stubbed.now) (12 * length stubbed.now) }
+    requires stubbed { All (HasSlot world.now.got_of_import.now) stubbed.now }
+    requires got {
+        HasSlotSection outputs.old got_output (length got_imports.now + length locals.now)
+          (8 * (length got_imports.now + length locals.now))
+    }
+    requires imports { All (λ import. import < length world.now.got_of_import.now) got_imports.now }
+    requires locals { All (IsResolved world.now.parsed.now (length world.now.got_of_import.now)) locals.now }
+    ensures { IfOk result λ it. HaveBytes outputs.old outputs.new × AreFixups (length world.now.got_of_import.now) it }
+{
+    fill_sections(world, outputs);
     let mut fixups = Fixups {
         rebases: Vec::new(),
         binds: Vec::new(),
     };
     if got_output != NONE {
-        let got = &mut outputs[got_output];
-        for slot in 0..got_imports.len() {
-            fixups.binds.push((got_imports[slot], got.address + 8 * slot as u64, 0));
-        }
-        for local in 0..locals.len() {
-            let slot = got_imports.len() + local;
-            let at = 8 * slot;
-            let value = match world.target_of(locals[local])? {
-                Target::At(value) => {
-                    fixups.rebases.push(got.address + at as u64);
-                    value
-                }
-                Target::Fixed(value) => value,
-                Target::Import(_) => return Err(String::from("a GOT slot of a local is an import")),
-            };
-            got.data[at..at + 8].copy_from_slice(&value.to_le_bytes());
-        }
+        fill_got(world, &mut outputs[got_output], got_imports, locals, &mut fixups)?;
     }
     if stubs_output != NONE {
-        let stubs = &mut outputs[stubs_output];
-        for index in 0..stubbed.len() {
-            let here = stubs.address + STUB_BYTES * index as u64;
-            let slot = got_address + 8 * got_of_import[stubbed[index]] as u64;
-            let pages = (((slot >> 12) as i64 - (here >> 12) as i64).cast_unsigned() & 0x1f_ffff) as u32;
-            let adrp = 0x9000_0010 | (pages & 3) << 29 | (pages >> 2) << 5;
-            let load = 0xf940_0210 | (((slot & 0xfff) >> 3) as u32) << 10;
-            let at = (STUB_BYTES * index as u64) as usize;
-            stubs.data[at..at + 4].copy_from_slice(&adrp.to_le_bytes());
-            stubs.data[at + 4..at + 8].copy_from_slice(&load.to_le_bytes());
-            stubs.data[at + 8..at + 12].copy_from_slice(&0xd61f_0200u32.to_le_bytes());
-        }
+        fill_stubs(world, &mut outputs[stubs_output], stubbed);
     }
-    for number in 0..inputs.len() {
-        for index in 0..parsed[number].sections.len() {
-            let place = places[number][index];
-            if place.output == NONE || parsed[number].sections[index].relocation_count == 0 {
+    for number in 0..world.parsed.len() {
+        let object = &world.parsed[number];
+        for index in 0..object.sections.len() {
+            let place = world.places[number][index];
+            let section = &object.sections[index];
+            // Zeros have no relocations.
+            if place.output == NONE || section.is_zerofill() || section.relocation_count == 0 {
                 continue;
             }
-            relocate(&world, number, index, &mut outputs[place.output], &mut fixups)?;
+            relocate(world, number, index, &mut outputs[place.output], &mut fixups)?;
         }
     }
+    Ok(fixups)
+}
 
-    // __LINKEDIT.
-    let rebase = rebase_opcodes(&mut fixups.rebases, segments.as_slice())?;
-    let bind = bind_opcodes(&mut fixups.binds, imports.as_slice(), is_weak.as_slice(), segments.as_slice())?;
-    let mut ordinal = vec![0u8; outputs.len()];
-    for position in 0..order.len() {
-        ordinal[order[position]] = (position + 1) as u8;
-    }
-    if order.len() > MAX_SECTIONS {
-        return Err(String::from("the executable would have more than 255 sections"));
-    }
-    let table = symbol_table(&world, outputs.as_slice(), ordinal.as_slice(), imports.as_slice(), is_weak.as_slice());
-    let mut indirect: Vec<u8> = Vec::new();
-    if stubs_output != NONE {
-        outputs[stubs_output].reserved1 = 0;
-        for &import in stubbed.iter() {
-            put_u32s(&mut indirect, &[table.first_import + import as u32]);
+fn fill_sections(world: &World<'_>, outputs: &mut [Output])
+    requires world { IsWorld world.now }
+    requires places { HaveAllPlaces outputs.old world.now.parsed.now world.now.places.now }
+    ensures { HaveBytes outputs.old outputs.new }
+{
+    for index in 0..outputs.len() {
+        if !is_zerofill(outputs[index].kind) {
+            outputs[index].data = vec![0u8; outputs[index].size as usize];
         }
     }
-    if got_output != NONE {
-        outputs[got_output].reserved1 = (indirect.len() / 4) as u32;
-        for &import in got_imports.iter() {
-            put_u32s(&mut indirect, &[table.first_import + import as u32]);
-        }
-        for _ in 0..locals.len() {
-            put_u32s(&mut indirect, &[INDIRECT_SYMBOL_LOCAL]);
+    for number in 0..world.parsed.len() {
+        let bytes = world.inputs[number].bytes.as_slice();
+        let object = &world.parsed[number];
+        for index in 0..object.sections.len() {
+            let place = world.places[number][index];
+            let section = &object.sections[index];
+            if place.output == NONE || section.is_zerofill() {
+                continue;
+            }
+            let from = section.offset as usize;
+            let size = section.size as usize;
+            put_at(outputs[place.output].data.as_mut_slice(), place.offset as usize, &bytes[from..from + size]);
         }
     }
-    let exports = trie(table.exports.as_slice())?;
+}
 
-    let mut at = linkedit_offset;
-    let rebase_offset = if rebase.is_empty() { 0 } else { at };
-    at += rebase.len() as u64;
-    let bind_offset = at;
-    at += bind.len() as u64;
-    let export_offset = at;
-    at += exports.len() as u64;
-    let symbols_offset = at;
-    at += table.entries.len() as u64;
-    let indirect_offset = if indirect.is_empty() { 0 } else { at };
-    at = rounded(at + indirect.len() as u64, 8);
-    let names_offset = at;
-    at += table.names.len() as u64;
-    let signature_offset = rounded(at, 16);
-    let signature_bytes = sign::size(identifier, signature_offset);
-    let file_bytes = signature_offset + signature_bytes;
-    if file_bytes >= 1 << 32 {
-        return Err(format!(
-            "the executable would take {file_bytes} bytes, and it has to take fewer than 4294967296 (4 GiB)"
-        ));
+/// The imports' slots, which dyld binds, then the addresses of the locals.
+fn fill_got(
+    world: &World<'_>,
+    got: &mut Output,
+    got_imports: &[usize],
+    locals: &[Resolution],
+    fixups: &mut Fixups,
+) -> Result<(), String>
+    requires world { IsWorld world.now }
+    requires got {
+        (got.old.address < 2 ^ 33)
+        × (length got.old.data ≡ 8 * (length got_imports.now + length locals.now))
+        × (length got.old.data < 2 ^ 32)
     }
-    let linkedit_bytes = file_bytes - linkedit_offset;
+    requires imports { All (λ import. import < length world.now.got_of_import.now) got_imports.now }
+    requires locals { All (IsResolved world.now.parsed.now (length world.now.got_of_import.now)) locals.now }
+    requires fixups { AreFixups (length world.now.got_of_import.now) fixups.old }
+    ensures got { Keeps got.old got.new × (length got.new.data ≡ length got.old.data) }
+    ensures fixups { AreFixups (length world.now.got_of_import.now) fixups.new }
+{
+    for slot in 0..got_imports.len() {
+        fixups.binds.push((got_imports[slot], got.address + 8 * slot as u64, 0));
+    }
+    for local in 0..locals.len() {
+        let slot = got_imports.len() + local;
+        let at = 8 * slot;
+        let value = match world.target_of(locals[local])? {
+            Target::At(value) => {
+                fixups.rebases.push(got.address + at as u64);
+                value
+            }
+            Target::Fixed(value) => value,
+            Target::Import(_) => return Err(String::from("a GOT slot of a local is an import")),
+        };
+        put_at(got.data.as_mut_slice(), at, &value.to_le_bytes());
+    }
+    Ok(())
+}
 
+/// Each stub jumps to the address in its import's slot.
+fn fill_stubs(world: &World<'_>, stubs: &mut Output, stubbed: &[usize])
+    requires world { IsWorld world.now }
+    requires stubs {
+        (stubs.old.address < 2 ^ 33)
+        × (length stubs.old.data ≡ 12 * length stubbed.now)
+        × (length stubs.old.data < 2 ^ 32)
+    }
+    requires stubbed { All (HasSlot world.now.got_of_import.now) stubbed.now }
+    ensures { Keeps stubs.old stubs.new × (length stubs.new.data ≡ length stubs.old.data) }
+{
+    for index in 0..stubbed.len() {
+        let here = stubs.address + STUB_BYTES * index as u64;
+        let slot = world.got_address + 8 * world.got_of_import[stubbed[index]] as u64;
+        let pages = (((slot >> 12) as i64 - (here >> 12) as i64).cast_unsigned() & 0x1f_ffff) as u32;
+        let adrp = 0x9000_0010 | (pages & 3) << 29 | (pages >> 2) << 5;
+        let load = 0xf940_0210 | (((slot & 0xfff) >> 3) as u32) << 10;
+        let at = 12 * index;
+        put_at(stubs.data.as_mut_slice(), at, &adrp.to_le_bytes());
+        put_at(stubs.data.as_mut_slice(), at + 4, &load.to_le_bytes());
+        put_at(stubs.data.as_mut_slice(), at + 8, &0xd61f_0200u32.to_le_bytes());
+    }
+}
+
+/// The least macOS and the SDK that the objects ask for.
+fn versions_of(parsed: &[Parsed]) -> (u32, u32) {
     let mut minos = 0;
     let mut sdk = 0;
     for object in parsed.iter() {
@@ -689,15 +1048,156 @@ pub fn write(
     if sdk == 0 {
         sdk = minos;
     }
-    let Target::At(start) = world.target_of(Resolution::Defined(entry_input, entry_symbol))? else {
-        return Err(format!("`{}` isn't in a section", text(entry)));
-    };
-    if !is_code_at(outputs.as_slice(), start) {
-        return Err(format!("`{}` isn't code, so the program can't start there", text(entry)));
-    }
+    (minos, sdk)
+}
 
-    // The header and load commands.
-    let mut head: Vec<u8> = Vec::with_capacity(header_bytes as usize);
+/// The parts of `__LINKEDIT`, and where they start in the file. The signature follows them.
+#[derive(Drop)]
+struct LinkEdit {
+    rebase: Vec<u8>,
+    bind: Vec<u8>,
+    exports: Vec<u8>,
+    table: Table,
+    indirect: Vec<u8>,
+    rebase_offset: u64,
+    bind_offset: u64,
+    export_offset: u64,
+    symbols_offset: u64,
+    indirect_offset: u64,
+    names_offset: u64,
+    signature_offset: u64,
+}
+
+fn link_edit(
+    world: &World<'_>,
+    outputs: &[Output],
+    order: &[usize],
+    layout: &Layout,
+    fixups: &mut Fixups,
+    imports: &[Vec<u8>],
+    is_weak: &[bool],
+    stubbed: &[usize],
+    got_imports: &[usize],
+    locals: usize,
+) -> Result<LinkEdit, String>
+    requires world { IsWorld world.now }
+    requires outputs {
+        All (λ it. (it.address < 2 ^ 34) × (it.size < 2 ^ 32)) outputs.now
+        × ArePlaced world.now.places.now (length outputs.now)
+    }
+    requires order { All (λ index. index < length outputs.now) order.now }
+    requires layout { (length layout.now.segments ≤ 3) × (layout.now.offset < 2 ^ 32) }
+    requires fixups { AreFixups (length imports.now) fixups.old }
+    requires same { length is_weak.now ≡ length imports.now }
+    requires stubbed { All (λ import. import < length imports.now) stubbed.now }
+    requires got_imports { All (λ import. import < length imports.now) got_imports.now }
+    ensures { IfOk result (IsLinkEdit (length order.now) (length imports.now) layout.now.offset) }
+{
+    let rebase = rebase_opcodes(&mut fixups.rebases, layout.segments.as_slice())?;
+    let bind = bind_opcodes(&mut fixups.binds, imports, is_weak, layout.segments.as_slice())?;
+    if order.len() > MAX_SECTIONS {
+        return Err(String::from("the executable would have more than 255 sections"));
+    }
+    let ordinal = ordinals_of(order, outputs.len());
+    let table = symbol_table(world, outputs, ordinal.as_slice(), imports, is_weak, SYMBOLS_LIMIT)?;
+    let indirect = indirect_symbols(table.first_import, imports.len(), stubbed, got_imports, locals);
+    let exports = trie(table.exports.as_slice())?;
+
+    let rebase_offset = if rebase.is_empty() { 0 } else { layout.offset };
+    let bind_offset = after(layout.offset, rebase.as_slice())?;
+    let export_offset = after(bind_offset, bind.as_slice())?;
+    let symbols_offset = after(export_offset, exports.as_slice())?;
+    let symbols_end = after(symbols_offset, table.entries.as_slice())?;
+    let indirect_offset = if indirect.is_empty() { 0 } else { symbols_end };
+    let names_offset = rounded(after(symbols_end, indirect.as_slice())?, 8);
+    let signature_offset = rounded(after(names_offset, table.names.as_slice())?, 16);
+    if signature_offset >= FILE_LIMIT {
+        return Err(too_large(signature_offset));
+    }
+    Ok(LinkEdit {
+        rebase,
+        bind,
+        exports,
+        table,
+        indirect,
+        rebase_offset,
+        bind_offset,
+        export_offset,
+        symbols_offset,
+        indirect_offset,
+        names_offset,
+        signature_offset,
+    })
+}
+
+/// Where the file goes on after a part that starts at `at`.
+fn after(at: u64, part: &[u8]) -> Result<u64, String>
+    requires { at < 2 ^ 33 }
+    ensures { IfOk result λ end. (end ≡ at + length part.now) × (end < 2 ^ 32) }
+{
+    let bytes = part.len() as u64;
+    if bytes >= FILE_LIMIT || at + bytes >= FILE_LIMIT {
+        return Err(too_large(at.wrapping_add(bytes)));
+    }
+    Ok(at + bytes)
+}
+
+/// Each output's number among the sections, which are counted from 1.
+fn ordinals_of(order: &[usize], outputs: usize) -> Vec<u8>
+    requires { (length order.now ≤ 255) × All (λ index. index < outputs) order.now }
+    ensures { length result ≡ outputs }
+{
+    let mut ordinal = vec![0u8; outputs];
+    for position in 0..order.len() {
+        ordinal[order[position]] = (position + 1) as u8;
+    }
+    ordinal
+}
+
+/// The symbols of the stubs, then those of the GOT.
+fn indirect_symbols(first_import: u32, imports: usize, stubbed: &[usize], got_imports: &[usize], locals: usize) -> Vec<u8>
+    requires few { 16 * (first_import + imports) ≤ 2 ^ 32 + 16 }
+    requires stubbed { All (λ import. import < imports) stubbed.now }
+    requires got_imports { All (λ import. import < imports) got_imports.now }
+{
+    let mut indirect: Vec<u8> = Vec::new();
+    for index in 0..stubbed.len() {
+        put_u32s(&mut indirect, &[first_import + stubbed[index] as u32]);
+    }
+    for index in 0..got_imports.len() {
+        put_u32s(&mut indirect, &[first_import + got_imports[index] as u32]);
+    }
+    for _ in 0..locals {
+        put_u32s(&mut indirect, &[INDIRECT_SYMBOL_LOCAL]);
+    }
+    indirect
+}
+
+/// The header and the load commands, and where the UUID is in them.
+fn header(
+    layout: &Layout,
+    outputs: &[Output],
+    order: &[usize],
+    edit: &LinkEdit,
+    imports: usize,
+    has_tlv: bool,
+    versions: (u32, u32),
+    start: u64,
+    signature_bytes: u64,
+) -> (Vec<u8>, usize)
+    requires layout {
+        (length layout.now.segments ≤ 3)
+        × All (IsPart (length order.now)) layout.now.segments
+        × (layout.now.command_count < 2 ^ 16)
+        × (layout.now.commands_bytes < 2 ^ 16)
+    }
+    requires outputs { All IsPlaced outputs.now }
+    requires order { All (λ index. index < length outputs.now) order.now }
+    requires edit { IsLinkEdit (length order.now) imports layout.now.offset edit.now }
+    requires start { 2 ^ 32 ≤ start }
+    requires signature { signature_bytes ≤ 2 ^ 27 }
+{
+    let mut head: Vec<u8> = Vec::with_capacity(layout.header_bytes as usize);
     let flags = MH_FLAGS | if has_tlv { MH_HAS_TLV_DESCRIPTORS } else { 0 };
     put_u32s(
         &mut head,
@@ -706,14 +1206,15 @@ pub fn write(
             CPU_TYPE_ARM64,
             CPU_SUBTYPE_ARM64_ALL,
             MH_EXECUTE,
-            command_count as u32,
-            commands_bytes as u32,
+            layout.command_count as u32,
+            layout.commands_bytes as u32,
             flags,
             0,
         ],
     );
     put_segment(&mut head, b"__PAGEZERO", 0, BASE, 0, 0, 0, 0, 0);
-    for segment in segments.iter() {
+    for number in 0..layout.segments.len() {
+        let segment = &layout.segments[number];
         let protection = if segment.kind == TEXT { 5 } else { 3 };
         let segment_flags = if segment.kind == DATA_CONST { SG_READ_ONLY } else { 0 };
         put_segment(
@@ -747,12 +1248,13 @@ pub fn write(
             );
         }
     }
+    let linkedit_bytes = edit.signature_offset + signature_bytes - layout.offset;
     put_segment(
         &mut head,
         b"__LINKEDIT",
-        linkedit_address,
+        layout.address,
         rounded(linkedit_bytes, PAGE),
-        linkedit_offset,
+        layout.offset,
         linkedit_bytes,
         1,
         0,
@@ -763,22 +1265,23 @@ pub fn write(
         &[
             LC_DYLD_INFO_ONLY,
             48,
-            rebase_offset as u32,
-            rebase.len() as u32,
-            bind_offset as u32,
-            bind.len() as u32,
+            edit.rebase_offset as u32,
+            edit.rebase.len() as u32,
+            edit.bind_offset as u32,
+            edit.bind.len() as u32,
             0,
             0,
             0,
             0,
-            export_offset as u32,
-            exports.len() as u32,
+            edit.export_offset as u32,
+            edit.exports.len() as u32,
         ],
     );
-    let symbol_count = table.locals + table.externals + imports.len() as u32;
+    let table = &edit.table;
+    let symbol_count = table.first_import + imports as u32;
     put_u32s(
         &mut head,
-        &[LC_SYMTAB, 24, symbols_offset as u32, symbol_count, names_offset as u32, table.names.len() as u32],
+        &[LC_SYMTAB, 24, edit.symbols_offset as u32, symbol_count, edit.names_offset as u32, table.names.len() as u32],
     );
     put_u32s(
         &mut head,
@@ -790,15 +1293,15 @@ pub fn write(
             table.locals,
             table.externals,
             table.first_import,
-            imports.len() as u32,
+            imports as u32,
             0,
             0,
             0,
             0,
             0,
             0,
-            indirect_offset as u32,
-            (indirect.len() / 4) as u32,
+            edit.indirect_offset as u32,
+            (edit.indirect.len() / 4) as u32,
             0,
             0,
             0,
@@ -809,119 +1312,77 @@ pub fn write(
     put_padded(&mut head, DYLINKER, DYLINKER_BYTES - 12);
     let uuid_at = head.len() + 8;
     put_u32s(&mut head, &[LC_UUID, 24, 0, 0, 0, 0]);
-    put_u32s(&mut head, &[LC_BUILD_VERSION, 24, PLATFORM_MACOS, minos, sdk, 0]);
+    put_u32s(&mut head, &[LC_BUILD_VERSION, 24, PLATFORM_MACOS, versions.0, versions.1, 0]);
     put_u32s(&mut head, &[LC_MAIN, 24]);
     put_u64s(&mut head, &[start - BASE, 0]);
     put_u32s(&mut head, &[LC_LOAD_DYLIB, DYLIB_BYTES as u32, 24, 2, LIBSYSTEM_VERSION, LIBSYSTEM_VERSION]);
     put_padded(&mut head, LIBSYSTEM, DYLIB_BYTES - 24);
-    put_u32s(&mut head, &[LC_CODE_SIGNATURE, 16, signature_offset as u32, signature_bytes as u32]);
-    if head.len() as u64 != header_bytes {
-        return Err(String::from("internal: the load commands' size is wrong"));
-    }
+    put_u32s(&mut head, &[LC_CODE_SIGNATURE, 16, edit.signature_offset as u32, signature_bytes as u32]);
+    (head, uuid_at)
+}
 
-    // The file, up to the signature.
-    let mut file = vec![0u8; signature_offset as usize];
-    file[..head.len()].copy_from_slice(head.as_slice());
-    for output in outputs.iter() {
+/// The file, up to the signature.
+fn image(outputs: &[Output], head: &[u8], edit: &LinkEdit) -> Result<Vec<u8>, String>
+    requires { edit.now.signature_offset < 2 ^ 32 }
+    ensures { IfOk result λ it. length it < 2 ^ 32 }
+{
+    let mut file = vec![0u8; edit.signature_offset as usize];
+    place_part(file.as_mut_slice(), 0, head)?;
+    for index in 0..outputs.len() {
+        let output = &outputs[index];
         if !is_zerofill(output.kind) {
-            let at = output.offset as usize;
-            file[at..at + output.data.len()].copy_from_slice(output.data.as_slice());
+            place_part(file.as_mut_slice(), output.offset, output.data.as_slice())?;
         }
     }
-    let parts: [(&[u8], u64); 6] = [
-        (rebase.as_slice(), rebase_offset),
-        (bind.as_slice(), bind_offset),
-        (exports.as_slice(), export_offset),
-        (table.entries.as_slice(), symbols_offset),
-        (indirect.as_slice(), indirect_offset),
-        (table.names.as_slice(), names_offset),
-    ];
-    for &(part, offset) in parts.iter() {
-        if !part.is_empty() {
-            let at = offset as usize;
-            file[at..at + part.len()].copy_from_slice(part);
-        }
-    }
+    place_part(file.as_mut_slice(), edit.rebase_offset, edit.rebase.as_slice())?;
+    place_part(file.as_mut_slice(), edit.bind_offset, edit.bind.as_slice())?;
+    place_part(file.as_mut_slice(), edit.export_offset, edit.exports.as_slice())?;
+    place_part(file.as_mut_slice(), edit.symbols_offset, edit.table.entries.as_slice())?;
+    place_part(file.as_mut_slice(), edit.indirect_offset, edit.indirect.as_slice())?;
+    place_part(file.as_mut_slice(), edit.names_offset, edit.table.names.as_slice())?;
+    Ok(file)
+}
 
-    // The UUID is a hash of the pages' hashes; then the pages that hold it are hashed again.
+/// The layout leaves room for every part, which isn't proved, so this is checked.
+fn place_part(file: &mut [u8], at: u64, part: &[u8]) -> Result<(), String>
+    ensures { length file.new ≡ length file.old }
+{
+    let bytes = file.len();
+    if at > bytes as u64 || part.len() > bytes - at as usize {
+        return Err(String::from("internal: a part of the executable is outside the file"));
+    }
+    put_at(file, at as usize, part);
+    Ok(())
+}
+
+/// The UUID is a hash of the pages' hashes; then the pages that hold it are hashed again. Gives the hashes.
+fn identify(file: &mut Vec<u8>, uuid_at: usize, pool: &Pool) -> Result<Vec<u8>, String>
+    requires { length file.old < 2 ^ 32 }
+{
+    if file.len() < 16 || uuid_at > file.len() - 16 {
+        return Err(String::from("internal: the UUID is outside the file"));
+    }
     let mut hashes = sign::hash_pages(file.as_slice(), pool);
     let mut digest = Vec::with_capacity(32);
     sign::digest::sha256(&mut digest, hashes.as_slice());
+    if digest.len() < 16 {
+        return Err(String::from("internal: a hash is too short"));
+    }
     let mut uuid = [0u8; 16];
     uuid.copy_from_slice(&digest[..16]);
     uuid[6] = (uuid[6] & 0x0f) | 0x40;
     uuid[8] = (uuid[8] & 0x3f) | 0x80;
-    file[uuid_at..uuid_at + 16].copy_from_slice(&uuid);
-    let first_page = (uuid_at as u64) >> sign::PAGE_SHIFT;
-    let last_page = (uuid_at as u64 + 15) >> sign::PAGE_SHIFT;
+    put_at(file.as_mut_slice(), uuid_at, &uuid);
+    let first_page = uuid_at as u64 / sign::PAGE_BYTES;
+    let last_page = (uuid_at as u64 + 15) / sign::PAGE_BYTES;
     let mut page = first_page;
     while page <= last_page {
         let mut hash = Vec::with_capacity(32);
         sign::hash_page(&mut hash, file.as_slice(), page);
-        let at = (page * sign::HASH_BYTES) as usize;
-        hashes[at..at + 32].copy_from_slice(hash.as_slice());
+        place_part(hashes.as_mut_slice(), page * sign::HASH_BYTES, hash.as_slice())?;
         page += 1;
     }
-    let text_bytes = segments[0].file_size;
-    sign::write(&mut file, identifier, hashes.as_slice(), signature_offset, text_bytes);
-    if file.len() as u64 != file_bytes {
-        return Err(String::from("internal: the signature's size is wrong"));
-    }
-    if let Some(warning) = super::memory_warning(linkedit_address - BASE) {
-        warnings.push(warning);
-    }
-    let mut unbound = Vec::with_capacity(imports.len());
-    for (index, name) in imports.into_iter().enumerate() {
-        unbound.push(MachImport { name, object: inputs[importers[index]].name.clone(), is_weak: is_weak[index] });
-    }
-    Ok(MachExecutable { bytes: file, warnings, imports: unbound })
-}
-
-impl<'a> World<'a> {
-    /// The address of a definition, or the import.
-    fn target_of(&self, resolution: Resolution) -> Result<Target, String> {
-        match resolution {
-            Resolution::Defined(number, index) => {
-                let object = &self.parsed[number];
-                let symbol = object.symbols[index];
-                if symbol.type_bits() == N_ABS {
-                    return Ok(Target::Fixed(symbol.value));
-                }
-                let section = symbol.section as usize - 1;
-                if self.places[number][section].output == NONE {
-                    return Err(format!(
-                        "{} refers to `{}`, in a section that isn't linked",
-                        self.inputs[number].name,
-                        text(reader::symbol_name(self.inputs[number].bytes.as_slice(), &symbol))
-                    ));
-                }
-                let offset = symbol.value - object.sections[section].address;
-                Ok(Target::At(self.starts[number][section] + offset))
-            }
-            Resolution::Import(import) => Ok(Target::Import(import)),
-            Resolution::Header => Ok(Target::At(BASE)),
-            Resolution::Unusable => Err(String::from("a reference to a symbol of an unknown kind")),
-        }
-    }
-
-    /// What symbol `index` of object `number` refers to.
-    fn target(&self, number: usize, index: u32) -> Result<Target, String> {
-        self.target_of(self.resolutions[number][index as usize])
-    }
-
-    /// The GOT slot of what symbol `index` of object `number` stands for.
-    fn got_slot(&self, number: usize, index: u32) -> Result<u64, String> {
-        let slot = match self.resolutions[number][index as usize] {
-            Resolution::Import(import) => self.got_of_import[import],
-            // It has the header's key, and may not get the header's slot.
-            Resolution::Unusable => return Err(String::from("a GOT load of a symbol of an unknown kind")),
-            resolution => match self.got_of_local.get(&local_key(resolution)) {
-                Some(&local) => self.first_local_slot + local,
-                None => return Err(String::from("a GOT load of a symbol of an unknown kind")),
-            },
-        };
-        Ok(self.got_address + 8 * slot as u64)
-    }
+    Ok(hashes)
 }
 
 /// Whether an instruction can be at `address`.
@@ -943,7 +1404,10 @@ fn local_key(resolution: Resolution) -> u64 {
 }
 
 /// Joins the sections of each segment and name, and says where each object's section goes.
-fn gather(inputs: &[MachInput], parsed: &[Parsed]) -> Result<(Vec<Output>, Vec<Vec<Place>>), String> {
+fn gather(inputs: &[MachInput], parsed: &[Parsed]) -> Result<(Vec<Output>, Vec<Vec<Place>>), String>
+    requires { AreRead inputs.now parsed.now }
+    ensures { IfOk result λ it. IsGathered parsed.now it.0 it.1 }
+{
     let mut outputs: Vec<Output> = Vec::new();
     let mut places: Vec<Vec<Place>> = Vec::with_capacity(parsed.len());
     for number in 0..parsed.len() {
@@ -1022,7 +1486,9 @@ fn same_name(a: &[u8; 16], b: &[u8; 16]) -> bool {
 }
 
 /// Each external symbol that an object defines, by name.
-fn definitions(inputs: &[MachInput], parsed: &[Parsed]) -> Result<HashMap<Vec<u8>, (usize, usize)>, String> {
+fn definitions(inputs: &[MachInput], parsed: &[Parsed]) -> Result<HashMap<Vec<u8>, (usize, usize)>, String>
+    requires { AreRead inputs.now parsed.now }
+{
     let mut defined: HashMap<Vec<u8>, (usize, usize)> = HashMap::new();
     for number in 0..parsed.len() {
         let bytes = inputs[number].bytes.as_slice();
@@ -1053,7 +1519,10 @@ fn imports_of(
     inputs: &[MachInput],
     parsed: &[Parsed],
     defined: &HashMap<Vec<u8>, (usize, usize)>,
-) -> Result<(Vec<Vec<u8>>, Vec<bool>, Vec<usize>), String> {
+) -> Result<(Vec<Vec<u8>>, Vec<bool>, Vec<usize>), String>
+    requires { AreRead inputs.now parsed.now }
+    ensures { IfOk result λ it. AreImports (length inputs.now) it.0 it.1 it.2 }
+{
     let mut names: Vec<(Vec<u8>, bool, usize)> = Vec::new();
     for number in 0..parsed.len() {
         let bytes = inputs[number].bytes.as_slice();
@@ -1098,7 +1567,11 @@ fn resolutions_of(
     parsed: &[Parsed],
     defined: &HashMap<Vec<u8>, (usize, usize)>,
     import_index: &HashMap<Vec<u8>, usize>,
-) -> Result<Vec<Vec<Resolution>>, String> {
+    imports: usize,
+) -> Result<Vec<Vec<Resolution>>, String>
+    requires { AreRead inputs.now parsed.now }
+    ensures { IfOk result (HaveResolutions parsed.now imports) }
+{
     let mut all = Vec::with_capacity(parsed.len());
     for number in 0..parsed.len() {
         let bytes = inputs[number].bytes.as_slice();
@@ -1114,14 +1587,15 @@ fn resolutions_of(
             } else if kind == N_UNDF && symbol.is_external() {
                 let name = reader::symbol_name(bytes, &symbol);
                 let key = name.to_vec();
-                if let Some(&(other, at)) = defined.get(&key) {
-                    Resolution::Defined(other, at)
+                if let Some(&place) = defined.get(&key) {
+                    definition_at(parsed, place)?
                 } else if name == LOAD_ADDRESS || name == DSO_HANDLE {
                     Resolution::Header
-                } else if let Some(&import) = import_index.get(&key) {
-                    Resolution::Import(import)
                 } else {
-                    return Err(format!("internal: `{}` has no import", text(name)));
+                    match import_index.get(&key) {
+                        Some(&import) if import < imports => Resolution::Import(import),
+                        _ => return Err(format!("internal: `{}` has no import", text(name))),
+                    }
                 }
             } else {
                 Resolution::Unusable
@@ -1140,7 +1614,13 @@ fn relocate(
     index: usize,
     output: &mut Output,
     fixups: &mut Fixups,
-) -> Result<(), String> {
+) -> Result<(), String>
+    requires world { IsWorld world.now }
+    requires section { IsInOutput world.now number index output.old.address (length output.old.data) }
+    requires fixups { AreFixups (length world.now.got_of_import.now) fixups.old }
+    ensures output { Keeps output.old output.new × (length output.new.data ≡ length output.old.data) }
+    ensures fixups { AreFixups (length world.now.got_of_import.now) fixups.new }
+{
     let input = &world.inputs[number];
     let bytes = input.bytes.as_slice();
     let object = &world.parsed[number];
@@ -1220,13 +1700,13 @@ fn relocate(
                     _ => return Err(refusal(input, section, "a difference of an address and an absolute symbol")),
                 };
                 if width == 8 {
-                    output.data[at..at + 8].copy_from_slice(&difference.to_le_bytes());
+                    put_at(output.data.as_mut_slice(), at, &difference.to_le_bytes());
                 } else {
                     let small = difference.cast_signed();
                     if small < -(1i64 << 31) || small >= 1i64 << 31 {
                         return Err(refusal(input, section, "a 32-bit difference that doesn't fit"));
                     }
-                    output.data[at..at + 4].copy_from_slice(&(small as i32).cast_unsigned().to_le_bytes());
+                    put_at(output.data.as_mut_slice(), at, &(small as i32).cast_unsigned().to_le_bytes());
                 }
                 continue;
             }
@@ -1241,15 +1721,15 @@ fn relocate(
                     if output.kind == S_THREAD_LOCAL_VARIABLES && world.tlv_start <= value && value < world.tlv_end {
                         // A descriptor's offset in the thread-local template.
                         let offset = value - world.tlv_start;
-                        output.data[at..at + 8].copy_from_slice(&offset.to_le_bytes());
+                        put_at(output.data.as_mut_slice(), at, &offset.to_le_bytes());
                     } else {
-                        output.data[at..at + 8].copy_from_slice(&value.to_le_bytes());
+                        put_at(output.data.as_mut_slice(), at, &value.to_le_bytes());
                         fixups.rebases.push(here);
                     }
                 }
-                Target::Fixed(value) => output.data[at..at + 8].copy_from_slice(&value.to_le_bytes()),
+                Target::Fixed(value) => put_at(output.data.as_mut_slice(), at, &value.to_le_bytes()),
                 Target::Import(import) => {
-                    output.data[at..at + 8].copy_from_slice(&0u64.to_le_bytes());
+                    put_at(output.data.as_mut_slice(), at, &0u64.to_le_bytes());
                     fixups.binds.push((import, here, stored.cast_signed()));
                 }
             }
@@ -1274,11 +1754,15 @@ fn relocate(
                     if addend != 0 {
                         return Err(refusal(input, section, "a branch into an import"));
                     }
-                    world.stubs_address + STUB_BYTES * world.stub_of_import[import] as u64
+                    let stub = world.stub_of_import[import];
+                    if stub >= MAX_SLOTS {
+                        return Err(String::from("internal: a call of an import that has no stub"));
+                    }
+                    world.stubs_address + STUB_BYTES * stub as u64
                 }
                 Target::At(value) => {
                     let steps = ((word & 0x03ff_ffff) ^ 0x0200_0000) as i64 - 0x0200_0000;
-                    value.wrapping_add((steps * 4) as u64).wrapping_add(addend as u64)
+                    value.wrapping_add((steps * 4).cast_unsigned()).wrapping_add(addend.cast_unsigned())
                 }
                 Target::Fixed(_) => return Err(refusal(input, section, "a branch to an absolute symbol")),
             };
@@ -1292,7 +1776,7 @@ fn relocate(
                 world.got_slot(number, relocation.symbol)?
             } else {
                 match world.target(number, relocation.symbol)? {
-                    Target::At(value) => value.wrapping_add(addend as u64),
+                    Target::At(value) => value.wrapping_add(addend.cast_unsigned()),
                     Target::Import(_) => return Err(refusal(input, section, "an adrp of an import")),
                     Target::Fixed(_) => return Err(refusal(input, section, "an adrp of an absolute symbol")),
                 }
@@ -1308,7 +1792,7 @@ fn relocate(
                 world.got_slot(number, relocation.symbol)?
             } else {
                 match world.target(number, relocation.symbol)? {
-                    Target::At(value) => value.wrapping_add(addend as u64),
+                    Target::At(value) => value.wrapping_add(addend.cast_unsigned()),
                     Target::Import(_) => return Err(refusal(input, section, "a page offset of an import")),
                     Target::Fixed(_) => return Err(refusal(input, section, "a page offset of an absolute symbol")),
                 }
@@ -1338,7 +1822,7 @@ fn relocate(
         } else {
             return Err(refusal(input, section, "a relocation of an unknown kind"));
         }
-        output.data[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        put_at(output.data.as_mut_slice(), at, &word.to_le_bytes());
     }
     if pending.is_some() || subtrahend.is_some() {
         return Err(refusal(input, section, "an ADDEND or SUBTRACTOR with nothing after it"));
@@ -1352,6 +1836,10 @@ fn relocate(
     Ok(())
 }
 
+fn too_large(bytes: u64) -> String {
+    format!("the executable would take {bytes} bytes or more, and it has to take fewer than 4294967296 (4 GiB)")
+}
+
 fn refusal(input: &MachInput, section: &Section, what: &str) -> String {
     format!(
         "{} has {} in `{}`",
@@ -1362,7 +1850,10 @@ fn refusal(input: &MachInput, section: &Section, what: &str) -> String {
 }
 
 /// The segment (as numbered among the load commands) and the offset in it of `address`.
-fn segment_of(segments: &[Segment], address: u64) -> Result<(u8, u64), String> {
+fn segment_of(segments: &[Segment], address: u64) -> Result<(u8, u64), String>
+    requires { length segments.now < 2 ^ 8 }
+    ensures { IfOk result (λ it. it.1 ≤ address) }
+{
     for index in 0..segments.len() {
         let segment = segments[index];
         if segment.address <= address && address - segment.address < segment.vm_size {
@@ -1373,7 +1864,9 @@ fn segment_of(segments: &[Segment], address: u64) -> Result<(u8, u64), String> {
 }
 
 /// `REBASE_OPCODE_*`: runs of pointers 8 bytes apart.
-fn rebase_opcodes(rebases: &mut Vec<u64>, segments: &[Segment]) -> Result<Vec<u8>, String> {
+fn rebase_opcodes(rebases: &mut Vec<u64>, segments: &[Segment]) -> Result<Vec<u8>, String>
+    requires { All (λ address. address < 2 ^ 34) rebases.old × (length segments.now < 2 ^ 8) }
+{
     let mut out = Vec::new();
     if rebases.is_empty() {
         return Ok(out);
@@ -1424,7 +1917,11 @@ fn bind_opcodes(
     imports: &[Vec<u8>],
     is_weak: &[bool],
     segments: &[Segment],
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, String>
+    requires binds { All (λ bind. bind.0 < length imports.now) binds.old }
+    requires same { length is_weak.now ≡ length imports.now }
+    requires segments { length segments.now < 2 ^ 8 }
+{
     binds.sort_unstable_by(|a, b| if a.0 != b.0 { a.0.cmp(&b.0) } else { a.1.cmp(&b.1) });
     let mut out = Vec::new();
     out.push(0x11); // SET_DYLIB_ORDINAL_IMM, libSystem
@@ -1479,7 +1976,19 @@ fn symbol_table(
     ordinal: &[u8],
     imports: &[Vec<u8>],
     is_weak: &[bool],
-) -> Table {
+    limit: u64,
+) -> Result<Table, String>
+    requires limit { limit ≤ 2 ^ 32 }
+    requires world { IsWorld world.now }
+    requires outputs { All (λ it. (it.address < 2 ^ 34) × (it.size < 2 ^ 32)) outputs.now }
+    requires ordinal { ArePlaced world.now.places.now (length ordinal.now) }
+    requires same { length is_weak.now ≡ length imports.now }
+    ensures {
+        IfOk result λ it.
+            (it.first_import ≡ it.locals + it.externals)
+            × (16 * (it.first_import + length imports.now) ≤ 2 ^ 32 + 16)
+    }
+{
     let mut names: Vec<u8> = Vec::new();
     names.extend_from_slice(b" \0");
     let mut entries: Vec<u8> = Vec::new();
@@ -1510,7 +2019,7 @@ fn symbol_table(
             if symbol.is_exported() {
                 externals.push((name.to_vec(), kind | N_EXT, section, 0, value));
             } else {
-                put_symbol(&mut entries, &mut names, name, kind, section, 0, value);
+                put_symbol(&mut entries, &mut names, name, kind, section, 0, value, limit)?;
                 locals += 1;
             }
         }
@@ -1521,7 +2030,7 @@ fn symbol_table(
     for index in 0..externals.len() {
         let entry = &externals[index];
         let value = entry.4;
-        put_symbol(&mut entries, &mut names, entry.0.as_slice(), entry.1, entry.2, entry.3, value);
+        put_symbol(&mut entries, &mut names, entry.0.as_slice(), entry.1, entry.2, entry.3, value, limit)?;
         if entry.1 & 0x0e == N_SECT {
             let mut flags = 0;
             for output in outputs.iter() {
@@ -1538,31 +2047,50 @@ fn symbol_table(
     }
     for index in 0..imports.len() {
         let description = 1 << 8 | if is_weak[index] { N_WEAK_REF } else { 0 };
-        put_symbol(&mut entries, &mut names, imports[index].as_slice(), N_UNDF | N_EXT, 0, description, 0);
+        put_symbol(&mut entries, &mut names, imports[index].as_slice(), N_UNDF | N_EXT, 0, description, 0, limit)?;
     }
     pad8(&mut names);
     let count = externals.len() as u32;
-    Table {
+    Ok(Table {
         entries,
         names,
         locals,
         externals: count,
         first_import: locals + count,
         exports,
-    }
+    })
 }
 
-fn put_symbol(entries: &mut Vec<u8>, names: &mut Vec<u8>, name: &[u8], kind: u8, section: u8, description: u16, value: u64) {
+/// Its offsets are 32-bit numbers, and so is the count of symbols, each of 16 bytes.
+fn put_symbol(
+    entries: &mut Vec<u8>,
+    names: &mut Vec<u8>,
+    name: &[u8],
+    kind: u8,
+    section: u8,
+    description: u16,
+    value: u64,
+    limit: u64,
+) -> Result<(), String>
+    requires { limit ≤ 2 ^ 32 }
+    ensures {
+        IfOk result λ _. (length entries.old < 2 ^ 32) × (length entries.new ≡ length entries.old + 16)
+    }
+{
+    if names.len() as u64 >= limit || entries.len() as u64 >= limit {
+        return Err(format!("the executable's symbols would take {limit} bytes or more"));
+    }
     let offset = if name.is_empty() { 0 } else { names.len() as u32 };
     if !name.is_empty() {
         names.extend_from_slice(name);
         names.push(0);
     }
-    put_u32s(entries, &[offset]);
+    entries.extend_from_slice(&offset.to_le_bytes());
     entries.push(kind);
     entries.push(section);
     entries.extend_from_slice(&description.to_le_bytes());
-    put_u64s(entries, &[value]);
+    entries.extend_from_slice(&value.to_le_bytes());
+    Ok(())
 }
 
 fn put_segment(
@@ -1575,18 +2103,27 @@ fn put_segment(
     protection: u32,
     sections: u32,
     flags: u32,
-) {
+)
+    requires { (sections < 2 ^ 8) × (length name.now ≤ 16) }
+    ensures { length out.new ≡ length out.old + 72 }
+{
     put_u32s(out, &[LC_SEGMENT_64, 72 + 80 * sections]);
     put_name(out, name);
     put_u64s(out, &[address, vm_size, offset, file_size]);
     put_u32s(out, &[protection, protection, sections, flags]);
 }
 
-fn put_padded(out: &mut Vec<u8>, text: &[u8], size: u64) {
+fn put_padded(out: &mut Vec<u8>, text: &[u8], size: u64)
+    requires { (length text.now ≤ size) × (length out.old + size < 2 ^ 64) }
+    ensures { length out.new ≡ length out.old + size }
+{
     out.extend_from_slice(text);
     out.resize(out.len() + (size as usize - text.len()), 0);
 }
 
-fn rounded(value: u64, align: u64) -> u64 {
+fn rounded(value: u64, align: u64) -> u64
+    requires { IsAlignment align × (value + align ≤ 2 ^ 64) }
+    ensures { (value ≤ result) × (result < value + align) }
+{
     value + padding_at(value, align)
 }

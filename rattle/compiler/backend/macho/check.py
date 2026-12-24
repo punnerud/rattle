@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""check.py OUT [--wrong]: sees which functions of `macho` are proved, on the way to its theorem.
+"""check.py OUT [--wrong]: proves the theorem of `macho`, over a store.
 
 OUT is that of ../arm64/prove.py, which has to have accepted this commit: it holds the contracts of the crates below. As there,
-$RATTLE is the compiler, and $ANTT. The functions that lack a proof have to be exactly those that BUILD.bazel lists. That says
-nothing about `macho` as a whole, which has no theorem until the list is empty.
+$RATTLE is the compiler, and $ANTT.
 
-With --wrong, the modules that are proved are also taken as a crate of their own. It has to be accepted, and refused after each
+With --wrong, four modules are also taken as a crate of their own, which takes less time. It has to be accepted, and refused after each
 edit of WRONG, at the goal that the edit breaks."""
 import os, re, shutil, sys
 
@@ -21,7 +20,8 @@ import prove
 MACHO = "compiler/backend/macho"
 BELOW = "core goal_lemmas link macho_image object pool std".split()
 PROVED = "commons exports format reader".split()
-# `commons` makes one of these, and `executable` isn't proved.
+SPECS = "Allows Commons Exporting Reading".split()  # those that PROVED needs
+# `commons` makes one of these, and `executable` isn't among them.
 STUB = """#[derive(Drop)]
 pub struct MachInput {
     pub name: String,
@@ -53,28 +53,27 @@ def theorem(proof):
         "--untracked", proof.source("macho")], "macho.theorem")
 
 
-def listed():
-    text = open(HERE + "/BUILD.bazel").read()
-    return re.search(r"are proved:\n((?:#   .*\n)*)", text)[1].replace("#", "").split()
-
-
 def whole(proof):
     code, said = theorem(proof)
-    left = re.findall(r"^error: `([\w-]+)` has goals", said, re.M)
-    others = [l for l in re.findall(r"^error: .*", said, re.M) if " has goals " not in l]
-    if others or bool(code) != bool(left): raise prove.Surprise(f"exit {code}:\n{said[:6000]}")
-    if set(left) != set(listed()):
-        raise prove.Surprise(f"BUILD.bazel's list is wrong.\nNot proved, and not listed: {sorted(set(left) - set(listed()))}\n"
-                             f"Listed, but proved: {sorted(set(listed()) - set(left))}")
-    print(f"macho: {len(left)} functions lack a proof, those that BUILD.bazel lists", flush=True)
+    if code: raise prove.Surprise(f"the theorem was refused:\n{said[:6000]}")
+    proof.typing("macho")
+    print("accepted: macho, and its types", flush=True)
 
 
 def small(at):
-    """The proved modules as a crate, in the place of `macho`."""
+    """The modules in PROVED as a crate, in the place of `macho`."""
     shutil.rmtree(at, ignore_errors=True)
     shutil.copytree(HERE, at, ignore=shutil.ignore_patterns("image", "__pycache__"))
     for name in os.listdir(at + "/src"):
         if name.removesuffix(".rt") not in PROVED: os.remove(f"{at}/src/{name}")
+    # What is proved of the other modules names their types.
+    for folder, kept in (("specs", ["Lib", *SPECS]), ("proofs/Answers", [m.title() for m in PROVED]), ("proofs/Invariants", [m.title() for m in PROVED])):
+        for name in os.listdir(f"{at}/{folder}"):
+            if name.removesuffix(".antt") not in kept: os.remove(f"{at}/{folder}/{name}")
+        listed = f"{at}/specs/Lib.antt" if folder == "specs" else f"{at}/{folder}.antt"
+        # Each item starts at the first column, and goes on in lines that don't.
+        items = re.split(r"\n(?=\S)", open(listed).read())
+        open(listed, "w").write("\n".join(i for i in items if not (m := re.match(r"pub (?:mod |from \S*\.)(\w+)", i)) or m[1] in kept) + "\n")
     open(at + "/src/executable.rt", "w").write(STUB)
     open(at + "/src/lib.rt", "w").write('#![targets("x86_64-linux", "aarch64-macos")]\n'
                                        + "".join(f"pub mod {m};\n" for m in ["executable", *PROVED]))
@@ -89,7 +88,7 @@ def wrong(proof, at):
         code, said = theorem(proof)
         if reason is None:
             if code: raise prove.Surprise(f"the control was refused:\n{said[:6000]}")
-            print("accepted: the proved modules alone", flush=True)
+            print("accepted: the four modules alone", flush=True)
         elif not code: raise prove.Surprise(f"accepted, but wrong: {name}")
         elif not re.search(reason, said): raise prove.Surprise(f"{name}: refused for another reason:\n{said[:6000]}")
         else: print(f"refused: {name}", flush=True)
