@@ -136,9 +136,10 @@ threads is covered yet.
 - **`gives_room` is a premise**: libSystem's functions have the room that they need where SP is a multiple of 16 with
   64 KiB of the process's stack below it. `IsLoaded` says that `dyld` leaves SP so, and `has_room_first` uses it.
 - **The start code** is another one (`Opening.antt`, 108 words). It records where the arguments and the environment lie
-  (`Noting.antt`), fills in the pointers and the settings, asks to ignore SIGPIPE, and looks at the answer: if that failed, it stops with a trap. `main`'s stack ends 64 KiB below the
-  SP that `dyld` gives. If that isn't above the program, it stops with a trap as well. So `main` uses the main thread's own stack,
-  and libSystem has what is above and below it.
+  (`Noting.antt`), fills in the pointers and the settings, asks to ignore SIGPIPE, and looks at the answer: if that
+  failed, it stops with a trap. `main`'s stack ends 64 KiB below the SP that `dyld` gives. If that isn't above the
+  program, it stops with a trap as well. So `main` uses the main thread's own stack, and libSystem has what is above and
+  below it.
 - **`stack_is_given`**: macOS lets the process read and write that stack.
 - The source's target is still `x86_64`, and its system calls are Linux's (`linux_calls`), which such a program doesn't
   make. The backend's theorems have no other.
@@ -185,7 +186,7 @@ calls, mappings and threads, so it is left for the steps that need it.
 bytes, and gives back its result. `Routed.antt` finds the words in a linked program, and `Serving.antt` gives them to the
 theorem above.
 
-- **What isn't covered**: every other system call, pages, threads, waits, wakes, arguments, environment and C. A program
+- **What isn't covered**: every other system call, pages, threads, waits, wakes and C. A program
   with one of those is refused by the check, and still goes through the runtime's C code.
 - The runtime that ships still makes these calls through its own C code. These routines give the same error numbers, and
   don't replace it yet.
@@ -279,8 +280,9 @@ following.
    and writes to every word of the 8 MiB that `main` may use.
 10. The entry point gets `argc`, `argv` and `envp` in X0 to X2. Both lists end in a null pointer, `envp` starts
     where `argv` ends, and the strings end in a zero. **The strings lie one right after another**: the arguments in their
-    order, then the environment, all of it above the lists and in the stack. Apple's documents don't promise that. It is
-    what the kernel's `exec_copyout_strings` does, and what a test on macOS 26.7.2 found with six shapes of them, up to
+    order, then the environment, all of it above the lists and in the stack. **At least a word lies between SP and `argv`**:
+    the kernel puts `argc` there (`exec_copyout_strings`). Apple's documents promise neither. Both are
+    what that function of the kernel does, and the first is what a test on macOS 26.7.2 found with six shapes of them, up to
     2000 arguments and 500 variables. MIR has them as one array of bytes, as on Linux, so it has to be so.
 
 **libSystem** (`System.antt`)

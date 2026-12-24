@@ -194,6 +194,17 @@ wrong |= {
     "a routine that doesn't save X15": (LB2 + " " + LT3, "move 27 15", "move 27 14", "keeps"),
     "a routine that asks for no room": (LT3, "(has_room : MayCall may_call start.registers.sp)", "(has_room : MayCall may_call start.registers.pc)", "asks_it"),
     "an exit with the buffer as code": (LL2 + " " + LS2, "(move 0 7)", "(move 0 6)", "runs_exit"),
+    # The arguments and the environment.
+    "a scan that takes the null for the last variable": (LX, "0xF85F012B", "0xF85F812B", "finds_variable"),
+    "a scan that takes the wrong argument": (LX, "0xF85E812B", "0xF85E012B", "reads_it"),
+    "a scan that skips every other byte": (LX, "0x3840156A", "0x3840256A", "reads_byte"),
+    "no strings, and their end elsewhere": (LX, "0x8B1F012B", "0x8B1F014B", "finds_none"),
+    "the variables' place for the arguments'": (LX, "0xF800020D", "0xF800020C", "records_all"),
+    "strings that don't follow one another": (D, "HasStrings process.bytes (x 2) variables process", "HasStrings process.bytes (x 2) (variables + 1) process", "given_there"),
+    "a list that may lie at SP": (D, "(process.registers.sp + 8 ≤ x 1)", "(process.registers.sp ≤ x 1)", "given_is_known"),
+    "strings past the stack": (D, "(variables + strings_size process.environment < end_of process.stack)", "(variables + strings_size process.environment < user_end)", "given_is_known"),
+    "arguments and variables swapped": (LC1, "arguments = process.arguments; environment = process.environment", "arguments = process.environment; environment = process.arguments", "is_launched"),
+    "a stack below a program with arguments": (LC1, "→ end + 65536 ≤ process.registers.sp", "→ end ≤ process.registers.sp", "none_below"),
     # Programs with these routines.
     "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
     "a new thread without room": (S, "→ MayCall may_call child.sp", "→ MayCall may_call parent.sp", "keeps_good"),
