@@ -166,8 +166,10 @@ QUIETLY = A + "performs/specs/Forms/Quietly.antt"
 QUIET_CODE = A + "performs/src/quietly.rt"
 BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
+COMPILE = O + "src/lib.rt"
 WRAPPER = O + "lowering/src/shared/wrapper.rt"
 WRONG = [
+    ("a wrapper and a body are joined without being whole words", COMPILE, "% CODE_UNIT != 0 || body.bytes().len() % CODE_UNIT != 0 {", "% CODE_UNIT == CODE_UNIT {", "o3 theorem"),
     ("a wrapper reads the slot that another thread may be filling with a plain load", WRAPPER, [
         (WRAPPER, "Instruction::load_shared(Rax, at(R10, FIRST_SLOT))", "Mov(Rax, Mem(at(R10, FIRST_SLOT)))"),
         # or the answer would be refused for a name, not for the instruction
