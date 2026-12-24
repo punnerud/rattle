@@ -118,6 +118,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         The proofs refused 32 wrong versions of the code and 6 of the processor model, a Mac refused 27 of the model, and 8 controls
         were accepted. GitHub shows that run as failed, for two faults in our lists and none in a proof: the second checker lacked
         two rows, and the plan lacked 21 of the versions that the Mac refused.
+        **Only 14 of the 32 refusals show that the version is wrong**, as the proofs are now, and 12 in that run: 9 at the changed function's
+        contract, 4 at a claim and 1 at what the word means. The other 18 show nothing, most of them because a lemma still spells the old
+        word. The refusals of the 6 processor models haven't been read by this rule yet. We found that on 24 December, after the box was
+        ticked, from the same versions' texts on an M1, and are rewriting the 18. None was accepted, and the theorems don't rest on them.
       - **AnTT's second checker**, which has no elaborator, then read those proofs again with two kernels: 42 theorems, and none of
         them rests on an axiom. GitHub's [run 51534220886](https://github.com/punnerud/rattle-mpe/actions/runs/51534220886) on
         `50a023d8d` accepted all the proofs and stopped at two rows of our list, since M7.1 had changed what `runtime` and `hosted`
