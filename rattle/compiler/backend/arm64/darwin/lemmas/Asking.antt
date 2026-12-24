@@ -5,25 +5,27 @@
 -- What the routine needs again after a call is in the registers that C keeps, `saved`, and in the bytes below the
 -- return address, which are its own.
 
-from Arm64.Decode use branch_if, decode, richer, subs, sum
-from Arm64.Execute use holds, invert, with_flags
+from Arm64.Decode use Instr, branch_if, decode, movk, movz, richer, subs, sum
+use Arm64.Execute
+from Arm64.Execute use access_of, execute, holds, invert, is_predictable, with_flags
 from Arm64.Richer use ahead, branch_zero, page_address, pair, sum_constant
 use Arm64.RicherRuns
 from Arm64.RicherRuns use extended, load_bytes
-from Arm64.State use Registers, reg
+from Arm64.State use Registers, reg, with_pc, with_reg
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 use Rattle.arm64_darwin.specs.Lemmas.Entering
 from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
 use Rattle.arm64_darwin.specs.Lemmas.Library
-from Rattle.arm64_darwin.specs.Lemmas.Library use either_way, find, found, is_zero_or, saved, without
+from Rattle.arm64_darwin.specs.Lemmas.Library use
+    either_way, find, found, is_without, is_zero_or, saved, without
 from Rattle.arm64_darwin.specs.Lemmas.Stub use ImageIsRead, Reaches, calls
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use Gives
 from Rattle.arm64_darwin.specs.Threads use ComesBack, HasRoom, HasThreads, comes_back
-from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
 from Rattle.arm64_theory.specs.Lemmas.Steps use word_at
-from Rattle.assembler.specs.Follows use AllPass, Runs, arrives
+from Rattle.assembler.specs.Follows use AllPass, Allows, Runs, arrives
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Machine use load, stored
@@ -37,8 +39,8 @@ from native.Bool use eqb
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use some
-from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+from std.Option use none, some
+from std.Path use ap, fun_ext, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## Loads and stores by twos
 
@@ -89,26 +91,95 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
   abbrev At : (k : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
   At k = Knows (base + 4 * k) sp
 
+  -- An instruction that sets the register that the one before it set.
+  sets_again :
+      {word first value : ℕ} {i : Instr} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k d result : ℕ)
+      → At k ((d, first) ∷ without d known) ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some i
+      → is_predictable i ≡ true
+      → access_of i now.registers ≡ none
+      → cpu_of (execute i (machine_of now)) ≡ record {
+        registers = with_pc ((now.registers.pc + 4) % 2 ^ 64) (with_reg d result now.registers);
+        bytes = now.bytes;
+      }
+      → result % 2 ^ 64 ≡ value
+      → ((after : Cpu Registers) → At (suc k) ((d, value) ∷ without d known) ram after → Goes after)
+      → Goes now
+  sets_again {i} {known} k d result knows is_near word means settled quiet does is rest =
+      Entering.sets {readable = readable} {writable = writable} Goal base sp {i = i}
+        {known = without d known} (4 * k) (4 * suc k) d result
+        (Entering.keeping {image = image} {readable = readable} {writable = writable} Goal base sp
+          (λ has. has.1) knows)
+        (is_aligned, omega only, omega only (is_low, is_near), omega only) word means settled
+        (subst⁻¹ (λ access. Allows (plain readable writable) (wanted access)) quiet tt) does is
+        (is_without d known) rest
+
   pub points : {place : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers} (k d : ℕ)
       → At k known ram now
-      → k < 1000
+      → k < 900
       → eqb d 31 ≡ false
       → Points image (base + 4 * k) d place
       → ((after : Cpu Registers)
-          → At (suc (suc k)) ((d, place) ∷ without d ((d, place) ∷ without d known)) ram after
+          → At (suc (suc k)) ((d, place) ∷ without d known) ram after
           → Goes after)
       → Goes now
   points {place} k d knows is_near is_plain it rest =
       let at : ℕ = base + 4 * k in
       Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
         {value = (at / 4096 * 4096 + extended 21 64 it.imm21 * 4096) % 2 ^ 64}
-        {i = richer (page_address it.imm21 d)} k d _ knows is_near it.has_page it.page_means refl refl
-        refl (rw knows.at omega)
+        {i = richer (page_address it.imm21 d)} k d _ knows (omega only is_near) it.has_page
+        it.page_means refl refl refl (rw knows.at omega)
         λ _ a.
-          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
-            {value = place} {i = richer (sum_constant true false false it.imm12 d d)} (suc k) d _ a
-            (omega only is_near) (word_at (omega only) it.has_add) it.add_means refl refl refl
-            (rw (is_plain, a.has.0) (it.finds ∙ refl)) rest
+          sets_again {value = place} {i = richer (sum_constant true false false it.imm12 d d)}
+            (suc k) d _ a (omega only is_near) (word_at (omega only) it.has_add) it.add_means refl
+            refl refl (rw (is_plain, a.has.0) (omega only it.finds)) rest
+
+  -- `MOVZ` and three `MOVK`: all 64 bits of a number.
+  pub record Spells (k d a0 a1 a2 a3 : ℕ) : Type 0 where
+    pub are_small : (a0 < 65536) × (a1 < 65536) × (a2 < 65536) × (a3 < 65536)
+    pub first : ℕ
+    pub second : ℕ
+    pub third : ℕ
+    pub fourth : ℕ
+    pub has_first : HasWord image (base + 4 * k) first
+    pub has_second : HasWord image (base + 4 * suc k) second
+    pub has_third : HasWord image (base + 4 * suc (suc k)) third
+    pub has_fourth : HasWord image (base + 4 * suc (suc (suc k))) fourth
+    pub first_means : decode first ≡ some (movz d a0 0)
+    pub second_means : decode second ≡ some (movk d a1 1)
+    pub third_means : decode third ≡ some (movk d a2 2)
+    pub fourth_means : decode fourth ≡ some (movk d a3 3)
+
+  pub spells : {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers} (k d a0 a1 a2 a3 : ℕ)
+      → At k known ram now
+      → k < 900
+      → eqb d 31 ≡ false
+      → Spells k d a0 a1 a2 a3
+      → ((after : Cpu Registers)
+          → At (4 + k)
+              ((d, a0 + 65536 * a1 + 2 ^ 32 * a2 + 2 ^ 48 * a3) ∷ without d known) ram after
+          → Goes after)
+      → Goes now
+  spells k d a0 a1 a2 a3 knows is_near is_plain it rest =
+      Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+        {value = a0} {i = movz d a0 0} k d _ knows (omega only is_near) it.has_first it.first_means
+        refl refl refl (omega only it.are_small)
+        λ _ a.
+          sets_again {value = a0 + 65536 * a1} {i = movk d a1 1} (suc k) d _ a (omega only is_near)
+            it.has_second it.second_means refl refl refl
+            (rw (is_plain, a.has.0) (omega only it.are_small))
+            λ _ b.
+              sets_again {value = a0 + 65536 * a1 + 2 ^ 32 * a2} {i = movk d a2 2} (suc (suc k)) d _
+                b (omega only is_near) it.has_third it.third_means refl refl refl
+                (rw (is_plain, b.has.0) (omega only it.are_small))
+                λ _ c.
+                  sets_again {value = a0 + 65536 * a1 + 2 ^ 32 * a2 + 2 ^ 48 * a3}
+                    {i = movk d a3 3} (suc (suc (suc k))) d _ c (omega only is_near) it.has_fourth
+                    it.fourth_means refl refl refl
+                    (rw (is_plain, c.has.0) (omega only it.are_small)) rest
 
   -- `CBNZ` on 64 bits, to word `target`.
   pub branches_unless :
