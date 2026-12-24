@@ -43,7 +43,7 @@ Anthropic's originals, and keep their header.
 | `darwin/` | macOS in place of Linux, and `a_whole_program`: see [its README](darwin/README.md) |
 | `witness/` | The parts of a small program, which `darwin/` makes a file and a process of |
 | `performs/` | Ours: words for the instructions of the O3 passes, with their own [README](performs/README.md) |
-| `theorems/` | `arm64_implements`, `linked_implements` and `add_checked_implements`: all of the above, with `arm64_follows` |
+| `theorems/` | `arm64_implements` and `linked_implements`: all of the above, with `arm64_follows`. `darwin/` has `add_checked_implements`, which shows that the first isn't empty |
 | `over/` | Files that stand in for the compiler's at the same path, in a tree of links that `prove.py` makes. `over/absent` names files to leave out |
 
 Our changes:

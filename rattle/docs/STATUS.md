@@ -318,8 +318,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     **What is proved of a whole program there:** by `program_follows`, the process of a linked program does only what its source allows,
     from the file's entry point on, if the source itself allows no fault. The program is one that our baseline generator compiled, and it may end, call `read` and `write`,
-    whose errors are told with Linux's numbers, map and unmap pages, and start threads, wait and wake. Any other system call, arguments and the
-    environment are outside. `threaded_program_follows` says it of a small program that is linked with the routines for pages and
+    whose errors are told with Linux's numbers, map and unmap pages, and start threads, wait and wake. Any other system call, arguments, the
+    environment and a thread local that is aligned to more than 4 KiB are outside. `threaded_program_follows` says it of a small program that is linked with the routines for pages and
     threads, and `threaded_program_runs` that a file, a process and a system exist that meet every premise. That program starts no
     thread itself. What the routine that starts one does is also proved by itself, for the thread that calls it and for the new one (`does_kept_spawn`).
     The theorems about a whole program have these limits:

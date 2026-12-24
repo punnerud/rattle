@@ -70,8 +70,8 @@ libSystem. It stands where upstream has the model of Linux.
 ## The start code of the first two programs
 
 68 words of arm64. It fills in the pointers of constants, writes the settings, puts SP in X12 and the address of
-`_exit` in X13, gives `main` a stack, and calls it. Then it puts SP back and goes to `_exit`, with what `main`
-returned in X0.
+`_exit` in X13, gives `main` a stack, and calls it. Then it goes to `_exit`, with what `main` returned in X0. It never writes
+SP: `ends_at_exit` says that SP is then what `main` left it, and no longer that it is what `dyld` gave.
 
 - The linker lists the pointers between `PointersStart` and `PointersEnd`, and leaves the constants that hold them
   among the variables. The first 25 words are upstream's loop over that list. `begins` says that memory is then as
@@ -81,7 +81,7 @@ returned in X0.
   write to one. An `mprotect` after the loop would, and it isn't there yet.
 - Compiled code has its stack pointer in X4 and never touches SP. So `main`'s stack is 60 KiB of the program's own
   zeroed memory, with a page for thread locals after it, and libSystem has all of `dyld`'s stack below SP.
-- `main` has to keep X12 and X13, so nothing is read from memory after it.
+- `main` has to keep X13, so nothing is read from memory after it. X12 isn't used any more.
 - Both programs have 256 MiB of tables, as every Mac program that `rattle` builds unless it is told otherwise. No arm64
   branch reaches across that. So each program also has code with two `Branch26` that have no stub: a call of `main` and
   a jump to `Overflow`. `write` takes them because each reaches its target in the finished layout (`each_lands`). The
