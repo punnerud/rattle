@@ -43,6 +43,7 @@ CONDITIONAL = A + "performs/specs/Forms/Conditional.antt"
 SIGNS = A + "performs/specs/Forms/Signs.antt"
 ZEROS = A + "performs/specs/Forms/Zeros.antt"
 CHANGED = A + "performs/specs/Forms/Changed.antt"
+CHANGED_LEMMA = A + "performs/lemmas/Changed.antt"
 CHANGED_CODE = A + "performs/src/changed.rt"
 WRITTEN = A + "performs/specs/Forms/Written.antt"
 NARROW = A + "performs/specs/Forms/Narrow.antt"
@@ -218,11 +219,25 @@ WRONG = [
     ("ANDN leaves out the wrong register", BITS, "0x8A200000) d n m", "0x8A200000) d m n", "arm64_performs contracts"),
     ("ANDN is AND", BITS, "0x8A200000) d n m", "0x8A000000) d n m", "arm64_performs contracts"),
     ("ANDN keeps the flags", BITS, "after_three ThreeOp.Andn _ = Origin.lost", "after_three ThreeOp.Andn _ = Origin.kept", "arm64_performs contracts"),
-    ("a change of memory stores to the constant's address", CHANGED, "(words ++ (cond again way.before [] ++ [", "(words ++ ([] ++ [", "arm64_performs contracts"),
-    ("a change of memory stores X16", CHANGED, "access_word 0x38000000 log 17", "access_word 0x38000000 log 16", "arm64_performs contracts"),
-    ("a change of 8 bits has the flags of 32", CHANGED, "if_unread sets own = cond sets none own", "if_unread sets own = own", "arm64_performs contracts"),
-    ("a change of 8 bits stores 16", CHANGED, "(changed false (width_log w) place", "(changed false 1 place", "arm64_performs contracts"),
-    ("a shift of memory shifts X16", CHANGED, "(shift_word wide op 17 (count", "(shift_word wide op 16 (count", "arm64_performs contracts"),
+    # The lemma says these words too, so each changes both. What memory or a flag then holds is what is left to refuse.
+    ("a change of memory stores X16", CHANGED, [
+        (CHANGED, "0x38000000 log 17", "0x38000000 log 16"), (CHANGED_LEMMA, "0x38000000 log 17", "0x38000000 log 16"),
+        (CHANGED_LEMMA, "0x38000000 (width_log w) 17", "0x38000000 (width_log w) 16"), (CHANGED_LEMMA, "is_store 17", "is_store 16"),
+        (CHANGED_LEMMA, "0x38000000 17", "0x38000000 16")], None, "arm64_performs contracts"),
+    ("a change of 8 or 16 bits has the flags of 32", CHANGED, [
+        (CHANGED, "if_unread sets own = cond sets none own", "if_unread sets own = own"),
+        *[(CHANGED_LEMMA, f"changed_to_is_sound true _ _ Width.{w} _ _ = refused",
+           f"changed_to_is_sound true op writes Width.{w} place n = to_memory true op writes Width.{w} refl place n") for w in ("W16", "W8")],
+        *[(CHANGED_LEMMA, f"changed_with_is_sound true _ _ _ (Imm.{i} _) = refused",
+           f"changed_with_is_sound true op writes place (Imm.{i} number) = with_memory true op writes (Imm.{i} number) refl place") for i in ("I16", "I8")]],
+     None, "arm64_performs contracts"),
+    ("a shift of memory shifts X16", CHANGED, [
+        (CHANGED, "(shift_word wide op 17 (count", "(shift_word wide op 16 (count"),
+        *[(CHANGED_LEMMA, old, new) for old, new in (
+            ("wide 17 n m from", "wide 16 n m from"), ("is_extract 17", "is_extract 16"), ("aside 17 made", "aside 16 made"),
+            ("extract_fits 17 n", "extract_fits 16 n"), ("wide 17 17 31", "wide 16 16 31"), ("wide 17 31 17", "wide 16 31 16"),
+            ("count 17 31 _ fields", "count 16 31 _ fields"), ("count 31 17 _ fields", "count 31 16 _ fields"),
+            ("one_fits wide 17 31", "one_fits wide 16 31"), ("one_fits wide 31 17", "one_fits wide 31 16"))]], None, "arm64_performs contracts"),
     ("the encoder stores to the constant's address", CHANGED_CODE, "(false, _) | (_, 0) =>", "(false, _) | (_, 0) | (_, 1) =>", "arm64_performs theorem"),
     ("the encoder shifts memory where a flag is read later", CHANGED_CODE, "if sets || by == 0 ||", "if by == 0 ||", "arm64_performs theorem"),
     ("with VEX a comparison keeps the flags", WORDS_FOR, "origin sets (Inst.Op _ op) f = operation_origin sets op f", "origin sets (Inst.Op _ op) f = Origin.kept", "arm64_performs contracts"),
@@ -338,24 +353,30 @@ def one_wrong(tree, proof, variant):
     """Tries one of WRONG, and raises Surprise if it is accepted, refused by another step, or shows nothing. The control has
     to be accepted. No step writes what is known of the crates below the goals, so that is only linked."""
     name, file, old, new, where = variant
-    keep, at = OUT + "/wrong", f"{tree}/rattle/{file}"
+    edits = [(file, old, new)] if isinstance(old, str) else old  # a list changes each place, everywhere it stands
+    keep, texts = OUT + "/wrong", {}
+    for name_of, was, becomes in edits:
+        text = texts.get(name_of) or open(f"{tree}/rattle/{name_of}").read()
+        if was not in text: raise Surprise(f"{name_of} has no: {was}")
+        texts[name_of] = text.replace(was, becomes, 1 if isinstance(old, str) else -1)
     shutil.rmtree(keep, ignore_errors=True)
     os.makedirs(keep)
     for it in os.listdir(proof.out):
         if it.split(".")[0] not in GOALS: os.symlink(f"{proof.out}/{it}", f"{keep}/{it}"); continue
         prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", f"{proof.out}/{it}", keep], check=True)
-    source, text = os.readlink(at), open(at).read()
-    if old not in text: raise Surprise(f"{file} has no: {old}")
-    os.remove(at)
+    sources = {at: os.readlink(f"{tree}/rattle/{at}") for at in texts}
     try:
-        open(at, "w").write(text.replace(old, new, 1))
+        for at, text in texts.items():
+            os.remove(f"{tree}/rattle/{at}")
+            open(f"{tree}/rattle/{at}", "w").write(text)
         other, found = Proof(tree, keep), None
         for step in [f"{c} {s}" for s in ("contracts", "theorem") for c in GOALS]:
             said = check(other, *step.split())
             if said: found = step; break
     finally:
-        os.remove(at)
-        os.symlink(source, at)
+        for at, source in sources.items():
+            if os.path.lexists(f"{tree}/rattle/{at}"): os.remove(f"{tree}/rattle/{at}")
+            os.symlink(source, f"{tree}/rattle/{at}")
         shutil.rmtree(keep, ignore_errors=True)
     if found != where: raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
     if not where: print(f"accepted: {name}", flush=True); return
