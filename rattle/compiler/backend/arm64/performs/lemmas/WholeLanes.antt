@@ -5,36 +5,38 @@
 from Arm64.State use Registers, vector
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_performs.specs.Forms.Common use is_ours
-from Rattle.arm64_performs.specs.Forms.Lanes use in_one_word, lanes_word, mixed_word
+from Rattle.arm64_performs.specs.Forms.Lanes use blend_words, in_one_word, lanes_list, mixed_list
 from Rattle.arm64_performs.specs.Forms.Memory use Way, access_word, way_to
 from Rattle.arm64_performs.specs.Forms.Vectors use
     load_quad, mixed_words, vector_fetched, vector_fetched_by, vector_operation_words, with_second
-from Rattle.arm64_performs.specs.Lemmas.Alone use later, tested_word_is_sound
-from Rattle.arm64_performs.specs.Lemmas.Ending use ends_well
+from Rattle.arm64_performs.specs.Lemmas.Blending use blend_runs
+from Rattle.arm64_performs.specs.Lemmas.Ending use ends_still
 from Rattle.arm64_performs.specs.Lemmas.Integers use both_words, plain_op
 from Rattle.arm64_performs.specs.Lemmas.Lanes use LaneRun, by_lanes, by_mixing, lane_run, mixed_run
 from Rattle.arm64_performs.specs.Lemmas.Memory use Quiet
 from Rattle.arm64_performs.specs.Lemmas.Packing use Pack, packs_are_sound
 from Rattle.arm64_performs.specs.Lemmas.Places use way_usable
-from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, are_ours, goes
-from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, stands
+from Rattle.arm64_performs.specs.Lemmas.Several use LaneRuns, are_words, tested_words_are_sound, walks
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, are_ours
+from Rattle.arm64_performs.specs.Lemmas.Stepping use stands
 from Rattle.arm64_performs.specs.Lemmas.Vectors use fetches_vector
 from Rattle.arm64_performs.specs.Shown use permissions
-from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words, on, then
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, on
 from Rattle.assembler.specs.Follows use arrives
 from Rattle.machine.types use Vreg
 from Rattle.x64.specs.Exec use exec, meaning
 from Rattle.x64.specs.State use Core, State, address
 from Rattle.x64.types use
     Coding, Mem-Type as Mem, Op-Type as Op, Xm, vector-Mix as Mix, vector-PackedOp as PackedOp, vector-Whole as Whole
-from RattleFunction.Processor use Cpu, plain
+from RattleFunction.Processor use plain
 from RattleLemmas.Instructions use perform
 from RattleLemmas.Memory use allowed, can_read, load_bytes, update
 from RattleLemmas.Processor use at
 from RattleLemmas.Proofs.Tests use lt_of_ltb
 from RattleLists.Cases use both_true, by_test, guarded, same_some
+from native.Bool use eqb
 from native.List use length, length-append
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, none-ne-some, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -66,20 +68,32 @@ parts place own code same = by_found (way_to place) own refl refl same
     by_found (some way) (some words) is_way is_own is =
         record { way = way; words = words; is_way = is_way; is_own = is_own; is_code = same_some is }
 
-one_word : (found : Option ℕ) (code : List ℕ) → in_one_word found ≡ some code → (it : ℕ) × (found ≡ some it) × ([ it ] ≡ code)
-one_word (some it) code same = (it, refl, same_some same)
-one_word none code never = absurd (none-ne-some code never)
+one_run : {value : (vec : ℕ → ℕ) (second : ℕ) → ℕ} (d a b : ℕ) (found : Option ℕ) (code : List ℕ) → in_one_word found ≡ some code
+    → ((word : ℕ) → found ≡ some word → LaneRun value d a b word)
+    → LaneRuns value d a b code
+one_run {value} d a b (some word) code same run =
+    subst (LaneRuns value d a b) (same_some same) (alone (run word refl))
+  where
+    alone : LaneRun value d a b word → LaneRuns value d a b [ word ]
+    alone it = record {
+      first = it.it;
+      others = [];
+      quiet = (it.quiet, tt);
+      means = λ small. (it.means (omega only small), tt);
+      lands = it.lands;
+    }
+one_run _ _ _ none code never _ = absurd (none-ne-some code never)
 
-mod _ (sets : Bool) (op : Op) (d first : Vreg) (word : (second : ℕ) → Option ℕ) (value : (vec : ℕ → ℕ) (second : ℕ) → ℕ)
+mod _ (sets : Bool) (op : Op) (d first : Vreg) (words : (second : ℕ) → Option (List ℕ)) (value : (vec : ℕ → ℕ) (second : ℕ) → ℕ)
     (is_quiet : Quiet sets (plain_op op))
-    (run : (second it : ℕ) → word second ≡ some it → LaneRun value d.n first.n second it) where
+    (run : (second : ℕ) (code : List ℕ) → words second ≡ some code → LaneRuns value d.n first.n second code) where
   from_register : (second : Vreg)
       → ((core : Core) (next : ℕ) → exec (plain_op op) next core ≡ some (at next (given core d.n (value core.vec (core.vec second.n)))))
-      → Sound sets (plain_op op) (with_second word d first (Xm.Xmm second))
-  from_register second means = by_found (word second.n) refl
+      → Sound sets (plain_op op) (with_second words d first (Xm.Xmm second))
+  from_register second means = by_found (words second.n) refl
     where
-      by_found : (found : Option ℕ) → word second.n ≡ found
-          → Sound sets (plain_op op) (cond (is_ours d.n && is_ours first.n && is_ours second.n) (in_one_word found) none)
+      by_found : (found : Option (List ℕ)) → words second.n ≡ found
+          → Sound sets (plain_op op) (cond (is_ours d.n && is_ours first.n && is_ours second.n) found none)
       by_found none _ = record {
         does = λ _ _ _ _ code same _. absurd (never _ code same);
         fits = λ code same. absurd (never _ code same);
@@ -88,10 +102,10 @@ mod _ (sets : Bool) (op : Op) (d first : Vreg) (word : (second : ℕ) → Option
           never : (test : Bool) (code : List ℕ) → cond test none none ≡ some code → ⊥
           never true code same = none-ne-some code same
           never false code same = none-ne-some code same
-      by_found (some it) is =
-          let does = run second.n it is in
-          tested_word_is_sound sets _ _ ((d.n < 16) × (first.n < 16) × (second.n < 16)) (all_ours d.n first.n second.n)
-            it does.it (λ core. given core d.n (value core.vec (core.vec second.n)))
+      by_found (some code) is =
+          let does = run second.n code is in
+          tested_words_are_sound sets _ _ ((d.n < 16) × (first.n < 16) × (second.n < 16)) (all_ours d.n first.n second.n)
+            code does.first does.others (λ core. given core d.n (value core.vec (core.vec second.n)))
             is_quiet does.quiet (λ small. does.means (omega only small)) means (λ _. refl)
             λ core cpu small well stands. does.lands core cpu (core.vec second.n) (small.0, small.1) stands (stands.vec second.n small.2)
 
@@ -99,45 +113,36 @@ mod _ (sets : Bool) (op : Op) (d first : Vreg) (word : (second : ℕ) → Option
       → ((core : Core) (next : ℕ) (after : State) → exec (plain_op op) next core ≡ some after
           → (allowed can_read core.perm 16 (address core.gpr place) ≡ true)
             × (after ≡ at next (given core d.n (value core.vec (load_bytes core.mem 16 (address core.gpr place))))))
-      → Sound sets (plain_op op) (with_second word d first (Xm.Mem place))
+      → Sound sets (plain_op op) (with_second words d first (Xm.Mem place))
   from_memory place means = record {
     does = λ host image here next code same site readable writable low core cpu after well shown ran.
         let it = parts place _ code same in
         let (ours, own) = guarded (is_ours d.n && is_ours first.n) _ it.words it.is_own in
         let small = are_ours d.n first.n ours in
-        let (last, is_last, is_words) = one_word (word 16) it.words own in
-        let step = run 16 last is_last in
+        let step = run 16 it.words own in
         let sum = length-append it.way.before (access_word load_quad 0 16 it.way.from it.way.offset ∷ it.words) in
-        let end : next ≡ here + 4 * length it.way.before + 4 + 4 =
-          omega only (site.ends_at, ap length it.is_code, sum, ap length is_words) in
+        let start = here + 4 * length it.way.before + 4 in
+        let end : next ≡ start + 4 * length it.words = omega only (site.ends_at, ap length it.is_code, sum) in
         let (may, is_after) = means (record core { perm = permissions image (plain readable writable) }) next after ran in
         fetches_vector {core = core} well low place it.way here it.is_way
           (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) }) it.words
           (omega only (site.is_aligned, site.is_low, end))
           (subst (HasWords image here) (sym it.is_code) site.has_words) may
-          λ mid is_mid loaded others. elim (subst (HasWords image (here + 4 * length it.way.before + 4)) (sym is_words) others) [
-            | then has _ ↦
-              let (goes_on, n_is, z_is, c_is, v_is) = step.quiet.2 mid in
-              on (goes step.it has (step.means (omega only small)).0 step.quiet.0 (step.quiet.1 mid.registers) is_mid.is_at
-                (omega only (site.is_aligned))
-                (arrives (rw is_after (ends_well is_quiet site core _ cpu (later step.it mid) refl shown (record {
-                  is_at = goes_on ∙ omega only (is_mid.is_at, end, site.is_low);
-                  stands_for =
-                    let done = step.lands core mid _ small is_mid.stands_for loaded in
-                    record { gpr = done.gpr; vec = done.vec; same_bytes = done.same_bytes };
-                  flags = (n_is ∙ is_mid.flags.0, z_is ∙ is_mid.flags.1, c_is ∙ is_mid.flags.2, v_is ∙ is_mid.flags.3,
-                    ap (λ x. x 17) (step.aside mid) ∙ is_mid.flags.4);
-                })))))
-          ];
+          λ mid is_mid loaded others.
+            on (walks step.first step.others it.words mid start is_mid.is_at (omega only site.is_aligned) (omega only (end, site.is_low))
+              step.quiet (step.means (omega only small)) others
+              λ is_end (n_is, z_is, c_is, v_is). arrives (rw is_after (ends_still is_quiet site core _ cpu _ refl shown (is_end ∙ sym end)
+                (n_is ∙ is_mid.flags.0, z_is ∙ is_mid.flags.1, c_is ∙ is_mid.flags.2, v_is ∙ is_mid.flags.3)
+                (let done = step.lands core mid _ small is_mid.stands_for loaded in
+                  record { gpr = done.gpr; vec = done.vec; same_bytes = done.same_bytes }))));
     fits = λ code same.
         let it = parts place _ code same in
         let (ours, own) = guarded (is_ours d.n && is_ours first.n) _ it.words it.is_own in
         let small = are_ours d.n first.n ours in
-        let (last, is_last, is_words) = one_word (word 16) it.words own in
+        let step = run 16 it.words own in
         let usable = way_usable place it.way it.is_way in
         subst AreWords it.is_code (both_words it.way.before _ usable.before
-          (and_word (omega only (usable.from, usable.offset))
-            (subst AreWords is_words (and_word ((run 16 last is_last).means (omega only small)).1 no_words))));
+          (and_word (omega only (usable.from, usable.offset)) (are_words it.words (step.first ∷ step.others) (step.means (omega only small)))));
   }
 
 mod _ (d first : Vreg) (core : Core) (next : ℕ) where
@@ -169,21 +174,34 @@ mod _ (d first : Vreg) (core : Core) (next : ℕ) where
 pub vector_operations_are_sound : (sets : Bool) (by : Whole) (d first : Vreg) (src : Xm)
     → Sound sets (plain_op (Op.Vector by d first src)) (vector_operation_words by d first src)
 vector_operations_are_sound sets by d first (Xm.Mem place) =
-    from_memory sets _ d first (lanes_word by d.n first.n) (by_lanes by first.n) (λ _. refl)
-      (λ b it is. lane_run by d.n first.n b it is) place λ core next. operates_from d first core next by place
+    from_memory sets _ d first (lanes_list by d.n first.n) (by_lanes by first.n) (λ _. refl)
+      (λ b code is. one_run d.n first.n b _ code is (lane_run by d.n first.n b)) place λ core next. operates_from d first core next by place
 vector_operations_are_sound sets (Whole.Packed PackedOp.Packsswb) d first (Xm.Xmm second) = packs_are_sound sets Coding.Plain d first second Pack.packsswb
 vector_operations_are_sound sets (Whole.Packed PackedOp.Packssdw) d first (Xm.Xmm second) = packs_are_sound sets Coding.Plain d first second Pack.packssdw
 vector_operations_are_sound sets (Whole.Packed PackedOp.Packuswb) d first (Xm.Xmm second) = packs_are_sound sets Coding.Plain d first second Pack.packuswb
 vector_operations_are_sound sets (Whole.Packed PackedOp.Packusdw) d first (Xm.Xmm second) = packs_are_sound sets Coding.Plain d first second Pack.packusdw
 vector_operations_are_sound sets by d first (Xm.Xmm second) =
-    from_register sets _ d first (lanes_word by d.n first.n) (by_lanes by first.n) (λ _. refl)
-      (λ b it is. lane_run by d.n first.n b it is) second λ core next. operates d first core next by second
+    from_register sets _ d first (lanes_list by d.n first.n) (by_lanes by first.n) (λ _. refl)
+      (λ b code is. one_run d.n first.n b _ code is (lane_run by d.n first.n b)) second λ core next. operates d first core next by second
+
+mixed_runs : (t : Mix) (d a b : ℕ) (code : List ℕ) → mixed_list t d a b ≡ some code → LaneRuns (by_mixing t d a) d a b code
+mixed_runs Mix.Singles d a b code is = one_run d a b _ code is (mixed_run Mix.Singles d a b)
+mixed_runs Mix.Doubles d a b code is = one_run d a b _ code is (mixed_run Mix.Doubles d a b)
+mixed_runs Mix.Tops d a b code is =
+    by_same (eqb d a) (eqb d b) refl refl is
+  where
+    by_same : (one other : Bool) → eqb d a ≡ one → eqb d b ≡ other
+        → cond (one || other) none (some (blend_words d a b)) ≡ some code
+        → LaneRuns (by_mixing Mix.Tops d a) d a b code
+    by_same true _ _ _ never = absurd (none-ne-some code never)
+    by_same false true _ _ never = absurd (none-ne-some code never)
+    by_same false false not_a not_b same = subst (LaneRuns _ d a b) (same_some same) (blend_runs d a b not_a not_b)
 
 pub mixes_are_sound : (sets : Bool) (t : Mix) (d first : Vreg) (src : Xm)
     → Sound sets (plain_op (Op.MixLanes t d first src)) (mixed_words t d first src)
 mixes_are_sound sets t d first (Xm.Xmm second) =
-    from_register sets _ d first (mixed_word t d.n first.n) (by_mixing t d.n first.n) (λ _. refl)
-      (λ b it is. mixed_run t d.n first.n b it is) second λ core next. mixes d first core next t second
+    from_register sets _ d first (mixed_list t d.n first.n) (by_mixing t d.n first.n) (λ _. refl)
+      (mixed_runs t d.n first.n) second λ core next. mixes d first core next t second
 mixes_are_sound sets t d first (Xm.Mem place) =
-    from_memory sets _ d first (mixed_word t d.n first.n) (by_mixing t d.n first.n) (λ _. refl)
-      (λ b it is. mixed_run t d.n first.n b it is) place λ core next. mixes_from d first core next t place
+    from_memory sets _ d first (mixed_list t d.n first.n) (by_mixing t d.n first.n) (λ _. refl)
+      (mixed_runs t d.n first.n) place λ core next. mixes_from d first core next t place
