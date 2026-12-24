@@ -252,51 +252,98 @@ mod _ {objects : List Object} (can_link : CanLink objects) where
 
   -- ## Moving the symbol
 
-  mod _ {process : ProcessImage} (program : HasProgram objects process)
-      (to_strings to_lists : ℕ) where
+  -- `old` is where the symbols are, and the two of Linux's stack are to go elsewhere.
+  mod _ (old : Symbol → ℕ) (to_strings to_lists : ℕ) where
     abbrev on_stack : Symbol → ℕ
     on_stack (Symbols.Static id) = cond (eqb id input_bytes_id) to_strings to_lists
     on_stack _ = 0
 
+    abbrev pub moved : Symbol → ℕ
+    moved symbol = cond (is_from_linux symbol) (on_stack symbol) (old symbol)
+
+    pub symbol_stays : (symbol : Symbol) → IsLinked symbol → moved symbol ≡ old symbol
+    symbol_stays symbol is_linked = λ i. cond (is_linked i) (on_stack symbol) (old symbol)
+
+    code_stays : (start : ℕ) (relocations : List (Relocation Symbol)) (bytes : List ℕ)
+        → All (λ (it : Relocation Symbol). IsLinked it.target) relocations
+        → relocate moved start relocations bytes ≡ relocate old start relocations bytes
+    code_stays _ [] _ _ = refl
+    code_stays start (first ∷ rest) bytes each = λ i.
+        code_stays start rest
+          (fill first.field first.offset (start + first.offset)
+            (symbol_stays first.target (each 0 first (omega only)) i) bytes)
+          (λ k d inside. each (suc k) d (omega only inside)) i
+
+    pub bytes_stay : (start : ℕ) (contents : Contents)
+        → All (λ (it : Relocation Symbol). IsLinked it.target) (relocations_of contents)
+        → bytes_at moved start contents ≡ bytes_at old start contents
+    bytes_stay start (Kinds.Code code) each = code_stays start code.relocations code.bytes each
+    bytes_stay _ _ _ = refl
+
+    pub item_stays : (k : ℕ) (d : Definition)
+        → k < length (definitions_of objects)
+        → let symbol = symbol_of (get_or (definitions_of objects) k d) in moved symbol ≡ old symbol
+    item_stays k d inside = symbol_stays _ (item_is_linked (index_is_in (definitions_of objects) k d inside))
+
+    abbrev pub together_stay : {test : Contents → Bool}
+        → AreTogether test old (definitions_of objects)
+        → AreTogether test moved (definitions_of objects)
+    together_stay {test} were = record {
+      start = were.start;
+      end = were.end;
+      is_in_range = were.is_in_range;
+      separates = λ k d inside.
+          let it = get_or (definitions_of objects) k d in
+          subst⁻¹
+            (λ start.
+              MatchBool (test it.contents)
+                ((were.start ≤ start) × (start + size_of it.contents ≤ were.end))
+                ((start + size_of it.contents ≤ were.start) ⊎ (were.end ≤ start)))
+            (item_stays k d inside) (were.separates k d inside);
+    }
+
+    pub initial_stays : {it : Definition}
+        → IsIn (definitions_of objects) it
+        → initial_bytes moved it ≡ initial_bytes old it
+    initial_stays {it} is_item = λ i.
+        bytes_stay (symbol_stays (symbol_of it) (item_is_linked is_item) i) it.contents
+          (λ k d inside. ((targets_are_linked is_item).0 k d inside).1) i
+
+    pub entries_stay :
+        flat_map (pointer_entries moved) (definitions_of objects)
+        ≡ flat_map (pointer_entries old) (definitions_of objects)
+    entries_stay =
+        same_parts (pointer_entries moved) (pointer_entries old) (definitions_of objects)
+          λ it is_item. same_parts _ _ (pointers_of it.contents) λ pointer is_in i.
+            pointer_entry (symbol_stays (symbol_of it) (item_is_linked is_item) i + pointer.offset) (
+              symbol_stays pointer.target
+                (holds_of_one (λ (own : Pointer). IsLinked own.target)
+                  (targets_are_linked is_item).1 is_in)
+                i
+              + pointer.addend)
+
+  mod _ {process : ProcessImage} (program : HasProgram objects process)
+      (to_strings to_lists : ℕ) where
     abbrev old : Symbol → ℕ
     old = program.offset
 
     abbrev new : Symbol → ℕ
-    new symbol = cond (is_from_linux symbol) (on_stack symbol) (program.offset symbol)
+    new = moved old to_strings to_lists
 
-    stays : (symbol : Symbol) → IsLinked symbol → new symbol ≡ old symbol
-    stays symbol is_linked = λ i. cond (is_linked i) (on_stack symbol) (old symbol)
+    abbrev stays : (symbol : Symbol) → IsLinked symbol → new symbol ≡ old symbol
+    stays = symbol_stays old to_strings to_lists
 
-    same_code : (start : ℕ) (relocations : List (Relocation Symbol)) (bytes : List ℕ)
-        → All (λ (it : Relocation Symbol). IsLinked it.target) relocations
-        → relocate new start relocations bytes ≡ relocate old start relocations bytes
-    same_code _ [] _ _ = refl
-    same_code start (first ∷ rest) bytes each = λ i.
-        same_code start rest
-          (fill first.field first.offset (start + first.offset)
-            (stays first.target (each 0 first (omega only)) i) bytes)
-          (λ k d inside. each (suc k) d (omega only inside)) i
-
-    same_bytes : (start : ℕ) (contents : Contents)
-        → All (λ (it : Relocation Symbol). IsLinked it.target) (relocations_of contents)
-        → bytes_at new start contents ≡ bytes_at old start contents
-    same_bytes start (Kinds.Code code) each = same_code start code.relocations code.bytes each
-    same_bytes _ _ _ = refl
-
-    stays_at : (k : ℕ) (d : Definition)
+    abbrev stays_at : (k : ℕ) (d : Definition)
         → k < length (definitions_of objects)
         → let symbol = symbol_of (get_or (definitions_of objects) k d) in new symbol ≡ old symbol
-    stays_at k d inside = stays _ (item_is_linked (index_is_in (definitions_of objects) k d inside))
+    stays_at = item_stays old to_strings to_lists
 
     still_has :
         {it : Definition} → IsIn (definitions_of objects) it → HasItem new process program.base it
     still_has {it} is_item =
         let had = holds_of_one (HasItem old process program.base) program.has_items is_item in
         let starts = stays (symbol_of it) (item_is_linked is_item) in
-        let bytes : initial_bytes new it ≡ initial_bytes old it =
-          λ i.
-            same_bytes (starts i) it.contents
-              (λ k d inside. ((targets_are_linked is_item).0 k d inside).1) i in
+        let bytes = initial_stays old to_strings to_lists is_item in
         record {
           has_bytes =
               coe 1 0
@@ -315,23 +362,6 @@ mod _ {objects : List Object} (can_link : CanLink objects) where
           each_reaches = had.each_reaches;
         }
 
-    abbrev still_together : {test : Contents → Bool}
-        → AreTogether test old (definitions_of objects)
-        → AreTogether test new (definitions_of objects)
-    still_together {test} were = record {
-      start = were.start;
-      end = were.end;
-      is_in_range = were.is_in_range;
-      separates = λ k d inside.
-          let it = get_or (definitions_of objects) k d in
-          subst⁻¹
-            (λ start.
-              MatchBool (test it.contents)
-                ((were.start ≤ start) × (start + size_of it.contents ≤ were.end))
-                ((start + size_of it.contents ≤ were.start) ⊎ (were.end ≤ start)))
-            (stays_at k d inside) (were.separates k d inside);
-    }
-
     pub with_strings_at :
         (it : HasProgram objects process) × (it.base ≡ program.base)
         × (it.offset strings_symbol ≡ to_strings)
@@ -339,15 +369,6 @@ mod _ {objects : List Object} (can_link : CanLink objects) where
         × ((symbol : Symbol) → IsLinked symbol → it.offset symbol ≡ program.offset symbol)
     with_strings_at =
         let bounds = program.has_bounds in
-        let entries =
-          same_parts (pointer_entries new) (pointer_entries old) (definitions_of objects)
-            λ it is_item. same_parts _ _ (pointers_of it.contents) λ pointer is_in i.
-              pointer_entry (stays (symbol_of it) (item_is_linked is_item) i + pointer.offset) (
-                stays pointer.target
-                  (holds_of_one (λ (own : Pointer). IsLinked own.target)
-                    (targets_are_linked is_item).1 is_in)
-                  i
-                + pointer.addend) in
         (record {
           base = program.base;
           offset = new;
@@ -369,8 +390,8 @@ mod _ {objects : List Object} (can_link : CanLink objects) where
               stays_at k d (omega only inside)
               ∙ program.has_labels k d inside is_label is_empty is_next
               ∙ sym (stays_at (k + 1) d inside);
-          has_text = still_together program.has_text;
-          has_cache = still_together program.has_cache;
+          has_text = together_stay old to_strings to_lists program.has_text;
+          has_cache = together_stay old to_strings to_lists program.has_cache;
           cache_is_zeros = program.cache_is_zeros;
           locals_are_zeros = program.locals_are_zeros;
           locals_are_tight = program.locals_are_tight;
@@ -381,7 +402,7 @@ mod _ {objects : List Object} (can_link : CanLink objects) where
                   HasBytes process (program.base + old (Symbols.Marker PointersStart)) read_only all
                   × (old (Symbols.Marker PointersEnd)
                       ≡ old (Symbols.Marker PointersStart) + length all))
-                entries program.has_pointers;
+                (entries_stay old to_strings to_lists) program.has_pointers;
           starts = program.starts;
         },
           refl, refl, refl, stays)

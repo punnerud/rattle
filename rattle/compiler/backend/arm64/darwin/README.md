@@ -135,15 +135,20 @@ threads is covered yet.
   have more than 32 MiB of tables, so they need another way: a `NeverWrites` that leaves such words out.
 - **`gives_room` is a premise**: libSystem's functions have the room that they need where SP is a multiple of 16 with
   64 KiB of the process's stack below it. `IsLoaded` says that `dyld` leaves SP so, and `has_room_first` uses it.
-- **The start code** is another one (`Opening.antt`, 81 words). It fills in the pointers and the settings, asks to
-  ignore SIGPIPE, and looks at the answer: if that failed, it stops with a trap. `main`'s stack ends 64 KiB below the
+- **The start code** is another one (`Opening.antt`, 108 words). It records where the arguments and the environment lie
+  (`Noting.antt`), fills in the pointers and the settings, asks to ignore SIGPIPE, and looks at the answer: if that failed, it stops with a trap. `main`'s stack ends 64 KiB below the
   SP that `dyld` gives. If that isn't above the program, it stops with a trap as well. So `main` uses the main thread's own stack,
   and libSystem has what is above and below it.
 - **`stack_is_given`**: macOS lets the process read and write that stack.
 - The source's target is still `x86_64`, and its system calls are Linux's (`linux_calls`), which such a program doesn't
   make. The backend's theorems have no other.
-- No tables are built at the start (`no_holes`), there are no arguments (`no_inputs`), and the start code has no guard
-  page: the compiled code compares with a limit before it uses its stack.
+- **`GivesInputs` says what the program is given.** Either MIR's configuration has no inputs, or it has the arguments
+  and the environment of this process, byte for byte, and then MIR sees them in the three read-only statics that it has
+  for them on Linux too. Two things are asked in the second case: that the loaded program's statics don't clash
+  (as the original's theorem asks), and that the stack is above the program. macOS puts it there, but where it didn't,
+  the process would give up before `main`, and for a program with inputs we haven't proved what MIR says of that.
+- No tables are built at the start (`no_holes`), and the start code has no guard page: the compiled code compares with a
+  limit before it uses its stack.
 
 `Table.antt` has a third program, which shows that the premises can be met. Its `main` adds the entries of a static
 table in a loop that calls `add`, and returns 42. It makes no system call.
@@ -273,7 +278,10 @@ following.
    above SP, and `execve` takes at most 1 MiB of them. `write` asks for 16 MiB. `tests/run.py` fills the environment
    and writes to every word of the 8 MiB that `main` may use.
 10. The entry point gets `argc`, `argv` and `envp` in X0 to X2. Both lists end in a null pointer, `envp` starts
-    where `argv` ends, and the strings end in a zero.
+    where `argv` ends, and the strings end in a zero. **The strings lie one right after another**: the arguments in their
+    order, then the environment, all of it above the lists and in the stack. Apple's documents don't promise that. It is
+    what the kernel's `exec_copyout_strings` does, and what a test on macOS 26.7.2 found with six shapes of them, up to
+    2000 arguments and 500 variables. MIR has them as one array of bytes, as on Linux, so it has to be so.
 
 **libSystem** (`System.antt`)
 

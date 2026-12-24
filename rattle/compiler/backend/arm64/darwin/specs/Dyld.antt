@@ -39,6 +39,8 @@ pub record Process : Type 0 where
   pub stack : Range  -- the main thread's
   pub arguments : List (List ℕ)
   pub environment : List (List ℕ)
+  -- Where the kernel put the first of those strings. The others follow it, each right after the one before.
+  pub strings : ℕ
 
 abbrev pub slid : (slide : ℕ) → Segment → Range
 slid slide s = range (slide + s.address) s.size
@@ -87,15 +89,32 @@ mod _ (address_of : Name → ℕ) (start : ℕ) where
   fill_all [] ram = ram
   fill_all (it ∷ rest) ram = fill_all rest (fill it ram)
 
+-- Where a string starts, if the first is at `start` and each of the others right after the zero of the one before.
+abbrev pub string_at : (start : ℕ) (strings : List (List ℕ)) (index : ℕ) → ℕ
+string_at start [] _ = start
+string_at start (first ∷ rest) index =
+    elim index [ zero ↦ start | suc k ↦ string_at (start + length first + 1) rest k ]
+
+-- How many bytes they take, with their zeros.
+abbrev pub strings_size : List (List ℕ) → ℕ
+strings_size [] = 0
+strings_size (first ∷ rest) = length first + 1 + strings_size rest
+
 -- `ends` is where a list of strings has its last pointer, which is null.
-pub record HasStrings (bytes : ℕ → ℕ) (at : ℕ) (strings : List (List ℕ)) : Type 0 where
-  pub place : (index : ℕ) → ℕ
-  pub points : (index : ℕ) → index < length strings → number 8 bytes (at + 8 * index) ≡ place index
+pub record HasStrings (bytes : ℕ → ℕ) (at start : ℕ) (strings : List (List ℕ)) : Type 0 where
+  pub points : (index : ℕ)
+      → index < length strings
+      → number 8 bytes (at + 8 * index) ≡ string_at start strings index
   pub ends : number 8 bytes (at + 8 * length strings) ≡ 0
   pub byte : (index i : ℕ)
       → index < length strings
       → i ≤ length (get_or strings index [])
-      → bytes (place index + i) ≡ get_or (get_or strings index []) i 0
+      → bytes (string_at start strings index + i) ≡ get_or (get_or strings index []) i 0
+  -- C's strings have no zero but their last.
+  pub is_text : (index i : ℕ)
+      → index < length strings
+      → i < length (get_or strings index [])
+      → let byte = get_or (get_or strings index []) i 0 in (0 < byte) × (byte < 256)
 
 pub record IsLoaded (file : File) (process : Process) : Type 0 where
   pub macho : MachO
@@ -150,8 +169,15 @@ pub record IsLoaded (file : File) (process : Process) : Type 0 where
       → (process.may_read address ≡ true) × (process.may_write address ≡ true)
   pub has_arguments :
       let x = process.registers.x in
+      let start = process.strings in
+      let variables = start + strings_size process.arguments in
+      -- C counts them in an `int`.
       (x 0 ≡ length process.arguments)
-      × HasStrings process.bytes (x 1) process.arguments
-      × HasStrings process.bytes (x 2) process.environment
+      × (length process.arguments < 2 ^ 31)
+      × HasStrings process.bytes (x 1) start process.arguments
+      × HasStrings process.bytes (x 2) variables process.environment
       × (x 2 ≡ x 1 + 8 * suc (length process.arguments))
       × (process.registers.sp ≤ x 1)
+      × (x 1 % 8 ≡ 0)
+      × (x 2 + 8 * suc (length process.environment) ≤ start)
+      × (variables + strings_size process.environment < end_of process.stack)

@@ -189,7 +189,7 @@ wrong |= {
     "one that hides a bad file number": (LN, "eqb number 6 ||", "eqb number 9 ||", "tables_are_there"),
     "one at an offset that the caller left": (LT3, "move 19 4, move 3 2", "move 19 4, move 3 4", "from_empty_front"),
     "one that loses X3": (LT3, "(base + 4 * 95) (move 20 3)", "(base + 4 * 95) (move 20 2)", "runs_read"),
-    "any read told as one with no room": (TD, "&& eqb (get_or it.arguments 1 1) 0", "&& true", "runs_read"),
+    "any read told as one with no room": (TD, "&& eqb (get_or it.arguments 1 1) 0", "&& eqb 0 0", "runs_read"),
     "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "from_front"),
     "a routine that doesn't save X15": (LB2 + " " + LT3, "move 27 15", "move 27 14", "keeps"),
     "a routine that asks for no room": (LT3, "(has_room : MayCall may_call start.registers.sp)", "(has_room : MayCall may_call start.registers.pc)", "asks_it"),
