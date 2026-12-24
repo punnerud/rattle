@@ -8,22 +8,18 @@ from Rattle.arm64_loading.specs.Started use CanStart, Started
 from Rattle.assembler.specs.Lemmas.Bytes use stored-load, stored_writes
 from Rattle.assembler.specs.Loaded use Lands
 from Rattle.assembler.specs.Machine use load, stored
-from Rattle.link.specs.Link use definitions_of
-from Rattle.link.specs.Memory use bytes_at
-from Rattle.link.specs.Placement use IsInRange
-from Rattle.object.specs.Code use is_near, width
-from Rattle.object.specs.Contents use relocations_of, size_of
+from Rattle.link.specs.Lemmas.Jumps use jumps_are_whole
+from Rattle.link.specs.Link use definitions_of, is_jump
+from Rattle.object.specs.Contents use relocations_of
 from Rattle.object.specs.Object use Object, symbol_of
-from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
-    Branch26, LocalsEnd, Marker, Settings, contents-Contents as Kinds, relocation-Field as Field,
-    relocation-Relocation as Relocation, symbol-Symbol as Symbol,
+    Branch26, LocalsEnd, Marker, Settings, relocation-Field as Field, symbol-Symbol as Symbol,
     symbol-Symbol as Symbols
 from Rattle.runtime_theory.specs.Lemmas.Bytes use stored_byte
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
     Mapped, final_ram, image_of, in_an_item, is_fixed, settings_bytes, settings_range, which_item
 from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use
-    near_field_is_inside, targets_are_linked
+    targets_are_linked
 from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use index_is_in
 from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use stored_is_pointwise
 from Rattle.runtime_theory.specs.Lemmas.Memory.Space use IsSpace
@@ -49,41 +45,15 @@ pub moves_along : (field : Field) {base start target place more : ℕ}
 moves_along Branch26 near whole moved = omega only (near, whole, moved)
 moves_along _ _ _ _ = tt
 
-pub lands_anyway : (field : Field) {place target : ℕ} → is_near field ≡ false → Lands field place target
-lands_anyway Branch26 never = absurd (cc only never)
-lands_anyway _ _ = tt
-
--- What the link fills in is a part of the item.
-pub field_is_inside : (address : Symbol → ℕ) (start : ℕ) (contents : Contents)
-    → size_of contents ≡ length (bytes_at address start contents)
-    → (j : ℕ) (other : Relocation Symbol)
-    → j < length (relocations_of contents)
-    → let r = get_or (relocations_of contents) j other in
-      is_near r.field ≡ true
-      → r.offset + width r.field ≤ size_of contents
-field_is_inside address start (Kinds.Code code) same j other inside =
-    near_field_is_inside address start code.relocations code.bytes (omega only same) j other inside
-field_is_inside _ _ (Kinds.Constant _) _ _ _ never = absurd (omega only never)
-field_is_inside _ _ (Kinds.Variable _) _ _ _ never = absurd (omega only never)
-field_is_inside _ _ (Kinds.Zeroed _ _) _ _ _ never = absurd (omega only never)
-field_is_inside _ _ (Kinds.ThreadLocal _ _) _ _ _ never = absurd (omega only never)
-field_is_inside _ _ (Kinds.Cache _ _) _ _ _ never = absurd (omega only never)
+pub is_whole_branch : (field : Field) (place target : ℕ)
+    → (is_jump field ≡ true → target % 4 ≡ place % 4)
+    → IsWholeBranch field place target
+is_whole_branch Branch26 _ _ whole = whole refl
+is_whole_branch _ _ _ _ = tt
 
 mod _ {objects : List Object} (can : CanStart objects) (image : Image objects) where
   abbrev end : ℕ
   end = address_in image (Marker LocalsEnd)
-
-  -- An item ends in the image.
-  pub ends_inside : {start : ℕ} (contents : Contents)
-      → IsInRange image.program.offset start (start + size_of contents) contents
-      → start + size_of contents ≤ image.program.offset (Marker LocalsEnd)
-  ends_inside (Kinds.ThreadLocal _ _) inside = omega only inside
-  ends_inside (Kinds.Code _) inside =
-      omega only (inside, image.program.has_text.is_in_range, image.program.has_bounds.has_locals)
-  ends_inside (Kinds.Constant _) inside = omega only (inside, image.program.has_bounds.has_locals)
-  ends_inside (Kinds.Variable _) inside = omega only (inside, image.program.has_bounds.has_locals)
-  ends_inside (Kinds.Zeroed _ _) inside = omega only (inside, image.program.has_bounds.has_locals)
-  ends_inside (Kinds.Cache _ _) inside = omega only (inside, image.program.has_bounds.has_locals)
 
   -- It has no inputs, and the system's own part of memory is the one byte that `Mapped` asks for.
   abbrev pub mapped : Instances → Mapped
@@ -114,25 +84,22 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects) w
         top = image.top;
         top_is_above = image.top_is_above;
         places_system = image.places_system;
-        targets_land = λ k default inside j other listed _.
+        targets_land = λ k default inside j other listed before_end.
             let it = get_or (definitions_of objects) k default in
             let r = get_or (relocations_of it.contents) j other in
             let start = image.program.offset (symbol_of it) in
-            let held = image.program.has_items k default inside in
             let is_linked =
               ((targets_are_linked can.can_link (index_is_in (definitions_of objects) k default inside)).0
                 j other listed).1 in
-            by_test (is_near r.field)
-              (λ is_branch.
-                let ends =
-                  field_is_inside image.program.offset start it.contents (omega only held.has_size)
-                    j other listed is_branch in
-                let in_image = ends_inside it.contents held.is_in_range in
-                moves_along r.field {base = image.program.base} {start = start}
-                  (image.are_near k default inside j other listed (omega only (ends, in_image))
-                    (image.program.has_bounds.last r.target is_linked))
-                  (image.are_whole k default inside j other listed) refl)
-              (lands_anyway r.field);
+            let near =
+              image.are_near k default inside j other listed (omega only before_end)
+                (image.program.has_bounds.last r.target is_linked) in
+            moves_along r.field {base = image.program.base} {start = start} near
+              (is_whole_branch r.field (start + r.offset) (image.program.offset r.target)
+                (jumps_are_whole can.can_link image.program.offset
+                  (λ n one within. (image.program.has_items n one within).starts_a_slot)
+                  k default inside j other listed))
+              refl;
       }
 
   -- `main` has its stack in the image, so the process claimed none beside it.
