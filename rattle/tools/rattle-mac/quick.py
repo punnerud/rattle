@@ -1,21 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Whole-source development build using the experimental native Quick compiler."""
+"""Whole-source build with native Quick, or with the level after OUTPUT, such as -O3."""
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-binary, manifest, threads, output = sys.argv[1:]
+binary, manifest, threads, output, *level = sys.argv[1:]
 plan = json.loads(Path(manifest).read_text())
 runtime = Path(__file__).resolve().parents[2] / "compiler/backend/runtime/darwin"
-obj = Path(manifest).parent / (plan["program"] + ".quick.o")
+obj = Path(manifest).parent / (plan["program"] + (".o3.o" if level else ".quick.o"))
 roots = []
 for crate in plan["rattle"]:
     if "," in crate["root"]:
-        raise SystemExit("a Quick source path cannot contain a comma")
+        raise SystemExit("a source path cannot contain a comma here")
     roots.append(crate["name"] + "=" + ",".join([crate["root"], *crate["deps"]]))
-subprocess.run([binary, "build", "--unproved", "--threads", threads, "--target", "aarch64-macos",
+subprocess.run([binary, "build", "--unproved", *level, "--threads", threads, "--target", "aarch64-macos",
                 "--crate-name", plan["program"], "--output", obj, "--library-crates",
                 "core,os,access,heap,global,alloc,std", *roots], stdin=subprocess.DEVNULL, check=True)
 objects = []
@@ -29,7 +29,7 @@ for crate in plan["c"]:
 entry = [runtime / "entry.c", "-Wl,-e,_rattle_darwin_main"] if objects else []
 large = subprocess.run([Path(__file__).with_name("large-link.sh"), obj, *objects], stdout=subprocess.PIPE, text=True)
 if large.returncode:
-    raise SystemExit("Quick can't link this program: build it without --quick")
+    raise SystemExit(f"this build can't link this program: build it without {'--native-o3' if level else '--quick'}")
 subprocess.run([os.environ.get("CC", "cc"), "-arch", "arm64", "-O2", "-Werror=unguarded-availability-new", *large.stdout.split(), obj,
                 *objects, *entry,
                 runtime / "shim.c", runtime / "threads.c", "-o", output], check=True)
