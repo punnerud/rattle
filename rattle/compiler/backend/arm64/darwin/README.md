@@ -372,8 +372,11 @@ the code, were killed. Each ran with a limit of 20 seconds and `ulimit -v 450000
 `tests/programs/failing.c` has been run once too, with the same limits. It calls the routine for `write` where the call
 fails: a file that isn't open gives -9, and a full pipe -11, where macOS's own number is 35. That time it was built by
 itself, from words that were then found in the file of `saying`, all but the three distances that the linker fills in.
-No failure of `read` has been tried. `hearing` isn't among the programs of `tests/programs.py`, and `main`, `sum` and `table`
-haven't been made again since the routines for `write` and `exit_group` came in.
+`hearing` has been run so too, once, with the start code that looks at the arguments: it took 3 bytes from a pipe, left the
+other 2 there and ended with 42. Its two changed copies were killed. `failing.c` was then linked with the file's own routines, and
+all 14 of its cases went as expected: three failures of `read`, and eight reads with no room, among them one from a file
+that isn't open (-9), one from a folder (-21) and one where a datagram waits, which is still there afterwards. `main`, `sum`,
+`table` and `saying` haven't been made again since the start code began to look at the arguments.
 
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
 says, and runs them. Five of them have the start code of `Words.antt` before a `main` written by hand, which looks at what
