@@ -30,11 +30,7 @@ const SAVED: i64 = -224;
 
 const SAVED_Q: i64 = SAVED + 96;
 
-/// Where `pthread_create` writes the new thread's ID, which nothing reads.
-const THREAD_ID: u32 = 232;
-
-/// What a routine needs below the limit: that, the return address, and `run_main`'s or the thread's ID. A program that
-/// has `run_main` doesn't have `spawn_itself`.
+/// What a routine needs below the limit: that, the return address, and `run_main`'s.
 pub const ROUTINE_BYTES: u64 = 240;
 
 /// The encoder's stack pointer, limit and thread pointer.
@@ -126,7 +122,7 @@ pub fn calling(name: &'static str) -> Words
 }
 
 /// Moves what every call must keep, and C may change, to registers that C keeps and the encoder never uses. So
-/// the three routines below store nothing. x21, x22 and x28 aren't for this: `head`, `enter_code` and
+/// the routines below that call libSystem themselves store little or nothing. x21, x22 and x28 aren't for this: `head`, `enter_code` and
 /// `write_enter` have C's sp in the first two while our code runs, and the encoder's system calls go through x28.
 fn keep(w: &mut Words)
     ensures { view w.new ≡ parts.keep (view w.old) }
@@ -392,23 +388,25 @@ pub fn spawn_itself(reserve: u64) -> Words
     let mut w = Words::new();
     let begin = w.label();
     let gives_back = w.label();
+    let fails = w.label();
     let done = w.label();
-    open_frame(&mut w);
+    keep(&mut w);
     size_region(&mut w, reserve);
-    map_region(&mut w, gives_back, done);
+    map_region(&mut w, gives_back, fails);
+    hand_over(&mut w);
     start_pthread(&mut w, begin, gives_back);
     w.put(runtime_words::movz(0, 1, 0));
     w.jump(Jump::B, done);
 
     // One munmap over the guard and the region.
     w.bind(gives_back);
-    w.put(runtime_words::mov_reg(0, 25));
-    w.put(runtime_words::mov_reg(1, 24));
+    w.put(runtime_words::ldp(0, 1, 19, MAPPING));
     w.put(runtime_words::dmb_ish());
     w.call(Target::Foreign("munmap"));
+    w.bind(fails);
     w.put(runtime_words::movz(0, 0, 0));
     w.bind(done);
-    close_frame(&mut w);
+    put_back(&mut w);
 
     w.bind(begin);
     begin_thread(&mut w, reserve);
@@ -416,16 +414,21 @@ pub fn spawn_itself(reserve: u64) -> Words
     w
 }
 
-/// Keeps the function in x20 and its argument in x23, and leaves the locals' size in x26, a page's in x27 and in x24
-/// how much to map.
+/// What `spawn_itself` has below the return address: where its mapping starts and how long it is, the function and
+/// its argument, and below those the place for the thread's ID, which `pthread_create` writes and nothing reads.
+const MAPPING: i64 = -32;
+
+const CALLED: i64 = -16;
+
+const THREAD_ID: u32 = 40;
+
+/// Stores the function and its argument, and how much to map, which it leaves in x1.
 fn size_region(w: &mut Words, reserve: u64)
     requires { reserve < 0x1_0000_0000 }
     ensures { view w.new ≡ parts.size_region (view w.old) }
 {
     let sized = w.label();
     let fits = w.label();
-    w.put(runtime_words::mov_reg(20, 0));
-    w.put(runtime_words::mov_reg(23, 1));
 
     // The size asked for or the default, at most 2^47. With the locals, the reserve and the room for an entry, that
     // is whole pages after rounding, and nothing wraps.
@@ -438,50 +441,65 @@ fn size_region(w: &mut Words, reserve: u64)
     w.jump(Jump::BCond(NOT_HIGHER), fits);
     w.put(runtime_words::mov_reg(2, 8));
     w.bind(fits);
-    w.address(9, Target::LocalsEnd);
-    w.address(10, Target::LocalsStart);
-    w.put(runtime_words::sub_reg(26, 9, 10));
-    w.put(runtime_words::add_reg(24, 2, 26));
+    size_of_locals(w);
+    w.put(runtime_words::add_reg(1, 2, 9));
     w.constant(9, reserve + ENTRY_BYTES + PAGE_BYTES as u64 - 1);
-    w.put(runtime_words::add_reg(24, 24, 9));
-    w.put(runtime_words::movz(27, PAGE_BYTES, 0));
-    w.put(runtime_words::udiv(24, 24, 27));
-    w.put(runtime_words::mul(24, 24, 27));
-    w.put(runtime_words::add_reg(24, 24, 27));
+    w.put(runtime_words::add_reg(1, 1, 9));
+    w.put(runtime_words::movz(8, PAGE_BYTES, 0));
+    w.put(runtime_words::udiv(1, 1, 8));
+    w.put(runtime_words::mul(1, 1, 8));
+    w.put(runtime_words::add_reg(1, 1, 8));
+    w.put(runtime_words::stp(7, 6, STACK, CALLED));
+    w.put(runtime_words::stp(1, 1, STACK, MAPPING));
 }
 
-/// Maps x24 bytes, whose start it leaves in x25, closes the guard, and writes the thread's words, which start at x27.
-fn map_region(w: &mut Words, gives_back: Label, done: Label)
-    ensures { view w.new ≡ parts.map_region gives_back.index done.index (view w.old) }
+/// Leaves it in x9.
+fn size_of_locals(w: &mut Words)
+    ensures { view w.new ≡ parts.size_of_locals (view w.old) }
+{
+    w.address(9, Target::LocalsEnd);
+    w.address(10, Target::LocalsStart);
+    w.put(runtime_words::sub_reg(9, 9, 10));
+}
+
+/// Maps x1 bytes, stores where they start, and closes the guard.
+fn map_region(w: &mut Words, gives_back: Label, fails: Label)
+    ensures { view w.new ≡ parts.map_region gives_back.index fails.index (view w.old) }
 {
     // mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0)
     w.put(runtime_words::movz(0, 0, 0));
-    w.put(runtime_words::mov_reg(1, 24));
     w.put(runtime_words::movz(2, 3, 0));
     w.put(runtime_words::movz(3, 0x1002, 0));
     w.constant(4, 0xffff_ffff);
     w.put(runtime_words::movz(5, 0, 0));
     w.call(Target::Foreign("mmap"));
-    // It gives -1 if it fails, and then that and 1 is the answer.
-    w.put(runtime_words::mov_reg(25, 0));
-    w.put(runtime_words::add_imm(0, 0, 1));
-    w.jump(Jump::Cbz(0), done);
+    // It gives -1 if it fails.
+    w.put(runtime_words::add_imm(8, 0, 1));
+    w.jump(Jump::Cbz(8), fails);
+    w.put(runtime_words::sub_imm(9, 19, -MAPPING as u32));
+    w.put(runtime_words::str_x(0, 9, 0));
 
     // mprotect(start, page, PROT_NONE)
-    w.put(runtime_words::mov_reg(0, 25));
-    w.put(runtime_words::mov_reg(1, 27));
+    w.put(runtime_words::movz(1, PAGE_BYTES, 0));
     w.put(runtime_words::movz(2, 0, 0));
     w.call(Target::Foreign("mprotect"));
     w.put(runtime_words::mov_w(8, 0));
     w.jump(Jump::Cbnz(8), gives_back);
+}
 
-    // The words, below the locals.
-    w.put(runtime_words::add_reg(27, 25, 24));
-    w.put(runtime_words::sub_reg(27, 27, 26));
-    w.put(runtime_words::sub_imm(27, 27, HANDED_BYTES));
-    w.put(runtime_words::str_x(20, 27, 0));
-    w.put(runtime_words::str_x(23, 27, 8));
-    w.put(runtime_words::str_x(25, 27, 16));
+/// Writes the thread's words, which end where its locals start, and leaves their address in x3.
+fn hand_over(w: &mut Words)
+    ensures { view w.new ≡ parts.hand_over (view w.old) }
+{
+    size_of_locals(w);
+    w.put(runtime_words::ldp(8, 3, 19, MAPPING));
+    w.put(runtime_words::add_reg(3, 3, 8));
+    w.put(runtime_words::sub_reg(3, 3, 9));
+    w.put(runtime_words::sub_imm(3, 3, HANDED_BYTES));
+    w.put(runtime_words::ldp(10, 11, 19, CALLED));
+    w.put(runtime_words::str_x(10, 3, 0));
+    w.put(runtime_words::str_x(11, 3, 8));
+    w.put(runtime_words::str_x(8, 3, 16));
 }
 
 /// Starts a pthread at `begin`, which gets the address of its words. If that fails, it goes to `gives_back`.
@@ -494,7 +512,6 @@ fn start_pthread(w: &mut Words, begin: Label, gives_back: Label)
     w.put(runtime_words::sub_imm(0, 19, THREAD_ID));
     w.put(runtime_words::movz(1, 0, 0));
     w.jump(Jump::Adr(2), begin);
-    w.put(runtime_words::mov_reg(3, 27));
     w.put(runtime_words::dmb_ish());
     w.call(Target::Foreign("pthread_create"));
     w.put(runtime_words::mov_w(8, 0));
@@ -525,10 +542,8 @@ fn begin_thread(w: &mut Words, reserve: u64)
     w.put(runtime_words::add_reg(LIMIT, LIMIT, 3));
     run_on_region(w, back);
 
-    w.address(9, Target::LocalsEnd);
-    w.address(10, Target::LocalsStart);
-    w.put(runtime_words::sub_reg(1, 9, 10));
-    w.put(runtime_words::add_reg(1, 1, STACK));
+    size_of_locals(w);
+    w.put(runtime_words::add_reg(1, 9, STACK));
     w.put(runtime_words::sub_reg(1, 1, 3));
     w.put(runtime_words::mov_reg(0, 3));
     w.put(runtime_words::dmb_ish());

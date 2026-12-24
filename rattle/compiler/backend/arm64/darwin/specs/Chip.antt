@@ -5,6 +5,9 @@
 -- `__error` and `OSAtomicAdd32` ask the kernel for nothing, show in no trace and change none of the program's memory. A
 -- routine calls them after a request that failed, where the original lets it ask for no other service. So such a call is one
 -- step of the processor here. It is one only outside the program's image, so no step of the program's own code changes.
+--
+-- So are `pthread_self` and `pthread_detach`, by which a thread says that nobody will join it. And `pthread_create` ends with
+-- such a step: the kernel has answered by then, and libSystem writes the new thread's ID where the caller asked for it.
 
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
@@ -13,18 +16,23 @@ from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.assembler.specs.Follows use Chip
 from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
+from RattleLanguage.Bytes use in_range, range
 from native.Bool use leb, ltb
-from std.Bool use Bool, true, ◌&&◌
+from std.Bool use Bool, false, true, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use none
 from std.Path use ◌≡◌
 
--- Where libSystem has the two.
+-- Where libSystem has them.
 pub record Quiet : Type 0 where
   pub finds_error : ℕ  -- `__error`
   pub adds : ℕ  -- `OSAtomicAdd32`
+  pub knows_self : ℕ  -- `pthread_self`
+  pub detaches : ℕ  -- `pthread_detach`
+  pub writes_id : ℕ  -- in `pthread_create`, where it writes the ID and returns
   pub has_room : (sp : ℕ) → Bool  -- as `may_call` in `System.antt`: SP is aligned, and libSystem may write below it
+  pub has_own_room : (sp : ℕ) → Bool  -- for `pthread_self` and `pthread_detach`
 
 abbrev pub error_symbol : Name  -- __error
 error_symbol = [ 95, 95, 95, 101, 114, 114, 111, 114 ]
@@ -32,11 +40,25 @@ error_symbol = [ 95, 95, 95, 101, 114, 114, 111, 114 ]
 abbrev pub add_symbol : Name  -- OSAtomicAdd32
 add_symbol = [ 95, 79, 83, 65, 116, 111, 109, 105, 99, 65, 100, 100, 51, 50 ]
 
+abbrev pub self_symbol : Name  -- pthread_self
+self_symbol = [ 95, 112, 116, 104, 114, 101, 97, 100, 95, 115, 101, 108, 102 ]
+
+abbrev pub detach_symbol : Name  -- pthread_detach
+detach_symbol = [ 95, 112, 116, 104, 114, 101, 97, 100, 95, 100, 101, 116, 97, 99, 104 ]
+
+-- It has no name that a file could import, since those begin with C's underscore. So this one is for us: "created".
+abbrev pub created_place : Name
+created_place = [ 99, 114, 101, 97, 116, 101, 100 ]
+
 abbrev pub quiet_of : (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) → Quiet
 quiet_of address_of may_call = record {
   finds_error = address_of error_symbol;
   adds = address_of add_symbol;
+  knows_self = address_of self_symbol;
+  detaches = address_of detach_symbol;
+  writes_id = address_of created_place;
   has_room = λ sp. may_call error_symbol sp && may_call add_symbol sp;
+  has_own_room = λ sp. may_call self_symbol sp && may_call detach_symbol sp;
 }
 
 -- X19 to X29, and what isn't a register: a function that doesn't fail leaves the error alone.
@@ -56,6 +78,14 @@ pub record Leaves (before after : Registers) : Type 0 where
 abbrev pub Reads : (before : Registers) → Type 0
 Reads before = (before.x 0 % 2 ^ 32 ≡ 0) × (before.x 1 % 2 ^ 64 ≡ before.x error_place % 2 ^ 64)
 
+-- A thread's own ID, and in `pthread_create` where the new one's goes. libSystem keeps both, so they are among a thread's
+-- registers here, as its last error is.
+abbrev pub own_id : ℕ
+own_id = 34
+
+abbrev pub id_place : ℕ
+id_place = 35
+
 pub data Calls (quiet : Quiet) (before : Registers) : (after : Registers) → Type 0 where
   gets_place : {after : Registers}
       → before.pc ≡ quiet.finds_error
@@ -68,15 +98,47 @@ pub data Calls (quiet : Quiet) (before : Registers) : (after : Registers) → Ty
       → Leaves before after
       → after.x 0 % 2 ^ 32 ≡ before.x error_number
       → Calls quiet before after
+  gets_self : {after : Registers}
+      → before.pc ≡ quiet.knows_self
+      → Leaves before after
+      → after.x 0 ≡ before.x own_id
+      → after.x own_id ≡ before.x own_id
+      → Calls quiet before after
+  detaches : {after : Registers}
+      → before.pc ≡ quiet.detaches
+      → Leaves before after
+      → Calls quiet before after
 
 abbrev pub MayCallQuietly : Quiet → Registers → Type 0
 MayCallQuietly quiet before =
     (quiet.has_room before.sp ≡ true)
     × ((before.pc ≡ quiet.finds_error) ⊎ ((before.pc ≡ quiet.adds) × Reads before))
 
+-- A thread may only detach itself.
+abbrev pub MayCallOnItself : Quiet → Registers → Type 0
+MayCallOnItself quiet before =
+    (quiet.has_own_room before.sp ≡ true)
+    × ((before.pc ≡ quiet.knows_self)
+      ⊎ ((before.pc ≡ quiet.detaches) × (before.x 0 % 2 ^ 64 ≡ before.x own_id % 2 ^ 64)))
+
 abbrev pub IsPlain : Rights → Type 0
 IsPlain (plain _ _) = Unit
 IsPlain (atomic _) = ⊥
+
+-- It may write those 8 bytes, whatever they become. The answer stays in X0.
+abbrev pub MayWriteId : Rights → (place : ℕ) → Type 0
+MayWriteId (plain _ writable) place =
+    (address : ℕ) → in_range (range place 8) address ≡ true → writable address ≡ true
+MayWriteId (atomic _) _ = ⊥
+
+pub record WritesId (quiet : Quiet) (before after : Cpu Registers) : Type 0 where
+  pub is_there : before.registers.pc ≡ quiet.writes_id
+  pub leaves : Leaves before.registers after.registers
+  pub answer : after.registers.x 0 ≡ before.registers.x 0
+  pub others : (address : ℕ)
+      → in_range (range (before.registers.x id_place) 8) address ≡ false
+      → after.bytes address ≡ before.bytes address
+  pub are_bytes : (address : ℕ) → before.bytes address < 256 → after.bytes address < 256
 
 abbrev pub darwin_chip : Quiet → Chip
 darwin_chip quiet = record arm64_chip {
@@ -84,10 +146,14 @@ darwin_chip quiet = record arm64_chip {
       arm64_chip.MayRun image rights cpu
       ⊎ (IsPlain rights
           × (image.bytes cpu.registers.pc ≡ none)
-          × MayCallQuietly quiet cpu.registers);
+          × (MayCallQuietly quiet cpu.registers ⊎ MayCallOnItself quiet cpu.registers))
+      ⊎ ((image.bytes cpu.registers.pc ≡ none)
+          × (cpu.registers.pc ≡ quiet.writes_id)
+          × MayWriteId rights (cpu.registers.x id_place));
   Step = λ image rights before after.
       arm64_chip.Step image rights before after
       ⊎ ((image.bytes before.registers.pc ≡ none)
           × Calls quiet before.registers after.registers
-          × (after.bytes ≡ before.bytes));
+          × (after.bytes ≡ before.bytes))
+      ⊎ ((image.bytes before.registers.pc ≡ none) × WritesId quiet before after);
 }
