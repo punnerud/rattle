@@ -1,0 +1,140 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What code does on the processor where SP may move, and that a thread's promise about SP still holds at each step there, if
+-- every move that is allowed keeps it.
+
+from Arm64.Decode use Instr, decode, decode_more
+from Arm64.Execute use Machine, execute
+from Arm64.Richer use decode_richer
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, chip_with
+from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use Keeps
+from Rattle.arm64_darwin.specs.Lemmas.Promise use sp_stays
+from Rattle.arm64_darwin.specs.Turning use turning_chip, turning_with
+from Rattle.arm64_processor.specs.Lemmas.Steps use same_word
+from Rattle.arm64_theory.specs.Chip use IsNext, MayRunBut, cpu_of, machine_of
+from Rattle.assembler.specs.Follows use Runs, advances, arrives
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleIntegers.Integer use ℤ
+from RattleThreads.Machine use Host
+from std.Bool use Bool, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (has_room : (sp : ℕ) → Bool) (may_move : (from to : ℕ) → Bool) (quiet : Quiet) (image : Image) where
+  -- At an instruction there is one step.
+  pub goes_one_way : {i : Instr} {rights : Rights} {before after : Cpu Registers}
+      → IsNext image before.registers i
+      → (turning_with has_room may_move quiet).Step image rights before after
+      → after ≡ cpu_of (execute i (machine_of before))
+  goes_one_way {i} {before = before} next (inl (other, seen, same)) =
+      let same_instr : other ≡ i =
+        cc only (seen.means, next.means, ap decode (same_word seen.has_word next.has_word)) in
+      same ∙ ap (λ it. cpu_of (execute it (machine_of before))) same_instr
+  goes_one_way next (inr (inl (outside, _))) = absurd (no_function quiet image next.has_word outside)
+  goes_one_way next (inr (inr (inl (outside, _)))) = absurd (no_function quiet image next.has_word outside)
+  goes_one_way next (inr (inr (inr (outside, _)))) = absurd (no_function quiet image next.has_word outside)
+
+  -- What is proved of code that leaves SP holds here.
+  pub runs_here : {rights : Rights} {Then Also : Cpu Registers → Type 0} {now : Cpu Registers}
+      → ((last : Cpu Registers) → Then last → Also last)
+      → Runs (chip_with has_room quiet) image rights Then now
+      → Runs (turning_with has_room may_move quiet) image rights Also now
+  runs_here gives (arrives there) = arrives (gives _ there)
+  runs_here gives (advances may goes) =
+      advances (inl may) λ after step. runs_here gives (goes after step)
+
+  -- And an instruction that moves SP.
+  pub turns : {i : Instr} {rights : Rights} {Then : Cpu Registers → Type 0} {now : Cpu Registers}
+      → MayRunBut image rights now i
+      → may_move now.registers.sp (execute i (machine_of now)).registers.sp ≡ true
+      → Runs (turning_with has_room may_move quiet) image rights Then (cpu_of (execute i (machine_of now)))
+      → Runs (turning_with has_room may_move quiet) image rights Then now
+  turns {i} {rights} {Then} (next, follows, allowed) may goes =
+      advances (inr (i, (next, follows, allowed), may)) λ after step.
+        subst⁻¹ (Runs (turning_with has_room may_move quiet) image rights Then)
+          (goes_one_way {rights = rights} next step) goes
+
+mod _ (may_move : (from to : ℕ) → Bool) where
+  -- A step leaves SP, or moves it as it may.
+  pub stays_or_turns :
+      {quiet : Quiet} {image : Image} (rights : Rights) (before after : Cpu Registers)
+      → (turning_chip may_move quiet).MayRun image rights before
+      → (turning_chip may_move quiet).Step image rights before after
+      → (after.registers.sp ≡ before.registers.sp)
+        ⊎ (may_move before.registers.sp after.registers.sp ≡ true)
+  stays_or_turns rights before after (inl can) step = inl (sp_stays rights before after can step)
+  stays_or_turns {quiet} {image} rights before after (inr (i, (next, _, _), may)) step =
+      let same = goes_one_way quiet.has_room may_move quiet image {rights = rights} next step in
+      inr (ap (λ (cpu : Cpu Registers). may_move before.registers.sp cpu.registers.sp) same ∙ may)
+
+  pub keeps_where_it_turns :
+      {quiet : Quiet} (Ok : (sp : ℕ) → Type 0) {abi : Running.Abi (turning_chip may_move quiet)}
+      (host : Host (processor_of (turning_chip may_move quiet) abi))
+      → ((from to : ℕ) → may_move from to ≡ true → Ok from → Ok to)
+      → ((before after : Registers) (result : ℤ)
+          → host.kernel.Resumes before result after
+          → after.sp ≡ before.sp)
+      → ((parent child : Registers) → host.kernel.Forks parent child → Ok child.sp)
+      → Keeps (processor_of (turning_chip may_move quiet) abi) (λ registers. Ok registers.sp) host
+  keeps_where_it_turns Ok host moves_well keeps_stack new_stack = record {
+    steps = λ rights before after may step good.
+        elim (stays_or_turns rights before after may step) [
+          | inl same ↦ subst⁻¹ Ok same good
+          | inr moved ↦ moves_well before.registers.sp after.registers.sp moved good
+        ];
+    comes_back = λ before after result _ resumes good.
+        subst⁻¹ Ok (keeps_stack before after result resumes) good;
+    starts = λ parent child _ forks _. new_stack parent child forks;
+  }
+
+-- ## The words of `_enter` and `from_c` that move SP, and where to
+
+abbrev Moves : (word : ℕ) → (to : Registers → ℕ) → Type 0
+Moves word to =
+    (now : Machine) → (i : Instr) × (decode word ≡ some i) × ((execute i now).registers.sp ≡ to now.registers)
+
+-- STP X29, X30, [SP, #-224]!
+pub opens_frame : Moves 0xA9B27BFD λ registers. (registers.sp + (2 ^ 64 - 224)) % 2 ^ 64
+unfolding decode decode_more decode_richer
+opens_frame _ = (_, refl, omega)
+
+-- LDP X29, X30, [SP], #224
+pub closes_frame : Moves 0xA8CE7BFD λ registers. (registers.sp + 224) % 2 ^ 64
+unfolding decode decode_more decode_richer
+closes_frame _ = (_, refl, omega)
+
+-- SUB SP, SP, #272
+pub makes_block : Moves 0xD10443FF λ registers. (registers.sp + (2 ^ 64 - 272)) % 2 ^ 64
+unfolding decode decode_more decode_richer
+makes_block _ = (_, refl, omega)
+
+-- SUB SP, SP, #4080
+pub opens_scratch : Moves 0xD13FC3FF λ registers. (registers.sp + (2 ^ 64 - 4080)) % 2 ^ 64
+unfolding decode decode_more decode_richer
+opens_scratch _ = (_, refl, omega)
+
+-- MOV SP, X9
+pub goes_to_lent : Moves 0x9100013F λ registers. registers.x 9 % 2 ^ 64
+unfolding decode decode_more decode_richer
+goes_to_lent _ = (_, refl, omega)
+
+-- MOV SP, X21
+pub goes_back : Moves 0x910002BF λ registers. registers.x 21 % 2 ^ 64
+unfolding decode decode_more decode_richer
+goes_back _ = (_, refl, omega)
+
+-- MOV SP, X22
+pub leaves_scratch : Moves 0x910002DF λ registers. registers.x 22 % 2 ^ 64
+unfolding decode decode_more decode_richer
+leaves_scratch _ = (_, refl, omega)
+
+-- STR X21, [SP, #-16]!
+pub puts_a_word : Moves 0xF81F0FF5 λ registers. (registers.sp + (2 ^ 64 - 16)) % 2 ^ 64
+unfolding decode decode_more decode_richer
+puts_a_word _ = (_, refl, omega)
