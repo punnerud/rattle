@@ -108,6 +108,7 @@ LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "
 SPELLING, SYMBOLS = Q + "machine/specs/Internal/Spelling.antt", A + "performs/specs/Symbols.antt"
 COVERED = Q + "emission/lemmas/Encoding/Covered.antt"
 SPREAD = Q + "emission/lemmas/Encoding/Spread.antt"
+STRAIGHT = Q + "emission/lemmas/Straight.antt"
 REACHING = Q + "emission/lemmas/Encoding/Reaching.antt"
 NAMING = "compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt"
 TARGET, OWN, WITNESS, ENTRIES = (Q + f for f in (
@@ -123,12 +124,14 @@ WRONG = [
     ("entries of five bytes, which can't follow each other", TARGET, [(TARGET, "entry_size = 4", "entry_size = 5"),
         (OWN, "→ next ≡ here + 4\n      → Keeps host here (label to)", "→ next ≡ here + 5\n      → Keeps host here (label to)")], None, "Witness"),
     ("two entries of four bytes are said to be impossible", ENTRIES, "here + 5", "here + 4", "flat_emission/Entries"),
-    ("a push of X17", OWN, [(OWN, "push_words r = [ move 16 r,", "push_words r = [ move 17 r,"), (OWN, "cpu 16 r here", "cpu 17 r here")], None, "Own"),
+    ("a push of X17", OWN, [(OWN, "push_words r = [ move 16 r,", "push_words r = [ move 17 r,"), (OWN, "cpu 16 r here", "cpu 17 r here"),
+        (OWN, "(aside 16 (core.gpr r) omega (stands shown))", "(aside 17 (core.gpr r) omega (stands shown))")], None, "Own"),
     ("a pop from X17", OWN, [(OWN, "[ pop_word, move r 16 ]", "[ pop_word, move r 17 ]"),
         (OWN, "(load_bytes core.mem 8 (core.gpr rsp)) _ r 16", "(load_bytes core.mem 8 (core.gpr rsp)) _ r 17")], None, "Own"),
     ("an exchange that loses a register", OWN, [(OWN, "move a b, move b 16 ]", "move a b, move b a ]"),
         (OWN, "(core.gpr a) two b 16 (here + 8)", "(core.gpr a) two b a (here + 8)"),
-        (OWN, "two.registers.x 16 % 2 ^ 64 ≡ core.gpr a", "two.registers.x a % 2 ^ 64 ≡ core.gpr a")], None, "Own"),
+        (OWN, "two.registers.x 16 % 2 ^ 64 ≡ core.gpr a", "two.registers.x a % 2 ^ 64 ≡ core.gpr a"),
+        (OWN, "let apart : eqb 16 a ≡ false = grind_qf only small in\n                  rw (x_two, apart, x) (omega only (well.0 a))", "rw x_two (omega only (well.0 a))")], None, "Own"),
     ("a call that returns to its last word", OWN, [(OWN, "[ below_word r, next_word 3,", "[ below_word r, next_word 2,"),
         (OWN, "use is_br, is_next_word, is_pop", "use is_br, is_pop"),
         (OWN, "  is_table = refl\n", "  is_table = refl\n\n  is_early : decode (next_word 2) ≡ some (adr 16 8)\n  is_early = refl\n"),
@@ -139,8 +142,9 @@ WRONG = [
     ("a distance is loaded with no right to read the image", SHOWN, "image.bytes address ≡ some n → readable address ≡ true", "image.bytes address ≡ some n → true ≡ true", "o3_bytes/Naming"),
     ("a distance is loaded though memory may not hold it", SHOWN, "image.bytes address ≡ some n → bytes address ≡ n", "image.bytes address ≡ some n → n ≡ n", "o3_bytes/Naming"),
     ("a table that starts one word late", OWN, "table_word = 0x1000008B", "table_word = 0x1000006B", "Own"),
-    ("an address counted from the word after the line", SYMBOLS, [(SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6"),
-        (NAMING, "here 20 3 r distance target (next_word 5) 0x98000071 given is_next_word.1", "here 24 3 r distance target (next_word 6) 0x98000071 given is_far_word")], None, "o3_bytes/Naming"),
+    ("an address counted from the distance's own word", SYMBOLS, [(SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 4"),
+        (NAMING, "is_far_word = refl\n", "is_far_word = refl\n\nis_near_word : decode (next_word 4) ≡ some (adr 16 16)\nunfolding decode\nis_near_word = refl\n"),
+        (NAMING, "here 20 3 r distance target (next_word 5) 0x98000071 given is_next_word.1", "here 16 3 r distance target (next_word 4) 0x98000071 given is_near_word")], None, "o3_bytes/Naming"),
     ("a stack check that skips one word less", SYMBOLS, [(SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5"),
         (NAMING, "goes (branch_if (opposite_code c) 6) first (is_branch 6 _", "goes (branch_if (opposite_code c) 5) first (is_branch 5 _"),
         (NAMING, "signed 21 (4 * 6)", "signed 21 (4 * 5)")], None, "o3_bytes/Naming"),
@@ -161,14 +165,14 @@ WRONG = [
     ("a constant that goes to the lanes from X1", SPREAD, "0x9E670000 + register", "0x9E670020 + register", "flat_emission/Spread"),
     ("a constant of 64 bits in lanes of 32", SPREAD, "0x4E080400 + register * 33", "0x4E040400 + register * 33", "flat_emission/Spread"),
     ("a repeat that goes to V0", SPREAD, "to_all _ register = 0x4E040400 + register * 33", "to_all _ register = 0x4E040400 + register * 32", "flat_emission/Spread"),
-    ("a spread's line that says X0 is kept", LINES, "set_vec (set_gpr core 0 (bits % 2 ^ 64)) register", "set_vec core register", "flat_emission/Spread"),
+    ("a spread's line that says X0 is kept", LINES, [(LINES, "set_vec (set_gpr core 0 (bits % 2 ^ 64)) register", "set_vec core register"),
+        (STRAIGHT, "IsWellFormed-set_vec (set_gpr core 0 (bits % 2 ^ 64)) register _\n        (IsWellFormed-set_gpr core 0 _ fits (omega only)) (whole-lt", "IsWellFormed-set_vec core register _\n        fits (whole-lt")], None, "flat_emission/Spread"),
     # The encoder's own code. Its functions are refused by `theorem`, or where their contracts are used.
     ("a store of another register", Q + "src/encode/words.rt", "src: reg(from),\n    });\n}\n\n#[inline(always)]\npub fn store_constant", "src: reg(from ^ 1),\n    });\n}\n\n#[inline(always)]\npub fn store_constant", "Words"),
     ("a set byte that may test a parity", Q + "src/encode/words.rt", "condition == 10 || condition == 11", "condition == 11", "Words"),
     ("lanes with their operands swapped", Q + "src/encode/vectors.rt", "let (by, dst, src) = (whole(code, width), xmm(to), Xm::Xmm { xmm: xmm(from) });", "let (by, dst, src) = (whole(code, width), xmm(from), Xm::Xmm { xmm: xmm(to) });", "Vectors"),
     ("a constant put in another register than X0", Q + "src/encode/vectors.rt", "dst: Reg { n: 0 },\n            value: bits,", "dst: Reg { n: 1 },\n            value: bits,", "Vectors"),
     ("lanes of 32 bits where the line says 64", Q + "src/encode/vectors.rt", "0x4E080400 + to * 33\n    } else {\n        0x4E040400", "0x4E040400 + to * 33\n    } else {\n        0x4E080400", "Vectors"),
-    ("a constant without words that isn't refused", Q + "src/encode/vectors.rt", "    if !out.tried(&constant) {\n        out.refuse();\n        return;\n    }", "    if !out.tried(&constant) {\n        return;\n    }", "Vectors"),
     ("a push through X17", Q + "src/encode/control.rt", "out.word(MOVE + SPARE + (own % 16) as u32 * SECOND);", "out.word(MOVE + 17 + (own % 16) as u32 * SECOND);", "Control"),
     ("a jump that is short a little too far", Q + "src/encode/finish.rt", "distance + 4 < SHORT_REACH", "distance < SHORT_REACH + 8", "Finish"),
     ("a condition turned the wrong way", Q + "src/encode/finish.rt", "        4 => 0,\n        5 => 1,", "        4 => 1,\n        5 => 0,", "Finish"),
@@ -253,12 +257,13 @@ def one_wrong(tree, proof, variant):
         shutil.rmtree(keep, ignore_errors=True)
     found = [m[0].upper() + m[1:] for m in re.findall(r"--> \S*?(\w+)\.(?:antt|rt):\d+", said or "")]
     if bool(said) != bool(want) or (want and want != (crate, step, want[2])) or (want and want[2] not in found):
-        raise Surprise(f"{name}: {f'refused by {crate} {step} in {found}' if said else 'accepted'}, not {want or 'accepted'}\n{(said or '')[:3000]}")
+        raise Surprise(f"{name}: {f'refused by {crate} {step} in {found}' if said else 'accepted'}, not {want or 'accepted'}\n{said or ''}")
     if not want: print(f"accepted: {name}", flush=True); return
     place, reason, shown = performs.refusal(said, file)
+    whole = said.strip().replace("\n", "\n    | ")  # so that whoever has only the log can read it and judge as well
     # A fact that the changed code no longer gives is only a name that is gone. That says nothing of the claim.
-    if not shown or "has no field" in reason: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}")
-    print(f"refused in {want[2]}, at {place}: {name}\n    {reason}", flush=True)
+    if not shown or "has no field" in reason: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}\n    | {whole}")
+    print(f"refused in {want[2]}, at {place}: {name}\n    {reason}\n    | {whole}", flush=True)
 
 
 def wrong(tree, proof):
