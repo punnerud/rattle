@@ -149,6 +149,7 @@ only, `M7-arm-events`.
 | `Stepped` | Makes the threads' `Code` from any machine that takes steps. An access is a piece of a step, as LDP has two |
 | `OnArm64` | The ARM64 model as such a machine, by `access_of` and `execute`. Its kinds are shown to be those of `Words` |
 | `Calls` | `munmap`, which a thread runs where a word would be |
+| `Touched` | An instruction goes on by the bytes that it loads and no others, and leaves all but those that it stores. `theorems/lemmas/Acting.antt` builds on it |
 | `Settled`, `Needed` | A write depends only on the loads it needs, from `acts_alike` of `Needs`, and in what ways it does |
 | `OfRun` | What a run on several processors is: steps of the model, with an event for each byte that they load or store |
 | `Machine` | Such a run gives what `Drawn` asks of accesses (`is_drawn`) |
@@ -215,7 +216,7 @@ are of aligned words.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 150 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 154 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
 already assume. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
 work, nor in 90 million of each dependency on the M3 Pro before. Without the rule, the result does show: on the M3 Pro 786,711 times with

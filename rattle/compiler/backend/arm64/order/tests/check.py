@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, LISTED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Listed"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, LISTED, TOUCHED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Listed", "Touched"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -239,6 +239,11 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("other bits are asked not to be a CASAL's", LISTED, "% 2 ^ 9 ≡ 71)", "% 2 ^ 9 ≡ 70)", "no_casal_bits"),
     ("a list may have a NOP for the encoder's barrier", LISTED, "0xEB11001F ∷ 0x54000040 ∷ 0xD50339BF ∷ rest", "0xEB11001F ∷ 0x54000040 ∷ 0xD503201F ∷ rest", "in_form"),
     ("a distance isn't said to be data", LISTED, "IsData (data_word _ _) zero = Unit", "IsData (data_word _ _) zero = ⊥", "in_form"),
+    # What an instruction touches.
+    ("an instruction doesn't go on by the last byte that it loads", TOUCHED, "address ≤ a → a < address + size → one a ≡ other a", "address ≤ a → suc a < address + size → one a ≡ other a", "same_load"),
+    ("a store leaves its own last byte", TOUCHED, "Spares (some (writes address size)) a = (address + size ≤ 2 ^ 64) × ¬ ((address ≤ a) × (a < address + size))", "Spares (some (writes address size)) a = (address + size ≤ 2 ^ 64) × ¬ ((address ≤ a) × (suc a < address + size))", "leaves_the_rest"),
+    ("an STP may go round the end of memory", TOUCHED, "Stores (some (writes address size)) a = (address + size ≤ 2 ^ 64)", "Stores (some (writes address size)) a = (address ≤ address)", "stores_the_same"),
+    ("what an update stores doesn't depend on memory", TOUCHED, "Stores _ _ = ⊥", "Stores _ _ = Unit", "stores_the_same"),
 ]
 
 

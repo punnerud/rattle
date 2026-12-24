@@ -413,9 +413,34 @@ WRONG_WORDS = [
     ("STR for STLR", "words_of (StoreRelease w a r) = ordered_words 0x089FFC00", "words_of (StoreRelease w a r) = ordered_words 0x39000000", "Ordered"),
 ]
 # The lemma about lengths names this opcode too. Changed along with it, the refusal comes from the lemma about loads.
-ALONG = {"LDURSB for LDURB": (ENCODING.replace("specs/Encoding", "lemmas/Words"),
-                              "few_words (Load r w a) = omega only (few_access 0x38400000",
-                              "few_words (Load r w a) = omega only (few_access 0x38800000")}
+ALONG = {"LDURSB for LDURB": [(ENCODING.replace("specs/Encoding", "lemmas/Words"),
+                               "few_words (Load r w a) = omega only (few_access 0x38400000",
+                               "few_words (Load r w a) = omega only (few_access 0x38800000")]}
+# LDUR for LDAR, with everything that names the word changed along. To one thread it does the same, so only `Orders` refuses it.
+PLAIN = "words_of (LoadAcquire r w a) = ordered_words 0x08DFFC00", "words_of (LoadAcquire r w a) = ordered_words 0x38400000"
+ORDERED = "theory/lemmas/Ordered.antt"
+PLAIN_ALONG = [
+    ("decoding/lemmas/Decoding.antt", "decode (place_word 0x08DFFC00 w (number r)) ≡ some (richer (load_acquire (log_of w) (number r) 16))",
+     "decode (place_word 0x38400000 w (number r)) ≡ some (ldr (size_for w) unscaled (number r) 16 0)"),
+    ("theory/lemmas/Follows.antt", "(opcode ≤ 0x08DFFC00)", "(opcode ≤ 0x38400000)"),
+    ("theory/lemmas/Follows.antt", "ordered_accesses 0x08DFFC00 w", "ordered_accesses 0x38400000 w"),
+    (ORDERED, "ordered_code (LoadAcquire r w _) = place_word 0x08DFFC00", "ordered_code (LoadAcquire r w _) = place_word 0x38400000"),
+    (ORDERED, "use Arm64.RicherRuns\n", "use Arm64.Execute\nfrom Arm64.Decode use unscaled\nuse Arm64.RicherRuns\n"
+     "use Rattle.arm64_processor.specs.Lemmas.Operands\nfrom Rattle.arm64_decoding.specs.Lemmas.Decoding use size_for\n"
+     "from Rattle.arm64_theory.specs.Lemmas.Memory use same_count\n"),
+    (ORDERED, "(is_load_acquire w r) refl\n      (may_access rights tt (rw (same_bytes w, address) allowed))",
+     "(is_load_acquire w r) refl\n      (may_access rights tt (rw (same_count w, Operands.there now.registers address) allowed))"),
+    (ORDERED, "loaded : RicherRuns.load_bytes (2 ^ log_of w) (now.registers.x 16 % 2 ^ 64) now.bytes ≡ value",
+     "loaded : Execute.load (Execute.byte_count (size_for w)) (Execute.access_address unscaled 16 0 now.registers) now.bytes ≡ value"),
+    (ORDERED, "        rw (same_bytes w, address) (\n          same_load", "        rw (same_count w, Operands.there now.registers address) (\n          Operands.same_load"),
+]
+ANY_WORD = ("processor/specs/Chip.antt", "\nOrders _ = ⊥", "\nOrders _ = Unit")
+ALONG["LDUR for LDAR, where any word may make an atomic access"] = [*PLAIN_ALONG, ANY_WORD]
+ALONG["LDUR for LDAR, in all that names it"] = PLAIN_ALONG
+WRONG_WORDS += [
+    ("LDUR for LDAR, where any word may make an atomic access", *PLAIN, None),
+    ("LDUR for LDAR, in all that names it", *PLAIN, "Ordered"),
+]
 # What the assembler gives when an instruction has no encoding. A byte that nothing refuses would get into a program.
 WRITER = "over/" + B + "x86/assembler/src/assembler.rt"
 ODD_CODE = ("    Code::new(vec![0; 8], vec![address])", "    let _ = address;\n    Code::new(vec![0], Vec::new())")
@@ -489,8 +514,9 @@ def wrong_words(tree, proof):
     subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
     wrong = Proof(tree, keep)
     for name, old, new, module in [("only a comment", "-- ## Instructions\n", "-- ## The instructions\n", None), *WRONG_WORDS]:
-        edits = [(ENCODING, old, new)] + ([ALONG[name]] if name in ALONG else [])
-        ats = [(changed(tree, file, [(a, b)]), file) for file, a, b in edits]
+        edits = {}
+        for file, a, b in [(ENCODING, old, new), *ALONG.get(name, [])]: edits.setdefault(file, []).append((a, b))
+        ats = [(changed(tree, file, pairs), file) for file, pairs in edits.items()]
         for crate in ("assembler", "arm64_decoding", "arm64_processor", "arm64_theory"):
             code, said = wrong.contracts(crate)
             if code: break
@@ -502,10 +528,10 @@ def wrong_words(tree, proof):
         elif module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
         else: print(f"refused in {module}: {name}", flush=True)
     shutil.rmtree(keep)
-    return len(WRONG_WORDS)
+    return sum(1 for *_, module in WRONG_WORDS if module)
 
 
-LINKING = "theorems/lemmas/Linking.antt"
+LINKING, ACTING = "theorems/lemmas/Linking.antt", "theorems/lemmas/Acting.antt"
 OTHER_CHIP = ("\nmod _ (source", """
 from Rattle.assembler.specs.Follows use Chip, Follows
 from Prim.Native.Nat use ◌%◌, ◌^◌
@@ -527,6 +553,11 @@ WRONG_THEOREMS = [
     ("a theorem about another processor", [OTHER_CHIP, ("(processor_of arm64_chip (abi", "(processor_of other_chip (abi")], "Linking"),
     ("a theorem that asks for the proof", [("\nmod _ (source", "\nfrom Rattle.assembler.specs.Follows use Follows\n\nmod _ (source"),
                                            (PREMISE, "(region : Region)\n    (follows : Follows arm64_chip) where")], "Witness"),
+    # Several accesses in one instruction.
+    ("an atomic access in several pieces", [("    → ¬ Orders i\n    → (action", "    → ¬ ⊥\n    → (action")], "Acting"),
+    ("a piece that loads something else than what is there", [("× (n ≡ seen a)\n    pub", "× (n ≡ n)\n    pub")], "Acting"),
+    ("a store of which a piece may be missing", [("≡ true → HasWritten log a\n\nsame", "≡ true → stores_to (access_of i s) a ≡ true\n\nsame")], "Acting"),
+    ("a load of which a piece may be missing", [("≡ true → HasRead log a\n  pub", "≡ true → loads_from (access_of i s) a ≡ true\n  pub")], "Acting"),
 ]
 
 
@@ -535,9 +566,10 @@ def wrong_theorems(tree, proof):
     for name, edits, module in WRONG_THEOREMS:
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        at = changed(tree, LINKING, edits)
+        file = ACTING if module == "Acting" else LINKING
+        at = changed(tree, file, edits)
         code, said = Proof(tree, keep).contracts("arm64_theorems")
-        os.remove(at); os.symlink(f"{HERE}/{LINKING}", at)
+        os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if module is None:
             if code: raise Surprise(f"the control was refused: {name}:\n{said[:3000]}")
             print(f"accepted: control, {name}", flush=True)

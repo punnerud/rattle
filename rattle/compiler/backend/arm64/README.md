@@ -80,11 +80,12 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
   for a program on each,
 - `targets.tsv` names every crate with a theorem that depends on the target, by `cfg`, `#![targets]` or its specs,
 - those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
-- each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
+- each of 14 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
+- each of 7 wrong variants of the last theorems, and of what they say of several accesses in one instruction, is refused,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - a thread local whose description has the wrong first value is refused by `typing`, after `theorem` has accepted it,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
-- each of 150 wrong variants of `order/` is refused, and its litmus tests see no surprise on this Mac,
+- each of 154 wrong variants of `order/` is refused, and its litmus tests see no surprise on this Mac,
 - the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
 - this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
 
@@ -198,8 +199,10 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 
   An acquire that reads what a release stored comes after it, and so after all that is ordered before it. An
   LDADDAL, SWPAL or CASAL loads and stores with no other thread's store to that address in between. Nothing is
-  assumed about two plain accesses. `Suits` in `Follows.antt` lets only these instructions stand for an access that
-  the proofs count as atomic, and `arm64_follows` covers the words of each.
+  assumed about two plain accesses. The proofs let only the assembler's locked instructions, `LoadAcquire` and
+  `StoreRelease` stand for an atomic access (`Suits` in `Follows.antt`), and lemmas show that their words are SWPAL, LDADDAL,
+  CASAL, LDAR and STLR. The processor's model lets no other word make an atomic access, nor an update whose result goes to XZR,
+  which wouldn't acquire (`Orders` in [`Chip.antt`](processor/specs/Chip.antt)). LLVM's O3 isn't covered.
 - **Runs that go on for ever.** The theorem about threads assumes that only finitely many accesses come before any one, so that a
   store is seen after some time. That is our own assumption: we haven't found Arm's words for it. For a run that ends,
   nothing of the kind is assumed.

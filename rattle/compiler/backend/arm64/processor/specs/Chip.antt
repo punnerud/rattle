@@ -4,18 +4,21 @@
 --
 -- X0 to X15 are `rax` to `r15`, and V0 to V7 have `xmm0` to `xmm7`. V16 and V17 stand for `ymm15`.
 
-from Arm64.Decode use Instr, decode
+from Arm64.Decode use Instr, casal, decode, ldaddal, richer, swpal
 from Arm64.Execute use Access, Machine, access_of, execute, holds, reads, runs, updates, writes
+from Arm64.Richer use load_acquire, store_release
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.assembler.specs.Encoding use condition_code, number, xmm_number
-from Rattle.assembler.specs.Follows use Allows, Chip
+pub from Rattle.assembler.specs.Follows use Allows
+from Rattle.assembler.specs.Follows use Chip
 from Rattle.assembler.specs.Machine use Flags, is_known, test
 from Rattle.assembler.types use instruction-Condition as Condition
 use RattleFunction.Processor as Processor
-from RattleFunction.Processor use Cpu, Image, Rights
+from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
 from RattleLanguage.Bytes use in_range, range
-from std.Bool use true
+from native.Bool use eqb
+from std.Bool use false, true
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -39,6 +42,20 @@ wanted (some (reads address size)) = some (Processor.reads (range address size))
 wanted (some (writes address size)) = some (Processor.writes (range address size))
 wanted (some (updates address size)) = some (Processor.updates (range address size))
 
+-- What may make an atomic access: LDAR, STLR, and the updates that acquire and release. They acquire nothing if what they load
+-- goes to XZR, so that isn't among them. A plain LDR or STR is one access too, but Arm lets others pass it.
+abbrev pub Orders : Instr → Type 0
+Orders (richer (load_acquire _ _ _)) = Unit
+Orders (richer (store_release _ _ _)) = Unit
+Orders (swpal _ _ t _) = eqb t 31 ≡ false
+Orders (ldaddal _ _ t _) = eqb t 31 ≡ false
+Orders (casal _ own _ _) = eqb own 31 ≡ false
+Orders _ = ⊥
+
+abbrev pub MayAccess : Rights → Instr → Registers → Type 0
+MayAccess (plain readable writable) i registers = Allows (plain readable writable) (wanted (access_of i registers))
+MayAccess (atomic only) i registers = Orders i × Allows (atomic only) (wanted (access_of i registers))
+
 abbrev pub machine_of : Cpu Registers → Machine
 machine_of cpu = record { registers = cpu.registers; bytes = cpu.bytes }
 
@@ -50,7 +67,7 @@ arm64_chip = record {
   Registers = Registers;
   program_counter = λ registers. registers.pc;
   MayRun = λ image rights cpu.
-      (i : Instr) × IsNext image cpu.registers i × Allows rights (wanted (access_of i cpu.registers));
+      (i : Instr) × IsNext image cpu.registers i × MayAccess rights i cpu.registers;
   Step = λ image _ before after.
       (i : Instr) × IsNext image before.registers i × (after ≡ cpu_of (execute i (machine_of before)));
   register = λ registers r. registers.x (number r) % 2 ^ 64;

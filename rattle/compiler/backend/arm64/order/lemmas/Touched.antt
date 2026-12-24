@@ -1,0 +1,229 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- An instruction goes on by the bytes that it loads and by no others, and leaves all but those that it stores. So its accesses, and
+-- each piece of them, can be told apart from the rest of memory, which other threads may change meanwhile.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Arm64.Decode
+from Arm64.Decode use Instr, casal, ldaddal, ldr, ldrsw_literal, ldur_q, logic, richer, str, stur_q, sum, swpal
+from Arm64.Execute use
+    Access, access_of, byte_count, load, reads, set_bytes, set_registers, stored, updates, writes
+from Arm64.Richer use
+    load_acquire, load_signed, load_signed_32, moves, moves_vector, pair, pair_vector, store, store_release
+use Arm64.Richer
+from Arm64.RicherRuns use load_bytes
+use Arm64.RicherRuns
+from Arm64.State use Registers, base, reg
+from native.Bool use eqb
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use cond, false, true
+from std.Option use Option, some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub SameFrom : (address size : ℕ) → (one other : ℕ → ℕ) → Type 0
+SameFrom address size one other = (a : ℕ) → address ≤ a → a < address + size → one a ≡ other a
+
+-- What it loads is the same in both, and doesn't go round the end of memory.
+abbrev pub SameLoaded : Option Access → (one other : ℕ → ℕ) → Type 0
+SameLoaded (some (reads address size)) one other = (address + size ≤ 2 ^ 64) × SameFrom address size one other
+SameLoaded (some (updates address size)) one other = (address + size ≤ 2 ^ 64) × SameFrom address size one other
+SameLoaded _ _ _ = Unit
+
+-- It doesn't store there.
+abbrev pub Spares : Option Access → (a : ℕ) → Type 0
+Spares (some (writes address size)) a = (address + size ≤ 2 ^ 64) × ¬ ((address ≤ a) × (a < address + size))
+Spares (some (updates address size)) a = (address + size ≤ 2 ^ 64) × ¬ ((address ≤ a) × (a < address + size))
+Spares _ _ = Unit
+
+-- It stores there, and loads nothing.
+abbrev pub Stores : Option Access → (a : ℕ) → Type 0
+Stores (some (writes address size)) a = (address + size ≤ 2 ^ 64) × (address ≤ a) × (a < address + size)
+Stores _ _ = ⊥
+
+-- ## Numbers in memory
+
+pub same_load : (count address : ℕ) (one other : ℕ → ℕ)
+    → SameFrom address count one other
+    → load count address one ≡ load count address other
+unfolding load
+same_load zero _ _ _ _ = refl
+same_load (suc count) address one other same =
+    rw (same address (omega only) (omega only),
+        same_load count (address + 1) one other (λ a from to. same a (omega only from) (omega only to))) refl
+
+pub same_bytes : (count address : ℕ) (one other : ℕ → ℕ)
+    → SameFrom address count one other
+    → load_bytes count address one ≡ load_bytes count address other
+unfolding load_bytes
+same_bytes zero _ _ _ _ = refl
+same_bytes (suc count) address one other same =
+    rw (same address (omega only) (omega only),
+        same_bytes count (address + 1) one other (λ a from to. same a (omega only from) (omega only to))) refl
+
+mod _ where
+  unfolding stored RicherRuns.stored
+
+  spared : (count address word : ℕ) (bytes : ℕ → ℕ) (a : ℕ)
+      → ¬ ((address ≤ a) × (a < address + count))
+      → stored count address word bytes a ≡ bytes a
+  spared zero _ _ _ _ _ = refl
+  spared (suc count) address word bytes a out =
+      go (ℕ_discrete a address) λ elsewhere.
+        spared count (address + 1) (word / 256) bytes a (λ it. out (omega only it.0, omega only it.1))
+    where
+      go : Dec (a ≡ address) → (¬ (a ≡ address) → stored count (address + 1) (word / 256) bytes a ≡ bytes a)
+          → stored (suc count) address word bytes a ≡ bytes a
+      go (yes here) _ = absurd (out (omega only here, omega only here))
+      go (no elsewhere) rest = grind_qf only (elsewhere, rest elsewhere)
+
+  spared_too : (count address word : ℕ) (bytes : ℕ → ℕ) (a : ℕ)
+      → ¬ ((address ≤ a) × (a < address + count))
+      → RicherRuns.stored count address word bytes a ≡ bytes a
+  spared_too zero _ _ _ _ _ = refl
+  spared_too (suc count) address word bytes a out =
+      go (ℕ_discrete a address) λ elsewhere.
+        spared_too count (address + 1) (word / 256) bytes a (λ it. out (omega only it.0, omega only it.1))
+    where
+      go : Dec (a ≡ address) → (¬ (a ≡ address) → RicherRuns.stored count (address + 1) (word / 256) bytes a ≡ bytes a)
+          → RicherRuns.stored (suc count) address word bytes a ≡ bytes a
+      go (yes here) _ = absurd (out (omega only here, omega only here))
+      go (no elsewhere) rest = grind_qf only (elsewhere, rest elsewhere)
+
+  covered : (count address word : ℕ) (one other : ℕ → ℕ) (a : ℕ)
+      → address ≤ a → a < address + count
+      → stored count address word one a ≡ stored count address word other a
+  covered zero address _ _ _ a from to = absurd (omega only (from, to))
+  covered (suc count) address word one other a from to =
+      go (ℕ_discrete a address) λ elsewhere.
+        covered count (address + 1) (word / 256) one other a (omega only (from, elsewhere)) (omega only to)
+    where
+      go : Dec (a ≡ address)
+          → (¬ (a ≡ address)
+            → stored count (address + 1) (word / 256) one a ≡ stored count (address + 1) (word / 256) other a)
+          → stored (suc count) address word one a ≡ stored (suc count) address word other a
+      go (yes here) _ = grind_qf only here
+      go (no elsewhere) rest = grind_qf only (elsewhere, rest elsewhere)
+
+  covered_too : (count address word : ℕ) (one other : ℕ → ℕ) (a : ℕ)
+      → address ≤ a → a < address + count
+      → RicherRuns.stored count address word one a ≡ RicherRuns.stored count address word other a
+  covered_too zero address _ _ _ a from to = absurd (omega only (from, to))
+  covered_too (suc count) address word one other a from to =
+      go (ℕ_discrete a address) λ elsewhere.
+        covered_too count (address + 1) (word / 256) one other a (omega only (from, elsewhere)) (omega only to)
+    where
+      go : Dec (a ≡ address)
+          → (¬ (a ≡ address)
+            → RicherRuns.stored count (address + 1) (word / 256) one a ≡ RicherRuns.stored count (address + 1) (word / 256) other a)
+          → RicherRuns.stored (suc count) address word one a ≡ RicherRuns.stored (suc count) address word other a
+      go (yes here) _ = grind_qf only here
+      go (no elsewhere) rest = grind_qf only (elsewhere, rest elsewhere)
+
+-- ## What it goes on by
+
+low_half : (address size : ℕ) (one other : ℕ → ℕ)
+    → SameFrom address (size + size) one other
+    → SameFrom address size one other
+low_half _ _ _ _ same a from to = same a from (omega only to)
+
+high_half : (address size : ℕ) (one other : ℕ → ℕ)
+    → 0 < size
+    → address + (size + size) ≤ 2 ^ 64
+    → SameFrom address (size + size) one other
+    → SameFrom ((address + size) % 2 ^ 64) size one other
+high_half address size _ _ some_size low same a from to =
+    let at : (address + size) % 2 ^ 64 ≡ address + size = omega only (some_size, low) in
+    same a (omega only (at, from)) (omega only (at, to))
+
+pub goes_on_by_loads : (i : Instr) (s : Registers) (one other : ℕ → ℕ)
+    → SameLoaded (access_of i s) one other
+    → set_registers i one s ≡ set_registers i other s
+goes_on_by_loads (ldr size index t n imm9) s one other same = rw (same_load _ _ one other same.1) refl
+goes_on_by_loads (ldur_q t n imm9) s one other same = rw (same_load _ _ one other same.1) refl
+goes_on_by_loads (ldrsw_literal t imm19) s one other same = rw (same_load _ _ one other same.1) refl
+goes_on_by_loads (swpal size own t n) s one other same = rw (same_load _ _ one other same.1) refl
+goes_on_by_loads (ldaddal size own t n) s one other same = rw (same_load _ _ one other same.1) refl
+goes_on_by_loads (casal size own t n) s one other same = rw (same_load _ _ one other same.1) refl
+goes_on_by_loads (logic Decode.and _ _ _) _ _ _ _ = refl
+goes_on_by_loads (logic Decode.orr _ _ _) _ _ _ _ = refl
+goes_on_by_loads (logic Decode.eor _ _ _) _ _ _ _ = refl
+goes_on_by_loads (logic Decode.ands _ _ _) _ _ _ _ = refl
+goes_on_by_loads (sum Decode.add _ _ _) _ _ _ _ = refl
+goes_on_by_loads (sum Decode.adds _ _ _) _ _ _ _ = refl
+goes_on_by_loads (sum Decode.sub _ _ _) _ _ _ _ = refl
+goes_on_by_loads (sum Decode.subs _ _ _) _ _ _ _ = refl
+goes_on_by_loads (sum Decode.adcs _ _ _) _ _ _ _ = refl
+goes_on_by_loads (sum Decode.sbcs _ _ _) _ _ _ _ = refl
+goes_on_by_loads (richer (moves store _ _ _)) _ _ _ _ = refl
+goes_on_by_loads (richer (moves_vector false _ _ _)) _ _ _ _ = refl
+goes_on_by_loads (richer (pair false _ _ _)) _ _ _ _ = refl
+goes_on_by_loads (richer (pair_vector false _ _ _)) _ _ _ _ = refl
+goes_on_by_loads (richer (moves Richer.load log place t)) s one other same = rw (same_bytes _ _ one other same.1) refl
+goes_on_by_loads (richer (moves load_signed log place t)) s one other same = rw (same_bytes _ _ one other same.1) refl
+goes_on_by_loads (richer (moves load_signed_32 log place t)) s one other same = rw (same_bytes _ _ one other same.1) refl
+goes_on_by_loads (richer (moves_vector true log place t)) s one other same = rw (same_bytes _ _ one other same.1) refl
+goes_on_by_loads (richer (load_acquire log t n)) s one other same = rw (same_bytes _ _ one other same.1) refl
+goes_on_by_loads (richer (pair true place t u)) s one other same =
+    rw (same_bytes 8 _ one other (low_half _ 8 one other same.1),
+        same_bytes 8 _ one other (high_half _ 8 one other omega same.0 same.1)) refl
+goes_on_by_loads (richer (pair_vector true place t u)) s one other same =
+    rw (same_bytes 16 _ one other (low_half _ 16 one other same.1),
+        same_bytes 16 _ one other (high_half _ 16 one other omega same.0 same.1)) refl
+goes_on_by_loads _ _ _ _ _ = refl
+
+-- ## What it leaves
+
+pub leaves_the_rest : (i : Instr) (s : Registers) (bytes : ℕ → ℕ) (a : ℕ)
+    → Spares (access_of i s) a
+    → set_bytes i s bytes a ≡ bytes a
+leaves_the_rest (str size index t n imm9) s bytes a out = spared _ _ _ bytes a out.1
+leaves_the_rest (stur_q t n imm9) s bytes a out = spared _ _ _ bytes a out.1
+leaves_the_rest (swpal size own t n) s bytes a out = spared _ _ _ bytes a out.1
+leaves_the_rest (ldaddal size own t n) s bytes a out = spared _ _ _ bytes a out.1
+leaves_the_rest (casal size own t n) s bytes a out =
+    go (eqb (load (byte_count size) (base s n) bytes) (reg s own % 256 ^ byte_count size))
+  where
+    go : (b : _) → cond b (stored (byte_count size) (base s n) (reg s t) bytes) bytes a ≡ bytes a
+    go true = spared _ _ _ bytes a out.1
+    go false = refl
+leaves_the_rest (richer (moves store log place t)) s bytes a out = spared_too _ _ _ bytes a out.1
+leaves_the_rest (richer (moves_vector false log place t)) s bytes a out = spared_too _ _ _ bytes a out.1
+leaves_the_rest (richer (store_release log t n)) s bytes a out = spared_too _ _ _ bytes a out.1
+leaves_the_rest (richer (pair false place t u)) s bytes a out =
+    spared_too 8 _ _ _ a (λ it. out.1 (omega only (out.0, it.0), omega only (out.0, it.1)))
+    ∙ spared_too 8 _ _ bytes a (λ it. out.1 (it.0, omega only it.1))
+leaves_the_rest (richer (pair_vector false place t u)) s bytes a out =
+    spared_too 16 _ _ _ a (λ it. out.1 (omega only (out.0, it.0), omega only (out.0, it.1)))
+    ∙ spared_too 16 _ _ bytes a (λ it. out.1 (it.0, omega only it.1))
+leaves_the_rest _ _ _ _ _ = refl
+
+-- Two stores, one after the other: a byte is in the second, or else in the first.
+two_covered : (size address t u : ℕ) (one other : ℕ → ℕ) (a : ℕ)
+    → 0 < size
+    → address + (size + size) ≤ 2 ^ 64
+    → address ≤ a → a < address + (size + size)
+    → RicherRuns.stored size ((address + size) % 2 ^ 64) u (RicherRuns.stored size address t one) a
+      ≡ RicherRuns.stored size ((address + size) % 2 ^ 64) u (RicherRuns.stored size address t other) a
+two_covered size address t u one other a some_size low from to =
+    let at : (address + size) % 2 ^ 64 ≡ address + size = omega only (some_size, low) in
+    elim (dec_lt a (address + size)) [
+      | yes first ↦
+          let out : ¬ (((address + size) % 2 ^ 64 ≤ a) × (a < (address + size) % 2 ^ 64 + size)) = λ it. omega only (at, it.0, first) in
+          spared_too size _ u _ a out ∙ covered_too size address t one other a from first ∙ sym (spared_too size _ u _ a out)
+      | no later ↦ covered_too size _ u _ _ a (omega only (at, later)) (omega only (at, to))
+    ]
+
+-- What a plain store puts in a byte doesn't depend on memory, so each of its bytes is a piece that stands alone.
+pub stores_the_same : (i : Instr) (s : Registers) (one other : ℕ → ℕ) (a : ℕ)
+    → Stores (access_of i s) a
+    → set_bytes i s one a ≡ set_bytes i s other a
+stores_the_same (str size index t n imm9) s one other a it = covered _ _ _ one other a it.1 it.2
+stores_the_same (stur_q t n imm9) s one other a it = covered _ _ _ one other a it.1 it.2
+stores_the_same (richer (moves store log place t)) s one other a it = covered_too _ _ _ one other a it.1 it.2
+stores_the_same (richer (moves_vector false log place t)) s one other a it = covered_too _ _ _ one other a it.1 it.2
+stores_the_same (richer (store_release log t n)) s one other a it = covered_too _ _ _ one other a it.1 it.2
+stores_the_same (richer (pair false place t u)) s one other a it =
+    two_covered 8 _ _ _ one other a omega it.0 it.1 it.2
+stores_the_same (richer (pair_vector false place t u)) s one other a it =
+    two_covered 16 _ _ _ one other a omega it.0 it.1 it.2
+stores_the_same _ _ _ _ _ it = absurd it

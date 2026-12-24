@@ -3,9 +3,11 @@
 -- `LDAR` and `STLR`, once the address is in X16. What they do to one thread is what a plain load or store does. That
 -- they are also ordered isn't said here: the model runs one thread.
 
+from Arm64.Decode use Instr
+from Arm64.Execute use access_of
 use Arm64.RicherRuns
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
-from Rattle.arm64_processor.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_processor.specs.Chip use HasWord, MayAccess, Orders, arm64_chip, wanted
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_load_acquire, is_store_release, log_of
 from Rattle.arm64_theory.specs.Lemmas.Memory use DoesAtOnce, at_once, finished, fitting
 from Rattle.arm64_processor.specs.Lemmas.Operands use run_address
@@ -18,7 +20,7 @@ from Rattle.assembler.specs.Instructions use
     Address, Bits16, Bits32, Bits64, Bits8, Instruction, LoadAcquire, Register, StoreRelease, Width
 use Rattle.assembler.specs.Machine as Small
 from Rattle.assembler.specs.Machine use Core, effective
-from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
 from Arm64.State use Registers
 from std.Bool use Bool
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -63,6 +65,14 @@ pub ordered_words_are : {i : Instruction} {a : Address}
 ordered_words_are (by_acquire _ _ _) = refl
 ordered_words_are (by_release _ _ _) = refl
 
+-- Of an instruction that orders, whatever the rights are.
+may_access : (rights : Rights) {i : Instr} {registers : Registers}
+    → Orders i
+    → Allows rights (wanted (access_of i registers))
+    → MayAccess rights i registers
+may_access (plain _ _) _ allowed = allowed
+may_access (atomic _) orders allowed = (orders, allowed)
+
 -- The access itself is one step.
 pub does_ordered : {image : Image} {rights : Rights} {i : Instruction} {a : Address} (pc to : ℕ) (s : Core)
     (now : Cpu Registers)
@@ -73,10 +83,10 @@ pub does_ordered : {image : Image} {rights : Rights} {i : Instruction} {a : Addr
     → Stands no_hole s pc now
     → now.registers.x 16 % 2 ^ 64 ≡ effective a s
     → DoesAtOnce image rights i to s now
-does_ordered pc to s now (by_acquire r w a) word sizes allowed stands address =
-    at_once {i = LoadAcquire r w a} {to = to} {s = s} (word_at stands.is_at word) (omega only (stands.is_at, sizes))
+does_ordered {rights = rights} pc to s now (by_acquire r w a) word sizes allowed stands address =
+    at_once {rights = rights} {i = LoadAcquire r w a} {to = to} {s = s} (word_at stands.is_at word) (omega only (stands.is_at, sizes))
       (is_load_acquire w r) refl
-      (rw (same_bytes w, address) allowed)
+      (may_access rights tt (rw (same_bytes w, address) allowed))
       (finished (LoadAcquire r w a) to s _ tt refl
         (sets {now = now} r value _ sizes.0 sizes.2 (ap (◌% 2 ^ 64) loaded ∙ fitting w (effective a s) s.bytes) stands))
   where
@@ -88,10 +98,10 @@ does_ordered pc to s now (by_acquire r w a) word sizes allowed stands address =
         rw (same_bytes w, address) (
           same_load (Small.byte_count w) (effective a s) now.bytes
           ∙ ap (Small.load (Small.byte_count w) (effective a s)) stands.bytes)
-does_ordered pc to s now (by_release w a r) word sizes allowed stands address =
-    at_once {i = StoreRelease w a r} {to = to} {s = s} (word_at stands.is_at word) (omega only (stands.is_at, sizes))
+does_ordered {rights = rights} pc to s now (by_release w a r) word sizes allowed stands address =
+    at_once {rights = rights} {i = StoreRelease w a r} {to = to} {s = s} (word_at stands.is_at word) (omega only (stands.is_at, sizes))
       (is_store_release w r) refl
-      (rw (same_bytes w, address) allowed)
+      (may_access rights tt (rw (same_bytes w, address) allowed))
       (finished (StoreRelease w a r) to s _ tt refl (record {
         is_at = omega only (stands.is_at, sizes);
         register = stands.register;
