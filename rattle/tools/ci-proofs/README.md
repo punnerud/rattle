@@ -37,20 +37,27 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
+| `x86-original` | The original's own checks that are no steps of a proof: `reference/check.sh`, `lemmas_test`, `trusted_test` and the AnTT libraries that no logic step reads | `build` |
+| `antt-tests` | AnTT's own `cargo test`, on which everything here rests, but for the tests marked `#[ignore]` | |
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
+| `x86-tests` 1 to 8 | The theorems of the compiler's own tests, only if this part is named. **It hasn't been run yet** | `x86-ground` |
 | `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
 | `quick-ground`, `quick-theorems` 1 to 4, `quick-wrong` 1 to 10, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
 | `hardware` | The model against a Mac's processor. It checks no proof, and Linux can't do it | |
 | `verdict` | Fails unless every step has its result | all |
 
-With `all`, at most 14 jobs run at once, and one of them on macOS. Only one run goes at a time, and the weekly one beside it.
+With `all`, at most 16 jobs run at once, and one of them on macOS. Only one run goes at a time, and the weekly one beside it.
 
 The jobs call `prove.py`'s own functions. So an edit to its crates, theorems or wrong variants comes along, and `plan`
 fails if `prove.py` gets a step that no job runs.
 
 `check.sh` also proves the library for both targets, with `targets.py --prove`. **No job here does that yet.** `plan` only sees that
 `targets.tsv` names every crate with a theorem that depends on the target.
+
+**The jobs `x86-original` and `antt-tests` haven't been run on Linux yet.** `own_checks.py` runs both, and `original.tsv` says what is left out.
+`lemmas_test` sees that no spec names a module of `lemmas/`, which a reader of the specs may skip. It finds crates by their build files, so
+`lemmas.py` gives it one tree for x86-64 and one for ARM64, and fails if it would pass over a crate.
 
 ## The part `o3`
 
@@ -78,7 +85,7 @@ of each crate under `compiler/` that isn't in `X86`: 194 now. **It hasn't been r
 with exit code 10 even if all is accepted, since it is no full check.
 
 - **The list comes from the build files**: every `theorem_test` outside folders of tests, and the crates below that are proved without one.
-- The summary names what is left: `macho`, which has no theorem, the library, whose theorems aren't checked here and of which `core`, `alloc`
+- The summary names what is left: the library, whose theorems aren't checked here and of which `core`, `alloc`
   and `std` have unproved modules, and the number of `theorem_test`s in folders of tests, now 96. Those are about test programs.
 - One that is refused doesn't stop the others in its job.
 - A step fails if a crate has an attribute, such as `unproved`, that it doesn't pass on.
@@ -222,10 +229,10 @@ Only `verdict` says so. It makes the list of steps again from the commit, and it
 crate say `accepted in part: N of M modules`, and the verdict names the crates in its first line and the modules below. For
 x86-64 nothing may be left out.
 
-**`macho` has no theorem**, and `cli` and `rattle` call it. It claims that its public functions never panic, and the theorems of those
-two rest on that claim. The verdict says so in its first line. Only `macho`'s contracts step runs here: some of its modules have
-proofs, which `compiler/backend/macho/check.py` checks. `plan` fails if a crate in `X86` has no theorem, or if `macho` gets a
-`theorem_test`.
+**`macho`'s theorem says that its functions meet their contracts and never panic.** `cli` and `rattle` call it, and their theorems rest on that.
+It doesn't say that the written file holds the program. `compiler/backend/macho/check.py --wrong` sees that wrong variants of four of its
+modules are refused, and isn't run here. `plan` fails if a crate in `X86` has no theorem. One below them without a theorem has to be in
+`UNPROVED`, and then the verdict's first line names it. There is none now.
 
 With fewer parts than all, it ends with exit code 10 even if all that was asked for was accepted, as `quick.py` does.
 So such a run is red, and its summary says that it was no full check.

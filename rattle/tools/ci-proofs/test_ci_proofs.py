@@ -47,7 +47,7 @@ def stand_in(prove, seen, out):
             text = texts.get(file) or text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}")
             texts[file] = text.replace(old, new, count)
         return all(differs(tree, "over/" + file) == text for file, text in texts.items())
-    def in_lemma(tree, claim, edits):
+    def in_lemma(tree, claim, edits, crate=None):
         """An error past the statement of the lemma, where refused.py lets it count."""
         its = prove.refused
         def at(path):
@@ -57,6 +57,7 @@ def stand_in(prove, seen, out):
         changed = [os.path.normpath(f"{tree}/{file[5:] if file.startswith('over/') else prove.A + file}") for file in dict.fromkeys(f for f, *_ in edits)]
         # Else in another file of the same crate: its folders are src, specs, lemmas and proofs.
         crates = dict.fromkeys(re.sub(r"/(src|specs|lemmas|proofs)/.*", "", path) for path in changed)
+        if crate: crates[f"{tree}/{prove.CRATES[crate][0]}"] = None  # and the one that refuses it, which may only use what is changed
         near = [f"{f}/{n}" for c in crates for f, folders, names in os.walk(c, followlinks=True) if not folders.sort() for n in sorted(names) if n.endswith((".antt", ".rt"))]
         return next(filter(None, map(at, [*changed, *near])), None) or f"error: no lemma {claim} is in the crates that the variant changes"
     def answer(tree, crate, step):
@@ -67,7 +68,7 @@ def stand_in(prove, seen, out):
         return f"error: the goal fails, {' '.join(said.split())}\n --> {place[1] if place else 'x/another/Claim.antt'}:1:1\n"
     def answered(tree, crate, step):
         for _, its, claim in prove.EVERY_THEOREM:
-            if isinstance(its, tuple) and has_steps(tree, its[1]): return in_lemma(tree, claim, its[1]) if claim and f"{crate} {step}" == its[0][-1] else ""
+            if isinstance(its, tuple) and has_steps(tree, its[1]): return in_lemma(tree, claim, its[1], crate) if claim and f"{crate} {step}" == its[0][-1] else ""
         text = differs(tree, prove.ENCODING)
         if text and (crate, step) == ("arm64_theory", "contracts"):
             # A control changes the same word as a wrong one, and more besides. So the one with most changes is meant.
@@ -114,6 +115,10 @@ def stand_in(prove, seen, out):
                 return "".join(f"\nerror: the goal fails, {claim}\n --> x/another/Claim.antt:1:1" for *_, claim in prove.WRONG_CODE)
         for _, its, file, old, new, why in getattr(prove, "WRONG_ROUTINES", ()):
             if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: the goal fails, {why}\n --> x/another/Claim.antt:1:1"
+        # One variant may hold all of another's changes, and more besides. So the one with most changes is meant, and it may be one that has to be accepted.
+        fits = [(len(old) if isinstance(old, list) else 1, where) for _, file, old, new, where, *_ in prove.O3_WRONG
+                if (has_edits(tree, old) if isinstance(old, list) else has_edits(tree, [(file, old, new)], 1))]
+        if fits and not max(fits, key=lambda it: it[0])[1]: return ""
         for _, file, old, new, where, *lemma in prove.O3_WRONG:
             if where == f"{crate} {step}" and (has_edits(tree, [(file, old, new)], 1) if isinstance(old, str) else has_edits(tree, old)):
                 if lemma and lemma[0]: return in_lemma(tree, lemma[0], [(f"over/{f}", *_) for f, *_ in ([(file, old, new)] if isinstance(old, str) else old)])
@@ -125,7 +130,8 @@ def stand_in(prove, seen, out):
     def check_library(folder):
         for file, _, old, new, module, *_ in getattr(prove, "WRONG_THREADS", ()):
             if module and text_of(f"{folder}/src/{file}.antt") == text_of(f"{prove.REPO}/{prove.REFINEMENT}/threads/src/{file}.antt").replace(old, new):
-                return 1, "".join(f"threads/src/{m}.antt: 3 declaration(s) admitted, 1 rejected\n" for m in (module, "Proofs/Theorem"))
+                return 1, (f"error: the goal fails\n --> {folder}/src/{module}.antt:1:1\n"
+                           + "".join(f"threads/src/{m}.antt: 3 declaration(s) admitted, 1 rejected\n" for m in (module, "Proofs/Theorem")))
         return 0, ""
     prove.check_library = check_library
     def run(words, cwd):
@@ -271,7 +277,7 @@ class Steps(unittest.TestCase):
         with tempfile.TemporaryDirectory() as at:
             at = os.path.realpath(at)
             tools = stand_in_tools(at)
-            commands = [c for job in ci_proofs.jobs(["x86"]) for c in played(job, at + "/out", JOBS="3" if job == "x86-ground" else "1", THREADS="4", **tools)[0]]
+            commands = [c for job in ci_proofs.jobs(["x86"]) if job not in ci_proofs.own_checks.JOBS for c in played(job, at + "/out", JOBS="3" if job == "x86-ground" else "1", THREADS="4", **tools)[0]]
             threads = lambda step: {c[c.index("--threads") + 1] for c in commands if c[0] == step}
             self.assertEqual((threads("logic"), threads("contracts")), ({"4"}, {"2"}))
             named = lambda step: [c[c.index("--crate-name") + 1] for c in commands if c[0] == step]
@@ -282,16 +288,23 @@ class Steps(unittest.TestCase):
             self.assertFalse(set(ci_proofs.UNPROVED) & set(named("theorem")))
             self.assertLessEqual(set(ci_proofs.UNPROVED), set(named("contracts")))
             self.assertFalse(any(gone for r in results_of(at + "/out") for _, gone in r.get("left_out", {}).values()))
-            # The rest of the compiler. Together with X86 it is every theorem_test outside folders of tests, and four crates that have none.
+            # The rest of the compiler. Together with X86 it is every theorem_test outside folders of tests, and three crates that have none.
             more = [c for job in ci_proofs.jobs(["x86-all"])[1:] for c in played(job, at + "/out", **tools)[0]]
             proved = [c[c.index("--crate-name") + 1] for c in more if c[0] == "theorem"]
             # Each job reports the steps that the plan has for it. The real jobs take hours, and the verdict comes after all of them.
-            self.assertEqual({r["job"]: sorted(r["steps"]) for r in results_of(at + "/out")}, {j: sorted(s) for j, s in ci_proofs.expected(["x86", "x86-all"]).items()})
+            self.assertEqual({r["job"]: sorted(r["steps"]) for r in results_of(at + "/out")}, {j: sorted(s) for j, s in ci_proofs.expected(["x86", "x86-all"]).items() if j not in ci_proofs.own_checks.JOBS})
             tested = [label.split(":")[-1] for label in ci_proofs.theorem_tests()[0]]
             self.assertEqual(sorted(proved + [c for c in ci_proofs.X86 if c in tested]), sorted(tested + ["table_listings", "logic_hashes", "compiler_source"]))
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])
             self.assertFalse([c for c in more if c[0] == "logic"])
             print(f"\nx86-all: theorems of {len(proved)} crates")
+            # The compiler's own tests, each with `--tests` on its own steps alone, where the build has that.
+            of_tests = [c for job in ci_proofs.jobs(["x86-tests"])[1:] for c in played(job, at + "/out", **tools)[0]]
+            labels = ci_proofs.crates_of_tests()
+            self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in of_tests if c[0] == "theorem"), sorted(l.split(":")[1].removesuffix(".tests") for l in labels))
+            self.assertEqual({c[c.index("--crate-name") + 1] for c in of_tests if "--tests" in c}, {l.split(":")[1].removesuffix(".tests") for l in labels if l.endswith(".tests")})
+            self.assertEqual({c[0] for c in of_tests if "--tests" in c}, {"interface", "codegen-interface", "contracts", "theorem", "typing"})
+            print(f"x86-tests: theorems of {len(labels)} crates")
             job = "x86-all-3"
             steps = ci_proofs.fresh("steps", job).splitlines()
             put(at + "/refuses", "#!/bin/sh\necho no; exit 1\n"); os.chmod(at + "/refuses", 0o755)
@@ -707,7 +720,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         for end, old, new, said in (("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn let_go<level l>", "names words.release"),
                                     ("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn more<level l>(out: &mut Encoder) {}\npub fn release<level l>", "is written for"),
                                     ("specs/Encoding.antt", "pop_word = 0xF8408490", "popping = 0xF8408490", "a return that pops 16 bytes"),
-                                    ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares are_outside"),
+                                    ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares calls_are_outside"),
                                     ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove")):
             with self.subTest(said): self.assertIn(said, "\n".join(told(lambda path, text: text.replace(old, new) if path.endswith(end) else text)))
         load = ci_proofs.load
@@ -844,16 +857,18 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             finally: tools.gh, tools.runs_with, tools.download = gh, runs, download
 
     def test_a_list_with_an_unproved_crate(self):
-        kept = ci_proofs.X86
-        try:
-            ci_proofs.X86 = [*kept, "macho"]
+        """`macho` had no theorem once. Here it is said to have none, first while it is in X86, then while it has its theorem_test, and then without that."""
+        its, (tests, others) = {"macho": ["cli", "rattle"]}, ci_proofs.theorem_tests()
+        without = [c for c in ci_proofs.X86 if c != "macho"]
+        with unittest.mock.patch.object(ci_proofs, "UNPROVED", its):
             with self.assertRaisesRegex(SystemExit, "macho is in X86"): ci_proofs.for_x86(ci_proofs.load())
-        finally: ci_proofs.X86 = kept
-        kept = ci_proofs.theorem_tests
-        try:
-            ci_proofs.theorem_tests = lambda: ([*kept()[0], "compiler/backend/macho:macho"], kept()[1])
-            with self.assertRaisesRegex(SystemExit, "macho is in UNPROVED, and has a theorem_test now"): ci_proofs.for_x86(ci_proofs.load())
-        finally: ci_proofs.theorem_tests = kept
+            with unittest.mock.patch.object(ci_proofs, "X86", without):
+                with self.assertRaisesRegex(SystemExit, "macho is in UNPROVED, and has a theorem_test now"): ci_proofs.for_x86(ci_proofs.load())
+                left = [l for l in tests if l.split(":")[-1] != "macho"]
+                self.assertEqual(len(left), len(tests) - 1)
+                with unittest.mock.patch.object(ci_proofs, "theorem_tests", lambda: (left, others)):
+                    ci_proofs.for_x86(ci_proofs.load())
+                    with unittest.mock.patch.object(ci_proofs, "UNPROVED", {"macho": ["cli"]}), self.assertRaisesRegex(SystemExit, "macho is below"): ci_proofs.for_x86(ci_proofs.load())
 
     def test_the_scripts_that_a_job_loaded(self):
         """One that a script loads in its own way is noted too, and the verdict names it and sees another version of it."""
@@ -893,11 +908,13 @@ echo "$step $2" >> "$(dirname "$0")/ran"
     def test_the_verdict_says_what_is_unproved(self):
         with tempfile.TemporaryDirectory() as at:
             put(at + "/needs", "{}")
-            for name, is_said in ((["x86"], True), (["arm64"], False)):
+            its = {"macho": ["cli", "rattle"]}
+            for name, unproved, is_said in ((["x86"], its, True), (["arm64"], its, False), (["x86"], ci_proofs.UNPROVED, False)):
                 said, faults = io.StringIO(), ci_proofs.faults
                 ci_proofs.faults = lambda *_: []
                 try:
-                    with contextlib.redirect_stdout(said), self.assertRaises(SystemExit): ci_proofs.verdict(name, at + "/none", at + "/needs")
+                    with unittest.mock.patch.object(ci_proofs, "UNPROVED", unproved), contextlib.redirect_stdout(said), self.assertRaises(SystemExit):
+                        ci_proofs.verdict(name, at + "/none", at + "/needs")
                 finally: ci_proofs.faults = faults
                 self.assertEqual("cli and rattle rest on macho, which has no theorem" in said.getvalue().splitlines()[0], is_said)
 
@@ -928,6 +945,66 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         # Theorems that a part proves can't be called open, and the other way round.
         self.assertIn("the parts prove", found(rows=[(*r[:4], "open", r[5]) if r[1] == "theorem_test" else r for r in rows]))
         self.assertIn("the parts prove", found(rows=[(*r[:4], "part:x86", r[5]) if r[1] == "theorem_test" else r for r in rows]))
+
+    def test_lemmas_test_passes_over_no_crate(self):
+        """lemmas_test.sh finds crates by the names in their build files, and says nothing of one that has none."""
+        import lemmas
+        darwin = lemmas.OURS + "darwin"
+        with tempfile.TemporaryDirectory() as at:
+            lemmas.lay_out(at, True)
+            self.assertEqual(lemmas.name_in(f"{at}/{darwin}/BUILD.bazel"), "arm64_darwin")
+        real = lemmas.name_in
+        for name, said in (None, f"no name: {darwin}"), ("other", f"{darwin}/BUILD.bazel says other, and our scripts say arm64_darwin"):
+            with unittest.mock.patch.object(lemmas, "name_in", lambda build: name if build.endswith(darwin + "/BUILD.bazel") else real(build)):
+                code, text = lemmas.check(True)
+                self.assertEqual(code, 1); self.assertIn(said, text)
+
+    def test_a_spec_that_names_a_lemma_module(self):
+        """lemmas_test accepts both trees as they are. With one import from lemmas/ more in a spec of ours, it refuses the one for ARM64 and names the module."""
+        import lemmas
+        real, spec = lemmas.lay_out, lemmas.OURS + "loading/specs/Image.antt"
+        def changed(tree, arm64):
+            real(tree, arm64)
+            if not arm64: return
+            text = text_of(f"{tree}/{spec}")
+            os.remove(f"{tree}/{spec}")
+            put(f"{tree}/{spec}", re.sub("^from ", "from Rattle.arm64_loading.specs.Lemmas.Mapping use ends_inside\nfrom ", text, count=1, flags=re.M))
+        for arm64 in (False, True): self.assertEqual(lemmas.check(arm64, True), (0, ""))
+        with unittest.mock.patch.object(lemmas, "lay_out", changed):
+            self.assertEqual(lemmas.check(False), (0, ""))
+            code, text = lemmas.check(True)
+        self.assertEqual((code, re.findall(r"^Rattle\..*", text, re.M)), (1, ["Rattle.arm64_loading.specs.Lemmas.Mapping"]))
+
+    def test_the_trusted_files(self):
+        """The rule's own answer is that all is well. Then with a file too few in its list, one too many, and a library that isn't trusted."""
+        import trusted
+        words, = [w for rule, w in trusted.rules("logic/generated") if rule == "trusted_test"]
+        self.assertEqual(trusted.check("logic/generated", words)[0], [])
+        first, *rest = words["with_proofs"]
+        self.assertEqual(trusted.check("logic/generated", words | {"with_proofs": rest})[0], [first + " imports Proofs/"])
+        self.assertEqual(trusted.check("logic/generated", words | {"with_proofs": [first, *rest, "logic/specs/src/Lib.antt"]})[0], ["logic/specs/src/Lib.antt no longer imports Proofs/"])
+        self.assertIn("logic/triples is below a trusted library", trusted.check("logic/generated", words | {"folders": [f for f in words["folders"] if f != "logic/triples"]})[0])
+
+    def test_the_originals_own_checks(self):
+        import own_checks
+        self.assertEqual(own_checks.counted("test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured\nx\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0"), ([5, 1, 1], 2))
+        self.assertEqual(own_checks.counted("nothing"), ([0, 0, 0], 0))
+        # A project file that lists an axiom which its build file doesn't allow, in a library below.
+        with tempfile.TemporaryDirectory() as at:
+            for name, text in ("a", '{"mounts": {"B": "../b"}, "axioms": ["Prim.Axiom.lem"]}'), ("b", '{"mounts": {"A": "../a"}, "axioms": ["B.any"]}'):
+                os.mkdir(f"{at}/{name}"); put(f"{at}/{name}/antt-project.json", text)
+            self.assertEqual(own_checks.axioms_of(at + "/a") - own_checks.AXIOMS, {"B.any"})
+            put(at + "/b/antt-project.json", '{"\\u0061xioms": ["B.any"]}')
+            with self.assertRaises(ValueError): own_checks.axioms_of(at + "/a")
+        for folder, allowed in own_checks.libraries().items(): self.assertLessEqual(own_checks.axioms_of(f"{ci_proofs.REPO}/rattle/{folder}"), own_checks.AXIOMS | allowed, folder)
+        # cargo's exit code isn't enough: a run with no test, or with one that failed, isn't accepted.
+        with tempfile.TemporaryDirectory() as at:
+            def its(text, code=0):
+                result = ci_proofs.Result("antt-tests", at)
+                with contextlib.redirect_stdout(io.StringIO()): own_checks.run_tests(result, [sys.executable, "-c", f"import sys; print({text!r}); sys.exit({code})"])
+                return list(result.has["steps"].values())
+            self.assertEqual(its("test result: ok. 3 passed; 0 failed; 1 ignored;"), ["accepted"])
+            for text, code in ("", 0), ("test result: ok. 3 passed; 0 failed; 1 ignored;", 1), ("test result: FAILED. 3 passed; 1 failed; 1 ignored;", 0): self.assertEqual(its(text, code), ["refused"])
 
     def test_the_rules_of_a_build_file(self):
         import original
@@ -975,7 +1052,8 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
         names = [l.split("=")[0] for l in ci_proofs.fresh("plan", "x86-all").splitlines()]
         self.assertEqual(len(names), len(set(names)))
         said = " ".join(ci_proofs.not_here(["x86-all"]))
-        for words in ("macho has no theorem", "std has unproved modules", "theorem_tests in folders of tests"): self.assertIn(words, said)
+        self.assertNotIn("has no theorem", said)
+        for words in ("std has unproved modules", "theorem_tests in folders of tests"): self.assertIn(words, said)
 
 
 class Build(unittest.TestCase):

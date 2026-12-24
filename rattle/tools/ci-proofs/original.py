@@ -76,9 +76,9 @@ def compare():
     for n, kind, where, count, state, _ in its:
         if len(by_row[n]) != count: wrong.append(f"original.tsv:{n}: {kind} {' '.join(where)} has {len(by_row[n])} now, and not {count}")
         if state.split(":")[0] not in ("part", "workflow", "hand", "open"): wrong.append(f"original.tsv:{n}: {state} is no state")
-    # What the parts x86 and x86-all prove, by the script itself.
+    # What the parts x86, x86-all and x86-tests prove, by the script itself.
     import ci_proofs
-    ours = {f"{l.split(':')[0]}:{l.split(':')[1]}" for l in ci_proofs.theorem_tests()[0]}
+    ours = {f"{l.split(':')[0]}:{l.split(':')[1]}" for l in ci_proofs.theorem_tests()[0]} | set(ci_proofs.crates_of_tests())
     has = {crate_of(label) for n, kind, _, _, state, _ in its if kind == "theorem_test" and state.startswith("part:") for label in by_row[n]}
     if ours != has: wrong.append(f"the parts prove, and the list doesn't say so, or the other way round: {', '.join(sorted(ours ^ has))}")
     return wrong
