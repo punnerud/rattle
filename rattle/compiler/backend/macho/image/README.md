@@ -9,7 +9,8 @@ objects. It reaches libSystem by a table of pointers, which `dyld` fills in when
 
 - `link`'s layout of the objects has pages of 16 KiB, and no item is aligned to more than that.
 - `body` holds each section as that layout has it, and the plan's sizes and entry point are the layout's.
-- `IsWritten plan body file` (`specs/Writing.antt`): the headers, the body, the table and the names are at their
+- Each ARM64 branch reaches its target in that layout, and `write` refuses a program with one that doesn't (`can_join`).
+- `IsWritten plan body file` (`specs/Writing.antt`): the headers, which ask for a stack of 16 MiB, the body, the table and the names are at their
   places in the file, byte for byte.
 
 [`arm64/darwin`](../../arm64/darwin/README.md) proves the other half: what the model of macOS reads from such a file. For two
@@ -24,7 +25,8 @@ The whole crate is also proved not to panic, the signature's code included.
   it can't change them. macOS refuses to start a file with a wrong one. It can't make the program do something else.
   `arm64/darwin/tests/programs.py` checks it with `codesign` and by running the files.
 - **Which programs are refused.** `write` may give an error for a program that would fit. `Error` lists the reasons.
-- That `cli` uses this. It still links every program with `macho`, which isn't proved.
+- That `cli` uses this. It still links every program with [`macho`](../README.md), which is proved not to panic or reach outside its memory,
+  but not that its file holds the program.
 
 ## What ordinary programs still need
 
@@ -32,7 +34,7 @@ A program built by `cli` can't take this path yet. These are missing:
 
 | Missing | Why |
 |---|---|
-| The runtime's calls of libSystem | The proved start code and a `main` need only `_exit`. Memory, files, threads and waiting need proved routines that call libSystem. |
+| The runtime's calls of libSystem | [`arm64/darwin`](../../arm64/darwin/README.md) has proved routines for `read`, `write`, `exit_group`, pages, waiting and threads. The runtime that ships still makes these calls through its own C code, and other calls have no routine. |
 | Thread locals | The start code gives `main` one page for them and doesn't fill it. |
 | C and Rust objects | The compiler's own Rust half and every `extern` library are Mach-O objects. Reading and relocating those is `macho`'s work. |
 | Symbols and unwind tables | Debuggers and profilers want names. The file has none. |

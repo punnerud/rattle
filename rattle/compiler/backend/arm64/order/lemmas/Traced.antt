@@ -1,0 +1,296 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What is so in every state of a run in turns: each access has its own time, and a load gives what was written last.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Code, Done, State, begins, done_or_new, from_before, from_here, gave_before, gives_here, giving, memory_after,
+    not_new, now_after, or_else, reads_at, reads_before, replaced, run, slot_here, stays_done, step, time_before,
+    time_here, writer_after, writes_at, writes_before
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub some_same : {A : Type 0} {one other : A} → some one ≡ some other → one ≡ other
+some_same {one = one} same = ap (λ it. or_else it one) same
+
+pub not_none : {A : Type 0} {it : A} → some it ≡ none → ⊥
+not_none same = subst (λ it. elim it [ | none ↦ ⊥ | some _ ↦ Unit ]) same tt
+
+mod _ (code : Code) (first : (address : ℕ) → ℕ) where
+  pub record IsTraced (s : State) : Type 0 where
+    pub is_past : (u j : ℕ) → Done code first s u j → s.time u j < s.now
+    pub in_order : (u i j : ℕ) → Done code first s u j → i < j → s.time u i < s.time u j
+    pub one_at_a_time : (u j v i : ℕ) → Done code first s u j → Done code first s v i
+        → s.time u j ≡ s.time v i → (u ≡ v) × (j ≡ i)
+    pub has_writer : (a : ℕ) (w : ℕ × ℕ) → s.writer a ≡ some w
+        → Done code first s w.0 w.1 × (writes_at code first s w.0 w.1 a ≡ some (s.memory a))
+    pub untouched : (a : ℕ) → s.writer a ≡ none → s.memory a ≡ first a
+    pub is_last : (u j a n : ℕ) → Done code first s u j → writes_at code first s u j a ≡ some n
+        → (w : ℕ × ℕ) × (s.writer a ≡ some w) × (s.time u j ≤ s.time w.0 w.1)
+    pub from_done : (t k a : ℕ) (w : ℕ × ℕ) → Done code first s t k → s.from t k a ≡ some w → Done code first s w.0 w.1
+    pub has_source : (t k a : ℕ) (w : ℕ × ℕ) → Done code first s t k → reads_at code first s t k a ≡ true
+        → s.from t k a ≡ some w
+        → Done code first s w.0 w.1 × (s.time w.0 w.1 < s.time t k)
+          × (writes_at code first s w.0 w.1 a ≡ some (s.gave t k a))
+    pub from_first : (t k a : ℕ) → Done code first s t k → reads_at code first s t k a ≡ true
+        → s.from t k a ≡ none → s.gave t k a ≡ first a
+    pub is_newest : (t k u j a n : ℕ) → Done code first s t k → Done code first s u j
+        → writes_at code first s u j a ≡ some n → s.time u j < s.time t k
+        → (w : ℕ × ℕ) × (s.from t k a ≡ some w) × (s.time u j ≤ s.time w.0 w.1)
+    pub gives_nothing : (t k a : ℕ) → Done code first s t k → reads_at code first s t k a ≡ false → s.gave t k a ≡ 0
+
+  mod _ where
+    unfolding begins
+
+    at_first : IsTraced (begins code first)
+    at_first = record {
+      is_past = λ _ _ done. absurd (omega only done);
+      in_order = λ _ _ _ done _. absurd (omega only done);
+      one_at_a_time = λ _ _ _ _ done _ _. absurd (omega only done);
+      has_writer = λ _ _ is. absurd (not_none (sym is));
+      untouched = λ _ _. refl;
+      is_last = λ _ _ _ _ done _. absurd (omega only done);
+      from_done = λ _ _ _ _ done _. absurd (omega only done);
+      has_source = λ _ _ _ _ done _ _. absurd (omega only done);
+      from_first = λ _ _ _ done _ _. absurd (omega only done);
+      is_newest = λ _ _ _ _ _ _ done _ _ _. absurd (omega only done);
+      gives_nothing = λ _ _ _ done _. absurd (omega only done);
+    }
+
+  mod _ (thread : ℕ) (s : State) (before : IsTraced s) where
+    abbrev after : State
+    after = step code first thread s
+
+    abbrev at : ℕ
+    at = s.slot thread
+
+    abbrev OldNow : (u j : ℕ) → Type 0
+    OldNow u j = Done code first after u j
+
+    split : (u j : ℕ) → OldNow u j → Done code first s u j ⊎ ((u ≡ thread) × (j ≡ at))
+    split u j done = done_or_new code first thread s u j done
+
+    old_time : (u j : ℕ) → Done code first s u j → after.time u j ≡ s.time u j
+    old_time u j done = time_before code first thread s u j (not_new code first thread s u j done)
+
+    new_time : (u j : ℕ) → (u ≡ thread) × (j ≡ at) → after.time u j ≡ s.now
+    new_time u j (same, last) =
+        ap (λ it. after.time it j) same ∙ ap (after.time thread) last ∙ time_here code first thread s
+
+    is_past : (u j : ℕ) → OldNow u j → after.time u j < suc s.now
+    is_past u j done = elim (split u j done) [
+      | inl old ↦ omega only (old_time u j old, before.is_past u j old)
+      | inr new ↦ omega only (new_time u j new)
+    ]
+
+    is_past_now : (u j : ℕ) → OldNow u j → after.time u j < after.now
+    is_past_now u j done = subst (λ it. after.time u j < it) (sym (now_after code first thread s)) (is_past u j done)
+
+    in_order : (u i j : ℕ) → OldNow u j → i < j → after.time u i < after.time u j
+    in_order u i j done less = elim (split u j done) [
+      | inl old ↦
+          let earlier : Done code first s u i = omega only (old, less) in
+          omega only (old_time u j old, old_time u i earlier, before.in_order u i j old less)
+      | inr new ↦
+          let there : s.slot u ≡ at = ap s.slot new.0 in
+          let earlier : Done code first s u i = omega only (there, new.1, less) in
+          omega only (new_time u j new, old_time u i earlier, before.is_past u i earlier)
+    ]
+
+    one_at_a_time : (u j v i : ℕ) → OldNow u j → OldNow v i → after.time u j ≡ after.time v i → (u ≡ v) × (j ≡ i)
+    one_at_a_time u j v i one other same = go (split u j one) (split v i other)
+      where
+        go : Done code first s u j ⊎ ((u ≡ thread) × (j ≡ at)) → Done code first s v i ⊎ ((v ≡ thread) × (i ≡ at))
+            → (u ≡ v) × (j ≡ i)
+        go (inl old) (inl gone) =
+            before.one_at_a_time u j v i old gone (sym (old_time u j old) ∙ same ∙ old_time v i gone)
+        go (inr new) (inr newer) = (new.0 ∙ sym newer.0, new.1 ∙ sym newer.1)
+        go (inl old) (inr new) =
+            absurd (omega only (same, old_time u j old, before.is_past u j old, new_time v i new))
+        go (inr new) (inl old) =
+            absurd (omega only (same, old_time v i old, before.is_past v i old, new_time u j new))
+
+    -- What the new access does to a byte.
+    abbrev Now : (a : ℕ) → (wrote : Option ℕ) → Type 0
+    Now a none = (after.writer a ≡ s.writer a) × (after.memory a ≡ s.memory a)
+    Now a (some n) = (after.writer a ≡ some (thread, at)) × (after.memory a ≡ n)
+
+    now_is : (a : ℕ) → (wrote : Option ℕ) → writes_at code first after thread at a ≡ wrote → Now a wrote
+    now_is a none is =
+        (writer_after code first thread s a ∙ ap (λ it. replaced it (some (thread, at)) (s.writer a)) is,
+          memory_after code first thread s a ∙ ap (λ it. or_else it (s.memory a)) is)
+    now_is a (some n) is =
+        (writer_after code first thread s a ∙ ap (λ it. replaced it (some (thread, at)) (s.writer a)) is,
+          memory_after code first thread s a ∙ ap (λ it. or_else it (s.memory a)) is)
+
+    done_here : OldNow thread at
+    done_here = omega only (slot_here code first thread s)
+
+    old_writes : (u j a : ℕ) → Done code first s u j
+        → writes_at code first after u j a ≡ writes_at code first s u j a
+    old_writes = writes_before code first thread s
+
+    has_writer : (a : ℕ) (w : ℕ × ℕ) → after.writer a ≡ some w
+        → OldNow w.0 w.1 × (writes_at code first after w.0 w.1 a ≡ some (after.memory a))
+    has_writer a w is = go (writes_at code first after thread at a) refl
+      where
+        go : (wrote : Option ℕ) → writes_at code first after thread at a ≡ wrote
+            → OldNow w.0 w.1 × (writes_at code first after w.0 w.1 a ≡ some (after.memory a))
+        go none none_here =
+            let same = now_is a none none_here in
+            let old = before.has_writer a w (sym same.0 ∙ is) in
+            (stays_done code first thread s w.0 w.1 old.0, old_writes w.0 w.1 a old.0 ∙ old.1 ∙ ap some (sym same.1))
+        go (some n) here =
+            let new = now_is a (some n) here in
+            subst (λ (it : ℕ × ℕ). OldNow it.0 it.1 × (writes_at code first after it.0 it.1 a ≡ some (after.memory a)))
+              (some_same (sym new.0 ∙ is)) (done_here, here ∙ ap some (sym new.1))
+
+    untouched : (a : ℕ) → after.writer a ≡ none → after.memory a ≡ first a
+    untouched a is = go (writes_at code first after thread at a) refl
+      where
+        go : (wrote : Option ℕ) → writes_at code first after thread at a ≡ wrote → after.memory a ≡ first a
+        go none none_here = let same = now_is a none none_here in same.1 ∙ before.untouched a (sym same.0 ∙ is)
+        go (some n) here = absurd (not_none (sym (now_is a (some n) here).0 ∙ is))
+
+    is_last : (u j a n : ℕ) → OldNow u j → writes_at code first after u j a ≡ some n
+        → (w : ℕ × ℕ) × (after.writer a ≡ some w) × (after.time u j ≤ after.time w.0 w.1)
+    is_last u j a n done writes = go (writes_at code first after thread at a) refl
+      where
+        go : (wrote : Option ℕ) → writes_at code first after thread at a ≡ wrote
+            → (w : ℕ × ℕ) × (after.writer a ≡ some w) × (after.time u j ≤ after.time w.0 w.1)
+        go (some m) here =
+            ((thread, at), (now_is a (some m) here).0,
+              omega only (is_past u j done, time_here code first thread s))
+        go none none_here = elim (split u j done) [
+          | inl old ↦
+              let (w, is, later) = before.is_last u j a n old (sym (old_writes u j a old) ∙ writes) in
+              let there = (before.has_writer a w is).0 in
+              (w, (now_is a none none_here).0 ∙ is,
+                omega only (later, old_time u j old, old_time w.0 w.1 there))
+          | inr new ↦
+              absurd (not_none (sym writes ∙ ap (λ it. writes_at code first after it j a) new.0
+                ∙ ap (λ it. writes_at code first after thread it a) new.1 ∙ none_here))
+        ]
+
+    old_reads : (u j a : ℕ) → j ≤ s.slot u → reads_at code first after u j a ≡ reads_at code first s u j a
+    old_reads = reads_before code first thread s
+
+    old_gave : (u j a : ℕ) → Done code first s u j → after.gave u j a ≡ s.gave u j a
+    old_gave u j a done = gave_before code first thread s u j a (not_new code first thread s u j done)
+
+    old_from : (u j a : ℕ) → Done code first s u j → after.from u j a ≡ s.from u j a
+    old_from u j a done = ap (λ it. it a) (from_before code first thread s u j (not_new code first thread s u j done))
+
+    -- To show something of an access, show it of the old ones and of the new one.
+    by_split : (P : (t k : ℕ) → Type 0) → ((t k : ℕ) → Done code first s t k → P t k) → P thread at
+        → (t k : ℕ) → OldNow t k → P t k
+    by_split P old new t k done = elim (split t k done) [
+      | inl it ↦ old t k it
+      | inr it ↦ subst (λ u. P u k) (sym it.0) (subst (P thread) (sym it.1) new)
+    ]
+
+    gives_memory : (a : ℕ) → reads_at code first after thread at a ≡ true → after.gave thread at a ≡ s.memory a
+    unfolding giving
+    gives_memory a reads =
+        gives_here code first thread s a
+          ∙ ap (λ it. cond it (s.memory a) 0) (sym (old_reads thread at a (omega)) ∙ reads)
+
+    has_source : (t k : ℕ) → OldNow t k → (a : ℕ) (w : ℕ × ℕ) → reads_at code first after t k a ≡ true
+        → after.from t k a ≡ some w
+        → OldNow w.0 w.1 × (after.time w.0 w.1 < after.time t k)
+          × (writes_at code first after w.0 w.1 a ≡ some (after.gave t k a))
+    has_source = by_split
+        (λ t k. (a : ℕ) (w : ℕ × ℕ) → reads_at code first after t k a ≡ true → after.from t k a ≡ some w
+          → OldNow w.0 w.1 × (after.time w.0 w.1 < after.time t k)
+            × (writes_at code first after w.0 w.1 a ≡ some (after.gave t k a)))
+        (λ t k old a w reads is.
+          let it = before.has_source t k a w old (sym (old_reads t k a (omega only old)) ∙ reads)
+            (sym (old_from t k a old) ∙ is) in
+          (stays_done code first thread s w.0 w.1 it.0,
+            omega only (it.1, old_time w.0 w.1 it.0, old_time t k old),
+            old_writes w.0 w.1 a it.0 ∙ it.2 ∙ ap some (sym (old_gave t k a old))))
+        (λ a w reads is.
+          let it = before.has_writer a w (sym (ap (λ it. it a) (from_here code first thread s)) ∙ is) in
+          (stays_done code first thread s w.0 w.1 it.0,
+            omega only (time_here code first thread s, old_time w.0 w.1 it.0, before.is_past w.0 w.1 it.0),
+            old_writes w.0 w.1 a it.0 ∙ it.1 ∙ ap some (sym (gives_memory a reads))))
+
+    from_first : (t k : ℕ) → OldNow t k → (a : ℕ) → reads_at code first after t k a ≡ true
+        → after.from t k a ≡ none → after.gave t k a ≡ first a
+    from_first = by_split
+        (λ t k. (a : ℕ) → reads_at code first after t k a ≡ true → after.from t k a ≡ none → after.gave t k a ≡ first a)
+        (λ t k old a reads is.
+          old_gave t k a old
+            ∙ before.from_first t k a old (sym (old_reads t k a (omega only old)) ∙ reads) (sym (old_from t k a old) ∙ is))
+        (λ a reads is.
+          gives_memory a reads ∙ before.untouched a (sym (ap (λ it. it a) (from_here code first thread s)) ∙ is))
+
+    is_newest : (t k : ℕ) → OldNow t k → (u j a n : ℕ) → OldNow u j → writes_at code first after u j a ≡ some n
+        → after.time u j < after.time t k
+        → (w : ℕ × ℕ) × (after.from t k a ≡ some w) × (after.time u j ≤ after.time w.0 w.1)
+    is_newest = by_split
+        (λ t k. (u j a n : ℕ) → OldNow u j → writes_at code first after u j a ≡ some n → after.time u j < after.time t k
+          → (w : ℕ × ℕ) × (after.from t k a ≡ some w) × (after.time u j ≤ after.time w.0 w.1))
+        (λ t k old u j a n done writes less.
+          elim (split u j done) [
+            | inr new ↦ absurd (omega only (less, new_time u j new, old_time t k old, before.is_past t k old))
+            | inl gone ↦
+                let writes_then = sym (old_writes u j a gone) ∙ writes in
+                let (w, is, later) = before.is_newest t k u j a n old gone writes_then
+                  (omega only (less, old_time u j gone, old_time t k old)) in
+                (w, old_from t k a old ∙ is, omega only (later, old_time u j gone, w_time t k a w old is))
+          ])
+        (λ u j a n done writes less.
+          elim (split u j done) [
+            | inr new ↦ absurd (omega only (less, new_time u j new, time_here code first thread s))
+            | inl gone ↦
+                let (w, is, later) = before.is_last u j a n gone (sym (old_writes u j a gone) ∙ writes) in
+                (w, ap (λ it. it a) (from_here code first thread s) ∙ is,
+                  omega only (later, old_time u j gone, old_time w.0 w.1 (before.has_writer a w is).0))
+          ])
+      where
+        w_time : (t k a : ℕ) (w : ℕ × ℕ) → Done code first s t k → s.from t k a ≡ some w
+            → after.time w.0 w.1 ≡ s.time w.0 w.1
+        w_time t k a w old is = old_time w.0 w.1 (before.from_done t k a w old is)
+
+    gives_nothing : (t k : ℕ) → OldNow t k → (a : ℕ) → reads_at code first after t k a ≡ false → after.gave t k a ≡ 0
+    unfolding giving
+    gives_nothing = by_split
+        (λ t k. (a : ℕ) → reads_at code first after t k a ≡ false → after.gave t k a ≡ 0)
+        (λ t k old a reads.
+          old_gave t k a old ∙ before.gives_nothing t k a old (sym (old_reads t k a (omega only old)) ∙ reads))
+        (λ a reads.
+          gives_here code first thread s a
+            ∙ ap (λ it. cond it (s.memory a) 0) (sym (old_reads thread at a (omega)) ∙ reads))
+
+    from_done : (t k : ℕ) → OldNow t k → (a : ℕ) (w : ℕ × ℕ) → after.from t k a ≡ some w → OldNow w.0 w.1
+    from_done = by_split
+        (λ t k. (a : ℕ) (w : ℕ × ℕ) → after.from t k a ≡ some w → OldNow w.0 w.1)
+        (λ t k old a w is.
+          stays_done code first thread s w.0 w.1 (before.from_done t k a w old (sym (old_from t k a old) ∙ is)))
+        (λ a w is.
+          stays_done code first thread s w.0 w.1
+            (before.has_writer a w (sym (ap (λ it. it a) (from_here code first thread s)) ∙ is)).0)
+
+    one_step : IsTraced after
+    one_step = record {
+      is_past = is_past_now;
+      in_order = in_order;
+      one_at_a_time = one_at_a_time;
+      has_writer = has_writer;
+      untouched = untouched;
+      is_last = is_last;
+      from_done = λ t k a w done. from_done t k done a w;
+      has_source = λ t k a w done. has_source t k done a w;
+      from_first = λ t k a done. from_first t k done a;
+      is_newest = λ t k u j a n done. is_newest t k done u j a n;
+      gives_nothing = λ t k a done. gives_nothing t k done a;
+    }
+
+  pub traced : (turns : List ℕ) → IsTraced (run code first turns)
+  unfolding run
+  traced [] = at_first
+  traced (thread ∷ turns) = one_step thread (run code first turns) (traced turns)

@@ -1,0 +1,202 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- An update that leaves a place as it was is a store in `Graph`, but nothing that the threads could notice: `Threads` has none
+-- there. So what a load reads is followed back through such stores to one that wrote something, the root.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Before, Graph, IsAllowed, IsFormed, Loads, Misses, Overwrites, Pair, ReadsFrom, Stores, after_swap,
+    before_release, in_one, overwritten, seen, swap_store, swaps, then_ob
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g) where
+  -- No store comes between what a swap loads and what it stores.
+  pub nothing_between : (r v w : ℕ) → Pair g r w → Misses g r v → Overwrites g v w → ⊥
+  nothing_between r v w pair miss over = allowed.atomic r v w pair miss over λ own missed_own under same.
+      elim (dec_lt (g.slot own) (g.slot r)) [
+        | yes before ↦ allowed.not_missed own r (sym same, before) missed_own
+        | no not_before ↦ elim (dec_lt (g.slot r) (g.slot own)) [
+          | yes after ↦ allowed.not_reversed w own (sym pair.4 ∙ same, omega only (after, pair.5)) under
+          | no not_after ↦
+              let one = formed.stores_once own w under.0 under.1 (λ is.
+                  let zero_own = (formed.initial_apart own under.0.0).0 is in
+                  let first_too = (formed.initial_apart r pair.0).1 (same ∙ zero_own) in
+                  grind only (first_too, pair.2))
+                (sym same ∙ pair.4) (omega only (not_before, not_after, pair.5)) under.2 in
+              omega only (under.3, ap g.version one)
+        ]
+      ]
+
+  -- A swap's store is newer than what it loads.
+  pub store_is_newer : (r w : ℕ) → Pair g r w → g.version (g.source r) < g.version w
+  store_is_newer r w pair =
+      let loads : Loads g r = (pair.0, inr (inr pair.2)) in
+      let from = formed.has_source r loads in
+      let stores : Stores g w = (pair.1, inr (inr (inr pair.3))) in
+      let same : g.location w ≡ g.location (g.source r) = sym pair.6 ∙ sym from.3 in
+      elim (dec_lt (g.version (g.source r)) (g.version w)) [
+        | yes it ↦ it
+        | no not_less ↦ elim (ℕ_discrete (g.version (g.source r)) (g.version w)) [
+          | yes equal ↦
+              let one = formed.are_distinct w (g.source r) stores from.0 same (sym equal) in
+              absurd (allowed.not_later r w (subst (λ s. ReadsFrom g s r) (sym one) from) pair.4 (omega only pair.5))
+          | no differs ↦
+              let over : Overwrites g w (g.source r) = (stores, from.0, same, omega only (not_less, differs)) in
+              absurd (elim (ℕ_discrete (g.thread (g.source r)) (g.thread r)) [
+                | no apart ↦
+                    allowed.external r (then_ob (swaps pair)
+                      (then_ob (overwritten over (λ one. apart (sym one ∙ sym pair.4))) (seen from apart)))
+                | yes one ↦
+                    elim (dec_lt (g.slot (g.source r)) (g.slot r)) [
+                      | yes before ↦ allowed.not_reversed (g.source r) w (one ∙ pair.4, omega only (before, pair.5)) over
+                      | no after ↦ allowed.not_later r (g.source r) from (sym one) (omega only after)
+                    ]
+              ])
+        ]
+      ]
+
+  -- What a swap loads from has an earlier place than what it stores. The kernel's own updates aren't swaps.
+  pub source_is_before : (r w : ℕ) → Pair g r w → g.by_system w ≡ false → at.place (g.source r) < at.place w
+  source_is_before r w pair by_word =
+      let from = formed.has_source r (pair.0, inr (inr pair.2)) in
+      elim (ℕ_discrete (g.thread (g.source r)) (g.thread r)) [
+        | no apart ↦ at.keeps (then_ob (seen from apart) (swaps pair))
+        | yes one ↦ elim (dec_lt (g.slot (g.source r)) (g.slot r)) [
+          | yes before ↦
+              at.keeps (before_release (inr from.0) (one ∙ pair.4, omega only (before, pair.5)) (pair.1, inr (pair.3, by_word)))
+          | no after ↦ absurd (allowed.not_later r (g.source r) from (sym one) (omega only after))
+        ]
+      ]
+
+  mod _ (silent : (store : ℕ) → Bool)
+      (is_silent : (w : ℕ) → Stores g w → silent w ≡ true
+        → (r : ℕ) × Pair g r w × (g.value w ≡ g.value (g.source r)) × (g.by_system w ≡ false)) where
+    pub record Root (s f : ℕ) : Type 0 where
+      pub stores : Stores g f
+      pub wrote : silent f ≡ false
+      pub same_location : g.location f ≡ g.location s
+      pub same_value : g.value f ≡ g.value s
+      pub no_newer : g.version f ≤ g.version s
+      pub no_later : at.place f ≤ at.place s
+      pub or_swap : (f ≡ s) ⊎ ((g.kind s ≡ swap_store) × (g.by_system s ≡ false))
+      pub nothing_else : (v : ℕ) → Stores g v → silent v ≡ false → g.location v ≡ g.location s
+          → g.version f < g.version v → g.version v ≤ g.version s → ⊥
+
+    root_below : (most s : ℕ) → Stores g s → g.version s < most → (f : ℕ) × Root s f
+    root_below zero _ _ low = absurd (omega only low)
+    root_below (suc most) s stores low = go (root_below most) (silent s) refl
+      where
+        go : ((s : ℕ) → Stores g s → g.version s < most → (f : ℕ) × Root s f)
+            → (it : Bool) → silent s ≡ it → (f : ℕ) × Root s f
+        go _ false wrote = (s, record {
+          stores = stores; wrote = wrote; same_location = refl; same_value = refl; no_newer = omega; no_later = omega;
+          or_swap = inl refl; nothing_else = λ _ _ _ _ one two. omega only (one, two);
+        })
+        go below true quiet =
+            let (r, pair, value, by_word) = is_silent s stores quiet in
+            let from = formed.has_source r (pair.0, inr (inr pair.2)) in
+            let newer = store_is_newer r s pair in
+            let (f, root) = below (g.source r) from.0 (omega only (newer, low)) in
+            let same : g.location (g.source r) ≡ g.location s = from.3 ∙ pair.6 in
+            (f, record {
+              stores = root.stores;
+              wrote = root.wrote;
+              same_location = root.same_location ∙ same;
+              same_value = root.same_value ∙ sym value;
+              no_newer = omega only (root.no_newer, newer);
+              no_later = omega only (root.no_later, source_is_before r s pair by_word);
+              or_swap = inr (pair.3, by_word);
+              nothing_else = λ v stores_v wrote location above under. elim (dec_lt (g.version (g.source r)) (g.version v)) [
+                | no older ↦ root.nothing_else v stores_v wrote (location ∙ sym same) above (omega only older)
+                | yes above_source ↦ elim (ℕ_discrete (g.version v) (g.version s)) [
+                  | yes equal ↦
+                      let one = formed.are_distinct v s stores_v stores location equal in
+                      grind only (one, wrote, quiet)
+                  | no differs ↦
+                      nothing_between r v s pair (from, (from.0, stores_v, same ∙ sym location, above_source))
+                        (stores_v, stores, location, omega only (under, differs))
+                ]
+              ];
+            })
+
+    pub root : (s : ℕ) → Stores g s → (f : ℕ) × Root s f
+    root s stores = root_below (suc (g.version s)) s stores (omega)
+
+    -- ## Loads and roots
+
+    mod _ (s r f : ℕ) (from : ReadsFrom g s r) (it : Root s f) where
+      own_swap : g.thread s ≡ g.thread r → ¬ (g.thread f ≡ g.thread r) → (g.kind s ≡ swap_store) × (g.by_system s ≡ false)
+      own_swap one other = elim it.or_swap [
+        | inl same ↦ absurd (other (ap g.thread same ∙ one))
+        | inr is ↦ is
+      ]
+
+      own_before : g.thread s ≡ g.thread r → g.slot s < g.slot r
+      own_before one = elim (dec_lt (g.slot s) (g.slot r)) [
+        | yes less ↦ less
+        | no not_less ↦ absurd (allowed.not_later r s from (sym one) (omega only not_less))
+      ]
+
+      swap_first : (y : ℕ) → (g.kind s ≡ swap_store) × (g.by_system s ≡ false) → Before g s y → (Loads g y ⊎ Stores g y) → at.place s < at.place y
+      swap_first y is before accesses = at.keeps (after_swap (formed.has_load s from.0.0 is.0).1 is.1 before accesses)
+
+      -- Another thread's store comes before each part of a load that reads it.
+      pub root_seen : ¬ (g.thread f ≡ g.thread r) → (part : ℕ) → Loads g part → g.thread part ≡ g.thread r
+          → g.slot part ≡ g.slot r → g.is_one r part ≡ true → at.place f < at.place part
+      root_seen other part loads thread slot is_one = elim (ℕ_discrete (g.thread s) (g.thread r)) [
+        | no apart ↦ omega only (it.no_later, at.keeps (in_one (inl from, apart) loads.0 is_one))
+        | yes one ↦
+            omega only (it.no_later,
+              swap_first part (own_swap one other) (one ∙ sym thread, omega only (own_before one, slot)) (inl loads))
+      ]
+
+      -- **By way of an update that left the value as it was, the store comes before the load, also in one thread.** Each store on
+      -- that way but the first is a swap's. The first is before it (`source_is_before`), and it is before the load: another thread's
+      -- by `Exp-obs`, and the thread's own by `after_swap`. Nothing here is asked of the program.
+      pub root_passed : ¬ (f ≡ s) → (part : ℕ) → Loads g part → g.thread part ≡ g.thread r
+          → g.slot part ≡ g.slot r → g.is_one r part ≡ true → at.place f < at.place part
+      root_passed other part loads thread slot is_one = elim (ℕ_discrete (g.thread s) (g.thread r)) [
+        | no apart ↦ omega only (it.no_later, at.keeps (in_one (inl from, apart) loads.0 is_one))
+        | yes one ↦
+            let is_swap : (g.kind s ≡ swap_store) × (g.by_system s ≡ false) = elim it.or_swap [ | inl same ↦ absurd (other same) | inr is ↦ is ] in
+            omega only (it.no_later,
+              swap_first part is_swap (one ∙ sym thread, omega only (own_before one, slot)) (inl loads))
+      ]
+
+      -- The thread's own store is an earlier one. A later one to the place comes after the load, by `same_place` or by what orders a call.
+      pub root_not_later : (g.slot r < g.slot f → at.place r < at.place f) → g.thread f ≡ g.thread r → g.slot f < g.slot r
+      root_not_later comes_after same = elim (dec_lt (g.slot f) (g.slot r)) [
+        | yes less ↦ less
+        | no not_less ↦ absurd (elim (ℕ_discrete (g.thread s) (g.thread r)) [
+          | yes one ↦ elim it.or_swap [
+            | inl is_s ↦ omega only (own_before one, ap g.slot is_s, not_less)
+            | inr is ↦
+                omega only (it.no_later,
+                  swap_first f is (one ∙ sym same, omega only (own_before one, not_less)) (inr it.stores))
+          ]
+          | no apart ↦
+              let location : g.location r ≡ g.location f = sym from.3 ∙ sym it.same_location in
+              let after = at.keeps (seen from apart) in
+              elim (ℕ_discrete (g.slot f) (g.slot r)) [
+                | yes equal ↦
+                    let pair = formed.are_paired r f from.1 it.stores (sym same) (sym equal) location in
+                    omega only (it.no_later, after, at.keeps (swaps pair))
+                | no differs ↦
+                    omega only (it.no_later, after, comes_after (omega only (not_less, differs)))
+              ]
+        ])
+      ]
+
+      -- A store that wrote something and is newer than the root is newer than all that the load has seen.
+      pub root_missed : (v : ℕ) → Stores g v → silent v ≡ false → g.location v ≡ g.location r → g.version f < g.version v
+          → Misses g r v
+      root_missed v stores wrote location newer =
+          (subst (λ w. ReadsFrom g w r) (sym from.2) from, subst (λ w. Overwrites g w v) (sym from.2)
+            (from.0, stores, from.3 ∙ sym location, elim (dec_lt (g.version s) (g.version v)) [
+              | yes it_is ↦ it_is
+              | no not_newer ↦ absurd (it.nothing_else v stores wrote (location ∙ sym from.3) newer (omega only not_newer))
+            ]))

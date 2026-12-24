@@ -1,0 +1,334 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a word's results come from, by the ARM64 model's meaning of the word and not by a table: a result feels a place
+-- if there are two states that differ in no other place and give two results. Arm's own dependencies go by what the
+-- word's description reads. A result can't feel a place that isn't read, so what is felt is always one of Arm's. The
+-- reverse isn't true: `eor x1, x0, x0` reads X0 and doesn't feel it. That one is left out, which does no harm.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Arm64.Decode use decode, decode_more
+from Arm64.Execute use Bytes, reads, updates, writes
+use Arm64.Richer
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Calls use accesses_of, carries_out, op_of, sets
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.Option use none, some
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## Places
+
+-- X0 to X31 are 0 to 31, and V0 to V31 are 32 to 63. Then come SP, the program counter and the four flags. The model's
+-- registers past 31 are one place, the last.
+abbrev pub places : ℕ
+places = 71
+
+abbrev pub place_of_x : (number : ℕ) → ℕ
+place_of_x number = cond (ltb number 32) number 70
+
+abbrev pub place_of_q : (number : ℕ) → ℕ
+place_of_q number = cond (ltb number 32) (32 + number) 70
+
+pub record Agree (place : ℕ) (s t : Registers) : Type 0 where
+  pub x : (number : ℕ) → place_of_x number ≡ place → s.x number ≡ t.x number
+  pub q : (number : ℕ) → place_of_q number ≡ place → s.q number ≡ t.q number
+  pub sp : 64 ≡ place → s.sp ≡ t.sp
+  pub pc : 65 ≡ place → s.pc ≡ t.pc
+  pub n : 66 ≡ place → s.n ≡ t.n
+  pub z : 67 ≡ place → s.z ≡ t.z
+  pub c : 68 ≡ place → s.c ≡ t.c
+  pub v : 69 ≡ place → s.v ≡ t.v
+
+pub record Feels (result : Registers → ℕ) (place : ℕ) : Type 0 where
+  pub one : Registers
+  pub other : Registers
+  pub same : (elsewhere : ℕ) → ¬ (elsewhere ≡ place) → Agree elsewhere one other
+  pub differs : ¬ (result one ≡ result other)
+
+-- ## From one state to another, a place at a time
+
+abbrev from_second : {A : Type 0} (limit place : ℕ) → (first second : A) → A
+from_second limit place first second = cond (ltb place limit) second first
+
+mixed : (limit : ℕ) → (s t : Registers) → Registers
+mixed limit s t = record {
+  x = λ number. from_second limit (place_of_x number) (s.x number) (t.x number);
+  q = λ number. from_second limit (place_of_q number) (s.q number) (t.q number);
+  sp = from_second limit 64 s.sp t.sp;
+  pc = from_second limit 65 s.pc t.pc;
+  n = from_second limit 66 s.n t.n;
+  z = from_second limit 67 s.z t.z;
+  c = from_second limit 68 s.c t.c;
+  v = from_second limit 69 s.v t.v;
+}
+
+-- One more place changes nothing where the two agree, and nothing elsewhere.
+moves : {A : Type 0} (limit place : ℕ) (first second : A)
+    → (place ≡ limit → first ≡ second)
+    → from_second limit place first second ≡ from_second (suc limit) place first second
+moves limit place first second same = go (ltb place limit) refl (ltb place (suc limit)) refl
+  where
+    go : (before : Bool) → ltb place limit ≡ before → (after : Bool) → ltb place (suc limit) ≡ after
+        → cond before second first ≡ cond after second first
+    go true _ true _ = refl
+    go false _ false _ = refl
+    go true low false high = absurd (grind_qf only (low, high))
+    go false high true low = same (grind_qf only (low, high))
+
+low_x : (number : ℕ) → place_of_x number < 71
+low_x number = go (ltb number 32) refl
+  where
+    go : (it : Bool) → ltb number 32 ≡ it → cond it number 70 < 71
+    go true low = grind_qf only low
+    go false _ = omega
+
+low_q : (number : ℕ) → place_of_q number < 71
+low_q number = go (ltb number 32) refl
+  where
+    go : (it : Bool) → ltb number 32 ≡ it → cond it (32 + number) 70 < 71
+    go true low = grind_qf only low
+    go false _ = omega
+
+all_second : {A : Type 0} (place : ℕ) (first second : A)
+    → place < 71 → from_second 71 place first second ≡ second
+all_second place first second low = go (ltb place 71) refl
+  where
+    go : (it : Bool) → ltb place 71 ≡ it → cond it second first ≡ second
+    go true _ = refl
+    go false high = absurd (grind_qf only (low, high))
+
+none_second : {A : Type 0} (place : ℕ) (first second : A) → from_second 0 place first second ≡ first
+none_second place first second = go (ltb place 0) refl
+  where
+    go : (it : Bool) → ltb place 0 ≡ it → cond it second first ≡ first
+    go false _ = refl
+    go true low = absurd (grind_qf only low)
+
+registers_are : {s t : Registers}
+    → ((number : ℕ) → s.x number ≡ t.x number)
+    → ((number : ℕ) → s.q number ≡ t.q number)
+    → (s.sp ≡ t.sp) × (s.pc ≡ t.pc) × (s.n ≡ t.n) × (s.z ≡ t.z) × (s.c ≡ t.c) × (s.v ≡ t.v)
+    → s ≡ t
+registers_are x q (sp, pc, n, z, c, v) =
+    λ i. record {
+      x = fun_ext x i;
+      q = fun_ext q i;
+      sp = sp i;
+      pc = pc i;
+      n = n i;
+      z = z i;
+      c = c i;
+      v = v i;
+    }
+
+mod _ (s t : Registers) where
+  unfolding mixed
+
+  starts : mixed 0 s t ≡ s
+  starts = registers_are (λ it. none_second (place_of_x it) _ _) (λ it. none_second (place_of_q it) _ _)
+      (none_second 64 s.sp t.sp, none_second 65 s.pc t.pc, none_second 66 s.n t.n, none_second 67 s.z t.z, none_second 68 s.c t.c, none_second 69 s.v t.v)
+
+  ends : mixed 71 s t ≡ t
+  ends = registers_are (λ it. all_second (place_of_x it) _ _ (low_x it)) (λ it. all_second (place_of_q it) _ _ (low_q it))
+      (all_second 64 s.sp t.sp omega, all_second 65 s.pc t.pc omega, all_second 66 s.n t.n omega, all_second 67 s.z t.z omega,
+        all_second 68 s.c t.c omega, all_second 69 s.v t.v omega)
+
+  goes_on : (limit : ℕ) → Agree limit s t → mixed limit s t ≡ mixed (suc limit) s t
+  goes_on limit same = registers_are
+      (λ it. moves limit (place_of_x it) _ _ (same.x it))
+      (λ it. moves limit (place_of_q it) _ _ (same.q it))
+      (moves limit 64 _ _ same.sp, moves limit 65 _ _ same.pc, moves limit 66 _ _ same.n, moves limit 67 _ _ same.z,
+        moves limit 68 _ _ same.c, moves limit 69 _ _ same.v)
+
+  only_there : (limit elsewhere : ℕ) → ¬ (elsewhere ≡ limit)
+      → Agree elsewhere (mixed limit s t) (mixed (suc limit) s t)
+  only_there limit elsewhere not_there = record {
+    x = λ it at. moves limit (place_of_x it) _ _ (λ there. absurd (not_there (sym at ∙ there)));
+    q = λ it at. moves limit (place_of_q it) _ _ (λ there. absurd (not_there (sym at ∙ there)));
+    sp = λ at. moves limit 64 _ _ (λ there. absurd (not_there (sym at ∙ there)));
+    pc = λ at. moves limit 65 _ _ (λ there. absurd (not_there (sym at ∙ there)));
+    n = λ at. moves limit 66 _ _ (λ there. absurd (not_there (sym at ∙ there)));
+    z = λ at. moves limit 67 _ _ (λ there. absurd (not_there (sym at ∙ there)));
+    c = λ at. moves limit 68 _ _ (λ there. absurd (not_there (sym at ∙ there)));
+    v = λ at. moves limit 69 _ _ (λ there. absurd (not_there (sym at ∙ there)));
+  }
+
+-- ## The lemma
+
+-- States that agree in all that a result feels give the same result. It holds for any result at all, so for each word.
+pub agrees : (result : Registers → ℕ) (s t : Registers)
+    → ((place : ℕ) → place < places → Feels result place → Agree place s t)
+    → result s ≡ result t
+agrees result s t same = ap result (sym (starts s t)) ∙ up_to 71 (omega) ∙ ap result (ends s t)
+  where
+    up_to : (limit : ℕ) → limit ≤ 71 → result (mixed 0 s t) ≡ result (mixed limit s t)
+    up_to zero _ = refl
+    up_to (suc limit) low =
+        up_to limit (omega only low) ∙ go (ℕ_discrete (result (mixed limit s t)) (result (mixed (suc limit) s t)))
+      where
+        go : Dec (result (mixed limit s t) ≡ result (mixed (suc limit) s t))
+            → result (mixed limit s t) ≡ result (mixed (suc limit) s t)
+        go (yes it) = it
+        go (no differs) =
+            ap result (goes_on s t limit (same limit (omega only low) (record {
+              one = mixed limit s t;
+              other = mixed (suc limit) s t;
+              same = only_there s t limit;
+              differs = differs;
+            })))
+
+-- ## What a word gives
+
+mod _ (word : ℕ) (bytes : Bytes) where
+  -- In a register, which includes a base that the access moves.
+  abbrev pub gives : (number : ℕ) → Registers → ℕ
+  gives number s = elim (op_of word) [
+    | none ↦ 0
+    | some i ↦ (carries_out i (record { registers = s; bytes = bytes })).registers.x number
+  ]
+
+  abbrev pub gives_vector : (number : ℕ) → Registers → ℕ
+  gives_vector number s = elim (op_of word) [
+    | none ↦ 0
+    | some i ↦ (carries_out i (record { registers = s; bytes = bytes })).registers.q number
+  ]
+
+  -- The word after it: what a branch chooses by.
+  abbrev pub goes_to : Registers → ℕ
+  goes_to s = elim (op_of word) [ | none ↦ 0 | some i ↦ (carries_out i (record { registers = s; bytes = bytes })).registers.pc ]
+
+  -- Where its access is.
+  abbrev pub address_in : Registers → ℕ
+  address_in s = elim (op_of word) [
+    | none ↦ 0
+    | some i ↦ elim (accesses_of i s) [
+      | none ↦ 0
+      | some (reads a _) ↦ a
+      | some (writes a _) ↦ a
+      | some (updates a _) ↦ a
+    ]
+  ]
+
+  -- And how much it is. That is the same for each state, but for a call of the system.
+  abbrev pub size_in : Registers → ℕ
+  size_in s = elim (op_of word) [
+    | none ↦ 0
+    | some i ↦ elim (accesses_of i s) [
+      | none ↦ 0
+      | some (reads _ n) ↦ n
+      | some (writes _ n) ↦ n
+      | some (updates _ n) ↦ n
+    ]
+  ]
+
+  -- What it leaves in a byte of memory.
+  abbrev pub stores_at : (address : ℕ) → Registers → ℕ
+  stores_at address s = elim (op_of word) [ | none ↦ 0 | some i ↦ sets i s bytes address ]
+
+-- ## Words that show each way
+
+abbrev pub blank : Registers
+blank = record {
+  x = λ _. 0;
+  q = λ _. 0;
+  sp = 0;
+  pc = 0;
+  n = false;
+  z = false;
+  c = false;
+  v = false;
+}
+
+abbrev pub one_in : (number : ℕ) → Registers
+one_in number = record blank { x = λ other. cond (eqb other number) 1 0 }
+
+abbrev is_zero : Registers
+is_zero = record blank { z = true }
+
+only_one : (number elsewhere : ℕ) → number < 32 → ¬ (elsewhere ≡ number)
+    → Agree elsewhere blank (one_in number)
+only_one number elsewhere low other = record {
+  x = λ it at. go it at (eqb it number) refl;
+  q = λ _ _. refl;
+  sp = λ _. refl;
+  pc = λ _. refl;
+  n = λ _. refl;
+  z = λ _. refl;
+  c = λ _. refl;
+  v = λ _. refl;
+}
+  where
+    go : (it : ℕ) → place_of_x it ≡ elsewhere → (same : Bool) → eqb it number ≡ same
+        → blank.x it ≡ cond same 1 0
+    go it at false _ = refl
+    go it at true same = absurd (grind_qf only (at, same, low, other))
+
+pub by_register : (result : Registers → ℕ) (number : ℕ) → number < 32
+    → ¬ (result blank ≡ result (one_in number))
+    → Feels result number
+by_register result number low differs = record {
+  one = blank;
+  other = one_in number;
+  same = λ elsewhere. only_one number elsewhere low;
+  differs = differs;
+}
+
+-- A result that is the same in all states feels nothing.
+of_nothing : (result : Registers → ℕ) (value place : ℕ)
+    → ((s : Registers) → result s ≡ value)
+    → ¬ Feels result place
+of_nothing result value place always felt = felt.differs (always felt.one ∙ sym (always felt.other))
+
+mod _ (bytes : Bytes) where
+  unfolding decode decode_more Richer.decode_richer
+
+  -- Data: `add x0, x1, x2` feels X1, and `str x1, [x0]` stores it.
+  add_feels : Feels (gives 0x8B020020 bytes 0) 1
+  add_feels = by_register (gives 0x8B020020 bytes 0) 1 omega (λ same. grind only same)
+
+  store_feels : Feels (stores_at 0xF8000001 (λ _. 0) 0) 1
+  unfolding Arm64.Execute.stored
+  store_feels = by_register (stores_at 0xF8000001 (λ _. 0) 0) 1 omega (λ same. grind only same)
+
+  -- An address: that of `ldr x2, [x1]`.
+  address_feels : Feels (address_in 0xF8400022 bytes) 1
+  address_feels = by_register (address_in 0xF8400022 bytes) 1 omega (λ same. grind only same)
+
+  -- A branch: `cbnz x1, .+8`.
+  branch_feels : Feels (goes_to 0xB5000041 bytes) 1
+  branch_feels = by_register (goes_to 0xB5000041 bytes) 1 omega (λ same. grind only same)
+
+  -- A choice: `csel x0, x1, x2, eq` feels both, and the flag.
+  choice_feels : Feels (gives 0x9A820020 bytes 0) 2
+  choice_feels = by_register (gives 0x9A820020 bytes 0) 2 omega (λ same. grind only same)
+
+  -- `b.eq .+8` feels the flag Z.
+  flag_feels : Feels (goes_to 0x54000040 bytes) 67
+  flag_feels = record {
+    one = blank;
+    other = is_zero;
+    same = λ elsewhere not_z. record {
+      x = λ _ _. refl;
+      q = λ _ _. refl;
+      sp = λ _. refl;
+      pc = λ _. refl;
+      n = λ _. refl;
+      z = λ at. absurd (not_z (sym at));
+      c = λ _. refl;
+      v = λ _. refl;
+    };
+    differs = λ same. grind only same;
+  }
+
+  -- The unsound direction. `add x0, xzr, x2` doesn't feel XZR, whatever the model keeps for number 31.
+  zero_isn't_felt : ¬ Feels (gives 0x8B0203E0 bytes 0) 31
+  zero_isn't_felt felt = felt.differs (rw ((felt.same 2 (omega)).x 2 refl) refl)
+
+  -- `movz x1, #0` writes X1, so nothing that was in it goes on: a load before it isn't what a later store of X1 needs.
+  write_ends_it : (place : ℕ) → ¬ Feels (gives 0xD2800001 bytes 1) place
+  write_ends_it place = of_nothing (gives 0xD2800001 bytes 1) 0 place (λ _. refl)
+
+  -- `movz x2, #0` leaves X1 as it was, so there it does go on.
+  others_go_on : Feels (gives 0xD2800002 bytes 1) 1
+  others_go_on = by_register (gives 0xD2800002 bytes 1) 1 omega (λ same. grind only same)

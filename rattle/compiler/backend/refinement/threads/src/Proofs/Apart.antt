@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `HasNoRace` said of two actions: where two threads may each take their next one, and the first is plain and writes a byte, the second
+-- neither reads nor writes it.
+
+from Prim.Native.Nat use ℕ
+from RattleFunction.Processor use Processor, Rights
+from RattleFunction.Proofs.Blocks use by_test
+from RattleInstances.Behavior use Source
+from RattleLanguage.Options use is_some
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Action, IsPlain, Log, Permits, read_by, written_by
+from RattleThreads.Machine use Host, MayBeAlone, Process, executing
+from RattleThreads.Proofs.Steps.Unveil use permits_within
+from RattleThreads.Races use HasNoRace
+from std.Bool use false, false≢true, true
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} (host : Host processor) (now : Process processor) where
+  -- `acts` and `retires` ask this of the action that a thread takes.
+  abbrev pub MayTake : (id : ThreadId) (start : processor.Registers) (log : Log) → Action → Type 0
+  MayTake id start log action =
+      (rights : Rights) (bytes : ℕ → ℕ)
+      → MayBeAlone host (now.stable id) start log rights bytes
+      → Permits rights action
+
+  pub next_accesses_are_apart :
+      {source : Source} → HasNoRace host now source
+      → (one two : ThreadId) → ¬ (one ≡ two)
+      → (start other_start : processor.Registers) (log other_log : Log)
+      → now.tasks one ≡ executing start log
+      → now.tasks two ≡ executing other_start other_log
+      → (action other : Action)
+      → ((rights : Rights) (bytes : ℕ → ℕ)
+          → MayBeAlone host (now.stable one) start log rights bytes
+          → IsPlain rights)
+      → MayTake one start log action
+      → MayTake two other_start other_log other
+      → (address : ℕ) → is_some (written_by action address) ≡ true
+      → (is_some (read_by other address) ≡ false) × (is_some (written_by other address) ≡ false)
+  next_accesses_are_apart races one two differs start other_start log other_log first second action
+        other is_plain may may_other address has =
+      let ours = races.reach one start log first in
+      let theirs = races.reach two other_start other_log second in
+      let writes =
+        (permits_within ours.rights action (may ours.rights ours.bytes ours.is_alone)).1 address
+          has in
+      let (unread, unwritten) =
+        races.writes_alone one two differs start other_start log other_log first second
+          (is_plain ours.rights ours.bytes ours.is_alone) address writes in
+      let within =
+        permits_within theirs.rights other (may_other theirs.rights theirs.bytes theirs.is_alone) in
+      (by_test (is_some (read_by other address))
+          (λ reads. absurd (false≢true (sym unread ∙ within.0 address reads))) λ isn't. isn't,
+        by_test (is_some (written_by other address))
+          (λ wrote. absurd (false≢true (sym unwritten ∙ within.1 address wrote))) λ isn't. isn't)

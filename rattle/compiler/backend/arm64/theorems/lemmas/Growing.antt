@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How the tables may grow is the same with any two proofs that they are linked, if each item has the same recipe in both.
+--
+-- `cache_growth` takes everything from the file but its rule for a change, `Update`, which is said with the proof. Of the
+-- proof the rule reads the recipes and nothing more. `same_updates` says so: each change that one allows, the other does.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.x64_linking.specs.Growing use cache_growth
+from Rattle.arm64_theorems.specs.Runs use AreLinked
+from RattleTableRuntime.Contents use IsContent, Plays, Role, lists_for, lists_of, role_of
+from RattleTableRuntime.Contents use
+    layout_word, method_word, no_word, part_word, ready_word, resolved_word, step_word
+from RattleTableRuntime.Keys use Position
+from RattleTableRuntime.Protocol use
+    Fits, Grows, HasPosition, IsBlock, IsCache, IsWord, a_constant_word, a_global, a_root, in_block, in_globals,
+    of_block
+from RattleTables.Encoding use IsLinked
+from RattleTables.Executable use Executable
+from RattleTables.Recipe use Recipe
+from RattleTables.Stored use Block, Tables
+from RattleTables.Table use
+    Item, Table, descriptor, fields_of, function_item, globals, impl_item, scope_item, scope_table, type_item,
+    value_table
+from RattleTables.View use View
+from RattleLanguage.Types use instance_of, witness_of
+from std.List use List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {executable : Executable} (one other : IsLinked executable)
+    (same : (item : Item) → one.recipe_of item ≡ other.recipe_of item) where
+  same_lists : (table : Table) → lists_for one table ≡ lists_for other table
+  same_lists (value_table (instance_of id _)) = ap (λ (it : Recipe). lists_of it.contents) (same (type_item id))
+  same_lists (value_table (witness_of id _)) = ap (λ (it : Recipe). lists_of it.contents) (same (impl_item id))
+  same_lists (descriptor callee) = ap (λ (it : Recipe). lists_of it.contents) (same (function_item callee.id))
+  same_lists (fields_of id) = ap (λ (it : Recipe). lists_of it.contents) (same (type_item id))
+  same_lists (globals item) = ap (λ (it : Recipe). lists_of it.contents) (same item)
+  same_lists (scope_table id _ _) = ap (λ (it : Recipe). lists_of it.contents) (same (scope_item id))
+  same_lists _ = refl
+
+  plays_too : (view : View) (table : Table) (address n : ℕ) (role : Role)
+      → Plays one view table address n role
+      → Plays other view table address n role
+  plays_too _ _ _ _ (layout_word _ _) it = it
+  plays_too _ _ _ _ (resolved_word _ _) it = it
+  plays_too _ _ _ _ (method_word _ _) it = it
+  plays_too _ _ _ _ (part_word _ _) it = it
+  plays_too _ _ _ _ ready_word it = it
+  plays_too _ table _ _ (step_word _) (found, is, stands) = (found, rw (← same_lists table) is, stands)
+  plays_too _ _ _ _ no_word it = it
+
+  content_too : {view : View} {table : Table} {address : ℕ} {position : Position} {n : ℕ}
+      → IsContent one view table address position n
+      → IsContent other view table address position n
+  content_too {view} {table} {address} {position} {n} it =
+      record { plays = plays_too view table address n (role_of executable table position) it.plays }
+
+  mod _ (back : (item : Item) → other.recipe_of item ≡ one.recipe_of item) where
+    position_back : {table : Table} {position : Position}
+        → HasPosition other table position
+        → HasPosition one table position
+    position_back (in_block head has room apart) = in_block head has room apart
+    position_back (in_globals {item} {index} above below) = in_globals above (rw (same item) below)
+
+    mod _ (tables : Tables) where
+      fits_too : {table address n : ℕ} {block : Block}
+          → Fits one tables table block address n
+          → Fits other tables table block address n
+      fits_too it = record {
+        if_head = it.if_head;
+        if_link = it.if_link;
+        if_key = it.if_key;
+        if_own = λ outside.
+            let (own, is, holds) = it.if_own outside in
+            (own, is, λ position has at. content_too (holds position (position_back has) at));
+      }
+
+      word_too : {address n : ℕ} → IsWord one tables address n → IsWord other tables address n
+      word_too (a_constant_word is) = a_constant_word is
+      word_too (a_root is points) = a_root is points
+      word_too (of_block table block is within aligned fits) =
+          of_block table block is within aligned (fits_too fits)
+      word_too (a_global item table index is above below at holds) =
+          a_global item table index is above (rw (← same item) below) at (content_too holds)
+
+      block_too : {table : ℕ} {block : Block} → IsBlock one tables table block → IsBlock other tables table block
+      block_too it = record { is_marked = it.is_marked; fits = it.fits; state = it.state }
+
+      cache_too : IsCache one tables → IsCache other tables
+      cache_too it = record {
+        has_constants = it.has_constants;
+        counter_fits = it.counter_fits;
+        has_announced = it.has_announced;
+        marks = it.marks;
+        blocks = λ table block is. block_too (it.blocks table block is);
+        are_apart = it.are_apart;
+        words = λ address n is. let (fits, word) = it.words address n is in (fits, word_too word);
+        named = it.named;
+        is_unique = it.is_unique;
+      }
+
+    grows_too : (old new : Tables) → Grows one old new → Grows other old new
+    grows_too old new it = record {
+      is_cache = cache_too new it.is_cache;
+      extends = it.extends;
+      mark = it.mark;
+      block_at = it.block_at;
+    }
+
+-- Two proofs that the statement may take, with the same recipes for every item.
+pub same_updates : {executable : Executable} {recipes : Item → Recipe} (one other : AreLinked executable recipes)
+    (old new : Tables)
+    → ((cache_growth one.is_linked).Update old new → (cache_growth other.is_linked).Update old new)
+      × ((cache_growth other.is_linked).Update old new → (cache_growth one.is_linked).Update old new)
+same_updates one other old new =
+    let there = λ (item : Item). one.are_recipes item ∙ sym (other.are_recipes item) in
+    let back = λ (item : Item). other.are_recipes item ∙ sym (one.are_recipes item) in
+    (grows_too one.is_linked other.is_linked there back old new,
+      grows_too other.is_linked one.is_linked back there old new)
+
+-- Its other values are equal as they stand. Two fields aren't compared, `extends` and `stays_fixed`: they hold no data, but
+-- facts about what `Update` allows.
+pub same_rest : {executable : Executable} {recipes : Item → Recipe} (one other : AreLinked executable recipes)
+    → ((cache_growth one.is_linked).first ≡ (cache_growth other.is_linked).first)
+      × ((cache_growth one.is_linked).bytes ≡ (cache_growth other.is_linked).bytes)
+      × ((cache_growth one.is_linked).is_fixed ≡ (cache_growth other.is_linked).is_fixed)
+same_rest _ _ = (refl, refl, refl)

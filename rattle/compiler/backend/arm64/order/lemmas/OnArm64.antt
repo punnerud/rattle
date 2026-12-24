@@ -1,0 +1,226 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The ARM64 model as one of the machines of `Stepped`. What a word touches is `access_of`, and how the thread goes on and what is
+-- left in memory is `execute`. Only the kind is said here, and `is_as_said` holds it to the events of `Words`.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Arm64.Decode use Instr, casal, decode, decode_more, richer
+from Arm64.Execute use Access, Machine, access_of, reads, updates, wrap, writes
+use Arm64.Richer
+from Arm64.Richer use load_acquire, store_release
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Calls use
+    Op, PageStep, Sizes, accesses_of, answer, call_of_others, carries_out, chip, clears, gives, is_for_pages, op_of, page_access, page_step,
+    pages, sizes_of, spoils, table_at, table_size, takes
+from Rattle.arm64_order.specs.Graph use Kind, acquire_load, fence, load_fence, plain_load, plain_store, release_store, swap_load, swap_store
+from Rattle.arm64_order.specs.Lemmas.Feels use blank
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Steps, loads, is_order, is_remake, quiet, remakes, stores, updates as updates_it
+from Rattle.arm64_order.specs.Lemmas.Words use Event, drops_result, events, events_of, loads_as, stores_as, stores_too
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], ◌∷◌
+use std.Option
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub is_ldar : Op → Bool
+is_ldar (chip (richer (load_acquire _ _ _))) = true
+is_ldar _ = false
+
+abbrev pub is_stlr : Op → Bool
+is_stlr (chip (richer (store_release _ _ _))) = true
+is_stlr _ = false
+
+-- An update in a call is of the kernel's table.
+abbrev pub is_kernels : Op → Bool
+is_kernels (pages _ _) = true
+is_kernels _ = false
+
+abbrev pub in_kind : Op → Option Access → Does
+in_kind _ none = quiet
+in_kind i (some (reads address size)) = loads (is_ldar i) address size
+in_kind i (some (writes address size)) = stores (is_stlr i) address size
+in_kind i (some (updates address size)) = cond (is_kernels i) (remakes address size) (updates_it address size)
+
+abbrev pub does : Option Op → Registers → Does
+does none _ = quiet
+does (some i) s = in_kind i (accesses_of i s)
+
+-- A word that isn't in the model leaves nothing in the registers, as in `Needs`. A run of the model has none.
+abbrev pub after : Option Op → Registers → (bytes : ℕ → ℕ) → Machine
+after none _ bytes = record { registers = blank; bytes = bytes }
+after (some i) s bytes = carries_out i (record { registers = s; bytes = bytes })
+
+-- `DMB ISH` and `DMB ISHLD`, by their words. To one thread they are the same, so the model has one instruction for both and ISB.
+abbrev pub barrier_of : (word : ℕ) → Option Kind
+barrier_of word = cond (eqb word 0xD5033BBF) (some fence) (cond (eqb word 0xD50339BF) (some load_fence) none)
+
+abbrev pub is_known : Option Op → Bool
+is_known none = false
+is_known (some _) = true
+
+-- One that touches the program's memory or the table.
+abbrev pub is_memory_call : (word : ℕ) → Bool
+is_memory_call word = is_for_pages word
+
+-- The other atomic accesses are a word's.
+pub in_calls : (word : ℕ) (s : Registers) → is_order (does (op_of word) s) ≡ true → is_memory_call word ≡ is_remake (does (op_of word) s)
+in_calls word s = go (eqb word call_of_others) refl (is_for_pages word) refl
+  where
+    by_kind : (i : Instr) (access : Option Access) → false ≡ is_remake (in_kind (chip i) access)
+    by_kind _ none = refl
+    by_kind _ (some (reads _ _)) = refl
+    by_kind _ (some (writes _ _)) = refl
+    by_kind _ (some (updates _ _)) = refl
+
+    by_word : (i : Option Instr) → false ≡ is_remake (does (elim i [ | none ↦ none | some i ↦ some (chip i) ]) s)
+    by_word none = refl
+    by_word (some i) = by_kind i (access_of i s)
+
+    of_pages : (its : Sizes) (it : PageStep) → is_order (in_kind (pages its it) (page_access its it s)) ≡ true
+        → true ≡ is_remake (in_kind (pages its it) (page_access its it s))
+    of_pages its takes orders = by_answer (eqb (answer s 0) 0) orders
+      where
+        by_answer : (b : Bool) → is_order (in_kind (pages its takes) (cond b none (some (updates (table_at its) (table_size its))))) ≡ true
+            → true ≡ is_remake (in_kind (pages its takes) (cond b none (some (updates (table_at its) (table_size its)))))
+        by_answer true wrong = grind only wrong
+        by_answer false _ = refl
+    of_pages _ clears wrong = grind only wrong
+    of_pages _ spoils wrong = grind only wrong
+    of_pages its gives orders = by_answer (eqb (answer s 0) 0) orders
+      where
+        by_answer : (b : Bool) → is_order (in_kind (pages its gives) (cond b (some (updates (table_at its) (table_size its))) none)) ≡ true
+            → true ≡ is_remake (in_kind (pages its gives) (cond b (some (updates (table_at its) (table_size its))) none))
+        by_answer true _ = refl
+        by_answer false wrong = grind only wrong
+
+    go : (other : Bool) → eqb word call_of_others ≡ other
+        → (of_page : Bool) → is_for_pages word ≡ of_page → is_order (does (op_of word) s) ≡ true
+        → is_memory_call word ≡ is_remake (does (op_of word) s)
+    go true one _ _ orders = grind only (one, orders)
+    go false one true two orders = rw (one, two) (of_pages (sizes_of word) (page_step word) (sym (rw (one, two) refl) ∙ orders))
+    go false one false two _ = rw (one, two) (by_word (decode word))
+
+-- Only a CASAL may leave its store out.
+abbrev pub is_casal : Option Op → Bool
+is_casal (some (chip (casal _ _ _ _))) = true
+is_casal _ = false
+
+-- **`DMB ISHLD` is the word after a CASAL**, whether or not that stores.
+abbrev pub is_fenced_at : (word_at : (address : ℕ) → ℕ) (pc : ℕ) → Bool
+is_fenced_at word_at pc = not (is_casal (op_of (word_at pc))) || eqb (word_at (wrap (pc + 4))) 0xD50339BF
+
+pub isn't_exchange : (word_at : (address : ℕ) → ℕ) (pc word : ℕ) → word_at pc ≡ word → is_casal (op_of word) ≡ false → is_fenced_at word_at pc ≡ true
+isn't_exchange word_at pc word is other = rw (ap (λ w. is_casal (op_of w)) is ∙ other) refl
+
+-- For a program that is written down, one address at a time.
+pub at_or_past : (word_at : (address : ℕ) → ℕ) (pc at : ℕ) → is_fenced_at word_at at ≡ true → (¬ (pc ≡ at) → is_fenced_at word_at pc ≡ true)
+    → is_fenced_at word_at pc ≡ true
+at_or_past word_at pc at here others = elim (ℕ_discrete pc at) [
+  | yes is ↦ subst⁻¹ (λ p. is_fenced_at word_at p ≡ true) is here
+  | no other ↦ others other
+]
+
+pub goes_to_fence : (word_at : (address : ℕ) → ℕ) (s : Registers) (bytes : ℕ → ℕ) → is_casal (op_of (word_at s.pc)) ≡ true
+    → is_fenced_at word_at s.pc ≡ true
+    → let next = (after (op_of (word_at s.pc)) s bytes).registers in
+      (barrier_of (word_at next.pc) ≡ some load_fence) × (does (op_of (word_at next.pc)) next ≡ quiet)
+unfolding decode decode_more Richer.decode_richer
+goes_to_fence word_at s bytes is_one fenced = go (op_of (word_at s.pc)) is_one fenced
+  where
+    is_quiet : (now : Registers) → does (op_of 0xD50339BF) now ≡ quiet
+    is_quiet _ = refl
+
+    is_word : {word : ℕ} → eqb word 0xD50339BF ≡ true → word ≡ 0xD50339BF
+    is_word it = grind only it
+
+    go : (op : Option Op) → is_casal op ≡ true → not (is_casal op) || eqb (word_at (wrap (s.pc + 4))) 0xD50339BF ≡ true
+        → (barrier_of (word_at (after op s bytes).registers.pc) ≡ some load_fence)
+          × (does (op_of (word_at (after op s bytes).registers.pc)) (after op s bytes).registers ≡ quiet)
+    go (some (chip (casal size own t n))) _ it =
+        let next = (after (some (chip (casal size own t n))) s bytes).registers in
+        (subst⁻¹ (λ w. barrier_of w ≡ some load_fence) (is_word it) refl,
+          subst⁻¹ (λ w. does (op_of w) next ≡ quiet) (is_word it) (is_quiet next))
+    go _ wrong _ = grind only wrong
+
+-- No thread writes the program's words, so they are the same to all and all the time.
+abbrev pub arm64 : (word_at : (address : ℕ) → ℕ) → Steps Registers
+arm64 word_at = record {
+  does = λ s. does (op_of (word_at s.pc)) s;
+  next = λ s bytes. (after (op_of (word_at s.pc)) s bytes).registers;
+  leaves = λ s bytes. (after (op_of (word_at s.pc)) s bytes).bytes;
+  orders = λ s. barrier_of (word_at s.pc);
+  calls = λ s. is_memory_call (word_at s.pc);
+  in_calls = λ s. in_calls (word_at s.pc) s;
+  knows = λ s. is_known (op_of (word_at s.pc));
+  may_fail = λ s. is_casal (op_of (word_at s.pc));
+  is_fenced = λ s. is_fenced_at word_at s.pc;
+  next_is_fence = λ s bytes. goes_to_fence word_at s bytes;
+}
+
+-- ## The kinds are those of `Words`
+
+abbrev pub as_events : Does → (updates_too drops : Bool) → Option (List Event)
+as_events quiet _ _ = some []
+as_events (loads acquires address size) _ _ =
+    some [ record { kind = cond acquires acquire_load plain_load; address = address; size = size } ]
+as_events (stores releases address size) _ _ =
+    some [ record { kind = cond releases release_store plain_store; address = address; size = size } ]
+as_events (remakes _ _) _ _ = none
+as_events (updates_it address size) updates_too drops =
+    cond drops none
+      (some (
+          record { kind = swap_load; address = address; size = size }
+          ∷ cond updates_too [ record { kind = swap_store; address = address; size = size } ] []))
+
+mod _ where
+  load_kind : (i : Instr) → loads_as i ≡ cond (is_ldar (chip i)) acquire_load plain_load
+  load_kind (richer (load_acquire _ _ _)) = refl
+  load_kind _ = refl
+
+  store_kind : (i : Instr) → stores_as i ≡ cond (is_stlr (chip i)) release_store plain_store
+  store_kind (richer (store_release _ _ _)) = refl
+  store_kind _ = refl
+
+pub is_as_said : (i : Instr) (now : Machine)
+    → events_of i now ≡ as_events (does (some (chip i)) now.registers) (stores_too i now) (drops_result i)
+is_as_said i now = go (access_of i now.registers)
+  where
+    go : (access : Option Access)
+        → elim access [
+          | none ↦ some []
+          | some (reads a n) ↦ some [ record { kind = loads_as i; address = a; size = n } ]
+          | some (writes a n) ↦ some [ record { kind = stores_as i; address = a; size = n } ]
+          | some (updates a n) ↦
+              cond (drops_result i) none
+                (some (
+                    record { kind = swap_load; address = a; size = n }
+                    ∷ cond (stores_too i now) [ record { kind = swap_store; address = a; size = n } ] []))
+        ] ≡ as_events (in_kind (chip i) access) (stores_too i now) (drops_result i)
+    go none = refl
+    go (some (reads _ _)) = rw (load_kind i) refl
+    go (some (writes _ _)) = rw (store_kind i) refl
+    go (some (updates _ _)) = refl
+
+-- A step is a barrier just where `Words` has one for the word, and then it touches nothing.
+pub barrier_is : (word : ℕ) (now : Machine) (kind : Kind) → barrier_of word ≡ some kind
+    → events word now ≡ some [ record { kind = kind; address = 0; size = 0 } ]
+barrier_is word now kind = go (eqb word 0xD5033BBF) (eqb word 0xD50339BF)
+  where
+    go : (full loads : Bool) {rest : Option (List Event)} → cond full (some fence) (cond loads (some load_fence) none) ≡ some kind
+        → cond full (some [ record { kind = fence; address = 0; size = 0 } ])
+            (cond loads (some [ record { kind = load_fence; address = 0; size = 0 } ]) rest)
+          ≡ some [ record { kind = kind; address = 0; size = 0 } ]
+    go true _ it = ap (λ k. some [ record { kind = Option.get_or k fence; address = 0; size = 0 } ]) it
+    go false true it = ap (λ k. some [ record { kind = Option.get_or k fence; address = 0; size = 0 } ]) it
+    go false false wrong = grind only wrong
+
+pub barrier_is_quiet : (word : ℕ) (s : Registers) (kind : Kind) → barrier_of word ≡ some kind → does (op_of word) s ≡ quiet
+unfolding decode decode_more Richer.decode_richer
+barrier_is_quiet word s kind it = go (ℕ_discrete word 0xD5033BBF) (ℕ_discrete word 0xD50339BF)
+  where
+    go : Dec (word ≡ 0xD5033BBF) → Dec (word ≡ 0xD50339BF) → does (op_of word) s ≡ quiet
+    go (yes full) _ = subst⁻¹ (λ w. does (op_of w) s ≡ quiet) full refl
+    go _ (yes partly) = subst⁻¹ (λ w. does (op_of w) s ≡ quiet) partly refl
+    go (no one) (no other) = absurd (grind_qf only (it, one, other))

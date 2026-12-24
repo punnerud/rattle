@@ -1,0 +1,139 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **`answers_fit` asks nothing more of macOS.** `IsDarwin` says which form each answer of the system has. For any such kernel, `looser` may also give
+-- each answer to `munmap`, `mmap`, a wait, a wake or `sched_yield` that has the form. That is a kernel as `IsDarwin` says too (`still_darwin`), so all that is proved of such kernels holds
+-- of it. Each run under the first is one under it, with the same answers and steps (`runs_there` in `Looser`). And it gives what `order` takes from
+-- a call (`fits`). What follows in `Safe.antt`, `NoRaces`, is of the words alone and has no kernel in it.
+
+from Arm64.Decode use Instr, decode
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Answers use mapping_may_answer, may_answer, others_may_answer
+from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use
+    Call, IsDarwin, Returns, argument, gives_way, maps_pages, service_for, symbol_of, unmaps_pages, waits_on, wakes_all, wakes_one
+from Rattle.arm64_order.specs.Lemmas.Calls use is_for_call, macos, table_at, table_size
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Paired use NoRaces
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code
+from Rattle.arm64_order.specs.Lemmas.Threads use begins
+from Rattle.arm64_processor.specs.Chip use HasWord
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use AnswersFit, CallsReach, HasPageCalls, IsSame
+from Rattle.arm64_theorems.specs.Lemmas.Looser use looser, runs_there
+from Rattle.arm64_theorems.specs.Lemmas.Safe use apart, never_race_in_turns, never_races, sound
+from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from RattleInstances.Behavior use IsSafe, Source
+from RattleIntegers.Integer use ℤ
+from RattleFunction.Processor use Image
+from RattleLanguage.Bytes use Range, range
+from RattleLanguage.Options use is_some
+from RattleLists.Cases use by_test as by_bool
+from RattleThreads.Kernel use Service, unmaps
+from RattleThreads.Machine use Host, Label, Process
+from RattleThreads.Mixing use MayMix
+from RattleThreads.Runs use ProcessSteps
+from RattleThreads.Start use IsStartWith, Layouts
+from RattleThreads.Theorem use IsLinked
+from native.Bool use eqb, ltb
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- The calls after which a thread is followed.
+pub data IsFollowed : Call → Type 0 where
+  an_unmap : IsFollowed unmaps_pages
+  a_map : IsFollowed maps_pages
+  a_wait : IsFollowed waits_on
+  wakes_a_thread : IsFollowed wakes_one
+  wakes_every_thread : IsFollowed wakes_all
+  a_yield : IsFollowed gives_way
+
+mod _ (address_of : Name → ℕ) (image : Image) where
+  -- The thread is at one of these functions, and what it asks there is this service.
+  abbrev pub AtCall : Service → Registers → Type 0
+  AtCall service s =
+      (call : Call) × IsFollowed call × (s.pc ≡ address_of (symbol_of call)) × (service_for image call (argument s) ≡ some service)
+
+  -- Any answer to one of them that has the form.
+  abbrev pub HasForm : (before : Registers) (result : ℤ) (after : Registers) → Type 0
+  HasForm before result after = (service : Service) × AtCall service before × Returns service before result after
+
+  -- **What `IsDarwin` says of the first kernel, it says of the looser one.**
+  pub still_darwin : AreDistinct address_of → {quiet : Quiet} (abi : Abi (darwin_chip quiet)) (host : Host (processor_of (darwin_chip quiet) abi))
+      (may_call : Name → (sp : ℕ) → Bool)
+      → IsDarwin abi host.kernel image address_of may_call
+      → IsDarwin abi (looser host HasForm).kernel image address_of may_call
+  still_darwin distinct abi host may_call it = record {
+    is_quiet = it.is_quiet;
+    asks_room = it.asks_room;
+    finds_error = it.finds_error;
+    is_not_run = it.is_not_run;
+    panics = it.panics;
+    overflows = it.overflows;
+    serves = it.serves;
+    resumes = λ before after call service result is_at asks answer. elim answer [
+      | inl own ↦ it.resumes before after call service result is_at asks own
+      | inr (its, (other, _, is_there, its_ask), returns_it) ↦
+          let same : call ≡ other = distinct.among call other (sym is_at ∙ is_there) in
+          subst (λ service. Returns service before result after)
+            (some-injective _ _ (sym its_ask ∙ sym (ap (λ call. service_for image call (argument before)) same) ∙ asks)) returns_it
+    ];
+    keeps_stack = λ before after result answer. elim answer [
+      | inl own ↦ it.keeps_stack before after result own
+      | inr (_, _, returns_it) ↦ returns_it.keeps_stack
+    ];
+    new_stack_has_room = it.new_stack_has_room;
+  }
+
+  -- **It may give each answer that a run takes.**
+  pub fits : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
+      (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ)
+      → AnswersFit more abi (looser host HasForm) word_at AtCall start parts ram
+  fits more abi host word_at start parts ram turns allowed t n can low =
+      (λ is_call asker asks is_there same. inr (_, is_there, may_answer _ _ asker same),
+        λ is_call asker asks is_there same word may_be. inr (_, is_there, mapping_may_answer _ _ asker same word may_be),
+        λ is_other asker service asks kind is_there same. inr (service, is_there, others_may_answer service kind _ asker same))
+
+-- **The theorem of `Safe.antt`, with nothing asked of the answers.** The process runs under its own kernel, `own`. What the original asks of a program is
+-- asked under the looser one, which is what a proof from `IsDarwin` gives.
+mod _ (address_of : Name → ℕ) (more : More) (abi : Abi (wider more)) (own : Host (processor_of (wider more) abi)) (source : Source)
+    -- What the original asks.
+    (layouts : Layouts (looser own (HasForm address_of own.image)) source) (given : Option Range) (first : Process (processor_of (wider more) abi))
+    (linked : (place : layouts.Place) → IsLinked (layouts.build place)) (starts : IsStartWith (looser own (HasForm address_of own.image)) layouts given first) (safe : IsSafe source)
+    -- The two gaps.
+    (never_mixes : ¬ MayMix source)
+    (word_at : (address : ℕ) → ℕ)
+    -- The words that run are the image's, but for the imports that stand for a call. No word of the model asks the system.
+    (is_image : (address word : ℕ) → HasWord own.image address word
+        → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true))
+    (none_outside : (address : ℕ) (i : Instr) → own.image.bytes address ≡ none → is_for_call (word_at address) ≡ false
+        → decode (word_at address) ≡ some i → ⊥)
+    (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
+        → own.kernel.service_at s ≡ none)
+    -- `munmap` and `mmap` are a first word at the import and a second one where no thread ever stands.
+    (calls : HasPageCalls more abi (looser own (HasForm address_of own.image)) word_at)
+    -- The system has given the first thread its stack, as macOS does.
+    (has_stack : is_some given ≡ true)
+    -- From here on the threads that there are take turns, each in pieces that `parts` says.
+    (origin : Process (processor_of (wider more) abi)) (before : List Label) (path : ProcessSteps own first before origin)
+    (to_system : CallsReach more abi (looser own (HasForm address_of own.image)) word_at (AtCall address_of own.image) origin)
+    (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : table_at macos + table_size macos ≤ parts.limit) where
+  mod _ (ram : (address : ℕ) → ℕ)
+      (as_origin : IsSame more abi (looser own (HasForm address_of own.image)) word_at is_image none_outside asks calls start parts is_wide origin source
+        (never_races more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
+          has_stack origin before (runs_there own (HasForm address_of own.image) path) (AtCall address_of own.image) to_system start parts is_wide)
+        (sound more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
+          has_stack origin before (runs_there own (HasForm address_of own.image) path) (AtCall address_of own.image) to_system start parts is_wide)
+        (apart more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
+          has_stack origin before (runs_there own (HasForm address_of own.image) path) (AtCall address_of own.image) to_system start parts is_wide)
+        starts.writable_is_loaded (AtCall address_of own.image) to_system (begins (code (arm64 word_at) start parts) ram) origin) where
+    pub never_race_on_macos : NoRaces (code (arm64 word_at) start parts) ram
+    never_race_on_macos =
+        never_race_in_turns more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
+          has_stack origin before (runs_there own (HasForm address_of own.image) path) (AtCall address_of own.image) to_system start parts is_wide
+          ram as_origin (fits address_of own.image more abi own word_at start parts ram)

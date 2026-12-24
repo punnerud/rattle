@@ -47,7 +47,8 @@ SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "
           "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
 # Those that try several, with the lists that name them. A name comes with what it is about, as the control among them is a comment.
 SEVERAL = {"wrong_limits": ("a constant", ("WRONG_LIMITS", "WRONG_ENCODER", "WRONG_WRITER")), "wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")),
-           "wrong_routines": ("the runtime", ("WRONG_ROUTINES",))}
+           "wrong_routines": ("the runtime", ("WRONG_ROUTINES",)),
+           "wrong_races": ("several threads", ("WRONG_RACES",)), "wrong_macos": ("macOS", ("WRONG_MACOS",)), "order": ("order/", ("WRONG_ORDER",))}
 # How a row of the baseline's script ends that is wrong and still accepted, and the seconds for a variant by the crate of its last step.
 NO_ORDER = "says nothing of order"
 LAST_STEP = {"arm64_theory": 150, "codegen": 170, "arm64_theorems": 20, "runtime": 180, "adapters": 105}

@@ -1,0 +1,171 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A thread sees the fixed words of a shared table in order, with nothing said about any one routine.
+--
+-- The compiler's proofs run one thread, and let the tables grow each time that it reads or changes a word of the cache
+-- with an atomic instruction. From then on they take a word that was filled by then to have its value in a plain load.
+-- On x86 that is so because every thread sees one sequence of states. Here we show that ARM64 gives such a sequence
+-- too, and that a plain load can't give what a fixed word had before.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, Loads, Ob, Pair, Stores, initial
+from Rattle.arm64_order.specs.Lemmas.Order use
+    OnlySwaps, Placed, acts_at_once, reads_after, reads_latest, sees_what_is_known, stores_in_order
+from RattleFunction.Cache use Cache, Updates, no_updates, then_update
+from native.Decide use dec_le, dec_lt
+from std.Bool use Bool, true
+from std.Logic use inr, ◌⊎◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub word_around : (address : ℕ) → ℕ
+word_around address = address - address % 8
+
+abbrev pub byte_in : (word address : ℕ) → ℕ
+byte_in word address = word / 256 ^ (address % 8) % 256
+
+mod _ {Tables : Type 0} (cache : Cache Tables) where
+  abbrev pub Grow : (before after : Tables) → Type 0
+  Grow = Updates cache λ _. true
+
+  pub grow_twice : {a b c : Tables} → Grow a b → Grow b c → Grow a c
+  grow_twice first no_updates = first
+  grow_twice first (then_update more purpose is_by update) =
+      then_update (grow_twice first more) purpose is_by update
+
+  pub stays_fixed_along : {old new : Tables}
+      → Grow old new
+      → (address : ℕ) → cache.is_fixed old address ≡ true
+      → (cache.is_fixed new address ≡ true) × (cache.bytes new address ≡ cache.bytes old address)
+  stays_fixed_along no_updates _ fixed = (fixed, refl)
+  stays_fixed_along (then_update more purpose _ update) address fixed =
+      let before = stays_fixed_along more address fixed in
+      let after = cache.stays_fixed purpose _ _ address update before.0 in
+      (after.0, after.1 ∙ before.1)
+
+  mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) (at : Placed g)
+      -- The words of the cache, by address. Only swaps write them once threads run.
+      (is_ours : (word : ℕ) → Bool)
+      (only : (word : ℕ) → is_ours word ≡ true → OnlySwaps g word) where
+    -- The store is the last to its word with a place before this one.
+    pub record IsLatest (place : ℕ) (store : ℕ) : Type 0 where
+      pub is_store : Stores g store
+      pub is_before : (g.kind store ≡ initial) ⊎ at.place store < place
+      pub is_last : (other : ℕ) → Stores g other → g.location other ≡ g.location store
+          → at.place other < place → g.version other ≤ g.version store
+
+    -- One sequence of states, up to this place, that has what the stores put there.
+    pub record States (limit : ℕ) : Type 0 where
+      pub tables : (place : ℕ) → Tables  -- what the stores before that place leave
+      pub grows : (early late : ℕ) → early ≤ late → late ≤ limit → Grow (tables early) (tables late)
+      pub holds : (place store address : ℕ)
+          → place ≤ limit
+          → is_ours (word_around address) ≡ true
+          → g.location store ≡ word_around address
+          → IsLatest place store
+          → cache.bytes (tables place) address ≡ byte_in (g.value store) address
+
+    -- What a load of any kind gives of a byte.
+    abbrev pub loaded : (load address : ℕ) → ℕ
+    loaded load address = byte_in (g.value (g.source load)) address
+
+    mod _ {limit : ℕ} (states : States limit) where
+      latest_for_load : (r : ℕ) → Loads g r → is_ours (g.location r) ≡ true
+          → IsLatest (at.place r) (g.source r)
+      latest_for_load r loads ours =
+          let from = formed.has_source r loads in
+          let known = only (g.location r) ours in
+          record {
+            is_store = from.0;
+            is_before = inr (reads_after g formed allowed at (g.location r) known r loads refl);
+            is_last = λ other stores same before.
+                reads_latest g formed allowed at (g.location r) known r other loads refl stores
+                  (same ∙ from.3) before;
+          }
+
+      -- An atomic load gives the word as the state at its place has it.
+      pub loads_state : (r address : ℕ)
+          → Loads g r → at.place r ≤ limit
+          → is_ours (word_around address) ≡ true
+          → g.location r ≡ word_around address
+          → loaded r address ≡ cache.bytes (states.tables (at.place r)) address
+      loads_state r address loads low ours same =
+          sym (states.holds (at.place r) (g.source r) address low ours
+            ((formed.has_source r loads).3 ∙ same)
+            (latest_for_load r loads (subst (λ l. is_ours l ≡ true) (sym same) ours)))
+
+      -- One that also stores gives the word as it is just before its own store.
+      pub swaps_state : (r w address : ℕ)
+          → Pair g r w → at.place w ≤ limit
+          → is_ours (word_around address) ≡ true
+          → g.location r ≡ word_around address
+          → loaded r address ≡ cache.bytes (states.tables (at.place w)) address
+      swaps_state r w address pair low ours same =
+          let loads : Loads g r = (pair.0, inr (inr pair.2)) in
+          let from = formed.has_source r loads in
+          let here : is_ours (g.location r) ≡ true = subst (λ l. is_ours l ≡ true) (sym same) ours in
+          let known = only (g.location r) here in
+          sym (states.holds (at.place w) (g.source r) address low ours (from.3 ∙ same) (record {
+            is_store = from.0;
+            is_before =
+                inr (omega only
+                  (reads_after g formed allowed at (g.location r) known r loads refl,
+                    at.keeps (Ob.swaps pair)));
+            is_last = λ other stores also before.
+                acts_at_once g formed allowed at (g.location r) known r other w pair (sym pair.6)
+                  stores (also ∙ from.3) before;
+          }))
+
+      -- **The result.** Once a thread is past a place where the byte was fixed, each of its loads gives the byte as it
+      -- was there, whatever instruction loads it.
+      pub sees_fixed : (known q address : ℕ)
+          → Ob g known q
+          → Loads g q → at.place q ≤ limit → at.place (g.source q) < limit
+          → is_ours (word_around address) ≡ true
+          → g.location q ≡ word_around address
+          → cache.is_fixed (states.tables (suc (at.place known))) address ≡ true
+          → loaded q address ≡ cache.bytes (states.tables (suc (at.place known))) address
+      sees_fixed known q address after loads low low_source ours same fixed =
+          let from = formed.has_source q loads in
+          let s = g.source q in
+          let l = g.location q in
+          let only_here = only l (subst (λ i. is_ours i ≡ true) (sym same) ours) in
+          let is_word : g.location s ≡ word_around address = from.3 ∙ same in
+          elim (dec_le (at.place s) (at.place known)) [
+            | yes early ↦
+                sym (states.holds (suc (at.place known)) s address
+                  (omega only (at.keeps after, low)) ours is_word (record {
+                    is_store = from.0;
+                    is_before = inr (omega only early);
+                    is_last = λ other stores also before.
+                        sees_what_is_known g formed allowed at l only_here known q other after loads
+                          refl stores (also ∙ from.3) (omega only before);
+                  }))
+            | no late ↦
+                let has =
+                  states.holds (suc (at.place s)) s address (omega only low_source) ours is_word
+                    (record {
+                      is_store = from.0;
+                      is_before = inr omega;
+                      is_last = λ other stores also before.
+                          never_later l only_here s other from.0 stores from.3 (also ∙ from.3)
+                            (omega only before);
+                    }) in
+                let kept =
+                  stays_fixed_along
+                    (states.grows (suc (at.place known)) (suc (at.place s)) (omega only late)
+                      (omega only low_source))
+                    address fixed in
+                sym has ∙ kept.1
+          ]
+        where
+          never_later : (l : ℕ) → OnlySwaps g l → (s other : ℕ) → Stores g s → Stores g other
+              → g.location s ≡ l → g.location other ≡ l
+              → at.place other ≤ at.place s → g.version other ≤ g.version s
+          never_later l only_here s other first second is_l also before =
+              elim (dec_lt (g.version s) (g.version other)) [
+                | no fine ↦ omega only fine
+                | yes newer ↦
+                    absurd (omega only (before,
+                      stores_in_order g formed allowed at l only_here s other
+                        (first, second, is_l ∙ sym also, newer) also))
+              ]

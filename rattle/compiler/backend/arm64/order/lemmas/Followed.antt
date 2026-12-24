@@ -1,0 +1,291 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A run of the ARM64 model does what its threads can do in turns.** `Machine` has the accesses, `Needed` what a store needs and in
+-- what ways, and here each of those ways is an order that Arm promises. So the theorem of `Whole` is about the model's run, and what
+-- is left to ask is `HasDependencies`: that the events have the dependencies that the words have.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, fence
+from Rattle.arm64_order.specs.Lemmas.Drawn use
+    Depends, Drawing, IsDrawn, P, by_another, by_dependency, by_fence, by_order, by_parted, by_update, drawn_weak, found, own_store_before,
+    own_store_wrote
+from Rattle.arm64_order.specs.Lemmas.InTurns use InTurns
+from Rattle.arm64_order.specs.Lemmas.Machine use There, drawing, is_drawn, loads_there, parted_by, plain_of
+from Rattle.arm64_order.specs.Lemmas.Needed use
+    IsOwn, Need, NeedsIt, Reads, Way, Writes, depends, by_update as by_an_update, directly, in_order, it_reads, itself, needs_later, no_later,
+    parted, passed, same, settled, way_of
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Kept, Run, SameCall, does_here, table_and_page, gave, in_all, in_the_step, it_can
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, NoRaces
+from Rattle.arm64_order.specs.Lemmas.Places use loads
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts, code, does_load, does_order, laws, loads as a_load, not_both, quiet, remakes, stores, updates
+from Rattle.arm64_order.specs.Lemmas.Threads use History
+from Rattle.arm64_order.specs.Lemmas.Whole use KeepsTo, Ordered, does_as_in_turns, on_arm64
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- What comes just before a step at the table, in one call, is a store to a page, and that loads nothing.
+not_both_ways : (d e f : Does) → table_and_page d e ≡ true → table_and_page e f ≡ true → does_load d ≡ true → does_order f ≡ false → ⊥
+not_both_ways quiet _ _ wrong _ _ _ = grind only wrong
+not_both_ways (a_load _ _ _) _ _ wrong _ _ _ = grind only wrong
+not_both_ways (updates _ _) _ _ wrong _ _ _ = grind only wrong
+not_both_ways (stores _ _ _) _ _ _ _ wrong _ = grind only wrong
+not_both_ways (remakes _ _) (stores false _ _) (remakes _ _) _ _ _ wrong = grind only wrong
+not_both_ways (remakes _ _) (stores false _ _) quiet _ wrong _ _ = grind only wrong
+not_both_ways (remakes _ _) (stores false _ _) (a_load _ _ _) _ wrong _ _ = grind only wrong
+not_both_ways (remakes _ _) (stores false _ _) (updates _ _) _ wrong _ _ = grind only wrong
+not_both_ways (remakes _ _) (stores false _ _) (stores _ _ _) _ wrong _ _ = grind only wrong
+not_both_ways (remakes _ _) (stores true _ _) _ wrong _ _ _ = grind only wrong
+not_both_ways (remakes _ _) quiet _ wrong _ _ _ = grind only wrong
+not_both_ways (remakes _ _) (a_load _ _ _) _ wrong _ _ _ = grind only wrong
+not_both_ways (remakes _ _) (updates _ _) _ wrong _ _ _ = grind only wrong
+not_both_ways (remakes _ _) (remakes _ _) _ wrong _ _ _ = grind only wrong
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+    (has : HasEvents (arm64 word_at) start parts g r first)
+    (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run first has t j)) where
+  abbrev pub its_drawing : Drawing g (code (arm64 word_at) start parts)
+  its_drawing = drawing (arm64 word_at) start parts g r is_run first has is_known
+
+  abbrev pub gives : (thread : ℕ) → History
+  gives = gave (arm64 word_at) start parts g r
+
+  abbrev pub its_reads : (t j a : ℕ) → Type 0
+  its_reads t j a = (code (arm64 word_at) start parts).reads t j (gives t) a ≡ true
+
+  pub is_its_drawing : IsDrawn its_drawing first
+  is_its_drawing = is_drawn (arm64 word_at) start parts g r is_run first has is_known
+
+  mod _ (formed : IsFormed g) (allowed : IsAllowed g) (ordered : Ordered g) where
+    -- The load has a byte that the store of its thread left there, whether or not an update left it once more.
+    abbrev pub Finds : (thread load store : ℕ) → Type 0
+    Finds t l k =
+        There (arm64 word_at) start parts g r is_run first has t l
+        × ((a : ℕ) × its_reads t l a
+          × (found its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+              (laws (arm64 word_at) start parts).covers_low (its_drawing.load t l a) (loads g (its_drawing.load t l a)) ≡ some (t, k)))
+
+    -- It reads the very store.
+    abbrev pub Keeps : (thread store load : ℕ) → Type 0
+    Keeps t k l = (a : ℕ) × its_reads t l a × (its_drawing.store t k a ≡ g.source (its_drawing.load t l a))
+
+    -- It reads an update that came after the store and left the same.
+    abbrev pub Another : (thread load store : ℕ) → Type 0
+    Another t l k =
+        There (arm64 word_at) start parts g r is_run first has t l
+        × ((a : ℕ) × its_reads t l a
+          × (found its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+              (laws (arm64 word_at) start parts).covers_low (its_drawing.load t l a) (loads g (its_drawing.load t l a)) ≡ some (t, k))
+          × ¬ (its_drawing.store t k a ≡ g.source (its_drawing.load t l a)))
+
+    abbrev pub its_needs : (thread load store : ℕ) → Type 0
+    its_needs = Need word_at start parts gives Keeps Finds
+
+    -- What a call of the system does with a register isn't Arm's to say. The barriers on both sides of it order what is before and after.
+    abbrev pub NoCall : (thread from to : ℕ) → Type 0
+    NoCall t from to = (n : ℕ) → from < n → n ≤ to → (arm64 word_at).calls (r.before t n) ≡ false
+
+    some_call : (t from to : ℕ)
+        → ((n : ℕ) × (from < n) × (n ≤ to) × ((arm64 word_at).calls (r.before t n) ≡ true)) ⊎ NoCall t from to
+    some_call t from zero = inr (λ n low high. absurd (omega only (low, high)))
+    some_call t from (suc to) = elim (some_call t from to) [
+      | inl it ↦ inl (it.0, it.1, omega only it.2, it.3)
+      | inr none_is ↦ elim (dec_lt from (suc to)) [
+        | no past ↦ inr (λ n low high. absurd (omega only (past, low, high)))
+        | yes under ↦ here ((arm64 word_at).calls (r.before t (suc to))) refl under none_is
+      ]
+    ]
+      where
+        here : (is_call : Bool) → (arm64 word_at).calls (r.before t (suc to)) ≡ is_call → from < suc to → NoCall t from to
+            → ((n : ℕ) × (from < n) × (n ≤ suc to) × ((arm64 word_at).calls (r.before t n) ≡ true)) ⊎ NoCall t from (suc to)
+        here true it under _ = inl (suc to, under, omega, it)
+        here false isn't _ none_is = inr (λ n low high. elim (ℕ_discrete n (suc to)) [
+          | yes is_it ↦ subst⁻¹ (λ n. (arm64 word_at).calls (r.before t n) ≡ false) is_it isn't
+          | no other ↦ none_is n low (omega only (high, other))
+        ])
+
+    -- **What is left to ask of the graph.** Where the words of a thread bring something from a load to a plain store, by registers or
+    -- through memory, the store's events depend on the load's. That is what Arm calls a dependency, and `Needs` leaves out what isn't.
+    abbrev pub HasDependencies : Type 0
+    HasDependencies =
+        (t i j : ℕ) → There (arm64 word_at) start parts g r is_run first has t j
+        → its_drawing.stores_too t j ≡ true
+        → (code (arm64 word_at) start parts).is_atomic t j (gives t) ≡ false
+        → NeedsIt word_at start parts gives Keeps t i j
+        → Reads word_at start parts gives Keeps t i
+        → NoCall t (parts.number t i) (parts.number t j)
+        → Depends its_drawing first t i j
+
+    abbrev Pl : (t j : ℕ) → ℕ
+    Pl = P its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+        (laws (arm64 word_at) start parts).covers_low
+
+    owns : IsOwn word_at start parts gives Keeps Finds Another
+    owns = record {
+      is_kept = λ t l k it. go t l k it (ℕ_discrete (its_drawing.store t k it.1.0) (g.source (its_drawing.load t l it.1.0)));
+      is_before = λ t l k it.
+          own_store_before its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+            (laws (arm64 word_at) start parts).covers_low t l it.1.0 k it.0 it.1.1 it.1.2;
+      did_write = λ t l k it.
+          (it.1.0, gives t l it.1.0,
+            own_store_wrote its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+              (laws (arm64 word_at) start parts).covers_low t l it.1.0 k it.0 it.1.1 it.1.2);
+    }
+      where
+        go : (t l k : ℕ) (it : Finds t l k) → Dec (its_drawing.store t k it.1.0 ≡ g.source (its_drawing.load t l it.1.0))
+            → Keeps t k l ⊎ Another t l k
+        go _ _ _ it (yes one) = inl (it.1.0, it.1.1, one)
+        go _ _ _ it (no other) = inr (it.0, (it.1.0, it.1.1, it.1.2, other))
+
+    -- **Each way is an order.**
+    goes : HasDependencies → (t i j : ℕ) → There (arm64 word_at) start parts g r is_run first has t j
+        → Writes word_at start parts gives Keeps t j → Reads word_at start parts gives Keeps t i
+        → Way word_at start parts gives Keeps Another t i j → (i ≡ j) ⊎ (Pl t i < Pl t j)
+    goes _ t i j _ _ _ (same it) = inl it
+    goes asks t i j is_j writes reads (depends it) =
+        inr (by_kind ((code (arm64 word_at) start parts).is_atomic t j (gives t)) refl)
+      where
+        stores : its_drawing.stores_too t j ≡ true
+        stores = (is_its_drawing.wrote_it t j writes.0 writes.1 is_j writes.2).0
+
+        is_i : There (arm64 word_at) start parts g r is_run first has t i
+        is_i = its_drawing.from_the_start t j i is_j (omega only (in_order word_at start parts gives Keeps t i j (needs_later it)))
+
+        its_byte : (k : ℕ) → There (arm64 word_at) start parts g r is_run first has t k
+            → (a : ℕ) × (in_all parts.limit (does_here (arm64 word_at) start parts g r t (parts.number t k)) a ≡ true)
+        its_byte k is_k =
+            let has_it = is_run.not_empty t (parts.number t k) k is_k.1 (parts.is_begun t k) is_k.0 in
+            (has_it.0, in_the_step parts.limit (does_here (arm64 word_at) start parts g r t (parts.number t k)) (parts.offset t k) (parts.size t k)
+              has_it.0 has_it.1)
+
+        between : (m : ℕ) → parts.number t i < m → m < parts.number t j → (arm64 word_at).orders (r.before t m) ≡ some fence → Pl t i < Pl t j
+        between m after until is_dmb =
+            let (f, low, kind, thread, slot) = has.fences_it t m fence
+                (is_run.from_the_start t (parts.number t j) m is_j.1 (omega only until)) is_dmb in
+            by_fence its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+              (laws (arm64 word_at) start parts).covers_low t i j f is_j (low, kind) thread (omega only (after, slot)) (omega only (until, slot))
+
+        does_at : (n : ℕ) → Does
+        does_at n = does_here (arm64 word_at) start parts g r t n
+
+        before_it : (n : ℕ) → parts.number t i < n → n ≤ parts.number t j → (arm64 word_at).calls (r.before t n) ≡ true
+            → Kept (arm64 word_at) start parts g r t (parts.number t i) n
+        before_it n low high is_call =
+            let byte = its_byte i is_i in
+            has.is_fenced_before t (parts.number t i) n byte.0 (is_run.from_the_start t (parts.number t j) n is_j.1 high) low is_call byte.1
+
+        across : does_load (does_at (parts.number t i)) ≡ true → does_order (does_at (parts.number t j)) ≡ false → (n : ℕ) → parts.number t i < n → n ≤ parts.number t j → (arm64 word_at).calls (r.before t n) ≡ true → Pl t i < Pl t j
+        across its_load plain_j n low high is_call = elim (dec_lt n (parts.number t j)) [
+          | yes less ↦
+              let byte = its_byte j is_j in
+              elim (has.is_fenced_after t n (parts.number t j) byte.0 is_j.1 less is_call byte.1) [
+                | inl (m, after, until, is_dmb) ↦ between m (omega only (low, after)) until is_dmb
+                | inr after ↦
+                    -- `j` is what a call does to its page, so `n` is at the table, and what comes just before that loads nothing.
+                    elim (before_it n low high is_call) [
+                      | inl (m, after, until, is_dmb) ↦ between m after (omega only (until, high)) is_dmb
+                      | inr before ↦ absurd (not_both_ways _ _ _ before.3 after.3 its_load plain_j)
+                    ]
+              ]
+          | no not_less ↦
+              elim (before_it n low high is_call) [
+                | inl (m, after, until, is_dmb) ↦ between m after (omega only (until, high)) is_dmb
+                | inr in_call ↦
+                    let is_n : n ≡ parts.number t j = omega only (not_less, high) in
+                    by_parted its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+                      (laws (arm64 word_at) start parts).covers_low t i j is_j
+                      (in_order word_at start parts gives Keeps t i j (needs_later it)) (omega only (low, is_n))
+                      (parted_by (arm64 word_at) start parts g r is_run first has is_known t i j is_i is_j
+                        (inr (subst (λ n. SameCall (arm64 word_at) start parts g r t (parts.number t i) n) is_n in_call)))
+              ]
+        ]
+
+        by_kind : (b : Bool) → (code (arm64 word_at) start parts).is_atomic t j (gives t) ≡ b → Pl t i < Pl t j
+        by_kind true orders = by_order its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+            (laws (arm64 word_at) start parts).covers_low t i j is_j stores (in_order word_at start parts gives Keeps t i j (needs_later it)) orders
+        by_kind false plain = elim (some_call t (parts.number t i) (parts.number t j)) [
+          | inl call ↦ across (loads_there (arm64 word_at) start parts g r is_run first has is_known t i is_i reads.1.0 reads.1.1)
+              (plain_of (arm64 word_at) start parts g r is_run first has is_known t j is_j plain) call.0 call.1 call.2 call.3
+          | inr none_is ↦
+            by_dependency its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+            (laws (arm64 word_at) start parts).covers_low t i j is_j stores (in_order word_at start parts gives Keeps t i j (needs_later it))
+              (asks t i j is_j stores plain it reads none_is)
+        ]
+    goes _ t i j is_j _ _ (by_an_update between low high reads writes) = go (ℕ_discrete i j)
+      where
+        orders : (code (arm64 word_at) start parts).is_atomic t between (gives t) ≡ true
+        orders = elim ((code (arm64 word_at) start parts).shape t between (gives t)) [
+          | inl none_loads ↦ absurd (not_both reads.1.1 (none_loads reads.1.0))
+          | inr all_order ↦ (all_order writes.0 writes.1 writes.2).1
+        ]
+
+        go : Dec (i ≡ j) → (i ≡ j) ⊎ (Pl t i < Pl t j)
+        go (yes one) = inl one
+        go (no other) = inr (by_update its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+            (laws (arm64 word_at) start parts).covers_low t i j is_j (omega only (low, high, other)) (record {
+          between = between;
+          not_before = low;
+          not_after = high;
+          is_atomic = orders;
+          stores = (is_its_drawing.wrote_it t between writes.0 writes.1
+            (its_drawing.from_the_start t j between is_j high) writes.2).0;
+          loads = reads.1;
+        }))
+    goes asks t i j is_j writes reads (parted later store low before_it wrote reads_later by high after_it) =
+        inr (go
+          (goes asks t i store (its_drawing.from_the_start t later store by.0 (omega only less)) wrote reads before_it)
+          (goes asks t later j is_j writes reads_later after_it))
+      where
+        less : store < later
+        less =
+            (own_store_before its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+            (laws (arm64 word_at) start parts).covers_low t later by.1.0 store by.0 by.1.1 by.1.2).0
+
+        across : Pl t store < Pl t later
+        across = by_another its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+            (laws (arm64 word_at) start parts).covers_low t later by.1.0 store by.0 by.1.1 by.1.2 by.1.3
+
+        go : (i ≡ store) ⊎ (Pl t i < Pl t store) → (later ≡ j) ⊎ (Pl t later < Pl t j) → Pl t i < Pl t j
+        go (inl one) (inl other) = subst⁻¹ (λ i. Pl t i < Pl t j) one (subst (λ j. Pl t store < Pl t j) other across)
+        go (inl one) (inr after) = subst⁻¹ (λ i. Pl t i < Pl t j) one (omega only (across, after))
+        go (inr before) (inl other) = subst (λ j. Pl t i < Pl t j) other (omega only (before, across))
+        go (inr before) (inr after) = omega only (before, across, after)
+
+    mod _ (no_races : NoRaces (code (arm64 word_at) start parts) first) (barriers : KeepsBarriers (code (arm64 word_at) start parts) first) where
+      pub follows : HasDependencies
+          → KeepsTo its_drawing first is_its_drawing formed allowed parts.limit (laws (arm64 word_at) start parts) no_races barriers its_needs ordered
+      unfolding drawn_weak
+      follows asks = record {
+        can_do = λ t j is_j. it_can (arm64 word_at) start parts g r is_run t j is_j.0 is_j.1;
+        needed = λ t i j is_j writes needs less.
+            let reads = it_reads word_at start parts gives Keeps needs in
+            elim (goes asks t i j is_j writes reads (way_of word_at start parts gives Keeps Finds Another owns t i j reads writes needs)) [
+              | inl one ↦ absurd (omega only (one, less))
+              | inr it ↦ it
+            ];
+        needs_before = λ t i j needs. no_later word_at start parts gives Keeps Finds Another owns t i j needs;
+        needs_through = λ t l k i j a is_j needs reads from first_needs.
+            let is_l = its_drawing.from_the_start t j l is_j (no_later word_at start parts gives Keeps Finds Another owns t l j needs) in
+            passed l k needs (is_l.0, (a, reads)) (is_l, (a, reads, from)) first_needs;
+        settled = λ t j is_j _ other alike.
+            let it = settled word_at start parts gives Keeps t j is_j.0 other (λ i a reads how. alike i a (elim how [
+              | inl needs ↦ directly needs reads
+              | inr one ↦ itself one reads
+            ])) in
+            (λ k low.
+                let same = it.0 k (parts.numbers_rise t k j low) in
+                (same.0, same.1, same.2, same.3, same.4 ∙ it_can (arm64 word_at) start parts g r is_run t k (its_drawing.from_the_start t j k is_j low).0 (its_drawing.from_the_start t j k is_j low).1, same.5),
+              it.1);
+      }
+
+      -- **The theorem of `Whole`, for the ARM64 model.**
+      pub model_in_turns : HasDependencies
+          → InTurns (on_arm64 its_drawing first is_its_drawing formed allowed parts.limit (laws (arm64 word_at) start parts) no_races barriers its_needs ordered)
+      model_in_turns asks =
+          does_as_in_turns its_drawing first is_its_drawing formed allowed parts.limit (laws (arm64 word_at) start parts) no_races barriers its_needs
+            ordered (follows asks)

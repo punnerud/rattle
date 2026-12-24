@@ -7,13 +7,15 @@ Where the proof only hands a premise on, a weaker premise is refused because two
 given" makes the same changes to the proofs alone, and has to be accepted. A refusal in `premises` shows that the theorem uses
 that premise. The others are refused at a claim about the program or the process. The whole texts are in OUT/said.
 
-    ANTT=... threads.py OUT     (OUT is a new folder, for a copy)"""
+    ANTT=... threads.py OUT [NAME...]     (OUT is a new folder, for a copy; only the changes with one of the names in theirs)"""
 import os, re, shutil, subprocess, sys
 here = os.path.dirname(os.path.realpath(__file__)); rattle = here.split("/compiler/backend/")[0]; out = os.path.abspath(sys.argv[1])
 part = "compiler/backend/refinement/threads"
 C, P, R = "../instances/src/Calls.antt", "src/Proofs/Protocol.antt", "src/Stubs.antt"
 S, B, T = "src/Start.antt", "src/Proofs/Solo/Beginning.antt", "src/Proofs/Theorem.antt"
 Y, E, V = "src/Proofs/Solo/Systems.antt", "src/Proofs/Steps/Settle.antt", "src/Proofs/Solo/Booting.antt"
+MO, RA, M = "src/Proofs/Steps/Moves.antt", "src/Races.antt", "src/Machine.antt"
+L, X, Z = "src/Proofs/SharingLaws.antt", "src/Mixing.antt", "src/Proofs/Sizes.antt"
 with_none = "(first.mapped address ≡ in_range (get_or given no_pages) address)\n            × "
 by_solver = (S, "has_stack = it.has_no_stack;", "has_stack = grind_qf only (it.has_no_stack);")
 on_stack = (B, "has_stack = it.has_stack;", "has_stack = grind_qf only (it.has_stack);")
@@ -36,6 +38,26 @@ wrong = {
         (T, "source layouts none first linked", "source layouts (some no_pages) first linked"),
         (T, "use IsNew, IsPrepared, starts_with_none", "use IsNew, IsPrepared, no_pages, starts_with_none"), (T, "std.Option use none", "std.Option use some"),
         by_solver, (S, "has_pages = λ _ never. absurd (false≢true never);", "has_pages = λ _ is. (grind_qf only is, grind_qf only is);")], "starts_with_none"),
+    # `threads_never_race`: the other threads' pictures stay, and no two threads race along a run.
+    "a step that keeps its own thread's picture too": (MO, "    pub others : (other : ThreadId) (thread : Thread)\n        → ¬ (other ≡ id)", "    pub others : (other : ThreadId) (thread : Thread)\n        → other ≡ other", "followed_owing follows_spawn follows_wake"),
+    "pictures that stay, of threads that haven't started": (MO, "        → get_elem? ghost.threads other ≡ some thread\n        → later.locals", "        → some thread ≡ some thread\n        → later.locals", "follows_spawn"),
+    "a thread that doesn't race with itself": (RA, "    pub writes_alone : (one two : ThreadId)\n        → ¬ (one ≡ two)", "    pub writes_alone : (one two : ThreadId)\n        → one ≡ one", "booting_has_no_race core_has_no_race next_accesses_are_apart"),
+    "an atomic write that nobody meets": (RA, "        → IsPlain (reach one start log first).rights\n        → (address : ℕ) → lets_write", "        → start ≡ start\n        → (address : ℕ) → lets_write", "core_has_no_race next_accesses_are_apart"),
+    "a plain read that no update meets": (RA, "        → is_update (reach two other_start other_log second).rights ≡ true", "        → IsPlain (reach two other_start other_log second).rights", "core_has_no_race"),
+    # Two atomics on a common byte are on the same bytes.
+    "atomics that match though the source may mix sizes": (RA, "atomics_match : ¬ MayMix source\n", "atomics_match : source ≡ source\n", "core_has_no_race"),
+    "atomics that match though neither writes": (RA, "lets_write (atomic part) address ≡ true\n", "lets_read (atomic part) address || lets_write (atomic part) address ≡ true\n", "core_has_no_race"),
+    "no word of two SeqCst updates": (X, "    (updates_in_order order o && updates_in_order other_order other_o ≡ true)\n    ⊎", "    (updates_in_order order o && (updates_in_order other_order other_o && false) ≡ true)\n    ⊎", "not_apart"),
+    "no word of two compare-exchanges": (X, "× (may_write o || may_write other_o ≡ true))", "× (may_write o && may_write other_o ≡ false))", "not_apart"),
+    "a compare-exchange that always writes": (X, "always_writes (compare_exchange _ _) = false", "always_writes (compare_exchange _ _) = true", "surely"),
+    "the runtime's words, and an atomic that needn't be defined": (L, "        → IsDefined build whole id request\n        → (address : ℕ)\n        → lets_read (atomic access) address || lets_write (atomic access) address ≡ true\n        → in_cache", "        → request ≡ request\n        → (address : ℕ)\n        → lets_read (atomic access) address || lets_write (atomic access) address ≡ true\n        → in_cache", "same_place sharing_laws"),
+    "one thread's own two atomics are on one block": (L, "        → ¬ (one ≡ two)\n        → whole.locals one", "        → one ≡ one\n        → whole.locals one", "same_place sharing_laws"),
+    "an access that is known of though it is the latest": (L, "IsUnknown whole.world.history id (length whole.world.history.accesses)", "IsUnknown whole.world.history id 0", "same_place sharing_laws"),
+    "sizes that differ, of equal ranges": (Z, "    → ¬ (range pointer.address size ≡ range other_pointer.address other_size)\n    → (world after", "    → (range pointer.address size ≡ range pointer.address size)\n    → (world after", "one_races differ others"),
+    "a SeqCst update that has seen the first": (Z, "⊎ (other_order ≡ acquire_release) ⊎ (reads other_o ≡ false)", "⊎ (other_order ≡ other_order) ⊎ (reads other_o ≡ false)", "one_races"),
+    "bytes that stay though the thread itself moves": (RA, "(id : ThreadId)\n      → ¬ (id ≡ mover)", "(id : ThreadId)\n      → id ≡ id", "booting_keeps_reads step_keeps_reads"),
+    "bytes that stay though the thread may not read them": (RA, "lets_read (races.reach id start log is_at).rights address ≡ true\n      → seen_by", "address ≡ address\n      → seen_by", "step_keeps_reads"),
+    "bytes that stay though the thread reads them by an atomic": (RA, "      → IsPlain (races.reach id start log is_at).rights\n", "      → start ≡ start\n", "step_keeps_reads"),
 }
 solved = {
     "a stack that nothing says is there": [by_solver, on_stack],
@@ -60,7 +82,7 @@ def check(texts):
     said = r.stdout + r.stderr; found = set()
     for p, text in kept.items(): os.remove(p) if text is None else open(p, "w").write(text)
     # `in` is the declaration; those that only rest on a refused one don't count.
-    for m in re.finditer(r"(?m)^\./(?:\.\./instances/)?src/[^:\n]*:\d+:\d+: (?!note|warning|DependsOn)\w+: (?:in `([\w-]+)`)?(.*)", said): found.add(m[1] or m[2][:80])
+    for m in re.finditer(r"(?m)^\./(?:\.\./instances/)?src/[^:\n]*:\d+:\d+: (?!note|warning|DependsOn)\w+: (?:in `([\w-]+)`)?(.*)", said): found.add(m[1] or (re.search(r"\(in `([\w-]+)`\)", m[2]) or [0, m[2][:80]])[1])
     return r.returncode, said, found
 
 def changed(changes):
@@ -83,6 +105,7 @@ code, said, _ = check(changed(given)); keep("the steps that the solver is given"
 tell(code == 0, f"the steps that the solver is given: {'accepted' if code == 0 else 'REFUSED'}")
 premises = set(solved)
 for name, (changes, *rest) in wrong.items():
+    if sys.argv[2:] and not any(n in name for n in sys.argv[2:]): continue
     steps = rest[-1]; changes = [(changes, *rest[:-1])] if isinstance(changes, str) else changes
     code, said, found = check(changed(changes + solved.get(name, []))); keep(name, said)
     # Where the claim is false, the solver says for what.

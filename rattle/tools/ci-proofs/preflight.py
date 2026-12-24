@@ -150,6 +150,7 @@ def edits_of(prove, name, it):
         case "WRONG_SYSTEM", (_, file, pairs, module): return [(os.path.normpath(f"darwin/lemmas/{file}.antt"), pairs)], module
         case "WRONG_MACOS", (_, file, pairs, module): return [(file, pairs)], module
         case "WRONG_ROUTINES", (_, _, file, old, new, _): return [(file, [(old, new)])], None
+        case "WRONG_STEPS", (file, _, old, new): return [(file, [(old, new)])], None
         case "WRONG_PROGRAMS", (_, file, pairs, module): return [(file, pairs)], module
         case "WRONG_CODE", (_, file, old, new, *_): return [(file, [(old, new)])], None
         case "WRONG_LIMITS", (_, old, new):  # in all of FORMS alike, but the second may lack the text. What goes along is in one of them

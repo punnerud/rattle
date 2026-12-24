@@ -1,0 +1,125 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The image of a loaded executable.
+-- Moved word for word from `runtime/theory/lemmas/Memory/Items.antt`, which passes on what it had.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.assembler.specs.Loaded use Linked
+from Rattle.link.specs.Link use definitions_of, is_from_linux
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use
+    LocalsEnd, LocalsStart, PointersEnd, PointersStart, Settings, symbol-Symbol as Symbol,
+    symbol-Symbol as Symbols
+from Rattle.runtime_theory.specs.Fixed use is_fixed, is_local
+from Rattle.runtime_theory.specs.Mapped use Mapped
+from Rattle.runtime_theory.specs.Pointing use entries_of
+from Rattle.runtime_theory.specs.Starting use Entry, Space, filled_in, told_bytes, with_settings
+from RattleFunction.Processor use Image, Routine
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Bytes use Range, end_of, in_range, range
+from RattleLanguage.Options use any, only_if
+from RattleLemmas.Lists use flat_map
+from std.Bool use Bool, cond, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use Option, bind, some
+
+mod Items (mapped : Mapped) where
+
+abbrev pub items : List Definition
+items = definitions_of mapped.objects
+
+abbrev pub address_of : Symbol → ℕ
+address_of symbol = mapped.program.base + mapped.program.offset symbol
+
+abbrev pub place_of : Definition → Range
+place_of it = range (address_of (symbol_of it)) (size_of it.contents)
+
+abbrev pub between : (start end : ℕ) → Range
+between start end = range (mapped.program.base + start) (end - start)
+
+abbrev pub text_range : Range
+text_range = between mapped.program.has_text.start mapped.program.has_text.end
+
+abbrev pub pointers_range : Range
+pointers_range =
+    between (mapped.program.offset (Symbols.Marker PointersStart))
+      (mapped.program.offset (Symbols.Marker PointersEnd))
+
+abbrev pub cache_range : Range
+cache_range = between mapped.program.has_cache.start mapped.program.has_cache.end
+
+abbrev pub locals_range : Range
+locals_range =
+    range (address_of (Symbols.Marker LocalsStart))
+      (address_of (Symbols.Marker LocalsEnd) - address_of (Symbols.Marker LocalsStart))
+
+abbrev pub settings_range : Range
+settings_range = range (address_of (Symbols.Runtime Settings)) 112
+
+abbrev pub slots_range : Range
+slots_range = range (end_of settings_range) 16
+
+abbrev pub first_stack : Range
+first_stack = mapped.first_stack
+
+unfoldable pub in_an_item : (test : Contents → Bool) (address : ℕ) → Bool
+in_an_item test address =
+    any (λ (it : Definition). test it.contents && in_range (place_of it) address) items
+
+abbrev pub is_from_file : (address : ℕ) → Bool
+is_from_file address =
+    in_an_item (λ _. true) address
+    || in_range pointers_range address
+    || in_range cache_range address
+    || in_range locals_range address
+
+abbrev pub is_present : (address : ℕ) → Bool
+is_present address =
+    is_from_file address || in_range first_stack address || mapped.is_beside address
+
+abbrev pub all_entries : List Entry
+all_entries = flat_map (entries_of mapped.program.base mapped.program.offset) items
+
+-- The file's bytes once the pointers are filled in.
+abbrev pub final_ram : (address : ℕ) → ℕ
+final_ram = filled_in mapped.program.base all_entries mapped.ram
+
+abbrev pub settings_bytes : Space → (address : ℕ) → ℕ
+settings_bytes space = with_settings settings_range.start space (told_bytes space)
+
+-- The settings are constants once they are filled in, and so is what the loader has beside the items.
+abbrev pub image_of : Space → (symbol_for : Routine → Option Symbol) → Image
+image_of space symbol_for = record {
+  bytes = λ address.
+      cond (in_an_item is_fixed address || in_range mapped.constants address)
+        (some (final_ram address))
+        (only_if (in_range settings_range address) (settings_bytes space address));
+  code = text_range;
+  entry = λ routine. bind (symbol_for routine) λ symbol. some (address_of symbol);
+  static_address = λ id. address_of (Symbols.Static id);
+  thread_local_offset = λ id size align.
+      only_if (any (λ (it : Definition). is_local id size align (symbol_of it) it.contents) items)
+        (address_of (Symbols.ThreadLocal id));
+  cache_words = cache_range;
+  table_space = range space.start space.table_size;
+  instance = mapped.instances;
+}
+
+abbrev pub linked_of : Linked
+linked_of =
+    let bounds = mapped.program.has_bounds in
+    record {
+      text = λ address.
+          only_if (in_range text_range address && in_an_item is_fixed address)
+            (final_ram address);
+      address = address_of;
+      start = mapped.program.base;
+      end = mapped.top;
+      has_symbol = λ symbol.
+          by_test (is_from_linux symbol) (λ is. (omega only, mapped.places_system symbol is))
+            λ is_linked. omega only (bounds.last symbol is_linked, mapped.top_is_above);
+      in_user_space = omega only mapped.top_is_above;
+    }

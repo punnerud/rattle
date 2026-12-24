@@ -4,70 +4,42 @@
 -- same steps and no other.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use ℕ, ◌+◌
-from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
-from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Prim.Native.Nat use ℕ
+pub from Rattle.arm64_darwin.specs.Carrying use with_calls, no_function, runs_code
+from Rattle.arm64_darwin.specs.Chip use Quiet, chip_with
+from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.assembler.specs.Follows use
     Follows, Quietly, Runs, Shows, advances, arrives, settles, waits
 from Rattle.assembler.specs.Machine use Core
-from Rattle.o3_interface.specs.Compiled use Extended
 from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
-from std.Logic use inl, inr
-from std.Option use none, none-ne-some
-from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from std.Bool use Bool
+from std.Logic use inl
 
-mod _ (quiet : Quiet) (image : Image) where
-  -- No function of libSystem is where the image has a word of code.
-  pub no_function : {address word : ℕ} → HasWord image address word → image.bytes address ≡ none → ⊥
-  no_function {address} has outside =
-      let first : address ≡ address + 0 = omega only in
-      none-ne-some _ (sym outside ∙ ap image.bytes first ∙ has.byte 0 (omega only))
-
-  -- So where an instruction may run, only instructions do.
-  pub runs_code : {rights : Rights} {before after : Cpu Registers}
-      → arm64_chip.MayRun image rights before
-      → (darwin_chip quiet).Step image rights before after
-      → arm64_chip.Step image rights before after
-  runs_code _ (inl step) = step
-  runs_code (_, _, (next, _)) (inr (inl (outside, _, _))) =
-      absurd (no_function next.has_word outside)
-  runs_code (_, _, (next, _)) (inr (inr (inl (outside, _)))) = absurd (no_function next.has_word outside)
-  runs_code (_, _, (next, _)) (inr (inr (inr (outside, _)))) = absurd (no_function next.has_word outside)
-
+mod _ (has_room : (sp : ℕ) → Bool) (quiet : Quiet) (image : Image) where
   pub runs_too : {rights : Rights} {Then Also : Cpu Registers → Type 0} {now : Cpu Registers}
       → ((last : Cpu Registers) → Then last → Also last)
       → Runs arm64_chip image rights Then now
-      → Runs (darwin_chip quiet) image rights Also now
+      → Runs (chip_with has_room quiet) image rights Also now
   runs_too gives (arrives there) = arrives (gives _ there)
   runs_too gives (advances may goes) =
-      advances (inl may) λ after step. runs_too gives (goes after (runs_code may step))
+      advances (inl may) λ after step. runs_too gives (goes after (runs_code quiet image may step))
 
   pub quietly_too : {Then Also : Registers → Type 0} {now : Registers}
       → ((last : Registers) → Then last → Also last)
       → Quietly arm64_chip image Then now
-      → Quietly (darwin_chip quiet) image Also now
+      → Quietly (chip_with has_room quiet) image Also now
   quietly_too gives (settles there) = settles (gives _ there)
   quietly_too gives (waits may leaves goes) =
       waits (λ readable writable bytes. inl (may readable writable bytes))
         (λ readable writable bytes after step.
           leaves readable writable bytes after
-            (runs_code {rights = plain readable writable} (may readable writable bytes) step))
+            (runs_code quiet image {rights = plain readable writable} (may readable writable bytes) step))
         λ readable writable bytes after step. quietly_too gives (
           goes readable writable bytes after
-            (runs_code {rights = plain readable writable} (may readable writable bytes) step))
+            (runs_code quiet image {rights = plain readable writable} (may readable writable bytes) step))
 
--- ARM64 with the steps of libSystem's functions, as the backend's record takes it.
-abbrev pub with_calls : Quiet → Extended
-with_calls quiet = record {
-  MayRun = (darwin_chip quiet).MayRun;
-  Step = (darwin_chip quiet).Step;
-  runs_too = λ may. inl may;
-  has_no_other = λ {image} {rights} {before} {after} may step.
-      runs_code quiet image {rights = rights} {before = before} {after = after} may step;
-}
-
-mod _ (quiet : Quiet) {registers : Registers} {pc : ℕ} {s : Core} where
-  pub shows_too : Shows arm64_chip registers pc s → Shows (darwin_chip quiet) registers pc s
+mod _ (has_room : (sp : ℕ) → Bool) (quiet : Quiet) {registers : Registers} {pc : ℕ} {s : Core} where
+  pub shows_too : Shows arm64_chip registers pc s → Shows (chip_with has_room quiet) registers pc s
   shows_too shows = record {
     is_at = shows.is_at;
     register = shows.register;
@@ -76,7 +48,7 @@ mod _ (quiet : Quiet) {registers : Registers} {pc : ℕ} {s : Core} where
     flags = shows.flags;
   }
 
-  pub shows_back : Shows (darwin_chip quiet) registers pc s → Shows arm64_chip registers pc s
+  pub shows_back : Shows (chip_with has_room quiet) registers pc s → Shows arm64_chip registers pc s
   shows_back shows = record {
     is_at = shows.is_at;
     register = shows.register;
@@ -85,8 +57,9 @@ mod _ (quiet : Quiet) {registers : Registers} {pc : ℕ} {s : Core} where
     flags = shows.flags;
   }
 
-pub carried : (quiet : Quiet) → Follows arm64_chip → Follows (darwin_chip quiet)
-carried quiet follows = record {
+pub carried : (has_room : (sp : ℕ) → Bool) (quiet : Quiet) → Follows arm64_chip
+    → Follows (chip_with has_room quiet)
+carried has_room quiet follows = record {
   are_words = follows.are_words;
   are_halves = follows.are_halves;
   has_unknown_flags = follows.has_unknown_flags;
@@ -95,14 +68,14 @@ carried quiet follows = record {
           reads_image can_execute allowed.
         let (may, goes) =
           follows.executes image at readable writable i from to registers s code is
-            (shows_back quiet shows) are_bytes has_image reads_image can_execute allowed in
+            (shows_back has_room quiet shows) are_bytes has_image reads_image can_execute allowed in
         (inl may,
           λ after step.
-            runs_too quiet image
-              (λ last (result, gives, shown, same). (result, gives, shows_too quiet shown, same))
+            runs_too has_room quiet image
+              (λ last (result, gives, shown, same). (result, gives, shows_too has_room quiet shown, same))
               (goes after (runs_code quiet image {rights = plain readable writable} may step)));
   executes_atomic = λ image at access i from to registers s code is shows suits.
-      quietly_too quiet image
+      quietly_too has_room quiet image
         (λ ready makes bytes are_bytes has_image can_execute allowed.
           let (may, goes) = makes bytes are_bytes has_image can_execute allowed in
           (inl may,
@@ -110,7 +83,7 @@ carried quiet follows = record {
               let (result, gives, same, rest) =
                 goes after (runs_code quiet image {rights = atomic access} may step) in
               (result, gives, same,
-                quietly_too quiet image (λ last there. shows_too quiet there) rest)))
+                quietly_too has_room quiet image (λ last there. shows_too has_room quiet there) rest)))
         (follows.executes_atomic image at access i from to registers s code is
-          (shows_back quiet shows) suits);
+          (shows_back has_room quiet shows) suits);
 }

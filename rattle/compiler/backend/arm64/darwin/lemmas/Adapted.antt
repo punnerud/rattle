@@ -1,0 +1,580 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The adapter in `Adapting.antt` does what MIR says of a call of the C function: it gives a number, and that is all.
+--
+-- Covered: a function that takes nothing, gives 32 bits that are the same each time, comes back, calls nothing of the
+-- program's and leaves the program's memory alone, such as `getpid`. Its `errno` isn't looked at.
+--
+-- `by_way` follows `routine_implements` in codegen/common/routines/lemmas/Theorem.antt.
+
+from Arm64.Decode use bits64, decode, ldr, unscaled
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Called use Called, suiting
+from Rattle.arm64_darwin.specs.Chip use Computes
+from Rattle.arm64_darwin.specs.Lemmas.Adapting use
+    InFrame, IsDone, IsFree, adapter, all_saved, run_call_c, run_saves
+from Rattle.arm64_darwin.specs.Lemmas.CallingCode use call_code, has_call, stub_code
+from Rattle.arm64_darwin.specs.Lemmas.CallingCore use CallsC, HasStubFor, calls_c_inside
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.assembler.specs.Assembler use HasLabels, Label, Meets, Placement
+from Rattle.assembler.specs.Follows use Chip, core_of
+from Rattle.assembler.specs.Instructions use R12, R13, R14, R15, Rax, Rbp, Rbx, Register, Rsp
+from Rattle.assembler.specs.Lemmas.Running use
+    From, Goal, World, after_a_step, forget_step, from_state, has_aborted, may_read, run,
+    run_branch_out, same_address, symbol_is_low, take_step, the_processor
+from Rattle.assembler.specs.Loaded use IsLoaded, Linked
+from Rattle.assembler.specs.Machine use Core, flip_sign, load, wrap
+from Rattle.o3_interface.specs.Compiled use Extended, X86, chip_of, host_of
+from Rattle.object.specs.Code use Code
+from Rattle.object.specs.Object use Definition
+from Rattle.object.types use Overflow, Runtime, symbol-Symbol as Symbol
+from Rattle.x64_linking.specs.Foreign use RunsAsForeign
+from Rattle.x64_linking.specs.Objects use DefinesCode
+from Rattle.x64_refinement.specs.Convention use
+    Holds, Passing, arguments_end, direct_returning, direct_signature, in_word, result_bytes,
+    word_bytes
+from Rattle.x64_refinement.specs.Host use Host, StartsCall, runner_of
+from Rattle.x64_refinement.specs.Lemmas.Values use holds_int
+from RattleDenotation.Operations use Call, Invocation, Op, for_frame, reserve
+use RattleDenotation.Program
+from RattleFunction.Agreement use Encodes, IsWellFormed, has_byte, is_private
+from RattleFunction.Cache use no_updates
+from RattleFunction.Function use BothMoved, CallSite, CallsThen, ImplementsOwn, IsExit, Simulation
+from RattleFunction.Operations use HasFaulted, is_writable
+from RattleFunction.Processor use overflow
+from RattleFunction.Proofs.Blocks use any_at, by_test
+from RattleFunction.Proofs.Frame use byte_is_in_range, private_unless_owned, stack_is_low
+use RattleFunction.Simulation as Simulations
+from RattleFunction.Simulation use Reaches, State, arrives, assumes, by_step, faults
+from RattleInstances.Proofs.Calls.Trees use Foreign
+from RattleInstances.Thread use reserves
+from RattleLanguage.Bytes use end_of, in_range
+from RattleLanguage.Options use any, bind, is_some, only_if
+from RattleLanguage.Proofs.Value use fits-from_bits, to_bits-from_bits
+from RattleLanguage.Syntax use FunctionId, Ty, i32
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Concrete, Declarations, scalar
+from RattleLanguage.Value use Provenance, Value, from_bits, int
+from RattleMachine.Thread use Caller, Computation, at_node
+from RattleTables.Table use IsIn, descriptor, function_item
+from RattleTrees.Node use Node, fault, op, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use Tree, node, pure, root
+from native.Bool use eqb, leb, ltb, ltb-eq-false_iff
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## What MIR says
+
+-- The number that it gives. Any registers will do, since it's the same for all: see `IsConstant`.
+abbrev pub number_of : Computes → ℕ
+number_of function = function.gives λ _. 0
+
+pub record IsConstant (function : Computes) : Type 0 where
+  pub is_word : function.bits ≡ 32
+  pub same : (x : ℕ → ℕ) → function.gives x ≡ number_of function
+  pub fits : number_of function < 2 ^ 32
+
+-- As an `extern "C"` function with an `i32` for its result. MIR has no meaning for another type.
+abbrev pub gives_number :
+    Computes → (arguments : List Value) (result : Concrete) → Tree (Op ⊕ Call) Value
+gives_number function _ (scalar (Ty.int i32)) = pure (int i32 (from_bits i32 (number_of function)))
+gives_number _ _ _ = node fault
+
+-- ## One call of it
+
+abbrev pub direct_site : FunctionId → List Value → Concrete → List Caller → CallSite
+direct_site id arguments result callers = record {
+  callee = record { id = id; generic_args = [] };
+  arguments = arguments;
+  result_type = result;
+  way = 0;
+  callers = callers;
+}
+
+in_word_for : (declarations : Declarations)
+    → declarations.target ≡ x86_64
+    → direct_returning declarations (scalar (Ty.int i32)) ≡ in_word
+in_word_for declarations is_x86 =
+    ap (λ it. direct_returning (record declarations { target = it }) (scalar (Ty.int i32))) is_x86
+
+is_second : (a b c : Bool) → b ≡ true → a || b || c ≡ true
+is_second _ _ _ holds = grind_qf only holds
+
+is_none : {A : Type 0} (it : Option A) → is_some it ≡ false → it ≡ none
+is_none none _ = refl
+is_none (some _) never = absurd (cc only never)
+
+mod _ {linked : Linked} (host : Host linked) (id : FunctionId) (arguments : List Value)
+    (result : Concrete) (callers : List Caller) (start : State (the_processor (runner_of host)))
+    (is_entry : StartsCall host (direct_site id arguments result callers) start) where
+  abbrev site : CallSite
+  site = direct_site id arguments result callers
+
+  abbrev first : Core
+  first = core_of host.chip start.cpu
+
+  abbrev low : ℕ
+  low = host.setting.stack.start
+
+  abbrev top_of : ℕ
+  top_of =
+      arguments_end host.setting
+        (direct_signature host.setting.program.declarations arguments result) first
+
+  bounds :
+      (first.register R15 ≡ low + 4112)
+      × (low + 4104 ≤ first.register Rsp)
+      × (first.register Rsp + 8 ≤ top_of)
+      × (top_of ≤ end_of host.setting.stack)
+  bounds =
+      let it = is_entry.is_call.passes in
+      omega only (it.has_limit, it.is_above_limit, it.has_result_place.is_above)
+
+  -- The thread's stack below the arguments, where MIR has nothing.
+  is_hidden :
+      IsWellFormed host.setting start.memory start.cpu.bytes
+      → (address : ℕ) → low ≤ address
+      → address < first.register Rsp + 8
+      → (is_private host.setting start.memory address ≡ true) × (address < 2 ^ 47)
+  is_hidden was_valid address above below =
+      let on_stack : in_range host.setting.stack address ≡ true =
+        grind_qf only (above, below, bounds) in
+      let small =
+        (stack_is_low host.setting start.memory start.cpu.bytes address was_valid on_stack).1 in
+      (private_unless_owned host.setting start.memory start.cpu.bytes address was_valid on_stack
+          λ block part found has. grind_qf only (is_entry.is_call.stack_is_free block part found,
+            byte_is_in_range part address has, below, bounds, small),
+        small)
+
+  -- MIR's bytes are where they were.
+  still_in_sync : (last : Core)
+      → IsWellFormed host.setting start.memory start.cpu.bytes
+      → ((address : ℕ)
+          → (address < low) ⊎ (first.register Rsp ≤ address)
+          → last.bytes address ≡ first.bytes address)
+      → (block address : ℕ) → any (has_byte address) start.memory ≡ true
+      → last.bytes address ≡ first.bytes address
+  still_in_sync last was_valid leaves _ address has = elim (where_it_is address) [
+    | inl apart ↦ leaves address apart
+    | inr (above, below) ↦
+        let hidden = (is_hidden was_valid address above (omega only below)).0 in
+        absurd (cc only (hidden, has, are_not_both (in_range host.setting.stack address) _ hidden))
+  ]
+    where
+      where_it_is : (address : ℕ)
+          → ((address < low) ⊎ (first.register Rsp ≤ address))
+            ⊎ ((low ≤ address) × (address < first.register Rsp))
+      where_it_is _ = omega
+
+      are_not_both : (a b : Bool) → a && not b ≡ true → b ≡ false
+      are_not_both _ _ holds = grind_qf only holds
+
+  -- MIR waits for its result until the code comes back.
+  abbrev Again : State (the_processor (runner_of host)) → Type 0
+  Again now = now ≡ start
+
+  abbrev the_goal : Goal (runner_of host)
+  the_goal = record {
+    Holds = λ next.
+        IsExit (the_processor (runner_of host)) host.setting site start next
+        ⊎ (BothMoved (the_processor (runner_of host)) host.setting start next
+            × (Again next ⊎ CallsThen (the_processor (runner_of host)) host.setting Again next));
+    steps = start.steps;
+    instructions = start.instructions;
+  }
+
+  abbrev world_with : Node (Op ⊕ Call) Value Computation → World (runner_of host)
+  world_with now = record {
+    thread = at_node now callers;
+    memory = start.memory;
+    frames = start.frames;
+    touched = start.touched;
+    tables = start.tables;
+  }
+
+  mod _ (function : Computes) (is_constant : IsConstant function)
+      (is_i32 : result ≡ scalar (Ty.int i32))
+      (was_valid : IsWellFormed host.setting start.memory start.cpu.bytes) where
+    abbrev number : Value
+    number = int i32 (from_bits i32 (number_of function))
+
+    gives_back : (pc : ℕ) (last : Core)
+        → IsDone low function first pc last
+        → From the_goal (world_with (root (pure number))) pc last
+    gives_back pc last done = record {
+      reaches = λ registers steps count shows _.
+          let now = λ (r : Register). ap (λ (all : Register → ℕ). all r) shows.register in
+          let Stands =
+            Encodes
+              ((Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes
+                start.tables)
+              start.memory in
+          let declarations = host.setting.program.declarations in
+          let word = host.chip.register registers Rax in
+          let is_word : word % 2 ^ 32 ≡ number_of function =
+            ap (◌% 2 ^ 32) (now Rax) ∙ done.is_answer ∙ is_constant.same done.given in
+          let holds : Holds declarations Stands number (word_bytes word) =
+            (holds_int declarations host.is_linked.is_for_x86
+                ((Simulations.the_cache (the_processor (runner_of host)) host.setting).Describes
+                  start.tables)
+                start.memory i32 (from_bits i32 (number_of function)) word).1
+              (fits-from_bits i32 (number_of function) is_constant.fits,
+                is_word
+                  ∙ sym (
+                      ap (◌% 2 ^ 32) (to_bits-from_bits i32 (number_of function) is_constant.fits)
+                      ∙ omega only is_constant.fits)) in
+          let passing : direct_returning declarations result ≡ in_word =
+            ap (direct_returning declarations) is_i32
+            ∙ in_word_for declarations host.is_linked.is_for_x86 in
+          let final = core_of host.chip (record { registers = registers; bytes = last.bytes }) in
+          arrives (inl (record {
+            result = number;
+            is_returning = ap (λ it. at_node it callers) (root-node (ret number));
+            same_frames = refl;
+            is_return = record {
+              in_sync = λ block part address found has.
+                  subst⁻¹ (Stands (part.contents address))
+                    (still_in_sync last was_valid done.leaves block address
+                      (any_at (has_byte address) start.memory block part found has))
+                    (is_entry.is_call.in_sync block part address found has);
+              tables = no_updates;
+              memory = record {
+                same_addresses = λ _ block found _. (block, found, refl, refl);
+                same_stack_blocks = λ _. refl;
+                same_private_bytes = λ address keeps _.
+                    done.leaves address (inr (omega only (is_past top_of address _ keeps, bounds)));
+              };
+              returns = record {
+                has_result =
+                    subst⁻¹
+                      (λ (way : Passing). Holds declarations Stands number (
+                        result_bytes host.setting
+                          (record {
+                            parameters =
+                                (direct_signature declarations arguments result).parameters;
+                            result = way;
+                          })
+                          first final))
+                      passing holds;
+                is_back = (shows.is_at ∙ done.is_there, now Rsp ∙ done.has_popped);
+                keeps_registers = λ i. [ (now Rbx ∙ done.rbx) i, (now Rbp ∙ done.rbp) i,
+                    (now R12 ∙ done.r12) i, (now R13 ∙ done.r13) i, (now R14 ∙ done.r14) i,
+                    (now R15 ∙ done.r15) i ];
+              };
+            };
+          }));
+    }
+      where
+        is_past : (a b : ℕ) (rest : Bool) → leb a b && rest ≡ true → a ≤ b
+        is_past _ _ _ holds = grind_qf only holds
+
+    mod _ (base : ℕ) (offset : Label → ℕ) (has_label : HasLabels linked base offset)
+        (call_c stub : Symbol)
+        (calls : CallsC host.chip host.setting.image function
+          (linked.address call_c)
+          (linked.address stub)) where
+      abbrev at : Placement
+      at = record { image = linked; base = base; offset = offset; has_label = has_label }
+
+      abbrev there : World (runner_of host)
+      there = world_with (root (pure number))
+
+      writes : IsFree low first (is_writable host.setting start.memory start.touched)
+      writes address above below = rw (is_hidden was_valid address above below).0 refl
+
+      reads : IsFree low first (may_read there)
+      reads address above below = rw (is_hidden was_valid address above below).0 refl
+
+      sees_image : ImageIsRead host.setting.image (may_read there)
+      sees_image address found = grind_qf only found
+
+      is_apart : (bytes : ℕ → ℕ)
+          → IsWellFormed host.setting start.memory bytes
+          → (address : ℕ) → low ≤ address
+          → address < first.register Rsp + 8
+          → host.setting.image.bytes address ≡ none
+      is_apart bytes valid address above below =
+          let on_stack : in_range host.setting.stack address ≡ true =
+            grind_qf only (above, below, bounds) in
+          by_test (is_some (host.setting.image.bytes address))
+            (λ found.
+              let apart = valid.image_is_apart address (grind_qf only found) in
+              absurd (grind_qf only (apart, on_stack)))
+            λ lacks. is_none (host.setting.image.bytes address) lacks
+
+      runs_adapter : {to : ℕ}
+          → adapter call_c stub at base to
+          → From the_goal (world_with (op (inl (reserve for_frame)) λ _. pure number)) base first
+      runs_adapter code =
+          let is_low : first.register Rsp + 8 < 2 ^ 47 = omega only (
+            was_valid.is_mapped (first.register Rsp)
+              (is_second _ _ _ (stack_holds (first.register Rsp) bounds refl))) in
+          let start_place = wrap (2 ^ 64 - 472 + first.register Rsp + 0) in
+          let can_return = is_entry.is_call.passes.can_return in
+          run code.first tt tt refl (
+            run code.rest.first tt tt refl (
+              run code.rest.rest.first tt tt refl (
+                run_branch_out code.rest.rest.rest.first (symbol_is_low linked (Runtime Overflow))
+                  refl (λ _ _. has_aborted (host.is_linked.entry overflow) (inr (inl refl)))
+                  λ enough.
+                    let has_room : low + 4112 + 472 ≤ first.register Rsp =
+                      omega only
+                        ((ltb-eq-false_iff (flip_sign start_place)
+                              (flip_sign (first.register R15))).0
+                            enough,
+                          bounds, is_low) in
+                    take_step (at_node (root (pure number)) callers)
+                      (reserves for_frame (λ _. pure number) callers)
+                      (forget_step (
+                        run code.rest.rest.rest.rest.first tt tt refl (
+                          run code.rest.rest.rest.rest.rest.first tt tt refl (
+                            run_saves low first writes all_saved refl
+                              code.rest.rest.rest.rest.rest.rest
+                              (record {
+                                has_rsp = omega only (has_room, is_low);
+                                has_limit = bounds.0;
+                                has_room = has_room;
+                                is_low = is_low;
+                                rbx = refl;
+                                rbp = refl;
+                                r12 = refl;
+                                r13 = refl;
+                                r14 = refl;
+                                r15 = refl;
+                                leaves = λ _ _. refl;
+                              })
+                              λ _ _ rest frame.
+                                run_call_c writes reads function call_c stub calls is_apart
+                                  sees_image is_constant.is_word can_return rest frame
+                                  λ pc last done. gives_back pc last done)))))))
+        where
+          stack_holds : (address : ℕ)
+              → (first.register R15 ≡ low + 4112)
+                × (low + 4104 ≤ first.register Rsp)
+                × (first.register Rsp + 8 ≤ top_of)
+                × (top_of ≤ end_of host.setting.stack)
+              → address ≡ first.register Rsp
+              → in_range host.setting.stack address ≡ true
+          stack_holds _ held same = grind_qf only (held, same)
+
+  -- For any result: MIR has a meaning for this one only.
+  is_i32_or_faults : (function : Computes) (ty : Concrete)
+      → (ty ≡ scalar (Ty.int i32)) ⊎ (gives_number function arguments ty ≡ node fault)
+  is_i32_or_faults _ (scalar (Ty.int i32)) = inl refl
+  is_i32_or_faults _ _ = inr refl
+
+  simulates : (function : Computes) (call_c stub : Symbol) (code : Code)
+      → IsConstant function
+      → host.setting.program.functions id ≡ none
+      → host.setting.program.foreign id ≡ gives_number function
+      → Meets code (adapter call_c stub)
+      → IsLoaded linked (linked.address (Symbol.Function id)) code
+      → CallsC host.chip host.setting.image function (linked.address call_c) (linked.address stub)
+      → Simulation
+          (the_processor (runner_of host))
+          host.setting start
+          (IsExit (the_processor (runner_of host)) host.setting site start)
+  simulates function call_c stub code is_constant is_absent has_tree meets is_loaded calls =
+      record {
+        Invariant = Again;
+        at_start = refl;
+        is_kept = λ now same.
+            subst⁻¹
+              (λ (it : State (the_processor (runner_of host))).
+                Reaches (the_processor (runner_of host)) host.setting
+                  (λ next.
+                    IsExit (the_processor (runner_of host)) host.setting site start next
+                    ⊎ (BothMoved (the_processor (runner_of host)) host.setting it next
+                        × (Again next
+                            ⊎ CallsThen (the_processor (runner_of host)) host.setting Again next)))
+                  it)
+              same from_start;
+      }
+    where
+      Reached : Node (Op ⊕ Call) Value Computation → Type 0
+      Reached now =
+          Reaches (the_processor (runner_of host)) host.setting the_goal.Holds
+            (record start { thread = at_node now callers })
+
+      by_result : (tree : Computation)
+          → tree ≡ gives_number function arguments result
+          → Reached (op (inl (reserve for_frame)) λ _. tree)
+      by_result tree same = elim (is_i32_or_faults function result) [
+        | inr no_meaning ↦
+            subst⁻¹ (λ it. Reached (op (inl (reserve for_frame)) λ _. it)) (same ∙ no_meaning)
+              (by_step (reserves for_frame (λ _. node fault) callers)
+                (faults (subst⁻¹ (λ it. HasFaulted (at_node it callers)) (root-node fault) tt)))
+        | inl is_i32 ↦
+            subst⁻¹ (λ it. Reached (op (inl (reserve for_frame)) λ _. it))
+              (same ∙ ap (gives_number function arguments) is_i32)
+              (assumes λ valid.
+                let placed = meets linked (linked.address (Symbol.Function id)) is_loaded in
+                let is_at : host.chip.program_counter start.cpu.registers
+                    ≡ linked.address (Symbol.Function id) =
+                  some-injective _ _ (sym is_entry.is_call.is_at ∙ host.is_linked.entry _) in
+                from_state the_goal
+                  (record start {
+                    thread =
+                        at_node
+                          (op (inl (reserve for_frame))
+                            λ _. pure (int i32 (from_bits i32 (number_of function))))
+                          callers;
+                  })
+                  (omega only tt, omega only tt)
+                  (same_address (sym is_at) (
+                    runs_adapter function is_constant is_i32 valid.0
+                      (linked.address (Symbol.Function id)) placed.offset placed.has_label call_c
+                      stub calls placed.meets)))
+      ]
+
+      from_start : Reaches (the_processor (runner_of host)) host.setting the_goal.Holds start
+      from_start =
+          let tree = gives_number function arguments result in
+          let reserved : Node (Op ⊕ Call) Value Computation =
+            op (inl (reserve for_frame)) λ _. tree in
+          let enters : Program.enter host.setting.program
+                (Invocation.call site.callee arguments result)
+              ≡ node reserved =
+            ap
+              (λ found.
+                Program.tree_for host.setting.program found
+                  (Invocation.call site.callee arguments result))
+              is_absent
+            ∙ λ i. node (op (inl (reserve for_frame)) λ _. has_tree i arguments result) in
+          subst⁻¹
+            (λ thread.
+              Reaches (the_processor (runner_of host)) host.setting the_goal.Holds
+                (record start { thread = thread }))
+            (is_entry.has_entered
+              ∙ ap (λ it. at_node it callers) (ap root enters ∙ root-node reserved))
+            (by_result tree refl)
+
+low_bits_stay : (n bits : ℕ) → bits ≡ 32 → n % 2 ^ 64 % 2 ^ bits ≡ n % 2 ^ bits
+low_bits_stay n bits same = subst⁻¹ (λ b. n % 2 ^ 64 % 2 ^ b ≡ n % 2 ^ b) same omega
+
+-- ## Any call of it
+
+abbrev site_with : CallSite → FunctionId → (way : ℕ) → List Concrete → CallSite
+site_with site id way generic_args = record site {
+  callee = record { id = id; generic_args = generic_args };
+  way = way;
+}
+
+abbrev Simulates : {linked : Linked} (host : Host linked)
+    → State (the_processor (runner_of host))
+    → CallSite
+    → Type 1
+Simulates host start site =
+    StartsCall host site start
+    → Simulation (the_processor (runner_of host)) host.setting start
+        (IsExit (the_processor (runner_of host)) host.setting site start)
+
+-- With no thunk and no table, it can only be called directly, with no generic arguments.
+implements :
+    {linked : Linked} (host : Host linked) (id : FunctionId) (function : Computes)
+    (call_c stub : Symbol) (code : Code)
+    → IsConstant function
+    → host.setting.program.functions id ≡ none
+    → host.setting.program.foreign id ≡ gives_number function
+    → ¬ (host.linking.has_thunk id ≡ true)
+    → host.linking.executable.needs (function_item id) ≡ none
+    → Meets code (adapter call_c stub)
+    → IsLoaded linked (linked.address (Symbol.Function id)) code
+    → CallsC host.chip host.setting.image function (linked.address call_c) (linked.address stub)
+    → ImplementsOwn (the_processor (runner_of host)) host.setting id
+implements {linked} host id function call_c stub code is_constant is_absent has_tree no_thunk
+      no_needs meets is_loaded calls site start is_callee has_way =
+    subst⁻¹ (λ own. Simulates host start (site_with site own site.way site.callee.generic_args))
+      is_callee (by_way site.way site.callee.generic_args has_way)
+  where
+    by_way : (way : ℕ) (generic_args : List Concrete)
+        → way < 2
+        → Simulates host start (site_with site id way generic_args)
+    by_way zero [] _ entered =
+        simulates host id site.arguments site.result_type site.callers start entered function call_c
+          stub code is_constant is_absent has_tree meets is_loaded calls
+    by_way zero (first ∷ rest) _ entered = record {
+      Invariant = λ now. now ≡ start;
+      at_start = refl;
+      is_kept = λ now same. assumes λ valid.
+          let callee = (site_with site id 0 (first ∷ rest)).callee in
+          let tables =
+            host.has_table_runtime.data_agree.are_tables start.tables
+              (subst (Simulations.IsValid (the_processor (runner_of host)) host.setting) same
+                valid).1 in
+          let is_table =
+            entered.is_call.passes.has_descriptor
+              (λ f found. absurd (none-ne-some f (sym is_absent ∙ found))) (omega only) in
+          absurd (
+            cc only (
+              ap is_some (sym no_needs)
+              ∙ (tables.tables _ (descriptor callee) is_table).2.has_needs (omega only)));
+    }
+    by_way (suc zero) _ _ entered = absurd (
+        by_test (host.linking.has_thunk id) no_thunk λ lacks. none-ne-some _ (
+          ap (λ b. bind (only_if b (Symbol.Thunk id)) λ symbol. some (linked.address symbol))
+            (sym lacks)
+          ∙ sym (host.is_linked.entry _)
+          ∙ entered.is_call.is_at))
+    by_way (suc (suc _)) _ never _ = absurd (omega only never)
+
+-- ## As foreign code that a program is linked with
+
+-- What the link has beside the adapter: `_call_c`, and the stub to the C function.
+pub record HasHelpers (definitions : List Definition) (it : Called) (call_c stub : FunctionId)
+    : Type 0 where
+  pub calls : DefinesCode definitions (Symbol.Function call_c)
+  pub is_call_c : calls.code ≡ call_code
+  pub jumps : DefinesCode definitions (Symbol.Function stub)
+  pub load_word : ℕ
+  pub is_word : load_word < 2 ^ 32
+  pub means : decode load_word ≡ some (ldr bits64 unscaled 16 16 it.slot)
+  pub is_stub : jumps.code ≡ stub_code load_word
+
+-- The result: called from the program, the adapter does what `gives_number` says, wherever `dyld` put the function.
+pub adapter_runs :
+    (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called)
+    (foreign : Foreign) (definitions : List Definition) (it : Called) (id call_c stub : FunctionId)
+    (code : Code)
+    → IsIn it called
+    → IsConstant it.does
+    → foreign id ≡ gives_number it.does
+    → HasHelpers definitions it call_c stub
+    → Meets code (adapter (Symbol.Function call_c) (Symbol.Function stub))
+    → RunsAsForeign (suiting address_of may_call called) foreign definitions id code
+adapter_runs address_of may_call called foreign definitions it id call_c stub code inside
+      is_constant has_tree helpers meets =
+    record {
+      runs = λ linked x86 same_chip suits is_absent same_foreign no_thunk no_needs is_loaded others.
+          let host = host_of x86 in
+          let call_there =
+            subst (IsLoaded linked (linked.address (Symbol.Function call_c))) helpers.is_call_c
+              (others.each call_c helpers.calls) in
+          let stub_there =
+            subst (IsLoaded linked (linked.address (Symbol.Function stub))) helpers.is_stub
+              (others.each stub helpers.jumps) in
+          implements host id it.does (Symbol.Function call_c) (Symbol.Function stub) code
+            is_constant is_absent (ap (λ (all : Foreign). all id) same_foreign ∙ has_tree) no_thunk
+            no_needs meets is_loaded
+            (subst⁻¹
+              (λ (extended : Extended).
+                CallsC (chip_of extended) x86.setting.image it.does (linked.address (Symbol.Function call_c))
+                  (linked.address (Symbol.Function stub)))
+              same_chip
+              (calls_c_inside address_of may_call called it
+                (linked.address (Symbol.Function call_c)) (linked.address (Symbol.Function stub))
+                host.is_linked.has_code (has_call host.is_linked.has_code call_there)
+                (record {
+                  load_word = helpers.load_word;
+                  is_word = helpers.is_word;
+                  means = helpers.means;
+                  is_loaded = stub_there;
+                })
+                (suits it inside) λ n. low_bits_stay n it.does.bits is_constant.is_word));
+    }

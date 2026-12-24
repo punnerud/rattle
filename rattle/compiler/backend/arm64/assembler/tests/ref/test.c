@@ -595,6 +595,28 @@ static void locked_case(LockedOp op, Width w, i32 offset, u64 mem0, u64 rax0, u6
     }
 }
 
+// Whether a compare-swap passes its DMB ISHLD, which stands last. ADD x5, x5, #1 in its place counts.
+static void barrier_case(Width w, u64 mem0, u64 rax0, u64 r0) {
+    reset(&m);
+    put(&m.out, mov_reg(X, 6, 0));
+    put(&m.out, mov_reg(X, 3, 1));
+    put(&m.out, mov_reg(X, 5, 31));
+    Address a = {Rdx, 0};
+    machine_locked(&m.out, &m.flags, LockCompareSwap, w, a, Rcx);
+    u32 last;
+    memcpy(&last, m.out.bytes + m.out.len - 4, 4);
+    CHECK(last == 0xD50339BF, "cas%d ends with %08x, not DMB ISHLD", (int)bits_of(w), last);
+    last = 0x910004A5;
+    memcpy(m.out.bytes + m.out.len - 4, &last, 4);
+    ret_x(5);
+    memory_word[2] = mem0;
+    jit_load(m.out.bytes, m.out.len);
+    u64 got = ((u64 (*)(u64, u64, u64))(void *)jit)(rax0, r0, (u64)(uintptr_t)&memory_word[2]);
+    bool fails = ((mem0 ^ rax0) & width_mask(w)) != 0;
+    CHECK(got == (u64)fails, "cas%d mem %llx rax %llx: %llu barriers, want %d", (int)bits_of(w),
+          (unsigned long long)mem0, (unsigned long long)rax0, (unsigned long long)got, fails);
+}
+
 static void locked(void) {
     const Width widths[] = {Bits8, Bits16, Bits32, Bits64};
     const i32 offsets[] = {0, 8, -16, 4095 * 8, 1 << 20, -(1 << 20) - 24, 0x12345};
@@ -611,6 +633,11 @@ static void locked(void) {
                     locked_case((LockedOp)op, widths[w], offsets[o], mem0, equal, r0);
                     locked_case((LockedOp)op, widths[w], offsets[o], mem0, equal ^ 1, r0);
                     locked_case((LockedOp)op, widths[w], offsets[o], mem0, equal ^ 0x80, r0);
+                    if (op == LockCompareSwap && o == 0) {
+                        barrier_case(widths[w], mem0, equal, r0);
+                        barrier_case(widths[w], mem0, equal ^ 1, r0);
+                        barrier_case(widths[w], mem0, equal ^ 1ull << (bits_of(widths[w]) - 1), r0);
+                    }
                 }
 }
 
