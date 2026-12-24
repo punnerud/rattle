@@ -153,7 +153,7 @@ wrong |= {
     "an access that the thread hasn't seen": (LZ3, "history.accesses → history.views 0 n ≡ true", "history.accesses → n ≡ n", "records"),
     "a write past the static": (LY1, "copy 0, constant Ty.usize 3", "copy 0, constant Ty.usize 4", "speaks"),
     "a write whose bytes are others": (LY1, "[ [ 7, 14, 21 ] ]", "[ [ 7, 14, 22 ] ]", "speaks"),
-    "a program that doesn't exit": (LY1, '(Mir.system_call "exit_group")', '(Mir.system_call "close")', "speaks"),
+    "a program that doesn't exit": (LY1, '(Mir.system_call "exit_group")', '(Mir.system_call "close")', "exits"),
     "a program that says that it doesn't write": (LY3, "writes = true", "writes = false", "the_case"),
     "a file that doesn't import write": (LY3, "symbol_for_call reads_file,\n      symbol_for_call writes_file", "symbol_for_call reads_file,\n      symbol_for_call reads_file", "the_case"),
 }
