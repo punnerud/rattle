@@ -9,6 +9,7 @@ from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, 
 from Rattle.arm64_darwin.specs.Chip use Computes
 from Rattle.arm64_darwin.specs.Lemmas.CallingCore use CallsC, HasCalledC, IsOurs, MayCallC
 from Rattle.arm64_darwin.specs.Lemmas.CallingOut use reserve
+from Rattle.arm64_darwin.specs.Lemmas.Stub use ImageIsRead
 from Rattle.assembler.specs.Assembler use Fragment, Is, Meets, Placement, RefersToSymbol, ◌▹◌
 from Rattle.assembler.specs.Follows use AllPass, Chip, Runs, Shows, advances, arrives, core_of
 from Rattle.assembler.specs.Instructions use
@@ -19,7 +20,7 @@ from Rattle.assembler.specs.Instructions use
 from Rattle.assembler.specs.Lemmas.Bytes use
     load-lt, load-stored, load_cong, load_unchanged, stored_writes
 from Rattle.assembler.specs.Lemmas.Running use
-    From, Goal, Runner, World, after_a_step, after_an_instruction, assume_valid, end_is_low,
+    From, Goal, Runner, World, after_a_step, after_an_instruction, assume_valid, call_ends_low,
     forget_instruction, forget_step, from_state, has_aborted, may_read, moved, rights_of, run,
     run_branch_out, run_call, run_load_address, same_address, state_of, symbol_is_low, take_step,
     the_processor, world_of
@@ -258,3 +259,294 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
   run_saves (lifts source ∷ others) inside code frame then =
       run code.first tt tt refl
         (run_saves others (grind_qf only inside) code.rest (with_rax _ frame) then)
+
+-- Registers that the frame says nothing of may change.
+same_frame : {low : ℕ} {first now after : Core}
+    → InFrame low first now
+    → after.register Rsp ≡ now.register Rsp
+    → after.register Rbx ≡ now.register Rbx
+    → after.register Rbp ≡ now.register Rbp
+    → after.register R12 ≡ now.register R12
+    → after.register R13 ≡ now.register R13
+    → after.register R14 ≡ now.register R14
+    → after.register R15 ≡ now.register R15
+    → after.bytes ≡ now.bytes
+    → InFrame low first after
+same_frame frame rsp rbx rbp r12 r13 r14 r15 bytes = record {
+  has_rsp = rsp ∙ frame.has_rsp;
+  has_limit = frame.has_limit;
+  has_room = frame.has_room;
+  is_low = frame.is_low;
+  rbx = rbx ∙ frame.rbx;
+  rbp = rbp ∙ frame.rbp;
+  r12 = r12 ∙ frame.r12;
+  r13 = r13 ∙ frame.r13;
+  r14 = r14 ∙ frame.r14;
+  r15 = r15 ∙ frame.r15;
+  leaves = λ address apart. ap (λ (all : ℕ → ℕ). all address) bytes ∙ frame.leaves address apart;
+}
+
+-- C's answer is in the block, which starts the frame.
+pub record IsAnswered (low : ℕ) (function : Computes) (first now : Core) : Type 0 where
+  pub frame : InFrame low first now
+  pub given : ℕ → ℕ
+  pub is_answer :
+      load 8 (first.register Rsp - frame_size) now.bytes % 2 ^ function.bits ≡ function.gives given
+
+-- What the adapter leaves.
+pub record IsDone (low : ℕ) (function : Computes) (first : Core) (pc : ℕ) (last : Core)
+    : Type 0 where
+  pub is_there : pc ≡ load 8 (first.register Rsp) first.bytes
+  pub has_popped : last.register Rsp ≡ first.register Rsp + 8
+  pub rbx : last.register Rbx ≡ first.register Rbx
+  pub rbp : last.register Rbp ≡ first.register Rbp
+  pub r12 : last.register R12 ≡ first.register R12
+  pub r13 : last.register R13 ≡ first.register R13
+  pub r14 : last.register R14 ≡ first.register R14
+  pub r15 : last.register R15 ≡ first.register R15
+  pub leaves : (address : ℕ)
+      → (address < low) ⊎ (first.register Rsp ≤ address)
+      → last.bytes address ≡ first.bytes address
+  pub given : ℕ → ℕ
+  pub is_answer : last.register Rax % 2 ^ 32 ≡ function.gives given
+
+low_half : (address : ℕ) (bytes : ℕ → ℕ) → load 4 address bytes ≡ load 8 address bytes % 2 ^ 32
+unfolding load
+low_half address bytes = omega
+
+low_word : (word : ℕ) → word < 2 ^ 32 → sign_extend 32 word % 2 ^ 32 ≡ word
+unfolding sign_extend
+low_word word small = grind_qf only small
+
+mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : World runner} {low : ℕ}
+    {first : Core} (writes : IsFree low first (is_writable runner.setting w.memory w.touched))
+    (reads : IsFree low first (may_read w)) (function : Computes) where
+  run_answer : {from to : ℕ} {now : Core}
+      → function.bits ≡ 32
+      → load 8 (first.register Rsp) first.bytes < 2 ^ 47
+      → answering at from to
+      → IsAnswered low function first now
+      → ((pc : ℕ) (last : Core) → IsDone low function first pc last → From goal w pc last)
+      → From goal w from now
+  run_answer {now = now} is_word can_return code answered then =
+      let frame = answered.frame in
+      let block = first.register Rsp - frame_size in
+      let block_place : wrap (now.register Rsp + 0) ≡ block =
+        frame_place 0 frame (omega only tt) ∙ omega in
+      let kept_place : wrap (now.register Rsp + 224) ≡ block + 224 =
+        frame_place 224 frame (omega only tt) in
+      let allowed =
+        λ (allows : (address : ℕ) → Bool) (free : IsFree low first allows) (start size : ℕ)
+            (inside : (block ≤ start) × (start + size ≤ first.register Rsp + 8)).
+          in_frame {low = low} {first = first} allows start size free
+            (omega only (inside, frame.has_room), inside.1, frame.is_low) in
+      let word = load 4 (wrap (now.register Rsp + 0)) now.bytes in
+      let kept = stored 4 (wrap (now.register Rsp + 224)) word now.bytes in
+      let again = load 4 (wrap (now.register Rsp + 224)) kept in
+      let is_word_small : word < 2 ^ 32 = load-lt 4 (wrap (now.register Rsp + 0)) now.bytes in
+      let same : again ≡ word =
+        load-stored 4 (wrap (now.register Rsp + 224)) word now.bytes ∙ omega only is_word_small in
+      let is_top : wrap (now.register Rsp + 360 + 0) ≡ first.register Rsp =
+        omega only (frame.has_rsp, frame.has_room, frame.is_low) in
+      let still =
+        stays_in_frame 4 224 word
+          (same_frame {after = set_register Rcx word now} frame refl refl refl refl refl refl refl
+            refl)
+          (omega only tt) in
+      let has_return : load 8 (wrap (now.register Rsp + 360 + 0)) kept
+          ≡ load 8 (first.register Rsp) first.bytes =
+        ap (λ place. load 8 place kept) is_top
+        ∙ load_cong 8 (first.register Rsp) (first.register Rsp) first.bytes kept
+            λ i _. ap (◌% 256) (still.leaves (first.register Rsp + i) (inr omega)) in
+      run code.first tt
+        (allowed (may_read w) reads _ 4
+          (omega only block_place, omega only (block_place, frame.has_room)))
+        refl
+        (run code.rest.first tt
+          (allowed (is_writable runner.setting w.memory w.touched) writes _ 4
+            (omega only kept_place, omega only (kept_place, frame.has_room)))
+          refl
+          (run code.rest.rest.first tt
+            (allowed (may_read w) reads _ 4
+              (omega only kept_place, omega only (kept_place, frame.has_room)))
+            refl
+            (run code.rest.rest.rest.first tt tt refl (
+              run code.rest.rest.rest.rest.first tt tt refl (
+                run code.rest.rest.rest.rest.rest
+                  (subst⁻¹ (λ place. place < 2 ^ 47) has_return can_return)
+                  (allowed (may_read w) reads _ 8
+                    (omega only (is_top, frame.has_room), omega only is_top))
+                  refl
+                  (then _ _ (record {
+                    is_there = has_return;
+                    has_popped = ap (λ place. place + 8) is_top;
+                    rbx = frame.rbx;
+                    rbp = frame.rbp;
+                    r12 = frame.r12;
+                    r13 = frame.r13;
+                    r14 = frame.r14;
+                    r15 = frame.r15;
+                    leaves = still.leaves;
+                    given = answered.given;
+                    is_answer =
+                        ap (λ it. sign_extend 32 it % 2 ^ 32) same
+                        ∙ low_word word is_word_small
+                        ∙ low_half (wrap (now.register Rsp + 0)) now.bytes
+                        ∙ ap (λ place. load 8 place now.bytes % 2 ^ 32) block_place
+                        ∙ ap (λ bits. load 8 block now.bytes % 2 ^ bits) (sym is_word)
+                        ∙ answered.is_answer;
+                  })))))))
+
+  mod _ (call_c stub : Symbol)
+      (calls : CallsC runner.chip runner.setting.image function
+        (at.image.address call_c)
+        (at.image.address stub))
+      (is_apart : (bytes : ℕ → ℕ)
+        → IsWellFormed runner.setting w.memory bytes
+        → (address : ℕ) → low ≤ address
+        → address < first.register Rsp + 8
+        → runner.setting.image.bytes address ≡ none)
+      (sees_image : ImageIsRead runner.setting.image (may_read w)) where
+    run_call_c : {from to : ℕ} {now : Core}
+        → function.bits ≡ 32
+        → load 8 (first.register Rsp) first.bytes < 2 ^ 47
+        → calling_out call_c stub at from to
+        → InFrame low first now
+        → ((pc : ℕ) (last : Core) → IsDone low function first pc last → From goal w pc last)
+        → From goal w from now
+    run_call_c {now = now} is_word can_return code frame then =
+        let R = now.register Rsp in
+        let there = at.image.address stub in
+        let is_stub_low = symbol_is_low at.image stub in
+        let top = first.register Rsp in
+        let allows = is_writable runner.setting w.memory w.touched in
+        let place = λ (offset : ℕ) (small : offset < 4096). frame_place offset frame small in
+        let allowed =
+          λ (start size : ℕ) (inside : (low ≤ start) × (start + size ≤ first.register Rsp + 8)).
+            in_frame {low = low} {first = first} allows start size writes
+              (inside.0, inside.1, frame.is_low) in
+        let at_72 : wrap (R + 72) ≡ top - 360 + 72 = place 72 (omega only tt) in
+        let at_80 : wrap (R + 80) ≡ top - 360 + 80 = place 80 (omega only tt) in
+        let in_72 : R + 72 ≡ wrap (R + 72) =
+          omega only (frame.has_rsp, frame.has_room, frame.is_low) in
+        let in_80 : R + 80 ≡ wrap (R + 80) =
+          omega only (frame.has_rsp, frame.has_room, frame.is_low) in
+        let with_callee = stored 8 (wrap (R + 72)) there now.bytes in
+        let with_both = stored 8 (wrap (R + 80)) 0 with_callee in
+        let one = stays_in_frame 8 72 there (with_rax there frame) (omega only tt) in
+        let two = stays_in_frame 8 80 0 (with_rax 0 one) (omega only tt) in
+        run_load_address code.first (
+          run code.rest.first tt
+            (allowed _ 8 (omega only (at_72, frame.has_room), omega only (at_72, frame.has_room)))
+            refl
+            (run code.rest.rest.first tt tt refl (
+              run code.rest.rest.rest.first tt
+                (allowed _ 8
+                  (omega only (at_80, frame.has_room), omega only (at_80, frame.has_room)))
+                refl
+                (run code.rest.rest.rest.rest.first tt tt refl (
+                  run_call code.rest.rest.rest.rest.rest.first (symbol_is_low at.image call_c)
+                    (omega only (frame.has_rsp, frame.has_room))
+                    (allowed _ 8 (omega only (frame.has_rsp, frame.has_room),
+                      omega only (frame.has_rsp, frame.has_room)))
+                    λ junk. forget_instruction (
+                      assume_valid λ valid.
+                        let back = code.rest.rest.rest.rest.rest.middle in
+                        let back_is_low : back < 2 ^ 47 =
+                          call_ends_low code.rest.rest.rest.rest.rest.first in
+                        let s : Core = push back (
+                          set_register Rax junk (
+                            set_register R10 R (record now {
+                              register = (set_register Rax 0 (set_register Rax there now)).register;
+                              bytes = with_both;
+                            }))) in
+                        let pushed = stored_writes 8 (R - 8) back with_both in
+                        let may : MayCallC runner.setting.image (may_read w) allows there s =
+                          record {
+                            are_apart = (omega only (frame.r15, frame.has_limit),
+                                omega only
+                                  (frame.r15, frame.has_limit, frame.has_rsp, frame.has_room),
+                                omega only (frame.has_rsp, frame.has_room),
+                                omega only (frame.has_rsp, frame.has_room),
+                                omega only (frame.has_rsp, frame.has_room, frame.is_low));
+                            may_use = λ address ours.
+                                let inside = in_stack frame address ours in
+                                (reads address inside.0 inside.1, writes address inside.0 inside.1);
+                            none_on_stack =
+                                load_unchanged 8 (R + 80) pushed (inr omega)
+                                ∙ ap (λ a. load 8 a with_both) in_80
+                                ∙ load-stored 8 (wrap (R + 80)) 0 with_callee;
+                            has_callee =
+                                load_unchanged 8 (R + 72) pushed (inr omega)
+                                ∙ load_unchanged 8 (R + 72)
+                                    (stored_writes 8 (wrap (R + 80)) 0 with_callee)
+                                    (inl (omega only in_80))
+                                ∙ ap (λ a. load 8 a with_callee) in_72
+                                ∙ load-stored 8 (wrap (R + 72)) there now.bytes
+                                ∙ omega only is_stub_low;
+                            is_read = sees_image;
+                            has_image = valid.well_formed.has_image;
+                            is_apart = λ address ours.
+                                let inside = in_stack frame address ours in
+                                is_apart s.bytes valid.well_formed address inside.0 inside.1;
+                          } in
+                        run_on_chip
+                          (λ last.
+                            HasCalledC function s (runner.chip.program_counter last.registers)
+                              (core_of runner.chip last))
+                          (λ registers shows. calls (may_read w) allows registers s shows may)
+                          λ last called.
+                            let is_back : back ≡ runner.chip.program_counter last.registers = sym (
+                              called.is_there
+                              ∙ load-stored 8 (R - 8) back with_both
+                              ∙ omega only back_is_low) in
+                            same_address is_back (
+                              run_answer is_word can_return code.rest.rest.rest.rest.rest.rest
+                                (record {
+                                  frame = record {
+                                    has_rsp =
+                                        called.has_popped
+                                        ∙ omega only (frame.has_rsp, frame.has_room);
+                                    has_limit = frame.has_limit;
+                                    has_room = frame.has_room;
+                                    is_low = frame.is_low;
+                                    rbx = called.keeps_rbx ∙ frame.rbx;
+                                    rbp = called.keeps_rbp ∙ frame.rbp;
+                                    r12 = called.keeps_r12 ∙ frame.r12;
+                                    r13 = called.keeps_r13 ∙ frame.r13;
+                                    r14 = called.keeps_r14 ∙ frame.r14;
+                                    r15 = called.keeps_r15 ∙ frame.r15;
+                                    leaves = λ address apart.
+                                        called.leaves address (λ ours.
+                                          let inside = is_below_top frame address ours in
+                                          omega only (inside, apart))
+                                        ∙ pushed.keeps address
+                                            (omega only (apart, frame.has_rsp, frame.has_room))
+                                        ∙ two.leaves address apart;
+                                  };
+                                  given = called.given;
+                                  is_answer =
+                                      ap
+                                        (λ a.
+                                          load 8 a (core_of runner.chip last).bytes
+                                          % 2 ^ function.bits)
+                                        (sym frame.has_rsp)
+                                      ∙ called.is_answer;
+                                })
+                                then)))))))
+      where
+        is_below_top : (inside_frame : InFrame low first now) (address : ℕ)
+            → ((now.register R15 - reserve ≤ address) × (address < now.register R15 - reserve + 8))
+              ⊎ ((now.register Rsp - 8 - 96 ≤ address) × (address < now.register Rsp - 8 + 8))
+              ⊎ ((now.register Rsp ≤ address) × (address < now.register Rsp + 224))
+            → (low ≤ address) × (address < first.register Rsp)
+        is_below_top held address ours =
+            omega only (ours, held.r15, held.has_limit, held.has_rsp, held.has_room)
+
+        in_stack : (inside_frame : InFrame low first now) (address : ℕ)
+            → ((now.register R15 - reserve ≤ address) × (address < now.register R15 - reserve + 8))
+              ⊎ ((now.register Rsp - 8 - 96 ≤ address) × (address < now.register Rsp - 8 + 8))
+              ⊎ ((now.register Rsp ≤ address) × (address < now.register Rsp + 224))
+            → (low ≤ address) × (address < first.register Rsp + 8)
+        in_stack held address ours =
+            let inside = is_below_top held address ours in (inside.0, omega only inside.1)
