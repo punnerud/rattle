@@ -5,7 +5,8 @@
     RATTLE=... ANTT=... wrong.py OUT [NAME...]     (or `alarms`)
 
 OUT is where ../../check.sh has passed. The changes are made in its tree, and taken back. Each line ends with the
-first error, for a reader to see that the change was refused for what it says."""
+first error, and the whole text is in OUT/said, for a reader to see that the change was refused for what it says. A refusal
+shows nothing if a lemma only spells the old word, or a type or a name no longer fits."""
 import os, re, sys
 sys.dont_write_bytecode = True
 crate = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -31,7 +32,8 @@ LZ1, LZ2, LZ3 = "lemmas/Hearing.antt", "lemmas/HearingWhole.antt", "lemmas/Readi
 LY1, LY2, LY3 = "lemmas/Saying.antt", "lemmas/SayingCode.antt", "lemmas/SayingWhole.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
-# file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
+# file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
+# Several texts change together if both are tuples. Each is then in at least one of the files.
 wrong = {
     "a trap that is a NOP": (S, "break_word = 0xD4200020", "break_word = 0xD503201F", "traps"),
     "the wrong trap panics": (S, "HasWord image registers.pc 0\n", "HasWord image registers.pc break_word\n", "is_darwin"),
@@ -44,7 +46,7 @@ wrong = {
     "a sigaction that never fails": (S, "Gives (sets_up _) _ word = Sigaction.Gives word", "Gives (sets_up _) _ word = int word ≡ 0", "has_answer"),
     "two calls with one name": (S, "115, 95, 97, 108, 108 ]", "115, 95, 97, 110, 121 ]", "found_call"),
     "libSystem in the program's code": (LE, "example_address name = 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", "calls_are_outside"),
-    "pages that aren't whole": (LE, "[ 2 ^ 42 ]", "[ 2 ^ 42 + 4096 ]", "gets_pages"),
+    "pages that aren't whole": (LE, ("[ 2 ^ 42 ]", "(pos (2 ^ 42))"), ("[ 2 ^ 42 + 4096 ]", "(pos (2 ^ 42 + 4096))"), "gets_pages"),
     "SP not at 16": (LE, "2 ^ 41 + 2 ^ 20;", "2 ^ 41 + 2 ^ 20 + 8;", "asks_for_pages"),
     "no room for libSystem": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 21", "asks_for_pages"),
     "one command too few": (W, "0, 2, 15, 776", "0, 2, 14, 776", "parses"),
@@ -81,7 +83,7 @@ wrong = {
     "tables twice as large": (LA, "can.tables ≡ 2 ^ 28", "can.tables ≡ 2 ^ 29", "goes_on"),
     "an entry point after the first word": (LA, "now.registers.pc ≡ entry\n", "now.registers.pc ≡ entry + 4\n", "begins"),
     "main at another symbol": (LA, "main_at = address_in image main_symbol", "main_at = address_in image room_symbol", "has_distances"),
-    "a stack that isn't in the room": (LA, "stored 8 (room_at + 61432) back told", "stored 8 (room_at + 61440) back told", "ready_is_as_written"),
+    "a stack that isn't in the room": (f"{LX} {LM} {LA} {LG}", ("0xD29DFF11", "61432"), ("0xD29E0011", "61440"), "is_entry"),
     "leaving from main's first word": (LA, "now.registers.pc ≡ back\n", "now.registers.pc ≡ main_at\n", "ends_at_exit"),
     "a function that isn't there": (LW, "(program it).functions 0 ≡", "(program it).functions 1 ≡", "is_whole_program"),
     "thread locals somewhere else": (LW, "first_local = room_there + 61440", "first_local = room_there + 61448", "runs_main"),
@@ -132,7 +134,8 @@ wrong |= {
     "another signal": (LX, "0xD28001A0", "0xD28001C0", "asks"),
     "an action a word too early": (LX, "0x10000401", "0x100003E1", "asks"),
     "an action that doesn't ignore": (LX, "size ∷ 1 ∷ 0", "size ∷ 0 ∷ 0", "ignores"),
-    "a test of the stack the wrong way round": (LX, "0xB4000051", "0xB5000051", "compares"),
+    "a test of the stack the wrong way round": (f"{LX} {LO1}", ("0xCB140091", "sum sub 17 4 20", "(floor + (2 ^ 64 - table))"),
+        ("0xCB040291", "sum sub 17 20 4", "(table + (2 ^ 64 - floor))"), "compares"),
     "a stack that libSystem's room is part of": (LX, "0xD2A00031", "0xD2800031", "compares"),
     "a limit without its reserve": (LX, "0x8B1101EF", "0xD503201F", "gives"),
     "a stack of more than macOS promises": (LC1, "(size ≤ 2 ^ 23)", "(size ≤ 2 ^ 24)", "stack_is_given"),
@@ -194,8 +197,9 @@ wrong |= {
     # Programs with these routines.
     "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
     "a new thread without room": (S, "→ MayCall may_call child.sp", "→ MayCall may_call parent.sp", "keeps_good"),
-    "a promise about the first thread only": (LC1, "is_good = is_good_first;", "is_good = (has_room_first, λ _ _ _. refl);", "starts"),
-    "no look at which words write SP": (LC1, "(never_writes : NeverWrites image)", "(never_writes : Unit {0})", "keeps_good"),
+    "a promise about the first thread only": (LC1, "is_good = is_good_first;", "is_good = (has_room_first, λ _ _ needs. grind_qf only needs);", "starts"),
+    "no look at which words write SP": (LC1, ("(never_writes : NeverWrites image)", "the_host never_writes\n"),
+        ("(never_writes : Unit {0})", "the_host (λ _ _ _ is_aligned has means. grind_qf only (is_aligned, has, means))\n"), "keeps_good"),
     "libSystem without the room that dyld leaves": (LC1, "→ on_stack process.stack name stack_pointer ≡ true\n            →", "→ on_stack process.stack name (stack_pointer + 8) ≡ true\n            →", "has_room_first"),
     "read's import for write": (LC1, "has_import 3 24", "has_import 2 16", "imports"),
     "write without a routine": (LV2, "→ HasRoutine among (Runtime (named \"write\")) (moving_code loads_write)", "→ Unit {0}", "by_writing"),
@@ -248,19 +252,73 @@ wrong |= {
     "a check that lets threads through without their routines": (QU, "  asks = uses.threads;", "  asks = true;", "serves"),
     "a host that closes no page below a thread": (HO, "            guard = cond spawns 16384 0;\n            guard_is_pages = elim spawns as (λ b. cond b 16384 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];", "            guard = cond spawns 0 0;\n            guard_is_pages = elim spawns as (λ b. cond b 0 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];", "has_spawn"),
     "a new thread that is handed two words": (HO, "            handed = cond spawns 3 0;", "            handed = cond spawns 2 0;", "has_spawn"),
-    "the two mapping functions in each other's places": (CO, "mapping_symbol, task_symbol ]", "task_symbol, mapping_symbol ]", "imports"),
+    # The table's place 10 is what `map_pages` calls for the mapping. That it's this function is said by itself here.
+    "the two mapping functions in each other's places": (CO, ("mapping_symbol, task_symbol ]", "to_map = at 10 omega;"),
+        ("task_symbol, mapping_symbol ]", "to_map = let is_tenth : get_or thread_names 10 [] ≡ mapping_symbol = refl in\n"
+         "                    subst (λ name. IsImported there 128 (process.address_of name)) is_tenth (at 10 omega);"), "imports"),
     "a thread that takes less than its guard and its page": (CO, "cond uses.threads (locals_in layout + 36919)", "cond uses.threads (locals_in layout + 20535)", "covers_too"),
-    "a new thread's room that nothing promises": (CO, "λ used. (has_threads used).new_stack_has_room parent child forks", "λ used _ _. (is_darwin.new_stack_has_room parent child forks).to_add", "keeps_good"),
-    "transfers among the services with no number": (TH, "is_transfer (finds_transfer _) = true", "is_transfer (finds_transfer _) = false", "tells_nothing"),
-    "a program that says it has threads, and imports nothing for them": (HW, "threads = false }", "threads = true }", "the_case"),
-    "a program linked without the object of the six routines": ("lemmas/Joined.antt", "first ∷ cond threads [ thread_object ] []", "first ∷ cond threads [] []", "has_thread_routines"),
+    "a new thread's room that nothing promises": (CO, "λ used. (has_threads used).new_stack_has_room parent child forks",
+        "λ _ _ needs. grind_qf only ((is_darwin.new_stack_has_room parent child forks).to_add, needs)", "keeps_good"),
+    "transfers among the services with no number": (f"{TH} lemmas/ToldThreads.antt",
+        ("is_transfer (finds_transfer _) = true", "tells_nothing (finds_transfer _) _ never = absurd (cc only never)\n"),
+        ("is_transfer (finds_transfer _) = false", "tells_nothing (finds_transfer _) (pos _) never = grind_qf only never\n"
+         "tells_nothing (finds_transfer _) (negsuc _) never = grind_qf only never\n"), "tells_nothing"),
+    "a program that says it has threads, and imports nothing for them": (HW, ("threads = false }", "threads = λ never. absurd (cc only never);"),
+        ("threads = true }", "threads = λ _ k few. (omega only few, grind_qf only few);"), "the_case"),
+    "an object without the routine that wakes": ("lemmas/Joined.antt", "one_of_them 4, one_of_them 5 ]", "one_of_them 4, one_of_them 4 ]", "has_thread_routines"),
     "a spawn that moves SP": ("lemmas/SpawnCode.antt", "    fixed (move 19 4), fixed (move 20 3)", "    fixed 0x910043FF, fixed (move 20 3)", "spawn_is_loose"),
     "an address that is put in SP": ("lemmas/Loose.antt", "(ltb (word % 32) 31 &&", "(ltb (word % 32) 32 &&", "low_leaves"),
     "a word that is filled in twice": ("lemmas/Loose.antt", " && not (is_touched at rest))", " && not (is_touched at []))", "edits_leave"),
     "a branch field in any word": ("lemmas/Loose.antt", "is_right branch word = eqb (word / 2 ^ 26) 5 || eqb (word / 2 ^ 26) 37", "is_right branch _ = true", "branch_leaves"),
 }
+wrong |= {
+    # What each routine promises of threads. The word, its instruction and the step's own reason change together, so
+    # that what is refused is the claim: the solver has to find where it fails.
+    "a wait that is given 0 for the value": ("lemmas/Sleeping.antt lemmas/ShortCode.antt",
+        ("0x2A0603E2", "lsl 0 2 31 6)}", "(word_moved _ _ c.has.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.0)"),
+        ("0x2A1F03E2", "lsl 0 2 31 31)}", "(grind_qf only c.has)"), "waits_for"),
+    "a thread that reads its stack after it is unmapped": ("lemmas/Ending.antt lemmas/Child.antt lemmas/SpawnCode.antt",
+        ("0xD5033BBF, 0, 0xD2800000, 0 ]", "fixed 0x94000018, fixed 0xD2800000,",
+         "leaves_one (movz 0 0 0) (word_at at (code 41 omega refl)) (rw at (omega only is_aligned)) refl\n            refl tt\n"),
+        ("0xD5033BBF, 0, 0xF8400260, 0 ]", "fixed 0x94000018, fixed 0xF8400260,",
+         "leaves_one (ldr bits64 unscaled 0 19 0) (word_at at (code 41 omega refl)) (rw at (omega only is_aligned)) refl\n"
+         "            refl (record { each = λ _ above below. grind_qf only (above, below); is_low = grind_qf only tt })\n"), "leaves"),
+}
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
+# Where the proof only hands a premise on, a change in the premise is refused because the types differ, and that shows
+# nothing. Here the same step is given to the solver, which has to find numbers for which the claim is false.
+# "the steps that the solver is given" below makes the same changes to the proofs alone, and has to be accepted.
+TF = "lemmas/Transferring.antt"
+solved = {
+    "thread locals with an alignment of 16 KiB": ("lemmas/Image.antt", "(inr (small k d inside (ap is_thread_local same)))", "(inr (grind_qf only (small k d inside (ap is_thread_local same))))"),
+    "an access that the thread hasn't seen": (LZ3, "λ n _ below. so_far n (omega only below) in", "λ n _ below. grind_qf only (so_far n (omega only below)) in"),
+    "a callee that changes SP": (TF, "has_sp = back.keeps_stack ∙ there.has_sp;", "has_sp = grind_qf only (back.keeps_stack, there.has_sp);"),
+    "`__error` at the address of `OSAtomicAdd32`": (TF, """      finds_place (gets_number is_add _ _ _) is_error =
+          absurd (cc only (darwin_finds.among asks_error adds_zero (sym is_error ∙ is_add)))
+""", """      finds_place (gets_number is_add _ leaves is) is_error =
+          (leaves, grind_qf only (is, darwin_finds.among asks_error adds_zero (sym is_error ∙ is_add)))
+"""),
+    "a stack of more than macOS promises": (LC1, "suits.size suits.size_fits.1 high", "suits.size (omega only suits.size_fits) high"),
+    "a new thread without room": (LC1, "(is_darwin.new_stack_has_room parent child forks,",
+        "(record {\n                    of_call = λ call. grind_qf only ((is_darwin.new_stack_has_room parent child forks).of_call call);"
+        "\n                    to_find = grind_qf only ((is_darwin.new_stack_has_room parent child forks).to_find);"
+        "\n                    to_add = grind_qf only ((is_darwin.new_stack_has_room parent child forks).to_add);\n                  },"),
+    "a new stack without room": (PR, "          has_threads.new_stack_has_room\n",
+        "          (λ parent child forks symbol needs. grind_qf only (has_threads.new_stack_has_room parent child forks symbol needs))\n"),
+    "a start that the mask isn't clear of": (MP, "by_start (pos _) (_, _, is) = is", "by_start (pos _) (_, _, is) = omega only is"),
+    "an answer in the upper half of X0": (MP, "by_refusal (pos _) (is, _, _) isnt = absurd (isnt is)", "by_refusal (pos _) (is, _, _) isnt = absurd (grind_qf only (is, isnt))"),
+    "a start that is there before the call": (MP, "(did.start (sym is_low_half ∙ is_zero)) place", "(grind_qf only (did.start (sym is_low_half ∙ is_zero))) place"),
+}
+steps_at = {"a new stack without room": "keeps_promise"}
+for name, (file, old, new) in solved.items():
+    path, before, after, step = wrong[name]
+    wrong[name] = (f"{path} {file}", (before, old), (after, new), steps_at.get(name, step))
+controls["the steps that the solver is given"] = (" ".join(dict.fromkeys(file for file, *_ in solved.values())),
+    tuple(old for _, old, _ in solved.values()), tuple(new for *_, new in solved.values()))
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]
+# Refused because a premise is weaker, and the solver shows a case where the claim is then false: the theorem uses that premise.
+premises = {*solved, "no look at which words write SP", "words that write SP", "a promise about the first thread only",
+            "a new thread's room that nothing promises"}
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
 proof.must = lambda *_: None  # It has checked the logic already, and only its words are needed.
@@ -324,13 +382,22 @@ def refused(said, texts):
 
 def read(file): return open(source(file)).read()
 
+def changed(text, old, new):
+    for a, b in zip(old, new) if isinstance(old, tuple) else [(old, new)]: text = text.replace(a, b)
+    return text
+
 for name, (path, old, *_) in {**wrong, **controls}.items():
+    if isinstance(old, tuple):
+        for text in old:
+            if not any(text in read(file) for file in path.split()): sys.exit(f"{name}: not found in {path}: {text!r}")
+        continue
     for file in path.split():
         if old not in read(file): sys.exit(f"{name}: not found in {file}: {old!r}")
 bad = 0
 for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not names else [])]:
     path, old, new, *step = controls.get(name) or wrong[name]
-    code, said, found = check({file: read(file).replace(old, new) for file in path.split()})
+    code, said, found = check({file: changed(read(file), old, new) for file in path.split()})
+    os.makedirs(f"{prove.OUT}/said", exist_ok=True); open(f"{prove.OUT}/said/{name.replace('/', '-')}.txt", "w").write(said)
     if name in controls: good = code == 0; text = "accepted" if good else "REFUSED"
     else:
         # A change that can't even be read shows nothing, as where it names what no `use` line brings in.
@@ -339,6 +406,8 @@ for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not na
         good = code != 0 and any(f == step[0] or path.endswith(".rt") and f.startswith(step[0]) for f in found) and errors and not unread
         text = f"refused in {', '.join(found)}: {(unread or errors or [said])[0][:120]}" if code else "ACCEPTED"
         if unread: text = "NOT READ, " + text
+        if name in premises:
+            good = good and "the goal fails" in said; text += " (the premise is used)"
     bad += not good; print(f"{'ok ' if good else 'BAD'} {name}: {text}", flush=True)
 if not names or "alarms" in names:
     code, said, found = check({"lemmas/Alarm.antt": read("tests/Alarm.antt"), "specs/Lemmas.antt": read("specs/Lemmas.antt") + "pub mod Alarm\n"})
