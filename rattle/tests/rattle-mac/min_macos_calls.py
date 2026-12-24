@@ -14,7 +14,7 @@ from pathlib import Path
 TREE = Path(__file__).resolve().parents[2]
 C_HALF = [*sorted((TREE / "compiler/backend/runtime/darwin").glob("*.c")), *(TREE / "tools/rattle-mac/library" / f"{n}.c" for n in ("start", "panic", "pin", "catch"))]
 HEADERS = """arpa/inet copyfile crt_externs dirent dlfcn errno execinfo fcntl grp libkern/OSAtomic libkern/OSCacheControl mach-o/dyld mach-o/getsect mach/mach
- mach/mach_time mach/mach_vm malloc/malloc netdb netinet/in netinet/tcp os/lock poll pthread pthread/qos pwd sched setjmp signal spawn stdio
+ mach/mach_time mach/mach_traps mach/mach_vm malloc/malloc netdb netinet/in netinet/tcp os/lock poll pthread pthread/qos pwd sched setjmp signal spawn stdio
  stdlib string sys/attr sys/clonefile sys/event sys/file sys/ioctl sys/mman sys/mount sys/random sys/resource sys/select
  sys/socket sys/stat sys/statvfs sys/sysctl sys/time sys/times sys/uio sys/un sys/utsname sys/wait sys/xattr termios time
  ucontext unistd util utime math ctype locale wchar""".split()
@@ -31,6 +31,10 @@ EXPLAINED = {
 
 # `_exit`, `sigaction`, `read` and `write` do the work, and the other two read `errno`. lemmas/SayingWhole.antt has the list.
 PROVED = {"_exit", "sigaction", "read", "write", "__error", "OSAtomicAdd32"}
+# Those for threads and pages (LIBRARY in compiler/backend/runtime/src/macos_arm64/pushed.rt). The last two are declared for
+# every version. XNU's published sources have both from macOS 11 to 14, where `mach_vm_map` calls the first itself.
+PROVED |= {"munmap", "mmap", "mprotect", "__ulock_wait2", "__ulock_wake", "sched_yield", "pthread_create", "pthread_self",
+           "pthread_detach", "pthread_exit", "_kernelrpc_mach_vm_map_trap", "task_self_trap"}
 
 
 def names_in_library():
