@@ -3,9 +3,10 @@
 
 //! Foreign functions, for the steps that can't call them.
 
-use base::Name;
+use base::{ItemId, Name};
 use cli::messages;
 use codegen::{BuildError, Unit};
+use interpreter::{Fault, Outcome};
 use std::collections::HashSet;
 
 /// Refuses an item that has a foreign function's id, since a call of that function would run it.
@@ -33,4 +34,50 @@ pub fn check_ids(unit: &Unit, foreign: &[Name]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// libSystem's functions that std's `sys/interpreted.rt` makes of the interpreter's own calls. Std has that file only on
+/// macOS, so a program for another target gets none of them.
+const INTERPRETED: [&str; 6] = ["read", "write", "_exit", "clock_gettime", "nanosleep", "__error"];
+
+/// The libSystem function that the interpreter runs this one in place of, if any.
+#[never_panics]
+pub fn interpreted(id: ItemId) -> Option<&'static str> {
+    let module = ItemId::root("std").child("sys").child("interpreted");
+    'names: for name in &INTERPRETED {
+        if module.child(name) == id {
+            return Some(*name);
+        }
+    }
+    None
+}
+
+/// The foreign functions that MIR calls, each with its C name. MIR calls an adapter, whose name follows the C name in a
+/// crate's list.
+#[never_panics]
+pub fn adapters(foreign: &[Name]) -> Vec<(ItemId, &str)> {
+    let (mut adapters, mut symbol) = (Vec::new(), "");
+    'names: for name in foreign {
+        let name = name.as_str();
+        if name.ends_with("::adapter") {
+            adapters.push((object::foreign_id(name), symbol));
+        }
+        symbol = name;
+    }
+    adapters
+}
+
+/// The C name of the foreign function whose call stopped the interpreter, if one did.
+#[never_panics]
+pub fn missing<'n>(outcome: &Outcome, adapters: &[(ItemId, &'n str)]) -> Option<&'n str> {
+    let missing = match outcome {
+        Outcome::Faulted(Fault::UnknownItem(id)) => *id,
+        _ => return None,
+    };
+    'adapters: for &(adapter, symbol) in adapters {
+        if adapter == missing {
+            return Some(symbol);
+        }
+    }
+    None
 }
