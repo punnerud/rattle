@@ -10,7 +10,7 @@ from Rattle.assembler.specs.Assembler use
 from Rattle.assembler.specs.Follows use
     AllPass, Allows, HasExecuted, Quietly, Runs, advances, core_of, settles, waits
 from Rattle.assembler.specs.Instructions use
-    Call, Condition, FarJump, FarJumpIf, Instruction, Jump, JumpIf, LoadAddress, R10, R11, R12, R13, R14, R15, R8, R9,
+    Call, Condition, FarCall, FarJump, FarJumpIf, Instruction, Jump, JumpIf, LoadAddress, R10, R11, R12, R13, R14, R15, R8, R9,
     Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, RelativeOp, Rsi, Rsp, Xmm
 from Rattle.assembler.specs.Loaded use IsUserAddress, Linked, displace, rotate_right
 from Rattle.assembler.specs.Machine use
@@ -437,7 +437,8 @@ reference_ends_low : (op : RelativeOp) {target : ℕ} {at : Placement} {from to 
     → IsUserAddress to
 reference_ends_low Jump it = end_is_low it.1.code
 reference_ends_low (JumpIf _) it = end_is_low it.1.code
-reference_ends_low Call it = end_is_low it.1
+reference_ends_low Call it = end_is_low it.1.code
+reference_ends_low FarCall it = end_is_low it.1
 reference_ends_low (LoadAddress _) it = end_is_low it.1
 reference_ends_low FarJump it = end_is_low it.1
 reference_ends_low (FarJumpIf _) it = end_is_low it.1
@@ -450,6 +451,7 @@ ends_low (LoadAddress _) (from_far far) = far.is_low
 ends_low Jump (from_far far) = reference_ends_low Jump far.leaves
 ends_low (JumpIf c) (from_far far) = reference_ends_low (JumpIf c) far.leaves
 ends_low Call (from_far far) = reference_ends_low Call far.leaves
+ends_low FarCall (from_far far) = reference_ends_low FarCall far.leaves
 ends_low FarJump (from_far far) = reference_ends_low FarJump far.leaves
 ends_low (FarJumpIf c) (from_far far) = reference_ends_low (FarJumpIf c) far.leaves
 
@@ -533,14 +535,28 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
         → ((junk : ℕ)
             → From (after_an_instruction goal) w target (push to (set_register Rax junk s)))
         → From goal w from s
-    run_call (from_near (offset, code, lands)) is_low has_room is_allowed rest =
+    run_call (from_near (offset, record { is_far = true; code = code }, lands)) is_low has_room is_allowed rest =
         run_counted code (subst⁻¹ IsUserAddress lands is_low, has_room) is_allowed
           λ _ _.
             same_address (sym lands) (same_core (ap (push to) (set_register-own Rax s)) (rest _))
-    run_call (from_far far) is_low has_room is_allowed rest =
-        let (_, code, lands) = far.leaves in
-        run_counted code (subst⁻¹ IsUserAddress lands (starts_low far.goes_on.first), has_room)
-          is_allowed
-          λ _ _. same_address (sym lands) (
-            forget_instruction (
-              run_jump_far far.goes_on is_low (same_core (pushes_first to target s) (rest target))))
+    run_call (from_near (offset, record { is_far = false; code = code }, lands)) is_low has_room is_allowed rest =
+        run_counted code (subst⁻¹ IsUserAddress lands is_low, has_room) is_allowed
+          λ _ _.
+            same_address (sym lands) (same_core (ap (push to) (set_register-own Rax s)) (rest _))
+    run_call (from_far far) is_low has_room is_allowed rest = by_stub far.leaves
+      where
+        lands_there : {offset : ℕ}
+            → displace to offset ≡ far.stub
+            → From (after_an_instruction goal) w (displace to offset) (push to s)
+        lands_there lands =
+            same_address (sym lands) (
+              forget_instruction (
+                run_jump_far far.goes_on is_low (same_core (pushes_first to target s) (rest target))))
+
+        by_stub : RefersTo Call far.stub at from to → From goal w from s
+        by_stub (_, record { is_far = true; code = code }, lands) =
+            run_counted code (subst⁻¹ IsUserAddress lands (starts_low far.goes_on.first), has_room)
+              is_allowed λ _ _. lands_there lands
+        by_stub (_, record { is_far = false; code = code }, lands) =
+            run_counted code (subst⁻¹ IsUserAddress lands (starts_low far.goes_on.first), has_room)
+              is_allowed λ _ _. lands_there lands
