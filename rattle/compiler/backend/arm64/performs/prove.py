@@ -150,6 +150,7 @@ PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
 STORED = A + "performs/specs/Forms/Stored.antt"
 SHIFTS = A + "performs/specs/Forms/Shifts.antt"
+LANES = A + "performs/specs/Forms/Lanes.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
 SCALARS, SCALAR_CODE = A + "performs/specs/Forms/Scalars.antt", A + "performs/src/scalars.rt"
 KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kinds.rt"
@@ -312,8 +313,14 @@ WRONG = [
     ], None, "arm64_performs contracts"),
     ("128 bits move from the wrong register", VECTORS, "d.n n.n n.n ]) none\n\n-- `LDUR", "d.n n.n d.n ]) none\n\n-- `LDUR", "arm64_performs contracts"),
     ("a load of 128 bits is a store", VECTORS, "load_quad = 0x3CC00000", "load_quad = 0x3C800000", "arm64_performs contracts"),
-    ("the exclusive or of two registers is zero", VECTORS, "= eqb first.n second.n", "= eqb second.n second.n", "arm64_performs contracts"),
-    ("zero comes from an OR", VECTORS, "0x6E201C00", "0x4EA01C00", "arm64_performs contracts"),
+    ("the exclusive or of two registers is an OR", LANES, "= some 0x6E201C00", "= some 0x4EA01C00", "arm64_performs contracts"),
+    ("ANDNPS clears in the other operand", LANES, "(some 0x4E601C00) d second first", "(some 0x4E601C00) d first second", "arm64_performs contracts"),
+    ("lanes of 16 bits are added as lanes of 8", LANES, "lane_size Width.W16 = 0x400000", "lane_size Width.W16 = 0", "arm64_performs contracts"),
+    ("a difference of lanes is a sum", LANES, "some (0x6E208400", "some (0x4E208400", "arm64_performs contracts"),
+    ("the lesser lane is the greater", LANES, "up_to_32 w 0x6E206C00", "up_to_32 w 0x6E206400", "arm64_performs contracts"),
+    ("lanes are compared by order, not for equality", LANES, "up_to_32 w 0x6E208C00", "up_to_32 w 0x6E203400", "arm64_performs contracts"),
+    ("the encoder's ANDNPS clears in the other operand", A + "performs/src/lanes.rt", "of_three(0x4E601C00, d, second, first)", "of_three(0x4E601C00, d, first, second)", "arm64_performs theorem"),
+    ("the encoder adds lanes of another width", A + "performs/src/lanes.rt", "Width::W16 => 0x400000,", "Width::W16 => 0x800000,", "arm64_performs theorem"),
     ("the encoder stores 128 bits of another register", VECTOR_CODE, "0x3C800000, 0, src.n", "0x3C800000, 0, 0", "arm64_performs theorem"),
     ("the lower halves change places", VECTORS, "low_halves_word = three_registers 0x4EC03800", "low_halves_word d n m = three_registers 0x4EC03800 d m n", "arm64_performs contracts"),
     ("a turn goes down", SHIFTS, "ShiftOp.Rol d count = some (extract_word wide d d d (up_from wide count))", "ShiftOp.Rol d count = some (extract_word wide d d d count)", "arm64_performs contracts"),
