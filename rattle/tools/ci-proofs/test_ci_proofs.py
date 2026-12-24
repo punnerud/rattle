@@ -523,19 +523,24 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         def told(change=lambda path, text: text, **more):
             for f in (preflight.text_of, preflight.declared): f.cache_clear()
             read, own = preflight.text_of, functools.cache(lambda path: change(path, read(path)))
-            preflight.faults.clear(); preflight.declared.cache_clear()
-            with unittest.mock.patch.multiple(preflight, text_of=own, by_itself=lambda *_: None, **more): preflight.look()
+            preflight.faults.clear()
+            with unittest.mock.patch.dict(sys.modules), unittest.mock.patch.multiple(preflight, text_of=own, by_itself=lambda *_: None, **more):
+                for name in ("prove", "layers", "parts"): sys.modules.pop(name, None)  # another test may have made it x86's
+                preflight.look()
             preflight.declared.cache_clear()
             return list(preflight.faults)
         self.assertEqual(told(), [])
+        line = 1 + text_of(f"{ci_proofs.ARM64}/prove.py").split('"a return that pops 16 bytes"')[0].count("\n")
+        self.assertTrue(told(lambda path, text: text.replace("pop_word = 0xF8408490", "p") if path.endswith("specs/Encoding.antt") else text)[0].startswith(f"rattle/compiler/backend/arm64/prove.py:{line}: "))
         for end, old, new, said in (("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn let_go<level l>", "names words.release"),
                                     ("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn more<level l>(out: &mut Encoder) {}\npub fn release<level l>", "is written for"),
                                     ("specs/Encoding.antt", "pop_word = 0xF8408490", "popping = 0xF8408490", "a return that pops 16 bytes"),
                                     ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares are_outside"),
                                     ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove")):
             with self.subTest(said): self.assertIn(said, "\n".join(told(lambda path, text: text.replace(old, new) if path.endswith(end) else text)))
-        prove = ci_proofs.load()
-        with unittest.mock.patch.object(prove, "WRONG_ANOTHER", [("one", 2)], create=True): self.assertIn("doesn't know its shape", told()[0])
+        load = ci_proofs.load
+        def with_another(out="/none"): its = load(out); its.WRONG_ANOTHER = [("one", 2)]; return its
+        with unittest.mock.patch.object(ci_proofs, "load", with_another): self.assertIn("doesn't know the shape of WRONG_ANOTHER", told()[0])
         with tempfile.TemporaryDirectory() as at:
             git = lambda *words: subprocess.run(["git", "-C", at, "-c", "user.name=a", "-c", "user.email=a", *words], check=True, capture_output=True, text=True).stdout
             os.makedirs(at + "/read"); put(at + "/read/a", "1"); put(at + "/another", "1"); put(at + "/program", "p")
@@ -546,6 +551,8 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             with unittest.mock.patch.object(preflight, "ROOT", at):
                 preflight.note(at + "/o.measured.json", "HEAD", at + "/program", "/any/where/o.log", ["read", "another"])
                 its = json.loads(text_of(at + "/o.measured.json"))
+                with self.assertRaisesRegex(SystemExit, "as soon as it is added"): preflight.note(at + "/read/o.measured.json", "HEAD", at + "/program", "o.log", ["read"])
+                with self.assertRaisesRegex(SystemExit, "doesn't have gone"): preflight.note(at + "/p.measured.json", "HEAD", at + "/program", "o.log", ["gone"])
                 self.assertEqual((its["log"], its["read"]["read"], len(its["compiler"])), ("o.log", git("rev-parse", "HEAD:read").strip(), 64))
                 put(at + "/README.md", "[here](o.measured.json)\n"); put(at + "/other", "1"); git("add", "."); git("commit", "-q", "-m", "two")
                 self.assertEqual(found(), [])  # nothing that it read has changed

@@ -3,7 +3,7 @@
 """preflight.py: compares references, in a few seconds, before a push and first in ci-proofs. It runs no proof and no test.
 
     preflight.py [--tree FOLDER]                         looks, and fails with a line for each reference that leads nowhere
-    preflight.py note FILE COMMIT PROGRAM LOG PATH...    for a script that measures: writes FILE, a result with what it was made from
+    preflight.py [--tree FOLDER] note FILE COMMIT PROGRAM LOG PATH...    for a script that measures: writes FILE, a result with what it was made from
 
 A result is a file `*.measured.json`. It has the commit, git's own id of each file or folder that was read (`git rev-parse COMMIT:PATH`), the sha256 of the
 compiler and the name of the log. Where HEAD has the same ids, the result holds. Where one differs, it is old: measure again, or write why it may stay in its
@@ -31,6 +31,17 @@ def text_of(path):
     with open(f"{ROOT}/{path}", encoding="utf-8", errors="replace") as f: return f.read()
 
 
+def line_of(path, text):
+    """The file and the line to correct: where the text stands first, or the file alone."""
+    n = text_of(path).find(text)
+    return f"{path}:{text_of(path).count(chr(10), 0, n) + 1}" if n >= 0 else path
+
+
+def row(script, name):
+    """The line of a script's row, which begins with its name."""
+    return f"{line_of(script, json.dumps(name, ensure_ascii=False))}: {name}"
+
+
 @functools.cache
 def files(): return git("ls-files", "-z").split("\0")[:-1]
 
@@ -53,9 +64,12 @@ def ids(commit, paths):
 
 
 def note(file, commit, program, log, paths):
+    paths = [os.path.normpath(p) for p in paths]
+    if inside := [p for p in paths if os.path.realpath(file).startswith(f"{ROOT}/{p}/")]: sys.exit(f"{file} would be a part of {', '.join(inside)}, so it would be old as soon as it is added")
     commit = git("rev-parse", "--verify", commit + "^{commit}").strip()
     found = dict(zip(paths, ids(commit, paths)))
     if not commit or None in found.values(): sys.exit(f"{commit or 'no such commit'} doesn't have {', '.join(p for p, i in found.items() if not i)}")
+    if not os.path.isfile(program): sys.exit(f"there is no compiler {program}")
     with open(program, "rb") as f: own = hashlib.file_digest(f, "sha256").hexdigest()
     with open(file, "w") as f: json.dump({"commit": commit, "compiler": own, "log": os.path.basename(log), "read": found}, f, indent=1); f.write("\n")
 
@@ -70,7 +84,7 @@ def results():
     for path in (f for f in files() if f.endswith(".md")):
         for to in re.findall(r"\]\(([^)\s#]+\.measured\.json)\)", text_of(path)):
             count("links to results")
-            if os.path.normpath(os.path.join(os.path.dirname(path), to)) not in files(): fault(f"{path}: names the result {to}, which isn't there")
+            if os.path.normpath(os.path.join(os.path.dirname(path), to)) not in files(): fault(f"{line_of(path, to)}: names the result {to}, which isn't there")
 
 
 # ------------------------------------------------------------------------------------------------ the wrong variants
@@ -82,14 +96,17 @@ def place(name):
         if os.path.exists(f"{ROOT}/{path}"): return path
 
 
-def edit(who, name, file, pairs, once):
+PROVE = A + "prove.py"
+
+
+def edit(script, name, file, pairs, once):
     """Makes the edits one after another, as the scripts do."""
     path = place(file); count("wrong variants' texts", len(pairs))
-    if not path: return fault(f"{who}, {name}: there is no {file}")
+    if not path: return fault(f"{row(script, name)}: there is no {file}")
     text = text_of(path)
     for old, new in pairs:
         n = text.count(old)
-        if not n or (once and n > 1): fault(f"{who}, {name}: {path} has {n} of: {old[:120]!r}")
+        if not n or (once and n > 1): fault(f"{row(script, name)}: {path} has {n} of: {old[:120]!r}")
         text = text.replace(old, new)
 
 
@@ -117,27 +134,29 @@ def of_prove(prove):
         for it in getattr(prove, name):
             try: found = edits_of(prove, name, it)
             except (TypeError, ValueError): found = None
-            if found is None: fault(f"prove.py's {name}: preflight.py doesn't know its shape"); break
-            for file, pairs in found[0]: edit("prove.py", it[0], file, pairs, name != "WRONG_PROGRAMS")
-            if found[1] and found[1] not in modules(): fault(f"prove.py, {it[0]}: no module is named {found[1]}")
-    for name, (file, pairs) in prove.PROOFS.items(): edit("prove.py", "the proof of " + name, file, pairs, True)
-    for name, file, pair in (("code of one byte", prove.WRITER, prove.ODD_CODE), ("a stub for a NearWord", prove.FIELDS, prove.WORD_WITH_STUB),
-                             ("a reference that may get a stub", prove.REFERENCES, prove.FIELD_WITH_STUB), ("a plain load", prove.LINES, prove.PLAIN_LOAD)): edit("prove.py", name, file, [pair], True)
+            if found is None: fault(f"{line_of(PROVE, name + ' = ')}: preflight.py doesn't know the shape of {name}. Teach it in edits_of"); break
+            for file, pairs in found[0]: edit(PROVE, it[0], file, pairs, name != "WRONG_PROGRAMS")
+            if found[1] and found[1] not in modules(): fault(f"{row(PROVE, it[0])}: no module is named {found[1]}")
+    for name, (file, pairs) in prove.PROOFS.items(): edit(PROVE, name, file, pairs, True)
+    for name, file in (("ODD_CODE", prove.WRITER), ("WORD_WITH_STUB", prove.FIELDS), ("FIELD_WITH_STUB", prove.REFERENCES), ("PLAIN_LOAD", prove.LINES)):
+        old = getattr(prove, name)[0]; count("wrong variants' texts"); path = place(file)
+        if not path or text_of(path).count(old) != 1: fault(f"{line_of(PROVE, name + ' = ')}: {path or file} has {text_of(path).count(old) if path else 0} of: {old[:120]!r}")
 
 
 def of_script(its, part, crates):
     """performs/prove.py's and quick/prove.py's rows: a name, a file, the text, what takes its place, and who refuses it."""
+    script = A + ("performs/prove.py" if part == "o3" else "quick/prove.py")
     for name, file, old, new, where in its.WRONG:
         if part == "o3" and not isinstance(old, str):
-            for f in dict.fromkeys(f for f, *_ in old): edit(part, name, f, [(a, b) for g, a, b in old if g == f], False)
-        else: edit(part, name, file, [(old, new)] if isinstance(old, str) else list(zip(old, new, strict=True)), False)
+            for f in dict.fromkeys(f for f, *_ in old): edit(script, name, f, [(a, b) for g, a, b in old if g == f], False)
+        else: edit(script, name, file, [(old, new)] if isinstance(old, str) else list(zip(old, new, strict=True)), False)
         if where is None: continue
         if part == "o3":
             crate, _, step = where.partition(" ")
-            if crate not in crates or step not in ("contracts", "theorem"): fault(f"o3, {name}: {where} isn't a crate and a step")
+            if crate not in crates or step not in ("contracts", "theorem"): fault(f"{row(script, name)}: {where} isn't a crate and a step")
         else:
             try: its.refused_by((name, file, old, new, where))
-            except Exception as e: fault(f"quick, {name}: nothing can refuse it in {where}: {e}")
+            except Exception as e: fault(f"{row(script, name)}: nothing can refuse it in {where}: {e}")
 
 
 def constants(path):
@@ -155,12 +174,11 @@ def of_darwin():
     its = constants(path)
     for name, (of, old, new, *step) in {**its["wrong"], **its.get("controls", {})}.items():
         for file in of.split():
-            at = f"{A}../macho/{file}" if file.startswith("image/") else f"{A}darwin/{file}"
-            at = os.path.normpath(at); count("wrong variants' texts")
-            if at not in files(): fault(f"darwin, {name}: there is no {at}")
-            elif old not in text_of(at): fault(f"darwin, {name}: {at} has 0 of: {old[:120]!r}")
-        if step and not of.endswith(".rt"): lemma("darwin, " + name, step[0], (A + "darwin/", "rattle/compiler/backend/macho/"))
-    for name in its.get("alarms", []) + its.get("rings", []): lemma("darwin's alarms", name, (A + "darwin/",))
+            its_file = f"rattle/compiler/backend/macho/{file}" if file.startswith("image/") else f"{A}darwin/{file}"; count("wrong variants' texts")
+            if its_file not in files(): fault(f"{row(path, name)}: there is no {its_file}")
+            elif old not in text_of(its_file): fault(f"{row(path, name)}: {its_file} has 0 of: {old[:120]!r}")
+        if step and not of.endswith(".rt"): lemma(row(path, name), step[0], (A + "darwin/", "rattle/compiler/backend/macho/"))
+    for name in its.get("alarms", []) + its.get("rings", []): lemma(row(path, name), name, (A + "darwin/",))
 
 
 def of_words():
@@ -168,10 +186,10 @@ def of_words():
     if path not in files(): return
     its = constants(path)
     if unknown := {n for n in its if n.startswith("WRONG")} - {"WRONG", "WRONG_PAIRS"}: fault(f"{path}: preflight.py doesn't know the shape of {', '.join(sorted(unknown))}")
-    for name, *_ in its.get("WRONG", []) + its.get("WRONG_PAIRS", []): lemma("runtime_words", name, (A + "runtime_words/",))
+    for name, *_ in its.get("WRONG", []) + its.get("WRONG_PAIRS", []): lemma(row(path, name), name, (A + "runtime_words/",))
     for name, old, *_ in its.get("WRONG_PAIRS", []):
         count("wrong variants' texts")
-        if old not in text_of("rattle/compiler/backend/runtime/words/specs/Pairs.antt"): fault(f"runtime_words, {name}: Pairs.antt has 0 of: {old!r}")
+        if old not in text_of("rattle/compiler/backend/runtime/words/specs/Pairs.antt"): fault(f"{line_of(path, json.dumps(old))}: {name}: Pairs.antt has 0 of: {old!r}")
 
 
 def lemma(who, name, folders):
@@ -185,12 +203,12 @@ def rows(path, crates):
     """A row is `Rattle-CRATE-...`, and its hash is only for recheck.py, which reads the terms."""
     if path not in files(): return
     seen = set()
-    for line in text_of(path).splitlines():
+    for n, line in enumerate(text_of(path).splitlines(), 1):
         if line.startswith("#") or not line.strip(): continue
         count("rows of theorems"); name = line.split("\t")[0]; m = re.match(r"Rattle-(\w+)-", name)
-        if name in seen: fault(f"{path}: {name} is there twice")
+        if name in seen: fault(f"{path}:{n}: {name} is there twice")
         seen.add(name)
-        if m and m[1] not in crates: fault(f"{path}: {name} is about {m[1]}, which the script doesn't prove")
+        if m and m[1] not in crates: fault(f"{path}:{n}: {name} is about {m[1]}, which the script doesn't prove")
 
 
 def entry_points():
@@ -203,8 +221,8 @@ def entry_points():
     known = set(re.findall(r'^    \("(\w+)", "(\w+)"\):', table[1], re.M))
     has = {(m, n) for m in ("control", "words", "floats", "vectors") for n in re.findall(r"(?m)^pub fn (\w+)<level l>\(out: &mut Encoder", text_of(f"{at}{m}.rt"))}
     count("entry points", len(has))
-    if len(has) != int(count_of[1]): fault(f"{path}: is written for {count_of[1]} entry points, and the encoder has {len(has)}. Not named in it: {', '.join('.'.join(e) for e in sorted(has - known))}")
-    if gone := known - has: fault(f"{path}: names {', '.join('.'.join(e) for e in sorted(gone))}, which the encoder doesn't have")
+    if len(has) != int(count_of[1]): fault(f"{line_of(path, 'len(seen) != ')}: is written for {count_of[1]} entry points, and the encoder has {len(has)}. Not named in it: {', '.join('.'.join(e) for e in sorted(has - known))}")
+    for module, name in sorted(known - has): fault(f"{line_of(path, f'("{module}", "{name}")')}: names {module}.{name}, which the encoder doesn't have")
 
 
 def by_itself(what, *words):
@@ -236,9 +254,9 @@ def look():
 def main():
     global ROOT
     words = sys.argv[1:]
-    if words[:1] == ["note"] and len(words) > 5: return note(words[1], words[2], words[3], words[4], words[5:])
-    if words[:1] == ["--tree"] and len(words) == 2: ROOT = os.path.realpath(words[1])
-    elif words: sys.exit(__doc__)
+    if words[:1] == ["--tree"] and len(words) > 1: ROOT, words = os.path.realpath(words[1]), words[2:]
+    if words[:1] == ["note"] and len(words) > 5: return note(os.path.join(ROOT, words[1]), words[2], words[3], words[4], words[5:])
+    if words: sys.exit(__doc__)
     look()
     print("looked at " + ", ".join(f"{n} {what}" for what, n in looked.items()))
     if faults: print("\n".join(faults)); sys.exit(f"preflight: {len(faults)} references that don't hold")
