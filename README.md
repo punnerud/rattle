@@ -32,7 +32,7 @@ Homebrew installs Bash and Python for project builds and proofs. No checkout is 
 For everyday builds, use the default baseline compiler. Quick targets shorter
 build times. [Native ARM64 O3](rattle/tools/arm64-port/M6-native/) targets faster
 programs. Both are experimental on macOS. Quick is in the prebuilt compiler, and O3 needs a source build.
-The prebuilt compiler writes ARM64 code with an encoder that isn’t proved yet, in the baseline and in Quick alike.
+The prebuilt compiler of December 23 still has our older encoder, which isn’t proved, in the baseline and in Quick alike.
 
 **[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/rattle-native-aarch64-macos-2026-12-23c) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
@@ -59,14 +59,15 @@ the answers compared. The package `rattle-native` is experimental, and proves no
 
 ## Status
 
-The port builds and runs programs, and is still experimental. **The proofs don't yet reach the ARM64 code that the compiler
-writes**, so ordinary builds trust the code generator, the linker and the runtime. That is what M7 is for.
+The port builds and runs programs, and is still experimental. Every ARM64 instruction that the baseline compiler in this
+repository writes now comes from a proved encoder. **That isn't yet a proof of a finished program**: the runtime, macOS linking,
+threads and calls to the system are still trusted. That is what the rest of M7 is for.
 
 - [x] Native compiler and proof driver, Quick development builds (M5), optimized O3 builds (M6, opt-in)
 - [x] Files, processes, threads, sockets, C and Rust calls, static libraries
 - [ ] **M7**. Prove that the linked ARM64 program does what the verified MIR says
   - [ ] **M7.1** Instructions and their encoding
-    - [ ] Baseline generator
+    - [x] Baseline generator
     - [ ] Quick
     - [ ] O3
   - [ ] **M7.2** From MIR to code

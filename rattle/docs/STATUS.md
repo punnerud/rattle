@@ -107,11 +107,28 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
     backend emits and prove that its encoding implements those semantics. It's done when all three are:
-    - [ ] **Baseline generator.** [One theorem](../tools/arm64-port/M7-follows/README.md) shows that ARM64 words for the
-      integer, float, vector, memory and call forms keep the original's processor contract. The compiler
-      uses that encoder, which is roscopeco's with our changes. Still open: the whole check from nothing, and speed and size measured.
-      This box is about words with a meaning: each word that the compiler writes comes from a proved encoder. What the runtime's
-      routines do with those words is M7.6.
+    - [x] **Baseline generator.** Each ARM64 word that it writes comes from a proved encoder.
+      [One theorem](../tools/arm64-port/M7-follows/README.md) shows that the words for the integer, float, vector, memory and call
+      forms keep the original's processor contract. The compiler uses that encoder, which is roscopeco's with our changes, unless
+      it is built with an option that needs the older one.
+      - **Checked from nothing on GitHub**, 24 December, commit `1b04eb2c5`:
+        [1349 steps in 29 jobs, none reused](https://github.com/punnerud/rattle-mpe/actions/runs/51511820075), for ARM64 and x86-64.
+        The proofs refused 32 wrong versions of the code and 6 of the processor model, a Mac refused 27 of the model, and 8 controls
+        were accepted. GitHub shows that run as failed, for two faults in our lists and none in a proof: the second checker lacked
+        two rows, and the plan lacked 21 of the versions that the Mac refused.
+      - **AnTT's second checker**, which has no elaborator, then read those proofs again with two kernels: 42 theorems, and none of
+        them rests on an axiom. GitHub's [run 51534220886](https://github.com/punnerud/rattle-mpe/actions/runs/51534220886) on
+        `50a023d8d` accepted all the proofs and stopped at two rows of our list, since M7.1 had changed what `runtime` and `hosted`
+        state. We compared both statements with the earlier ones, premise by premise, read each definition that had changed under
+        the other rows, and corrected the two. The whole check then passed on an M3 Pro, on the proofs from GitHub, and it refused
+        the wrong ones that it has to refuse.
+      - **Tests.** The original's series gives the recorded result in all 949 baseline rows: 902 pass, 28 are skipped and 19 fail.
+      - **Size and speed.** Finished programs are 1.6 to 1.9 times as large as with the older encoder of the release of 23 December,
+        and took 15 to 52 % more cycles in seven programs. The next release waits until that is better.
+
+      This box is about words with a meaning. Not in it: what the runtime's routines do with their words (M7.6), the order that other
+      threads see (M7.4), that a linker's stub leads to its function (M7.7), and the runtime's C code. The model of the processor is
+      trusted, and [compared with real chips](../compiler/backend/arm64/README.md#what-is-assumed).
     - [ ] **Quick.** Its own encoder isn't proved for ARM64 yet. In a count over 28,652 functions, 22,607 (79 %) used only
       forms that have ARM64 words. This counts the x86 forms that Quick writes for them. It doesn't count functions whose
       ARM64 code has been run. What the others lack is mostly atomic accesses and shifts.
@@ -219,6 +236,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     For Quick and O3, the crates that turn proved functions into a program (`specializing`, `specialized` and `backend`)
     aren't checked for ARM64: their statements are about an x86 process on Linux. So it isn't shown yet that the right
     functions are joined, also where one generator hands over to the next, or that statics and thread locals start right.
+    In all, [26 crates](../tools/arm64-port/M7/UNCHECKED.md) have a theorem that is checked for x86-64 only, among them the passes
+    that optimize MIR.
 
 ### Before calling the Apple Silicon port complete
 
