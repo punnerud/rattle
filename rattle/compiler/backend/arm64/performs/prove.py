@@ -338,8 +338,7 @@ WRONG = [
         (LANE_LEMMAS, "0x6E206C00 omega Lanewise.umin Width.W8 is_umin_8", "0x6E206400 omega Lanewise.umax Width.W8 is_umax_8"),
     ], None, "arm64_performs contracts"),
     ("lanes are compared by order, not for equality", LANES, [
-        (LANES, "up_to_32 w 0x6E208C00", "up_to_32 w 0x4E203400"),
-        (LANE_LEMMAS, "is_and, is_bic,", "is_and, is_bic, is_cmgt_8,"),
+        (LANES, "LaneOp.Eq w) = some (0x6E208C00", "LaneOp.Eq w) = some (0x4E203400"),
         (LANE_LEMMAS, "0x6E208C00 omega Lanewise.cmeq Width.W8 is_cmeq_8", "0x4E203400 omega Lanewise.cmgt Width.W8 is_cmgt_8"),
     ], None, "arm64_performs contracts"),
     ("the encoder's ANDNPS clears in the other operand", A + "performs/src/lanes.rt", "of_three(0x4E601C00, d, second, first)", "of_three(0x4E601C00, d, first, second)", "arm64_performs theorem"),
@@ -541,6 +540,14 @@ WRONG = [
     ("a floor is a ceiling", SCALARS, "unary_opcode FloatUn.Floor = some 0x1E254000", "unary_opcode FloatUn.Floor = some 0x1E24C000", "arm64_performs contracts"),
     ("the encoder multiplies where it should divide", SCALAR_CODE, "registers(0x1E201800 + double", "registers(0x1E200800 + double", "arm64_performs theorem"),
     ("a fused sum adds the first operand", SCALARS, "if_double f + d * 2 ^ 10) 16 x y", "if_double f + x * 2 ^ 10) 16 x y", "arm64_performs contracts"),
+    ("the least lane by its sign is taken without it", LANES, [
+        (LANES, "up_to_32 w 0x4E206C00", "up_to_32 w 0x6E206C00"),
+        (LANE_LEMMAS, "0x4E206C00 omega Lanewise.smin Width.W8 is_smin_8", "0x6E206C00 omega Lanewise.umin Width.W8 is_umin_8"),
+    ], None, "arm64_performs contracts"),
+    ("a clamped sum of lanes wraps", LANES, [
+        (LANES, "some (0x6E200C00 + lane_size w)", "some (0x4E208400 + lane_size w)"),
+        (LANE_LEMMAS, "0x6E200C00 omega Lanewise.uqadd Width.W8 is_uqadd_8", "0x4E208400 omega Lanewise.add Width.W8 is_add_8"),
+    ], None, "arm64_performs contracts"),
     ("a sum of doubles by lanes is of singles", LANES, "float_lane_size Float.F64 = 0x400000", "float_lane_size Float.F64 = 0", "arm64_performs contracts"),
     ("less by lanes is asked in x86's order", LANES, "word_of_three (some (0x6EA0E400 + float_lane_size f)) d second first", "word_of_three (some (0x6EA0E400 + float_lane_size f)) d first second", "arm64_performs contracts"),
     ("a difference by lanes is a sum", LANES, "some (0x4EA0D400 + float_lane_size f)", "some (0x4E20D400 + float_lane_size f)", "arm64_performs contracts"),
