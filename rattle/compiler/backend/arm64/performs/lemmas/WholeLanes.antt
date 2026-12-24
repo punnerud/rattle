@@ -6,9 +6,10 @@ from Arm64.State use Registers, vector
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_performs.specs.Forms.Common use is_ours
 from Rattle.arm64_performs.specs.Forms.Lanes use blend_words, in_one_word, lanes_list, mixed_list
+from Rattle.arm64_performs.specs.Forms.Packed use shift_64_words
 from Rattle.arm64_performs.specs.Forms.Memory use Way, access_word, way_to
 from Rattle.arm64_performs.specs.Forms.Vectors use
-    load_quad, mixed_words, vector_fetched, vector_fetched_by, vector_operation_words, with_second
+    load_quad, mixed_words, vector_fetched, vector_fetched_by, shift_64_list, vector_operation_words, with_second
 from Rattle.arm64_performs.specs.Lemmas.Blending use blend_runs
 from Rattle.arm64_performs.specs.Lemmas.Ending use ends_still
 from Rattle.arm64_performs.specs.Lemmas.Integers use both_words, plain_op
@@ -17,6 +18,7 @@ from Rattle.arm64_performs.specs.Lemmas.Memory use Quiet
 from Rattle.arm64_performs.specs.Lemmas.Packing use Pack, packs_are_sound
 from Rattle.arm64_performs.specs.Lemmas.PackedLanes use distances_run, products_run
 from Rattle.arm64_performs.specs.Lemmas.Places use way_usable
+from Rattle.arm64_performs.specs.Lemmas.ShiftingEach use op_of, shift_32_runs, shift_64_runs
 from Rattle.arm64_performs.specs.Lemmas.Several use LaneRuns, are_words, tested_words_are_sound, walks
 from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, are_ours
 from Rattle.arm64_performs.specs.Lemmas.Stepping use stands
@@ -24,11 +26,11 @@ from Rattle.arm64_performs.specs.Lemmas.Vectors use fetches_vector
 from Rattle.arm64_performs.specs.Shown use permissions
 from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, on
 from Rattle.assembler.specs.Follows use arrives
-from Rattle.machine.types use Vreg
+from Rattle.machine.types use Vreg, Width
 from Rattle.x64.specs.Exec use exec, meaning
 from Rattle.x64.specs.State use Core, State, address
 from Rattle.x64.types use
-    Coding, Mem-Type as Mem, Op-Type as Op, Xm, vector-Mix as Mix, vector-PackedOp as PackedOp, vector-Whole as Whole
+    Coding, Mem-Type as Mem, Op-Type as Op, ShiftOp, Xm, vector-Mix as Mix, vector-PackedOp as PackedOp, vector-Whole as Whole
 from RattleFunction.Processor use plain
 from RattleLemmas.Instructions use perform
 from RattleLemmas.Memory use allowed, can_read, load_bytes, update
@@ -88,7 +90,15 @@ one_run _ _ _ none code never _ = absurd (none-ne-some code never)
 operation_runs : (by : Whole) (d a b : ℕ) (code : List ℕ) → lanes_list by d a b ≡ some code → LaneRuns (by_lanes by a) d a b code
 operation_runs (Whole.Packed PackedOp.Psadbw) d a b code is = subst (LaneRuns _ d a b) (same_some is) (distances_run d a b)
 operation_runs (Whole.Packed PackedOp.Pmuludq) d a b code is = subst (LaneRuns _ d a b) (same_some is) (products_run d a b)
+operation_runs (Whole.ShiftBy ShiftOp.Shl Width.W32) d a b code is = subst (LaneRuns _ d a b) (same_some is) (shift_32_runs true d a b)
+operation_runs (Whole.ShiftBy ShiftOp.Shr Width.W32) d a b code is = subst (LaneRuns _ d a b) (same_some is) (shift_32_runs false d a b)
 operation_runs by d a b code is = one_run d a b _ code is (lane_run by d a b)
+
+long_shift_runs : (left : Bool) (d a b : ℕ) (code : List ℕ) → shift_64_list left d a b ≡ some code
+    → LaneRuns (by_lanes (Whole.ShiftBy (op_of left) Width.W64) a) d a b code
+long_shift_runs left d a b code is =
+    let (ours, same) = guarded (is_ours b) (some (shift_64_words left d a b)) code is in
+    subst (LaneRuns _ d a b) (same_some same) (shift_64_runs left d a b (lt_of_ltb b 16 ours))
 
 mod _ (sets : Bool) (op : Op) (d first : Vreg) (words : (second : ℕ) → Option (List ℕ)) (value : (vec : ℕ → ℕ) (second : ℕ) → ℕ)
     (is_quiet : Quiet sets (plain_op op))
@@ -177,6 +187,13 @@ mod _ (d first : Vreg) (core : Core) (next : ℕ) where
   mixes_from t place after = by_test (allowed can_read core.perm 16 (address core.gpr place))
     (λ may. rw may λ ran. (refl, sym (same_some ran))) λ may_not. rw may_not λ never. absurd (cc only never)
 
+each_is_sound : (sets : Bool) (by : Whole) (words : (d first second : ℕ) → Option (List ℕ)) (d first second : Vreg)
+    → ((d a b : ℕ) (code : List ℕ) → words d a b ≡ some code → LaneRuns (by_lanes by a) d a b code)
+    → Sound sets (plain_op (Op.Vector by d first (Xm.Xmm second))) (with_second (words d.n first.n) d first (Xm.Xmm second))
+each_is_sound sets by words d first second run =
+    from_register sets _ d first (words d.n first.n) (by_lanes by first.n) (λ _. refl)
+      (run d.n first.n) second λ core next. operates d first core next by second
+
 pub vector_operations_are_sound : (sets : Bool) (by : Whole) (d first : Vreg) (src : Xm)
     → Sound sets (plain_op (Op.Vector by d first src)) (vector_operation_words by d first src)
 vector_operations_are_sound sets by d first (Xm.Mem place) =
@@ -186,6 +203,10 @@ vector_operations_are_sound sets (Whole.Packed PackedOp.Packsswb) d first (Xm.Xm
 vector_operations_are_sound sets (Whole.Packed PackedOp.Packssdw) d first (Xm.Xmm second) = packs_are_sound sets Coding.Plain d first second Pack.packssdw
 vector_operations_are_sound sets (Whole.Packed PackedOp.Packuswb) d first (Xm.Xmm second) = packs_are_sound sets Coding.Plain d first second Pack.packuswb
 vector_operations_are_sound sets (Whole.Packed PackedOp.Packusdw) d first (Xm.Xmm second) = packs_are_sound sets Coding.Plain d first second Pack.packusdw
+vector_operations_are_sound sets (Whole.ShiftBy ShiftOp.Shl Width.W64) d first (Xm.Xmm second) =
+    each_is_sound sets (Whole.ShiftBy ShiftOp.Shl Width.W64) (shift_64_list true) d first second (long_shift_runs true)
+vector_operations_are_sound sets (Whole.ShiftBy ShiftOp.Shr Width.W64) d first (Xm.Xmm second) =
+    each_is_sound sets (Whole.ShiftBy ShiftOp.Shr Width.W64) (shift_64_list false) d first second (long_shift_runs false)
 vector_operations_are_sound sets by d first (Xm.Xmm second) =
     from_register sets _ d first (lanes_list by d.n first.n) (by_lanes by first.n) (λ _. refl)
       (operation_runs by d.n first.n) second λ core next. operates d first core next by second

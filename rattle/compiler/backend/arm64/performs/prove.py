@@ -171,6 +171,7 @@ QUIET_CODE = A + "performs/src/quietly.rt"
 BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
 BITS_LEMMA, SHIFTS_BY_LEMMA = A + "performs/lemmas/Bits.antt", A + "performs/lemmas/ShiftsBy.antt"
+PACKED = A + "performs/specs/Forms/Packed.antt"
 MASKS, MASK_CODE = A + "performs/specs/Forms/Masks.antt", A + "performs/src/masks.rt"
 LANE_CODE, SHIFT_CODE = A + "performs/src/lanes.rt", A + "performs/src/shifts.rt"
 SHIFTS_BY_CODE = A + "performs/src/shifts_by.rt"
@@ -612,6 +613,22 @@ WRONG = [
     ("the encoder spreads 32 bits for 64", LANE_CODE, "Width::W64 => of_three(0x4E000400, d, second, 8)", "Width::W64 => of_three(0x4E000400, d, second, 4)", "arm64_performs theorem"),
     ("a comparison with memory compares with V0", SCALARS, "compare_word f 14 0 a.n 16, compare_word f 7 5 a.n 16", "compare_word f 14 0 a.n 0, compare_word f 7 5 a.n 0", "arm64_performs contracts"),
     ("the encoder compares V0 with what was in memory", SCALAR_CODE, "comparing(f, a.n, 16)", "comparing(f, 0, 16)", "arm64_performs theorem"),
+    ("a count of ones leaves out the upper half", BITS, "cond wide 0x9E670000 0x1E270000", "cond wide 0x1E270000 0x1E270000", "arm64_performs contracts"),
+    ("a count of 32 bits counts the bits above", BITS, "cond wide 0x9E670000 0x1E270000", "cond wide 0x9E670000 0x9E670000", "arm64_performs contracts"),
+    ("the encoder counts X17 in place of the operand", BITS_CODE, "{ 0x1E270000 }, 16, n, 0)", "{ 0x1E270000 }, 16, 17, 0)", "arm64_performs theorem"),
+    ("whole numbers become floats without their sign", LANES, "some 0x4E20D800", "some 0x6E20D800", "arm64_performs contracts"),
+    ("the encoder makes floats of the first operand", LANE_CODE, "of_three(0x4E20D800, d, second, 1)", "of_three(0x4E20D800, d, first, 1)", "arm64_performs theorem"),
+    ("sums of distances are of signed bytes", PACKED, "0x6E207400 d first second", "0x4E207400 d first second", "arm64_performs contracts"),
+    ("the encoder sums distances twice, not three times", LANE_CODE, "            d: 0x6EA02800 + d * 32 + d,\n", "            d: 0x6E602800 + d * 32 + d,\n", "arm64_performs theorem"),
+    ("a product by lanes is of signed numbers", PACKED, "0x2EB0C220", "0x0EB0C220", "arm64_performs contracts"),
+    ("the encoder multiplies the first operand by itself", LANE_CODE, "three(0x0EA12810 + second * 32,", "three(0x0EA12810 + first * 32,", "arm64_performs theorem"),
+    ("a shift by lanes takes a count's lowest byte as it is", PACKED, "three_registers 0x6EA06C00 17 second 17, three_registers 0x6EA04400 d first 17", "three_registers 0x4EA01C00 17 second second, three_registers 0x6EA04400 d first 17", "arm64_performs contracts"),
+    ("a shift by lanes stops at 31", PACKED, "    [ 0x4F010411, three_registers 0x6EA06C00 17 second 17, three_registers 0x6EA04400", "    [ 0x4F0007F1, three_registers 0x6EA06C00 17 second 17, three_registers 0x6EA04400", "arm64_performs contracts"),
+    ("a shift right by lanes keeps the sign", PACKED, "0x6EA0BA31, three_registers 0x6EA04400", "0x6EA0BA31, three_registers 0x4EA04400", "arm64_performs contracts"),
+    ("a shift right by lanes goes left", PACKED, "0x6EA0BA31, three_registers", "0x4EA01E31, three_registers", "arm64_performs contracts"),
+    ("the encoder shifts the counts by the numbers", LANE_CODE, "three(0x4F010411, registers(0x6EA06C00, 17, second, 17), registers(0x6EA04400, d, first, 17))", "three(0x4F010411, registers(0x6EA06C00, 17, first, 17), registers(0x6EA04400, d, second, 17))", "arm64_performs theorem"),
+    ("a long lane is emptied only from 128", PACKED, "0x6F7A0411 + second * 32, 0x6EE0BA31, 0x4F410631, three_registers 0x6EE02C00 17 first 17, three_registers", "0x6F790411 + second * 32, 0x6EE0BA31, 0x4F410631, three_registers 0x6EE02C00 17 first 17, three_registers", "arm64_performs contracts"),
+    ("the encoder shifts long lanes right by V17", LANE_CODE, "registers(0x6EE04400, d, 17, 16)", "registers(0x6EE04400, d, 17, 17)", "arm64_performs theorem"),
 ]
 
 
