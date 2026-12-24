@@ -3,8 +3,15 @@
 macOS starts no program that takes 2 GiB or more of memory, so the link refuses one with its size and the limit.
 From 2.04 GB it warns, since starting then depends on where macOS happens to load the program.
 [large-memory.sh](large-memory.sh) tests both. A Rattle program's memory includes its `--table-space`, which is 256 MiB
-unless it is set, so its statics have to stay below about 1.88 GB. Upstream's `config:large_code` (a 6 GB object) and
+unless it is set, so its statics have to stay below about 1.88 GB. Upstream's `config:large_code` and
 `config:large_data` (over 8 GB of statics) are left out on macOS for this reason.
+
+`config:large_code` passes only if its code takes 2 GiB or more, and the link counts code and statics together. So it can
+only end in a refusal here. The development build was seen to: its link refused the 6 GB object, since a section would
+reach 2 GiB. The baseline's refusal wasn't seen. On 24 December 2026 its compile was ended after 2 hours and 14 minutes on
+a busy M3 Pro, 88 minutes of them on the processor, and it had written no object. An older compiler did write one, but
+couldn't read it back. `large-memory.sh` shows the refusal of 2 GiB with a program whose statics are too large, both with
+`ld` and with `--self-link`.
 
 ## What was measured
 
