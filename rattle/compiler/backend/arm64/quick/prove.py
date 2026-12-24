@@ -117,6 +117,8 @@ WRONG = [
     ("a table that starts one word late", OWN, "table_word = 0x1000008B", "table_word = 0x1000006B", "Own"),
     ("an address counted from the word after the line", SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6", "Naming"),
     ("a stack check that skips one word less", SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5", "Naming"),
+    # The linker may give a `Near` a stub of x86 code, and nothing is known of what that does here: see `Reaches` in assembler/specs/Loaded.antt.
+    ("references by x86-64's field, which can get a stub", SPELLING, ("types use NearWord,", "field_of _ = NearWord"), ("types use Near,", "field_of _ = Near"), "Referring"),
     ("a far jump by one word", SPELLING, "(eqb size 8)", "(eqb size 9)", "Leaping"),
     ("later code may read PF", SPELLING, "claims _ Flag.pf = false", "claims _ Flag.pf = true", "Rights"),
     ("the marker counts as words", SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])", "Covered"),
@@ -133,8 +135,7 @@ WRONG = [
     ("refused code is handed out all the same", Q + "src/encode.rt", "        if !is_whole {\n            return None;\n        }\n", "", "Finishing"),
     ("an instruction without words leaves nothing", Q + "src/encode.rt", "        if end == 0 {\n            self.refuse();\n        } else {", "        if end == 0 {\n        } else {", "Encode"),
     ("a call without the load of its distance", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "    out.refer(Field::NearWord, symbol);", "Control"),
-    # Both fields have the same distance, so only the specification's choice of one refuses this. The Mach-O writer takes no `Near` in ARM64 code.
-    ("a call by x86-64's field for the distance", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "    for_call(out);\n    out.refer(Field::Near, symbol);", "Control"),
+    ("a call by another field than the lines say", Q + "src/encode/control.rt", "    for_call(out);\n    out.refer(Field::NearWord, symbol);", "    for_call(out);\n    out.refer(Field::Near, symbol);", "Control"),
 ]
 
 
@@ -162,11 +163,14 @@ def one_wrong(tree, proof, variant):
         if it.split(".")[0] not in again: os.symlink(f"{proof.out}/{it}", f"{keep}/{it}"); continue
         prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", f"{proof.out}/{it}", keep], check=True)
     source, text = os.readlink(at), open(at).read()
-    if old not in text: raise Surprise(f"{file} has no: {old}")
+    edits = [(old, new)] if isinstance(old, str) else list(zip(old, new, strict=True))
+    for was, now in edits:
+        if was not in text: raise Surprise(f"{file} has no: {was}")
+        text = text.replace(was, now)
     os.remove(at)
     said = None
     try:
-        open(at, "w").write(text.replace(old, new))
+        open(at, "w").write(text)
         other = Proof(tree, keep)
         for crate in again:
             said = performs.check(other, crate, "contracts")
