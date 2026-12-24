@@ -359,14 +359,22 @@ following.
     - `rattle-build` installs one in a Rust program that calls Rattle, to say what a SIGILL or SIGTRAP means. It puts
       `errno` back, which a test of it alone has shown and nothing proves.
 
-`Threads.antt` describes `pthread_create`, `__ulock_wait2`, `__ulock_wake` and `_kernelrpc_mach_vm_map_trap`, and `IsDarwin` doesn't have them yet.
+19. A new thread's stack has room for the functions that `IsDarwin` describes (`new_stack_has_room`). This is asked of every
+    kernel here, and says nothing of a program that starts no thread.
+
+**For programs with threads** (`HasThreads` in `Threads.antt`, a premise beside `IsDarwin`)
+
+20. `pthread_create` with no attributes, `pthread_exit`, `mprotect`, `mmap`, `munmap`, `sched_yield`, `__ulock_wait2`, `__ulock_wake`
+    and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
+    `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
+21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16.
 
 **A read with no room** from a datagram socket throws a waiting datagram away on macOS, where Linux leaves it. The C shim
 answers 0 there without asking macOS, and the routine for `read` here doesn't yet. The model says nothing of datagrams, so no
 theorem tells the two apart. It has to be settled before the routine takes the shim's place.
 
-Not described: the other thread functions, signals, what `errno` is after any other call, and calls other than those
-twelve.
+Not described: other thread functions than these, signals, what `errno` is after any other call, and any call that isn't
+named above.
 
 ## Checking
 
