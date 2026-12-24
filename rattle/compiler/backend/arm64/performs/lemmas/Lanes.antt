@@ -1,107 +1,88 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- Operations on the lanes of two vector registers.
+-- What each word on the lanes of two vector registers does. `WholeLanes` has the instructions of x86.
 
 from Arm64.Decode use Instr, decode, richer
-from Arm64.Floats use width_of
+from Arm64.Floats use fused_result, width_of
 use Arm64.Richer as Richer
 from Arm64.Richer use FloatPair, Lanewise, Shuffle
-from Arm64.RicherRuns use gathered, lane_at, lanewise_result, paired_floats, shuffled
+from Arm64.RicherRuns use flipped, gathered, lane_at, lanewise_result, paired_floats, shuffled
 from Arm64.State use Registers, vector
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
-from Rattle.arm64_performs.specs.Forms.Common use is_ours
-from Rattle.arm64_performs.specs.Forms.Lanes use lanes_words, word_of_three
-from Rattle.arm64_performs.specs.Lemmas.Alone use later, tested_word_is_sound
-from Rattle.arm64_performs.specs.Lemmas.Gathered use are_lanes, in_lanes, log_of
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Lanes use lanes_word, mixed_word
+from Rattle.arm64_performs.specs.Lemmas.Alone use IsQuiet, later
+from Rattle.arm64_performs.specs.Lemmas.Gathered use are_lanes, are_lanes3, in_lanes, log_of
 from Rattle.arm64_performs.specs.Lemmas.LaneDecoding use
     AreSmall, is_add_16, is_add_32, is_add_64, is_add_8, is_and, is_bic, is_cmeq_16, is_cmeq_32, is_cmeq_8, is_eor,
     is_mul_16, is_mul_32, is_mul_8, is_orr, is_sub_16, is_sub_32, is_sub_64, is_sub_8, is_umax_16, is_umax_32, is_umax_8,
     is_umin_16, is_umin_32, is_umin_8, is_zip1_8, is_zip1_16, is_zip1_32, is_zip1_64, is_zip2_8, is_zip2_16, is_zip2_32, is_zip2_64,
-    is_fadd_32, is_fadd_64, is_fsub_32, is_fsub_64, is_fmul_32, is_fmul_64, is_fdiv_32, is_fdiv_64, is_fcmeq_32, is_fcmeq_64, is_fcmge_32, is_fcmge_64, is_fcmgt_32, is_fcmgt_64
-from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, refused
+    is_fadd_32, is_fadd_64, is_fsub_32, is_fsub_64, is_fmul_32, is_fmul_64, is_fdiv_32, is_fdiv_64, is_fcmeq_32, is_fcmeq_64, is_fcmge_32, is_fcmge_64, is_fcmgt_32, is_fcmgt_64,
+    is_fmla_32, is_fmla_64
 from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, sets_vector
 from Rattle.assembler.specs.Encoding use three_registers
 from Rattle.machine.specs.Sizes use format, width
-from Rattle.machine.types use Float, Vreg, Width
-from Rattle.x64.specs.Floats use float_lanes
-from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.machine.types use Float, Width
+from Rattle.x64.specs.Floats use float_lanes, fused_lanes
+from Rattle.x64.specs.Mixes use mixed
 from Rattle.x64.specs.Packed use lane_val, whole_val
 from Rattle.x64.specs.State use Core
 from Rattle.x64.types use
-    Coding, Inst, Op-Type as Op, Xm, vector-FloatLaneOp as FloatLaneOp, vector-LaneOp as LaneOp, vector-PackedOp as PackedOp, vector-Whole as Whole
-from Rattle.x64_theory.specs.Lemmas.FloatLanes use float_lanes_is
-from Rattle.x64_theory.specs.Lemmas.Floats use on_lane
+    vector-FloatLaneOp as FloatLaneOp, vector-LaneOp as LaneOp, vector-Mix as Mix, vector-PackedOp as PackedOp, vector-Whole as Whole
+from Rattle.x64_theory.specs.Lemmas.FloatLanes use float_lanes_is, fused_lanes-lt, fused_lanes_is
+from Rattle.x64_theory.specs.Lemmas.Floats use on_lane, on_three
 from Rattle.x64_theory.specs.Lemmas.Packed use
     add_law, and_law, and_not_law, eq_law, max_unsigned_law, min_unsigned_law, mul_law, or_law, sub_law, unpack_high_law, unpack_low_law, whole-lt, xor_law
 from RattleFunction.Processor use Cpu
-from RattleLemmas.Instructions use perform
 from RattleLemmas.Lanes use interleave_low, join_lanes, lanes
 from RattleLemmas.Memory use update
-from RattleLemmas.Processor use IsWellFormed, at
-from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleIeee.Float use binary32, binary64
 from RattleLemmas.Widths use bits
-from RattleLists.Cases use both_true
+from RattleLists.Cases use same_some
 from native.Bits use bit_and_comm
 from native.Bool use eqb, ltb
 from native.Nat use mod-eq_of_lt
-from std.Bool use Bool, cond, true, ◌&&◌
-from std.Option use some
-from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from std.Bool use Bool, cond, true
+from std.Option use none-ne-some, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
-abbrev operated : Whole → (d first second : Vreg) → Coding → Inst
-operated by d first second coding = Inst.Op coding (Op.Vector by d first (Xm.Xmm second))
+-- A word that reads the vector registers `a` and `b` and leaves what `value` says in `d`. `b` holds an operand of x86's, and
+-- may be V16.
+pub record LaneRun (value : (vec : ℕ → ℕ) (second : ℕ) → ℕ) (d a b word : ℕ) : Type 0 where
+  pub it : Instr
+  pub quiet : IsQuiet it
+  pub aside : (cpu : Cpu Registers) → (later it cpu).registers.x ≡ cpu.registers.x
+  pub means : AreSmall d a b → (decode word ≡ some it) × (word < 2 ^ 32)
+  pub lands : (core : Core) (cpu : Cpu Registers) (second : ℕ)
+      → (d < 16) × (a < 16)
+      → Stands core cpu.registers.x cpu.registers.q cpu.bytes
+      → cpu.registers.q b % 2 ^ 128 ≡ second
+      → Stands (record core { vec = update core.vec d (value core.vec second) })
+          (later it cpu).registers.x (later it cpu).registers.q (later it cpu).bytes
 
--- Only VEX reaches the bits above 128, which A64 doesn't have.
-abbrev becoming : Coding → (d value : ℕ) → Core → Core
-becoming Coding.Plain d value core = record core { vec = update core.vec d value }
-becoming Coding.Vex d value core = record core { vec = update core.vec d value; high = update core.high d 0 }
+abbrev pub by_lanes : Whole → (first : ℕ) (vec : ℕ → ℕ) (second : ℕ) → ℕ
+by_lanes by first vec second = whole_val by (vec first) second
 
-any_coding : (coding : Coding) (d : ℕ) (core : Core) (value : ℕ) {x q bytes : ℕ → ℕ}
-    → Stands (record core { vec = update core.vec d value }) x q bytes
-    → Stands (becoming coding d value core) x q bytes
-any_coding Coding.Plain _ _ _ it = it
-any_coding Coding.Vex _ _ _ it = record { gpr = it.gpr; vec = it.vec; same_bytes = it.same_bytes }
-
-same_flags : (coding : Coding) (d value : ℕ) (core : Core) → (becoming coding d value core).flags ≡ core.flags
-same_flags Coding.Plain _ _ _ = refl
-same_flags Coding.Vex _ _ _ = refl
-
-mod _ where
-  unfolding exec perform meaning
-  runs : (by : Whole) (d first second : Vreg) (coding : Coding) (core : Core) (next : ℕ)
-      → exec (operated by d first second coding) next core
-        ≡ some (at next (becoming coding d.n (whole_val by (core.vec first.n) (core.vec second.n)) core))
-  runs by d first second Coding.Plain core next = refl
-  runs by d first second Coding.Vex core next = refl
-
-three_ours : (d n m : Vreg) → is_ours d.n && (is_ours n.n && is_ours m.n) ≡ true → (d.n < 16) × (n.n < 16) × (m.n < 16)
-three_ours d n m all =
-    let (own, others) = both_true (is_ours d.n) _ all in
-    let (one, two) = both_true (is_ours n.n) _ others in
-    (lt_of_ltb d.n 16 own, lt_of_ltb n.n 16 one, lt_of_ltb m.n 16 two)
+seen : (s : Registers) (n : ℕ) {value : ℕ} → s.q n % 2 ^ 128 ≡ value → vector s n % 2 ^ 128 ≡ value
+seen s n is = omega only is
 
 -- What a word of A64 gives, by the whole of both registers, is what x86's operation gives by 128 bits of them.
 abbrev Gives : (ℕ → ℕ → ℕ) → Whole → Type 0
 Gives result by = (a b : ℕ) → result a b % 2 ^ 128 ≡ whole_val by (a % 2 ^ 128) (b % 2 ^ 128)
 
-mod _ (sets : Bool) (coding : Coding) (by : Whole) (opcode : ℕ) (fits : opcode < 2 ^ 31) where
-  lanewise_is_sound : (op : Lanewise) (w : Width)
+mod _ (by : Whole) (opcode : ℕ) (fits : opcode < 2 ^ 31) where
+  lanewise_runs : (op : Lanewise) (w : Width)
       → ((d n m : ℕ) → AreSmall d n m → decode (three_registers opcode d n m) ≡ some (richer (Richer.lanewise true op (log_of w) d n m)))
       → Gives (in_lanes w (lanewise_result op (8 * 2 ^ log_of w))) by
-      → (d first second : Vreg)
-      → Sound sets (operated by d first second coding) (word_of_three (some opcode) d first second)
-  lanewise_is_sound op w decodes gives d first second =
-      tested_word_is_sound sets _ _ ((d.n < 16) × (first.n < 16) × (second.n < 16)) (three_ours d first second)
-        _ (richer (Richer.lanewise true op (log_of w) d.n first.n second.n))
-        (λ core. becoming coding d.n (whole_val by (core.vec first.n) (core.vec second.n)) core)
-        (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
-        (λ small. (decodes d.n first.n second.n (omega only small), omega only (small, fits)))
-        (runs by d first second coding) (λ core. same_flags coding d.n _ core)
-        λ core cpu small well stands. any_coding coding d.n core _
-          (sets_vector d.n _ _
-            (gives (vector cpu.registers first.n) (vector cpu.registers second.n)
-              ∙ ap₂ (whole_val by)
-                (omega only (stands.vec first.n small.1)) (omega only (stands.vec second.n small.2))) stands)
+      → (d a b : ℕ) → LaneRun (by_lanes by a) d a b (three_registers opcode d a b)
+  lanewise_runs op w decodes gives d a b = record {
+    it = richer (Richer.lanewise true op (log_of w) d a b);
+    quiet = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl));
+    aside = λ _. refl;
+    means = λ small. (decodes d a b (omega only small), omega only (small, fits));
+    lands = λ core cpu second small stands is_second.
+        sets_vector d _ _
+          (gives (vector cpu.registers a) (vector cpu.registers b) ∙ ap₂ (whole_val by) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second)) stands;
+  }
 
 -- ## By lanes
 
@@ -212,43 +193,35 @@ mod _ where
   float_at_most Float.F32 = float_lane_law FloatLaneOp.Le (λ x y. paired_floats FloatPair.fcmge (format Float.F32) y x) Float.F32 (λ _ _. refl)
   float_at_most Float.F64 = float_lane_law FloatLaneOp.Le (λ x y. paired_floats FloatPair.fcmge (format Float.F64) y x) Float.F64 (λ _ _. refl)
 
-mod _ (sets : Bool) (coding : Coding) (by : Whole) (opcode : ℕ) (fits : opcode < 2 ^ 31) where
-  floats_are_sound : (op : FloatPair) (f : Float)
+mod _ (by : Whole) (opcode : ℕ) (fits : opcode < 2 ^ 31) where
+  floats_run : (op : FloatPair) (f : Float)
       → ((d n m : ℕ) → AreSmall d n m → decode (three_registers opcode d n m) ≡ some (richer (Richer.floats op (format f) d n m)))
       → Gives (by_floats f (paired_floats op (format f))) by
-      → (d first second : Vreg)
-      → Sound sets (operated by d first second coding) (word_of_three (some opcode) d first second)
-  floats_are_sound op f decodes gives d first second =
-      tested_word_is_sound sets _ _ ((d.n < 16) × (first.n < 16) × (second.n < 16)) (three_ours d first second)
-        _ (richer (Richer.floats op (format f) d.n first.n second.n))
-        (λ core. becoming coding d.n (whole_val by (core.vec first.n) (core.vec second.n)) core)
-        (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
-        (λ small. (decodes d.n first.n second.n (omega only small), omega only (small, fits)))
-        (runs by d first second coding) (λ core. same_flags coding d.n _ core)
-        λ core cpu small well stands. any_coding coding d.n core _
-          (sets_vector d.n _ _
-            (gives (vector cpu.registers first.n) (vector cpu.registers second.n)
-              ∙ ap₂ (whole_val by)
-                (omega only (stands.vec first.n small.1)) (omega only (stands.vec second.n small.2))) stands)
+      → (d a b : ℕ) → LaneRun (by_lanes by a) d a b (three_registers opcode d a b)
+  floats_run op f decodes gives d a b = record {
+    it = richer (Richer.floats op (format f) d a b);
+    quiet = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl));
+    aside = λ _. refl;
+    means = λ small. (decodes d a b (omega only small), omega only (small, fits));
+    lands = λ core cpu second small stands is_second.
+        sets_vector d _ _
+          (gives (vector cpu.registers a) (vector cpu.registers b) ∙ ap₂ (whole_val by) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second)) stands;
+  }
 
-mod _ (sets : Bool) (coding : Coding) (by : Whole) (opcode : ℕ) (fits : opcode < 2 ^ 31) where
-  turned_are_sound : (op : FloatPair) (f : Float)
+mod _ (by : Whole) (opcode : ℕ) (fits : opcode < 2 ^ 31) where
+  turned_run : (op : FloatPair) (f : Float)
       → ((d n m : ℕ) → AreSmall d n m → decode (three_registers opcode d n m) ≡ some (richer (Richer.floats op (format f) d n m)))
       → Gives (λ a b. by_floats f (paired_floats op (format f)) b a) by
-      → (d first second : Vreg)
-      → Sound sets (operated by d first second coding) (word_of_three (some opcode) d second first)
-  turned_are_sound op f decodes gives d first second =
-      tested_word_is_sound sets _ _ ((d.n < 16) × (second.n < 16) × (first.n < 16)) (three_ours d second first)
-        _ (richer (Richer.floats op (format f) d.n second.n first.n))
-        (λ core. becoming coding d.n (whole_val by (core.vec first.n) (core.vec second.n)) core)
-        (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
-        (λ small. (decodes d.n second.n first.n (omega only small), omega only (small, fits)))
-        (runs by d first second coding) (λ core. same_flags coding d.n _ core)
-        λ core cpu small well stands. any_coding coding d.n core _
-          (sets_vector d.n _ _
-            (gives (vector cpu.registers first.n) (vector cpu.registers second.n)
-              ∙ ap₂ (whole_val by)
-                (omega only (stands.vec first.n small.2)) (omega only (stands.vec second.n small.1))) stands)
+      → (d a b : ℕ) → LaneRun (by_lanes by a) d a b (three_registers opcode d b a)
+  turned_run op f decodes gives d a b = record {
+    it = richer (Richer.floats op (format f) d b a);
+    quiet = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl));
+    aside = λ _. refl;
+    means = λ small. (decodes d b a (omega only small), omega only (small, fits));
+    lands = λ core cpu second small stands is_second.
+        sets_vector d _ _
+          (gives (vector cpu.registers a) (vector cpu.registers b) ∙ ap₂ (whole_val by) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second)) stands;
+  }
 
 -- ## Lanes in turn
 
@@ -280,171 +253,226 @@ interleaves_high : (w : Width) → Gives (zipped w Shuffle.zip2) (Whole.Lanes La
 interleaves_high w a b =
     bounded (Whole.Lanes LaneOp.UnpackHigh w) (zipped w Shuffle.zip2 a b) (a % 2 ^ 128) (b % 2 ^ 128) (zips_high w a b ∙ sym (unpack_high_law w _ _))
 
-mod _ (sets : Bool) (coding : Coding) (by : Whole) (opcode : ℕ) (fits : opcode < 2 ^ 31) where
-  shuffle_is_sound : (op : Shuffle) (w : Width)
+mod _ (by : Whole) (opcode : ℕ) (fits : opcode < 2 ^ 31) where
+  shuffle_runs : (op : Shuffle) (w : Width)
       → ((d n m : ℕ) → AreSmall d n m → decode (three_registers opcode d n m) ≡ some (richer (Richer.shuffle op (log_of w) d n m)))
       → Gives (zipped w op) by
-      → (d first second : Vreg)
-      → Sound sets (operated by d first second coding) (word_of_three (some opcode) d first second)
-  shuffle_is_sound op w decodes gives d first second =
-      tested_word_is_sound sets _ _ ((d.n < 16) × (first.n < 16) × (second.n < 16)) (three_ours d first second)
-        _ (richer (Richer.shuffle op (log_of w) d.n first.n second.n))
-        (λ core. becoming coding d.n (whole_val by (core.vec first.n) (core.vec second.n)) core)
-        (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
-        (λ small. (decodes d.n first.n second.n (omega only small), omega only (small, fits)))
-        (runs by d first second coding) (λ core. same_flags coding d.n _ core)
-        λ core cpu small well stands. any_coding coding d.n core _
-          (sets_vector d.n _ _
-            (gives (vector cpu.registers first.n) (vector cpu.registers second.n)
-              ∙ ap₂ (whole_val by)
-                (omega only (stands.vec first.n small.1)) (omega only (stands.vec second.n small.2))) stands)
+      → (d a b : ℕ) → LaneRun (by_lanes by a) d a b (three_registers opcode d a b)
+  shuffle_runs op w decodes gives d a b = record {
+    it = richer (Richer.shuffle op (log_of w) d a b);
+    quiet = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl));
+    aside = λ _. refl;
+    means = λ small. (decodes d a b (omega only small), omega only (small, fits));
+    lands = λ core cpu second small stands is_second.
+        sets_vector d _ _
+          (gives (vector cpu.registers a) (vector cpu.registers b) ∙ ap₂ (whole_val by) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second)) stands;
+  }
 
 -- ## By bits
 
-mod _ (sets : Bool) (coding : Coding) (d first second : Vreg) where
-  abbrev Bitwise : (by : Whole) (opcode : ℕ) (d first second : Vreg) → Type 0
-  Bitwise by opcode d n m = Sound sets (operated by d first second coding) (word_of_three (some opcode) d n m)
+abbrev of_low : (ℕ → ℕ → ℕ) → (a b : ℕ) → ℕ
+of_low one a b = one (a % 2 ^ 128) (b % 2 ^ 128)
 
-  bits_sound : (by : Whole) (opcode : ℕ) (op : Richer.Whole) (n m : Vreg)
-      → opcode < 2 ^ 31
-      → ((d n m : ℕ) → AreSmall d n m → decode (three_registers opcode d n m) ≡ some (richer (Richer.whole true op d n m)))
-      → ((core : Core) (cpu : Cpu Registers)
-        → (d.n < 16) × (n.n < 16) × (m.n < 16)
-        → IsWellFormed core
-        → Stands core cpu.registers.x cpu.registers.q cpu.bytes
-        → Stands (record core { vec = update core.vec d.n (whole_val by (core.vec first.n) (core.vec second.n)) })
-          (later (richer (Richer.whole true op d.n n.n m.n)) cpu).registers.x
-          (later (richer (Richer.whole true op d.n n.n m.n)) cpu).registers.q
-          (later (richer (Richer.whole true op d.n n.n m.n)) cpu).bytes)
-      → Bitwise by opcode d n m
-  bits_sound by opcode op n m fits decodes does =
-      tested_word_is_sound sets _ _ ((d.n < 16) × (n.n < 16) × (m.n < 16)) (three_ours d n m)
-        _ (richer (Richer.whole true op d.n n.n m.n))
-        (λ core. becoming coding d.n (whole_val by (core.vec first.n) (core.vec second.n)) core)
-        (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
-        (λ small. (decodes d.n n.n m.n (omega only small), omega only (small, fits)))
-        (runs by d first second coding) (λ core. same_flags coding d.n _ core)
-        λ core cpu small well stands. any_coding coding d.n core _ (does core cpu small well stands)
+low : (a : ℕ) → a % 2 ^ 128 < 2 ^ 128
+low a = omega
 
-  ands : Bitwise (Whole.Packed PackedOp.Andps) 0x4E201C00 d first second
-  ands = bits_sound (Whole.Packed PackedOp.Andps) 0x4E201C00 Richer.Whole.and first second omega is_and
-      λ core cpu small well stands. sets_vector d.n _ _
-        (rw (stands.vec first.n small.1, stands.vec second.n small.2, mod-eq_of_lt (well.1 first.n), mod-eq_of_lt (well.1 second.n))
-          (bounded (Whole.Packed PackedOp.Andps) _ (core.vec first.n) (core.vec second.n) (sym (and_law _ _ (well.1 first.n) (well.1 second.n))))) stands
+ands : Gives (of_low bit_and) (Whole.Packed PackedOp.Andps)
+ands a b = bounded (Whole.Packed PackedOp.Andps) _ (a % 2 ^ 128) (b % 2 ^ 128) (sym (and_law _ _ (low a) (low b)))
 
-  ors : Bitwise (Whole.Packed PackedOp.Orps) 0x4EA01C00 d first second
-  ors = bits_sound (Whole.Packed PackedOp.Orps) 0x4EA01C00 Richer.Whole.orr first second omega is_orr
-      λ core cpu small well stands. sets_vector d.n _ _
-        (rw (stands.vec first.n small.1, stands.vec second.n small.2, mod-eq_of_lt (well.1 first.n), mod-eq_of_lt (well.1 second.n))
-          (bounded (Whole.Packed PackedOp.Orps) _ (core.vec first.n) (core.vec second.n) (sym (or_law _ _ (well.1 first.n) (well.1 second.n))))) stands
+ors : Gives (of_low bit_or) (Whole.Packed PackedOp.Orps)
+ors a b = bounded (Whole.Packed PackedOp.Orps) _ (a % 2 ^ 128) (b % 2 ^ 128) (sym (or_law _ _ (low a) (low b)))
 
-  xors : Bitwise (Whole.Packed PackedOp.Xorps) 0x6E201C00 d first second
-  xors = bits_sound (Whole.Packed PackedOp.Xorps) 0x6E201C00 Richer.Whole.eor first second omega is_eor
-      λ core cpu small well stands. sets_vector d.n _ _
-        (rw (stands.vec first.n small.1, stands.vec second.n small.2, mod-eq_of_lt (well.1 first.n), mod-eq_of_lt (well.1 second.n))
-          (bounded (Whole.Packed PackedOp.Xorps) _ (core.vec first.n) (core.vec second.n) (sym (xor_law _ _ (well.1 first.n) (well.1 second.n))))) stands
+xors : Gives (of_low bit_xor) (Whole.Packed PackedOp.Xorps)
+xors a b = bounded (Whole.Packed PackedOp.Xorps) _ (a % 2 ^ 128) (b % 2 ^ 128) (sym (xor_law _ _ (low a) (low b)))
 
-  clears : Bitwise (Whole.Packed PackedOp.Andnps) 0x4E601C00 d second first
-  clears = bits_sound (Whole.Packed PackedOp.Andnps) 0x4E601C00 Richer.Whole.bic second first omega is_bic
-      λ core cpu small well stands. sets_vector d.n _ _
-        (rw (stands.vec first.n small.2, stands.vec second.n small.1, mod-eq_of_lt (well.1 first.n), mod-eq_of_lt (well.1 second.n))
-          (bounded (Whole.Packed PackedOp.Andnps) _ (core.vec first.n) (core.vec second.n)
-            (bit_and_comm _ _ ∙ sym (and_not_law _ _ (well.1 first.n) (well.1 second.n))))) stands
+clears : Gives (λ a b. of_low (λ x y. bit_and x (flipped 128 y)) b a) (Whole.Packed PackedOp.Andnps)
+clears a b = bounded (Whole.Packed PackedOp.Andnps) _ (a % 2 ^ 128) (b % 2 ^ 128)
+    (bit_and_comm _ _ ∙ sym (and_not_law _ _ (low a) (low b)))
+
+ands_run : (d a b : ℕ) → LaneRun (by_lanes (Whole.Packed PackedOp.Andps) a) d a b (three_registers 0x4E201C00 d a b)
+ands_run d a b = record {
+  it = richer (Richer.whole true Richer.Whole.and d a b);
+  quiet = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl));
+  aside = λ _. refl;
+  means = λ small. (is_and d a b (omega only small), omega only small);
+  lands = λ core cpu second small stands is_second.
+      sets_vector d _ _
+        (ands (vector cpu.registers a) (vector cpu.registers b)
+          ∙ ap₂ (whole_val (Whole.Packed PackedOp.Andps)) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second)) stands;
+}
+
+ors_run : (d a b : ℕ) → LaneRun (by_lanes (Whole.Packed PackedOp.Orps) a) d a b (three_registers 0x4EA01C00 d a b)
+ors_run d a b = record {
+  it = richer (Richer.whole true Richer.Whole.orr d a b);
+  quiet = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl));
+  aside = λ _. refl;
+  means = λ small. (is_orr d a b (omega only small), omega only small);
+  lands = λ core cpu second small stands is_second.
+      sets_vector d _ _
+        (ors (vector cpu.registers a) (vector cpu.registers b)
+          ∙ ap₂ (whole_val (Whole.Packed PackedOp.Orps)) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second)) stands;
+}
+
+xors_run : (d a b : ℕ) → LaneRun (by_lanes (Whole.Packed PackedOp.Xorps) a) d a b (three_registers 0x6E201C00 d a b)
+xors_run d a b = record {
+  it = richer (Richer.whole true Richer.Whole.eor d a b);
+  quiet = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl));
+  aside = λ _. refl;
+  means = λ small. (is_eor d a b (omega only small), omega only small);
+  lands = λ core cpu second small stands is_second.
+      sets_vector d _ _
+        (xors (vector cpu.registers a) (vector cpu.registers b)
+          ∙ ap₂ (whole_val (Whole.Packed PackedOp.Xorps)) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second)) stands;
+}
+
+clears_run : (d a b : ℕ) → LaneRun (by_lanes (Whole.Packed PackedOp.Andnps) a) d a b (three_registers 0x4E601C00 d b a)
+clears_run d a b = record {
+  it = richer (Richer.whole true Richer.Whole.bic d b a);
+  quiet = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl));
+  aside = λ _. refl;
+  means = λ small. (is_bic d b a (omega only small), omega only small);
+  lands = λ core cpu second small stands is_second.
+      sets_vector d _ _
+        (clears (vector cpu.registers a) (vector cpu.registers b)
+          ∙ ap₂ (whole_val (Whole.Packed PackedOp.Andnps)) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second)) stands;
+}
+
+-- ## Fused sums by lanes
+
+abbrev fused_by : Float → (a b c : ℕ) → ℕ
+fused_by f a b c =
+    let count = width_of (format f) in
+    gathered count (128 / count) λ i. fused_result (format f) (lane_at count a i) (lane_at count b i) (lane_at count c i)
+
+abbrev mix_of : Float → Mix
+mix_of Float.F32 = Mix.Singles
+mix_of Float.F64 = Mix.Doubles
+
+mod _ where
+  unfolding on_three
+  fuses : (f : Float) (a b c : ℕ) → fused_by f a b c % 2 ^ 128 ≡ mixed 16 (mix_of f) (a % 2 ^ 128) (b % 2 ^ 128) (c % 2 ^ 128)
+  fuses Float.F32 a b c =
+      let same : fused_by Float.F32 a b c ≡ fused_lanes 16 binary32 (a % 2 ^ 128) (b % 2 ^ 128) (c % 2 ^ 128) =
+        are_lanes3 Width.W32 (fused_result binary32) a b c ∙ sym (fused_lanes_is 16 binary32 _ _ _ refl) in
+      rw same (mod-eq_of_lt (fused_lanes-lt 16 binary32 _ _ _))
+  fuses Float.F64 a b c =
+      let same : fused_by Float.F64 a b c ≡ fused_lanes 16 binary64 (a % 2 ^ 128) (b % 2 ^ 128) (c % 2 ^ 128) =
+        are_lanes3 Width.W64 (fused_result binary64) a b c ∙ sym (fused_lanes_is 16 binary64 _ _ _ refl) in
+      rw same (mod-eq_of_lt (fused_lanes-lt 16 binary64 _ _ _))
+
+-- x86 names the target first, and adds it last.
+abbrev pub by_mixing : Mix → (d first : ℕ) (vec : ℕ → ℕ) (second : ℕ) → ℕ
+by_mixing t d first vec second = mixed 16 t (vec first) second (vec d)
+
+fused_runs : (f : Float) (opcode : ℕ) → opcode < 2 ^ 31
+    → ((d n m : ℕ) → AreSmall d n m → decode (three_registers opcode d n m) ≡ some (richer (Richer.fused_floats (format f) d n m)))
+    → (d a b : ℕ) → LaneRun (by_mixing (mix_of f) d a) d a b (three_registers opcode d a b)
+fused_runs f opcode fits decodes d a b = record {
+  it = richer (Richer.fused_floats (format f) d a b);
+  quiet = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl));
+  aside = λ _. refl;
+  means = λ small. (decodes d a b small, omega only (small, fits));
+  lands = λ core cpu second small stands is_second.
+      sets_vector d _ _
+        (fuses f (vector cpu.registers a) (vector cpu.registers b) (vector cpu.registers d)
+          ∙ ap₂ (λ x y. mixed 16 (mix_of f) x y (vector cpu.registers d % 2 ^ 128)) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second)
+          ∙ ap (mixed 16 (mix_of f) (core.vec a) second) (seen cpu.registers d (stands.vec d small.0))) stands;
+}
+
+pub mixed_run : (t : Mix) (d a b word : ℕ) → mixed_word t d a b ≡ some word → LaneRun (by_mixing t d a) d a b word
+mixed_run Mix.Singles d a b word is = subst (LaneRun _ d a b) (same_some is) (fused_runs Float.F32 0x4E20CC00 omega is_fmla_32 d a b)
+mixed_run Mix.Doubles d a b word is = subst (LaneRun _ d a b) (same_some is) (fused_runs Float.F64 0x4E60CC00 omega is_fmla_64 d a b)
+mixed_run Mix.Tops _ _ _ word never = absurd (none-ne-some word never)
 
 -- ## All
 
-pub lanes_are_sound : (sets : Bool) (coding : Coding) (by : Whole) (d first second : Vreg)
-    → Sound sets (operated by d first second coding) (lanes_words by d first second)
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Add Width.W8) d first second =
-    lanewise_is_sound sets coding _ 0x4E208400 omega Lanewise.add Width.W8 is_add_8 (adds Width.W8) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Add Width.W16) d first second =
-    lanewise_is_sound sets coding _ 0x4E608400 omega Lanewise.add Width.W16 is_add_16 (adds Width.W16) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Add Width.W32) d first second =
-    lanewise_is_sound sets coding _ 0x4EA08400 omega Lanewise.add Width.W32 is_add_32 (adds Width.W32) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Add Width.W64) d first second =
-    lanewise_is_sound sets coding _ 0x4EE08400 omega Lanewise.add Width.W64 is_add_64 (adds Width.W64) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Sub Width.W8) d first second =
-    lanewise_is_sound sets coding _ 0x6E208400 omega Lanewise.sub Width.W8 is_sub_8 (subtracts Width.W8) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Sub Width.W16) d first second =
-    lanewise_is_sound sets coding _ 0x6E608400 omega Lanewise.sub Width.W16 is_sub_16 (subtracts Width.W16) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Sub Width.W32) d first second =
-    lanewise_is_sound sets coding _ 0x6EA08400 omega Lanewise.sub Width.W32 is_sub_32 (subtracts Width.W32) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Sub Width.W64) d first second =
-    lanewise_is_sound sets coding _ 0x6EE08400 omega Lanewise.sub Width.W64 is_sub_64 (subtracts Width.W64) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Mul Width.W8) d first second =
-    lanewise_is_sound sets coding _ 0x4E209C00 omega Lanewise.mul Width.W8 is_mul_8 (multiplies Width.W8) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Mul Width.W16) d first second =
-    lanewise_is_sound sets coding _ 0x4E609C00 omega Lanewise.mul Width.W16 is_mul_16 (multiplies Width.W16) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Mul Width.W32) d first second =
-    lanewise_is_sound sets coding _ 0x4EA09C00 omega Lanewise.mul Width.W32 is_mul_32 (multiplies Width.W32) d first second
-lanes_are_sound _ _ (Whole.Lanes LaneOp.Mul Width.W64) _ _ _ = refused
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Eq Width.W8) d first second =
-    lanewise_is_sound sets coding _ 0x6E208C00 omega Lanewise.cmeq Width.W8 is_cmeq_8 (compares Width.W8) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Eq Width.W16) d first second =
-    lanewise_is_sound sets coding _ 0x6E608C00 omega Lanewise.cmeq Width.W16 is_cmeq_16 (compares Width.W16) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.Eq Width.W32) d first second =
-    lanewise_is_sound sets coding _ 0x6EA08C00 omega Lanewise.cmeq Width.W32 is_cmeq_32 (compares Width.W32) d first second
-lanes_are_sound _ _ (Whole.Lanes LaneOp.Eq Width.W64) _ _ _ = refused
-lanes_are_sound sets coding (Whole.Lanes LaneOp.MinUnsigned Width.W8) d first second =
-    lanewise_is_sound sets coding _ 0x6E206C00 omega Lanewise.umin Width.W8 is_umin_8 (least Width.W8) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.MinUnsigned Width.W16) d first second =
-    lanewise_is_sound sets coding _ 0x6E606C00 omega Lanewise.umin Width.W16 is_umin_16 (least Width.W16) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.MinUnsigned Width.W32) d first second =
-    lanewise_is_sound sets coding _ 0x6EA06C00 omega Lanewise.umin Width.W32 is_umin_32 (least Width.W32) d first second
-lanes_are_sound _ _ (Whole.Lanes LaneOp.MinUnsigned Width.W64) _ _ _ = refused
-lanes_are_sound sets coding (Whole.Lanes LaneOp.MaxUnsigned Width.W8) d first second =
-    lanewise_is_sound sets coding _ 0x6E206400 omega Lanewise.umax Width.W8 is_umax_8 (greatest Width.W8) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.MaxUnsigned Width.W16) d first second =
-    lanewise_is_sound sets coding _ 0x6E606400 omega Lanewise.umax Width.W16 is_umax_16 (greatest Width.W16) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.MaxUnsigned Width.W32) d first second =
-    lanewise_is_sound sets coding _ 0x6EA06400 omega Lanewise.umax Width.W32 is_umax_32 (greatest Width.W32) d first second
-lanes_are_sound _ _ (Whole.Lanes LaneOp.MaxUnsigned Width.W64) _ _ _ = refused
-lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackLow Width.W8) d first second =
-    shuffle_is_sound sets coding _ 0x4E003800 omega Shuffle.zip1 Width.W8 is_zip1_8 (interleaves_low Width.W8) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackLow Width.W16) d first second =
-    shuffle_is_sound sets coding _ 0x4E403800 omega Shuffle.zip1 Width.W16 is_zip1_16 (interleaves_low Width.W16) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackLow Width.W32) d first second =
-    shuffle_is_sound sets coding _ 0x4E803800 omega Shuffle.zip1 Width.W32 is_zip1_32 (interleaves_low Width.W32) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackLow Width.W64) d first second =
-    shuffle_is_sound sets coding _ 0x4EC03800 omega Shuffle.zip1 Width.W64 is_zip1_64 (interleaves_low Width.W64) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackHigh Width.W8) d first second =
-    shuffle_is_sound sets coding _ 0x4E007800 omega Shuffle.zip2 Width.W8 is_zip2_8 (interleaves_high Width.W8) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackHigh Width.W16) d first second =
-    shuffle_is_sound sets coding _ 0x4E407800 omega Shuffle.zip2 Width.W16 is_zip2_16 (interleaves_high Width.W16) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackHigh Width.W32) d first second =
-    shuffle_is_sound sets coding _ 0x4E807800 omega Shuffle.zip2 Width.W32 is_zip2_32 (interleaves_high Width.W32) d first second
-lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackHigh Width.W64) d first second =
-    shuffle_is_sound sets coding _ 0x4EC07800 omega Shuffle.zip2 Width.W64 is_zip2_64 (interleaves_high Width.W64) d first second
-lanes_are_sound sets coding (Whole.Packed PackedOp.Andps) d first second = ands sets coding d first second
-lanes_are_sound sets coding (Whole.Packed PackedOp.Orps) d first second = ors sets coding d first second
-lanes_are_sound sets coding (Whole.Packed PackedOp.Xorps) d first second = xors sets coding d first second
-lanes_are_sound sets coding (Whole.Packed PackedOp.Andnps) d first second = clears sets coding d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Add Float.F32) d first second =
-    floats_are_sound sets coding _ 0x4E20D400 omega FloatPair.fadd Float.F32 is_fadd_32 (float_adds Float.F32) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Add Float.F64) d first second =
-    floats_are_sound sets coding _ 0x4E60D400 omega FloatPair.fadd Float.F64 is_fadd_64 (float_adds Float.F64) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Sub Float.F32) d first second =
-    floats_are_sound sets coding _ 0x4EA0D400 omega FloatPair.fsub Float.F32 is_fsub_32 (float_subtracts Float.F32) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Sub Float.F64) d first second =
-    floats_are_sound sets coding _ 0x4EE0D400 omega FloatPair.fsub Float.F64 is_fsub_64 (float_subtracts Float.F64) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Mul Float.F32) d first second =
-    floats_are_sound sets coding _ 0x6E20DC00 omega FloatPair.fmul Float.F32 is_fmul_32 (float_multiplies Float.F32) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Mul Float.F64) d first second =
-    floats_are_sound sets coding _ 0x6E60DC00 omega FloatPair.fmul Float.F64 is_fmul_64 (float_multiplies Float.F64) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Div Float.F32) d first second =
-    floats_are_sound sets coding _ 0x6E20FC00 omega FloatPair.fdiv Float.F32 is_fdiv_32 (float_divides Float.F32) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Div Float.F64) d first second =
-    floats_are_sound sets coding _ 0x6E60FC00 omega FloatPair.fdiv Float.F64 is_fdiv_64 (float_divides Float.F64) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Eq Float.F32) d first second =
-    floats_are_sound sets coding _ 0x4E20E400 omega FloatPair.fcmeq Float.F32 is_fcmeq_32 (float_equals Float.F32) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Eq Float.F64) d first second =
-    floats_are_sound sets coding _ 0x4E60E400 omega FloatPair.fcmeq Float.F64 is_fcmeq_64 (float_equals Float.F64) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Lt Float.F32) d first second =
-    turned_are_sound sets coding _ 0x6EA0E400 omega FloatPair.fcmgt Float.F32 is_fcmgt_32 (float_less Float.F32) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Lt Float.F64) d first second =
-    turned_are_sound sets coding _ 0x6EE0E400 omega FloatPair.fcmgt Float.F64 is_fcmgt_64 (float_less Float.F64) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Le Float.F32) d first second =
-    turned_are_sound sets coding _ 0x6E20E400 omega FloatPair.fcmge Float.F32 is_fcmge_32 (float_at_most Float.F32) d first second
-lanes_are_sound sets coding (Whole.Floats FloatLaneOp.Le Float.F64) d first second =
-    turned_are_sound sets coding _ 0x6E60E400 omega FloatPair.fcmge Float.F64 is_fcmge_64 (float_at_most Float.F64) d first second
-lanes_are_sound _ _ _ _ _ _ = refused
+pub lane_run : (by : Whole) (d a b word : ℕ) → lanes_word by d a b ≡ some word → LaneRun (by_lanes by a) d a b word
+lane_run (Whole.Lanes LaneOp.Add Width.W8) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Add Width.W8) 0x4E208400 omega Lanewise.add Width.W8 is_add_8 (adds Width.W8) d a b)
+lane_run (Whole.Lanes LaneOp.Add Width.W16) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Add Width.W16) 0x4E608400 omega Lanewise.add Width.W16 is_add_16 (adds Width.W16) d a b)
+lane_run (Whole.Lanes LaneOp.Add Width.W32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Add Width.W32) 0x4EA08400 omega Lanewise.add Width.W32 is_add_32 (adds Width.W32) d a b)
+lane_run (Whole.Lanes LaneOp.Add Width.W64) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Add Width.W64) 0x4EE08400 omega Lanewise.add Width.W64 is_add_64 (adds Width.W64) d a b)
+lane_run (Whole.Lanes LaneOp.Sub Width.W8) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Sub Width.W8) 0x6E208400 omega Lanewise.sub Width.W8 is_sub_8 (subtracts Width.W8) d a b)
+lane_run (Whole.Lanes LaneOp.Sub Width.W16) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Sub Width.W16) 0x6E608400 omega Lanewise.sub Width.W16 is_sub_16 (subtracts Width.W16) d a b)
+lane_run (Whole.Lanes LaneOp.Sub Width.W32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Sub Width.W32) 0x6EA08400 omega Lanewise.sub Width.W32 is_sub_32 (subtracts Width.W32) d a b)
+lane_run (Whole.Lanes LaneOp.Sub Width.W64) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Sub Width.W64) 0x6EE08400 omega Lanewise.sub Width.W64 is_sub_64 (subtracts Width.W64) d a b)
+lane_run (Whole.Lanes LaneOp.Mul Width.W8) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Mul Width.W8) 0x4E209C00 omega Lanewise.mul Width.W8 is_mul_8 (multiplies Width.W8) d a b)
+lane_run (Whole.Lanes LaneOp.Mul Width.W16) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Mul Width.W16) 0x4E609C00 omega Lanewise.mul Width.W16 is_mul_16 (multiplies Width.W16) d a b)
+lane_run (Whole.Lanes LaneOp.Mul Width.W32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Mul Width.W32) 0x4EA09C00 omega Lanewise.mul Width.W32 is_mul_32 (multiplies Width.W32) d a b)
+lane_run (Whole.Lanes LaneOp.Eq Width.W8) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Eq Width.W8) 0x6E208C00 omega Lanewise.cmeq Width.W8 is_cmeq_8 (compares Width.W8) d a b)
+lane_run (Whole.Lanes LaneOp.Eq Width.W16) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Eq Width.W16) 0x6E608C00 omega Lanewise.cmeq Width.W16 is_cmeq_16 (compares Width.W16) d a b)
+lane_run (Whole.Lanes LaneOp.Eq Width.W32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.Eq Width.W32) 0x6EA08C00 omega Lanewise.cmeq Width.W32 is_cmeq_32 (compares Width.W32) d a b)
+lane_run (Whole.Lanes LaneOp.MinUnsigned Width.W8) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.MinUnsigned Width.W8) 0x6E206C00 omega Lanewise.umin Width.W8 is_umin_8 (least Width.W8) d a b)
+lane_run (Whole.Lanes LaneOp.MinUnsigned Width.W16) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.MinUnsigned Width.W16) 0x6E606C00 omega Lanewise.umin Width.W16 is_umin_16 (least Width.W16) d a b)
+lane_run (Whole.Lanes LaneOp.MinUnsigned Width.W32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.MinUnsigned Width.W32) 0x6EA06C00 omega Lanewise.umin Width.W32 is_umin_32 (least Width.W32) d a b)
+lane_run (Whole.Lanes LaneOp.MaxUnsigned Width.W8) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.MaxUnsigned Width.W8) 0x6E206400 omega Lanewise.umax Width.W8 is_umax_8 (greatest Width.W8) d a b)
+lane_run (Whole.Lanes LaneOp.MaxUnsigned Width.W16) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.MaxUnsigned Width.W16) 0x6E606400 omega Lanewise.umax Width.W16 is_umax_16 (greatest Width.W16) d a b)
+lane_run (Whole.Lanes LaneOp.MaxUnsigned Width.W32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (lanewise_runs (Whole.Lanes LaneOp.MaxUnsigned Width.W32) 0x6EA06400 omega Lanewise.umax Width.W32 is_umax_32 (greatest Width.W32) d a b)
+lane_run (Whole.Lanes LaneOp.UnpackLow Width.W8) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (shuffle_runs (Whole.Lanes LaneOp.UnpackLow Width.W8) 0x4E003800 omega Shuffle.zip1 Width.W8 is_zip1_8 (interleaves_low Width.W8) d a b)
+lane_run (Whole.Lanes LaneOp.UnpackLow Width.W16) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (shuffle_runs (Whole.Lanes LaneOp.UnpackLow Width.W16) 0x4E403800 omega Shuffle.zip1 Width.W16 is_zip1_16 (interleaves_low Width.W16) d a b)
+lane_run (Whole.Lanes LaneOp.UnpackLow Width.W32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (shuffle_runs (Whole.Lanes LaneOp.UnpackLow Width.W32) 0x4E803800 omega Shuffle.zip1 Width.W32 is_zip1_32 (interleaves_low Width.W32) d a b)
+lane_run (Whole.Lanes LaneOp.UnpackLow Width.W64) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (shuffle_runs (Whole.Lanes LaneOp.UnpackLow Width.W64) 0x4EC03800 omega Shuffle.zip1 Width.W64 is_zip1_64 (interleaves_low Width.W64) d a b)
+lane_run (Whole.Lanes LaneOp.UnpackHigh Width.W8) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (shuffle_runs (Whole.Lanes LaneOp.UnpackHigh Width.W8) 0x4E007800 omega Shuffle.zip2 Width.W8 is_zip2_8 (interleaves_high Width.W8) d a b)
+lane_run (Whole.Lanes LaneOp.UnpackHigh Width.W16) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (shuffle_runs (Whole.Lanes LaneOp.UnpackHigh Width.W16) 0x4E407800 omega Shuffle.zip2 Width.W16 is_zip2_16 (interleaves_high Width.W16) d a b)
+lane_run (Whole.Lanes LaneOp.UnpackHigh Width.W32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (shuffle_runs (Whole.Lanes LaneOp.UnpackHigh Width.W32) 0x4E807800 omega Shuffle.zip2 Width.W32 is_zip2_32 (interleaves_high Width.W32) d a b)
+lane_run (Whole.Lanes LaneOp.UnpackHigh Width.W64) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (shuffle_runs (Whole.Lanes LaneOp.UnpackHigh Width.W64) 0x4EC07800 omega Shuffle.zip2 Width.W64 is_zip2_64 (interleaves_high Width.W64) d a b)
+lane_run (Whole.Floats FloatLaneOp.Add Float.F32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (floats_run (Whole.Floats FloatLaneOp.Add Float.F32) 0x4E20D400 omega FloatPair.fadd Float.F32 is_fadd_32 (float_adds Float.F32) d a b)
+lane_run (Whole.Floats FloatLaneOp.Add Float.F64) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (floats_run (Whole.Floats FloatLaneOp.Add Float.F64) 0x4E60D400 omega FloatPair.fadd Float.F64 is_fadd_64 (float_adds Float.F64) d a b)
+lane_run (Whole.Floats FloatLaneOp.Sub Float.F32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (floats_run (Whole.Floats FloatLaneOp.Sub Float.F32) 0x4EA0D400 omega FloatPair.fsub Float.F32 is_fsub_32 (float_subtracts Float.F32) d a b)
+lane_run (Whole.Floats FloatLaneOp.Sub Float.F64) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (floats_run (Whole.Floats FloatLaneOp.Sub Float.F64) 0x4EE0D400 omega FloatPair.fsub Float.F64 is_fsub_64 (float_subtracts Float.F64) d a b)
+lane_run (Whole.Floats FloatLaneOp.Mul Float.F32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (floats_run (Whole.Floats FloatLaneOp.Mul Float.F32) 0x6E20DC00 omega FloatPair.fmul Float.F32 is_fmul_32 (float_multiplies Float.F32) d a b)
+lane_run (Whole.Floats FloatLaneOp.Mul Float.F64) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (floats_run (Whole.Floats FloatLaneOp.Mul Float.F64) 0x6E60DC00 omega FloatPair.fmul Float.F64 is_fmul_64 (float_multiplies Float.F64) d a b)
+lane_run (Whole.Floats FloatLaneOp.Div Float.F32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (floats_run (Whole.Floats FloatLaneOp.Div Float.F32) 0x6E20FC00 omega FloatPair.fdiv Float.F32 is_fdiv_32 (float_divides Float.F32) d a b)
+lane_run (Whole.Floats FloatLaneOp.Div Float.F64) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (floats_run (Whole.Floats FloatLaneOp.Div Float.F64) 0x6E60FC00 omega FloatPair.fdiv Float.F64 is_fdiv_64 (float_divides Float.F64) d a b)
+lane_run (Whole.Floats FloatLaneOp.Eq Float.F32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (floats_run (Whole.Floats FloatLaneOp.Eq Float.F32) 0x4E20E400 omega FloatPair.fcmeq Float.F32 is_fcmeq_32 (float_equals Float.F32) d a b)
+lane_run (Whole.Floats FloatLaneOp.Eq Float.F64) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (floats_run (Whole.Floats FloatLaneOp.Eq Float.F64) 0x4E60E400 omega FloatPair.fcmeq Float.F64 is_fcmeq_64 (float_equals Float.F64) d a b)
+lane_run (Whole.Floats FloatLaneOp.Lt Float.F32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (turned_run (Whole.Floats FloatLaneOp.Lt Float.F32) 0x6EA0E400 omega FloatPair.fcmgt Float.F32 is_fcmgt_32 (float_less Float.F32) d a b)
+lane_run (Whole.Floats FloatLaneOp.Lt Float.F64) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (turned_run (Whole.Floats FloatLaneOp.Lt Float.F64) 0x6EE0E400 omega FloatPair.fcmgt Float.F64 is_fcmgt_64 (float_less Float.F64) d a b)
+lane_run (Whole.Floats FloatLaneOp.Le Float.F32) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (turned_run (Whole.Floats FloatLaneOp.Le Float.F32) 0x6E20E400 omega FloatPair.fcmge Float.F32 is_fcmge_32 (float_at_most Float.F32) d a b)
+lane_run (Whole.Floats FloatLaneOp.Le Float.F64) d a b word is =
+    subst (LaneRun _ d a b) (same_some is) (turned_run (Whole.Floats FloatLaneOp.Le Float.F64) 0x6E60E400 omega FloatPair.fcmge Float.F64 is_fcmge_64 (float_at_most Float.F64) d a b)
+lane_run (Whole.Packed PackedOp.Andps) d a b word is = subst (LaneRun _ d a b) (same_some is) (ands_run d a b)
+lane_run (Whole.Packed PackedOp.Orps) d a b word is = subst (LaneRun _ d a b) (same_some is) (ors_run d a b)
+lane_run (Whole.Packed PackedOp.Xorps) d a b word is = subst (LaneRun _ d a b) (same_some is) (xors_run d a b)
+lane_run (Whole.Packed PackedOp.Andnps) d a b word is = subst (LaneRun _ d a b) (same_some is) (clears_run d a b)
+lane_run _ _ _ _ word never = absurd (none-ne-some word never)

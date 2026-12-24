@@ -4,15 +4,17 @@
 
 ghost {
     from Rattle.arm64_performs.specs.Forms.Vectors use
-        float_fetched, float_load_words, float_store_words, place_word, shuffle_words, vector_load_words, vector_move_words, vector_operation_words, vector_store_words
+        float_fetched, float_load_words, float_store_words, mixed_words, place_word, shuffle_words, vector_fetched, vector_load_words, vector_move_words, vector_operation_words, vector_store_words
 };
+ghost { from Rattle.arm64_performs.specs.Forms.Common use is_ours };
+ghost { from Rattle.arm64_performs.specs.Forms.Lanes use in_one_word, lanes_word, mixed_word };
 ghost { from Rattle.arm64_performs.specs.Spelled use AreListed, Listed };
 
 use crate::lanes;
 use crate::memory;
 use crate::spell::{Long, Words, alone, one, registers};
-use machine::{Float, Vreg, Width};
-use x64::{LaneOp, Mem, Whole, Xm};
+use machine::{Float, Vreg};
+use x64::{Mem, Mix, Whole, Xm};
 
 pub(crate) fn moved(dst: Vreg, src: Vreg) -> Option<Words>
     ensures { Listed result (vector_move_words dst src) }
@@ -55,7 +57,7 @@ pub(crate) fn after_float(f: Float, place: &Mem, own: Option<Words>) -> Option<L
     ensures { (words : Option (List ℕ)) → Listed own words → AreListed result (float_fetched f place.now words) }
 {
     let tail = own?;
-    let head = memory::fetch_float(if let Float::F32 = f { 2 } else { 3 }, place)?;
+    let head = memory::fetch_vector(0x3C400000, if let Float::F32 = f { 2 } else { 3 }, place)?;
     Some(Long { head, tail })
 }
 
@@ -68,21 +70,59 @@ pub(crate) fn float_store(f: Float, place: &Mem, src: Vreg) -> Option<Words>
     memory::at_way(0x3C000000, if let Float::F32 = f { 2 } else { 3 }, src.n, place)
 }
 
-pub(crate) fn operation(by: Whole, dst: Vreg, first: Vreg, src: &Xm) -> Option<Words>
-    ensures { Listed result (vector_operation_words by dst first src.now) }
+/// `own` finds the operand in V16.
+fn after_vector(place: &Mem, own: Option<Words>) -> Option<Long>
+    ensures { (words : Option (List ℕ)) → Listed own words → AreListed result (vector_fetched place.now words) }
 {
-    let Xm::Xmm { xmm } = src else {
-        return None;
-    };
-    match by {
-        Whole::Lanes { op: LaneOp::UnpackLow, w: Width::W64 } => {
-            if dst.n >= 16 || first.n >= 16 || xmm.n >= 16 {
-                return None;
-            }
-            one(registers(0x4EC03800, dst.n, first.n, xmm.n))
-        }
-        _ => lanes::operation(by, dst, first, *xmm),
+    let tail = own?;
+    let head = memory::fetch_vector(0x3CC00000, 0, place)?;
+    Some(Long { head, tail })
+}
+
+pub(crate) fn operation(by: Whole, dst: Vreg, first: Vreg, src: &Xm) -> Option<Long>
+    ensures { AreListed result (vector_operation_words by dst first src.now) }
+{
+    match src {
+        Xm::Xmm { xmm } if xmm.n < 16 => alone(operation_word(by, dst, first, xmm.n)),
+        Xm::Mem { mem } => after_vector(mem, operation_word(by, dst, first, 16)),
+        _ => None,
     }
+}
+
+fn operation_word(by: Whole, dst: Vreg, first: Vreg, second: u32) -> Option<Words>
+    requires { second < 17 }
+    ensures {
+        Listed result
+          (cond (is_ours dst.n && is_ours first.n) (in_one_word (lanes_word by dst.n first.n second)) Option.none)
+    }
+{
+    if dst.n >= 16 || first.n >= 16 {
+        return None;
+    }
+    lanes::word(by, dst.n, first.n, second)
+}
+
+pub(crate) fn mixed(mix: Mix, dst: Vreg, first: Vreg, src: &Xm) -> Option<Long>
+    ensures { AreListed result (mixed_words mix dst first src.now) }
+{
+    match src {
+        Xm::Xmm { xmm } if xmm.n < 16 => alone(mixed_word(mix, dst, first, xmm.n)),
+        Xm::Mem { mem } => after_vector(mem, mixed_word(mix, dst, first, 16)),
+        _ => None,
+    }
+}
+
+fn mixed_word(mix: Mix, dst: Vreg, first: Vreg, second: u32) -> Option<Words>
+    requires { second < 17 }
+    ensures {
+        Listed result
+          (cond (is_ours dst.n && is_ours first.n) (in_one_word (mixed_word mix dst.n first.n second)) Option.none)
+    }
+{
+    if dst.n >= 16 || first.n >= 16 {
+        return None;
+    }
+    lanes::mixed(mix, dst.n, first.n, second)
 }
 
 /// `INS Vd.S[to], V16.S[from]`.

@@ -13,17 +13,16 @@ from Rattle.arm64_decoding.specs.Lemmas.Decoding use load_q, store_q
 from Rattle.arm64_performs.specs.Forms.Common use is_ours
 from Rattle.arm64_performs.specs.Forms.Memory use Way, access_word, by_way, way_to
 from Rattle.arm64_performs.specs.Forms.Vectors use
-    load_quad, low_halves_word, upper_twice_word, vector_access_words, vector_load_words,
-    vector_move_words, vector_operation_words, vector_store_words
-from Rattle.arm64_performs.specs.Lemmas.Alone use one_word_is_sound, passes_all, tested_word_is_sound
+    load_quad, upper_twice_word, vector_access_words, vector_load_words,
+    vector_move_words, vector_store_words
+from Rattle.arm64_performs.specs.Lemmas.Alone use one_word_is_sound, passes_all
 from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
-from Rattle.arm64_performs.specs.Lemmas.Lanes use lanes_are_sound
 from Rattle.arm64_performs.specs.Lemmas.Memory use Quiet, all_words, last_length, reads_at, stores_alike, writes_at
 from Rattle.arm64_performs.specs.Lemmas.Places use Between, is_no_stack, reaches, way_usable
-from Rattle.arm64_performs.specs.Lemmas.Reading use is_high_twice, is_low_halves, is_whole_or
+from Rattle.arm64_performs.specs.Lemmas.Reading use is_high_twice, is_whole_or
 from Rattle.arm64_performs.specs.Lemmas.Returns use loads_alike
 from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, refused
-from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, sets_vector, shows, stands
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, put, sets_vector, shows, stands
 from Rattle.arm64_performs.specs.Shown use AreLow, Host, Shows, permissions, shown_flag
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, ends, first_step, then, word_at
@@ -53,10 +52,18 @@ from native.Bool use eqb, ltb
 from RattleLemmas.Proofs.Tests use eq_of_eqb, lt_of_ltb
 from native.List use length
 from package.X86.State.Control use Flag
-from std.Bool use Bool, cond, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, none-ne-some, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- V16 stands for nothing.
+pub aside_vector : {core : Core} {x q bytes : ℕ → ℕ} (word : ℕ) → Stands core x q bytes → Stands core x (put 16 word q) bytes
+aside_vector word old = record {
+  gpr = old.gpr;
+  vec = λ n is_ours. let differs : eqb n 16 ≡ false = grind_qf only is_ours in rw differs (old.vec n is_ours);
+  same_bytes = old.same_bytes;
+}
 
 -- ## Between registers
 
@@ -74,41 +81,11 @@ vector_moves_are_sound sets d x =
         sets_vector d.n (bit_or own own) (core.vec x.n)
           (omega only (bit_or_self own, stands.vec x.n small.1)) stands
 
--- ## Halves put together
-
-both_halves : (a b : ℕ) → lane_val LaneOp.UnpackLow w64 a b ≡ a % 2 ^ 64 + b % 2 ^ 64 * 2 ^ 64
-unfolding join_lanes lanes
-both_halves a b = unpack_low_law Width.W64 a b ∙ omega
+-- ## The upper half twice
 
 high_twice : (a : ℕ) → a < 2 ^ 128 → four 0xEE a ≡ a / 2 ^ 64 + a / 2 ^ 64 * 2 ^ 64
 unfolding join_lanes lanes
 high_twice a small = pshufd_law 0xEE a ∙ omega only small
-
-abbrev joined : (d first second : Vreg) → Coding → Inst
-joined d first second coding = Inst.Op coding (Op.Vector (Whole.Lanes LaneOp.UnpackLow Width.W64) d first (Xm.Xmm second))
-
--- Only VEX reaches the bits above 128, which A64 doesn't have.
-abbrev becoming : Coding → (d value : ℕ) → Core → Core
-becoming Coding.Plain d value core = record core { vec = update core.vec d value }
-becoming Coding.Vex d value core = record core { vec = update core.vec d value; high = update core.high d 0 }
-
-mod _ (d first second : Vreg) where
-  unfolding exec perform meaning
-  joins : (coding : Coding) (core : Core) (next : ℕ)
-      → exec (joined d first second coding) next core
-        ≡ some (at next (becoming coding d.n (lane_val LaneOp.UnpackLow w64 (core.vec first.n) (core.vec second.n)) core))
-  joins Coding.Plain core next = refl
-  joins Coding.Vex core next = refl
-
-low_halves : (d first second : Vreg) (core : Core) (s : Registers) {x bytes : ℕ → ℕ}
-    → (d.n < 16) × (first.n < 16) × (second.n < 16)
-    → Stands core x s.q bytes
-    → gathered 64 2 (λ i. shuffled Richer.zip1 2 i (lane_at 64 (vector s first.n)) (lane_at 64 (vector s second.n))) % 2 ^ 128
-      ≡ lane_val LaneOp.UnpackLow w64 (core.vec first.n) (core.vec second.n)
-unfolding gathered
-low_halves d first second core s small stands =
-    rw (both_halves (core.vec first.n) (core.vec second.n))
-      (omega only (stands.vec first.n small.1, stands.vec second.n small.2))
 
 upper_twice : (d x : Vreg) (core : Core) (s : Registers) {own bytes : ℕ → ℕ}
     → (d.n < 16) × (x.n < 16)
@@ -119,34 +96,6 @@ upper_twice : (d x : Vreg) (core : Core) (s : Registers) {own bytes : ℕ → �
 unfolding gathered
 upper_twice d x core s small well stands =
     rw (high_twice (core.vec x.n) (well.1 x.n)) (omega only (stands.vec x.n small.1, well.1 x.n))
-
-joins_are_sound : (sets : Bool) (coding : Coding) (d first second : Vreg)
-    → Sound sets (joined d first second coding)
-      (cond (is_ours d.n && (is_ours first.n && is_ours second.n))
-        (some [ low_halves_word d.n first.n second.n ]) none)
-joins_are_sound sets coding d first second =
-    tested_word_is_sound sets _ _ ((d.n < 16) × (first.n < 16) × (second.n < 16))
-      (λ all. let (own, others) = both_true (is_ours d.n) _ all in
-        let (one, two) = both_true (is_ours first.n) _ others in
-        (lt_of_ltb d.n 16 own, lt_of_ltb first.n 16 one, lt_of_ltb second.n 16 two))
-      _ (richer (Richer.shuffle Richer.zip1 3 d.n first.n second.n))
-      (λ core. becoming coding d.n (lane_val LaneOp.UnpackLow w64 (core.vec first.n) (core.vec second.n)) core)
-      (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
-      (λ small. (is_low_halves d.n second.n first.n (omega only small), omega only small))
-      (joins d first second coding) (same_flags coding)
-      λ core cpu small well stands. any_coding coding core _
-        (sets_vector d.n _ _ (low_halves d first second core cpu.registers small stands) stands)
-  where
-    same_flags : (coding : Coding) (core : Core)
-        → (becoming coding d.n (lane_val LaneOp.UnpackLow w64 (core.vec first.n) (core.vec second.n)) core).flags ≡ core.flags
-    same_flags Coding.Plain _ = refl
-    same_flags Coding.Vex _ = refl
-
-    any_coding : (coding : Coding) (core : Core) (value : ℕ) {x q bytes : ℕ → ℕ}
-        → Stands (record core { vec = update core.vec d.n value }) x q bytes
-        → Stands (becoming coding d.n value core) x q bytes
-    any_coding Coding.Plain _ _ it = it
-    any_coding Coding.Vex _ _ it = record { gpr = it.gpr; vec = it.vec; same_bytes = it.same_bytes }
 
 takes_upper_twice : (d x : Vreg) (core : Core) (next : ℕ)
     → exec (plain_op (Op.Pshufd d x 0xEE)) next core
@@ -164,13 +113,6 @@ upper_twice_is_sound sets d x =
       (takes_upper_twice d x) (λ _. refl)
       λ core cpu small well stands.
         sets_vector d.n _ _ (upper_twice d x core cpu.registers small well stands) stands
-
-pub vector_operations_are_sound : (sets : Bool) (coding : Coding) (by : Whole) (d first : Vreg) (src : Xm)
-    → Sound sets (Inst.Op coding (Op.Vector by d first src)) (vector_operation_words by d first src)
-vector_operations_are_sound sets coding (Whole.Lanes LaneOp.UnpackLow Width.W64) d first (Xm.Xmm second) =
-    joins_are_sound sets coding d first second
-vector_operations_are_sound sets coding by d first (Xm.Xmm second) = lanes_are_sound sets coding by d first second
-vector_operations_are_sound _ _ _ _ _ _ = refused
 
 -- ## The access
 
@@ -240,6 +182,40 @@ mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers �
               };
               flags = is_now.flags;
             }))
+      ]
+
+-- ## The load into V16, which stands for nothing
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (well : IsWellFormed core) (low : AreLow (plain readable writable))
+    (place : Mem) (way : Way) (pc : ℕ) (is_way : way_to place ≡ some way) (it : Between core start start pc) (own : List ℕ)
+    (sizes : (pc % 4 ≡ 0) × (pc + 4 * length way.before + 4 < 2 ^ 47)) where
+  pub fetches_vector : HasWords image pc (way.before ++ access_word load_quad 0 16 way.from way.offset ∷ own)
+      → allowed can_read (permissions image (plain readable writable)) 16 (address core.gpr place) ≡ true
+      → ((later : Cpu Registers)
+          → Between core start later (pc + 4 * length way.before + 4)
+          → later.registers.q 16 % 2 ^ 128 ≡ load_bytes core.mem 16 (address core.gpr place)
+          → HasWords image (pc + 4 * length way.before + 4) own
+          → Runs arm64_chip image (plain readable writable) Then later)
+      → Goes image (plain readable writable) Then start
+  fetches_vector words may rest =
+      reaches well _ place way pc start is_way it (omega only sizes) words λ now is_now is_place left. elim left [
+        | then word others ↦
+          let usable = way_usable place way is_way in
+          let small : (16 < 32) × (way.from < 32) × (way.offset < 512) = omega only (usable.from, usable.offset) in
+          let same : Arm64.Execute.load 16 (access_address unscaled way.from way.offset now.registers) now.bytes
+              ≡ load_bytes core.mem 16 (address core.gpr place) =
+            rw is_place (loads_alike now.bytes core.mem is_now.stands_for.same_bytes well.2 16 (address core.gpr place)) in
+          let fits : load_bytes core.mem 16 (address core.gpr place) % 2 ^ 128 ≡ load_bytes core.mem 16 (address core.gpr place) =
+            omega only (load_bytes-lt core.mem well.2 16 (address core.gpr place)) in
+          first_step (word_at is_now.is_at word) (omega only (is_now.is_at, sizes)) (load_q 16 way.from way.offset small)
+            (is_no_stack way.from usable.from)
+            (rw is_place (reads_at image readable writable low 16 (address core.gpr place) omega may))
+            (rest _ (record {
+              is_at = omega only (is_now.is_at, sizes);
+              stands_for = aside_vector _ is_now.stands_for;
+              flags = is_now.flags;
+            }) (ap (◌% 2 ^ 128) same ∙ fits) others)
       ]
 
 -- ## The instructions
