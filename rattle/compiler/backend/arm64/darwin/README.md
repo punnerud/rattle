@@ -220,9 +220,7 @@ theorem above.
 ## What the theorems leave open
 
 - `macho_image` writes the file, and `cli` doesn't use it yet. Its README lists what ordinary programs still need.
-- `linked_image` has two premises about the layout (`SuitsLoader`). The samples are shown to meet both. The first: each `B`
-  and `BL` with no stub is a multiple of 4 bytes from its target (`BranchesAreWhole` in `arm64_loading`). The linker
-  checks that such a branch reaches its target, and not that. The second: if the program has a thread local, then none is aligned to more than 4 KiB
+- `linked_image` has a premise: if the program has a thread local, then none is aligned to more than 4 KiB
   (`HasSmallLocals`). The original's proofs count each thread's copy of them in Linux's pages of 4 KiB, and in a file with pages
   of 16 KiB there may be no room for the larger alignment. `write` accepts such a program, and then nothing here is about it.
 - The first two programs are without variables, thread locals and arguments, and neither `main` reads the constant.

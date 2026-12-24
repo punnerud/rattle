@@ -343,8 +343,6 @@ compiler's:
 - **What a compiler with the older encoder writes.** The generator is the same, but it ends at a list of instructions of the small
   machine. From there on the proofs are about the encoder in `over/`, which is roscopeco's with our changes. No proof here covers
   `assembler/` and `encode/`, which the experimental options still use.
-- **That a branch goes to whole words.** `linked_implements` and `HasCodeOf` take as a premise that each `B` and `BL` with no stub is
-  a multiple of 4 bytes from its target (`BranchesAreWhole`). The linker doesn't check it. On macOS the samples are shown to meet it.
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` and to give an `Image` on x86's Linux.
   For macOS there is one: `add_checked_implements`.
 - **The functions of the 16 crates that get only `contracts` here**, such as `core`, `std`, `mir` and `base`. That step
