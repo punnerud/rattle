@@ -49,6 +49,11 @@ def stand_in(prove, seen, out):
         if text and (crate, step) == ("arm64_theorems", "contracts"):
             module, = [m for _, edits, m in prove.EVERY_THEOREM if text == edited(prove.LINKING, edits)]
             if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
+        if hasattr(prove, "WRONG_LIMITS"):
+            if differs(tree, prove.FORMS[2]) and (crate, step) == ("arm64_processor", "contracts"): return f"--> x/arm64/{prove.FORMS[2]}"
+            if (text := differs(tree, prove.ENCODER)) and (crate, step) == ("assembler", "theorem"):
+                why, = [why for _, old, new, why in prove.WRONG_ENCODER if text == edited(prove.ENCODER, [(old, new)])]
+                if why: return f"assembler-{why}-returns"
         if hasattr(prove, "WRONG_PROGRAMS") and crate == "codegen":
             for _, file, edits, module in prove.WRONG_PROGRAMS:
                 if step == "contracts" and module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"

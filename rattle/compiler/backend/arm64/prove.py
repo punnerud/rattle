@@ -500,7 +500,7 @@ PROOFS = {
          """here : Address
 here = record { base = Rcx; offset = pos 0 }
 
-length_of_shared : length (encode (load_shared Rax here)) ≡ 24
+length_of_shared : length (encode (load_shared Rax here)) ≡ 8
 unfolding encode code_bytes here Rattle.object.specs.Code.little_endian
 length_of_shared = refl
 
@@ -510,7 +510,7 @@ length_of_plain = refl
 
 a_plain_load_is_another : encode (load_shared Rax here) ≡ encode (Mov Rax (Mem here)) → ⊥
 a_plain_load_is_another same =
-    let lengths : 24 ≡ 4 = sym length_of_shared ∙ ap length same ∙ length_of_plain in
+    let lengths : 8 ≡ 4 = sym length_of_shared ∙ ap length same ∙ length_of_plain in
     absurd (cc only lengths)
 
 pub line-add-bind-requires : goal"""),
@@ -580,6 +580,82 @@ def wrong_words(tree, proof):
         else: print(f"refused in {module}: {name}", flush=True)
     shutil.rmtree(keep)
     return len(WRONG_WORDS)
+
+
+# Where one form of a constant or a sum ends and the next begins. What the specification and the lemmas say is changed in all three files alike, so that
+# only the claim about the numbers at the limit is left to fail. Each has the text that the refusal shows, which is in the processor's lemmas.
+FORMS = (ENCODING, ENCODING.replace("specs/Encoding", "lemmas/Words"), "processor/lemmas/Operands.antt")
+WRONG_LIMITS = [
+    ("ADD with 4096 in its twelve bits", "ltb n 4096", "ltb n 4097"),
+    ("SUB with 4096 in its twelve bits", "ltb (2 ^ 64 - 4096) n", "ltb (2 ^ 64 - 4097) n"),
+    ("MOVZ alone for 2 ^ 16", "ltb n (2 ^ 16)", "ltb n (2 ^ 16 + 1)"),
+    ("MOVZ and one MOVK for 2 ^ 32", "ltb n (2 ^ 32)", "ltb n (2 ^ 32 + 1)"),
+    ("MOVN alone for 2 ^ 64 - 2 ^ 16 - 1", "leb (2 ^ 64 - 2 ^ 16) n", "leb (2 ^ 64 - 2 ^ 16 - 1) n"),
+    ("MOVN and one MOVK for 2 ^ 64 - 2 ^ 32 - 1", "leb (2 ^ 64 - 2 ^ 32) n", "leb (2 ^ 64 - 2 ^ 32 - 1) n"),
+    ("MOVN of the number itself, so not all ones for 2 ^ 64 - 1", "(2 ^ 64 - 1 - n)", "(n)"),
+    ("the third part of four is left out, as if it were always zero", "0xF2800000 d n 2", "0xF2800000 d n 1"),
+]
+# What the lemmas say of the changed form, where that isn't the same text.
+LIMITS_ALONG = {
+    "ADD with 4096 in its twelve bits": [("lt_of_ltb n 4096", "lt_of_ltb n 4097")],
+    "SUB with 4096 in its twelve bits": [("lt_of_ltb (2 ^ 64 - 4096) n", "lt_of_ltb (2 ^ 64 - 4097) n")],
+    "MOVZ alone for 2 ^ 16": [("lt_of_ltb n (2 ^ 16)", "lt_of_ltb n (2 ^ 16 + 1)")],
+    "MOVZ and one MOVK for 2 ^ 32": [("lt_of_ltb n (2 ^ 32)", "lt_of_ltb n (2 ^ 32 + 1)")],
+    "MOVN alone for 2 ^ 64 - 2 ^ 16 - 1": [("le_of_leb (2 ^ 64 - 2 ^ 16) n", "le_of_leb (2 ^ 64 - 2 ^ 16 - 1) n")],
+    "MOVN and one MOVK for 2 ^ 64 - 2 ^ 32 - 1": [("le_of_leb (2 ^ 64 - 2 ^ 32) n", "le_of_leb (2 ^ 64 - 2 ^ 32 - 1) n")],
+    "the third part of four is left out, as if it were always zero": [("is_movk d n 2", "is_movk d n 1")],
+}
+# The same limits in the code, which has to write what the specification says.
+ENCODER = "over/" + B + "x86/assembler/src/encode.rt"
+WRONG_ENCODER = [
+    ("only a comment in the encoder", "/// Adds a constant to a register, through", "/// Adds a constant to one register, through", None),
+    ("the encoder puts 4096 in ADD's twelve bits", "if n < 4096 {", "if n <= 4096 {", "encode-sum"),
+    ("the encoder puts 4096 in SUB's twelve bits", "n > 0xFFFF_FFFF_FFFF_F000", "n >= 0xFFFF_FFFF_FFFF_F000", "encode-sum"),
+    ("the encoder takes MOVZ alone for 2 ^ 16", "if n < 1 << 16 {", "if n <= 1 << 16 {", "encode-constant"),
+    ("the encoder takes MOVN alone for one number more", "n >= 0xFFFF_FFFF_FFFF_0000", "n >= 0xFFFF_FFFF_FFFE_FFFF", "encode-constant"),
+]
+
+
+def wrong_limits(tree, proof):
+    keep = OUT + "/wrong"
+    for name, old, new in WRONG_LIMITS:
+        shutil.rmtree(keep, ignore_errors=True)
+        subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+        wrong, ats = Proof(tree, keep), []
+        for file in FORMS:
+            text = open(f"{HERE}/{file}").read()
+            if old not in text and file != FORMS[1]: raise Surprise(f"{file} hasn't: {old}")
+            for a, b in [*LIMITS_ALONG.get(name, []), (old, new)]: text = text.replace(a, b)
+            at = f"{tree}/rattle/{file[5:] if file.startswith('over/') else A + file}"
+            os.remove(at); open(at, "w").write(text); ats.append((at, file))
+        try:
+            for crate in ("assembler", "arm64_decoding", "arm64_processor"):
+                code, said = wrong.contracts(crate)
+                if code: break
+        finally:
+            for at, file in ats: os.remove(at); os.symlink(f"{HERE}/{file}", at)
+        if not code: raise Surprise(f"accepted, but wrong: {name}")
+        if refused_in(said) != {"Operands"}: raise Surprise(f"{name}: refused, but not only in Operands:\n{said[:3000]}")
+        print(f"refused in Operands: {name}", flush=True)
+    for name, old, new, why in WRONG_ENCODER:
+        shutil.rmtree(keep, ignore_errors=True)
+        subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+        wrong, at = Proof(tree, keep), changed(tree, ENCODER, [(old, new)])
+        try:
+            code, said = wrong.contracts("assembler")
+            if code: raise Surprise(f"{name}: refused before its functions were read:\n{said[:3000]}")
+            try: wrong.theorem("assembler")
+            except Surprise as e: said = str(e)
+            else: said = ""
+        finally: os.remove(at); os.symlink(f"{HERE}/{ENCODER}", at)
+        if why is None:
+            if said: raise Surprise(f"the control was refused:\n{said[:3000]}")
+            print(f"accepted: control, {name}", flush=True)
+        elif not said: raise Surprise(f"accepted, but wrong: {name}")
+        elif {re.match(r"encode-[a-z_]+", n)[0] for n in re.findall(r"\bencode-[a-z_]+[\w-]*", said)} != {why}: raise Surprise(f"{name}: refused, but not only in {why}:\n{said[:3000]}")
+        else: print(f"refused in {why}: {name}", flush=True)
+    shutil.rmtree(keep)
+    return len(WRONG_LIMITS), sum(1 for *_, why in WRONG_ENCODER if why)
 
 
 LINKING = "theorems/lemmas/Linking.antt"
@@ -921,6 +997,7 @@ def main():
     proof.logic()
     found = prove(proof)
     words = wrong_words(tree, proof)
+    limits, in_code = wrong_limits(tree, proof)
     theorems = wrong_theorems(tree, proof)
     odd_code(tree, proof)
     word_with_stub(tree, proof)
@@ -934,7 +1011,7 @@ def main():
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
     print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
+          f"{words} wrong encodings, {limits} wrong limits of a form and {in_code} in the encoder, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "

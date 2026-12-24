@@ -35,8 +35,9 @@ SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "a
 # The changes that prove.py tries one at a time, each in a function of its own.
 SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord", "field_with_stub": "a reference that may get a stub",
           "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
-# Those that try several, with the lists that name them. A name comes with what it is about, as the first of each list is a comment.
-SEVERAL = {"wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")), "wrong_routines": ("the runtime", ("WRONG_ROUTINES",))}
+# Those that try several, with the lists that name them. A name comes with what it is about, as the control among them is a comment.
+SEVERAL = {"wrong_limits": ("a constant", ("WRONG_LIMITS", "WRONG_ENCODER")), "wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")),
+           "wrong_routines": ("the runtime", ("WRONG_ROUTINES",))}
 
 
 def load(out="/none"):
