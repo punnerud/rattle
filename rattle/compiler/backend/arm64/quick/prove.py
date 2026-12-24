@@ -118,7 +118,7 @@ TARGET, OWN, WITNESS, ENTRIES = (Q + f for f in (
 WRONG = [
     ("only a comment", LINES, "-- What `Encoder::finish` ensures.", "-- What the encoder's `finish` ensures.", None),
     ("a jump lands 4 bytes off", LINES, "effect (jump to) _ core = some (at (label to) core)", "effect (jump to) _ core = some (at (label to + 4) core)", "Jumps"),
-    ("a pop gives one more", LINES, "(set_gpr it.1 r it.0)", "(set_gpr it.1 r (it.0 + 1))", "flat_emission/Leaving"),
+    ("a pop gives one more", LINES, "(set_gpr it.1 r it.0)", "(set_gpr it.1 r (it.0 + 1))", "flat_emission/Own"),
     ("an index of five bytes for each entry", SELECTED, "entry_size * pick", "5 * pick", "flat_emission/Tables"),
     ("RSI among the saved registers", ALLOCATED, "is_among [ 3, 5, 12, 13 ]", "is_among [ 3, 5, 6, 12, 13 ]", "flat_emission/Leaving"),
     ("entries of five bytes, which can't follow each other", TARGET, [(TARGET, "entry_size = 4", "entry_size = 5"),
@@ -264,7 +264,10 @@ def one_wrong(tree, proof, variant):
         raise Surprise(f"{name}: {f'refused by {crate} {step} in {found}' if said else 'accepted'}, not {want or 'accepted'}\n{said or ''}")
     if not want: print(f"accepted: {name}", flush=True); return
     def text_of(at): return texts.get(at) or (open(f"{tree}/rattle/{at}").read() if os.path.exists(f"{tree}/rattle/{at}") else "")
-    place, reason, shown = performs.refusal(said, file, text_of)
+    # Several modules may be refused in one step. The row names the one whose claim the change breaks, so that one is judged.
+    errors = re.split(r"^(?=.*?error: )", said, flags=re.M)
+    there = "".join(it for it in errors if (at := re.search(r"--> \S*?(\w+)\.(?:antt|rt):\d", it)) and at[1][0].upper() + at[1][1:] == want[2])
+    place, reason, shown = performs.refusal(there, file, text_of)
     whole = said.strip().replace("\n", "\n    | ")  # so that whoever has only the log can read it and judge as well
     # A fact that the changed code no longer gives is only a name that is gone. That says nothing of the claim.
     if not shown or "has no field" in reason: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}\n    | {whole}")
