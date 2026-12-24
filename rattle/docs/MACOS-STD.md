@@ -60,10 +60,16 @@ All of std's modules, with the differences listed below:
 - **Number of CPUs.** `available_parallelism` is `hw.activecpu`. macOS has no CPU affinity.
 - **Random bytes** come from `getentropy`, 256 bytes a call; it never blocks.
 - **`File::sync_all` and `sync_data`** use `F_FULLFSYNC`, which asks the drive to write its cache, as Rust's
-  std does; they are slower than a plain `fsync` and survive a power cut.
+  std does; they are slower than a plain `fsync` and survive a power cut. So does the shim, for programs built with
+  `--prove`. A file system that has no such call gets a plain `fsync`. Any other error is returned, also by a write with
+  `RWF_SYNC` or `RWF_DSYNC`. `/dev/null` answers with an error too, as on Linux.
 - **No `copy_file_range`.** `fs::copy` and `io::copy` read and write instead.
 - **`O_PATH` and `O_TMPFILE`.** Darwin has neither. An `O_PATH` open becomes a read-only open (of the link
   itself, where Linux would open the link); `O_TMPFILE` fails with `Unsupported`.
+- **`RWF_APPEND`** (`io::write_vectored_with`) opens the file again with `O_APPEND`, so that no other writer's bytes are
+  written over. It fails with `EOPNOTSUPP` if the file has no path any more or can't be opened again. The process's
+  `fcntl` record locks on that file are gone afterwards. A `File` opened with `append(true)` needs none of this.
+- **`write_at` on a file opened to append** writes at the offset. Linux ignores the offset and appends.
 - **`listen`'s backlog** is at most 128 (`SOMAXCONN`).
 - **SIGPIPE.** The runtime's start ignores SIGPIPE, as on Linux, so a write to a closed pipe or socket is an
   `Err(BrokenPipe)` (`println!` then panics, as Rust's does). Linux's MSG_ flags, `MSG_NOSIGNAL` among them,
@@ -100,8 +106,14 @@ it abort on those numbers. In std after P5.3, only these reach it:
 Not the runtime: its start, threads, wait and wake and memory maps call libSystem themselves
 (`runtime/darwin/threads.c`).
 
+std and the shim also follow Linux where a datagram socket is given no room, in no buffer or only in empty ones. A
+receive (`recv`, `recvfrom`, `recvmsg`) waits for a datagram and takes it, and a `read` or `readv` answers 0 and leaves
+it. Darwin's own calls take one if it is there, and answer 0 at once if none is. The shim's `recvfrom` answers
+`MSG_TRUNC` with the datagram's whole length. Its `recvmsg` does so only when there is no room. With room for a part it
+answers with that part's length, as Darwin does, where Linux gives the whole.
+
 The shim answers as Linux does for empty buffer lists (`readv`, `writev`, `sendmsg`, `recvmsg` with no
-buffers; a datagram `recvmsg` with no room waits for a datagram and takes it, cut, as Linux's does), `pwritev2` with `RWF_APPEND`, `nanosleep(NULL)` (EFAULT) and on/off socket options (0 or 1). It
+buffers), `pwritev2` with `RWF_APPEND`, `nanosleep(NULL)` (EFAULT) and on/off socket options (0 or 1). It
 has no `signalfd4`: use `std::signal`. P5.3's README lists the calls with their counts.
 
 ## Testing a change

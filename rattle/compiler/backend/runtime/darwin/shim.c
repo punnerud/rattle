@@ -559,7 +559,17 @@ enum { MOST_BYTES = 0x7ffff000 };
 
 static size_t at_most(long size) { return (size_t)size > MOST_BYTES ? MOST_BYTES : (size_t)size; }
 
-HANDLER(read) { return answer(read(INT(a0), PTR(a1), at_most(a2))); }
+// Whether each receive takes a whole message.
+static bool is_datagram(int fd) {
+    int type = 0;
+    socklen_t size = sizeof type;
+    return getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) == 0 && type != SOCK_STREAM;
+}
+
+HANDLER(read) {
+    if (a2 == 0 && is_datagram(INT(a0))) return 0;  // see is_empty_read
+    return answer(read(INT(a0), PTR(a1), at_most(a2)));
+}
 HANDLER(write) { return answer(write(INT(a0), PTR(a1), at_most(a2))); }
 HANDLER(pread64) { return answer(pread(INT(a0), PTR(a1), at_most(a2), (off_t)a3)); }
 HANDLER(pwrite64) { return answer(pwrite(INT(a0), PTR(a1), at_most(a2), (off_t)a3)); }
@@ -588,6 +598,14 @@ static const struct iovec *shorten(const struct iovec *list, int *count, struct 
 }
 
 // Linux answers a list of no buffers with 0 (EBADF for a closed descriptor); Darwin says EINVAL.
+// On Linux a read with no room answers 0 and leaves a socket's datagrams. Darwin's throws one away.
+static bool is_empty_read(int fd, const struct iovec *list, int count) {
+    for (int i = 0; i < count; i++) {
+        if (list[i].iov_len) return false;
+    }
+    return is_datagram(fd);
+}
+
 static long empty_list(int fd) { return fcntl(fd, F_GETFD) < 0 ? fail() : 0; }
 
 HANDLER(readv) {
@@ -596,6 +614,7 @@ HANDLER(readv) {
     if (n < 0) return -L_EINVAL;
     struct iovec part;
     const struct iovec *list = shorten(PTR(a1), &n, &part);
+    if (is_empty_read(INT(a0), list, n)) return 0;
     return answer(readv(INT(a0), list, n));
 }
 
@@ -639,6 +658,39 @@ HANDLER(preadv2) {
     return answer(a3 == -1 ? readv(INT(a0), list, n) : preadv(INT(a0), list, n, a3));
 }
 
+// Linux's fsync and fdatasync ask the drive to write its cache too. Darwin's don't, and F_FULLFSYNC does. A file system
+// that has no F_FULLFSYNC gets fsync: XNU takes these three numbers to mean that (F_BARRIERFSYNC in kern_descrip.c). Any
+// other is a sync that failed. std does the same in library/std/src/sys/macos/files.rt.
+static long full_sync(int file) {
+    if (fcntl(file, F_FULLFSYNC, 0) == 0) return 0;
+    if (errno != ENOTSUP && errno != ENOTTY && errno != EINVAL) return fail();
+    return answer(fsync(file));
+}
+
+// Writes at the end of a regular file in one step, and moves the position there only if `moves`. Finding the end and
+// then writing there would lose what another writer adds in between. O_APPEND belongs to the open file, which others may
+// share, so this opens the file again. If that can't be done it refuses, as a Linux without the flag does. `pwritev`
+// writes at its offset on Darwin, O_APPEND or not. Closing `again` gives up this process's fcntl record locks on the file.
+static long append(int file, const struct iovec *list, int n, bool moves) {
+    int flags = fcntl(file, F_GETFL);
+    if (flags < 0) return fail();
+    if ((flags & O_ACCMODE) == O_RDONLY) return -L_EBADF;
+    if (flags & O_APPEND && moves) return answer(writev(file, list, n));
+    struct stat first, second;
+    char path[MAXPATHLEN];
+    if (fstat(file, &first) < 0) return fail();
+    if (fcntl(file, F_GETPATH, path) < 0) return refuse(L_EOPNOTSUPP, "RWF_APPEND to a file with no path");
+    int again = open(path, O_WRONLY | O_APPEND | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC | (flags & (O_SYNC | O_DSYNC)));
+    if (again < 0) return refuse(L_EOPNOTSUPP, "RWF_APPEND to a file that can't be opened again");
+    long result = -L_EOPNOTSUPP;
+    if (fstat(again, &second) == 0 && first.st_dev == second.st_dev && first.st_ino == second.st_ino) {
+        result = answer(writev(again, list, n));
+        if (result >= 0 && moves) lseek(file, lseek(again, 0, SEEK_CUR), SEEK_SET);
+    }
+    close(again);
+    return result;
+}
+
 HANDLER(pwritev2) {
     int n = vector_count(a2);
     if (n < 0) return -L_EINVAL;
@@ -646,22 +698,17 @@ HANDLER(pwritev2) {
     if (flags & ~(RWF_HIPRI | RWF_DSYNC | RWF_SYNC | RWF_APPEND)) return refuse(L_EOPNOTSUPP, "pwritev2 flags");
     if (n == 0) return empty_list(INT(a0));
     long offset = a3;
-    if (flags & RWF_APPEND) {
-        // As O_APPEND for this call: from the position, moved to the end, for offset -1; else at the
-        // end's offset, and the position stays, as on Linux. Not atomic against another writer.
-        if (offset == -1) {
-            if (lseek(INT(a0), 0, SEEK_END) < 0) return fail();
-        } else {
-            struct stat st;
-            if (fstat(INT(a0), &st) < 0) return fail();
-            offset = st.st_size;
-        }
-    }
     struct iovec part;
     const struct iovec *list = shorten(PTR(a1), &n, &part);
-    long result = answer(offset == -1 ? writev(INT(a0), list, n) : pwritev(INT(a0), list, n, offset));
-    if (result >= 0 && flags & RWF_SYNC) fsync(INT(a0));
-    else if (result >= 0 && flags & RWF_DSYNC) fdatasync(INT(a0));
+    struct stat st = {0};
+    if (flags & (RWF_APPEND | RWF_SYNC | RWF_DSYNC) && fstat(INT(a0), &st) < 0) return fail();
+    long result = flags & RWF_APPEND && S_ISREG(st.st_mode) ? append(INT(a0), list, n, offset == -1)
+        : answer(offset == -1 ? writev(INT(a0), list, n) : pwritev(INT(a0), list, n, offset));
+    // A sync that fails is the answer, as on Linux, which syncs no pipe or socket.
+    if (result >= 0 && flags & (RWF_SYNC | RWF_DSYNC) && (S_ISREG(st.st_mode) || S_ISBLK(st.st_mode))) {
+        long synced = full_sync(INT(a0));
+        if (synced < 0) return synced;
+    }
     return result;
 }
 
@@ -1197,8 +1244,8 @@ HANDLER(getdents) { return enosys("std uses getdents64"); }
 // ---------------------------------------------------------------------------------------------
 // Syncing and advice.
 
-HANDLER(fsync) { return answer(fsync(INT(a0))); }
-HANDLER(fdatasync) { return answer(fdatasync(INT(a0))); }
+HANDLER(fsync) { return full_sync(INT(a0)); }
+HANDLER(fdatasync) { return full_sync(INT(a0)); }
 
 HANDLER(sync) {
     sync();
@@ -2218,14 +2265,32 @@ HANDLER(sendto) {
     return answer(sendto(INT(a0), PTR(a1), at_most(a2), flags, (struct sockaddr *)&d, size));
 }
 
+// Room for the part of a datagram that the caller has no room for. Nothing reads it, so threads may share it.
+static unsigned char unwanted[65536];
+
+// A receive from a datagram socket. With no room, Darwin's answers 0 at once if nothing has arrived, where Linux waits
+// (or says EAGAIN) and takes a datagram. And Darwin ignores MSG_TRUNC, with which Linux answers with the datagram's
+// whole length.
+static ssize_t receive_datagram(int fd, void *to, size_t room, int flags, struct sockaddr *address, socklen_t *size) {
+    int is_whole = flags & MSG_TRUNC;
+    if (room > sizeof unwanted) room = sizeof unwanted;  // no datagram is longer
+    struct iovec parts[2] = {{to, room}, {unwanted, is_whole ? sizeof unwanted : 1}};
+    struct msghdr message = {.msg_name = address, .msg_namelen = size ? *size : 0, .msg_iov = room ? parts : parts + 1,
+                             .msg_iovlen = room ? 2 : 1};
+    ssize_t got = recvmsg(fd, &message, flags);
+    if (got >= 0 && size) *size = message.msg_namelen;
+    return got < 0 || is_whole ? got : 0;
+}
+
 HANDLER(recvfrom) {
     int flags = message_flags_from_lx(UINT(a3));
     if (flags < 0) return refuse(L_EOPNOTSUPP, "MSG_ flag");
     struct sockaddr_storage d;
     socklen_t size = sizeof d;
     memset(&d, 0, sizeof d);
-    ssize_t got = recvfrom(INT(a0), PTR(a1), at_most(a2), flags, a4 ? (struct sockaddr *)&d : NULL,
-                           a4 ? &size : NULL);
+    int is_special = (a2 == 0 || flags & MSG_TRUNC) && is_datagram(INT(a0));
+    ssize_t got = (is_special ? receive_datagram : recvfrom)(INT(a0), PTR(a1), at_most(a2), flags,
+                                                        a4 ? (struct sockaddr *)&d : NULL, a4 ? &size : NULL);
     if (got < 0) return fail();
     if (a4) address_to_lx(&d, size, a4, a5);
     return got;
@@ -2310,19 +2375,15 @@ HANDLER(recvmsg) {
     }
     // Linux takes a list of no buffers; Darwin says EMSGSIZE. And where the buffers hold no bytes, Darwin's
     // recvmsg of a datagram socket answers 0 at once, where Linux waits for a datagram (or says EAGAIN) and
-    // takes it, cut (MSG_TRUNC). So such a receive gets one byte of room here, which it then doesn't count.
+    // takes it, cut (MSG_TRUNC). So such a receive gets room here, which it then doesn't count.
     struct iovec *list = l.iov_count ? PTR(l.iov) : NULL;
     size_t room = 0;
     for (uint64_t i = 0; i < l.iov_count; i++) room += list[i].iov_len;
-    unsigned char spare[1];
-    struct iovec one = {spare, 0}, part;
+    struct iovec one = {unwanted, 0}, part;
     int count = (int)l.iov_count;
     if (count) list = (struct iovec *)(uintptr_t)shorten(list, &count, &part);
-    int type = 0;
-    socklen_t type_size = sizeof type;
-    int is_spare = room == 0 && !(getsockopt(INT(a0), SOL_SOCKET, SO_TYPE, &type, &type_size) == 0 &&
-                                  type == SOCK_STREAM);
-    if (is_spare) one.iov_len = 1;
+    int is_spare = room == 0 && is_datagram(INT(a0));
+    if (is_spare) one.iov_len = flags & MSG_TRUNC ? sizeof unwanted : 1;
     int is_own = is_spare || l.iov_count == 0;
     d.msg_iov = is_own ? &one : list;
     d.msg_iovlen = is_own ? 1 : count;
@@ -2337,7 +2398,7 @@ HANDLER(recvmsg) {
     if (got < 0) return fail();
     if (is_spare) {
         if (got > 0) d.msg_flags |= MSG_TRUNC;
-        got = 0;
+        if (!(flags & MSG_TRUNC)) got = 0;
     }
     if (l.name) {
         uint32_t size = l.name_size;
