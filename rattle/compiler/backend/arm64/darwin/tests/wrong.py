@@ -34,6 +34,7 @@ CO, CB = "lemmas/CallingOut.antt", "lemmas/CallingBack.antt"
 CW, CE = "lemmas/CallingWhole.antt", "lemmas/CallingExample.antt"
 CA, AK, AC, AW = "specs/Called.antt", "lemmas/Asking.antt", "lemmas/AdapterCode.antt", "lemmas/AskingWhole.antt"
 AP = "lemmas/AskingProgram.antt"
+EN, CC = "lemmas/Entered.antt", "lemmas/CalledFromC.antt"
 IM = "image/specs/Image.antt"  # `image/` is macho/image, whose specs are proved again first.
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused.
@@ -221,6 +222,14 @@ wrong |= {
     "a function at another address than the call goes to": (CE, ("code_start getpid_at getpid_at 0", "(λ _ there. arrives there)"),
         ("code_start getpid_at (getpid_at + 4) 0", "(λ _ there. arrives (record { at = omega only there.at; has_sp = there.has_sp; has = there.has; has_ram = there.has_ram }))"), "gets_its_number"),
     "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "gets_its_number"),
+    # The way in from C.
+    "`_enter` gives X19 and X20 back from another place": (EN, "0xA94153F3", "0xA94253F3", "gives_back"),
+    "`_enter` returns with SP off by 16": (EN, "0xA8CE7BFD", "0xA8CF7BFD", "gives_back"),
+    "`_enter` leaves out V14 and V15": (EN, "0xAD463FEE,  -- LDP", "0xD503201F,  -- LDP", "gives_back"),
+    "`_enter` keeps the block in X21 while the code runs": (EN, "0xF94003F5", "0xAA1503F5", "asks_again"),
+    "`_enter` puts X22 where the code's SP is": (EN, "0xF81F0FF5", "0xF81F0FF6", "goes_there"),
+    "the code may write the word at its SP": (CC, "keeps_word : Same sp 8 before", "keeps_word : Same sp 0 before", "comes_back"),
+    "the code may write C's registers in the frame": (CC, "keeps_frame : Same (block + 224) 272 before", "keeps_frame : Same (block + 224) 48 before", "comes_back"),
     # A program that calls C.
     # That a program with the `_call_c` that moves SP isn't covered is a theorem, `copying_is_not_covered`.
     "a stub that loads another place of the page": (AC, ("load_word = 0xF8498210", "unscaled 16 16 152)"),
