@@ -288,8 +288,8 @@ def jobs(parts):
     own = {"arm64": ["arm64-ground", *(f"{k}-{i + 1}" for k in ("arm64-theorems", "arm64-wrong") for i in range(GROUPS[k])), "arm64-model"],
            "x86": ["x86-ground", *(f"x86-theorems-{i + 1}" for i in range(GROUPS["x86-theorems"]))],
            "x86-all": ["x86-ground", *(f"x86-all-{i + 1}" for i in range(GROUPS["x86-all"]))],
-           "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"]))],
-           "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k]))],
+           "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"])), "o3-recheck"],
+           "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k])), "quick-recheck"],
            "recheck": ["recheck"], "hardware": ["hardware"]}
     return list(dict.fromkeys(j for p in parts for j in own[p]))
 
@@ -324,6 +324,7 @@ def script_steps(job):
     import layers  # beside prove.py, which `load` has put in the path
     if job.endswith("-ground"):
         return [f"{part} modules left out are the recorded ones"] + [f"{part} {l} logic" for l in layers.LAYERS] + [f"{part} {c} {s}" for c in its.crates_needed() for s in ("interface", "codegen-interface", "contracts")]
+    if job.endswith("-recheck"): return [f"{part} recheck statements"]
     if "-theorems" in job: return [f"{part} {c} {s}" for c in script_theorems(its, job) for s in ("theorem", "typing")]
     return [variant_name(part, variant) for variant in script_wrong(its, job)]
 
@@ -664,18 +665,21 @@ def hardware(prove, result):
         prove.hardware(); prove.wrong_model(False)
 
 
-def recheck(prove, result):
-    said = io.StringIO()
-    p = subprocess.Popen([sys.executable, "-B", ARM64 + "/recheck.py", prove.OUT, "--wrong"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+def recheck(prove, result, part=""):
+    """For the baseline with wrong ones. For a script of its own only the statements, as --wrong changes the baseline's."""
+    said, name = io.StringIO(), f"{part} recheck".strip()
+    options = ["--of", os.path.dirname(SCRIPTS[part][0])] if part else ["--wrong"]
+    p = subprocess.Popen([sys.executable, "-B", ARM64 + "/recheck.py", prove.OUT, *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     start = time.time()
     for line in p.stdout:
         print(line, end="", flush=True); said.write(line)
-        if line.startswith("accepted by the kernel (both): "): result.step("recheck statements")
+        if line.startswith("accepted by the kernel (both): "): result.step(name + " statements")
     _, status, usage = os.wait4(p.pid, 0)
     p.returncode = code = os.waitstatus_to_exitcode(status)
-    result.command("recheck --wrong", code, time.time() - start, usage)
-    if code or "refused by the kernel" not in said.getvalue(): raise prove.Surprise(f"recheck.py: exit status {code}")
-    result.step("recheck wrong ones refused")
+    result.command(" ".join(["recheck", *options]), code, time.time() - start, usage)
+    if code or not part and "refused by the kernel" not in said.getvalue():
+        raise prove.Surprise(f"recheck.py: exit status {code}\n{said.getvalue()[-3000:]}")
+    if not part: result.step("recheck wrong ones refused")
 
 
 def run(job, out):
@@ -694,6 +698,7 @@ def run(job, out):
         if job.startswith("arm64") and job != "arm64-model":
             prove.only_contracts(); prove.lay_out(tree); prove.fits_together(tree)
         if job == "arm64-ground": ground(prove, prove.Proof, tree, result)
+        elif job.endswith("-recheck"): recheck(prove, result, job.split("-")[0])
         elif job.split("-")[0] in SCRIPTS: run_script(job, out, result)
         elif job == "arm64-model": model(prove, result)
         elif job.startswith("arm64-wrong-"): wrong(prove, tree, job, result)
