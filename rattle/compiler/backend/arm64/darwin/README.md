@@ -118,8 +118,8 @@ threads is covered yet.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
   function with any other system call, a mapping, a thread, a wait or a wake in it. A panic with a message calls `write`,
   so it passes only with that routine. A bare `abort` always passes, since the backend has a trap for it.
-- **`HasNames`** says which import is which: `_exit`, `sigaction`, then `read` and `write` if they are used, and
-  `__error` and `OSAtomicAdd32` if either is.
+- **`HasNames`** says which import is which: `_exit`, `sigaction`, then `read` and `write` if they are used,
+  `__error` and `OSAtomicAdd32` if either is, and `pread` with `read`.
 - **A failure is told with Linux's number for the error**, since that is what `std` compares it with. libSystem gives -1
   and puts its own number in `errno`. The routine then asks `__error` where that is and `OSAtomicAdd32` what is there, and
   looks it up in a table of its own (`LastError.antt`), which is the one of `std`. A number that isn't in it is told as
@@ -184,6 +184,9 @@ theorem above.
   with one of those is refused by the check, and still goes through the runtime's C code.
 - The runtime that ships still makes these calls through its own C code. These routines give the same error numbers, and
   don't replace it yet.
+- **`read` is two routines behind one test** (`asking_words` in `Routed.antt`, 190 words). With room it calls `read`. With none it
+  calls `pread` with the count as the offset, both 0, and has a table of its own where the two errors for a file without a position
+  are 0. See "A read with no room" below.
 - The two calls after a failure are steps of the processor here (`darwin_chip` in `specs/Chip.antt`), since they ask the
   kernel for nothing and MIR allows no second request. Such a step is possible only outside the program's image.
 
@@ -274,7 +277,7 @@ following.
 
 **libSystem** (`System.antt`)
 
-11. Ten functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `write`,
+11. Eleven functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `pread`, `write`,
     `sched_yield`, `os_sync_wait_on_address`, `os_sync_wake_by_address_any` and `_all`, and `sigaction`. What each
     one's arguments ask for, and what it may give, is in [`logic/darwin`](../../../../logic/darwin/README.md), which
     numbers its own assumptions.
@@ -283,7 +286,7 @@ following.
     it's a rule for programs: SP must have 64 KiB below it that the program doesn't use, in no stack of MIR's.
     At the entry point it has them (`has_stack`), and 64 KiB is taken to be enough.
 14. A failed call gives -1. `sigaction` may fail too, so the code before `main` has to look at what it gives, and end the
-    process if SIGPIPE isn't ignored. After a failed `read` or `write` the thread's `errno` is the number of the failure, above
+    process if SIGPIPE isn't ignored. After a failed `read`, `pread` or `write` the thread's `errno` is the number of the failure, above
     0 and below 2^31. The model has it beside the registers, as a part of the thread's state.
 15. A word of zeros ends the process as a panic does, and `BRK #1` as an overflow does.
 16. `os_sync_wait_on_address` needs macOS 14.4.
@@ -305,12 +308,17 @@ following.
 
 `Threads.antt` describes `pthread_create`, `__ulock_wait2` and `__ulock_wake`, and `IsDarwin` doesn't have them yet.
 
-**A read with no room** from a datagram socket throws a waiting datagram away on macOS, where Linux leaves it. The C shim
-answers 0 there without asking macOS, and the routine for `read` here doesn't yet. The model says nothing of datagrams, so no
-theorem tells the two apart. It has to be settled before the routine takes the shim's place.
+**A read with no room** is a `pread` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
+waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
+`service_for`), so for such a call this assumes that `pread` does what an empty `read` may do. `pread` fails where a file has no
+position, with `ESPIPE` for a pipe or a socket and `ENXIO` for a terminal, and Linux's `read` gives 0 there. So those two are told as 0
+(`empty_number`), and every other failure is told as for any call: a bad file number still gives -9. That these are the two, and that
+no datagram is lost, comes from a test on macOS 26.7.2, and Apple's manual doesn't promise it. The model says nothing of
+datagrams, so no theorem tells the two functions apart. One answer differs: an empty read of a kqueue gives 0 here, where Darwin's
+`read` gives `ENXIO`.
 
 Not described: the other thread functions, signals, what `errno` is after any other call, and calls other than those
-twelve.
+thirteen.
 
 ## Checking
 
@@ -330,7 +338,7 @@ functions: `hosted` (`enter-return_stack_a64`), `codegen` (`program-link_hosted_
 `program-whole_mach_object`) and `cli` (`disk-warn`). The last crate, `prover`, couldn't be checked on either side.
 A run of x86's full theorems on `main` is still to come.
 
-`tests/programs.py OUT` lets `write` make the files of the four programs from the objects that the theorems are about,
+`tests/programs.py OUT` lets `write` make the files of the five programs from the objects that the theorems are about,
 which the prover computes in about a quarter of an hour. It runs the files and asks `codesign` about the signature.
 With names after OUT and FOLDER, it does so for these programs alone.
 
@@ -342,97 +350,6 @@ fails: a file that isn't open gives -9, and a full pipe -11, where macOS's own n
 itself, from words that were then found in the file of `saying`, all but the three distances that the linker fills in.
 No failure of `read` has been tried. `hearing` isn't among the programs of `tests/programs.py`, and `main`, `sum` and `table`
 haven't been made again since the routines for `write` and `exit_group` came in.
-
-`tests/compare.py` compares
-   it with Apple's tools on a few programs.
-2. The commands that `parse` skips (symbols, exports, function starts, versions, the signature) change neither
-   memory nor the entry point.
-3. Nothing of the program runs before its entry point. `parse` refuses initializers, thread locals and
-   interposing sections.
-4. **The signature is trusted.** Nothing here says what its bytes have to be. An unsigned file, or one with a
-   wrong signature, doesn't start, and then nothing is claimed.
-
-**The process at the entry point** (`Dyld.antt`)
-
-5. All segments move by one slide, a multiple of 16 KiB. They stay below 2^47 less a page.
-6. Each segment has its bytes of the file, then zeros. `dyld` then writes each listed pointer once: the address
-   of a libSystem function, or an address in the image. It changes nothing else in the segments.
-7. The rights are those the file asks for, and a segment with `SG_READ_ONLY` is read-only once `dyld` is done.
-8. libSystem's functions lie outside the image, at multiples of 4. Nobody interposes them.
-9. The main thread's stack is apart from the image, may be written, and is as large as the file asks. SP is in
-   it, at a multiple of 16, and has at least that size less 2 MiB below it: the arguments and the environment are
-   above SP, and `execve` takes at most 1 MiB of them. `write` asks for 16 MiB. `tests/run.py` fills the environment
-   and writes to every word of the 8 MiB that `main` may use.
-10. The entry point gets `argc`, `argv` and `envp` in X0 to X2. Both lists end in a null pointer, `envp` starts
-    where `argv` ends, and the strings end in a zero.
-
-**libSystem** (`System.antt`)
-
-11. Ten functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `write`,
-    `sched_yield`, `os_sync_wait_on_address`, `os_sync_wake_by_address_any` and `_all`, and `sigaction`. What each
-    one's arguments ask for, and what it may give, is in [`logic/darwin`](../../../../logic/darwin/README.md), which
-    numbers its own assumptions.
-12. A call returns to X30, and keeps SP, X19 to X29 and the low halves of V8 to V15.
-13. It may write below SP, in `errno`, and in libSystem's own memory. The kernel's interface can't say this, so
-    it's a rule for programs: SP must have 64 KiB below it that the program doesn't use, in no stack of MIR's.
-    At the entry point it has them (`has_stack`), and 64 KiB is taken to be enough.
-14. A failed call gives -1. `sigaction` may fail too, so the code before `main` has to look at what it gives, and end the
-    process if SIGPIPE isn't ignored. After a failed `read` or `write` the thread's `errno` is the number of the failure, above
-    0 and below 2^31. The model has it beside the registers, as a part of the thread's state.
-15. A word of zeros ends the process as a panic does, and `BRK #1` as an overflow does.
-16. `os_sync_wait_on_address` needs macOS 14.4.
-17. `__error` gives the place of the thread's `errno` and leaves it as it is. `OSAtomicAdd32` adds to a number in memory and
-    gives the sum: with 0 it only reads. Both keep what 12 says, change none of the program's memory and are outside its
-    image. `OSAtomicAdd32` is declared deprecated since macOS 10.12, but it is exported, and old programs need it. Only
-    `add_symbol` and the import of that name would change with another function.
-18. **Nothing else of the thread changes `errno` between the failure and the reading.** The routine makes no call in between.
-    A signal handler may run there. Which there can be:
-    - **At the start there is none**: `execve` resets each handler, and what is ignored stays so.
-    - **The start code and the runtime install none.** `sigaction` in the model takes nothing but `SIG_IGN` for SIGPIPE.
-      A panic and an overflow end the process by the signal's default action, and a guard page does too.
-    - **A program that the theorems cover can't install one.** `keeps_to` refuses the system call `rt_sigaction`, and
-      `Suits` refuses foreign code. `std` has nothing for it either: `std::signal` reads signals from a descriptor.
-    - **Foreign code can**, also with a function that is written in Rattle, by calling C's `signal` or `sigaction`. Then
-      the handler has to put `errno` back, as POSIX asks of handlers. That is an assumption about foreign code.
-    - `rattle-build` installs one in a Rust program that calls Rattle, to say what a SIGILL or SIGTRAP means. It puts
-      `errno` back, which a test of it alone has shown and nothing proves.
-
-`Threads.antt` describes `pthread_create`, `__ulock_wait2` and `__ulock_wake`, and `IsDarwin` doesn't have them yet.
-
-**A read with no room** from a datagram socket throws a waiting datagram away on macOS, where Linux leaves it. The C shim
-answers 0 there without asking macOS, and the routine for `read` here doesn't yet. The model says nothing of datagrams, so no
-theorem tells the two apart. It has to be settled before the routine takes the shim's place.
-
-Not described: the other thread functions, signals, what `errno` is after any other call, and calls other than those
-twelve.
-
-## Checking
-
-`../check.sh OUT` checks this crate last, after the crates that it rests on, and `prove.py` there names its theorems.
-
-`tests/wrong.py OUT` makes wrong changes here and in `macho_image`, once `check.sh OUT` has passed. Each has to be
-refused at its own step.
-A change that can't even be read counts as a surprise, and each line ends with the checker's first error.
-It also lets `grind` look for a contradiction in the premises, and in one case where there is one.
-`tests/threads.py OUT` does the same for a change to `refinement/threads`: a process may now start with a stack, as on
-macOS, while Linux's claims one (`IsStartWith`, `threads_are_correct_with`). No process here is shown to start so yet.
-
-The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. On x86 they
-have only had a trial: 46 of 47 crates checked with `--trial`, with these changes and without them, on a tree that was
-a mix of branches and not `main`. 43 were accepted on both sides. The other three failed on both, at the same
-functions: `hosted` (`enter-return_stack_a64`), `codegen` (`program-link_hosted_mach_object` and
-`program-whole_mach_object`) and `cli` (`disk-warn`). The last crate, `prover`, couldn't be checked on either side.
-A run of x86's full theorems on `main` is still to come.
-
-`tests/programs.py OUT` lets `write` make the files of the four programs from the objects that the theorems are about,
-which the prover computes in about a quarter of an hour. It runs the files and asks `codesign` about the signature.
-With names after OUT and FOLDER, it does so for these programs alone.
-
-`saying` has been run so, on macOS 26.7.2, by itself and once. `codesign` had nothing to say, and the program wrote the
-bytes 7, 14, 21 and ended with 42. Two copies, with one byte changed in the signature or in the code, were killed. The
-driver around `write` and the program ran with a limit of 20 seconds and none on memory, since macOS refuses
-`ulimit -v`. `main`, `sum` and `table` haven't been made again since the routines for `write` and `exit_group` came in.
-The routines read `errno` only since then, so no program with that has been run yet.
 
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
 says, and runs them. Five of them have the start code of `Words.antt` before a `main` written by hand, which looks at what

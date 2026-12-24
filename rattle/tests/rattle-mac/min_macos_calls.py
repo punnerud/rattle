@@ -29,8 +29,8 @@ EXPLAINED = {
     "fdatasync": "a call that Apple's headers leave out",
 }
 
-# `_exit`, `sigaction`, `read` and `write` do the work, and the other two read `errno`. lemmas/SayingWhole.antt has the list.
-PROVED = {"_exit", "sigaction", "read", "write", "__error", "OSAtomicAdd32"}
+# `_exit`, `sigaction`, `read`, `write` and `pread` do the work, and the other two read `errno`. lemmas/SayingWhole.antt has the list.
+PROVED = {"_exit", "sigaction", "read", "write", "__error", "OSAtomicAdd32", "pread"}
 
 
 def names_in_library():

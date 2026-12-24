@@ -25,7 +25,7 @@ LO1, LO2, LC1 = "lemmas/Opening.antt", "lemmas/Opened.antt", "lemmas/Correct.ant
 LU, LK, LT1, LT2 = "lemmas/Quiet.antt", "lemmas/Checked.antt", "lemmas/Table.antt", "lemmas/TableWhole.antt"
 LT3, LB2, LL2, LS2 = "lemmas/Transferring.antt", "lemmas/Library.antt", "lemmas/Leaving.antt", "lemmas/Served.antt"
 LV2, LG2 = "lemmas/Serving.antt", "lemmas/Routed.antt"
-LN, SC, LF2 = "specs/LastError.antt", "specs/Chip.antt", "lemmas/Failing.antt"
+LN, SC, LF2, TD = "specs/LastError.antt", "specs/Chip.antt", "lemmas/Failing.antt", "specs/Told.antt"
 LT4, LD, LF = "lemmas/Tabled.antt", "lemmas/Distance.antt", "lemmas/Loose.antt"
 LZ1, LZ2, LZ3 = "lemmas/Hearing.antt", "lemmas/HearingWhole.antt", "lemmas/Reading.antt"
 LY1, LY2, LY3 = "lemmas/Saying.antt", "lemmas/SayingCode.antt", "lemmas/SayingWhole.antt"
@@ -169,23 +169,30 @@ wrong |= {
     "an entry point at another symbol": (I, "Symbol::Runtime(Runtime::Start)", "Symbol::Runtime(Runtime::Overflow)", "write"),
     "a table a byte too early": (P, "zeros,\n", "zeros: zeros - 1,\n", "plan-"),
     "a body a byte too late": (I, "file.resize(PAGE, 0)", "file.resize(PAGE + 1, 0)", "write"),
-    "a callee that changes X27": (S, "leb 19 number && ltb number 30", "leb 19 number && ltb number 27", "runs_transfer"),
-    "a callee that changes SP": (S, "keeps_stack : after.sp ≡ before.sp", "keeps_stack : after.sp ≡ after.sp", "runs_transfer"),
+    "a callee that changes X27": (S, "leb 19 number && ltb number 30", "leb 19 number && ltb number 27", "asks_it"),
+    "a callee that changes SP": (S, "keeps_stack : after.sp ≡ before.sp", "keeps_stack : after.sp ≡ after.sp", "asks_it"),
     "a failure that gives 0": (S, "moves_bytes (negsuc _) word = word ≡ failed_long", "moves_bytes (negsuc _) word = word ≡ 0", "stands_for"),
     # The number of a failure.
-    "macOS's number told as it is": (LN, "told (negsuc n) = negsuc (linux_number (suc n) - 1)", "told (negsuc n) = negsuc n", "fails_with"),
+    "macOS's number told as it is": (LN, "told_with numbers (negsuc n) = minus (numbers (suc n))", "told_with numbers (negsuc n) = negsuc n", "fails_with"),
     "a routine that skips the table": (LF2, "0x38606A00,  -- LDRB W0, [X16, X0]", "0xAA0003E0,  -- MOV X0, X0", "finds"),
     "a table with 11 for macOS's 11": (LG2, "0x230A0908", "0x0B0A0908", "table_is_there"),
     "a table that has no unknown error": (LN, "unknown_error = 5", "unknown_error = 6", "table_is_there"),
-    "an errno that is read after another call": (LG2, "0x9400001B", "0x94000014", "has_transfer"),
+    "an errno that is read after another call": (LG2, "0x9400001B", "0x94000014", "has_body"),
     "a `__error` that may change errno": (SC, "  pub number : after.x error_number ≡ before.x error_number\n", "  pub number : after.x error_number ≡ after.x error_number\n", "goes_on_at"),
     "an answer that says nothing of errno": (S, "tells (negsuc n) number = (number ≡ suc n) × (number < 2 ^ 31)", "tells (negsuc n) number = (number ≡ number) × (number < 2 ^ 31)", "fails_with"),
     "a quiet call in the program's code": (SC, "      ⊎ (IsPlain rights\n          × (image.bytes cpu.registers.pc ≡ none)", "      ⊎ (IsPlain rights\n          × (image.bytes cpu.registers.pc ≡ image.bytes cpu.registers.pc)", "is_darwin"),
     "`__error` at the address of `OSAtomicAdd32`": (S, "are_two : ¬ (quiet.finds_error ≡ quiet.adds)", "are_two : ¬ (quiet.finds_error ≡ suc quiet.adds)", "finds_place"),
     "`write`'s import for `__error`": (LC1, "has_import 4 32", "has_import 3 24", "imports"),
-    "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "runs_transfer"),
+    # A read with no room.
+    "one that asks for `read`, which takes a datagram": (LG2, "loads_empty = 0xF8430210", "loads_empty = 0xF8410210", "has_read"),
+    "one that goes on as any other": (LT3, "empty_word = 0xB4000BE2", "empty_word = 0xD503201F", "runs_read"),
+    "one that hides a bad file number": (LN, "eqb number 6 ||", "eqb number 9 ||", "tables_are_there"),
+    "one at an offset that the caller left": (LT3, "move 19 4, move 3 2", "move 19 4, move 3 4", "from_empty_front"),
+    "one that loses X3": (LT3, "(base + 4 * 95) (move 20 3)", "(base + 4 * 95) (move 20 2)", "runs_read"),
+    "any read told as one with no room": (TD, "&& eqb (get_or it.arguments 1 1) 0", "&& true", "runs_read"),
+    "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "from_front"),
     "a routine that doesn't save X15": (LB2 + " " + LT3, "move 27 15", "move 27 14", "keeps"),
-    "a routine that asks for no room": (LT3, "(has_room : MayCall may_call start.registers.sp)", "(has_room : MayCall may_call start.registers.pc)", "runs_transfer"),
+    "a routine that asks for no room": (LT3, "(has_room : MayCall may_call start.registers.sp)", "(has_room : MayCall may_call start.registers.pc)", "asks_it"),
     "an exit with the buffer as code": (LL2 + " " + LS2, "(move 0 7)", "(move 0 6)", "runs_exit"),
     # Programs with these routines.
     "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
@@ -195,11 +202,11 @@ wrong |= {
     "libSystem without the room that dyld leaves": (LC1, "→ on_stack process.stack name stack_pointer ≡ true\n            →", "→ on_stack process.stack name (stack_pointer + 8) ≡ true\n            →", "has_room_first"),
     "read's import for write": (LC1, "has_import 3 24", "has_import 2 16", "imports"),
     "write without a routine": (LV2, "→ HasRoutine among (Runtime (named \"write\")) (moving_code loads_write)", "→ Unit {0}", "by_writing"),
-    "read's stub in write's place": (LV2, "(Runtime (named \"write\")) (moving_code loads_write)", "(Runtime (named \"write\")) (moving_code loads_read)", "by_writing"),
+    "exit's stub in write's place": (LV2, "(Runtime (named \"write\")) (moving_code loads_write)", "(Runtime (named \"write\")) (moving_code loads_exit)", "by_writing"),
     "a check that lets writev pass": (LU, "same_name name \"write\"", "same_name name \"writev\"", "by_name"),
     "an import past the table's page": (LG2, "slot < 256", "slot < 257", "gets_near"),
-    "a stub that is a word early": (LG2, "0x94000020", "0x9400001F", "has_transfer"),
-    "write's row for read": (LS2, "does_move write_row writes_file", "does_move read_row writes_file", "does_write"),
+    "a stub that is a word early": (LG2, "0x94000020", "0x9400001F", "has_body"),
+    "write's row for read": (LS2, "values are_listed.1", "values are_listed.0", "does_write"),
     "a signature a byte too early": (I, "file.resize(plan.signature as usize, 0)", "file.resize(plan.signature as usize - 1, 0)", "write"),
     "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),
 }

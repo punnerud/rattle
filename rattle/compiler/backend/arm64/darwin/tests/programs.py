@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""programs.py: lets `macho_image::write` make the programs of ../lemmas/Whole.antt, TableWhole.antt
-and SayingWhole.antt, and runs them.
+"""programs.py: lets `macho_image::write` make the programs of ../lemmas/Whole.antt, TableWhole.antt,
+SayingWhole.antt and HearingWhole.antt, and runs them.
 
     RATTLE=... ANTT=... programs.py OUT [FOLDER [PROGRAM...]]
 
 OUT is where ../../check.sh has passed. The objects are the ones that the theorems are about: the prover computes them.
 A statement that they are 0 is refused, and the error says what they are instead. The files go to FOLDER, or nowhere.
-PROGRAM is main, sum, table or saying; all of them if none is named.
+PROGRAM is main, sum, table, saying or hearing; all of them if none is named.
 Each file has to pass `codesign -v`, to write what it should and to end with its status. With a byte of its signature changed, or a byte of its code,
-macOS has to refuse it. With `saying`, programs/failing.c calls the same routine for `write` where the call fails.
+macOS has to refuse it. `hearing` has to take 3 bytes from a pipe and leave the rest.
+With `saying` or `hearing`, programs/failing.c calls the same routines for `write` and `read` where the call fails, and `read` with no room.
 Each runs with a limit of 20 seconds and of LIMIT KiB of addresses. macOS refuses a limit below about 436,000,000."""
 import os, re, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
@@ -17,7 +18,7 @@ sys.dont_write_bytecode = True
 crate = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(crate.parent))
 keep = sys.argv[2] if len(sys.argv) > 2 else None
-STATUS = {"main": 42, "sum": 55, "table": 42, "saying": 42}; chosen = sys.argv[3:] or list(STATUS); del sys.argv[2:]
+STATUS = {"main": 42, "sum": 55, "table": 42, "saying": 42, "hearing": 42}; chosen = sys.argv[3:] or list(STATUS); del sys.argv[2:]
 import prove
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
@@ -34,6 +35,8 @@ TABLE = f"""unfolding main_code front rest prologue body clear compare find_tabl
 SAYING = f"""unfolding main_code front rest prologue body find_table call_write call_exit child_id code_for
     joined_for draft_for {CODE}"""
 
+HEARING = SAYING.replace("call_write", "call_read")
+
 def ask(questions):
     """What each of these computes to. The prover shows 100 errors at a time."""
     return [it for at in range(0, len(questions), 100) for it in ask_some(questions[at:at + 100])]
@@ -43,7 +46,7 @@ def ask_some(questions):
     texts = {f"lemmas/{m}.antt": (crate / f"lemmas/{m}.antt").read_text().replace("\nfrom ", "\nfrom Rattle.arm64_darwin.specs.Lemmas.Encoded use piece, size, written_code\nfrom ", 1)
                                  .replace("Code use Code, little_endian, overwrite\n", "Code use Code, little_endian\n")
                                  .replace("Code use Code, little_endian\n", "Code use Code, little_endian, overwrite, set_bits, word_at\n")
-             for m in ("Main", "SumCode", "TableCode", "SayingCode")}
+             for m in ("Main", "SumCode", "TableCode", "SayingCode", "HearingCode")}
     for m in ("Encoded", "Objects"): texts[f"lemmas/{m}.antt"] = (crate / f"tests/{m}.antt").read_text()
     texts["specs/Lemmas.antt"] = (crate / "specs/Lemmas.antt").read_text() + "pub mod Encoded\npub mod Objects\n"
     where = {}
@@ -93,7 +96,7 @@ def symbols(data):
         at += {0: 9, 1: 9, 3: {9: 10, 10: 3}.get(data[at + 1], 2)}[kind]; symbol = data[first:at]
         if data[at:at + 5] != bytes(5): sys.exit("an item with a name")
         at += 5; kind = data[at]; start = at; at += 1
-        if kind == 1:
+        if kind in (1, 2):
             size = struct.unpack_from("<Q", data, at + 1)[0]; at += 1 + 8 + size + 8
             at += 1 + data[at] * (8 + 9 + 8) + 8
         elif kind == 3: at += 16
@@ -105,10 +108,11 @@ def definitions():
     wanted = {"outline": ("Objects", "outline", "unfolding outline items built_in_bytes child_id"),
               "table outline": ("Objects", "table_outline", "unfolding table_outline items built_in_bytes child_id table_compiled"),
               "saying outline": ("Objects", "saying_outline", "unfolding saying_outline items built_in_bytes child_id saying_compiled"),
+              "hearing outline": ("Objects", "hearing_outline", "unfolding hearing_outline items built_in_bytes child_id hearing_compiled"),
               "write": ("Objects", "written_code (moving_code loads_write)", "unfolding code_bytes little_endian"),
-              "read": ("Objects", "written_code (moving_code loads_read)", "unfolding code_bytes little_endian"),
+              "read": ("Objects", "written_code asking_code", "unfolding code_bytes little_endian"),
               "exit": ("Objects", "written_code (leaving_code loads_exit)", "unfolding code_bytes little_endian"),
-              "saying": ("SayingCode", "written_code main_code", SAYING),
+              "saying": ("SayingCode", "written_code main_code", SAYING), "hearing": ("HearingCode", "written_code main_code", HEARING),
               "opening": ("Objects", "written_code opening", "unfolding code_bytes little_endian"),
               "panic": ("Objects", "written_code panic_code", ""), "table": ("TableCode", "written_code main_code", TABLE),
               "start": ("Objects", "written_code the_start", "unfolding code_bytes little_endian"),
@@ -123,10 +127,10 @@ def definitions():
     code = {bytes([3, 0]): "start", function(1): "callee", bytes([3, 7]): "slot 1", bytes([3, 13]): "slot 2", bytes([3, 14]): "slot 3",
             bytes([3, 16]): "slot 4", bytes([3, 1]): f"slot {TRAP}", **{bytes([3, 10, n]): f"slot {n + 5}" for n in range(256)}}
     for program in chosen:
-        items = list(symbols(parts[f"{program} outline" if program in ("table", "saying") else "outline"]))
+        items = list(symbols(parts[f"{program} outline" if program in ("table", "saying", "hearing") else "outline"]))
         # Their names are hashes. They are in the order of Slots.antt.
         code |= dict(zip([symbol for symbol, _ in items if symbol[:2] == bytes([3, 9])], ("write", "exit", "read"), strict=True))
-        if program in ("table", "saying"): code |= {bytes([3, 0]): "opening", bytes([3, 12]): "panic"}
+        if program in ("table", "saying", "hearing"): code |= {bytes([3, 0]): "opening", bytes([3, 12]): "panic"}
         out = struct.pack("<I", len(items))
         for symbol, rest in items:
             out += symbol + bytes(5) + (rest or bytes([0]) + parts[{**code, function(0): program}[symbol]])
@@ -143,13 +147,14 @@ def app(work):
 
 LIMIT = 450000000
 def run(*words):
-    return subprocess.run(["/bin/sh", "-c", f'ulimit -v {LIMIT} || exit 99; exec "$0" "$@"', *words], capture_output=True, timeout=20)
+    return subprocess.run(["/bin/sh", "-c", f'ulimit -v {LIMIT} || exit 99; exec "$0" "$@"', *words], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
 
 def failing(work):
-    """The routine for `write`, called where it fails. Its three distances are the assembler's to fill in."""
-    words = struct.unpack_from("<94I", parts["write"], 4); gaps = (45, 52, 59)
-    if any(words[at] for at in gaps): sys.exit("the routine's distances aren't where they should be")
-    (work / "routine.inc").write_text("".join('".long ' + ("_imports - (. + 4)" if at in gaps else hex(word)) + '\\n"\n' for at, word in enumerate(words)))
+    """The routines for `write` and `read`, called where they fail. Their distances are the assembler's to fill in."""
+    for name, size, gaps in (("write", 94, (45, 52, 59)), ("read", 190, (46, 53, 60, 141, 148, 155))):
+        words = struct.unpack_from(f"<{size}I", parts[name], 4)
+        if any(words[at] for at in gaps): sys.exit(f"the distances of {name} aren't where they should be")
+        (work / f"{name}.inc").write_text("".join('".long ' + ("_imports - (. + 4)" if at in gaps else hex(word)) + '\\n"\n' for at, word in enumerate(words)))
     subprocess.run(["cc", "-w", "-I", work, "-o", work / "failing", crate / "tests/programs/failing.c"], check=True)
     r = run(work / "failing"); tell(r.returncode == 0, f"failing ends with {r.returncode}\n{r.stdout.decode()}{r.stderr.decode()}")
 
@@ -161,14 +166,18 @@ with tempfile.TemporaryDirectory() as at:
     work = Path(at); driver = app(work)
     for name, data in definitions():
         status = STATUS[name]
-        imports = {"table": ["_sigaction"], "saying": ["_sigaction", "_read", "_write", "___error", "_OSAtomicAdd32"]}.get(name, [])
+        imports = {"table": ["_sigaction"], **dict.fromkeys(("saying", "hearing"), ["_sigaction", "_read", "_write", "___error", "_OSAtomicAdd32", "_pread"])}.get(name, [])
         (work / f"{name}.definitions").write_bytes(data); file = work / name
         r = run(driver, file, work / f"{name}.definitions", "__exit", *imports)
         if r.returncode: tell(False, f"{name}: {r.stderr.decode()}"); continue
         file.chmod(0o755)
         signed = subprocess.run(["codesign", "-v", "--strict", file], capture_output=True, text=True)
         tell(signed.returncode == 0, f"{name}: codesign {signed.stderr.strip() or 'has nothing to say'}")
-        r = run(file)
+        if name == "hearing":
+            reads, writes = os.pipe(); os.write(writes, b"abcde"); os.close(writes)
+            r = subprocess.run(["/bin/sh", "-c", f'ulimit -v {LIMIT} || exit 99; exec "$0"', file], stdin=reads, capture_output=True, timeout=20)
+            left = os.read(reads, 9); os.close(reads); tell(left == b"de", f"hearing: leaves {left} of b'abcde' in the pipe")
+        else: r = run(file)
         tell(r.returncode == status and r.stdout == (bytes([7, 14, 21]) if name == "saying" else b"") and not r.stderr,
              f"{name}: {file.stat().st_size} bytes, writes {list(r.stdout)} and ends with {r.returncode}")
         if keep: shutil.copy(file, keep)
@@ -180,5 +189,5 @@ with tempfile.TemporaryDirectory() as at:
             wrong.unlink(missing_ok=True); wrong.write_bytes(changed); wrong.chmod(0o755)
             r = run(wrong)
             tell(r.returncode < 0, f"{name} with a byte of {what} changed: " + (f"killed by signal {-r.returncode}" if r.returncode < 0 else f"ends with {r.returncode}"))
-    if "saying" in chosen: failing(work)
+    if {"saying", "hearing"} & set(chosen): failing(work)
 print(f"{'FAILED' if bad else 'passed'}: {bad} surprises"); sys.exit(bad > 0)
