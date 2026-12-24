@@ -1,0 +1,218 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A program with a compare-exchange and a call meets what is asked of its words, whatever its threads find in memory.** The barrier that
+-- `Code.is_fenced` asks for is right after the CASAL (`has_barrier`), and those around the call are as `Fenced` asks (`is_compiled`). It is
+-- a compare-exchange of a byte as the proved encoder writes it, and then a call of `munmap` as the runtime does.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Arm64.Decode use decode, decode_more
+use Arm64.Richer
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use Graph
+from Rattle.arm64_order.specs.Lemmas.Fenced use Begins, ComesFrom, IsCalled, IsCompiled, a_mapping, a_small_mapping, a_small_unmapping, an_unmapping
+from Rattle.arm64_order.specs.Lemmas.Calls use op_of
+from Rattle.arm64_order.specs.Lemmas.OfRun use IsRun, Run, got
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, is_casal, is_fenced_at, isn't_exchange
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- `UBFM X17, X0, #0, #7; CASALB W0, W1, [X16]; DMB ISHLD; CMP X0, X17; MOV X0, X17`, then `DMB ISH; BL 36; DMB ISH; B .`. At 36 are the
+-- kernel's two steps.
+abbrev pub word_at : (address : ℕ) → ℕ
+word_at pc =
+    cond (eqb pc 0) 0xD3401C11 (cond (eqb pc 4) 0x08E0FE01 (cond (eqb pc 8) 0xD50339BF (cond (eqb pc 12) 0xEB11001F
+      (cond (eqb pc 16) 0xAA1103E0 (cond (eqb pc 20) 0xD5033BBF (cond (eqb pc 24) 0x94000003 (cond (eqb pc 28) 0xD5033BBF
+        (cond (eqb pc 32) 0x14000000 (cond (eqb pc 36) 0x100000004 (cond (eqb pc (2 ^ 64 + 36)) 0x100000005 0))))))))))
+
+-- Where a thread can be.
+data IsAt (s : Registers) : Type 0 where
+  at_0 : s.pc ≡ 0 → IsAt s
+  at_4 : s.pc ≡ 4 → IsAt s
+  at_8 : s.pc ≡ 8 → IsAt s
+  at_12 : s.pc ≡ 12 → IsAt s
+  at_16 : s.pc ≡ 16 → IsAt s
+  at_20 : s.pc ≡ 20 → IsAt s
+  at_24 : s.pc ≡ 24 → IsAt s
+  at_28 : s.pc ≡ 28 → IsAt s
+  at_32 : s.pc ≡ 32 → IsAt s
+  at_36 : s.pc ≡ 36 → s.x 30 ≡ 28 → IsAt s
+  at_second : s.pc ≡ 2 ^ 64 + 36 → s.x 30 ≡ 28 → IsAt s
+
+with_pc : (s : Registers) (pc : ℕ) → s.pc ≡ pc → s ≡ record s { pc = pc }
+with_pc s pc it = λ i. record s { pc = it i }
+
+abbrev next : Registers → (bytes : ℕ → ℕ) → Registers
+next = (arm64 word_at).next
+
+mod _ (s : Registers) (bytes : ℕ → ℕ) where
+  unfolding decode decode_more Richer.decode_richer
+
+  -- From each place there is one way on.
+  goes : (from to : ℕ) → s.pc ≡ from → (next (record s { pc = from }) bytes).pc ≡ to → (next s bytes).pc ≡ to
+  goes from _ here there = ap (λ t. (next t bytes).pc) (with_pc s from here) ∙ there
+
+  links : s.pc ≡ 24 → (next s bytes).x 30 ≡ 28
+  links here = ap (λ t. (next t bytes).x 30) (with_pc s 24 here)
+
+  still_linked : s.pc ≡ 36 → (next s bytes).x 30 ≡ s.x 30
+  still_linked here = ap (λ t. (next t bytes).x 30) (with_pc s 36 here)
+
+  -- Where each step leads, and that it is one of those places.
+  leads : IsAt s → IsAt (next s bytes)
+      × (((next s bytes).pc ≡ 4 → s.pc ≡ 0) × ((next s bytes).pc ≡ 24 → s.pc ≡ 20) × ((next s bytes).pc ≡ 36 → s.pc ≡ 24)
+        × ((next s bytes).pc ≡ 2 ^ 64 + 36 → s.pc ≡ 36))
+  leads (at_0 here) = let to = goes 0 4 here refl in
+      (at_4 to, (λ _. here, λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it))))
+  leads (at_4 here) = let to = goes 4 8 here refl in
+      (at_8 to, (λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it))))
+  leads (at_8 here) = let to = goes 8 12 here refl in
+      (at_12 to, (λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it))))
+  leads (at_12 here) = let to = goes 12 16 here refl in
+      (at_16 to, (λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it))))
+  leads (at_16 here) = let to = goes 16 20 here refl in
+      (at_20 to, (λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it))))
+  leads (at_20 here) = let to = goes 20 24 here refl in
+      (at_24 to, (λ it. absurd (omega only (to, it)), λ _. here, λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it))))
+  leads (at_24 here) = let to = goes 24 36 here refl in
+      (at_36 to (links here), (λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ _. here, λ it. absurd (omega only (to, it))))
+  leads (at_28 here) = let to = goes 28 32 here refl in
+      (at_32 to, (λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it))))
+  leads (at_32 here) = let to = goes 32 32 here refl in
+      (at_32 to, (λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it))))
+  leads (at_36 here linked) = let to = goes 36 (2 ^ 64 + 36) here refl in
+      (at_second to (still_linked here ∙ linked), (λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ _. here))
+  leads (at_second here linked) = let to = goes (2 ^ 64 + 36) 28 here (ap (λ p. p % 2 ^ 64) linked) in
+      (at_28 to, (λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it)), λ it. absurd (omega only (to, it))))
+
+-- The only CASAL and the only call, with its two steps.
+data HasWord (pc : ℕ) : Type 0 where
+  exchange : pc ≡ 4 → HasWord pc
+  call : pc ≡ 36 → HasWord pc
+  second : pc ≡ 2 ^ 64 + 36 → HasWord pc
+  another : word_at pc < 2 ^ 32 → is_casal (op_of (word_at pc)) ≡ false → HasWord pc
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer
+
+  here : (pc at : ℕ) → pc ≡ at → word_at at < 2 ^ 32 → is_casal (op_of (word_at at)) ≡ false → HasWord pc
+  here pc at is small isn't = another (subst⁻¹ (λ p. word_at p < 2 ^ 32) is small)
+      (subst⁻¹ (λ p. is_casal (op_of (word_at p)) ≡ false) is isn't)
+
+  has_word : (pc : ℕ) → HasWord pc
+  has_word pc =
+      elim (ℕ_discrete pc 4) [
+        | yes is ↦ exchange is
+        | no n4 ↦
+            elim (ℕ_discrete pc 36) [
+              | yes is ↦ call is
+              | no n36 ↦
+                  elim (ℕ_discrete pc 0) [
+                    | yes is ↦ here pc 0 is omega refl
+                    | no n0 ↦
+                        elim (ℕ_discrete pc 8) [
+                          | yes is ↦ here pc 8 is omega refl
+                          | no n8 ↦
+                              elim (ℕ_discrete pc 12) [
+                                | yes is ↦ here pc 12 is omega refl
+                                | no n12 ↦
+                                    elim (ℕ_discrete pc 16) [
+                                      | yes is ↦ here pc 16 is omega refl
+                                      | no n16 ↦
+                                          elim (ℕ_discrete pc 20) [
+                                            | yes is ↦ here pc 20 is omega refl
+                                            | no n20 ↦
+                                                elim (ℕ_discrete pc 24) [
+                                                  | yes is ↦ here pc 24 is omega refl
+                                                  | no n24 ↦
+                                                      elim (ℕ_discrete pc 28) [
+                                                        | yes is ↦ here pc 28 is omega refl
+                                                        | no n28 ↦
+                                                            elim (ℕ_discrete pc 32) [
+                                                              | yes is ↦ here pc 32 is omega refl
+                                                              | no n32 ↦
+                                                                  elim (ℕ_discrete pc (2 ^ 64 + 36)) [
+                                                                    | yes is ↦ second is
+                                                                    | no n_second ↦
+                                                                  let none_is : word_at pc ≡ 0 = grind_qf only (n4, n36, n0, n8, n12, n16, n20, n24, n28, n32, n_second) in
+                                                                  another (subst⁻¹ (λ w. w < 2 ^ 32) none_is omega)
+                                                                    (subst⁻¹ (λ w. is_casal (op_of w) ≡ false) none_is refl)
+                                                                  ]
+                                                            ]
+                                                      ]
+                                                ]
+                                          ]
+                                    ]
+                              ]
+                        ]
+                  ]
+            ]
+      ]
+
+  -- **`DMB ISHLD` is right after the CASAL**, and no other word needs it. So it holds wherever a thread comes.
+  pub has_barrier : (pc : ℕ) → is_fenced_at word_at pc ≡ true
+  has_barrier pc = elim (has_word pc) [
+    | exchange at ↦ subst⁻¹ (λ p. is_fenced_at word_at p ≡ true) at refl
+    | call at ↦ subst⁻¹ (λ p. is_fenced_at word_at p ≡ true) at refl
+    | second at ↦ subst⁻¹ (λ p. is_fenced_at word_at p ≡ true) at refl
+    | another _ isn't ↦ isn't_exchange word_at pc (word_at pc) refl isn't
+  ]
+
+  is_called : IsCalled word_at 20
+  is_called = record { is_low = omega; has_barrier = refl; is_word = omega; offset = 3; is_call = refl; has_other = refl }
+
+mod _ {start : (thread : ℕ) → Registers} {parts : Parts} {g : Graph}
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r)
+    (starts : (t : ℕ) → (start t).pc ≡ 0) where
+  abbrev finds : (t n : ℕ) → (address : ℕ) → ℕ
+  finds t n = got (arm64 word_at) start parts g r t n
+
+  is_at : (t n : ℕ) → r.ran t n → IsAt (r.before t n)
+  is_at t zero _ = at_0 (ap (λ (s : Registers). s.pc) (is_run.begins t) ∙ starts t)
+  is_at t (suc n) ran =
+      let ran_n = is_run.from_the_start t (suc n) n ran omega in
+      subst⁻¹ IsAt (is_run.goes_on t n ran_n) (leads (r.before t n) (finds t n) (is_at t n ran_n)).0
+
+  comes : (to from : ℕ) → 0 < to
+      → ((s : Registers) (bytes : ℕ → ℕ) → IsAt s → (next s bytes).pc ≡ to → s.pc ≡ from)
+      → ComesFrom {word_at = word_at} r is_run to from
+  comes to from above back t zero ran here =
+      absurd (omega only (above, sym (ap (λ (s : Registers). s.pc) (is_run.begins t) ∙ starts t) ∙ here))
+  comes to from above back t (suc n) ran here =
+      let ran_n = is_run.from_the_start t (suc n) n ran omega in
+      (n, refl, back (r.before t n) (finds t n) (is_at t n ran_n)
+        (sym (ap (λ (s : Registers). s.pc) (is_run.goes_on t n ran_n)) ∙ here))
+
+  pub is_compiled : IsCompiled {word_at = word_at} r is_run
+  is_compiled = record {
+    calls = λ pc _ is. elim (has_word pc) [
+      | exchange at ↦ absurd (never_small (subst (λ p. Begins (word_at p)) at is) omega)
+      | call at ↦ (20, is_called, subst⁻¹ (λ p. ComesFrom {word_at = word_at} r is_run p 24) at (comes 36 24 omega (λ s bytes it. (leads s bytes it).1.2)),
+          comes 24 20 omega (λ s bytes it. (leads s bytes it).1.1), subst⁻¹ (λ p. word_at (p + 2 ^ 64) ≡ suc (word_at p)) at refl)
+      | second at ↦ absurd (never_second (subst (λ p. Begins (word_at p)) at is) refl)
+      | another small _ ↦ absurd (never_small is small)
+    ];
+    are_words = λ pc _. elim (has_word pc) [
+      | exchange at ↦ inl (subst⁻¹ (λ p. word_at p < 2 ^ 32) at omega)
+      | call at ↦ inr (inl (subst⁻¹ (λ p. Begins (word_at p)) at an_unmapping))
+      | second at ↦ inr (inr (inl (36, at ∙ (omega), an_unmapping, ap word_at at,
+          subst⁻¹ (λ p. ComesFrom {word_at = word_at} r is_run p 36) at (comes (2 ^ 64 + 36) 36 omega (λ s bytes it. (leads s bytes it).1.3)))))
+      | another small _ ↦ inl small
+    ];
+  }
+    where
+      never_small : {word : ℕ} → Begins word → word < 2 ^ 32 → ⊥
+      never_small a_mapping low = omega only low
+      never_small an_unmapping low = omega only low
+      never_small a_small_mapping low = omega only low
+      never_small a_small_unmapping low = omega only low
+
+      never_second : {word : ℕ} → Begins word → word ≡ 0x100000005 → ⊥
+      never_second a_mapping is = omega only is
+      never_second an_unmapping is = omega only is
+      never_second a_small_mapping is = omega only is
+      never_second a_small_unmapping is = omega only is

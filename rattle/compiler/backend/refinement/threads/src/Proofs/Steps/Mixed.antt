@@ -1,0 +1,175 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What safety says of two threads that are both about to make an atomic access to the same bytes: of one size, or one of `MayMix`'s cases.
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Operations use AtomicAnswer, AtomicOp, atomic, on_world
+from RattleFunction.Operations use at_builtin, resumed
+from RattleFunction.Proofs.Blocks use by_test
+from RattleInstances.Behavior use Source
+from RattleInstances.Machine use first_step, no_steps, performs, schedules
+from RattleLanguage.Bytes use Bytes, overlap, range
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use Ordering, acquire_release, seq_cst
+from RattleLanguage.Target use little_endian, x86_64
+from RattleLanguage.Value use BlockId, Pointer
+from RattleMachine.Machine use is_asleep, running
+from RattleMachine.Proofs.Progress use Goes, atomic_goes, seq_cst_goes
+from RattleMachine.Thread use Caller, Computation, Thread
+from RattleMachine.World use Sleeper, World, may_write, perform, reads, written
+from RattleMemory.Memory use ThreadId, block_id
+from RattleMemory.Result use Result, done, impossible, undefined
+from RattleThreads.Mixing use IsExcepted, MayMix, always_writes, is_seq_cst, updates_in_order
+from RattleThreads.Proofs.Sizes use IsUnknown, one_races
+from RattleThreads.Proofs.Steps.Mir use StaysSafe, keeps_the_rest, on_target, request_is_defined
+from RattleThreads.Proofs.Steps.Moves use set_elsewhere
+from native.Bool use eqb
+from native.List use get_elem?, length, set
+from RattleLanguage.Options use any
+from std.Bool use Bool, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleBehavior.Behavior use next_operation
+from RattleLanguage.Options use bind
+
+surely : (o : AtomicOp) (size : ℕ) → always_writes o ≡ true
+    → (found : Bytes) → is_some (written little_endian o size found) ≡ true
+surely (AtomicOp.atomic_store _) _ _ _ = refl
+surely (AtomicOp.swap _) _ _ _ = refl
+surely (AtomicOp.update _) _ _ _ = refl
+surely AtomicOp.atomic_load _ never _ = absurd (false≢true never)
+surely (AtomicOp.compare_exchange _ _) _ never _ = absurd (false≢true never)
+surely (AtomicOp.update_if _ _) _ never _ = absurd (false≢true never)
+
+never_writes : (o : AtomicOp) (size : ℕ) → may_write o ≡ false
+    → (found : Bytes) → is_some (written little_endian o size found) ≡ false
+never_writes AtomicOp.atomic_load _ _ _ = refl
+never_writes (AtomicOp.atomic_store _) _ never _ = absurd (false≢true (sym never))
+never_writes (AtomicOp.swap _) _ never _ = absurd (false≢true (sym never))
+never_writes (AtomicOp.compare_exchange _ _) _ never _ = absurd (false≢true (sym never))
+never_writes (AtomicOp.update _) _ never _ = absurd (false≢true (sym never))
+never_writes (AtomicOp.update_if _ _) _ never _ = absurd (false≢true (sym never))
+
+goes : (me : ThreadId) (order : Ordering) (o : AtomicOp) (pointer : Pointer) (size : ℕ) (world : World)
+    → Goes (perform x86_64 me (atomic order o pointer size) 0 world)
+goes me acquire_release o pointer size world =
+    RattleMachine.Proofs.Progress.after _ _ (atomic_goes x86_64 me world o pointer size) λ _. record { is_possible = tt }
+goes me seq_cst o pointer size world = seq_cst_goes x86_64 me world o pointer size
+
+mod _ (source : Source) (is_x86 : source.program.declarations.target ≡ x86_64) (threads : List Thread) (world : World)
+    (safe : StaysSafe source (running threads world)) where
+  -- One goes first, and the other must still be defined.
+  mod _ (one two : ThreadId) (differs : ¬ (two ≡ one)) (awake : is_asleep world one ≡ false) (also_awake : is_asleep world two ≡ false)
+      (order other_order : Ordering) (o other_o : AtomicOp) (pointer other_pointer : Pointer) (size other_size : ℕ)
+      (next : AtomicAnswer o → Computation) (other_next : AtomicAnswer other_o → Computation) (callers other_callers : List Caller)
+      (found : get_elem? threads one ≡ some (at_builtin (on_world (atomic order o pointer size)) next callers))
+      (other_found : get_elem? threads two ≡ some (at_builtin (on_world (atomic other_order other_o other_pointer other_size)) other_next other_callers))
+      (block : BlockId) (on_block : block_id pointer ≡ some block) (other_on_block : block_id other_pointer ≡ some block)
+      (meets : overlap (range pointer.address size) (range other_pointer.address other_size) ≡ true)
+      (differ : ¬ (range pointer.address size ≡ range other_pointer.address other_size))
+      (unknown : IsUnknown world.history two (length world.history.accesses)) where
+    ordered_races :
+        (always_writes o ≡ true) ⊎ (always_writes other_o ≡ true)
+        → (order ≡ acquire_release) ⊎ (may_write o ≡ false) ⊎ (other_order ≡ acquire_release) ⊎ (reads other_o ≡ false)
+        → ⊥
+    ordered_races writes unseen = by_result (perform x86_64 one (atomic order o pointer size) 0 world) refl
+      where
+        after_first : (answer : AtomicAnswer o) (after : World)
+            → perform x86_64 one (atomic order o pointer size) 0 world ≡ done (answer, after)
+            → ⊥
+        after_first answer after went =
+            let same_sleepers : after.sleepers ≡ world.sleepers =
+              (keeps_the_rest one (atomic order o pointer size) tt 0 world after answer went).1 in
+            let still_awake : is_asleep after two ≡ false =
+              ap (λ (sleepers : List Sleeper). any (λ (it : Sleeper). eqb it.thread two) sleepers) same_sleepers ∙ also_awake in
+            let step =
+              schedules threads world one _ found awake
+                (performs (atomic order o pointer size) next callers 0 answer after
+                  (on_target source is_x86 threads world one awake
+                    (λ target. perform target one (atomic order o pointer size) 0 world ≡ done (answer, after)) went)) in
+            let later : StaysSafe source (running (set threads one (resumed (next answer) callers)) after) = record {
+              ends_well = λ outcome trace steps. safe.ends_well outcome trace (first_step step steps);
+              leads_on = λ last steps. safe.leads_on last (first_step step steps);
+            } in
+            request_is_defined source is_x86 (set threads one (resumed (next answer) callers)) after two still_awake later
+              (atomic other_order other_o other_pointer other_size) other_next other_callers
+              (set_elsewhere threads one two (resumed (next answer) callers) differs ∙ other_found) 0
+              (one_races one two differs order other_order o other_o pointer other_pointer size other_size block on_block other_on_block
+                meets differ world after answer unknown went
+                (elim writes [ inl it ↦ inl (surely o size it) | inr it ↦ inr (surely other_o other_size it) ])
+                (elim unseen [
+                  | inl it ↦ inl it
+                  | inr (inl it) ↦ inr (inl (never_writes o size it))
+                  | inr (inr it) ↦ inr (inr it)
+                ]))
+
+        by_result : (result : Result (AtomicAnswer o × World)) → perform x86_64 one (atomic order o pointer size) 0 world ≡ result → ⊥
+        by_result (done (answer, after)) went = after_first answer after went
+        by_result undefined went =
+            request_is_defined source is_x86 threads world one awake safe (atomic order o pointer size) next callers found 0 went
+        by_result impossible went =
+            (subst Goes went (goes one order o pointer size world)).is_possible
+
+  mod _ (one two : ThreadId) (differs : ¬ (one ≡ two)) (awake : is_asleep world one ≡ false) (also_awake : is_asleep world two ≡ false)
+      (order other_order : Ordering) (o other_o : AtomicOp) (pointer other_pointer : Pointer) (size other_size : ℕ)
+      (next : AtomicAnswer o → Computation) (other_next : AtomicAnswer other_o → Computation) (callers other_callers : List Caller)
+      (found : get_elem? threads one ≡ some (at_builtin (on_world (atomic order o pointer size)) next callers))
+      (other_found : get_elem? threads two ≡ some (at_builtin (on_world (atomic other_order other_o other_pointer other_size)) other_next other_callers))
+      (block : BlockId) (on_block : block_id pointer ≡ some block) (other_on_block : block_id other_pointer ≡ some block)
+      (meets : overlap (range pointer.address size) (range other_pointer.address other_size) ≡ true)
+      (unknown : (id : ThreadId) → IsUnknown world.history id (length world.history.accesses))
+      (writes : may_write o || may_write other_o ≡ true)
+      (never_mixes : ¬ MayMix source) where
+    mixes : ¬ (range pointer.address size ≡ range other_pointer.address other_size)
+        → IsExcepted order o other_order other_o
+        → MayMix source
+    mixes differ is_excepted =
+        let (first, starts, steps) = safe.leads_on _ (no_steps (running threads world)) in
+        record {
+          first = first; starts = starts; threads = threads; world = world; steps = steps;
+          one = one; two = two; differs = differs;
+          order = order; other_order = other_order; o = o; other_o = other_o;
+          pointer = pointer; other_pointer = other_pointer; size = size; other_size = other_size;
+          is_next = ap (λ thread. bind thread next_operation) found;
+          is_other = ap (λ thread. bind thread next_operation) other_found;
+          block = block; on_block = on_block; other_on_block = other_on_block;
+          meets = meets; differ = differ; is_excepted = is_excepted;
+        }
+
+    pub not_apart : ¬ ¬ (range pointer.address size ≡ range other_pointer.address other_size)
+    not_apart differ =
+        let back : overlap (range other_pointer.address other_size) (range pointer.address size) ≡ true = grind_qf only meets in
+        let ours = ordered_races one two (λ same. differs (sym same)) awake also_awake order other_order o other_o pointer other_pointer size other_size
+              next other_next callers other_callers found other_found block on_block other_on_block meets differ (unknown two) in
+        let theirs = ordered_races two one differs also_awake awake other_order order other_o o other_pointer pointer other_size size
+              other_next next other_callers callers other_found found block other_on_block on_block back (λ same. differ (sym same)) (unknown one) in
+        by_test (always_writes o || always_writes other_o)
+          (λ sure.
+            let one_is_sure : (always_writes o ≡ true) ⊎ (always_writes other_o ≡ true) = either (always_writes o) sure in
+            let turned : (always_writes other_o ≡ true) ⊎ (always_writes o ≡ true) = elim one_is_sure [ inl it ↦ inr it | inr it ↦ inl it ] in
+            by_test (updates_in_order order o && updates_in_order other_order other_o)
+              (λ both. never_mixes (mixes differ (inl both)))
+              λ not_both.
+                elim (by_order order other_order (reads o) (may_write o) (reads other_o) (may_write other_o) not_both) [
+                  | inl it ↦ ours one_is_sure it
+                  | inr it ↦ theirs turned it
+                ])
+          λ unsure. never_mixes (mixes differ (inr (grind_qf only unsure, grind_qf only unsure, writes)))
+      where
+        either : (a : Bool) {b : Bool} → a || b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+        either true _ = inl refl
+        either false it = inr it
+
+        by_order : (order other : Ordering) (r w r' w' : Bool)
+            → (is_seq_cst order && (r && w)) && (is_seq_cst other && (r' && w')) ≡ false
+            → ((order ≡ acquire_release) ⊎ (w ≡ false) ⊎ (other ≡ acquire_release) ⊎ (r' ≡ false))
+              ⊎ ((other ≡ acquire_release) ⊎ (w' ≡ false) ⊎ (order ≡ acquire_release) ⊎ (r ≡ false))
+        by_order acquire_release _ _ _ _ _ _ = inl (inl refl)
+        by_order seq_cst acquire_release _ _ _ _ _ = inl (inr (inr (inl refl)))
+        by_order seq_cst seq_cst _ false _ _ _ = inl (inr (inl refl))
+        by_order seq_cst seq_cst _ true false _ _ = inl (inr (inr (inr refl)))
+        by_order seq_cst seq_cst false true true _ _ = inr (inr (inr (inr refl)))
+        by_order seq_cst seq_cst true true true false _ = inr (inr (inl refl))
+        by_order seq_cst seq_cst true true true true never = absurd (false≢true (sym never))

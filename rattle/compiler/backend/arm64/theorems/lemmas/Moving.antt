@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What the processor does by itself, a thread of the process does too.** `Runs` says that the processor gets to a goal in a few steps,
+-- without a call of the system. Here the thread takes these steps one after another, with every store landing at once.
+--
+-- With a goal that leaves memory alone, that is the way of a thread from the first word of an import to the function of libSystem.
+
+from Arm64.Decode use Instr
+from Arm64.Execute use access_of, execute, set_bytes
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.arm64_order.specs.Lemmas.Touched use leaves_bytes
+from Rattle.arm64_processor.specs.Chip use IsNext, arm64_chip
+from Rattle.arm64_theorems.specs.Lemmas.AtOnce use in_one, in_one_is_a_step, in_one_retires, one_holds, one_leaves
+from Rattle.arm64_theorems.specs.Lemmas.Freed use HasMoved
+from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, IsGone, IsLanded, begin, goes_twice, retire_and_land
+from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
+from Rattle.assembler.specs.Follows use Runs, advances, arrives
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from RattleFunction.Processor use Cpu, Rights
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Holds, patched, read_by, written_by
+from RattleThreads.Machine use Host, Process, ready
+use RattleThreads.Runs
+from std.List use []
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+patched_low : (patch : ℕ → Option ℕ) (ram : ℕ → ℕ) → ((a : ℕ) → ram a < 256) → ((a n : ℕ) → patch a ≡ some n → n < 256)
+    → (a : ℕ) → patched patch ram a < 256
+patched_low patch ram low puts a = go (patch a) refl
+  where
+    go : (put : Option ℕ) → patch a ≡ put → patched patch ram a < 256
+    go none is = rw is (low a)
+    go (some n) is = rw is (puts a n is)
+
+mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (rights : Rights)
+    (is_not_run : (cpu : Cpu Registers) → arm64_chip.MayRun host.image rights cpu → host.kernel.service_at cpu.registers ≡ none)
+    (Goal : Cpu Registers → Type 0) (t : ThreadId) where
+  abbrev The : Type 0
+  The = Process (processor_of (wider more) abi)
+
+  pub record GetsThere (now : The) : Type 0 where
+    pub next : The
+    pub after : Cpu Registers
+    pub is_goal : Goal after
+    pub goes : Goes host now next
+    pub is_landed : IsLanded host next
+    pub here : next.tasks t ≡ ready after.registers
+    pub there : (other : ThreadId) → ¬ (other ≡ t) → next.tasks other ≡ now.tasks other
+    pub ram : next.memory.ram ≡ after.bytes
+    pub gone : (a : ℕ) → IsGone host now a → IsGone host next a
+
+  pub gets_there : {cpu : Cpu Registers} → Runs arm64_chip host.image rights Goal cpu
+      → (now : The) → IsLanded host now → ((a : ℕ) → now.memory.ram a < 256)
+      → now.tasks t ≡ ready cpu.registers → now.memory.ram ≡ cpu.bytes
+      → GetsThere now
+  gets_there {cpu} (arrives it) now landed _ is_at ram = record {
+    next = now; after = cpu; is_goal = it; goes = ([], RattleThreads.Runs.stays); is_landed = landed; here = is_at;
+    there = λ _ _. refl; ram = ram; gone = λ _ it. it;
+  }
+  gets_there {cpu} (advances may_run rest) now landed bytes is_at ram =
+      let (i, _, (is_next, _, _)) = may_run in
+      let s = cpu.registers in
+      let seen = cpu.bytes in
+      let (mid, begun) = begin host now landed t s is_at (is_not_run cpu may_run) in
+      let mid_ram : mid.memory.ram ≡ seen = fun_ext (λ a. begun.ram a) ∙ ram in
+      let its_bytes : (a : ℕ) → seen a < 256 = subst (λ (ram : ℕ → ℕ). (a : ℕ) → ram a < 256) ram bytes in
+      let (next, acted) =
+        retire_and_land host mid begun.is_landed t begun.here (in_one i s seen)
+          (subst⁻¹ (λ ram. Holds ram (read_by (in_one i s seen))) mid_ram (one_holds (access_of i s) seen (set_bytes i s seen)))
+          (one_leaves (access_of i s) seen (set_bytes i s seen) (leaves_bytes i s seen its_bytes))
+          (execute i (record { registers = s; bytes = seen })).registers
+          (in_one_retires more abi host (mid.stable t) seen is_next) in
+      let next_ram : next.memory.ram ≡ patched (written_by (in_one i s seen)) seen =
+        fun_ext (λ a. acted.ram a) ∙ ap (patched (written_by (in_one i s seen))) mid_ram in
+      let next_bytes : (a : ℕ) → next.memory.ram a < 256 = λ a.
+          subst⁻¹ (λ (ram : ℕ → ℕ). ram a < 256) next_ram
+            (patched_low (written_by (in_one i s seen)) seen its_bytes
+              (one_leaves (access_of i s) seen (set_bytes i s seen) (leaves_bytes i s seen its_bytes)) a) in
+      let it =
+        gets_there
+          (rest _ (in_one_is_a_step {seen = seen} rights is_next may_run (one_holds (access_of i s) seen (set_bytes i s seen))))
+          next acted.is_landed next_bytes acted.here next_ram in
+      record {
+        next = it.next; after = it.after; is_goal = it.is_goal;
+        goes = goes_twice host begun.goes (goes_twice host acted.goes it.goes);
+        is_landed = it.is_landed; here = it.here;
+        there = λ other differs. it.there other differs ∙ acted.there other differs ∙ begun.there other differs;
+        ram = it.ram;
+        gone = λ a gone. it.gone a (acted.gone a (begun.gone a gone));
+      }
+
+  -- With a goal that says where the thread is, and that memory is as it was.
+  pub has_moved : (now : The) (it : GetsThere now) → it.after.bytes ≡ now.memory.ram → HasMoved host now t (ready it.after.registers) it.next
+  has_moved now it same = record {
+    goes = it.goes; is_landed = it.is_landed; here = it.here; there = it.there;
+    ram = λ a. ap (λ (ram : ℕ → ℕ). ram a) (it.ram ∙ same);
+    gone = it.gone;
+  }

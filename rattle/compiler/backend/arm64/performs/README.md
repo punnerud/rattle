@@ -124,8 +124,8 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   for anything (`lemmas/Coded.antt`).
 - Atomic loads and stores of 8 to 64 bits, `LDAR` and `STLR`, and atomic swaps and additions of 32 and 64 bits, `SWPAL` and
   `LDADDAL`. X16 takes the address first. An addition leaves no flag. And `pause`, as `YIELD`.
-- Compare-exchange of 32 and 64 bits, in six words after the address: `CASAL` with the expected number in X17, `CMP`, `B.EQ`, and
-  where the exchange isn't made `DMB ISHLD` and a move to X0. X86-64 leaves RAX whole where it is made, so X0 isn't `CASAL`'s own.
+- Compare-exchange of 32 and 64 bits, in six words after the address: `CASAL` with the expected number in X17, `DMB ISHLD`, `CMP`, `B.EQ`, and
+  where the exchange isn't made a move to X0. X86-64 leaves RAX whole where it is made, so X0 isn't `CASAL`'s own.
 - `push` and `pop` of a register, through X16, so that X4 may be the register.
 - `ud2`, as `UDF #0`. `exec` gives it no result, so any word would do for that. `is_no_instruction` proves that the
   processor's model has no step from this one.
@@ -177,8 +177,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
 - **Memory order.** The processor's model runs one thread and doesn't say in which order other threads see accesses. So what is
   proved of an atomic instruction is that it makes the one indivisible access that `exec` makes, with the same result. That
-  `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier also order memory as x86-64 does is argued by hand. A plain load
-  in the place of `LDAR`, or a `NOP` in the place of the barrier, would be refused only since the theorem names the word.
+  `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier are ordered too is said in [`Ordered.antt`](lemmas/Ordered.antt), by the
+  rules in [`../order`](../order): the words give one acquire, release or swap. That the barrier is the word after each `CASAL` is asked by the processor's model.
   These five are all that `sync_words` has, and any other atomic form refuses its function. A new one needs a place in the
   memory model first. The order itself belongs to M7.4.
   A wrapper of a shared generic function reads the slot that says whether its table is filled with `LDAR` too. `to_mid`'s

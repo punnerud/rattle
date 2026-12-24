@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- While a process prepares its memory it has one thread, so no two race. Afterwards it is as from wherever it stopped preparing.
+
+from Prim.Native.Nat use suc, zero
+from RattleFunction.Processor use Processor
+from RattleInstances.Behavior use Source
+from RattleLanguage.Bytes use Range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Log
+from RattleThreads.Machine use Host, Label, Process, ProcessStep, executing
+from RattleThreads.Proofs.Solo.Beginning use
+    comes_closer, crosses, has_begun, has_failed, is_past, stands, starts_booting
+from RattleThreads.Proofs.Solo.Boot use booting_is_sound, can_boot, is_main
+from RattleThreads.Proofs.Solo.Booting use HasBooted, IsBooting, MayBoot, Outcome, no_other_step
+from RattleThreads.Proofs.Solo.Ranks use Bound
+from RattleThreads.Races use HasNoRace, KeepsReads, NeverRaces
+from RattleThreads.Start use IsStartWith, Layouts
+from std.Option use Option, none-ne-some
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host)
+    (now : Process processor) (bound : Bound (Outcome host))
+    (booting : IsBooting boot now bound) where
+  only_one : (one two : ThreadId)
+      → ¬ (one ≡ two)
+      → {start other_start : processor.Registers} {log other_log : Log}
+      → now.tasks one ≡ executing start log
+      → ¬ (now.tasks two ≡ executing other_start other_log)
+  only_one one two differs first second = differs (
+      sym (is_main boot now bound booting one _ _ first)
+      ∙ is_main boot now bound booting two _ _ second)
+
+  booting_has_no_race : {source : Source} → HasNoRace host now source
+  booting_has_no_race = record {
+    reach = λ id start log is_task.
+        let it = (booting_is_sound boot now bound booting id).instruction start log is_task in
+        record { rights = it.0; bytes = it.1; is_alone = it.2 };
+    writes_alone =
+        λ one two differs _ _ _ _ first second. absurd (only_one one two differs first second);
+    reads_alone =
+        λ one two differs _ _ _ _ first second. absurd (only_one one two differs first second);
+    atomics_match =
+        λ _ one two differs _ _ _ _ first second. absurd (only_one one two differs first second);
+  }
+
+  booting_keeps_reads : (mover : ThreadId) {label : Label} {after : Process processor}
+      → ProcessStep host now mover label after
+      → {source : Source} → KeepsReads host now (booting_has_no_race {source = source}) mover after
+  booting_keeps_reads zero _ = λ id differs start log is_task.
+      absurd (differs (sym (is_main boot now bound booting id start log is_task)))
+  booting_keeps_reads (suc n) step = absurd (no_other_step boot now bound booting n step)
+
+mod _ {processor : Processor} {host : Host processor} {source : Source}
+    {layouts : Layouts host source} {given : Option Range} (first : Process processor)
+    (it : IsStartWith host layouts given first)
+    (from_boot : (now : Process processor)
+      → HasBooted (can_boot it) now
+      → NeverRaces host now source) where
+  pub never_races_from_start : NeverRaces host first source
+  never_races_from_start = record {
+    has_no_race = λ _ now path is_alive.
+        elim (crosses (can_boot it) path _ (starts_booting first it)) [
+          | is_past (has_begun origin labels booted steps) ↦
+              (from_boot origin booted).has_no_race labels now steps is_alive
+          | is_past (has_failed has_ended _) ↦ absurd (none-ne-some _ (sym is_alive ∙ has_ended))
+          | comes_closer bound _ booting ↦ booting_has_no_race (can_boot it) now bound booting
+          | stands _ booting ↦ booting_has_no_race (can_boot it) now _ booting
+        ];
+    keeps_reads = λ _ now path is_alive mover label after step still_alive.
+        elim (crosses (can_boot it) path _ (starts_booting first it)) [
+          | is_past (has_begun origin labels booted steps) ↦
+              (from_boot origin booted).keeps_reads labels now steps is_alive mover label after step
+                still_alive
+          | is_past (has_failed has_ended _) ↦ absurd (none-ne-some _ (sym is_alive ∙ has_ended))
+          | comes_closer bound _ booting ↦ (booting_has_no_race (can_boot it) now bound booting,
+              booting_keeps_reads (can_boot it) now bound booting mover step)
+          | stands _ booting ↦ (booting_has_no_race (can_boot it) now _ booting,
+              booting_keeps_reads (can_boot it) now _ booting mover step)
+        ];
+  }

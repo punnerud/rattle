@@ -1,0 +1,301 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The barriers around a call that `HasEvents` asks for are there in every program whose calls have the compiler's form.** A call of `mmap`
+-- or `munmap` is DMB ISH, BL and DMB ISH, and the call itself is two steps of the kernel's.
+--
+-- One thing is asked for besides: no jump leads in between a form's words, so control goes there from the word before.
+--
+-- The barrier after a compare-exchange isn't here. It's the word right after CASAL, so the order needs no form for it: see `is_fenced_at`.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Arm64.Decode use Instr, decode, decode_more, richer
+from Arm64.Execute use Bytes, wrap
+use Arm64.Richer
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use Graph, Kind, fence
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, call_of_others, chip, is_for_pages, macos, no_pages, op_of, tiny, tiny_words, to_spoil, to_take, Sizes, is_granted, granted
+from Rattle.arm64_order.specs.Lemmas.OfRun use IsRun, Kept, Run, got, in_all, table_and_page
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, barrier_of, does, is_memory_call
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, not_both, quiet
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The forms
+
+-- `DMB ISH; BL; DMB ISH`, where the call stands at the place that BL names.
+pub record IsCalled (word_at : (address : ℕ) → ℕ) (at : ℕ) : Type 0 where
+  pub is_low : at + 12 < 2 ^ 47
+  pub has_barrier : word_at at ≡ 0xD5033BBF
+  pub is_word : word_at (at + 4) < 2 ^ 32
+  pub offset : ℕ
+  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))
+  pub has_other : word_at (at + 8) ≡ 0xD5033BBF
+
+-- The first step of a call that maps or unmaps. The word of the second is one more.
+pub data Begins : (word : ℕ) → Type 0 where
+  a_mapping : Begins to_take
+  an_unmapping : Begins to_spoil
+  a_small_mapping : Begins (to_take + tiny_words)
+  a_small_unmapping : Begins (to_spoil + tiny_words)
+
+-- ## What the words do
+
+abbrev next_by : (word : ℕ) → Registers → Bytes → Registers
+next_by word s bytes = (after (op_of word) s bytes).registers
+
+is_same : {word other : ℕ} → eqb word other ≡ true → word ≡ other
+is_same it = grind_qf only it
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer
+
+  fence_is_quiet : (s : Registers) → does (op_of 0xD50339BF) s ≡ quiet
+  fence_is_quiet _ = refl
+
+  full_fence_is_quiet : (s : Registers) → does (op_of 0xD5033BBF) s ≡ quiet
+  full_fence_is_quiet _ = refl
+
+
+-- ## In a run
+
+isn't_other : (word : ℕ) → word < 2 ^ 32 → eqb word call_of_others ≡ false
+isn't_other word small = grind_qf only small
+
+isn't_pages : (word : ℕ) → word < 2 ^ 32 → is_for_pages word ≡ false
+isn't_pages word small = grind_qf only small
+
+pub is_op : (word : ℕ) (i : Instr) → word < 2 ^ 32 → decode word ≡ some i → op_of word ≡ some (chip i)
+is_op word i small it = rw (isn't_other word small, isn't_pages word small, it) refl
+
+-- ## The two steps of a call
+
+is_in_call : {word : ℕ} → Begins word → (is_memory_call word ≡ true) × (is_memory_call (suc word) ≡ true)
+is_in_call a_mapping = (refl, refl)
+is_in_call an_unmapping = (refl, refl)
+is_in_call a_small_mapping = (refl, refl)
+is_in_call a_small_unmapping = (refl, refl)
+
+goes_to_second : {word : ℕ} → Begins word → (s : Registers) (bytes : Bytes)
+    → ((next_by word s bytes).pc ≡ s.pc + 2 ^ 64) × ((next_by word s bytes).x 30 ≡ s.x 30)
+goes_to_second a_mapping _ _ = (refl, refl)
+goes_to_second an_unmapping _ _ = (refl, refl)
+goes_to_second a_small_mapping _ _ = (refl, refl)
+goes_to_second a_small_unmapping _ _ = (refl, refl)
+
+comes_back : {word : ℕ} → Begins word → (s : Registers) (bytes : Bytes) → (next_by (suc word) s bytes).pc ≡ s.x 30 % 2 ^ 64
+comes_back a_mapping _ _ = refl
+comes_back an_unmapping _ _ = refl
+comes_back a_small_mapping _ _ = refl
+comes_back a_small_unmapping _ _ = refl
+
+-- The kernel names no page, and so gives none.
+none_given : (its : Sizes) (s : Registers) (bytes : Bytes) → eqb (answer s 0) 0 ≡ true → granted its s bytes ≡ no_pages
+none_given its s bytes is =
+    let none_there : ltb 0 (answer s 0) ≡ false = grind_qf only is in
+    let isn't : is_granted its s bytes ≡ false = rw none_there refl in
+    rw isn't refl
+
+-- **If one of the steps touches a byte, then one is at the table and the other in the pages.** A call that fails may touch neither.
+abbrev AreTwo : (word limit a : ℕ) (s : Registers) (bytes : Bytes) → Type 0
+AreTwo word limit a s bytes =
+    let one = does (op_of word) s in
+    let two = does (op_of (suc word)) (next_by word s bytes) in
+    (in_all limit one a ≡ true) ⊎ (in_all limit two a ≡ true) → table_and_page one two ≡ true
+
+are_two : {word : ℕ} → Begins word → (limit a : ℕ) (s : Registers) (bytes : Bytes) → AreTwo word limit a s bytes
+are_two begins limit a s bytes = by_word begins (eqb (answer s 0) 0) refl
+  where
+    by_word : {word : ℕ} → Begins word → (b : Bool) → eqb (answer s 0) 0 ≡ b → AreTwo word limit a s bytes
+    by_word a_mapping false is _ = rw is refl
+    by_word a_small_mapping false is _ = rw is refl
+    by_word a_mapping true is touches = grind only (rw (is, none_given macos s bytes is) at touches)
+    by_word a_small_mapping true is touches = grind only (rw (is, none_given tiny s bytes is) at touches)
+    by_word an_unmapping true is _ = rw is refl
+    by_word a_small_unmapping true is _ = rw is refl
+    by_word an_unmapping false is touches = grind only (rw is at touches)
+    by_word a_small_unmapping false is touches = grind only (rw is at touches)
+
+-- Only a CASAL can be an update that stores nothing.
+mod _ {word_at : (address : ℕ) → ℕ} {start : (thread : ℕ) → Registers} {parts : Parts} {g : Graph}
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) where
+  abbrev at_step : (t n : ℕ) → Registers
+  at_step t n = r.before t n
+
+  abbrev finds : (t n : ℕ) → Bytes
+  finds t n = got (arm64 word_at) start parts g r t n
+
+  abbrev touched : (t n : ℕ) → (a : ℕ) → Bool
+  touched t n a = in_all parts.limit (does (op_of (word_at (at_step t n).pc)) (at_step t n)) a
+
+  -- Control goes to the next word of a form from the one before it, and from nowhere else.
+  abbrev pub ComesFrom : (to from : ℕ) → Type 0
+  ComesFrom to from = (t n : ℕ) → r.ran t n → (at_step t n).pc ≡ to → (m : ℕ) × (n ≡ suc m) × ((at_step t m).pc ≡ from)
+
+  -- A thread is there at some step. Other words may be data, such as a jump's distance, and could look like anything.
+  abbrev pub IsReached : (pc : ℕ) → Type 0
+  IsReached pc = (t : ℕ) × (n : ℕ) × r.ran t n × ((at_step t n).pc ≡ pc)
+
+  -- The second step of a call, which only the first leads to.
+  abbrev pub IsSecond : (pc : ℕ) → Type 0
+  IsSecond pc = (first : ℕ) × (pc ≡ first + 2 ^ 64) × Begins (word_at first) × (word_at pc ≡ suc (word_at first)) × ComesFrom pc first
+
+  pub record IsCompiled : Type 0 where
+    -- A place that stands for the call is reached by a BL between two barriers.
+    pub calls : (pc : ℕ) → IsReached pc → Begins (word_at pc)
+        → (at : ℕ) × IsCalled word_at at × ComesFrom pc (at + 4) × ComesFrom (at + 4) at × (word_at (pc + 2 ^ 64) ≡ suc (word_at pc))
+    pub are_words : (pc : ℕ) → IsReached pc → (word_at pc < 2 ^ 32) ⊎ (Begins (word_at pc) ⊎ (IsSecond pc ⊎ (word_at pc ≡ call_of_others)))
+
+  after_it : (t n word : ℕ) → r.ran t n → word_at (at_step t n).pc ≡ word → at_step t (suc n) ≡ next_by word (at_step t n) (finds t n)
+  after_it t n word ran is =
+      is_run.goes_on t n ran ∙ ap (λ w. next_by w (at_step t n) (finds t n)) is
+
+  differs_from : (t n m a : ℕ) → does (op_of (word_at (at_step t m).pc)) (at_step t m) ≡ quiet → touched t n a ≡ true → ¬ (n ≡ m)
+  differs_from t n m a is_nothing touches same =
+      not_both (subst (λ k. touched t k a ≡ true) same touches) (ap (λ d. in_all parts.limit d a) is_nothing)
+
+  -- A step that touches nothing isn't the later one.
+  passes : (t n later a : ℕ) → does (op_of (word_at (at_step t n).pc)) (at_step t n) ≡ quiet
+      → touched t later a ≡ true → n ≤ later → n < later
+  passes t n later a is_nothing touches low = go (ℕ_discrete n later)
+    where
+      go : Dec (n ≡ later) → n < later
+      go (no other) = omega only (low, other)
+      go (yes same) =
+          absurd (not_both (subst⁻¹ (λ m. touched t m a ≡ true) same touches)
+            (ap (λ d. in_all parts.limit d a) is_nothing))
+
+  is_barrier : (t n word : ℕ) (kind : Kind) → word_at (at_step t n).pc ≡ word → barrier_of word ≡ some kind
+      → does (op_of word) (at_step t n) ≡ quiet → (does (op_of (word_at (at_step t n).pc)) (at_step t n) ≡ quiet)
+        × (barrier_of (word_at (at_step t n).pc) ≡ some kind)
+  is_barrier t n word kind is orders nothing =
+      (subst⁻¹ (λ w. does (op_of w) (at_step t n) ≡ quiet) is nothing, subst⁻¹ (λ w. barrier_of w ≡ some kind) is orders)
+
+  mod _ (compiled : IsCompiled) where
+    abbrev OfCall : (t call : ℕ) → Type 0
+    OfCall t call = Begins (word_at (at_step t call).pc) ⊎ IsSecond (at_step t call).pc
+
+    of_call : (t call : ℕ) → r.ran t call → is_memory_call (word_at (at_step t call).pc) ≡ true → OfCall t call
+    of_call t call ran is_call = elim (compiled.are_words (at_step t call).pc (t, call, ran, refl)) [
+      | inl small ↦ absurd (grind only (is_call, isn't_pages (word_at (at_step t call).pc) small))
+      | inr (inl it) ↦ inl it
+      | inr (inr (inl it)) ↦ inr it
+      | inr (inr (inr other)) ↦ grind only (subst (λ w. is_memory_call w ≡ true) other is_call)
+    ]
+
+    abbrev Between : (t low high : ℕ) → Type 0
+    Between t low high = (m : ℕ) × (low < m) × (m < high) × (barrier_of (word_at (at_step t m).pc) ≡ some fence)
+
+    -- The two steps of one call, of which one touches a byte.
+    in_one_call : (t first a : ℕ) → r.ran t first → r.ran t (suc first) → Begins (word_at (at_step t first).pc)
+        → word_at (at_step t (suc first)).pc ≡ suc (word_at (at_step t first).pc)
+        → (touched t first a ≡ true) ⊎ (touched t (suc first) a ≡ true)
+        → Kept (arm64 word_at) start parts g r t first (suc first)
+    in_one_call t first a ran _ begins is touches =
+        let word = word_at (at_step t first).pc in
+        let comes : at_step t (suc first) ≡ next_by word (at_step t first) (finds t first) = after_it t first word ran refl in
+        let does_two : does (op_of (word_at (at_step t (suc first)).pc)) (at_step t (suc first))
+              ≡ does (op_of (suc word)) (next_by word (at_step t first) (finds t first)) =
+          ap (λ w. does (op_of w) (at_step t (suc first))) is ∙ ap (λ s. does (op_of (suc word)) s) comes in
+        inr (refl, (is_in_call begins).0, ap is_memory_call is ∙ (is_in_call begins).1,
+          ap (λ d. table_and_page (does (op_of word) (at_step t first)) d) does_two
+          ∙ are_two begins parts.limit a (at_step t first) (finds t first) (elim touches [
+              | inl one ↦ inl one
+              | inr two ↦ inr (subst (λ d. in_all parts.limit d a ≡ true) does_two two)
+            ]))
+
+    before_first : (t n call a : ℕ) → r.ran t call → n < call → Begins (word_at (at_step t call).pc) → touched t n a ≡ true
+        → Between t n call
+    before_first t n call a ran low begins touches =
+        let (at, form, to_call, to_link, _) = compiled.calls (at_step t call).pc (t, call, ran, refl) begins in
+        let (k, is_k, at_link) = to_call t call ran refl in
+        let ran_k = is_run.from_the_start t call k ran (omega only is_k) in
+        let (m, is_m, at_barrier) = to_link t k ran_k at_link in
+        let link = subst⁻¹ (λ op. does op (at_step t k) ≡ quiet)
+          (ap (λ p. op_of (word_at p)) at_link ∙ is_op _ _ form.is_word form.is_call) refl in
+        let first = is_barrier t m 0xD5033BBF fence (ap word_at at_barrier ∙ form.has_barrier) refl (full_fence_is_quiet _) in
+        let not_k = differs_from t n k a link touches in
+        let not_m = differs_from t n m a first.0 touches in
+        (m, omega only (low, is_k, is_m, not_k, not_m), omega only (is_k, is_m), first.1)
+
+    -- `HasEvents.is_fenced_before`.
+    pub is_fenced_before : (t n call a : ℕ) → r.ran t call → n < call → is_memory_call (word_at (at_step t call).pc) ≡ true
+        → touched t n a ≡ true
+        → Kept (arm64 word_at) start parts g r t n call
+    is_fenced_before t n call a ran low is_call touches = elim (of_call t call ran is_call) [
+      | inl begins ↦ inl (before_first t n call a ran low begins touches)
+      | inr (first, _, begins, is, comes) ↦
+          let (k, is_k, at_first) = comes t call ran refl in
+          let ran_k = is_run.from_the_start t call k ran (omega only is_k) in
+          let its : Begins (word_at (at_step t k).pc) = subst⁻¹ (λ p. Begins (word_at p)) at_first begins in
+          let next : word_at (at_step t (suc k)).pc ≡ suc (word_at (at_step t k).pc) =
+            ap (λ m. word_at (at_step t m).pc) (sym is_k) ∙ is ∙ ap (λ p. suc (word_at p)) (sym at_first) in
+          elim (ℕ_discrete n k) [
+            | yes same ↦
+                subst⁻¹ (λ n. Kept (arm64 word_at) start parts g r t n call) same
+                  (subst⁻¹ (λ m. Kept (arm64 word_at) start parts g r t k m) is_k
+                    (in_one_call t k a ran_k (subst (r.ran t) is_k ran) its next (inl (subst (λ n. touched t n a ≡ true) same touches))))
+            | no other ↦
+                let (m, above, under, is_fence) = before_first t n k a ran_k (omega only (low, is_k, other)) its touches in
+                inl (m, above, omega only (under, is_k), is_fence)
+          ]
+    ]
+
+    -- After the second step the thread is at the program's barrier.
+    after_second : (t first n a : ℕ) → r.ran t n → suc first < n → Begins (word_at (at_step t first).pc)
+        → word_at (at_step t (suc first)).pc ≡ suc (word_at (at_step t first).pc) → touched t n a ≡ true
+        → Between t (suc first) n
+    after_second t call n a ran low begins is touches =
+        let ran_call = is_run.from_the_start t n call ran (omega only low) in
+        let ran_next = is_run.from_the_start t n (suc call) ran (omega only low) in
+        let (at, form, to_call, _, _) = compiled.calls (at_step t call).pc (t, call, ran_call, refl) begins in
+        let (k, is_k, at_link) = to_call t call ran_call refl in
+        let ran_k = is_run.from_the_start t n k ran (omega only (low, is_k)) in
+        let linked : (at_step t call).x 30 ≡ at + 8 =
+          ap (λ m. (at_step t m).x 30) is_k
+          ∙ ap (λ (s : Registers). s.x 30)
+              (after_it t k _ ran_k (ap word_at at_link)
+                ∙ ap (λ op. (after op (at_step t k) (finds t k)).registers) (is_op _ _ form.is_word form.is_call))
+          ∙ ap (λ p. wrap (p + 4)) at_link ∙ omega only form.is_low in
+        let still : (at_step t (suc call)).x 30 ≡ at + 8 =
+          ap (λ (s : Registers). s.x 30) (after_it t call _ ran_call refl)
+          ∙ (goes_to_second begins (at_step t call) (finds t call)).1 ∙ linked in
+        let back : (at_step t (suc (suc call))).pc ≡ at + 8 =
+          ap (λ (s : Registers). s.pc) (after_it t (suc call) _ ran_next is)
+          ∙ comes_back begins (at_step t (suc call)) (finds t (suc call))
+          ∙ ap (λ p. p % 2 ^ 64) still ∙ omega only form.is_low in
+        let last = is_barrier t (suc (suc call)) 0xD5033BBF fence (ap word_at back ∙ form.has_other) refl (full_fence_is_quiet _) in
+        (suc (suc call), omega, passes t (suc (suc call)) n a last.0 touches (omega only low), last.1)
+
+    -- `HasEvents.is_fenced_after`.
+    pub is_fenced_after : (t call n a : ℕ) → r.ran t n → call < n → is_memory_call (word_at (at_step t call).pc) ≡ true
+        → touched t n a ≡ true
+        → Kept (arm64 word_at) start parts g r t call n
+    is_fenced_after t call n a ran low is_call touches =
+        let ran_call = is_run.from_the_start t n call ran (omega only low) in
+        elim (of_call t call ran_call is_call) [
+          | inl begins ↦
+              let ran_next = is_run.from_the_start t n (suc call) ran low in
+              let (_, _, _, _, second) = compiled.calls (at_step t call).pc (t, call, ran_call, refl) begins in
+              let there : (at_step t (suc call)).pc ≡ (at_step t call).pc + 2 ^ 64 =
+                ap (λ (s : Registers). s.pc) (after_it t call _ ran_call refl) ∙ (goes_to_second begins (at_step t call) (finds t call)).0 in
+              let next = ap word_at there ∙ second in
+              elim (ℕ_discrete n (suc call)) [
+                | yes same ↦
+                    subst⁻¹ (λ n. Kept (arm64 word_at) start parts g r t call n) same
+                      (in_one_call t call a ran_call ran_next begins next (inr (subst (λ n. touched t n a ≡ true) same touches)))
+                | no other ↦
+                    let (m, above, under, is_fence) = after_second t call n a ran (omega only (low, other)) begins next touches in
+                    inl (m, omega only above, under, is_fence)
+              ]
+          | inr (first, _, begins, is, comes) ↦
+              let (k, is_k, at_first) = comes t call ran_call refl in
+              let its : Begins (word_at (at_step t k).pc) = subst⁻¹ (λ p. Begins (word_at p)) at_first begins in
+              let next : word_at (at_step t (suc k)).pc ≡ suc (word_at (at_step t k).pc) =
+                ap (λ m. word_at (at_step t m).pc) (sym is_k) ∙ is ∙ ap (λ p. suc (word_at p)) (sym at_first) in
+              let (m, above, under, is_fence) = after_second t k n a ran (omega only (low, is_k)) its next touches in
+              inl (m, omega only (above, is_k), under, is_fence)
+        ]
