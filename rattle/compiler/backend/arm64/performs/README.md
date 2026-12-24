@@ -127,6 +127,11 @@ value in each flag. On x86-64 `outside` leaves the core as it is. The theory of 
 these lines need no flag. A jump to an address in a register does, since it may be to a row of a table, whose code may read
 one: before it, a flag that is read anywhere in the function has to be right.
 
+**The pass that writes a function (`encode`, `relocate`) is proved.** What it claims is `Relocated`: every line's words are
+where the pass says, each branch, table entry and address reaches its label, no flag that is read later is lost, and there is
+a relocation for each symbol and for nothing else. `measure` finds the places and `reading` the flags, but nothing is
+claimed of either. `write` holds every line against them, and refuses the function if one is wrong.
+
 The processor may read a byte only where it has the right to read. So a byte that may only be written is no byte of
 `exec`'s here. Otherwise no load, nor `ret`, could be proved.
 
@@ -136,11 +141,6 @@ The processor may read a byte only where it has the right to read. So a byte tha
   proved of an atomic instruction is that it makes the one indivisible access that `exec` makes, with the same result. That
   `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier also order memory as x86-64 does is argued by hand. A plain load
   in the place of `LDAR`, or a `NOP` in the place of the barrier, would be refused only since the theorem names the word.
-- The loop that writes a function's instructions, and finds its labels. `Relocated` says what it has to give.
-  `can_be_relocated`, `can_loop`, `can_name` and `can_find` are examples, the first two in bytes that this crate wrote.
-- Finding which flags later code reads. `Flows` only checks what is claimed. A branch reads its
-  condition's flags, so a function with one has to claim them.
-
 - 14 modules that these crates have on x86-64: [`left_out.tsv`](left_out.tsv) names them. They are about x86's own bytes, such as its patches of
   distances, and files in `over/` stand in for those that O3's emission needs. `prove.py` says `accepted in part` of such a crate, and
   fails if the list differs.
@@ -149,7 +149,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 223 wrong variants refused and a changed comment
+This proves everything that these theorems need, with no axiom, and has to see 238 wrong variants refused and a changed comment
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the

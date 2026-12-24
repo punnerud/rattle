@@ -54,7 +54,7 @@ o3_emit {O}emit core arm64_performs x64_refinement o3_graph o3_interface o3_byte
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
-GOALS = ("arm64_performs", "o3_bytes", "o3_emission")
+GOALS = ("arm64_performs", "o3_bytes", "o3_emission", "o3_emit")
 EXAMPLES = tuple(f"emission/bytes/lemmas/{name}.antt" for name in ("Witness", "Looping", "Calling", "Tables"))
 OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
@@ -77,6 +77,7 @@ BEHAVES, CLOBBERING = O + "emission/bytes/specs/Behaves.antt", O + "emission/the
 RELOCATED, PROCESSOR = O + "emission/bytes/specs/Relocated.antt", O + "emission/bytes/specs/Processor.antt"
 LINKING = O + "emission/bytes/lemmas/Linking.antt"
 FLAGS = A + "performs/src/flags.rt"
+PASS, LISTING = O + "emit/src/encode.rt", O + "emit/src/relocate.rt"
 WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
 PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
@@ -340,6 +341,21 @@ WRONG = [
     ("the encoder loads a call's distance a word early", SYMBOL_CODE, "b: 0x98000091", "b: 0x98000071", "arm64_performs theorem"),
     ("the encoder's branch to a symbol isn't the opposite one", SYMBOL_CODE, "0x540000C0 + opposite(cond)", "0x540000C0 + code_of(cond)", "arm64_performs theorem"),
     ("the loop's branch isn't told that ZF is read", LOOPING, "flags at Flag.zf = eqb at 4", "flags at Flag.zf = eqb at 5", "o3_bytes contracts"),
+    ("a line isn't held against what the next one reads", PASS, "if !plan.read[end / 4].is_in(next)", "if !next.is_in(next)", "o3_emit theorem"),
+    ("a jump isn't held against what is read where it goes", PASS, "if !plan.read[to / 4].is_in(here) {", "if !here.is_in(here) {", "o3_emit theorem"),
+    ("a branch isn't held against the flags that it tests", PASS, "if !flags::tested(cond).is_in(here) || ", "if ", "o3_emit theorem"),
+    ("a branch isn't held against the line after it", PASS, " || !next.is_in(here) {", " {", "o3_emit theorem"),
+    ("a branch to another function isn't held against its flags", PASS, "if !are_carried(it, here, next)", "if !are_carried(it, next, next)", "o3_emit theorem"),
+    ("a jump through a register isn't held against any line", PASS, "&& !anywhere.is_in(here)", "&& !here.is_in(here)", "o3_emit theorem"),
+    ("flags read somewhere needn't be among those read anywhere", PASS, "        && are_anywhere(&plan.read, plan.read_anywhere)\n", "", "o3_emit theorem"),
+    ("a label may be after the code", PASS, "        && are_before(&plan.labels, plan.end)\n", "", "o3_emit theorem"),
+    ("a label may be before where the plan has it", PASS, "plan.labels[label.id as usize] == at {", "plan.labels[label.id as usize] >= at {", "o3_emit theorem"),
+    ("the code may end before the plan's end", PASS, "if at != plan.end {", "if at > plan.end {", "o3_emit theorem"),
+    ("the constants' address is the code's end", PASS, "near(dst, plan.pool, here", "near(dst, plan.end, here", "o3_emit theorem"),
+    ("a table's entry counts from itself", PASS, "put_entry(bytes, at, table, plan", "put_entry(bytes, at, at, plan", "o3_emit theorem"),
+    ("a relocation is a byte late", LISTING, "ends[position] - 4", "ends[position] - 3", "o3_emit theorem"),
+    ("a line may name constants that aren't there", LISTING, "if pool.is_empty() {", "if pool.len() == 1 {", "o3_emit theorem"),
+    ("the constants may reach past 31 bits", LISTING, "bytes.len() >= 1 << 31", "bytes.len() >= 1 << 32", "o3_emit theorem"),
 ]
 
 
