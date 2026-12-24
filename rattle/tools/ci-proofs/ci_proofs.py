@@ -10,7 +10,7 @@
     ci_proofs.py earlier JOB FOLDER             fetches what an earlier run of this job left, if the same compiler ran in it
     ci_proofs.py verdict PARTS RESULTS NEEDS    fails unless every expected step was accepted. NEEDS is GitHub's `needs`, as a file
 
-PARTS is some of: arm64 x86 recheck hardware x86-all o3. `all` is the first four, and `all o3` adds one. The steps are prove.py's own functions, so an edit to that
+PARTS is some of: arm64 x86 recheck hardware x86-all o3 quick. `all` is the first four, and `all o3` adds one. The steps are prove.py's own functions, so an edit to that
 script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run. With $EARLIER, a folder from `earlier`,
 `run` takes the steps from there whose whole input is the same. That is never a full check from nothing."""
 import contextlib, functools, hashlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time
@@ -19,16 +19,18 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../..")
 ARM64 = REPO + "/rattle/compiler/backend/arm64"
 PARTS = ("arm64", "x86", "recheck", "hardware")
-# Only when they are named: the x86-64 theorems of the compiler's other crates, and what performs/prove.py proves of the optimizer.
-MORE = ("x86-all", "o3")
-O3 = ARM64 + "/performs/prove.py"
+# Only when they are named: the x86-64 theorems of the compiler's other crates, and what two scripts prove on ARM64.
+MORE = ("x86-all", "o3", "quick")
+# Those scripts, what each is about, and the functions that a job calls. An older script without them can't be run a part at a time.
+SCRIPTS = {"o3": ("performs/prove.py", "the optimizer", ("left_out", "crates_needed", "one_wrong")),
+           "quick": ("quick/prove.py", "Quick", ("left_out", "crates_needed", "theorems_needed", "refused_by", "one_wrong", "lay_out_all"))}
 # full7: the crates whose x86-64 theorems we run before a release, beside check.sh.
 X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_image link resolve cli rattle".split()
 # Crates below those that have no theorem, by their own README.md, and the ones in X86 whose theorems rest on what they claim.
 UNPROVED = {"macho": ["cli", "rattle"]}
 X86_TOPS = ("compiler/cli/rattle", "compiler/backend/link", "compiler/resolve")
 AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step isn't given it, so it must do without.
-GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 12, "o3-wrong": 10}
+GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 12, "o3-wrong": 10, "quick-theorems": 4, "quick-wrong": 10}
 # Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "codegen": 210}
@@ -50,25 +52,26 @@ def load(out="/none"):
     return prove
 
 
-def has_o3():
-    """Whether performs/prove.py is here, and can be run a part at a time. Older ones can't."""
-    if not os.path.exists(O3): return False
-    with open(O3) as f: text = f.read()
-    return all(f"\ndef {name}(" in text for name in ("left_out", "crates_needed", "one_wrong"))
+def has_script(part):
+    """Whether the part's script is here, and can be run a part at a time."""
+    path, _, names = SCRIPTS[part]
+    if not os.path.exists(f"{ARM64}/{path}"): return False
+    with open(f"{ARM64}/{path}") as f: text = f.read()
+    return all(f"\ndef {name}(" in text for name in names)
 
 
-def load_o3(out="/none"):
-    """performs/prove.py as a module, which adds its crates to prove.py's."""
+def load_script(part, out="/none"):
+    """The part's script as a module. It adds its crates to prove.py's, so a process can have only one of them."""
     prove = load(out)
-    spec = importlib.util.spec_from_file_location("o3_prove", O3)
-    o3 = importlib.util.module_from_spec(spec)
+    spec = importlib.util.spec_from_file_location(part + "_prove", f"{ARM64}/{SCRIPTS[part][0]}")
+    its = importlib.util.module_from_spec(spec)
     old, sys.argv = sys.argv, ["prove.py", out]
-    try: spec.loader.exec_module(o3)
+    try: spec.loader.exec_module(its)
     finally: sys.argv = old
     prove.below.cache_clear()
-    names = [name for name, *_ in o3.WRONG]
-    if len(set(names)) != len(names): raise SystemExit("two of O3's wrong variants have one name")
-    return o3
+    names = [name for name, *_ in its.WRONG]
+    if len(set(names)) != len(names): raise SystemExit(f"two wrong variants in {SCRIPTS[part][0]} have one name")
+    return its
 
 
 # ---------------------------------------------------------------------------------------------------- x86
@@ -275,7 +278,8 @@ def asked(text):
     parts = text.split()
     if parts[:1] == ["all"] and not set(parts[1:]) - set(MORE): parts[:1] = PARTS
     if not parts or set(parts) - {*PARTS, *MORE}: raise SystemExit(f"parts: some of {' '.join(PARTS + MORE)}, or `all`, which may have {' or '.join(MORE)} after it")
-    if "o3" in parts and not has_o3(): raise SystemExit("this commit has no performs/prove.py that can be run in parts, so there is no part o3")
+    for part in SCRIPTS:
+        if part in parts and not has_script(part): raise SystemExit(f"this commit has no {SCRIPTS[part][0]} that can be run in parts, so there is no part {part}")
     if "recheck" in parts and "arm64" not in parts: raise SystemExit("recheck needs arm64, whose terms it reads")
     return parts
 
@@ -285,13 +289,14 @@ def jobs(parts):
            "x86": ["x86-ground", *(f"x86-theorems-{i + 1}" for i in range(GROUPS["x86-theorems"]))],
            "x86-all": ["x86-ground", *(f"x86-all-{i + 1}" for i in range(GROUPS["x86-all"]))],
            "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"]))],
+           "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k]))],
            "recheck": ["recheck"], "hardware": ["hardware"]}
     return list(dict.fromkeys(j for p in parts for j in own[p]))
 
 
 def steps_of(job):
     """What the job has to have accepted, or seen refused."""
-    if job.startswith("o3-"): return o3_steps(job)
+    if job.split("-")[0] in SCRIPTS: return script_steps(job)
     prove = load()
     if job.startswith("x86"): for_x86(prove, job.startswith("x86-all-"))
     side = job.split("-")[0]
@@ -313,23 +318,38 @@ def steps_of(job):
     raise SystemExit(f"no job {job}")
 
 
-def o3_steps(job):
-    o3 = load_o3()
+def script_steps(job):
+    part = job.split("-")[0]
+    its = load_script(part)
     import layers  # beside prove.py, which `load` has put in the path
-    if job == "o3-ground":
-        return ["o3 modules left out are the recorded ones"] + [f"o3 {l} logic" for l in layers.LAYERS] + [f"o3 {c} {s}" for c in o3.crates_needed() for s in ("interface", "codegen-interface", "contracts")]
-    if job == "o3-theorems": return [f"o3 {c} {s}" for c in o3.GOALS for s in ("theorem", "typing")]
-    return [o3_name(variant) for variant in o3_group(o3, job)]
+    if job.endswith("-ground"):
+        return [f"{part} modules left out are the recorded ones"] + [f"{part} {l} logic" for l in layers.LAYERS] + [f"{part} {c} {s}" for c in its.crates_needed() for s in ("interface", "codegen-interface", "contracts")]
+    if "-theorems" in job: return [f"{part} {c} {s}" for c in script_theorems(its, job) for s in ("theorem", "typing")]
+    return [variant_name(part, variant) for variant in script_wrong(its, job)]
 
 
-def o3_name(variant): return f"o3 {'wrong one refused' if variant[-1] else 'control accepted'}: {variant[0]}"
+def variant_name(part, variant): return f"{part} {'wrong one refused' if variant[-1] else 'control accepted'}: {variant[0]}"
 
 
-def o3_group(o3, job):
-    """One that `theorem` has to refuse goes through every crate's contracts first."""
-    of = {name: (name, *rest) for name, *rest in o3.WRONG}
-    names = split(list(of), GROUPS["o3-wrong"], lambda n: 5 if (of[n][-1] or "").endswith("theorem") else 2)[int(job.split("-")[-1]) - 1]
-    return [of[n] for n in names]
+def script_theorems(its, job):
+    """O3's few are one job. Of Quick's, `flat` takes most of the time, so it has a job to itself."""
+    if job == "o3-theorems": return list(its.GOALS)
+    crates = its.theorems_needed()
+    rest = split([c for c in crates if c != "flat"], GROUPS["quick-theorems"] - 1, lambda c: guess(its.prove, c))
+    return [["flat"], *rest][int(job.split("-")[-1]) - 1]
+
+
+def script_wrong(its, job):
+    """The weights are guesses. One that `theorem` has to refuse, and the control, go through every crate's contracts first, and in Quick
+    through `flat`'s theorem."""
+    kind, number = job.rsplit("-", 1)
+    of = {variant[0]: variant for variant in its.WRONG}
+    def weight(name):
+        if kind == "o3-wrong": return 5 if (of[name][-1] or "").endswith("theorem") else 2
+        want = its.refused_by(of[name])
+        return 16 if want is None or want[1] == "theorem" else 3
+    weights = {name: weight(name) for name in of}  # once each, as refused_by reads the sources
+    return [of[n] for n in split(list(of), GROUPS[kind], weights.get)[int(number) - 1]]
 
 
 def fresh(*words):
@@ -562,33 +582,35 @@ def ground(prove, Proof, tree, result):
     prove.prove(proof, crates)
 
 
-def run_o3(job, out, result):
-    """performs/prove.py's own steps: what is below the goals, the goals' theorems, or some of the wrong variants."""
+def run_script(job, out, result):
+    """performs/prove.py's or quick/prove.py's own steps: what is below the theorems, some theorems, or some of the wrong variants."""
     import layers
-    o3 = load_o3(out)
-    prove, tree = o3.prove, o3.OUT + "/tree"
-    prove.lay_out(tree)
-    if job == "o3-ground" and os.path.exists(o3.OUT + "/proved"): raise prove.Surprise("there are results here already")
-    proof = prove.Proof(tree, o3.OUT + "/proved")
-    found = o3.left_out(proof)
+    part = job.split("-")[0]
+    its = load_script(part, out)
+    prove, tree = its.prove, its.OUT + "/tree"
+    (its.lay_out_all if part == "quick" else prove.lay_out)(tree)
+    if job.endswith("-ground") and os.path.exists(its.OUT + "/proved"): raise prove.Surprise("there are results here already")
+    proof = prove.Proof(tree, its.OUT + "/proved")
+    found = its.left_out(proof)
     def note(crate, step, code):
-        if step != "logic": result.step(f"o3 {crate} {step}", "refused" if code else outcome(prove, crate, step, found))
+        if step != "logic": result.step(f"{part} {crate} {step}", "refused" if code else outcome(prove, crate, step, found))
     prove.run = measured(result, note, result.keeps)
     def must(crate, step):
-        if said := o3.check(proof, crate, step): raise prove.Surprise(f"{crate} {step} was refused:\n{said[:6000]}")
-    if job == "o3-ground":
+        if said := its.check(proof, crate, step): raise prove.Surprise(f"{crate} {step} was refused:\n{said[:6000]}")
+    if job.endswith("-ground"):
         result.has["left_out"] = found
-        result.step("o3 modules left out are the recorded ones")
-        logic(prove, proof, "o3", result)
-        layers.together([(c, prove.below(c), lambda c=c: must(c, "contracts")) for c in o3.crates_needed()], prove.JOBS)
-    elif job == "o3-theorems":
-        for crate in o3.GOALS: must(crate, "theorem")
+        result.step(f"{part} modules left out are the recorded ones")
+        logic(prove, proof, part, result)
+        layers.together([(c, prove.below(c), lambda c=c: must(c, "contracts")) for c in its.crates_needed()], prove.JOBS)
+    elif "-theorems" in job:
+        for crate in script_theorems(its, job): must(crate, "theorem")
     else:
         prove.run, failed = measured(result), []
-        for variant in o3_group(o3, job):
-            try: o3.one_wrong(tree, proof, variant)
-            except prove.Surprise as e: failed.append(variant[0]); result.step(o3_name(variant), "shows nothing"); print(f"FAILED: {e}", flush=True)
-            else: result.step(o3_name(variant))
+        for variant in script_wrong(its, job):
+            name = variant_name(part, variant)
+            try: its.one_wrong(tree, proof, variant)
+            except prove.Surprise as e: failed.append(variant[0]); result.step(name, "shows nothing"); print(f"FAILED: {e}", flush=True)
+            else: result.step(name)
         if failed: raise prove.Surprise(f"wrong variants that show nothing, with the reasons in the log: {'; '.join(failed)}")
 
 
@@ -671,7 +693,7 @@ def run(job, out):
         if job.startswith("arm64") and job != "arm64-model":
             prove.only_contracts(); prove.lay_out(tree); prove.fits_together(tree)
         if job == "arm64-ground": ground(prove, prove.Proof, tree, result)
-        elif job.startswith("o3-"): run_o3(job, out, result)
+        elif job.split("-")[0] in SCRIPTS: run_script(job, out, result)
         elif job == "arm64-model": model(prove, result)
         elif job.startswith("arm64-wrong-"): wrong(prove, tree, job, result)
         elif job == "hardware": hardware(prove, result)
@@ -824,7 +846,8 @@ def verdict(parts, folder, needs):
     said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. "
             "**The compiler that we ship for the Mac didn't run here, so a pass says nothing about that binary.**", ""]
-    if os.path.exists(O3) and "o3" not in parts: said += ["**What performs/prove.py proves of the optimizer wasn't checked here**" + (": that is part `o3`." if has_o3() else "."), ""]
+    for part, (path, about, _) in SCRIPTS.items():
+        if part not in parts and os.path.exists(f"{ARM64}/{path}"): said += [f"**What {path} proves of {about} wasn't checked here**" + (f": that is part `{part}`." if has_script(part) else "."), ""]
     if more := not_here(parts): said += ["What isn't in this about x86-64:", "", *("- " + m for m in more), ""]
     said += ["```", *found[:200], "```", ""] if found else []
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
