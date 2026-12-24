@@ -5,8 +5,8 @@
 -- An instruction without words here has no spelling, so a function that has one is no function of `Relocated`. Its code
 -- must come from elsewhere: from the proved baseline, never from an encoder without a proof.
 --
--- A line that names a symbol ends in a word that the linker fills in: how far the symbol is from the line's end. There
--- is a relocation for each such word, and for nothing else.
+-- A line that names a symbol ends in a word that the linker fills in: how far the symbol is from the line's end, or a
+-- `BL` that goes there. There is a relocation for each such word, and for nothing else.
 
 from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_performs.specs.Branches use
@@ -15,7 +15,7 @@ from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead, Flows
 from Rattle.arm64_performs.specs.Shown use Host
 from Rattle.arm64_performs.specs.Symbols use IsNear, address_words, branch_to_words, entry_word, near_address
 from Rattle.arm64_performs.specs.Words use words
-from Rattle.assembler.specs.Encoding use code_bytes, relative_words
+from Rattle.assembler.specs.Encoding use call_opcode, code_bytes, last_word, relative_words
 from Rattle.assembler.specs.Instructions use Call, Jump
 from Rattle.image_theory.specs.Image use Assembled
 use Rattle.image_theory.specs.Image as Any
@@ -25,14 +25,15 @@ from Rattle.o3_bytes.specs.Lines use
     Line, address_of, branch_to, call_to, item, jump_to, pool, pool_byte, pool_header, referent_of, symbol
 from Rattle.o3_bytes.specs.Processor use Reads
 from Rattle.object.specs.Code use Code
-from Rattle.object.types use NearWord, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.object.types use
+    Branch26, NearWord, relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from Rattle.x64.specs.Flags use tested
 from Rattle.x64_asm.types use Item
 from native.Bool use leb
 from native.List use get_elem?, get_or, length
 from package.X86.State.Control use Flag
 from std.Bool use Bool, false, ◌&&◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use none, some
 from std.Path use ◌≡◌
@@ -48,6 +49,20 @@ words_before (jump_to _) = relative_words Jump
 words_before (branch_to condition _) = branch_to_words condition
 words_before (address_of register _) = address_words register.n
 words_before (item _) = []
+
+-- The last, until the linker fills it in. It keeps a call's `BL`, and puts in how many words to go.
+abbrev pub waiting_word : Line → ℕ
+waiting_word (call_to _) = call_opcode
+waiting_word _ = 0
+
+abbrev pub field_of : Line → Field
+field_of (call_to _) = Branch26
+field_of _ = NearWord
+
+-- And then, with the distance from the line's end.
+abbrev pub filled_word : Line → (distance : ℕ) → ℕ
+filled_word (call_to _) distance = last_word Call distance
+filled_word _ distance = distance
 
 -- No flag is known in another function, so a call or a jump to one needs none: see `outside`.
 abbrev pub WaitFlows : Host → (at end : ℕ) → Line → Type 0
@@ -92,7 +107,7 @@ Written _ _ code label at end (item (Item.Entry table to)) =
 Written _ _ _ _ _ _ (item _) = ⊥
 Written flags _ code _ at end line =
     WaitFlows (record { is_read = flags }) at end line
-    × Lie code at (code_bytes (words_before line))
+    × Lie code at (code_bytes (words_before line ++ [ waiting_word line ]))
     × (end ≡ at + 4 * length (words_before line) + 4)
 
 abbrev pub spelling : (ℕ → Flag → Bool) → (base : ℕ) → Any.Spelling
@@ -109,16 +124,18 @@ spelling flags base = record {
 abbrev pub Piece : (ℕ → Flag → Bool) → (base : ℕ) → Type 0
 Piece flags base = Any.Piece (spelling flags base)
 
--- The line that ends here waits for this symbol. `end` counts from the function's start.
-abbrev pub Waits : {flags : ℕ → Flag → Bool} {base : ℕ} → List Line → Piece flags base → Symbol → (end : ℕ) → Type 0
-Waits lines piece target end =
+-- The line that ends here waits for this symbol, in this field. `end` counts from the function's start.
+abbrev pub Waits : {flags : ℕ → Flag → Bool} {base : ℕ}
+    → List Line → Piece flags base → Symbol → Field → (end : ℕ) → Type 0
+Waits lines piece target field end =
     (i : ℕ) × (line : Line) × (get_elem? lines i ≡ some line)
     × (referent_of line ≡ some (symbol target))
+    × (field ≡ field_of line)
     × (end ≡ piece.offset (suc i))
 
 -- The last word of a line that ends here.
-abbrev pub reference : Symbol → (end : ℕ) → Relocation Symbol
-reference target end = record { offset = end - 4; target = target; field = NearWord; }
+abbrev pub reference : Symbol → Field → (end : ℕ) → Relocation Symbol
+reference target field end = record { offset = end - 4; target = target; field = field; }
 
 pub record Relocated (lines : List Line) (constants : List ℕ) (code : Code) : Type 0 where
   pub flags : ℕ → Flag → Bool
@@ -138,13 +155,13 @@ pub record Relocated (lines : List Line) (constants : List ℕ) (code : Code) : 
   pub has_pool : (i : ℕ)
       → i < 8 * length constants
       → get_or code.bytes (pool_start + i) 0 ≡ pool_byte constants i
-  -- The linker fills in exactly the distances to symbols.
-  pub lists_each : (target : Symbol) (end : ℕ)
-      → Waits lines piece target end
-      → (i : ℕ) × (get_elem? code.relocations i ≡ some (reference target end))
+  -- The linker fills in exactly the words that wait for symbols.
+  pub lists_each : (target : Symbol) (field : Field) (end : ℕ)
+      → Waits lines piece target field end
+      → (i : ℕ) × (get_elem? code.relocations i ≡ some (reference target field end))
   pub lists_only : (i : ℕ) (it : Relocation Symbol)
       → get_elem? code.relocations i ≡ some it
-      → (end : ℕ) × Waits lines piece it.target end × (it ≡ reference it.target end)
+      → (end : ℕ) × Waits lines piece it.target it.field end × (it ≡ reference it.target it.field end)
 
 mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code)
     (entry : ℕ) where
