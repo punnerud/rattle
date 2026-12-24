@@ -85,7 +85,7 @@ THEOREMS = {
     "arm64_decoding": ["the words are decoded as specified"],
     "runtime_words": ["the functions give the specified words"],
     "arm64_runtime_words": ["the runtime's words are decoded as specified"],
-    "arm64_order": ["its lemmas and proofs"],
+    "arm64_order": ["words_in_turns"],
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
@@ -106,7 +106,7 @@ THEOREMS = {
     "arm64_linking": ["its lemmas and proofs"],
     "arm64_loading": ["can_be_started"],
     "arm64_witness": ["its lemmas and proofs"],
-    "arm64_theorems": ["arm64_implements", "linked_implements", "a_host", "add_checked_implements"],
+    "arm64_theorems": ["arm64_implements", "linked_implements", "a_host", "add_checked_implements", "never_race_in_turns", "runs_in_turns"],
     "adapters": ["its functions meet their contracts"],
     "hosted": ["its functions meet their contracts"],
     "o3_graph": ["its functions meet their contracts"],
@@ -375,7 +375,7 @@ def only_contracts():
 
 def prove(proof, only=None):
     """`only` names the crates to prove, in place of all in THEOREMS. Then it's no full check."""
-    names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "linking", "loading", "witness", "theorems", "darwin") for f in
+    names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "order", "linking", "loading", "witness", "theorems", "darwin") for f in
                      (f"{d}/{g}" for g in files(f"{HERE}/{d}", ".antt")))
     for name in (n for all in THEOREMS.values() for n in all if " " not in n):
         if not re.search(rf"^ *pub {name} :", names, re.M): raise Surprise(f"no {name} in the sources")
