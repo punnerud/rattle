@@ -4,15 +4,19 @@
 -- The pages that are out of use, and that a thread has yet to unmap: those that it has discarded, and
 -- those that are closed below its own region and below its spare one.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌≤◌
-from RattleFunction.Proofs.Blocks use by_equality
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleFunction.Processor use Processor
+from RattleFunction.Proofs.Blocks use by_equality, by_test
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleMemory.Memory use ThreadId
+from RattleThreads.Build use Build, guarded_by
 from RattleThreads.Kernel use whole_pages
+from RattleThreads.Proofs.Guards use guard_and_pages
 from RattleThreads.Proofs.Protocol use Spare, discarded, left_over, reserved
+from RattleThreads.Proofs.SharingLaws use without_pages
 from std.Bool use Bool, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.Option use Option, none, none-ne-some, some, some-injective
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- What a thread owes them for.
 pub data Side : Type 0 where
@@ -58,6 +62,21 @@ by_side for_own for_own same _ = same refl
 by_side for_spare for_spare same _ = same refl
 by_side for_own for_spare _ differs = differs λ never. cc only never
 by_side for_spare for_own _ differs = differs λ never. cc only never
+
+by_key : (id : ThreadId) (side : Side) (other : ThreadId) (other_side : Side) {Goal : Type 0}
+    → ((other ≡ id) × (other_side ≡ side) → Goal)
+    → (¬ ((other ≡ id) × (other_side ≡ side)) → Goal)
+    → Goal
+by_key id side other other_side same differs =
+    by_equality other id
+      (λ is_id.
+        by_side other_side side (λ is_side. same (is_id, is_side))
+          λ not_side. differs λ it. not_side it.1)
+      λ not_id. differs λ it. not_id it.0
+
+pub owes_guards : (guard start : ℕ) → 0 < guard → closed_below guard start ≡ some (guards start)
+owes_guards zero _ never = absurd (omega never)
+owes_guards (suc _) _ _ = refl
 
 mod _ (guard : ℕ) where
   abbrev pub pages_of : Owed → Range
@@ -139,17 +158,6 @@ mod _ (guard : ℕ) where
       abbrev inside : ℕ → Bool
       inside = in_range (whole_pages (pages_of mine))
 
-      by_key : (other : ThreadId) (other_side : Side) {Goal : Type 0}
-          → ((other ≡ id) × (other_side ≡ side) → Goal)
-          → (¬ ((other ≡ id) × (other_side ≡ side)) → Goal)
-          → Goal
-      by_key other other_side same differs =
-          by_equality other id
-            (λ is_id.
-              by_side other_side side (λ is_side. same (is_id, is_side))
-                λ not_side. differs λ it. not_side it.1)
-            λ not_id. differs λ it. not_id it.0
-
       was_owed : (other : ThreadId) (other_side : Side) (address : ℕ)
           → ¬ ((other ≡ id) × (other_side ≡ side))
           → IsOwed new other other_side address
@@ -195,7 +203,7 @@ mod _ (guard : ℕ) where
               ∙ were_mapped address (is_inside one one_side address same it)) in
           record {
             away = λ other other_side address it.
-                by_key other other_side
+                by_key id side other other_side
                   (λ same.
                     let here = is_inside other other_side address same it in
                     (grind_qf only here, grind_qf only here))
@@ -205,14 +213,14 @@ mod _ (guard : ℕ) where
                         (was_owed other other_side address differs it) in
                     (grind_qf only old.0, grind_qf only old.1);
             apart = λ one one_side other other_side address it theirs.
-                by_key one one_side
+                by_key id side one one_side
                   (λ is_mine.
-                    by_key other other_side
+                    by_key id side other other_side
                       (λ also. (also.0 ∙ sym is_mine.0, also.1 ∙ sym is_mine.1))
                       λ differs. absurd (
                         not_both one one_side other other_side address is_mine differs it theirs))
                   λ not_mine.
-                    by_key other other_side
+                    by_key id side other other_side
                       (λ also. absurd (
                         not_both other other_side one one_side address also not_mine theirs it))
                       λ differs.
@@ -220,7 +228,7 @@ mod _ (guard : ℕ) where
                           (was_owed one one_side address not_mine it)
                           (was_owed other other_side address differs theirs);
             fits = λ other other_side it found.
-                by_key other other_side
+                by_key id side other other_side
                   (λ same. subst Fits (is_mine other other_side it same found) mine_fits)
                   λ differs.
                     owes.fits other other_side it (others other other_side differs it found);
@@ -251,3 +259,80 @@ mod _ (guard : ℕ) where
                 owes.apart id side other other_side address (mine, had, here)
                   (was_owed other other_side address differs it)) in
               stays address (grind_qf only elsewhere)
+
+stays_away : (mapped leaving : ℕ → Bool) (removes : Bool) (part : Range) (address : ℕ)
+    → in_range (whole_pages part) address ≡ false
+    → IsAway mapped leaving address
+    → IsAway (without_pages removes part mapped) (without_pages removes part leaving) address
+stays_away _ _ true _ _ outside away = (grind_qf only (outside, away), grind_qf only away)
+stays_away _ _ false _ _ _ away = away
+
+-- A region goes back with the pages that are closed below it, which were out of use already.
+pub owes_unmapped :
+    {processor : Processor} (build : Build processor) (guard : ℕ) {mapped leaving : ℕ → Bool}
+    {owed : Table}
+    → guard % 4096 ≡ 0
+    → Owes guard mapped leaving owed
+    → (id : ThreadId) (side : Side) (pages : Range) (new : Table)
+    → ((other : ThreadId) (other_side : Side)
+        → ¬ ((other ≡ id) × (other_side ≡ side))
+        → OwesNoMore (owed other other_side) (new other other_side))
+    → owed id side ≡ closed_below guard pages.start
+    → new id side ≡ none
+    → ((address : ℕ) → in_range (whole_pages pages) address ≡ true → mapped address ≡ true)
+    → (removes : Bool)
+    → let all = guarded_by build guard pages in
+      (without_pages removes pages mapped ≡ without_pages removes all mapped)
+      × Owes guard (without_pages removes all mapped) (without_pages removes all leaving) new
+      × ((address : ℕ)
+          → in_range (whole_pages all) address ≡ true
+          → mapped address || leaving address ≡ true)
+owes_unmapped _ zero {mapped} {leaving} _ owes id side pages new others _ is_none were_mapped
+      removes =
+    (refl,
+      owes_less zero owes (without_pages removes pages mapped) (without_pages removes pages leaving)
+        new
+        (λ other other_side.
+          by_key id side other other_side
+            (λ same. owes_nothing ((λ i. new (same.0 i) (same.1 i)) ∙ is_none))
+            (others other other_side))
+        λ _ _ address _ away.
+          stays_away mapped leaving removes pages address
+            (grind_qf only (away, were_mapped address)) away,
+      λ address inside. grind_qf only (were_mapped address inside))
+owes_unmapped build (suc n) {mapped} {leaving} whole owes id side pages new others had is_none
+      were_mapped removes =
+    let mine = guards pages.start in
+    let low : suc n ≤ pages.start = owes.fits id side mine had in
+    let below = range (pages.start - suc n) (suc n) in
+    let split = guard_and_pages build (suc n) pages whole low in
+    let away : (address : ℕ)
+        → in_range (whole_pages below) address ≡ true
+        → IsAway mapped leaving address =
+      λ address inside. owes.away id side address (mine, had, inside) in
+    (same_without removes below (λ address inside. (away address inside).1) split,
+      owes_released (suc n) owes id side mine new others
+        (without_pages removes (guarded_by build (suc n) pages) mapped)
+        (without_pages removes (guarded_by build (suc n) pages) leaving)
+        had is_none
+        λ address outside it.
+          stays_away mapped leaving removes (guarded_by build (suc n) pages) address
+            (grind_qf only (split address, outside, it, were_mapped address))
+            it,
+      λ address inside.
+        by_test (in_range (whole_pages below) address)
+          (λ closed. grind_qf only (away address closed))
+          λ outside. grind_qf only (split address, inside, outside, were_mapped address))
+  where
+    same_without : (does : Bool) (below : Range)
+        → ((address : ℕ) → in_range (whole_pages below) address ≡ true → mapped address ≡ false)
+        → ((address : ℕ)
+            → in_range (whole_pages (guarded_by build (suc n) pages)) address
+              ≡ (in_range (whole_pages below) address || in_range (whole_pages pages) address))
+        → without_pages does pages mapped
+          ≡ without_pages does (guarded_by build (suc n) pages) mapped
+    same_without true below are_gone split = fun_ext λ address.
+        by_test (in_range (whole_pages below) address)
+          (λ closed. rw (are_gone address closed) (grind_qf only tt))
+          λ outside. grind_qf only (split address, outside)
+    same_without false _ _ _ = refl
