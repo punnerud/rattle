@@ -171,6 +171,8 @@ QUIET_CODE = A + "performs/src/quietly.rt"
 BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
 BITS_LEMMA, SHIFTS_BY_LEMMA = A + "performs/lemmas/Bits.antt", A + "performs/lemmas/ShiftsBy.antt"
+WHOLE_LANES, SCALAR_LEMMAS, FLOAT_ACCESS = (A + f"performs/lemmas/{name}.antt" for name in ("WholeLanes", "Scalars", "FloatAccess"))
+PACKED_LEMMAS, PACKED_WORDS, SHIFTING = (A + f"performs/lemmas/{name}.antt" for name in ("PackedLanes", "PackedWords", "ShiftingEach"))
 PACKED = A + "performs/specs/Forms/Packed.antt"
 MASKS, MASK_CODE = A + "performs/specs/Forms/Masks.antt", A + "performs/src/masks.rt"
 LANE_CODE, SHIFT_CODE = A + "performs/src/lanes.rt", A + "performs/src/shifts.rt"
@@ -395,8 +397,12 @@ WRONG = [
     ], None, "arm64_performs contracts"),
     ("the encoder puts two lanes in one place", VECTOR_CODE, "placed(2, order / 4 / 4 % 4, d)", "placed(1, order / 4 / 4 % 4, d)", "arm64_performs theorem"),
     ("the encoder stores 128 bits of another register", VECTOR_CODE, "0x3C800000, 0, src.n", "0x3C800000, 0, 0", "arm64_performs theorem"),
-    ("a fused sum by lanes takes the product away", LANES, "some 0x4E60CC00", "some 0x4EE0CC00", "arm64_performs contracts"),
-    ("128 bits from memory are loaded where the operation doesn't look", VECTORS, "access_word load_quad 0 16", "access_word load_quad 0 17", "arm64_performs contracts"),
+    ("a fused sum of doubles by lanes is of singles", LANES, [
+        (LANES, "some 0x4E60CC00", "some 0x4E20CC00"),
+        (LANE_LEMMAS, "Float.F64 0x4E60CC00 omega is_fmla_64", "Float.F32 0x4E20CC00 omega is_fmla_32")], None, "arm64_performs contracts"),
+    ("128 bits from memory are loaded where the operation doesn't look", VECTORS, [
+        (VECTORS, "is_ours first.n) (words 16) none", "is_ours first.n) (words 15) none"),
+        (WHOLE_LANES, "run 16 ", "run 15 ")], None, "arm64_performs contracts"),
     ("the encoder's operation by lanes doesn't look where 128 bits from memory are", VECTOR_CODE, "operation_word(by, dst, first, 16)", "operation_word(by, dst, first, 15)", "arm64_performs theorem"),
     ("the encoder's fused sum by lanes is of the wrong width", A + "performs/src/lanes.rt", "Mix::Doubles => of_three(0x4E60CC00", "Mix::Doubles => of_three(0x4E20CC00", "arm64_performs theorem"),
     ("a turn goes down", SHIFTS, "ShiftOp.Rol d count = some (extract_word wide d d d (up_from wide count))", "ShiftOp.Rol d count = some (extract_word wide d d d count)", "arm64_performs contracts"),
@@ -579,11 +585,28 @@ WRONG = [
         (LANES, "some (0x6E200C00 + lane_size w)", "some (0x4E208400 + lane_size w)"),
         (LANE_LEMMAS, "0x6E200C00 omega Lanewise.uqadd Width.W8 is_uqadd_8", "0x4E208400 omega Lanewise.add Width.W8 is_add_8"),
     ], None, "arm64_performs contracts"),
-    ("a sum of doubles by lanes is of singles", LANES, "float_lane_size Float.F64 = 0x400000", "float_lane_size Float.F64 = 0", "arm64_performs contracts"),
-    ("less by lanes is asked in x86's order", LANES, "word_of_three (some (0x6EA0E400 + float_lane_size f)) d second first", "word_of_three (some (0x6EA0E400 + float_lane_size f)) d first second", "arm64_performs contracts"),
-    ("a difference by lanes is a sum", LANES, "some (0x4EA0D400 + float_lane_size f)", "some (0x4E20D400 + float_lane_size f)", "arm64_performs contracts"),
-    ("a double from memory is loaded as a single", VECTORS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 2 16", "arm64_performs contracts"),
-    ("a float from memory is loaded where the sum doesn't look", VECTORS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17", "arm64_performs contracts"),
+    ("a sum of doubles by lanes is of singles", LANES, [
+        (LANES, "some (0x4E20D400 + float_lane_size f)", "some 0x4E20D400"),
+        (LANE_LEMMAS, "0x4E60D400 omega FloatPair.fadd Float.F64 is_fadd_64", "0x4E20D400 omega FloatPair.fadd Float.F32 is_fadd_32")], None, "arm64_performs contracts"),
+    ("less by lanes is asked in x86's order", LANES, [
+        (LANES, "(some (0x6EA0E400 + float_lane_size f)) d second first", "(some (0x6EA0E400 + float_lane_size f)) d first second"),
+        (LANE_LEMMAS, "turned_run (Whole.Floats FloatLaneOp.Lt", "floats_run (Whole.Floats FloatLaneOp.Lt")], None, "arm64_performs contracts"),
+    ("a difference by lanes is a sum", LANES, [
+        (LANES, "some (0x4EA0D400 + float_lane_size f)", "some (0x4E20D400 + float_lane_size f)"),
+        (LANE_LEMMAS, "0x4EA0D400 omega FloatPair.fsub Float.F32 is_fsub_32", "0x4E20D400 omega FloatPair.fadd Float.F32 is_fadd_32")], None, "arm64_performs contracts"),
+    ("a double from memory is loaded as a single", VECTORS, [
+        (VECTORS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 2 16"),
+        (SCALAR_LEMMAS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 2 16"),
+        (COMPARING, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 2 16"),
+        (FLOAT_ACCESS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 2 16"),
+        (FLOAT_ACCESS, "(is_access 16 way.from way.offset small true f)", "(is_access 16 way.from way.offset small true Float.F32)"), (FLOAT_ACCESS, "in word_fits f 0x3C400000 16", "in word_fits Float.F32 0x3C400000 16")], None, "arm64_performs contracts"),
+    ("a float from memory is loaded where the sum doesn't look", VECTORS, [
+        (VECTORS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17"),
+        (SCALAR_LEMMAS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17"),
+        (COMPARING, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17"),
+        (FLOAT_ACCESS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17"),
+        (FLOAT_ACCESS, "(is_access 16 way.from", "(is_access 17 way.from"), (FLOAT_ACCESS, "in word_fits f 0x3C400000 16", "in word_fits f 0x3C400000 17"),
+        (FLOAT_ACCESS, "let small : (16 < 32) × (way.from < 32) × (way.offset < 512) = omega only (usable.from, usable.offset) in\n          let there", "let small : (17 < 32) × (way.from < 32) × (way.offset < 512) = omega only (usable.from, usable.offset) in\n          let there")], None, "arm64_performs contracts"),
     ("a fused sum takes the product away", SCALARS, "three_registers (0x1F000000 + if_double f", "three_registers (0x1F008000 + if_double f", "arm64_performs contracts"),
     ("a double is made where a single is asked for", SCALARS, "to_format_opcode Float.F32 = 0x1E624000", "to_format_opcode Float.F32 = 0x1E22C000", "arm64_performs contracts"),
     ("a fused sum keeps the first operand's other bits", SCALAR_CODE, "first.n, src), f, dst, dst)", "first.n, src), f, dst, first)", "arm64_performs theorem"),
@@ -643,21 +666,48 @@ WRONG = [
     ("the encoder spreads 32 bits for 64", LANE_CODE, "Width::W64 => of_three(0x4E000400, d, second, 8)", "Width::W64 => of_three(0x4E000400, d, second, 4)", "arm64_performs theorem"),
     ("a comparison with memory compares with V0", SCALARS, "compare_word f 14 0 a.n 16, compare_word f 7 5 a.n 16", "compare_word f 14 0 a.n 0, compare_word f 7 5 a.n 0", "arm64_performs contracts"),
     ("the encoder compares V0 with what was in memory", SCALAR_CODE, "comparing(f, a.n, 16)", "comparing(f, 0, 16)", "arm64_performs theorem"),
-    ("a count of ones leaves out the upper half", BITS, "cond wide 0x9E670000 0x1E270000", "cond wide 0x1E270000 0x1E270000", "arm64_performs contracts"),
-    ("a count of 32 bits counts the bits above", BITS, "cond wide 0x9E670000 0x1E270000", "cond wide 0x9E670000 0x9E670000", "arm64_performs contracts"),
+    ("a count of ones leaves out the upper half", BITS, [
+        (BITS, "cond wide 0x9E670000 0x1E270000", "cond wide 0x1E270000 0x1E270000"),
+        (BITS_LEMMA, "goes (fmov_to_d 16 n) w0 (is_to_xmm 16 n", "goes (richer (Richer.float_of_word 16 n)) w0 (is_word_to_vector 16 n")], None, "arm64_performs contracts"),
+    ("a count of 32 bits counts the bits above", BITS, [
+        (BITS, "cond wide 0x9E670000 0x1E270000", "cond wide 0x9E670000 0x9E670000"),
+        (BITS_LEMMA, "goes (richer (Richer.float_of_word 16 n)) w0 (is_word_to_vector 16 n", "goes (fmov_to_d 16 n) w0 (is_to_xmm 16 n")], None, "arm64_performs contracts"),
     ("the encoder counts X17 in place of the operand", BITS_CODE, "{ 0x1E270000 }, 16, n, 0)", "{ 0x1E270000 }, 16, 17, 0)", "arm64_performs theorem"),
-    ("whole numbers become floats without their sign", LANES, "some 0x4E20D800", "some 0x6E20D800", "arm64_performs contracts"),
+    ("the first operand's whole numbers become floats", LANES, [
+        (LANES, "Cvtdq2ps) d _ second = word_of_three (some 0x4E20D800) d second 1", "Cvtdq2ps) d first _ = word_of_three (some 0x4E20D800) d first 1"),
+        (PACKED_LEMMAS, "(three_registers 0x4E20D800 d b 1)", "(three_registers 0x4E20D800 d a 1)"),
+        (PACKED_LEMMAS, "FloatAlone.scvtf binary32 d b", "FloatAlone.scvtf binary32 d a"),
+        (PACKED_LEMMAS, "is_scvtf d b", "is_scvtf d a")], None, "arm64_performs contracts"),
     ("the encoder makes floats of the first operand", LANE_CODE, "of_three(0x4E20D800, d, second, 1)", "of_three(0x4E20D800, d, first, 1)", "arm64_performs theorem"),
-    ("sums of distances are of signed bytes", PACKED, "0x6E207400 d first second", "0x4E207400 d first second", "arm64_performs contracts"),
+    ("distances are summed twice, not three times", PACKED, [
+        (PACKED, "0x6E602800 + d * 32 + d, 0x6EA02800 + d * 32 + d ]", "0x6E602800 + d * 32 + d ]"),
+        (PACKED_LEMMAS, "richer (Richer.add_long_pairs 1 d d), richer (Richer.add_long_pairs 2 d d) ]", "richer (Richer.add_long_pairs 1 d d) ]"),
+        (PACKED_LEMMAS, "    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt))));\n  means = λ small. ((is_uabd", "    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt)));\n  means = λ small. ((is_uabd"),
+        (PACKED_LEMMAS, "((is_pairs_16 d small.0, omega only small), ((is_pairs_32 d small.0, omega only small), tt))));", "((is_pairs_16 d small.0, omega only small), tt)));")], None, "arm64_performs contracts"),
     ("the encoder sums distances twice, not three times", LANE_CODE, "            d: 0x6EA02800 + d * 32 + d,\n", "            d: 0x6E602800 + d * 32 + d,\n", "arm64_performs theorem"),
-    ("a product by lanes is of signed numbers", PACKED, "0x2EB0C220", "0x0EB0C220", "arm64_performs contracts"),
+    ("a product by lanes is the first operand's square", PACKED, [
+        (PACKED, "0x0EA12810 + second * 32", "0x0EA12810 + first * 32"),
+        (PACKED_LEMMAS, "Richer.cut false Cut.xtn 2 16 b", "Richer.cut false Cut.xtn 2 16 a"),
+        (PACKED_LEMMAS, "is_lower_second b small.2", "is_lower_second a (omega only small)")], None, "arm64_performs contracts"),
     ("the encoder multiplies the first operand by itself", LANE_CODE, "three(0x0EA12810 + second * 32,", "three(0x0EA12810 + first * 32,", "arm64_performs theorem"),
-    ("a shift by lanes takes a count's lowest byte as it is", PACKED, "three_registers 0x6EA06C00 17 second 17, three_registers 0x6EA04400 d first 17", "three_registers 0x4EA01C00 17 second second, three_registers 0x6EA04400 d first 17", "arm64_performs contracts"),
-    ("a shift by lanes stops at 31", PACKED, "    [ 0x4F010411, three_registers 0x6EA06C00 17 second 17, three_registers 0x6EA04400", "    [ 0x4F0007F1, three_registers 0x6EA06C00 17 second 17, three_registers 0x6EA04400", "arm64_performs contracts"),
-    ("a shift right by lanes keeps the sign", PACKED, "0x6EA0BA31, three_registers 0x6EA04400", "0x6EA0BA31, three_registers 0x4EA04400", "arm64_performs contracts"),
-    ("a shift right by lanes goes left", PACKED, "0x6EA0BA31, three_registers", "0x4EA01E31, three_registers", "arm64_performs contracts"),
+    ("a shift by lanes takes a count's lowest byte as it is", PACKED, [
+        (PACKED, "[ 0x4F010411, three_registers 0x6EA06C00 17 second 17, three_registers 0x6EA04400 d first 17 ]", "[ three_registers 0x6EA04400 d first second ]"),
+        (SHIFTING, "  first = richer (Richer.fill true 2 32 17);\n  others = [ richer (Richer.lanewise true Lanewise.umin 2 17 b 17), richer (Richer.lanewise true Lanewise.ushl 2 d a 17) ];\n  quiet = ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)),\n    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt)));\n  means = λ small. ((is_most, omega only []), ((is_umin_32 17 b 17 (omega only small), omega only small), ((is_ushl_32 d a 17 (omega only small), omega only small), tt)));", "  first = richer (Richer.lanewise true Lanewise.ushl 2 d a b);\n  others = [];\n  quiet = ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt);\n  means = λ small. ((is_ushl_32 d a b (omega only small), omega only small), tt);"),
+        (SHIFTING, "(itself, (no_scratch a small.1).1, second_is b fits) (shifts_32 true", "itself (shifts_32 true")], None, "arm64_performs contracts"),
+    ("a shift by lanes stops at 31", PACKED, [
+        (PACKED, "0x4F010411", "0x4F0007F1"),
+        (PACKED_WORDS, "decode 0x4F010411 ≡ some (richer (Richer.fill true 2 32 17))", "decode 0x4F0007F1 ≡ some (richer (Richer.fill true 2 31 17))"),
+        (SHIFTING, "Richer.fill true 2 32 17", "Richer.fill true 2 31 17")], None, "arm64_performs contracts"),
+    ("a shift right by lanes goes left", PACKED, [
+        (PACKED, "0x6EA0BA31, three_registers", "three_registers"),
+        (SHIFTING, "richer (Richer.alone Alone.neg 2 17 17), ", ""),
+        (SHIFTING, "((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt))));\n  means = λ small. ((is_most", "((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt)));\n  means = λ small. ((is_most"),
+        (SHIFTING, "((is_negated_32, omega only []),\n    ((is_ushl_32 d a 17 (omega only small), omega only small), tt))));", "((is_ushl_32 d a 17 (omega only small), omega only small), tt)));")], None, "arm64_performs contracts"),
     ("the encoder shifts the counts by the numbers", LANE_CODE, "three(0x4F010411, registers(0x6EA06C00, 17, second, 17), registers(0x6EA04400, d, first, 17))", "three(0x4F010411, registers(0x6EA06C00, 17, first, 17), registers(0x6EA04400, d, second, 17))", "arm64_performs theorem"),
-    ("a long lane is emptied only from 128", PACKED, "0x6F7A0411 + second * 32, 0x6EE0BA31, 0x4F410631, three_registers 0x6EE02C00 17 first 17, three_registers", "0x6F790411 + second * 32, 0x6EE0BA31, 0x4F410631, three_registers 0x6EE02C00 17 first 17, three_registers", "arm64_performs contracts"),
+    ("a long lane is emptied only from 128", PACKED, [
+        (PACKED, "0x6F7A0411", "0x6F790411"),
+        (PACKED_WORDS, "decode (0x6F7A0411 + n * 32) ≡ some (richer (Richer.shift_right 3 6 17 n))", "decode (0x6F790411 + n * 32) ≡ some (richer (Richer.shift_right 3 7 17 n))"),
+        (SHIFTING, "Richer.shift_right 3 6 17 b", "Richer.shift_right 3 7 17 b")], None, "arm64_performs contracts"),
     ("the encoder shifts long lanes right by V17", LANE_CODE, "registers(0x6EE04400, d, 17, 16)", "registers(0x6EE04400, d, 17, 17)", "arm64_performs theorem"),
 ]
 
