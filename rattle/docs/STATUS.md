@@ -238,8 +238,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       ([`Ordering.antt`](../compiler/backend/arm64/theorems/lemmas/Ordering.antt)). Accepted with stored results only, so far.
     - [ ] **Gap: barriers in a linked program.** The theorem above takes as given that each compare-exchange that stores nothing has a barrier
       before the thread's next access (`HasEvents`). To follow from the assembler's words, it must be shown that no thread runs the
-      distance after a jump as code, and that no jump leads in between a compare-exchange's words. The optimizer's own forms aren't joined to the
-      order proof either.
+      distance after a jump as code, and that no jump leads in between a compare-exchange's words.
+    - [ ] **Gap: the atomic words of Quick and O3.** They have their own emitter, `performs/src/syncing.rt`. Its theorems are about one thread, and
+      accept a compare-exchange without its barrier. The order proof doesn't cover its words yet.
+    - [ ] **Gap: the older encoder has no barrier after a compare-exchange that fails.** `--compact` and O3 without `--proved-quick` use it.
+      By Arm's rules a load before such a compare-exchange may then be ordered after what follows it. We haven't seen that happen.
+    - Wrong variants, sorted by what their refusals show. Order between threads: 190 refused, of which 51 break the code or what a word means, 102
+      show only that the proof uses a premise, and 37 show nothing. The theorem about a process: 47 refused, with 11, 35 and 1. AnTT alone
+      refused them, with stored results, on copies of the files.
     - [ ] Thread starts, and system calls other than these. The theorem takes one point of the run where all threads exist already, so it says nothing
       yet of a program that starts a thread later. It follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.

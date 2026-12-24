@@ -182,8 +182,13 @@ Still asked for, not shown of a compiled program:
   `shared_pseudocode.xml` stores if `!cmpfail`, or if a failed one is let to (`Unpredictable_WRITEFAILEDCAS`). It never asks whether the
   value changes, so an update that stores has a store event for each of its bytes (`stores_it` in `OfRun`).
 
-The older encoder, which `--compact` and the optimizers still use in places, has another form: it moves the result before B.EQ. The barrier is
-there, but nothing is proved about it.
+**Quick and O3 have another emitter.** With `--proved-quick` both take their atomic words from `../performs/src/syncing.rt`, not from the
+assembler, so nothing in `Ordering.antt` is about them. `Exchange` has the two forms of its compare-exchange, and `meets_barrier` holds for them.
+Nothing shows yet that the emitter's words are of these forms, nor that its loads, stores and updates give the right events.
+
+**The older encoder has no barrier here.** `../assembler/src/machine.rt`, which `--compact` and O3 without `--proved-quick` use, writes nothing
+after a CASAL that fails. The change that adds a barrier isn't in this branch. It moves the result before B.EQ, which is a form that `Exchange` lacks,
+and nothing is proved about it.
 
 **Two things that Arm doesn't promise,** which an earlier version of `IsKept` said:
 - a load that finds its own thread's store isn't ordered after what that store needed, if it needed it for a branch or a choice,
