@@ -100,7 +100,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   order of memory. That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. The
   compiler now writes its code with the encoder that they cover, and each routine of the runtime is proved to be made of words that the
   model has a meaning for. `codegen`, which puts whole programs together, has an accepted theorem for ARM64 too, about each function in an
-  image of less than 2 GiB. **It isn't a proved program yet**: what the runtime's routines do isn't proved (M7.6).
+  image of less than 2 GiB that the linker for Linux accepts. **With real calls that is no ordinary program**: that linker asks every branch to reach
+  across the whole image, a call reaches 128 MiB, and the default table space alone is 256 MiB. Such programs are built and run on a Mac, whose linker
+  checks each branch's own distance, but `codegen`'s theorem says nothing of them until the two linkers ask the same.
+  **It isn't a proved program yet** either way: what the runtime's routines do isn't proved (M7.6).
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
   baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the older O3 builds (`--m6-…`) still use
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
@@ -235,13 +238,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     preserves values, observable effects and traps when lowered to ARM64.
     `arm64_implements` proves it for the code that [our baseline generator's specification](../compiler/backend/arm64/README.md#what-is-proved)
     asks for, with an example program that meets every premise, and the generator's own functions are proved to write
-    such code. `codegen`'s theorem carries this to whole images of less than 2 GiB: once the file is loaded and started, each function's code does
+    such code. `codegen`'s theorem carries this to whole images of less than 2 GiB that the linker for Linux accepts: once the file is loaded and started, each function's code does
     what its MIR says. That is the baseline's part of this box, and the compiler uses the encoder of the proof. Open: Quick and O3
     have to be covered. The limit of 2 GiB is a premise of
     the theorem. The compiler refuses Mac programs of that size too, but the theorem also counts 24 bytes for each pointer in a static. So smaller programs with
     very many pointers build, and nothing here covers them.
     The theorem's own statement is still about an ELF file that Linux loads, and it has `CanLink` as a premise, which asks every
-    branch to reach across the whole image. The step from there to a loaded program needs only `IsComplete`, which doesn't.
+    branch to reach across the whole image. With the default table space no program meets that since calls became `BL`, which reaches 128 MiB, so
+    today the theorem covers only programs with a table space of less than that. The step from there to a loaded program needs only `IsComplete`, which doesn't.
     M7.6 says what a statement about Mac files takes.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.

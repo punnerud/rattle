@@ -21,7 +21,8 @@ the code that its specification asks for, and such code does on ARM64 what its M
 functions of `runtime` and of the tables also write what their specifications ask for.
 
 `codegen`, which puts whole programs together, is accepted too: once the file is loaded and started, each function's code does what
-its MIR says, in an image of less than 2 GiB. That says nothing about the process.
+its MIR says, in an image of less than 2 GiB that the linker for Linux accepts. With the default table space it accepts none: see
+[what isn't shown](#what-isnt-shown). That says nothing about the process.
 
 **This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that O3 or `--compact` write
 what their MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). O3 without `--proved-quick`, and `--compact`, use the older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and
@@ -370,9 +371,11 @@ compiler's:
   that Mac programs don't have. So with the default table space, about 450 MiB of
   statics that are nearly all pointers are too much for the theorem, though the compiler takes them.
 - **Branches of our own encoder and of the macOS runtime.** `CanLink` asks that a branch with no stub reaches across the whole image, the
-  table space of 256 MiB included, and a `Branch26` reaches 128 MiB. The encoder in `over/` writes one for each short call. So with
-  the default table space `link` refuses every program that has such a call, and `codegen`'s statement, which is about the file that `link` makes for
-  Linux, says nothing of it. It does with a `--table-space` that keeps the whole image within 128 MiB, or with `--far-calls`. For a Mac file the linker
+  table space of 256 MiB included, and a `Branch26` reaches 128 MiB. The encoder in `over/` writes one for each short call, and the
+  runtime's `_start` calls `main` with one. So with the default table space the link for Linux refuses **every** program, and
+  `codegen`'s statement, which is about the file of that link, says nothing of them. Seen with a compiler for tests that lets ARM64 objects
+  through to that link: a program with one call is refused at the default table space, `--far-calls` doesn't help, since `_start` is then refused,
+  and with a table space of 127 MiB or 16 MiB it is linked. The same program builds and runs as a Mac file. For a Mac file the linker
   checks each branch's own distance (`each_lands`), and what follows from there asks only for `IsComplete`. `arm64_implements` and
   `image_implements` are about any image where each branch reaches its target, so they do cover such programs. What is missing is
   the step from the Mac link to them: see M7.6 in [STATUS](../../../docs/STATUS.md).
