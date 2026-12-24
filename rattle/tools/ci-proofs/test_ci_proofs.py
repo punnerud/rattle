@@ -298,6 +298,13 @@ class Steps(unittest.TestCase):
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])
             self.assertFalse([c for c in more if c[0] == "logic"])
             print(f"\nx86-all: theorems of {len(proved)} crates")
+            # The compiler's own tests, each with `--tests` on its own steps alone, where the build has that.
+            of_tests = [c for job in ci_proofs.jobs(["x86-tests"])[1:] for c in played(job, at + "/out", **tools)[0]]
+            labels = ci_proofs.crates_of_tests()
+            self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in of_tests if c[0] == "theorem"), sorted(l.split(":")[1].removesuffix(".tests") for l in labels))
+            self.assertEqual({c[c.index("--crate-name") + 1] for c in of_tests if "--tests" in c}, {l.split(":")[1].removesuffix(".tests") for l in labels if l.endswith(".tests")})
+            self.assertEqual({c[0] for c in of_tests if "--tests" in c}, {"interface", "codegen-interface", "contracts", "theorem", "typing"})
+            print(f"x86-tests: theorems of {len(labels)} crates")
             job = "x86-all-3"
             steps = ci_proofs.fresh("steps", job).splitlines()
             put(at + "/refuses", "#!/bin/sh\necho no; exit 1\n"); os.chmod(at + "/refuses", 0o755)

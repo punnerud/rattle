@@ -11,7 +11,7 @@
     ci_proofs.py earlier JOB FOLDER             fetches what an earlier run of this job left, if the same compiler ran in it
     ci_proofs.py verdict PARTS RESULTS NEEDS    fails unless every expected step was accepted. NEEDS is GitHub's `needs`, as a file
 
-PARTS is some of: arm64 x86 recheck hardware x86-all o3 quick. `all` is the first four, and `all o3` adds one. The steps are prove.py's own functions, so an edit to that
+PARTS is some of: arm64 x86 recheck hardware x86-all x86-tests o3 quick. `all` is the first four, and `all o3` adds one. The steps are prove.py's own functions, so an edit to that
 script or to its lists comes along. $COMMIT and $RUN say what is checked, and in which run. With $EARLIER, a folder from `earlier`,
 `run` takes the steps from there whose whole input is the same. That is never a full check from nothing. With $PUT_TOGETHER=yes it only
 takes those that a run from nothing ran, by the checker that pin.json names."""
@@ -26,7 +26,7 @@ PARTS = ("arm64", "x86", "recheck", "hardware")
 FROM_NOTHING, TOGETHER = os.environ.get("FROM_NOTHING") == "yes", os.environ.get("PUT_TOGETHER") == "yes"
 with open(one_step.__file__, "rb") as f: STEP = hashlib.file_digest(f, "sha256").hexdigest()
 # Only when they are named: the x86-64 theorems of the compiler's other crates, and what two scripts prove on ARM64.
-MORE = ("x86-all", "o3", "quick")
+MORE = ("x86-all", "x86-tests", "o3", "quick")
 # Those scripts, what each is about, and the functions that a job calls. An older script without them can't be run a part at a time.
 SCRIPTS = {"o3": ("performs/prove.py", "the optimizer", ("left_out", "crates_needed", "theorems_needed", "one_wrong")),
            "quick": ("quick/prove.py", "Quick", ("left_out", "crates_needed", "theorems_needed", "refused_by", "one_wrong", "lay_out_all"))}
@@ -36,7 +36,7 @@ X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_i
 UNPROVED = {}
 X86_TOPS = ("compiler/cli/rattle", "compiler/backend/link", "compiler/resolve")
 AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step isn't given it, so it must do without.
-GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 12, "o3-wrong": 10, "quick-theorems": 4, "quick-wrong": 10}
+GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "o3-wrong": 10, "quick-theorems": 4, "quick-wrong": 10}
 # Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "macho": 192, "codegen": 210}
@@ -149,9 +149,12 @@ def others(prove):
     return [c for c in prove.CRATES if c not in X86 and c not in none and not is_library(prove.CRATES, c)]
 
 
+TESTS_LEFT = "The theorems of the compiler's own tests weren't checked here: that is part `x86-tests`."
+
+
 def not_here(parts):
     """What the parts that ran leave to say about the x86-64 theorems, from the build files."""
-    if "x86-all" not in parts: return []
+    if "x86-all" not in parts: return [] if "x86-tests" in parts or "x86" not in parts else [TESTS_LEFT]
     crates, said = x86_crates([*X86_TOPS, *theorem_tests()[0]]), []
     said += [f"{c} has no theorem, by its BUILD.bazel." for c in without_theorem(crates)]
     library = [c for c in crates if is_library(crates, c) and not (c in X86 and "x86" in parts)]
@@ -160,7 +163,7 @@ def not_here(parts):
     for c in library:
         if left := attribute(rule_of(folder_of(crates[c][0]), c), "unproved"): said.append(f"{c} has unproved modules, by its BUILD.bazel: {', '.join(re.findall(chr(34) + '([^' + chr(34) + ']+)', left)[::2])}.")
     if "x86" not in parts: said.append(f"The theorems of part x86 weren't checked here: {', '.join(X86)}.")
-    said.append(f"{theorem_tests()[1]} theorem_tests in folders of tests weren't run.")
+    if "x86-tests" not in parts: said.append(TESTS_LEFT)
     return said
 
 
@@ -219,12 +222,26 @@ def libraries_of(name):
     return {n: folder for folder, n in re.findall(r'"//([^"]+)": "([^"]+)"', block)}
 
 
-def for_x86(prove, every=False):
-    """Turns prove.py into the check of the compiler's own crates, with upstream's assembler and nothing from over/. With `every`
-    it is about the crates of x86-all, and not those in X86."""
+def kind_of(job): return re.sub(r"-\d+$", "", job)
+
+
+@functools.cache
+def crates_of_tests():
+    """The labels of the crates that a theorem_test in a folder of tests proves. With `.tests` at the end, it is the crate with its #[test] functions."""
+    import original
+    return [original.crate_of(label) for kind, label in original.targets() if kind == "theorem_test" and label.startswith("compiler/") and "tests" in label.split(":")[0].split("/")]
+
+
+def for_x86(prove, kind="x86"):
+    """Turns prove.py into the check of the compiler's own crates, with upstream's assembler and nothing from over/. In the jobs `x86-all` and
+    `x86-tests` it is about the crates of those parts, and not those in X86."""
+    with_tests = {l.split(":")[1].removesuffix(".tests") for l in crates_of_tests() if l.endswith(".tests")} if kind == "x86-tests" else set()
+    tops = {"x86-all": theorem_tests()[0], "x86-tests": [l.removesuffix(".tests") for l in crates_of_tests()]}.get(kind, [])
     import layers
-    prove.CRATES.clear(); prove.CRATES.update(x86_crates([*X86_TOPS, *theorem_tests()[0]] if every else X86_TOPS))
-    prove.THEOREMS = {c: ["its functions meet their contracts"] for c in (others(prove) if every else X86)}
+    prove.CRATES.clear(); prove.CRATES.update(x86_crates([*X86_TOPS, *tops]))
+    # A crate below another is built without its tests, so one can't be both.
+    if both := sorted(with_tests & {d for it in prove.CRATES.values() for d in it[1:]}): raise SystemExit(f"these are proved with their tests, and other crates use them: {', '.join(both)}")
+    prove.THEOREMS = {c: ["its functions meet their contracts"] for c in (others(prove) if kind == "x86-all" else [l.split(":")[-1] for l in tops] if tops else X86)}
     prove.below.cache_clear()
     for c in X86:
         if c in UNPROVED or not os.path.isdir(f"{REPO}/rattle/{folder_of(prove.CRATES[c][0])}/proofs"): raise SystemExit(f"{c} is in X86, and has no theorem")
@@ -253,6 +270,8 @@ def for_x86(prove, every=False):
     prove.parts.differs = lambda found, out, whole: "\n".join(["modules are left out:"] * any(g for _, g in found.values()) + prove.parts.lines(found))
 
     class Proof(prove.Proof):
+        def step(self, crate, step, words, end): return super().step(crate, step, ["--tests", *words] if crate in with_tests else words, end)
+
         def source(self, crate):
             path = prove.CRATES[crate][0]
             return path if path.endswith(".rt") else path + "/src/lib.rt"
@@ -346,7 +365,7 @@ def guess(prove, crate):
 
 def group(prove, job):
     kind, number = re.fullmatch(r"(.*)-(\d+)", job).groups()
-    if kind == "x86-all": return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
+    if kind in ("x86-all", "x86-tests"): return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
     if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: weight_of(prove, c))[int(number) - 1]
     return split(list(prove.THEOREMS), GROUPS[kind], lambda c: SECONDS.get(c, 60))[int(number) - 1]
 
@@ -365,6 +384,7 @@ def jobs(parts):
     own = {"arm64": ["arm64-ground", *(f"{k}-{i + 1}" for k in ("arm64-theorems", "arm64-wrong") for i in range(GROUPS[k])), "arm64-model"],
            "x86": ["x86-ground", *(f"x86-theorems-{i + 1}" for i in range(GROUPS["x86-theorems"])), *own_checks.JOBS],
            "x86-all": ["x86-ground", *(f"x86-all-{i + 1}" for i in range(GROUPS["x86-all"]))],
+           "x86-tests": ["x86-ground", *(f"x86-tests-{i + 1}" for i in range(GROUPS["x86-tests"]))],
            "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"])), "o3-recheck"],
            "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k])), "quick-recheck"],
            "recheck": ["recheck"], "hardware": ["hardware"]}
@@ -376,13 +396,13 @@ def steps_of(job):
     if job in own_checks.JOBS: return own_checks.steps(job)
     if job.split("-")[0] in SCRIPTS: return script_steps(job)
     prove = load()
-    if job.startswith("x86"): for_x86(prove, job.startswith("x86-all-"))
+    if job.startswith("x86"): for_x86(prove, kind_of(job))
     side = job.split("-")[0]
     ground = list(dict.fromkeys(d for c in prove.THEOREMS for d in [*prove.below(c), c]))
     if job.endswith("-ground"):
         import layers
         return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
-    if re.search(r"-(theorems|all)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
+    if re.search(r"-(theorems|all|tests)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
     if "-wrong-" in job:
         controls = controls_of(prove)
         its = group(prove, job)
@@ -612,7 +632,7 @@ def measured(result, note=lambda crate, step, code: None, kept=None):
 
 def may_keep(job):
     """Jobs whose steps a later run may take. The wrong variants always run, and `recheck` always reads all terms."""
-    return re.search(r"-(ground|theorems|all)(-|$)", job) is not None
+    return re.search(r"-(ground|theorems|all)(-|$)|^x86-tests-", job) is not None
 
 
 class Lines(io.TextIOBase):
@@ -843,9 +863,9 @@ def run(job, out):
         elif job == "antt-tests": own_checks.run_tests(result)
         else:
             Proof = prove.Proof
-            if job.startswith("x86"): Proof = for_x86(prove, job.startswith("x86-all-")); lay_out_x86(prove, tree)
+            if job.startswith("x86"): Proof = for_x86(prove, kind_of(job)); lay_out_x86(prove, tree)
             if job == "x86-ground": ground(prove, Proof, tree, result)
-            elif job.startswith("x86-all-"): x86_all(prove, Proof, tree, group(prove, job), result)
+            elif kind_of(job) in ("x86-all", "x86-tests"): x86_all(prove, Proof, tree, group(prove, job), result)
             else:
                 side = job.split("-")[0]
                 found, left_out = {}, prove.parts.left_out
