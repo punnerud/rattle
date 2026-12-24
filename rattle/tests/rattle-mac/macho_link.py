@@ -376,40 +376,6 @@ def check_bad(work):
             faults.append(f"{name}: exit {code}, {megabytes} MB, {said.strip()!r}, expected {message!r}")
 
 
-SIZES = """#![targets("aarch64-macos", "x86_64-linux")]
-use macho::commons::in_file;
-
-#[unconfined]
-fn main() {
-    for number in [0usize, 0xffff_fffe, 0xffff_ffff, 0x1_0000_0000, 0x1_0000_0001, 0xffff_ffff_ffff_ffff] {
-        match in_file(number) {
-            Ok(size) => println!("{} {}", number, size),
-            Err(message) => println!("{} {}", number, message),
-        }
-    }
-}
-"""
-
-
-def check_sizes(work):
-    """The size check of the common symbols' object, called by itself: a file that reaches it takes about 256 MB, and many GB to link.
-    It is private, so the crate is a copy where only its module and itself are public."""
-    at = work / "sizes"
-    shutil.copytree(ROOT / "compiler/backend/macho/src", at / "src")
-    for name, old in (("lib.rt", "\nmod commons;"), ("commons.rt", "\nfn in_file(")):
-        text = (at / "src" / name).read_text()
-        if text.count(old) != 1:
-            sys.exit(f"{name} has no{old!r}")
-        (at / "src" / name).write_text(text.replace(old, "\npub " + old[1:]))
-    (at / "main.rt").write_text(SIZES)
-    build_driver(at, at / "main.rt", {"compiler/backend/macho": "macho"}, {"macho": at / "src/lib.rt"})
-    most = 2**32 - 1
-    expected = "".join(f"{it} {it if it <= most else 'the common symbols would take 4 GiB or more'}\n" for it in (0, most - 1, most, most + 1, most + 2, 2**64 - 1))
-    result = run([at / "driver"])
-    if (result.returncode, result.stdout) != (0, expected):
-        faults.append(f"the common symbols' sizes: exit {result.returncode}, {result.stdout!r}")
-
-
 HALVES = """#![targets("aarch64-macos", "x86_64-linux")]
 use base::{ItemId, Name};
 use object::{Code, Contents, Data, Declaration, Definition, Field, Object, Relocation, Runtime, Symbol};
@@ -448,6 +414,40 @@ def check_halves(work):
         faults.append(f"half a distance: exit {result.returncode}, {result.stdout!r} {result.stderr[:300]!r}")
 
 
+SIZES = """#![targets("aarch64-macos", "x86_64-linux")]
+use macho::commons::in_file;
+
+#[unconfined]
+fn main() {
+    for number in [0usize, 0xffff_fffe, 0xffff_ffff, 0x1_0000_0000, 0x1_0000_0001, 0xffff_ffff_ffff_ffff] {
+        match in_file(number) {
+            Ok(size) => println!("{} {}", number, size),
+            Err(message) => println!("{} {}", number, message),
+        }
+    }
+}
+"""
+
+
+def check_sizes(work):
+    """The size check of the common symbols' object, called by itself: a file that reaches it takes about 256 MB, and many GB to link.
+    It is private, so the crate is a copy where only its module and itself are public."""
+    at = work / "sizes"
+    shutil.copytree(ROOT / "compiler/backend/macho/src", at / "src")
+    for name, old in (("lib.rt", "\nmod commons;"), ("commons.rt", "\nfn in_file(")):
+        text = (at / "src" / name).read_text()
+        if text.count(old) != 1:
+            sys.exit(f"{name} has no{old!r}")
+        (at / "src" / name).write_text(text.replace(old, "\npub " + old[1:]))
+    (at / "main.rt").write_text(SIZES)
+    build_driver(at, at / "main.rt", {"compiler/backend/macho": "macho"}, {"macho": at / "src/lib.rt"})
+    most = 2**32 - 1
+    expected = "".join(f"{it} {it if it <= most else 'the common symbols would take 4 GiB or more'}\n" for it in (0, most - 1, most, most + 1, most + 2, 2**64 - 1))
+    result = run([at / "driver"])
+    if (result.returncode, result.stdout) != (0, expected):
+        faults.append(f"the common symbols' sizes: exit {result.returncode}, {result.stdout!r}")
+
+
 def check_damaged(work):
     """Real objects, cut short or with a number changed: linked or refused, never a crash."""
     chance = random.Random(1)
@@ -484,8 +484,8 @@ if __name__ == "__main__":
     check_control(work)
     check_warnings(work)
     check_bad(work)
-    check_sizes(work)
     check_halves(work)
+    check_sizes(work)
     check_damaged(work)
     for it in faults:
         print("FAULT", it)
