@@ -3,7 +3,7 @@
 
 The compiler that is then built writes the code of the baseline generator that `compiler/backend/arm64/prove.py`
 proves, from the same files: `arm64/over/` goes over the compiler's own, as in `prove.py`, and the `assembler` crate is
-x86/assembler with those files. bootstrap/steps.sh takes it for RATTLE_TARGET=aarch64-macos-proved."""
+x86/assembler with those files. The older encoder stays for the options that build-native.sh lists. bootstrap/steps.sh takes it for RATTLE_TARGET=aarch64-macos-proved."""
 import os, shutil, sys
 from pathlib import Path
 

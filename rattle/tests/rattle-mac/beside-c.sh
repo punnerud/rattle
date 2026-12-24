@@ -4,7 +4,7 @@
 # handler calls Rattle. Upstream allows no such call (compiler/backend/abi/ffi/README.md, "Calls from foreign
 # code"). This checks that it breaks nothing in _call_c and _enter, and says how many of their instructions a
 # signal came before. Then it aims a signal at each of them in turn. A coroutine whose stack lies within ours is
-# ruled out there too, and has to panic. Only for a compiler with --proved-baseline: others have no _call_c.
+# ruled out there too, and has to panic. Not for a compiler with the older encoder: it has no _call_c.
 set -euo pipefail
 program=$1
 watch=$(nm -n "$program" | python3 -I -c '
