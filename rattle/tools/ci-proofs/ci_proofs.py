@@ -47,7 +47,7 @@ SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "
           "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
 # Those that try several, with the lists that name them. A name comes with what it is about, as the control among them is a comment.
 SEVERAL = {"wrong_limits": ("a constant", ("WRONG_LIMITS", "WRONG_ENCODER", "WRONG_WRITER")), "wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")),
-           "wrong_routines": ("the runtime", ("WRONG_ROUTINES",)),
+           "wrong_routines": ("the runtime", ("WRONG_ROUTINES",)), "wrong_steps": ("macOS's machine code", ("WRONG_STEPS",)),
            "wrong_races": ("several threads", ("WRONG_RACES",)), "wrong_macos": ("macOS", ("WRONG_MACOS",)), "order": ("order/", ("WRONG_ORDER",))}
 # How a row of the baseline's script ends that is wrong and still accepted, and the seconds for a variant by the crate of its last step.
 NO_ORDER = "says nothing of order"
@@ -343,6 +343,7 @@ def weight_of(prove, change):
 def several(prove, name):
     """The steps of a function that tries several."""
     about, lists = SEVERAL[name]
+    if name == "wrong_steps": return [f"arm64 wrong one refused: {about}, a wrong step in {goal}" for _, goal, *_ in prove.WRONG_STEPS]
     return [f"arm64 {'control accepted' if it[-1] is None else 'wrong one refused'}: {about}, {it[0]}" for l in lists for it in getattr(prove, l)]
 
 
@@ -412,7 +413,7 @@ def steps_of(job):
         if ("single", "first_value") in its: found.append(f"arm64 control accepted: {SINGLE['first_value']}")
         return ["arm64 control accepted: only a comment"] * any(k == "word" for k, _ in its) + found
     if job == "arm64-model": return [f"arm64 wrong model refused by the proofs: {n}" for n, *_ in prove.WRONG_MODEL]
-    if job == "hardware": return ["hardware model agrees"] + [f"hardware wrong model refused: {n}" for n, *_ in prove.WRONG_MODEL + prove.WRONG_RICHER]
+    if job == "hardware": return ["hardware model agrees"] + [f"hardware wrong model refused: {n}" for n, *_ in prove.WRONG_MODEL + prove.WRONG_RICHER] + [own_checks.NUMBERS, own_checks.MEMORY]
     if job == "recheck": return ["recheck statements", "recheck wrong ones refused"]
     raise SystemExit(f"no job {job}")
 
@@ -819,6 +820,7 @@ def hardware(prove, result):
         elif line.startswith("refused"): raise prove.Surprise(f"a line that no step comes from: {line}")
     with contextlib.redirect_stdout(Lines(sys.stdout, see)):
         prove.hardware(); prove.wrong_model(False)
+    own_checks.run_memory(result)
 
 
 def recheck(prove, result, part=""):
@@ -861,7 +863,7 @@ def run(job, out):
         elif job == "hardware": hardware(prove, result)
         elif job == "recheck": recheck(prove, result)
         elif job == "x86-original": own_checks.run_original(result)
-        elif job == "antt-tests": own_checks.run_tests(result)
+        elif job == "antt-tests": own_checks.run_tests(result); own_checks.run_numbers(result)
         else:
             Proof = prove.Proof
             if job.startswith("x86"): Proof = for_x86(prove, kind_of(job)); lay_out_x86(prove, tree)

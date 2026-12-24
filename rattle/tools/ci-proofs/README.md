@@ -44,7 +44,7 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
 | `quick-ground`, `quick-theorems` 1 to 4, `quick-wrong` 1 to 10, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
-| `hardware` | The model against a Mac's processor. It checks no proof, and Linux can't do it | |
+| `hardware` | The model against a Mac's processor, and the memory that AnTT gets from macOS: its numbers for `mmap` and its own tests of them. It checks no proof, and Linux can't do it | |
 | `verdict` | Fails unless every step has its result | all |
 
 With `all`, at most 16 jobs run at once, and one of them on macOS. Only one run goes at a time, and the weekly one beside it.

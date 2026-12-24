@@ -3,7 +3,8 @@
 """own_checks.py: the original's own checks that are no steps of a proof, as two jobs of the part `x86`.
 
 `x86-original` runs reference/check.sh, lemmas_test and trusted_test, and checks each AnTT library that no logic step reads, as bazel/check_antt.sh
-does. `antt-tests` runs AnTT's own `cargo test` on Linux, where all of its tests can run. No step of the two is ever taken from an earlier run."""
+does. `antt-tests` runs AnTT's own `cargo test` on Linux, where all of its tests can run. No step of the two is ever taken from an earlier run.
+`hardware` also has two steps from here: AnTT gets its memory from the system by numbers of its own, and those for macOS are used only on a Mac."""
 import json, os, re, sys, tempfile, time
 import lemmas, one_step, original, trusted
 
@@ -13,6 +14,15 @@ JOBS = ("x86-original", "antt-tests")
 AXIOMS = {"Prim.Axiom.lem", "Prim.Axiom.ac"}
 # One rustc of antt-elab took 10 GB on a Mac, and the machine has 16. The other setting saves 8 GB of disk. A step gets no such variable from outside.
 TESTS = ["env", "CARGO_BUILD_JOBS=1", "CARGO_INCREMENTAL=0", "cargo", "test", "--locked", "--workspace", "--no-fail-fast"]
+
+# Where AnTT gets its memory from the system, with the numbers that it uses there. Its proof takes them on trust, and Miri doesn't look at them.
+RAW = "antt/kernels/proved/store/src/raw.rs"
+MEANT = {"darwin": {"MAP": "MAP_PRIVATE | MAP_ANON | MAP_NORESERVE", "LARGE": None, "GIVE_BACK": "MADV_FREE"},
+         "linux": {"MAP": "MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE", "LARGE": "MADV_HUGEPAGE", "GIVE_BACK": "MADV_DONTNEED"}}
+NUMBERS = "antt's numbers for memory are those of this system's sys/mman.h"
+MEMORY = "antt's own tests of its memory pass on this Mac"
+# One at a time: each heap reserves many GB of addresses, and side by side they went past our `ulimit -v` of 900 GB.
+MEMORY_TESTS = ["env", "RUST_TEST_THREADS=1", "CARGO_INCREMENTAL=0", "cargo", "test", "--locked", "--package", "antt-proved-store", "--lib"]
 
 
 def libraries():
@@ -27,7 +37,7 @@ def libraries():
 
 
 def steps(job):
-    if job == "antt-tests": return ["antt's own tests: every program passed"]
+    if job == "antt-tests": return ["antt's own tests: every program passed", NUMBERS]
     return ["original reference/check.sh", "original trusted_test", *(f"original lemmas_test on {it}" for it in ("x86-64", "arm64")), *(f"original library {it}" for it in libraries())]
 
 
@@ -89,6 +99,40 @@ def run_tests(result, words=TESTS):
         result.has["tests"] = {"programs": programs, "passed": passed, "failed": failed, "ignored": ignored}
         return programs and passed and not failed
     run_antt(result, steps("antt-tests")[0], words, os.path.realpath(RATTLE + "/../antt"), see)
+
+
+def numbers_of(text, system):
+    """The numbers in raw.rs for that system, by name. None is the one that it does without."""
+    test = {"darwin": 'target_os = "macos"', "linux": 'not(target_os = "macos")'}[system]
+    body, = re.findall(rf"^#\[cfg\({re.escape(test)}\)\]\nmod os \{{\n(.*?)^\}}$", text, re.M | re.S)
+    found = {n: None if v == "None" else int(re.fullmatch(r"(?:Some\()?(\w+)\)?", v)[1], 0) for n, v in re.findall(r"^    pub const (\w+): [^=]+ = (.*);$", body, re.M)}
+    if found.keys() != MEANT[system].keys(): raise ValueError(f"{RAW} has other numbers than we know: {', '.join(sorted(found))}")
+    return found
+
+
+def as_c(text, system):
+    """A C file that this system's compiler accepts only if each number is the one that its name has in sys/mman.h."""
+    ours = numbers_of(text, system)
+    if wrong := [n for n in ours if (ours[n] is None) != (MEANT[system][n] is None)]: raise ValueError(f"{RAW}: {', '.join(wrong)} isn't what we know")
+    same = [f'_Static_assert({v} == ({MEANT[system][n]}), "{n}");' for n, v in ours.items() if v is not None]
+    return "\n".join(["#define _GNU_SOURCE", "#include <sys/mman.h>", *same, '_Static_assert(3 == (PROT_READ | PROT_WRITE), "read and write");', ""])
+
+
+def run_numbers(result, text=None):
+    if text is None:
+        with open(f"{RATTLE}/../{RAW}") as f: text = f.read()
+    with tempfile.TemporaryDirectory() as at:
+        with open(at + "/numbers.c", "w") as f: f.write(as_c(text, sys.platform))
+        run_antt(result, NUMBERS, ["cc", "-std=c11", "-fsyntax-only", at + "/numbers.c"], at)
+
+
+def run_memory(result):
+    """On a Mac. The numbers first: the tests also pass with some wrong ones, such as Linux's for giving memory back."""
+    run_numbers(result)
+    def see(text):
+        (passed, failed, _), programs = counted(text)
+        return programs == 1 and passed and not failed
+    run_antt(result, MEMORY, MEMORY_TESTS, os.path.realpath(RATTLE + "/../antt"), see)
 
 
 def told(results):

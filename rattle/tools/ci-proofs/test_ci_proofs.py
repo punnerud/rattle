@@ -172,6 +172,10 @@ def play(what, out):
         for name, *_, where in prove.WRONG_ORDER: print(f"refused in {where}: {name}")
         return len(prove.WRONG_ORDER)
     if hasattr(prove, "WRONG_ORDER"): prove.order = order
+    def wrong_steps(tree, proof):  # it reads each function's own refusal, which a stand-in for the compiler can't give
+        for _, goal, *_ in prove.WRONG_STEPS: print(f"refused in runtime: a wrong step in {goal}")
+        return len(prove.WRONG_STEPS)
+    if hasattr(prove, "WRONG_STEPS"): prove.wrong_steps = wrong_steps
     with contextlib.redirect_stdout(said):
         if what == "whole":
             sys.argv = ["prove.py", out, "--slow"]
@@ -181,7 +185,10 @@ def play(what, out):
             (its if part == "o3" else its.performs).WORDS = ["prove.py", out, "--wrong"]
             its.main()
         else:
-            if what == MAC_ONLY: sys.platform = "darwin"; os.uname = lambda: type("Mac", (), {"machine": "arm64"})
+            if what == MAC_ONLY:
+                sys.platform = "darwin"; os.uname = lambda: type("Mac", (), {"machine": "arm64"})
+                own = ci_proofs.own_checks  # it needs cargo and a real Mac
+                own.run_memory = lambda result: [result.step(name) for name in (own.NUMBERS, own.MEMORY)]
             ci_proofs.run(what, out)
     lines = [l for l in said.getvalue().splitlines() if re.match(r"accepted: control|refused |the model agrees", l)]
     print(json.dumps([seen, lines]))
@@ -984,6 +991,20 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         self.assertEqual(trusted.check("logic/generated", words | {"with_proofs": rest})[0], [first + " imports Proofs/"])
         self.assertEqual(trusted.check("logic/generated", words | {"with_proofs": [first, *rest, "logic/specs/src/Lib.antt"]})[0], ["logic/specs/src/Lib.antt no longer imports Proofs/"])
         self.assertIn("logic/triples is below a trusted library", trusted.check("logic/generated", words | {"folders": [f for f in words["folders"] if f != "logic/triples"]})[0])
+
+    def test_antts_numbers_for_memory(self):
+        """Both systems' numbers are read, and this system's compiler refuses a wrong one."""
+        import own_checks
+        text = text_of(f"{ci_proofs.REPO}/{own_checks.RAW}")
+        self.assertEqual(own_checks.numbers_of(text, "darwin"), {"MAP": 0x1042, "LARGE": None, "GIVE_BACK": 5})
+        self.assertEqual(own_checks.numbers_of(text, "linux"), {"MAP": 0x4022, "LARGE": 14, "GIVE_BACK": 4})
+        for name, old, new in (("nothing", "", ""), ("MAP", "0x1042", "0x4022"), ("MAP", "0x1042", "0x1041"), ("GIVE_BACK", "= 5;", "= 4;")) if sys.platform == "darwin" else (("nothing", "", ""), ("MAP", "0x4022", "0x1042"), ("GIVE_BACK", "= 4;", "= 5;")):
+            with self.subTest(name + new), tempfile.TemporaryDirectory() as at:
+                result = ci_proofs.Result("hardware", at)
+                with contextlib.redirect_stdout(io.StringIO()) as said: own_checks.run_numbers(result, text.replace(old, new) if old else text)
+                self.assertEqual(result.has["steps"], {own_checks.NUMBERS: "refused" if old else "accepted"}, said.getvalue())
+        with self.assertRaises(ValueError): own_checks.as_c(text.replace("LARGE: Option<i32> = None", "LARGE: Option<i32> = Some(1)"), "darwin")
+        with self.assertRaises(ValueError): own_checks.numbers_of(text.replace("pub const LARGE", "pub const HUGE"), "darwin")
 
     def test_the_originals_own_checks(self):
         import own_checks
