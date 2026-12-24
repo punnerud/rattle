@@ -185,6 +185,9 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     # A run of the machine.
     ("a step may find another byte's value", OF_RUN, "(g.value (g.source (r.load t n a))) 0\n\n    pub record IsRun", "(g.value (g.source (r.load t n 0))) 0\n\n    pub record IsRun", "state_is"),
     ("a thread may go on from anywhere", OF_RUN, "r.before t (suc n) ≡ steps.next (r.before t n) (got t n)", "r.before t (suc n) ≡ r.before t (suc n)", "state_is"),
+    ("the two loads of an LDP are single-copy atomic together", OF_RUN,
+     "          → r.piece_of t n a ≡ r.piece_of t n b → g.is_one (r.load t n a) (r.load t n b) ≡ true\n",
+     "          → r.piece_of t n a ≡ r.piece_of t n a → g.is_one (r.load t n a) (r.load t n b) ≡ true\n", "has_events"),
     ("two accesses of a step may have the same byte", OF_RUN, "          → slot ≡ r.piece_of t n a\n", "          → slot ≡ slot\n", "is_its"),
     ("an update may be torn", OF_RUN, "≡ true → parts.first t (suc n) ≡ suc (parts.first t n)", "≡ true → parts.first t n ≤ parts.first t (suc n)", "own_is"),
     ("a store may leave another value", OF_RUN, "            × (g.value (r.store t n a) ≡ steps.leaves (r.before t n) (got t n) a)", "            × (g.value (r.store t n a) ≡ g.value (r.store t n a))", "its_value"),
@@ -193,7 +196,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the barrier after a CASAL that fails may be missing", OF_RUN, "(steps.orders (r.before t m) ≡ some load_fence)", "(m ≡ m)", "is_drawn"),
     ("the barrier after a CASAL that fails may come too late", OF_RUN, "× (n < m) × (m < later) ×", "× (n < m) × (m ≤ later) ×", "is_drawn"),
     ("a barrier's event may be of another kind", OF_RUN, "× In f g.size × (g.kind f ≡ kind) ×", "× In f g.size × (g.kind f ≡ g.kind f) ×", "is_drawn"),
-    ("any word is a barrier", ON_ARM64, "(some load_fence) none)\n\n-- No thread", "(some load_fence) (some fence))\n\n-- No thread", "barrier_is"),
+    ("any word is a barrier", ON_ARM64, "(some load_fence) none)\n\n", "(some load_fence) (some fence))\n\n", "barrier_is"),
     ("DMB ISHST is a barrier for loads", ON_ARM64, "cond (eqb word 0xD50339BF) (some load_fence) none", "cond (eqb word 0xD5033ABF) (some load_fence) none", "barrier_is"),
     ("a run with fewer dependencies is allowed with more", BY_WORDS, "fewer r w ≡ true → g.depends r w ≡ true) where", "g.depends r w ≡ true → fewer r w ≡ true) where", "still_ob"),
     ("the graph has a dependency where the words have none", BY_WORDS, "holds (is_dependency load store))", "true)", "allowed_by_words"),
@@ -231,7 +234,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the comparison is with X16", FENCED, "* 2 ^ 10) 0xEB11001F 0x54000040\n  encodes size", "* 2 ^ 10) 0xEB10001F 0x54000040\n  encodes size", "encodes"),
     ("the optimizer compares 32 bits after a CASAL of 64", FENCED, "optimizes : Compares bits64 17 0xAA0003F1 0xEB11001F", "optimizes : Compares bits64 17 0xAA0003F1 0x6B11001F", "optimizes"),
     ("a jump may lead in between a form's words", FENCED, "(n ≡ suc m) × ((at_step t m).pc ≡ from)", "(n ≡ suc m) × ((at_step t m).pc ≡ (at_step t m).pc)", "leads_to_barrier"),
-    ("the drawing may leave out a store that the model makes", FENCED, "≡ r.stores_too t n\n\n  after_it", "≡ r.stores_too t (suc n)\n\n  after_it", "leads_to_barrier"),
+    ("the drawing may leave out a store that the model makes", FENCED, "r.ran t n → decode (word_at (at_step t n).pc) ≡ some i\n      → is_update (does (some (chip i)) (at_step t n)) ≡ true\n      → r.stores_too t n", "r.ran t n → decode (word_at (at_step t n).pc) ≡ some i\n      → is_update (does (some (chip i)) (at_step t n)) ≡ true\n      → r.stores_too t (suc n)", "leads_to_barrier"),
+    ("a store that Arm lets a failed CASAL make changes a table's word", TABLES, "word_of executable before (g.location store) ≡ g.value store\n", "g.value store ≡ g.value store\n", "changes_nothing"),
     ("nothing is asked before the call", FENCED, "pub has_barrier : word_at at ≡ 0xD5033BBF", "pub has_barrier : word_at at ≡ word_at at", "is_fenced_before"),
     ("nothing is asked after the call", FENCED, "pub has_other : word_at (at + 8) ≡ 0xD5033BBF", "pub has_other : word_at (at + 8) ≡ word_at (at + 8)", "is_fenced_after"),
     ("16 bits are put aside for a CASALB", COMPILED, "0xD3401C11", "0xD3403C11", "is_exchange"),
@@ -248,6 +252,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the steps after an access have to fit too", STEPPED, "can = λ t j now. all_below (suc (parts.number t j))", "can = λ t j now. all_below (suc (suc (parts.number t j)))", "code"),
     ("a step that orders may have several pieces", STEPPED, "→ (does_order d ≡ true → parts.first t (suc n) ≡ suc (parts.first t n))\n    → ((a", "→ (does_order d ≡ true → d ≡ d)\n    → ((a", "fits_it"),
     ("a race may be between accesses that no thread can come to", PAIRED, "    pub other_can : code.can other (s.slot other) (s.gave other) ≡ true\n", "    pub other_can : code.can other (suc (s.slot other)) (s.gave other) ≡ true\n", "race"),
+    ("a byte that the run on ARM64 touches may be in none of its pieces", OF_RUN, "            × (touches parts.limit (does_here t n) (parts.offset t (r.piece_of t n a)) (parts.size t (r.piece_of t n a)) a ≡ true)\n", "            × (in_all parts.limit (does_here t n) a ≡ true)\n", "each_fits"),
 ]
 
 

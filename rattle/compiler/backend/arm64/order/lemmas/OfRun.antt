@@ -9,8 +9,9 @@ from Rattle.arm64_order.specs.Graph use
     Graph, In, Loads, Stores, acquire_load, plain_load, plain_store, release_store, swap_load, swap_store, Kind, fence, initial, load_fence
 pub from Rattle.arm64_order.specs.Lemmas.Stepped use in_all, in_the_step, size_of
 from Rattle.arm64_order.specs.Lemmas.Stepped use
-    Does, Parts, Steps, all_true, both_true, code, covered, fits_it, fits_step, does_load, does_order, finds, found_value, loads, not_both, quiet, state, state_first, state_next, stores, touches, updates
+    Does, Parts, Steps, all_true, both_true, code, covered, fits_it, fits_step, knows_it, does_load, does_order, finds, found_value, loads, not_both, quiet, state, state_first, state_next, stores, touches, updates
 from Rattle.arm64_order.specs.Lemmas.Threads use History
+from native.Bool use ltb
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
@@ -44,7 +45,7 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
     pub load : (thread step address : ℕ) → ℕ
     pub store : (thread step address : ℕ) → ℕ
     pub piece_of : (thread step address : ℕ) → ℕ  -- the access that has the byte
-    pub stores_too : (thread step : ℕ) → Bool  -- A CASAL that fails doesn't.
+    pub stores_too : (thread step : ℕ) → Bool  -- A CASAL that fails needn't, but may store what it found.
 
   mod _ (r : Run) where
     abbrev pub does_here : (thread step : ℕ) → Does
@@ -58,6 +59,7 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
       pub begins : (t : ℕ) → r.before t 0 ≡ start t
       pub goes_on : (t n : ℕ) → r.ran t n → r.before t (suc n) ≡ steps.next (r.before t n) (got t n)
       pub from_the_start : (t n low : ℕ) → r.ran t n → low ≤ n → r.ran t low
+      pub is_known : (t n : ℕ) → r.ran t n → steps.knows (r.before t n) ≡ true
       -- The pieces of a step have all its bytes, each byte once, and none is without any.
       pub has_all : (t n a : ℕ) → r.ran t n → in_all parts.limit (does_here t n) a ≡ true
           → (parts.first t n ≤ r.piece_of t n a) × (r.piece_of t n a < parts.first t (suc n))
@@ -161,15 +163,26 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
                     absurd (not_both (rw (two.0, in_the_step parts.limit (does_here t n) (parts.offset t piece) (parts.size t piece) a two.1) refl) nothing))
                   (inr refl)
 
-    -- The thread really came there: the pieces of each step fit it, up to that of the access.
-    pub it_can : (is_run : IsRun) (t j : ℕ) → r.ran t (parts.number t j) → (code steps start parts).can t j (gave t) ≡ true
-    it_can is_run t j ran = all_true (suc (parts.number t j)) _ (λ n low. fits n (is_run.from_the_start t (parts.number t j) n ran (omega only low)))
+    -- The pieces of the run on ARM64 fit its steps.
+    pub each_fits : (is_run : IsRun) (t n : ℕ) → r.ran t n → fits_step parts t n (does_here t n) ≡ true
+    each_fits is_run t n ran =
+        fits_it parts t n (does_here t n) (λ orders. is_run.orders_alone t n ran orders) (λ a has.
+          let it = is_run.has_all t n a ran has in
+          (r.piece_of t n a, it.0, it.1, it.2))
+
+    -- So the thread really came there.
+    pub it_can : (is_run : IsRun) (t j : ℕ) → j < parts.first t (suc (parts.number t j)) → r.ran t (parts.number t j)
+        → (code steps start parts).can t j (gave t) ≡ true
+    it_can is_run t j is_one ran =
+        rw (all_true (suc (parts.number t j)) (λ n. knows_it steps start parts t n (state steps start parts t n (gave t)))
+              (λ n low. fits n (is_run.from_the_start t (parts.number t j) n ran (omega only low))),
+            is_below j (parts.first t (suc (parts.number t j))) is_one) refl
       where
-        fits : (n : ℕ) → r.ran t n → fits_step parts t n (steps.does (state steps start parts t n (gave t))) ≡ true
+        is_below : (a b : ℕ) → a < b → ltb a b ≡ true
+        is_below a b less = grind_qf only less
+
+        fits : (n : ℕ) → r.ran t n → knows_it steps start parts t n (state steps start parts t n (gave t)) ≡ true
         fits n ran_it =
-            subst⁻¹ (λ s. fits_step parts t n (steps.does s) ≡ true)
+            subst⁻¹ (λ s. knows_it steps start parts t n s ≡ true)
               (state_is is_run t n (λ m less. is_run.from_the_start t n m ran_it (omega only less)))
-              (fits_it parts t n (does_here t n) (λ orders. is_run.orders_alone t n ran_it orders)
-                (λ a has.
-                  let it = is_run.has_all t n a ran_it has in
-                  (r.piece_of t n a, it.0, it.1, it.2)))
+              (rw (is_run.is_known t n ran_it, each_fits is_run t n ran_it) refl)

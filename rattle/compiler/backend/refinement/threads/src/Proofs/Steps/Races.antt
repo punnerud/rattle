@@ -7,9 +7,11 @@
 -- Two atomics on the same bytes are left out here.
 
 from Prim.Native.Nat use ℕ
-from RattleFunction.Operations use is_writable
-from RattleFunction.Processor use Cpu, Processor, Rights, atomic, in_cache, updates
+from RattleFunction.Operations use IsAtomic, is_writable
+from RattleFunction.Processor use Cpu, Processor, Rights, atomic, in_cache, reads, updates, writes
 from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Options use is_some
+from RattleMachine.Proofs.Progress use by_option
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use IsPlain, Log, lets_read, lets_write, replayed, seen_by
 from RattleThreads.Build use setting_of
@@ -17,16 +19,20 @@ from RattleThreads.Machine use Process
 from RattleThreads.Proofs.Foresight use Tags
 from RattleThreads.Proofs.Protocol use
     CodeMove, atomically, clears, offers, on_cache, plainly, takes
-from RattleThreads.Proofs.SharingLaws use Local, cache_of, rights_of
-from RattleThreads.Proofs.Steps.Alone use own_rights, runs_alone
+from RattleThreads.Proofs.SharingLaws use Local, as_spare, cache_of, rights_of
+from RattleThreads.Proofs.Steps.Accounts use region_of
+from RattleThreads.Proofs.Steps.Alone use atomic_request, own_rights, runs_alone
 from RattleThreads.Proofs.Steps.Invariant use
-    Core, Delay, Ghost, IsExecuting, Premises, rights_for, scene_of, sequel_of, slice_of, whole_of
+    Core, Delay, Ghost, IsExecuting, IsIn, Premises, local_of, rights_for, scene_of, sequel_of, slice_of,
+    whole_of, with_bytes
+from RattleThreads.Proofs.Steps.Moves use Inside, defined_of, sync_of
 from RattleThreads.Proofs.Steps.Outcomes use Alone, is_also_readable, or_left
 from RattleThreads.Runs use is_update
-from std.Bool use false, false≢true, true, ◌&&◌
-from std.Logic use inl, inr
+from std.Bool use false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use []
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 update_reads : (rights : Rights) (address : ℕ)
     → is_update rights ≡ true
@@ -67,6 +73,71 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
       go (clears _ _ _ _ _) never = absurd never
       go (offers _ _ _ _ _ _ _ _ _ _) never = absurd never
 
+  mod _ (one two : ThreadId) (differs : ¬ (one ≡ two)) {other_start : processor.Registers}
+      {other_log : Log} (second : Runs two other_start other_log) where
+    -- Only an update may write to the image's constants or the tables, and only to the tables.
+    pub outside_is_updated : (address : ℕ)
+        → is_some (given.build.host.image.bytes address) || in_cache given.build.host.image address
+          ≡ true
+        → lets_write (own_rights given two second) address ≡ true
+        → is_update (own_rights given two second) ≡ true
+    outside_is_updated address outside = go second.move second.has_log
+      where
+        go : (move : CodeMove given.build two second.region
+              (sequel_of given two second.region second.code second.mir)
+              second.spare second.now)
+            → IsPlain (rights_for given two second.region second.spare _ second.now move)
+              ⊎ (other_log ≡ [])
+            → lets_write (rights_for given two second.region second.spare _ second.now move) address
+              ≡ true
+            → is_update (rights_for given two second.region second.spare _ second.now move) ≡ true
+        go (plainly _) _ may_write =
+            let own = local_of second.region second.spare
+                  (with_bytes second.now (replayed other_log second.now.cpu.bytes)) in
+            by_test (in_cache given.build.host.image address)
+              (λ cached. absurd (false≢true (
+                  sym
+                    ((given.laws.plain_laws (whole_of (scene_of now tags) ghost) two own core.shared
+                        second.is_in.own).sees_cache address cached).4
+                  ∙ is_also_readable (setting_of given.build second.region) second.now.memory
+                      second.now.touched address (or_left _ may_write))))
+              λ apart.
+                by_option (given.build.host.image.bytes address)
+                  (λ nothing. absurd (false≢true (grind_qf only (outside, apart, nothing))))
+                  λ n found. absurd (differs (sym (
+                      (given.laws.has_image (whole_of (scene_of now tags) ghost) one address n core.shared
+                          found).3.1
+                        two own second.is_in.own may_write)))
+        go (on_cache (reads _) _ _ _ _ _ _) _ never = absurd (false≢true never)
+        go (on_cache (updates _) _ _ _ _ _ _) _ _ = refl
+        go (on_cache (writes _) _ _ _ never _ _) _ _ = absurd (false≢true never)
+        go (atomically _ _ _ _) (inl never) _ = absurd never
+        go (atomically access step in_sync _) (inr is_empty) may_write =
+            let (request, next, callers, is_at, _, _, _) = atomic_request step in
+            let inside : Inside given two (scene_of now tags) ghost second.region second.spare second.now = record {
+              books = core.books;
+              shared = core.shared;
+              is_in =
+                  subst
+                    (λ log. IsIn (slice_of ghost two) second.region second.spare
+                      (with_bytes second.now (replayed log second.now.cpu.bytes)))
+                    is_empty second.is_in;
+            } in
+            let law =
+              (sync_of given two inside in_sync).on_atomic request next callers access
+                (subst
+                  (λ it. IsAtomic (setting_of given.build second.region) second.now.memory it access)
+                  is_at step)
+                (defined_of given two inside second.awake request next callers is_at) in
+            absurd (false≢true (sym (law.7 address may_write).1 ∙ outside))
+        go (takes _ _ _ _ _) _ _ = refl
+        go (clears part word is_spare within _) _ may_write =
+            absurd (differs (sym (
+                given.laws.outside_is_delivered (whole_of (scene_of now tags) ghost) one address core.shared
+                  (grind_qf only outside) two _ second.is_in.own
+                  (as_spare part (ap region_of is_spare) (within address may_write)))))
+        go (offers _ _ _ _ _ _ _ _ _ _) _ _ = refl
+
   mod _ (one two : ThreadId) (differs : ¬ (one ≡ two)) {start other_start : processor.Registers}
       {log other_log : Log} (first : Runs one start log)
       (second : Runs two other_start other_log) where
@@ -94,16 +165,35 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
           ap (λ rights. lets_write rights address) (sym own.is_its) ∙ may in
         let unread : ¬ (lets_read theirs address ≡ true) =
           λ reads. differs (their_alone.reads_alone address reads one own.own own.found may_own) in
-        let unwritten : ¬ (lets_write theirs address ≡ true) = λ writes.
+        let unwritten : ¬ (lets_write theirs address ≡ true) = λ may_write.
           elim their_alone.writes_alone [
             | inl nobody ↦ differs (
-                nobody address writes one own.own own.found (
+                nobody address may_write one own.own own.found (
                   is_also_readable (setting_of given.build own.own.region) own.own.memory
                     own.own.touched address (or_left _ may_own)))
-            | inr unchanged ↦ unread (update_reads theirs address unchanged.0 writes)
+            | inr unchanged ↦ unread (update_reads theirs address unchanged.0 may_write)
           ] in
         (by_test (lets_read theirs address) (λ is. absurd (unread is)) λ isn't. isn't,
           by_test (lets_write theirs address) (λ is. absurd (unwritten is)) λ isn't. isn't)
+
+    -- What one may read plainly, another may write only with an update.
+    pub plain_read_is_updated :
+        IsPlain ours
+        → (address : ℕ) → lets_read ours address ≡ true
+        → lets_write theirs address ≡ true
+        → is_update theirs ≡ true
+    plain_read_is_updated is_plain address may may_write =
+        let own = plain_is_own one first is_plain in
+        let may_own : lets_read (rights_of given.build one own.own) address ≡ true =
+          ap (λ rights. lets_read rights address) (sym own.is_its) ∙ may in
+        elim their_alone.writes_alone [
+          | inl nobody ↦
+              by_test (in_cache given.build.host.image address)
+                (λ cached. outside_is_updated one two differs second address (grind_qf only cached) may_write)
+                λ apart. absurd (differs
+                    (nobody address may_write one own.own own.found (grind_qf only (may_own, apart))))
+          | inr unchanged ↦ unchanged.0
+        ]
 
     -- What a write leaves as it is.
     pub data ChangesNothing (address : ℕ) : Type 0 where
@@ -128,7 +218,7 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
         → (address : ℕ) → lets_read ours address ≡ true
         → lets_write theirs address ≡ true
         → ChangesNothing address
-    plain_read_is_kept is_plain address may writes =
+    plain_read_is_kept is_plain address may may_write =
         let own = plain_is_own one first is_plain in
         let may_own : lets_read (rights_of given.build one own.own) address ≡ true =
           ap (λ rights. lets_read rights address) (sym own.is_its) ∙ may in
@@ -139,9 +229,9 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
                   && (cache_of given.build).is_fixed own.own.tables address)
                 (filled_in own.own own.found)
                 λ isn't. absurd (differs
-                    (nobody address writes one own.own own.found (grind_qf only (may_own, isn't))))
+                    (nobody address may_write one own.own own.found (grind_qf only (may_own, isn't))))
           | inr unchanged ↦
-              failed_exchange unchanged.0 λ cpu went. unchanged.1 cpu address went writes
+              failed_exchange unchanged.0 λ cpu went. unchanged.1 cpu address went may_write
         ]
 
 -- **Whatever the others do, such a byte stays as the reader sees it.** The invariant holds before and after, and the reader's picture is the

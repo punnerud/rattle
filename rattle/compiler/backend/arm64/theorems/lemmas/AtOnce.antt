@@ -68,20 +68,20 @@ mod _ (seen left : ℕ → ℕ) where
       subst (λ it. Permits (atomic it) (locks (part_of seen address size) (part_of left address size)))
         allowed.0 (covers seen address size, covers left address size)
 
-allows : (i : Instr) (s : Registers) (rights : Rights) → MayAccess rights i s → Allows rights (wanted (access_of i s))
+pub allows : (i : Instr) (s : Registers) (rights : Rights) → MayAccess rights i s → Allows rights (wanted (access_of i s))
 allows _ _ (plain _ _) may = may
 allows _ _ (atomic _) may = may.1
 
 -- ## It is the step
 
--- It doesn't go round the end of memory.
-abbrev IsLow : Option Access → Type 0
+-- It is where a program's memory can be, so it doesn't go round the end.
+abbrev pub IsLow : Option Access → Type 0
 IsLow none = Unit
-IsLow (some (reads address size)) = address + size ≤ 2 ^ 64
-IsLow (some (writes address size)) = address + size ≤ 2 ^ 64
-IsLow (some (updates address size)) = address + size ≤ 2 ^ 64
+IsLow (some (reads address size)) = address + size < 2 ^ 47
+IsLow (some (writes address size)) = address + size < 2 ^ 47
+IsLow (some (updates address size)) = address + size < 2 ^ 47
 
-is_low : (access : Option Access) (rights : Rights) → Allows rights (wanted access) → IsLow access
+pub is_low : (access : Option Access) (rights : Rights) → Allows rights (wanted access) → IsLow access
 is_low none _ _ = tt
 is_low (some (reads _ _)) (plain _ _) allowed = omega only allowed.is_low
 is_low (some (writes _ _)) (plain _ _) allowed = omega only allowed.is_low
@@ -99,9 +99,9 @@ mod _ (seen bytes : ℕ → ℕ) where
   has_loaded : (access : Option Access) (left : ℕ → ℕ) → IsLow access → Holds bytes (read_by (one_of access seen left))
       → SameLoaded access seen bytes
   has_loaded none _ _ _ = tt
-  has_loaded (some (reads address size)) _ low holds = (low, λ a from to. there address size a holds from to)
+  has_loaded (some (reads address size)) _ low holds = (omega only low, λ a from to. there address size a holds from to)
   has_loaded (some (writes _ _)) _ _ _ = tt
-  has_loaded (some (updates address size)) _ low holds = (low, λ a from to. there address size a holds from to)
+  has_loaded (some (updates address size)) _ low holds = (omega only low, λ a from to. there address size a holds from to)
 
   has_left : (access : Option Access) (left alone : ℕ → ℕ) → IsLow access → (a : ℕ)
       → (Spares access a → alone a ≡ bytes a)
@@ -114,14 +114,22 @@ mod _ (seen bytes : ℕ → ℕ) where
     where
       go : (b : Bool) → in_range (range address size) a ≡ b
           → (elim (cond b (some (left a)) none) [ some n ↦ n | none ↦ bytes a ]) ≡ alone a
-      go true here = stores_it (low, grind_qf only here, grind_qf only here)
-      go false out = sym (spares (low, λ it. grind_qf only (out, it.0, it.1)))
+      go true here = stores_it (omega only low, grind_qf only here, grind_qf only here)
+      go false out = sym (spares (omega only low, λ it. grind_qf only (out, it.0, it.1)))
   has_left (some (updates address size)) left alone low a spares _ updates_it = go (in_range (range address size) a) refl
     where
       go : (b : Bool) → in_range (range address size) a ≡ b
           → (elim (cond b (some (left a)) none) [ some n ↦ n | none ↦ bytes a ]) ≡ alone a
       go true here = updates_it (grind_qf only here, grind_qf only here)
-      go false out = sym (spares (low, λ it. grind_qf only (out, it.0, it.1)))
+      go false out = sym (spares (omega only low, λ it. grind_qf only (out, it.0, it.1)))
+
+-- What it needs of the rights, whichever it may run with.
+pub may_access : {image : Image} {i : Instr} {s : Registers} {bytes : ℕ → ℕ} (rights : Rights)
+    → IsNext image s i
+    → arm64_chip.MayRun image rights (record { registers = s; bytes = bytes })
+    → Allows rights (wanted (access_of i s))
+may_access {i = i} {s} rights next (j, its, may) =
+    allows i s rights (subst (λ j. MayAccess rights j s) (same_instr next its) may)
 
 pub in_one_is_a_step : {image : Image} {i : Instr} {s : Registers} {seen bytes : ℕ → ℕ} (rights : Rights)
     → IsNext image s i
@@ -132,12 +140,11 @@ pub in_one_is_a_step : {image : Image} {i : Instr} {s : Registers} {seen bytes :
           registers = (execute i (record { registers = s; bytes = seen })).registers;
           bytes = patched (written_by (in_one i s seen)) bytes;
         })
-in_one_is_a_step {i = i} {s} {seen} {bytes} rights next (j, its, may) holds =
+in_one_is_a_step {i = i} {s} {seen} {bytes} rights next may_run holds =
     (i, next, λ at. record { registers = same_registers at; bytes = same_bytes at })
   where
     low : IsLow (access_of i s)
-    low = is_low (access_of i s) rights
-        (allows i s rights (subst (λ j. MayAccess rights j s) (same_instr next its) may))
+    low = is_low (access_of i s) rights (may_access {bytes = bytes} rights next may_run)
 
     same : SameLoaded (access_of i s) seen bytes
     same = has_loaded seen bytes (access_of i s) (set_bytes i s seen) low holds
@@ -158,7 +165,5 @@ pub in_one_retires : (abi : Abi arm64_chip) (host : Host (processor_of arm64_chi
     → IsNext host.image s i
     → MayRetire host stable s [] (in_one i s seen) (execute i (record { registers = s; bytes = seen })).registers
 in_one_retires abi host stable {i} {s} seen next rights bytes alone =
-    let (j, its, may) = alone.may_run in
-    (is_permitted seen (set_bytes i s seen) (access_of i s) rights
-        (allows i s rights (subst (λ j. MayAccess rights j s) (same_instr next its) may)),
+    (is_permitted seen (set_bytes i s seen) (access_of i s) rights (may_access {bytes = bytes} rights next alone.may_run),
       λ replays. in_one_is_a_step rights next alone.may_run replays.0)

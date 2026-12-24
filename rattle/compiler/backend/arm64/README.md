@@ -81,11 +81,12 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 - `targets.tsv` names every crate with a theorem that depends on the target, by `cfg`, `#![targets]` or its specs,
 - those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
 - each of 14 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
-- each of 9 wrong variants of the last theorems, and of what they say of several accesses in one instruction, is refused,
+- each of 21 wrong variants of the last theorems is refused, among them those about several accesses in one instruction and about a safe source's
+  threads in turns,
 - a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
 - a thread local whose description has the wrong first value is refused by `typing`, after `theorem` has accepted it,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
-- each of 158 wrong variants of `order/` is refused, and its litmus tests see no surprise on this Mac,
+- each of 161 wrong variants of `order/` is refused, and its litmus tests see no surprise on this Mac,
 - the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
 - this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
 

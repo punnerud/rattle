@@ -3,13 +3,15 @@
 -- From the invariant to `HasNoRace` and `KeepsReads`, which are about the process itself.
 
 from Prim.Native.Nat use ℕ
-from RattleFunction.Processor use Processor
+from RattleFunction.Processor use Access, Processor, Rights, atomic
 from RattleLanguage.Options use is_some
 from RattleMachine.Proofs.Progress use by_option
 from RattleMachine.Thread use Thread
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use IsPlain, Log, lets_read, lets_write, seen_by
+from RattleThreads.Build use source_in
 from RattleThreads.Kernel use Service
+from RattleThreads.Mixing use MayMix
 from RattleThreads.Machine use
     Host, KernelStep, Label, Phase, Process, ProcessStep, Task, UserStep, by_kernel, by_user,
     executing, flushes, flushes_early, grants_thread, wakes_some, woken_up
@@ -19,18 +21,21 @@ from RattleThreads.Proofs.Steps.Alone use own_rights, runs_alone
 from RattleThreads.Proofs.Steps.Invariant use
     Delay, Ghost, IsLeaving, IsLiving, Premises, leaving, leaving_rights, living, scene_of,
     slice_of, unborn, whole_of
+from RattleThreads.Proofs.Steps.Meeting use origin, same_place
 from RattleThreads.Proofs.Steps.Moves use assigned_elsewhere
-from RattleThreads.Proofs.Steps.Races use Runs, plain_is_own, plain_read_stays, plain_write_is_alone
+from RattleThreads.Proofs.Steps.Races use
+    Runs, outside_is_updated, plain_is_own, plain_read_is_updated, plain_read_stays, plain_write_is_alone
 from RattleThreads.Proofs.Steps.Sound use image_is_readable, picture_is_readable, runs_or_leaves
 from RattleThreads.Proofs.Steps.Tidied use HasCore, veiled_of
 from RattleThreads.Proofs.Steps.Tidy use tidied
 from RattleThreads.Proofs.Steps.Unveil use read_is_unspoiled, tidy_at
 from RattleThreads.Proofs.Steps.User use leaves_alone, may_be_alone
 from RattleThreads.Proofs.Steps.Veil use seen_alike
-from RattleThreads.Races use HasNoRace, KeepsReads, UnderWay
-from RattleThreads.Runs use MayRead
+from RattleThreads.Races use HasNoRace, KeepsReads, UnderWay, place_of
+from RattleThreads.Proofs.Steps.Outcomes use or_left
+from RattleThreads.Runs use MayRead, is_update
 from native.List use get_elem?, get_elem?-eq-none
-from std.Bool use Bool, cond, false, false≢true, true
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none-ne-some, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -151,15 +156,39 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
       → IsPlain (under_way one start log first).rights
       → (address : ℕ) → lets_read (under_way one start log first).rights address ≡ true
       → lets_write (under_way two other_start other_log second).rights address ≡ true
-      → ¬ IsPlain (under_way two other_start other_log second).rights
-  read_is_alone one two differs start other_start log other_log first second _ address reads writes
-        is_plain =
-      let unread =
-        (write_is_alone two one (λ same. differs (sym same)) other_start start other_log log second
-          first is_plain address writes).0 in
-      false≢true (sym unread ∙ reads)
+      → is_update (under_way two other_start other_log second).rights ≡ true
+  unfolding under_way
+  read_is_alone _ _ _ _ _ _ _ _ (inr _) _ _ _ never = absurd (false≢true never)
+  read_is_alone one two differs _ _ _ _ (inl first) (inl second) is_plain address reads writes =
+      plain_read_is_updated given has.core one two differs first second is_plain address reads writes
+  read_is_alone one two differs _ _ _ _ (inr _) (inl second) _ address reads writes =
+      outside_is_updated given has.core one two differs second address (or_left _ reads) writes
 
-  pub core_has_no_race : HasNoRace given.build.host now
+  leaving_isn't_atomic : (part : Access) → ¬ (leaving_rights given ≡ atomic part)
+  leaving_isn't_atomic part same = false≢true (ap is_atomic_right same)
+    where
+      is_atomic_right : Rights → Bool
+      is_atomic_right (atomic _) = true
+      is_atomic_right _ = false
+
+  atomics_are_alike :
+      ¬ MayMix (source_in given.build)
+      → (one two : ThreadId) → ¬ (one ≡ two)
+      → (start other_start : processor.Registers) (log other_log : Log)
+        (first : IsUnderWay one start log) (second : IsUnderWay two other_start other_log) (part other : Access)
+      → (under_way one start log first).rights ≡ atomic part
+      → (under_way two other_start other_log second).rights ≡ atomic other
+      → (address : ℕ) → lets_write (atomic part) address ≡ true
+      → lets_read (atomic other) address || lets_write (atomic other) address ≡ true
+      → place_of part ≡ place_of other
+  unfolding under_way
+  atomics_are_alike never one two differs _ _ _ _ (inl first) (inl second) part other is also address may touches =
+      same_place given has.core never one two differs part other address may touches
+        (origin given has.core one first part is) (origin given has.core two second other also)
+  atomics_are_alike _ _ _ _ _ _ _ _ (inr _) _ part _ is _ _ _ _ = absurd (leaving_isn't_atomic part is)
+  atomics_are_alike _ _ _ _ _ _ _ _ (inl _) (inr _) _ other _ also _ _ _ = absurd (leaving_isn't_atomic other also)
+
+  pub core_has_no_race : HasNoRace given.build.host now (source_in given.build)
   core_has_no_race = record {
     reach = λ id start log is_at. under_way id start log (how id start log is_at);
     writes_alone = λ one two differs start other_start log other_log first second.
@@ -167,6 +196,9 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
           (how two other_start other_log second);
     reads_alone = λ one two differs start other_start log other_log first second.
         read_is_alone one two differs start other_start log other_log (how one start log first)
+          (how two other_start other_log second);
+    atomics_match = λ never one two differs start other_start log other_log first second.
+        atomics_are_alike never one two differs start other_start log other_log (how one start log first)
           (how two other_start other_log second);
   }
 

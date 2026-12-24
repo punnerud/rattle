@@ -75,9 +75,25 @@ does on ARM64 what it can do in turns.** There is one run in turns (`InTurns`), 
 What has to hold is about turns only (`NoRaces`). The original asks the same of x86, but of the source: `ThreadsAreCorrect` in
 `refinement/threads/src/Theorem.antt` takes `IsSafe source`, and a race stops MIR's machine with an outcome that isn't safe (`record_access` in
 `logic/semantics/machine/src/History.antt`). The prover shows that of each program, and `threads_never_race` there says that
-no two threads' next plain accesses then race, all along a run of its process. That the compiled words then have no race
-is for the proof that joins the threads, here as there. Atomic accesses of two sizes to the same bytes count as a race, as MIR's
-`conflict` in `logic/semantics/machine/src/History.antt` says.
+no two threads' next accesses then race, all along a run of its process. `never_race_in_turns` in
+[`Safe.antt`](../theorems/lemmas/Safe.antt) joins the two: it takes a safe source, linked and started as the original asks, and gives `NoRaces` of
+the words that run. `runs_in_turns` there has the whole way from a safe source to turns, with all that it takes in its statement. A stricter
+wording was needed for it: a byte that one thread is about to read plainly may only be written by another's update, not by its STLR.
+
+**Two gaps are left in that theorem, and they are premises there, not assumptions that we keep:**
+- **`never_mixes`: atomics of different sizes on common bytes.** They count as a race in `order`, whoever writes. MIR's `conflict` in
+  `logic/semantics/machine/src/History.antt` agrees but for two cases (`MayMix` in `refinement/threads/src/Mixing.antt`): two `SeqCst` updates, and a
+  compare-exchange as the only one that may write. The theorem says nothing of a source that does either. All other pairs are
+  proved to be on the same bytes, the runtime's own words among them: tables, slots and spare pages (`atomics_match`).
+- **`no_unmap`: a program that unmaps memory.** `order` has `munmap`, but the step from the original's process doesn't.
+
+It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started later. A
+program that starts a thread in the middle of its run isn't covered. And it takes that only a word outside the model asks the system (`asks`).
+
+**A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
+pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
+has, and other threads may come between them, here and in the original's process. Only LDAR, STLR and the updates have to be in one piece. `lemmas/Meets.antt` has
+an LDP of two.
 
 Only runs that threads can really have count (`can` in `Threads`). How each step falls into accesses is given for the one run on ARM64, so
 in a run that comes to other steps the pieces may not fit. Then `Stepped` says something of no thread, and no race there is asked about.
@@ -97,8 +113,9 @@ of their order. These rules are used, at the revision above:
 | `dmb.full` | hwreqs 129 | a system call that stores a word of the system, such as an unmapping, keeps its place among the thread's accesses | `STR, DMB ISH, then LDR` |
 | `dob`, `pob` | hwreqs 94 to 97, 116 to 119 | a store never rests on a load that comes later | the table above |
 
-It isn't about nothing: all its premises hold of the small run in `Passing`, where one thread hands a value to another as a system call does,
-with a plain store between two barriers, and the other finds it with LDAR and stores it with STLR.
+It isn't about nothing: all its premises, `NoRaces` among them, hold of the small run in `Passing`, where one thread hands a value to another as a system call does,
+with a plain store between two barriers, and the other finds it with LDAR and stores it with STLR. They hold of the two threads in `Both` too, whose
+words are ARM64's. Both show `NoRaces` of the program itself. No compiled source with two threads has been taken through `Safe.antt` yet.
 
 **A system call needs a full barrier on both sides** (`Walled` in `Drawn`), as it's neither LDAR, STLR nor a swap. With one before it only, a
 word that it stores could still land after a later load of the same thread. The one before is a `DMB ISH` of ours. The one after is a
@@ -119,7 +136,12 @@ a time. Still asked for, not shown of a compiled program:
 - that a thread never reaches a jump's distance, which is data and could look like a CASAL,
 - that no jump leads in between a form's words (`ComesFrom`),
 - that the runtime's call of `munmap` has its form, and that the optimizer's code consists of the forms,
-- that the drawing has a CASAL's store just where the model stores (`StoresAsSaid`).
+- that the drawing leaves out a CASAL's store only where the model has none (`StoresAsSaid`). It may have one more: Arm lets a CASAL that
+  fails store what it found, and the theorem holds of such a run too. The source is Arm's A64 instruction set as XML, release 2026-06
+  (`ISA_A64_xml_A_profile-2026-06.tar.gz`, SHA-256 `63a01a1696483bbe2edfef9e0f0cd053d6c1c619ec0587876cb7a60bb344f354`). `cas.xml` has "If the
+  comparison is not equal, the architecture permits writing the value read from the location to memory", and `MemAtomic` in
+  `shared_pseudocode.xml` stores if `!cmpfail`, or if a failed one is let to (`Unpredictable_WRITEFAILEDCAS`). It never asks whether the
+  value changes, so an update that stores has a store event for each of its bytes (`stores_it` in `OfRun`).
 
 The older encoder, which `--compact` and the optimizers still use in places, has another form: it moves the result before B.EQ. The barrier is
 there, but nothing is proved about it.
@@ -201,7 +223,7 @@ are of aligned words.
 
 - **It isn't joined to `arm64_implements`.** `are_shared` takes as given that each swap keeps to the protocol. The proofs
   about code show that for one thread, whatever others do to the tables by the same rules. Putting the threads
-  together is `refinement/threads` for x86, which has x86's store buffers built in, and nothing does it for ARM64.
+  together is `refinement/threads`, and `Safe.antt` joins that to `order` for races, but not yet for this.
 - **Open point "loads after an access that orders".** `are_shared` takes as given that compiled code loads a fixed word
   only after an acquire, a swap or a fence that comes after the table was shared. No theorem says that of the words that
   the compiler writes. What speaks for it is how upstream's language is defined: there, what a thread knows of the
@@ -219,7 +241,7 @@ are of aligned words.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 158 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 161 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
 already assume. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
 work, nor in 90 million of each dependency on the M3 Pro before. Without the rule, the result does show: on the M3 Pro 786,711 times with

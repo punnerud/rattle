@@ -1,0 +1,271 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Two threads' atomics that share a byte, which one of them may write, are on the same bytes**, unless the source may mix sizes.
+--
+-- An atomic is the runtime's, on a slot, a word of the tables or the thread's spare pages, or it is MIR's.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Operations use AtomicOp, Request, RequestAnswer, on_world
+from RattleFunction.Operations use IsAtomic, at_builtin, atomic_access, is_atomic, is_fence
+from RattleFunction.Processor use Access, Processor, Rights, Setting, atomic, in_cache, reads, updates, writes
+from RattleFunction.Simulation use is_cache_word
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleLanguage.Syntax use Ordering, acquire_release, seq_cst
+from RattleMachine.Machine use is_asleep
+from RattleMachine.Thread use Caller, Computation, Thread
+from RattleMachine.World use may_write
+from RattleMemory.Memory use Memory, ThreadId
+from RattleThreads.Buffers use IsPlain, Log, lets_read, lets_write, replayed
+from RattleThreads.Build use in_slots, setting_of, slot_at, source_in
+from RattleThreads.Kernel use whole_pages
+from RattleThreads.Machine use Process
+from RattleThreads.Mixing use MayMix
+from RattleThreads.Proofs.Foresight use Tags
+from RattleThreads.Proofs.Protocol use
+    CodeMove, Reserve, atomically, clears, offers, on_cache, plainly, takes
+from RattleThreads.Proofs.SharingLaws use Agrees, AreOnBlock, IsDefined, Local, Whole, as_spare, on_block
+from RattleThreads.Proofs.Steps.Accounts use region_of
+from RattleThreads.Proofs.Steps.Alone use atomic_request, own_rights
+from RattleThreads.Proofs.Steps.Invariant use
+    Core, Delay, Ghost, IsIn, Premises, local_of, rights_for, scene_of, sequel_of, slice_of, whole_of, with_bytes
+from RattleThreads.Proofs.Steps.Mixed use not_apart
+from RattleThreads.Proofs.Steps.Moves use Inside, defined_of
+from RattleThreads.Proofs.Steps.Races use Runs
+from RattleThreads.Proofs.Steps.Sleepers use is_awake
+from RattleThreads.Races use place_of
+from native.Decide use ℕ_discrete
+from native.List use get_elem?
+from std.Bool use Bool, false, false≢true, true, ◌||◌
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+touches_place : (access : Access) (address : ℕ)
+    → lets_read (atomic access) address || lets_write (atomic access) address ≡ in_range (place_of access) address
+touches_place (reads _) _ = grind_qf only tt
+touches_place (writes _) _ = refl
+touches_place (updates _) _ = grind_qf only tt
+
+one_place : (one other : Range) → ¬ ¬ (one ≡ other) → one ≡ other
+one_place one other never = elim (ℕ_discrete one.start other.start) [
+  | no differs ↦ absurd (never λ same. differs (ap (λ (r : Range). r.start) same))
+  | yes starts ↦ elim (ℕ_discrete one.size other.size) [
+    | no differs ↦ absurd (never λ same. differs (ap (λ (r : Range). r.size) same))
+    | yes sizes ↦ ap₂ range starts sizes
+  ]
+]
+
+-- Two aligned words of eight bytes that share a byte are one.
+same_word : (one other : Range) (address : ℕ) → one.size ≡ 8 → other.size ≡ 8 → one.start % 8 ≡ 0 → other.start % 8 ≡ 0
+    → in_range one address ≡ true → in_range other address ≡ true → one ≡ other
+same_word one other address size other_size aligned also here there =
+    ap₂ range (omega only
+        (size, other_size, aligned, also, bounds one address here, bounds other address there))
+      (size ∙ sym other_size)
+  where
+    bounds : (part : Range) (address : ℕ) → in_range part address ≡ true → part.start ≤ address × address < part.start + part.size
+    bounds part address inside = (grind_qf only inside, grind_qf only inside)
+
+-- What a request says of the access that serves it.
+abbrev FactsOf : Thread → Access → Type 0
+FactsOf (at_builtin (on_world (Request.atomic _ o pointer size)) _ _) access =
+    (place_of access ≡ range pointer.address size) × ((address : ℕ) → lets_write (atomic access) address ≡ true → may_write o ≡ true)
+FactsOf _ _ = Unit
+
+access_facts : (setting : Setting) (order : Ordering) (o : AtomicOp) (is_locked : Bool) (part : Range)
+    → (place_of (atomic_access setting order o is_locked part) ≡ part)
+      × ((address : ℕ) → lets_write (atomic (atomic_access setting order o is_locked part)) address ≡ true → may_write o ≡ true)
+access_facts _ acquire_release AtomicOp.atomic_load _ _ = (refl, λ _ never. absurd (false≢true never))
+access_facts _ seq_cst AtomicOp.atomic_load _ _ = (refl, λ _ never. absurd (false≢true never))
+access_facts _ acquire_release (AtomicOp.atomic_store _) false _ = (refl, λ _ _. refl)
+access_facts _ acquire_release (AtomicOp.atomic_store _) true _ = (refl, λ _ _. refl)
+access_facts _ seq_cst (AtomicOp.atomic_store _) _ _ = (refl, λ _ _. refl)
+access_facts _ acquire_release (AtomicOp.swap _) _ _ = (refl, λ _ _. refl)
+access_facts _ seq_cst (AtomicOp.swap _) _ _ = (refl, λ _ _. refl)
+access_facts _ acquire_release (AtomicOp.compare_exchange _ _) _ _ = (refl, λ _ _. refl)
+access_facts _ seq_cst (AtomicOp.compare_exchange _ _) _ _ = (refl, λ _ _. refl)
+access_facts _ acquire_release (AtomicOp.update _) _ _ = (refl, λ _ _. refl)
+access_facts _ seq_cst (AtomicOp.update _) _ _ = (refl, λ _ _. refl)
+access_facts _ acquire_release (AtomicOp.update_if _ _) _ _ = (refl, λ _ _. refl)
+access_facts _ seq_cst (AtomicOp.update_if _ _) _ _ = (refl, λ _ _. refl)
+
+facts : {setting : Setting} {memory : Memory} {thread : Thread} {access : Access} → IsAtomic setting memory thread access → FactsOf thread access
+facts {setting} (is_atomic {order} {o} {pointer} {size} _ _ is_locked) = access_facts setting order o is_locked (range pointer.address size)
+facts (is_fence _) = tt
+
+mod _ {processor : Processor} (given : Premises processor) {now : Process processor} {tags : Tags}
+    {delays : ThreadId → Delay given.protocol.Rank} {ghost : Ghost processor}
+    (core : Core given now tags delays ghost) where
+  pub data Origin (id : ThreadId) (part : Access) : Type 0 where
+    on_slot : (index : ℕ) → index < 2 → place_of part ≡ slot_at given.build index → Origin id part
+    on_word : is_cache_word given.build.host.image part ≡ true → Origin id part
+    on_spare : (own : Local processor) → ghost.locals id ≡ some own
+        → (it : Reserve) → own.spare ≡ some it
+        → ((address : ℕ) → in_range (place_of part) address ≡ true → in_range (whole_pages it.pages) address ≡ true)
+        → Origin id part
+    by_mir : (own : Local processor) → ghost.locals id ≡ some own → Agrees given.build own
+        → (request : Request) (next : RequestAnswer request → Computation) (callers : List Caller)
+        → get_elem? ghost.threads id ≡ some (at_builtin (on_world request) next callers)
+        → is_asleep ghost.world id ≡ false
+        → IsAtomic (setting_of given.build own.region) own.memory (at_builtin (on_world request) next callers) part
+        → IsDefined given.build (whole_of (scene_of now tags) ghost) id request
+        → Origin id part
+
+  atomic_is : {one other : Access} → atomic one ≡ atomic other → one ≡ other
+  atomic_is {one} same = ap (λ rights. elim rights [ atomic it ↦ it | _ ↦ one ]) same
+
+  pub origin : (id : ThreadId) {start : processor.Registers} {log : Log} (it : Runs given core id start log) (part : Access)
+      → own_rights given id it ≡ atomic part
+      → Origin id part
+  origin id {log = log} it part = go it.move it.has_log
+    where
+      go : (move : CodeMove given.build id it.region (sequel_of given id it.region it.code it.mir) it.spare it.now)
+          → IsPlain (rights_for given id it.region it.spare _ it.now move) ⊎ (log ≡ [])
+          → rights_for given id it.region it.spare _ it.now move ≡ atomic part
+          → Origin id part
+      go (plainly _) _ never = absurd (false≢true (ap is_atomic_right never))
+        where
+          is_atomic_right : Rights → Bool
+          is_atomic_right (atomic _) = true
+          is_atomic_right _ = false
+      go (on_cache access _ _ _ is_word _ _) _ same =
+          on_word (subst (λ access. is_cache_word given.build.host.image access ≡ true) (atomic_is same) is_word)
+      go (atomically _ _ _ _) (inl never) _ = absurd never
+      go (atomically access step in_sync _) (inr is_empty) same =
+          let (request, next, callers, is_at, _, _, _) = atomic_request step in
+          let here : IsIn (slice_of ghost id) it.region it.spare it.now =
+            subst (λ log. IsIn (slice_of ghost id) it.region it.spare (with_bytes it.now (replayed log it.now.cpu.bytes))) is_empty it.is_in in
+          let inside : Inside given id (scene_of now tags) ghost it.region it.spare it.now =
+            record { books = core.books; shared = core.shared; is_in = here } in
+          by_mir (local_of it.region it.spare it.now) here.own in_sync request next callers (here.thread ∙ ap some is_at)
+            (is_awake id ghost.world it.awake)
+            (subst (IsAtomic (setting_of given.build it.region) it.now.memory (at_builtin (on_world request) next callers)) (atomic_is same)
+              (subst (λ thread. IsAtomic (setting_of given.build it.region) it.now.memory thread access) is_at step))
+            (defined_of given id inside it.awake request next callers is_at)
+      go (takes index _ below _ _) _ same = on_slot index below (ap place_of (sym (atomic_is same)))
+      go (clears part_of_it word is_spare within _) _ same =
+          on_spare _ it.is_in.own part_of_it (ap region_of is_spare)
+            (λ address inside. within address (subst (λ access. in_range (place_of access) address ≡ true) (sym (atomic_is same)) inside))
+      go (offers index _ below _ _ _ _ _ _ _) _ same = on_slot index below (ap place_of (sym (atomic_is same)))
+
+  mod _ (never_mixes : ¬ MayMix (source_in given.build)) (one two : ThreadId) (differs : ¬ (one ≡ two)) (part other : Access) (address : ℕ)
+      (may : lets_write (atomic part) address ≡ true)
+      (also : lets_read (atomic other) address || lets_write (atomic other) address ≡ true) where
+    abbrev whole : Whole processor
+    whole = whole_of (scene_of now tags) ghost
+
+    touched : lets_read (atomic part) address || lets_write (atomic part) address ≡ true
+    touched = grind_qf only may
+
+    here : in_range (place_of part) address ≡ true
+    here = sym (touches_place part address) ∙ touched
+
+    there : in_range (place_of other) address ≡ true
+    there = sym (touches_place other address) ∙ also
+
+    in_slot : (access : Access) (index : ℕ) → index < 2 → place_of access ≡ slot_at given.build index
+        → in_range (place_of access) address ≡ true → in_slots given.build address ≡ true
+    in_slot access index below is inside =
+        let it : in_range (slot_at given.build index) address ≡ true = subst (λ r. in_range r address ≡ true) is inside in
+        grind_qf only (below, it)
+
+    in_word : (access : Access) → is_cache_word given.build.host.image access ≡ true
+        → in_range (place_of access) address ≡ true → in_cache given.build.host.image address ≡ true
+    in_word (reads _) is inside = grind_qf only (is, inside)
+    in_word (writes _) never _ = absurd (false≢true never)
+    in_word (updates _) is inside = grind_qf only (is, inside)
+
+    word_shape : (access : Access) → is_cache_word given.build.host.image access ≡ true
+        → ((place_of access).size ≡ 8) × ((place_of access).start % 8 ≡ 0)
+    word_shape (reads _) is = (grind_qf only is, grind_qf only is)
+    word_shape (writes _) never = absurd (false≢true never)
+    word_shape (updates _) is = (grind_qf only is, grind_qf only is)
+
+    -- The runtime's own words, or the image's, against another thread's spare page.
+    not_spare : (id holder : ThreadId) → ¬ (id ≡ holder)
+        → in_cache given.build.host.image address || in_slots given.build address ≡ true
+        → (own : Local processor) → ghost.locals holder ≡ some own → (it : Reserve) → own.spare ≡ some it
+        → in_range (whole_pages it.pages) address ≡ true
+        → ⊥
+    not_spare id holder apart outside own found it is_spare inside =
+        apart (sym (given.laws.outside_is_delivered whole id address core.shared (grind_qf only outside) holder own found
+          (as_spare it is_spare inside)))
+
+    pub same_place : Origin one part → Origin two other → place_of part ≡ place_of other
+    same_place (on_slot index below is) (on_slot other_index other_below other_is) =
+        let mine : in_range (slot_at given.build index) address ≡ true = subst (λ r. in_range r address ≡ true) is here in
+        let its : in_range (slot_at given.build other_index) address ≡ true = subst (λ r. in_range r address ≡ true) other_is there in
+        let same : index ≡ other_index = grind_qf only (mine, its) in
+        is ∙ ap (slot_at given.build) same ∙ sym other_is
+    same_place (on_slot index below is) (on_word word) =
+        absurd (false≢true (sym (given.laws.slots_are_apart whole address core.shared (in_slot part index below is here)) ∙ in_word other word there))
+    same_place (on_slot index below is) (on_spare own found it is_spare within) =
+        absurd (not_spare one two differs (grind_qf only (in_slot part index below is here)) own found it is_spare (within address there))
+    same_place (on_slot index below is) (by_mir own found agrees request next callers _ _ step defined) =
+        absurd (false≢true (
+          sym ((given.laws.sync_laws whole two own core.shared found agrees).atomic_is_inside request next callers other step defined address also)
+          ∙ grind_qf only (in_slot part index below is here)))
+    same_place (on_word word) (on_slot index below is) =
+        absurd (false≢true (sym (given.laws.slots_are_apart whole address core.shared (in_slot other index below is there)) ∙ in_word part word here))
+    same_place (on_word word) (on_word other_word) =
+        let shape = word_shape part word in
+        let other_shape = word_shape other other_word in
+        same_word (place_of part) (place_of other) address shape.0 other_shape.0 shape.1 other_shape.1 here there
+    same_place (on_word word) (on_spare own found it is_spare within) =
+        absurd (not_spare one two differs (grind_qf only (in_word part word here)) own found it is_spare (within address there))
+    same_place (on_word word) (by_mir own found agrees request next callers _ _ step defined) =
+        absurd (false≢true (
+          sym ((given.laws.sync_laws whole two own core.shared found agrees).atomic_is_inside request next callers other step defined address also)
+          ∙ grind_qf only (in_word part word here)))
+    same_place (on_spare own found it is_spare within) (on_slot index below is) =
+        absurd (not_spare two one (λ same. differs (sym same)) (grind_qf only (in_slot other index below is there)) own found it is_spare (within address here))
+    same_place (on_spare own found it is_spare within) (on_word word) =
+        absurd (not_spare two one (λ same. differs (sym same)) (grind_qf only (in_word other word there)) own found it is_spare (within address here))
+    same_place (on_spare own found it is_spare within) (on_spare theirs also_found its other_is_spare other_within) =
+        absurd (differs (sym (
+          (given.laws.plain_laws whole one own core.shared found).spare_is_delivered it address is_spare (within address here) two theirs also_found
+            (as_spare its other_is_spare (other_within address there)))))
+    same_place (on_spare own found it is_spare within) (by_mir theirs also_found agrees request next callers _ _ step defined) =
+        absurd (differs (
+          (given.laws.sync_laws whole two theirs core.shared also_found agrees).atomic_is_delivered request next callers other step defined address also
+            one own found (as_spare it is_spare (within address here))))
+    same_place (by_mir own found agrees request next callers _ _ step defined) (on_slot index below is) =
+        absurd (false≢true (
+          sym ((given.laws.sync_laws whole one own core.shared found agrees).atomic_is_inside request next callers part step defined address touched)
+          ∙ grind_qf only (in_slot other index below is there)))
+    same_place (by_mir own found agrees request next callers _ _ step defined) (on_word word) =
+        absurd (false≢true (
+          sym ((given.laws.sync_laws whole one own core.shared found agrees).atomic_is_inside request next callers part step defined address touched)
+          ∙ grind_qf only (in_word other word there)))
+    same_place (by_mir own found agrees request next callers _ _ step defined) (on_spare theirs also_found it is_spare within) =
+        absurd (differs (sym (
+          (given.laws.sync_laws whole one own core.shared found agrees).atomic_is_delivered request next callers part step defined address touched
+            two theirs also_found (as_spare it is_spare (within address there)))))
+    same_place (by_mir own found agrees request next callers at awake step defined)
+          (by_mir theirs also_found also_agrees request' next' callers' at' awake' step' defined') =
+        go request next callers at step request' next' callers' at' step'
+          (given.laws.atomics_meet whole one two own theirs core.shared differs found also_found agrees also_agrees
+            request next callers part step defined request' next' callers' other step' defined' address touched also)
+      where
+        go : (request : Request) (next : RequestAnswer request → Computation) (callers : List Caller)
+            → get_elem? ghost.threads one ≡ some (at_builtin (on_world request) next callers)
+            → IsAtomic (setting_of given.build own.region) own.memory (at_builtin (on_world request) next callers) part
+            → (request' : Request) (next' : RequestAnswer request' → Computation) (callers' : List Caller)
+            → get_elem? ghost.threads two ≡ some (at_builtin (on_world request') next' callers')
+            → IsAtomic (setting_of given.build theirs.region) theirs.memory (at_builtin (on_world request') next' callers') other
+            → AreOnBlock request request'
+            → place_of part ≡ place_of other
+        go _ next callers at step _ next' callers' at' step'
+              (on_block {order} {other_order} {o} {other_o} {pointer} {other_pointer} {size} {other_size} block is_on also_on) =
+            let mine = facts step in
+            let its = facts step' in
+            let inside : in_range (range pointer.address size) address ≡ true = subst (λ r. in_range r address ≡ true) mine.0 here in
+            let also_inside : in_range (range other_pointer.address other_size) address ≡ true = subst (λ r. in_range r address ≡ true) its.0 there in
+            mine.0
+            ∙ one_place _ _
+                (not_apart (source_in given.build) given.is_x86 ghost.threads ghost.world core.books.is_safe one two differs awake awake'
+                  order other_order o other_o pointer other_pointer size other_size next next' callers callers' at at' block is_on also_on
+                  (grind_qf only (inside, also_inside)) (λ id. given.laws.is_unknown whole id core.shared)
+                  (grind_qf only (mine.1 address may)) never_mixes)
+            ∙ sym its.0

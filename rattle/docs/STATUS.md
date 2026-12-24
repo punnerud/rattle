@@ -139,15 +139,24 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     plain one and an atomic one, and of unmapping. Still open:
     - [ ] The compiler's own words meet what `order` asks of a program, by the few forms that its atomics have.
     - [x] The original's invariant also says that no two threads' next accesses race, all along a run (`threads_never_race`), and that what
-      one may read plainly stays whatever the others do. Two atomics are left to the box below on sizes. x86's final statements stay as
-      they are.
-    - [ ] Our accesses, of which LDP has two, are actions of the original's instructions. Shown however a plain load or store is cut into
+      one may read plainly stays whatever the others do. x86's final statements stay as they are.
+    - [x] Our accesses, of which LDP has two, are actions of the original's instructions. Shown however a plain load or store is cut into
       pieces: each piece is allowed, and all of them together are the processor's one step (`piece_acts` and `last_retires` in
       [`Acting.antt`](../compiler/backend/arm64/theorems/lemmas/Acting.antt)). An atomic access is one action (`in_one_retires` in
-      [`AtOnce.antt`](../compiler/backend/arm64/theorems/lemmas/AtOnce.antt)). Open: that a run's accesses are such pieces.
-    - [ ] Each run in turns is a run of the original's process in which every store lands at once.
-    - [ ] Two atomics of different sizes on the same bytes, which are a race in MIR.
-    - [ ] Thread starts, and system calls other than `munmap`.
+      [`AtOnce.antt`](../compiler/backend/arm64/theorems/lemmas/AtOnce.antt)). A run's accesses are such pieces
+      ([`Pieces.antt`](../compiler/backend/arm64/theorems/lemmas/Pieces.antt)).
+    - [x] Each run in turns is a run of the original's process in which every store lands at once
+      ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)). So a safe source gives the premise that no run in turns has a
+      race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the two gaps below. Accepted with
+      stored results only, so far. No compiled source with two threads has been taken through it: the examples in `order` prove the
+      premise of their own words.
+    - [ ] **Gap: atomics of different sizes.** Our theorem says nothing of a source where two threads use the same bytes atomically in different
+      sizes in one of the two ways that MIR allows: two `SeqCst` updates, or a compare-exchange as the only one that may write. This is a premise
+      of the theorem (`never_mixes`) and not one of our assumptions, so M7.4 isn't done while it stands. For all other atomics, and for the
+      runtime's own words, it is proved that they are on the same bytes. We searched the library, the runtime and the compiler and found no such use.
+    - [ ] **Gap: unmapping.** The same theorem says nothing of a program that calls `munmap` (`no_unmap`).
+    - [ ] Thread starts, and system calls other than `munmap`. The theorem takes one point of the run where all threads exist already, so it says nothing
+      yet of a program that starts a thread later.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
     [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.
     [Atomic increments](../tools/arm64-port/M7-fetch-add/) and

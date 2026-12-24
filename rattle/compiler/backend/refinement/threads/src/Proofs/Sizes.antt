@@ -1,0 +1,457 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Atomics of different sizes on the same bytes, one of which writes: whichever comes second races, unless it has seen the first.
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Operations use AtomicAnswer, AtomicOp, atomic
+from RattleFunction.Proofs.Blocks use by_test, when_done
+from RattleLanguage.Bytes use Bytes, overlap, overwrite, range, read_number
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use Ordering, acquire_release, seq_cst
+from RattleLanguage.Target use little_endian, x86_64
+from RattleLanguage.Value use BlockId, Pointer, uninit
+from RattleMachine.History use
+    Access, History, Location, Message, View, collide, conflict, insert_message, join, learn, message_at_age, messages_at,
+    record_access, same_location, sees_conflicts, set_messages, view_if
+from RattleMachine.Proofs.History use sees_conflicts_iff
+from RattleMachine.World use
+    World, access_at, before_seq_cst, may_write, needs_a_number, perform, perform_atomic, reads, skips_nothing_fenced, written
+from RattleMemory.Memory use Memory, ThreadId, block_id, load_bytes, store_bytes
+from RattleMemory.Proofs.Memory use IfDone, if_done-bind
+from RattleMemory.Result use Result, assume, done, impossible, require, required, undefined, ◌>>=◌, ◌>>◌
+from RattleThreads.Mixing use is_seq_cst
+from native.Bool use eqb
+from native.List use get_elem?, length
+from native.Nat use zero-add
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+undefined_then : {A B : Type 0} (first : Result A) (next : A → Result B)
+    → ¬ (first ≡ impossible)
+    → ((a : A) → first ≡ done a → next a ≡ undefined)
+    → (first >>= next) ≡ undefined
+undefined_then (done a) _ _ rest = rest a refl
+undefined_then undefined _ _ _ = refl
+undefined_then impossible _ never _ = absurd (never refl)
+
+-- A thread that hasn't seen access `n`, which conflicts with its own.
+records_nothing : (me : ThreadId) (new old : Access) (history : History) (n : ℕ)
+    → get_elem? history.accesses n ≡ some old
+    → conflict old new ≡ true
+    → history.views me n ≡ false
+    → record_access me new history ≡ undefined
+records_nothing me new old history n found clash unseen =
+    go (sees_conflicts (history.views me) new 0 history.accesses) refl
+  where
+    go : (b : Bool) → sees_conflicts (history.views me) new 0 history.accesses ≡ b
+        → record_access me new history ≡ undefined
+    go false isn't = rw isn't refl
+    go true sees = absurd (false≢true (
+        sym unseen ∙ ap (history.views me) (sym (zero-add n))
+        ∙ (sees_conflicts_iff (history.views me) new 0 history.accesses).0 sees n old found clash))
+
+-- What the thread learns from the message that it reads doesn't tell of it either.
+learns_nothing : (me : ThreadId) (b : Bool) (view : View) (history : History) (n : ℕ)
+    → history.views me n ≡ false
+    → view n ≡ false
+    → (cond b (learn me view history) history).views me n ≡ false
+learns_nothing me true view history n unseen isn't = grind_qf only (unseen, isn't)
+learns_nothing me false _ _ _ unseen _ = unseen
+
+same_accesses : (me : ThreadId) (b : Bool) (view : View) (history : History)
+    → (cond b (learn me view history) history).accesses ≡ history.accesses
+same_accesses _ true _ _ = refl
+same_accesses _ false _ _ = refl
+
+newest : (view : View) (messages : List Message) (first : Message) (rest : List Message)
+    → messages ≡ first ∷ rest
+    → message_at_age view 0 messages ≡ done first
+newest view messages first rest is = rw is refl
+
+by_option : {A Goal : Type 0} (found : Option A) → (found ≡ none → Goal) → ((a : A) → found ≡ some a → Goal) → Goal
+by_option none missing _ = missing refl
+by_option (some a) _ present = present a refl
+
+-- The access that an atomic makes, as it writes or not.
+abbrev pub access_made : (id : BlockId) (pointer : Pointer) (size : ℕ) (wrote : Bool) → Access
+access_made id pointer size wrote = record { location = record { block = id; addresses = range pointer.address size }; writes = wrote; is_atomic = true }
+
+mod _ (me : ThreadId) (o : AtomicOp) (pointer : Pointer) (size n : ℕ) (id : BlockId) (old : Access)
+    (is_at : block_id pointer ≡ some id) where
+  abbrev its_access : (wrote : Bool) → Access
+  its_access = access_made id pointer size
+
+  abbrev pub Clashes : Type 0
+  Clashes = (found : Bytes) → conflict old (its_access (is_some (written little_endian o size found))) ≡ true
+
+  -- Access `n` is there, and neither the thread nothing that it reads tells of it.
+  pub record IsUnseen (history : History) : Type 0 where
+    pub is_there : get_elem? history.accesses n ≡ some old
+    pub unseen : history.views me n ≡ false
+    pub untold : (current : Bytes) (it : Message) (rest : List Message)
+        → messages_at (its_access false).location current history ≡ it ∷ rest
+        → it.view n ≡ false
+
+  abbrev finds : Access → Bytes → World → Message → Result (Bytes × World)
+  finds at current world found = do
+    require (not (needs_a_number o) || is_some (read_number little_endian size found.bytes))
+    let acquired = cond (reads o) (learn me found.view world.history) world.history
+    let messages = messages_at at.location current world.history
+    _ ← cond (may_write o) (store_bytes world.memory pointer size size current) (done world.memory)
+    elim (written little_endian o size found.bytes) [
+      | none ↦ do
+        history ← record_access me at acquired
+        done (found.bytes, record world { history = history })
+      | some bytes ↦ do
+        _ ← insert_message found 0 messages
+        history ← record_access me (record at { writes = true }) acquired
+        let new : Message = record {
+          access = length world.history.accesses;
+          bytes = overwrite (range 0 size) bytes λ _. uninit;
+          view = history.views me;
+          is_update = reads o;
+        }
+        inserted ← insert_message new 0 messages
+        memory ← store_bytes world.memory pointer size size (cond (eqb 0 0) bytes current)
+        done (found.bytes,
+            record world { memory = memory; history = set_messages at.location inserted history })
+    ]
+
+  mod _ (clashes : Clashes) (world : World) (it : IsUnseen world.history) where
+    finds_nothing : (current : Bytes) (found : Message) → found.view n ≡ false → finds (its_access false) current world found ≡ undefined
+    finds_nothing current found isn't =
+        undefined_then (require (not (needs_a_number o) || is_some (read_number little_endian size found.bytes))) _
+          (by_bool (not (needs_a_number o) || is_some (read_number little_endian size found.bytes))) λ _ _.
+          undefined_then (cond (may_write o) (store_bytes world.memory pointer size size current) (done world.memory)) _
+            (stores (may_write o)) λ _ _.
+            by_option (written little_endian o size found.bytes)
+              (λ only_reads. rw (only_reads, races false (ap (λ w. conflict old (its_access (is_some w))) (sym only_reads) ∙ clashes found.bytes)) refl)
+              λ bytes writes. rw (writes, races true (ap (λ w. conflict old (its_access (is_some w))) (sym writes) ∙ clashes found.bytes)) refl
+      where
+        by_bool : (b : Bool) → ¬ (require b ≡ impossible)
+        by_bool b never = grind_qf only never
+
+        stores : (b : Bool) → ¬ (cond b (store_bytes world.memory pointer size size current) (done world.memory) ≡ impossible)
+        stores b never = grind_qf only never
+
+        races : (wrote : Bool) → conflict old (its_access wrote) ≡ true
+            → record_access me (its_access wrote) (cond (reads o) (learn me found.view world.history) world.history) ≡ undefined
+        races wrote clash =
+            records_nothing me (its_access wrote) old (cond (reads o) (learn me found.view world.history) world.history) n
+              (ap (λ list. get_elem? list n) (same_accesses me (reads o) found.view world.history) ∙ it.is_there) clash
+              (learns_nothing me (reads o) found.view world.history n it.unseen isn't)
+
+    performs_nothing : perform_atomic x86_64 me o pointer size 0 world ≡ undefined
+    performs_nothing =
+        undefined_then (load_bytes world.memory pointer size size) _ (λ never. grind_qf only never) λ current _.
+          undefined_then (required (access_at pointer size false true)) _ (λ never. grind_qf only (never, is_at)) λ at has.
+            subst
+              (λ (it : Access).
+                (message_at_age (world.history.views me) 0 (messages_at it.location current world.history) >>= finds it current world)
+                ≡ undefined)
+              (its at has) (after_it current)
+      where
+        its : (at : Access) → required (access_at pointer size false true) ≡ done at → its_access false ≡ at
+        its at has = grind_qf only (has, is_at)
+
+        not_done : (m : Message) → ¬ (done m ≡ impossible)
+        not_done m never = grind_qf only never
+
+        same_done : (a b : Message) → done a ≡ done b → a ≡ b
+        same_done a b same = grind_qf only same
+
+        has_first : (current : Bytes) → (first : Message) × (rest : List Message)
+            × (messages_at (its_access false).location current world.history ≡ first ∷ rest)
+        has_first current = go (world.history.messages (its_access false).location) refl
+          where
+            go : (messages : List Message) → world.history.messages (its_access false).location ≡ messages
+                → (first : Message) × (rest : List Message)
+                  × (messages_at (its_access false).location current world.history ≡ first ∷ rest)
+            go [] is = (record { access = 0; bytes = current; view = λ _. false; is_update = false }, [], rw is refl)
+            go (first ∷ rest) is = (first, rest, rw is refl)
+
+        after_it : (current : Bytes)
+            → (message_at_age (world.history.views me) 0 (messages_at (its_access false).location current world.history)
+                >>= finds (its_access false) current world)
+              ≡ undefined
+        after_it current =
+            let (first, rest, is) = has_first current in
+            undefined_then (message_at_age (world.history.views me) 0 (messages_at (its_access false).location current world.history))
+              (finds (its_access false) current world)
+              (λ never. not_done first (sym (newest (world.history.views me) _ first rest is) ∙ never))
+              λ found went. finds_nothing current found (
+                ap (λ (m : Message). m.view n)
+                    (same_done found first (sym went ∙ newest (world.history.views me) _ first rest is))
+                ∙ it.untold current first rest is)
+
+latest_skips_nothing : (world : World) (pointer : Pointer) (size : ℕ) → skips_nothing_fenced world pointer size 0 ≡ true
+latest_skips_nothing = grind_qf only tt
+
+-- **The second of two such atomics races**, unless what a fence has published tells of the first, and the second is a `SeqCst` one that reads.
+pub second_races : (me : ThreadId) (order : Ordering) (o : AtomicOp) (pointer : Pointer) (size n : ℕ) (id : BlockId) (old : Access)
+    (is_at : block_id pointer ≡ some id) (world : World)
+    → Clashes me o pointer size n id old is_at
+    → IsUnseen me o pointer size n id old is_at world.history
+    → (order ≡ seq_cst → reads o ≡ true → world.history.fenced n ≡ false)
+    → perform x86_64 me (atomic order o pointer size) 0 world ≡ undefined
+second_races me acquire_release o pointer size n id old is_at world clashes it _ =
+    rw (performs_nothing me o pointer size n id old is_at clashes world it) refl
+second_races me seq_cst o pointer size n id old is_at world clashes it unfenced =
+    rw (latest_skips_nothing world pointer size, performs_nothing me o pointer size n id old is_at clashes (before_seq_cst x86_64 me o world) (record {
+      is_there = it.is_there;
+      unseen = learned (reads o) refl;
+      untold = it.untold;
+    })) refl
+  where
+    learned : (b : Bool) → reads o ≡ b
+        → (learn me (view_if b world.history.fenced) world.history).views me n ≡ false
+    learned true does = grind_qf only (it.unseen, unfenced refl does)
+    learned false _ = grind_qf only it.unseen
+
+-- ## What the first of the two leaves
+
+-- Nobody knows of access `n` yet.
+pub record IsUnknown (history : History) (other : ThreadId) (n : ℕ) : Type 0 where
+  pub views : history.views other n ≡ false
+  pub fenced : history.fenced n ≡ false
+  pub messages : (location : Location) (it : Message) (rest : List Message)
+      → history.messages location ≡ it ∷ rest
+      → it.view n ≡ false
+
+-- Thread `other` hasn't seen the access that was just made as number `n`, nor can it learn of it from a message at another location.
+pub record LeavesUnseen (history after : History) (other : ThreadId) (new : Access) (is_told : Bool) : Type 0 where
+  pub is_there : get_elem? after.accesses (length history.accesses) ≡ some new
+  pub unseen : after.views other (length history.accesses) ≡ false
+  pub unfenced : is_told ≡ false → after.fenced (length history.accesses) ≡ false
+  pub untold : (location : Location)
+      → collide location new.location ≡ true
+      → ¬ (same_location location new.location ≡ true)
+      → (it : Message) (rest : List Message)
+      → after.messages location ≡ it ∷ rest
+      → it.view (length history.accesses) ≡ false
+
+appended : {A : Type 0} (list : List A) (it : A) → get_elem? (list ++ [ it ]) (length list) ≡ some it
+appended [] _ = refl
+appended (_ ∷ rest) it = appended rest it
+
+mod _ (me other : ThreadId) (differs : ¬ (other ≡ me)) where
+  after_learning : (new : Access) (view : View) (history now : History)
+      → IsUnknown history other (length history.accesses)
+      → now.accesses ≡ history.accesses
+      → now.messages ≡ history.messages
+      → now.fenced ≡ history.fenced
+      → now.views other ≡ history.views other
+      → IfDone (record_access me new now) λ after. LeavesUnseen history after other new false
+  after_learning new view history now unknown same_list same_messages same_fence same_view =
+      if_done-bind _ (require (sees_conflicts (now.views me) new 0 now.accesses)) _ λ _ _. record {
+        is_there =
+            ap (λ (list : List Access). get_elem? (list ++ [ new ]) (length history.accesses)) same_list
+            ∙ appended history.accesses new;
+        unseen = by_other (eqb other me) refl;
+        unfenced = λ _. ap (λ (v : View). v (length history.accesses)) same_fence ∙ unknown.fenced;
+        untold = λ location _ _ it rest is.
+            by_kept (new.writes && collide location new.location) location it rest
+              (ap (λ (m : Location → List Message). cond (new.writes && collide location new.location) [] (m location)) (sym same_messages) ∙ is);
+      }
+    where
+      by_other : (b : Bool) → eqb other me ≡ b
+          → (cond b (join (eqb (length now.accesses)) (now.views other)) (now.views other)) (length history.accesses) ≡ false
+      by_other true is = absurd (differs (grind_qf only is))
+      by_other false _ = ap (λ (v : View). v (length history.accesses)) same_view ∙ unknown.views
+
+      by_kept : (b : Bool) (location : Location) (it : Message) (rest : List Message)
+          → cond b [] (history.messages location) ≡ it ∷ rest
+          → it.view (length history.accesses) ≡ false
+      by_kept true _ _ _ never = absurd (grind_qf only never)
+      by_kept false location it rest is = unknown.messages location it rest is
+
+  recorded : (new : Access) (b : Bool) (view : View) (history : History)
+      → IsUnknown history other (length history.accesses)
+      → IfDone (record_access me new (cond b (learn me view history) history)) λ after. LeavesUnseen history after other new false
+  recorded new false view history unknown = after_learning new view history history unknown refl refl refl refl
+  recorded new true view history unknown =
+      after_learning new view history (learn me view history) unknown refl refl refl (by_other (eqb other me) refl)
+    where
+      by_other : (b : Bool) → eqb other me ≡ b
+          → cond b (join view (history.views other)) (history.views other) ≡ history.views other
+      by_other true is = absurd (differs (grind_qf only is))
+      by_other false _ = refl
+
+  mod _ (o : AtomicOp) (pointer : Pointer) (size : ℕ) (id : BlockId) (is_at : block_id pointer ≡ some id) where
+    -- It wrote or not, by what it found.
+    pub record HasMade (history : History) (order : Ordering) (after : History) : Type 0 where
+      pub found : Bytes
+      pub leaves : LeavesUnseen history after other
+          (access_made id pointer size (is_some (written little_endian o size found)))
+          (is_seq_cst order && is_some (written little_endian o size found))
+
+    abbrev Leaves : World → Bytes × World → Type 0
+    Leaves world result =
+        LeavesUnseen world.history result.1.history other
+          (access_made id pointer size (is_some (written little_endian o size result.0))) false
+
+    performed : (world : World) → IsUnknown world.history other (length world.history.accesses)
+        → IfDone (perform_atomic x86_64 me o pointer size 0 world) (Leaves world)
+    performed world unknown =
+        if_done-bind (Leaves world) (load_bytes world.memory pointer size size) _ λ current _.
+        if_done-bind (Leaves world) (required (access_at pointer size false true)) _ λ at has.
+        if_done-bind (Leaves world) (message_at_age (world.history.views me) 0 (messages_at at.location current world.history)) _ λ found _.
+        if_done-bind (Leaves world) (require (not (needs_a_number o) || is_some (read_number little_endian size found.bytes))) _ λ _ _.
+        if_done-bind (Leaves world) (cond (may_write o) (store_bytes world.memory pointer size size current) (done world.memory)) _ λ _ _.
+        by_option (written little_endian o size found.bytes)
+          (λ only_reads. rw only_reads (
+            if_done-bind (Leaves world) (record_access me at (cond (reads o) (learn me found.view world.history) world.history)) _ λ history went.
+              rw only_reads (
+                subst (λ a. LeavesUnseen world.history history other a false) (sym (its at has))
+                  (when_done _ _ went (recorded at (reads o) found.view world.history unknown)))))
+          λ bytes writes. rw writes (
+            if_done-bind (Leaves world) (record_access me (record at { writes = true }) (cond (reads o) (learn me found.view world.history) world.history)) _ λ history went.
+            if_done-bind (Leaves world) (store_bytes world.memory pointer size size (cond (eqb 0 0) bytes current)) _ λ memory _.
+              finishes at has found bytes writes history
+                (record { access = length world.history.accesses; bytes = overwrite (range 0 size) bytes λ _. uninit; view = history.views me; is_update = reads o }
+                  ∷ messages_at at.location current world.history)
+                memory
+                (when_done _ _ went (recorded (record at { writes = true }) (reads o) found.view world.history unknown)))
+      where
+        its : (at : Access) → required (access_at pointer size false true) ≡ done at → access_made id pointer size false ≡ at
+        its at has = grind_qf only (has, is_at)
+
+        still : (at : Access) (inserted : List Message) {history : History}
+            → LeavesUnseen world.history history other (record at { writes = true }) false
+            → LeavesUnseen world.history (set_messages at.location inserted history) other (record at { writes = true }) false
+        still at inserted {history = history} it = record {
+          is_there = it.is_there;
+          unseen = it.unseen;
+          unfenced = it.unfenced;
+          untold = λ location touches another first rest is.
+              it.untold location touches another first rest (
+                elsewhere (same_location location at.location) location refl another ∙ is);
+        }
+          where
+            elsewhere : (b : Bool) (location : Location) → same_location location at.location ≡ b
+                → ¬ (same_location location at.location ≡ true)
+                → history.messages location ≡ (set_messages at.location inserted history).messages location
+            elsewhere true _ is another = absurd (another is)
+            elsewhere false _ isn't _ = rw isn't refl
+
+        finishes : (at : Access) → required (access_at pointer size false true) ≡ done at
+            → (found : Message) (bytes : Bytes) → written little_endian o size found.bytes ≡ some bytes
+            → (history : History) (inserted : List Message) (memory : Memory)
+            → LeavesUnseen world.history history other (record at { writes = true }) false
+            → Leaves world (found.bytes, record world { memory = memory; history = set_messages at.location inserted history })
+        finishes at has found bytes writes history inserted memory leaves =
+            rw writes (
+              subst (λ (a : Access). LeavesUnseen world.history (set_messages at.location inserted history) other (record a { writes = true }) false)
+                (sym (its at has)) (still at inserted leaves))
+
+    pub made : (order : Ordering) (world : World) → IsUnknown world.history other (length world.history.accesses)
+        → IfDone (perform x86_64 me (atomic order o pointer size) 0 world) λ result. HasMade world.history order result.1.history
+    made acquire_release world unknown =
+        if_done-bind _ (perform_atomic x86_64 me o pointer size 0 world) _ λ result went. record {
+          found = result.0;
+          leaves = when_done _ _ went (performed world unknown);
+        }
+    made seq_cst world unknown =
+        if_done-bind _ (assume (skips_nothing_fenced world pointer size 0)) _ λ _ _.
+        if_done-bind _ (perform_atomic x86_64 me o pointer size 0 (before_seq_cst x86_64 me o world)) _ λ result went.
+          let it = when_done _ _ went (performed (before_seq_cst x86_64 me o world) (learned unknown)) in
+          record {
+            found = result.0;
+            leaves = record {
+              is_there = it.is_there;
+              unseen = it.unseen;
+              unfenced = λ isn't. by_wrote (is_some (written little_endian o size result.0)) {view = result.1.history.views me} {fenced = result.1.history.fenced} isn't (it.unfenced refl);
+              untold = it.untold;
+            };
+          }
+      where
+        learned : IsUnknown world.history other (length world.history.accesses)
+            → IsUnknown (before_seq_cst x86_64 me o world).history other (length world.history.accesses)
+        learned it = record { views = by_other (eqb other me) refl ∙ it.views; fenced = it.fenced; messages = it.messages }
+          where
+            by_other : (b : Bool) → eqb other me ≡ b
+                → (cond b (join (view_if (reads o) world.history.fenced) (world.history.views other)) (world.history.views other)) (length world.history.accesses)
+                  ≡ world.history.views other (length world.history.accesses)
+            by_other true is = absurd (differs (grind_qf only is))
+            by_other false _ = refl
+
+        by_wrote : (b : Bool) {view fenced : View} → b ≡ false → fenced (length world.history.accesses) ≡ false
+            → (join (view_if b view) fenced) (length world.history.accesses) ≡ false
+        by_wrote true never _ = absurd (false≢true (sym never))
+        by_wrote false _ it = it
+
+-- ## The two together
+
+-- **Atomics of different sizes on a common byte.** Whichever goes first, the second is undefined, if the first writes or the second
+-- always does. The exception is a `SeqCst` write followed by a `SeqCst` atomic that reads: the second has seen the first.
+pub one_races : (one two : ThreadId) → ¬ (two ≡ one)
+    → (order other_order : Ordering) (o other_o : AtomicOp) (pointer other_pointer : Pointer) (size other_size : ℕ) (id : BlockId)
+    → block_id pointer ≡ some id
+    → block_id other_pointer ≡ some id
+    → overlap (range pointer.address size) (range other_pointer.address other_size) ≡ true
+    → ¬ (range pointer.address size ≡ range other_pointer.address other_size)
+    → (world after : World) (answer : AtomicAnswer o)
+    → IsUnknown world.history two (length world.history.accesses)
+    → perform x86_64 one (atomic order o pointer size) 0 world ≡ done (answer, after)
+    → ((found : Bytes) → is_some (written little_endian o size found) ≡ true)
+      ⊎ ((found : Bytes) → is_some (written little_endian other_o other_size found) ≡ true)
+    → (order ≡ acquire_release) ⊎ ((found : Bytes) → is_some (written little_endian o size found) ≡ false)
+      ⊎ (other_order ≡ acquire_release) ⊎ (reads other_o ≡ false)
+    → perform x86_64 two (atomic other_order other_o other_pointer other_size) 0 after ≡ undefined
+one_races one two differs order other_order o other_o pointer other_pointer size other_size id is_at other_at together apart world after answer unknown went writes unseen =
+    let it = when_done _ _ went (made one two differs o pointer size id is_at order world unknown) in
+    let n = length world.history.accesses in
+    let new = access_made id pointer size (is_some (written little_endian o size it.found)) in
+    second_races two other_order other_o other_pointer other_size n id new other_at after
+      (λ found. clash _ _ (elim writes [
+        | inl first ↦ inl (first it.found)
+        | inr second ↦ inr (second found)
+      ]))
+      (record {
+        is_there = it.leaves.is_there;
+        unseen = it.leaves.unseen;
+        untold = λ current first rest is.
+            by_messages (after.history.messages (access_made id other_pointer other_size false).location) refl current first rest is
+              (it.leaves.untold (access_made id other_pointer other_size false).location touches others);
+      })
+      (λ is_sc does. elim unseen [
+        | inl plainer ↦ it.leaves.unfenced (ap (λ other. is_seq_cst other && is_some (written little_endian o size it.found)) plainer)
+        | inr (inl never) ↦ it.leaves.unfenced (none_told (is_seq_cst order) (never it.found))
+        | inr (inr (inl other_is)) ↦ absurd (not_both (sym is_sc ∙ other_is))
+        | inr (inr (inr doesn't)) ↦ absurd (false≢true (sym doesn't ∙ does))
+      ])
+  where
+    differ : same_location (access_made id pointer size true).location (access_made id other_pointer other_size true).location ≡ false
+    differ = by_test (same_location (access_made id pointer size true).location (access_made id other_pointer other_size true).location)
+        (λ is. absurd (apart (grind_qf only is))) λ isn't. isn't
+
+    others : ¬ (same_location (access_made id other_pointer other_size false).location (access_made id pointer size true).location ≡ true)
+    others is = apart (grind_qf only is)
+
+    touches : collide (access_made id other_pointer other_size false).location (access_made id pointer size true).location ≡ true
+    touches = grind_qf only together
+
+    clash : (w v : Bool) → (w ≡ true) ⊎ (v ≡ true)
+        → conflict (access_made id pointer size w) (access_made id other_pointer other_size v) ≡ true
+    clash w v either = grind_qf only (either, together, differ)
+
+    none_told : (b : Bool) {w : Bool} → w ≡ false → b && w ≡ false
+    none_told true is = is
+    none_told false _ = refl
+
+    not_both : ¬ (seq_cst ≡ acquire_release)
+    not_both same = false≢true (sym (ap is_seq_cst same))
+
+    by_messages : (messages : List Message)
+        → after.history.messages (access_made id other_pointer other_size false).location ≡ messages
+        → (current : Bytes) (first : Message) (rest : List Message)
+        → messages_at (access_made id other_pointer other_size false).location current after.history ≡ first ∷ rest
+        → ((it : Message) (rest : List Message)
+            → after.history.messages (access_made id other_pointer other_size false).location ≡ it ∷ rest
+            → it.view (length world.history.accesses) ≡ false)
+        → first.view (length world.history.accesses) ≡ false
+    by_messages [] none_there current first rest is _ = grind_qf only (none_there, is)
+    by_messages (head ∷ tail) there current first rest is untold = grind_qf only (there, is, untold head tail there)
