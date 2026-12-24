@@ -5,10 +5,10 @@
 -- What the routine needs again after a call is in the registers that C keeps, `saved`, and in the bytes below the
 -- return address, which are its own.
 
-from Arm64.Decode use Instr, branch_if, branch_nonzero, decode, movk, movz, richer, subs, sum
+from Arm64.Decode use Instr, branch, branch_if, branch_nonzero, decode, movk, movz, richer, subs, sum
 use Arm64.Execute
 from Arm64.Execute use access_of, execute, holds, invert, is_predictable, signed, total, with_flags
-from Arm64.Richer use ahead, page_address, pair, sum_constant
+from Arm64.Richer use Transfer, ahead, barrier, moves, page_address, pair, sum_constant
 use Arm64.RicherRuns
 from Arm64.RicherRuns use extended, load_bytes
 from Arm64.State use Registers, reg, with_pc, with_reg
@@ -377,6 +377,74 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
                   knows.has_ram)
                 (same_stored_bytes 8 (place + 8) b _
                   ∙ ap (stored 8 (place + 8) b) (same_stored_bytes 8 place a ram));
+        }))
+
+  -- `STR XT, [XN, #]`.
+  pub stores_one :
+      {word a start place offset : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k t n : ℕ)
+      → At k known ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (richer (moves Transfer.store 3 (ahead n offset) t))
+      → (eqb n 31 ≡ false) × (eqb t 31 ≡ false)
+      → (find n known ≡ some start) × (find t known ≡ some a)
+      → (start + offset) % 2 ^ 64 ≡ place
+      → AllPass writable (range place 8)
+      → ((after : Cpu Registers) → At (suc k) known (stored 8 place a ram) after → Goes after)
+      → Goes now
+  stores_one {a = a} {place = place} {offset = offset} {known} {ram} {now = now} k t n knows
+        is_near word means are_plain are_there is_place can_write rest =
+      let has_t = found t known now.registers.x are_there.1 knows.has in
+      let place_is : (now.registers.x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ place =
+        rw (found n known now.registers.x are_there.0 knows.has) is_place in
+      Entering.step {readable = readable} {writable = writable} Goal base sp
+        {i = richer (moves Transfer.store 3 (ahead n offset) t)} knows.at (omega only is_aligned)
+        word means refl (rw (are_plain.0, place_is) can_write)
+        (rest _ (record {
+          at = rw knows.at (omega only (is_low, is_near));
+          has_sp = knows.has_sp;
+          has = knows.has;
+          has_ram =
+              rw (are_plain.0, are_plain.1, place_is, has_t, knows.has_ram)
+                (same_stored_bytes 8 place a ram);
+        }))
+
+  -- `B` to word `target`.
+  pub jumps : {word : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k imm26 target : ℕ)
+      → At k known ram now
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (branch imm26)
+      → (base + 4 * k + signed 28 (4 * imm26)) % 2 ^ 64 ≡ base + 4 * target
+      → ((after : Cpu Registers) → At target known ram after → Goes after)
+      → Goes now
+  jumps k imm26 target knows word means lands rest =
+      Entering.step {readable = readable} {writable = writable} Goal base sp {i = branch imm26}
+        knows.at (omega only is_aligned) word means refl tt
+        (rest _ (record {
+          at = rw knows.at lands;
+          has_sp = knows.has_sp;
+          has = knows.has;
+          has_ram = knows.has_ram;
+        }))
+
+  -- `DMB ISH`.
+  pub orders : {word : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers} (k : ℕ)
+      → At k known ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (richer barrier)
+      → ((after : Cpu Registers) → At (suc k) known ram after → Goes after)
+      → Goes now
+  orders k knows is_near word means rest =
+      Entering.step {readable = readable} {writable = writable} Goal base sp {i = richer barrier}
+        knows.at (omega only is_aligned) word means refl tt
+        (rest _ (record {
+          at = rw knows.at (omega only (is_low, is_near));
+          has_sp = knows.has_sp;
+          has = knows.has;
+          has_ram = knows.has_ram;
         }))
 
 mod _ {quiet : Quiet} {interface : Interface}
