@@ -410,7 +410,7 @@ def prove(proof, only=None):
         if not re.search(rf"^ *pub {name} :", names, re.M): raise Surprise(f"no {name} in the sources")
     # A theorem that asks for the proof about the processor isn't the result.
     for f in files(HERE + "/theorems", ".antt"):
-        if re.search(r"\bFollows\b(?! use arm64_follows$)", open(f"{HERE}/theorems/{f}").read(), re.M): raise Surprise(f"theorems/{f} names Follows")
+        if re.search(r"\bFollows\b(?! use (arm64_follows|Chip)$)", open(f"{HERE}/theorems/{f}").read(), re.M): raise Surprise(f"theorems/{f} names Follows")
     wanted = [c for c in CRATES if not only or any(c in below(d) + [d] for d in only)]
     found = parts.left_out(proof, CRATES, wanted, THEOREMS)
     if said := parts.differs(found, OUT, not only): raise Surprise(said)

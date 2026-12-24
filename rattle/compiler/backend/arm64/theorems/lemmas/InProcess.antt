@@ -441,6 +441,14 @@ asked_for s = range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 64)
 abbrev pub result_of : Registers → ℤ
 result_of s = cond (eqb (answer s 0) 0) (pos 0) (negsuc 0)
 
+-- The import's words change X16 and X17 alone, and what the system will answer is as it was.
+pub record KeepsCallers (s asker : Registers) : Type 0 where
+  pub link : asker.x 30 ≡ s.x 30
+  pub stack : asker.sp ≡ s.sp
+  pub kept : (number : ℕ) → 19 ≤ number → number < 30 → asker.x number ≡ s.x number
+  pub doubles : (number : ℕ) → 8 ≤ number → number < 16 → asker.q number ≡ s.q number
+  pub to_come : (place : ℕ) → answer asker place ≡ answer s place
+
 -- At the first word of the import, which the program's word stands for. The thread comes to `munmap` itself, and no byte changes.
 pub record ReachesSystem (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (now : Process (processor_of (wider more) abi))
     (t : ThreadId) (s : Registers) : Type 0 where
@@ -448,13 +456,23 @@ pub record ReachesSystem (more : More) (abi : Abi (wider more)) (host : Host (pr
   pub asker : Registers
   pub moved : HasMoved host now t (ready asker) next
   pub asks_it : host.kernel.service_at asker ≡ some (unmaps (asked_for s))
-  pub resumes_there : host.kernel.Resumes asker (result_of s) (returned s)
+  pub keeps_callers : KeepsCallers s asker
 
 abbrev pub CallsReach : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
     (origin : Process (processor_of (wider more) abi)) → Type 0
 CallsReach more abi host word_at origin =
     (now : Process (processor_of (wider more) abi)) → Goes host origin now → IsLanded host now → (t : ThreadId) (s : Registers)
     → now.tasks t ≡ ready s → word_at s.pc ≡ call_of_munmap → ReachesSystem more abi host now t s
+
+-- **What the system answers in the run is what the kernel may answer.** A thread's answers are fixed beforehand (`answer`), and
+-- this asks that they fit at every process after `origin`. That is more than to ask it along one run. It isn't said that the kernel may give every
+-- answer of the right form.
+abbrev pub AnswersFit : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
+    (origin : Process (processor_of (wider more) abi)) → Type 0
+AnswersFit more abi host word_at origin =
+    (now : Process (processor_of (wider more) abi)) → Goes host origin now → (t : ThreadId) (s asker : Registers)
+    → word_at s.pc ≡ call_of_munmap → now.tasks t ≡ ready asker → host.kernel.service_at asker ≡ some (unmaps (asked_for s))
+    → KeepsCallers s asker → host.kernel.Resumes asker (result_of s) (returned s)
 
 -- The pages that a thread has given back, in a call that hasn't returned.
 abbrev pub freeing : {processor : Processor} → Task processor → (address : ℕ) → Bool
@@ -477,7 +495,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     (apart : IsApart host origin)
     (writable_is_loaded : (address : ℕ) → host.is_loaded_writable address ≡ true → host.is_loaded address ≡ true)
     -- From such a place the thread's words go on to the system, with the same request, and it can answer as `Calls` says.
-    (to_system : CallsReach more abi host word_at origin) where
+    (to_system : CallsReach more abi host word_at origin) (answers_fit : AnswersFit more abi host word_at origin) where
   races : (labels : List Label) (now : Process (processor_of (wider more) abi))
       → ProcessSteps host origin labels now → now.ended ≡ none → HasNoRace host now source
   races = never_races.has_no_race
@@ -709,7 +727,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           let s = at t n h in
           let there = to_system now from_origin landed t s is_at is_call in
           let (mid, kept) = keeps host there.next there.moved.is_landed t there.asker (asked_for s) there.moved.here there.asks_it (result_of s) in
-          let (last, back) = returns host mid kept.is_landed t kept.here there.resumes_there in
+          let (last, back) = returns host mid kept.is_landed t kept.here
+            (answers_fit there.next (goes_twice host from_origin there.moved.goes) t s there.asker is_call there.moved.here there.asks_it there.keeps_callers) in
           (last, moved_twice (by_moved there.moved) (moved_twice (by_moved kept)
             (subst (λ task. Moved mid t (ready task) last)
               (sym (state_next (arm64 word_at) start parts t n h ∙ call_goes_on s (found_by t n h) is_call)) (by_moved back))))
@@ -840,7 +859,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
             (next, here_too (moved_twice walked (moved_twice (by_moved reached.moved) (by_moved given_back))),
               inr (record {
                 n = last; is_call = is_call; from = begun_at; to = j_in; asker = reached.asker;
-                is_at = given_back.here; resumes_there = reached.resumes_there;
+                is_at = given_back.here; 
+                resumes_there = answers_fit reached.next to_reached t s reached.asker is_call reached.moved.here reached.asks_it reached.keeps_callers;
               }),
               freed_too reached_freed (by_moved given_back) (λ a it. (are_gone a it, were_there a it)))
       ]
