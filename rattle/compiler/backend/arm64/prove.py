@@ -717,7 +717,8 @@ WRONG_RACES = [
     # Each atomic of MIR is an ordered word in the code that the generators write.
     ("the barrier is said to stand two words after a CASAL", [("HasWord image (wrap (address + 4)) 0xD50339BF", "HasWord image (wrap (address + 8)) 0xD50339BF")], "InCode"),
     ("MIR's atomic store is said to be an exchange always", [("IsOrderedAs (writes _) (richer (store_release _ _ _)) = Unit\n", "")], "InCode"),
-    ("a plain access of MIR is said to be an atomic", [("IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\n", "IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\nIsAtAtomic (at_builtin (on_memory _) _ _) = Unit\n")], "InCode"),
+    ("a plain access of MIR is said to be an atomic", [("BuiltinAnswer, atomic, fence, on_world", "BuiltinAnswer, atomic, fence, on_world, plain"),
+        ("IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\n", "IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\nIsAtAtomic (at_builtin (on_world (plain _)) _ _) = Unit\n")], "InCode"),
     ("a system may add an atomic access of its own", [("    → arm64_chip.MayRun image (Processor.atomic access) cpu\n\nmod", "    → cpu ≡ cpu\n\nmod")], "InCode"),
 ]
 
@@ -1227,12 +1228,10 @@ WRONG_MACOS = [
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
         ("      cond (is_unmap a) to_spoil", "      cond (is_unmap a) 0xD503201F"), ("unmaps_here : chosen a ≡ to_spoil", "unmaps_here : chosen a ≡ 0xD503201F")], "Chosen"),
     ("a function that shows nothing may make an atomic access", "darwin/specs/Chip.antt", [("IsPlain (atomic _) = ⊥", "IsPlain (atomic _) = Unit")], "Silent"),
-    ("a barrier in the image may stand for a call", "darwin/lemmas/Chosen.antt", [
-        ("  is_barrier a = has_code a && eqb (word_there a) 0xD50339BF\n", "  is_barrier _ = false\n"),
-        ("""          let (has, same) = both_true _ _ is in
-          let word : word_there a ≡ 0xD50339BF = grind_qf only same in
-          word_here has (rw (low, is, word) refl))
-""", "          absurd (false≢true is))\n")], "Chosen"),
+    ("only DMB ISH is kept from standing for a call", "darwin/lemmas/Chosen.antt", [
+        ("  is_barrier a = has_code a && eqb (word_there a) 0xD50339BF\n", "  is_barrier a = has_code a && eqb (word_there a) 0xD5033BBF\n"),
+        ("cond (is_barrier a) 0xD50339BF (", "cond (is_barrier a) 0xD5033BBF ("),
+        ("≡ 0xD50339BF = grind_qf only same in", "≡ 0xD5033BBF = grind_qf only same in")], "Chosen"),
 ]
 
 

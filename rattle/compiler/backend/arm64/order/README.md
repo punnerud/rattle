@@ -184,8 +184,17 @@ on the M1. The assembler's code is one word shorter.
   (`keeps_barriers` in `../theorems/lemmas/InProcess.antt`), as there is no race in any (`no_races`),
 - `Whole` and `ByWords` take both as premises about runs in turns (`NoRaces`, `KeepsBarriers`), and `Safe` proves both.
 
-One thing is asked of the finished image: no place that stands for a call begins with `DMB ISHLD` (`isn't_barrier` in `HasPageCalls`). A stub of the linker's
-begins with another word. A call of `munmap` is `DMB ISH; BL; DMB ISH`, and `Fenced` has that form.
+No place that stands for a call may have `DMB ISHLD` as the image's word (`isn't_barrier` in `HasPageCalls`). Which places stand for one is ours to choose, and
+[`Chosen.antt`](../darwin/lemmas/Chosen.antt) never takes such a word for a call. So it holds for every image, and nothing is asked of the finished one. A call of `munmap` is `DMB ISH; BL; DMB ISH`, and `Fenced` has that form.
+
+**From MIR's atomics to these words.** The above is about words that run. That each atomic of MIR *is* one of them is in
+[`InCode.antt`](../theorems/lemmas/InCode.antt). The generators prove the original's `Simulation`, where MIR passes an atomic operation or a fence by one rule
+alone (`by_atomic`), and that rule asks for the right to an atomic access. `Orders` in `Chip.antt` gives it only to LDAR, STLR, SWPAL, LDADDAL and CASAL.
+- [`Generated.antt`](../theorems/lemmas/Generated.antt) says it of the baseline's functions, and of those of O3 and Quick,
+- `atomics_on_each_thread` in [`Threads.antt`](../theorems/lemmas/Threads.antt) says it of every function of a program, whichever of them wrote it,
+- `silent_adds_none` in [`Silent.antt`](../darwin/lemmas/Silent.antt) says that macOS's own steps make no atomic access, so it holds there too.
+
+It is about the words that a thread comes to, and says nothing of others.
 
 **Why this doesn't go in a circle.** The run on ARM64 is a graph. What a thread does in it is known only once we know that it goes as in turns, and the barrier
 is part of why it does. The original's proof for x86-64 has the same question, and we looked at how it answers it:

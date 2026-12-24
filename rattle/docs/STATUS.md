@@ -326,11 +326,15 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [ ] **The barrier after a compare-exchange.** `DMB ISHLD` is the next word after every `CASAL` that the baseline, Quick and O3 write, and
       it always runs. The processor's model takes no step at a `CASAL` without it (`IsFollowed` in
       [`Chip.antt`](../compiler/backend/arm64/processor/specs/Chip.antt)), so each generator's own proof has to show it, and the theorem above gets the
-      barrier in each run in turns from that (`keeps_barriers`). Accepted with stored results only, so far. **Gap:** the theorem also asks that no
-      place that stands for a call begins with that word (`isn't_barrier`). No finished program is shown to meet that.
+      barrier in each run in turns from that (`keeps_barriers`). The theorem also asks that no place that stands for a call has that word in the
+      image. `Chosen.antt` now picks the words so that this holds for every image (`isn't_barrier`). Accepted with stored results only, so far.
     - [ ] **The atomic words of Quick and O3** have their own emitter, `performs/src/syncing.rt`. Each instruction's words give just one acquire,
-      release or swap ([`Ordered.antt`](../compiler/backend/arm64/performs/lemmas/Ordered.antt)). **Gap:** that these words stand so in a
-      finished program isn't joined to the order proof yet.
+      release or swap ([`Ordered.antt`](../compiler/backend/arm64/performs/lemmas/Ordered.antt)).
+    - [ ] **From MIR to the words**, for the baseline, Quick and O3. Wherever a thread carries out an atomic operation or a fence of MIR, the word
+      there is `LDAR`, `STLR`, `SWPAL`, `LDADDAL` or `CASAL`. It makes just that access, and a `CASAL` has its barrier as the next word
+      ([`InCode.antt`](../compiler/backend/arm64/theorems/lemmas/InCode.antt), and for each generator
+      [`Generated.antt`](../compiler/backend/arm64/theorems/lemmas/Generated.antt)). It follows from what each generator's own proof
+      already promises, and holds with the steps that macOS adds. It says nothing of words that no thread runs. Accepted with stored results only, so far.
     - [ ] **Gap: atomics in C.** The runtime's C code uses them, such as `threads.c`. The C compiler chooses the words, and no theorem of ours covers them.
     - **An exception, by name: the older encoder.** `--compact`, `--quick-arm64` and O3 without `--proved-quick` use it. It writes the barrier after
       every compare-exchange, which a test checks, but nothing is proved about it.
