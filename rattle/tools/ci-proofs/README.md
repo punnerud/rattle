@@ -221,4 +221,9 @@ proof. It sees that
 - a second ground job takes all steps of the first, and runs again one whose key or files have changed, and a compiler with another sum gets none,
 - the tools' key changes with a file, its mode, the target of a link and the runner's image, and not with a proof,
 - tools from another workflow, a fork or a pull request are passed over, and so are damaged ones,
-- a job that gets a damaged archive from this run fetches it again, at most twice, and stops if it is still damaged.
+- a job that gets a damaged archive from this run fetches it again, at most twice, and stops if it is still damaged,
+- `statements.tsv` has a row for every theorem of `prove.py`.
+
+They can't see that a row is out of date. Its hash is of the statement as AnTT has elaborated it, so only the terms can tell, and
+`recheck` is the first job that compares them. If a change touches what a crate promises, or a definition that its statement
+rests on, expect a row to change. Read the new statement before its hash goes into the list.
