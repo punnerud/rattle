@@ -259,6 +259,13 @@ def parse_ignored(specs):
     return out
 
 
+def far_option(name, args):
+    """The object step's option for calls that reach further than 128 MiB, if this crate gets it."""
+    which = getattr(args, "far_calls", None)
+    is_library = name in LIBRARY_CRATES.split(",")
+    return ["--far-calls"] if which == "all" or which == "own" and not is_library else []
+
+
 def own_keys(crates, names, tool_hash, args):
     """Per crate, the hash of what is its own: the binary, its name and root file name, its source
     folder, the library list and the step options. Also {crate: (folder hash, files)}."""
@@ -268,7 +275,7 @@ def own_keys(crates, names, tool_hash, args):
         srcs[c.name] = (src, files)
         h = hashlib.sha256()
         for part in (VERSION, tool_hash, c.name, os.path.basename(c.root), src, LIBRARY_CRATES,
-                     " ".join(args.step_option or [])):
+                     " ".join((args.step_option or []) + far_option(c.name, args))):
             h.update(part.encode() + b"\n")
         own[c.name] = h.hexdigest()
     return own, srcs
@@ -562,7 +569,7 @@ class Build:
             cmd += ["--interface", self.store.output(d, k, "interface"),
                     "--codegen-interface", self.store.output(d, k, "codegen-interface")]
         if job == "object":
-            cmd.append("--baseline")
+            cmd += ["--baseline", *far_option(c.name, self.args)]
         cmd += self.args.step_option or []
         cmd.append(c.root)
         return cmd
@@ -1130,6 +1137,8 @@ def main():
     ap.add_argument("--target", action="append", help="build only these crates and what they need")
     ap.add_argument("--steps", default=",".join(STEPS), help="the outputs to make per crate")
     ap.add_argument("--step-option", action="append", help="another option for every step (part of the key)")
+    ap.add_argument("--far-calls", choices=("all", "own"),
+                    help="the object step's --far-calls, for every crate or all but the library's (part of their key)")
     ap.add_argument("--compile-target", metavar="NAME",
                     help="stage 1's --target for every step and the link (x86_64-linux or aarch64-macos; part of "
                     "the key). Without it stage 1 takes its host, which for a native arm64 binary is aarch64-macos")
