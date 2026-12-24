@@ -53,8 +53,6 @@ REASONS = [
      "43 of its 45 programs passed, some of them after the limit, since the script went on; `cp` runs a verdict's program, which "
      "is x86-64 Linux code, and `assuming` makes one with an ELF image"),
     (r"tests/unproved:stale_test", r".*-O3 is unavailable.*", O3, "stops at its first `build -O3`; its later checks did not run"),
-    (r".*", r"outcome `faulted: UnknownItem.*", GAP,
-     "the interpreter does not know the libSystem calls of macOS's std; `interpret` uses std's Linux calls"),
     (r".*", r"(exit )?timeout after.*", SLOW, "took longer than the limit in the detail column"),
     (r"tests/config:limits(_run)?_test", r".*O3 declined.*", O3, "stops at its first -O3 build; its later checks did not run"),
     (r"tests/unproved:refusals_test", r".*-O3 is unavailable.*", O3, "stops at an -O3 option; its later checks did not run"),
@@ -98,6 +96,8 @@ def main():
             "Every row is from one compiler, native arm64 (sha256 `0b512b27...`), and from the library, both of the sources of `33a097cb9`, "
             "and from the upstream tests of `3237c1496`. The runner compiles the small C runtime again each time it starts, so rows that "
             "ran later have a later one. Other fixes since then aren't in these numbers.", "",
+            "The `interpret-darwin` rows are newer: from a compiler (sha256 `31f294c4...`) and library of the sources of `2141df157`, "
+            "whose `rattle interpret` has six of libSystem's functions. They ran on 23 and 24 December 2026.", "",
             "| Suite | Variant | Pass | Fail | Skip | Unrun |", "| --- | --- | ---: | ---: | ---: | ---: |"]
     counts = defaultdict(Counter)
     for r in data:

@@ -214,11 +214,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 
 - [ ] **Upstream tests**. Run the [original suites](../tests) on Apple Silicon.
   Publish pass, fail and skip counts by suite. Explain each Linux-only exclusion.
-  Over all variants, 3,361 rows pass, 418 fail, 102 are skipped and 165 haven't run, each with a
+  Over all variants, 3,727 rows pass, 52 fail, 102 are skipped and 165 haven't run, each with a
   [count and reason](../tools/arm64-port/upstream-tests/COUNTS.md).
   Of the 953 native program and crate tests, 902 pass with the baseline compiler and 902 with the dev compiler.
   19 fail and 28 are skipped with each, nearly all because they need Linux or more than 2 GiB of memory.
-  Most of the other failures are one gap: the interpreter doesn't know macOS's system calls yet (365 rows).
+  The interpreter has six of libSystem's functions, enough for all 726 upstream programs that it can run with macOS's std.
+  A program that calls any other stops with that function's name.
   Native `-O3` hasn't been run.
 - [x] **Everyday development**. [60 local checks](../tests/rattle-mac/development/)
   covered clean, incremental and watch builds, dependency and contract edits,
