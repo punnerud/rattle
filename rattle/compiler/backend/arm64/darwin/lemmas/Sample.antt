@@ -4,19 +4,21 @@
 -- hold 256 MiB of tables. Then no arm64 branch reaches across the image, but each reaches its target,
 -- since all code is together.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Lemmas.Bytes use AreBytes
 from Rattle.arm64_darwin.specs.Lemmas.Complete use IsSample
+from Rattle.arm64_loading.specs.Image use BranchesAreWhole, IsWholeBranch
+from Rattle.arm64_witness.specs.Lemmas.Listing use AreAtWords
 from Rattle.arm64_darwin.specs.Lemmas.Placing use IsPlain, all_rooms, is_layout_there, layout_there
 from Rattle.limits.specs.TheConstants use MAX_OFFSET
 from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in
 from Rattle.link.specs.Internal.Parts use all_land_in, lands_in
 from Rattle.link.specs.Internal.Sections use
     padded_total, room_for_all, room_in, same_section, section_of, start_of
-from Rattle.link.specs.Lemmas.Addresses use item_is_in_section
+from Rattle.link.specs.Lemmas.Addresses use item_is_in_section, item_starts_a_slot
 from Rattle.link.specs.Link use
     AllTargets, Defines, FitsPages, IsComplete, IsDefined, IsPlaceable, MayUse, definitions_of,
-    footprint, is_code, slot_size
+    footprint, is_code, is_thread_local, slot_size
 from Rattle.link.specs.Memory use initial_bytes
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.types use Data, Rodata, Text
@@ -25,7 +27,8 @@ from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.specs.Stubs use all_land, is_within, lands, reach
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
-    Branch26, Runtime, Start, contents-Contents as Kinds, relocation-Relocation as Relocation,
+    Branch26, Runtime, Start, contents-Contents as Kinds, relocation-Field as Field,
+    relocation-Relocation as Relocation,
     symbol-Symbol as Symbol
 from RattleLemmas.Lists use sum_by
 from RattleLemmas.Proofs.Lists.Sums use sum_by-cons
@@ -41,6 +44,7 @@ from std.Path use refl, ◌≡◌
 pub record IsFine (it : Definition) : Type 0 where
   pub is_placeable : IsPlaceable it
   pub is_plain : IsPlain it
+  pub are_at_words : AreAtWords (relocations_of it.contents)
   pub has_few_pointers : length (pointers_of it.contents) ≤ 1024
   pub is_small : is_code it.contents ≡ true → size_of it.contents ≤ 2 ^ 16
   pub keeps_size : (offset : Symbol → ℕ) → length (initial_bytes offset it) ≡ size_of it.contents
@@ -91,6 +95,19 @@ sum_with_one weight bound more (x ∷ xs) (suc one) each =
         grind only (each (suc k) default (omega only inside)) in
     let now : weight x ≤ bound = grind only (each 0 x (omega only)) in
     omega only (now, later, sum_by-cons weight x xs)
+
+-- For a program whose tables are small too.
+pub few_footprints : (all : List Definition)
+    → All IsFine all
+    → All (λ it. size_of it.contents ≤ 69632) all
+    → sum_by (λ it. footprint it.contents) all ≤ 102400 * length all
+few_footprints all are_fine are_short =
+    let each =
+      sum_by-le (λ (it : Definition). footprint it.contents) 102400 all
+        λ k default inside.
+          let fine = are_fine k default inside in
+          omega only (are_short k default inside, fine.is_plain, fine.has_few_pointers) in
+    omega only each
 
 code_room : (contents : Contents)
     → align_of contents ≤ 4096
@@ -153,11 +170,25 @@ all_land_in_each layout (it ∷ rest) each =
     grind_qf only (each 0 it (omega only),
       all_land_in_each layout rest (All-tail (λ it. lands_in layout it ≡ true) it rest each))
 
+holds_no_local : (contents : Contents)
+    → is_code contents ≡ true
+    → is_thread_local contents ≡ false
+holds_no_local (Kinds.ThreadLocal _ _) never = absurd (cc only never)
+holds_no_local _ _ = refl
+
+-- What reaches across 2 GiB is no `B` or `BL`.
+is_whole_branch : (field : Field) (place target : ℕ)
+    → (MAX_OFFSET ≤ reach field) ⊎ ((place % 4 ≡ 0) × (target % 4 ≡ 0))
+    → IsWholeBranch field place target
+is_whole_branch Branch26 _ _ (inl far) = absurd (omega only far)
+is_whole_branch Branch26 _ _ (inr whole) = omega only whole
+is_whole_branch _ _ _ _ = tt
+
 mod _ (objects : List Object) (small : IsSmall objects) where
   abbrev all : List Definition
   all = definitions_of objects
 
-  footprints : sum_by (λ it. footprint it.contents) all ≤ 2 ^ 29
+  pub footprints : sum_by (λ it. footprint it.contents) all ≤ 2 ^ 29
   footprints =
       let each =
         sum_with_one (λ (it : Definition). footprint it.contents) (2 ^ 17) (2 ^ 28) all small.tables
@@ -207,6 +238,36 @@ mod _ (objects : List Object) (small : IsSmall objects) where
         let it = get_or all k default in
         let place = rw (is_text it.contents is) at (item_is_in_section is_layout k default inside) in
         (place.0, omega only (place.1, is_layout.sizes_of.each Text, text))
+
+    -- All code starts a slot of 16 bytes, and has its branches at words.
+    starts_whole : (k : ℕ) (default : Definition)
+        → k < length all
+        → let it = get_or all k default in
+          is_code it.contents ≡ true
+          → address_in layout (symbol_of it) % 4 ≡ 0
+    starts_whole k default inside is =
+        let it = get_or all k default in
+        elim (item_starts_a_slot is_layout k default inside) [
+          | inr whole ↦ omega only whole
+          | inl (_, same) ↦
+              let suited = (small.are_fine k default inside).is_placeable.0.0 in
+              absurd (cc only (rw same at suited, holds_no_local it.contents is))
+        ]
+
+    pub branches_are_whole : BranchesAreWhole (address_in layout) all
+    branches_are_whole k default inside j other within =
+        let it = get_or all k default in
+        let r = get_or (relocations_of it.contents) j other in
+        let arrives = (small.each_arrives k default inside j other within).1 in
+        is_whole_branch r.field _ _ (
+          elim arrives [
+            | inl far ↦ inl far
+            | inr (_, (n, target, listed, is_at, (same, is_target))) ↦
+                let from = starts_whole k default inside (has_code it.contents (omega only within)) in
+                let to = rw (is_at, same) at (starts_whole n target listed (rw is_at is_target)) in
+                let word = (small.are_fine k default inside).are_at_words j other within in
+                inr (omega only (from, word), to)
+          ])
 
     each_lands_there : all_land_in layout all ≡ true
     each_lands_there =

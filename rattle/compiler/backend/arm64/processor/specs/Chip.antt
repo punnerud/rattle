@@ -4,10 +4,12 @@
 --
 -- X0 to X15 are `rax` to `r15`, and V0 to V7 have `xmm0` to `xmm7`. V16 and V17 stand for `ymm15`.
 
-from Arm64.Decode use Instr, casal, decode, ldaddal, richer, swpal
+from Arm64.Decode use Instr, add_stack, casal, decode, ldaddal, ldr, richer, str, swpal, unscaled
 from Arm64.Execute use
     Access, Machine, access_of, execute, holds, is_predictable, reads, runs, updates, wrap, writes
-from Arm64.Richer use load_acquire, store_release
+from Arm64.Richer use
+    Place, Richer, after_moving, before_moving, load_acquire, moves, moves_vector, pair, pair_vector,
+    store_release, sum_constant_at, sum_extended
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.assembler.specs.Encoding use condition_code, number, xmm_number
@@ -36,6 +38,39 @@ pub record IsNext (image : Image) (registers : Registers) (i : Instr) : Type 0 w
   pub has_word : HasWord image registers.pc word
   pub means : decode word ≡ some i
   pub runs : runs i registers ≡ true
+
+-- ## SP
+
+-- With register 31 as a base that moves.
+abbrev pub place_writes_sp : Place → Bool
+place_writes_sp (before_moving n _) = eqb n 31
+place_writes_sp (after_moving n _) = eqb n 31
+place_writes_sp _ = false
+
+abbrev pub richer_writes_sp : Richer → Bool
+richer_writes_sp (moves _ _ place _) = place_writes_sp place
+richer_writes_sp (moves_vector _ _ place _) = place_writes_sp place
+richer_writes_sp (pair _ place _ _) = place_writes_sp place
+richer_writes_sp (pair_vector _ place _ _) = place_writes_sp place
+richer_writes_sp (sum_constant_at _ sets _ d _) = not sets && eqb d 31
+richer_writes_sp (sum_extended _ sets _ _ d _ _) = not sets && eqb d 31
+richer_writes_sp _ = false
+
+abbrev pub writes_sp : Instr → Bool
+writes_sp (ldr _ unscaled _ _ _) = false
+writes_sp (ldr _ _ _ n _) = eqb n 31
+writes_sp (str _ unscaled _ _ _) = false
+writes_sp (str _ _ _ n _) = eqb n 31
+writes_sp (add_stack d _ _) = eqb d 31
+writes_sp (richer it) = richer_writes_sp it
+writes_sp _ = false
+
+-- Compiled code and our routines run no instruction that writes SP. What isn't an instruction there, such as a
+-- distance, may be equal to one, since nothing is said of it until it is run.
+pub record KeepsSp (i : Instr) : Type 0 where
+  pub leaves : writes_sp i ≡ false
+
+-- ## The access that an instruction makes
 
 abbrev pub wanted : Option Access → Option Processor.Access
 wanted none = none
@@ -70,9 +105,9 @@ abbrev pub is_exchange : Instr → Bool
 is_exchange (casal _ _ _ _) = true
 is_exchange _ = false
 
--- It runs whatever SP is, and asks nothing of the next word.
+-- It runs whatever SP is, leaves it, and asks nothing of the next word.
 abbrev pub is_ordinary : Instr → Bool
-is_ordinary i = not (is_exchange i) && is_predictable i
+is_ordinary i = not (writes_sp i) && not (is_exchange i) && is_predictable i
 
 -- ## A step
 
@@ -82,12 +117,17 @@ machine_of cpu = record { registers = cpu.registers; bytes = cpu.bytes }
 abbrev pub cpu_of : Machine → Cpu Registers
 cpu_of now = record { registers = now.registers; bytes = now.bytes }
 
+-- All that it takes to run an instruction, but for what it does to SP.
+abbrev pub MayRunBut : Image → Rights → Cpu Registers → Instr → Type 0
+MayRunBut image rights cpu i =
+    IsNext image cpu.registers i × IsFollowed image cpu.registers i × MayAccess rights i cpu.registers
+
 abbrev pub arm64_chip : Chip
 arm64_chip = record {
   Registers = Registers;
   program_counter = λ registers. registers.pc;
   MayRun = λ image rights cpu.
-      (i : Instr) × IsNext image cpu.registers i × IsFollowed image cpu.registers i × MayAccess rights i cpu.registers;
+      (i : Instr) × KeepsSp i × MayRunBut image rights cpu i;
   Step = λ image _ before after.
       (i : Instr) × IsNext image before.registers i × (after ≡ cpu_of (execute i (machine_of before)));
   register = λ registers r. registers.x (number r) % 2 ^ 64;

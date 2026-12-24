@@ -5,6 +5,7 @@
 
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ
+from Rattle.arm64_darwin.specs.Chip use darwin_chip
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Lemmas.Arriving use arrives_home
 from Rattle.arm64_darwin.specs.Lemmas.Calling use begun, call_of, processor
@@ -13,22 +14,29 @@ from Rattle.arm64_darwin.specs.Lemmas.Program use Compiled, program
 from Rattle.arm64_darwin.specs.Lemmas.Returning use Returns, gives
 use Rattle.arm64_darwin.specs.Lemmas.Sum
 use Rattle.arm64_darwin.specs.Lemmas.SumCode
-from Rattle.arm64_darwin.specs.Lemmas.Witness use
-    IsReady, IsWhole, RunsMain, a_file, a_process, are_apart, code_seen, is_linked, is_loaded,
-    is_whole_program, linking, names, objects, runs_main, setting, the_image
 from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct
-from Rattle.arm64_darwin.specs.System use IsDarwin
+from Rattle.arm64_darwin.specs.Lemmas.Witness use
+    IsReady, IsWhole, RunsMain, a_file, a_process, are_apart, can_start, code_seen, host, is_linked,
+    is_loaded, is_whole_program, linking, names, objects, on_darwin, quiet_at, runs_main, setting,
+    the_image, there
+from Rattle.arm64_darwin.specs.System use IsDarwin, on_stack
 from Rattle.arm64_darwin.specs.Writing use file_of
+from Rattle.arm64_loading.specs.Image use Image
+from Rattle.arm64_loading.specs.Lemmas.Starting use can_be_started, first_ram
 from Rattle.arm64_loading.specs.Started use Started
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.assembler.specs.Follows use Runs
+from Rattle.assembler.specs.Lemmas.Running use the_processor
 from Rattle.base.specs.Text use Bytes
 from Rattle.macho_image.specs.Image use IsLinked
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use linked_of
+from Rattle.x64_refinement.specs.Lemmas.Activation use Host, runner_of
 from Rattle.x64_refinement.specs.Linking use abi_of
 from RattleBehavior.Behavior use exited
 from RattleDenotation.Operations use Invocation
 use RattleDenotation.Program as Mir
 from RattleDenotation.Program use Program
+from RattleFunction.Function use Implements
 from RattleFunction.Processor use Cpu, plain, program_in
 from RattleFunction.Proofs.Compose use reaches_then
 from RattleFunction.Simulation use Reaches, arrives
@@ -49,19 +57,25 @@ from std.Path use refl, subst, subst⁻¹, ◌≡◌
 mod _ (it : Compiled) (code : ℕ) {file : Bytes} {process : Process}
     (linked : IsLinked (objects it) names file) (loaded : IsLoaded (file_of file) process) where
   -- Unless its stack runs out, `main` returns after finitely many moves and the process ends with that
-  -- status.
+  -- status, if SP is where `main` found it. Here a call of the runtime may return with any SP. `program_follows` has no
+  -- such premise: there each instruction that runs leaves SP.
   pub record EndsWith (now : Cpu Registers) : Type 1 where
     pub started : Started _ (the_image it linked loaded) now.bytes
     pub ends :
         let its = linking it linked loaded now.bytes started in
         let at = setting it linked loaded now.bytes started in
         (kernel : Kernel (processor its at 0))
-        → IsDarwin (abi_of arm64_chip its) kernel at.image process.address_of process.stack
+        → IsDarwin
+            (abi_of (darwin_chip (quiet_at process)) its)
+            (on_darwin (quiet_at process) {linking = its} kernel)
+            at.image process.address_of
+            (on_stack process.stack)
         → Reaches
             (processor its at 0)
             at
             (λ last.
-              Runs arm64_chip
+              last.cpu.registers.sp ≡ process.registers.sp
+              → Runs arm64_chip
                 (code_seen it linked loaded)
                 (plain process.may_read process.may_write)
                 (λ end. kernel.service_at end.registers ≡ some (ends_process (exited code)))
@@ -93,7 +107,7 @@ mod _ (it : Compiled) (code : ℕ) {file : Bytes} {process : Process}
         ends = λ kernel is_darwin.
             reaches_then 0 0
               (λ last _ _ home.
-                arrives (runs.ends kernel is_darwin last home.exit code home.is_value))
+                arrives λ same_sp. runs.ends kernel is_darwin last home.exit code home.is_value same_sp)
               (arrives_home (int u8 (pos code)) (call_of 0) refl (begun its at 0 now)
                 runs.follows_calls steps
                 (subst
@@ -105,16 +119,16 @@ mod _ (it : Compiled) (code : ℕ) {file : Bytes} {process : Process}
 -- ## The programs
 
 -- About any file that `macho_image` writes for the program, and any process that macOS makes of it.
-pub a_whole_program : {file : Bytes} {process : Process}
-    → (linked : IsLinked (objects Main.compiled) names file)
-      (loaded : IsLoaded (file_of file) process)
+pub a_whole_program :
+    {file : Bytes} {process : Process} (linked : IsLinked (objects Main.compiled) names file)
+    (loaded : IsLoaded (file_of file) process)
     → IsWhole Main.compiled linked loaded
 a_whole_program = is_whole_program Main.compiled
 
 -- The other program adds the numbers up to ten, in a loop that calls a function.
-pub sum_is_whole : {file : Bytes} {process : Process}
-    → (linked : IsLinked (objects SumCode.compiled) names file)
-      (loaded : IsLoaded (file_of file) process)
+pub sum_is_whole :
+    {file : Bytes} {process : Process} (linked : IsLinked (objects SumCode.compiled) names file)
+    (loaded : IsLoaded (file_of file) process)
     → IsWhole SumCode.compiled linked loaded
 sum_is_whole = is_whole_program SumCode.compiled
 
@@ -157,9 +171,9 @@ sum_is_correct =
     subst (λ (its : Program). IsCorrect its 0 (gives 55)) SumCode.is_of_the_sum Sum.is_correct
 
 -- So that is the status that the process ends with.
-pub sum_ends_with_55 : {file : Bytes} {process : Process}
-    → (linked : IsLinked (objects SumCode.compiled) names file)
-      (loaded : IsLoaded (file_of file) process) (now : Cpu Registers)
+pub sum_ends_with_55 :
+    {file : Bytes} {process : Process} (linked : IsLinked (objects SumCode.compiled) names file)
+    (loaded : IsLoaded (file_of file) process) (now : Cpu Registers)
     → IsReady SumCode.compiled linked loaded now
     → EndsWith SumCode.compiled 55 linked loaded now
 sum_ends_with_55 linked loaded = ends_with SumCode.compiled 55 linked loaded 200 computes_the_sum
@@ -169,3 +183,25 @@ pub sum_is_promised : (claim : Claim {0, 0}) → IsCorrect the_sum 0 claim → �
 sum_is_promised claim correct =
     Sum.is_promised claim
       (subst⁻¹ (λ (its : Program). IsCorrect its 0 claim) SumCode.is_of_the_sum correct)
+
+-- ## The backend's theorem isn't empty
+
+-- The file that there is for the sum, in the process that there is, once it's started.
+abbrev sum_image : Image (objects SumCode.compiled)
+sum_image = the_image SumCode.compiled there_is_a_sum.linked there_is_a_sum.loaded
+
+abbrev sum_ram : ℕ → ℕ
+sum_ram = first_ram (can_start SumCode.compiled) sum_image
+
+-- No premise is left.
+pub a_host : Host (linked_of (there SumCode.compiled there_is_a_sum.linked there_is_a_sum.loaded))
+a_host =
+    host SumCode.compiled there_is_a_sum.linked there_is_a_sum.loaded sum_ram
+      (can_be_started (can_start SumCode.compiled) sum_image)
+
+-- The bytes that the compiler wrote for `add_checked`, which `main` calls, implement its MIR.
+pub add_checked_implements : Implements (the_processor (runner_of a_host)) a_host.setting 1
+unfolding a_host
+add_checked_implements =
+    (sum_is_whole there_is_a_sum.linked there_is_a_sum.loaded).implements sum_ram
+      (can_be_started (can_start SumCode.compiled) sum_image) 1

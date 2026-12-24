@@ -64,19 +64,20 @@ types compiler/types core base memo walk encoding goal_lemmas std_lemmas limits 
 foreign {B}abi/ffi/foreign core base encoding goal_lemmas limits mir types std
 adapters {B}abi/ffi/adapters core foreign layout object runtime_words assembler base encoding goal_lemmas limits mir std
 hosted {B}abi/ffi/hosted core adapters object runtime assembler base goal_lemmas limits std
-x64_linking {B}codegen/common/linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface link object runtime assembler base mir std
-arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor base mir std
-arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor link arm64_linking base mir std
-arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_linking base mir std
-arm64_theorems {A}theorems core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory arm64_decoding arm64_order link arm64_linking arm64_loading arm64_witness base mir std
+linux {B}refinement/linux core std
+runtime_theory {B}runtime/theory core linux x64_refinement link object runtime assembler base std
+x64_linking {B}codegen/common/linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface link object runtime runtime_theory assembler base mir std
+arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_theory object assembler arm64_processor link base mir std
+arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_theory object assembler arm64_processor link base mir std
+arm64_theorems {A}theorems core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_theory object assembler arm64_processor arm64_theory arm64_decoding arm64_order link arm64_loading base mir std
 macho_image {B}macho/image core link object base goal_lemmas pool std
 machine {B}x86/machine core std_lemmas std
 ids {B}codegen/optimizing/ir/ids core machine goal_lemmas std_lemmas std
 wide_limits compiler/limits/optimizing core goal_lemmas std
 mid {B}codegen/optimizing/ir/mid core ids wide_run machine goal_lemmas std_lemmas wide_limits std
 o3_graph {B}codegen/common/graph core layout recipes x64_refinement x64_backend o3_interface ids mid wide_run object machine base goal_lemmas mir std
-codegen {B}codegen core hosted layout tables table_linking recipes x64_refinement x64_backend o3_graph o3_interface x64_linking link object runtime assembler base encoding goal_lemmas std_lemmas limits mir pool parallel std arm64_processor arm64_theory arm64_linking arm64_loading arm64_witness arm64_theorems
-arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_processor arm64_theory link macho_image arm64_linking arm64_loading arm64_witness arm64_order arm64_theorems base mir std
+codegen {B}codegen core hosted layout tables table_linking recipes x64_refinement x64_backend o3_graph o3_interface x64_linking link object linux runtime runtime_theory assembler base encoding goal_lemmas std_lemmas limits mir pool parallel std arm64_processor arm64_theory arm64_loading arm64_witness arm64_theorems
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_words arm64_runtime_words linux runtime_theory object assembler arm64_processor arm64_theory link macho_image arm64_loading arm64_witness arm64_order arm64_theorems base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -89,8 +90,6 @@ THEOREMS = {
     "arm64_theory": ["arm64_follows"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
-    "adapters": ["its functions meet their contracts"],
-    "hosted": ["its functions meet their contracts"],
     "layout": ["its functions meet their contracts"],
     "object": ["its functions meet their contracts"],
     "link": ["its functions meet their contracts"],
@@ -103,7 +102,7 @@ THEOREMS = {
     "o3_interface": ["its functions meet their contracts"],
     "arm64_processor": ["its lemmas and proofs"],
     "x64_linking": ["its proofs, without the modules in left_out.tsv"],
-    "arm64_linking": ["its lemmas and proofs"],
+    "runtime_theory": ["its proofs, without the modules in left_out.tsv"],
     "arm64_loading": ["can_be_started"],
     "arm64_witness": ["its lemmas and proofs"],
     "arm64_theorems": ["arm64_implements", "linked_implements", "a_host", "add_checked_implements", "never_race_in_turns", "runs_in_turns"],
@@ -112,16 +111,19 @@ THEOREMS = {
     "o3_graph": ["its functions meet their contracts"],
     "codegen": ["whole programs have code that does what their MIR says"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "still_darwin", "never_race_on_macos", "is_image", "asks"],
+    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "still_darwin", "never_race_on_macos", "is_image", "asks"],
 }
 
-# The original's proofs about a whole process of x86's Linux. They don't hold here yet, so they and the lines
-# that name them are left out. Nothing that is proved here uses them.
-WAITS = "Compiled Functions Holes Loads Locals Recipes Runtime Serving Statics Stubs Tables Theorem Values Words".split()
+# Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
+# them and the lines that name them. A theorem that needed one would be refused: the module isn't there.
+# The modules named here are left out too. `Bridge` runs the small machine on a chip, which over/'s `Follows` says in
+# another way. `Stubs` is about the linker's x86 code for a far call, and over/absent has the lemma that it needs.
+# `linux` keeps what is about the table of calls, and not what is about an x86 process.
+PARTLY = {"linux": set(), "runtime_theory": {"Lemmas.Bridge"}, "x64_linking": {"Lemmas.Stubs"}}
 
 # The logic's libraries: the folders of //bazel's own lists, and then the backend's.
 LOGIC_SETS = ("compiler_logic", "stated_logic", "logic", "linux_logic")
-LOGIC = [("RattleScripts", "build/scripts"), ("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
+LOGIC = [("RattleDarwin", "logic/darwin"), ("RattleScripts", "build/scripts"), ("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
          ("RattleFunction", B + "refinement/function"), ("RattleThreads", B + "refinement/threads"),
          ("RattleUsable", B + "abi/layout/usable"), ("RattleTables", B + "abi/tables/model"),
          ("RattleTableRuntime", B + "abi/tables/runtime"), ("RattleTableAssembly", B + "abi/tables/assembly"),
@@ -151,6 +153,27 @@ def fields_are_fresh():
     fields = importlib.util.module_from_spec(spec); spec.loader.exec_module(fields)
     found = fields.stale()
     if found: raise Surprise(f"run runtime_words/fields.py, as the decoder's tests have changed since it wrote {', '.join(found)}")
+
+
+def left_out(tree, crate):
+    """The modules of a crate in PARTLY that name a crate which isn't in CRATES or a module that is left out, and those
+    that need them."""
+    if crate not in PARTLY: return set()
+    names, needs, elsewhere = {}, {}, {}
+    for part, prefix in (("specs", ""), ("lemmas", "Lemmas/")):
+        at = f"{tree}/rattle/{CRATES[crate][0]}/{part}"
+        for f in files(at, ".antt"):
+            module = (prefix + f).removesuffix(".antt").replace("/", ".")
+            used = re.findall(r"^\s*(?:pub )?(?:from|use) Rattle\.(\w+)(?:\.specs\.([\w.]+))?", open(f"{at}/{f}").read(), re.M)
+            names[module] = {c for c, _ in used}
+            needs[module] = {m for c, m in used if c == crate}
+            elsewhere[module] = set(used)
+    out = PARTLY[crate] | {m for m in names if names[m] - set(CRATES)}
+    for other in PARTLY.keys() & below(crate):
+        gone = left_out(tree, other)
+        out |= {m for m in names if elsewhere[m] & {(other, g) for g in gone}}
+    while more := {m for m in names if m not in out and needs[m] & out}: out |= more
+    return out
 
 
 def lay_out(tree):
@@ -229,10 +252,12 @@ def fits_together(tree):
         return sources[crate]
     for crate, (folder, *_) in CRATES.items():
         if crate in LIBRARY or crate in ("std_lemmas", "goal_lemmas"): continue
+        without = left_out(tree, crate)
         for part in ("specs", "lemmas", "proofs"):
             at = f"{tree}/rattle/{folder}/{part}"
             for f in files(at, ".antt"):
-                if crate == "x64_linking" and set(re.findall(r"\w+", f)) & set(WAITS): continue
+                if ("Lemmas." * (part == "lemmas") + f.removesuffix(".antt").replace("/", ".")) in without: continue
+                if part == "proofs" and without: continue
                 text = re.sub(r"--.*", "", open(f"{at}/{f}").read())
                 for other, block in re.findall(r"^(?:pub )?from Rattle\.(\w+)\.types(?: \{[^}]*\})? use\s+((?:[^\n]+,\s+)*[^\n]+)", text, re.M):
                     if other not in CRATES or other in LIBRARY: continue
@@ -348,16 +373,25 @@ class Proof:
 
     def antt(self, crate, folder, prefix, only=""):
         at = f"{CRATES[crate][0]}/{folder}"
-        words = []
+        words, without = [], left_out(self.tree, crate)
+        every = {("Lemmas/" * (part == "lemmas") + f).removesuffix(".antt").replace("/", ".")
+                 for part in ("specs", "lemmas") for f in files(f"{self.src}/{CRATES[crate][0]}/{part}", ".antt")}
+        def stays(module): return module not in without or any(m.startswith(module + ".") and m not in without for m in every)
         for f in sorted(files(f"{self.src}/{at}", ".antt")):
             if only and f != only + ".antt" and not f.startswith(only + "/"): continue
-            module = f.removeprefix("Lemmas/").split("/")[0].removesuffix(".antt")
-            if crate == "x64_linking" and module in WAITS and (folder == "lemmas" or f.startswith("Lemmas/")): continue
+            module = ("Lemmas/" * (folder == "lemmas") + f).removesuffix(".antt").replace("/", ".")
             path = f"{at}/{f}"
-            if crate == "x64_linking" and folder == "specs" and f == "Lemmas.antt":
-                path = self.out + "/x64_linking.Lemmas.antt"
-                kept = [l for l in open(f"{self.src}/{at}/{f}") if not (l.startswith("pub mod ") and l.split()[2] in WAITS)]
-                open(path, "w").write("".join(kept))
+            text = open(f"{self.src}/{path}").read()
+            # A module that is left out keeps the lines that name those of its own which stay.
+            inside = "" if module == "Lib" else module + "."
+            stay = [m for m in re.findall(r"^pub mod (\w+)\n", text, re.M) if stays(inside + m)]
+            if folder == "proofs": kept = text
+            elif module in without: kept = "".join(f"pub mod {m}\n" for m in stay)
+            else: kept = re.sub(r"^pub mod (\w+)\n", lambda m: m[0] if m[1] in stay else "", text, flags=re.M)
+            if folder != "proofs" and module in without and not stay: continue
+            if kept != text:
+                path = f"{self.out}/{crate}.{module}.antt"
+                open(path, "w").write(kept)
             words += ["--antt", f"{prefix}{f}={path}"]
         return words
 
@@ -410,7 +444,7 @@ def only_contracts():
 
 def prove(proof, only=None):
     """`only` names the crates to prove, in place of all in THEOREMS. Then it's no full check."""
-    names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "order", "linking", "loading", "witness", "theorems", "darwin") for f in
+    names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "order", "loading", "witness", "theorems", "darwin") for f in
                      (f"{d}/{g}" for g in files(f"{HERE}/{d}", ".antt")))
     for name in (n for all in THEOREMS.values() for n in all if " " not in n):
         if not re.search(rf"^ *pub {name} :", names, re.M): raise Surprise(f"no {name} in the sources")
@@ -599,11 +633,11 @@ def wrong_theorems(tree, proof):
     return len(variants.REFUSED)
 
 
-def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems)/lemmas/(\w+)\.antt", said))
+def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|processor|theory|theorems|darwin)/(?:lemmas|specs)/(\w+)\.antt", said))
 
 
 # About several threads: what `arm64_theorems` says of accesses, pages and turns. Each names the module that has to refuse it.
-WRONG_THREADS = [
+WRONG_RACES = [
     # Several accesses in one instruction.
     ("an atomic access in several pieces", [("    → ¬ Orders i\n    → (action", "    → ¬ ⊥\n    → (action")], "Acting"),
     ("a piece that loads something else than what is there", [("× (n ≡ seen a)\n    pub", "× (n ≡ n)\n    pub")], "Acting"),
@@ -652,9 +686,9 @@ WRONG_THREADS = [
 ]
 
 
-def wrong_threads(tree, proof):
+def wrong_races(tree, proof):
     keep = OUT + "/wrong"
-    for name, edits, module in WRONG_THREADS:
+    for name, edits, module in WRONG_RACES:
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
         file = f"theorems/lemmas/{module}.antt"
@@ -666,7 +700,7 @@ def wrong_threads(tree, proof):
         refused.keep(OUT + "/said", name, said)
         print(f"refused in {module}: {name}", flush=True)
     shutil.rmtree(keep)
-    return len(WRONG_THREADS)
+    return len(WRONG_RACES)
 
 
 def wrong_words(tree, proof):
@@ -768,6 +802,117 @@ def wrong_limits(tree, proof):
         else: print(f"refused in {why}: {name}", flush=True)
     shutil.rmtree(keep)
     return len(WRONG_LIMITS), sum(1 for *_, why in WRONG_ENCODER + WRONG_WRITER if why)
+
+
+# The routines that call libSystem. Where a routine's words change, so does what is said of them, if the change is about more than the words.
+WRONG_SYSTEM = [
+    ("only a comment about a routine", "Sleeping", [("-- ## The words.", "-- ## Words.")], None),
+    ("a routine that loses the limit of the stack", "Library", [("move 26 14, move 27 15 ]", "move 26 14, move 27 14 ]")], "Library"),
+    ("a `wake` that wakes one where all are asked for", "Sleeping", [("0xB4000068, 0xD2802020, 0xF2A02000,", "0xB4000068, 0xD2800020, 0xF2A02000,")], "Sleeping"),
+    ("a `wait` that sleeps for ever if its timeout is over", "Sleeping", [("move 3 1, 0xB4000103,", "move 3 1, 0xD503201F,")], "Sleeping"),
+    ("an `unmap_pages` that takes the rest of its last page", "../specs/Freed",
+     [("inner_end address size = (address + size + 4095)", "inner_end address size = (address + size + 16383)")], "Unmapping"),
+    ("an `unmap_pages` that takes the start of its first page", "../specs/Freed",
+     [("inner_start address = (address + 16383) / 16384", "inner_start address = address / 16384")], "Unmapping"),
+    ("a C that keeps 16 bytes of the stack", "../specs/Threads", [("      → after.sp ≡ before.sp\n  pub new_stack", "      → after.sp + 16 ≡ before.sp\n  pub new_stack")], "Promise"),
+    ("a new thread that may begin without room", "../specs/Threads", [("→ HasRoom may_call child.sp", "→ HasRoom may_call parent.sp")], "Promise"),
+]
+
+
+# What a system frees of a range that a program unmaps, and the words that a caller leaves for a new thread, in the thread
+# model. It is checked by itself, as a library.
+REFINEMENT = "rattle/compiler/backend/refinement"
+WRONG_THREADS = [
+    ("Machine", "only a comment in the thread model", "-- What the system's routine asks", "-- What a system's routine asks", None),
+    ("Machine", "a system that may free the page after the range", "      → in_range (whole_pages part) address ≡ true\n  -- How many words",
+     "      → in_range (range part.start ((part.size + 4095) / 4096 * 4096 + 4096)) address ≡ true\n  -- How many words", "Proofs/Steps/Sound"),
+    ("Machine", "unmapping that changes the byte after the range", "            stable = λ other address.\n                not (in_range (whole_pages part) address) && now.stable other address;\n          })\n      keeps_pages",
+     "            stable = λ other address.\n                not (in_range (whole_pages part) address) && now.stable other address;\n            memory = record now.memory {\n              ram = λ address. cond (eqb address (end_of (whole_pages part))) 0 (now.memory.ram address);\n            };\n          })\n      keeps_pages", "Proofs/Steps/Services"),
+    ("Stubs", "a new thread that finds other words than the caller left", "        → bytes address ≡ words address)\n      → Then",
+     "        → bytes address ≡ suc (words address))\n      → Then", "Proofs/Solo/Routines"),
+    ("Stubs", "words that the caller leaves outside the new stack", "      (words : ℕ → ℕ) × 8 * suc n ≤ region.stack.size\n      × Stores build scratch_of words (suc n) (handed_from build (suc n) region)",
+     "      (words : ℕ → ℕ) × 8 * suc n ≤ region.stack.size\n      × Stores build scratch_of words (suc n) (end_of region.stack)", "Proofs/Solo/Routines"),
+    # The pages that a system closes below a new thread's region.
+    ("Machine", "a system that won't close the pages, with no thread counted as refused", " (record now {\n            ledger.refused_threads = suc now.ledger.refused_threads;\n          })\n      grants_thread",
+     " now\n      grants_thread", "Proofs/Steps/Services"),
+    ("Machine", "closed pages that the system may hand out again", "      starts_closing : {part : Range}\n          → now.memory.buffers id ≡ []\n          → KernelStep registers (closes part) entered working (record now {\n            mapped = λ address. not (in_range (whole_pages part) address) && now.mapped address;\n            leaving = λ address. in_range (whole_pages part) address || now.leaving address;",
+     "      starts_closing : {part : Range}\n          → now.memory.buffers id ≡ []\n          → KernelStep registers (closes part) entered working (record now {\n            mapped = λ address. not (in_range (whole_pages part) address) && now.mapped address;", "Proofs/Steps/Services"),
+    ("Stubs", "a thread that starts though the pages below it couldn't be closed", "        ((error : ℕ) → OnResult build scratch_of (negsuc error) (GivesBack new) cpu)\n        × ((number : ℕ)\n",
+     "        ((error : ℕ) → OnResult build scratch_of (negsuc error) (HandsOver build.host.handed invocation new) cpu)\n        × ((number : ℕ)\n", "Proofs/Solo/Routines"),
+    ("Stubs", "a thread that starts with the pages below it open", "  Closes (suc n) invocation new =\n      Requests build scratch_of (closes (range (new.start - suc n) (suc n))) λ cpu.\n        ((error : ℕ) → OnResult build scratch_of (negsuc error) (GivesBack new) cpu)\n        × ((number : ℕ)\n            → OnResult build scratch_of (pos number) (HandsOver build.host.handed invocation new) cpu)\n",
+     "  Closes (suc _) invocation new = HandsOver build.host.handed invocation new\n", "Proofs/Solo/Routines",
+     # The proof starts the thread too, so what refuses it is that the pages were never closed.
+     [("Proofs/Solo/Routines", ("      closing_below (suc n) pages has_guard", "      mapping : {has_moved : Bool} (first"),
+       "      closing_below (suc _) pages _ is_region _ first j before hands =\n          handing build.host.handed (fresh pages) is_region (λ _ _. (refl, refl)) first j before hands\n\n")]),
+    ("Stubs", "closed pages that reach into the new stack", "(closes (range (new.start - suc n) (suc n)))", "(closes (range (new.start - suc n) (suc n + 4096)))", "Proofs/Guards",
+     # The rule and the routine's proof ask for the same pages, so what refuses it is that they aren't apart from the region.
+     [("Proofs/Solo/Routines", "closes (range (pages.start - suc n) (suc n)) in", "closes (range (pages.start - suc n) (suc n + 4096)) in"),
+      ("Proofs/Solo/Routines", "(closes (range (pages.start - guard) guard)))", "(closes (range (pages.start - guard) (guard + 4096))))"),
+      ("Proofs/Protocol", "(closes (range (pages.start - build.host.guard) build.host.guard))", "(closes (range (pages.start - build.host.guard) (build.host.guard + 4096)))"),
+      ("Proofs/Guards", "(whole_pages (range (pages.start - guard) guard)) address ≡ false", "(whole_pages (range (pages.start - guard) (guard + 4096))) address ≡ false")]),
+    ("Stubs", "a region that goes back without the pages below it", "      Requests build scratch_of (unmaps (guarded build new))\n", "      Requests build scratch_of (unmaps new)\n", "Proofs/Solo/Routines"),
+]
+
+
+def check_library(folder):
+    r = subprocess.run([ANTT, "check", "-j", "1", folder], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def wrong_threads():
+    """In a copy of the library, with links to those that it stands on."""
+    tree = OUT + "/wrong-threads"
+    shutil.rmtree(tree, ignore_errors=True)
+    os.makedirs(f"{tree}/{REFINEMENT}")
+    os.symlink(REPO + "/antt", tree + "/antt")
+    for name in ("logic", "antt"): os.symlink(f"{REPO}/rattle/{name}", f"{tree}/rattle/{name}")
+    for name in sorted(os.listdir(f"{REPO}/{REFINEMENT}")):
+        if name != "threads": os.symlink(f"{REPO}/{REFINEMENT}/{name}", f"{tree}/{REFINEMENT}/{name}")
+    shutil.copytree(f"{REPO}/{REFINEMENT}/threads", f"{tree}/{REFINEMENT}/threads")
+    for file, name, old, new, module, *follows in WRONG_THREADS:
+        was = {}
+        for file, old, new in [(file, old, new)] + sum(follows, []):
+            at = f"{tree}/{REFINEMENT}/threads/src/{file}.antt"
+            whole = open(at).read()
+            was.setdefault(at, whole)
+            if isinstance(old, tuple):  # from the first text up to the second
+                if any(whole.count(end) != 1 for end in old): raise Surprise(f"no such text for: {name}")
+                old = whole[whole.index(old[0]):whole.index(old[1])]
+            if not old or whole.count(old) != 1: raise Surprise(f"no such text for: {name}")
+            with open(at, "w") as out: out.write(whole.replace(old, new))
+        code, said = check_library(f"{tree}/{REFINEMENT}/threads")
+        refused = re.findall(r"threads/src/([\w/]+)\.antt: \d+ declaration\(s\) admitted, [1-9]\d* rejected", said)
+        if module is None:
+            if code: raise Surprise(f"the control was refused: {name}:\n{said[-3000:]}")
+            print(f"accepted: control, {name}", flush=True)
+        elif module not in refused or "Proofs/Theorem" not in refused: raise Surprise(f"{name}: refused in {refused}, not in {module} and the theorem")
+        else: print(f"refused in {module} and the theorem: {name}", flush=True)
+        for at, whole in was.items():
+            with open(at, "w") as out: out.write(whole)
+    shutil.rmtree(tree)
+    return sum(1 for it in WRONG_THREADS if it[4])
+
+
+def wrong_system(tree, proof):
+    return wrong_in(tree, proof, "arm64_darwin", [(name, os.path.normpath(f"darwin/lemmas/{file}.antt"), edits, module) for name, file, edits, module in WRONG_SYSTEM])
+
+
+def wrong_in(tree, proof, crate, variants):
+    keep = OUT + "/wrong"
+    for name, file, edits, module in variants:
+        shutil.rmtree(keep, ignore_errors=True)
+        subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+        at = changed(tree, file, edits)
+        code, said = Proof(tree, keep).contracts(crate)
+        os.remove(at); os.symlink(f"{HERE}/{file}", at)
+        if module is None:
+            if code: raise Surprise(f"the control was refused: {name}:\n{said[:3000]}")
+            print(f"accepted: control, {name}", flush=True)
+        elif not code: raise Surprise(f"accepted, but wrong: {name}")
+        elif module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
+        else: print(f"refused in {module}: {name}", flush=True)
+    shutil.rmtree(keep, ignore_errors=True)  # with no variants there is none
+    return sum(1 for *_, module in variants if module)
 
 
 def odd_code(tree, proof):
@@ -1116,7 +1261,9 @@ def main():
     words = wrong_words(tree, proof)
     limits, in_code = wrong_limits(tree, proof)
     claims = wrong_theorems(tree, proof)
-    threads = wrong_threads(tree, proof)
+    races = wrong_races(tree, proof)
+    system = wrong_system(tree, proof)
+    threads = wrong_threads()
     odd_code(tree, proof)
     word_with_stub(tree, proof)
     field_with_stub(tree, proof)
@@ -1130,7 +1277,7 @@ def main():
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
     print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {limits} wrong limits of a form and {in_code} in the encoder, {claims} that bring a proof of their own, {threads} about several threads, {ordering} wrong variants of order/, {macos} of what is said of macOS's answers, code of one byte, a stub for a NearWord, a reference that may get a stub, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, {len(variants.ORDER_ONLY)} that only change the order between threads are accepted, as the theorem says nothing of it. The wrong models are refused "
+          f"{words} wrong encodings, {limits} wrong limits of a form and {in_code} in the encoder, {claims} that bring a proof of their own, {races} about several threads on this processor, {threads} wrong thread models, {system} wrong routines that call libSystem, {ordering} wrong variants of order/, {macos} of what is said of macOS's answers, code of one byte, a stub for a NearWord, a reference that may get a stub, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, {len(variants.ORDER_ONLY)} that only change the order between threads are accepted, as the theorem says nothing of it. The wrong models are refused "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "

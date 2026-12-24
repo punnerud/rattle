@@ -1,0 +1,371 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- No `munmap` of a process takes any thread's own libSystem stack: not a spawn's, not a thread's last one, and not one
+-- that the program asks for. So none pulls the stack from under the C function that runs it.
+--
+-- Of macOS this takes only where a new thread's stack is, and that `mmap` gives none of it away while the thread lives
+-- (`KeepsStacks`). That SP is still there when a thread calls C is proved, from each instruction that it runs (`KeepsSp`).
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Promise use step_keeps_sp
+from Rattle.arm64_darwin.specs.Threads use
+    KeepsStacks, RunsApart, at_first, goes_on, sp_in, stack_around, stacks_after
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from RattleFunction.Processor use
+    Cpu, Rights, atomic, plain, reads, updates, writes
+from RattleInstances.Behavior use Source
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleLanguage.Options use is_some
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use
+    Action, CanAct, Holds, Log, Permits, lets_read, loads, locks, read_by, replayed, stores
+from RattleThreads.Kernel use Service, unmaps, whole_pages
+from RattleThreads.Machine use
+        Host, KernelStep, Label, MayRetire, Phase, Process, ProcessStep, Task, UserStep, abandons,
+    absent, acts, begins, by_kernel, by_user, clobbers, clobbers_early, copies, ends, entered,
+    enters, executing, flushes, flushes_early, gathers, grants_pages, grants_stack, grants_thread,
+    has_advised, has_closed, has_copied, has_discarded, has_set_up, has_told, has_yielded,
+    in_kernel, keeps_pages, leaves, moves_pages, ready, refuses_closing, refuses_move,
+    refuses_pages, refuses_stack, refuses_thread, removes_pages, replies, reserves_pages, resumes,
+    retires, retries, sends, set_up, settles, skips_sleep, sleeps, starts_closing, starts_discard,
+    stops_sleeping, takes_advice, tells_size, uses_stack, wakes_some, withdraws, woken_up
+from RattleThreads.Runs use FollowsSource, IsSound, ProcessSteps, stays, then_steps
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)}
+    (host : Host (processor_of (darwin_chip quiet) abi))
+    (gives_back : (before after : Registers) (result : ℤ)
+      → host.kernel.Resumes before result after
+      → after.sp ≡ before.sp) where
+  abbrev Now : Type 0
+  Now = Process (processor_of (darwin_chip quiet) abi)
+
+  abbrev One : Type 0
+  One = Task (processor_of (darwin_chip quiet) abi)
+
+  -- ## A step moves no thread's SP
+
+  reads_only : (rights : Rights) (action : Action)
+      → Permits rights action
+      → (address : ℕ) → is_some (read_by action address) ≡ true → lets_read rights address ≡ true
+  reads_only (plain _ _) _ permits address does = permits.0 address does
+  reads_only (atomic (reads _)) (loads _) covers address does = sym (covers address) ∙ does
+  reads_only (atomic (updates _)) (locks _ _) covers address does = sym (covers.0 address) ∙ does
+  reads_only (atomic (writes _)) (stores _) _ _ none_read = absurd (cc only none_read)
+  reads_only (atomic (reads _)) (stores _) none_there _ _ = absurd none_there
+  reads_only (atomic (reads _)) (locks _ _) none_there _ _ = absurd none_there
+  reads_only (atomic (writes _)) (loads _) none_there _ _ = absurd none_there
+  reads_only (atomic (writes _)) (locks _ _) none_there _ _ = absurd none_there
+  reads_only (atomic (updates _)) (loads _) none_there _ _ = absurd none_there
+  reads_only (atomic (updates _)) (stores _) none_there _ _ = absurd none_there
+
+  -- The thread can make the instruction alone, since it is sound, and alone it doesn't write SP.
+  retires_there : (now : Now) (id : ThreadId) (start : Registers) (log : Log) (last : Action)
+      (registers : Registers)
+      → IsSound host now id
+      → now.tasks id ≡ executing start log
+      → CanAct now.memory id last
+      → MayRetire host (now.stable id) start log last registers
+      → registers.sp ≡ start.sp
+  retires_there now id start log last registers sound is_task can may =
+      let (rights, bytes, alone, _, _, sees, _) = sound.instruction start log is_task in
+      let it = may rights bytes alone in
+      let finds : Holds (replayed log bytes) (read_by last) =
+        λ address n is_read.
+          sees address (reads_only rights last it.0 address (ap is_some is_read)) ∙ can.finds address n is_read in
+      step_keeps_sp {abi = abi} rights _ _ alone.may_run (it.1 (finds, alone.replays))
+
+  -- A thread that has a task after its own step had SP there before.
+  abbrev Stays : (before after : One) → Type 0
+  Stays before after =
+      (sp : ℕ) → sp_in after ≡ some sp → sp_in before ≡ some sp
+
+  mod _ (now : Now) (id : ThreadId) (sound : IsSound host now id) where
+    at_own : (task : One) (other : ThreadId)
+        → Stays (now.tasks id) task
+        → Stays (now.tasks other) (cond (eqb other id) task (now.tasks other))
+    at_own task other own =
+        by_test (eqb other id)
+          (λ same.
+            let is : other ≡ id = grind_qf only same in
+            λ sp has. ap (λ n. sp_in (now.tasks n)) is ∙ own sp (rw same at has))
+          (λ differs sp has. rw differs at has)
+
+    -- What a step does to the tasks, and to the pages that are out of use.
+    record Changes (after : Now) : Type 0 where
+      tasks : ((after.task_count ≡ now.task_count) × ((other : ThreadId) → Stays (now.tasks other) (after.tasks other)))
+        ⊎ ((after.task_count ≡ suc now.task_count)
+          × ((other : ThreadId)
+            → eqb other now.task_count ≡ false
+            → Stays (now.tasks other) (after.tasks other)))
+      leaving : (address : ℕ)
+          → after.leaving address ≡ true
+          → now.mapped address || now.leaving address ≡ true
+
+    was_leaving : (address : ℕ)
+        → now.leaving address ≡ true
+        → now.mapped address || now.leaving address ≡ true
+    was_leaving address is = grind_qf only is
+
+    user_step : {task : One} {label : Label} {after : Now}
+        → UserStep host now id task label after
+        → now.tasks id ≡ task
+        → Changes after
+    user_step (begins {start} _) is_task = record {
+      tasks = inl (refl, λ other. at_own (executing start []) other λ sp has. ap sp_in is_task ∙ has);
+      leaving = was_leaving;
+    }
+    user_step (acts {start} {log} action _ _) is_task = record {
+      tasks = inl (refl, λ other. at_own (executing start (action ∷ log)) other λ sp has. ap sp_in is_task ∙ has);
+      leaving = was_leaving;
+    }
+    user_step (retires {start} {log} last registers can may) is_task = record {
+      tasks = inl (refl, λ other. at_own (ready registers) other λ sp has.
+          ap sp_in is_task ∙ ap some (sym (retires_there now id start log last registers sound is_task can may))
+          ∙ has);
+      leaving = was_leaving;
+    }
+    user_step (enters {registers} _) is_task = record {
+      tasks = inl (refl, λ other. at_own (in_kernel registers _ entered) other λ sp has. ap sp_in is_task ∙ has);
+      leaving = was_leaving;
+    }
+    user_step (resumes {before} {after = registers} {result} is_resumed) is_task = record {
+      tasks = inl (refl, λ other. at_own (ready registers) other λ sp has.
+          ap sp_in is_task ∙ ap some (sym (gives_back before registers result is_resumed)) ∙ has);
+      leaving = was_leaving;
+    }
+    user_step leaves _ = record {
+      tasks = inl (refl, λ other. at_own absent other λ sp has. absurd (cc only has));
+      leaving = was_leaving;
+    }
+
+    kernel_step :
+        {registers : Registers} {service : Service} {phase next : Phase} {after : Now}
+        → KernelStep host now id registers service phase next after
+        → now.tasks id ≡ in_kernel registers service phase
+        → Changes after
+    kernel_step (grants_thread child _ _ _) _ = record {
+      tasks = inr (refl, λ other differs sp has. rw differs at has);
+      leaving = was_leaving;
+    }
+    kernel_step (wakes_some is_woken _ _ _ _) _ = record {
+      tasks = inl (refl, λ other. woken (is_woken other) (now.tasks other));
+      leaving = was_leaving;
+    }
+      where
+        woken : (test : Bool) (task : One) → Stays task (cond test (woken_up task) task)
+        woken false _ _ has = has
+        woken true (ready _) _ has = has
+        woken true (executing _ _) _ has = has
+        woken true (in_kernel _ _ _) _ has = has
+        woken true absent _ has = has
+    kernel_step (starts_discard {part} _) is_task = record {
+      tasks = inl (refl, λ _ _ has. has);
+      leaving = λ address is.
+          let taken = sound.discarding _ part address is_task in
+          grind_qf only (is, taken);
+    }
+    kernel_step (starts_closing {part} _) is_task = record {
+      tasks = inl (refl, λ _ _ has. has);
+      leaving = λ address is.
+          let taken = sound.closing _ part address is_task in
+          grind_qf only (is, taken);
+    }
+    kernel_step (removes_pages _ _) _ = record {
+      tasks = inl (refl, λ _ _ has. has);
+      leaving = λ address is. grind_qf only is;
+    }
+    kernel_step (grants_pages _ _ _ _ _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (has_discarded _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (has_closed _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (refuses_closing _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (moves_pages _ _ _ _ _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (grants_stack _ _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step reserves_pages _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step takes_advice _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (has_advised _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (refuses_pages _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (keeps_pages _ _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (refuses_move _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (refuses_thread _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step set_up _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (has_set_up _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (tells_size _ _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (has_told _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step refuses_stack _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step ends _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (sleeps _ _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step retries _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step settles _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (skips_sleep _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (stops_sleeping _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (has_yielded _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step gathers _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (uses_stack _ _ _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step sends _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (replies _ _ _ _ _ _ _ _ _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (copies _ _ _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (has_copied _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step abandons _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (clobbers _ _ _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step withdraws _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    kernel_step (clobbers_early _ _ _) _ = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+
+    process_step : {label : Label} {after : Now} → ProcessStep host now id label after → Changes after
+    process_step (by_user is_task step) = user_step step is_task
+    process_step (by_kernel {registers} {service} {next} {after} is_task step) =
+        let it = kernel_step step is_task in
+        let asks : One = in_kernel registers service next in
+        let own : Stays (now.tasks id) asks = λ sp has. ap sp_in is_task ∙ has in
+        record {
+          tasks = elim it.tasks [
+            | inl (same, others) ↦ inl (same, λ other.
+                still asks (after.tasks other) other own (others other))
+            | inr (more, others) ↦ inr (more, λ other differs.
+                still asks (after.tasks other) other own (others other differs))
+          ];
+          leaving = it.leaving;
+        }
+      where
+        still : (asks last : One) (other : ThreadId)
+            → Stays (now.tasks id) asks
+            → Stays (now.tasks other) last
+            → Stays (now.tasks other) (cond (eqb other id) asks last)
+        still asks last other own rest =
+            by_test (eqb other id)
+              (λ same.
+                let is : other ≡ id = grind_qf only same in
+                λ sp has. ap (λ n. sp_in (now.tasks n)) is ∙ own sp (rw same at has))
+              (λ differs sp has. rest sp (rw differs at has))
+    process_step (flushes _ _ _) = record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+    process_step (flushes_early _ _ _ _ _ _) =
+        record { tasks = inl (refl, λ _ _ has. has); leaving = was_leaving }
+
+  -- ## A run whose steps keep macOS's promise
+
+  mod _ (below above : ℕ) where
+    -- Each thread is on the stack that it began on, and nothing that the program has mapped is there.
+    pub record IsApart (stacks : ThreadId → ℕ) (now : Now) : Type 0 where
+      pub stays_put : (id : ThreadId) (sp : ℕ) → sp_in (now.tasks id) ≡ some sp → sp ≡ stacks id
+      pub is_apart : (id : ThreadId) (sp address : ℕ)
+          → sp_in (now.tasks id) ≡ some sp
+          → in_range (stack_around below above sp) address ≡ true
+          → now.mapped address || now.leaving address ≡ false
+
+    after_step : {stacks : ThreadId → ℕ} {now next : Now} {label : Label} (id : ThreadId)
+        → IsSound host now id
+        → ProcessStep host now id label next
+        → KeepsStacks host below above stacks now next
+        → IsApart stacks now
+        → IsApart (stacks_after stacks now next) next
+    after_step {stacks} {now} {next} id sound step promise before =
+        let it = process_step now id sound step in
+        -- One that was there keeps its SP, and its stack.
+        let old : (other : ThreadId) (sp : ℕ)
+              → sp_in (now.tasks other) ≡ some sp
+              → stacks_after stacks now next other ≡ stacks other
+              → (sp ≡ stacks_after stacks now next other)
+                × ((address : ℕ)
+                  → in_range (stack_around below above sp) address ≡ true
+                  → next.mapped address || next.leaving address ≡ false) =
+          λ other sp had same_stack.
+            let put = before.stays_put other sp had in
+            (put ∙ sym same_stack, λ address inside.
+              let was = before.is_apart other sp address had inside in
+              let free =
+                promise.maps_apart other address (ap is_some had) (rw put at inside)
+                  (grind_qf only was) in
+              by_test (next.leaving address)
+                (λ is. absurd (cc only (it.leaving address is, was)))
+                (λ is_not. grind_qf only (free, is_not))) in
+        let all : (other : ThreadId) (sp : ℕ)
+              → sp_in (next.tasks other) ≡ some sp
+              → (sp ≡ stacks_after stacks now next other)
+                × ((address : ℕ)
+                  → in_range (stack_around below above sp) address ≡ true
+                  → next.mapped address || next.leaving address ≡ false) =
+          λ other sp has.
+            elim it.tasks [
+              | inl (same, others) ↦ old other sp (others other sp has) (
+                  let equal : eqb next.task_count now.task_count ≡ true = grind_qf only same in
+                  rw equal refl)
+              | inr (more, others) ↦
+                  let grew : eqb next.task_count now.task_count ≡ false = grind_qf only more in
+                  by_test (eqb other now.task_count)
+                    (λ is_new.
+                      let is : other ≡ now.task_count = grind_qf only is_new in
+                      (rw (grew, is_new, has) refl, λ address inside.
+                        -- By its value, so that a weaker promise is refused with an example.
+                        let nothing_there =
+                          promise.begins_apart sp address grew
+                            (ap (λ n. sp_in (next.tasks n)) (sym is) ∙ has) inside in
+                        grind_qf only nothing_there))
+                    (λ is_old. old other sp (others other is_old sp has) (rw (grew, is_old) refl))
+            ] in
+        record {
+          stays_put = λ other sp has. (all other sp has).0;
+          is_apart = λ other sp address has inside. (all other sp has).1 address inside;
+        }
+
+    one_more : {first now next : Now} {label : Label} {labels : List Label} (id : ThreadId)
+        → ProcessSteps host first labels now
+        → now.ended ≡ none
+        → ProcessStep host now id label next
+        → (more : List Label) × ProcessSteps host first more next
+    one_more {label} id stays not_ended step = (label ∷ [], then_steps id not_ended step stays)
+    one_more id (then_steps {label = earlier} other runs one rest) not_ended step =
+        let (labels, steps) = one_more id rest not_ended step in
+        (earlier ∷ labels, then_steps other runs one steps)
+
+    steps_of : {first now : Now} {stacks : ThreadId → ℕ}
+        → RunsApart host below above first stacks now
+        → (labels : List Label) × ProcessSteps host first labels now
+    steps_of (at_first _) = ([], stays)
+    steps_of (goes_on id before runs step _) = one_more id (steps_of before).1 runs step
+
+    mod _ {source : Source} {first : Now} (follows : FollowsSource host source first) where
+      pub stacks_are_apart : {stacks : ThreadId → ℕ} {now : Now}
+          → RunsApart host below above first stacks now
+          → IsApart stacks now
+      stacks_are_apart (at_first starts) = record {
+        stays_put = λ id sp has. (starts id sp has).0;
+        is_apart = λ id sp address has inside. (starts id sp has).1 address inside;
+      }
+      stacks_are_apart (goes_on {now} id before runs step promise) =
+          let (labels, steps) = steps_of before in
+          after_step id (follows.is_sound labels now steps runs id) step promise (stacks_are_apart before)
+
+      pub unmaps_no_stack : {stacks : ThreadId → ℕ} {now : Now}
+          → RunsApart host below above first stacks now
+          → now.ended ≡ none
+          → (id other : ThreadId) (asking : Registers) (part : Range) (sp : ℕ)
+          → now.tasks id ≡ in_kernel asking (unmaps part) entered
+          → sp_in (now.tasks other) ≡ some sp
+          → (address : ℕ)
+          → in_range (stack_around below above sp) address ≡ true
+          → in_range (whole_pages part) address ≡ false
+      unmaps_no_stack {now} run runs id other _ part sp asks has address inside =
+          let (labels, steps) = steps_of run in
+          let taken = (follows.is_sound labels now steps runs id).unmapping address in
+          let apart = (stacks_are_apart run).is_apart other sp address has inside in
+          grind_qf only (rw asks at taken, apart)
+
+-- `main`'s stack ends 64 KiB below the SP that `dyld` gives (`stack_end` in `Correct`), and is the only thing that the
+-- first process has mapped. So the promise is kept at the start where C uses no more than those 64 KiB.
+pub main_stack_is_apart : (below above size sp address : ℕ)
+    → below ≤ 65536
+    → 65536 + size ≤ sp
+    → in_range (stack_around below above sp) address ≡ true
+    → in_range (range (sp - 65536 - size) size) address ≡ false
+main_stack_is_apart below above size sp address is_small has_room inside =
+    grind_qf only (is_small, has_room, inside)

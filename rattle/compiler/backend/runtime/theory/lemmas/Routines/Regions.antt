@@ -3,7 +3,7 @@
 
 -- The routines that map pages, and that start a thread.
 
-from Prim.Native.Nat use max, suc, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from Prim.Native.Nat use max, suc, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.assembler.specs.Follows use Chip, core_of
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Loaded use Linked
@@ -12,7 +12,7 @@ from Rattle.assembler.types use Rdi, Rdx, Rsi
 from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbols
 from Rattle.runtime_theory.specs.Built use IsBuilt, settings_address
 from Rattle.runtime_theory.specs.Lemmas.Asking use
-    asks, asks_linux, asks_reading, gets, gets_reading, joins, on_answer, on_result
+    IsWaiting, asks, asks_linux, asks_reading, gets, gets_reading, joins, on_answer, on_result
 from Rattle.runtime_theory.specs.Lemmas.Bridge use At, Implies, shows_itself
 from Rattle.runtime_theory.specs.Lemmas.Locking use at_swap, clears, defaults, releases
 from Rattle.runtime_theory.specs.Lemmas.Regions use HasLocalsOnTop
@@ -31,22 +31,26 @@ from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleDenotation.Intrinsics use null
 from RattleDenotation.Operations use Invocation, call
 from RattleFunction.Processor use Cpu, Routine
-from RattleIntegers.Integer use negsuc, pos
+from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, end_of, range
 from RattleLanguage.Options use is_some
-from RattleLanguage.Syntax use Ty, u64
+from RattleLanguage.Syntax use Ty, i64, u64
 from RattleLanguage.Types use scalar
-from RattleLanguage.Value use Callee, Pointer, Value, bool, int, ptr, to_function
+from RattleLanguage.Value use
+    Callee, Pointer, Value, bool, from_bits, int, ptr, to_function
 from RattleMemory.Memory use pointer_into
-from RattleThreads.Build use ArePages, Build, IsRegion, Region, kept_at, region_in
+from RattleThreads.Build use
+    ArePages, Build, IsRegion, Region, guarded_by, kept_at, past_guard, region_in
+from RattleThreads.Kernel use maps, unmaps
 from RattleThreads.Stubs use
-    Condition, DoesMap, DoesSpawn, HasImage, IsAtLock, Knowledge, MakesRoom, MapsRegion, Releases,
-    Reuses, RunsWithin, StartsThread, Takes
+    Closes, Condition, DoesMap, DoesSpawn, GivesBack, HandsOver, HasImage, IsAtLock, Knowledge,
+    MakesRoom, MakesRoomWith, MapsRegion, OnResult, Releases, Requests, Reuses, RunsWithin,
+    StartsThread, Takes
 from native.Bool use eqb
 from std.Bool use Bool, false, true, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
-from std.Path use refl, sym, ◌∙◌, ◌≡◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ {chip : Chip} {interface : Interface} {linked : Linked}
     {build : Build (processor_of chip (abi_for chip interface))}
@@ -76,6 +80,24 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
       releases built _ (releases built _ afterwards (joins built Done) 1 omega) (joins built _) 0
         omega pc s
 
+  -- A service was refused. Regions may wait in the slots, as no pages are closed below them.
+  on_refusal : (routine : Routine) (arguments : List Value) (value : Value) {Next : ℕ → Goal}
+      {cpu : Cpu chip.Registers} (result : ℤ)
+      → IsWaiting chip (abi_for chip interface) build.host.kernel build.host.image scratch Next cpu
+      → ((word pc : ℕ) (s : Core)
+          → word < 2 ^ 64
+          → from_bits i64 word ≡ result
+          → Next word pc s
+          → At chip (MakesRoomWith build region known routine arguments start 0 value) pc s)
+      → OnResult build scratch result (MakesRoom build region known routine arguments start value)
+          cpu
+  on_refusal routine arguments value {cpu = cpu} result waiting after =
+      subst
+        (λ guard.
+          OnResult build scratch result
+            (MakesRoomWith build region known routine arguments start guard value) cpu)
+        (sym built.closes_nothing) (on_result built result _ waiting after)
+
   pub does_map : (size : ℕ)
       → let arguments = [ int u64 (pos size) ] in
         IsCalledAs Routine.map_pages arguments
@@ -98,7 +120,8 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
                   | true ↦ λ small. inl (
                       begins_with _ sized (to_map omega) λ _ waiting.
                         (λ error.
-                            on_result built (negsuc error) _ waiting
+                            on_refusal Routine.map_pages [ int u64 (pos size) ] (ptr null)
+                              (negsuc error) waiting
                               λ word _ _ is_word is_error after.
                                 makes_room _ (λ _ _. gives_pointer [ in_word ] null omega)
                                   (after.failed (sign_of word is_word (negsuc error) is_error)),
@@ -112,7 +135,8 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
                   | false ↦ λ large. inr (
                       begins_with _ sized (to_map omega) λ _ waiting.
                         (λ error.
-                            on_result built (negsuc error) _ waiting
+                            on_refusal Routine.map_pages [ int u64 (pos size) ] (ptr null)
+                              (negsuc error) waiting
                               λ word _ _ is_word is_error after.
                                 makes_room _ (λ _ _. gives_pointer [ in_word ] null omega)
                                   (after.failed (sign_of word is_word (negsuc error) is_error)),
@@ -140,8 +164,32 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
     mod _ (is_called : IsCalledAs Routine.spawn arguments) where
       gives_up : {pc : ℕ} {s : Core}
           → GivesUp build.host.image linked (defaults built) scratch first pc s
-          → At chip (MakesRoom build region known Routine.spawn arguments start (bool false)) pc s
+          → At chip
+              (MakesRoomWith build region known Routine.spawn arguments start 0 (bool false))
+              pc s
       gives_up = makes_room _ λ _ _. gives_bool [ in_word, in_word, in_word ] false
+
+      -- It asks for the region alone.
+      gives_back : (new : Range) {cpu : Cpu chip.Registers}
+          → Requests build scratch
+              (unmaps new)
+              (λ cpu.
+                (result : ℤ)
+                → OnResult build scratch result
+                    (MakesRoom build region known Routine.spawn arguments start (bool false)) cpu)
+              cpu
+          → GivesBack build region known Routine.spawn arguments start new cpu
+      gives_back new {cpu} =
+          subst
+            (λ guard.
+              Requests build scratch
+                (unmaps (guarded_by build guard new))
+                (λ cpu.
+                  (result : ℤ)
+                  → OnResult build scratch result
+                      (MakesRoom build region known Routine.spawn arguments start (bool false)) cpu)
+                cpu)
+            (sym built.closes_nothing)
 
       starts_thread : (new : Range)
           → ArePages build new
@@ -153,7 +201,8 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
                 (stack_of built (region_in build new)))
               pc s
           → At chip
-              (StartsThread build region known Routine.spawn arguments start invocation new)
+              (StartsThread build region known Routine.spawn arguments start 0 (λ _. 0) invocation
+                new)
               pc s
       starts_thread new is_new _ _ clones =
           let (has_origin, is_function) = has_pointer Rdi is_called.1.has_arguments.0 in
@@ -166,9 +215,13 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
                     gives_bool [ in_word, in_word, in_word ] true
                       (after.succeeded (omega only sign) sign.1),
                 λ error. on_answer built (negsuc error) _ cloning λ it _ _ is_word is_error after.
-                  asks built _ (after.failed (sign_of it is_word (negsuc error) is_error))
-                    (unmaps_region built new is_new new.size refl)
-                    λ _ unmapping result. on_result built result _ unmapping λ _ _ _ _ _. gives_up,
+                  λ registers shows. gives_back new (
+                    asks built _ (after.failed (sign_of it is_word (negsuc error) is_error))
+                      (unmaps_region built new is_new new.size refl)
+                      (λ _ unmapping result.
+                        on_refusal Routine.spawn arguments (bool false) result unmapping
+                          λ _ _ _ _ _. gives_up)
+                      registers shows),
                 λ n after child forks still_knows.
                   let (is_next, is_zero, same) =
                     built.is_linux.forks cpu.registers child.registers cloning.pc
@@ -180,6 +233,46 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
                     (still_knows (to_function origin callee) is_function)
                     (still_knows argument.provenance is_public)
                     (rw (← has_origin, ← has_argument, is_next) begins))
+
+      -- There are no words to leave, so the thread starts at once.
+      hands_over : (new : Range)
+          → ArePages build new
+          → (pc : ℕ) (s : Core)
+          → Runs build.host.image scratch scratch
+              (IsCloning build.host.image linked
+                (defaults built)
+                scratch first
+                (stack_of built (region_in build new)))
+              pc s
+          → At chip
+              (HandsOver build region known Routine.spawn arguments start build.host.handed invocation
+                new)
+              pc s
+      hands_over new is_new pc s clones =
+          subst
+            (λ count.
+              At chip
+                (HandsOver build region known Routine.spawn arguments start count invocation new)
+                pc s)
+            (sym built.hands_nothing) (starts_thread new is_new pc s clones)
+
+      -- What it owes for its mapping if this many bytes are closed below the region.
+      abbrev Maps : (guard : ℕ) → Condition build
+      Maps guard =
+          Requests build scratch
+            (maps (guarded_by build guard (range 0 (build.region_size asked))).size) λ cpu.
+            ((error : ℕ)
+              → OnResult build scratch
+                  (negsuc error)
+                  (MakesRoom build region known Routine.spawn arguments start (bool false))
+                  cpu)
+            × ((address : ℕ)
+                → let new = range (past_guard build guard address) (build.region_size asked) in
+                  ArePages build new
+                  → OnResult build scratch
+                      (pos address)
+                      (Closes build region known Routine.spawn arguments start guard invocation new)
+                      cpu)
 
       on_top : (new : Range) → HasLocalsOnTop linked (stack_of built (region_in build new))
       on_top _ = (rw built.has_align.0, built.has_align.1)
@@ -197,19 +290,30 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
           → At chip
               (MapsRegion build region known Routine.spawn arguments start invocation asked)
               pc s
-      maps_region {readable} is_readable runs =
+      maps_region {readable} is_readable runs registers shows =
+          subst (λ guard. Maps guard _) (sym built.closes_nothing) (
           asks_reading built readable _ is_readable runs
             (to_map_stack (omega only (built.region_size asked)))
-            λ _ mapping.
-              (λ error. on_result built (negsuc error) _ mapping λ word _ _ is_word is_error after.
-                  gives_up (after.failed (sign_of word is_word (negsuc error) is_error)),
+            (λ cpu mapping.
+              (λ error. on_refusal Routine.spawn arguments (bool false) (negsuc error) mapping
+                  λ word _ _ is_word is_error after. gives_up (after.failed (sign_of word is_word (negsuc error) is_error)),
                 λ address is_new.
-                  on_result built (pos address) _ mapping λ word pc s is_word is_address mapped.
-                    let new = range address (build.region_size asked) in
-                    let sizes = stack_fits built new is_new in
-                    starts_thread new is_new pc s (
-                      (rw (sign_of word is_word (pos address) is_address).0 at mapped).succeeded _ _
-                        sizes.1 sizes.0.0 (on_top new)))
+                  let new = range address (build.region_size asked) in
+                  let sizes = stack_fits built new is_new in
+                  subst
+                    (λ count.
+                      OnResult build scratch
+                        (pos address)
+                        (HandsOver build region known Routine.spawn arguments start count invocation
+                          new)
+                        cpu)
+                    (sym built.hands_nothing)
+                    (on_result built (pos address) _ mapping
+                      λ word pc s is_word is_address mapped.
+                        starts_thread new is_new pc s (
+                          (rw (sign_of word is_word (pos address) is_address).0 at mapped).succeeded
+                            _ _ sizes.1 sizes.0.0 (on_top new)))))
+            registers shows)
 
       takes : {IfEmpty : Goal} (index : ℕ) (Else : Condition build)
           → index < 2
@@ -237,7 +341,7 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
                   let sizes = stack_fits built new is_new in
                   (count, omega only built.has_locals,
                     omega only (is_new.3, built.least_region_size, built.has_locals),
-                    clears built _ (starts_thread new is_new) count _
+                    clears built _ (hands_over new is_new) count _
                       (omega only (is_new, sizes.1, built.has_locals)) next last
                       (after.1 (λ never. omega only (never, is_new.1)) count
                         (omega only built.has_locals) _ _ sizes.1 sizes.0.0 (on_top new))
@@ -286,7 +390,7 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
       by_size false differs = inl (
           maps_region (λ _ wanted. grind_qf only wanted) (finds false differs) start.registers
             (shows_itself built.follows start))
-      by_size true same = inr (
+      by_size true same = inr (built.closes_nothing,
           gets_reading built readable scratch (λ _. false) _ _ _ first
             (λ _ wanted. grind_qf only wanted) (finds true same)
             (λ next last _.

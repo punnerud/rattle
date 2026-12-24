@@ -1,41 +1,73 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- The system calls that a program's text names. `Proofs/Calls` shows that it makes no others.
+-- What a program's text asks of the system: calls by name, and the rest together. `Proofs/Calls`
+-- shows that it asks for nothing else.
 
 from Prim.Native.String use String
 from RattleLanguage.Syntax use
     Arms, Body, Function, FunctionId, Rvalue, Statement, arm, assign, block, intrinsic, loop,
-    otherwise, skip, switch, system_call, with_storage, with_witness, ◌⨾◌
+    map_pages, otherwise, remap_pages, skip, spawn, switch, system_call, unmap_pages, wait, wake,
+    with_storage, with_witness, ◌⨾◌
 from std.Bool use Bool, true, ◌&&◌
 from std.Option use Option, some
 from std.Path use ◌≡◌
 
-mod _ (may_call : (name : String) → Bool) where
-  abbrev pub rvalue_calls_only : Rvalue → Bool
-  rvalue_calls_only (intrinsic (system_call name) _) = may_call name
-  rvalue_calls_only _ = true
+-- What a program may ask of the system.
+pub record Allows : Type 0 where
+  pub calls : (name : String) → Bool
+  pub asks : Bool  -- for pages or a thread, to wait and to wake
+
+abbrev pub only_named : (may_call : (name : String) → Bool) → Allows
+only_named may_call = record { calls = may_call; asks = true }
+
+mod _ (allows : Allows) where
+  abbrev pub rvalue_asks_only : Rvalue → Bool
+  rvalue_asks_only (intrinsic (system_call name) _) = allows.calls name
+  rvalue_asks_only (intrinsic map_pages _) = allows.asks
+  rvalue_asks_only (intrinsic unmap_pages _) = allows.asks
+  rvalue_asks_only (intrinsic remap_pages _) = allows.asks
+  rvalue_asks_only (intrinsic spawn _) = allows.asks
+  rvalue_asks_only (intrinsic wait _) = allows.asks
+  rvalue_asks_only (intrinsic wake _) = allows.asks
+  rvalue_asks_only _ = true
 
   abbrev mutual
-    pub calls_only : Body → Bool
-    calls_only skip = true
-    calls_only (first ⨾ rest) = statement_calls_only first && calls_only rest
+    pub asks_only : Body → Bool
+    asks_only skip = true
+    asks_only (first ⨾ rest) = statement_asks_only first && asks_only rest
 
-    pub statement_calls_only : Statement → Bool
-    statement_calls_only (assign _ rvalue) = rvalue_calls_only rvalue
-    statement_calls_only (with_storage _ _ body) = calls_only body
-    statement_calls_only (with_witness _ _ _ _ body) = calls_only body
-    statement_calls_only (Statement.cond _ on_true on_false) =
-        calls_only on_true && calls_only on_false
-    statement_calls_only (switch _ arms) = arms_call_only arms
-    statement_calls_only (block body) = calls_only body
-    statement_calls_only (loop body) = calls_only body
-    statement_calls_only _ = true
+    pub statement_asks_only : Statement → Bool
+    statement_asks_only (assign _ rvalue) = rvalue_asks_only rvalue
+    statement_asks_only (with_storage _ _ body) = asks_only body
+    statement_asks_only (with_witness _ _ _ _ body) = asks_only body
+    statement_asks_only (Statement.cond _ on_true on_false) =
+        asks_only on_true && asks_only on_false
+    statement_asks_only (switch _ arms) = arms_ask_only arms
+    statement_asks_only (block body) = asks_only body
+    statement_asks_only (loop body) = asks_only body
+    statement_asks_only _ = true
 
-    pub arms_call_only : Arms → Bool
-    arms_call_only (arm _ body rest) = calls_only body && arms_call_only rest
-    arms_call_only (otherwise body) = calls_only body
+    pub arms_ask_only : Arms → Bool
+    arms_ask_only (arm _ body rest) = asks_only body && arms_ask_only rest
+    arms_ask_only (otherwise body) = asks_only body
+
+  abbrev pub AskOnly : (FunctionId → Option Function) → Type 0
+  AskOnly functions =
+      (id : FunctionId) (f : Function) → functions id ≡ some f → asks_only f.body ≡ true
+
+mod _ (may_call : (name : String) → Bool) where
+  abbrev pub rvalue_calls_only : Rvalue → Bool
+  rvalue_calls_only = rvalue_asks_only (only_named may_call)
+
+  abbrev pub calls_only : Body → Bool
+  calls_only = asks_only (only_named may_call)
+
+  abbrev pub statement_calls_only : Statement → Bool
+  statement_calls_only = statement_asks_only (only_named may_call)
+
+  abbrev pub arms_call_only : Arms → Bool
+  arms_call_only = arms_ask_only (only_named may_call)
 
   abbrev pub CallOnly : (FunctionId → Option Function) → Type 0
-  CallOnly functions =
-      (id : FunctionId) (f : Function) → functions id ≡ some f → calls_only f.body ≡ true
+  CallOnly = AskOnly (only_named may_call)

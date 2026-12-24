@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The 64 bytes of a `pthread_attr_t`, and what three functions of libSystem do to them.
+--
+-- How libSystem writes them is its own. What counts is the size of the stack that they ask for, which is a function of them:
+-- `none` if they aren't set up. Bytes that hold more than a size, such as a stack's address or a port, count as not set up
+-- here too, and no program of ours makes any.
+--
+-- From Apple's published libpthread, `src/pthread.c`: 514 (macOS 13.0), 519 (14.0), 535 (15.0), 536 (15.4 to 15.6), 539
+-- (26.0 to 26.2), 539.80.3 (26.3) and 539.100.4 (26.4). `pthread_attr_init` and `_setstacksize` have the same text in all of them.
+--
+-- - `pthread_attr_init` copies the default over all 64 bytes and gives 0. Its manual page allows a failure, and so does this.
+-- - `pthread_attr_setstacksize` writes the size and gives 0, or gives `EINVAL` and writes nothing: if the bytes aren't set up,
+--   or the size is under 16 KiB or not in whole pages. It rounds a multiple of 4 KiB up to 16 KiB first, so only a size in
+--   pages of 16 KiB is sure to be the one that is kept.
+-- - `pthread_attr_destroy` clears the signature and gives 0 if the bytes are set up, or else gives `EINVAL`. From 535 on it
+--   gives back a port if they hold one, which may be refused, and then they stay set up. The default holds none, and
+--   `_setstacksize` puts none there.
+
+from Prim.Native.Nat use ℕ, ◌%◌
+from RattleDarwin.Words use int
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+pub data Prepares : Type 0 where
+  sets_up : Prepares  -- pthread_attr_init
+  sets_size : Prepares  -- pthread_attr_setstacksize
+  takes_down : Prepares  -- pthread_attr_destroy
+
+mod _ (stack_asked : (content : List ℕ) → Option ℕ) where
+  -- What the caller must have shown of the bytes. `pthread_create` asks the same as the last two.
+  abbrev pub MayPrepare : Prepares → (content : List ℕ) → Type 0
+  MayPrepare sets_up _ = Unit
+  MayPrepare _ content = stack_asked content ≢ none
+
+  -- `size` is X1, and `answer` is X0 afterwards.
+  abbrev pub Prepared : Prepares → (size answer : ℕ) (before after : List ℕ) → Type 0
+  Prepared sets_up _ answer _ after = int answer ≡ 0 → stack_asked after ≢ none
+  Prepared sets_size size answer before after =
+      (int answer ≡ 0 → size % 16384 ≡ 0 → stack_asked after ≡ some size)
+      × (¬ (int answer ≡ 0) → stack_asked after ≡ stack_asked before)
+  Prepared takes_down _ answer _ after = (int answer ≡ 0) × (stack_asked after ≡ none)

@@ -6,26 +6,28 @@
 
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
+from Rattle.arm64_darwin.specs.Lemmas.Correct use Covers, Suits
 from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
-from Rattle.arm64_darwin.specs.Lemmas.Image use HoldsBody
+from Rattle.arm64_darwin.specs.Lemmas.Image use HoldsBody, SuitsLoader
 from Rattle.arm64_darwin.specs.Lemmas.Listed use HasList
 from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct, AreOutside
 from Rattle.arm64_darwin.specs.MachO use File, Name, page
 from Rattle.arm64_darwin.specs.System use IsDarwin
-from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan
+from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan, file_of
 from Rattle.arm64_loading.specs.Image use Image as Loaded
-from Rattle.arm64_theory.specs.Chip use arm64_chip
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Machine use stored
 from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Link use definitions_of
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.specs.Types.SectionSizes use Sizes
 from Rattle.macho_image.specs.Image use HasSizes, IsLinked
 from Rattle.object.specs.Object use Object
+from RattleBehavior.Behavior use IsSafe, Source
 from RattleFunction.Processor use Cpu, Image
-from RattleLanguage.Bytes use Range
 from RattleThreads.Kernel use Kernel
 from std.Bool use Bool
 from std.List use List, [], ◌∷◌
@@ -45,22 +47,33 @@ is_loaded _ _ it = grind (it, it.parses, it.slides, it.is_low, it.are_bytes, it.
     it.has_arguments)
 
 is_darwin :
-    (abi : Running.Abi arm64_chip) (kernel : Kernel (processor_of arm64_chip abi)) (image : Image)
-    (address_of : Name → ℕ) (stack : Range)
-    → IsDarwin abi kernel image address_of stack
+    (quiet : Quiet) (abi : Running.Abi (darwin_chip quiet))
+    (kernel : Kernel (processor_of (darwin_chip quiet) abi)) (image : Image) (address_of : Name → ℕ)
+    (may_call : Name → ℕ → Bool)
+    → IsDarwin abi kernel image address_of may_call
     → ⊥
-is_darwin _ _ _ _ _ it = grind (it, it.is_not_run, it.panics, it.overflows, it.serves, it.resumes)
+is_darwin _ _ _ _ _ _ it = grind (it, it.is_quiet, it.finds_error, it.is_not_run, it.panics,
+    it.overflows, it.serves, it.resumes, it.keeps_stack, it.new_stack_has_room)
 
 has_library : (address_of : Name → ℕ) (image : Image)
     → AreDistinct address_of
     → AreOutside address_of image
     → ⊥
-has_library _ _ distinct outside = grind (distinct, outside)
+has_library _ _ distinct outside = grind (distinct, distinct.among, distinct.no_silent,
+    distinct.silent, outside, outside.calls, outside.silent)
 
 is_written : (plan : Plan) (body file : Bytes) → IsWritten plan body file → ⊥
 is_written _ _ _ it =
     grind
       (it, it.fits, it.size, it.has_headers, it.has_body, it.body_size, it.has_table, it.has_links)
+
+-- The linker's result, with the premise about its thread locals.
+is_linked_small :
+    (objects : List Object) (names : List Name) (file : Bytes) (it : IsLinked objects names file)
+    → SuitsLoader it.layout objects
+    → ⊥
+is_linked_small _ _ _ it suited =
+    grind (suited, suited.has_small_locals, suited.are_whole, it.is_layout, it.has_pages, it.is_aligned, it.can_join, it.has_sizes)
 
 holds_body :
     (sizes : Sizes) (body : Bytes) (base : ℕ) (ram : ℕ → ℕ) → HoldsBody sizes body base ram → ⊥
@@ -75,13 +88,10 @@ is_plan : (layout : Layout) (start : ℕ) (plan : Plan)
 is_plan _ _ _ it aligned pages =
     grind (it, it.text, it.variables, it.zeros, it.end, it.entry, aligned, pages)
 
-is_linked : (objects : List Object) (names : List Name) (file : Bytes)
-    → IsLinked objects names file
-    → ⊥
-is_linked _ _ _ it =
-    grind
-      (it, it.is_layout, it.has_pages, it.is_aligned, it.can_join, it.is_body, it.has_sizes,
-        it.has_names, it.is_written)
+is_linked :
+    (objects : List Object) (names : List Name) (file : Bytes) → IsLinked objects names file → ⊥
+is_linked _ _ _ it = grind (it, it.is_layout, it.has_pages, it.is_aligned, it.can_join, it.is_body,
+    it.has_sizes, it.has_names, it.is_written)
 
 is_given : (main room pointer sp leave back : ℕ) (ram : ℕ → ℕ) (now : Cpu Registers)
     → (room % 16 ≡ 0) × (room + 65536 < 2 ^ 47) × (back < 2 ^ 47)
@@ -95,4 +105,18 @@ is_given _ _ _ _ _ _ _ _ place it = grind (place, it, it.at, it.has_sp, it.has, 
 has_list : (objects : List Object) (image : Loaded objects) (readable writable : ℕ → Bool)
     → HasList image readable writable
     → ⊥
-has_list _ _ _ _ it = grind (it, it.is_there, it.ends, it.can_read, it.can_fill)
+has_list _ _ _ _ it = grind (it, it.can_read, it.can_fill)
+
+-- What `program_follows` asks of a program, together with a file and a process of it.
+suits :
+    (source : Source) (objects : List Object) (names : List Name) (file : Bytes) (process : Process)
+    (it : Suits source objects) (linked : IsLinked objects names file)
+    → IsLoaded (file_of file) process
+    → SuitsLoader linked.layout objects
+    → Covers linked.layout source.config
+    → IsSafe source
+    → ⊥
+suits _ _ _ _ _ it linked loaded suited covers safe = grind (it, it.fits, it.no_holes, it.has_main,
+    it.has_tables, it.is_listed, it.is_named, it.is_start, it.size_fits, it.overflow, it.panic,
+    it.no_inputs, it.no_bounds, it.no_foreign, it.has_all, it.keeps, it.routines, it.has_stack,
+    linked, linked.has_pages, linked.has_sizes, loaded, loaded.has_stack, suited, suited.has_small_locals, suited.are_whole, covers, safe)

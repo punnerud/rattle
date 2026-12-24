@@ -1,0 +1,171 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `main`'s first call, as the original's theorem about threads asks for it. `Calling.antt` has the same for
+-- one function on its own, in a program without statics. Here memory and tables are any that the
+-- program starts with, and what follows the call is the end of the process.
+--
+-- After `main_begins` in `runtime/theory/lemmas/Threads.antt`.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Calling use call_of, status
+from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_code
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+from Rattle.arm64_darwin.specs.Lemmas.Kept use BeginsWith
+from Rattle.arm64_darwin.specs.Lemmas.Word use read_u8
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, exits, symbol_of as symbol_for_call
+from Rattle.arm64_darwin.specs.Told use as_told
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, stored_writes
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.x64_refinement.specs.Linking use Linking, abi_of
+from RattleBehavior.Behavior use exited
+from RattleDenotation.Operations use call
+from RattleFunction.Function use routine_of
+from RattleFunction.Processor use Cpu, Processor, Rights, plain
+from RattleLanguage.Bytes use Range, end_of, in_range, range
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Provenance
+from RattleThreads.Build use Build, Region
+from RattleThreads.Kernel use Kernel, ends_process
+from RattleThreads.Stubs use Condition, Knowledge, RunsTo, has_run, runs_one, stack_below
+from native.List use get_or
+from std.Bool use Bool, false, true
+from std.List use [], ◌∷◌
+from std.Logic use inl
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev Goal : Quiet → Linking → Processor
+Goal quiet linking = processor_of (darwin_chip quiet) (abi_of (darwin_chip quiet) linking)
+
+mod _ (quiet : Quiet) (linking : Linking) (build : Build (Goal quiet linking)) where
+  -- The same steps, as the theorem about threads counts them.
+  pub as_run :
+      {rights : Rights} {Then : Cpu Registers → Type 0} {Now : Condition build}
+      {now : Cpu Registers}
+      → Runs arm64_chip build.host.image rights Then now
+      → ((last : Cpu Registers) → Then last → Now last)
+      → RunsTo build rights Now now
+  as_run (Runs.arrives there) means = has_run (means _ there)
+  as_run (Runs.advances may next) means =
+      runs_one (inl may)
+        λ after stepped. as_run (next after (runs_code quiet build.host.image may stepped)) means
+
+  mod _ (region : Region) (id : FunctionId) (main floor size sp leave back : ℕ) (ram : ℕ → ℕ)
+      (has_main : build.host.image.entry (routine_of (call_of id)) ≡ some main)
+      (has_stack : region.stack ≡ range (floor - size) size)
+      (has_pointer : (region.first_local + build.thread_pointer_offset) % 2 ^ 64 ≡ 0)
+      (is_for_x86 : build.source.program.declarations.target ≡ x86_64)
+      (floor_is_whole : floor % 16 ≡ 0) (floor_is_low : floor < 2 ^ 47)
+      (has_room : (4120 ≤ size) × (size ≤ floor)) (back_is_low : back < 2 ^ 47) where
+    abbrev pub Given : Cpu Registers → Type 0
+    Given =
+        Knows main sp [ (4, floor - 8), (14, 0), (15, floor - size + 4112), (13, leave), (12, sp) ]
+          (stored 8 (floor - 8) back ram)
+
+    -- What is left to do when `main` has returned.
+    abbrev pub Ends : Type 0
+    Ends =
+        (readable writable : (address : ℕ) → Bool) (now : Cpu Registers)
+        → now.registers.pc ≡ back
+        → now.registers.x 13 % 2 ^ 64 ≡ leave
+        → Runs arm64_chip build.host.image (plain readable writable)
+            (λ last.
+              (last.registers.pc ≡ leave)
+              × (last.registers.sp ≡ now.registers.sp)
+              × (last.registers.x 0 ≡ now.registers.x 0)
+              × (last.bytes ≡ now.bytes))
+            now
+
+    -- The start code's way to `main`, which writes only the address that `main` returns to.
+    abbrev pub Arrives : Cpu Registers → Type 0
+    Arrives first =
+        (readable writable : (address : ℕ) → Bool)
+        → ((address : ℕ)
+            → is_some (build.host.image.bytes address) ≡ true
+            → readable address ≡ true)
+        → ((address : ℕ) → in_range (range (floor - 8) 8) address ≡ true → writable address ≡ true)
+        → Runs arm64_chip build.host.image (plain readable writable) Given first
+
+    mod _ (address_of : Name → ℕ) (may_call : Name → (stack_pointer : ℕ) → Bool)
+        (kernel : Kernel (Goal quiet linking)) (is_told : build.host.kernel ≡ as_told kernel)
+        (is_darwin : IsDarwin
+          (abi_of (darwin_chip quiet) linking)
+          kernel build.host.image address_of may_call)
+        (is_exit : address_of (symbol_for_call exits) ≡ leave)
+        (Good : Registers → Type 0)
+        (gives_call : (registers : Registers) → Good registers → MayCall may_call registers.sp)
+        (ends : Ends) where
+      abbrev Described : Knowledge build → Provenance → Type 0
+      Described later =
+          ((Goal quiet linking).cache build.source.program build.host.image).Describes later.tables
+
+      pub main_begins : (known : Knowledge build) (first : Cpu Registers)
+          → first.bytes ≡ ram
+          → Arrives first
+          → BeginsWith
+              Good
+              build region known
+              (call (record { id = id; generic_args = [] }) [] status)
+              first
+      main_begins known first same_ram arrives _ _ readable writable can_write can_read =
+          let top = floor - 8 in
+          let in_scratch : (address : ℕ)
+              → in_range (range top 8) address ≡ true
+              → stack_below build region (end_of region.stack) address ≡ true =
+            λ address inside. rw has_stack (grind_qf only (inside, has_room)) in
+          as_run
+            (arrives readable writable (λ address found. can_read address (grind_qf only found))
+              λ address inside. can_write address (in_scratch address inside))
+            λ now given.
+              let returns : load 8 (now.registers.x 4 % 2 ^ 64) now.bytes ≡ back =
+                rw (given.has.0, given.has_ram)
+                  (load-stored 8 top back ram ∙ omega only back_is_low) in
+              (λ address outside.
+                  let apart : in_range (range top 8) address ≡ false =
+                    grind_qf only (in_scratch address, outside) in
+                  ap (λ (bytes : ℕ → ℕ). bytes address) given.has_ram
+                  ∙ (stored_writes 8 top back ram).keeps address (grind_qf only apart)
+                  ∙ ap (λ (bytes : ℕ → ℕ). bytes address) (sym same_ram),
+                (0,
+                ((has_main ∙ ap some (sym given.at),
+                  record {
+                    has_arguments = tt;
+                    has_descriptor = λ _ never. absurd (omega only never);
+                    has_result_place = record {
+                      is_above =
+                          rw (has_stack, given.has.0) (omega only (has_room, floor_is_low),
+                              omega only (has_room, floor_is_low));
+                      each = λ _ never. grind_qf only never;
+                    };
+                    can_return = rw returns back_is_low;
+                    is_aligned = rw given.has.0 (omega only (floor_is_whole, has_room));
+                    has_thread_pointer = given.has.1.0 ∙ sym has_pointer;
+                    has_limit = rw (has_stack, given.has.1.1.0) refl;
+                    is_above_limit = rw (given.has.0, given.has.1.1.0) (omega only has_room);
+                  }),
+                λ later result last has_room_there returned code is_code readable writable _ _.
+                  let back_again = rw is_code at returned in
+                  let same = λ (k : ℕ). ap (λ saved. get_or saved k 0) back_again.keeps_registers in
+                  let has_status : last.registers.x 0 % 2 ^ 64 % 2 ^ 8 ≡ code =
+                    read_u8 (Described later) later.memory build.source.program.declarations
+                      is_for_x86 code (last.registers.x 0 % 2 ^ 64) back_again.has_result in
+                  as_run
+                    (ends readable writable last (back_again.is_back.0 ∙ returns)
+                      (same 3 ∙ given.has.1.1.1.0))
+                    λ end (there, same_sp, same_status, same_bytes).
+                      (λ address _. ap (λ (bytes : ℕ → ℕ). bytes address) same_bytes,
+                        (ap (λ (it : Kernel (Goal quiet linking)). it.service_at end.registers)
+                            is_told
+                          ∙ is_darwin.serves end.registers exits (ends_process (exited code))
+                              (there ∙ sym is_exit) (rw same_sp ((gives_call last.registers has_room_there).of_call exits))
+                              (ap (λ n. some (ends_process (exited n)))
+                                (omega only (same_status, has_status))),
+                        tt)))))

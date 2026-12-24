@@ -34,11 +34,13 @@ from Rattle.table_listings.types use
 from Rattle.tables.specs.Listings use AreListed, IsListed, limit_value
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Options use all
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Declarations
 from RattleLemmas.Proofs.Quantifiers use All-append, All-cons, All-nil
 from RattleLemmas.Quantifiers use All
-from native.Bool use ltb
-from native.List use
-    drop, elements, get_elem?, get_or, length, length-append, lengths, set, take
+from native.Bool use eqb, ltb
+from native.List use drop, elements, get_elem?, get_or, length, length-append, lengths, set, take
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
@@ -47,6 +49,16 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 -- What the program is built for.
 abbrev pub sample_limits : CompilationConfig
 sample_limits = record { max_type_depth = 128 }
+
+abbrev pub declarations : Declarations
+declarations = record {
+  target = x86_64;
+  limits = sample_limits;
+  types = λ _. none;
+  impls = λ _. none;
+  any_trait = 0;
+  thread_locals = λ _. none;
+}
 
 -- ## Numbers that fit
 
@@ -193,7 +205,8 @@ labels_after _ _ labels = labels
 unfoldable pub are_fine : List Line → (size : ℕ) → Labels → Bool
 are_fine [] _ _ = true
 are_fine (first ∷ rest) size labels =
-    is_fine first size labels && are_fine rest (size + size_of first) (labels_after first size labels)
+    is_fine first size labels
+    && are_fine rest (size + size_of first) (labels_after first size labels)
 
 abbrev pub slot_size : ℕ
 slot_size = 2 ^ 16
@@ -201,7 +214,8 @@ slot_size = 2 ^ 16
 -- The code is usable, has some bytes and fits a slot.
 unfoldable pub passes : List Line → Bool
 passes lines =
-    are_fine lines 0 (opened label_count).labels && ltb 0 (total_size lines)
+    are_fine lines 0 (opened label_count).labels
+    && ltb 0 (total_size lines)
     && ltb (total_size lines) slot_size
 
 -- ## Bytes
@@ -274,8 +288,8 @@ filled_bytes AdrpAdd _ _ _ bytes are_bytes =
 filled_bytes AdrpLdr _ _ _ bytes are_bytes =
     set_have_bytes _ _ _ _ (set_have_bytes _ _ _ bytes are_bytes)
 filled_bytes MovWide _ _ _ bytes are_bytes =
-    set_have_bytes _ _ _ _ (
-      set_have_bytes _ _ _ _ (set_have_bytes _ _ _ _ (set_have_bytes _ _ _ bytes are_bytes)))
+    set_have_bytes _ _ _ _
+      (set_have_bytes _ _ _ _ (set_have_bytes _ _ _ _ (set_have_bytes _ _ _ bytes are_bytes)))
 filled_bytes Abs64 offset _ target bytes are_bytes =
     joined_bytes (take offset bytes ++ little_endian 8 target) (drop (offset + 8) bytes)
       (joined_bytes (take offset bytes) (little_endian 8 target)
@@ -283,8 +297,9 @@ filled_bytes Abs64 offset _ target bytes are_bytes =
       λ i. grind (lengths, elements, are_bytes (offset + 8 + i))
 filled_bytes _ _ _ _ bytes are_bytes = overwritten_bytes _ _ bytes are_bytes
 
-pub relocated_bytes : {Target : Type 0}
-    (address : Target → ℕ) (base : ℕ) (relocations : List (Relocation Target)) (bytes : List ℕ)
+pub relocated_bytes :
+    {Target : Type 0} (address : Target → ℕ) (base : ℕ) (relocations : List (Relocation Target))
+    (bytes : List ℕ)
     → AreBytes bytes
     → AreBytes (relocate address base relocations bytes)
 relocated_bytes _ _ [] _ are_bytes = are_bytes
@@ -296,6 +311,17 @@ relocated_bytes address base (r ∷ rest) bytes are_bytes =
 -- As a branch is a word itself, it goes to whole words only from one.
 abbrev pub AreAtWords : List (Relocation Symbol) → Type 0
 AreAtWords relocations = All (λ r. r.offset % 4 ≡ 0) relocations
+
+abbrev pub are_at_words : List (Relocation Symbol) → Bool
+are_at_words = all λ (r : Relocation Symbol). eqb (r.offset % 4) 0
+
+pub each_at_word : (relocations : List (Relocation Symbol))
+    → are_at_words relocations ≡ true
+    → AreAtWords relocations
+each_at_word [] _ _ _ never = absurd (omega only never)
+each_at_word (_ ∷ _) good zero _ _ = grind_qf only good
+each_at_word (_ ∷ rest) good (suc k) default inside =
+    each_at_word rest (grind_qf only good) k default (omega only inside)
 
 pub record Tracks (draft : Draft) (size : ℕ) (labels : Labels) : Type 0 where
   pub valid : IsValid draft
@@ -337,7 +363,9 @@ Follows draft line size labels =
     × Appends draft (with_line draft line) (IsListed sample_limits (λ name. name) line)
 
 mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size labels) where
-  pub with_one : (i : Instruction) → FitsTypes i → supports i ≡ true
+  pub with_one : (i : Instruction)
+      → FitsTypes i
+      → supports i ≡ true
       → Tracks (with_instruction draft i) (size + length (encode i)) labels
         × Appends draft (with_instruction draft i) (Is i)
   with_one i fits supported =
@@ -380,10 +408,10 @@ mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size
         appends_reference op symbol so_far.valid)
 
   pub follows : (line : Line) → is_fine line size labels ≡ true → Follows draft line size labels
-  follows (Emit i) fine =
-      with_one i (instruction_fits i (grind_qf only fine)) (grind_qf only fine)
+  follows (Emit i) fine = with_one i (instruction_fits i (grind_qf only fine)) (grind_qf only fine)
   follows (LoadShared to from) fine =
-      with_one (load_shared to from) (instruction_fits (load_shared to from) (grind_qf only fine)) (grind_qf only fine)
+      with_one (load_shared to from) (instruction_fits (load_shared to from) (grind_qf only fine))
+        (grind_qf only fine)
   follows (LoadLimit to Limit.TypeDepth) _ =
       with_one (load_limit to Limit.TypeDepth) (omega only) refl
   follows (Refer op index) _ = with_symbol op (Runtime (Table index))
@@ -430,8 +458,7 @@ mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size
 follow_all : (lines : List Line) {draft : Draft} {size : ℕ} {labels : Labels}
     → Tracks draft size labels
     → are_fine lines size labels ≡ true
-    → (after : Labels)
-      × Tracks (with_lines draft lines) (size + total_size lines) after
+    → (after : Labels) × Tracks (with_lines draft lines) (size + total_size lines) after
       × Appends draft (with_lines draft lines) (AreListed sample_limits (λ name. name) lines)
 unfolding are_fine
 follow_all [] {draft} {size} {labels} so_far _ =

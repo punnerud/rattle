@@ -7,12 +7,13 @@
 //! pointer is x4, the stack's limit x15 and the thread pointer x14. A call pushes the return address
 //! at x4 and jumps, and a return pops it into x16. It changes no register but x0 to x17, v0 to v7 and
 //! v16 to v19, and never sp. So sp stays on the stack that macOS gave the thread, dyld's or the
-//! pthread's, and C runs there. `spawn` picks the pthread's size. The region at x4 is for that code
+//! pthread's, and C runs there. Where C may call the program, `spawn` picks the pthread's size. The region at x4 is for that code
 //! alone, and each of the two has a guard page below it.
 //!
 //! MIR's arguments are in x7, x6, x2, x1, x8 and x9 (`rdi`, `rsi`, `rdx`, `rcx`, `r8` and `r9`), and a
 //! result is in x0, as C's is. A routine may change x0, x1, x10, x11, x16, x17 and the flags, as the
-//! x86 one does, and x30, which that code never uses.
+//! x86 one does, and x30, which that code never uses. `map_pages`, `unmap_pages`, `wait`, `wake` and `spawn_itself`
+//! keep only what the convention asks of every call: x3 to x5 and x12 to x15.
 
 ghost { use Rattle.runtime.specs.Darwin as parts };
 ghost { from Rattle.runtime.specs.Words use IsWhole, puts, view };
@@ -114,7 +115,7 @@ pub fn system_call(number: u16, narrow: u8) -> Words
     w
 }
 
-/// As `routines::calling`, for `map_pages` and the others.
+/// As `routines::calling`.
 pub fn calling(name: &'static str) -> Words
     ensures { IsWhole result }
 {
@@ -131,6 +132,228 @@ pub fn calling_target(target: Target) -> Words
     w.finish();
     w
 }
+
+/// Moves what every call must keep, and C may change, to registers that C keeps and the encoder never uses. So
+/// the routines below that call libSystem themselves store little or nothing. x21, x22 and x28 aren't for this: `head`, `enter_code` and
+/// `write_enter` have C's sp in the first two while our code runs, and the encoder's system calls go through x28.
+fn keep(w: &mut Words)
+    ensures { view w.new ≡ parts.keep (view w.old) }
+{
+    w.put(runtime_words::mov_reg(19, STACK));
+    w.put(runtime_words::mov_reg(20, 3));
+    w.put(runtime_words::mov_reg(23, 5));
+    w.put(runtime_words::mov_reg(24, 12));
+    w.put(runtime_words::mov_reg(25, 13));
+    w.put(runtime_words::mov_reg(26, LOCALS));
+    w.put(runtime_words::mov_reg(27, LIMIT));
+}
+
+/// Puts them back, and returns.
+fn put_back(w: &mut Words)
+    ensures { view w.new ≡ parts.put_back (view w.old) }
+{
+    w.put(runtime_words::mov_reg(STACK, 19));
+    w.put(runtime_words::mov_reg(3, 20));
+    w.put(runtime_words::mov_reg(5, 23));
+    w.put(runtime_words::mov_reg(12, 24));
+    w.put(runtime_words::mov_reg(13, 25));
+    w.put(runtime_words::mov_reg(LOCALS, 26));
+    w.put(runtime_words::mov_reg(LIMIT, 27));
+    put_return(w);
+}
+
+/// `routines::map_pages`, by the one call that `mach_vm_map` itself makes for plain memory. The heap needs its segments at
+/// multiples of 2 MiB, and `mmap` can't be asked for that. This call takes a mask that the start is clear of, so a mapping of
+/// 2 MiB or more starts at such a multiple, and a smaller one at a page.
+///
+/// The size waits below the encoder's stack pointer while `task_self_trap` runs. The start comes back in the 8 bytes
+/// above it, which hold 0 before the call. A size of 0 is taken as 1. The answer is 0 if the system refuses.
+pub fn map_pages() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    let sized = w.label();
+    let aligned = w.label();
+    let done = w.label();
+    keep(&mut w);
+    w.jump(Jump::Cbnz(7), sized);
+    w.put(runtime_words::movz(7, 1, 0));
+    w.bind(sized);
+    w.put(runtime_words::sub_imm(8, STACK, 16));
+    w.put(runtime_words::str_x(7, 8, 0));
+    w.put(runtime_words::str_x(31, 8, 8));
+    w.call(Target::Foreign("task_self_trap"));
+
+    w.put(runtime_words::ldur_x(2, 19, -16));
+    w.put(runtime_words::movz(8, 0x20, 16));
+    w.put(runtime_words::sub_imm(3, 8, 1));
+    w.put(runtime_words::cmp_reg(8, 2));
+    w.jump(Jump::BCond(NOT_HIGHER), aligned);
+    w.put(runtime_words::movz(3, PAGE_BYTES - 1, 0));
+    w.bind(aligned);
+    w.put(runtime_words::sub_imm(1, 19, 8));
+    w.put(runtime_words::movz(4, VM_FLAGS_ANYWHERE, 0));
+    w.put(runtime_words::movz(5, READ_WRITE, 0));
+    w.call(Target::Foreign("_kernelrpc_mach_vm_map_trap"));
+
+    // The answer is 32 bits.
+    w.put(runtime_words::mov_w(8, 0));
+    w.put(runtime_words::movz(0, 0, 0));
+    w.jump(Jump::Cbnz(8), done);
+    w.put(runtime_words::ldur_x(0, 19, -8));
+    w.bind(done);
+    put_back(&mut w);
+    w.finish();
+    w
+}
+
+/// `routines::unmap_pages`, by libSystem's `munmap` itself. That takes every page of 16 KiB that a range touches, and
+/// Rattle's pages are 4 KiB. So this asks only for the pages that lie whole in the range. As on Linux, the range
+/// ends at the next 4 KiB: the heap's segments are 16 bytes short of 2 MiB.
+///
+/// If no page lies whole in it, it asks for 0 bytes, which fails and changes nothing. So does an address or a
+/// size from 2^62, where the sums below could wrap: no memory of a program is there. Only a size of 0 asks for
+/// nothing.
+///
+/// The barriers are for other threads. What this thread did before the call comes before the call, and that comes
+/// before what the thread does later. A call isn't itself a barrier, least of all one that fails at once.
+pub fn unmap_pages() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    let done = w.label();
+    let is_low = w.label();
+    let nothing = w.label();
+    let asks = w.label();
+    keep(&mut w);
+    w.jump(Jump::Cbz(6), done);
+    w.put(runtime_words::movz(8, 0x4000, 48));
+    w.put(runtime_words::udiv(0, 7, 8));
+    w.put(runtime_words::udiv(1, 6, 8));
+    w.put(runtime_words::add_reg(0, 0, 1));
+    w.jump(Jump::Cbz(0), is_low);
+    w.put(runtime_words::movz(0, 0, 0));
+    w.jump(Jump::B, nothing);
+
+    w.bind(is_low);
+    w.put(runtime_words::movz(8, PAGE_BYTES, 0));
+    w.put(runtime_words::add_reg(0, 7, 8));
+    w.put(runtime_words::sub_imm(0, 0, 1));
+    w.put(runtime_words::udiv(0, 0, 8));
+    w.put(runtime_words::mul(0, 0, 8));
+
+    w.put(runtime_words::add_reg(1, 7, 6));
+    w.put(runtime_words::add_imm(1, 1, 4095));
+    w.put(runtime_words::udiv(1, 1, 8));
+    w.put(runtime_words::mul(1, 1, 8));
+
+    w.put(runtime_words::cmp_reg(1, 0));
+    w.jump(Jump::BCond(HIGHER), asks);
+    w.bind(nothing);
+    w.put(runtime_words::mov_reg(1, 0));
+    w.bind(asks);
+    w.put(runtime_words::sub_reg(1, 1, 0));
+    w.put(runtime_words::dmb_ish());
+    w.call(Target::Foreign("munmap"));
+    w.put(runtime_words::dmb_ish());
+    w.bind(done);
+    put_back(&mut w);
+    w.finish();
+    w
+}
+
+/// `routines::wait`, by `__ulock_wait2` itself, whose timeout is in nanoseconds, where 0 is none. A timeout
+/// of 0 only lets other threads run.
+pub fn wait() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    let sleeps = w.label();
+    let yields = w.label();
+    let done = w.label();
+    keep(&mut w);
+    w.put(runtime_words::and_low_byte(8, 2));
+    w.put(runtime_words::movz(3, 0, 0));
+    w.jump(Jump::Cbz(8), sleeps);
+    w.put(runtime_words::mov_reg(3, 1));
+    w.jump(Jump::Cbz(3), yields);
+
+    w.bind(sleeps);
+    put_operation(&mut w, WAIT_OR_WAKE);
+    w.put(runtime_words::mov_reg(1, 7));
+    w.put(runtime_words::mov_w(2, 6));
+    w.put(runtime_words::movz(4, 0, 0));
+    w.call(Target::Foreign("__ulock_wait2"));
+    w.jump(Jump::B, done);
+
+    w.bind(yields);
+    w.call(Target::Foreign("sched_yield"));
+    w.bind(done);
+    put_back(&mut w);
+    w.finish();
+    w
+}
+
+/// `routines::wake`, by `__ulock_wake` itself. It wakes one thread or all, which is never too few. XNU's
+/// `ulock_wake` never answers EINTR, so there is no loop for that.
+pub fn wake() -> Words
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    let one = w.label();
+    keep(&mut w);
+    w.put(runtime_words::mov_w(8, 6));
+    w.put(runtime_words::sub_imm(8, 8, 1));
+    put_operation(&mut w, WAIT_OR_WAKE);
+    w.jump(Jump::Cbz(8), one);
+    put_operation(&mut w, WAIT_OR_WAKE | WAKE_ALL);
+    w.bind(one);
+    w.put(runtime_words::mov_reg(1, 7));
+    w.put(runtime_words::movz(2, 0, 0));
+    w.call(Target::Foreign("__ulock_wake"));
+    put_back(&mut w);
+    w.finish();
+    w
+}
+
+/// macOS's page.
+const PAGE_BYTES: u32 = 16384;
+
+const HIGHER: u32 = 8;
+
+const VM_FLAGS_ANYWHERE: u32 = 1;
+
+const READ_WRITE: u32 = 3;
+
+/// `UL_COMPARE_AND_WAIT`: four bytes of this process.
+const WAIT_OR_WAKE: u32 = 1;
+
+const WAKE_ALL: u32 = 0x100;
+
+/// The operation in x0, with `ULF_NO_ERRNO`, which is 1 << 24.
+fn put_operation(w: &mut Words, operation: u32)
+    requires { operation < 65536 }
+    ensures { view w.new ≡ puts 2 (view w.old) }
+{
+    w.put(runtime_words::movz(0, operation, 0));
+    w.put(runtime_words::movk(0, 0x100, 16));
+}
+
+/// What those four and `spawn_itself` call.
+pub const LIBRARY: [&str; 12] = [
+    "task_self_trap",
+    "_kernelrpc_mach_vm_map_trap",
+    "munmap",
+    "__ulock_wait2",
+    "sched_yield",
+    "__ulock_wake",
+    "mmap",
+    "mprotect",
+    "pthread_create",
+    "pthread_self",
+    "pthread_detach",
+    "pthread_exit",
+];
 
 /// As `routines::remap_pages`: always null.
 pub fn remap_pages() -> Words
@@ -219,6 +442,205 @@ pub fn spawn(reserve: u64, c_bytes: u64, through: Option<Target>) -> Words
     w
 }
 
+/// `routines::spawn` by libSystem itself, for a program that C doesn't call.
+///
+/// One mapping has the guard, the page that `mprotect` closes, and above it the thread's region. The function, its
+/// argument and the mapping's start are handed over at the top of the thread's stack. The thread reads them before it
+/// uses that stack. If a call fails, the mapping goes back and the answer is false.
+///
+/// C runs on the pthread's own stack, which has the 512 KiB that macOS gives where no attributes ask for another size.
+/// None of this moves sp or writes above it.
+pub fn spawn_itself(reserve: u64) -> Words
+    requires { reserve < 0x2_0000_0000 }
+    ensures { IsWhole result }
+{
+    let mut w = Words::new();
+    let begin = w.label();
+    let gives_back = w.label();
+    let fails = w.label();
+    let done = w.label();
+    keep(&mut w);
+    size_region(&mut w, reserve);
+    map_region(&mut w, Target::Foreign("mmap"), Target::Foreign("mprotect"), gives_back, fails);
+    hand_over(&mut w);
+    start_pthread(&mut w, Target::Foreign("pthread_create"), begin, gives_back);
+    w.put(runtime_words::movz(0, 1, 0));
+    w.jump(Jump::B, done);
+
+    // One munmap over the guard and the region.
+    w.bind(gives_back);
+    w.put(runtime_words::ldp(0, 1, 19, MAPPING));
+    w.put(runtime_words::dmb_ish());
+    w.call(Target::Foreign("munmap"));
+    w.bind(fails);
+    w.put(runtime_words::movz(0, 0, 0));
+    w.bind(done);
+    put_back(&mut w);
+
+    w.bind(begin);
+    detach_itself(&mut w, Target::Foreign("pthread_self"), Target::Foreign("pthread_detach"));
+    begin_thread(&mut w, reserve);
+    end_thread(&mut w, Target::Foreign("munmap"), Target::Foreign("pthread_exit"));
+    w.finish();
+    w
+}
+
+/// What `spawn_itself` has below the return address: where its mapping starts and how long it is, the function and
+/// its argument, and below those the place for the thread's ID, which `pthread_create` writes and nothing reads.
+const MAPPING: i64 = -32;
+
+const CALLED: i64 = -16;
+
+const THREAD_ID: u32 = 40;
+
+/// Stores the function and its argument, and how much to map, which it leaves in x1.
+fn size_region(w: &mut Words, reserve: u64)
+    requires { reserve < 0x2_0000_0000 }
+    ensures { view w.new ≡ parts.size_region (view w.old) }
+{
+    let sized = w.label();
+    let fits = w.label();
+
+    // The size asked for or the default, at most 2^47. With the locals, the reserve, the words and the room for an entry, that
+    // is whole pages after rounding, and nothing wraps.
+    w.jump(Jump::Cbnz(2), sized);
+    w.address(9, Target::Settings);
+    w.put(runtime_words::ldr_x(2, 9, STACK_SIZE));
+    w.bind(sized);
+    w.put(runtime_words::movz(8, 0x8000, 32));
+    w.put(runtime_words::cmp_reg(2, 8));
+    w.jump(Jump::BCond(NOT_HIGHER), fits);
+    w.put(runtime_words::mov_reg(2, 8));
+    w.bind(fits);
+    size_of_locals(w);
+    w.put(runtime_words::add_reg(1, 2, 9));
+    w.constant(9, reserve + HANDED_BYTES as u64 + ENTRY_BYTES + PAGE_BYTES as u64 - 1);
+    w.put(runtime_words::add_reg(1, 1, 9));
+    w.put(runtime_words::movz(8, PAGE_BYTES, 0));
+    w.put(runtime_words::udiv(1, 1, 8));
+    w.put(runtime_words::mul(1, 1, 8));
+    w.put(runtime_words::add_reg(1, 1, 8));
+    w.put(runtime_words::stp(7, 6, STACK, CALLED));
+    w.put(runtime_words::stp(1, 1, STACK, MAPPING));
+}
+
+/// Leaves it in x9.
+fn size_of_locals(w: &mut Words)
+    ensures { view w.new ≡ parts.size_of_locals (view w.old) }
+{
+    w.address(9, Target::LocalsEnd);
+    w.address(10, Target::LocalsStart);
+    w.put(runtime_words::sub_reg(9, 9, 10));
+}
+
+/// Maps x1 bytes, stores where they start, and closes the guard.
+fn map_region(w: &mut Words, maps: Target, closes: Target, gives_back: Label, fails: Label)
+    ensures { view w.new ≡ parts.map_region maps closes gives_back.index fails.index (view w.old) }
+{
+    // mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0)
+    w.put(runtime_words::movz(0, 0, 0));
+    w.put(runtime_words::movz(2, 3, 0));
+    w.put(runtime_words::movz(3, 0x1002, 0));
+    w.constant(4, 0xffff_ffff);
+    w.put(runtime_words::movz(5, 0, 0));
+    w.call(maps);
+    // It gives -1 if it fails.
+    w.put(runtime_words::add_imm(8, 0, 1));
+    w.jump(Jump::Cbz(8), fails);
+    w.put(runtime_words::sub_imm(9, 19, -MAPPING as u32));
+    w.put(runtime_words::str_x(0, 9, 0));
+
+    // mprotect(start, page, PROT_NONE)
+    w.put(runtime_words::movz(1, PAGE_BYTES, 0));
+    w.put(runtime_words::movz(2, 0, 0));
+    w.call(closes);
+    w.put(runtime_words::mov_w(8, 0));
+    w.jump(Jump::Cbnz(8), gives_back);
+}
+
+/// Writes the thread's words, which end where its locals start, and leaves their address in x3.
+fn hand_over(w: &mut Words)
+    ensures { view w.new ≡ parts.hand_over (view w.old) }
+{
+    size_of_locals(w);
+    w.put(runtime_words::ldp(8, 3, 19, MAPPING));
+    w.put(runtime_words::add_reg(3, 3, 8));
+    w.put(runtime_words::sub_reg(3, 3, 9));
+    w.put(runtime_words::sub_imm(3, 3, HANDED_BYTES));
+    w.put(runtime_words::ldp(10, 11, 19, CALLED));
+    w.put(runtime_words::str_x(10, 3, 0));
+    w.put(runtime_words::str_x(11, 3, 8));
+    w.put(runtime_words::str_x(8, 3, 16));
+}
+
+/// Starts a pthread at `begin`, which gets the address of its words. If that fails, it goes to `gives_back`.
+///
+/// The barrier is for the new thread, which sees what this one did before.
+fn start_pthread(w: &mut Words, creates: Target, begin: Label, gives_back: Label)
+    ensures { view w.new ≡ parts.start_pthread creates begin.index gives_back.index (view w.old) }
+{
+    // pthread_create(id, NULL, begin, words)
+    w.put(runtime_words::sub_imm(0, 19, THREAD_ID));
+    w.put(runtime_words::movz(1, 0, 0));
+    w.jump(Jump::Adr(2), begin);
+    w.put(runtime_words::dmb_ish());
+    w.call(creates);
+    w.put(runtime_words::mov_w(8, 0));
+    w.jump(Jump::Cbnz(8), gives_back);
+}
+
+/// The new thread, on the pthread's stack, with the address of its words in x0. Nobody joins it, so it detaches itself.
+fn detach_itself(w: &mut Words, knows_self: Target, detaches: Target)
+    ensures { view w.new ≡ parts.detach_itself knows_self detaches (view w.old) }
+{
+    w.put(runtime_words::dmb_ish());
+    w.put(runtime_words::mov_reg(19, 0));
+    w.call(knows_self);
+    w.call(detaches);
+}
+
+/// It runs its function on the region, from the words at x19.
+///
+/// The code gets the mapping's start in x3, and gives it back as every function does. It gives back x4 too, which is where
+/// the stack ends. So the whole mapping is known at the end, and one `munmap` takes the guard and the region. After it
+/// nothing touches either, and since `pthread_exit` doesn't come back, no register of C's was kept.
+fn begin_thread(w: &mut Words, reserve: u64)
+    requires { reserve < 0x2_0000_0000 }
+    ensures { view w.new ≡ parts.begin_thread (view w.old) }
+{
+    let back = w.label();
+    // The region's stack ends after the words, and its limit is the reserve above the guard.
+    w.put(runtime_words::ldr_x(10, 19, 0));
+    w.put(runtime_words::ldr_x(7, 19, 8));
+    w.put(runtime_words::ldr_x(3, 19, 16));
+    w.put(runtime_words::add_imm(0, 19, HANDED_BYTES));
+    w.constant(LIMIT, reserve + PAGE_BYTES as u64);
+    w.put(runtime_words::add_reg(LIMIT, LIMIT, 3));
+    run_on_region(w, back, None);
+}
+
+/// It gives up the guard and the region, and ends.
+fn end_thread(w: &mut Words, unmaps: Target, exits: Target)
+    ensures { view w.new ≡ parts.end_thread unmaps exits (view w.old) }
+{
+    size_of_locals(w);
+    w.put(runtime_words::add_reg(1, 9, STACK));
+    w.put(runtime_words::sub_reg(1, 1, 3));
+    w.put(runtime_words::mov_reg(0, 3));
+    w.put(runtime_words::dmb_ish());
+    w.call(unmaps);
+    w.put(runtime_words::movz(0, 0, 0));
+    w.call(exits);
+}
+
+/// The words that a new thread gets.
+const HANDED_BYTES: u32 = 24;
+
+/// Room at the top of a thread's stack, as `RATTLE_DARWIN_ENTRY_BYTES`.
+const ENTRY_BYTES: u64 = 16;
+
+const NOT_HIGHER: u32 = 9;
+
 fn fit_asked(w: &mut Words, through: Option<Target>)
     ensures { view w.new ≡ parts.fit_asked through (view w.old) }
 {
@@ -256,7 +678,15 @@ fn enter_code(w: &mut Words, through: Option<Target>)
     w.put(runtime_words::mov_reg(LIMIT, 1));
     w.put(runtime_words::mov_reg(10, 2));
     w.put(runtime_words::mov_reg(7, 3));
+    run_on_region(w, back, through);
+    start::close_c_frame(w);
+}
 
+/// Calls the function at x10 with the argument in x7, on the encoder's stack that ends at x0 and has its limit in x15.
+/// It comes back at `back`. C's sp stays where it is, and x3 goes along. `through` is as for `spawn`.
+fn run_on_region(w: &mut Words, back: Label, through: Option<Target>)
+    ensures { view w.new ≡ parts.run_on_region through back.index (view w.old) }
+{
     // x14 = top rounded up to LocalsAlign - LoadAddress, less FirstLocal.
     w.address(9, Target::LocalsAlign);
     w.address(12, Target::LoadAddress);
@@ -277,7 +707,6 @@ fn enter_code(w: &mut Words, through: Option<Target>)
     w.put(runtime_words::str_pre(16, STACK, -8));
     go_to_entry(w, through);
     w.bind(back);
-    start::close_c_frame(w);
 }
 
 /// Calls that routine, or the entry in x17. What follows is the address that was pushed.

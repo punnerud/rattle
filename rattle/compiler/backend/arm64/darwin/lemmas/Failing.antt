@@ -1,0 +1,199 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a routine does once `read` or `write` has answered: it looks for -1, and a failure gets Linux's number for the
+-- error in place of -1.
+--
+-- These are the runs between the calls. `Transferring.antt` puts the two calls of libSystem between them.
+
+from Arm64.Decode use Instr, adr, decode, decode_more, movz, richer, sub, sum, ubfm
+from Arm64.Execute use reads
+use Arm64.Richer
+from Arm64.Richer use
+    branch_zero, decode_richer, field, indexed, load as load_word, moves, sum_constant
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.LastError use
+    error_number, error_place, linux_number, linux_numbers, unknown_error
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use found, move, saved
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.assembler.specs.Machine use load
+from RattleDarwin.Words use failed_long
+from RattleFunction.Processor use Cpu, Image, plain
+from native.Bool use eqb, leb
+from native.List use get_or, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- `ADD X17, X0, #1` and `CBZ X17` to word 21.
+abbrev pub looking_words : List ℕ
+looking_words = [ 0x91000411, 0xB4000151 ]
+
+-- `MOV X1, X0` and `MOVZ X0, #0`: where the number is, and what to add to it.
+abbrev pub reading_words : List ℕ
+reading_words = [ move 1 0, 0xD2800000 ]
+
+abbrev pub telling_words : List ℕ
+telling_words = [
+  0xD3407C00,  -- UBFM X0, X0, #0, #31
+  0xD347FC11,  -- LSR X17, X0, #7
+  0xB4000051,  -- CBZ X17 over the next
+  0xD2800FE0,  -- MOVZ X0, #127
+  0x10000430,  -- ADR X16, the table
+  0x38606A00,  -- LDRB W0, [X16, X0]
+  0xCB0003E0,  -- NEG X0, X0
+]
+
+-- The table has 128 numbers, so that one test keeps the load inside it.
+abbrev pub table_size : ℕ
+table_size = 128
+
+-- It is right for every number, since those past `linux_numbers` are all told as the unknown one.
+abbrev pub last_number : ℕ
+last_number = 127
+
+pub is_past : (number : ℕ) → 128 ≤ number → linux_number number ≡ linux_number last_number
+is_past number is_large = past_end linux_numbers number (omega only is_large)
+  where
+    past_end : (list : List ℕ) (number : ℕ)
+        → length list ≤ number
+        → get_or list number unknown_error ≡ unknown_error
+    past_end [] _ _ = refl
+    past_end (_ ∷ _) zero never = absurd (omega only never)
+    past_end (_ ∷ rest) (suc number) is_past = past_end rest number (omega only is_past)
+
+-- What is known from the answer on: the thread's error and its place too, which only libSystem changes.
+abbrev pub answered : (v : ℕ → ℕ) (number place : ℕ) → List (ℕ × ℕ)
+answered v number place = (error_number, number) ∷ (error_place, place) ∷ saved v
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47) (v : ℕ → ℕ)
+    (number place : ℕ) where
+  abbrev Goes : Cpu Registers → Type 0
+  Goes = Runs arm64_chip image (plain readable writable) Goal
+
+  abbrev At : (k : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  At k = Knows (base + 4 * k) sp
+
+  -- From word 10: to word 12 with a count in X0, and to word 21 without one.
+  pub looks : {word : ℕ} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → ((k : ℕ) → k < 2 → HasWord image (base + 4 * (k + 10)) (get_or looking_words k 0))
+      → word < 2 ^ 64
+      → At 10 ((0, word) ∷ answered v number place) ram now
+      → (¬ (word ≡ failed_long)
+          → (after : Cpu Registers)
+          → At 12 ((17, (word + 1) % 2 ^ 64) ∷ (0, word) ∷ answered v number place) ram after
+          → Goes after)
+      → (word ≡ failed_long
+          → (after : Cpu Registers)
+          → At 21 ((17, (word + 1) % 2 ^ 64) ∷ (0, word) ∷ answered v number place) ram after
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more decode_richer
+  looks {word} code fits knows counts fails =
+      Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+        {value = (word + 1) % 2 ^ 64} {i = richer (sum_constant true false false 1 17 0)} 10 17 _
+        knows omega (code 0 omega) refl refl refl refl (rw knows.has.0 (omega only tt))
+        λ _ a.
+          Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+            is_low 11 17 10 21 a omega (code 1 omega) refl refl refl (omega only is_low)
+            (λ is_zero. fails (omega only (is_zero, fits)))
+            λ is_other. counts λ never. is_other (rw never refl)
+
+  -- From word 22, where `__error` comes back to.
+  pub reads_number : {word : ℕ} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → ((k : ℕ) → k < 2 → HasWord image (base + 4 * (k + 22)) (get_or reading_words k 0))
+      → word < 2 ^ 64
+      → At 22 ((0, word) ∷ answered v number place) ram now
+      → ((after : Cpu Registers)
+          → At 24 ((0, 0) ∷ (1, word) ∷ answered v number place) ram after
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more
+  reads_number {word} code fits knows rest =
+      Library.moves {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+        {value = word} 22 1 0 knows omega (code 0 omega) refl refl refl fits
+        λ _ a.
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+            {value = 0} {i = movz 0 0 0} 23 0 _ a omega (code 1 omega) refl refl refl refl refl rest
+
+  -- From word 25, where the load comes back to.
+  pub tells : {word : ℕ} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → ((k : ℕ) → k < 7 → HasWord image (base + 4 * (k + 25)) (get_or telling_words k 0))
+      → ((i : ℕ) → i < table_size → readable (base + 248 + i) ≡ true)
+      → ((i : ℕ) → i < table_size → ram (base + 248 + i) % 256 ≡ linux_number i)
+      → word % 2 ^ 32 ≡ number
+      → At 25 ((0, word) ∷ answered v number place) ram now
+      → ((after : Cpu Registers) (scratch table : ℕ)
+          → At 32
+              ((0, (2 ^ 64 - linux_number number) % 2 ^ 64)
+                ∷ (16, table)
+                ∷ (17, scratch)
+                ∷ answered v number place)
+              ram after
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more decode_richer load Arm64.RicherRuns.load_bytes
+  tells {word} {ram} code can_read has_table is_number knows rest =
+      Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+        {value = number} {i = ubfm 0 0 31} 25 0 _ knows omega (code 0 omega) refl refl refl refl
+        (rw knows.has.0 (omega only is_number))
+        λ _ a.
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+            {value = number / 128} {i = richer (field true Richer.ubfm 7 63 17 0)} 26 17 _ a omega
+            (code 1 omega) refl refl refl refl (rw a.has.0 (omega only is_number))
+            λ _ b.
+              Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+                is_low 27 17 2 29 b omega (code 2 omega) refl refl refl (omega only is_low)
+                (λ is_zero now c. finds number (omega only is_zero) refl (number / 128) now (
+                  Entering.keeping {image = image} {readable = readable} {writable = writable} Goal
+                    base sp (λ has. (has.1.0, (has.0, has.1.1))) c))
+                λ is_other now c.
+                  Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                    is_low {value = last_number} {i = movz 0 127 0} 28 0 _ c omega (code 3 omega)
+                    refl refl refl refl refl
+                    λ now d.
+                      finds last_number omega (sym (is_past number (omega only is_other)))
+                        (number / 128) now d
+    where
+      -- From word 29, with a place of the table in X0.
+      finds : (i : ℕ)
+          → i < table_size
+          → linux_number i ≡ linux_number number
+          → (scratch : ℕ) (now : Cpu Registers)
+          → At 29 ((0, i) ∷ (17, scratch) ∷ answered v number place) ram now
+          → Goes now
+      finds i inside same scratch now knows =
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+            {value = base + 248} {i = adr 16 132} 29 16 _ knows omega (code 4 omega) refl refl refl
+            refl (rw knows.at (omega only is_low))
+            λ at_load a.
+              let place_is : ((at_load.registers.x 16 % 2 ^ 64)
+                      + (at_load.registers.x 0 % 2 ^ 64) * 2 ^ 0)
+                    % 2 ^ 64
+                  ≡ base + 248 + i =
+                rw (a.has.0, a.has.1.0) (omega only (is_low, inside)) in
+              Entering.sets {image = image} {readable = readable} {writable = writable} Goal base sp
+                {value = linux_number number} {i = richer (moves load_word 0 (indexed 16 0 0) 0)}
+                {known = (16, base + 248) ∷ (17, scratch) ∷ answered v number place} {ram = ram} 120
+                124 0 _
+                (Entering.keeping {image = image} {readable = readable} {writable = writable} Goal
+                  base sp (λ has. (has.0, has.1.1)) a)
+                (is_aligned, refl, omega only is_low, refl) (code 5 omega) refl refl
+                (rw place_is (record {
+                  each = λ byte above below.
+                      let is_that : byte ≡ base + 248 + i = omega only (above, below) in
+                      rw is_that (can_read i inside);
+                  is_low = omega only (is_low, inside);
+                }))
+                refl (rw (place_is, a.has_ram) (omega only (has_table i inside, same))) refl
+                λ _ b.
+                  Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                    is_low {value = (2 ^ 64 - linux_number number) % 2 ^ 64} {i = sum sub 0 31 0} 31
+                    0 _ b omega (code 6 omega) refl refl refl refl (rw b.has.0 omega)
+                    λ after c. rest after scratch (base + 248) c

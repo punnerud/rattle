@@ -46,6 +46,7 @@ WRONG = [
     ("is_call_of", "0xD63F0000", "0xD61F0000", "BR"),
     ("is_jump_to", "0xD61F0000", "0xD63F0000", "BLR"),
     ("is_return", "0xD65F03C0", "0xD65F0200", "RET X16"),
+    ("is_barrier", "0xD5033BBF", "0xD503201F", "NOP"),
     ("is_break", "0xD4200000", "0xD503201F", "NOP"),
     ("is_undefined", "decode 0 ≡", "decode 0xD503201F ≡", "NOP"),
     ("near_leads", "steps_by 256 1 offset)", "(steps_by 256 1 offset + 1))", "an offset that is one more"),

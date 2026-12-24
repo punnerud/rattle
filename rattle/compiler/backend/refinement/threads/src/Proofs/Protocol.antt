@@ -5,12 +5,13 @@
 --
 -- This is `Reaches` with kernel services in place of routines, and ranks in place of induction.
 
-from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
 from RattleBehavior.Behavior use exited, overflowed, panicked
 from RattleBehavior.Budget use bytes_for, thread_size
 from RattleDenotation.Operations use
-    Invocation, on_memory, on_world, remap_pages, spawn, system_call, wait, wake
+    Builtin, BuiltinAnswer, Invocation, on_memory, on_world, remap_pages, spawn, system_call, wait,
+    wake
 from RattleDenotation.Platform use Buffer, Footprint, OpenCall, SystemCall, requested
 from RattleFunction.Agreement use IsPublic, block_is, is_private, is_real, own_part
 from RattleFunction.Cache use Updates
@@ -38,10 +39,10 @@ from RattleMemory.Memory use Memory, MemoryChoice, ThreadId, load_bytes, pointer
 from RattleMemory.Result use done, impossible
 from RattleThreads.Buffers use Holds
 from RattleThreads.Build use
-    ArePages, Build, IsRegionSize, IsSlotValue, Region, kept_at, locals_in, pages_under, region_in,
+    ArePages, Build, IsRegionSize, IsSlotValue, Region, past_guard, guarded, guarded_size, kept_at, locals_in, pages_under, region_in,
     setting_of, slot_at, slot_value, source_in
 from RattleThreads.Kernel use
-    IsEnough, IsFound, LentStack, Service, Transfer, advises, bytes_in, discards, ends_process,
+    IsEnough, IsFound, LentStack, Service, Transfer, advises, bytes_in, closes, discards, ends_process,
     ends_thread, finds_transfer, in_ranges, kernel_reads, maps, remaps, sent_from, starts_thread,
     transfers, unmaps, waits, wakes, whole_pages, yields
 from RattleThreads.Machine use HasReturn
@@ -77,26 +78,36 @@ mod _ (a b : ℕ → ℕ) where
           λ address low high. same address (grind_qf only (low, high)))
         (same_sent parts λ address later. same address (grind_qf only later))
 
--- Pages for a thread's region. A byte is 0 unless it may be dirty.
+-- Pages for a thread's region. A byte has its value here unless it may be dirty.
 pub record Reserve : Type 0 where
   pub pages : Range
   pub is_dirty : (address : ℕ) → Bool
+  pub value : (address : ℕ) → ℕ
 
 abbrev pub fresh : Range → Reserve
-fresh pages = record { pages = pages; is_dirty = λ _. false }
+fresh pages = record { pages = pages; is_dirty = λ _. false; value = λ _. 0 }
 
 abbrev pub used : Range → Reserve
-used pages = record { pages = pages; is_dirty = λ _. true }
+used pages = record { pages = pages; is_dirty = λ _. true; value = λ _. 0 }
 
-abbrev pub cleared : (word : Range) → Reserve → Reserve
-cleared word it = record it {
+abbrev pub filled : (words : ℕ → ℕ) (word : Range) → Reserve → Reserve
+filled words word it = record it {
   is_dirty = λ address. not (in_range word address) && it.is_dirty address;
+  value = λ address. cond (in_range word address) (words address) (it.value address);
 }
+
+abbrev pub Shows : Reserve → (bytes : ℕ → ℕ) → Type 0
+Shows it bytes =
+    (address : ℕ)
+    → in_range (whole_pages it.pages) address ≡ true
+    → it.is_dirty address ≡ false
+    → bytes address ≡ it.value address
 
 -- A region that a thread holds for another. A spawn may map one and unmap one, and no more.
 pub data Spare : Type 0 where
   no_spare : Spare
   being_mapped : Spare  -- only while the kernel maps pages, so no move leads to it
+  unclosed : Range → Spare  -- just mapped, with the pages that the thread has yet to close
   reserved : Reserve → Spare  -- for the spawn that MIR is at
   left_over : Reserve → Spare  -- to be unmapped
   may_advise : Spare  -- no region, but the advice that a granted map has earned
@@ -109,8 +120,14 @@ after_map false = no_spare
 -- The thread has asked for pages that MIR's next step will pay for.
 abbrev pub is_ahead : Spare → Bool
 is_ahead being_mapped = true
+is_ahead (unclosed _) = true
 is_ahead (reserved _) = true
 is_ahead _ = false
+
+-- What a thread holds once it has mapped this region. It closes the pages below, if there are any.
+abbrev pub mapped_with : (guard : ℕ) → (all pages : Range) → Spare
+mapped_with zero _ pages = reserved (fresh pages)
+mapped_with (suc _) all _ = unclosed all
 
 abbrev pub ranges_of : List Buffer → List Range
 ranges_of = map λ (it : Buffer). range it.start.address it.size
@@ -150,8 +167,9 @@ mod _ {processor : Processor} (build : Build processor) where
   abbrev pub MayReserve : (asked size : ℕ) → Type 0
   MayReserve asked size =
       IsRegionSize build size
-      × bytes_for size ≤ thread_size build.source.config asked
-      × (bytes_for size ≡ 0 → bytes_for (asked + build.source.config.thread_overhead) ≡ 0)
+      × bytes_for (guarded_size build size) ≤ thread_size build.source.config asked
+      × (bytes_for (guarded_size build size) ≡ 0
+          → bytes_for (asked + build.source.config.thread_overhead) ≡ 0)
 
   -- What a thread holds once it has taken this value out of a slot.
   abbrev pub taken : (to_spawn : Bool) (value : ℕ) → Spare
@@ -173,7 +191,7 @@ mod _ {processor : Processor} (build : Build processor) where
   IsClean it =
       (address : ℕ)
       → in_range (locals_in build (region_in build it.pages)) address ≡ true
-      → it.is_dirty address ≡ false
+      → (it.is_dirty address ≡ false) × (it.value address ≡ 0)
 
   pub record IsNewborn (id : ThreadId) (region : Region) (invocation : Invocation)
       (now : State processor) : Type 0 where
@@ -296,7 +314,7 @@ mod _ {processor : Processor} (build : Build processor) (id : ThreadId) (region 
         → now.thread ≡ at_builtin (on_memory (unmap_pages pointer size)) next callers
         → InSync processor (setting_of build region) now
         → ((result : ℤ) → GoesOnAs result spare (next tt) callers)
-        → Serves (unmaps (range pointer.address size))
+        → Serves (unmaps (build.host.freed (range pointer.address size)))
     for_discard :
         (pointer : Pointer) (size : ℕ) (next : Unit {0} → Computation) (callers : List Caller)
         → now.thread ≡ at_builtin (on_memory (unmap_pages pointer size)) next callers
@@ -364,18 +382,33 @@ mod _ {processor : Processor} (build : Build processor) (id : ThreadId) (region 
         → MayReserve build asked size
         → ((error : ℕ) → GoesOnAs (negsuc error) no_spare (next false) callers)
         → ((start : ℕ) (registers : processor.Registers)
-            → ArePages build (range start size)
-            → build.host.kernel.Resumes now.cpu.registers (pos start) registers
-            → sequel.AfterCode
-                (reserved (fresh (range start size)))
-                (with_registers build now registers))
-        → Serves (maps size)
+            → let pages = range (past_guard build build.host.guard start) size in
+              ArePages build pages
+              → build.host.kernel.Resumes now.cpu.registers (pos start) registers
+              → sequel.AfterCode
+                  (mapped_with build.host.guard (guarded build pages) pages)
+                  (with_registers build now registers))
+        → Serves (maps (guarded_size build size))
+    for_close :
+        {asked : ℕ} (pages : Range) (invocation : Invocation) (next : Bool → Computation)
+        (callers : List Caller)
+        → now.thread ≡ at_builtin (spawn invocation asked) next callers
+        → InSync processor (setting_of build region) now
+        → 0 < build.host.guard
+        → spare ≡ unclosed (guarded build pages)
+        → ArePages build pages
+        → build.host.guard ≤ pages.start
+        → ((error : ℕ) → GoesOnAs (negsuc error) (left_over (fresh pages)) (next false) callers)
+        → ((number : ℕ) (registers : processor.Registers)
+            → build.host.kernel.Resumes now.cpu.registers (pos number) registers
+            → sequel.AfterCode (reserved (fresh pages)) (with_registers build now registers))
+        → Serves (closes (range (pages.start - build.host.guard) build.host.guard))
     for_unreserve : (part : Reserve)
         → spare ≡ left_over part
         → ((result : ℤ) (registers : processor.Registers)
             → build.host.kernel.Resumes now.cpu.registers result registers
             → sequel.AfterCode no_spare (with_registers build now registers))
-        → Serves (unmaps part.pages)
+        → Serves (unmaps (guarded build part.pages))
     for_spawn :
         {asked : ℕ} (part : Reserve) (invocation : Invocation) (next : Bool → Computation)
         (callers : List Caller)
@@ -389,6 +422,7 @@ mod _ {processor : Processor} (build : Build processor) (id : ThreadId) (region 
             → ¬ (child_id ≡ 0)
             → build.host.kernel.Forks now.cpu.registers child.cpu.registers
             → IsNewborn build child_id (region_in build part.pages) invocation child
+            → Shows part child.cpu.bytes
             → Updates
                 (the_cache processor (setting_of build region))
                 (λ _. true)
@@ -407,7 +441,7 @@ mod _ {processor : Processor} (build : Build processor) (id : ThreadId) (region 
         → ((result : ℤ) (registers : processor.Registers)
             → build.host.kernel.Resumes now.cpu.registers result registers
             → sequel.Leaving registers)
-        → Serves (unmaps (pages_under build region))
+        → Serves (unmaps (guarded build (pages_under build region)))
 
   -- The next instruction.
   pub data CodeMove : Type 0 where
@@ -464,7 +498,9 @@ mod _ {processor : Processor} (build : Build processor) (id : ThreadId) (region 
                       after
                   → sequel.AfterBoth spare after))
         → CodeMove
+    -- Regions wait in the slots only where no pages are closed.
     takes : (index : ℕ) (to_spawn : Bool)
+        → build.host.guard ≡ 0
         → index < 2
         → spare ≡ no_spare
         → ((found : ℕ → ℕ)
@@ -480,17 +516,18 @@ mod _ {processor : Processor} (build : Build processor) (id : ThreadId) (region 
                       (taken build to_spawn (slot_value build index found))
                       (stepped build now cpu.registers))
         → CodeMove
-    clears : (part : Reserve) (word : Range)
+    fills : (part : Reserve) (words : ℕ → ℕ) (word : Range)
         → spare ≡ reserved part
         → ((address : ℕ)
             → in_range word address ≡ true
             → in_range (whole_pages part.pages) address ≡ true)
         → Executes processor (setting_of build region) (atomic (writes word)) now (λ cpu.
-          ((address : ℕ) → in_range word address ≡ true → cpu.bytes address ≡ 0)
-          × sequel.AfterCode (reserved (cleared word part)) (stepped build now cpu.registers))
+          ((address : ℕ) → in_range word address ≡ true → cpu.bytes address ≡ words address)
+          × sequel.AfterCode (reserved (filled words word part)) (stepped build now cpu.registers))
         → CodeMove
     -- The thread leaves its region in the slot if that is empty.
     offers : (index : ℕ) (value : Value)
+        → build.host.guard ≡ 0
         → index < 2
         → ¬ (id ≡ 0)
         → now.thread ≡ at_node (ret value) []
@@ -529,11 +566,15 @@ mod _ {processor : Processor} (build : Build processor) (id : ThreadId) (region 
         → now.thread ≡ at_node (ret value) []
         → ((code : ℕ) → ¬ (value ≡ int u8 (pos code)))
         → MirMove
+    -- MIR never gets here.
+    isnt_reached : (o : Builtin) (next : BuiltinAnswer o → Computation) (callers : List Caller)
+        → now.thread ≡ at_builtin o next callers
+        → ¬ MayReach (source_in build) o
+        → MirMove
     miscalls :
         (name : String) (operands : List Value) (next : ℤ → Computation) (callers : List Caller)
         → now.thread ≡ at_builtin (system_call name operands) next callers
-        → (MayReach (source_in build) (system_call name operands)
-            → build.source.program.system_calls name ≡ none)
+        → build.source.program.system_calls name ≡ none
         → MirMove
     mispasses :
         (name : String) (operands : List Value) (next : ℤ → Computation) (callers : List Caller)

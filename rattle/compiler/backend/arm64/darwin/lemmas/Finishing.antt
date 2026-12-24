@@ -1,0 +1,142 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- From where a thread's function comes back to the request that unmaps its region, and from the answer to
+-- `pthread_exit` (see `Ending`). Whatever the answer is, the thread ends.
+--
+-- Of macOS this takes, from `HasThreads`: `munmap` takes the pages from the guard's first to the locals' last, and returns to
+-- its caller with SP as it was; `pthread_exit` ends the thread, and is at a place where `may_call` holds. SP is
+-- where `pthread_create` put it, since none of our words writes it. That this is apart from all that the program maps
+-- is a promise of macOS's own steps, `KeepsStacks` in `specs/Threads.antt`, and no premise here. `Lemmas.Apart` has from it
+-- that no `munmap` takes any thread's stack.
+
+from Arm64.Decode use add, decode, decode_more, sub, sum
+from Arm64.Richer use decode_richer
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+use Rattle.arm64_darwin.specs.Lemmas.Asking
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points, narrows
+from Rattle.arm64_darwin.specs.Lemmas.Child use child_words
+from Rattle.arm64_darwin.specs.Lemmas.Ending use leaves
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use without
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets, gets
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.arm64_darwin.specs.Lemmas.Stub use goes_on
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Threads use
+    HasRoom, HasThreads, comes_back, exit_symbol, from_unmap, to_exit, unmap_symbol
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+use RattleDarwin.Munmap
+from RattleFunction.Processor use Cpu, Rights
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use range
+from RattleThreads.Build use Build, Region
+from RattleThreads.Kernel use unmaps
+from RattleThreads.Stubs use HasImage, Leaves, Requests, has_run, knows_image
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47)
+    (code : HasRoutine build.host.image base child_words) (address_of : Name → ℕ)
+    (may_call : Name → ℕ → Bool)
+    (has_threads : HasThreads
+      (abi_for (darwin_chip quiet) interface)
+      build.host.kernel address_of may_call)
+    (has_room : HasRoom may_call sp)
+    (is_not_run : (rights : Rights) (cpu : Cpu Registers)
+      → (darwin_chip quiet).MayRun build.host.image rights cpu
+      → build.host.kernel.service_at cpu.registers ≡ none)
+    (to_unmap : (ram : ℕ → ℕ)
+      → HasImage build ram
+      → Gets build.host.image ram (base + 4 * 40) (address_of unmap_symbol))
+    (to_end : (ram : ℕ → ℕ)
+      → HasImage build ram
+      → Gets build.host.image ram (base + 4 * 42) (address_of exit_symbol)) where
+  -- From word 31. X3 has the mapping's start and X4 the end of the region's stack, above which are the thread locals.
+  pub finishes : (own : ℕ → Bool) (locals_start locals_end mapping top : ℕ) {now : Cpu Registers}
+      → Points build.host.image (base + 4 * 31) 9 locals_end
+      → Points build.host.image (base + 4 * 33) 10 locals_start
+      → (locals_start ≤ locals_end) × (locals_end < 2 ^ 47)
+      → (mapping ≤ top) × (top < 2 ^ 47)
+      → (mapping % 16384 ≡ 0) × ((locals_end - locals_start + top - mapping) % 16384 ≡ 0)
+      → Knows (base + 4 * 31) sp [ (3, mapping), (4, top) ] now.bytes now
+      → Requests build own
+          (unmaps (range mapping (locals_end - locals_start + top - mapping)))
+          (λ cpu.
+            (result : ℤ) (after : Registers)
+            → build.host.kernel.Resumes cpu.registers result after
+            → Leaves build after)
+          now
+  unfolding decode decode_more decode_richer
+  finishes own locals_start locals_end mapping top {now} to_locals_end to_locals_start are_locals
+        is_region are_pages knows readable writable _ may_read =
+      let locals : ℕ = locals_end - locals_start in
+      let size : ℕ = locals + top - mapping in
+      let asked : List (ℕ × ℕ) = [ (30, base + 4 * 40 + 4), (0, mapping), (1, size) ] in
+      let Ends : Cpu Registers → Type 0 = Knows (address_of unmap_symbol) sp asked now.bytes in
+      let is_read : ImageIsRead build.host.image readable =
+        λ a inside. may_read a (grind_qf only inside) in
+      knows_image λ has_image.
+        goes_on {quiet = quiet} {interface = interface} build region now (
+          Asking.points {readable = readable} {writable = writable} Ends base sp is_aligned is_low 31
+            9 knows omega refl to_locals_end λ _ a.
+            Asking.points {readable = readable} {writable = writable} Ends base sp is_aligned is_low
+              33 10 a omega refl to_locals_start λ _ b.
+              Library.gives {readable = readable} {writable = writable} Ends base sp is_aligned
+                is_low {value = locals} {i = sum sub 9 9 10} 35 9 _ b omega (code 35 omega refl) refl
+                refl refl refl (rw (b.has.1.0, b.has.0) (omega only are_locals))
+                λ _ c.
+                  Library.gives {readable = readable} {writable = writable} Ends base sp is_aligned
+                    is_low {value = locals + top} {i = sum add 1 9 4} 36 1 _ c omega
+                    (code 36 omega refl) refl refl refl refl
+                    (rw (c.has.0, c.has.1.1.1.0) (omega only (are_locals, is_region)))
+                    λ _ d.
+                      Library.gives {readable = readable} {writable = writable} Ends base sp
+                        is_aligned is_low {value = size} {i = sum sub 1 1 3} 37 1 _ d omega
+                        (code 37 omega refl) refl refl refl refl
+                        (rw (d.has.0, d.has.1.1.1.0) (omega only (are_locals, is_region)))
+                        λ _ e.
+                          Library.moves {readable = readable} {writable = writable} Ends base sp
+                            is_aligned is_low 38 0 3 e omega (code 38 omega refl) refl refl refl
+                            (omega only is_region)
+                            λ _ f.
+                              Asking.orders {readable = readable} {writable = writable} Ends base sp
+                                is_aligned is_low 39 f omega (code 39 omega refl) refl
+                                λ _ g.
+                                  gets {readable = readable} {writable = writable} Ends sp is_read
+                                    (to_unmap now.bytes has_image) (omega only is_aligned)
+                                    (omega only is_low) refl
+                                    (narrows [ (0, mapping), (1, size) ]
+                                      [ (0, mapping), (1, size), (9, locals), (10, locals_start),
+                                        (3, mapping), (4, top) ]
+                                      (refl, (refl, tt)) g)
+                                    λ _ there. arrives there)
+          λ asking there.
+            let can : may_call unmap_symbol asking.registers.sp ≡ true =
+              rw there.has_sp (has_room unmap_symbol (comes_back from_unmap)) in
+            let are_whole : Munmap.asks mapping size ≡ true = grind_qf only are_pages in
+            let due : build.host.kernel.service_at asking.registers
+                ≡ some (unmaps (range mapping size)) =
+              has_threads.serves_unmap asking.registers there.at can
+                  (rw (there.has.1.0, there.has.1.1.0) are_whole)
+                ∙ rw (there.has.1.0, there.has.1.1.0) refl in
+            has_run (λ a _. rw there.has_ram, (due,
+              λ result after resumes.
+                let back =
+                  has_threads.returns asking.registers after _ result from_unmap refl there.at can due
+                    resumes in
+                leaves {quiet = quiet} {interface = interface} build is_not_run base sp
+                  (address_of exit_symbol) is_aligned is_low code now.bytes has_image
+                  (to_end now.bytes has_image)
+                  (λ registers at has_sp.
+                    has_threads.serves_exit registers at (rw has_sp (has_room exit_symbol to_exit)))
+                  after (back.to_caller ∙ there.has.0 ∙ omega only) (back.keeps_stack ∙ there.has_sp)))

@@ -37,13 +37,57 @@ def start_words(settings, table, room, main, entries=0):
     page before the code begins with."""
     first, end, base = (n % 2**32 for n in (-PAGE - 20, -PAGE + 24 * entries - 44, -2 * PAGE - 68))
     return normal(f"""from Prim.Native.Nat use ℕ
-from Rattle.arm64_darwin.specs.Lemmas.Words use enter_words, fill_words, start_words
+from Rattle.arm64_darwin.specs.Lemmas.Words use all_tables, enter_words, fill_words, start_words
 from std.List use List
 
 there : List ℕ
 there = fill_words {first} {end} {base}
-    (start_words {settings - 120} (enter_words {table - 164} {room - 188} {LOCALS - 232} {main - 264}))
+    (start_words all_tables {settings - 120} (enter_words {table - 164} {room - 188} {LOCALS - 232} {main - 264}))
 """, ["there"], project.WORDS)[0]
+
+SIZE, RESERVE = 2**23, 4112  # the stack that `main` gets, and how far from its end the limit is
+
+def open_words(settings, table, main):
+    """Any program's start, from `lemmas/Words.antt`. Its list of pointers is empty."""
+    first, end, base = (n % 2**32 for n in (-PAGE - 20, -PAGE - 44, -2 * PAGE - 68))
+    return normal(f"""from Prim.Native.Nat use ℕ
+from Rattle.arm64_darwin.specs.Lemmas.Words use all_tables, fill_words, open_words, start_words
+from std.List use List
+
+there : List ℕ
+there = fill_words {first} {end} {base}
+    (start_words all_tables {settings - 120} (open_words {table - 160} {main - 292} {SIZE} {RESERVE}))
+""", ["there"], project.WORDS)[0]
+
+def opened():
+    """Trials of any program's start. `main` is 336 bytes after the start's first byte."""
+    table, begin = 8 * PAGE, 336
+    start = open_words(3 * PAGE, table, begin)
+    if len(start) != 81: sys.exit(f"the start has {len(start)} words")
+    back = [0xF8408490, 0xD61F0200]  # LDR X16, [X4], #8; BR X16
+    def file(main, changes=()):
+        code = list(start)
+        for i, old, new in changes:
+            if code[i] != old: sys.exit(f"word {i} is {code[i]:x}")
+            code[i] = new
+        return words(*code, 0, 0, 0, *main)
+    # C keeps X19 to X28: raise(SIGPIPE) between, and then 42.
+    pipe = [0xAA0403F5, 0xAA0C03F6, 0xAA0D03F7, adr(16, table - begin - 12), 0xF9400A10, 0xD28001A0, 0xD63F0200,
+            0xAA1503E4, 0xAA1603EC, 0xAA1703ED, 0xD2800540, *back]
+    # It writes to each word from X4 down to X15, and gives 44.
+    deep = [0xAA0403E9, 0xF81F8D3F, 0xEB0F013F, 0x54FFFFC8, 0xD2800580, *back]
+    # (SP - X4 is 65544) + 2 * (X4 + 8 - X15 is the size - the reserve) + 4 * (X14 is 0) + 8 * (X12 is SP)
+    given = [0x910003E9, 0xCB04012A, 0xD280010B, 0xF2A0002B, 0xEB0B015F, 0x9A9F17E0,
+             0x9100208A, 0xCB0F014A, 0xD29DFE0B, 0xF2A00FEB, 0xEB0B015F, 0x9A9F17EB, 0x8B0B0400,
+             0xF10001DF, 0x9A9F17EB, 0x8B0B0800, 0xEB09019F, 0x9A9F17EB, 0x8B0B0C00, *back]
+    signal, less = 35 + 8, 35 + 18
+    full = {str(i): "x" * 1000 for i in range(1000)}
+    return [("start, main", file([0xD2800540, *back]), None, 42), ("start, SIGPIPE", file(pipe), None, 42),
+            ("start, all the stack", file(deep), None, 44), ("start, all the stack below a full environment", file(deep), full, 44),
+            ("start, what main is given", file(given), None, 15),
+            ("start, another signal ignored", file(pipe, [(signal, 0xD28001A0, 0xD28001C0)]), None, -13),
+            ("start, a signal that can't be ignored", file(pipe, [(signal, 0xD28001A0, 0xD2800120)]), None, -5),
+            ("start, a stack that isn't above", file(pipe, [(less, 0xCB140091, 0xCB040291)]), None, -5)]
 
 def computed(imports, code, plan):
     """The three parts of the file."""
@@ -100,8 +144,8 @@ def main():
     # X15 - the room is 4112, X4 % 16 is 8, and X14 + the address of the first local is the room + 61440.
     given = started([adr(9, room - begin), 0xCB0901E0, 0xD344FC00, 0x92400C8A, 0x8B0A0000, adr(11, LOCALS - begin - 20),
                      0x8B0B01CB, 0xCB09016B, 0xD34CFD6B, 0x8B0B0000, *back])
-    # The settings that the start code wrote: the first word - its address, and the second / 4096.
-    told = started([adr(9, settings - begin), 0xF9400120, 0xCB090000, 0xF9400521, 0xD34CFC21, 0x8B010000, *back])
+    # The settings that the start code wrote: the first word - its address, and the second / 2^28.
+    told = started([adr(9, settings - begin), 0xF9400120, 0xCB090000, 0xF9400521, 0xD35CFC21, 0x8B010000, *back])
     # Two constants with pointers, 256 bytes into the variables: to the code after `main`, and to the first variable. `main`
     # goes where the first says, and that code gives the byte that the second points to, a `v`.
     spot = 3 * PAGE + 256
@@ -125,6 +169,11 @@ def main():
             print(f"{'as expected' if ok else 'WRONG'}: {name}: exit {r.returncode}, output {r.stdout!r}"); bad += not ok
             if not ok: print(r.stderr.decode()[:800])
             if name == "say" and sys.argv[1:2] == ["--keep"]: shutil.copy(path, sys.argv[2])
+        for name, code, environment, want in opened():
+            path = make(at, "opened", code, ["__exit", "_sigaction", "_raise"], (), 10 * PAGE)
+            r = subprocess.run([path], capture_output=True, timeout=20, env=environment)
+            print(f"{'as expected' if r.returncode == want else 'WRONG'}: {name}: exit {r.returncode}"); bad += r.returncode != want
+            os.remove(path)
     sys.exit(bad != 0)
 
 if __name__ == "__main__": main()

@@ -1,0 +1,202 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The promise `KeepsStacks` can be kept by a run that starts a thread and then maps pages (`runs_apart`). And it has to
+-- be asked of a run's own steps: from the same process the model also lets `mmap` give the page that the new thread's SP
+-- is on (`may_give_the_stack`), so of all steps that the model allows it would be false.
+--
+-- The kernel here serves two requests and is nobody's macOS, and the process isn't a linked program's.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Threads use
+    KeepsStacks, RunsApart, at_first, goes_on, sp_in
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Kernel use maps, starts_thread, whole_pages
+from RattleThreads.Machine use
+    Host, Process, ProcessStep, absent, answered, by_kernel, by_user, charged, entered, enters,
+    grants_pages, grants_thread, in_kernel, other_step, ready, reserves_pages, resumes, with_task,
+    working
+from native.Bool use eqb
+from std.Bool use cond, false, false≢true, true, ◌||◌
+from std.List use []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub main_sp : ℕ
+main_sp = 2 ^ 46
+
+abbrev pub child_sp : ℕ
+child_sp = 2 ^ 45
+
+-- Where macOS puts the pages that are asked for, in this run.
+abbrev pub given : ℕ
+given = 2 ^ 32
+
+mod _ {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)}
+    (any_host : Host (processor_of (darwin_chip quiet) abi)) (any : Registers) (ram : ℕ → ℕ) where
+  abbrev Now : Type 0
+  Now = Process (processor_of (darwin_chip quiet) abi)
+
+  -- It asks for a thread at 1, and for 16 KiB at 2.
+  abbrev main : ℕ → Registers
+  main pc = record any { sp = main_sp; pc = pc }
+
+  abbrev child : Registers
+  child = record any { sp = child_sp; pc = 3 }
+
+  abbrev pub host : Host (processor_of (darwin_chip quiet) abi)
+  host = record any_host {
+    kernel = record {
+      service_at = λ registers.
+          cond (eqb registers.pc 1) (some starts_thread)
+            (cond (eqb registers.pc 2) (some (maps 16384)) none);
+      Resumes = λ _ _ after. after ≡ main 2;
+      Forks = λ _ new. new ≡ child;
+    };
+    is_loaded = λ _. false;
+  }
+
+  -- `main`'s own stack is mapped, 64 KiB below its SP, as in `first_process` of `Correct`.
+  abbrev pub first : Now
+  first = record {
+    tasks = elim [ zero ↦ ready (main 1) | suc _ ↦ absent ];
+    task_count = 1;
+    memory = record { ram = ram; buffers = λ _. [] };
+    mapped = in_range (range (main_sp - 65536 - 2 ^ 20) (2 ^ 20));
+    leaving = λ _. false;
+    stable = λ _ _. false;
+    trace = [];
+    ledger = record { asked = λ _. 0; refused_maps = λ _. 0; refused_threads = 0 };
+    is_set_up = false;
+    has_stack = true;
+    main_stack = range (main_sp - 65536 - 2 ^ 20) (2 ^ 20);
+    ended = none;
+  }
+
+  -- Most steps map nothing and start no thread, and then there is nothing to promise.
+  pub keeps_same : {stacks : ThreadId → ℕ} {now next : Now}
+      → next.mapped ≡ now.mapped
+      → next.task_count ≡ now.task_count
+      → KeepsStacks host 65536 4096 stacks now next
+  keeps_same same_pages same_count = record {
+    maps_apart = λ _ address _ _ free. ap (λ (it : ℕ → _). it address) same_pages ∙ free;
+    begins_apart = λ _ _ grew _ _. absurd (grind_qf only (grew, same_count));
+  }
+
+  -- ## The run
+
+  pub asks_thread : Now
+  asks_thread = with_task first 0 (in_kernel (main 1) starts_thread entered)
+
+  pub has_thread : Now
+  has_thread =
+      with_task
+        (record (with_task asks_thread 1 (ready child)) {
+          task_count = 2;
+          ledger = charged asks_thread.ledger starts_thread;
+        })
+        0 (in_kernel (main 1) starts_thread (answered (pos 1)))
+
+  pub goes_back : Now
+  goes_back = with_task has_thread 0 (ready (main 2))
+
+  pub asks_pages : Now
+  asks_pages = with_task goes_back 0 (in_kernel (main 2) (maps 16384) entered)
+
+  pub waits_for_pages : Now
+  waits_for_pages =
+      with_task (record asks_pages { ledger = charged asks_pages.ledger (maps 16384) }) 0
+        (in_kernel (main 2) (maps 16384) working)
+
+  abbrev pub gets : (start : ℕ) → Now
+  gets start =
+      with_task
+        (record waits_for_pages {
+          mapped = λ address.
+              in_range (whole_pages (range start 16384)) address || waits_for_pages.mapped address;
+          memory.ram = λ address.
+              cond (in_range (whole_pages (range start 16384)) address) 0
+                (waits_for_pages.memory.ram address);
+        })
+        0 (in_kernel (main 2) (maps 16384) (answered (pos start)))
+
+  -- The model lets the kernel answer with any free pages.
+  may_answer : (start : ℕ)
+      → (start % 4096 ≡ 0) × (4096 ≤ start) × (start + 20480 ≤ 2 ^ 47)
+      → ((address : ℕ)
+          → in_range (range start 16384) address ≡ true
+          → first.mapped address ≡ false)
+      → ProcessStep host waits_for_pages 0 other_step (gets start)
+  unfolding waits_for_pages asks_pages goes_back has_thread asks_thread
+  may_answer start (whole, low, high) free =
+      by_kernel refl (grants_pages start whole low (omega only high) λ address inside.
+        grind_qf only (free address inside))
+
+  promised : (stacks : ThreadId → ℕ) × RunsApart host 65536 4096 first stacks waits_for_pages
+      × ((id : ThreadId)
+        → is_some (sp_in (waits_for_pages.tasks id)) ≡ true
+        → (stacks id ≡ main_sp) ⊎ (stacks id ≡ child_sp))
+  unfolding waits_for_pages asks_pages goes_back has_thread asks_thread
+  promised =
+      let start : ThreadId → ℕ = λ _. main_sp in
+      let one = at_first {stacks = start} (elim [
+        | zero ↦ λ sp has. (grind_qf only has, λ address inside. grind_qf only (has, inside))
+        | suc _ ↦ λ _ never. absurd (cc only never)
+      ]) in
+      let two = goes_on {next = asks_thread} 0 one refl (by_user refl (enters refl))
+        (keeps_same refl refl) in
+      let three = goes_on {next = has_thread} 0 two refl
+        (by_kernel refl (grants_thread child 0 refl refl))
+        (record {
+          maps_apart = λ _ _ _ _ free. free;
+          begins_apart = λ sp address _ has inside. grind_qf only (has, inside);
+        }) in
+      let four = goes_on {next = goes_back} 0 three refl (by_user refl (resumes refl))
+        (keeps_same refl refl) in
+      let five = goes_on {next = asks_pages} 0 four refl (by_user refl (enters refl))
+        (keeps_same refl refl) in
+      let six = goes_on {next = waits_for_pages} 0 five refl (by_kernel refl reserves_pages)
+        (keeps_same refl refl) in
+      (_, six, elim [
+        | zero ↦ λ _. inl refl
+        | suc zero ↦ λ _. inr refl
+        | suc (suc n) ↦ λ never.
+            let not_first : eqb (suc (suc n)) 0 ≡ false = grind_qf in
+            let not_second : eqb (suc (suc n)) 1 ≡ false = grind_qf in
+            absurd (false≢true (rw (not_first, not_second) at never))
+      ])
+
+  -- One spawn and one `mmap`, and macOS's promise is kept at each step.
+  pub runs_apart : (stacks : ThreadId → ℕ) × RunsApart host 65536 4096 first stacks (gets given)
+      × ((gets given).mapped given ≡ true)
+      × (sp_in ((gets given).tasks 1) ≡ some child_sp)
+  unfolding waits_for_pages asks_pages goes_back has_thread asks_thread
+  runs_apart =
+      let (stacks, run, where_they_are) = promised in
+      (_, goes_on 0 run refl
+        (may_answer given (refl, omega only, omega only) λ _ inside. grind_qf only inside)
+        (record {
+          maps_apart = λ id address lives inside free.
+              elim (where_they_are id lives) [
+                | inl is_main ↦ grind_qf only (is_main, inside, free)
+                | inr is_child ↦ grind_qf only (is_child, inside, free)
+              ];
+          begins_apart = λ _ _ never _ _. absurd (cc only never);
+        }), refl, refl)
+
+  -- From the same process the model may also give the page that the child's SP is on, which macOS doesn't. So a premise
+  -- about every step that the model allows would be false here.
+  pub may_give_the_stack :
+      ProcessStep host waits_for_pages 0 other_step (gets child_sp)
+      × ((gets child_sp).mapped child_sp ≡ true)
+      × (sp_in ((gets child_sp).tasks 1) ≡ some child_sp)
+  unfolding waits_for_pages asks_pages goes_back has_thread asks_thread
+  may_give_the_stack =
+      (may_answer child_sp (refl, omega only, omega only) λ _ inside. grind_qf only inside, refl, refl)

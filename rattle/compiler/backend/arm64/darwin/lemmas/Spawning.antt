@@ -1,0 +1,300 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `spawn_itself` does on macOS, on the thread that spawns: it works out how much to map, with the words for the new
+-- thread and a page of 16 KiB that it closes below the stack.
+
+from Arm64.Decode use add, branch_if, decode, decode_more, madd, movz, richer, sub, sum, udiv
+from Arm64.Richer use Transfer, ahead, decode_richer, moves, pair
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.arm64_darwin.specs.Lemmas.Asking
+from Rattle.arm64_darwin.specs.Lemmas.Asking use
+    Points, Spells, narrows, same_load_bytes, up_to
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use either_way, found, given, move, saved
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Follows use AllPass, Runs
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Machine use load, stored
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- The words of the thread that spawns. Those that name a symbol or call have 0 here.
+abbrev pub spawn_words : List ℕ
+spawn_words = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15,
+    0xB5000082, 0, 0, 0xF9400922, 0xD2D00008, 0xEB08005F, 0x54000049, move 2 8, 0, 0, 0, 0,
+    0xCB0A0129, 0x8B090041, 0xD28A06E9, 0xF2A00009, 0xF2C00009, 0xF2E00009, 0x8B090021, 0xD2880008,
+    0x9AC80821, 0x9B087C21, 0x8B080021, 0xA93F1887, 0xA93E0481, 0xD2800000, 0xD2800062, 0xD2820043,
+    0xD29FFFE4, 0xF2BFFFE4, 0xF2C00004, 0xF2E00004, 0xD2800005, 0, 0x91000408, 0xB4000428,
+    0xD1008269, 0xF9000120, 0xD2880001, 0xD2800002, 0, 0x2A0003E8, 0xB50002E8, 0, 0, 0, 0,
+    0xCB0A0129, 0xA97E0E68, 0x8B080063, 0xCB090063, 0xD1006063, 0xA97F2E6A, 0xF900006A, 0xF900046B,
+    0xF9000868, 0xD100A260, 0xD2800001, 0x10000282, 0xD5033BBF, 0, 0x2A0003E8, 0xB5000068,
+    0xD2800020, 0x14000005, 0xA97E0660, 0xD5033BBF, 0, 0xD2800000, move 4 19, move 3 20, move 5 23,
+    move 12 24, move 13 25, move 14 26, move 15 27, 0xF8408490, 0xD61F0200 ]
+
+-- 2^47 at most, which is more than there is.
+abbrev pub bounded : ℕ → ℕ
+bounded asked = cond (native.Bool.leb asked (2 ^ 47)) asked (2 ^ 47)
+
+-- What it maps: the stack that was asked for with its reserve of 4112 bytes, three words for the thread, room for an
+-- entry and the thread locals, in whole pages, and the page that it closes.
+abbrev pub mapped_size : (asked locals : ℕ) → ℕ
+mapped_size asked locals = (bounded asked + locals + 20535) / 16384 * 16384 + 16384
+
+-- The function, its argument and the size, twice.
+abbrev pub noted : (v ram : ℕ → ℕ) (size : ℕ) → (ℕ → ℕ)
+noted v ram size =
+    stored 8 (v 4 - 24) size
+      (stored 8 (v 4 - 32) size (stored 8 (v 4 - 8) (v 6) (stored 8 (v 4 - 16) (v 7) ram)))
+
+-- The size that was asked for, or the default.
+abbrev pub asked_or : (default asked : ℕ) → ℕ
+asked_or default zero = default
+asked_or _ (suc n) = suc n
+
+asked_or_zero : (default asked : ℕ) → asked ≡ 0 → asked_or default asked ≡ default
+asked_or_zero _ zero _ = refl
+asked_or_zero _ (suc _) never = absurd (omega only never)
+
+asked_or_other : (default asked : ℕ) → ¬ (asked ≡ 0) → asked_or default asked ≡ asked
+asked_or_other _ zero never = absurd (never refl)
+asked_or_other _ (suc _) _ = refl
+
+bounded_low : (asked : ℕ) → asked ≤ 2 ^ 47 → bounded asked ≡ asked
+bounded_low asked low = grind_qf only low
+
+bounded_high : (asked : ℕ) → 2 ^ 47 < asked → bounded asked ≡ 2 ^ 47
+bounded_high asked high = grind_qf only high
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47) (v : ℕ → ℕ)
+    (fits : (number : ℕ) → v number < 2 ^ 64) (ram : ℕ → ℕ)
+    (code : HasRoutine image base spawn_words) where
+  abbrev Goes : Cpu Registers → Type 0
+  Goes = Runs arm64_chip image (plain readable writable) Goal
+
+  abbrev At : (k : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  At k = Knows (base + 4 * k) sp
+
+  -- What is still needed once the size is known.
+  abbrev called : (size : ℕ) → List (ℕ × ℕ)
+  called size = (2, size) ∷ (4, v 4) ∷ (7, v 7) ∷ (6, v 6) ∷ saved v
+
+  only : {k : ℕ} {known kept : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → (AllOf known now.registers.x → AllOf kept now.registers.x)
+      → At k known ram now
+      → At k kept ram now
+  only = Entering.keeping {image = image} {readable = readable} {writable = writable} Goal base sp
+
+  mod _ (locals_start locals_end settings : ℕ) (default : ℕ)
+      (to_settings : Points image (base + 4 * 8) 9 settings)
+      (to_end : Points image (base + 4 * 15) 9 locals_end)
+      (to_start : Points image (base + 4 * 17) 10 locals_start)
+      (are_locals : (locals_start ≤ locals_end) × (locals_end < 2 ^ 47))
+      (can_read : AllPass readable (range (settings + 16) 8))
+      (is_default : load 8 (settings + 16) ram ≡ default)
+      (can_write : AllPass writable (range (v 4 - 32) 32)) (has_room : 32 ≤ v 4) where
+    abbrev locals : ℕ
+    locals = locals_end - locals_start
+
+    -- From the size, which is at most 2^47, to where it asks for the pages.
+    from_bounded : (size : ℕ)
+        → size ≤ 2 ^ 47
+        → ((after : Cpu Registers)
+            → let whole = (size + locals + 20535) / 16384 * 16384 + 16384 in
+              At 32 ((1, whole) ∷ saved v) (noted v ram whole) after
+            → Goes after)
+        → {now : Cpu Registers} → At 15 (called size) ram now
+        → Goes now
+    unfolding decode decode_more decode_richer
+    from_bounded size is_small rest knows =
+        let whole : ℕ = (size + locals + 20535) / 16384 * 16384 + 16384 in
+        Asking.points {readable = readable} {writable = writable} Goal base sp is_aligned is_low 15
+          9 knows omega refl to_end λ _ a.
+          Asking.points {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+            17 10 a omega refl to_start λ _ b.
+            Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+              {value = locals} {i = sum sub 9 9 10} 19 9 _ b omega (code 19 omega refl) refl refl
+              refl refl (rw (b.has.0, b.has.1.0) (omega only are_locals))
+              λ now c.
+                Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                  is_low {value = size + locals} {i = sum add 1 2 9} 20 1 _ c omega
+                  (code 20 omega refl) refl refl refl refl
+                  (let has_size : now.registers.x 2 % 2 ^ 64 ≡ size =
+                    found 2 ((9, locals) ∷ (10, locals_start) ∷ called size) now.registers.x refl
+                      c.has in
+                  rw (c.has.0, has_size) (omega only (are_locals, is_small)))
+                  λ _ d.
+                    Asking.spells {readable = readable} {writable = writable} Goal base sp
+                      is_aligned is_low 21 9 20535 0 0 0 d omega refl
+                      (record {
+                        are_small = (omega, omega, omega, omega);
+                        first = 0xD28A06E9;
+                        second = 0xF2A00009;
+                        third = 0xF2C00009;
+                        fourth = 0xF2E00009;
+                        has_first = code 21 omega refl;
+                        has_second = code 22 omega refl;
+                        has_third = code 23 omega refl;
+                        has_fourth = code 24 omega refl;
+                        first_means = refl;
+                        second_means = refl;
+                        third_means = refl;
+                        fourth_means = refl;
+                      })
+                      λ _ e. sizes size is_small rest e
+      where
+        sizes : (size : ℕ)
+            → size ≤ 2 ^ 47
+            → ((after : Cpu Registers)
+                → let whole = (size + locals + 20535) / 16384 * 16384 + 16384 in
+                  At 32 ((1, whole) ∷ saved v) (noted v ram whole) after
+                → Goes after)
+            → {now : Cpu Registers}
+            → At 25
+                ((9, 20535) ∷ (1, size + locals) ∷ (10, locals_start) ∷ called size)
+                ram now
+            → Goes now
+        sizes size is_small rest e =
+            let whole : ℕ = (size + locals + 20535) / 16384 * 16384 + 16384 in
+            Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+              {value = size + locals + 20535} {i = sum add 1 1 9} 25 1 _ e omega
+              (code 25 omega refl) refl refl refl refl
+              (rw (e.has.0, e.has.1.0) (omega only (are_locals, is_small)))
+              λ _ f.
+                Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                  is_low {value = 16384} {i = movz 8 16384 0} 26 8 _ f omega (code 26 omega refl)
+                  refl refl refl refl omega
+                  λ _ g.
+                    Library.gives {readable = readable} {writable = writable} Goal base sp
+                      is_aligned is_low {value = (size + locals + 20535) / 16384} {i = udiv 1 1 8}
+                      27 1 _ g omega (code 27 omega refl) refl refl refl refl
+                      (rw (g.has.0, g.has.1.0) (omega only (are_locals, is_small)))
+                      λ _ h.
+                        Library.gives {readable = readable} {writable = writable} Goal base sp
+                          is_aligned is_low {value = (size + locals + 20535) / 16384 * 16384}
+                          {i = madd 1 1 8 31} 28 1 _ h omega (code 28 omega refl) refl refl refl
+                          refl (rw (h.has.0, h.has.1.0) (omega only (are_locals, is_small)))
+                          λ _ i.
+                            Library.gives {readable = readable} {writable = writable} Goal base sp
+                              is_aligned is_low {value = whole} {i = sum add 1 1 8} 29 1 _ i omega
+                              (code 29 omega refl) refl refl refl refl
+                              (rw (i.has.0, i.has.1.0) (omega only (are_locals, is_small)))
+                              λ _ j.
+                                Asking.stores_two {readable = readable} {writable = writable} Goal
+                                  base sp is_aligned is_low {place = v 4 - 16}
+                                  {offset = 2 ^ 64 - 16} 30 7 6 4 j omega (code 30 omega refl) refl
+                                  (refl, refl, refl) (refl, refl, refl)
+                                  (omega only (has_room, fits 4))
+                                  (record {
+                                    each = λ byte above below.
+                                        can_write.each byte (omega only (above, has_room))
+                                          (omega only (below, has_room));
+                                    is_low = omega only (can_write.is_low, has_room);
+                                  })
+                                  λ _ l.
+                                    Asking.stores_two {readable = readable} {writable = writable}
+                                      Goal base sp is_aligned is_low {place = v 4 - 32}
+                                      {offset = 2 ^ 64 - 32} 31 1 1 4 l omega (code 31 omega refl)
+                                      refl (refl, refl, refl) (refl, refl, refl)
+                                      (omega only (has_room, fits 4))
+                                      (record {
+                                        each = λ byte above below.
+                                            can_write.each byte above
+                                              (omega only (below, has_room));
+                                        is_low = omega only (can_write.is_low, has_room);
+                                      })
+                                      λ after m. rest after (record {
+                                        at = m.at;
+                                        has_sp = m.has_sp;
+                                        has = (m.has.0, m.has.1.1.1.1.1.1.1.1);
+                                        has_ram = m.has_ram ∙ places whole;
+                                      })
+          where
+            places : (whole : ℕ)
+                → stored 8 (v 4 - 32 + 8) whole
+                    (stored 8 (v 4 - 32) whole
+                      (stored 8 (v 4 - 16 + 8) (v 6) (stored 8 (v 4 - 16) (v 7) ram)))
+                  ≡ noted v ram whole
+            places whole =
+                let one : v 4 - 32 + 8 ≡ v 4 - 24 = omega only has_room in
+                let two : v 4 - 16 + 8 ≡ v 4 - 8 = omega only has_room in
+                rw (one, two) refl
+
+    -- A size over 2^47 becomes that.
+    from_asked : (size : ℕ)
+        → size < 2 ^ 64
+        → ((after : Cpu Registers)
+            → At 32 ((1, mapped_size size locals) ∷ saved v) (noted v ram (mapped_size size locals)) after
+            → Goes after)
+        → {now : Cpu Registers} → At 11 (called size) ram now
+        → Goes now
+    unfolding decode decode_more decode_richer
+    from_asked size is_word rest knows =
+        Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+          {value = 2 ^ 47} {i = movz 8 32768 2} 11 8 _ knows omega (code 11 omega refl) refl refl
+          refl refl omega
+          λ _ a.
+            Asking.compares {readable = readable} {writable = writable} Goal base sp is_aligned
+              is_low {a = size} {b = 2 ^ 47} 12 2 8 2 15 a omega (code 12 omega refl) refl
+              (code 13 omega refl) refl (refl, refl, refl) (refl, refl) (is_word, omega)
+              (omega only is_low)
+              (λ low after b.
+                from_bounded size low (λ last c. rest last (rw (bounded_low size low) c))
+                  (only {k = 15} (λ has. has.1) b))
+              λ high after b.
+                Library.moves {readable = readable} {writable = writable} Goal base sp is_aligned
+                  is_low 14 2 8 b omega (code 14 omega refl) refl refl refl omega
+                  λ _ c.
+                    from_bounded (2 ^ 47) omega
+                      (λ last d. rest last (rw (bounded_high size high) d))
+                      (only {k = 15} (λ has. (has.0, has.1.1)) c)
+
+    -- From where the registers are kept to where it asks for the pages.
+    pub finds_size :
+        ((after : Cpu Registers)
+          → let size = mapped_size (asked_or default (v 2)) locals in
+            At 32 ((1, size) ∷ saved v) (noted v ram size) after
+          → Goes after)
+        → {now : Cpu Registers} → At 7 (saved v ++ given v) ram now
+        → Goes now
+    unfolding decode decode_more decode_richer
+    finds_size rest knows =
+        Asking.branches_unless {readable = readable} {writable = writable} Goal base sp is_aligned
+          is_low 7 2 4 11 knows omega (code 7 omega refl) refl refl refl (omega only is_low)
+          (λ is_some_size after a.
+            from_asked (v 2) (fits 2)
+              (λ last b. rest last (rw (asked_or_other default (v 2) is_some_size) b))
+              (narrows (called (v 2)) (saved v ++ given v)
+                (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))))))) a))
+          λ is_zero after a.
+            Asking.points {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+              8 9 a omega refl to_settings
+              λ now b.
+                let others : List (ℕ × ℕ) =
+                  Library.without 2 ((9, settings) ∷ saved v ++ given v) in
+                let at_size : (now.registers.x 9 % 2 ^ 64 + 16) % 2 ^ 64 ≡ settings + 16 =
+                  rw b.has.0 (omega only can_read.is_low) in
+                let is_word : default < 2 ^ 64 =
+                  omega only (load-lt 8 (settings + 16) ram, is_default) in
+                Entering.sets {readable = readable} {writable = writable} Goal base sp
+                  {value = default} {i = richer (moves Transfer.load 3 (ahead 9 16) 2)}
+                  {known = others} 40 44 2 _
+                  (only {k = 10} (Library.fewer 2 ((9, settings) ∷ saved v ++ given v) now.registers.x) b)
+                  (is_aligned, omega, omega only is_low, omega) (code 10 omega refl) refl refl
+                  (rw at_size can_read) refl
+                  (rw (at_size, b.has_ram, same_load_bytes 8 (settings + 16) ram, is_default)
+                    (omega only is_word))
+                  refl
+                  λ _ c.
+                    from_asked default is_word
+                      (λ last d. rest last (rw (asked_or_zero default (v 2) is_zero) d))
+                      (narrows (called default) ((2, default) ∷ others)
+                        (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))))))) c)

@@ -8,14 +8,14 @@
 -- `_exit` wait there, and nothing is read from memory after `main`.
 
 from Arm64.Decode use
-    Instr, add, add_stack, adr, bits64, br, branch, decode, decode_more, ldr, ldrsw_literal, movz,
+    Instr, add, add_stack, adr, bits64, br, branch, decode, decode_more, hint, ldr, ldrsw_literal, movz,
     str, sub, sum, unscaled
 use Arm64.Execute
 from Arm64.Execute use access_of, execute, signed
 from Arm64.Richer use decode_richer
 from Arm64.State use Registers, with_pc, with_reg
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
-from Rattle.arm64_darwin.specs.Lemmas.Words use enter_words, fill_words, start_words
+from Rattle.arm64_darwin.specs.Lemmas.Words use all_tables, enter_words, fill_words, start_words
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, is_ordinary, machine_of, wanted
 from Rattle.arm64_theory.specs.Lemmas.Operands use same_load, same_store
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, ends, first_step, on, then, word_at
@@ -25,8 +25,8 @@ from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 from Rattle.assembler.specs.Machine use load, stored
 from Rattle.object.specs.Code use Code, distance, little_endian, overwrite, relocate
 from Rattle.object.types use
-    FirstLocal, LoadAddress, LocalsEnd, Marker, NearWord, PointersEnd, PointersStart, Runtime, Settings,
-    symbol-Symbol as Symbol
+    FirstLocal, LoadAddress, LocalsEnd, Marker, NearWord, PointersEnd, PointersStart, Runtime,
+    Settings, symbol-Symbol as Symbol
 from RattleFunction.Processor use Cpu, Image, plain
 from native.Bool use eqb
 from native.List use get_or, length
@@ -56,7 +56,7 @@ pub record Knows (pc sp : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) (
   pub has : AllOf known now.registers.x
   pub has_ram : now.bytes ≡ ram
 
-still : (d word : ℕ) (known : List (ℕ × ℕ)) (x : ℕ → ℕ)
+pub still : (d word : ℕ) (known : List (ℕ × ℕ)) (x : ℕ → ℕ)
     → is_free d known ≡ true
     → AllOf known x
     → AllOf known λ other. cond (eqb other d) word (x other)
@@ -64,7 +64,7 @@ still _ _ [] _ _ _ = tt
 still d word ((number, _) ∷ rest) x free (first, others) =
     (grind_qf only (free, first), still d word rest x (grind_qf only free) others)
 
-lands : (from to : ℕ)
+pub lands : (from to : ℕ)
     → from < 2 ^ 47
     → to < 2 ^ 47
     → from < to + 2 ^ 31
@@ -215,7 +215,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
             has_ram = at_branch.has_ram;
           }))
 
-  jumps : (offset : ℕ) {to : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+  pub jumps : (offset : ℕ) {to : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
       → At offset known ram now
       → CanFind offset to ram
       → HasWord image (base + offset) 0x100000B0
@@ -434,23 +434,23 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
                 reads_leave can_find_room can_find_locals can_find_main can_read can_write
                   (has_leave, can_find_table.are_low.1) a rest
 
-    -- What `main` leaves behind: where it returned to, and the registers that it has to keep.
+    -- What `main` leaves behind: where it returned to, and the register that it has to keep.
     pub leaves : {now : Cpu Registers}
         → now.registers.pc ≡ base + 124
-        → (now.registers.x 12 % 2 ^ 64 ≡ sp) × (now.registers.x 13 % 2 ^ 64 ≡ leave)
+        → now.registers.x 13 % 2 ^ 64 ≡ leave
         → ((after : Cpu Registers)
             → after.registers.pc ≡ leave
-            → after.registers.sp ≡ sp
+            → after.registers.sp ≡ now.registers.sp
             → after.registers.x 0 ≡ now.registers.x 0
             → after.bytes ≡ now.bytes
             → Goes after)
         → Goes now
     unfolding decode decode_more decode_richer
-    leaves at (has_sp, has_leave) rest =
-        step {i = add_stack 31 12 0} at (omega only is_aligned) (word 31 (omega only)) refl refl tt
+    leaves at has_leave rest =
+        step {i = hint} at (omega only is_aligned) (word 31 (omega only)) refl refl tt
           (step {pc = base + 128} {i = br 13} (rw at (omega only is_low)) (omega only is_aligned)
             (word 32 (omega only)) refl refl tt
-            (rest _ has_leave (rw has_sp (omega only stack_is_low)) refl refl))
+            (rest _ has_leave refl refl refl))
 
 -- ## The code
 
@@ -464,7 +464,7 @@ main_symbol = Symbol.Function 0
 -- The linker puts the table of bound pointers at `LocalsEnd`. The room is an item of the runtime.
 abbrev pub start_code : (room main : Symbol) → Code
 start_code room main = record {
-  bytes = code_bytes (fill_words 0 0 0 (start_words 0 (enter_words 0 0 0 0)));
+  bytes = code_bytes (fill_words 0 0 0 (start_words all_tables 0 (enter_words 0 0 0 0)));
   relocations = [
     record { offset = 16; field = NearWord; target = Marker PointersStart },
     record { offset = 40; field = NearWord; target = Marker PointersEnd },
@@ -483,7 +483,7 @@ start_is_whole _ _ = refl
 
 -- The words after the loop. `at` is the first word of all.
 abbrev pub rest_words_at : (offset : Symbol → ℕ) (room main : Symbol) (at : ℕ) → List ℕ
-rest_words_at offset room main at = start_words (distance (at + 120) (offset (Runtime Settings))) (
+rest_words_at offset room main at = start_words all_tables (distance (at + 120) (offset (Runtime Settings))) (
     enter_words (distance (at + 164) (offset (Marker LocalsEnd)))
       (distance (at + 188) (offset room)) (distance (at + 232) (offset (Marker FirstLocal)))
       (distance (at + 264) (offset main)))
@@ -512,6 +512,6 @@ filled_in offset room main at =
     λ i. code_bytes (
       fill_words (to (f i) (Marker PointersStart)) (to (g i) (Marker PointersEnd))
         (to (h i) (Marker LoadAddress))
-        (start_words (to (a i) (Runtime Settings)) (
+        (start_words all_tables (to (a i) (Runtime Settings)) (
           enter_words (to (b i) (Marker LocalsEnd)) (to (c i) room) (to (d i) (Marker FirstLocal))
             (to (e i) main))))

@@ -1,0 +1,210 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A program that writes a static to its output and exits, and that it is safe wherever the linker puts the static and
+-- whatever the system answers.
+--
+--     static TABLE: [u8; 3] = [7, 14, 21];
+--
+--     fn main() -> u8 {
+--         write(1, &TABLE, 3);
+--         exit_group(42)
+--     }
+--
+-- The answer of `write` is thrown away. So it exits with 42 even if nothing was written.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Program use plain, program_of, source_of
+from Rattle.arm64_darwin.specs.Lemmas.Served use are_their_own, write_row
+from Rattle.arm64_darwin.specs.Lemmas.Speaking use Says, Speaks, entered, exits_well, opens
+from Rattle.arm64_darwin.specs.Lemmas.Table use
+    context_in, is_word, memory, nothing_to_clean, starts, table, table_bytes
+from Rattle.arm64_witness.specs.Lemmas.Listing use declarations
+use RattleBehavior.Behavior
+from RattleBehavior.Behavior use Source
+from RattleDenotation.Denotation use and_then, normally, returned_value, run_body
+from RattleDenotation.Expressions use Locals, update
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Platform use Footprint
+from RattleDenotation.Program use Program, enter
+from RattleGuarantees.Guarantee use main_call
+from RattleIntegers.Integer use pos, ℤ
+from RattleLanguage.Bytes use
+    Bytes, from_offset, in_range, is_inside, number_bytes, overwrite, range
+from RattleLanguage.Options use bind, is_some, only_if
+use RattleLanguage.Syntax as Mir
+from RattleLanguage.Syntax use
+    Body, Function, Ty, constant, copy, int, local_types, skip, u32, u8, ◌⨾◌
+from RattleLanguage.Target use signed_word, unsigned_word
+from RattleLanguage.Value use Value, fits, no_provenance, to_bits, uninit
+from RattleLinux.Proofs use call_of
+from RattleLinux.SystemCalls use exit_group
+from RattleMachine.History use empty_history
+from RattleMachine.Machine use Steps, halted
+from RattleMachine.Thread use new_thread
+from RattleMemory.Memory use load_bytes, pointer_into
+from RattleMemory.Result use done
+from RattleScripts.Script use
+    Script, Scripted, exactly, no_scripts, ret_script, scripted_body, scripted_enter,
+    scripted_or_fault, sequence
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst⁻¹, ◌≡◌
+
+-- ## The program
+
+-- Local 0 is the static's address, and 1 is what a call answers.
+abbrev pub leaving : Body
+leaving =
+    Mir.assign 1 (Mir.intrinsic (Mir.system_call "exit_group") [ constant (int u8) 42 ])
+    ⨾ (Mir.unreachable ⨾ skip)
+
+abbrev pub speaking : Body
+speaking =
+    Mir.assign 1 (
+      Mir.intrinsic (Mir.system_call "write") [ constant (int u32) 1, copy 0, constant Ty.usize 3 ])
+    ⨾ leaving
+
+abbrev pub variables : List Ty
+variables = [ Ty.raw_pointer, Ty.isize ]
+
+abbrev pub body : Body
+body = Mir.assign 0 (Mir.static_pointer 1) ⨾ speaking
+
+abbrev pub main : Function
+main = plain [] (int u8) variables body
+
+abbrev pub saying_program : Program
+saying_program = program_of main false [ table ]
+
+abbrev pub source : Source
+source = source_of saying_program
+
+-- ## What its calls send
+
+-- The table's bytes, and nothing after them.
+abbrev all_bytes : Bytes
+all_bytes = overwrite (range 0 3) table_bytes λ _. uninit
+
+loads_table : (first : ℕ) → load_bytes (memory first) (pointer_into 0 first) 3 1 ≡ done all_bytes
+loads_table first = rw (aligned, is_there) (ap done λ i at. same at i)
+  where
+    aligned : eqb (first % 1) 0 ≡ true
+    aligned = let whole : first % 1 ≡ 0 = omega only in grind_qf only whole
+
+    is_there : is_inside (range first 3) (range first 3) ≡ true
+    is_there = grind_qf only tt
+
+    -- Where a byte of the static is, counted from its start.
+    there : (at : ℕ)
+        → at < 3
+        → (in_range (range first 3) (first + at) ≡ true) × (first + at - first ≡ at)
+    there at inside = (grind_qf only inside, omega only)
+
+    same : (at : ℕ)
+        → overwrite
+            (range 0 3)
+            (from_offset first (overwrite (range first 3) table_bytes λ _. uninit))
+            (λ _. uninit)
+            at
+          ≡ all_bytes at
+    same zero = let (is_in, place) = there 0 (omega only) in rw (is_in, place) refl
+    same (suc zero) = let (is_in, place) = there 1 (omega only) in rw (is_in, place) refl
+    same (suc (suc zero)) = let (is_in, place) = there 2 (omega only) in rw (is_in, place) refl
+    same (suc (suc (suc at))) =
+        let past : in_range (range 0 3) (suc (suc (suc at))) ≡ false = grind_qf only tt in
+        rw past refl
+
+abbrev written : (first : ℕ) → Footprint
+written first = record {
+  arguments = [ 1, 3 ];
+  sent = [ record { start = pointer_into 0 first; size = 3 } ];
+  filled = [];
+}
+
+abbrev exiting : Footprint
+exiting = record { arguments = [ 42 ]; sent = []; filled = [] }
+
+-- ## It is safe
+
+abbrev scripts : (invocation : Invocation) → Scripted (enter saying_program invocation)
+scripts = scripted_enter saying_program (no_scripts saying_program)
+
+abbrev types : List Ty
+types = local_types main
+
+-- What is left of `main` once a value is known, by whether the local that takes it can hold it. MIR asks this where it
+-- writes to the local, and the script can't tell of a value that isn't known.
+abbrev left_of_main : (rest : Body) (is_fine : Bool) (bytes : Bytes) → Locals → Script Value
+left_of_main rest is_fine bytes locals =
+    (sequence
+      (sequence {f = and_then (run_body (context_in []) types rest)}
+        (scripted_or_fault (
+          bind (only_if (is_some (only_if is_fine bytes)) locals)
+            λ changed. some (normally changed)))
+        (elim [
+          | normally middle ↦ scripted_body (context_in []) types rest middle
+          | flow ↦ exactly (ret_script flow)
+        ]))
+      λ flow. scripted_or_fault (returned_value (context_in []) (int u8) flow)).script
+
+abbrev found_at : (first : ℕ) → Locals
+found_at first = update (get_elem? []) 0 (Value.ptr (pointer_into 0 first))
+
+speaks : (first : ℕ)
+    → first + 3 < 2 ^ 64
+    → Speaks saying_program 100 (memory first) (new_thread (main_call 0))
+speaks first fits_there =
+    entered saying_program scripts 99 (memory first) (main_call 0) [ ret_script ]
+      (pointer_into 0 first, refl,
+        subst⁻¹
+          (λ (is_fine : Bool).
+            Says saying_program scripts 97 (memory first)
+              (left_of_main speaking is_fine
+                (number_bytes declarations.target.endianness 8 first
+                  (pointer_into 0 first).provenance)
+                (found_at first))
+              [ ret_script ])
+          (is_word first fits_there) (_,
+            opens saying_program (memory first) "write" [ Value.int u32 (pos 1),
+                Value.ptr (pointer_into 0 first),
+                Value.int (unsigned_word declarations.target) (pos 3) ]
+              (call_of write_row) (written first) [ [ 7, 14, 21 ] ] are_their_own.1 refl (λ _. refl)
+              (λ _ _. refl) (all_bytes, loads_table first, λ _. refl, refl) refl,
+            inr (refl, inl (refl, nothing_to_clean first, exits))))
+  where
+    exits : (answer : ℤ)
+        → fits (signed_word declarations.target) answer ≡ true
+        → Says saying_program scripts 96
+            (memory first)
+            (left_of_main leaving
+              (fits (signed_word declarations.target) answer)
+              (number_bytes declarations.target.endianness 8
+                (to_bits (signed_word declarations.target) answer)
+                no_provenance)
+              (update (found_at first) 1 (Value.int (signed_word declarations.target) answer)))
+            [ ret_script ]
+    exits answer fit =
+        subst⁻¹
+          (λ (is_fine : Bool).
+            Says saying_program scripts 96 (memory first)
+              (left_of_main leaving is_fine
+                (number_bytes declarations.target.endianness 8
+                  (to_bits (signed_word declarations.target) answer) no_provenance)
+                (update (found_at first) 1 (Value.int (signed_word declarations.target) answer)))
+              [ ret_script ])
+          fit (_,
+            opens saying_program (memory first) "exit_group" [ Value.int u8 (pos 42) ] exit_group
+              exiting [] are_their_own.2 refl (λ _. refl) (λ _ _. refl) refl refl,
+            inl (refl, 42, refl))
+
+pub is_safe : Behavior.IsSafe source
+is_safe outcome trace (state, (placement, is_start), steps) =
+    let first = placement.of_static 1 in
+    let (fits_there, same) = starts false placement state is_start in
+    ∣ exits_well saying_program (memory first) 100 0 empty_history outcome trace
+      (nothing_to_clean first) refl (speaks first fits_there)
+      (subst⁻¹ (λ it. Steps saying_program it (halted outcome trace)) same steps) ∣₁

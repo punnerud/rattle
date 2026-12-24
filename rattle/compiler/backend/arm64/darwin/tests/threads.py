@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """threads.py: changes to `refinement/threads` that have to be refused, and where; and the alarm in Threads.antt.
 
-    ANTT=... threads.py OUT [NAME...]     (OUT is a new folder, for a copy; only the changes with one of these in their name)"""
+    ANTT=... threads.py OUT [NAME...]     (OUT is a new folder, for a copy and, in OUT/said, the whole text of each refusal; only the changes with one
+                                          of the names in theirs)"""
 import os, re, shutil, subprocess, sys
 here = os.path.dirname(os.path.realpath(__file__)); rattle = here.split("/compiler/backend/")[0]; out = os.path.abspath(sys.argv[1])
 part = "compiler/backend/refinement/threads"
+C, P, R = "../instances/src/Calls.antt", "src/Proofs/Protocol.antt", "src/Stubs.antt"
 S, B, M, T = "src/Start.antt", "src/Proofs/Solo/Beginning.antt", "src/Machine.antt", "src/Proofs/Theorem.antt"
 P, R = "src/Proofs/Steps/Moves.antt", "src/Races.antt"
 L, X, Z = "src/Proofs/SharingLaws.antt", "src/Mixing.antt", "src/Proofs/Sizes.antt"
@@ -16,6 +18,14 @@ wrong = {
         "(in_range (get_or given no_pages) address ≡ true → first.mapped address ≡ true)"), "starts_with_none starts_booting"),
     "a stack in the program's own memory": (S, "          → host.is_loaded address ≡ false\n      pub none", "          → in_range (get_or given no_pages) address ≡ true\n      pub none", "starts_with_none starts_booting"),
     "a stack that the process may claim again": (B, "    given = given;", "    given = none;", "starts_booting"),
+    "no routine for a request that may come": (R, "o ⊎ ¬ MayReach (source_in build) o", "o ⊎ ¬ ⊥", "code_plan"),
+    "a program that does reach `spawn`": ([(R, "o ⊎ ¬ MayReach (source_in build) o", "o ⊎ ¬ ⊥"),
+        ("src/Proofs/Solo/Systems.antt", "⊎ ¬ MayReach (source_in build) o)", "⊎ ¬ ⊥)"),
+        (P, "        → ¬ MayReach (source_in build) o\n        → MirMove\n", "        → ¬ ⊥\n        → MirMove\n")], "steps_alone"),
+    "a text check that overlooks `spawn`": (C, "(intrinsic spawn _) = allows.asks", "(intrinsic spawn _) = true", "of_intrinsic of_rvalue"),
+    "a text check that overlooks `map_pages`": (C, "(intrinsic map_pages _) = allows.asks", "(intrinsic map_pages _) = true", "of_intrinsic of_rvalue"),
+    "a failed setup after which nothing is said": (S, "            → is_set after ≡ false\n            → Prepares Then given (record cpu { registers = after }))",
+        "            → is_set after ≡ false\n            → after ≡ after)", "on_entering bound_of"),
     "a stack for a process that has none": (T, "source layouts none first linked", "source layouts (some (range 0 0)) first linked", "threads_are_correct"),
     # `threads_never_race`: the other threads' pictures stay, and no two threads race along a run.
     "a step that keeps its own thread's picture too": (P, "    pub others : (other : ThreadId) (thread : Thread)\n        → ¬ (other ≡ id)", "    pub others : (other : ThreadId) (thread : Thread)\n        → other ≡ other", "followed_owing follows_spawn follows_wake"),
@@ -38,11 +48,9 @@ wrong = {
     "bytes that stay though the thread may not read them": (R, "lets_read (races.reach id start log is_at).rights address ≡ true\n      → seen_by", "address ≡ address\n      → seen_by", "step_keeps_reads"),
     "bytes that stay though the thread reads them by an atomic": (R, "      → IsPlain (races.reach id start log is_at).rights\n", "      → start ≡ start\n", "step_keeps_reads"),
 }
-os.makedirs(f"{out}/compiler/backend/refinement")
+os.makedirs(f"{out}/compiler/backend")
 for d in ["antt", "logic", "compiler/lemmas"]: os.symlink(f"{rattle}/{d}", f"{out}/{d}")
-for d in os.listdir(f"{rattle}/compiler/backend/refinement"):
-    if d != "threads" and os.path.isdir(f"{rattle}/compiler/backend/refinement/{d}"): os.symlink(f"{rattle}/compiler/backend/refinement/{d}", f"{out}/compiler/backend/refinement/{d}")
-shutil.copytree(f"{rattle}/{part}", f"{out}/{part}")
+shutil.copytree(f"{rattle}/compiler/backend/refinement", f"{out}/compiler/backend/refinement")
 
 def check(texts):
     """What is refused with these texts in place of the library's, and what is said."""
@@ -53,7 +61,7 @@ def check(texts):
     said = r.stdout + r.stderr; found = set()
     for p, text in kept.items(): os.remove(p) if text is None else open(p, "w").write(text)
     # `in` is the declaration; those that only rest on a refused one don't count.
-    for m in re.finditer(r"(?m)^\./src/[^:\n]*:\d+:\d+: (?!note|warning|DependsOn)\w+: (?:in `([\w-]+)`)?(.*)", said): found.add(m[1] or (re.search(r"\(in `([\w-]+)`\)", m[2]) or [0, m[2][:80]])[1])
+    for m in re.finditer(r"(?m)^\./(?:\.\./instances/)?src/[^:\n]*:\d+:\d+: (?!note|warning|DependsOn)\w+: (?:in `([\w-]+)`)?(.*)", said): found.add(m[1] or (re.search(r"\(in `([\w-]+)`\)", m[2]) or [0, m[2][:80]])[1])
     return r.returncode, said, found
 
 def read(f): return open(f"{rattle}/{part}/{f}").read()
@@ -63,12 +71,15 @@ def tell(good, text):
     global bad; bad += not good; print("ok " if good else "BAD", text, flush=True)
 code, said, _ = check({}); tell(code == 0, "as it is: " + (said.strip().split("\n")[-1] if code == 0 else "REFUSED\n" + said[-3000:]))
 code, said, _ = check({S: read(S).replace("-- How a process starts.", "-- How a process starts!")}); tell(code == 0, f"a comment: {'accepted' if code == 0 else 'REFUSED'}")
-for name, (f, old, new, steps) in wrong.items():
+for name, (changes, *rest) in wrong.items():
     if sys.argv[2:] and not any(n in name for n in sys.argv[2:]): continue
-    assert read(f).count(old) == 1, (name, read(f).count(old))
-    text = read(f).replace(old, new)
-    if "range 0 0" in new: text = text.replace("use none\n", "use none, some\n").replace("use in_range\n", "use in_range, range\n")
-    code, said, found = check({f: text})
+    steps = rest[-1]; texts = {}
+    for f, old, new in [(changes, *rest[:-1])] if isinstance(changes, str) else changes:
+        assert read(f).count(old) == 1, (name, read(f).count(old))
+        texts[f] = read(f).replace(old, new)
+        if "range 0 0" in new: texts[f] = texts[f].replace("use none\n", "use none, some\n").replace("use in_range\n", "use in_range, range\n")
+    code, said, found = check(texts)
+    os.makedirs(f"{out}/said", exist_ok=True); open(f"{out}/said/{name}.txt", "w").write(said)
     tell(code == 1 and found and found <= set(steps.split()), f"{name}: " + (f"refused in {', '.join(sorted(found))}" if code else "ACCEPTED"))
 lib = read("src/Lib.antt") + "pub mod Alarm\n"
 code, said, found = check({"src/Alarm.antt": open(f"{here}/Threads.antt").read(), "src/Lib.antt": lib})

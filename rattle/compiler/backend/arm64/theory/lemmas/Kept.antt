@@ -1,0 +1,128 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A processor whose registers always pass a test, such as that SP still is what the thread began with.
+--
+-- It goes only where the test holds. So a thread's proof has the test at each routine's start, by the registers' type,
+-- and what is proved of the processor itself holds of this one. What is left is that the real one never goes elsewhere.
+
+from Prim.Native.Nat use ℕ
+from Rattle.assembler.specs.Follows use
+    Chip, Follows, Quietly, Runs, Shows, advances, arrives, settles, waits
+from Rattle.assembler.specs.Machine use Core
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from std.Path use refl, subst, subst⁻¹, ◌≡◌
+
+mod _ (chip : Chip) (Good : chip.Registers → Type 0) where
+  abbrev pub Kept : Type 0
+  Kept = (registers : chip.Registers) × Good registers
+
+  abbrev pub plainly : Cpu Kept → Cpu chip.Registers
+  plainly cpu = record { registers = cpu.registers.0; bytes = cpu.bytes }
+
+  abbrev pub kept_chip : Chip
+  kept_chip = record {
+    Registers = Kept;
+    program_counter = λ registers. chip.program_counter registers.0;
+    MayRun = λ image rights cpu. chip.MayRun image rights (plainly cpu);
+    Step = λ image rights before after. chip.Step image rights (plainly before) (plainly after);
+    register = λ registers. chip.register registers.0;
+    xmm = λ registers. chip.xmm registers.0;
+    wide = λ registers. chip.wide registers.0;
+    HasFlags = λ registers. chip.HasFlags registers.0;
+    link = λ registers. chip.link registers.0;
+  }
+
+  keeps_shown : (registers : Kept) (pc : ℕ) (s : Core)
+      → Shows chip registers.0 pc s
+      → Shows kept_chip registers pc s
+  keeps_shown _ _ _ shows = record {
+    is_at = shows.is_at;
+    register = shows.register;
+    xmm = shows.xmm;
+    wide = shows.wide;
+    flags = shows.flags;
+  }
+
+  was_shown : (registers : Kept) (pc : ℕ) (s : Core)
+      → Shows kept_chip registers pc s
+      → Shows chip registers.0 pc s
+  was_shown _ _ _ shows = record {
+    is_at = shows.is_at;
+    register = shows.register;
+    xmm = shows.xmm;
+    wide = shows.wide;
+    flags = shows.flags;
+  }
+
+  mod _ {image : Image} where
+    runs_kept :
+        {rights : Rights} {Then : Cpu chip.Registers → Type 0} {Goal : Cpu Kept → Type 0}
+        → ((cpu : Cpu Kept) → Then (plainly cpu) → Goal cpu)
+        → {now : Cpu chip.Registers}
+        → Runs chip image rights Then now
+        → (cpu : Cpu Kept) → plainly cpu ≡ now
+        → Runs kept_chip image rights Goal cpu
+    runs_kept {Then = Then} so (arrives there) cpu same = arrives (so cpu (subst⁻¹ Then same there))
+    runs_kept {rights = rights} so (advances may_run goes) cpu same =
+        advances (subst⁻¹ (chip.MayRun image rights) same may_run) λ after went.
+          runs_kept so (goes (plainly after) (subst (λ now. chip.Step image rights now (plainly after)) same went))
+            after refl
+
+    quietly_kept :
+        {Then : chip.Registers → Type 0} {Goal : Kept → Type 0}
+        → ((registers : Kept) → Then registers.0 → Goal registers)
+        → {now : chip.Registers}
+        → Quietly chip image Then now
+        → (registers : Kept) → registers.0 ≡ now
+        → Quietly kept_chip image Goal registers
+    quietly_kept {Then = Then} so (settles there) registers same =
+        settles (so registers (subst⁻¹ Then same there))
+    quietly_kept so (waits may_run leaves goes) registers same =
+        waits
+          (λ readable writable bytes.
+            subst⁻¹ (λ now. chip.MayRun image (plain readable writable) (record { registers = now; bytes = bytes }))
+              same (may_run readable writable bytes))
+          (λ readable writable bytes after went.
+            leaves readable writable bytes (plainly after)
+              (subst
+                (λ now. chip.Step image (plain readable writable) (record { registers = now; bytes = bytes })
+                  (plainly after))
+                same went))
+          λ readable writable bytes after went.
+            quietly_kept so
+              (goes readable writable bytes (plainly after)
+                (subst
+                  (λ now. chip.Step image (plain readable writable) (record { registers = now; bytes = bytes })
+                    (plainly after))
+                  same went))
+              after.registers refl
+
+  pub kept_follows : Follows chip → Follows kept_chip
+  kept_follows follows = record {
+    are_words = λ registers. follows.are_words registers.0;
+    are_halves = λ registers. follows.are_halves registers.0;
+    has_unknown_flags = λ registers. follows.has_unknown_flags registers.0;
+    executes = λ image at readable writable i from to registers s code is shows are_bytes has_image reads_image
+        can_execute allowed.
+        let (may_run, goes) =
+          follows.executes image at readable writable i from to registers.0 s code is
+            (was_shown registers from s shows) are_bytes has_image reads_image can_execute allowed in
+        (may_run,
+          λ after went.
+            runs_kept
+              (λ cpu (result, gives, there, same).
+                (result, gives, keeps_shown cpu.registers _ _ there, same))
+              (goes (plainly after) went) after refl);
+    executes_atomic = λ image at access i from to registers s code is shows suits.
+        quietly_kept
+          (λ ready makes bytes are_bytes has_image can_execute allowed.
+            let (may_run, goes) = makes bytes are_bytes has_image can_execute allowed in
+            (may_run,
+              λ after went.
+                let (result, gives, same, rest) = goes (plainly after) went in
+                (result, gives, same,
+                  quietly_kept (λ last there. keeps_shown last _ _ there) rest after.registers refl)))
+          (follows.executes_atomic image at access i from to registers.0 s code is
+            (was_shown registers from s shows) suits)
+          registers refl;
+  }

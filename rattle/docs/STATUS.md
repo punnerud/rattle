@@ -364,6 +364,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     So far a program can only end; other calls, C's calling convention and errors are left.
+    A program that C doesn't call spawns without thread attributes, so nothing has to be assumed of those.
+    Open: a program that C may call still spawns by our C, `rattle_darwin_spawn_beside`, which uses them.
     Open: `codegen`'s theorem ends at a file for Linux. Most of what is needed for a Mac file exists. `macho_image` has a
     proved statement about the file that it writes of any objects, `IsLinked`, and the model of `dyld` says what such a file is once it is
     loaded. These can take the place of the ELF file, of Linux's loader and of `CanLink`. `codegen`'s proof shows on its way that the
