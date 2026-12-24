@@ -61,6 +61,8 @@ const STUB_BYTES: u64 = 12;
 
 /// `n_sect` is a byte.
 const MAX_SECTIONS: usize = 255;
+/// What `sign` takes.
+const MAX_IDENTIFIER: usize = 65536;
 
 const MH_EXECUTE: u32 = 2;
 /// `MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE`.
@@ -308,6 +310,9 @@ pub fn write(
     entry: &[u8],
     pool: &Pool,
 ) -> Result<MachExecutable, String> {
+    if identifier.len() > MAX_IDENTIFIER {
+        return Err(String::from("the executable's name takes more than 65536 bytes"));
+    }
     let mut parsed: Vec<Parsed> = Vec::with_capacity(inputs.len());
     let mut warnings = Vec::new();
     for input in inputs.iter() {
@@ -664,12 +669,13 @@ pub fn write(
     let names_offset = at;
     at += table.names.len() as u64;
     let signature_offset = rounded(at, 16);
+    if signature_offset >= 1 << 32 {
+        return Err(too_large(signature_offset));
+    }
     let signature_bytes = sign::size(identifier, signature_offset);
     let file_bytes = signature_offset + signature_bytes;
     if file_bytes >= 1 << 32 {
-        return Err(format!(
-            "the executable would take {file_bytes} bytes, and it has to take fewer than 4294967296 (4 GiB)"
-        ));
+        return Err(too_large(file_bytes));
     }
     let linkedit_bytes = file_bytes - linkedit_offset;
 
@@ -913,6 +919,8 @@ impl<'a> World<'a> {
     fn got_slot(&self, number: usize, index: u32) -> Result<u64, String> {
         let slot = match self.resolutions[number][index as usize] {
             Resolution::Import(import) => self.got_of_import[import],
+            // It has the header's key, and may not get the header's slot.
+            Resolution::Unusable => return Err(String::from("a GOT load of a symbol of an unknown kind")),
             resolution => match self.got_of_local.get(&local_key(resolution)) {
                 Some(&local) => self.first_local_slot + local,
                 None => return Err(String::from("a GOT load of a symbol of an unknown kind")),
@@ -1348,6 +1356,10 @@ fn relocate(
         }
     }
     Ok(())
+}
+
+fn too_large(bytes: u64) -> String {
+    format!("the executable would take {bytes} bytes, and it has to take fewer than 4294967296 (4 GiB)")
 }
 
 fn refusal(input: &MachInput, section: &Section, what: &str) -> String {

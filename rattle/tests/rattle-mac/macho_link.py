@@ -256,6 +256,7 @@ def make(symbols=(MAIN,), sections=(), relocations=(), text=RET * 4, strings=b"\
 DATA = b"__DATA"
 BAD = {
     "GOT load of a debug symbol": (make([MAIN, (1, 0x24, 1, 0, 0)], text=LOADS, relocations=[(0, 1, 2, 1, GOT_PAGE21), (4, 1, 2, 1, GOT_PAGEOFF12)]), "a GOT load of a symbol of an unknown kind"),
+    "GOT load of a debug symbol beside the header's": (make([MAIN, (7, 1, 0, 0, 0), (1, 0x24, 1, 0, 0)], text=LOADS + LOADS, strings=b"\0_main\0__mh_execute_header\0", relocations=[(0, 1, 2, 1, GOT_PAGE21), (4, 1, 2, 1, GOT_PAGEOFF12), (16, 2, 2, 1, GOT_PAGE21), (20, 2, 2, 1, GOT_PAGEOFF12)]), "a GOT load of a symbol of an unknown kind"),
     "GOT load of a local undefined symbol": (make([MAIN, (1, 0, 0, 0, 0)], text=LOADS, relocations=[(0, 1, 2, 1, GOT_PAGE21)]), "a GOT load of a symbol of an unknown kind"),
     "ADDEND at the end": (make(relocations=[(0, 8, 2, 0, ADDEND)]), "with nothing after it"),
     "two ADDENDs": (make(relocations=[(0, 8, 2, 0, ADDEND), (0, 8, 2, 0, ADDEND), (0, 0, 2, 1, BRANCH26)]), "an ADDEND of a relocation that takes none"),
