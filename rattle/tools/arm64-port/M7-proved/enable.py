@@ -2,8 +2,12 @@
 """enable.py WORK: gives WORK/tree, build-native's fresh archive, the proved A64 encoder.
 
 The compiler that is then built writes the code of the baseline generator that `compiler/backend/arm64/prove.py`
-proves, from the same files, and `object -O3` takes the functions whose instructions `arm64/performs` has words for: `arm64/over/` goes over the compiler's own, as in `prove.py`, and the `assembler` crate is
-x86/assembler with those files. bootstrap/steps.sh takes it for RATTLE_TARGET=aarch64-macos-proved."""
+proves, from the same files: `arm64/over/` goes over the compiler's own, as in `prove.py`, and the `assembler` crate is
+x86/assembler with those files. The older encoder stays for the options that build-native.sh lists. bootstrap/steps.sh
+takes it for RATTLE_TARGET=aarch64-macos-proved.
+Quick's encoder is among those files. It takes its words from arm64/performs, which has no build of its own in Bazel yet. A
+function with a form that has no words there is refused, and gets the baseline's code. `object -O3` takes the functions
+whose instructions all have words there."""
 import os, shutil, sys
 from pathlib import Path
 

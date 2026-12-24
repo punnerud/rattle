@@ -1,14 +1,16 @@
 # A proved ARM64 baseline
 
-`assembler/` and `encode/` are what the compiler uses. **No released compiler uses anything else here.** A build of the
-compiler with `--proved-baseline` ([build-native.sh](../../../tools/release/build-native.sh)) takes the encoder in `over/` instead,
-so its programs have the proved generator and encoder. What nothing here covers in such a program:
+The compiler for the Mac ([build-native.sh](../../../tools/release/build-native.sh)) has the encoder in `over/`, so its programs have the
+proved generator and encoder. The older encoder, `assembler/` and `encode/`, isn't proved. Only builds with one of the experimental
+options (`--quick-arm64`, `--m6-...` or `--compact`) have it, and it goes away when they no longer need it. **Releases up to
+2026-12-22b were built with the older one.** What nothing here covers in a program from the new compiler:
 
 - what its start code and the runtime's other routines do. That their words are the intended instructions is proved
   ([`runtime_words/`](runtime_words)),
-- the adapters for calls to and from C, and the runtime's C code: `shim.c` and `threads.c`,
+- what the adapters for calls to and from C do, and the runtime's C code: `shim.c` and `threads.c`,
 - Apple's linker and the stubs that it adds,
-- that `codegen` puts the program together rightly.
+- `codegen`'s two functions that add the runtime to a Mac program, `with_macos_runtime` and `with_hosted_macos_runtime`. The rest of
+  `codegen` is proved.
 
 The original proves its baseline generator over a [small machine](../x86/assembler/specs/Machine.antt), for any
 processor that [follows](../x86/assembler/specs/Follows.antt) it. Here each instruction of that machine is a few
@@ -21,13 +23,9 @@ functions of `runtime` and of the tables also write what their specifications as
 `codegen`, which puts whole programs together, is accepted too: once the file is loaded and started, each function's code does what
 its MIR says, in an image of less than 2 GiB. That says nothing about the process.
 
-**This doesn't cover what the released compiler writes**, for two reasons:
-
-- The last step, to ARM64 words, is roscopeco's encoder and not the one that the compiler uses. With its own encoder,
-  the compiler's generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those.
-
-This has to be settled before the compiler can offer a proved ARM64 baseline. [What isn't shown](#what-isnt-shown) has
-the rest.
+**This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that O3 or `--compact` write
+what their MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). O3 and `--compact` use the older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and
+no proof here covers those. [What isn't shown](#what-isnt-shown) has the rest.
 
 ## Where it is from
 
@@ -59,7 +57,7 @@ Our changes:
   `size_scale`, which bounds on the size of code are multiplied by. It is 1 for x86, and 4 here, as an instruction takes
   at most 15 bytes there and 60 here. So a program can have 2^21 static tables here, and 2^23 on x86.
 
-  The generator is our compiler's own. The encoder isn't (see [below](#what-isnt-shown)).
+  The generator and the encoder are the ones in our compiler (see [below](#what-isnt-shown) for what has another encoder).
 - `#![targets]` in `theory` and in `over/`'s `lib.rt` files names both targets, as in the rest of our compiler.
 - Some names in `witness/lemmas` are `pub` now, for `darwin/`.
 - `darwin/` is ours. For its start code `model/` has one more instruction, `add_stack`: `ADD` of a constant where a
@@ -73,7 +71,7 @@ Our changes:
 It first sees, in seconds, whether `over/` still fits the rest of the compiler, and names the files that don't.
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
-- the crates that `prove.py` lists pass `contracts`, `theorem` and `typing`, with no axiom and no module marked unproved. Three of them
+- the crates that `prove.py` lists pass `contracts` and `theorem`, with no axiom and no module marked unproved. Three of them
   pass [without some of their modules](#what-is-left-out),
 - each of those theorems then passes `typing`: its MIR has the types that it says, and its statics and thread locals start as
   described. `theorem` only assumes this, and a crate that isn't a program gets no verdict that would check it,
@@ -84,8 +82,9 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 - those that they use pass `contracts`, and nothing in `over/` or `arm64/` reaches one that isn't listed,
 - each of 10 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - each of 2 false claims about whole programs, and of 3 wrong functions of `codegen`, is refused at the claim or contract that it breaks,
-- a stub for an ARM64 reference is refused, and so is a plain load where the tables' listings ask for an ordered one,
+- a stub for an ARM64 reference is refused, and so are a reference whose field may get one and a plain load where the tables' listings ask for an ordered one,
 - a thread local whose description has the wrong first value is refused by `typing`, after `theorem` has accepted it,
+- a word of no form, and routines that aren't made of words, are refused in the function that makes them,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
 - the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
 - this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
@@ -106,6 +105,44 @@ what they give the compiler (`parts.py`), so it doesn't matter why a module is m
 | `codegen` | 138 of 139 modules | `specs/Lemmas/AnyClaim`: a claim that is verified of a program's MIR also holds of the built file | It is in `over/absent`, because it is about a process of x86's Linux. So it is not shown for ARM64 |
 
 All modules of the other crates in `THEOREMS` are checked. Of the crates that only pass `contracts`, the modules in `proofs/` aren't read, except `Impls`.
+
+### What Quick leaves out
+
+`quick/prove.py` has a longer list, `quick/left_out.tsv`. No module that it checks names one of these.
+
+| Left out | What ARM64 has instead | Does what Quick ships rest on it? |
+| --- | --- | --- |
+| `flat`: `Forms/Constants`, `Forms/Floats`, `Forms/Words`, `Heads`, about x86's bytes for a form | `arm64_performs`, `Forms/Rights` and `Forms/Vectors` in `over/` | No |
+| `flat`: the answers `AddressOf`, `CallSymbol`, `JumpToSymbol`, `Shift`, `Shuffle`, `Signs`, `Spread` | Answers for the same functions, in `Encode/Control` and `Encode/Vectors` in `over/`. `read_back` isn't in ARM64's encoder | No |
+| `flat_emission`: `Forms`, `Forms/Decoding`, `Forms/Near`, `Forms/Rows`, `Spreading` | `Encoding/` and `Own` in `over/`. Code doesn't read its own constants here | No |
+| `o3_bytes`: `Items`, `Loading`, `Offsets`, `Ordinary`, `Patched`, `Stubs`, `Unpatched`, `Waiting`, about O3's lines in x86's bytes | Quick has its own lines, and uses only `o3_bytes`' statements about one instruction | No |
+| `assembler`: `Stubs`. `assembler_theory`: `Chip` (twice), `Encodes`, `Executes`, `Text`, about x86's processor and linker stubs | `arm64_theory`, `arm64_performs`. A `NearWord` can't get a stub | No |
+| `x64_linking`: the 14 modules above | `arm64_linking`, `arm64_loading` and `arm64_theorems`, about each function of a program that `codegen` links | **Yes, for the whole program** |
+| `codegen`: `AnyClaim` | Nothing | **Yes, for the whole program** |
+| `folded`: `Crates`, `Theorem`, that a build of the program with loads of constant statics folded is a build of the original | Nothing. That the pass folds only what it may is proved | **Yes, for the whole program** |
+
+So each function that Quick compiles has a proof down to its words. Three crates then make a program of them: `specializing`, which also
+picks the baseline where Quick gives up, `specialized` and `backend`. `prove.py` doesn't check these for ARM64, as their statements are
+about a process of x86's Linux and use the last three rows. What isn't shown here is therefore that they join the right functions, that
+the passes before Quick keep a program's meaning as a whole, and that statics and thread locals start with MIR's values in the finished file.
+
+### Where code comes from
+
+The proofs about words hold for what the encoder and `runtime/words` give. That nothing else writes a word rests on four things:
+
+- **Types.** `assembler` takes only instructions, symbols, labels and finished code, as in the original. What isn't the encoder's, in the
+  macOS runtime and in the adapters, is made of `runtime_words::Word`. Its field is private, so no other crate can make one from a number.
+- **Theorems about finished routines.** Every `Word` is one of 32 forms, with registers, numbers and distances that its fields have room for
+  (`IsWord`), and `arm64_runtime_words` proves that the model decodes each, or that it ends the process. `macos_arm64::object` promises that
+  each of its definitions has no code, or is made of such words, or is the start: words, the encoder's tables and call of `main`, and words
+  (`IsMade`). The routines that `hosted` takes from there, and the adapters' stubs, promise the same of their code. `prove.py` makes five wrong
+  routines, and each has to be refused in the function where it gets in. No theorem says it of `hosted`'s whole list of definitions,
+  whose other routines are the encoder's. None of this says what a routine does.
+- **A check of the source, which proves nothing.** `object::Code::new` and `Code::checked` take any bytes, as in the original. `raw_code.py`
+  finds each use of them in `runtime`, `hosted`, `adapters`, `tables` and `codegen`. A run fails if one isn't in `raw_code.tsv`, with its reason.
+  `test_raw_code.py` shows that a new use fails.
+- **A check of finished programs, which proves nothing either.** `program.py` in [M7-inventory](../../../tools/arm64-port/M7-inventory/README.md)
+  looks at every word of a program.
 
 The logic is checked in upstream's three layers and a fourth with our ARM64 model, and a crate gets the lowest that its `BUILD.bazel` and the crates it uses allow (`layers.py`).
 So an edit to `model/` doesn't change what the library's steps read. This matters only with a store of results, such as
@@ -185,11 +222,11 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.
 - **How far code can refer.** In code from the encoder in `over/`, every jump, call and address holds a signed 32-bit
-  distance, so 2 GiB is the real limit, and an image with such code can't be larger. In our compiler's code, BL and B
+  distance, so 2 GiB is the real limit, and an image with such code can't be larger. In the older encoder's code, BL and B
   reach 128 MiB and a conditional branch 1 MiB. ADRP reaches 4 GiB.
 - Foreign functions have to come with a proof.
 - **C that a program calls** keeps x19 to x29 and `sp`: Arm's AAPCS64 promises that under "General-purpose Registers",
-  and Apple's rules follow it. With `--proved-baseline`, `_call_c` finds `sp` again through x29, and what C calls or starts
+  and Apple's rules follow it. `_call_c` finds `sp` again through x29, and what C calls or starts
   (`_enter`, `_end_thread`, the program's start and a thread's) through x21 and x22. All five put `sp` back, and no other
   code changes it. [M7-apple-abi](../../../tools/arm64-port/M7-apple-abi/) has the rules and how C's compiler was compared.
 - The target in the MIR is still `x86_64`, as its layouts and rules for pointers are.
@@ -259,9 +296,9 @@ compiler's:
   - for each plain load of a fixed word, that the store that filled it is ordered before the store that shared the
     table, and that the load comes after an acquire, or a load and a `dmb ish`, that read the latter. `fresh` in
     M7-arm-ob then says that the load can't give an older word.
-- **What our compiler writes.** The generator is our own, but it ends at a list of instructions of the small
-  machine. From there on the proofs are about the encoder in `over/`, which is
-  roscopeco's. Our compiler uses `assembler/` and `encode/`, which no proof here covers.
+- **What a compiler with the older encoder writes.** The generator is the same, but it ends at a list of instructions of the small
+  machine. From there on the proofs are about the encoder in `over/`, which is roscopeco's with our changes. No proof here covers
+  `assembler/` and `encode/`, which the experimental options still use.
 - **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
   no start routine, which `CanStart` asks for.
 - **The functions of the 16 crates that get only `contracts` here**, such as `core`, `std`, `mir` and `base`. That step
@@ -279,8 +316,9 @@ compiler's:
   that Mac programs don't have. So with the default table space, about 450 MiB of
   statics that are nearly all pointers are too much for the theorem, though the compiler takes them.
 - **Branches of our own encoder and of the macOS runtime.** `CanLink` asks that a branch with no stub reaches across the whole image, the
-  table space of 256 MiB included, and a `Branch26` reaches 128 MiB. The encoder in `over/` writes none. Before the theorem can be about the
-  compiler's own words, this has to be about each branch's real distance.
+  table space of 256 MiB included, and a `Branch26` reaches 128 MiB. The encoder in `over/` writes none. For a Mac file the linker
+  checks each branch's own distance (`each_lands`), and what follows from there asks only for `IsComplete`. But `codegen`'s statement
+  still has `CanLink`, as it is about a file for Linux: see M7.6 in [STATUS](../../../docs/STATUS.md).
 - **That folding reads of constant statics keeps what a build does.** `passes/statics/executable` runs before Quick, and the original proves that
   a build of the folded crates is a build of the crates as they were. Its `lemmas/Crates` and `lemmas/Theorem` say so of a process of x86's
   Linux, through `linux`, `beside` and `recurred`. For ARM64 it needs a theorem about the whole process of any program, from its start to its

@@ -47,7 +47,9 @@ def middle():
 
 of_shim = [f for f in everything if f[0] in of_c and program.is_c(f[2], of_c[f[0]]) and len(f[2]) > 8]
 stubs = words.other_code(path).get("__stubs")
-SVC, SMADDL, LDR = 0xD4000001, 0x9B207C00, 0xF9400001
+SVC, SMADDL, LDR, POINTER = 0xD4000001, 0x9B207C00, 0xF9400001, 0xF8716A00
+pointers = [(start + 4 * i, own) for _, start, own, _ in code for i in range(len(own)) if program.is_pointer(own, i, words.distances(own))]
+given = next(w for *_, own, _ in code for w in own if program.covers.given(w))
 cases = [("a system call in the middle of a recipe", lambda: (middle()[0], SVC)), ("a load in the middle of a recipe", lambda: (middle()[0], LDR)),
          ("a recipe's first word", lambda: (random.choice(large)[1], 5)),
          ("a distance in code, 256 MiB further", lambda: (lambda a, w: (a, w + (1 << 28) & 0xFFFFFFFF))(*distance())),
@@ -55,6 +57,9 @@ cases = [("a system call in the middle of a recipe", lambda: (middle()[0], SVC))
          ("a distance in the runtime, 256 MiB further", lambda: (lambda a, w: (a, w + (1 << 28) & 0xFFFFFFFF))(*distance(routines))),
          ("a distance in the runtime to half an instruction", lambda: (lambda a, w: (a, w + 2 & 0xFFFFFFFF))(*distance(routines))),
          ("SMADDL in a function", lambda: (random.choice([f for f in code if len(f[2]) > 4])[1] + 4, SMADDL))]
+cases.append(("a load of a C function's pointer at the start of a function", lambda: (random.choice([f for f in code if len(f[2]) > 4])[1] + 4, POINTER)))
+for apart in (-2, -1, 1) if pointers else ():
+    cases.append((f"a load of a C function's pointer with another word at {apart}", lambda apart=apart: (random.choice(pointers)[0] + 4 * apart, given)))
 if of_shim: cases.append(("a system call in a C function", lambda: (lambda f: (f[1] + 4 * random.randrange(4), SVC))(random.choice(of_shim))))
 if stubs: cases.append(("a load in a stub", lambda: (stubs[1] + 4 * random.randrange(len(stubs[0])), LDR)))
 bad = 0

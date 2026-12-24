@@ -7,13 +7,14 @@ and proves the compiler's own crates for x86-64. It splits the work over jobs on
 
 It is started by hand, from the Actions page or with
 
-    gh workflow run ci-proofs.yml -f commit=SHA -f parts=all
+    gh workflow run ci-proofs.yml --ref BRANCH -f commit=SHA -f parts=all
 
-The commit has to have this folder. Without one, it is the head of the branch that the run is started on.
+The commit has to have this folder and be on that branch. Without one, it is the branch's head. **Before a release, add
+`-f from_nothing=true`.** A run from nothing also starts by itself once a week, on main.
 
 ## What does the checking
 
-- **A `rattle` for x86-64 Linux, built in the same run from the commit that is checked.** `build.sh` runs `bootstrap.sh`'s steps up
+- **A `rattle` for x86-64 Linux, built from the commit that is checked**, in this run or in an earlier one from the very same input. `build.sh` runs `bootstrap.sh`'s steps up
   to stage 2: a seed compiles stage 1 from the commit's sources, and stage 1 compiles stage 2. AnTT and its checker,
   `antt-core`, are built from the commit too, by Cargo.
 - **The seed is a binary of ours**, from the release `stage2-x86_64-linux-2026-12-19`. Its sha256 is in the workflow. It checks no
@@ -37,17 +38,28 @@ The commit has to have this folder. Without one, it is the head of the branch th
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
+| `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10 | What `performs/prove.py OUT --wrong` does, only if the part `o3` is named | `build`, then `o3-ground` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
 | `hardware` | The model against a Mac's processor. It checks no proof, and Linux can't do it | |
 | `verdict` | Fails unless every step has its result | all |
 
-With `all`, at most 14 jobs run at once, and one of them on macOS. Only one run goes at a time.
+With `all`, at most 14 jobs run at once, and one of them on macOS. Only one run goes at a time, and the weekly one beside it.
 
 The jobs call `prove.py`'s own functions. So an edit to its crates, theorems or wrong variants comes along, and `plan`
 fails if `prove.py` gets a step that no job runs.
 
 `check.sh` also proves the library for both targets, with `targets.py --prove`. **No job here does that yet.** `plan` only sees that
 `targets.tsv` names every crate with a theorem that depends on the target.
+
+## The part `o3`
+
+`arm64/performs/prove.py` proves what the optimizer writes on ARM64. `o3` runs it: the contracts below, the theorems of its `GOALS`, and
+every wrong variant in `WRONG`, spread over 10 jobs. `-f parts=o3` runs only that, and `-f parts='all o3'` adds it to the full check.
+A commit without that script has no such part, and `plan` says so. If a commit has it and `o3` wasn't asked for, the verdict says that it
+wasn't checked. **It hasn't been run yet.** The tests see that the jobs run the script's own commands, with a stand-in for the compiler.
+
+A wrong variant that is accepted, or refused for another reason than its claim, is a fault by its own name, and the others in its job are
+still tried.
 
 ## The part `x86-all`
 
@@ -66,18 +78,50 @@ with exit code 10 even if all is accepted, since it is no full check.
 **`typing` comes after each theorem**, in all parts. It checks the types of the theorem's MIR and how its statics and thread locals
 start, and a library isn't proved without it. Upstream's `theorem_test` waits for it too. A run from before 469960107 didn't have it.
 
-## Nothing is reused from before
+## What is reused
 
-`check.sh` without a store checks everything from nothing. That is kept:
+| Run | The tools | Proof steps |
+| --- | --- | --- |
+| `from_nothing`, and the weekly one | built again, and compared with the kept ones | all run |
+| Others of a commit on main | from an earlier run, if the input is the same | all run |
+| Others, of a work branch | from an earlier run, if the input is the same | from an earlier run, if the whole input is the same |
 
-- There is no store and no cache, and a job stops if `RATTLE_STORE` or `COPY_LAYERS` is set.
-- A job starts only from archives that other jobs **of the same run** made for the same commit. For the tools and the ground,
-  the job that made an archive gives its sha256 as an output, and the archive is refused if it has another. For
-  the theorems, which only `recheck` reads, the verdict compares the sums.
-- Each result names the commit, the run, the compiler's sha256 and the archives that it used. The verdict refuses a result that
-  doesn't fit.
+Nothing here has run on GitHub yet, only in the tests below.
+
+**The tools.** `build` makes a key of everything that they are made from: each file with its mode, the seed's sha256, and the version of the
+runner's image. The build script and the flags are among those files, and so is the version of Rust. If one of our runs has kept tools with that key,
+they are used, and the job says `build reused from run N, same input`. If only AnTT, or AnTT with the image, has the same input, that part is
+reused and the compiler is built. A crate of the compiler isn't kept by itself: each file that a compiler writes has the hash of its sources in it,
+so they all change with any of them.
+
+`tools.py` has the list of files. The build runs in a folder with those and nothing else, so it can't read one that the key doesn't have.
+AnTT's and the image's keys are parts of that list, and for those only the comparison would show a file that is missing.
+A run from nothing fails if the same key gives other bytes. For that, `build.sh` sets `SOURCE_DATE_EPOCH`: a crate of `antt-core` in C had the time of the build in it.
+
+**Proof steps.** A ground or theorem job notes the key of each accepted step, as `rattle-store` makes it, with the sums of what the step wrote.
+The key covers the compiler, which has AnTT in it, the options, the logic, the interfaces and contracts, and the crate's own files. The next run looks at the newest one with
+the same compiler, also if that run had refused steps, and takes those with the same key whose files still have their sums. So
+
+- **a branch that changes the compiler's own code gains nothing here**, because its compiler is another one,
+- the wrong variants, the wrong models, `recheck` and `hardware` always run,
+- such a run ends with exit code 10 and `ACCEPTED, N OF M STEPS REUSED from runs ...`, never as a full check. The verdict refuses reused
+  steps in any other run.
+
+**Where it is kept.** In the runs' artifacts, and not in GitHub's cache of 10 GB: the tools for 90 days, and what the jobs
+hand on for 14. When it has expired, it is made again, and that costs only time.
+
+**Who can write it.** Only a run of this workflow that was started by hand or by the clock, in this repository. No pull request starts one, and an artifact of
+another workflow or of a fork is passed over. `plan` stops if the commit isn't on the branch that the run was started on. But whoever can push a branch here can also change what its run keeps, so a release needs `from_nothing`.
+
+**Within a run** nothing has changed: a job stops if `RATTLE_STORE` or `COPY_LAYERS` is set, and starts only from archives that other jobs of
+the same run handed on. For the tools and the ground, the archive is refused if it doesn't have the sha256 that its job gave. For
+the theorems, which only `recheck` reads, the verdict compares the sums. Each result names the commit, the run, the compiler's sha256 and the
+archives that it used, and the verdict refuses one that doesn't fit.
 
 *Re-run failed jobs* keeps the results of the same run's other jobs. That is the same commit, so it is allowed.
+
+The ground jobs run three steps at once, with two threads each. One at a time, `x86-ground` had used 98 minutes in run 51432363109 when it
+was ended. **No run has been measured with three yet.**
 
 One thing differs from `check.sh`. There a wrong variant's `theorem` step finds the cache of the right one, and here it
 has none.
@@ -89,6 +133,7 @@ Only `verdict` says so. It makes the list of steps again from the commit, and it
 - a step is missing, was refused, or comes from another job than it should,
 - a job failed, was cancelled or was skipped, or left no result or an unfinished one,
 - a result is of another commit, run or compiler,
+- a step was taken from an earlier run, where this one may take none,
 - a crate with modules left out is only called `accepted`, or one without is called accepted in part.
 
 `prove.py` leaves modules out of some crates, and a module that the compiler isn't given is neither checked nor missed. So
@@ -163,4 +208,7 @@ proof. It sees that
 - the verdict refuses a missing, a refused and an unfinished step, a job that failed, was skipped or was cancelled, and results
   of another commit, run or compiler,
 - it refuses `accepted` for a crate with modules left out, and `arm64-ground` stops if the list differs from the recorded one,
-- an archive with another sum is refused.
+- an archive with another sum is refused,
+- a second ground job takes all steps of the first, and runs again one whose key or files have changed, and a compiler with another sum gets none,
+- the tools' key changes with a file, its mode, the target of a link and the runner's image, and not with a proof,
+- tools from another workflow, a fork or a pull request are passed over, and so are damaged ones.

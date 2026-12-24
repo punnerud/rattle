@@ -105,6 +105,7 @@ ADAPTED = {
     "tests/unproved:refusals_test": ("without-o3", [
         ("refuses 'would overwrite' object -O3 --profile core.rtc --output core.rtc app.rt\n", "")]),
     "tests/unproved:stale_test": ("without-o3", [
+        ("for below in '' -O3; do\n  for above in '' -O3; do\n", "for below in ''; do\n  for above in ''; do\n"),
         ("'' --baseline -O3 --incremental '--incremental", "'' --baseline --incremental '--incremental"),
         ("'' --baseline -O3 --incremental; do", "'' --baseline --incremental; do")]),
 }

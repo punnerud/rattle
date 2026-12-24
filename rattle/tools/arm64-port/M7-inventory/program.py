@@ -8,9 +8,11 @@ PROGRAM is Mach-O for arm64, an executable or an object. The exit code is 0 only
 
 - data that is read to its end: a recipe (recipe.py) or the runtime's `sigaction`; the padding after a function; or a distance that
   an encoder keeps among its words. Each distance has to lead to an instruction of its own function or to a symbol.
-- C's: a function of an OBJECT given with --c, with the same words there but for what the linker fills in
+- C's or Rust's: a function of an OBJECT given with --c (for a library, each of its members), with the same
+  words there but for what the linker fills in. An object that `rattle link` made has our code, so it mustn't be given here
 - from a proved source, listed in SOURCES. Each is a theorem that says which words an encoder writes, and `decode` gives a
   meaning to all of them. A source counts only while the tree has the theorem.
+- the load of a pointer to a C function (POINTER), which `adapters` puts between fixed words of generated code
 - the start code of a file by `macho_image`, word for word as the theorems about it say
 
 With --words it only asks what M7.1 is about: that every word has a proved decoding and a writer with a name. A linker's stub
@@ -31,13 +33,19 @@ BACKEND, TREE = "compiler/backend", os.path.normpath(here + "/../../..")
 
 # What it is, whose functions it speaks of, which words it gives, and the file and the names of what is proved there.
 SOURCES = [
-    ("the proved encoder", ("generated", "thunk", "adapter"), covers.given, [
+    ("the proved encoder", ("generated", "thunk", "adapter", "runtime"), covers.given, [
         (f"{BACKEND}/arm64/theory/lemmas/Follows.antt", "arm64_follows"),
         (f"{BACKEND}/arm64/over/{BACKEND}/x86/assembler/specs/Encoding.antt", "words_of")]),
     ("the proved encoder, for the tables' routines", ("routine",), covers.given, [
         (f"{BACKEND}/arm64/theory/lemmas/Follows.antt", "arm64_follows"),
         (f"{BACKEND}/abi/tables/src/routine.rt", "DefinesRuntime"), (f"{BACKEND}/abi/tables/src/line.rt", "AreListed")]),
+    ("runtime/words, for the runtime and the adapters", ("runtime", "adapter"), covers.runtime, [
+        (f"{BACKEND}/runtime/words/src/others.rt", "ldr_sum"),
+        *((f"{BACKEND}/arm64/runtime_words/lemmas/{name}", what) for name, what in (("Others.antt", "is_load_sum"), ("Pairs.antt", "instruction")))]),
 ]
+# A pointer to a C function, in generated code: `adapters` makes the encoder's `add` a load, and says that what it puts there is a Word.
+POINTER = ("adapters, for a pointer to a C function", (), None, [
+    (f"{BACKEND}/abi/ffi/adapters/src/pushed.rt", "ensures writes { result ≡ true → PutsWord (distance - 8) bytes.old bytes.new }"), *SOURCES[2][3]])
 # What `tables` writes, by the contracts named above: the interpreter of recipes, and the routines on memory.
 ROUTINE = re.compile(r"_?(table_(\d+|read_variant|write_tag)|rattle_(copy|fill|compare|remainder))")
 DARWIN = f"{BACKEND}/arm64/darwin/lemmas"
@@ -52,9 +60,9 @@ IGNORE_ACTION = [1] + [0] * 7  # `struct sigaction` with SIG_IGN, as `ignore_act
 def proved(tree):
     """The sources whose theorems are in the tree."""
     found = []
-    for source in SOURCES + [START, STUB]:
+    for source in SOURCES + [START, STUB, POINTER]:
         missing = [f"{name} in {path}" for path, name in source[3]
-                   if not os.path.exists(f"{tree}/{path}") or not re.search(rf"\b{name}\b", open(f"{tree}/{path}").read())]
+                   if not os.path.exists(f"{tree}/{path}") or not re.search(rf"(?<!\w){re.escape(name)}(?!\w)", open(f"{tree}/{path}").read())]
         if missing: print(f"{source[0]} doesn't count: the tree lacks {', '.join(missing)}")
         else: found.append(source)
     return found
@@ -64,6 +72,7 @@ def c_functions(path):
     """The functions of a C object by name: their words, and how the linker fills those in."""
     filled, found = places.filled(path), collections.defaultdict(list)
     for name, start, own, _ in words.functions(path):
+        name = re.sub(r"\.llvm\.\d+$", "", name)  # LLVM adds it to a local name that it shares between objects, and ld takes it off
         found[name].append([(w, filled.get(start + 4 * i)) for i, w in enumerate(own)])
     return found
 
@@ -91,6 +100,11 @@ def is_stub(own):
     return len(own) == 3 and own[0] & 0x9F00001F == 0x90000010 and own[1] & 0xFFC003FF == 0xF9400210 and own[2] == 0xD61F0200
 
 
+def is_pointer(own, i, apart):
+    """LDR Xn, [X16, X17] where `load_from_there` puts it: after ADR X16 and LDRSW X17 of the distance, and before a B over it."""
+    return i >= 2 and i + 2 in apart and own[i] & ~31 == 0xF8716A00 and list(own[i - 2:i]) == [0x100000B0, 0x98000071] and own[i + 1] == 0x14000002
+
+
 def start_code(tree):
     """The words of the start code, read from the lists that the theorems are about, with None for each distance."""
     lists = {}
@@ -110,7 +124,7 @@ class Survey:
     def __init__(self, path, sources, of_c, only_words=False, tree=TREE):
         self.count, self.rest, self.why = collections.Counter(), collections.defaultdict(list), collections.Counter()
         self.place, self.sources = places.Places(path), [s for s in sources if s[2]]
-        has = {s[0] for s in sources}
+        self.has = has = {s[0] for s in sources}
         all_ = list(words.functions(path))
         self.tables = {start for _, start, _, kind in all_ if kind == "table"}
         self.code = {start for _, start, _, kind in all_ if kind != "table"}
@@ -181,6 +195,7 @@ class Survey:
                 else: self.count["data: distances"] += 1
                 continue
             source = next((s[0] for s in self.sources if whose in s[1] and s[2](w) and (covers.meaning(w) or covers.stops(w))), None)
+            if not source and whose == "generated" and POINTER[0] in self.has and is_pointer(own, i, apart): source = POINTER[0]
             if source: self.count[source] += 1
             else: self.rest[whose].append((name, start + 4 * i, w))
 

@@ -10,6 +10,7 @@ use cli::{disk, messages, steps};
 use codegen::Unit;
 use interpreter::{Options, Program};
 use mir_library::Foreign;
+use std::collections::HashMap;
 use std::io::Write;
 
 #[never_panics]
@@ -33,6 +34,7 @@ pub fn run(arguments: &Arguments<'_>) -> Result<(), String> {
 
     let main = ItemId::root(arguments.crate_name).child("main");
     let (mut program, mut has_main) = (Program::new(arguments.limits), false);
+    let mut interpreted = HashMap::new();
     for unit in &units {
         for function in unit.functions() {
             has_main |= function.id() == main && can_be_main(&function.item().get());
@@ -41,9 +43,19 @@ pub fn run(arguments: &Arguments<'_>) -> Result<(), String> {
                 function.name().as_str(),
                 function.item().clone(),
             );
+            if let Some(symbol) = crate::foreign::interpreted(function.id()) {
+                interpreted.insert(symbol, function.item().clone());
+            }
         }
         for declaration in unit.declarations() {
             program.add_declaration(declaration.id(), declaration.item().clone());
+        }
+    }
+
+    let adapters = crate::foreign::adapters(&foreign);
+    'adapters: for (adapter, symbol) in &adapters {
+        if let Some(function) = interpreted.get(symbol) {
+            program.add_function(*adapter, symbol, function.clone());
         }
     }
 
@@ -66,7 +78,11 @@ pub fn run(arguments: &Arguments<'_>) -> Result<(), String> {
     std::io::stderr().write_all(run.stderr()).map_err(
         |error| format!("error: can't print the program's errors: {error}"),
     )?;
-    disk::write(arguments.output, format!("{run}\n").as_bytes())
+    let mut report = format!("{run}\n");
+    if let Some(name) = crate::foreign::missing(&run.outcome(), &adapters) {
+        report.push_str(&format!("  the interpreter has no foreign function `{name}`\n"));
+    }
+    disk::write(arguments.output, report.as_bytes())
 }
 
 #[never_panics]

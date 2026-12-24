@@ -5,13 +5,14 @@ with a retained proof-driver build at `entry.build/prove`. The checker
 verifies the signature, requires the executable to equal the proof driver's
 copy and stages the same complete image used by [M7-validate](../M7-validate).
 The AnTT module is also available as `render(binary, top, symbols)`.
-The eleven negative tests alter temporary image pages, a proposed instruction path and the frame size.
+The thirteen negative tests alter temporary image pages, a proposed instruction path and the frame size.
 
 [Startup.antt](Startup.antt) locates the unique LC_MAIN in the load
 command chain, checks its size and stack size, and translates its offset
 in file-backed text. The entry must be the unique defined `_main`.
 The proof checks all 60 words of the signed runtime wrapper, their RX
-fetches and branch destinations under a common page slide. It specializes
+fetches and branch destinations under a common page slide. Distances are
+read from the image, and the proof shows which symbols they lead to. It specializes
 the interpreter to the exact accepted template. Its partial opcode tests
 are used only under this template.
 
