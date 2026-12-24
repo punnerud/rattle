@@ -123,6 +123,7 @@ modules of the other crates in `THEOREMS` are checked. Of the crates that only p
 | `flat_emission`: `Forms`, `Forms/Decoding`, `Forms/Near`, `Forms/Rows`, `Spreading` | `Encoding/` and `Own` in `over/`. Code doesn't read its own constants here | No |
 | `o3_bytes`: `Items`, `Loading`, `Offsets`, `Ordinary`, `Patched`, `Stubs`, `Unpatched`, `Waiting`, about O3's lines in x86's bytes | Quick has its own lines, and uses only `o3_bytes`' statements about one instruction | No |
 | `assembler`: `Stubs`. `assembler_theory`: `Chip` (twice), `Executes`, `Text`, about x86's processor and linker stubs | `arm64_theory`, `arm64_performs`. A `NearWord` can't get a stub | No |
+| `linux` and `runtime_theory`: the modules in the first table | What that table says | **Yes, for the whole program** |
 | `x64_linking`: the 2 modules above | The other 27, `arm64_loading` and `arm64_theorems`, about each function of a program that `codegen` links | **Yes, for the whole program** |
 | `codegen`: `AnyClaim` | Nothing | **Yes, for the whole program** |
 | `folded`: `Crates`, `Theorem`, that a build of the program with loads of constant statics folded is a build of the original | Nothing. That the pass folds only what it may is proved | **Yes, for the whole program** |
