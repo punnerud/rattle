@@ -4,11 +4,14 @@
 --
 -- `dyld` puts each address in the page after the image, and the code that calls the function loads it from there.
 
+from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
-from Rattle.arm64_darwin.specs.Chip use Computes, Quiet, darwin_chip, quiet_of
+from Rattle.arm64_darwin.specs.Chip use
+    Computes, Quiet, add_symbol, darwin_chip, error_symbol, quiet_of
 from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Promised use promised
+from Rattle.arm64_darwin.specs.System use MayCall
 from Rattle.assembler.specs.Follows use HasImage
-from Rattle.assembler.specs.Loaded use Linked
 from Rattle.assembler.specs.Machine use load
 from Rattle.object.types use LocalsEnd, Marker
 from Rattle.x64_linking.specs.Foreign use Suiting
@@ -16,7 +19,7 @@ from RattleFunction.Processor use Image
 from RattleLanguage.Options use is_some
 from RattleTables.Table use IsIn
 from native.Bool use eqb
-from std.Bool use Bool, cond, true
+from std.Bool use Bool, cond, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
@@ -33,22 +36,34 @@ computes_at _ [] = λ _. none
 computes_at address_of (it ∷ rest) = λ address.
     cond (eqb address (address_of it.name)) (some it.does) (computes_at address_of rest address)
 
+-- There is room below SP for each of them too, as for the two that find a failure's number.
+abbrev pub room_for : (may_call : Name → (sp : ℕ) → Bool) (called : List Called) (sp : ℕ) → Bool
+room_for may_call [] = λ sp. may_call error_symbol sp && may_call add_symbol sp
+room_for may_call (it ∷ rest) = λ sp. may_call it.name sp && room_for may_call rest sp
+
 abbrev pub calling :
     (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called) → Quiet
 calling address_of may_call called = record (quiet_of address_of may_call) {
   computes = computes_at address_of called;
+  has_room = room_for may_call called;
 }
+
+-- What each thread promises: SP has room for libSystem.
+abbrev pub KeepsRoom : Quiet → (may_call : Name → (sp : ℕ) → Bool) → Registers → Type 0
+KeepsRoom quiet may_call registers = MayCall quiet may_call registers.sp
 
 -- An address at this place, which never changes.
 pub record HasAddress (image : Image) (at address : ℕ) : Type 0 where
   pub is_seen : (i : ℕ) → i < 8 → is_some (image.bytes (at + i)) ≡ true
   pub is_held : (ram : ℕ → ℕ) → HasImage image ram → load 8 at ram ≡ address
 
--- What the code that calls them may count on.
+-- What the code that calls them may count on: the promise about SP, and the addresses.
 abbrev pub suiting :
     (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called) → Suiting
 suiting address_of may_call called = record {
-  chip = darwin_chip (calling address_of may_call called);
+  chip =
+      let quiet = calling address_of may_call called in
+      promised (darwin_chip quiet) (KeepsRoom quiet may_call);
   NeedsImage = λ linked image.
       (it : Called)
       → IsIn it called

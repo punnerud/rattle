@@ -8,7 +8,7 @@
 
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Called use Called, calling, suiting
+from Rattle.arm64_darwin.specs.Called use Called, KeepsRoom, calling, room_for, suiting
 from Rattle.arm64_darwin.specs.Chip use Quiet, add_symbol, darwin_chip, error_symbol
 from Rattle.arm64_darwin.specs.Dyld use HasStrings, IsLoaded, Process, strings_size, user_end
 from Rattle.arm64_darwin.specs.LastError use told_with
@@ -39,11 +39,13 @@ from Rattle.arm64_darwin.specs.Lemmas.Opening use opening_code, opening_is_whole
 use Rattle.arm64_darwin.specs.Lemmas.Placed
 from Rattle.arm64_darwin.specs.Lemmas.Placed use Fits
 from Rattle.arm64_darwin.specs.Lemmas.Promise use NeverWrites, keeps_of_sp
+from Rattle.arm64_darwin.specs.Lemmas.Promising use follows_inside
 from Rattle.arm64_darwin.specs.Lemmas.Quiet use AreAll, Uses, allowed, keeps_to
 from Rattle.arm64_darwin.specs.Lemmas.Routed use IsImported, slot_is_held, slot_is_seen
 from Rattle.arm64_darwin.specs.Lemmas.Serving use HasImports, HasRoutines, has_stubs
 from Rattle.arm64_darwin.specs.Lemmas.Start use then_runs
 from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Promised use promised
 from Rattle.arm64_darwin.specs.System use
     IsDarwin, MayCall, argument, break_word, exits, library_room, on_stack, reads_file,
     reads_nothing, service_for, sets_action, symbol_of as symbol_for_call, writes_file
@@ -54,7 +56,7 @@ from Rattle.arm64_loading.specs.Lemmas.Moving use image_with
 from Rattle.arm64_loading.specs.Started use CanStart
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
 from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
-from Rattle.assembler.specs.Follows use Runs
+from Rattle.assembler.specs.Follows use Chip, Runs
 from Rattle.assembler.specs.Machine use load, stored
 from Rattle.base.specs.Text use Bytes
 from Rattle.link.specs.Internal.Layout use address_in as address_of
@@ -253,6 +255,13 @@ is_some_byte : (byte : Option ℕ) → is_some byte ≡ true → (it : ℕ) × (
 is_some_byte none never = cc only never
 is_some_byte (some it) _ = (it, refl)
 
+has_quiet_room : (may_call : Name → (sp : ℕ) → Bool) (called : List Called) (sp : ℕ)
+    → ((name : Name) → may_call name sp ≡ true)
+    → room_for may_call called sp ≡ true
+has_quiet_room may_call [] sp gives = λ i. gives error_symbol i && gives add_symbol i
+has_quiet_room may_call (it ∷ rest) sp gives =
+    λ i. gives it.name i && has_quiet_room may_call rest sp gives i
+
 mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
     (suits : Suits source objects called) {names : List Name} {file : Bytes} {process : Process}
     (linked : IsLinked objects names file) (loaded : IsLoaded (file_of file) process)
@@ -264,6 +273,10 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
   -- Where the process has the two functions that show nothing, and with room below SP as for the others.
   abbrev pub quiet : Quiet
   quiet = calling process.address_of may_call called
+
+  -- The functions run on a processor whose SP always has room for C.
+  abbrev the_chip : Chip
+  the_chip = promised (darwin_chip quiet) (KeepsRoom quiet may_call)
 
   abbrev file_image : Image objects
   file_image = linked_image linked loaded small
@@ -437,8 +450,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
           is_held = λ ram holds. slot_is_held there space symbols ram imported holds;
         }
 
-    abbrev pub compiled :
-        IsCompiled source (darwin_chip quiet) there [] (holes_of (definitions_of objects))
+    abbrev pub compiled : IsCompiled source the_chip there [] (holes_of (definitions_of objects))
     compiled =
         is_compiled source suits.choices there suits.fits suits.code suits.statics [] suits.fills
           (λ space is_space.
@@ -446,7 +458,9 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
           (λ space is_space.
             serves_tables source suits.choices there space is_space suits.fits suits.code refl)
           (suiting process.address_of may_call called) (suits.foreign process.address_of may_call)
-          has_addresses (carried quiet arm64_follows)
+          has_addresses
+          (follows_inside (darwin_chip quiet) (KeepsRoom quiet may_call)
+            (carried quiet arm64_follows))
 
     abbrev pub at_first : Processor
     at_first = processor quiet source there no_space no_space_is compiled
@@ -539,16 +553,17 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
           keeps_stack = is_darwin.keeps_stack;
           new_stack_has_room = is_darwin.new_stack_has_room;
           is_quiet = is_darwin.is_quiet;
+          asks_room = is_darwin.asks_room;
           finds_error = is_darwin.finds_error;
         }
 
         -- What each thread promises: SP has room for libSystem. No step breaks it.
         abbrev Good : Registers → Type 0
-        Good registers = MayCall may_call registers.sp
+        Good registers = MayCall quiet may_call registers.sp
 
         keeps_good : Keeps at_first Good the_host
         keeps_good =
-            keeps_of_sp (MayCall may_call) the_host never_writes
+            keeps_of_sp (MayCall quiet may_call) the_host never_writes
               (λ before after _ (own, _, resumes). is_darwin.keeps_stack before after own resumes)
               is_darwin.new_stack_has_room
 
@@ -564,7 +579,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
         links : (place : Place) → IsLinkedBut Good (layouts.build place)
         links place =
             Hosted.is_linked quiet source there (space place) (is_space place) compiled
-              (own_kernel place) Good (omega only (locals_are, covers))
+              (own_kernel place) (omega only (locals_are, covers))
               (omega only (
                   Placed.claims_none suits.can the_image its_inputs noted floor fits
                     suits.has_tables copies),
@@ -715,13 +730,12 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
             suits.size_fits, loaded.has_library (symbol_for_call exits))
 
         -- `dyld` leaves the room, and SP at a multiple of 16.
-        has_room_first : MayCall may_call sp
+        has_room_first : MayCall quiet may_call sp
         has_room_first =
             let gives = λ (name : Name). gives_room name sp (grind_qf only stack_is_known) in
             record {
               of_call = λ call. gives (symbol_for_call call);
-              to_find = gives error_symbol;
-              to_add = gives add_symbol;
+              quietly = has_quiet_room may_call called sp gives;
             }
 
         mod _ (given : Option Range) where
@@ -908,7 +922,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
 
         abbrev FirstMemory :
             {Describes : Provenance → Type 0} {HasTables : Type 0}
-            (own : HasStatics source (darwin_chip quiet) there Describes [] HasTables) (at : Space)
+            (own : HasStatics source the_chip there Describes [] HasTables) (at : Space)
             (ram : ℕ → ℕ)
             → Type 0
         FirstMemory {Describes} {HasTables} own at ram =
@@ -919,7 +933,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
 
         with_inputs :
             {Describes : Provenance → Type 0} {HasTables : Type 0}
-            (own : HasStatics source (darwin_chip quiet) there Describes [] HasTables) (at : Space)
+            (own : HasStatics source the_chip there Describes [] HasTables) (at : Space)
             (ram : ℕ → ℕ) (inputs : Option Inputs)
             → source.config.inputs ≡ inputs
             → (statics : Memory) × (initial_memory
@@ -944,7 +958,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
 
         without_inputs :
             {Describes : Provenance → Type 0} {HasTables : Type 0}
-            (own : HasStatics source (darwin_chip quiet) there Describes [] HasTables) (at : Space)
+            (own : HasStatics source the_chip there Describes [] HasTables) (at : Space)
             (ram : ℕ → ℕ)
             → source.config.inputs ≡ none
             → FirstMemory own at ram
@@ -1013,7 +1027,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
 
         first_memory :
             {Describes : Provenance → Type 0} {HasTables : Type 0}
-            (own : HasStatics source (darwin_chip quiet) there Describes [] HasTables) (at : Space)
+            (own : HasStatics source the_chip there Describes [] HasTables) (at : Space)
             (ram : ℕ → ℕ)
             → Place
             → FirstMemory own at ram
@@ -1037,12 +1051,11 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
           abbrev symbols : Routine → Option Symbol
           symbols = Hosted.symbol_for quiet source there here (is_space place) compiled
 
-          own_statics :
-              HasStatics source (darwin_chip quiet) there (cache.Describes cache.empty) [] Unit
+          own_statics : HasStatics source the_chip there (cache.Describes cache.empty) [] Unit
           own_statics =
               subst
                 (λ (holes : List Hole).
-                  HasStatics source (darwin_chip quiet) there (cache.Describes cache.empty)
+                  HasStatics source the_chip there (cache.Describes cache.empty)
                     (map (entry_for there (cache.bytes cache.empty)) holes) Unit)
                 suits.no_holes
                 (compiled.has_statics here (is_space place) cache.empty no_updates
@@ -1139,7 +1152,7 @@ mod _ (source : Behavior.Source) {objects : List Object} {called : List Called}
 
         -- ## The process
 
-        typed : HasStatics source (darwin_chip quiet) there (λ _. ⊥) [] ⊥
+        typed : HasStatics source the_chip there (λ _. ⊥) [] ⊥
         typed = compiled.are_typed
 
         starts : (given : Option Range)

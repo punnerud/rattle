@@ -194,7 +194,7 @@ wrong |= {
     "any read told as one with no room": (TD, "&& eqb (get_or it.arguments 1 1) 0", "&& eqb 0 0", "runs_read"),
     "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "from_front"),
     "a routine that doesn't save X15": (LB2 + " " + LT3, "move 27 15", "move 27 14", "keeps"),
-    "a routine that asks for no room": (LT3, "(has_room : MayCall may_call start.registers.sp)", "(has_room : MayCall may_call start.registers.pc)", "asks_it"),
+    "a routine that asks for no room": (LT3, "(has_room : MayCall quiet may_call start.registers.sp)", "(has_room : MayCall quiet may_call start.registers.pc)", "asks_it"),
     # A call of C.
     "a C function that changes X29": (SC, "leb 19 number && ltb number 30", "leb 19 number && ltb number 29", "calls_c"),
     "a call that saves its return address under the note": (CW, "(v 15 - reserve + 8 ≤ v 4 - 96)", "(v 15 - reserve ≤ v 4 - 96)", "has_places"),
@@ -222,7 +222,7 @@ wrong |= {
     "a variable that isn't the one in memory": ("lemmas/Loads.antt", "the_environment = [ [ 65, 61, 49 ] ]", "the_environment = [ [ 65, 61, 50 ] ]", "variable_there"),
     # Programs with these routines.
     "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
-    "a new thread without room": (S, "→ MayCall may_call child.sp", "→ MayCall may_call parent.sp", "keeps_good"),
+    "a new thread without room": (S, "→ MayCall quiet may_call child.sp", "→ MayCall quiet may_call parent.sp", "keeps_good"),
     "a promise about the first thread only": (LC1, "is_good = has_room_first;", "is_good = λ _. refl;", "starts"),
     "no look at which words write SP": (LC1, "(never_writes : NeverWrites image)", "(never_writes : Unit {0})", "keeps_good"),
     "libSystem without the room that dyld leaves": (LC1, "→ on_stack process.stack name stack_pointer ≡ true\n            →", "→ on_stack process.stack name (stack_pointer + 8) ≡ true\n            →", "has_room_first"),

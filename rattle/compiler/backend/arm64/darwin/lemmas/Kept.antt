@@ -2,9 +2,9 @@
 
 -- The theorem about threads for a program whose registers keep a promise, such as that SP has room for C.
 --
--- What a backend and a linker prove is about the plain processor, and knows no promise. Here all of it is taken to
--- the processor of `Lifting.antt`, which only goes where the promise holds: the functions' code, the start and the
--- layout. Only the routines are proved there, since only they need the promise. Nothing here is about one chip.
+-- The functions and the routines are proved on the processor of `Lifting.antt`, which only goes where the promise holds:
+-- those that call C need it. What a linker proves is about the plain processor, and knows no promise. Here that is taken
+-- to the other one: the start and the layout. Nothing here is about one chip.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Prim.Native.String use String
@@ -12,39 +12,26 @@ from Rattle.arm64_darwin.specs.Lemmas.Lifting use
     Keeps, KeptRegisters, ViewOf, bare, kept, kept_host, lifted, viewed
 from RattleBehavior.Behavior use exited, overflowed
 from RattleBehavior.Budget use bytes_for, thread_size
-from RattleDenotation.Operations use Builtin, BuiltinAnswer, Invocation, call, on_memory
+from RattleDenotation.Operations use Invocation, call
 from RattleDenotation.Platform use Event, Exchange, Footprint, SystemCall, calls_in
 from RattleFunction.Cache use Updates
-from RattleFunction.Frames use call_frame
-from RattleFunction.Function use CallSite, CallsThen, Implements, IsEntry, IsExit
-from RattleFunction.Operations use
-    Finds, HasFaulted, IsAtomic, IsLocal, IsOverflowing, IsPanicking, IsRoutine, at_builtin,
-    perform_atomic, perform_local, resumed, routine_result, touched_after
-from RattleFunction.Processor use
-    Cpu, Processor, Rights, Routine, Setting, atomic, function, in_cache, overflow, panic,
-    program_in
-from RattleFunction.Simulation use
-    Executes, HoldsTables, InSync, IsAt, IsCall, IsReturn, IsValid, Reaches, State, Synchronizes,
-    TablesGrow, aborts, after_instruction, after_step, arrives, assumes, by_atomic, by_cache,
-    by_finding, by_instruction, by_memory, by_routine, by_step, faults, panics, plain_rights,
-    synchronizes, the_cache, with_tables
+from RattleFunction.Function use Implements
+from RattleFunction.Operations use resumed
+from RattleFunction.Processor use Cpu, Processor, Rights, Routine, function, in_cache
+from RattleFunction.Simulation use HoldsTables, the_cache
 from RattleInstances.Behavior use IsSafe, Source, as_loaded
 from RattleInstances.Program use initial_memory
-from RattleInstances.Thread use ThreadStep
 from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Bytes use Bytes, Range, end_of, in_range
 from RattleLanguage.Options use is_some
-from RattleLanguage.Syntax use FunctionId, i64, stack_overflow, table_overflow, u8
+from RattleLanguage.Syntax use FunctionId, i64, u8
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Value, int
-from RattleMachine.Machine use runs_out
 from RattleMachine.Statics use Placement
-from RattleMachine.World use plain_access
 from RattleMemory.Memory use Memory
-from RattleMemory.Result use done, impossible
+from RattleMemory.Result use done
 from RattleThreads.Buffers use Holds
-from RattleThreads.Build use
-    Build, IsRegion, IsRegionSize, Region, guarded_size, setting_of
+from RattleThreads.Build use Build, IsRegion, IsRegionSize, Region, guarded_size, setting_of
 from RattleThreads.Kernel use
     Service, Size, claims_stack, ends_process, memory_size, reads_size, sets_up, stack_limit
 from RattleThreads.Loaded use IsLaidOut, IsLoaded
@@ -53,17 +40,17 @@ from RattleThreads.Machine use
 from RattleThreads.Proofs.Theorem use threads_are_correct_with
 from RattleThreads.Runs use FollowsSource
 from RattleThreads.Start use
-    AreWithin, HasAnswer, HasSameCode, IsNew, IsPreparedIn, IsStartWith, Layouts, Prepares,
-    WritesOnly, asks_for_size, asks_for_stack, gives_up, has_prepared, no_pages, prepares_more,
-    prepares_within, rights_with, with_cache
+    HasAnswer, IsNew, IsPreparedIn, IsStartWith, Layouts, Prepares, WritesOnly, asks_for_size,
+    asks_for_stack, gives_up, has_prepared, no_pages, prepares_more, prepares_within, rights_with,
+    with_cache
 from RattleThreads.Stubs use
-    Begins, DoesCall, DoesRow, IsCalled, JustReturns, Knowledge, Loads, Requests, RequestsOnly, ReturnsValue,
-    RunsTo, RunsWithin, Stubs, encoding_in, has_run, knows_image, loads_of, runs_one, stack_below
+    Begins, DoesCall, DoesRow, IsCalled, JustReturns, Knowledge, Loads, Requests, RequestsOnly,
+    ReturnsValue, RunsTo, RunsWithin, Stubs, encoding_in, has_run, knows_image, loads_of, runs_one,
+    stack_below
 from RattleThreads.Theorem use IsLinked
-from native.List use get_elem?
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, []
-from std.Logic use inl, inr, ◌⊎◌
+from std.Logic use inl, inr
 from std.Option use Option, get_or, none, some
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌≡◌
 
@@ -152,293 +139,14 @@ mod _ {processor : Processor} (Good : processor.Registers → Type 0) (build : B
           start
 
     pub returning_kept : (value : Value)
-        → JustReturns build region (plain_known known) routine arguments (bare processor Good start) value
+        → JustReturns build region
+            (plain_known known)
+            routine arguments
+            (bare processor Good start)
+            value
         → JustReturns own_build region known routine arguments start value
-    returning_kept _ = within_kept (λ _ returns later bytes. returns (plain_known later) bytes) start
-
--- ## MIR and code side by side
-
-mod _ (processor : Processor) (Good : processor.Registers → Type 0) (setting : Setting) where
-  abbrev Own : Processor
-  Own = kept processor Good
-
-  abbrev plain_state : State Own → State processor
-  plain_state now = record {
-    thread = now.thread;
-    memory = now.memory;
-    frames = now.frames;
-    touched = now.touched;
-    steps = now.steps;
-    cpu = bare processor Good now.cpu;
-    tables = now.tables;
-    instructions = now.instructions;
-  }
-
-  synchronizes_outside : {now later : State Own}
-      → Synchronizes Own setting now later
-      → Synchronizes processor setting (plain_state now) (plain_state later)
-  synchronizes_outside (synchronizes {memory} {bytes} {tables} may grow in_sync is_valid) =
-      synchronizes {memory = memory} {bytes = bytes} {tables = tables} may grow in_sync is_valid
-
-  call_inside : {routine : Routine} {arguments : List Value} {now : State Own}
-      → IsCall processor setting routine arguments (plain_state now)
-      → IsCall Own setting routine arguments now
-  call_inside it = record {
-    is_at = it.is_at;
-    in_sync = it.in_sync;
-    passes = it.passes;
-    stack_is_free = it.stack_is_free;
-  }
-
-  call_outside : {routine : Routine} {arguments : List Value} {now : State Own}
-      → IsCall Own setting routine arguments now
-      → IsCall processor setting routine arguments (plain_state now)
-  call_outside it = record {
-    is_at = it.is_at;
-    in_sync = it.in_sync;
-    passes = it.passes;
-    stack_is_free = it.stack_is_free;
-  }
-
-  return_outside :
-      {routine : Routine} {arguments : List Value} {start now : State Own} {result : Value}
-      → IsReturn Own setting routine arguments start result now
-      → IsReturn processor setting routine arguments (plain_state start) result (plain_state now)
-  return_outside it = record {
-    in_sync = it.in_sync;
-    returns = it.returns;
-    memory = it.memory;
-    tables = it.tables;
-  }
-
-  return_inside :
-      {routine : Routine} {arguments : List Value} {start now : State Own} {result : Value}
-      → IsReturn processor setting routine arguments (plain_state start) result (plain_state now)
-      → IsReturn Own setting routine arguments start result now
-  return_inside it = record {
-    in_sync = it.in_sync;
-    returns = it.returns;
-    memory = it.memory;
-    tables = it.tables;
-  }
-
-  mod _ {Goal : State processor → Type 0} {OwnGoal : State Own → Type 0}
-      (so : (now : State Own) → Goal (plain_state now) → OwnGoal now) where
-    reaches_inside : {before : State processor}
-        → Reaches processor setting Goal before
-        → (now : State Own) → plain_state now ≡ before
-        → Reaches Own setting OwnGoal now
-    reaches_inside (arrives there) now same = arrives (so now (subst⁻¹ Goal same there))
-    reaches_inside (faults has) now same =
-        faults (subst⁻¹ (λ (it : State processor). HasFaulted it.thread) same has)
-    reaches_inside (panics is_at is) now same =
-        panics (subst⁻¹ (IsAt processor setting panic) same is_at)
-          (subst⁻¹ (λ (it : State processor). IsPanicking it.thread) same is)
-    reaches_inside (aborts is_at is) now same =
-        aborts (subst⁻¹ (IsAt processor setting overflow) same is_at) (
-          subst⁻¹
-            (λ (it : State processor).
-              IsOverflowing it.thread
-              ⊎ (runs_out it.thread ≡ some stack_overflow)
-              ⊎ (runs_out it.thread ≡ some table_overflow))
-            same is)
-    reaches_inside (assumes goes) now same =
-        assumes λ is_valid.
-          reaches_inside (goes (subst (IsValid processor setting) same is_valid)) now same
-    reaches_inside (by_instruction may goes) now same =
-        by_instruction
-          (subst⁻¹
-            (λ (it : State processor).
-              processor.MayRun setting.image (plain_rights processor setting it) it.cpu)
-            same may)
-          λ cpu step.
-            reaches_inside
-              (goes (bare processor Good cpu) (
-                subst
-                  (λ (it : State processor).
-                    processor.Step setting.image (plain_rights processor setting it) it.cpu
-                      (bare processor Good cpu))
-                  same step))
-              (after_instruction Own setting now cpu)
-              (ap (λ it. after_instruction processor setting it (bare processor Good cpu)) same)
-    reaches_inside (by_cache {access} {callee} depth is_word has_frame next may goes) now same =
-        let grows =
-          λ (tables : processor.Tables) (grown : TablesGrow processor setting now.tables tables).
-            subst (λ (it : State processor). TablesGrow processor setting it.tables tables) same
-              grown in
-        by_cache {access = access} {callee = callee} depth is_word
-          (subst⁻¹ (λ (it : State processor). get_elem? it.frames depth ≡ some call_frame) same
-            has_frame)
-          (λ tables grown. next tables (grows tables grown))
-          (λ tables grown.
-            let (updates, runs) = may tables (grows tables grown) in
-            let (may_run, holds) =
-              subst⁻¹
-                (λ (it : State processor).
-                  Executes processor setting (atomic access)
-                    (with_tables processor setting it tables)
-                    λ cpu.
-                      HoldsTables processor setting (next tables (grows tables grown)) cpu.bytes)
-                same runs in
-            (updates, (may_run, λ cpu step. holds (bare processor Good cpu) step)))
-          λ tables cpu grown step.
-            reaches_inside
-              (goes tables (bare processor Good cpu) (grows tables grown) (
-                subst
-                  (λ (it : State processor).
-                    processor.Step setting.image (atomic access)
-                      (with_tables processor setting it tables).cpu (bare processor Good cpu))
-                  same step))
-              (record (after_instruction Own setting now cpu) {
-                tables = next tables (grows tables grown);
-              })
-              (ap
-                (λ it. record (after_instruction processor setting it (bare processor Good cpu)) {
-                  tables = next tables (grows tables grown);
-                })
-                same)
-    reaches_inside (by_step {thread} step goes) now same =
-        by_step
-          (subst⁻¹ (λ (it : State processor). ThreadStep (program_in setting) it.thread thread) same
-            step)
-          (reaches_inside goes (after_step Own setting now thread now.memory)
-            (ap (λ (it : State processor). after_step processor setting it thread it.memory) same))
-    reaches_inside (by_memory {o} {next} {callers} is_at choice is_local can goes) now same =
-        by_memory
-          (subst⁻¹ (λ (it : State processor). it.thread ≡ at_builtin (on_memory o) next callers)
-            same is_at)
-          choice
-          (subst⁻¹ (λ (it : State processor). IsLocal setting it.memory o choice) same is_local)
-          (λ skipped.
-            subst⁻¹
-              (λ (it : State processor). ¬ (perform_local it.memory o choice skipped ≡ impossible))
-              same (can skipped))
-          λ skipped answer memory does.
-            reaches_inside
-              (goes skipped answer memory (
-                subst
-                  (λ (it : State processor).
-                    perform_local it.memory o choice skipped ≡ done (answer, memory))
-                  same does))
-              (record (after_step Own setting now (resumed (next answer) callers) memory) {
-                touched = touched_after (plain_access o answer) now.touched;
-              })
-              (ap
-                (λ (it : State processor).
-                  record (after_step processor setting it (resumed (next answer) callers) memory) {
-                    touched = touched_after (plain_access o answer) it.touched;
-                  })
-                same)
-    reaches_inside (by_finding {address} {next} finds in_sync goes) now same =
-        by_finding
-          (subst⁻¹ (λ (it : State processor). Finds setting it.thread address next) same finds)
-          (subst⁻¹ (InSync processor setting) same in_sync)
-          λ later provenance synced is_public.
-            reaches_inside
-              (goes (plain_state later) provenance
-                (subst (λ it. Synchronizes processor setting it (plain_state later)) same
-                  (synchronizes_outside synced))
-                is_public)
-              (after_step Own setting later
-                (next (record { address = address; provenance = provenance })) later.memory)
-              refl
-    reaches_inside (by_atomic {access} atomically in_sync may goes) now same =
-        let outside = λ (before : State Own) (synced : Synchronizes Own setting now before).
-          subst (λ it. Synchronizes processor setting it (plain_state before)) same
-            (synchronizes_outside synced) in
-        by_atomic {access = access}
-          (subst⁻¹ (λ (it : State processor). IsAtomic setting it.memory it.thread access) same
-            atomically)
-          (subst⁻¹ (InSync processor setting) same in_sync)
-          (λ before thread memory synced does.
-            let (may_run, in_sync) =
-              may (plain_state before) thread memory (outside before synced) does in
-            (may_run, λ cpu step. in_sync (bare processor Good cpu) step))
-          λ before after thread memory cpu synced does step again.
-            reaches_inside
-              (goes (plain_state before) (plain_state after) thread memory (bare processor Good cpu)
-                (outside before synced) does step (synchronizes_outside again))
-              after refl
-    reaches_inside (by_routine {o} {next} {callers} {routine} {arguments} is_at is called goes) now
-          same =
-        by_routine
-          (subst⁻¹ (λ (it : State processor). it.thread ≡ at_builtin o next callers) same is_at) is
-          (call_inside (subst⁻¹ (IsCall processor setting routine arguments) same called))
-          λ answer later returns.
-            reaches_inside
-              (goes answer (plain_state later) (
-                subst
-                  (λ it.
-                    IsReturn processor setting routine arguments it (routine_result o answer)
-                      (plain_state later))
-                  same (return_outside returns)))
-              (record (after_step Own setting now (resumed (next answer) callers) later.memory) {
-                cpu = later.cpu;
-                tables = later.tables;
-                touched = [];
-              })
-              (ap
-                (λ it.
-                  record (after_step processor setting it (resumed (next answer) callers)
-                    later.memory) {
-                      cpu = bare processor Good later.cpu;
-                      tables = later.tables;
-                      touched = [];
-                    })
-                same)
-
-  entry_outside : {site : CallSite} {now : State Own}
-      → IsEntry Own setting site now
-      → IsEntry processor setting site (plain_state now)
-  entry_outside it = record {
-    has_entered = it.has_entered;
-    is_call = call_outside it.is_call;
-    has_frame = it.has_frame;
-  }
-
-  exit_inside : {site : CallSite} {start now : State Own}
-      → IsExit processor setting site (plain_state start) (plain_state now)
-      → IsExit Own setting site start now
-  exit_inside it = record {
-    result = it.result;
-    is_returning = it.is_returning;
-    is_return = return_inside it.is_return;
-    same_frames = it.same_frames;
-  }
-
-  calls_inside : {Then : State processor → Type 0} {now : State Own}
-      → CallsThen processor setting Then (plain_state now)
-      → CallsThen Own setting (λ after. Then (plain_state after)) now
-  calls_inside (site, entry, next) = (site,
-      record {
-        has_entered = entry.has_entered;
-        is_call = call_inside entry.is_call;
-        has_frame = entry.has_frame;
-      },
-      λ after exit. next (plain_state after) (record {
-        result = exit.result;
-        is_returning = exit.is_returning;
-        is_return = return_outside exit.is_return;
-        same_frames = exit.same_frames;
-      }))
-
-  -- Code that is right on the plain processor is right on the one that keeps the promise.
-  pub implements_inside :
-      (id : FunctionId) → Implements processor setting id → Implements Own setting id
-  implements_inside id implements site start is_its entry =
-      let it = implements site (plain_state start) is_its (entry_outside entry) in
-      record {
-        Invariant = λ now. it.Invariant (plain_state now);
-        at_start = it.at_start;
-        is_kept = λ now holds.
-            reaches_inside
-              (λ next. elim [
-                | inl exit ↦ inl (exit_inside exit)
-                | inr (moved, inl still) ↦ inr (moved, inl still)
-                | inr (moved, inr calls) ↦ inr (moved, inr (calls_inside calls))
-              ])
-              (it.is_kept (plain_state now) holds) now refl;
-      }
+    returning_kept _ =
+        within_kept (λ _ returns later bytes. returns (plain_known later) bytes) start
 
 -- ## The layout
 
@@ -508,11 +216,12 @@ mod _ {processor : Processor} (Good : processor.Registers → Type 0) (build : B
   pub record IsLinkedBut : Type 1 where
     pub implements : (region : Region)
         → IsRegion build region
-        → (f : FunctionId) → Implements processor (setting_of build region) f
+        → (f : FunctionId) → Implements (kept processor Good) (setting_of build region) f
     pub is_laid_out : IsLaidOut build
     pub region_fits : (asked : ℕ)
         → IsRegionSize build (build.region_size asked)
-          × (bytes_for (guarded_size build (build.region_size asked)) ≤ thread_size build.source.config asked)
+          × (bytes_for (guarded_size build (build.region_size asked))
+              ≤ thread_size build.source.config asked)
           × (bytes_for (guarded_size build (build.region_size asked)) ≡ 0
               → bytes_for (asked + build.source.config.thread_overhead) ≡ 0)
     pub is_x86 : build.source.program.declarations.target ≡ x86_64
@@ -524,9 +233,7 @@ mod _ {processor : Processor} (Good : processor.Registers → Type 0) (build : B
 
   linked_inside : IsLinkedBut → Stubs (own_build Good build) → IsLinked (own_build Good build)
   linked_inside it stubs = record {
-    implements = λ region is_region f.
-        implements_inside processor Good (setting_of build region) f
-          (it.implements region (plain_region Good build is_region) f);
+    implements = λ region is_region. it.implements region (plain_region Good build is_region);
     stubs = stubs;
     is_laid_out = record {
       has_locals = it.is_laid_out.has_locals;

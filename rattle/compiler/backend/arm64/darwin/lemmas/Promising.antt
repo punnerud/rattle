@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a processor does for the generator's instructions, the one whose registers keep a promise does too. Its steps are
+-- the plain one's, between registers that keep it.
+
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_darwin.specs.Promised use Promising, promised, unpromised
+from Rattle.assembler.specs.Follows use
+    Chip, Follows, Quietly, Runs, Shows, advances, arrives, settles, waits
+from Rattle.assembler.specs.Machine use Core
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from std.Bool use Bool
+from std.Path use refl, subst, subst⁻¹, ◌≡◌
+
+mod _ (chip : Chip) (Good : chip.Registers → Type 0) where
+  pub runs_inside :
+      {image : Image} {rights : Rights} {Then : Cpu chip.Registers → Type 0}
+      {Also : Cpu (Promising chip Good) → Type 0}
+      → ((last : Cpu (Promising chip Good)) → Then (unpromised chip Good last) → Also last)
+      → {now : Cpu chip.Registers} → Runs chip image rights Then now
+      → (cpu : Cpu (Promising chip Good)) → unpromised chip Good cpu ≡ now
+      → Runs (promised chip Good) image rights Also cpu
+  runs_inside {Then = Then} gives (arrives there) cpu same =
+      arrives (gives cpu (subst⁻¹ Then same there))
+  runs_inside {image = image} {rights = rights} gives (advances may goes) cpu same =
+      advances (subst⁻¹ (chip.MayRun image rights) same may) λ after step.
+        runs_inside gives
+          (goes (unpromised chip Good after)
+            (subst (λ now. chip.Step image rights now (unpromised chip Good after)) same step))
+          after refl
+
+  quietly_inside :
+      {image : Image} {Then : chip.Registers → Type 0} {Also : Promising chip Good → Type 0}
+      → ((last : Promising chip Good) → Then last.0 → Also last)
+      → {now : chip.Registers} → Quietly chip image Then now
+      → (own : Promising chip Good) → own.0 ≡ now
+      → Quietly (promised chip Good) image Also own
+  quietly_inside {Then = Then} gives (settles there) own same =
+      settles (gives own (subst⁻¹ Then same there))
+  quietly_inside {image = image} gives (waits may leaves goes) own same =
+      let inside =
+        λ (readable writable : (address : ℕ) → Bool) (bytes : ℕ → ℕ)
+            (after : Cpu (Promising chip Good))
+            (step : (promised chip Good).Step image (plain readable writable)
+              (record { registers = own; bytes = bytes }) after).
+          subst
+            (λ (registers : chip.Registers).
+              chip.Step image (plain readable writable)
+                (record { registers = registers; bytes = bytes }) (unpromised chip Good after))
+            same step in
+      waits
+        (λ readable writable bytes.
+          subst⁻¹
+            (λ (registers : chip.Registers).
+              chip.MayRun image (plain readable writable)
+                (record { registers = registers; bytes = bytes }))
+            same (may readable writable bytes))
+        (λ readable writable bytes after step.
+          leaves readable writable bytes (unpromised chip Good after)
+            (inside readable writable bytes after step))
+        λ readable writable bytes after step.
+          quietly_inside gives
+            (goes readable writable bytes (unpromised chip Good after)
+              (inside readable writable bytes after step))
+            after.registers refl
+
+  mod _ {registers : Promising chip Good} {pc : ℕ} {s : Core} where
+    pub shows_inside : Shows chip registers.0 pc s → Shows (promised chip Good) registers pc s
+    shows_inside shows = record {
+      is_at = shows.is_at;
+      register = shows.register;
+      xmm = shows.xmm;
+      wide = shows.wide;
+      flags = shows.flags;
+    }
+
+    pub shows_outside : Shows (promised chip Good) registers pc s → Shows chip registers.0 pc s
+    shows_outside shows = record {
+      is_at = shows.is_at;
+      register = shows.register;
+      xmm = shows.xmm;
+      wide = shows.wide;
+      flags = shows.flags;
+    }
+
+  pub follows_inside : Follows chip → Follows (promised chip Good)
+  follows_inside follows = record {
+    are_words = λ registers. follows.are_words registers.0;
+    are_halves = λ registers. follows.are_halves registers.0;
+    has_unknown_flags = λ registers. follows.has_unknown_flags registers.0;
+    executes =
+        λ image at readable writable i from to registers s code is shows are_bytes has_image
+            reads_image can_execute allowed.
+          let (may, goes) =
+            follows.executes image at readable writable i from to registers.0 s code is
+              (shows_outside shows) are_bytes has_image reads_image can_execute allowed in
+          (may,
+            λ after step.
+              runs_inside
+                (λ last (result, gives, shown, same). (result, gives, shows_inside shown, same))
+                (goes (unpromised chip Good after) step) after refl);
+    executes_atomic = λ image at access i from to registers s code is shows suits.
+        quietly_inside
+          (λ ready makes bytes are_bytes has_image can_execute allowed.
+            let (may, goes) = makes bytes are_bytes has_image can_execute allowed in
+            (may,
+              λ after step.
+                let (result, gives, same, rest) = goes (unpromised chip Good after) step in
+                (result, gives, same,
+                  quietly_inside (λ last there. shows_inside there) rest after.registers refl)))
+          (follows.executes_atomic image at access i from to registers.0 s code is
+            (shows_outside shows) suits)
+          registers refl;
+  }
