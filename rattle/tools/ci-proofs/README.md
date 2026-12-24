@@ -52,7 +52,7 @@ With `all`, at most 16 jobs run at once, and one of them on macOS. Only one run 
 The jobs call `prove.py`'s own functions. So an edit to its crates, theorems or wrong variants comes along, and `plan`
 fails if `prove.py` gets a step that no job runs.
 
-`check.sh` also proves the library for both targets, with `targets.py --prove`. **No job here does that yet.** `plan` only sees that
+`check.sh` also proves the library for both targets, with `targets.py --prove`. Here the part `library` does that for aarch64-macos. `plan` only sees that
 `targets.tsv` names every crate with a theorem that depends on the target.
 
 **The jobs `x86-original` and `antt-tests` haven't been run on Linux yet.** `own_checks.py` runs both, and `original.tsv` says what is left out.
@@ -77,6 +77,18 @@ the theorems of the crates that have code and that a file of ours reaches, and e
 variant that breaks `flat`'s code goes through its whole theorem, so those are spread over the 10 jobs. The split is a guess. `quick` has a
 ground of its own, as its logic has one layer more. **It hasn't been run yet.** The tests compare the commands with the script's, with a
 stand-in for the compiler, and not their order: a job proves theorems after all contracts, and the script crate by crate.
+
+## The parts of a round, and the part `shared`
+
+We prove macOS only. A round is `all o3 quick shared library`. The parts `x86`, `x86-all` and `x86-tests` are a run of their own,
+`x86 x86-all x86-tests`, which holds up no round. Its verdict says that it is no full check.
+
+`shared` has the theorem of each crate that the Mac compiler is built from, that no script of ARM64 checks, and that has no change
+of ours below it. `ci_proofs.py shared` lists them from the build files and prove.py's lists. Its jobs are `x86-shared-*`, as they
+run the original's files with the target x86_64-linux, like every step of the ARM64 parts. The crates that UNCHECKED.md names
+are in no part.
+
+`library` proves the theorems of the standard library for aarch64-macos: [below](#the-librarys-proofs-for-macos).
 
 ## The part `x86-all`
 
@@ -279,9 +291,11 @@ outputs are a few GB. How much is free without it isn't known until the next run
 ## The library's proofs for macOS
 
 `mac-library.sh` builds a compiler on Linux that writes ARM64 code for macOS, and proves the standard library with
-`--target aarch64-macos`. That is a check of its own. It passed once, in
+`--target aarch64-macos`. The part `library` runs it, from nothing, and the verdict needs it: every crate that `targets.py --library` lists, which are
+those that `check.sh` proves. The workflow `arm64-darwin` proves some of them on a Mac, those that its program uses. std is proved
+with `std/linux-calls`, so **std's own macOS layer isn't read by it**. It passed once on its own, in
 [run 51431138686](https://github.com/punnerud/rattle-mpe/actions/runs/51431138686): 65 minutes with the build, and a peak of 8.4 GB.
-No workflow runs it now.
+
 
 **A Mac can't go on from those proofs.** The idea was that `arm64-darwin.yml` would take them over as a cache. In that run the Mac's
 compiler had the same sources, and every crate was found, but the next step ended with `another build of antt wrote it`. AnTT puts
@@ -289,7 +303,8 @@ the linker's id of its own program in what it writes, and refuses another's. So 
 
 ## What is tested
 
-`python3 test_ci_proofs.py` takes about a minute and needs no compiler. A stand-in answers in the compiler's place, so it checks no
+`python3 test_ci_proofs.py` needs no compiler, and takes many minutes. It runs each test in a process of its own, two at a time on
+a Mac and as many as there are processors elsewhere; `TEST_JOBS` sets another number. A stand-in answers in the compiler's place, so it checks no
 proof. It sees that
 
 - `prove.py OUT --slow` and the jobs run the same commands, word for word. Only the control with a changed comment runs

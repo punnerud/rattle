@@ -5,7 +5,7 @@
 It takes a stand-in for the compiler, so it needs no prover and checks no proof. The stand-in accepts every step, but for the
 wrong variants, which it refuses where prove.py asks for that. Then the commands of `prove.py OUT --slow` are compared
 with those of the jobs, word for word."""
-import collections, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, unittest, unittest.mock
+import collections, concurrent.futures, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, time, unittest, unittest.mock
 sys.dont_write_bytecode = True
 # The workflow sets these for all of its steps, and ci_proofs.py reads the first two when it is loaded. A test chooses its mode itself.
 for name in ("PUT_TOGETHER", "FROM_NOTHING", "REUSE", "GITHUB_STEP_SUMMARY"): os.environ.pop(name, None)
@@ -318,6 +318,10 @@ class Steps(unittest.TestCase):
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])
             self.assertFalse([c for c in more if c[0] == "logic"])
             print(f"\nx86-all: theorems of {len(proved)} crates")
+            # The crates of part shared get their theorems from jobs of their own, on the same ground.
+            of_shared = [c for job in ci_proofs.jobs(["shared"]) for c in played(job, at + "/out-shared", **tools)[0] if job != "x86-ground"]
+            self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in of_shared if c[0] == "theorem"), sorted(ci_proofs.the_shared()))
+            print(f"shared: theorems of {len(ci_proofs.the_shared())} crates")
             # The compiler's own tests, each with `--tests` on its own steps alone, where the build has that.
             of_tests = [c for job in ci_proofs.jobs(["x86-tests"])[1:] for c in played(job, at + "/out", **tools)[0]]
             labels = ci_proofs.crates_of_tests()
@@ -1083,8 +1087,38 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
             said = subprocess.run(words, env=env, check=True, capture_output=True, text=True).stdout.strip()
             self.assertEqual(said, "", f"{of or 'the baseline'}'s statements.tsv lacks these")
 
+    def test_every_crate_that_ships_with_a_theorem_is_in_a_part(self):
+        """By the steps that the jobs of our rounds have, and not by the list that the part shared is made from."""
+        ships = ci_proofs.shipped()
+        theirs = [c for c in ships if c not in ci_proofs.without_theorem(ships)]
+        steps = [s.split() for its in ci_proofs.expected(["arm64", "o3", "quick", "shared", "library"]).values() for s in its]
+        proved = {s[1] for s in steps if s[-1] == "theorem"}
+        nowhere = [c for c in theirs if c not in proved and c not in ci_proofs.said_unchecked()]
+        self.assertEqual(nowhere, [])
+        self.assertLessEqual({c for c in ships if ci_proofs.is_library(ships, c)}, set(ci_proofs.library_crates()))
+        of_shared = {s[1] for job, its in ci_proofs.expected(["shared"]).items() if job != "x86-ground" for s in (it.split() for it in its)}
+        self.assertFalse(of_shared & set(ci_proofs.said_unchecked()))
+        self.assertLessEqual(of_shared, set(ships))
+
+    def test_the_library_for_macos(self):
+        """With a stand-in for mac-library.sh: a crate counts only with the mark of its proof."""
+        with tempfile.TemporaryDirectory() as at:
+            crates = ci_proofs.library_crates()
+            self.assertLessEqual({"access", "alloc", "core", "global", "heap", "os", "std"}, set(crates))
+            def ran(out, done, code):
+                os.makedirs(out)
+                words = ["sh", "-c", "".join(f"mkdir -p {out}/library/cache/crates/{c}-1; : > {out}/library/cache/crates/{c}-1/{c}.done; " for c in done) + f"exit {code}"]
+                result = ci_proofs.Result("library", out)
+                ci_proofs.run_library(result, out, words)
+                return result.has["steps"]
+            self.assertEqual(ran(at + "/all", crates, 0), {s: "accepted" for s in ci_proofs.steps_of("library")})
+            self.assertEqual([s for s, r in ran(at + "/one", crates[1:], 1).items() if r != "accepted"], [ci_proofs.PROGRAM, f"library {crates[0]} theorem"])
+            with self.assertRaises(SystemExit): ci_proofs.run_library(ci_proofs.Result("library", at + "/all"), at + "/all", ["true"])
+        self.assertIn("std's own macOS layer isn't read", ci_proofs.told_library(["library"])[0])
+        self.assertIn("weren't checked here", ci_proofs.told_library(["arm64"])[0])
+
     def test_ci_proofs(self):
-        for bad in ("", "arm", "recheck", "all x86"):
+        for bad in ("", "arm", "recheck", "all arm64"):
             with self.assertRaises(SystemExit): ci_proofs.asked(bad)
         self.assertEqual(ci_proofs.asked("all"), list(ci_proofs.PARTS))
         self.assertEqual(ci_proofs.asked("all x86-all"), [*ci_proofs.PARTS, "x86-all"])
@@ -1127,6 +1161,39 @@ class Build(unittest.TestCase):
                 given = given or "=" in word
                 self.assertFalse(given and word.startswith("-"), " ".join(words))
 
+# The tests that take minutes are started first, so that none of them is left to run alone at the end.
+SLOW = ("test_o3_runs_what_its_script_runs", "test_the_jobs_run_what_check_sh_runs", "test_quick_runs_what_its_script_runs")
+
+
+def every_test(tests):
+    for it in tests: yield from every_test(it) if isinstance(it, unittest.TestSuite) else [it]
+
+
+def side_by_side(at_once):
+    """Each test in a process of its own, `at_once` at a time. What one says comes out in one piece, when it has ended."""
+    names = [it.id().removeprefix("__main__.") for it in every_test(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))]
+    names.sort(key=lambda name: name.split(".")[-1] not in SLOW)
+    def one(name):
+        start = time.monotonic()
+        r = subprocess.run([sys.executable, "-B", os.path.realpath(__file__), name], capture_output=True, text=True)
+        return name, r, time.monotonic() - start
+    start, failed, skipped = time.monotonic(), [], 0
+    with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+        for done in concurrent.futures.as_completed([pool.submit(one, name) for name in names]):
+            name, r, took = done.result()
+            # A test that did not run at all, or a process that died without a word, must not count as one that passed.
+            ran = re.search(r"^Ran 1 test in ", r.stderr, re.M)
+            how = "ok" if r.returncode == 0 and ran else "FAILED"
+            if how == "FAILED": failed.append(name)
+            elif more := re.search(r"^OK \(skipped=(\d+)\)", r.stderr, re.M): skipped += int(more[1]); how = "skipped"
+            print(f"{how} {name} ({took:.0f} s)\n{r.stdout}" + (r.stderr if how == "FAILED" else ""), end="", flush=True)
+    print(f"Ran {len(names)} tests in {time.monotonic() - start:.0f} s, {at_once} at a time; {skipped} skipped")
+    if failed: sys.exit("".join(f"FAILED: {name}\n" for name in sorted(failed)) + f"{len(failed)} of {len(names)} tests failed")
+    print("OK")
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["play"]: play(*sys.argv[2:])
-    else: unittest.main()
+    elif sys.argv[1:]: unittest.main()
+    # A Mac that is used for other things too gets two processes, and a runner all its processors.
+    else: side_by_side(int(os.environ.get("TEST_JOBS") or (2 if sys.platform == "darwin" else os.cpu_count())))
