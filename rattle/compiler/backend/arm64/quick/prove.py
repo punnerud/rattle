@@ -126,6 +126,8 @@ WRONG = [
     # The encoder's own code. Its functions are refused by `theorem`, or where their contracts are used.
     ("a store of another register", Q + "src/encode/words.rt", "src: reg(from),\n    });\n}\n\n#[inline(always)]\npub fn store_constant", "src: reg(from ^ 1),\n    });\n}\n\n#[inline(always)]\npub fn store_constant", "Words"),
     ("a set byte that may test a parity", Q + "src/encode/words.rt", "condition == 10 || condition == 11", "condition == 11", "Words"),
+    # x86's addition sets the flags that later code may read, and LDADDAL doesn't. Its own promise fits it, so only the claim about the line refuses this.
+    ("an atomic addition isn't refused", Q + "src/encode/words.rt", ("which ≡ 3)", "which == 3"), ("which ≡ 9)", "which == 9"), "Words"),
     ("lanes with their operands swapped", Q + "src/encode/vectors.rt", "let (by, dst, src) = (whole(code, width), xmm(to), Xm::Xmm { xmm: xmm(from) });", "let (by, dst, src) = (whole(code, width), xmm(from), Xm::Xmm { xmm: xmm(to) });", "Vectors"),
     ("a push through X17", Q + "src/encode/control.rt", "out.word(MOVE + SPARE + (own % 16) as u32 * SECOND);", "out.word(MOVE + 17 + (own % 16) as u32 * SECOND);", "Control"),
     ("a jump that is short a little too far", Q + "src/encode/finish.rt", "distance + 4 < SHORT_REACH", "distance < SHORT_REACH + 8", "Finish"),

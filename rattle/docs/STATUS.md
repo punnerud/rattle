@@ -116,8 +116,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       forms that have ARM64 words. This counts the x86 forms that Quick writes for them. It doesn't count functions whose
       ARM64 code has been run. What the others lack is mostly atomic accesses and shifts.
       Of an atomic access it's shown what it does for one thread, as for the baseline. Which order other threads see belongs to
-      M7.4. So Quick writes only `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with a barrier where it fails, which the memory
-      model orders. A function with any other atomic form gets the baseline's code.
+      M7.4. So Quick writes only `LDAR`, `STLR`, `SWPAL`, and `CASAL` with a barrier where it fails, which the memory
+      model orders. A function with any other atomic form gets the baseline's code. So does one with an atomic addition, since
+      later code may read the flags that x86's addition sets, and `LDADDAL` sets none. The count above is from before that.
     - [ ] **O3.** Its own forms aren't proved for ARM64 yet.
 
     [Encoder inventory](../tools/arm64-port/M7-inventory/) and [instruction proofs](../tools/arm64-port/M7-steps/README.md)
