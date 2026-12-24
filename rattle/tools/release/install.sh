@@ -100,6 +100,7 @@ codesign -v "$dl/$bin" || die "codesign -v rejects $bin"
 # --- install -------------------------------------------------------------------------------------------
 if [ "$quick" = 1 ]; then
   grep -qxE '(quick_arm64|proved_quick) 1' "$dl/BUILDINFO" || die "this release does not enable ARM64 Quick"
+  grep -qx 'proved_quick 1' "$dl/BUILDINFO" || say "note: this release has Quick with the older encoder, which isn't proved"
   meta=$prefix/share/rattle/quick
   mkdir -p "$meta"
   install -m 644 "$dl/BUILDINFO" "$dl/SHA256SUMS" "$meta/"

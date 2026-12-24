@@ -101,8 +101,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   compiler now writes its code with the encoder that they cover, and each routine of the runtime is proved to be made of words that the
   model has a meaning for. `codegen`, which puts whole programs together, has an accepted theorem for ARM64 too, about each function in an
   image of less than 2 GiB. **It isn't a proved program yet**: what the runtime's routines do isn't proved (M7.6).
-  Quick, O3 and `--compact` still use the older encoder, which isn't proved.
-  Only a build with `--proved-quick` has Quick with the proved one.
+  Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
+  baseline. O3, `--compact` and `--quick-arm64` still use the older encoder, which isn't proved, and a compiler built with one of those
+  has it for the baseline too.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -129,13 +130,38 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       This box is about words with a meaning. Not in it: what the runtime's routines do with their words (M7.6), the order that other
       threads see (M7.4), that a linker's stub leads to its function (M7.7), and the runtime's C code. The model of the processor is
       trusted, and [compared with real chips](../compiler/backend/arm64/README.md#what-is-assumed).
-    - [ ] **Quick.** Its own encoder isn't proved for ARM64 yet. In a count over 28,652 functions, 22,607 (79 %) used only
-      forms that have ARM64 words. This counts the x86 forms that Quick writes for them. It doesn't count functions whose
-      ARM64 code has been run. What the others lack is mostly atomic accesses and shifts.
-      Of an atomic access it's shown what it does for one thread, as for the baseline. Which order other threads see belongs to
-      M7.4. So Quick writes only `LDAR`, `STLR`, `SWPAL`, and `CASAL` with a barrier where it fails, which the memory
-      model orders. A function with any other atomic form gets the baseline's code. So does one with an atomic addition, since
-      later code may read the flags that x86's addition sets, and `LDADDAL` sets none. The count above is from before that.
+    - [x] **Quick.** Each ARM64 word that it writes comes from its own proved encoder, in a compiler built with `--proved-quick`. A
+      function with a form that has no proved words gets the baseline's code.
+      **The released compiler of 23 December has the older Quick, which isn't proved.** The next release is built with `--proved-quick`.
+      - **Checked from nothing in one piece**, on an Apple M1, 24 December, commit `f82b3df69`, with an empty store: contracts for 96
+        crates, and theorem and typing for the 41 with code that ours reaches. x86-64's proofs of the four crates of Quick that we
+        changed were accepted too, with a store of earlier results.
+        GitHub: VERDICT OF RUN 51555847911 GOES HERE.
+      - **35 wrong variants** were refused, each at the claim that it breaks, and a control was accepted. These ran with a store.
+      - **AnTT's second checker** read the terms of the M1's check again with two kernels: 32 theorems, 23 of Quick's and 9 that it
+        shares with O3. None of them rests on an axiom.
+      - **Tests.** With the compiler built from `98afe3731`, the original's series gives the recorded result in all 960 rows: 913 pass, 28 are skipped and 19 fail. Four of the 19
+        fail for another reason than on record: three need more memory than macOS gives a program, and one, with over 2 GiB of code,
+        wasn't compiled in 20 minutes. Two Macs at GitHub built the same compiler and library, byte for byte, as each other
+        ([run 51550530888](https://github.com/punnerud/rattle-mpe/actions/runs/51550530888)).
+      - **Size and speed: programs are larger and much slower than with the released Quick.** Measured with the same compiler. zlib's `compress` has 760,896 bytes of code
+        against 204,576, and `decompress` 320,784 against 153,456. In two measurements `compress` took 8 and 11 times the cycles at level
+        1, and 11 and 18 times at level 6. `decompress` took 8 and 11 times, and three small programs 1.3 to 3.1 times. All were faster
+        than with the proved baseline, and the code is about half its size. Building takes the same time, within 2 %. The next release
+        waits until this is better.
+      - **Left to the baseline:** 35 functions of `compress`, which are four fifths of its difference in size and take nearly all of
+        its time, and 16 to 20 of about 660 functions in two compiler tests. Among them are those with an atomic addition, since later
+        code may read the flags that x86's addition sets, and `LDADDAL` sets none. The atomic forms that Quick writes are `LDAR`, `STLR`,
+        `SWPAL`, and `CASAL` with a barrier where it fails.
+
+      Not in this box:
+      - 47 modules of 8 crates aren't read for ARM64, 11 of them among `flat`'s 1318. Each is
+        [named, with what stands in for it](../compiler/backend/arm64/README.md#what-quick-leaves-out).
+      - The theorems of five crates (`flat_ir`, `static_loads`, `mir_library`, `specializer` and `flat`) have premises about hidden fields of
+        library types. Only a program's verdict supplies those. No verdict has been made for the compiler on ARM64, so there they are assumed.
+      - That folding reads of constant statics keeps what a program does, and that the finished program joins the right functions (M7.8).
+      - The order that other threads see (M7.4). Of an atomic access it's shown what it does for one thread. The processor's model is
+        trusted, as for the baseline.
     - [ ] **O3.** Its own forms aren't proved for ARM64 yet.
 
     [Encoder inventory](../tools/arm64-port/M7-inventory/) and [instruction proofs](../tools/arm64-port/M7-steps/README.md)
@@ -216,8 +242,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         x22 are untouched in between.
       - [ ] The whole way in: what runs in between leaves both alone, for each of the four.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
-    and fallback paths preserve behavior. Open for Quick: that folding reads of constant statics before it
-    [keeps what a build does](../compiler/backend/arm64/README.md#what-isnt-shown) on ARM64. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
+    and fallback paths preserve behavior. An [ARM64 target](../tools/arm64-port/M7-o3-target/)
     for the original's O3 passes reuses their proofs unchanged, up to the checked register
     allocation, for integer sums, comparisons and branches. Two small functions are [proved down to their
     ARM64 words](../tools/arm64-port/M7-o3-target/). Nothing proves the emitter yet.
@@ -236,6 +261,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     For Quick and O3, the crates that turn proved functions into a program (`specializing`, `specialized` and `backend`)
     aren't checked for ARM64: their statements are about an x86 process on Linux. So it isn't shown yet that the right
     functions are joined, also where one generator hands over to the next, or that statics and thread locals start right.
+    Nor is it shown for ARM64 that folding reads of constant statics, which runs before Quick,
+    [keeps what a build does](../compiler/backend/arm64/README.md#what-isnt-shown). It's proved which reads it may replace, and by what.
     In all, [26 crates](../tools/arm64-port/M7/UNCHECKED.md) have a theorem that is checked for x86-64 only, among them the passes
     that optimize MIR.
 
