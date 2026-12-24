@@ -298,7 +298,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [x] Each run in turns is a run of the original's process in which every store lands at once
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)). So a safe source gives the premise that no run in turns has a
       race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the two gaps below. Accepted with
-      stored results only, so far. All 41 wrong variants of these proofs are refused. 11 of them show that a wrong step is found out. The other 30
+      stored results only, so far. All 45 wrong variants of these proofs are refused. 14 of them show that a wrong step is found out. The other 31
       weaken what a proof is given, and show only that it is used.
     - [ ] A program that meets all premises of `never_race_in_turns` at once. None is shown, so the theorem isn't shown to say something of any
       program. The examples in `order` meet only the premises there, for their own words. On macOS the model's kernel first needs
@@ -335,6 +335,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       ([`InCode.antt`](../compiler/backend/arm64/theorems/lemmas/InCode.antt), and for each generator
       [`Generated.antt`](../compiler/backend/arm64/theorems/lemmas/Generated.antt)). It follows from what each generator's own proof
       already promises, and holds with the steps that macOS adds. It says nothing of words that no thread runs. Accepted with stored results only, so far.
+      Four of the 45 wrong variants above are about this: three are refused at the claim, and one only shows that the premise about the
+      system is used. Two more, about `Chosen.antt` and macOS's own steps (`Silent.antt`), are refused at the claim too.
     - [ ] **Gap: atomics in C.** The runtime's C code uses them, such as `threads.c`. The C compiler chooses the words, and no theorem of ours covers them.
     - **An exception, by name: the older encoder.** `--compact`, `--quick-arm64` and O3 without `--proved-quick` use it. It writes the barrier after
       every compare-exchange, which a test checks, but nothing is proved about it.

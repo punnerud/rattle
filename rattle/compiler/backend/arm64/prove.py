@@ -1228,10 +1228,9 @@ WRONG_MACOS = [
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
         ("      cond (is_unmap a) to_spoil", "      cond (is_unmap a) 0xD503201F"), ("unmaps_here : chosen a ≡ to_spoil", "unmaps_here : chosen a ≡ 0xD503201F")], "Chosen"),
     ("a function that shows nothing may make an atomic access", "darwin/specs/Chip.antt", [("IsPlain (atomic _) = ⊥", "IsPlain (atomic _) = Unit")], "Silent"),
-    ("only DMB ISH is kept from standing for a call", "darwin/lemmas/Chosen.antt", [
-        ("  is_barrier a = has_code a && eqb (word_there a) 0xD50339BF\n", "  is_barrier a = has_code a && eqb (word_there a) 0xD5033BBF\n"),
-        ("cond (is_barrier a) 0xD50339BF (", "cond (is_barrier a) 0xD5033BBF ("),
-        ("≡ 0xD50339BF = grind_qf only same in", "≡ 0xD5033BBF = grind_qf only same in")], "Chosen"),
+    ("only a low barrier of the image is kept from standing for a call", "darwin/lemmas/Chosen.antt", [
+        ("  is_barrier a = has_code a && eqb (word_there a) 0xD50339BF\n",
+         "  is_barrier a = has_code a && (eqb (word_there a) 0xD50339BF && ltb a 0x1000)\n")], "Chosen"),
 ]
 
 
