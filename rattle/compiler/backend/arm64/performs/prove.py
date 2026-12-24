@@ -137,6 +137,7 @@ ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
 STORED = A + "performs/specs/Forms/Stored.antt"
 SHIFTS = A + "performs/specs/Forms/Shifts.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
+SCALARS, SCALAR_CODE = A + "performs/specs/Forms/Scalars.antt", A + "performs/src/scalars.rt"
 KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kinds.rt"
 PRODUCTS, PRODUCT_CODE = A + "performs/specs/Forms/Products.antt", A + "performs/src/products.rt"
 DIVISION, DIVISION_CODE = A + "performs/specs/Forms/Division.antt", A + "performs/src/division.rt"
@@ -409,6 +410,15 @@ WRONG = [
     ("a relocation is a byte late", LISTING, "ends[position] - 4", "ends[position] - 3", "o3_emit theorem"),
     ("a line may name constants that aren't there", LISTING, "if pool.is_empty() {", "if lines.is_empty() {", "o3_emit theorem"),
     ("the constants may reach past 31 bits", LISTING, "bytes.len() >= 1 << 31", "bytes.len() >= 1 << 32", "o3_emit theorem"),
+    ("a load of one float is a store", VECTORS, "float_load_words = float_access_words 0x3C400000", "float_load_words = float_access_words 0x3C000000", "arm64_performs contracts"),
+    ("a single float is stored as a double", VECTORS, "float_log Float.F32 = 2", "float_log Float.F32 = 3", "arm64_performs contracts"),
+    ("the encoder loads a double where a single is asked for", VECTOR_CODE, "memory::at_way(0x3C400000, if let Float::F32 = f { 2 } else { 3 }", "memory::at_way(0x3C400000, if let Float::F32 = f { 3 } else { 3 }", "arm64_performs theorem"),
+    ("a 32-bit number is converted as 64 bits", SCALARS, "from_integer_opcode Float.F32 Size.S32 = 0x1E220000", "from_integer_opcode Float.F32 Size.S32 = 0x9E220000", "arm64_performs contracts"),
+    ("a number is converted as one without a sign", SCALARS, "from_integer_opcode Float.F64 Size.S64 = 0x9E620000", "from_integer_opcode Float.F64 Size.S64 = 0x9E630000", "arm64_performs contracts"),
+    ("a single comes where a double is asked for", SCALARS, "from_integer_opcode Float.F64 Size.S32 = 0x1E620000", "from_integer_opcode Float.F64 Size.S32 = 0x1E220000", "arm64_performs contracts"),
+    ("a single fills the lowest 64 bits", SCALARS, "low_lane_word Float.F32 d = three_registers 0x6E040400", "low_lane_word Float.F32 d = three_registers 0x6E080400", "arm64_performs contracts"),
+    ("the first operand's other bits aren't copied", SCALARS, "cond (eqb d first) [ low_lane_word f d ]", "cond (eqb d d) [ low_lane_word f d ]", "arm64_performs contracts"),
+    ("the encoder doesn't copy the first operand", SCALAR_CODE, "if dst.n == first.n {", "if dst.n == dst.n {", "arm64_performs theorem"),
 ]
 
 

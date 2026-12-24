@@ -1,0 +1,324 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What gives one float, and keeps the first operand's other bits.
+
+from Arm64.Decode use Instr, decode, richer, scvtf
+use Arm64.Floats
+use Arm64.Richer as Richer
+use Arm64.RicherRuns as RicherRuns
+from Arm64.RicherRuns use gathered, lane_at
+from Arm64.State use Registers, reg, vector
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_of_int
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Scalars use from_integer_opcode, from_integer_words, low_lane_word, over_first
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Places use Between
+from Rattle.arm64_performs.specs.Lemmas.Reading use is_whole_or
+from Rattle.arm64_performs.specs.Lemmas.ScalarWords use puts-double, puts-single, word-to-double, word-to-single
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, are_ours, goes, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, put, reads, stands
+from Rattle.arm64_performs.specs.Lemmas.Vectors use ends_well
+from Rattle.arm64_performs.specs.Shown use permissions
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, and_word, no_words, on, then
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.assembler.specs.Instructions use Double, Single
+from Rattle.machine.specs.Sizes use size
+from Rattle.machine.types use Float, Reg, Size, Vreg
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Floats use of_int
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use Op-Type as Op, Rm
+from Rattle.x64_theory.specs.Lemmas.Floats use of_int-lt, of_int_is
+from RattleFunction.Processor use Cpu, Image, plain
+use RattleIeee.Convert
+from RattleIeee.Bits use to_bits
+from RattleIeee.Float use Format, binary32, binary64
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from RattleLemmas.Floats use from_int
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use update
+from RattleLemmas.Processor use IsWellFormed, at
+from RattleLemmas.Proofs.Tests use eq_of_eqb, lt_of_ltb
+from RattleLemmas.Widths use Width, bits, to_ℤ, w32, w64, width_of
+from RattleLemmas.Words use low_part, replace_low
+from RattleLists.Cases use both_true, by_test, guarded, same_some
+from native.Bits use bit_or_self
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub format_of : Float → Format
+format_of Float.F32 = binary32
+format_of Float.F64 = binary64
+
+abbrev pub lane_bits : Float → ℕ
+lane_bits f = bits (width_of (format_of f))
+
+abbrev log_of : Float → ℕ
+log_of Float.F32 = 2
+log_of Float.F64 = 3
+
+is_low_lane : (f : Float) (d : ℕ) → d < 32 → decode (low_lane_word f d) ≡ some (richer (Richer.put_lane (log_of f) 0 0 d 16))
+is_low_lane Float.F32 d small = puts-single d 16 (omega only small)
+is_low_lane Float.F64 d small = puts-double d 16 (omega only small)
+
+-- The lane of `it` over the lowest of `old`.
+abbrev placed : Float → (it old : ℕ) → ℕ
+placed f it old =
+    let count = 8 * 2 ^ log_of f in
+    gathered count (128 / count) λ i. cond (eqb i 0) (lane_at count (it % 2 ^ 128) 0) (lane_at count (old % 2 ^ 128) i)
+
+is_placed : (f : Float) (it old : ℕ)
+    → placed f it old % 2 ^ 128 ≡ replace_low (width_of (format_of f)) (old % 2 ^ 128) (it % 2 ^ lane_bits f)
+unfolding gathered
+is_placed Float.F32 it old = omega only
+is_placed Float.F64 it old = omega only
+
+-- ## The words after the first
+
+abbrev pub given : Core → Float → (d first value : ℕ) → Core
+given core f d first value =
+    record core { vec = update core.vec d (replace_low (width_of (format_of f)) (core.vec first) value) }
+
+-- The first operand is in the target, and the float in V16.
+record Held (core : Core) (start now : Cpu Registers) (f : Float) (d first value pc : ℕ) : Type 0 where
+  is_at : now.registers.pc ≡ pc
+  gpr : (n : ℕ) → n < 16 → now.registers.x n % 2 ^ 64 ≡ core.gpr n
+  others : (n : ℕ) → n < 16 → eqb n d ≡ false → now.registers.q n % 2 ^ 128 ≡ core.vec n
+  first_is : now.registers.q d % 2 ^ 128 ≡ core.vec first
+  low : now.registers.q 16 % 2 ^ lane_bits f ≡ value
+  same_bytes : (address : ℕ) → now.bytes address ≡ core.mem address
+  flags :
+      (now.registers.n ≡ start.registers.n) × (now.registers.z ≡ start.registers.z)
+      × (now.registers.c ≡ start.registers.c) × (now.registers.v ≡ start.registers.v)
+      × (now.registers.x 17 ≡ start.registers.x 17)
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (f : Float) (d first value : ℕ) (small : (d < 16) × (first < 16)) where
+  abbrev Ends : (pc : ℕ) → Type 0
+  Ends pc = (later : Cpu Registers) → Between (given core f d first value) start later pc
+      → Runs arm64_chip image (plain readable writable) Then later
+
+  puts : (pc : ℕ) (now : Cpu Registers)
+      → Held core start now f d first value pc
+      → (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+      → HasWords image pc [ low_lane_word f d ]
+      → Ends (pc + 4)
+      → Goes image (plain readable writable) Then now
+  unfolding update
+  puts pc now it room words rest = elim words [
+      | then word _ ↦
+        goes (richer (Richer.put_lane (log_of f) 0 0 d 16)) word (is_low_lane f d (omega only small)) refl refl it.is_at room.0
+          (rest _ (record {
+            is_at = omega only (it.is_at, room);
+            stands_for = record { gpr = it.gpr; vec = λ n is_ours. by_same n is_ours (eqb n d) refl; same_bytes = it.same_bytes };
+            flags = it.flags;
+          }))
+    ]
+    where
+      by_same : (n : ℕ) → n < 16 → (same : Bool) → eqb n d ≡ same
+          → cond (eqb n d) (placed f (now.registers.q 16) (now.registers.q d)) (now.registers.q n) % 2 ^ 128
+            ≡ (given core f d first value).vec n
+      by_same n is_ours true is_same =
+          rw is_same (is_placed f (now.registers.q 16) (now.registers.q d)
+            ∙ ap (λ (old : ℕ). replace_low (width_of (format_of f)) old (now.registers.q 16 % 2 ^ lane_bits f)) it.first_is
+            ∙ ap (replace_low (width_of (format_of f)) (core.vec first)) it.low)
+      by_same n is_ours false differs = rw differs (it.others n is_ours differs)
+
+  abbrev Goal : (pc : ℕ) (now : Cpu Registers) → List ℕ → Type 0
+  Goal pc now code = (pc % 4 ≡ 0) × (pc + 4 * length code < 2 ^ 47) → HasWords image pc code → Ends (pc + 4 * length code)
+      → Goes image (plain readable writable) Then now
+
+  pub finishes : (pc : ℕ) (now : Cpu Registers)
+      → Between core start now pc
+      → now.registers.q 16 % 2 ^ lane_bits f ≡ value
+      → (pc % 4 ≡ 0) × (pc + 4 * length (over_first f d first) < 2 ^ 47)
+      → HasWords image pc (over_first f d first)
+      → Ends (pc + 4 * length (over_first f d first))
+      → Goes image (plain readable writable) Then now
+  finishes pc now it low room words rest = by_same (eqb d first) refl room words rest
+    where
+      by_same : (same : Bool) → eqb d first ≡ same → Goal pc now (over_first f d first)
+      by_same true is_same = rw is_same λ room words rest.
+          puts pc now (record {
+            is_at = it.is_at;
+            gpr = it.stands_for.gpr;
+            others = λ n is_ours _. it.stands_for.vec n is_ours;
+            first_is = it.stands_for.vec d small.0 ∙ ap core.vec (eq_of_eqb d first is_same);
+            low = low;
+            same_bytes = it.stands_for.same_bytes;
+            flags = it.flags;
+          }) (omega only room) words rest
+      by_same false differs = rw differs λ room words rest. elim words [
+        | then word more ↦
+          let not_sixteen : eqb 16 d ≡ false = grind_qf only small in
+          let own = vector now.registers first % 2 ^ 128 in
+          goes (richer (Richer.whole true Richer.Whole.orr d first first)) word (is_whole_or d first (omega only small)) refl refl
+            it.is_at room.0
+            (on (puts (pc + 4) _ (record {
+              is_at = omega only (it.is_at, room);
+              gpr = it.stands_for.gpr;
+              others = λ n is_ours is_other. rw is_other (it.stands_for.vec n is_ours);
+              first_is = is_copied own (omega only (it.stands_for.vec first small.1));
+              low = rw not_sixteen low;
+              same_bytes = it.stands_for.same_bytes;
+              flags = it.flags;
+            }) (omega only room) more (subst Ends omega rest)))
+      ]
+        where
+          is_copied : (own : ℕ) → own ≡ core.vec first
+              → cond (eqb d d) (bit_or own own) (now.registers.q d) % 2 ^ 128 ≡ core.vec first
+          is_copied own is =
+              let itself : eqb d d ≡ true = grind_qf only in
+              rw itself (omega only (bit_or_self own, is, it.stands_for.vec first small.1))
+
+-- ## The number
+
+signed_alike : (a : ℕ) → a < 2 ^ 64 → Arm64.Floats.signed_word a ≡ to_ℤ w64 a
+signed_alike a fits = by_test (ltb a (2 ^ 63)) (λ is. rw is refl) λ is. rw is (ap negsuc omega)
+
+signed_alike_32 : (a : ℕ) → a < 2 ^ 32
+    → cond (RicherRuns.is_top_set 32 a) (negsuc (2 ^ 32 - 1 - a)) (pos a) ≡ to_ℤ w32 a
+signed_alike_32 a fits = by_test (ltb a (2 ^ 31))
+  (λ is. let other : RicherRuns.is_top_set 32 a ≡ false = grind_qf only is in rw (is, other) refl)
+  λ is. let other : RicherRuns.is_top_set 32 a ≡ true = grind_qf only is in rw (is, other) (ap negsuc omega)
+
+abbrev conversion : Float → Size → (n : ℕ) → Instr
+conversion f Size.S32 n = richer (Richer.float_of_int false (format_of f) 16 n)
+conversion f Size.S64 n = scvtf (format_of f) 16 n
+
+is_conversion : (f : Float) (s : Size) (n : ℕ) → n < 32
+    → decode (three_registers (from_integer_opcode f s) 16 n 0) ≡ some (conversion f s n)
+is_conversion Float.F32 Size.S32 n small = word-to-single 16 n (omega only small)
+is_conversion Float.F64 Size.S32 n small = word-to-double 16 n (omega only small)
+is_conversion Float.F32 Size.S64 n small = is_of_int 16 n (omega only small) Single
+is_conversion Float.F64 Size.S64 n small = is_of_int 16 n (omega only small) Double
+
+abbrev converted : Float → Size → (a : ℕ) → ℕ
+converted f Size.S32 a = RicherRuns.float_from 32 (format_of f) (a % 2 ^ 32)
+converted f Size.S64 a = Arm64.Floats.of_word (format_of f) a
+
+abbrev asked : Float → Size → (a : ℕ) → ℕ
+asked f s a = of_int (format_of f) (size s) (low_part (size s) a)
+
+is_asked : (f : Float) (s : Size) (a : ℕ) → a < 2 ^ 64 → converted f s a % 2 ^ lane_bits f ≡ asked f s a
+unfolding from_int
+is_asked f s a fits = ap (◌% 2 ^ lane_bits f) (is_same s) ∙ is_small f s
+  where
+    is_same : (s : Size) → converted f s a ≡ asked f s a
+    is_same Size.S32 =
+        ap (λ n. to_bits (format_of f) (Convert.of_int (format_of f) n)) (signed_alike_32 (a % 2 ^ 32) omega)
+          ∙ sym (of_int_is (format_of f) w32 (a % 2 ^ 32) omega)
+    is_same Size.S64 =
+        ap (λ n. to_bits (format_of f) (Convert.of_int (format_of f) n)) (signed_alike a fits)
+          ∙ sym (of_int_is (format_of f) w64 a fits)
+
+    is_small : (f : Float) (s : Size) → asked f s a % 2 ^ lane_bits f ≡ asked f s a
+    is_small Float.F32 s = let less = of_int-lt binary32 (size s) (low_part (size s) a) in omega only less
+    is_small Float.F64 s = let less = of_int-lt binary64 (size s) (low_part (size s) a) in omega only less
+
+-- ## The instruction
+
+mod _ where
+  unfolding exec perform meaning
+  converts : (f : Float) (s : Size) (d first : Vreg) (n : Reg) (core : Core) (next : ℕ)
+      → exec (plain_op (Op.IntToFloat f s d first (Rm.Reg n))) next core
+        ≡ some (at next (given core f d.n first.n (asked f s (core.gpr n.n))))
+  converts Float.F32 Size.S32 d first n core next = refl
+  converts Float.F32 Size.S64 d first n core next = refl
+  converts Float.F64 Size.S32 d first n core next = refl
+  converts Float.F64 Size.S64 d first n core next = refl
+
+all_ours : (d first n : ℕ) → (is_ours d && is_ours first && is_ours n) ≡ true → (d < 16) × (first < 16) × (n < 16)
+all_ours d first n all =
+    let (both, c) = both_true (is_ours d && is_ours first) (is_ours n) all in
+    let (a, b) = both_true (is_ours d) (is_ours first) both in
+    (lt_of_ltb d 16 a, lt_of_ltb first 16 b, lt_of_ltb n 16 c)
+
+over_first_fits : (f : Float) (d first : ℕ) → (d < 16) × (first < 16) → AreWords (over_first f d first)
+over_first_fits Float.F32 d first small = by_test (eqb d first)
+  (λ is. rw is (and_word (omega only small) no_words)) λ is. rw is (and_word (omega only small) (and_word (omega only small) no_words))
+over_first_fits Float.F64 d first small = by_test (eqb d first)
+  (λ is. rw is (and_word (omega only small) no_words)) λ is. rw is (and_word (omega only small) (and_word (omega only small) no_words))
+
+conversion_fits : (f : Float) (s : Size) (n : ℕ) → n < 16 → three_registers (from_integer_opcode f s) 16 n 0 < 2 ^ 32
+conversion_fits Float.F32 Size.S32 n small = omega only small
+conversion_fits Float.F32 Size.S64 n small = omega only small
+conversion_fits Float.F64 Size.S32 n small = omega only small
+conversion_fits Float.F64 Size.S64 n small = omega only small
+
+-- V16 stands for nothing.
+aside_vector : {core : Core} {x q bytes : ℕ → ℕ} (word : ℕ) → Stands core x q bytes → Stands core x (put 16 word q) bytes
+aside_vector word old = record {
+  gpr = old.gpr;
+  vec = λ n is_ours. let differs : eqb n 16 ≡ false = grind_qf only is_ours in rw differs (old.vec n is_ours);
+  same_bytes = old.same_bytes;
+}
+
+-- The first word, which writes V16 alone.
+starts : {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    (f : Float) (s : Size) (n pc : ℕ) (now : Cpu Registers)
+    → n < 16
+    → core.gpr n < 2 ^ 64
+    → Between core now now pc
+    → (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+    → {more : List ℕ} → HasWords image pc (three_registers (from_integer_opcode f s) 16 n 0 ∷ more)
+    → ((later : Cpu Registers) → Between core now later (pc + 4)
+        → later.registers.q 16 % 2 ^ lane_bits f ≡ asked f s (core.gpr n) → HasWords image (pc + 4) more
+        → Goes image (plain readable writable) Then later)
+    → Goes image (plain readable writable) Then now
+starts {core = core} f Size.S32 n pc now small fits it room words rest = elim words [
+    | then word more ↦
+      goes (conversion f Size.S32 n) word (is_conversion f Size.S32 n (omega only small)) refl refl it.is_at room.0
+        (on (rest _ (record {
+          is_at = omega only (it.is_at, room);
+          stands_for = aside_vector _ it.stands_for;
+          flags = it.flags;
+        }) (ap (λ a. converted f Size.S32 a % 2 ^ lane_bits f) (reads {s = now.registers} n small it.stands_for)
+          ∙ is_asked f Size.S32 (core.gpr n) fits) more))
+  ]
+starts {core = core} f Size.S64 n pc now small fits it room words rest = elim words [
+    | then word more ↦
+      goes (conversion f Size.S64 n) word (is_conversion f Size.S64 n (omega only small)) refl refl it.is_at room.0
+        (on (rest _ (record {
+          is_at = omega only (it.is_at, room);
+          stands_for = aside_vector _ it.stands_for;
+          flags = it.flags;
+        }) (ap (λ a. converted f Size.S64 a % 2 ^ lane_bits f) (reads {s = now.registers} n small it.stands_for)
+          ∙ is_asked f Size.S64 (core.gpr n) fits) more))
+  ]
+
+pub from_integers_are_sound : (sets : Bool) (f : Float) (s : Size) (d first : Vreg) (src : Rm)
+    → Sound sets (plain_op (Op.IntToFloat f s d first src)) (from_integer_words f s d first src)
+from_integers_are_sound _ _ _ _ _ (Rm.Mem _) = refused
+from_integers_are_sound sets f s d first (Rm.Reg n) = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (ours, is) = guarded (is_ours d.n && is_ours first.n && is_ours n.n) _ code same in
+      let small = all_ours d.n first.n n.n ours in
+      let end : next ≡ here + 4 + 4 * length (over_first f d.n first.n) =
+        omega only (site.ends_at, ap length (same_some is)) in
+      let is_after = sym (same_some (sym (converts f s d first n (record core { perm = permissions image (plain readable writable) }) next) ∙ ran)) in
+      starts {core = core} f s n.n here cpu small.2 (well.0 n.n)
+        (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+        (omega only (site.is_aligned, site.is_low, end))
+        (subst (HasWords image here) (sym (same_some is)) site.has_words)
+        λ mid is_mid low more.
+          finishes f d.n first.n _ (small.0, small.1) (here + 4) mid is_mid low
+            (omega only (site.is_aligned, site.is_low, end)) more
+            λ later done. arrives (rw is_after (ends_well (λ _. refl) site core _ cpu later refl shown (record {
+              is_at = done.is_at ∙ sym end;
+              stands_for = record { gpr = done.stands_for.gpr; vec = done.stands_for.vec; same_bytes = done.stands_for.same_bytes };
+              flags = done.flags;
+            })));
+  fits = λ code same.
+      let (ours, is) = guarded (is_ours d.n && is_ours first.n && is_ours n.n) _ code same in
+      let small = all_ours d.n first.n n.n ours in
+      subst AreWords (same_some is)
+        (and_word (conversion_fits f s n.n small.2) (over_first_fits f d.n first.n (small.0, small.1)));
+}
