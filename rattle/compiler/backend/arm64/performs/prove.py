@@ -108,7 +108,8 @@ o3 {B}codegen/optimizing core layout x64_backend o3_graph o3_interface o3_refine
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission", "o3_emit")
-# What stands on them, up to the whole of O3. No variant is tried there: a wrong word is refused in the goals.
+# What stands on them, up to the whole of O3. A wrong word is refused in the goals, so a variant is tried against TOP only if it
+# changes TOP's own code.
 TOP = "o3"
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
 # lemmas, so the ones that such a crate is there for are named: what the linked words do, what an assembled function does, that it
@@ -439,7 +440,7 @@ def check(proof, crate, step):
 
 def refusal(said, file):
     """Where the first error is, what it says, and whether it can be about the claim that the change made false. A warning
-    isn't what refuses. An error in the changed file itself, or about names or syntax, shows nothing of the claim, unless
+    isn't what refuses. An error in the changed file itself, or about names, fields or syntax, shows nothing of the claim, unless
     it gives values for which a goal fails. But the
     contract of changed code is in that code's file, so there a goal that isn't proved does, and nothing else. A lemma or an
     example is refused where it is, for a claim that its proof no longer meets. The others
@@ -455,7 +456,7 @@ def refusal(said, file):
         first = re.split(r"^.*?error: ", said, maxsplit=2, flags=re.M)[1] if at == errors[0][1] else ""
         if re.search(r"\bthe goal fails, (?:where it asks for\b[^\n]*\n?[^\n]* )?at `", first): return place, reason, True
         return place, reason, "/lemmas/" in file and re.search("expected type|the two types", reason) is not None
-    about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
+    about_text = re.search(r"in scope|has no field|missing field|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
     return place, reason, not about_text
 
 
@@ -463,6 +464,7 @@ def one_wrong(tree, proof, variant):
     """Tries one of WRONG, and raises Surprise if it is accepted, refused by another step, or shows nothing. The control has
     to be accepted. No step writes what is known of the crates below the goals, so that is only linked."""
     name, file, old, new, where = variant
+    goals = GOALS if not where or where.split()[0] in GOALS else (where.split()[0],)
     edits = [(file, old, new)] if isinstance(old, str) else old  # a list changes each place, everywhere it stands
     keep, texts = OUT + "/wrong", {}
     for name_of, was, becomes in edits:
@@ -472,7 +474,7 @@ def one_wrong(tree, proof, variant):
     shutil.rmtree(keep, ignore_errors=True)
     os.makedirs(keep)
     for it in os.listdir(proof.out):
-        if it.split(".")[0] not in GOALS: os.symlink(f"{proof.out}/{it}", f"{keep}/{it}"); continue
+        if it.split(".")[0] not in goals: os.symlink(f"{proof.out}/{it}", f"{keep}/{it}"); continue
         prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", f"{proof.out}/{it}", keep], check=True)
     sources = {at: os.readlink(f"{tree}/rattle/{at}") for at in texts}
     try:
@@ -480,7 +482,7 @@ def one_wrong(tree, proof, variant):
             os.remove(f"{tree}/rattle/{at}")
             open(f"{tree}/rattle/{at}", "w").write(text)
         other, found = Proof(tree, keep), None
-        for step in [f"{c} {s}" for s in ("contracts", "theorem") for c in GOALS]:
+        for step in [f"{c} {s}" for s in ("contracts", "theorem") for c in goals]:
             said = check(other, *step.split())
             if said: found = step; break
     finally:
