@@ -56,7 +56,7 @@ def shows(error):
     if re.search(NOT_PROVED, first): return True
     want, got = re.search(r"expected type `(.*?)`(?: |,|\.|$)", flat), re.search(r"but this has type `(.*?)`(?: |\.|$)", flat)
     # Two values, as the solver compared them.
-    sides = re.search(r"`([^`]*)` ≟ `([^`]*)`:? does not hold", flat) or re.search(r"error: `([^`]*)` --> .*? ≟ `([^`]*)`:? does not hold", "error: " + flat)
+    sides = re.search(r"`([^`]*)` ≟ `([^`]*)`(?::| --> [^≟]*?)? does not hold", flat) or re.search(r"error: `([^`]*)` --> .*? ≟ `([^`]*)`:? does not hold", "error: " + flat)
     if sides and not (want and got) and any("decode" in it for it in sides.groups()):
         # As below: which instruction the word is has to be said, and not only that the two aren't the same.
         values = re.search(r"the two sides are `(.*?)` \(left\) and `(.*?)` \(right\)", flat)
