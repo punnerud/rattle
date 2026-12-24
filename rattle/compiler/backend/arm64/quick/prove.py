@@ -108,6 +108,7 @@ LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "
 SPELLING, SYMBOLS = Q + "machine/specs/Internal/Spelling.antt", A + "performs/specs/Symbols.antt"
 COVERED = Q + "emission/lemmas/Encoding/Covered.antt"
 SPREAD = Q + "emission/lemmas/Encoding/Spread.antt"
+STRAIGHT = Q + "emission/lemmas/Straight.antt"
 REACHING = Q + "emission/lemmas/Encoding/Reaching.antt"
 NAMING = "compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt"
 TARGET, OWN, WITNESS, ENTRIES = (Q + f for f in (
@@ -161,7 +162,8 @@ WRONG = [
     ("a constant that goes to the lanes from X1", SPREAD, "0x9E670000 + register", "0x9E670020 + register", "flat_emission/Spread"),
     ("a constant of 64 bits in lanes of 32", SPREAD, "0x4E080400 + register * 33", "0x4E040400 + register * 33", "flat_emission/Spread"),
     ("a repeat that goes to V0", SPREAD, "to_all _ register = 0x4E040400 + register * 33", "to_all _ register = 0x4E040400 + register * 32", "flat_emission/Spread"),
-    ("a spread's line that says X0 is kept", LINES, "set_vec (set_gpr core 0 (bits % 2 ^ 64)) register", "set_vec core register", "flat_emission/Spread"),
+    ("a spread's line that says X0 is kept", LINES, [(LINES, "set_vec (set_gpr core 0 (bits % 2 ^ 64)) register", "set_vec core register"),
+        (STRAIGHT, "IsWellFormed-set_vec (set_gpr core 0 (bits % 2 ^ 64)) register _\n        (IsWellFormed-set_gpr core 0 _ fits (omega only)) (whole-lt", "IsWellFormed-set_vec core register _\n        fits (whole-lt")], None, "flat_emission/Spread"),
     # The encoder's own code. Its functions are refused by `theorem`, or where their contracts are used.
     ("a store of another register", Q + "src/encode/words.rt", "src: reg(from),\n    });\n}\n\n#[inline(always)]\npub fn store_constant", "src: reg(from ^ 1),\n    });\n}\n\n#[inline(always)]\npub fn store_constant", "Words"),
     ("a set byte that may test a parity", Q + "src/encode/words.rt", "condition == 10 || condition == 11", "condition == 11", "Words"),
@@ -251,14 +253,16 @@ def one_wrong(tree, proof, variant):
             if os.path.lexists(f"{tree}/rattle/{at}"): os.remove(f"{tree}/rattle/{at}")
             os.symlink(source, f"{tree}/rattle/{at}")
         shutil.rmtree(keep, ignore_errors=True)
+    performs.refused.keep(OUT + "/said", name, said)
     found = [m[0].upper() + m[1:] for m in re.findall(r"--> \S*?(\w+)\.(?:antt|rt):\d+", said or "")]
     if bool(said) != bool(want) or (want and want != (crate, step, want[2])) or (want and want[2] not in found):
-        raise Surprise(f"{name}: {f'refused by {crate} {step} in {found}' if said else 'accepted'}, not {want or 'accepted'}\n{(said or '')[:3000]}")
+        raise Surprise(f"{name}: {f'refused by {crate} {step} in {found}' if said else 'accepted'}, not {want or 'accepted'}\n{said or ''}")
     if not want: print(f"accepted: {name}", flush=True); return
-    place, reason, shown = performs.refusal(said, file)
-    # A fact that the changed code no longer gives is only a name that is gone. That says nothing of the claim.
-    if not shown or "has no field" in reason: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}")
-    print(f"refused in {want[2]}, at {place}: {name}\n    {reason}", flush=True)
+    def text_of(at): return texts.get(at) or (open(f"{tree}/rattle/{at}").read() if os.path.exists(f"{tree}/rattle/{at}") else "")
+    place, reason, shown = performs.refusal(said, file, text_of)
+    whole = said.strip().replace("\n", "\n    | ")  # so that whoever has only the log can read it and judge as well
+    if not shown: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}\n    | {whole}")
+    print(f"refused in {want[2]}, at {place}: {name}\n    {reason}\n    | {whole}", flush=True)
 
 
 def wrong(tree, proof):
