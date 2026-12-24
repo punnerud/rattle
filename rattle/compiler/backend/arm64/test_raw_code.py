@@ -9,6 +9,7 @@ work = os.path.realpath(tempfile.mkdtemp())
 try:
     assert not raw_code.differs(), raw_code.differs()
     for folder in raw_code.FOLDERS: shutil.copytree(f"{raw_code.BACKEND}/{folder}", f"{work}/{folder}")
+    shutil.copytree(f"{raw_code.BACKEND}/{raw_code.OVER}", f"{work}/{raw_code.OVER}")
     assert not raw_code.differs(work)
 
     def said(file, change):
@@ -25,6 +26,10 @@ try:
                      f"<Code>::new({BYTES}, Vec::new())", f"<object::Code>::new({BYTES}, Vec::new())", "Code::decode(input).unwrap()"):
             it = said(f"{folder}/lib.rt", lambda text: text + f"\nfn planted() -> Code {{\n    {body}\n}}\n")
             assert it == f"{folder}/lib.rt: planted makes code from bytes 1 times, and 0 are listed", (folder, body, it)
+    # A file that takes another's place counts, and the one whose place it takes doesn't.
+    encode, planted = "codegen/quick/src/encode.rt", "\nfn planted() -> Code { Code::new(Vec::new(), Vec::new()) }\n"
+    assert said(f"{raw_code.OVER}/{encode}", lambda text: text + planted) == f"{encode}: planted makes code from bytes 1 times, and 0 are listed"
+    assert not said(encode, lambda text: text + planted)
     # Another name for the type, a second use where one is listed, and a new file.
     for line in ("use object::Code as Raw;", "use object::{Code as Raw, Symbol};", "type Raw = Code;", "type Raw = object::Code;"):
         assert "1 times, and 0 are listed" in said("abi/tables/src/lib.rt", lambda text: line + "\n" + text), line

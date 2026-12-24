@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Where the baseline's crates make code from bytes and not from their assembler: `Code::new` and `Code::checked`.
+"""Where the crates of the baseline and of Quick make code from bytes and not from their assembler: `Code::new` and `Code::checked`.
 
 `object::Code` takes any bytes, as in the original. A routine is closed otherwise: `assembler` takes only instructions, and what
 isn't the encoder's is made of `runtime_words::Word`, which no other crate can make. So each other use of these two functions is
@@ -12,25 +12,31 @@ import collections, os, re, sys
 HERE = os.path.dirname(os.path.realpath(__file__))
 BACKEND = os.path.dirname(HERE)
 RECORD = HERE + "/raw_code.tsv"
-FOLDERS = ("runtime/src", "runtime/words/src", "abi/ffi/hosted/src", "abi/ffi/adapters/src", "abi/tables/src", "codegen/src")
-# `Code` under another name counts too, and so does decoding one from bytes.
-USE = re.compile(r"\bCode\s*(?:::\s*<[^>]*>\s*)?::\s*(?:new|checked|decode)\b|\bCode\s*>\s*::\s*\w+|\bCode\s+as\s+\w+|=\s*(?:object\s*::\s*)?Code\s*;")
+FOLDERS = ("runtime/src", "runtime/words/src", "abi/ffi/hosted/src", "abi/ffi/adapters/src", "abi/tables/src", "codegen/src",
+           "codegen/quick/src", "codegen/quick/emission/src", "codegen/quick/ir/src", "codegen/quick/machine/src",
+           "codegen/quick/rules/src", "codegen/quick/stages/src", "codegen/quick/sweeping/src")
+# A file here takes the place of the one with the same path in the backend, as in the build. It's named as that one is.
+OVER = "arm64/over/compiler/backend"
+# `Code` under another name counts too, and so does decoding one from bytes. A.B.Code is a path in a proof and not in code.
+USE = re.compile(r"\bCode\s*(?:::\s*<[^>]*>\s*)?::\s*(?:new|checked|decode)\b|\bCode\s*>\s*::\s*\w+|(?<!\.)\bCode\s+as\s+\w+|=\s*(?:object\s*::\s*)?Code\s*;")
 TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.S)
 
 
 def uses(backend=BACKEND):
     """How often each function does it, by file and function."""
+    files = {}
+    for root in (backend, f"{backend}/{OVER}"):
+        for folder in FOLDERS:
+            for down, _, names in os.walk(f"{root}/{folder}"):
+                for name in names:
+                    path = os.path.join(down, name)
+                    if name.endswith(".rt"): files[os.path.relpath(path, root)] = path
     found = collections.Counter()
-    for folder in FOLDERS:
-        for down, folders, names in os.walk(f"{backend}/{folder}"):
-            folders.sort()
-            for name in sorted(names):
-                if not name.endswith(".rt"): continue
-                path = os.path.join(down, name)
-                text = TOKEN.sub(" ", open(path).read())
-                for use in USE.finditer(text):
-                    before = re.findall(r"\bfn\s+(\w+)", text[:use.start()])
-                    found[os.path.relpath(path, backend), before[-1] if before else "-"] += 1
+    for file in sorted(files):
+        text = TOKEN.sub(" ", open(files[file]).read())
+        for use in USE.finditer(text):
+            before = re.findall(r"\bfn\s+(\w+)", text[:use.start()])
+            found[file, before[-1] if before else "-"] += 1
     return found
 
 
