@@ -1,0 +1,248 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `wake`, `wait` and `unmap_pages` as code that a program is linked with: each routine's words, with a stub of its own for
+-- each function of libSystem that it calls, as `spawn` has them in `SpawnCode.antt`.
+
+from Arm64.Decode use bits64, decode, decode_more, ldr, unscaled
+from Arm64.Richer use decode_richer
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Library use move
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets, near_words
+use Rattle.arm64_darwin.specs.Lemmas.Routed
+from Rattle.arm64_darwin.specs.Lemmas.Routed use
+    IsImported, IsPlaced, all_fit, both_fit, calls_stub, fits_a_word, near_fits, to_table, words_are
+from Rattle.arm64_darwin.specs.Lemmas.Sleeping use HasRoutine, wait_words, wake_words
+from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use agreed, further
+from Rattle.arm64_darwin.specs.Lemmas.Unmapping use unmap_words
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
+from Rattle.arm64_darwin.specs.Lemmas.Entering use word_of
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.object.specs.Code use Code, distance, little_endian, overwrite, relocate
+from Rattle.object.types use
+    LocalsEnd, Marker, Runtime, UnmapPages, Wait, Wake, symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, address_of as address_in, image_of, items
+from Rattle.runtime_theory.specs.Lemmas.Start use Space
+from RattleFunction.Processor use Image, Routine
+from RattleThreads.Buffers use Holds
+from native.List use length
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option
+from std.Path use refl, subst, ◌≡◌
+
+-- ## The code
+
+-- `LDUR X16, [X16, #slot]`. `munmap` has the place in the table that `spawn` uses too.
+abbrev pub loads_unmap : ℕ
+loads_unmap = 0xF8448210
+
+abbrev pub loads_wait : ℕ
+loads_wait = 0xF8468210
+
+abbrev pub loads_yield : ℕ
+loads_yield = 0xF8470210
+
+abbrev pub loads_wake : ℕ
+loads_wake = 0xF8478210
+
+abbrev pub wake_front : List ℕ
+wake_front = [
+    move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, 0x2A0603E8,
+    0xD1000508, 0xD2800020, 0xF2A02000, 0xB4000068, 0xD2802020, 0xF2A02000, move 1 7, 0xD2800002,
+    0x9400000A, move 4 19, move 3 20, move 5 23, move 12 24, move 13 25, move 14 26, move 15 27,
+    0xF8408490, 0xD61F0200 ]
+
+wake_front_fits : Routed.fits wake_front ≡ true
+wake_front_fits = refl
+
+abbrev pub wake_linked : (gap : ℕ) → List ℕ
+wake_linked gap = wake_front ++ near_words gap loads_wake
+
+abbrev pub wake_code : Code
+wake_code = record { bytes = code_bytes (wake_linked 0); relocations = [ to_table 120 ] }
+
+wake_filled : (offset : Symbol → ℕ) (at : ℕ)
+    → relocate offset at wake_code.relocations wake_code.bytes
+      ≡ code_bytes (wake_linked (distance (at + 124) (offset (Marker LocalsEnd))))
+unfolding code_bytes little_endian overwrite
+wake_filled offset at =
+    let place : at + 120 + 4 ≡ at + 124 = omega only in
+    λ i. code_bytes (wake_linked (distance (place i) (offset (Marker LocalsEnd))))
+
+pub wake_size : length (code_bytes (wake_linked 0)) ≡ 132
+unfolding code_bytes little_endian
+wake_size = refl
+
+abbrev pub unmap_front : List ℕ
+unmap_front = [
+    move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, 0xB4000306,
+    0xD2E80008, 0x9AC808E0, 0x9AC808C1, 0x8B010000, 0xB4000060, 0xD2800000, 0x1400000C, 0xD2880008,
+    0x8B0800E0, 0xD1000400, 0x9AC80800, 0x9B087C00, 0x8B0600E1, 0x913FFC21, 0x9AC80821, 0x9B087C21,
+    0xEB00003F, 0x54000048, move 1 0, 0xCB000021, 0xD5033BBF, 0x9400000B, 0xD5033BBF, move 4 19,
+    move 3 20, move 5 23, move 12 24, move 13 25, move 14 26, move 15 27, 0xF8408490, 0xD61F0200 ]
+
+unmap_front_fits : Routed.fits unmap_front ≡ true
+unmap_front_fits = refl
+
+abbrev pub unmap_linked : (gap : ℕ) → List ℕ
+unmap_linked gap = unmap_front ++ near_words gap loads_unmap
+
+abbrev pub unmap_code : Code
+unmap_code = record { bytes = code_bytes (unmap_linked 0); relocations = [ to_table 176 ] }
+
+unmap_filled : (offset : Symbol → ℕ) (at : ℕ)
+    → relocate offset at unmap_code.relocations unmap_code.bytes
+      ≡ code_bytes (unmap_linked (distance (at + 180) (offset (Marker LocalsEnd))))
+unfolding code_bytes little_endian overwrite
+unmap_filled offset at =
+    let place : at + 176 + 4 ≡ at + 180 = omega only in
+    λ i. code_bytes (unmap_linked (distance (place i) (offset (Marker LocalsEnd))))
+
+pub unmap_size : length (code_bytes (unmap_linked 0)) ≡ 188
+unfolding code_bytes little_endian
+unmap_size = refl
+
+abbrev pub wait_front : List ℕ
+wait_front = [
+    move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, 0x12001C48,
+    0xD2800003, 0xB4000068, move 3 1, 0xB4000103, 0xD2800020, 0xF2A02000, move 1 7, 0x2A0603E2,
+    0xD2800004, 0x9400000C, 0x14000002, 0x94000011, move 4 19, move 3 20, move 5 23, move 12 24,
+    move 13 25, move 14 26, move 15 27, 0xF8408490, 0xD61F0200 ]
+
+wait_front_fits : Routed.fits wait_front ≡ true
+wait_front_fits = refl
+
+abbrev pub wait_linked : (gap yield_gap : ℕ) → List ℕ
+wait_linked gap yield_gap = wait_front ++ (near_words gap loads_wait ++ near_words yield_gap loads_yield)
+
+abbrev pub wait_code : Code
+wait_code = record { bytes = code_bytes (wait_linked 0 0); relocations = [ to_table 132, to_table 160 ] }
+
+wait_filled : (offset : Symbol → ℕ) (at : ℕ)
+    → let gap = λ (after : ℕ). distance (at + after) (offset (Marker LocalsEnd)) in
+      relocate offset at wait_code.relocations wait_code.bytes ≡ code_bytes (wait_linked (gap 136) (gap 164))
+unfolding code_bytes little_endian overwrite
+wait_filled offset at =
+    let one : at + 132 + 4 ≡ at + 136 = omega only in
+    let two : at + 160 + 4 ≡ at + 164 = omega only in
+    let gap = λ (after : ℕ). distance after (offset (Marker LocalsEnd)) in
+    λ i. code_bytes (wait_linked (gap (one i)) (gap (two i)))
+
+pub wait_size : length (code_bytes (wait_linked 0 0)) ≡ 172
+unfolding code_bytes little_endian
+wait_size = refl
+
+-- ## In a linked program
+
+mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol) where
+  abbrev the_image : Image
+  the_image = image_of mapped space symbol_for
+
+  -- What the proof of a routine asks of the image, for one that calls one function.
+  abbrev pub IsThere : (symbol : Symbol) (words : List ℕ) (call destination : ℕ) → Type 0
+  IsThere symbol words call destination =
+      let base = address_in mapped symbol in
+      HasRoutine the_image base words
+      × ((ram : ℕ → ℕ) → Holds ram the_image.bytes → Gets the_image ram (base + 4 * call) destination)
+
+  -- The same words, with the distance measured from an equal address.
+  measured_from : {base a b load_word : ℕ}
+      → a ≡ b
+      → HasWords the_image base (near_words (distance a (mapped.program.offset (Marker LocalsEnd))) load_word)
+      → HasWords the_image base (near_words (distance b (mapped.program.offset (Marker LocalsEnd))) load_word)
+  measured_from {base} {load_word = load_word} =
+      subst (λ from.
+        HasWords the_image base
+          (near_words (distance from (mapped.program.offset (Marker LocalsEnd))) load_word))
+
+  pub wake_is_there : {destination : ℕ}
+      → Routed.HasRoutine (items mapped) (Runtime Wake) wake_code
+      → IsPlaced mapped (Runtime Wake) 132
+      → IsImported mapped 120 destination
+      → IsThere (Runtime Wake) wake_words 16 destination
+  unfolding decode decode_more decode_richer code_bytes little_endian
+  wake_is_there {destination} has placed imported =
+      let offset = mapped.program.offset in
+      let at = offset (Runtime Wake) in
+      let gap = distance (at + 124) (offset (Marker LocalsEnd)) in
+      let is_word : gap < 2 ^ 32 = fits_a_word (at + 124) (offset (Marker LocalsEnd)) in
+      let base = address_in mapped (Runtime Wake) in
+      let words : HasWords the_image base (wake_linked gap) =
+        words_are mapped space symbol_for wake_code (wake_linked gap) has (wake_filled offset at)
+          (both_fit wake_front (near_words gap loads_wake) (all_fit wake_front wake_front_fits)
+            (near_fits gap loads_wake is_word (omega only)))
+          refl in
+      (agreed offset at wake_words (wake_linked gap) refl words,
+        λ ram holds.
+          calls_stub mapped space symbol_for {symbol = Runtime Wake} {slot = 120} {destination = destination}
+            132 16 26 10 0x9400000A loads_wake ram placed (omega only)
+            (word_of words 16 (omega only)) refl refl refl
+            (measured_from {a = at + 124} {b = at + 4 * (26 + 4) + 4} {load_word = loads_wake} omega
+              (further offset at 26 (wake_linked gap) words)) imported holds)
+
+  pub unmap_is_there : {destination : ℕ}
+      → Routed.HasRoutine (items mapped) (Runtime UnmapPages) unmap_code
+      → IsPlaced mapped (Runtime UnmapPages) 188
+      → IsImported mapped 72 destination
+      → IsThere (Runtime UnmapPages) unmap_words 29 destination
+  unfolding decode decode_more decode_richer code_bytes little_endian
+  unmap_is_there {destination} has placed imported =
+      let offset = mapped.program.offset in
+      let at = offset (Runtime UnmapPages) in
+      let gap = distance (at + 180) (offset (Marker LocalsEnd)) in
+      let is_word : gap < 2 ^ 32 = fits_a_word (at + 180) (offset (Marker LocalsEnd)) in
+      let base = address_in mapped (Runtime UnmapPages) in
+      let words : HasWords the_image base (unmap_linked gap) =
+        words_are mapped space symbol_for unmap_code (unmap_linked gap) has (unmap_filled offset at)
+          (both_fit unmap_front (near_words gap loads_unmap) (all_fit unmap_front unmap_front_fits)
+            (near_fits gap loads_unmap is_word (omega only)))
+          refl in
+      (agreed offset at unmap_words (unmap_linked gap) refl words,
+        λ ram holds.
+          calls_stub mapped space symbol_for {symbol = Runtime UnmapPages} {slot = 72} {destination = destination}
+            188 29 40 11 0x9400000B loads_unmap ram placed (omega only)
+            (word_of words 29 (omega only)) refl refl refl
+            (measured_from {a = at + 180} {b = at + 4 * (40 + 4) + 4} {load_word = loads_unmap} omega
+              (further offset at 40 (unmap_linked gap) words)) imported holds)
+
+  pub wait_is_there : {sleeping yielding : ℕ}
+      → Routed.HasRoutine (items mapped) (Runtime Wait) wait_code
+      → IsPlaced mapped (Runtime Wait) 172
+      → IsImported mapped 104 sleeping
+      → IsImported mapped 112 yielding
+      → IsThere (Runtime Wait) wait_words 17 sleeping
+        × ((ram : ℕ → ℕ)
+          → Holds ram the_image.bytes
+          → Gets the_image ram (address_in mapped (Runtime Wait) + 4 * 19) yielding)
+  unfolding decode decode_more decode_richer code_bytes little_endian
+  wait_is_there {sleeping} {yielding} has placed to_sleep to_yield =
+      let offset = mapped.program.offset in
+      let at = offset (Runtime Wait) in
+      let end = offset (Marker LocalsEnd) in
+      let gap = distance (at + 136) end in
+      let yield_gap = distance (at + 164) end in
+      let base = address_in mapped (Runtime Wait) in
+      let stubs = near_words gap loads_wait ++ near_words yield_gap loads_yield in
+      let words : HasWords the_image base (wait_linked gap yield_gap) =
+        words_are mapped space symbol_for wait_code (wait_linked gap yield_gap) has
+          (wait_filled offset at)
+          (both_fit wait_front stubs (all_fit wait_front wait_front_fits)
+            (both_fit (near_words gap loads_wait) (near_words yield_gap loads_yield)
+              (near_fits gap loads_wait (fits_a_word (at + 136) end) (omega only))
+              (near_fits yield_gap loads_yield (fits_a_word (at + 164) end) (omega only))))
+          refl in
+      ((agreed offset at wait_words (wait_linked gap yield_gap) refl words,
+          λ ram holds.
+            calls_stub mapped space symbol_for {symbol = Runtime Wait} {slot = 104} {destination = sleeping}
+              172 17 29 12 0x9400000C loads_wait ram placed (omega only)
+              (word_of words 17 (omega only)) refl refl refl
+              (measured_from {a = at + 136} {b = at + 4 * (29 + 4) + 4} {load_word = loads_wait} omega
+                (Routed.front_of (near_words gap loads_wait) (near_words yield_gap loads_yield)
+                  (further offset at 29 (wait_linked gap yield_gap) words)))
+              to_sleep holds),
+        λ ram holds.
+          calls_stub mapped space symbol_for {symbol = Runtime Wait} {slot = 112} {destination = yielding}
+            172 19 36 17 0x94000011 loads_yield ram placed (omega only)
+            (word_of words 19 (omega only)) refl refl refl
+            (measured_from {a = at + 164} {b = at + 4 * (36 + 4) + 4} {load_word = loads_yield} omega
+              (further offset at 36 (wait_linked gap yield_gap) words)) to_yield holds)
