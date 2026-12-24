@@ -1,0 +1,276 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The loop of `encode::write`: each line that is written stays written, and all of them are the function's code.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Branches use IsWithin, branch_words, reach_of
+from Rattle.arm64_performs.specs.Lemmas.Passes use AllIn, IsIn, all_read, every, has
+from Rattle.arm64_performs.specs.Lemmas.Stepping use AreRead
+from Rattle.arm64_performs.specs.Shown use Host
+from Rattle.arm64_performs.specs.Spelled use Agrees
+from Rattle.arm64_performs.specs.Symbols use waiting_words
+from Rattle.arm64_performs.types use flags-Flags as Flags, symbols-Naming as Naming
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Lemmas.Appends use code_bytes-append
+from Rattle.assembler.specs.Lemmas.Words use length-words
+from Rattle.ids.types use Label
+from Rattle.image_theory.specs.Image use Agree
+from Rattle.o3_bytes.specs.Lemmas.Kept use still_written
+from Rattle.o3_bytes.specs.Lines use Line
+from Rattle.o3_bytes.specs.Relocated use Lie, words_before
+from Rattle.o3_emit.specs.Checked use
+    AreAnywhere, AreCarried, AreWritten, IsNaming, IsUsable, LineIs, ReadsNext, flags_at, label_at, nothing,
+    start_of
+from Rattle.o3_emit.specs.Internal use IsEncoded, line_of, pool_of
+from Rattle.o3_emit.types use encode-Plan as Plan, line-Line as Source-Line, line-Referent as Referent
+from Rattle.x64.specs.Flags use tested
+from Rattle.x64.types use Cond
+from Rattle.x64_asm.types use Item
+from RattleLemmas.Proofs.Rules use elements
+from RattleLemmas.Quantifiers use All
+from RattleLists.Cases use below_or_beyond
+from native.Bool use ltb
+from native.List use get_elem?, get_or, get_or-append, get_or-eq_default, length, length-append, length-map, take
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## A line
+
+is_below : (n : ℕ) → n < 16 → ltb n 16 ≡ true
+is_below n inside = grind_qf
+
+is_beyond : (n : ℕ) → 16 ≤ n → ltb n 16 ≡ false
+is_beyond n beyond = grind_qf
+
+mod _ (these those : Flags) (is_in : IsIn these those) where
+  pub in_each : (f : Flag) → has these f ≡ true → has those f ≡ true
+  in_each f is_read = every {Holds = λ f. has these f ≡ true → has those f ≡ true} is_in these f is_read is_read
+
+  pub all_in : (list : List Flag) → AllIn these list → AllIn those list
+  all_in [] _ = tt
+  all_in (f ∷ rest) all = (in_each f all.0, all_in rest all.1)
+
+mod _ (plan : Plan) (bytes : List ℕ) (at end : ℕ) (here next : Flags)
+    (says : (f : Flag) → flags_at plan.read at f ≡ has here f) where
+  abbrev host : Host
+  host = record { is_read = flags_at plan.read }
+
+  goes_on : IsIn next here → ReadsNext plan next end
+      → (f : Flag) → flags_at plan.read end f ≡ true → flags_at plan.read at f ≡ true
+  goes_on carried within f is_read = says f ∙ in_each next here carried f (within f is_read)
+
+  pub branch_is : (condition : Cond) (to : Label)
+      → AllIn here (tested condition)
+      → ((f : Flag) → flags_at plan.read (label_at plan.labels to.id) f ≡ true → has here f ≡ true)
+      → IsIn next here
+      → ReadsNext plan next end
+      → let place = label_at plan.labels to.id in
+        let own = branch_words plan.is_long condition at place in
+        IsWithin (reach_of plan.is_long) at place
+        × Lie bytes at (code_bytes own)
+        × (end ≡ at + 4 * length own)
+      → LineIs plan bytes at end (Source-Line.Item (Item.Jcc condition to))
+  branch_is condition to reads lands carried within (near, lies, ends) = (plan.is_long, near,
+      record {
+        reads = all_read host at here (tested condition) says reads;
+        goes_on = goes_on carried within;
+        jumps = λ f is_read. says f ∙ lands f is_read;
+      }, lies, ends)
+
+  all_but_last : (words : List ℕ) (last : ℕ)
+      → Lie bytes at (code_bytes (words ++ [ last ])) → Lie bytes at (code_bytes words)
+  all_but_last words last lies i inside =
+      let same = code_bytes-append words [ last ] in
+      lies i (rw (same, length-append (code_bytes words) (code_bytes [ last ])) (omega only inside))
+      ∙ rw same (get_or-append (code_bytes words) (code_bytes [ last ]) 0 i inside)
+
+  one_longer : (words : List ℕ) (last : ℕ)
+      → end ≡ at + 4 * length (words ++ [ last ]) → end ≡ at + 4 * length words + 4
+  one_longer words last ends = omega only (ends, length-append words [ last ])
+
+  waits_as : (words : List ℕ) (own : List ℕ)
+      → some (words ++ [ 0 ]) ≡ some own
+      → Lie bytes at (code_bytes own) × (end ≡ at + 4 * length own)
+      → Lie bytes at (code_bytes words) × (end ≡ at + 4 * length words + 4)
+  waits_as words own same (lies, ends) =
+      let is_own = some-injective _ own same in
+      (all_but_last words 0 (rw is_own lies), one_longer words 0 (rw is_own ends))
+
+  pub wait_is : (it : Naming) (line : Source-Line) (own : List ℕ)
+      → IsNaming it line
+      → AreCarried it here next
+      → ReadsNext plan next end
+      → waiting_words it ≡ some own
+      → Lie bytes at (code_bytes own) × (end ≡ at + 4 * length own)
+      → LineIs plan bytes at end line
+  wait_is Naming.Call (Source-Line.CallTo (Referent.Symbol _)) own _ _ _ spells put =
+      (tt, waits_as _ own spells put)
+  wait_is Naming.Jump (Source-Line.JumpTo (Referent.Symbol _)) own _ _ _ spells put =
+      (tt, waits_as _ own spells put)
+  wait_is (Naming.Branch c) (Source-Line.BranchTo condition (Referent.Symbol _)) own same reads _ spells put =
+      (rw (← same) (all_read host at here (tested c) says reads), rw (← same) (waits_as _ own spells put))
+  wait_is (Naming.Address r) (Source-Line.AddressOf register (Referent.Symbol _)) own same carried within spells put =
+      elim (below_or_beyond r.n 16) [
+        | inl ours ↦
+            let named = rw (is_below r.n ours) at spells in
+            ((rw (← same) ours, goes_on carried within), rw (← same) (waits_as _ own named put))
+        | inr beyond ↦ absurd (none-ne-some own (rw (is_beyond r.n beyond) at spells))
+      ]
+  wait_is Naming.Call (Source-Line.Item _) _ never _ _ _ _ = absurd never
+  wait_is Naming.Call (Source-Line.JumpTo _) _ never _ _ _ _ = absurd never
+  wait_is Naming.Call (Source-Line.BranchTo _ _) _ never _ _ _ _ = absurd never
+  wait_is Naming.Call (Source-Line.AddressOf _ _) _ never _ _ _ _ = absurd never
+  wait_is Naming.Call (Source-Line.CallTo Referent.Pool) _ never _ _ _ _ = absurd never
+  wait_is Naming.Jump (Source-Line.Item _) _ never _ _ _ _ = absurd never
+  wait_is Naming.Jump (Source-Line.CallTo _) _ never _ _ _ _ = absurd never
+  wait_is Naming.Jump (Source-Line.BranchTo _ _) _ never _ _ _ _ = absurd never
+  wait_is Naming.Jump (Source-Line.AddressOf _ _) _ never _ _ _ _ = absurd never
+  wait_is Naming.Jump (Source-Line.JumpTo Referent.Pool) _ never _ _ _ _ = absurd never
+  wait_is (Naming.Branch _) (Source-Line.Item _) _ never _ _ _ _ = absurd never
+  wait_is (Naming.Branch _) (Source-Line.CallTo _) _ never _ _ _ _ = absurd never
+  wait_is (Naming.Branch _) (Source-Line.JumpTo _) _ never _ _ _ _ = absurd never
+  wait_is (Naming.Branch _) (Source-Line.AddressOf _ _) _ never _ _ _ _ = absurd never
+  wait_is (Naming.Branch _) (Source-Line.BranchTo _ Referent.Pool) _ never _ _ _ _ = absurd never
+  wait_is (Naming.Address _) (Source-Line.Item _) _ never _ _ _ _ = absurd never
+  wait_is (Naming.Address _) (Source-Line.CallTo _) _ never _ _ _ _ = absurd never
+  wait_is (Naming.Address _) (Source-Line.JumpTo _) _ never _ _ _ _ = absurd never
+  wait_is (Naming.Address _) (Source-Line.BranchTo _ _) _ never _ _ _ _ = absurd never
+  wait_is (Naming.Address _) (Source-Line.AddressOf _ Referent.Pool) _ never _ _ _ _ = absurd never
+
+-- ## One more line
+
+start_stays : (ends : List ℕ) (last i : ℕ) → i ≤ length ends → start_of (ends ++ [ last ]) i ≡ start_of ends i
+start_stays _ _ zero _ = refl
+start_stays ends last (suc before) inside = get_or-append ends [ last ] 0 before (omega only inside)
+
+get_last : (ends : List ℕ) (last : ℕ) → get_or (ends ++ [ last ]) (length ends) 0 ≡ last
+get_last [] _ = refl
+get_last (_ ∷ rest) last = get_last rest last
+
+pub nothing_yet : (lines : List Source-Line) (plan : Plan) (bytes : List ℕ) → AreWritten lines plan 0 bytes [] 0
+nothing_yet lines plan bytes = record {
+  one_each = refl;
+  ends_at = refl;
+  is_early = omega;
+  each = λ i _ never _. absurd (omega only never);
+  inside = λ i. elim i [ | zero ↦ omega | suc _ ↦ omega ];
+}
+
+ends_inside : (ends : List ℕ) (last count : ℕ) → length ends ≡ count
+    → (i : ℕ) → suc count ≤ i → start_of (ends ++ [ last ]) i ≤ last
+ends_inside _ _ _ _ zero never = absurd (omega only never)
+ends_inside ends last count one_each (suc before) beyond = grind only (elements, one_each, beyond)
+
+pub one_more : {lines : List Source-Line} {plan : Plan} {count at end : ℕ} {bytes later ends : List ℕ}
+    (line : Source-Line)
+    → AreWritten lines plan count bytes ends at
+    → get_elem? lines count ≡ some line
+    → LineIs plan later at end line
+    → at ≤ end
+    → end ≤ at + 64
+    → Agrees bytes later at (at + 64)
+    → AreWritten lines plan (suc count) later (ends ++ [ end ]) end
+one_more {lines} {plan} {count} {at} {end} {bytes} {later} {ends} line it is_line is_written grows is_short agrees =
+    let last : start_of (ends ++ [ end ]) (suc count) ≡ end = rw (← it.one_each) (get_last ends end) in
+    let stays : (i : ℕ) → i ≤ count → start_of (ends ++ [ end ]) i ≡ start_of ends i =
+      λ i inside. start_stays ends end i (omega only (inside, it.one_each)) in
+    record {
+      one_each = omega only (length-append ends [ end ], it.one_each);
+      ends_at = last;
+      is_early = omega only (it.is_early, is_short);
+      each = λ i own inside is_own. elim (below_or_beyond i count) [
+        | inl earlier ↦
+            rw (stays i (omega only earlier), stays (suc i) (omega only earlier)) (
+              still_written bytes later _ _
+                (λ byte _ below. agrees.1 byte (inl (omega only (below, it.inside (suc i)))))
+                (flags_at plan.read) plan.pool (label_at plan.labels) (line_of own)
+                (it.each i own earlier is_own))
+        | inr later_on ↦
+            let now : i ≡ count = omega only (inside, later_on) in
+            let same : own ≡ line = some-injective own line (sym is_own ∙ rw now is_line) in
+            rw (same, now, last, stays count (omega), it.ends_at) is_written
+      ];
+      inside = λ i. elim (below_or_beyond i (suc count)) [
+        | inl below ↦ omega only (stays i (omega only below), it.inside i, grows)
+        | inr beyond ↦ ends_inside ends end count it.one_each i beyond
+      ];
+    }
+
+-- ## All of them
+
+source_of : (lines : List Source-Line) (i : ℕ) (it : Line)
+    → get_elem? (map line_of lines) i ≡ some it
+    → (line : Source-Line) × (get_elem? lines i ≡ some line) × (line_of line ≡ it) × (i < length lines)
+source_of [] _ it never = absurd (none-ne-some it never)
+source_of (first ∷ _) zero it found = (first, refl, some-injective _ it found, omega)
+source_of (_ ∷ rest) (suc i) it found =
+    let (line, is_line, same, inside) = source_of rest i it found in (line, is_line, same, omega only inside)
+
+pub is_encoded : {lines : List Source-Line} {plan : Plan} {size : ℕ} {bytes ends : List ℕ}
+    → IsUsable plan size
+    → size ≡ length bytes
+    → AreWritten lines plan (length lines) bytes ends plan.end
+    → IsEncoded lines (take plan.end bytes) ends
+is_encoded {lines} {plan} {size} {bytes} {ends} usable is_size it =
+    let whole : length (take plan.end bytes) ≡ plan.end = grind only (elements, usable.is_inside, is_size) in
+    let base : pool_of (length (take plan.end bytes)) ≡ plan.pool = rw whole (sym usable.is_pool) in
+    record {
+      flags = flags_at plan.read;
+      piece = record {
+        id = 0;
+        items = map line_of lines;
+        frame = 0;
+        at = 0;
+        end = plan.end;
+        offset = start_of ends;
+        label = label_at plan.labels;
+      };
+      has_items = refl;
+      is_assembled = record {
+        first = refl;
+        last = rw (length-map lines line_of) it.ends_at;
+        each = λ i own found.
+            let (line, is_line, same, inside) = source_of lines i own found in
+            rw (← same, base) (
+              still_written bytes (take plan.end bytes) _ _
+                (λ byte _ below. grind only (elements, below, it.inside (suc i), usable.is_inside, is_size))
+                (flags_at plan.read) plan.pool (label_at plan.labels) (line_of line) (it.each i line inside is_line));
+        inside = λ i. (omega, it.inside i);
+        labels = usable.labels_inside;
+      };
+      starts = refl;
+      is_whole = (sym whole, omega only (whole, usable.is_some));
+      is_short = omega only (whole, usable.is_small);
+      has_ends = (it.one_each, λ _ _. refl);
+    }
+
+-- ## What `is_usable` sees of the plan
+
+is_nothing : (f : Flag) → ¬ (has nothing f ≡ true)
+is_nothing f = elim f [
+  | Flag.cf ↦ λ never. false≢true never
+  | Flag.pf ↦ λ never. false≢true never
+  | Flag.af ↦ λ never. false≢true never
+  | Flag.zf ↦ λ never. false≢true never
+  | Flag.sf ↦ λ never. false≢true never
+  | Flag.of ↦ λ never. false≢true never
+]
+
+pub is_anywhere : (read : List Flags) (anywhere : Flags)
+    → All (λ these. (f : Flag) → has these f ≡ true → has anywhere f ≡ true) read
+    → AreAnywhere read anywhere
+is_anywhere read anywhere all address f is_read = elim (below_or_beyond (address / 4) (length read)) [
+  | inl inside ↦ all (address / 4) nothing inside f is_read
+  | inr beyond ↦ absurd (is_nothing f (rw (get_or-eq_default read nothing (address / 4) beyond) at is_read))
+]
+
+pub is_inside : (labels : List ℕ) (end : ℕ) → All (λ label. label ≤ end) labels
+    → (label : ℕ) → label_at labels label ≤ end
+is_inside labels end all label = elim (below_or_beyond label (length labels)) [
+  | inl inside ↦ all label 0 inside
+  | inr beyond ↦ rw (get_or-eq_default labels 0 label beyond) omega
+]

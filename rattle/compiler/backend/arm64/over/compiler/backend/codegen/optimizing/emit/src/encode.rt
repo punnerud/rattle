@@ -9,10 +9,17 @@
 //! `measure` only finds where everything goes. `write` checks all of it that its claim rests on.
 
 ghost { from Prim.Native.Nat use suc };
-ghost { from Rattle.o3_emit.specs.Checked use AreNamed, AreWritten, InstructionIs, IsUsable, LineIs };
+ghost {
+    from Rattle.o3_emit.specs.Checked use
+        AreCarried, AreNamed, AreWritten, CanWrite, EndsIn, FindsIn, InstructionIs, IsNaming, IsUsable, LineIs
+};
+ghost { from Rattle.o3_emit.types use encode-Plan as SomePlan, line-Line as SomeLine };
+ghost { from Rattle.arm64_performs.types use symbols-Naming as Naming };
+ghost { from Rattle.x64_asm.types use Item };
 ghost { from Rattle.o3_emit.specs.Internal use IsEncoded, pool_of };
 ghost { from Rattle.arm64_performs.specs.Lemmas.Passes use has };
 ghost { from Rattle.arm64_performs.specs.Spelled use Agrees };
+ghost { from Rattle.x64_asm.specs.TheConstants use ITEMS };
 ghost { from RattleLemmas.Quantifiers use All };
 ghost { from RattleLemmas.Results use IfOk };
 ghost { from RattleLemmas.Tests use IsTrue };
@@ -24,8 +31,10 @@ use crate::Declined;
 use crate::line::{Line, Referent};
 use arm64_performs::flags::{self, Flags, NONE};
 use arm64_performs::{Naming, put_entry, try_branch, try_encode, try_jump, try_naming, try_near};
+use ids::Label;
 use image::Image;
-use x64::Inst;
+use machine::Reg;
+use x64::{Cond, Inst};
 use x64_asm::{Code, ITEMS, Item, LABELS};
 use x64_assemble::places::Places;
 
@@ -89,7 +98,16 @@ pub fn encode(
     Ok(Encoded { bytes: bytes[..plan.end].to_vec(), ends })
 }
 
-fn plan(lines: &[Line], labels: usize, before: &[Flags], bytes: &mut [u8]) -> Option<Plan> {
+fn plan(lines: &[Line], labels: usize, before: &[Flags], bytes: &mut [u8]) -> Option<Plan>
+    requires {
+        (length before.now ≡ suc (length lines.now))
+        × (64 * suc (length lines.now) ≤ length bytes.old)
+        × (length bytes.old < 2 ^ 31)
+        × All (AreNamed labels) lines.now
+    }
+    ensures has_labels { (it : SomePlan) → result ≡ Option.some it → vec_len it.labels ≡ labels }
+    ensures kept { length bytes.new ≡ length bytes.old }
+{
     let long = measure(true, lines, labels, before, bytes)?;
     if long.end >= SHORT_REACH {
         return Some(long);
@@ -103,7 +121,16 @@ fn measure(
     count: usize,
     before: &[Flags],
     bytes: &mut [u8],
-) -> Option<Plan> {
+) -> Option<Plan>
+    requires {
+        (length before.now ≡ suc (length lines.now))
+        × (64 * suc (length lines.now) ≤ length bytes.old)
+        × (length bytes.old < 2 ^ 31)
+        × All (AreNamed count) lines.now
+    }
+    ensures has_labels { (it : SomePlan) → result ≡ Option.some it → vec_len it.labels ≡ count }
+    ensures kept { length bytes.new ≡ length bytes.old }
+{
     let mut labels: Vec<usize> = vec![0; count];
     let mut read: Vec<Flags> = vec![NONE; bytes.len() / 4 + 1];
     let mut read_anywhere = NONE;
@@ -141,6 +168,7 @@ fn write(lines: &[Line], plan: &Plan, before: &[Flags], bytes: &mut [u8]) -> Opt
     requires {
         (length before.now ≡ suc (length lines.now))
         × (64 * suc (length lines.now) ≤ length bytes.old)
+        × (length bytes.old < 2 ^ 31)
         × (length lines.now ≤ ITEMS)
         × All (AreNamed (vec_len plan.now.labels)) lines.now
     }
@@ -196,55 +224,137 @@ fn write_line(line: Line, next: Flags, plan: &Plan, bytes: &mut [u8], at: usize)
     }
     ensures kept { Agrees bytes.old bytes.new at (at + 64) }
 {
-    let here = plan.read[at / 4];
-    let end = match line {
-        Line::Item(Item::Here { label }) => {
-            if plan.labels[label.id as usize] != at {
-                return None;
-            }
-            at
-        }
-        Line::Item(Item::Inst { inst }) => {
-            instruction(&inst, here, next, plan.read_anywhere, bytes, at)?
-        }
-        Line::Item(Item::Jmp { to }) => {
-            let to = plan.labels[to.id as usize];
-            if !plan.read[to / 4].is_in(here) {
-                return None;
-            }
-            try_jump(bytes, at, to)?
-        }
-        Line::Item(Item::Jcc { cond, to }) => {
-            let to = plan.labels[to.id as usize];
-            if !flags::tested(cond).or(plan.read[to / 4]).or(next).is_in(here) {
-                return None;
-            }
-            try_branch(plan.is_long, cond, bytes, at, to)?
-        }
-        Line::Item(Item::AddrOf { dst, label }) => {
-            if !next.is_in(here) {
-                return None;
-            }
-            try_near(dst, bytes, at, plan.labels[label.id as usize])?
-        }
-        Line::AddressOf(dst, Referent::Pool) => {
-            if !next.is_in(here) {
-                return None;
-            }
-            try_near(dst, bytes, at, plan.pool)?
-        }
-        Line::Item(Item::Entry { table, to }) => {
-            put_entry(bytes, at, plan.labels[table.id as usize], plan.labels[to.id as usize])
-        }
-        Line::AddressOf(_, _) if !next.is_in(here) => return None,
-        Line::BranchTo(cond, _) if !flags::tested(cond).is_in(here) => return None,
-        waiting => try_naming(naming(waiting)?, bytes, at)?,
-    };
+    let end = line_end(line, plan.read[at / 4], next, plan, bytes, at)?;
     // What is read from the next word on is what this line was checked with.
     if !plan.read[end / 4].is_in(next) {
         return None;
     }
     Some(end)
+}
+
+/// Writes a line, where `here` may be read from it on and `next` from the next one on.
+fn line_end(
+    line: Line,
+    here: Flags,
+    next: Flags,
+    plan: &Plan,
+    bytes: &mut [u8],
+    at: usize,
+) -> Option<usize>
+    requires { CanWrite plan.now (length bytes.old) at here × AreNamed (vec_len plan.now.labels) line }
+    ensures wrote { EndsIn plan.now next bytes.new at (line) result }
+    ensures kept { Agrees bytes.old bytes.new at (at + 64) }
+{
+    match line {
+        Line::Item(Item::Here { label }) => {
+            if plan.labels[label.id as usize] == at { Some(at) } else { None }
+        }
+        Line::Item(Item::Inst { inst }) => {
+            instruction(&inst, here, next, plan.read_anywhere, bytes, at)
+        }
+        Line::Item(Item::Jmp { to }) => jump(to, here, next, plan, bytes, at),
+        Line::Item(Item::Jcc { cond, to }) => branch(cond, to, here, next, plan, bytes, at),
+        Line::Item(Item::AddrOf { dst, label }) => {
+            let to = plan.labels[label.id as usize];
+            near(dst, to, here, next, plan, bytes, at)
+        }
+        Line::AddressOf(dst, Referent::Pool) => near(dst, plan.pool, here, next, plan, bytes, at),
+        Line::Item(Item::Entry { table, to }) => {
+            let table = plan.labels[table.id as usize];
+            Some(put_entry(bytes, at, table, plan.labels[to.id as usize]))
+        }
+        waiting => wait(waiting, here, next, plan, bytes, at),
+    }
+}
+
+fn jump(
+    to: Label,
+    here: Flags,
+    next: Flags,
+    plan: &Plan,
+    bytes: &mut [u8],
+    at: usize,
+) -> Option<usize>
+    requires { CanWrite plan.now (length bytes.old) at here × (to.id < vec_len plan.now.labels) }
+    ensures wrote { EndsIn plan.now next bytes.new at (SomeLine.Item (Item.Jmp to)) result }
+    ensures kept { Agrees bytes.old bytes.new at (at + 64) }
+{
+    let to = plan.labels[to.id as usize];
+    if !plan.read[to / 4].is_in(here) {
+        return None;
+    }
+    try_jump(bytes, at, to)
+}
+
+fn branch(
+    cond: Cond,
+    to: Label,
+    here: Flags,
+    next: Flags,
+    plan: &Plan,
+    bytes: &mut [u8],
+    at: usize,
+) -> Option<usize>
+    requires { CanWrite plan.now (length bytes.old) at here × (to.id < vec_len plan.now.labels) }
+    ensures wrote { EndsIn plan.now next bytes.new at (SomeLine.Item (Item.Jcc cond to)) result }
+    ensures kept { Agrees bytes.old bytes.new at (at + 64) }
+{
+    let to = plan.labels[to.id as usize];
+    if !flags::tested(cond).is_in(here) || !plan.read[to / 4].is_in(here) || !next.is_in(here) {
+        return None;
+    }
+    try_branch(plan.is_long, cond, bytes, at, to)
+}
+
+/// Writes how far something in the same function is.
+fn near(
+    dst: Reg,
+    to: usize,
+    here: Flags,
+    next: Flags,
+    plan: &Plan,
+    bytes: &mut [u8],
+    at: usize,
+) -> Option<usize>
+    requires { CanWrite plan.now (length bytes.old) at here × (to < 2 ^ 31) }
+    ensures wrote { FindsIn plan.now next bytes.new at dst.n to result }
+    ensures kept { Agrees bytes.old bytes.new at (at + 64) }
+{
+    if !next.is_in(here) {
+        return None;
+    }
+    try_near(dst, bytes, at, to)
+}
+
+/// Writes a line that waits for a symbol.
+fn wait(
+    line: Line,
+    here: Flags,
+    next: Flags,
+    plan: &Plan,
+    bytes: &mut [u8],
+    at: usize,
+) -> Option<usize>
+    requires { CanWrite plan.now (length bytes.old) at here }
+    ensures wrote { EndsIn plan.now next bytes.new at (line) result }
+    ensures kept { Agrees bytes.old bytes.new at (at + 64) }
+{
+    let it = naming(line)?;
+    if !are_carried(it, here, next) {
+        return None;
+    }
+    try_naming(it, bytes, at)
+}
+
+/// Whether the line's flags are right. No flag is known in another function.
+fn are_carried(it: Naming, here: Flags, next: Flags) -> bool
+    ensures { result ≡ true → AreCarried it here next }
+{
+    match it {
+        Naming::Call | Naming::Jump => true,
+        Naming::Branch { cond } => flags::tested(cond).is_in(here),
+        Naming::Address { .. } => next.is_in(here),
+    }
 }
 
 /// `None` also if the words lose a flag that is read from the next line on.
@@ -284,7 +394,9 @@ fn instruction(
 }
 
 /// `None` for a line that names no symbol.
-fn naming(line: Line) -> Option<Naming> {
+fn naming(line: Line) -> Option<Naming>
+    ensures { (it : Naming) → result ≡ Option.some it → IsNaming it line }
+{
     match line {
         Line::CallTo(Referent::Symbol(_)) => Some(Naming::Call),
         Line::JumpTo(Referent::Symbol(_)) => Some(Naming::Jump),
