@@ -179,6 +179,16 @@ try:
         if "was damaged" not in answer: break
     assert answer == "accepted"; same("after the damage")
     shutil.rmtree(work + "/store"); shutil.rmtree(work + "/out")
+    # One Quick that runs steps again after an edit, as a runner of wrong versions does. What a step wrote before must not stand for what it writes now.
+    answer, proof = quickly(); assert answer == "accepted"
+    for text in ("edited", "WRONG"):
+        put("compiler/low/src/lib.rt", text); proof.known.folders = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            try: prove.prove(proof); again = "accepted"
+            except prove.Surprise as error: again = str(error).split(" was refused")[0]
+        assert (again == "accepted") == (text == "edited"), (text, again)
+        same(f"the same Quick after {text}")
+    put("compiler/low/src/lib.rt", "first compiler/low/src/lib.rt"); same("right again after one Quick")
     rng = random.Random(1)
     for i in range(40):
         for f in rng.sample(files, rng.randint(1, 3)): put(f, rng.choice(("first", "changed", "third", "WRONG" if i % 4 == 0 else "fourth")) + " " + f)

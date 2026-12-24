@@ -36,10 +36,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     runtime = Path("../../../compiler/backend/runtime/src/macos_arm64")
     source = (runtime/"routines.rt").read_text()
-    encode = (runtime/"encode.rt").read_text()
+    words = (runtime/"words.rt").read_text()
     frame, = map(int, re.findall(r"pub const FRAME_BYTES: i64 = (\d+);", source))
-    fp, = map(int, re.findall(r"pub const FP: u32 = (\d+);", encode))
-    lr, = map(int, re.findall(r"pub const LR: u32 = (\d+);", encode))
+    fp, = map(int, re.findall(r"pub const FP: u32 = (\d+);", words))
+    lr, = map(int, re.findall(r"pub const LR: u32 = (\d+);", words))
     if frame != 192 or "const SAVED_Q: i64 = 64;" not in source:
         raise ValueError("review frame")
     for marker in ("stp_pre(FP, LR, SP, -FRAME_BYTES)", "ldp_post(FP, LR, SP, FRAME_BYTES)"):
@@ -49,9 +49,9 @@ with tempfile.TemporaryDirectory() as tmp:
     def extract(name, pair, single):
         body = source.split("pub fn " + name + "(", 1)[1].split("\n}", 1)[0]
         entries = [(fp, 0), (lr, 8)]
-        for a, b, byte in re.findall(r"encode::" + pair + r"\((\d+), (\d+), SP, (\d+)\)", body):
+        for a, b, byte in re.findall(r"runtime_words::" + pair + r"\((\d+), (\d+), SP, (\d+)\)", body):
             entries.extend([(int(a), int(byte)), (int(b), int(byte)+8)])
-        for a, byte in re.findall(r"encode::" + single + r"\((\d+), SP, (\d+)\)", body):
+        for a, byte in re.findall(r"runtime_words::" + single + r"\((\d+), SP, (\d+)\)", body):
             entries.append((int(a), int(byte)))
         if len(entries) != 7 or any(b % 8 or b >= 64 for _, b in entries):
             raise ValueError("review GPR slots")

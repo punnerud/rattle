@@ -41,8 +41,8 @@ REASONS = [
     (r"tests/unproved:damaged_test", r".*`imports` makes an ELF.*", LINUX, "checks the ELF imports step; the darwin row leaves that step out"),
     (r"tests/config:large_code", r".*can't (read|write) .*os error 22.*", BUG,
      "macOS refuses to read or write 2 GiB or more at once, and std asked for that; std now does a part, as on Linux, but the "
-     "compiler of this run was built before that; one built after it writes the 6 GB object, and stops at the link, which "
-     "can't take 2 GiB or more"),
+     "compiler of this run was built before that; one built after it writes dev's 6 GB object, and its link refuses it, since "
+     "a section would reach 2 GiB; baseline's link was never tried with such a compiler"),
     (r"tests/prover:large_test", r".*ulimit: .*", LINUX, "sets an address limit that macOS refuses"),
     (r"tests/prover/files:stale_test", r".*`--image` is for x86_64-linux.*", LINUX, "makes a verdict with an ELF image"),
     (r"tests/prover/files:inputs_test", r".*cannot execute binar.*", GAP,
