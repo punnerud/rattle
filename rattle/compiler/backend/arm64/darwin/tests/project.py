@@ -32,7 +32,7 @@ WRITING = [MACHO, *IMAGE, ("arm64_darwin", "specs/Writing", f"{darwin}/specs/Wri
            ("link", "specs/Internal/Bytes", "compiler/backend/link/specs/Internal/Bytes.antt")]
 WORDS = [("arm64_darwin", "specs/Lemmas/Words", f"{darwin}/lemmas/Words.antt")]
 
-def normal(module, name):
+def normal(module, name, *more):
     """What `name` computes to: whether it did, and the text."""
-    r = subprocess.run([antt, "nf", module, name], capture_output=True, text=True)
+    r = subprocess.run([antt, "nf", *more, module, name], capture_output=True, text=True)
     return r.returncode == 0, r.stdout if r.returncode == 0 else r.stdout + r.stderr

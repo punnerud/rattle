@@ -6,6 +6,7 @@ libSystem. It stands where upstream has the model of Linux.
 | File | Contents | Trusted |
 |---|---|---|
 | `specs/MachO.antt` | `parse`: segments, entry point and pointers, read from the file's bytes | yes |
+| `specs/Opcodes.antt` | `opcodes_at`: the pointers of a file that lists them in the older format, `LC_DYLD_INFO_ONLY` | yes |
 | `specs/Dyld.antt` | `IsLoaded file process`: the process at the entry point | yes |
 | `specs/System.antt` | `IsDarwin`: when a service is due, and what a call changes | yes |
 | `specs/Freed.antt` | `freed_on_darwin`: which pages of a range macOS is asked to unmap | yes |
@@ -23,6 +24,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Parsing.antt` | `parses`: `parse` finds the plan in those bytes | proved |
 | `lemmas/Linked.antt` | `linked_image`: a program is an `Image` once macOS has loaded a file with `IsLinked objects names file`, which `macho_image`'s `write` ensures | proved |
 | `lemmas/Complete.antt` | Any plain program has such a file and a process that loads it | proved |
+| `lemmas/Opcodes.antt` | `reads_back`: the pointer that `dyld` writes is what the program then loads. `negative_addend`: also if the addend is negative | proved |
 | `lemmas/Binding.antt` | `is_bound`: the table holds the addresses of the imports, in their order | proved |
 | `lemmas/Words.antt` | The words of the start code | no |
 | `lemmas/Start.antt` | `start_runs`: start code in arm64 words that writes the settings, run on the processor's model | proved |
@@ -297,6 +299,9 @@ following.
 
 1. A file that `parse` takes is read by the kernel and `dyld` as `parse` reads it. `tests/compare.py` compares
    it with Apple's tools on a few programs.
+   That takes in the list of pointers in both formats that `dyld` knows: the chained one, which `macho_image` and `ld` write, and
+   the older `LC_DYLD_INFO_ONLY`, which [`macho`'s `write`](../../macho/README.md) writes. `Opcodes.antt` has the meaning of each opcode from
+   Apple's published source of `dyld-1378`, and refuses every opcode that `write` doesn't use. If Apple drops the older format, `write` has to change.
 2. The commands that `parse` skips (symbols, exports, function starts, versions, the signature) change neither
    memory nor the entry point.
 3. Nothing of the program runs before its entry point. `parse` refuses initializers, thread locals and
@@ -391,6 +396,10 @@ fails: a file that isn't open gives -9, and a full pipe -11, where macOS's own n
 itself, from words that were then found in the file of `saying`, all but the three distances that the linker fills in.
 No failure of `read` has been tried. `hearing` isn't among the programs of `tests/programs.py`, and `main`, `sum` and `table`
 haven't been made again since the routines for `write` and `exit_group` came in.
+
+`tests/opcodes.py FILE...` compares what `Opcodes.antt` reads from executables of `macho`'s `write` with what `dyld_info -fixups` prints. Then it gives one
+of them lists of opcodes that have to be refused. With `--wrong` it changes the meaning of an opcode in the model, which has to show. It isn't
+part of `check.sh`, since it needs files that `write` has linked.
 
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
 says, and runs them. Five of them have the start code of `Words.antt` before a `main` written by hand, which looks at what

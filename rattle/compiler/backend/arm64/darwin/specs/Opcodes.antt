@@ -1,0 +1,216 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The pointers that `dyld` fills in, as `LC_DYLD_INFO_ONLY` lists them. `macho`'s `write` uses this older format, and
+-- `macho_image` the chained one in `MachO.antt`.
+--
+-- All of this file is trusted, but for the lemma that `lemmas/Opcodes.antt` has of it. `tests/opcodes.py` compares it with
+-- Apple's `dyld_info`.
+--
+-- There are two lists of opcodes. An opcode is the high half of a byte, and the low half is a small number `n`. Some have a
+-- number in LEB128 after them. The names are those of Apple's <mach-o/loader.h> (SDK 27.2, lines 1491 to 1538), and the
+-- meanings are from dyld-1378 as Apple published it: `RebaseOpcodes::forEachRebase` in mach_o/RebaseOpcodes.cpp, and
+-- `BindOpcodes::forEachBind` in mach_o/BindOpcodes.cpp. The lines of each are given below.
+--
+-- `opcodes_at` takes only what `write` makes, and refuses the rest, though macOS may take it: other opcodes, other types than a
+-- pointer, other libraries than the first, weak imports, and lists that don't end with DONE.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.arm64_darwin.specs.MachO use Command, File, Fixup, Name, Segment, binds, number, place_of, rebases
+from RattleLanguage.Options use all, only_if, ◌>>=◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- A number, and where what follows it is.
+pub record Read : Type 0 where
+  pub value : ℕ
+  pub next : ℕ
+
+-- The two pointers share no byte.
+abbrev pub are_apart : (a b : Fixup) → Bool
+are_apart a b = leb (place_of a + 8) (place_of b) || leb (place_of b + 8) (place_of a)
+
+abbrev pub all_apart : List Fixup → Bool
+all_apart [] = true
+all_apart (it ∷ rest) = all (are_apart it) rest && all_apart rest
+
+mod _ (file : File) (segments : List Segment) (base : ℕ) where
+  abbrev byte : ℕ → ℕ
+  byte = file.byte
+
+  -- `read_uleb128` in mach_o/Misc.cpp, 44 to 72: seven bits from each byte, the low ones first, and the high bit says that
+  -- there are more. It refuses more than ten bytes. A number of 2^64 or more is refused below, as an offset.
+  abbrev pub unsigned : (fuel at end : ℕ) → Option Read
+  unsigned zero _ _ = none
+  unsigned (suc fuel) at end = do
+    _ ← only_if (ltb at end) tt
+    cond (ltb (byte at) 128) (some (record { value = byte at; next = at + 1 })) do
+      rest ← unsigned fuel (at + 1) end
+      some (record { value = byte at - 128 + 128 * rest.value; next = rest.next })
+
+  -- `read_sleb128`, 89 to 108: the same, but if the last byte has the bit 0x40 the number is negative. It is given modulo 2^64.
+  abbrev pub signed : (fuel at end : ℕ) → Option Read
+  signed fuel at end = do
+    it ← unsigned fuel at end
+    let raised = it.value + 2 ^ 70 - 128 ^ (it.next - at)
+    let is_negative = leb 64 (byte (it.next - 1))
+    some (record { value = cond is_negative raised it.value % 2 ^ 64; next = it.next })
+
+  -- After DONE come zeros, if anything. RebaseOpcodes.cpp, 124 to 128, allows 15 bytes.
+  abbrev pub zeros : (count at : ℕ) → Bool
+  zeros zero _ = true
+  zeros (suc count) at = eqb (byte at) 0 && zeros count (at + 1)
+
+  abbrev pub has_ended : (at end : ℕ) → Bool
+  has_ended at end = leb at end && leb (end - at) 15 && zeros (end - at) at
+
+  -- A pointer at `offset` of a segment. Number 0 is `__PAGEZERO`, which isn't in `segments`. The 8 bytes have to be in the file, and
+  -- the program has to be allowed to write there (RebaseOpcodes.cpp, 56 to 79, and BindOpcodes.cpp, 93 to 131).
+  pub record Spot : Type 0 where
+    pub place : ℕ  -- from the first segment's address
+    pub stored : ℕ  -- in the file
+
+  abbrev pub spot : (index offset : ℕ) → Option Spot
+  spot index offset = do
+    _ ← only_if (ltb 0 index) tt
+    s ← get_elem? segments (index - 1)
+    _ ← only_if (leb (offset + 8) s.stored && eqb s.first 3) tt
+    some (record { place = s.address - base + offset; stored = s.offset + offset })
+
+  -- `count` pointers, one after the other. Each holds an address before the slide (RebaseOpcodes.cpp, 206 to 223).
+  abbrev pub run : (count index offset : ℕ) → Option (List Fixup)
+  run zero _ _ = some []
+  run (suc count) index offset = do
+    it ← spot index offset
+    let address = number 8 byte it.stored
+    _ ← only_if (leb base address) tt
+    rest ← run count index (offset + 8)
+    some (rebases it.place (address - base) 0 ∷ rest)
+
+  -- A long run is refused at once if its last pointer isn't in the segment.
+  abbrev pub run_of : (count index offset : ℕ) → Option (List Fixup)
+  run_of count index offset = do
+    _ ← only_if (ltb 0 count) tt
+    _ ← spot index (offset + 8 * (count - 1))
+    run count index offset
+
+  -- `index` and `offset` say where the next pointer is. Index 0 is that nothing has said so yet.
+  abbrev pub rebases_from : (fuel at end : ℕ) (is_pointer : Bool) (index offset : ℕ) → Option (List Fixup)
+  rebases_from zero _ _ _ _ _ = none
+  rebases_from (suc fuel) at end is_pointer index offset = do
+    _ ← only_if (ltb at end) tt
+    let code = byte at / 16
+    let n = byte at % 16
+    -- REBASE_OPCODE_DONE, 124 to 128
+    cond (eqb (byte at) 0x00) (only_if (has_ended (at + 1) end) [])
+      -- REBASE_OPCODE_SET_TYPE_IMM with REBASE_TYPE_POINTER, 129 to 140
+      (cond (eqb (byte at) 0x11) (rebases_from fuel (at + 1) end true index offset)
+        -- REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB, 141 to 145
+        (cond (eqb code 2)
+          (do it ← unsigned 10 (at + 1) end; rebases_from fuel it.next end is_pointer n it.value)
+          -- REBASE_OPCODE_ADD_ADDR_ULEB, 146 to 148
+          (cond (eqb (byte at) 0x30)
+            (do it ← unsigned 10 (at + 1) end; rebases_from fuel it.next end is_pointer index (offset + it.value))
+            -- REBASE_OPCODE_DO_REBASE_IMM_TIMES, 152 to 159
+            (cond (eqb code 5 && is_pointer)
+              (do
+                own ← run_of n index offset
+                rest ← rebases_from fuel (at + 1) end is_pointer index (offset + 8 * n)
+                some (own ++ rest))
+              -- REBASE_OPCODE_DO_REBASE_ULEB_TIMES, 160 to 170
+              (cond (eqb (byte at) 0x60 && is_pointer)
+                (do
+                  it ← unsigned 10 (at + 1) end
+                  own ← run_of it.value index offset
+                  rest ← rebases_from fuel it.next end is_pointer index (offset + 8 * it.value)
+                  some (own ++ rest))
+                none)))))
+
+  -- A symbol's name ends with a zero, inside the list.
+  pub record Named : Type 0 where
+    pub name : Name
+    pub next : ℕ
+
+  abbrev pub named : (fuel at end : ℕ) → Option Named
+  named zero _ _ = none
+  named (suc fuel) at end = do
+    _ ← only_if (ltb at end) tt
+    cond (eqb (byte at) 0) (some (record { name = []; next = at + 1 })) do
+      rest ← named fuel (at + 1) end
+      some (record { name = byte at ∷ rest.name; next = rest.next })
+
+  -- What the opcodes before have said of the next pointer.
+  pub record Next : Type 0 where
+    pub has_library : Bool
+    pub symbol : Option Name
+    pub is_pointer : Bool
+    pub index : ℕ
+    pub offset : ℕ
+    pub addend : ℕ
+
+  abbrev pub nothing_yet : Next
+  nothing_yet = record { has_library = false; symbol = none; is_pointer = false; index = 0; offset = 0; addend = 0 }
+
+  abbrev pub binds_from : (fuel at end : ℕ) → Next → Option (List Fixup)
+  binds_from zero _ _ _ = none
+  binds_from (suc fuel) at end next = do
+    _ ← only_if (ltb at end) tt
+    let code = byte at / 16
+    let n = byte at % 16
+    -- BIND_OPCODE_DONE, 189 to 192
+    cond (eqb (byte at) 0x00) (only_if (has_ended (at + 1) end) [])
+      -- BIND_OPCODE_SET_DYLIB_ORDINAL_IMM with the first library, 193 to 197
+      (cond (eqb (byte at) 0x11) (binds_from fuel (at + 1) end (record next { has_library = true }))
+        -- BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM without flags, 212 to 222
+        (cond (eqb (byte at) 0x40)
+          (do
+            it ← named 1024 (at + 1) end
+            binds_from fuel it.next end (record next { symbol = some it.name }))
+          -- BIND_OPCODE_SET_TYPE_IMM with BIND_TYPE_POINTER, 223 to 225
+          (cond (eqb (byte at) 0x51) (binds_from fuel (at + 1) end (record next { is_pointer = true }))
+            -- BIND_OPCODE_SET_ADDEND_SLEB, 226 to 229
+            (cond (eqb (byte at) 0x60)
+              (do
+                it ← signed 10 (at + 1) end
+                binds_from fuel it.next end (record next { addend = it.value }))
+              -- BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB, 230 to 234
+              (cond (eqb code 7)
+                (do
+                  it ← unsigned 10 (at + 1) end
+                  binds_from fuel it.next end (record next { index = n; offset = it.value }))
+                -- BIND_OPCODE_DO_BIND, 238 to 242
+                (cond (eqb (byte at) 0x90 && next.has_library && next.is_pointer)
+                  (do
+                    name ← next.symbol
+                    it ← spot next.index next.offset
+                    rest ← binds_from fuel (at + 1) end (record next { offset = next.offset + 8 })
+                    some (binds it.place name next.addend ∷ rest))
+                  none))))))
+
+-- `struct dyld_info_command`, loader.h, 1385 to 1486: where the lists are, and how long. An empty list has no opcodes. The weak and
+-- the lazy list have to be empty. The last one is of what the program exports, which changes nothing in memory.
+abbrev pub opcodes_at : File → Command → List Segment → Option (List Fixup)
+opcodes_at file c segments = do
+  let word = number 4 file.byte
+  let first = word (c.at + 8)
+  let size = word (c.at + 12)
+  let second = word (c.at + 16)
+  let length = word (c.at + 20)
+  _ ←
+      only_if
+        (eqb c.size 48
+          && leb (first + size) file.size
+          && leb (second + length) file.size
+          && eqb (word (c.at + 28)) 0
+          && eqb (word (c.at + 36)) 0)
+        tt
+  header ← get_elem? segments 0
+  let base = header.address
+  moved ← cond (eqb size 0) (some []) (rebases_from file segments base size first (first + size) false 0 0)
+  found ←
+      cond (eqb length 0) (some [])
+        (binds_from file segments base length second (second + length) (nothing_yet file segments base))
+  _ ← only_if (all_apart (moved ++ found)) tt
+  some (moved ++ found)
