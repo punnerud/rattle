@@ -8,7 +8,7 @@ about a compiler that was built from other sources.
 Valid objects are linked by it and by Apple's ld, and both programs have to say the same. Objects that ask for
 what it can't do, and damaged ones, have to be refused with a message that names the fault, soon and in little
 memory. An object that needs unwind tables, which it leaves out, has to give a warning, and no other."""
-import os, random, re, struct, subprocess, sys, tempfile, time
+import os, random, re, shutil, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,7 +32,8 @@ def dependencies(folder, name):
         yield package or folder, crate or package.rsplit("/", 1)[-1]
 
 
-def build_driver(work, main=ROOT / "tools/arm64-port/P5.1/app/main.rt", uses=None):
+def build_driver(work, main=ROOT / "tools/arm64-port/P5.1/app/main.rt", uses=None, instead={}):
+    """`instead` has other roots for crates."""
     uses = uses or {"compiler/backend/macho": "macho", "compiler/pool": "pool"}
     crates = {}
 
@@ -42,7 +43,7 @@ def build_driver(work, main=ROOT / "tools/arm64-port/P5.1/app/main.rt", uses=Non
             for it in below:
                 add(*it)
             names = ([] if name == "core" else ["core"]) + [it for _, it in below]
-            crates[name] = f"{name}={ROOT}/{folder}/src/lib.rt" + "".join("," + it for it in dict.fromkeys(names))
+            crates[name] = f"{name}={instead.get(name, ROOT / folder / 'src/lib.rt')}" + "".join("," + it for it in dict.fromkeys(names))
 
     for name in LIBRARY:
         add("library/" + name, name)
@@ -374,6 +375,40 @@ def check_bad(work):
             faults.append(f"{name}: exit {code}, {megabytes} MB, {said.strip()!r}, expected {message!r}")
 
 
+SIZES = """#![targets("aarch64-macos", "x86_64-linux")]
+use macho::commons::in_file;
+
+#[unconfined]
+fn main() {
+    for number in [0usize, 0xffff_fffe, 0xffff_ffff, 0x1_0000_0000, 0x1_0000_0001, 0xffff_ffff_ffff_ffff] {
+        match in_file(number) {
+            Ok(size) => println!("{} {}", number, size),
+            Err(message) => println!("{} {}", number, message),
+        }
+    }
+}
+"""
+
+
+def check_sizes(work):
+    """The size check of the common symbols' object, called by itself: a file that reaches it takes about 256 MB, and many GB to link.
+    It is private, so the crate is a copy where only its module and itself are public."""
+    at = work / "sizes"
+    shutil.copytree(ROOT / "compiler/backend/macho/src", at / "src")
+    for name, old in (("lib.rt", "\nmod commons;"), ("commons.rt", "\nfn in_file(")):
+        text = (at / "src" / name).read_text()
+        if text.count(old) != 1:
+            sys.exit(f"{name} has no{old!r}")
+        (at / "src" / name).write_text(text.replace(old, "\npub " + old[1:]))
+    (at / "main.rt").write_text(SIZES)
+    build_driver(at, at / "main.rt", {"compiler/backend/macho": "macho"}, {"macho": at / "src/lib.rt"})
+    most = 2**32 - 1
+    expected = "".join(f"{it} {it if it <= most else 'the common symbols would take 4 GiB or more'}\n" for it in (0, most - 1, most, most + 1, most + 2, 2**64 - 1))
+    result = run([at / "driver"])
+    if (result.returncode, result.stdout) != (0, expected):
+        faults.append(f"the common symbols' sizes: exit {result.returncode}, {result.stdout!r}")
+
+
 def check_damaged(work):
     """Real objects, cut short or with a number changed: linked or refused, never a crash."""
     chance = random.Random(1)
@@ -410,6 +445,7 @@ if __name__ == "__main__":
     check_control(work)
     check_warnings(work)
     check_bad(work)
+    check_sizes(work)
     check_damaged(work)
     for it in faults:
         print("FAULT", it)
