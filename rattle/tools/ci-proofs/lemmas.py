@@ -4,7 +4,8 @@
 
 That test fails if a clause or a spec names a module of a crate's lemmas/, which a reader of the specs may skip. It finds the crates by their
 build files, so it needs a tree with each crate once. For x86-64 that is the original's folders, without ours. For ARM64 it is those with the files of
-over/ in their place, and with our crates, whose build files have no name yet: they get the name that prove.py has for them.
+over/ in their place, and with our crates. The test passes over a crate whose build file has no name, without a word. So such a crate of ours gets the name
+that our scripts have for it, a name that differs from theirs is a fault, and so is any folder with src/ and lemmas/ that has no name in the end.
 It stops at the first thing that it refuses. With `all`, a copy of it goes on and prints the rest too. It needs bash 4.4 or newer, and GNU's sed, find and grep."""
 import os, re, shutil, subprocess, sys, tempfile
 sys.dont_write_bytecode = True
@@ -15,10 +16,20 @@ OURS = "compiler/backend/arm64/"
 NOT_CRATES = ("tools/arm64-port/", "tools/arm64-ladder/", "tools/x86-oracle/", "tools/ci-proofs/")
 
 
+class Fault(Exception): pass
+
+
 def names():
-    """The name of each crate of ours, by its folder, from prove.py."""
+    """The name of each crate of ours, by its folder, from the three scripts."""
     import ci_proofs
-    return {it[0].rstrip("/"): name for name, it in ci_proofs.load().CRATES.items() if it[0].startswith(OURS)}
+    its = ci_proofs.load_script("quick").prove.CRATES  # it loads the baseline's and O3's too
+    return {it[0].rstrip("/"): name for name, it in its.items() if it[0].startswith(OURS)}
+
+
+def name_in(build):
+    """As the test reads it."""
+    found = re.findall(r'^    name = "(\w+)",', open(build).read(), re.M) if os.path.exists(build) else []
+    return found[0] if found else None
 
 
 def lay_out(tree, arm64):
@@ -36,17 +47,20 @@ def lay_out(tree, arm64):
         os.symlink(f"{RATTLE}/{f}", f"{tree}/{to}")
     for folder, name in names().items() if arm64 else ():
         build = f"{tree}/{folder}/BUILD.bazel"
-        if os.path.lexists(build):
-            if re.search(r"^    name = ", open(build).read(), re.M): continue
-            os.remove(build)
+        if (its := name_in(build)) == name: continue
+        if its: raise Fault(f"{folder}/BUILD.bazel says {its}, and our scripts say {name}")
+        if os.path.lexists(build): os.remove(build)
         os.makedirs(os.path.dirname(build), exist_ok=True)
         with open(build, "w") as f: f.write(f'    name = "{name}",\n')
+    unseen = [os.path.relpath(at, tree) for at, folders, _ in os.walk(tree) if {"src", "lemmas"} <= set(folders) and not name_in(at + "/BUILD.bazel")]
+    if unseen: raise Fault("the test would pass over these, as their build files have no name: " + ", ".join(sorted(unseen)))
 
 
 def check(arm64, whole=False):
     """The exit code of the test, and what it printed."""
     with tempfile.TemporaryDirectory() as tree:
-        lay_out(tree, arm64)
+        try: lay_out(tree, arm64)
+        except Fault as e: return 1, f"{e}\n"
         test = f"{RATTLE}/compiler/lemmas_test.sh"
         if whole:
             text = open(test).read().replace("exit 1; }", "bad=1; }") + '[ -z "${bad:-}" ]\n'
