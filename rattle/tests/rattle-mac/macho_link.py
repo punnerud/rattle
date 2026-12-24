@@ -436,7 +436,7 @@ fn main() {
 
 
 def check_halves(work):
-    """A `WordLow` to another section fills 8 bytes. In code with room for only its own 4 it is refused, and not a panic."""
+    """A `WordLow` to another section fills 8 bytes. In code with room for only its own 4 it is refused: the other 4 would land outside the code."""
     at = work / "halves"
     at.mkdir()
     (at / "main.rt").write_text(HALVES)
