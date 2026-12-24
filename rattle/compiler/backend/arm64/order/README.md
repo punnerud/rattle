@@ -57,8 +57,7 @@ needs comes from what the ARM64 model says of each word, with no table of regist
   left out: if a thread runs the same words twice, and each load that a store needs gives the same, then the store does
   the same. There is a test for each way, and one where the store must not need the load (`overwritten_isn't_needed`).
 
-`depends` in `Graph` is still given with a run. Taking it from `Needs` comes with joining the threads, as does showing that the two
-runs run the same words.
+`depends` in `Graph` is given with a run, and `ByWords` takes it from `Needs`: see [below](#from-a-run-of-the-model).
 
 `lemmas/Turns.antt` is a first step to that: a thread's atomic accesses are in the common order as they are in the program, and a store
 that comes after an acquire or a swap can't come before it there.
@@ -73,7 +72,10 @@ does on ARM64 what it can do in turns.** There is one run in turns (`InTurns`), 
 - atomic accesses, and so system calls, come in ARM64's order,
 - and if the run ends, memory ends the same (`ends_the_same`).
 
-What has to hold is about turns only (`NoRaces`), as for x86. Atomic accesses of two sizes to the same bytes count as a race, as MIR's
+What has to hold is about turns only (`NoRaces`). The original asks the same of x86, but of the source: `ThreadsAreCorrect` in
+`refinement/threads/src/Theorem.antt` takes `IsSafe source`, and a race stops MIR's machine with an outcome that isn't safe (`record_access` in
+`logic/semantics/machine/src/History.antt`). The prover shows that of each program. That the compiled words then have no race
+is for the proof that joins the threads, here as there. Atomic accesses of two sizes to the same bytes count as a race, as MIR's
 `conflict` in `logic/semantics/machine/src/History.antt` says.
 
 `Drawn` goes from Arm's rules to what the proof for threads asks (`IsKept` in `Weak`). `IsDrawn` says which events each access has, and nothing
@@ -135,7 +137,8 @@ only, `M7-arm-events`.
 | `OfRun` | What a run on several processors is: steps of the model, with an event for each byte that they load or store |
 | `Machine` | Such a run gives what `Drawn` asks of accesses (`is_drawn`) |
 | `Followed` | Each way in which a write needs a load is an order that Arm promises, so the theorem of `Whole` holds for the model's run (`model_in_turns`) |
-| `Meets` | A run that meets all of it (`meets_all`): a CASALB that fails, its barrier, an LDP, and a store of one of the LDP's registers |
+| `ByWords` | The same where the graph has the words' own dependencies and no others, so nothing is asked of them (`words_in_turns`) |
+| `Meets` | A run that meets all of it (`meets_all`, `meets_by_words`): a CASALB that fails, its barrier, an LDP, and a store of one of the LDP's registers |
 
 A store needs an access and not a whole step. The second half of an LDP gives the second register only, and the second half
 of an STP stores the second register only, so Arm promises no dependency by way of the other half. `Needs` first went by the
@@ -149,10 +152,16 @@ made it, and by `[range([A]; amo; [L])]; po` if the thread did (`root_passed` in
 load reads the store itself, Arm orders nothing, and `Needs` goes on through memory to what the store needed.
 
 What `Followed` asks of the graph is `HasDependencies`: where the words bring something from a load to a plain store, by
-registers or through memory, the events have the dependency. That is Arm's own definition, said of the model's words.
+registers or through memory, the events have the dependency. In `ByWords` they have it by definition: the graph's `depends` is `Needs`,
+so the theorem asks for no dependency. Arm's own are more, as it counts each register that a word reads, and a run that is allowed with more is
+allowed with fewer (`fewer_are_allowed`). What the theorem takes instead is an answer for each pair of events (`Dec`), which says nothing about
+the program. AnTT has no rule that each question has an answer, so it has to be given.
+
+A barrier is a step of the model, by its word: `barrier_of` knows `DMB ISH` and `DMB ISHLD`. A graph has a fence for each such step and no
+others (`fences_it`, `fenced_by`), so none can be made up.
 
 `OfRun` is trusted in the same way as `Graph`: it says what we take a run to be. Two of its conditions are about the code
-and not about the processor. A failed CASAL has a `DMB ISHLD` after it, and LDAR, STLR and the updates are of aligned words.
+and not about the processor. A failed CASAL has the word `DMB ISHLD` after it, before the thread's next access, and LDAR, STLR and the updates are of aligned words.
 
 ## What is still open
 
@@ -170,8 +179,6 @@ and not about the processor. A failed CASAL has a `DMB ISHLD` after it, and LDAR
   Arm's but a promise by the system, and it asks for nothing unless a run says that a thread was started.
 - **The threads aren't joined to the compiler's code yet.** The accesses of a program now come from the ARM64 model, see
   [below](#from-a-run-of-the-model). What is left is:
-  - that the graph's fences are the program's `DMB` words. `is_fenced` asks for a `DMB ISHLD` event after a failed CASAL, but
-    nothing ties that event to a word of the program.
   - a run of several threads that meets it all. In `Meets` the others stand still, and no load finds a
     store by way of an update.
   - system calls, as updates of words of the system, which macOS doesn't promise.
@@ -179,7 +186,7 @@ and not about the processor. A failed CASAL has a `DMB ISHLD` after it, and LDAR
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 117 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 125 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
 already assume. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
 work, nor in 90 million of each dependency on the M3 Pro before. Without the rule, the result does show: on the M3 Pro 786,711 times with

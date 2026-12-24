@@ -1,0 +1,183 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The dependencies of a run are those of its words.** `Followed` asks that the graph has them. Here the graph gets them from the
+-- words and has no others, so nothing is asked. Arm's own are more: it counts each register that a word reads, and we count those that
+-- the word's result goes by. `fewer_are_allowed` says that a run that is allowed with more is allowed with fewer.
+
+from Prim.Native.Nat use ℕ
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use
+    Before, Graph, IsAllowed, IsFormed, Loads, Ob, Stores, after_acquire, after_fence, after_load_fence, after_swap,
+    before_fence, before_load_fence, before_release, depended, in_one, missed, overwritten, release_acquire, same_place, seen, starts,
+    swaps, then_ob
+from Rattle.arm64_order.specs.Lemmas.Followed use HasDependencies, gives, is_its_drawing, its_drawing, its_needs, model_in_turns
+from Rattle.arm64_order.specs.Lemmas.InTurns use InTurns
+from Rattle.arm64_order.specs.Lemmas.Machine use There
+from Rattle.arm64_order.specs.Lemmas.Needed use NeedsIt, needs_later
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Paired use NoRaces
+from Rattle.arm64_order.specs.Lemmas.Places use holds, takes
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code, laws
+from Rattle.arm64_order.specs.Lemmas.Threads use Code, History
+from Rattle.arm64_order.specs.Lemmas.Whole use Ordered, on_arm64
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+-- ## Fewer dependencies allow more
+
+mod _ (g : Graph) (fewer : (load store : ℕ) → Bool) where
+  abbrev pub with_these : Graph
+  with_these = record g { depends = fewer; }
+
+  mod _ (is_fewer : (r w : ℕ) → Loads g r → Stores g w → Before g r w → fewer r w ≡ true → g.depends r w ≡ true) where
+    pub still_ob : {x y : ℕ} → Ob with_these x y → Ob g x y
+    still_ob (seen a b) = seen a b
+    still_ob (missed a b) = missed a b
+    still_ob (overwritten a b) = overwritten a b
+    still_ob (in_one a b c) = in_one a b c
+    still_ob (same_place a b c d) = same_place a b c d
+    still_ob (swaps a) = swaps a
+    still_ob (before_release a b c) = before_release a b c
+    still_ob (after_acquire a b c) = after_acquire a b c
+    still_ob (release_acquire a b c d) = release_acquire a b c d
+    still_ob (after_swap a b c) = after_swap a b c
+    still_ob (before_fence a b c) = before_fence a b c
+    still_ob (after_fence a b c) = after_fence a b c
+    still_ob (before_load_fence a b c) = before_load_fence a b c
+    still_ob (after_load_fence a b c) = after_load_fence a b c
+    still_ob (depended a b c d) = depended a b c (is_fewer _ _ a b c d)
+    still_ob (then_ob a b) = then_ob (still_ob a) (still_ob b)
+    still_ob (starts a b c d) = starts a b c d
+
+    pub fewer_are_allowed : IsAllowed g → IsAllowed with_these
+    fewer_are_allowed allowed = record {
+      external = λ x it. allowed.external x (still_ob it);
+      not_later = allowed.not_later;
+      not_missed = allowed.not_missed;
+      not_reversed = allowed.not_reversed;
+      atomic = allowed.atomic;
+    }
+
+  pub still_formed : IsFormed g → IsFormed with_these
+  still_formed formed = record {
+    initial_apart = formed.initial_apart;
+    initial_first = formed.initial_first;
+    has_source = formed.has_source;
+    are_distinct = formed.are_distinct;
+    are_paired = formed.are_paired;
+    has_load = formed.has_load;
+    stores_once = formed.stores_once;
+  }
+
+-- ## The words' own
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+    (has : HasEvents (arm64 word_at) start parts g r first)
+    (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run first has t j)) where
+  abbrev pub its_code : Code
+  its_code = code (arm64 word_at) start parts
+
+  abbrev pub its_gives : (thread : ℕ) → History
+  its_gives = gives word_at start parts g r is_run first has is_known
+
+  -- The load reads the thread's own store.
+  abbrev pub ReadsOwn : (thread store load : ℕ) → Type 0
+  ReadsOwn t k l =
+      (a : ℕ) × (its_code.reads t l (its_gives t) a ≡ true)
+      × (r.store t (parts.number t k) a ≡ g.source (r.load t (parts.number t l) a))
+
+  -- One is a load of access `from` and the other a plain store of access `to`, and `Needs` has a way between those.
+  pub record ByWords (load store : ℕ) : Type 0 where
+    pub thread : ℕ
+    pub from : ℕ
+    pub to : ℕ
+    pub loaded : ℕ
+    pub stored : ℕ
+    pub is_there : There (arm64 word_at) start parts g r is_run first has thread to
+    pub does_store : r.stores_too thread (parts.number thread to) ≡ true
+    pub is_plain : its_code.is_atomic thread to (its_gives thread) ≡ false
+    pub does_read : its_code.reads thread from (its_gives thread) loaded ≡ true
+    pub does_cover : its_code.covers thread to (its_gives thread) stored ≡ true
+    pub is_load : r.load thread (parts.number thread from) loaded ≡ load
+    pub is_store : r.store thread (parts.number thread to) stored ≡ store
+    pub needs : NeedsIt word_at start parts its_gives ReadsOwn thread from to
+
+  -- This decides nothing about the program: it is only how a `Bool` can say it.
+  mod _ (is_dependency : (load store : ℕ) → Dec (ByWords load store)) where
+    abbrev pub of_words : Graph
+    of_words = with_these g (λ load store. holds (is_dependency load store))
+
+    abbrev pub run_of_words : Run (arm64 word_at) start parts of_words
+    run_of_words = record {
+      ran = r.ran;
+      before = r.before;
+      load = r.load;
+      store = r.store;
+      piece_of = r.piece_of;
+      stores_too = r.stores_too;
+    }
+
+    pub is_run_of_words : IsRun (arm64 word_at) start parts of_words run_of_words
+    is_run_of_words = record {
+      begins = is_run.begins;
+      goes_on = is_run.goes_on;
+      from_the_start = is_run.from_the_start;
+      has_all = is_run.has_all;
+      has_once = is_run.has_once;
+      not_empty = is_run.not_empty;
+      orders_alone = is_run.orders_alone;
+    }
+
+    pub has_of_words : HasEvents (arm64 word_at) start parts of_words run_of_words first
+    has_of_words = record {
+      loads_it = has.loads_it;
+      stores_it = has.stores_it;
+      which_store = has.which_store;
+      leaves_it = has.leaves_it;
+      belongs = has.belongs;
+      starts_with = has.starts_with;
+      one_load = has.one_load;
+      one_store = has.one_store;
+      fences_it = has.fences_it;
+      fenced_by = has.fenced_by;
+      is_fenced = has.is_fenced;
+    }
+
+    mod _ (formed : IsFormed of_words) (allowed : IsAllowed of_words) (ordered : Ordered of_words) where
+      pub words_depend :
+          HasDependencies word_at start parts of_words run_of_words is_run_of_words first has_of_words is_known formed allowed ordered
+      words_depend t i j is_there does_store is_plain needs reads =
+          (needs_later needs, reads.1, λ a b does_read does_cover.
+            takes (is_dependency (r.load t (parts.number t i) a) (r.store t (parts.number t j) b)) (record {
+              thread = t;
+              from = i;
+              to = j;
+              loaded = a;
+              stored = b;
+              is_there = is_there;
+              does_store = does_store;
+              is_plain = is_plain;
+              does_read = does_read;
+              does_cover = does_cover;
+              is_load = refl;
+              is_store = refl;
+              needs = needs;
+            }))
+
+      mod _ (no_races : NoRaces its_code first) where
+        abbrev pub WordsInTurns : Type 0
+        WordsInTurns =
+            InTurns (on_arm64
+              (its_drawing word_at start parts of_words run_of_words is_run_of_words first has_of_words is_known) first
+              (is_its_drawing word_at start parts of_words run_of_words is_run_of_words first has_of_words is_known) formed allowed
+              parts.limit (laws (arm64 word_at) start parts) no_races
+              (its_needs word_at start parts of_words run_of_words is_run_of_words first has_of_words is_known formed allowed ordered)
+              ordered)
+
+        -- **The theorem, with nothing asked of the dependencies.**
+        pub words_in_turns : WordsInTurns
+        words_in_turns =
+            model_in_turns word_at start parts of_words run_of_words is_run_of_words first has_of_words is_known formed allowed ordered
+              no_races words_depend

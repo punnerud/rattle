@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -190,7 +190,15 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a store may leave another value", OF_RUN, "            × (g.value (r.store t n a) ≡ steps.leaves (r.before t n) (got t n) a)", "            × (g.value (r.store t n a) ≡ g.value (r.store t n a))", "its_value"),
     ("a load may be said to store", OF_RUN, "may_store (loads _ _ _) it = it ≡ false", "may_store (loads _ _ _) it = Unit", "left_is"),
     ("an update that stores nothing may leave something else", OF_RUN, "in_all parts.limit (does_here t n) a ≡ true → steps.leaves (r.before t n) (got t n) a ≡ got t n a", "in_all parts.limit (does_here t n) a ≡ true → got t n a ≡ got t n a", "wrote_it"),
-    ("the barrier after a CASAL that fails may be missing", OF_RUN, "× LoadFences g f ×", "× (f ≡ f) ×", "is_drawn"),
+    ("the barrier after a CASAL that fails may be missing", OF_RUN, "(steps.orders (r.before t m) ≡ some load_fence)", "(m ≡ m)", "is_drawn"),
+    ("the barrier after a CASAL that fails may come too late", OF_RUN, "× (n < m) × (m < later) ×", "× (n < m) × (m ≤ later) ×", "is_drawn"),
+    ("a barrier's event may be of another kind", OF_RUN, "× In f g.size × (g.kind f ≡ kind) ×", "× In f g.size × (g.kind f ≡ g.kind f) ×", "is_drawn"),
+    ("any word is a barrier", ON_ARM64, "(some load_fence) none)\n\n-- No thread", "(some load_fence) (some fence))\n\n-- No thread", "barrier_is"),
+    ("DMB ISHST is a barrier for loads", ON_ARM64, "cond (eqb word 0xD50339BF) (some load_fence) none", "cond (eqb word 0xD5033ABF) (some load_fence) none", "barrier_is"),
+    ("a run with fewer dependencies is allowed with more", BY_WORDS, "fewer r w ≡ true → g.depends r w ≡ true) where", "g.depends r w ≡ true → fewer r w ≡ true) where", "still_ob"),
+    ("the graph has a dependency where the words have none", BY_WORDS, "holds (is_dependency load store))", "true)", "allowed_by_words"),
+    ("a dependency is of the access and not of its bytes", BY_WORDS, "stored ≡ store\n", "stored ≡ load\n", "words_depend"),
+    ("a store depends on what comes after it", BY_WORDS, "its_gives ReadsOwn thread from to", "its_gives ReadsOwn thread to from", "words_depend"),
     # By the access and not by the step, and a run that meets it all.
     ("the other half of an LDP goes to the first register too", NEEDS, "registers a ≡ false → one a ≡ other a", "registers a ≡ false → one a ≡ one a", "ldp_second"),
     ("a store needs what the byte after it comes from", NEEDS, "pub not_after : far < parts.offset t access + parts.size t access", "pub not_after : far < suc (parts.offset t access + parts.size t access)", "needs_first_half"),
