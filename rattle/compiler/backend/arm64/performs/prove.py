@@ -230,7 +230,7 @@ WRONG = [
     ("a branch to a symbol skips one word less", SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5", "o3_bytes contracts"),
     ("the linker fills in the word before the last", RELOCATED, "offset = end - 4; target", "offset = end - 8; target", "o3_bytes contracts"),
     ("a line without a symbol may have a relocation", RELOCATED, "× (it ≡ reference it.target end)", "× (it ≡ it)", "o3_bytes contracts"),
-    ("a relocation to an address, and not a distance", RELOCATED, "field = Near;", "field = Rattle.object.types.Abs64;", "o3_bytes contracts"),
+    ("a relocation to an address, and not a distance", RELOCATED, "field = NearWord;", "field = Rattle.object.types.Abs64;", "o3_bytes contracts"),
     ("a flag stays alive across a call", CLOBBERING, "AreResumed (clobber registers (junk_of (layout it) after))", "AreResumed (record (clobber registers (junk_of (layout it) after)) { flags = registers.flags })", "o3_emission contracts"),
     ("a called symbol gets the caller's flags", BEHAVES, "record (outside core) {", "record core {", "o3_bytes contracts"),
     ("a function called by its address gets the caller's flags", BEHAVES, "leaves (Inst.CallTo _) = true", "leaves (Inst.CallTo _) = false", "o3_bytes contracts"),
