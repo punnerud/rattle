@@ -166,7 +166,13 @@ QUIETLY = A + "performs/specs/Forms/Quietly.antt"
 QUIET_CODE = A + "performs/src/quietly.rt"
 BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
+WRAPPER = O + "lowering/src/shared/wrapper.rt"
 WRONG = [
+    ("a wrapper reads the slot that another thread may be filling with a plain load", WRAPPER, [
+        (WRAPPER, "Instruction::load_shared(Rax, at(R10, FIRST_SLOT))", "Mov(Rax, Mem(at(R10, FIRST_SLOT)))"),
+        # or the answer would be refused for a name, not for the instruction
+        (O + "lowering/proofs/Answers/Shared/Wrapper.antt", "(known.load_shared.ensures.value, known.at.ensures.value) at known.emit.", "known.at.ensures.value at known.emit."),
+    ], None, "to_mid theorem"),
     ("only a comment", COMMON, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
     ("the carry isn't inverted after ADDS", OPERATIONS, "0xAB000000) d d m, flip", "0xAB000000) d d m, 0xD503201F", "arm64_performs contracts"),
     ("CMP is CMN", OPERATIONS, "0xEB000000) 31 d m ]", "0xAB000000) 31 d m ]", "arm64_performs contracts"),

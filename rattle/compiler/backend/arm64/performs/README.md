@@ -159,6 +159,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
   in the place of `LDAR`, or a `NOP` in the place of the barrier, would be refused only since the theorem names the word.
   These five are all that `sync_words` has, and any other atomic form refuses its function. A new one needs a place in the
   memory model first. The order itself belongs to M7.4.
+  A wrapper of a shared generic function reads the slot that says whether its table is filled with `LDAR` too. `to_mid`'s
+  theorem names that instruction, and refused the plain load that was there at first.
 - 14 modules that these crates have on x86-64: [`left_out.tsv`](left_out.tsv) names them. They are about x86's own bytes, such as its patches of
   distances, and files in `over/` stand in for those that O3's emission needs. `prove.py` says `accepted in part` of such a crate, and
   fails if the list differs.
