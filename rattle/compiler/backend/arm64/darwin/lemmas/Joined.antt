@@ -1,0 +1,439 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The six routines for threads and pages in an object of their own, linked after another object. What the linker asks of the
+-- first alone, and of the six, it then has of both. So a program that has them needs no other proof of the rest.
+
+use Arm64.Decode
+from Arm64.Decode use decode
+use Arm64.Richer
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Loose use IsLoose, IsLooseLinked, StaysLoose
+from Rattle.arm64_darwin.specs.Lemmas.Routed use HasRoutine
+from Rattle.arm64_darwin.specs.Lemmas.Sample use IsFine, IsSmall
+from Rattle.arm64_darwin.specs.Lemmas.ShortCode use map_code, unmap_code, wait_code, wake_code
+from Rattle.arm64_darwin.specs.Lemmas.Slots use
+    code_is_fine, each_has, each_reaches_in, have_slots, tested, unnamed
+from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use spawn_code, spawn_leaves_sp
+from Rattle.arm64_darwin.specs.Lemmas.Threading use ThreadRoutines, remap_code
+from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.base.specs.Item use input_bounds_id
+from Rattle.link.specs.Link use
+    AllTargets, Defines, IsDefined, MayUse, definitions_of, is_thread_local, suits
+from Rattle.object.specs.Code use AreInside, Code, are_inside, little_endian
+from Rattle.object.specs.Contents use pointers_of, relocations_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use
+    LocalsEnd, MapPages, Marker, RemapPages, Runtime, Settings, Spawn, Start, UnmapPages, Wait, Wake,
+    contents-Contents as Kinds, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
+from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
+from RattleLanguage.Options use all
+from RattleLemmas.Proofs.Quantifiers use
+    All-append, All-head, All-tail, All_of_all, AllPairs-cons, Any-cons, Any-head
+from RattleLemmas.Quantifiers use All, AllPairs, Any
+use RattleTables.Table
+from native.Bool use eqb, ltb
+from native.List use get_or, length, length-append
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Lists, one after the other
+
+any_left : {A : Type 0} (P : A → Type 0) (xs ys : List A) → Any P xs → Any P (xs ++ ys)
+any_left _ [] _ (_, _, never, _, _) = absurd (omega only never)
+any_left P (x ∷ xs) ys (zero, _, _, is, holds) = Any-head P x (xs ++ ys) (rw (sym is) at holds)
+any_left P (x ∷ xs) ys (suc k, it, inside, is, holds) =
+    Any-cons P x (xs ++ ys) (any_left P xs ys (k, it, omega only inside, is, holds))
+
+pairs_append : {A : Type 0} (R : A → A → Type 0) (xs ys : List A)
+    → AllPairs R xs
+    → AllPairs R ys
+    → All (λ x. All (R x) ys) xs
+    → AllPairs R (xs ++ ys)
+pairs_append _ [] _ _ later _ = later
+pairs_append R (x ∷ xs) ys earlier later across =
+    AllPairs-cons R x (xs ++ ys)
+      (All-append (R x) xs ys
+        (λ j d inside. earlier 0 (suc j) d (omega only) (omega only inside))
+        (All-head (λ it. All (R it) ys) x xs across))
+      (pairs_append R xs ys
+        (λ i j d before inside. earlier (suc i) (suc j) d (omega only before) (omega only inside))
+        later (All-tail (λ it. All (R it) ys) x xs across))
+
+pub in_later : (it : Definition) (all more : List Definition)
+    → Table.IsIn it more
+    → Table.IsIn it (all ++ more)
+in_later _ [] _ is = is
+in_later it (_ ∷ rest) more is = inr (in_later it rest more is)
+
+-- ## The object
+
+abbrev the_symbols : ℕ → Symbol
+the_symbols zero = Runtime MapPages
+the_symbols (suc zero) = Runtime UnmapPages
+the_symbols (suc (suc zero)) = Runtime RemapPages
+the_symbols (suc (suc (suc zero))) = Runtime Spawn
+the_symbols (suc (suc (suc (suc zero)))) = Runtime Wait
+the_symbols _ = Runtime Wake
+
+abbrev the_codes : ℕ → Code
+the_codes zero = map_code
+the_codes (suc zero) = unmap_code
+the_codes (suc (suc zero)) = remap_code
+the_codes (suc (suc (suc zero))) = spawn_code
+the_codes (suc (suc (suc (suc zero)))) = wait_code
+the_codes _ = wake_code
+
+abbrev one_of_them : ℕ → Definition
+one_of_them n = unnamed (the_symbols n) (Kinds.Code (the_codes n))
+
+abbrev pub thread_items : List Definition
+thread_items = [
+    one_of_them 0, one_of_them 1, one_of_them 2, one_of_them 3, one_of_them 4, one_of_them 5 ]
+
+abbrev pub thread_object : Object
+thread_object = record { definitions = thread_items; imports = [] }
+
+each_of_them : (P : Definition → Type 0) → ((n : ℕ) → P (one_of_them n)) → All P thread_items
+each_of_them _ each zero _ _ = each 0
+each_of_them _ each (suc zero) _ _ = each 1
+each_of_them _ each (suc (suc zero)) _ _ = each 2
+each_of_them _ each (suc (suc (suc zero))) _ _ = each 3
+each_of_them _ each (suc (suc (suc (suc zero)))) _ _ = each 4
+each_of_them _ each (suc (suc (suc (suc (suc zero))))) _ _ = each 5
+each_of_them _ _ (suc (suc (suc (suc (suc (suc _)))))) _ never = absurd (omega only never)
+
+-- No other item of a program has one of these names.
+abbrev pub is_for_threads : Symbol → Bool
+is_for_threads (Runtime MapPages) = true
+is_for_threads (Runtime UnmapPages) = true
+is_for_threads (Runtime RemapPages) = true
+is_for_threads (Runtime Spawn) = true
+is_for_threads (Runtime Wait) = true
+is_for_threads (Runtime Wake) = true
+is_for_threads _ = false
+
+are_for_threads : All (λ it. is_for_threads (symbol_of it) ≡ true) thread_items
+are_for_threads zero _ _ = refl
+are_for_threads (suc zero) _ _ = refl
+are_for_threads (suc (suc zero)) _ _ = refl
+are_for_threads (suc (suc (suc zero))) _ _ = refl
+are_for_threads (suc (suc (suc (suc zero)))) _ _ = refl
+are_for_threads (suc (suc (suc (suc (suc zero))))) _ _ = refl
+are_for_threads (suc (suc (suc (suc (suc (suc _)))))) _ never = absurd (omega only never)
+
+-- ## Each of the six is an item that the linker takes
+
+all_inside : (relocations : List (Relocation Symbol)) (size : ℕ)
+    → are_inside relocations size ≡ true
+    → AreInside relocations size
+all_inside [] _ _ _ _ never = absurd (omega only never)
+all_inside (_ ∷ _) _ good zero _ _ = grind_qf only good
+all_inside (_ ∷ rest) size good (suc k) default inside =
+    all_inside rest size (grind_qf only good) k default (omega only inside)
+
+-- What a computation can tell of one.
+abbrev is_good : Code → Bool
+is_good code =
+    ltb 0 (length code.bytes)
+    && (ltb (length code.bytes) (2 ^ 16)
+        && (are_inside code.relocations (length code.bytes)
+          && (have_slots code.relocations && all (λ byte. ltb byte 256) code.bytes)))
+
+fits_slot : (code : Code) → is_good code ≡ true → FitsSlot code
+fits_slot code good =
+    let closed : have_slots code.relocations ≡ true = grind_qf only good in
+    record {
+      has_room = (grind_qf only good, grind_qf only good);
+      slide = λ k default inside. (each_has code.relocations k default closed inside).0;
+      are_inside = all_inside code.relocations (length code.bytes) (grind_qf only good);
+      are_bytes = tested code.bytes (grind_qf only good);
+    }
+
+map_is_good : is_good map_code ≡ true
+unfolding code_bytes little_endian
+map_is_good = refl
+
+map_is_loose : IsLoose (unnamed (Runtime MapPages) (Kinds.Code map_code))
+unfolding code_bytes little_endian decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+map_is_loose = refl
+
+unmap_is_good : is_good unmap_code ≡ true
+unfolding code_bytes little_endian
+unmap_is_good = refl
+
+unmap_is_loose : IsLoose (unnamed (Runtime UnmapPages) (Kinds.Code unmap_code))
+unfolding code_bytes little_endian decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+unmap_is_loose = refl
+
+remap_is_good : is_good remap_code ≡ true
+unfolding code_bytes little_endian
+remap_is_good = refl
+
+remap_is_loose : IsLoose (unnamed (Runtime RemapPages) (Kinds.Code remap_code))
+unfolding code_bytes little_endian decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+remap_is_loose = refl
+
+spawn_is_good : is_good spawn_code ≡ true
+unfolding code_bytes little_endian
+spawn_is_good = refl
+
+spawn_length : length spawn_code.bytes ≡ 708
+unfolding code_bytes little_endian
+spawn_length = refl
+
+-- It has addresses as well, so its words are looked at as the linker leaves them.
+spawn_is_loose : IsLooseLinked (unnamed (Runtime Spawn) (Kinds.Code spawn_code))
+spawn_is_loose = record {
+  code = spawn_code;
+  is_code = refl;
+  is_shared = refl;
+  leaves = λ address base are_close fits.
+      spawn_leaves_sp address base (are_close (Marker LocalsEnd) refl)
+        (omega only (fits, spawn_length));
+}
+
+wait_is_good : is_good wait_code ≡ true
+unfolding code_bytes little_endian
+wait_is_good = refl
+
+wait_is_loose : IsLoose (unnamed (Runtime Wait) (Kinds.Code wait_code))
+unfolding code_bytes little_endian decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+wait_is_loose = refl
+
+wake_is_good : is_good wake_code ≡ true
+unfolding code_bytes little_endian
+wake_is_good = refl
+
+wake_is_loose : IsLoose (unnamed (Runtime Wake) (Kinds.Code wake_code))
+unfolding code_bytes little_endian decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+wake_is_loose = refl
+
+closed : (n : ℕ) → have_slots (the_codes n).relocations ≡ true
+closed zero = refl
+closed (suc zero) = refl
+closed (suc (suc zero)) = refl
+closed (suc (suc (suc zero))) = refl
+closed (suc (suc (suc (suc zero)))) = refl
+closed (suc (suc (suc (suc (suc _))))) = refl
+
+are_good : (n : ℕ) → is_good (the_codes n) ≡ true
+are_good zero = map_is_good
+are_good (suc zero) = unmap_is_good
+are_good (suc (suc zero)) = remap_is_good
+are_good (suc (suc (suc zero))) = spawn_is_good
+are_good (suc (suc (suc (suc zero)))) = wait_is_good
+are_good (suc (suc (suc (suc (suc _))))) = wake_is_good
+
+suit : (n : ℕ) → suits (the_symbols n) (Kinds.Code (the_codes n)) ≡ true
+suit zero = refl
+suit (suc zero) = refl
+suit (suc (suc zero)) = refl
+suit (suc (suc (suc zero))) = refl
+suit (suc (suc (suc (suc zero)))) = refl
+suit (suc (suc (suc (suc (suc _))))) = refl
+
+are_fine : (n : ℕ) → IsFine (one_of_them n)
+are_fine n = code_is_fine (the_symbols n) (the_codes n) (suit n) (fits_slot (the_codes n) (are_good n))
+
+loose : (n : ℕ) → StaysLoose (one_of_them n)
+loose zero = inl map_is_loose
+loose (suc zero) = inl unmap_is_loose
+loose (suc (suc zero)) = inl remap_is_loose
+loose (suc (suc (suc zero))) = inr spawn_is_loose
+loose (suc (suc (suc (suc zero)))) = inl wait_is_loose
+loose (suc (suc (suc (suc (suc _))))) = inl wake_is_loose
+
+pub they_are_loose : All StaysLoose thread_items
+they_are_loose = each_of_them StaysLoose loose
+
+pub they_have_no_locals : All (λ it. is_thread_local it.contents ≡ false) thread_items
+they_have_no_locals = each_of_them (λ it. is_thread_local it.contents ≡ false) λ _. refl
+
+pub they_have_no_pointers : All (λ it. length (pointers_of it.contents) ≡ 0) thread_items
+they_have_no_pointers = each_of_them (λ it. length (pointers_of it.contents) ≡ 0) λ _. refl
+
+-- They differ from each other.
+number : Symbol → ℕ
+number (Runtime MapPages) = 0
+number (Runtime UnmapPages) = 1
+number (Runtime RemapPages) = 2
+number (Runtime Spawn) = 3
+number (Runtime Wait) = 4
+number _ = 5
+
+their_numbers : (k : ℕ) (default : Definition)
+    → k < 6
+    → number (symbol_of (get_or thread_items k default)) ≡ k
+unfolding number
+their_numbers zero _ _ = refl
+their_numbers (suc zero) _ _ = refl
+their_numbers (suc (suc zero)) _ _ = refl
+their_numbers (suc (suc (suc zero))) _ _ = refl
+their_numbers (suc (suc (suc (suc zero)))) _ _ = refl
+their_numbers (suc (suc (suc (suc (suc zero))))) _ _ = refl
+their_numbers (suc (suc (suc (suc (suc (suc _)))))) _ never = absurd (omega only never)
+
+they_differ : AllPairs (λ a b. symbol_of a ≢ symbol_of b) thread_items
+they_differ i j default before inside same =
+    omega only (ap number same, their_numbers i default (omega only (before, inside)),
+      their_numbers j default (omega only inside), before)
+
+-- ## Both, linked
+
+-- The second object is there if the program has threads.
+abbrev pub joined : (threads : Bool) (first : Object) → List Object
+joined threads first = first ∷ cond threads [ thread_object ] []
+
+pub all_joined : (P : Definition → Type 0) (threads : Bool) (first : Object)
+    → All P (definitions_of [ first ])
+    → All P thread_items
+    → All P (definitions_of (joined threads first))
+all_joined P true first own theirs =
+    All-append P first.definitions (thread_items ++ [])
+      (subst (All P) (append-nil first.definitions) own)
+      theirs
+all_joined _ false _ own _ = own
+
+pub number_joined : (threads : Bool) (first : Object)
+    → length (definitions_of (joined threads first)) ≤ length (definitions_of [ first ]) + 6
+number_joined true first =
+    omega only (length-append first.definitions (thread_items ++ []),
+      length-append first.definitions [])
+number_joined false _ = omega only
+
+pub has_thread_routines : (threads : Bool) (first : Object)
+    → threads ≡ true
+    → ThreadRoutines (definitions_of (joined threads first))
+has_thread_routines false _ never = cc only never
+has_thread_routines true first _ = record {
+  maps = own 0 (inl refl);
+  unmaps = own 1 (inr (inl refl));
+  remaps = own 2 (inr (inr (inl refl)));
+  spawns = own 3 (inr (inr (inr (inl refl))));
+  waits = own 4 (inr (inr (inr (inr (inl refl)))));
+  wakes = own 5 (inr (inr (inr (inr (inr (inl refl))))));
+}
+  where
+    own : (n : ℕ)
+        → Table.IsIn (one_of_them n) thread_items
+        → HasRoutine (definitions_of [ first, thread_object ]) (the_symbols n) (the_codes n)
+    own n is = (one_of_them n,
+        as_indexed _ (definitions_of [ first, thread_object ])
+          (in_later _ first.definitions (thread_items ++ []) is),
+        refl, refl)
+
+mod _ (first : Object) where
+  abbrev both : List Object
+  both = [ first, thread_object ]
+
+  wider : (P : Definition → Type 0)
+      → Any P (definitions_of [ first ])
+      → Any P (definitions_of both)
+  wider P has =
+      any_left P first.definitions (thread_items ++ [])
+        (subst (Any P) (append-nil first.definitions) has)
+
+  by_origin : (test : Bool) {A B C : Type 0}
+      → (A → B)
+      → elim test [ true ↦ A | false ↦ C ]
+      → elim test [ true ↦ B | false ↦ C ]
+  by_origin true more has = more has
+  by_origin false _ has = has
+
+  may_still : (object : Object) (symbol : Symbol)
+      → MayUse [ first ] object symbol
+      → MayUse both object symbol
+  may_still _ (Symbol.Marker _) _ = tt
+  may_still _ (Symbol.Runtime name) has = wider (λ it. symbol_of it ≡ Runtime name) has
+  may_still _ (Symbol.Static id) has =
+      by_origin (eqb id input_bounds_id) (wider (λ it. symbol_of it ≡ Symbol.Static id)) has
+  may_still _ (Symbol.Function _) has = has
+  may_still _ (Symbol.ThreadLocal _) has = has
+  may_still _ (Symbol.Recipe _) has = has
+  may_still _ (Symbol.Thunk _) has = has
+  may_still _ (Symbol.Descriptors _) has = has
+  may_still _ (Symbol.Shortcut _) has = has
+
+  mod _ (has_settings : Defines [ first ] (Runtime Settings)) where
+    -- They refer to the settings, and to what the linker defines.
+    abbrev is_theirs : Symbol → Bool
+    is_theirs (Runtime Settings) = true
+    is_theirs (Symbol.Marker _) = true
+    is_theirs _ = false
+
+    may_refer : (symbol : Symbol) → is_theirs symbol ≡ true → MayUse both thread_object symbol
+    may_refer (Runtime Settings) _ = wider (λ it. symbol_of it ≡ Runtime Settings) has_settings
+    may_refer (Symbol.Marker _) _ = tt
+    may_refer _ never = absurd (cc only never)
+
+    refer : (n : ℕ) → all (λ r. is_theirs r.target) (the_codes n).relocations ≡ true
+    refer zero = refl
+    refer (suc zero) = refl
+    refer (suc (suc zero)) = refl
+    refer (suc (suc (suc zero))) = refl
+    refer (suc (suc (suc (suc zero)))) = refl
+    refer (suc (suc (suc (suc (suc _))))) = refl
+
+    targets : (n : ℕ) → AllTargets (MayUse both thread_object) (one_of_them n)
+    targets n =
+        (λ k default inside.
+            let all = (the_codes n).relocations in
+            ((each_has all k default (closed n) inside).0,
+              may_refer (get_or all k default).target
+                (All_of_all (λ r. is_theirs r.target) all (refer n) k default inside)),
+          λ _ _ never. absurd (omega only never))
+
+    pub is_small_joined : (threads : Bool)
+        → IsSmall [ first ]
+        → length (definitions_of [ first ]) ≤ 506
+        → All (λ it. is_for_threads (symbol_of it) ≡ false) (definitions_of [ first ])
+        → All (λ it. have_slots (relocations_of it.contents) ≡ true) (definitions_of [ first ])
+        → IsSmall (joined threads first)
+    is_small_joined false small _ _ _ = small
+    is_small_joined true small few others are_closed = record {
+      are_few = omega only (number_joined true first, few);
+      are_fine = all_joined IsFine true first small.are_fine (each_of_them IsFine are_fine);
+      are_distinct =
+          pairs_append (λ a b. symbol_of a ≢ symbol_of b) first.definitions (thread_items ++ [])
+            (subst (AllPairs λ a b. symbol_of a ≢ symbol_of b) (append-nil first.definitions)
+              small.are_distinct)
+            they_differ
+            λ i a before j b inside same.
+              let not_one = subst (All λ it. is_for_threads (symbol_of it) ≡ false)
+                (append-nil first.definitions) others i a before in
+              let one = are_for_threads j b inside in
+              absurd (false≢true (sym not_one ∙ ap is_for_threads same ∙ one));
+      has_start = wider (λ it. symbol_of it ≡ Runtime Start) small.has_start;
+      has_imports = imports;
+      has_targets = its_targets;
+      each_reaches = λ size is_small.
+          each_reaches_in (definitions_of both) size is_small (
+            all_joined (λ it. have_slots (relocations_of it.contents) ≡ true) true first are_closed
+              (each_of_them (λ it. have_slots (relocations_of it.contents) ≡ true) closed));
+    }
+      where
+        imports : All (λ (object : Object). All (IsDefined both) object.imports) both
+        imports zero _ _ = λ k default inside.
+            wider (λ it. it.declaration ≡ get_or first.imports k default)
+              (small.has_imports 0 first (omega only) k default inside)
+        imports (suc zero) _ _ = λ _ _ never. absurd (omega only never)
+        imports (suc (suc _)) _ never = absurd (omega only never)
+
+        its_targets :
+            All (λ (object : Object). All (AllTargets (MayUse both object)) object.definitions) both
+        its_targets zero _ _ = λ k default inside.
+            let it = get_or first.definitions k default in
+            let (relocations, pointers) =
+              small.has_targets 0 first (omega only) k default inside in
+            (λ i one within.
+                let (slides, may) = relocations i one within in
+                (slides, may_still first (get_or (relocations_of it.contents) i one).target may),
+              λ i one within.
+                may_still first (get_or (pointers_of it.contents) i one).target
+                  (pointers i one within))
+        its_targets (suc zero) _ _ = each_of_them (AllTargets (MayUse both thread_object)) targets
+        its_targets (suc (suc _)) _ never = absurd (omega only never)

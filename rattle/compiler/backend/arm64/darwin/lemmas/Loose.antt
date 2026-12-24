@@ -61,6 +61,20 @@ contents_are_loose _ _ = true
 abbrev pub IsLoose : Definition → Type 0
 IsLoose it = contents_are_loose (symbol_of it) it.contents ≡ true
 
+-- An address that the linker fills in is no whole word. Code that has one shows for itself that it leaves SP alone, wherever
+-- the linker puts it and what it refers to.
+pub record IsLooseLinked (it : Definition) : Type 0 where
+  pub code : Code
+  pub is_code : it.contents ≡ Kinds.Code code
+  pub is_shared : is_local (symbol_of it) ≡ false
+  pub leaves : (address : Symbol → ℕ) (base : ℕ)
+      → ((symbol : Symbol) → is_from_linux symbol ≡ false → address symbol ≤ 2 ^ 25)
+      → base + length code.bytes ≤ 2 ^ 25
+      → all_leave_sp (relocate address base code.relocations code.bytes) ≡ true
+
+abbrev pub StaysLoose : Definition → Type 0
+StaysLoose it = IsLoose it ⊎ IsLooseLinked it
+
 -- ## A word among others
 
 put_first : (word a b c d : ℕ) (rest : List ℕ)
@@ -108,7 +122,7 @@ is_short from to near close =
       | inr behind ↦ inr (omega only (near, close, behind))
     ]
 
-distance_leaves_sp :
+pub distance_leaves_sp :
     (from to : ℕ) → from ≤ 2 ^ 25 → to ≤ 2 ^ 25 → leaves_sp (distance from to) ≡ true
 distance_leaves_sp from to near close =
     rw (is_no_instruction (distance from to) (is_short from to near close)) refl
@@ -178,6 +192,27 @@ mod _ (mapped : Mapped) (is_small : mapped.program.offset (Marker LocalsEnd) ≤
   contents_leave _ (Kinds.ThreadLocal _ _) _ is _ = rw is refl
   contents_leave _ (Kinds.Cache _ _) _ is _ = rw is refl
 
+  linked_leaves : (it : Definition)
+      → IsIn (items mapped) it
+      → IsLooseLinked it
+      → item_leaves_sp mapped it ≡ true
+  linked_leaves it is_item loose =
+      let offset = mapped.program.offset in
+      let start = start_of_item offset it in
+      let code = loose.code in
+      let bounds = mapped.program.has_bounds in
+      let held = has_item mapped is_item in
+      let in_range = rw loose.is_code at held.is_in_range in
+      let size = ap size_of loose.is_code in
+      let starts_a_word : address_of mapped (symbol_of it) % 4 ≡ 0 = elim held.starts_a_slot [
+        | inl (id, is_one) ↦ absurd (grind_qf only (ap is_local is_one, loose.is_shared))
+        | inr slot ↦ omega only (slot, bounds.is_aligned)
+      ] in
+      let words : all_leave_sp (relocate offset start code.relocations code.bytes) ≡ true =
+        loose.leaves offset start (λ symbol is. omega only (bounds.last symbol is, is_small))
+          (omega only (in_range, size, bounds.has_locals, is_small)) in
+      rw loose.is_code (grind_qf only (starts_a_word, words))
+
   each_leaves : (among : List Definition)
       → ((k : ℕ) (default : Definition)
           → k < length among
@@ -188,8 +223,11 @@ mod _ (mapped : Mapped) (is_small : mapped.program.offset (Marker LocalsEnd) ≤
       each_leaves rest λ k default inside. each (suc k) default (omega only inside))
 
   pub loose_code_leaves_sp :
-      All IsLoose (items mapped) → code_leaves_sp mapped (items mapped) ≡ true
+      All StaysLoose (items mapped) → code_leaves_sp mapped (items mapped) ≡ true
   loose_code_leaves_sp loose = each_leaves (items mapped) λ k default inside.
       let it = get_or (items mapped) k default in
-      contents_leave it it.contents (index_is_in (items mapped) k default inside) refl
-        (loose k default inside)
+      let is_item = index_is_in (items mapped) k default inside in
+      elim (loose k default inside) [
+        | inl one ↦ contents_leave it it.contents is_item refl one
+        | inr linked ↦ linked_leaves it is_item linked
+      ]
