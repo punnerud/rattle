@@ -32,6 +32,7 @@ Homebrew installs Bash and Python for project builds and proofs. No checkout is 
 For everyday builds, use the default baseline compiler. Quick targets shorter
 build times. [Native ARM64 O3](rattle/tools/arm64-port/M6-native/) targets faster
 programs. Both are experimental on macOS. Quick is in the prebuilt compiler, and O3 needs a source build.
+The prebuilt compiler writes ARM64 code with an encoder that isn’t proved yet, in the baseline and in Quick alike.
 
 **[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-mpe/releases/tag/rattle-native-aarch64-macos-2026-12-23c) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
