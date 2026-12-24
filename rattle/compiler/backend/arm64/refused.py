@@ -36,7 +36,9 @@ def shows(error):
     at = re.search(r"--> (\S+?):\d", error)
     if at and at[1].endswith(".rt"): return "has goals that its tactic doesn't prove" in first
     if re.search(NO_NAME, first): return False
-    if re.match(r"`rw`|this `and_word`", first) or "the two indices" in first: return False
+    # What a signature leaves folded is no claim yet.
+    if re.match(r"`rw`|this `and_word`", first) or "does not unfold here" in flat: return False
+    if "the two indices" in first: return "right after `record {registers = " in first
     if re.search(NOT_PROVED, first): return True
     want, got = re.search(r"expected type `(.*?)`(?: |,|\.|$)", flat), re.search(r"but this has type `(.*?)`(?: |\.|$)", flat)
     if not (want and got): return any(f"{it} `" in first for it in ("the two sides are", "the two types are", "one side reads"))
@@ -56,6 +58,13 @@ def named_at(text, line):
     return ""
 
 
+def in_signature(text, line, name):
+    """Whether a line is before the first clause of the lemma `name`, so that no claim has been tried."""
+    for it in reversed(text.split("\n")[:line]):
+        if found := re.match(rf"\s*(?:pub |abbrev )*{re.escape(name)}(?![^\s:])(?P<colon> :(?: |$))?", it): return bool(found["colon"]) and " = " not in it
+    return False
+
+
 def judge(said, text_of=lambda at: "", claim=None, examples=()):
     """What the refusal's whole text says. `text_of` gives a file's text as it was tried. With `claim`, the refusal shows something
     only in the lemma or function of that name. An example may be refused only since its text no longer fits, so an error in
@@ -66,8 +75,9 @@ def judge(said, text_of=lambda at: "", claim=None, examples=()):
     chosen = next((e for e in errors if (at := place_of(e)) and not at[1].endswith(tuple(examples))), errors[0])
     at, reason = place_of(chosen), chosen.split("\n")[0][:300]
     if not at: return Refusal(False, "", "", reason)
-    name = named_at(text_of(at[1]) or "", int(at[2]))
-    shown = shows(chosen)
+    text = text_of(at[1]) or ""
+    name = named_at(text, int(at[2]))
+    shown = shows(chosen) and not (name and at[1].endswith(".antt") and in_signature(text, int(at[2]), name))
     if shown and claim and claim != name: shown, reason = False, f"it had to be refused in {claim}, not in {name}: {reason}"
     return Refusal(shown, f"{at[1]}:{at[2]}", name, reason)
 
