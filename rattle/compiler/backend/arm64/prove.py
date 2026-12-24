@@ -410,7 +410,7 @@ def prove(proof, only=None):
         if not re.search(rf"^ *pub {name} :", names, re.M): raise Surprise(f"no {name} in the sources")
     # A theorem that asks for the proof about the processor isn't the result.
     for f in files(HERE + "/theorems", ".antt"):
-        if re.search(r"\bFollows\b(?! use (arm64_follows|Chip)$)", open(f"{HERE}/theorems/{f}").read(), re.M): raise Surprise(f"theorems/{f} names Follows")
+        if re.search(r"\bFollows\b(?! use (arm64_follows|Chip|Runs, advances, arrives)$)", open(f"{HERE}/theorems/{f}").read(), re.M): raise Surprise(f"theorems/{f} names Follows")
     wanted = [c for c in CRATES if not only or any(c in below(d) + [d] for d in only)]
     found = parts.left_out(proof, CRATES, wanted, THEOREMS)
     if said := parts.differs(found, OUT, not only): raise Surprise(said)
@@ -685,6 +685,8 @@ WRONG_THEOREMS = [
     ("the last call before an access may have any answer", [("    → n ≤ parts.number t ((run", "    → n < parts.number t ((run")], "InProcess"),
     ("a thread may be asleep", [("sleeps_at address (now.tasks id) ≡ false\n", "sleeps_at address (now.tasks id) ≡ sleeps_at address (now.tasks id)\n")], "Landed"),
     ("a call without memory may be any call", [("  pub only_returns : OnlyReturns service\n", "  pub only_returns : service ≡ service\n")], "InProcess"),
+    ("a thread may ask the system on its way to a goal", [("→ host.kernel.service_at cpu.registers ≡ none)", "→ host.kernel.service_at cpu.registers ≡ host.kernel.service_at cpu.registers)")], "Moving"),
+    ("the processor alone may find other bytes than the process has", [("      → now.tasks t ≡ ready cpu.registers → now.memory.ram ≡ cpu.bytes\n", "      → now.tasks t ≡ ready cpu.registers → now.memory.ram ≡ now.memory.ram\n")], "Moving"),
     ("a wake may wake a thread", [("wakes_some (λ _. false) result", "wakes_some (λ _. true) result")], "Others"),
     ("a wait's answer may be another than the run has", [("(pos 0) (returned_from_others s))", "(negsuc 1) (returned_from_others s))")], "InProcess"),
     ("a looser kernel may lack an answer that the first gives", [("host.kernel.Resumes before result after ⊎ Also", "Also before result after ⊎ Also")], "Looser"),
@@ -704,7 +706,7 @@ def wrong_theorems(tree, proof):
     for name, edits, module in WRONG_THEOREMS:
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        file = f"theorems/lemmas/{module}.antt" if module in ("Acting", "AtOnce", "Freed", "InProcess", "Landed", "Looser", "Others", "Pieces", "Safe", "Unmapped") else LINKING
+        file = f"theorems/lemmas/{module}.antt" if module in ("Acting", "AtOnce", "Freed", "InProcess", "Landed", "Looser", "Moving", "Others", "Pieces", "Safe", "Unmapped") else LINKING
         at = changed(tree, file, edits)
         code, said = Proof(tree, keep).contracts("arm64_theorems")
         os.remove(at); os.symlink(f"{HERE}/{file}", at)

@@ -86,7 +86,8 @@ wording was needed for it: a byte that one thread is about to read plainly may o
   compare-exchange as the only one that may write. The theorem says nothing of a source that does either. All other pairs are
   proved to be on the same bytes, the runtime's own words among them: tables, slots and spare pages (`atomics_match`).
 - **`to_system`: the way from the program's call to libSystem itself.** The theorem takes a program that gives pages back, waits, wakes or yields.
-  It asks that the import's words reach the function with the same request, and that is still to be proved. For `munmap`, the call also has to lie between two `DMB ISH`, which only
+  It asks that the import's words reach the function with the same request, and that is still to be proved. One half is done:
+  [`Moving.antt`](../theorems/lemmas/Moving.antt) takes what the processor does alone (`Runs`) to steps of the process. For `munmap`, the call also has to lie between two `DMB ISH`, which only
   `unmap_pages` does so far: a thread's end and a start that fails have the first alone.
 
 It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started later. A
