@@ -1,0 +1,682 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Executable {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use element_is, element_is_inside
+use Rattle.macho.crate.needs {𝓁} as goal
+from Rattle.macho.specs.Linking use HasSymbol, IsInOutput, IsResolved, IsWorld
+from Rattle.macho.specs.Reading use
+    HasName, HasPlace, HasSection, HasTarget, HasTargets, IsChecked, relocation_at,
+    type_bits
+from Rattle.macho.types use
+    executable-MachInput as MachInput, executable-Place as Place, executable-Resolution as Resolution,
+    executable-World as World, reader-Parsed as Parsed, reader-Relocation as Relocation, reader-Section as Section
+from RattleLemmas.Quantifiers use All
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use subst, sym, ◌≡◌
+
+element : {A : Type 0} (xs : List A) (index : ℕ) → index < length xs → A
+element [] _ never = absurd (omega only never)
+element (first ∷ _) zero _ = first
+element (_ ∷ rest) (suc index) inside = element rest index (omega only inside)
+
+at_element : {A : Type 0} (P : A → Type 0) (xs : List A) (index : ℕ) (x : A)
+    → get_elem? xs index ≡ some x → All P xs → P x
+at_element P xs index x is each =
+    subst P (element_is xs index x x is) (each index x (element_is_inside xs index x is))
+
+checked : (world : World) (number : ℕ) (input : MachInput) (parsed : Parsed)
+    → IsWorld world
+    → get_elem? world.inputs.now number ≡ some input
+    → get_elem? world.parsed.now number ≡ some parsed
+    → IsChecked input.bytes parsed
+checked world number input parsed is_world input_is parsed_is =
+    rw (element_is world.inputs.now number input input input_is,
+        element_is world.parsed.now number parsed parsed parsed_is) at
+      is_world.is_checked number input parsed (element_is_inside world.parsed.now number parsed parsed_is)
+
+-- What a relocation fills in and names.
+filled : (world : World) (number index count : ℕ) (input : MachInput) (parsed : Parsed) (section : Section)
+    (relocation : Relocation)
+    → IsWorld world
+    → get_elem? world.inputs.now number ≡ some input
+    → get_elem? world.parsed.now number ≡ some parsed
+    → get_elem? parsed.sections index ≡ some section
+    → count < section.relocation_count
+    → relocation ≡ relocation_at input.bytes section count
+    → HasTarget (length parsed.sections) (length parsed.symbols) section.size relocation
+filled world number index count input parsed section relocation is_world input_is parsed_is section_is inside is =
+    let sections = length parsed.sections in
+    let symbols = length parsed.symbols in
+    let all = (checked world number input parsed is_world input_is parsed_is).has_targets in
+    subst (HasTarget sections symbols section.size) (sym is)
+      (at_element (HasTargets input.bytes sections symbols) parsed.sections index section section_is all count inside)
+
+names : (world : World) (number : ℕ) (parsed : Parsed) (size : ℕ) (relocation : Relocation)
+    → get_elem? world.parsed.now number ≡ some parsed
+    → HasTarget (length parsed.sections) (length parsed.symbols) size relocation
+    → eqb relocation.kind 10 ≡ false
+    → relocation.is_extern ≡ true
+    → HasSymbol world number relocation.symbol
+names world number parsed _ relocation parsed_is target kind is_extern =
+    (element_is_inside world.parsed.now number parsed parsed_is,
+      λ default. rw (element_is world.parsed.now number parsed default parsed_is) (target.has_symbol kind is_extern))
+
+room : (world : World) (number index address size : ℕ) (parsed : Parsed) (section : Section)
+    (places : List Place) (place : Place)
+    → IsInOutput world number index address size
+    → get_elem? world.parsed.now number ≡ some parsed
+    → get_elem? parsed.sections index ≡ some section
+    → get_elem? world.places.now number ≡ some places
+    → get_elem? places index ≡ some place
+    → place.offset + section.size ≤ size
+room world number index address size parsed section places place is parsed_is section_is places_is place_is =
+    rw (element_is world.places.now number places places places_is,
+        element_is world.parsed.now number parsed parsed parsed_is,
+        element_is places index place place place_is,
+        element_is parsed.sections index section section section_is) at
+      is.is_inside places parsed place section
+
+as_many_places : (world : World) (number : ℕ) (parsed : Parsed) (places : List Place)
+    → IsWorld world
+    → get_elem? world.parsed.now number ≡ some parsed
+    → get_elem? world.places.now number ≡ some places
+    → length places ≡ length parsed.sections
+as_many_places world number parsed places is_world parsed_is places_is =
+    rw (element_is world.places.now number places places places_is,
+        element_is world.parsed.now number parsed parsed parsed_is) at
+      is_world.has_places number places parsed (element_is_inside world.parsed.now number parsed parsed_is)
+
+pub executable-relocate-relocation-relocation-requires : goal.executable-relocate-relocation-relocation-requires-goal
+executable-relocate-relocation-relocation-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let is_read = (checked world number input parsed known.requires.world
+      known.element-world-inputs.is known.element-world-parsed.is).is_read in
+    (rw known.as_slice-bytes.ensures.value
+        (at_element (HasSection (length input.bytes)) parsed.sections known.args.index section section_is
+          is_read.sections),
+      known.loop-count-test.is)
+
+pub executable-relocate-target-requires-clause-has_symbol : goal.executable-relocate-target-requires-clause-has_symbol-goal
+executable-relocate-target-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-target-then-is_extern-requires-clause-has_symbol : goal.executable-relocate-target-then-is_extern-requires-clause-has_symbol-goal
+executable-relocate-target-then-is_extern-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-target-then-kind-eq2-requires-clause-has_symbol : goal.executable-relocate-target-then-kind-eq2-requires-clause-has_symbol-goal
+executable-relocate-target-then-kind-eq2-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-got_slot-destination-requires-clause-has_symbol : goal.executable-relocate-got_slot-destination-requires-clause-has_symbol-goal
+executable-relocate-got_slot-destination-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-target-else-kind-eq5-requires-clause-has_symbol : goal.executable-relocate-target-else-kind-eq5-requires-clause-has_symbol-goal
+executable-relocate-target-else-kind-eq5-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-got_slot-destination-then-kind-eq6-requires-clause-has_symbol : goal.executable-relocate-got_slot-destination-then-kind-eq6-requires-clause-has_symbol-goal
+executable-relocate-got_slot-destination-then-kind-eq6-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-target-else-kind-eq6-requires-clause-has_symbol : goal.executable-relocate-target-else-kind-eq6-requires-clause-has_symbol-goal
+executable-relocate-target-else-kind-eq6-requires-clause-has_symbol known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ true = grind_qf in
+    names world number parsed section.size relocation known.element-world-parsed.is target kind is_extern
+
+pub executable-relocate-overflow_sub-other : goal.executable-relocate-overflow_sub-other-goal
+executable-relocate-overflow_sub-other known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ false = grind_qf in
+    let names_section = target.has_section kind is_extern in
+    names_section.0
+
+pub executable-relocate-in_bounds-value-3 : goal.executable-relocate-in_bounds-value-3-goal
+executable-relocate-in_bounds-value-3 known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let kind : eqb relocation.kind 10 ≡ false = grind_qf in
+    let is_extern : relocation.is_extern ≡ false = grind_qf in
+    let names_section = target.has_section kind is_extern in
+    let places = known.element-world-places.value in
+    let many = as_many_places world number parsed places known.requires.world known.element-world-parsed.is
+      known.element-world-places.is in
+    rw known.deref.ensures.value
+      (omega only (names_section.0, names_section.1, many, known.other.is))
+
+pub executable-relocate-u64_at-stored-requires : goal.executable-relocate-u64_at-stored-requires-goal
+executable-relocate-u64_at-stored-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    rw known.as_slice.ensures.value ends
+
+pub executable-relocate-u32_at-requires : goal.executable-relocate-u32_at-requires-goal
+executable-relocate-u32_at-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 2 = grind_qf in
+    let inside : relocation.offset + 4 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 4 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    rw known.as_slice-else-width-eq8.ensures.value ends
+
+pub executable-relocate-u32_at-word-requires : goal.executable-relocate-u32_at-word-requires-goal
+executable-relocate-u32_at-word-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 2 = grind_qf in
+    let inside : relocation.offset + 4 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 4 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    rw known.as_slice-2.ensures.value ends
+
+pub executable-relocate-index-requires : goal.executable-relocate-index-requires-goal
+executable-relocate-index-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    (omega, rw known.deref_mut.ensures.before ends)
+
+pub executable-relocate-index-else-width-eq8-requires : goal.executable-relocate-index-else-width-eq8-requires-goal
+executable-relocate-index-else-width-eq8-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 2 = grind_qf in
+    let inside : relocation.offset + 4 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 4 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    (omega, rw known.deref_mut-else-width-eq8.ensures.before ends)
+
+pub executable-relocate-index-then-value-tlv_end-requires : goal.executable-relocate-index-then-value-tlv_end-requires-goal
+executable-relocate-index-then-value-tlv_end-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    (omega, rw known.deref_mut-then-value-tlv_end.ensures.before ends)
+
+pub executable-relocate-index-else-kind-eq19-requires : goal.executable-relocate-index-else-kind-eq19-requires-goal
+executable-relocate-index-else-kind-eq19-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    (omega, rw known.deref_mut-else-kind-eq19.ensures.before ends)
+
+pub executable-relocate-index-in-Fixed-requires : goal.executable-relocate-index-in-Fixed-requires-goal
+executable-relocate-index-in-Fixed-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    (omega, rw known.deref_mut-in-Fixed.ensures.before ends)
+
+pub executable-relocate-index-in-Import-requires : goal.executable-relocate-index-in-Import-requires-goal
+executable-relocate-index-in-Import-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 3 = grind_qf in
+    let inside : relocation.offset + 8 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 8 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    (omega, rw known.deref_mut-in-Import.ensures.before ends)
+
+pub executable-relocate-index-2-requires : goal.executable-relocate-index-2-requires-goal
+executable-relocate-index-2-requires known =
+    let world = known.args.world.now in
+    let number = known.args.number in
+    let parsed = known.element-world-parsed.value in
+    let input = known.element-world-inputs.value in
+    let section = known.element-value.value in
+    let section_is : get_elem? parsed.sections known.args.index ≡ some section =
+      rw known.deref-section.ensures.value at known.element-value.is in
+    let relocation = known.relocation-relocation.result in
+    let target = filled world number known.args.index known.loop-count.count input parsed section relocation
+      known.requires.world known.element-world-inputs.is known.element-world-parsed.is section_is
+      known.loop-count-test.is
+      (rw known.as_slice-bytes.ensures.value at known.relocation-relocation.ensures.value) in
+    let place = known.element-value-2.value in
+    let place_is : get_elem? known.element-world-places.value known.args.index ≡ some place =
+      rw known.deref-place.ensures.value at known.element-value-2.is in
+    let fits = room world number known.args.index known.args.output.old.address
+      (length known.args.output.old.data) parsed section known.element-world-places.value place
+      known.requires.section known.element-world-parsed.is section_is known.element-world-places.is place_is in
+    let long : relocation.length ≡ 2 = grind_qf in
+    let inside : relocation.offset + 4 ≤ section.size = rw long at target.is_inside in
+    let ends : known.at.result + 4 ≤ length known.loop-count.output-data =
+      omega only (fits, inside, known.at.is, known.loop-count.invariant.1) in
+    (omega, rw known.deref_mut-2.ensures.before ends)
+
+pub executable-impl-World-a-target_of-overflow_sub-section : goal.executable-impl-World-a-target_of-overflow_sub-section-goal
+executable-impl-World-a-target_of-overflow_sub-section known =
+    let world = known.args.self.now in
+    let number = known.in-Defined.field-0 in
+    let index = known.in-Defined.field-1 in
+    let parsed = known.element-self-parsed.value in
+    let symbol = known.element-value.value in
+    let is_world = known.requires.world in
+    let inside = element_is_inside world.parsed.now number parsed known.element-self-parsed.is in
+    let symbol_is : get_elem? parsed.symbols index ≡ some symbol =
+      rw known.deref-symbol.ensures.value at known.element-value.is in
+    let resolved : IsResolved world.parsed.now (length world.got_of_import.now)
+        (Resolution.Defined number index) =
+      rw known.in-Defined.is at known.requires.resolved in
+    let kinds = rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is,
+        element_is parsed.symbols index symbol symbol symbol_is) at resolved.2 parsed symbol in
+    let input = element world.inputs.now number (omega only (inside, is_world.same_inputs)) in
+    let is_checked : IsChecked (get_or world.inputs.now number input).bytes parsed =
+      rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is) at
+        is_world.is_checked number input parsed inside in
+    let place : HasPlace parsed.sections symbol =
+      at_element (HasPlace parsed.sections) parsed.symbols index symbol symbol_is is_checked.has_places in
+    let bits : type_bits symbol.kind ≡ 0x0e =
+      grind_qf only (kinds.1, known.if-type_bits-eq2.is, known.type_bits.ensures.value) in
+    let defined = place kinds.0 bits in
+    defined.has_section
+
+pub executable-impl-World-a-target_of-in_bounds-value-2 : goal.executable-impl-World-a-target_of-in_bounds-value-2-goal
+executable-impl-World-a-target_of-in_bounds-value-2 known =
+    let world = known.args.self.now in
+    let number = known.in-Defined.field-0 in
+    let index = known.in-Defined.field-1 in
+    let parsed = known.element-self-parsed.value in
+    let symbol = known.element-value.value in
+    let is_world = known.requires.world in
+    let inside = element_is_inside world.parsed.now number parsed known.element-self-parsed.is in
+    let symbol_is : get_elem? parsed.symbols index ≡ some symbol =
+      rw known.deref-symbol.ensures.value at known.element-value.is in
+    let resolved : IsResolved world.parsed.now (length world.got_of_import.now)
+        (Resolution.Defined number index) =
+      rw known.in-Defined.is at known.requires.resolved in
+    let kinds = rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is,
+        element_is parsed.symbols index symbol symbol symbol_is) at resolved.2 parsed symbol in
+    let input = element world.inputs.now number (omega only (inside, is_world.same_inputs)) in
+    let is_checked : IsChecked (get_or world.inputs.now number input).bytes parsed =
+      rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is) at
+        is_world.is_checked number input parsed inside in
+    let place : HasPlace parsed.sections symbol =
+      at_element (HasPlace parsed.sections) parsed.symbols index symbol symbol_is is_checked.has_places in
+    let bits : type_bits symbol.kind ≡ 0x0e =
+      grind_qf only (kinds.1, known.if-type_bits-eq2.is, known.type_bits.ensures.value) in
+    let defined = place kinds.0 bits in
+    let many = as_many_places world number parsed known.element-self-places.value is_world
+      known.element-self-parsed.is known.element-self-places.is in
+    rw known.deref.ensures.value
+      (omega only (defined.has_section, defined.is_section, many, known.section.is))
+
+pub executable-impl-World-a-target_of-format!symbol_name-requires : goal.executable-impl-World-a-target_of-format!symbol_name-requires-goal
+executable-impl-World-a-target_of-format!symbol_name-requires known =
+    let world = known.args.self.now in
+    let number = known.in-Defined.field-0 in
+    let parsed = known.element-self-parsed.value in
+    let input = known.element-self-inputs.value in
+    let symbol_is : get_elem? parsed.symbols known.in-Defined.field-1 ≡ some known.element-value.value =
+      rw known.deref-symbol.ensures.value at known.element-value.is in
+    let is_read = (checked world number input parsed known.requires.world known.element-self-inputs.is
+      known.element-self-parsed.is).is_read in
+    rw known.format!as_slice.ensures.value
+      (at_element (HasName (length input.bytes)) parsed.symbols known.in-Defined.field-1 known.element-value.value
+        symbol_is is_read.symbols)
+
+pub executable-impl-World-a-target_of-overflow_sub-offset : goal.executable-impl-World-a-target_of-overflow_sub-offset-goal
+executable-impl-World-a-target_of-overflow_sub-offset known =
+    let world = known.args.self.now in
+    let number = known.in-Defined.field-0 in
+    let index = known.in-Defined.field-1 in
+    let parsed = known.element-self-parsed.value in
+    let symbol = known.element-value.value in
+    let is_world = known.requires.world in
+    let inside = element_is_inside world.parsed.now number parsed known.element-self-parsed.is in
+    let symbol_is : get_elem? parsed.symbols index ≡ some symbol =
+      rw known.deref-symbol.ensures.value at known.element-value.is in
+    let resolved : IsResolved world.parsed.now (length world.got_of_import.now)
+        (Resolution.Defined number index) =
+      rw known.in-Defined.is at known.requires.resolved in
+    let kinds = rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is,
+        element_is parsed.symbols index symbol symbol symbol_is) at resolved.2 parsed symbol in
+    let input = element world.inputs.now number (omega only (inside, is_world.same_inputs)) in
+    let is_checked : IsChecked (get_or world.inputs.now number input).bytes parsed =
+      rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is) at
+        is_world.is_checked number input parsed inside in
+    let place : HasPlace parsed.sections symbol =
+      at_element (HasPlace parsed.sections) parsed.symbols index symbol symbol_is is_checked.has_places in
+    let bits : type_bits symbol.kind ≡ 0x0e =
+      grind_qf only (kinds.1, known.if-type_bits-eq2.is, known.type_bits.ensures.value) in
+    let defined = place kinds.0 bits in
+    let section = known.element-value-3.value in
+    let section_is : get_elem? parsed.sections (symbol.section - 1) ≡ some section =
+      rw (known.deref-in-Defined.ensures.value, known.section.is) at known.element-value-3.is in
+    let same = element_is parsed.sections (symbol.section - 1) section section section_is in
+    rw same at defined.is_after section
+
+pub executable-impl-World-a-target_of-overflow_add-result : goal.executable-impl-World-a-target_of-overflow_add-result-goal
+executable-impl-World-a-target_of-overflow_add-result known =
+    let world = known.args.self.now in
+    let number = known.in-Defined.field-0 in
+    let index = known.in-Defined.field-1 in
+    let parsed = known.element-self-parsed.value in
+    let symbol = known.element-value.value in
+    let is_world = known.requires.world in
+    let inside = element_is_inside world.parsed.now number parsed known.element-self-parsed.is in
+    let symbol_is : get_elem? parsed.symbols index ≡ some symbol =
+      rw known.deref-symbol.ensures.value at known.element-value.is in
+    let resolved : IsResolved world.parsed.now (length world.got_of_import.now)
+        (Resolution.Defined number index) =
+      rw known.in-Defined.is at known.requires.resolved in
+    let kinds = rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is,
+        element_is parsed.symbols index symbol symbol symbol_is) at resolved.2 parsed symbol in
+    let input = element world.inputs.now number (omega only (inside, is_world.same_inputs)) in
+    let is_checked : IsChecked (get_or world.inputs.now number input).bytes parsed =
+      rw (element_is world.parsed.now number parsed parsed known.element-self-parsed.is) at
+        is_world.is_checked number input parsed inside in
+    let place : HasPlace parsed.sections symbol =
+      at_element (HasPlace parsed.sections) parsed.symbols index symbol symbol_is is_checked.has_places in
+    let bits : type_bits symbol.kind ≡ 0x0e =
+      grind_qf only (kinds.1, known.if-type_bits-eq2.is, known.type_bits.ensures.value) in
+    let defined = place kinds.0 bits in
+    let section = known.element-value-3.value in
+    let section_is : get_elem? parsed.sections (symbol.section - 1) ≡ some section =
+      rw (known.deref-in-Defined.ensures.value, known.section.is) at known.element-value-3.is in
+    let same = element_is parsed.sections (symbol.section - 1) section section section_is in
+    let inside_section : symbol.value - section.address ≤ section.size = rw same at defined.is_inside section in
+    let small = (at_element (HasSection _) parsed.sections (symbol.section - 1) section section_is
+      is_checked.is_read.sections).is_small in
+    let starts = known.element-self-starts.value in
+    let start_is : get_elem? starts known.section.result ≡ some known.element-value-4.value =
+      rw known.deref-in-Defined-2.ensures.value at known.element-value-4.is in
+    let each : All (λ start. start < 2 ^ 34) starts =
+      rw (element_is world.starts.now number starts starts known.element-self-starts.is) at
+        (is_world.has_starts number starts parsed inside).1 in
+    let start = at_element (λ start. start < 2 ^ 34) starts known.section.result known.element-value-4.value
+      start_is each in
+    omega only (inside_section, small, start, known.offset.is)

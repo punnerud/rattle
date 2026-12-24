@@ -36,6 +36,12 @@
 //! sections and the LLVM bitcode in rustc's objects are left out, so no `catch` or destructor runs when a panic or an exception unwinds. An
 //! object that has such functions gives a warning.
 
+ghost { from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.macho.specs.Linking use HasSymbol, IsInOutput, IsResolved, IsTarget, IsWorld };
+ghost { from RattleLemmas.Results use IfOk };
+ghost { from native.List use length };
+ghost { from std.Path use ◌≡◌ };
+
 use super::commons;
 use super::exports::{Export, put_sleb, put_uleb, trie};
 use super::format::{
@@ -130,6 +136,9 @@ fn text_section(index: usize) -> &'static [u8] {
 }
 
 const NONE: usize = usize::MAX;
+
+/// More than the slots of a GOT that fits, and less than `NONE`.
+const MAX_SLOTS: usize = 1 << 32;
 
 /// A relocatable object to link, and its name for messages.
 #[derive(Drop)]
@@ -885,7 +894,11 @@ pub fn write(
 
 impl<'a> World<'a> {
     /// The address of a definition, or the import.
-    fn target_of(&self, resolution: Resolution) -> Result<Target, String> {
+    fn target_of(&self, resolution: Resolution) -> Result<Target, String>
+        requires world { IsWorld self.now }
+        requires resolved { IsResolved self.now.parsed.now (length self.now.got_of_import.now) resolution }
+        ensures { IfOk result (IsTarget (length self.now.got_of_import.now)) }
+    {
         match resolution {
             Resolution::Defined(number, index) => {
                 let object = &self.parsed[number];
@@ -911,21 +924,31 @@ impl<'a> World<'a> {
     }
 
     /// What symbol `index` of object `number` refers to.
-    fn target(&self, number: usize, index: u32) -> Result<Target, String> {
+    fn target(&self, number: usize, index: u32) -> Result<Target, String>
+        requires world { IsWorld self.now }
+        requires has_symbol { HasSymbol self.now number index }
+        ensures { IfOk result (IsTarget (length self.now.got_of_import.now)) }
+    {
         self.target_of(self.resolutions[number][index as usize])
     }
 
     /// The GOT slot of what symbol `index` of object `number` stands for.
-    fn got_slot(&self, number: usize, index: u32) -> Result<u64, String> {
+    fn got_slot(&self, number: usize, index: u32) -> Result<u64, String>
+        requires world { IsWorld self.now }
+        requires has_symbol { HasSymbol self.now number index }
+    {
         let slot = match self.resolutions[number][index as usize] {
             Resolution::Import(import) => self.got_of_import[import],
             // It has the header's key, and may not get the header's slot.
             Resolution::Unusable => return Err(String::from("a GOT load of a symbol of an unknown kind")),
             resolution => match self.got_of_local.get(&local_key(resolution)) {
-                Some(&local) => self.first_local_slot + local,
-                None => return Err(String::from("a GOT load of a symbol of an unknown kind")),
+                Some(&local) if local < MAX_SLOTS => self.first_local_slot + local,
+                _ => return Err(String::from("a GOT load of a symbol of an unknown kind")),
             },
         };
+        if slot >= MAX_SLOTS {
+            return Err(String::from("internal: a GOT load of an import that has no slot"));
+        }
         Ok(self.got_address + 8 * slot as u64)
     }
 }
@@ -1146,7 +1169,11 @@ fn relocate(
     index: usize,
     output: &mut Output,
     fixups: &mut Fixups,
-) -> Result<(), String> {
+) -> Result<(), String>
+    requires world { IsWorld world.now }
+    requires section { IsInOutput world.now number index output.old.address (length output.old.data) }
+    ensures { (output.new.address ≡ output.old.address) × (length output.new.data ≡ length output.old.data) }
+{
     let input = &world.inputs[number];
     let bytes = input.bytes.as_slice();
     let object = &world.parsed[number];
@@ -1280,11 +1307,15 @@ fn relocate(
                     if addend != 0 {
                         return Err(refusal(input, section, "a branch into an import"));
                     }
-                    world.stubs_address + STUB_BYTES * world.stub_of_import[import] as u64
+                    let stub = world.stub_of_import[import];
+                    if stub >= MAX_SLOTS {
+                        return Err(String::from("internal: a call of an import that has no stub"));
+                    }
+                    world.stubs_address + STUB_BYTES * stub as u64
                 }
                 Target::At(value) => {
                     let steps = ((word & 0x03ff_ffff) ^ 0x0200_0000) as i64 - 0x0200_0000;
-                    value.wrapping_add((steps * 4) as u64).wrapping_add(addend as u64)
+                    value.wrapping_add((steps * 4).cast_unsigned()).wrapping_add(addend.cast_unsigned())
                 }
                 Target::Fixed(_) => return Err(refusal(input, section, "a branch to an absolute symbol")),
             };
@@ -1298,7 +1329,7 @@ fn relocate(
                 world.got_slot(number, relocation.symbol)?
             } else {
                 match world.target(number, relocation.symbol)? {
-                    Target::At(value) => value.wrapping_add(addend as u64),
+                    Target::At(value) => value.wrapping_add(addend.cast_unsigned()),
                     Target::Import(_) => return Err(refusal(input, section, "an adrp of an import")),
                     Target::Fixed(_) => return Err(refusal(input, section, "an adrp of an absolute symbol")),
                 }
@@ -1314,7 +1345,7 @@ fn relocate(
                 world.got_slot(number, relocation.symbol)?
             } else {
                 match world.target(number, relocation.symbol)? {
-                    Target::At(value) => value.wrapping_add(addend as u64),
+                    Target::At(value) => value.wrapping_add(addend.cast_unsigned()),
                     Target::Import(_) => return Err(refusal(input, section, "a page offset of an import")),
                     Target::Fixed(_) => return Err(refusal(input, section, "a page offset of an absolute symbol")),
                 }
