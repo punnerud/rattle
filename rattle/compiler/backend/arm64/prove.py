@@ -681,6 +681,8 @@ WRONG_THEOREMS = [
     ("two threads may give back one page", [("    pub once : (one two : ThreadId) → ¬ (one ≡ two) →", "    pub once : (one two : ThreadId) → ¬ (one ≡ suc one) →")], "InProcess"),
     ("a byte may differ for no reason", [("(now.memory.ram a ≡ s.memory a) ⊎ IsGone host now a", "(now.memory.ram a ≡ s.memory a) ⊎ (a ≡ a)")], "InProcess"),
     ("a word of the model may ask the system", [("decode (word_at s.pc) ≡ some i\n        → host.kernel.service_at s ≡ none", "decode (word_at s.pc) ≡ none\n        → host.kernel.service_at s ≡ none")], "InProcess"),
+    ("the system may give another answer than the run has", [("host.kernel.Resumes asker (result_of s) (returned s)", "host.kernel.Resumes asker (negsuc 1) (returned s)")], "InProcess"),
+    ("a word of the model may stand outside the image", [("        → decode (word_at address) ≡ some i → ⊥)", "        → decode (word_at address) ≡ some i → i ≡ i)")], "InProcess"),
     ("the pieces needn't reach all of a program's memory", [("(is_wide : 2 ^ 47 ≤ parts.limit)", "(is_wide : 2 ^ 46 ≤ parts.limit)")], "InProcess"),
     ("a store may stay in the buffer", [("one_step id landed.goes_on (flushes it [] waits)", "(_, stays)")], "Landed"),
     ("a thread may act while its own stores wait", [("    pub nothing_waits : (id : ThreadId) → now.memory.buffers id ≡ []", "    pub nothing_waits : (id : ThreadId) → now.memory.buffers id ≡ now.memory.buffers id")], "Landed"),
