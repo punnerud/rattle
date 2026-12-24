@@ -60,7 +60,11 @@ def shows(error):
     if sides and not (want and got) and any("decode" in it for it in sides.groups()):
         # As below: which instruction the word is has to be said, and not only that the two aren't the same.
         values = re.search(r"the two sides are `(.*?)` \(left\) and `(.*?)` \(right\)", flat)
-        return bool(values) and values[1] != values[2] and "decode" not in values[0]
+        if values: return values[1] != values[2] and "decode" not in values[0]
+        # Both sides decode the same word, and once computed they differ in one place. So that place is in the instruction.
+        words = [re.match(r"decode (.*?) ≡ ", it) for it in sides.groups()]
+        only = re.search(r"computed as far as they go, the two sides differ only where one has `([^`]*)` \(left\) and the other has `([^`]*)` \(right\)", flat)
+        return bool(only) and all(words) and words[0][1] == words[1][1] and only[1] != only[2] and "decode" not in only[0]
     if sides and not (want and got): return not any(re.match(OF_WORDS + r"|decode\b|HasWords?\b|AreWords\b", it) for it in sides.groups())
     if not (want and got): return any(f"{it} `" in first for it in ("the two sides are", "the two types are", "one side reads"))
     want, got = want[1], got[1]
