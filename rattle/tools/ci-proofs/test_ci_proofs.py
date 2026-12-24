@@ -534,6 +534,19 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertTrue(its(text.replace("`apply`", "`apply`, `link`"))[1].startswith("link is in UNCHECKED.md, but it is checked"))
             self.assertEqual(its(text.replace("`apply`", "`apply`, `rewrite`"))[1], "rewrite is in UNCHECKED.md twice")
 
+    def test_preflight_reads_the_paths_of_the_ports_checks(self):
+        import preflight
+        lines = ["from pathlib import Path", "import os", "HERE = os.path.dirname(os.path.realpath(__file__))", "def main(folder):",
+                 "    with open(HERE + '/own.txt') as f:", "        runtime = Path('../../../compiler/runtime')", "        code = (runtime/'encode.rt').read_text()",
+                 "        more = (folder/'x.rt').read_text(), os.path.join(HERE, '..', f'{HERE}.tsv')", "    runtime = folder", "    return (runtime/'gone.rt').read_text()", "ROOT = os.path.normpath(HERE + '/../../..')", "text = open(ROOT + '/logic/gone.antt')"]
+        script = preflight.PORT + "M7-any/check.py"
+        with unittest.mock.patch.object(preflight, "text_of", lambda path: "\n".join(lines)): found = preflight.paths_in(script)
+        self.assertLessEqual({(5, f"{preflight.ROOT}/{preflight.PORT}M7-any/own.txt"), (6, "../../../compiler/runtime"), (7, "../../../compiler/runtime/encode.rt")}, set(found))
+        self.assertFalse([p for _, p in found if p.endswith("runtime/gone.rt")])
+        with unittest.mock.patch.multiple(preflight, text_of=lambda path: "\n".join(lines), files=lambda: [script], faults=[], looked={}):
+            preflight.of_port()
+            self.assertEqual(preflight.faults, [f"{script}:6: there is no rattle/compiler/runtime", f"{script}:7: there is no rattle/compiler/runtime/encode.rt", f"{script}:12: there is no rattle/logic/gone.antt"])
+
     def test_recheck_lists_every_theorem(self):
         """`recheck` starts late, and stops before it reads any term if statements.tsv lacks one of prove.py's theorems."""
         ask = """import os, sys; sys.dont_write_bytecode = True; sys.argv = ["recheck.py", "/none", *sys.argv[1:]]
