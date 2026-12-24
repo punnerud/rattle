@@ -10,7 +10,7 @@ from Rattle.link.specs.Internal.Bytes use HasAt
 from Rattle.link.specs.Internal.Contents use IsContentsOf
 from Rattle.link.specs.Internal.Elf use CanWrite, MapsBody, body_of, padded
 from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in, find
-from Rattle.link.specs.Internal.Parts use CanJoin
+from Rattle.link.specs.Internal.Parts use all_land_in, CanJoin
 from Rattle.link.specs.Internal.References use HasReferences, IsKnownBy
 from Rattle.link.specs.Internal.Sections use
     end_of, in_pages, locals_end, padded_total, room_for_all, same_section, section_of, size_in,
@@ -24,12 +24,12 @@ from Rattle.link.specs.Lemmas.Bytes use HasAt-left, HasAt-move, HasAt-right, Has
 from Rattle.link.specs.Lemmas.Contents use contents_have_item, contents_size
 from Rattle.link.specs.Lemmas.Lists use zeros-index
 from Rattle.link.specs.Lemmas.References use
-    AllTargets-weaken, all_land_in-item, all_land_in-reach, all_reach-item, has_near-item
+    AllTargets-weaken, all_land_in-item, all_land_in-reach, has_near-item
 from Rattle.link.specs.Lemmas.Sections use
     are_linux_pages, end_of-last, first_local-aligned, first_local-near, in_pages-whole, inside_or_apart, is_cache-section, is_code-section,
     is_thread_local-section, rights_in-own, same_section-iff, start_of-first, starts_a_page
 from Rattle.link.specs.Link use
-    CanLink, Defines, FitsPages, IsComplete, MayUse, all_relocations, declared_symbols, definitions_of,
+    CanCross, CanLink, Defines, FitsPages, IsComplete, MayUse, all_relocations, declared_symbols, definitions_of,
     image_size, image_size_in_pages, is_cache, is_code, is_from_runtime, locals_footprint, name_size, slot_size
 from Rattle.link.specs.Memory use HasProgram, bytes_at, initial_bytes
 from Rattle.link.specs.Placement use AreTogether, IsInRange
@@ -38,9 +38,9 @@ from Rattle.link.types use
     Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, section-Section as Section
 from Rattle.object.specs.Code use has_near
 from Rattle.object.specs.Contents use relocations_of, size_of
-from Rattle.object.specs.Lemmas.Relocate use all_land-item, all_reach-less, branch_is_within
+from Rattle.object.specs.Lemmas.Relocate use all_land-item, all_land-less, branch_is_within
 from Rattle.object.specs.Object use Definition, Object, symbol_of
-from Rattle.object.specs.Stubs use all_reach, is_branch, is_within
+from Rattle.object.specs.Stubs use is_branch, is_within
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
     Cache, Code, Constant, LocalsEnd, LocalsStart, Marker, PointersEnd, Runtime, Start, Static, ThreadLocal,
@@ -112,15 +112,11 @@ mod _ {layout : Layout} (objects : List Object)
   pub can_link :
       layout.sizes.page ≡ 4096
       → CanJoin layout objects
-      → all_reach (padded_total layout.sizes) (all_relocations (definitions_of objects)) ≡ true
       → sum_by name_size (definitions_of objects) < MAX_NAME_BYTES
       → CanLink objects
-  can_link is_for_linux can each_reaches names_fit = record {
+  can_link is_for_linux can names_fit = record {
     names_fit = names_fit;
     reaches = λ near. omega only (can.reaches near, is_for_linux, is_layout.sizes_of.in_total);
-    each_reaches =
-        all_reach-less (padded_total layout.sizes) (image_size objects) _
-          (omega only (is_for_linux, is_layout.sizes_of.in_total)) each_reaches;
     can_lay_out = is_layout.can_lay_out;
     has_start = (joined_is_complete can).has_start;
     has_imports = (joined_is_complete can).has_imports;
@@ -128,15 +124,15 @@ mod _ {layout : Layout} (objects : List Object)
   }
 
   -- So the sections can be written, beside the names.
-  pub can_join : layout.sizes.page ≡ 4096 → CanLink objects → CanJoin layout objects
-  can_join is_for_linux can =
+  pub can_join : layout.sizes.page ≡ 4096 → CanLink objects → CanCross objects → CanJoin layout objects
+  can_join is_for_linux can crosses =
       let same : padded_total layout.sizes ≡ image_size objects =
         omega only (is_for_linux, is_layout.sizes_of.in_total) in
       record {
         has_start = (find-iff is_layout (Runtime Start)).1 can.has_start;
         has_references = has_references (is_complete can);
         reaches = λ near. omega only (can.reaches near, same);
-        each_lands = all_land_in-reach layout (definitions_of objects) (rw same can.each_reaches);
+        each_lands = all_land_in-reach layout (definitions_of objects) (rw same crosses);
       }
 
   -- What the check of each branch gives: it reaches its target in the finished layout, and so wherever
@@ -360,14 +356,14 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
   pub has_program : {process : ProcessImage}
       → (has_near (all_relocations (definitions_of objects)) ≡ true
           → padded_total layout.sizes ≤ MAX_OFFSET)
-      → all_reach (padded_total layout.sizes) (all_relocations (definitions_of objects)) ≡ true
+      → all_land_in layout (definitions_of objects) ≡ true
       → MapsBody layout.sizes
           (address_in layout (Runtime Start))
           (body_of layout.sizes pointers rodata text variables)
           process
       → HasProgram objects process
   unfolding address_in
-  has_program reaches each_reaches maps = record {
+  has_program reaches each_lands maps = record {
     base = maps.base;
     offset = address_in layout;
     has_bounds = record {
@@ -411,9 +407,10 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
           is_in_range = is_in_range layout _ _ it.contents in_section;
           reaches =
               λ near. omega only (reaches (has_near-item (definitions_of objects) k d inside near));
-          each_reaches =
-              all_reach-less (padded_total layout.sizes) (address_in layout (Marker LocalsEnd)) _ omega
-                (all_reach-item _ (definitions_of objects) k d inside each_reaches);
+          each_lands =
+              all_land-less (padded_total layout.sizes) (address_in layout) (address_in layout (symbol_of it))
+                (address_in layout (Marker LocalsEnd)) (relocations_of it.contents) omega
+                (all_land_in-item layout (definitions_of objects) k d inside each_lands);
         };
     are_disjoint = items_are_disjoint is_layout;
     has_labels = empty_code_labels is_layout;
