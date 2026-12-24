@@ -1,5 +1,9 @@
 # Darwin helper input sizing and C return
 
+**Not checked today:** clang's helper has another layout, and [M7-validate](../M7-validate/) then assumes the full helper
+contract.
+
+
 The optional [prefix certificate](StartupPrefix.antt) checks the linked
 `_rattle_darwin_start` instructions through the first input-buffer mmap and
 the first bounds store. It uses the same observed Clang layout as the

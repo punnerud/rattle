@@ -292,6 +292,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     covers shared symbols and thread cleanup dependencies.
     [Startup calls](../tools/arm64-port/M7-startup-stubs/) follow 27 call sites
     through library stubs to the named imports. The system supplies the addresses.
+    That proof and those about the start's C helper aren't checked today: clang's helper has another layout, and
+    [M7-validate](../tools/arm64-port/M7-validate/) then assumes the full helper contract.
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     So far a program can only end; other calls, C's calling convention and errors are left.

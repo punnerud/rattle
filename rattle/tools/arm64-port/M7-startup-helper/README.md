@@ -1,5 +1,9 @@
 # Darwin stack helper for a specific Clang layout
 
+**Not checked today:** clang's helper has another layout, and [M7-validate](../M7-validate/) then assumes the full helper
+contract.
+
+
 This optional proof targets the suffix of `_rattle_darwin_start` seen on
 two retained Apple Silicon builds. It depends on the register allocation,
 branch distances and stub layout. A different SDK can require a different
