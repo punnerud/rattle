@@ -757,6 +757,16 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                                     ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares calls_are_outside"),
                                     ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove")):
             with self.subTest(said): self.assertIn(said, "\n".join(told(lambda path, text: text.replace(old, new) if path.endswith(end) else text)))
+        # A name that no source has, as in the two rows that run 51665253872 didn't count. One that the row declares itself passes.
+        word = "pop_word = 0xF8408490"
+        def rows_with(new):
+            load = ci_proofs.load
+            def with_row(out="/none"):
+                its = load(out); its.WRONG_WORDS = [*its.WRONG_WORDS, ("a row of the test", word, new, "Words")]; return its
+            with unittest.mock.patch.object(ci_proofs, "load", with_row): return [f for f in told() if "a row of the test" in f or "brings in" in f]
+        self.assertEqual([f.split(": no source has the name ")[1] for f in rows_with(word + " given is_far_word")], ["is_far_word, which the row brings in"])
+        self.assertEqual(rows_with(word + " given is_far_word\n  is_far_word : ℕ"), [])
+        self.assertEqual(rows_with(word + " (λ is_far_word. is_far_word) -- and is_near_nothing"), [])
         load = ci_proofs.load
         def with_another(out="/none"): its = load(out); its.WRONG_ANOTHER = [("one", 2)]; return its
         with unittest.mock.patch.object(ci_proofs, "load", with_another): self.assertIn("doesn't know the shape of WRONG_ANOTHER", told()[0])
