@@ -108,11 +108,18 @@ o3 {B}codegen/optimizing core layout x64_backend o3_graph o3_interface o3_refine
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission", "o3_emit")
-# What stands on them, up to the whole of O3. No variant is tried there: a wrong word is refused in the goals.
+# What stands on them, up to the whole of O3. A wrong word is refused in the goals, so a variant is tried against TOP only if it
+# changes TOP's own code.
 TOP = "o3"
-# Theorems that ../recheck.py also looks up by name: every instruction's words, and what an assembled function does.
+# Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
+# lemmas, so the ones that such a crate is there for are named: what the linked words do, what an assembled function does, that it
+# does what the function of Low does, and that steps which match make a right function. `assembler_theory`, `o3_tracking`,
+# `o3_rules` and `o3_lanes` have none like that. Theirs are parts of proofs about the functions of other crates.
 NAMED = {"arm64_performs": ["specs.Lemmas.Encodes.words_are_sound", "specs.Lemmas.Encodes.syncs_are_sound"],
-         "o3_emission": ["specs.Lemmas.Theorem.assembled_is_emitted"]}
+         "o3_bytes": ["specs.Lemmas.Theorem.relocated_behaves", "specs.Lemmas.Theorem.first_line"],
+         "o3_emission": ["specs.Lemmas.Theorem.assembled_is_emitted"],
+         "o3_given": ["specs.Lemmas.Joined.assembled_is_optimized"],
+         "o3_refinement": ["specs.Lemmas.Theorem.o3_is_correct", "specs.Lemmas.Theorem.halves_are_right"]}
 EXAMPLES = tuple(f"emission/bytes/lemmas/{name}.antt" for name in ("Witness", "Looping", "Calling", "Tables"))
 OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
@@ -162,7 +169,16 @@ BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
 BITS_LEMMA, SHIFTS_BY_LEMMA = A + "performs/lemmas/Bits.antt", A + "performs/lemmas/ShiftsBy.antt"
 COMPARING = A + "performs/lemmas/Comparing.antt"
+ADC_ASKS = "_ false = record { runs = λ _ _ _ is. rw is refl; needs = λ _ _ is. rw is refl; origins = λ _ _. refl; asks = λ _ _ read. read"
+COMPILE = O + "src/lib.rt"
+WRAPPER = O + "lowering/src/shared/wrapper.rt"
 WRONG = [
+    ("a wrapper and a body are joined without being whole words", COMPILE, "% CODE_UNIT != 0 || body.bytes().len() % CODE_UNIT != 0 {", "% CODE_UNIT == CODE_UNIT {", "o3 theorem"),
+    ("a wrapper reads the slot that another thread may be filling with a plain load", WRAPPER, [
+        (WRAPPER, "Instruction::load_shared(Rax, at(R10, FIRST_SLOT))", "Mov(Rax, Mem(at(R10, FIRST_SLOT)))"),
+        # or the answer would be refused for a name, not for the instruction
+        (O + "lowering/proofs/Answers/Shared/Wrapper.antt", "(known.load_shared.ensures.value, known.at.ensures.value) at known.emit.", "known.at.ensures.value at known.emit."),
+    ], None, "to_mid theorem"),
     ("only a comment", COMMON, "-- `CFINV`", "-- Only a comment. `CFINV`", None),
     ("the carry isn't inverted after ADDS", OPERATIONS, "0xAB000000) d d m, flip", "0xAB000000) d d m, 0xD503201F", "arm64_performs contracts"),
     ("CMP is CMN", OPERATIONS, "0xEB000000) 31 d m ]", "0xAB000000) 31 d m ]", "arm64_performs contracts"),
@@ -171,7 +187,11 @@ WRONG = [
     ("SBCS is SUBS", CARRYING, "0xFA000000 0xBA000000", "0xEB000000 0xBA000000", "arm64_performs contracts"),
     ("SBCS takes CF itself, not its opposite", CARRIED, "(cond subtracts c (not c)) a b % 2 ^ 64", "(not c) a b % 2 ^ 64", "arm64_performs contracts"),
     ("ADCS leaves CF's opposite", CARRIED, "IsRight (flipped (with_flags a b (cond c 1 0) s))", "IsRight (with_flags a b (cond c 1 0) s)", "arm64_performs contracts"),
-    ("ADC of a constant needs no flag before it", STEPPING, "(Op.AluImm AluOp.Adc _ _) = [ Flag.cf ]", "(Op.AluImm AluOp.Adc _ _) = []", "arm64_performs contracts"),
+    ("ADC of a constant needs no flag before it", STEPPING, [
+        (STEPPING, "(Op.AluImm AluOp.Adc _ _) = [ Flag.cf ]", "(Op.AluImm AluOp.Adc _ _) = []"),
+        # or it would be refused for a field that is gone; so what is known about the flag, now nothing, meets the claim
+        *((CARRIED, f"{by} {ADC_ASKS}.0", f"{by} {ADC_ASKS}") for by in ("by_64", "by_32")),
+    ], None, "arm64_performs contracts"),
     ("the encoder leaves out the last CFINV of ADC", CARRY_CODE, "(false, true) => three(FLIP, word, FLIP)", "(false, true) => two(FLIP, word)", "arm64_performs theorem"),
     ("the encoder writes SBCS of 64 bits for one of 32", CARRY_CODE, "(false, true) => 0x7A000000", "(false, true) => 0xFA000000", "arm64_performs theorem"),
     ("RET X17", RETURNS, "[ pop_word, 0xD65F0200 ]", "[ pop_word, 0xD65F0220 ]", "arm64_performs contracts"),
@@ -224,7 +244,10 @@ WRONG = [
     ("the encoder answers where it has no words", CODE, "        return None;\n    };\n    store::put_both", "        return Some(at);\n    };\n    store::put_both", "arm64_performs theorem"),
     ("a jump lands 4 bytes off", BEHAVES, "some (at (label to.id) core)", "some (at (label to.id + 4) core)", "o3_bytes contracts"),
     ("labels stand where lines do", THEOREM, "label = label_address it.relocated entry", "label = line_address it.relocated entry", "o3_emission contracts"),
-    ("RET takes no account of the flags", STEPPING, "LeavesFlags host Inst.Ret here = LeavesAll host here", "LeavesFlags host Inst.Ret here = Unit", "arm64_performs contracts"),
+    ("RET takes no account of the flags", STEPPING, [
+        (STEPPING, "LeavesFlags host Inst.Ret here = LeavesAll host here", "LeavesFlags host Inst.Ret here = Unit"),
+        (A + "performs/lemmas/Returns.antt", "(site.flags.leaves _ f is_read)", "site.flags.leaves"),
+    ], None, "arm64_performs contracts"),
     ("a sum's parity is read later", WITNESS, "flags at Flag.cf = leb 8 at", "flags at Flag.pf = leb 8 at", "o3_bytes contracts"),
     ("a jump goes where a flag is read that isn't right", RELOCATED, "Carries (record { is_read = flags }) at (label to.id)", "Carries (record { is_read = flags }) at at", "o3_bytes contracts"),
     ("JA goes where JBE does", COMMON, "code_of Cond.A = 8", "code_of Cond.A = 9", "arm64_performs contracts"),
@@ -233,7 +256,10 @@ WRONG = [
     ("a branch reaches twice as far", BRANCHES, "short_reach = 2 ^ 20", "short_reach = 2 ^ 21", "arm64_performs contracts"),
     ("a jump may go to half a word", BRANCHES, "pub is_aligned : to % 4 ≡ 0", "pub is_aligned : to % 2 ≡ 0", "arm64_performs contracts"),
     ("a branch reads a flag that nobody promised", BRANCHES, "pub reads : AreRead host here (tested c)", "pub reads : Unit {0}", "arm64_performs contracts"),
-    ("BR takes no account of the flags", STEPPING, "LeavesFlags host (Inst.JmpTo _) here = LeavesAll host here", "LeavesFlags host (Inst.JmpTo _) here = Unit", "arm64_performs contracts"),
+    ("BR takes no account of the flags", STEPPING, [
+        (STEPPING, "LeavesFlags host (Inst.JmpTo _) here = LeavesAll host here", "LeavesFlags host (Inst.JmpTo _) here = Unit"),
+        (A + "performs/lemmas/Jumps.antt", "(site.flags.leaves _ f is_read)", "site.flags.leaves"),
+    ], None, "arm64_performs contracts"),
     ("PUSH stores another register", PUSHES, "[ copy_word 16 r.n, push_word ]", "[ copy_word 17 r.n, push_word ]", "arm64_performs contracts"),
     ("PUSH moves X4 before it reads it", PUSHES, "[ copy_word 16 r.n, push_word ]", "[ push_word, copy_word 16 r.n ]", "arm64_performs contracts"),
     ("POP gives X17", PUSHES, "[ pop_word, copy_word r.n 16 ]", "[ pop_word, copy_word r.n 17 ]", "arm64_performs contracts"),
@@ -280,7 +306,10 @@ WRONG = [
     ("the encoder's shift isn't tested", A + "performs/src/shifts.rt", "if sets { loud(wide, op, d, by) } else { spell::alone(quiet(wide, op, d, by)) }", "spell::alone(quiet(wide, op, d, by))", "arm64_performs theorem"),
     ("a call returns to its last word", CALLS, "[ next_word 3, push_word", "[ next_word 2, push_word", "arm64_performs contracts"),
     ("a call jumps before it pushes", CALLS, "push_word, branch_to r.n ]", "branch_to r.n, push_word ]", "arm64_performs contracts"),
-    ("a call takes its target from the moved stack pointer", CALLS, "is_ours r.n && not (eqb r.n 4)", "is_ours r.n && not (eqb r.n 5)", "arm64_performs contracts"),
+    ("a call takes its target from the moved stack pointer", CALLS, [
+        (CALLS, "is_ours r.n && not (eqb r.n 4)", "is_ours r.n && not (eqb r.n 5)"),
+        (A + "performs/lemmas/Calls.antt", "(is_ours r.n) (not (eqb r.n 4)) fits", "(is_ours r.n) (not (eqb r.n 5)) fits"),
+    ], None, "arm64_performs contracts"),
     ("128 bits move from the wrong register", VECTORS, "d.n n.n n.n ]) none\n\n-- `LDUR", "d.n n.n d.n ]) none\n\n-- `LDUR", "arm64_performs contracts"),
     ("a load of 128 bits is a store", VECTORS, "load_quad = 0x3CC00000", "load_quad = 0x3C800000", "arm64_performs contracts"),
     ("the exclusive or of two registers is zero", VECTORS, "= eqb first.n second.n", "= eqb second.n second.n", "arm64_performs contracts"),
@@ -290,7 +319,10 @@ WRONG = [
     ("a turn goes down", SHIFTS, "ShiftOp.Rol d count = some (extract_word wide d d d (up_from wide count))", "ShiftOp.Rol d count = some (extract_word wide d d d count)", "arm64_performs contracts"),
     ("a turn's CF is the digit above", SHIFTS, "end_word d = 0xBA1F8402", "end_word d = 0xBA000402", "arm64_performs contracts"),
     ("a turn sets OF", SHIFTS, "end_word d = 0xBA1F8402", "end_word d = 0xBA1F8403", "arm64_performs contracts"),
-    ("a turn by one place has words", SHIFTS, "cond (eqb count 1) none (some [ extract", "cond (eqb count 0) none (some [ extract", "arm64_performs contracts"),
+    ("a turn by one place has words", SHIFTS, [
+        (SHIFTS, "cond (eqb count 1) none (some [ extract", "cond (eqb count 0) none (some [ extract"),
+        (A + "performs/lemmas/Turns.antt", "by_test (eqb by 1)\n        (λ one. absurd", "by_test (eqb by 0)\n        (λ one. absurd"),
+    ], None, "arm64_performs contracts"),
     ("the encoder turns the other way", A + "performs/src/shifts.rt", "ShiftOp::Rol => spell::alone(spell::three(extract(wide, d, d, d, places - by)", "ShiftOp::Rol => spell::alone(spell::three(extract(wide, d, d, d, by)", "arm64_performs theorem"),
     ("a shift by a register goes the other way", SHIFTS_BY, "cond goes_up 0x9AC02000 0x9AC02400", "cond goes_up 0x9AC02400 0x9AC02000", "arm64_performs contracts"),
     ("a shift by a register keeps the sign", SHIFTS_BY, "0x9AC02400", "0x9AC02800", "arm64_performs contracts"),
@@ -371,10 +403,13 @@ WRONG = [
     ("the encoder counts from the wrong end", BITS_CODE, "(0x5AC00000, 0x5AC01000, 0x0A000000)", "(0x5AC01000, 0x5AC00000, 0x0A000000)", "arm64_performs theorem"),
     ("the encoder tests a bit of the wrong register", BITS_CODE, "registers(lsrv, 16, dst.n, at.n)", "registers(lsrv, 16, at.n, dst.n)", "arm64_performs theorem"),
     ("MULX has a sign", QUIETLY, "0x9BC07C00 16 2 m", "0x9B407C00 16 2 m", "arm64_performs contracts"),
-    ("MULX leaves the lower half where both go in one register", QUIETLY, "[ three_registers 0x9BC07C00 16 2 m, three_registers 0x9B007C00 l 2 m, three_registers 0xAA000000 h 31 16 ]", "[ three_registers 0x9BC07C00 h 2 m, three_registers 0x9B007C00 l 2 m ]", "arm64_performs contracts"),
+    ("MULX leaves the lower half where both go in one register", QUIETLY, "[ three_registers 0x9BC07C00 16 2 m, three_registers 0x9B007C00 l 2 m, three_registers 0xAA000000 h 31 16 ]", "[ three_registers 0x9BC07C00 16 2 m, three_registers 0xAA000000 h 31 16, three_registers 0x9B007C00 l 2 m ]", "arm64_performs contracts"),
     ("MULX takes RAX", QUIETLY, "0x9B007C00 l 2 m", "0x9B007C00 l 0 m", "arm64_performs contracts"),
-    ("RORX turns the other way", QUIETLY, "n.n (count % places wide) ]", "n.n (places wide - count % places wide) ]", "arm64_performs contracts"),
-    ("RORX by zero places has words", QUIETLY, "has_places wide count", "true", "arm64_performs contracts"),
+    ("RORX turns the other way", QUIETLY, [
+        (QUIETLY, "n.n (count % places wide) ]", "n.n (places wide - count % places wide) ]"),
+        (QUIETLY, "Nat use ℕ, ◌%◌", "Nat use ℕ, ◌%◌, ◌-◌"),
+    ], None, "arm64_performs contracts"),
+    ("the encoder has words for RORX by zero places", QUIET_CODE, " || by == 0 {", " {", "arm64_performs theorem"),
     ("the encoder puts MULX's halves in each other's place", QUIET_CODE, "registers(0x9B007C00, low.n, 2, reg.n), registers(0xAA000000, high.n, 31, 16)", "registers(0x9B007C00, high.n, 2, reg.n), registers(0xAA000000, low.n, 31, 16)", "arm64_performs theorem"),
     ("the encoder counts RORX's places by 64 on 32 bits", QUIET_CODE, "(0x13800000, count as u32 % 32)", "(0x13800000, count as u32 % 64)", "arm64_performs theorem"),
     ("the lower half comes twice", VECTORS, "0x4EC07800", "0x4EC03800", "arm64_performs contracts"),
@@ -428,7 +463,7 @@ WRONG = [
     ("the encoder's address in the function is four times too far", SYMBOL_CODE, "far / 4 * 32", "far * 32", "arm64_performs theorem"),
     ("the encoder's entry counts the other way", SYMBOL_CODE, "(to + 0x100000000 - table)", "(table + 0x100000000 - to)", "arm64_performs theorem"),
     ("the encoder loads a call's distance a word early", SYMBOL_CODE, "b: 0x98000091", "b: 0x98000071", "arm64_performs theorem"),
-    ("the encoder's branch to a symbol isn't the opposite one", SYMBOL_CODE, "0x540000C0 + opposite(cond)", "0x540000C0 + code_of(cond)", "arm64_performs theorem"),
+    ("the encoder's branch to a symbol isn't the opposite one", SYMBOL_CODE, "0x540000C0 + opposite(cond)", "0x540000C0 + crate::branches::code_of(cond)", "arm64_performs theorem"),
     ("the loop's branch isn't told that ZF is read", LOOPING, "flags at Flag.zf = eqb at 4", "flags at Flag.zf = eqb at 5", "o3_bytes contracts"),
     ("a line isn't held against what the next one reads", PASS, "if !plan.read[end / 4].is_in(next)", "if !next.is_in(next)", "o3_emit theorem"),
     ("a jump isn't held against what is read where it goes", PASS, "if !plan.read[to / 4].is_in(here) {", "if !here.is_in(here) {", "o3_emit theorem"),
@@ -489,7 +524,7 @@ def check(proof, crate, step):
 
 def refusal(said, file):
     """Where the first error is, what it says, and whether it can be about the claim that the change made false. A warning
-    isn't what refuses. An error in the changed file itself, or about names or syntax, shows nothing of the claim, unless
+    isn't what refuses. An error in the changed file itself, or about names, fields or syntax, shows nothing of the claim, unless
     it gives values for which a goal fails. But the
     contract of changed code is in that code's file, so there a goal that isn't proved does, and nothing else. A lemma or an
     example is refused where it is, for a claim that its proof no longer meets. The others
@@ -505,7 +540,7 @@ def refusal(said, file):
         first = re.split(r"^.*?error: ", said, maxsplit=2, flags=re.M)[1] if at == errors[0][1] else ""
         if re.search(r"\bthe goal fails, (?:where it asks for\b[^\n]*\n?[^\n]* )?at `", first): return place, reason, True
         return place, reason, "/lemmas/" in file and re.search("expected type|the two types", reason) is not None
-    about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
+    about_text = re.search(r"in scope|has no field|missing field|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
     return place, reason, not about_text
 
 
@@ -513,6 +548,7 @@ def one_wrong(tree, proof, variant):
     """Tries one of WRONG, and raises Surprise if it is accepted, refused by another step, or shows nothing. The control has
     to be accepted. No step writes what is known of the crates below the goals, so that is only linked."""
     name, file, old, new, where = variant
+    goals = GOALS if not where or where.split()[0] in GOALS else (where.split()[0],)
     edits = [(file, old, new)] if isinstance(old, str) else old  # a list changes each place, everywhere it stands
     keep, texts = OUT + "/wrong", {}
     for name_of, was, becomes in edits:
@@ -522,7 +558,7 @@ def one_wrong(tree, proof, variant):
     shutil.rmtree(keep, ignore_errors=True)
     os.makedirs(keep)
     for it in os.listdir(proof.out):
-        if it.split(".")[0] not in GOALS: os.symlink(f"{proof.out}/{it}", f"{keep}/{it}"); continue
+        if it.split(".")[0] not in goals: os.symlink(f"{proof.out}/{it}", f"{keep}/{it}"); continue
         prove.subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", f"{proof.out}/{it}", keep], check=True)
     sources = {at: os.readlink(f"{tree}/rattle/{at}") for at in texts}
     try:
@@ -530,7 +566,7 @@ def one_wrong(tree, proof, variant):
             os.remove(f"{tree}/rattle/{at}")
             open(f"{tree}/rattle/{at}", "w").write(text)
         other, found = Proof(tree, keep), None
-        for step in [f"{c} {s}" for s in ("contracts", "theorem") for c in GOALS]:
+        for step in [f"{c} {s}" for s in ("contracts", "theorem") for c in goals]:
             said = check(other, *step.split())
             if said: found = step; break
     finally:
