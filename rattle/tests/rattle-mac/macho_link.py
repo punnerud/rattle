@@ -450,6 +450,55 @@ def check_sizes(work):
         faults.append(f"the common symbols' sizes: exit {result.returncode}, {result.stdout!r}")
 
 
+TABLE = """
+/// The symbol table of a program with no objects and these imports, whose names have so many bytes.
+pub fn table_of(count: usize, bytes: usize, limit: u64) -> Result<(usize, usize), String> {
+    let got_of_local: HashMap<u64, usize> = HashMap::new();
+    let world = World {
+        inputs: &[], parsed: &[], places: &[], starts: &[], resolutions: &[], got_address: 0, got_of_import: &[],
+        got_of_local: &got_of_local, stubs_address: 0, stub_of_import: &[], first_local_slot: 0, tlv_start: 0, tlv_end: 0,
+    };
+    let imports: Vec<Vec<u8>> = vec![vec![b'x'; bytes]; count];
+    let is_weak = vec![false; count];
+    let table = symbol_table(&world, &[], &[], imports.as_slice(), is_weak.as_slice(), limit)?;
+    Ok((table.names.len(), table.entries.len()))
+}
+"""
+TABLES = """#![targets("aarch64-macos", "x86_64-linux")]
+use macho::executable::table_of;
+
+#[unconfined]
+fn main() {
+    for (count, bytes, limit) in [(2usize, 277usize, 299u64), (2, 277, 300), (2, 277, 301), (20, 1, 319), (20, 1, 320), (20, 1, 321)] {
+        match table_of(count, bytes, limit) {
+            Ok((names, entries)) => println!("{} {} {}", limit, names, entries),
+            Err(message) => println!("{} {}", limit, message),
+        }
+    }
+}
+"""
+
+
+def check_table(work):
+    """The symbol table's limit, 4 GiB in the linker, as a small argument to the same code. Before the last symbol there are 300
+    bytes of names in the first three calls, and 320 of entries in the others. The crate is a copy, as in `check_sizes`."""
+    at = work / "table"
+    shutil.copytree(ROOT / "compiler/backend/macho/src", at / "src")
+    text = (at / "src/lib.rt").read_text()
+    if text.count("\nmod executable;") != 1:
+        sys.exit("lib.rt has no `mod executable;`")
+    (at / "src/lib.rt").write_text(text.replace("\nmod executable;", "\npub mod executable;"))
+    with open(at / "src/executable.rt", "a") as file:
+        file.write(TABLE)
+    (at / "main.rt").write_text(TABLES)
+    build_driver(at, at / "main.rt", {"compiler/backend/macho": "macho"}, {"macho": at / "src/lib.rt"})
+    refused = "the executable's symbols would take {0} bytes or more"
+    expected = [f"{it} " + refused.format(it) for it in (299, 300)] + ["301 584 48"] + [f"{it} " + refused.format(it) for it in (319, 320)] + ["321 64 336"]
+    result = run([at / "driver"])
+    if result.returncode or result.stdout.splitlines() != expected:
+        faults.append(f"the symbol table's limit: exit {result.returncode}, {result.stdout!r} {result.stderr[:300]!r}")
+
+
 def check_damaged(work):
     """Real objects, cut short or with a number changed: linked or refused, never a crash."""
     chance = random.Random(1)
@@ -488,6 +537,7 @@ if __name__ == "__main__":
     check_bad(work)
     check_halves(work)
     check_sizes(work)
+    check_table(work)
     check_damaged(work)
     for it in faults:
         print("FAULT", it)

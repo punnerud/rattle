@@ -36,8 +36,8 @@
 //! sections and the LLVM bitcode in rustc's objects are left out, so no `catch` or destructor runs when a panic or an exception unwinds. An
 //! object that has such functions gives a warning.
 
-ghost { from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
-ghost { from Rattle.macho.specs.Linking use HasSymbol, IsInOutput, IsResolved, IsTarget, IsWorld };
+ghost { from Prim.Native.Nat use ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.macho.specs.Linking use ArePlaced, HasSymbol, IsInOutput, IsResolved, IsTarget, IsWorld };
 ghost { from Rattle.link.specs.Link use IsAlignment };
 ghost { from Rattle.macho.specs.Reading use AreRead };
 ghost { from RattleLemmas.Quantifiers use All };
@@ -72,6 +72,8 @@ const STUB_BYTES: u64 = 12;
 const MAX_SECTIONS: usize = 255;
 /// What `sign` takes.
 const MAX_IDENTIFIER: usize = 65536;
+/// The symbols' names, and their entries, each take fewer bytes than this: the file has 32-bit offsets into them.
+const SYMBOLS_LIMIT: u64 = 1 << 32;
 
 const MH_EXECUTE: u32 = 2;
 /// `MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE`.
@@ -650,7 +652,7 @@ pub fn write(
     for position in 0..order.len() {
         ordinal[order[position]] = (position + 1) as u8;
     }
-    let table = symbol_table(&world, outputs.as_slice(), ordinal.as_slice(), imports.as_slice(), is_weak.as_slice());
+    let table = symbol_table(&world, outputs.as_slice(), ordinal.as_slice(), imports.as_slice(), is_weak.as_slice(), SYMBOLS_LIMIT)?;
     let mut indirect: Vec<u8> = Vec::new();
     if stubs_output != NONE {
         outputs[stubs_output].reserved1 = 0;
@@ -1542,7 +1544,19 @@ fn symbol_table(
     ordinal: &[u8],
     imports: &[Vec<u8>],
     is_weak: &[bool],
-) -> Table {
+    limit: u64,
+) -> Result<Table, String>
+    requires limit { limit ≤ 2 ^ 32 }
+    requires world { IsWorld world.now }
+    requires outputs { All (λ it. (it.address < 2 ^ 34) × (it.size < 2 ^ 32)) outputs.now }
+    requires ordinal { ArePlaced world.now.places.now (length ordinal.now) }
+    requires same { length is_weak.now ≡ length imports.now }
+    ensures {
+        IfOk result λ it.
+            (it.first_import ≡ it.locals + it.externals)
+            × (16 * (it.first_import + length imports.now) ≤ 2 ^ 32 + 16)
+    }
+{
     let mut names: Vec<u8> = Vec::new();
     names.extend_from_slice(b" \0");
     let mut entries: Vec<u8> = Vec::new();
@@ -1573,7 +1587,7 @@ fn symbol_table(
             if symbol.is_exported() {
                 externals.push((name.to_vec(), kind | N_EXT, section, 0, value));
             } else {
-                put_symbol(&mut entries, &mut names, name, kind, section, 0, value);
+                put_symbol(&mut entries, &mut names, name, kind, section, 0, value, limit)?;
                 locals += 1;
             }
         }
@@ -1584,7 +1598,7 @@ fn symbol_table(
     for index in 0..externals.len() {
         let entry = &externals[index];
         let value = entry.4;
-        put_symbol(&mut entries, &mut names, entry.0.as_slice(), entry.1, entry.2, entry.3, value);
+        put_symbol(&mut entries, &mut names, entry.0.as_slice(), entry.1, entry.2, entry.3, value, limit)?;
         if entry.1 & 0x0e == N_SECT {
             let mut flags = 0;
             for output in outputs.iter() {
@@ -1601,31 +1615,50 @@ fn symbol_table(
     }
     for index in 0..imports.len() {
         let description = 1 << 8 | if is_weak[index] { N_WEAK_REF } else { 0 };
-        put_symbol(&mut entries, &mut names, imports[index].as_slice(), N_UNDF | N_EXT, 0, description, 0);
+        put_symbol(&mut entries, &mut names, imports[index].as_slice(), N_UNDF | N_EXT, 0, description, 0, limit)?;
     }
     pad8(&mut names);
     let count = externals.len() as u32;
-    Table {
+    Ok(Table {
         entries,
         names,
         locals,
         externals: count,
         first_import: locals + count,
         exports,
-    }
+    })
 }
 
-fn put_symbol(entries: &mut Vec<u8>, names: &mut Vec<u8>, name: &[u8], kind: u8, section: u8, description: u16, value: u64) {
+/// Its offsets are 32-bit numbers, and so is the count of symbols, each of 16 bytes.
+fn put_symbol(
+    entries: &mut Vec<u8>,
+    names: &mut Vec<u8>,
+    name: &[u8],
+    kind: u8,
+    section: u8,
+    description: u16,
+    value: u64,
+    limit: u64,
+) -> Result<(), String>
+    requires { limit ≤ 2 ^ 32 }
+    ensures {
+        IfOk result λ _. (length entries.old < 2 ^ 32) × (length entries.new ≡ length entries.old + 16)
+    }
+{
+    if names.len() as u64 >= limit || entries.len() as u64 >= limit {
+        return Err(format!("the executable's symbols would take {limit} bytes or more"));
+    }
     let offset = if name.is_empty() { 0 } else { names.len() as u32 };
     if !name.is_empty() {
         names.extend_from_slice(name);
         names.push(0);
     }
-    put_u32s(entries, &[offset]);
+    entries.extend_from_slice(&offset.to_le_bytes());
     entries.push(kind);
     entries.push(section);
     entries.extend_from_slice(&description.to_le_bytes());
-    put_u64s(entries, &[value]);
+    entries.extend_from_slice(&value.to_le_bytes());
+    Ok(())
 }
 
 fn put_segment(

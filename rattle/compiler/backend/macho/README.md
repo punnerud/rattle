@@ -21,4 +21,6 @@ and that wrong variants are refused.
 
 The tests are `tests/rattle-mac/macho_link.py`, which compares with Apple's `ld` and damages objects,
 and calls the size check of `commons` by itself (a file that reaches it takes about 256 MB by estimate, and is not linked in any test),
+calls the executable's symbol table with a limit of about 300 bytes in the place of 4 GiB (it is an argument, so the error comes
+from the same code, and no test makes a table of 4 GiB),
 and `tests/rattle-mac/self-link`.
