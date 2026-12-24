@@ -59,6 +59,9 @@ flat {Q[:-1]} core layout tables recipes x64_refinement x64_backend o3_graph o3_
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("flat_sweeping", "flat_emission", "flat")
+# Theorems that ../recheck.py also looks up by name: what Quick's code does, and that its words are what was selected.
+NAMED = {"flat_emission": ["specs.Lemmas.Theorem.selected_is_written", "specs.Lemmas.Encoding.Covered.form_is_spelled"],
+         "flat_stages": ["specs.Lemmas.Theorem.flat_is_correct", "specs.Lemmas.Theorem.flat_code_is_correct"]}
 
 # The libraries about the passes over MIR are a layer of their own over ../layers.py's, so that what is below keeps its results.
 PASSES = [(name, P + at) for name, at in (
@@ -66,6 +69,7 @@ PASSES = [(name, P + at) for name, at in (
     ("RattlePlans", "optimize/plans"), ("RattleStaticReads", "statics/theory"), ("RattleOneThread", "atomics/theory"),
     ("RattleRecursion", "recursion/theory"), ("RattleSpecializer", "quick-specialize/theory"))]
 prove, layers = performs.prove, performs.prove.layers
+check = performs.check  # contracts, with the interfaces first, or theorem, with typing after it
 named, sizes = prove.libraries()
 prove.libraries = lambda: (named + [(name, at + "/src") for name, at in PASSES], {**sizes, "passes": len(named) + len(PASSES)})
 layers.LAYERS = (*layers.LAYERS, "passes")
@@ -97,30 +101,31 @@ LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "
 SPELLING, SYMBOLS = Q + "machine/specs/Internal/Spelling.antt", A + "performs/specs/Symbols.antt"
 TARGET, OWN, WITNESS, ENTRIES = (Q + f for f in (
     "machine/specs/Target.antt", "emission/lemmas/Own.antt", "emission/lemmas/Witness.antt", "emission/lemmas/Entries.antt"))
-# What, the file, its text, the replacement, and the crate and module that refuse it. The first is a control.
+# What, the file, its text, the replacement, and the module that refuses it, after its crate if more than one has that name. The first is a control.
 WRONG = [
     ("only a comment", LINES, "-- What `Encoder::finish` ensures.", "-- What the encoder's `finish` ensures.", None),
     ("a jump lands 4 bytes off", LINES, "effect (jump to) _ core = some (at (label to) core)", "effect (jump to) _ core = some (at (label to + 4) core)", "Jumps"),
-    ("a pop gives one more", LINES, "(set_gpr it.1 r it.0)", "(set_gpr it.1 r (it.0 + 1))", "Leaving"),
-    ("an index of five bytes for each entry", SELECTED, "entry_size * pick", "5 * pick", "Tables"),
-    ("RSI among the saved registers", ALLOCATED, "is_among [ 3, 5, 12, 13 ]", "is_among [ 3, 5, 6, 12, 13 ]", "Leaving"),
+    ("a pop gives one more", LINES, "(set_gpr it.1 r it.0)", "(set_gpr it.1 r (it.0 + 1))", "flat_emission/Leaving"),
+    ("an index of five bytes for each entry", SELECTED, "entry_size * pick", "5 * pick", "flat_emission/Tables"),
+    ("RSI among the saved registers", ALLOCATED, "is_among [ 3, 5, 12, 13 ]", "is_among [ 3, 5, 6, 12, 13 ]", "flat_emission/Leaving"),
     ("entries of five bytes, which can't follow each other", TARGET, "entry_size = 4", "entry_size = 5", "Own"),
-    ("two entries of four bytes are said to be impossible", ENTRIES, "here + 5", "here + 4", "Entries"),
+    ("two entries of four bytes are said to be impossible", ENTRIES, "here + 5", "here + 4", "flat_emission/Entries"),
     ("a push of X17", OWN, "push_words r = [ move 16 r,", "push_words r = [ move 17 r,", "Own"),
     ("a pop from X17", OWN, "[ pop_word, move r 16 ]", "[ pop_word, move r 17 ]", "Own"),
     ("an exchange that loses a register", OWN, "move a b, move b 16 ]", "move a b, move b a ]", "Own"),
     ("a call that returns to its last word", OWN, "[ below_word r, next_word 3,", "[ below_word r, next_word 2,", "Own"),
-    ("a call that loads the word above", OWN, ("below_word r = 0xF85F8011", "unscaled 17 r 504)"), ("below_word r = 0xF8400011", "unscaled 17 r 0)"), "Own"),
-    ("plain code may load any address, and not only the image's", SCENE, "scene.host.setting.image.bytes address ≡ some n → readable", "some n ≡ some n → readable", "Running"),
-    ("a distance is loaded with no right to read the image", SHOWN, "image.bytes address ≡ some n → readable address ≡ true", "image.bytes address ≡ some n → true ≡ true", "Naming"),
-    ("a distance is loaded though memory may not hold it", SHOWN, "image.bytes address ≡ some n → bytes address ≡ n", "image.bytes address ≡ some n → n ≡ n", "Naming"),
+    ("a call that loads the word above", OWN, ("below_word r = 0xF85F8011", "unscaled 17 r 504)", "signed 9 504"),
+     ("below_word r = 0xF8400011", "unscaled 17 r 0)", "signed 9 0"), "Own"),
+    ("plain code may load any address, and not only the image's", SCENE, "scene.host.setting.image.bytes address ≡ some n → readable", "some n ≡ some n → readable", "o3_refinement/Running"),
+    ("a distance is loaded with no right to read the image", SHOWN, "image.bytes address ≡ some n → readable address ≡ true", "image.bytes address ≡ some n → true ≡ true", "o3_bytes/Naming"),
+    ("a distance is loaded though memory may not hold it", SHOWN, "image.bytes address ≡ some n → bytes address ≡ n", "image.bytes address ≡ some n → n ≡ n", "o3_bytes/Naming"),
     ("a table that starts one word late", OWN, "table_word = 0x1000008B", "table_word = 0x1000006B", "Own"),
-    ("an address counted from the word after the line", SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6", "Naming"),
-    ("a stack check that skips one word less", SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5", "Naming"),
+    ("an address counted from the word after the line", SYMBOLS, "address_words r = next_word 5", "address_words r = next_word 6", "o3_bytes/Naming"),
+    ("a stack check that skips one word less", SYMBOLS, "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5", "o3_bytes/Naming"),
     # The linker may give a `Near` a stub of x86 code, and nothing is known of what that does here: see `Reaches` in assembler/specs/Loaded.antt.
     ("references by x86-64's field, which can get a stub", SPELLING, ("types use NearWord,", "field_of _ = NearWord"), ("types use Near,", "field_of _ = Near"), "Referring"),
-    ("a far jump by one word", SPELLING, "(eqb size 8)", "(eqb size 9)", "Leaping"),
-    ("later code may read PF", SPELLING, "claims _ Flag.pf = false", "claims _ Flag.pf = true", "Rights"),
+    ("a far jump by one word", SPELLING, "(eqb size 8)", "(eqb size 9)", "flat_emission/Leaping"),
+    ("later code may read PF", SPELLING, "claims _ Flag.pf = false", "claims _ Flag.pf = true", "flat_emission/Rights"),
     ("the marker counts as words", SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])", "Covered"),
     ("an entry that lands one word late", WITNESS, "branch_word 2", "branch_word 3", "Witness"),
     # The encoder's own code. Its functions are refused by `theorem`, or where their contracts are used.
@@ -154,10 +159,22 @@ def crates_needed():
     return list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
 
 
+def refused_by(variant):
+    """The crate, the step and the module that have to refuse it, or none for the control, which has to be accepted. It is read from
+    the sources. Code is refused by `theorem`, the only step that reads it, and the rest by `contracts`."""
+    _, file, _, _, where = variant
+    if where is None: return None
+    crate, module = where.split("/") if "/" in where else (None, where)
+    has = [c for c in building_on(file) if any(os.path.basename(f) == module + ".antt" for f in sources(c, "specs", "lemmas", "proofs"))]
+    if len(has) != 1 and crate not in has: raise Surprise(f"of the crates that build on {file}, these have a module {module}: {has}")
+    return crate or has[0], "theorem" if file.endswith(".rt") else "contracts", module
+
+
 def one_wrong(tree, proof, variant):
-    """Tries one of WRONG, and raises Surprise if it is accepted, refused in another module, or shows nothing. The control has
-    to be accepted. Only what is known of the crates that build on the file is written again, so the rest is only linked."""
-    name, file, old, new, where = variant
+    """Tries one of WRONG, and raises Surprise if it is accepted, refused by another step or in another module, or shows nothing.
+    It starts from what `contracts` left of the crates below, and reads no theorem of theirs. The control has to be accepted.
+    Only what is known of the crates that build on the file is written again, so the rest is only linked."""
+    (name, file, old, new, _), want = variant, refused_by(variant)
     keep, at, again = OUT + "/wrong", f"{tree}/rattle/{file}", building_on(file)
     shutil.rmtree(keep, ignore_errors=True)
     os.makedirs(keep)
@@ -175,19 +192,21 @@ def one_wrong(tree, proof, variant):
         open(at, "w").write(text)
         other = Proof(tree, keep)
         for crate in again:
-            said = performs.check(other, crate, "contracts")
-            if not said and crate == "flat": said = performs.check(other, crate, "theorem")
+            for step in ("contracts", "theorem")[:1 + (crate == "flat")]:
+                said = check(other, crate, step)
+                if said: break
             if said: break
     finally:
         os.remove(at)
         os.symlink(source, at)
         shutil.rmtree(keep, ignore_errors=True)
     found = [m[0].upper() + m[1:] for m in re.findall(r"--> \S*?(\w+)\.(?:antt|rt):\d+", said or "")]
-    if bool(said) != bool(where) or (where and where not in found): raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
-    if not where: print(f"accepted: {name}", flush=True); return
+    if bool(said) != bool(want) or (want and want != (crate, step, want[2])) or (want and want[2] not in found):
+        raise Surprise(f"{name}: {f'refused by {crate} {step} in {found}' if said else 'accepted'}, not {want or 'accepted'}\n{(said or '')[:3000]}")
+    if not want: print(f"accepted: {name}", flush=True); return
     place, reason, shown = performs.refusal(said, file)
     if not shown: raise Surprise(f"NOT SHOWN at {place}: {name}\n    {reason}")
-    print(f"refused in {where}, at {place}: {name}\n    {reason}", flush=True)
+    print(f"refused in {want[2]}, at {place}: {name}\n    {reason}", flush=True)
 
 
 def wrong(tree, proof):
@@ -207,26 +226,15 @@ def left_out(proof):
     return found
 
 
-def files_of(tree, crate, *folders):
-    at = f"{tree}/rattle/{CRATES[crate][0]}/"
-    return [at + d + "/" + f for d in folders if os.path.isdir(at + d) for f in performs.prove.files(at + d, "")]
+sources, is_ours = prove.sources, prove.is_ours
 
 
-def is_ours(crate):
-    """Whether a file of ours reaches it. The others have the original's theorems about the same sources and logic."""
-    files = [*prove.files(prove.HERE + "/over"), *open(prove.HERE + "/over/absent").read().split()]
-    return any(CRATES[c][0].startswith(A) or any(f.startswith(CRATES[c][0] + "/") for f in files) for c in below(crate) + [crate])
+def theorems_needed(): return prove.theorems_needed(crates_needed())
 
 
-def has_code(tree, crate):
-    """Whether it has functions, or answers about them, which only `theorem` reads."""
-    if any(f.endswith(".antt") for f in files_of(tree, crate, "proofs")): return True
-    return any(f.endswith(".rt") and re.search(r"\bfn \w", open(f).read()) for f in files_of(tree, crate, "src"))
-
-
-def tell(tree, proved, only_stated, originals, found):
+def tell(proved, only_stated, originals, found):
     """What was read, so that no crate is said to be accepted by its statements alone."""
-    count = lambda crates, *folders: sum(f.endswith(".antt") for c in crates for f in files_of(tree, c, *folders))
+    count = lambda crates, *folders: sum(f.endswith(".antt") for c in crates for f in sources(c, *folders))
     both = proved + only_stated
     whole = lambda crates: ", ".join(c for c in crates if not found[c][1]) or "none"
     print(f"accepted by theorem: {whole(proved)}")
@@ -246,14 +254,14 @@ def main():
     proof = Proof(tree, OUT + "/proved")
     found = left_out(proof)
     proof.logic()
-    crates = crates_needed()
+    crates, with_theorem = crates_needed(), theorems_needed()
     proved, only_stated, originals = [], [], []
     for crate in crates[crates.index(start) if start else 0:]:
-        for step in ["contracts"] + ["theorem"] * (has_code(tree, crate) and is_ours(crate)):
-            said = performs.check(proof, crate, step)
+        for step in ["contracts"] + ["theorem"] * (crate in with_theorem):
+            said = check(proof, crate, step)
             if said: raise Surprise(f"{crate} {step} was refused:\n{said[:6000]}")
-        (originals if not is_ours(crate) else proved if has_code(tree, crate) else only_stated).append(crate)
-    tell(tree, proved, only_stated, originals, found)
+        (originals if not is_ours(crate) else proved if crate in with_theorem else only_stated).append(crate)
+    tell(proved, only_stated, originals, found)
     if tries_wrong: wrong(tree, proof)
 
 

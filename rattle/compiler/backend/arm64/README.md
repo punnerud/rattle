@@ -167,6 +167,11 @@ checked from nothing, and no result is reused.
 
     (cd ../../../../antt && cargo build --release -p antt-core)
     ANTT_CORE=.../antt-core python3 recheck.py OUT --wrong
+    ANTT_CORE=.../antt-core python3 recheck.py OPTIMIZING_OUT --of performs
+    ANTT_CORE=.../antt-core python3 recheck.py QUICK_OUT --of quick
+
+`--of` takes the crates that `performs/prove.py` or `quick/prove.py` proves, and the folder which that script has filled.
+Their rows are in the `statements.tsv` beside the script.
 
 A pass has these limits:
 

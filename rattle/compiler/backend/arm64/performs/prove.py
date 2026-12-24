@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""prove.py OUT [--from CRATE] [--wrong [--about FILE...]]: proves the optimizer's leaf forms on ARM64, up to a whole function.
+"""prove.py OUT [--from CRATE] [--wrong [--about FILE...]]: proves the optimizer on ARM64.
 
 It takes $RATTLE and $ANTT, and writes only in OUT, which needs 5 GB. It lays out ../prove.py's tree. Nothing comes from a
 cache, but for --from, which keeps what an earlier run proved before that crate. --wrong also sees each wrong variant
@@ -108,6 +108,11 @@ o3 {B}codegen/optimizing core layout x64_backend o3_graph o3_interface o3_refine
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
 GOALS = ("arm64_performs", "o3_bytes", "o3_emission", "o3_emit")
+# What stands on them, up to the whole of O3. No variant is tried there: a wrong word is refused in the goals.
+TOP = "o3"
+# Theorems that ../recheck.py also looks up by name: every instruction's words, and what an assembled function does.
+NAMED = {"arm64_performs": ["specs.Lemmas.Encodes.words_are_sound", "specs.Lemmas.Encodes.syncs_are_sound"],
+         "o3_emission": ["specs.Lemmas.Theorem.assembled_is_emitted"]}
 EXAMPLES = tuple(f"emission/bytes/lemmas/{name}.antt" for name in ("Witness", "Looping", "Calling", "Tables"))
 OPERATIONS, CONSTANTS = A + "performs/specs/Forms/Operations.antt", A + "performs/specs/Forms/Constants.antt"
 RESULTS, WORDS_FOR = A + "performs/lemmas/Operations.antt", A + "performs/specs/Words.antt"
@@ -448,11 +453,6 @@ def refusal(said, file):
     return place, reason, not about_text
 
 
-def crates_needed():
-    """The crates below the goals and the goals themselves, in the order that they are proved."""
-    return list(dict.fromkeys(c for g in GOALS for c in below(g) + [g]))
-
-
 def one_wrong(tree, proof, variant):
     """Tries one of WRONG, and raises Surprise if it is accepted, refused by another step, or shows nothing. The control has
     to be accepted. No step writes what is known of the crates below the goals, so that is only linked."""
@@ -502,7 +502,7 @@ def wrong(tree, proof):
 def left_out(proof):
     """How many modules each crate has and which the compiler isn't given, if that is what left_out.tsv here says."""
     parts.RECORD = os.path.dirname(os.path.realpath(__file__)) + "/left_out.tsv"
-    found = parts.left_out(proof, CRATES, crates_needed(), GOALS)
+    found = parts.left_out(proof, CRATES, crates_needed(), theorems_needed())
     if said := parts.differs(found, OUT, True): raise Surprise(said)
     return found
 
@@ -527,6 +527,16 @@ def asked(may_choose=False):
     return start, bool(words)
 
 
+def crates_needed():
+    """The goals, TOP and the crates below them, in the order that they are proved."""
+    return list(dict.fromkeys(c for g in (*GOALS, TOP) for c in below(g) + [g]))
+
+
+def theorems_needed():
+    """Those of crates_needed() that get `theorem` too. ../prove.py has the theorems of the baseline's crates."""
+    return [c for c in prove.theorems_needed(crates_needed()) if c not in prove.THEOREMS]
+
+
 def main():
     start, tries_wrong = asked(True)
     tree = OUT + "/tree"
@@ -537,16 +547,16 @@ def main():
     found = left_out(proof)
     if said := parts.told(found): print(said, flush=True)
     proof.logic()
-    crates = crates_needed()
+    crates, with_theorem = crates_needed(), theorems_needed()
     if start: crates = crates[crates.index(start):]
     for crate in crates:
         said = check(proof, crate, "contracts")
         if said: raise Surprise(f"{crate} contracts was refused:\n{said[:6000]}")
-    for crate in [c for c in GOALS if c in crates]:
+    for crate in [c for c in with_theorem if c in crates]:
         said = check(proof, crate, "theorem")
         if said: raise Surprise(said)
     whole = [c for c in crates if not found[c][1]]
-    print(f"accepted: contracts of {len(whole)} crates and theorems of {', '.join(c for c in GOALS if c in whole)}", flush=True)
+    print(f"accepted: contracts of {len(whole)} crates and theorems of {', '.join(c for c in with_theorem if c in whole)}", flush=True)
     for c in crates:
         if c not in whole: print(f"{parts.verdict(c, found)}", flush=True)
     if tries_wrong: wrong(tree, proof)
