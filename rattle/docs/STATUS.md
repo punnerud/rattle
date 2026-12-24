@@ -222,6 +222,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [ ] **Gap: calls of the system.** The same theorem takes a program that calls `munmap`, waits, wakes or yields, but only on the premise that the import's words reach the function with
       the same request (`to_system`). It doesn't hold where `munmap` has a barrier on one side alone, as at a
       thread's end.
+    - [ ] **Pages that go from one thread to another by way of the kernel.** Shown for two threads, one that unmaps a page and one that maps it:
+      no order of turns has a race, and the new owner loads 0 on ARM64 ([`Mapped.antt`](../compiler/backend/arm64/order/lemmas/Mapped.antt)).
+      It isn't joined to a process yet, so the theorem above says nothing of a program that maps pages.
+      It rests on one assumption about macOS: all mappings and unmappings in a process happen one at a time, each sees the table the one before
+      left, and a page is given out only if it's free there, and as zeros. In xnu-12377.1.9 `vm_map_enter` and `vm_map_remove_guard` take
+      `vm_map_lock(map)`. We haven't followed every path there, and Apple promises none of it.
     - [ ] Thread starts, and system calls other than these. The theorem takes one point of the run where all threads exist already, so it says nothing
       yet of a program that starts a thread later. It follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.

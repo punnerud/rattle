@@ -144,7 +144,7 @@ read, and assume nothing of the order between a wake and the thread that it wake
 wait that comes back for no reason. What we do assume is that the call changes no byte that the program uses, and that it comes back as C says, with
 anything in X0. Nothing here says that a sleeping thread is ever woken: the theorem is about races, not about getting on.
 
-**A system call needs a full barrier on both sides** (`Walled` in `Drawn`), as it's neither LDAR, STLR nor a swap. With one before it only, a
+**A system call needs a full barrier between it and each other access of its thread** (`Walled` in `Drawn`), as it's neither LDAR, STLR nor a swap. With one before it only, a
 word that it stores could still land after a later load of the same thread. The one before is a `DMB ISH` of ours. The one after is a
 `DMB ISH` too, or else an assumption about macOS. That the call's own work lies between the two, for every other thread too, is an
 assumption about macOS in both cases.
@@ -208,6 +208,7 @@ only, `M7-arm-events`.
 | `Followed` | Each way in which a write needs a load is an order that Arm promises, so the theorem of `Whole` holds for the model's run (`model_in_turns`) |
 | `ByWords` | The same where the graph has the words' own dependencies and no others, so nothing is asked of them (`words_in_turns`) |
 | `Meets` | A run that meets all of it (`meets_all`, `meets_by_words`): a CASALB that fails, its barrier, an LDP, and a store of one of the LDP's registers |
+| `Mapped`, `Reused` | A page that one thread unmaps and another then gets, by the kernel's table of pages |
 | `Both` | A run where two threads do something and the theorem holds (`both_in_turns`). One finds its own store by way of the other's CASALB, and the other calls `munmap` |
 
 A store needs an access and not a whole step. The second half of an LDP gives the second register only, and the second half
@@ -255,7 +256,36 @@ its own kernel. It asks `linked`, `starts` and `to_system` of the looser one, an
 - *What would break it.* An answer other than 0 and -1, a lost SP, X19 to X29 or low half of V8 to V15, a return to another place than X30, a failure
   after some of the pages are gone, or pages that go after the call is back.
 
-Mapping pages isn't here, nor are thread starts and values through other calls.
+**A page can go from one thread to another by way of the kernel.** [`Mapped.antt`](lemmas/Mapped.antt) has the first two threads that do it: one
+stores to a page and unmaps it, and the other asks for a mapping and loads from what it gets. What it takes of macOS is one thing:
+
+> All mappings and unmappings in a process happen one at a time, each sees the table the one before left, and a page is given out only if it's free
+> there, and as zeros.
+
+In xnu-12377.1.9 `vm_map_enter` and `vm_map_remove_guard` take `vm_map_lock(map)`. We haven't followed every path through them, and **Apple promises
+none of it**. From there it is proved, for these two threads:
+- *No order of turns has a race* (`no_races`), and nothing is said beforehand of which call comes first. The kernel's answer is where it would like to
+  map, and the table that the call finds decides. So the second thread gets the page only in the orders where the first has given it back.
+- *The new owner loads 0*, in turns (`new_page_is_zero`) and in every run that Arm's rules allow (`new_page_on_arm64`). The last takes a graph that has
+  these words' events, and nobody has drawn a whole one: it would have an event for each byte of the table. The orders in turns are there.
+- *The page does go over* in one order (`goes_over`, `is_given_there`, `loads_zero_there`). The byte was 7 before, and then whatever the kernel left.
+- *A mapping is given whole or not at all* (`refused_whole`). If one of several pages is taken, none is given and the table is as it was.
+
+How `Calls` says it:
+- The table has a byte for each page of 16 KiB below 2^47, and lies past all that an address of 64 bits can reach. **A call loads and stores all of it
+  as one access.** No processor has one so large. It is the kernel's lock that makes the update one step, and the table is no memory of the program. So
+  it has a kind of its own (`remakes` in `Stepped`), and the rule that LDAR, STLR and the updates are of aligned words is as strict as before.
+- A mapping takes the pages in the table and then stores zeros to them, and an unmapping leaves anything in the pages and then gives them back. A
+  `DMB ISH` lies between the two steps. That one is our description of the kernel and no word of the program's.
+- **The kernel's updates order nothing else** (`by_system` in `Graph`). A CASAL is an acquire and a release, but nobody says that of a lock in the kernel, so
+  the program's own `DMB ISH` before and after the call are still asked for. `Reused` has the events at one byte of the page: with no barrier the new
+  owner may load the old 7, and with one between the page and the table on each side it can't. Those two are the ones inside the calls, so by our
+  description of the kernel the program's own may be more than what is needed.
+- A call that fails touches no table, as it may never have taken the lock.
+
+**It isn't joined to a process yet.** `Safe.antt` asks that no word is for the table (`no_pages`), and still has `munmap` as one store of 0.
+
+Thread starts aren't here, nor are values through other calls.
 
 `OfRun` is trusted in the same way as `Graph`: it says what we take a run to be. Three of its conditions are about the code
 and not about the processor. A failed CASAL has the word `DMB ISHLD` after it, before the thread's next access, a call lies between two `DMB ISH`, and LDAR, STLR and the updates

@@ -247,6 +247,9 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   `StoreRelease` stand for an atomic access (`Suits` in `Follows.antt`), and lemmas show that their words are SWPAL, LDADDAL,
   CASAL, LDAR and STLR. The processor's model lets no other word make an atomic access, nor an update whose result goes to XZR,
   which wouldn't acquire (`Orders` in [`Chip.antt`](processor/specs/Chip.antt)). LLVM's O3 isn't covered.
+- **The kernel's table of pages**, which only [`order/`](order/README.md) uses. All mappings and unmappings in a process happen one at a time, each
+  sees the table the one before left, and a page is given out only if it's free there, and as zeros. In xnu-12377.1.9 `vm_map_enter` and
+  `vm_map_remove_guard` take `vm_map_lock(map)`. We haven't followed every path through them, and Apple promises none of it.
 - **Runs that go on for ever.** The theorem about threads assumes that only finitely many accesses come before any one, so that a
   store is seen after some time. That is our own assumption: we haven't found Arm's words for it. For a run that ends,
   nothing of the kind is assumed.

@@ -198,7 +198,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("an update that stores nothing may leave something else", OF_RUN, "in_all parts.limit (does_here t n) a ≡ true → steps.leaves (r.before t n) (got t n) a ≡ got t n a", "in_all parts.limit (does_here t n) a ≡ true → got t n a ≡ got t n a", "wrote_it"),
     ("the barrier after a CASAL that fails may be missing", OF_RUN, "(steps.orders (r.before t m) ≡ some load_fence)", "(m ≡ m)", "is_drawn"),
     ("the barrier after a CASAL that fails may come too late", OF_RUN, "× (n < m) × (m < later) ×", "× (n < m) × (m ≤ later) ×", "is_drawn"),
-    ("a barrier's event may be of another kind", OF_RUN, "× In f g.size × (g.kind f ≡ kind) ×", "× In f g.size × (g.kind f ≡ g.kind f) ×", "is_drawn"),
+    ("a barrier's event may be of another kind", OF_RUN, "× In f g.size × (g.kind f ≡ kind) ×", "× In f g.size × (g.kind f ≡ g.kind f) ×", "fence_at"),
     ("any word is a barrier", ON_ARM64, "(some load_fence) none)\n\n", "(some load_fence) (some fence))\n\n", "barrier_is"),
     ("DMB ISHST is a barrier for loads", ON_ARM64, "cond (eqb word 0xD50339BF) (some load_fence) none", "cond (eqb word 0xD5033ABF) (some load_fence) none", "barrier_is"),
     ("a run with fewer dependencies is allowed with more", BY_WORDS, "fewer r w ≡ true → g.depends r w ≡ true) where", "g.depends r w ≡ true → fewer r w ≡ true) where", "still_ob"),
