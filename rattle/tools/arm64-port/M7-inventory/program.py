@@ -8,7 +8,8 @@ PROGRAM is Mach-O for arm64, an executable or an object. The exit code is 0 only
 
 - data that is read to its end: a recipe (recipe.py) or the runtime's `sigaction`; the padding after a function; or a distance that
   an encoder keeps among its words. Each distance has to lead to an instruction of its own function or to a symbol.
-- C's: a function of an OBJECT given with --c, with the same words there but for what the linker fills in
+- C's or Rust's: a function of an OBJECT given with --c (for a library, each of its members), with the same
+  words there but for what the linker fills in. An object that `rattle link` made has our code, so it mustn't be given here
 - from a proved source, listed in SOURCES. Each is a theorem that says which words an encoder writes, and `decode` gives a
   meaning to all of them. A source counts only while the tree has the theorem.
 - the start code of a file by `macho_image`, word for word as the theorems about it say
@@ -31,12 +32,15 @@ BACKEND, TREE = "compiler/backend", os.path.normpath(here + "/../../..")
 
 # What it is, whose functions it speaks of, which words it gives, and the file and the names of what is proved there.
 SOURCES = [
-    ("the proved encoder", ("generated", "thunk", "adapter"), covers.given, [
+    ("the proved encoder", ("generated", "thunk", "adapter", "runtime"), covers.given, [
         (f"{BACKEND}/arm64/theory/lemmas/Follows.antt", "arm64_follows"),
         (f"{BACKEND}/arm64/over/{BACKEND}/x86/assembler/specs/Encoding.antt", "words_of")]),
     ("the proved encoder, for the tables' routines", ("routine",), covers.given, [
         (f"{BACKEND}/arm64/theory/lemmas/Follows.antt", "arm64_follows"),
         (f"{BACKEND}/abi/tables/src/routine.rt", "DefinesRuntime"), (f"{BACKEND}/abi/tables/src/line.rt", "AreListed")]),
+    ("runtime/words, for the runtime and the adapters", ("runtime", "adapter"), covers.runtime, [
+        (f"{BACKEND}/runtime/words/src/others.rt", "ldr_sum"),
+        *((f"{BACKEND}/arm64/runtime_words/lemmas/{name}", what) for name, what in (("Others.antt", "is_load_sum"), ("Pairs.antt", "instruction")))]),
 ]
 # What `tables` writes, by the contracts named above: the interpreter of recipes, and the routines on memory.
 ROUTINE = re.compile(r"_?(table_(\d+|read_variant|write_tag)|rattle_(copy|fill|compare|remainder))")
@@ -64,6 +68,7 @@ def c_functions(path):
     """The functions of a C object by name: their words, and how the linker fills those in."""
     filled, found = places.filled(path), collections.defaultdict(list)
     for name, start, own, _ in words.functions(path):
+        name = re.sub(r"\.llvm\.\d+$", "", name)  # LLVM adds it to a local name that it shares between objects, and ld takes it off
         found[name].append([(w, filled.get(start + 4 * i)) for i, w in enumerate(own)])
     return found
 

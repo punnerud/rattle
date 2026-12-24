@@ -102,7 +102,7 @@ def richer(w):
     if wide and at(w, 21, 8) == 0b01011001 and at(w, 10, 3) < 5: return "sum_extended"
     if at(w, 25, 7) == 0b1010100 and at(w, 23, 2): return "pair"
     if at(w, 25, 7) == 0b1010110 and at(w, 23, 2): return "pair_vector"
-    if w in (0xD5033BBF, 0xD5033FDF): return "barrier"
+    if w in (0xD5033BBF, 0xD5033FDF, 0xD50339BF): return "barrier"
     if w == 0xD500405F: return "flags_of_floats"
     if w >> 5 == 0x6F00E400 >> 5 or at(w, 19, 13) == 0b0110111100000 and at(w, 10, 6) == 1: return "fill"
     if at(w, 25, 6) == 0b011011: return "branch_bit"
@@ -227,7 +227,7 @@ def theorems(w): return [name for name, word, free, asks in THEOREMS if w & ~fre
 def _given():
     R, X, W = range(16), range(8), range(4)
     three = lambda op, d, n, m: op + (m << 16) + (n << 5) + d
-    yield from (0, 0xD503201F, 0xD503203F, 0xD63F0380, 0xD61F0200, 0xD61F0220, 0xF81F8C90, 0xF8408490, 0xD500401F, 0x98000071, 0x98000091, 0x14000002)
+    yield from (0, 0xD503201F, 0xD503203F, 0xD63F0380, 0xD61F0200, 0xD61F0220, 0xF81F8C90, 0xF8408490, 0xD500401F, 0x98000071, 0x98000091, 0x14000002, 0x54000040, 0xD50339BF)
     yield from (0x10000010 + n * 32 for n in (3, 5, 6))
     yield from (0x540000C0 + c for c in (0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13))
     yield from (0xB50000A2, 0xAA1003E0, 0x1400000B, 0xD2800810, 0xBA000000, 0xBA020042, 0xFA513042, 0x54000043, 0xCB110042, 0xD1000610, 0xB5FFFF50)
@@ -263,6 +263,21 @@ def _given():
 
 
 GIVEN = frozenset(_given())
+
+
+# What each function of runtime/words gives, by its specs: the bits that its arguments don't choose, and those bits' value.
+RUNTIME = ((0xFFC00000, 0x91000000), (0xFFC00000, 0xD1000000), (0xFFE0FC00, 0x8B000000), (0xFFE0FC00, 0xCB000000), (0xFFE0FC1F, 0xEB00001F),
+           (0xFFE0FC00, 0x9AC00800), (0xFFE0FC00, 0x9B007C00), (0xFFFFFC00, 0x12001C00), (0xFFFFFC00, 0x927CEC00), (0xFFE0FFE0, 0xAA0003E0),
+           (0xFFE0FFE0, 0x2A0003E0), (0xFF800000, 0xD2800000), (0xFF800000, 0xF2800000), (0xFFC00000, 0xF9000000), (0xFFC00000, 0xF9400000),
+           (0xFFE00C00, 0xF8400400), (0xFFE00C00, 0xF8000C00), (0xFFE00C00, 0xF8400000), (0xFFE0FC00, 0xF8606800), (0xFC000000, 0x14000000),
+           (0xFC000000, 0x94000000), (0xFF000010, 0x54000000), (0xFF000000, 0xB4000000), (0xFF000000, 0xB5000000), (0x9F000000, 0x10000000),
+           (0x9F000000, 0x90000000), (0xFFFFFC1F, 0xD63F0000), (0xFFFFFC1F, 0xD61F0000), (0xFFFFFFFF, 0xD65F03C0), (0xFFFFFFFF, 0xD4200000),
+           (0xFFFFFFFF, 0), *((0xFFC00000, op) for op in (0xA9000000, 0xA9400000, 0xA9800000, 0xA8C00000, 0xAD000000, 0xAD400000)))
+
+
+def runtime(w):
+    """Can a function of runtime/words give this word? The runtime writes each of its words by one of them."""
+    return any(w & mask == value for mask, value in RUNTIME)
 
 
 def given(w):

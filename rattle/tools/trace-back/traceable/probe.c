@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Only in the two executables that `compare` runs, and never in the program that the user has.
 // probe.py replaces the first instruction of each chosen function, which has to be
-// `stp x29, x30, [sp, #-16]!`, by a branch to a slot here. The slot records the call, does that
+// `stur x5, [x4, #-8]`, by a branch to a slot here. The slot records the call, does that
 // instruction and goes on. The return passes here too.
 #include <fcntl.h>
 #include <stdint.h>
@@ -35,23 +35,24 @@ static void add(uint32_t slot, uint32_t is_return, uint64_t a, uint64_t b, uint6
     shared->count++;
 }
 
-// Gives the address of the function's second instruction.
+// Gives the address of the function's second instruction. The arguments are in x7, x6, x2 and x1.
 uint64_t trace_back_enter(uint64_t *x, uint64_t slot, uint64_t back) {
     if (depth == DEPTH) abort();
-    add((uint32_t)slot, 0, x[0], x[1], x[2], x[3]);
+    add((uint32_t)slot, 0, x[7], x[6], x[2], x[1]);
     slots[depth] = (uint32_t)slot;
     returns[depth++] = back;
     uint32_t *at = trace_back_slots + 4 * slot;
     return (uint64_t)at + (int64_t)(int32_t)at[2];
 }
 
-// A result of one or two words is in x6 and x2.
+// A result of one or two words is in x0 and x2.
 uint64_t trace_back_leave(uint64_t *x) {
     depth--;
-    add(slots[depth], 1, x[6], x[2], 0, 0);
+    add(slots[depth], 1, x[0], x[2], 0, 0);
     return returns[depth];
 }
 
+// Our code has its stack at x4, with the return address there, and C's at sp. It may use x16, x17 and x30 between calls.
 #define SAVE "sub sp, sp, #256\n stp x0, x1, [sp]\n stp x2, x3, [sp, #16]\n stp x4, x5, [sp, #32]\n" \
     " stp x6, x7, [sp, #48]\n stp x8, x9, [sp, #64]\n stp x10, x11, [sp, #80]\n stp x12, x13, [sp, #96]\n" \
     " stp x14, x15, [sp, #112]\n stp q0, q1, [sp, #128]\n stp q2, q3, [sp, #160]\n stp q4, q5, [sp, #192]\n" \
@@ -63,6 +64,6 @@ uint64_t trace_back_leave(uint64_t *x) {
 
 __asm__(".text\n.p2align 4\n.globl _trace_back_slots\n_trace_back_slots:\n .space 16 * 4096\n"
         ".globl _trace_back_entry\n_trace_back_entry:\n" SAVE
-        " mov x1, x16\n mov x2, x30\n bl _trace_back_enter\n mov x17, x0\n" RESTORE
-        " adr x30, 1f\n stp x29, x30, [sp, #-16]!\n br x17\n"
-        "1:\n" SAVE " bl _trace_back_leave\n mov x30, x0\n" RESTORE " ret\n");
+        " mov x1, x16\n ldr x2, [x4]\n bl _trace_back_enter\n mov x17, x0\n" RESTORE
+        " adr x16, 1f\n str x16, [x4]\n stur x5, [x4, #-8]\n br x17\n"
+        "1:\n" SAVE " bl _trace_back_leave\n mov x16, x0\n" RESTORE " br x16\n");

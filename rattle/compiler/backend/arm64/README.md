@@ -1,7 +1,14 @@
 # A proved ARM64 baseline
 
-`assembler/` and `encode/` are what the compiler uses. **Everything else here is an experiment beside
-it: no build reads it, and the compiler's output doesn't depend on it.**
+`assembler/` and `encode/` are what the compiler uses. **No released compiler uses anything else here.** A build of the
+compiler with `--proved-baseline` ([build-native.sh](../../../tools/release/build-native.sh)) takes the encoder in `over/` instead,
+so its programs have the proved generator and encoder. What nothing here covers in such a program:
+
+- what its start code and the runtime's other routines do. That their words are the intended instructions is proved
+  ([`runtime_words/`](runtime_words)),
+- the adapters for calls to and from C, and the runtime's C code: `shim.c` and `threads.c`,
+- Apple's linker and the stubs that it adds,
+- that `codegen` puts the program together rightly.
 
 The original proves its baseline generator over a [small machine](../x86/assembler/specs/Machine.antt), for any
 processor that [follows](../x86/assembler/specs/Follows.antt) it. Here each instruction of that machine is a few
@@ -11,7 +18,7 @@ words of A64, and AnTT checks that an ARM64 processor follows them.
 the code that its specification asks for, and such code does on ARM64 what its MIR says. The
 functions of `runtime` and of the tables also write what their specifications ask for.
 
-**This doesn't cover what the compiler writes yet**, for two reasons:
+**This doesn't cover what the released compiler writes**, for two reasons:
 
 - The last step, to ARM64 words, is roscopeco's encoder and not the one that the compiler uses. With its own encoder,
   the compiler's generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those.
@@ -96,6 +103,18 @@ what they give the compiler (`parts.py`), so it doesn't matter why a module is m
 | `x86/assembler` (`assembler`) | 31 of 32 modules | `lemmas/Stubs`, about the linker's x86 code for a far call | It is in `over/absent`, because it is about x86's bytes |
 
 All modules of the other crates in `THEOREMS` are checked. Of the crates that only pass `contracts`, the modules in `proofs/` aren't read, except `Impls`.
+
+### Where code comes from
+
+The proofs about words hold for what the encoder and `runtime/words` give. That nothing else writes a word rests on three things:
+
+- **Types.** `assembler` takes only instructions, symbols, labels and finished code, as in the original. What isn't the encoder's, in the
+  macOS runtime and in the adapters, is made of `runtime_words::Word`. Its field is private, so no other crate can make one from a number.
+- **A check of the source, which proves nothing.** `object::Code::new` and `Code::checked` take any bytes, as in the original. `raw_code.py`
+  finds each use of them in `runtime`, `hosted`, `adapters`, `tables` and `codegen`. A run fails if one isn't in `raw_code.tsv`, with its reason.
+  `test_raw_code.py` shows that a new use fails.
+- **A check of finished programs, which proves nothing either.** `program.py` in [M7-inventory](../../../tools/arm64-port/M7-inventory/README.md)
+  looks at every word of a program.
 
 The logic is checked in upstream's three layers and a fourth with our ARM64 model, and a crate gets the lowest that its `BUILD.bazel` and the crates it uses allow (`layers.py`).
 So an edit to `model/` doesn't change what the library's steps read. This matters only with a store of results, such as
@@ -191,6 +210,10 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   distance, so 2 GiB is the real limit, and an image with such code can't be larger. In our compiler's code, BL and B
   reach 128 MiB and a conditional branch 1 MiB. ADRP reaches 4 GiB.
 - Foreign functions have to come with a proof.
+- **C that a program calls** keeps x19 to x29 and `sp`: Arm's AAPCS64 promises that under "General-purpose Registers",
+  and Apple's rules follow it. With `--proved-baseline`, `_call_c` finds `sp` again through x29, and what C calls or starts
+  (`_enter`, `_end_thread`, the program's start and a thread's) through x21 and x22. All five put `sp` back, and no other
+  code changes it. [M7-apple-abi](../../../tools/arm64-port/M7-apple-abi/) has the rules and how C's compiler was compared.
 - The target in the MIR is still `x86_64`, as its layouts and rules for pointers are.
 
 ## What the ordered load of a table's part costs
