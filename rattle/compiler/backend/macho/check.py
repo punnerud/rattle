@@ -20,6 +20,7 @@ import prove
 MACHO = "compiler/backend/macho"
 BELOW = "core goal_lemmas link macho_image object pool std".split()
 PROVED = "commons exports format reader".split()
+SPECS = "Allows Commons Exporting Reading".split()  # those that PROVED needs
 # `commons` makes one of these, and `executable` isn't among them.
 STUB = """#[derive(Drop)]
 pub struct MachInput {
@@ -65,6 +66,14 @@ def small(at):
     shutil.copytree(HERE, at, ignore=shutil.ignore_patterns("image", "__pycache__"))
     for name in os.listdir(at + "/src"):
         if name.removesuffix(".rt") not in PROVED: os.remove(f"{at}/src/{name}")
+    # What is proved of the other modules names their types.
+    for folder, kept in (("specs", ["Lib", *SPECS]), ("proofs/Answers", [m.title() for m in PROVED]), ("proofs/Invariants", [m.title() for m in PROVED])):
+        for name in os.listdir(f"{at}/{folder}"):
+            if name.removesuffix(".antt") not in kept: os.remove(f"{at}/{folder}/{name}")
+        listed = f"{at}/specs/Lib.antt" if folder == "specs" else f"{at}/{folder}.antt"
+        # Each item starts at the first column, and goes on in lines that don't.
+        items = re.split(r"\n(?=\S)", open(listed).read())
+        open(listed, "w").write("\n".join(i for i in items if not (m := re.match(r"pub (?:mod |from \S*\.)(\w+)", i)) or m[1] in kept) + "\n")
     open(at + "/src/executable.rt", "w").write(STUB)
     open(at + "/src/lib.rt", "w").write('#![targets("x86_64-linux", "aarch64-macos")]\n'
                                        + "".join(f"pub mod {m};\n" for m in ["executable", *PROVED]))
