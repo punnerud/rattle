@@ -379,6 +379,7 @@ def look():
     of_darwin(); of_words(); entry_points(); of_port()
     by_itself("targets.tsv", A + "targets.py")
     if hasattr(ci, "same_unchecked"): by_itself("UNCHECKED.md", "rattle/tools/ci-proofs/ci_proofs.py", "unchecked")
+    by_itself("original.tsv", "rattle/tools/ci-proofs/original.py")
 
 
 def main():

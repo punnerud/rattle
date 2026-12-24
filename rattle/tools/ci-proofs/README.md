@@ -95,9 +95,13 @@ start, and a library isn't proved without it. Upstream's `theorem_test` waits fo
 - **results.** A script that measures writes a `*.measured.json` with `preflight.py note`: the commit, git's id of each file and folder that it read, the compiler's sha256 and the
   log's name. With the same ids in HEAD the result holds, and otherwise it is old. A text that uses a result links to that file,
 - **lists.** The text of each wrong variant is in its file, and what has to refuse it exists. The lists of theorems name crates that are proved. The encoder's entry points are those
-  that `enable.py` was written for. `targets.tsv` and `UNCHECKED.md` are right.
+  that `enable.py` was written for. `targets.tsv` and `UNCHECKED.md` are right,
+- **what the original checks.** [original.tsv](original.tsv) names every kind of test and proof in the original's build files, how many there are, and which part of ours runs them,
+  or that nothing does and why. `original.py` counts them again. A test that is new, gone or of a kind that the list doesn't have is an error, until the list says what becomes of it.
 
 It says nothing about whether a proof holds. No result has such a file yet.
+
+The `verdict_test`s are proofs about whole programs. On ARM64 the same is a later goal, M7.8 in the project's README.
 
 ## What is reused
 
