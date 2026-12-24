@@ -141,8 +141,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         accepted, 678 steps in 25 jobs and no faults. None of Quick's own steps was reused. The baseline's part took 219 steps from
         the baseline's run above, and the compiler and AnTT came from there too. GitHub shows it as failed, as it does each run of
         only some parts.
-      - **35 wrong variants** were refused, each at the claim that it breaks, and a control was accepted, on GitHub without reuse. Four
-        of them were made sharper after that commit, and those versions ran on an M3 Pro with a store.
+      - **Wrong variants: 35 were refused on GitHub, without reuse, but only 22 of those refusals show that the variant is wrong.** 13 are at a
+        claim, 8 at the changed function's own promise and 1 at which instruction the word is. The other 13 show nothing: nine were refused
+        only because a lemma still spells the old text, and four because a name in the proof was gone. We found that on 24 December, after
+        the box was ticked, and are rewriting them. None was accepted, and the theorems don't rest on them. A control was accepted, as it should be.
       - **AnTT's second checker** read the terms of the M1's check again with two kernels: 32 theorems, 23 of Quick's and 9 that it
         shares with O3. None of them rests on an axiom.
         It read the terms of GitHub's run too, on an M3 Pro, with the same result: both kernels accept all 32, and no statement differs.
