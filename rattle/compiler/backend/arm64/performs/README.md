@@ -173,13 +173,15 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
 ## Not covered
 
-- **Memory order.** The processor's model runs one thread and doesn't say in which order other threads see accesses. So what is
+- **Memory order.** These theorems are about one thread. The processor's model runs one and doesn't say in which order other
+  threads see accesses. So what is
   proved of an atomic instruction is that it makes the one indivisible access that `exec` makes, with the same result. That
   `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier also order memory as x86-64 does is argued by hand.
-  **So these theorems, which are about one thread, don't catch a compare-exchange without its barrier.** We tried that on a later
-  version of these proofs: with a `NOP` in the barrier's place in the code, the specification and the lemma, everything is accepted.
+  **So the theorems don't catch a compare-exchange without its barrier.** With a `NOP` in its place in the code, the
+  specification and the lemma, everything is accepted. That variant is in `prove.py` as `UNORDERED`, and has to be accepted until the order
+  is proved. We expect the same of a plain load in the place of `LDAR`, and haven't tried it here.
   These five are all that `sync_words` has, and any other atomic form refuses its function. A new one needs a place in the
-  memory model first. The order itself belongs to M7.4.
+  memory model first. The order between threads needs a proof of its own, which is M7.4 and isn't done.
   A wrapper of a shared generic function reads the slot that says whether its table is filled with `LDAR` too. `to_mid`'s
   theorem names that instruction, and refused the plain load that was there at first.
 - 13 modules that these crates have on x86-64: [`left_out.tsv`](left_out.tsv) names them. They are about x86's own bytes, such as its patches of
@@ -190,8 +192,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 358 wrong variants refused and two controls
-accepted. The newer ones haven't all run on GitHub. The 239 that there were first were refused on 24 December 2026, at `184664777` and
+This proves everything that these theorems need, with no axiom, and has to see 357 wrong variants refused and three others
+accepted: two controls, and the exchange without its barrier, which is wrong but which these theorems don't catch. The newer ones haven't all run on GitHub. The 239 that there were first were refused on 24 December 2026, at `184664777` and
 `3d5c580ae`, and on GitHub at `5f1f21c37`. **But only 151 of the
 refusals show that the variant is wrong**: 63 at the changed function's postcondition, 70 at a claim about what the
 instruction does or needs, and 18 at which instruction the word is. The other 88 change a specification or a lemma, and were
