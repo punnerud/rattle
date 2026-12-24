@@ -255,7 +255,13 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.
 - **How far code can refer.** In code from the encoder in `over/`, every jump, call and address holds a signed 32-bit
-  distance, so 2 GiB is the real limit, and an image with such code can't be larger. In the older encoder's code, BL and B
+  distance, so 2 GiB is the real limit, and an image with such code can't be larger. The exception is a call: it is a BL, which
+  reaches 128 MiB. The Mac linker refuses one that doesn't reach and names the function. Then build with `--far-calls`, which
+  gives every function the long form of a call that a function above 128 MiB always has: ADR, LDRSW, ADD, a push and BLR
+  X17, with the distance as the last word. The option may be used for some crates only.
+  The long form takes 24 bytes where ADR, a push and BL take 12, and has two instructions more. It also
+  costs one mispredicted return: the address that is pushed is after the distance, one word past the one that BLR gives
+  the processor to predict from. A program that links without the option shouldn't have it. In the older encoder's code, BL and B
   reach 128 MiB and a conditional branch 1 MiB. ADRP reaches 4 GiB.
 - Foreign functions have to come with a proof.
 - **C that a program calls** keeps x19 to x29 and `sp`: Arm's AAPCS64 promises that under "General-purpose Registers",

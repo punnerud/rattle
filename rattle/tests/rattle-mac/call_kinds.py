@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""call_kinds.py [--seen NAME]... [--beside OTHER]... [--far] PROGRAM...: calls link and returns are RET in all ARM64 code of each program.
+"""call_kinds.py [--seen NAME]... [--beside OTHER]... [--far] [--far-in CRATE] PROGRAM...: calls link and returns are RET in all ARM64 code of each program.
 
 A call pushes its return address and then goes there with a plain branch (B, BR) or a linking one (BL, BLR). A return
 pops the address into x16 and goes there with BR or RET. The processor predicts a RET by the last linking branch, so RET
@@ -15,6 +15,7 @@ pushes the address after it. Its return is predicted wrong once, and those aroun
 --beside OTHER: functions with a call or a return must have another size there, under the same name. So another part of
 the compiler wrote them than the one that wrote OTHER, and the count covered it.
 --far: there must be calls with their distance as the last word. Without it there may be none.
+--far-in CRATE: in each function of this crate, no call may be a BL, and some must have their distance as the last word.
 """
 import argparse
 import bisect
@@ -79,7 +80,7 @@ def sizes(image):
     return {name: places[bisect.bisect_right(places, at)] - at for at, name in image.names if image.has(at)}
 
 
-def check(path, seen, others=(), wants_far=False):
+def check(path, seen, others=(), wants_far=False, far_in=()):
     image = Image(path)
     words = struct.unpack_from(f"<{image.length // 4}I", image.data, image.offset)
     found, wrong, far = count(words)
@@ -106,6 +107,11 @@ def check(path, seen, others=(), wants_far=False):
             inside = list(dict.fromkeys(name_of(i) for i in indexes))
             faults.append(f"{len(indexes)} plain {what}s, in " + ", ".join(inside[:8])
                           + (f" and {len(inside) - 8} more" if len(inside) > 8 else ""))
+    for crate in far_in:
+        ours = [i for i, what, _ in found if what == "call" and name_of(i).startswith(crate + "::")]
+        short = [i for i in ours if words[i] >> 26 == 0b100101]
+        if short or not any(words[i] == BLR_X17 for i in ours):
+            faults.append(f"{len(short)} of the {len(ours)} calls in {crate} are BL" if short else f"no call was found in {crate}")
     covered = {name_of(i) for i, _, _ in found}
     faults += [f"nothing was counted in a function named {name}" for name in seen if not any(name in n for n in covered)]
     for other in map(Image, others):
@@ -125,9 +131,10 @@ def main():
     parser.add_argument("--seen", action="append", default=[])
     parser.add_argument("--beside", action="append", default=[])
     parser.add_argument("--far", action="store_true")
+    parser.add_argument("--far-in", action="append", default=[])
     parser.add_argument("programs", nargs="+")
     asked = parser.parse_args()
-    are_right = [check(path, asked.seen, asked.beside, asked.far) for path in asked.programs]
+    are_right = [check(path, asked.seen, asked.beside, asked.far, asked.far_in) for path in asked.programs]
     print("call-kinds: " + ("PASS" if all(are_right) else "FAIL"))
     return 0 if all(are_right) else 1
 
