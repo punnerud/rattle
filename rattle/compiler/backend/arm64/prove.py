@@ -449,6 +449,8 @@ WRONG_WORDS = [
     ("a barrier after a CASAL that stores", "0x54000040, 0xD50339BF", "0x54000041, 0xD50339BF", "Atomic"),
     ("a call that pushes the wrong address", "[ next_word 6, 0x98000091", "[ next_word 5, 0x98000091", "Control"),
     ("the wrong opposite of a condition", "inverted_code AboveOrEqual = 3", "inverted_code AboveOrEqual = 2", "Control"),
+    ("a short jump over a branch with the same condition", "[ 0x54000040 + inverted_code c ]", "[ 0x54000040 + condition_code c ]", "Control"),
+    ("a short jump one word further than `B` reaches", "ltb ((distance + 4 + 2 ^ 27) % 2 ^ 32) (2 ^ 28)", "ltb ((distance + 4 + 2 ^ 27) % 2 ^ 32) (2 ^ 28 + 4)", "Control"),
     ("a division of 63 steps", "0xD2800810", "0xD28007F0", "Division"),
     ("CSEL with its sources swapped", "[ three_registers 0x9A800000 (number r) (number from) (number r)",
      "[ three_registers 0x9A800000 (number r) (number r) (number from)", "Registers"),
@@ -649,6 +651,12 @@ WRONG_ENCODER = [
     ("the encoder takes MOVZ alone for 2 ^ 16", "if n < 1 << 16 {", "if n <= 1 << 16 {", "encode-constant"),
     ("the encoder takes MOVN alone for one number more", "n >= 0xFFFF_FFFF_FFFF_0000", "n >= 0xFFFF_FFFF_FFFE_FFFF", "encode-constant"),
 ]
+# Short jumps don't reach in a function of 128 MiB, which has to be refused so that it is compiled again with long ones.
+WRONG_WRITER = [
+    ("a function of 128 MiB keeps its short jumps", "self.bytes.len() >= NEAR_LIMIT as usize", "self.bytes.len() > NEAR_LIMIT as usize", "finish"),
+    ("a short jump that nobody notes", "self.has_near = self.has_near | is_near_form(op);", "self.has_near = self.has_near;", "jump_as"),
+    ("a table's entry in the long form", "self.jump_as(RelativeOp::Jump, label);", "self.jump_as(in_form(self.is_far, RelativeOp::Jump), label);", "jump_entry"),
+]
 
 
 def wrong_limits(tree, proof):
@@ -672,25 +680,25 @@ def wrong_limits(tree, proof):
         if not code: raise Surprise(f"accepted, but wrong: {name}")
         if refused_in(said) != {"Operands"}: raise Surprise(f"{name}: refused, but not only in Operands:\n{said[:3000]}")
         print(f"refused in Operands: {name}", flush=True)
-    for name, old, new, why in WRONG_ENCODER:
+    for file, name, old, new, why in [(ENCODER, *it) for it in WRONG_ENCODER] + [(WRITER, *it) for it in WRONG_WRITER]:
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        wrong, at = Proof(tree, keep), changed(tree, ENCODER, [(old, new)])
+        wrong, at = Proof(tree, keep), changed(tree, file, [(old, new)])
         try:
             code, said = wrong.contracts("assembler")
             if code: raise Surprise(f"{name}: refused before its functions were read:\n{said[:3000]}")
             try: wrong.theorem("assembler")
             except Surprise as e: said = str(e)
             else: said = ""
-        finally: os.remove(at); os.symlink(f"{HERE}/{ENCODER}", at)
+        finally: os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if why is None:
             if said: raise Surprise(f"the control was refused:\n{said[:3000]}")
             print(f"accepted: control, {name}", flush=True)
         elif not said: raise Surprise(f"accepted, but wrong: {name}")
-        elif {re.match(r"encode-[a-z_]+", n)[0] for n in re.findall(r"\bencode-[a-z_]+[\w-]*", said)} != {why}: raise Surprise(f"{name}: refused, but not only in {why}:\n{said[:3000]}")
+        elif set(re.findall(r"\bencode-[a-z_]+" if file == ENCODER else r"\bassembler-impl-Assembler-([a-z_]+)", said)) != {why}: raise Surprise(f"{name}: refused, but not only in {why}:\n{said[:3000]}")
         else: print(f"refused in {why}: {name}", flush=True)
     shutil.rmtree(keep)
-    return len(WRONG_LIMITS), sum(1 for *_, why in WRONG_ENCODER if why)
+    return len(WRONG_LIMITS), sum(1 for *_, why in WRONG_ENCODER + WRONG_WRITER if why)
 
 
 LINKING = "theorems/lemmas/Linking.antt"

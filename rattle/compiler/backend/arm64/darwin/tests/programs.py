@@ -21,9 +21,9 @@ must = proof.must; proof.must = lambda *_: None; proof.logic(); proof.must = mus
 
 CODE = "encode relative_opcode code_bytes little_endian overwrite set_bits word_at"
 SLOT = f"""unfolding code_of draft_of copy_lines fill_lines compare_lines remainder_lines read_variant_lines
-    write_tag_lines listings number_of power_of_two {CODE}"""
+    write_tag_lines listings number_of power_of_two near_opcode {CODE}"""
 MAIN = f"unfolding main_code steps prologue body code_for {CODE}"
-SUM = f"unfolding main_code steps prologue body clear compare call_add subtract leave code_for draft_for\n    {CODE}"
+SUM = f"unfolding main_code steps prologue body clear compare call_add subtract leave code_for draft_for\n    near_opcode {CODE}"
 
 def ask(questions):
     """What each of these computes to. The prover shows 100 errors at a time."""

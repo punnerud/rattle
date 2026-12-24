@@ -9,7 +9,7 @@ from Arm64.State use Registers, reg, with_pc, with_reg
 from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_processor.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use
-    is_add, is_br, is_branch_if, is_call_load, is_distance_load, is_next_word, is_orr, is_pop, is_push,
+    is_add, is_br, is_branch, is_branch_if, is_branch_over, is_call_load, is_distance_load, is_next_word, is_orr, is_pop, is_push,
     is_skip, number-lt
 from Rattle.arm64_theory.specs.Lemmas.Memory use finished
 from Rattle.arm64_processor.specs.Lemmas.Operands use moves_on, same_load, same_store, scratch_isn't_ours
@@ -18,11 +18,11 @@ from Rattle.arm64_processor.specs.Lemmas.Steps use
     Goes, HasWords, Stands, ends, fills, first_step, is_no_hole, no_hole, on, opens, reads_register,
     register-lt, then, word_at, writes_aside
 from Rattle.assembler.specs.Encoding use
-    condition_code, distance_words, inverted_code, jump_word, next_word, number, push_word, relative_words,
+    InRange, condition_code, distance_words, inverted_code, is_near_jump, jump_word, last_word, next_word, number, push_word, relative_words,
     three_registers, words_of
 from Rattle.assembler.specs.Follows use AllPass, Allows, HasExecuted, HasImage, ReadsImage, Runs
 from Rattle.assembler.specs.Instructions use
-    Call, CallIndirect, Condition, Equal, Instruction, Jump, JumpIf, JumpIndirect, LoadAddress, Register,
+    Call, CallIndirect, Condition, Equal, FarJump, FarJumpIf, Instruction, Jump, JumpIf, JumpIndirect, LoadAddress, Register,
     Relative, RelativeOp, Ret, Rsp
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 from Rattle.assembler.specs.Loaded use displace, sign_extend
@@ -157,7 +157,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
       → Small.destination i to s ≡ displace to distance
       → (pc % 4 ≡ 0) × (pc + 20 ≡ to) × (to < 2 ^ 47)
       → HasImage image s.bytes × ReadsImage image (plain readable writable)
-      → HasWords image pc (relative_words Jump ++ [ distance ])
+      → HasWords image pc (relative_words FarJump ++ [ distance ])
       → Stands no_hole s pc now
       → Does i to s now
   jumps i {s} {now} pc to distance gives same goes sizes images
@@ -185,18 +185,18 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
                 (arrives_at i to s gives same (
                   goes_to (Small.destination i to s) (sum % 2 ^ 64) (is_target ∙ sym goes) summed))))
 
-  pub does_jump : (distance pc to : ℕ) (s : Core) (now : Cpu Registers)
+  pub does_far_jump : (distance pc to : ℕ) (s : Core) (now : Cpu Registers)
       → HasImage image s.bytes × ReadsImage image (plain readable writable)
-      → Site image readable writable (Relative Jump distance) pc to s now
-      → Does (Relative Jump distance) to s now
-  does_jump distance pc to s now images site =
-      jumps (Relative Jump distance) pc to distance tt refl refl (omega only (site.ends, site.sizes)) images site.words site.stands
+      → Site image readable writable (Relative FarJump distance) pc to s now
+      → Does (Relative FarJump distance) to s now
+  does_far_jump distance pc to s now images site =
+      jumps (Relative FarJump distance) pc to distance tt refl refl (omega only (site.ends, site.sizes)) images site.words site.stands
 
-  pub does_jump_if : (c : Condition) (distance pc to : ℕ) (s : Core) (now : Cpu Registers)
+  pub does_far_jump_if : (c : Condition) (distance pc to : ℕ) (s : Core) (now : Cpu Registers)
       → HasImage image s.bytes × ReadsImage image (plain readable writable)
-      → Site image readable writable (Relative (JumpIf c) distance) pc to s now
-      → Does (Relative (JumpIf c) distance) to s now
-  does_jump_if c distance pc to s now images site = by_words site.words
+      → Site image readable writable (Relative (FarJumpIf c) distance) pc to s now
+      → Does (Relative (FarJumpIf c) distance) to s now
+  does_far_jump_if c distance pc to s now images site = by_words site.words
     where
       here : now.registers.pc ≡ pc
       here = site.stands.is_at
@@ -213,12 +213,93 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
 
       by_test : (b : Bool)
           → test c s.flags ≡ b
-          → HasWords image (pc + 4) (relative_words Jump ++ [ distance ])
+          → HasWords image (pc + 4) (relative_words FarJump ++ [ distance ])
+          → Runs arm64_chip image (plain readable writable)
+              (HasExecuted arm64_chip (Relative (FarJumpIf c) distance) to s)
+              (record { registers = with_pc next now.registers; bytes = now.bytes })
+      by_test true holds words =
+          on (jumps (Relative (FarJumpIf c) distance) (pc + 4) to distance tt refl (rw holds refl) (omega only sizes) images words
+            (goes_to (pc + 4) next
+              (rw (inverts c now.registers, is_held, holds) (omega only (here, sizes))) site.stands))
+      by_test false fails _ =
+          arrives_at (Relative (FarJumpIf c) distance) to s tt refl
+            (goes_to (Small.destination (Relative (FarJumpIf c) distance) to s) next
+              (rw (inverts c now.registers, is_held, fails) (grind_qf only (here, sizes))) site.stands)
+
+      by_words : HasWords image pc (words_of (Relative (FarJumpIf c) distance))
+          → Does (Relative (FarJumpIf c) distance) to s now
+      by_words (then first rest) =
+          first_step (word_at here first) (omega only (here, sizes)) (is_branch_if c) refl tt
+            (by_test (test c s.flags) refl rest)
+
+  -- `B` counts in words from itself, and the distance is from the end of it.
+  lands_near : (distance to : ℕ)
+      → is_near_jump distance ≡ true
+      → distance < 2 ^ 32
+      → (4 ≤ to) × (to < 2 ^ 47) × (to % 4 ≡ 0)
+      → displace to distance < 2 ^ 47
+      → wrap (to - 4 + signed 28 (4 * ((distance + 4) / 4 % 2 ^ 26))) ≡ displace to distance
+  unfolding sign_extend
+  lands_near distance to is_near is_word sizes is_low = grind_qf only (is_near, is_word, sizes, is_low)
+
+  -- One word goes there.
+  one_jump : (i : Instruction) (op : RelativeOp) {s : Core} {now : Cpu Registers} (pc to distance : ℕ)
+      → Small.MayGive i s 0
+      → Small.execute i to 0 s ≡ s
+      → Small.destination i to s ≡ displace to distance
+      → last_word op distance ≡ 0x14000000 + (distance + 4) / 4 % 2 ^ 26
+      → (is_near_jump distance ≡ true) × (distance < 2 ^ 32)
+      → displace to distance < 2 ^ 47
+      → (pc % 4 ≡ 0) × (pc + 4 ≡ to) × (to < 2 ^ 47)
+      → HasWords image pc [ last_word op distance ]
+      → Stands no_hole s pc now
+      → Does i to s now
+  one_jump i op {s} {now} pc to distance gives same goes word (is_near, is_word) is_low sizes (then first _) old =
+      let here = old.is_at in
+      let field = (distance + 4) / 4 % 2 ^ 26 in
+      let lands : wrap (now.registers.pc + signed 28 (4 * field)) ≡ displace to distance =
+        ap (λ (at : ℕ). wrap (at + signed 28 (4 * field))) {y = to - 4} (omega only (here, sizes))
+        ∙ lands_near distance to is_near is_word (omega only sizes) is_low in
+      first_step (word_at here first) (omega only (here, sizes))
+        (ap decode word ∙ is_branch field (omega only [])) refl tt
+        (arrives_at i to s gives same (goes_to (Small.destination i to s) _ (lands ∙ sym goes) old))
+
+  pub does_jump : (distance pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → InRange (Relative Jump distance)
+      → Site image readable writable (Relative Jump distance) pc to s now
+      → Does (Relative Jump distance) to s now
+  does_jump distance pc to s now fits site =
+      one_jump (Relative Jump distance) Jump pc to distance tt refl refl refl (fits.1, fits.0) site.can_execute
+        (omega only (site.ends, site.sizes)) site.words site.stands
+
+  pub does_jump_if : (c : Condition) (distance pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → InRange (Relative (JumpIf c) distance)
+      → Site image readable writable (Relative (JumpIf c) distance) pc to s now
+      → Does (Relative (JumpIf c) distance) to s now
+  does_jump_if c distance pc to s now fits site = by_words site.words
+    where
+      here : now.registers.pc ≡ pc
+      here = site.stands.is_at
+
+      sizes : (pc % 4 ≡ 0) × (pc + 8 ≡ to) × (to < 2 ^ 47)
+      sizes = omega only (site.ends, site.sizes)
+
+      is_held : holds (condition_code c) now.registers ≡ test c s.flags
+      is_held = site.stands.flags c site.can_execute.1
+
+      next : ℕ
+      next = cond (holds (inverted_code c) now.registers) (wrap (now.registers.pc + signed 21 (4 * 2)))
+        (wrap (now.registers.pc + 4))
+
+      by_test : (b : Bool)
+          → test c s.flags ≡ b
+          → HasWords image (pc + 4) [ last_word (JumpIf c) distance ]
           → Runs arm64_chip image (plain readable writable)
               (HasExecuted arm64_chip (Relative (JumpIf c) distance) to s)
               (record { registers = with_pc next now.registers; bytes = now.bytes })
       by_test true holds words =
-          on (jumps (Relative (JumpIf c) distance) (pc + 4) to distance tt refl (rw holds refl) (omega only sizes) images words
+          on (one_jump (Relative (JumpIf c) distance) (JumpIf c) (pc + 4) to distance tt refl (rw holds refl) refl
+            (fits.1, fits.0) site.can_execute.0 (omega only sizes) words
             (goes_to (pc + 4) next
               (rw (inverts c now.registers, is_held, holds) (omega only (here, sizes))) site.stands))
       by_test false fails _ =
@@ -229,7 +310,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
       by_words : HasWords image pc (words_of (Relative (JumpIf c) distance))
           → Does (Relative (JumpIf c) distance) to s now
       by_words (then first rest) =
-          first_step (word_at here first) (omega only (here, sizes)) (is_branch_if c) refl tt
+          first_step (word_at here first) (omega only (here, sizes)) (is_branch_over c) refl tt
             (by_test (test c s.flags) refl rest)
 
   pub does_load_address : (r : Register) (distance pc to : ℕ) (s : Core) (now : Cpu Registers)

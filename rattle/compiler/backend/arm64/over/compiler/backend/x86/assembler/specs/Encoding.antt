@@ -10,7 +10,7 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<�
 from Rattle.assembler.specs.Instructions use
     Above, AboveOrEqual, Adc, Add, Address, Alu, AluOp, And, Below, BelowOrEqual, Bits, Bits16,
     Bits32, Bits64, Bits8, BitsOp, Call, CallIndirect, ClearHighHalves, Cmov, Cmp, Condition, Cqo,
-    Div, Double, Equal, EqualWide, Float, FloatOp, FloatToFloat, FloatToInt, FromXmm, Greater,
+    Div, Double, Equal, EqualWide, FarJump, FarJumpIf, Float, FloatOp, FloatToFloat, FloatToInt, FromXmm, Greater,
     GreaterOrEqual, Idiv, Imm, Imul, Instruction, IntToFloat, Jump, JumpIf, JumpIndirect, Lea,
     LeaWide, Less, LessOrEqual, Load, LoadAcquire, LoadAddress, LoadWide, Locked, LockedOp, Lzcnt, Mem, Mov,
     MovAbs, Mul, MulAdd, NoParity, NotEqual, Or, Parity, Pause, Popcnt, Precision, R10, R11, R12,
@@ -289,6 +289,42 @@ relative_words (JumpIf c) =
 relative_words Call =
     [ next_word 6, 0x98000091, three_registers 0x8B000000 17 16 17, push_word, 0xD61F0220 ]
 relative_words (LoadAddress r) = next_word 5 ∷ distance_words (number r) ++ [ 0x14000002 ]
+relative_words FarJump = next_word 5 ∷ distance_words 16 ++ [ jump_word ]
+relative_words (FarJumpIf c) =
+    (0x540000C0 + inverted_code c) ∷ next_word 5 ∷ distance_words 16 ++ [ jump_word ]
+
+-- The form that a symbol's distance goes in. Those above are of this form, whichever name the jump has.
+abbrev pub far : RelativeOp → RelativeOp
+far Jump = FarJump
+far (JumpIf c) = FarJumpIf c
+far op = op
+
+-- `B` of nowhere yet. A label's distance goes in its low 26 bits.
+abbrev pub branch_opcode : ℕ
+branch_opcode = 0x14000000
+
+-- A jump within a function is one `B`, and one with a condition passes over it where the condition fails. This is
+-- all but the last word.
+abbrev pub near_words : RelativeOp → List ℕ
+near_words Jump = []
+near_words (JumpIf c) = [ 0x54000040 + inverted_code c ]
+near_words op = relative_words op
+
+-- `B` counts from itself, and the distance from the end of it.
+abbrev pub last_word : RelativeOp → (distance : ℕ) → ℕ
+last_word Jump distance = branch_opcode + (distance + 4) / 4 % 2 ^ 26
+last_word (JumpIf _) distance = branch_opcode + (distance + 4) / 4 % 2 ^ 26
+last_word _ distance = distance
+
+-- The last word while the distance isn't known.
+abbrev pub waiting_word : RelativeOp → ℕ
+waiting_word Jump = branch_opcode
+waiting_word (JumpIf _) = branch_opcode
+waiting_word _ = 0
+
+-- `B` reaches 128 MiB either way, to whole words.
+abbrev pub is_near_jump : (distance : ℕ) → Bool
+is_near_jump distance = eqb (distance % 4) 0 && ltb ((distance + 4 + 2 ^ 27) % 2 ^ 32) (2 ^ 28)
 
 abbrev pub words_of : Instruction → List ℕ
 words_of (Mov r (Reg from)) = [ move_word (number r) (number from) ]
@@ -377,7 +413,7 @@ words_of (Div r) =
       0xCB110042, 0xD1000610, 0xB5FFFF50, 0xBA000000 ]
 words_of (Bits Popcnt r from) =
     [ three_registers 0x9E670000 18 (number from) 0, 0x0E205A52, 0x0E31BA52, three_registers 0x9E660000 (number r) 18 0 ]
-words_of (Relative op distance) = relative_words op ++ [ distance ]
+words_of (Relative op distance) = near_words op ++ [ last_word op distance ]
 words_of (CallIndirect r) = [ move_word 17 (number r), next_word 3, push_word, 0xD61F0220 ]
 words_of (JumpIndirect r) = [ 0xD61F0000 + number r * 2 ^ 5 ]
 words_of Ret = [ pop_word, jump_word ]
@@ -392,6 +428,10 @@ code_bytes (word ∷ rest) = little_endian 4 word ++ code_bytes rest
 
 unfoldable pub relative_opcode : RelativeOp → Bytes
 relative_opcode op = code_bytes (relative_words op)
+
+-- What comes before the last word of a jump to a label.
+unfoldable pub near_opcode : RelativeOp → Bytes
+near_opcode op = code_bytes (near_words op)
 
 abbrev pub relative : RelativeOp → (distance : ℕ) → Bytes
 relative op distance = relative_opcode op ++ little_endian 4 distance
@@ -442,6 +482,8 @@ supports (Ucomis _ _ _) = true
 supports (IntToFloat _ _ _) = true
 supports (FloatToInt _ _ _) = true
 supports (FloatToFloat _ _ _) = true
+supports (Relative Jump distance) = is_near_jump distance
+supports (Relative (JumpIf _) distance) = is_near_jump distance
 supports (Relative _ _) = true
 supports (CallIndirect _) = true
 supports (JumpIndirect _) = true

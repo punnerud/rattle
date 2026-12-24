@@ -10,12 +10,12 @@ from Rattle.arm64_witness.specs.Lemmas.Listing use
     FitsSlot, Labels, Tracks, follows, is_fine, label_count, labels_after, opened, relocated_bytes,
     slot_size, starts, with_symbol
 from Rattle.assembler.specs.Assembler use
-    Appends, Binds, Draft, Fragment, Given, GoesByStub, Is, Meets, Nothing, Placement, RefersTo,
+    Appends, Binds, Draft, Fragment, Given, GoesByStub, Is, Meets, Nothing, Placement, Refers, RefersTo,
     RefersToLabel, RefersToSymbol, Separately, WithLabel, empty, from_far, from_near, label_address,
     label_offset, ◌▹◌
-from Rattle.assembler.specs.Encoding use encode, relative_opcode
+from Rattle.assembler.specs.Encoding use encode, near_opcode, relative_opcode
 from Rattle.assembler.specs.Instructions use
-    Call, Instruction, Jump, JumpIf, LoadAddress, RelativeOp
+    Call, FarJump, FarJumpIf, Instruction, Jump, JumpIf, LoadAddress, RelativeOp
 from Rattle.assembler.specs.Lemmas.Appends use
     appends_nothing, finished_meets, length-resolved, with_binding, with_instruction, with_jump, ◌▸◌
 from Rattle.assembler.specs.Lemmas.Symbols use with_reference
@@ -55,7 +55,7 @@ AreSteps (first ∷ rest) = IsStep first ▹ AreSteps rest
 abbrev with_step : Draft → Step → Draft
 with_step draft (does i) = with_instruction draft i
 with_step draft (refers op _ symbol) = with_reference draft op symbol
-with_step draft (goes op label) = with_jump draft (relative_opcode op) label
+with_step draft (goes op label) = with_jump draft op label
 with_step draft (binds label) = with_binding draft label
 
 abbrev with_steps : Draft → List Step → Draft
@@ -65,7 +65,7 @@ with_steps draft (first ∷ rest) = with_steps (with_step draft first) rest
 abbrev step_size : Step → ℕ
 step_size (does i) = length (encode i)
 step_size (refers op _ _) = length (relative_opcode op) + 4
-step_size (goes op _) = length (relative_opcode op) + 4
+step_size (goes op _) = length (near_opcode op) + 4
 step_size (binds _) = 0
 
 abbrev steps_size : List Step → ℕ
@@ -135,15 +135,27 @@ pub record Coded (fragment : Fragment) : Type 0 where
       (rest : List Step) (at : Placement) (from to : ℕ) (it : AreSteps (before rest) at from to)
       → from ≤ (meets rest at from to it).middle
 
+reference_goes_up : (op : RelativeOp) {address : ℕ} {at : Placement} {from to : ℕ}
+    → RefersTo op address at from to
+    → from ≤ to
+reference_goes_up Jump it = omega only it.1.code.ends
+reference_goes_up (JumpIf _) it = omega only it.1.code.ends
+reference_goes_up Call it = omega only it.1.ends
+reference_goes_up (LoadAddress _) it = omega only it.1.ends
+reference_goes_up FarJump it = omega only it.1.ends
+reference_goes_up (FarJumpIf _) it = omega only it.1.ends
+
 pub step_goes_up : (step : Step) (at : Placement) (from to : ℕ) → IsStep step at from to → from ≤ to
 step_goes_up (does _) _ _ _ it = omega only it.ends
-step_goes_up (goes _ _) _ _ _ it = omega only it.1.ends
+step_goes_up (goes op _) _ from to it = reference_goes_up op it
 step_goes_up (binds _) _ _ _ it = omega only it.0
 step_goes_up (refers (LoadAddress _) never _) _ _ _ _ = absurd (cc only never)
-step_goes_up (refers _ _ _) _ _ _ (from_near it) = omega only it.1.ends
-step_goes_up (refers Call _ _) _ _ _ (from_far it) = omega only it.leaves.1.ends
-step_goes_up (refers Jump _ _) _ _ _ (from_far it) = omega only it.leaves.1.ends
-step_goes_up (refers (JumpIf _) _ _) _ _ _ (from_far it) = omega only it.leaves.1.ends
+step_goes_up (refers op _ _) _ _ _ (from_near it) = reference_goes_up op it
+step_goes_up (refers Call _ _) _ _ _ (from_far it) = reference_goes_up Call it.leaves
+step_goes_up (refers Jump _ _) _ _ _ (from_far it) = reference_goes_up Jump it.leaves
+step_goes_up (refers (JumpIf c) _ _) _ _ _ (from_far it) = reference_goes_up (JumpIf c) it.leaves
+step_goes_up (refers FarJump _ _) _ _ _ (from_far it) = reference_goes_up FarJump it.leaves
+step_goes_up (refers (FarJumpIf c) _ _) _ _ _ (from_far it) = reference_goes_up (FarJumpIf c) it.leaves
 
 abbrev pub step : (one : Step) → Coded (IsStep one)
 step one = record {
@@ -283,10 +295,20 @@ mod _ (at : Placement) (base : ℕ) (is_after : at.base ≤ base)
     is_aligned = it.is_aligned;
   }
 
+  same_reference : (op : RelativeOp) {distance from to : ℕ}
+      → Refers op distance at from to
+      → Refers op distance apart from to
+  same_reference Jump it = record { is_far = it.is_far; code = same it.code }
+  same_reference (JumpIf _) it = record { is_far = it.is_far; code = same it.code }
+  same_reference Call it = same it
+  same_reference (LoadAddress _) it = same it
+  same_reference FarJump it = same it
+  same_reference (FarJumpIf _) it = same it
+
   same_way : {op : RelativeOp} {address from to : ℕ}
       → RefersTo op address at from to
       → RefersTo op address apart from to
-  same_way (distance, it, lands) = (distance, same it, lands)
+  same_way {op} (distance, it, lands) = (distance, same_reference op it, lands)
 
   same_stub : {op : RelativeOp} {address from to : ℕ}
       → GoesByStub op address at from to
@@ -329,14 +351,16 @@ mod _ (at : Placement) (base : ℕ) (is_after : at.base ≤ base)
       → IsStep step at from to
       → IsStep step apart from to
   same_step _ (does _) _ _ _ _ _ it = same it
-  same_step _ (goes _ label) _ _ stays _ later (distance, it, lands) =
-      (distance, same it, omega only (lands, later label stays))
+  same_step _ (goes op label) _ _ stays _ later (distance, it, lands) =
+      (distance, same_reference op it, omega only (lands, later label stays))
   same_step _ (binds _) _ _ _ up _ it = (it.0, omega only (it.1, up))
   same_step _ (refers _ _ _) _ _ _ _ _ (from_near it) = from_near (same_way it)
   same_step _ (refers (LoadAddress _) never _) _ _ _ _ _ _ = absurd (cc only never)
   same_step _ (refers Call _ _) _ _ _ _ _ (from_far it) = from_far (same_stub it)
   same_step _ (refers Jump _ _) _ _ _ _ _ (from_far it) = from_far (same_stub it)
   same_step _ (refers (JumpIf _) _ _) _ _ _ _ _ (from_far it) = from_far (same_stub it)
+  same_step _ (refers FarJump _ _) _ _ _ _ _ (from_far it) = from_far (same_stub it)
+  same_step _ (refers (FarJumpIf _) _ _) _ _ _ _ _ (from_far it) = from_far (same_stub it)
 
   same_steps : (all steps : List Step) (from to : ℕ)
       → stay_inside all steps ≡ true
@@ -401,7 +425,7 @@ has_code {First} {Second} first second good stay =
         } in
         let it =
           finished_meets (Within steps) last.valid (omega only (last.has_size, room))
-            last.is_supported ends image base loaded in
+            last.is_supported (λ _. omega only (last.has_size, room)) ends image base loaded in
         let at : Placement = record {
           image = image;
           base = base;
