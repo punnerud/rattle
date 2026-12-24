@@ -317,7 +317,20 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [M7-validate](../tools/arm64-port/M7-validate/) then assumes the full helper contract.
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
-    So far a program can only end; other calls, C's calling convention and errors are left.
+    **What is proved of a whole program there:** by `program_follows`, the process of a linked program does only what its source allows,
+    from the file's entry point on, if the source itself allows no fault. The program is one that our baseline generator compiled, and it may end, call `read` and `write`,
+    whose errors are told with Linux's numbers, map and unmap pages, and start threads, wait and wake. Any other system call, arguments and the
+    environment are outside. `threaded_program_follows` says it of a small program that is linked with the routines for pages and
+    threads, and `threaded_program_runs` that a file, a process and a system exist that meet every premise. That program starts no
+    thread itself. What the routine that starts one does is also proved by itself, for the thread that calls it and for the new one (`does_kept_spawn`).
+    The theorems about a whole program have these limits:
+    - **With threads it's no claim about a Mac yet.** The model lets threads see each other's stores in the order that x86 promises, and an ARM64
+      processor promises less (M7.4).
+    - **Calls to and from C aren't covered.**
+    - **The compiler doesn't write its programs this way yet.** The programs of the compiler that we ship start and make their system calls through the runtime's C code.
+    - **How large a new thread's stack in libSystem is isn't said.** The proof assumes that it has room for the few calls that our routine makes there. C on a thread needs
+      more. Next, our routine is to ask for a size with `pthread_attr_setstacksize`, so that the size is something we give and
+      not something we assume.
     A program that C doesn't call spawns without thread attributes, so nothing has to be assumed of those.
     Open: a program that C may call still spawns by our C, `rattle_darwin_spawn_beside`, which uses them.
     Open: `codegen`'s theorem ends at a file for Linux. Most of what is needed for a Mac file exists. `macho_image` has a
