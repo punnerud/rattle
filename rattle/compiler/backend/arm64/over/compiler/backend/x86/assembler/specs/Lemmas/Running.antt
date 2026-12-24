@@ -5,12 +5,12 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use
-    Is, JumpsFar, Label, LoadsFar, Placement, RefersTo, RefersToAddress, from_far, from_near,
+    InAForm, Is, JumpsFar, Label, LoadsFar, Placement, RefersTo, RefersToAddress, from_far, from_near,
     label_address
 from Rattle.assembler.specs.Follows use
     AllPass, Allows, HasExecuted, Quietly, Runs, advances, core_of, settles, waits
 from Rattle.assembler.specs.Instructions use
-    Call, Condition, Instruction, Jump, JumpIf, LoadAddress, R10, R11, R12, R13, R14, R15, R8, R9,
+    Call, Condition, FarJump, FarJumpIf, Instruction, Jump, JumpIf, LoadAddress, R10, R11, R12, R13, R14, R15, R8, R9,
     Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, RelativeOp, Rsi, Rsp, Xmm
 from Rattle.assembler.specs.Loaded use IsUserAddress, Linked, displace, rotate_right
 from Rattle.assembler.specs.Machine use
@@ -307,7 +307,9 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
       → IsUserAddress target
       → From (after_an_instruction goal) w target s
       → From goal w from s
-  run_jump (offset, code, lands) is_low rest =
+  run_jump (offset, record { is_far = true; code = code }, lands) is_low rest =
+      run_counted code (subst⁻¹ IsUserAddress lands is_low) tt λ _ _. same_address (sym lands) rest
+  run_jump (offset, record { is_far = false; code = code }, lands) is_low rest =
       run_counted code (subst⁻¹ IsUserAddress lands is_low) tt λ _ _. same_address (sym lands) rest
 
   pub run_branch : {c : Condition} {target : ℕ}
@@ -317,14 +319,22 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
       → (test c s.flags ≡ true → From goal w target s)
       → (test c s.flags ≡ false → From goal w to s)
       → From goal w from s
-  run_branch {c} {target} (offset, code, lands) is_low known taken not_taken =
-      run code (subst⁻¹ IsUserAddress lands is_low, known) tt refl
-        ((elim (test c s.flags)
-            as (λ b. test c s.flags ≡ b → From goal w (cond b (displace to offset) to) s) [
-              | true ↦ λ holds. same_address (sym lands) (taken holds)
-              | false ↦ not_taken
-            ])
-          refl)
+  run_branch {c} {target} (offset, by, lands) is_low known taken not_taken = in_form by
+    where
+      goes_on : From goal w (cond (test c s.flags) (displace to offset) to) s
+      goes_on =
+          (elim (test c s.flags)
+              as (λ b. test c s.flags ≡ b → From goal w (cond b (displace to offset) to) s) [
+                | true ↦ λ holds. same_address (sym lands) (taken holds)
+                | false ↦ not_taken
+              ])
+            refl
+
+      in_form : InAForm (JumpIf c) offset at from to → From goal w from s
+      in_form (record { is_far = true; code = code }) =
+          run code (subst⁻¹ IsUserAddress lands is_low, known) tt refl goes_on
+      in_form (record { is_far = false; code = code }) =
+          run code (subst⁻¹ IsUserAddress lands is_low, known) tt refl goes_on
 
 pub label_is_low : (at : Placement) (label : Label) → IsUserAddress (label_address at label)
 label_is_low at label = omega only (at.has_label label, at.image.in_user_space)
@@ -407,12 +417,26 @@ loads_target {r} far s =
       ∙ update_after_set r turn_back (add (turn nearby)) s
       ∙ ap (λ word. set_register r word s) far.lands)
 
+reference_ends_low : (op : RelativeOp) {target : ℕ} {at : Placement} {from to : ℕ}
+    → RefersTo op target at from to
+    → IsUserAddress to
+reference_ends_low Jump it = end_is_low it.1.code
+reference_ends_low (JumpIf _) it = end_is_low it.1.code
+reference_ends_low Call it = end_is_low it.1
+reference_ends_low (LoadAddress _) it = end_is_low it.1
+reference_ends_low FarJump it = end_is_low it.1
+reference_ends_low (FarJumpIf _) it = end_is_low it.1
+
 pub ends_low : (op : RelativeOp) {target : ℕ} {at : Placement} {from to : ℕ}
     → RefersToAddress op target at from to
     → IsUserAddress to
-ends_low _ (from_near near) = end_is_low near.1
+ends_low op (from_near near) = reference_ends_low op near
 ends_low (LoadAddress _) (from_far far) = far.is_low
-ends_low _ (from_far far) = end_is_low far.leaves.1
+ends_low Jump (from_far far) = reference_ends_low Jump far.leaves
+ends_low (JumpIf c) (from_far far) = reference_ends_low (JumpIf c) far.leaves
+ends_low Call (from_far far) = reference_ends_low Call far.leaves
+ends_low FarJump (from_far far) = reference_ends_low FarJump far.leaves
+ends_low (FarJumpIf c) (from_far far) = reference_ends_low (FarJumpIf c) far.leaves
 
 pub starts_low : {r : Register} {target : ℕ} {at : Placement} {from to : ℕ}
     → LoadsFar r target at from to
