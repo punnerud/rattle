@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -130,8 +130,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
      "(g.slot f < d.number t j)",
      "(g.slot f < suc (d.number t j))", "drawn_is_kept"),
     ("a store depends on a load for one byte only", DRAWN,
-     "g.depends (d.load t i a) (d.store t j b) ≡ true))\n          ⊎ ByUpdate t i j",
-     "g.depends (d.load t i a) (d.store t j a) ≡ true))\n          ⊎ ByUpdate t i j", "drawn_is_kept"),
+     "g.depends (d.load t i a) (d.store t j b) ≡ true)\n\n  pub record IsDrawn",
+     "g.depends (d.load t i a) (d.store t j a) ≡ true)\n\n  pub record IsDrawn", "by_dependency"),
     ("an atomic access may share its instruction with a plain one", DRAWN,
      "i < j → IsAtomic t i ⊎ IsAtomic t j →",
      "i < j → IsAtomic t i × IsAtomic t j →", "drawn_is_kept"),
@@ -180,8 +180,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the way is the same after the store too", SETTLED, "    pub same_way : (step : ℕ) → step ≤ last_step\n", "    pub same_way : (step : ℕ) → step ≤ suc last_step\n", "same_way"),
     ("an update's own load isn't among its needs", NEEDED, "NeedsIt t i j ⊎ (i ≡ j) → other", "NeedsIt t i j ⊎ (suc i ≡ j) → other", "settled"),
     ("a load may find a store after it", NEEDED, "(store < later) × (parts.number", "(later < store) × (parts.number", "no_later"),
-    ("an update between needn't write", NEEDED, "finds t later store → Writes t store\n", "finds t later store → Reads t store\n", "join"),
-    ("an update that a need goes by may come after the store", DRAWN, "    pub not_after : between ≤ j\n", "    pub not_after : between ≤ suc j\n", "drawn_is_kept"),
+    ("an update between needn't write", NEEDED, "finds t later store → Writes t store\n", "finds t later store → Reads t store\n", "way_of"),
+    ("an update that a need goes by may come after the store", DRAWN, "    pub not_after : between ≤ j\n", "    pub not_after : between ≤ suc j\n", "by_update"),
     # A run of the machine.
     ("a step may find another byte's value", OF_RUN, "(g.value (g.source (r.load t n a))) 0\n\n    pub record IsRun", "(g.value (g.source (r.load t n 0))) 0\n\n    pub record IsRun", "state_is"),
     ("a thread may go on from anywhere", OF_RUN, "r.before t (suc n) ≡ steps.next (r.before t n) (got t n)", "r.before t (suc n) ≡ r.before t (suc n)", "state_is"),
@@ -195,10 +195,16 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the other half of an LDP goes to the first register too", NEEDS, "registers a ≡ false → one a ≡ other a", "registers a ≡ false → one a ≡ one a", "ldp_second"),
     ("a store needs what the byte after it comes from", NEEDS, "pub not_after : far < parts.offset t access + parts.size t access", "pub not_after : far < suc (parts.offset t access + parts.size t access)", "needs_first_half"),
     ("two accesses of a step may share a byte", STEPPED, "→ offset thread slot + size thread slot ≤ offset thread later", "→ offset thread slot + size thread slot ≤ suc (offset thread later)", "only_one"),
-    ("the example's store depends on X4", MEETS, "eqb (half load) 1 && eqb store 35", "eqb (half load) 2 && eqb store 35", "is_drawn_too"),
+    ("the example's store depends on X4", MEETS, "eqb (half load) 1 && eqb store 35", "eqb (half load) 2 && eqb store 35", "has_dependencies"),
     ("the example's barrier comes after the store", MEETS, "(cond (eqb x 35) 3 1)", "(cond (eqb x 35) 3 4)", "has_events"),
     ("the example's CASALB stores", MEETS, "stores_too = λ _ n. eqb n 3;", "stores_too = λ _ n. eqb n 0;", "has_events"),
     ("the example's STP stores one register twice", NEEDS, "stp = 0xA9000861", "stp = 0xA9000461", "second_half_doesn't"),
+    # A store that a load finds by way of an update that left the value as it was, and all of it joined.
+    ("a load that reads the store itself comes after it", ROOTED, "pub root_passed : ¬ (f ≡ s) →", "pub root_passed : ¬ (f ≡ suc s) →", "root_passed"),
+    ("a store needs a store that loads nothing", NEEDED, "itself : {i j : ℕ} → i ≡ j → Reads t i →", "itself : {i j : ℕ} → i ≡ j → Writes t i →", "it_reads"),
+    ("a load may read the store itself where another update is said to be between", FOLLOWED, "× ¬ (its_drawing.store t k a ≡ g.source", "× (its_drawing.store t k a ≡ g.source", "goes"),
+    ("only stores that order have dependencies", FOLLOWED, "≡ false\n        → NeedsIt", "≡ true\n        → NeedsIt", "goes"),
+    ("the example's other threads run the same words", MEETS, "start (suc _) = still", "start (suc _) = blank", "stands_still"),
 ]
 
 
