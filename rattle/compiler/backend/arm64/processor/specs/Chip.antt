@@ -5,7 +5,8 @@
 -- X0 to X15 are `rax` to `r15`, and V0 to V7 have `xmm0` to `xmm7`. V16 and V17 stand for `ymm15`.
 
 from Arm64.Decode use Instr, casal, decode, ldaddal, richer, swpal
-from Arm64.Execute use Access, Machine, access_of, execute, holds, reads, runs, updates, writes
+from Arm64.Execute use
+    Access, Machine, access_of, execute, holds, is_predictable, reads, runs, updates, wrap, writes
 from Arm64.Richer use load_acquire, store_release
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
@@ -18,7 +19,7 @@ use RattleFunction.Processor as Processor
 from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
 from RattleLanguage.Bytes use in_range, range
 from native.Bool use eqb
-from std.Bool use false, true
+from std.Bool use Bool, false, not, true, ◌&&◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -56,6 +57,25 @@ abbrev pub MayAccess : Rights → Instr → Registers → Type 0
 MayAccess (plain readable writable) i registers = Allows (plain readable writable) (wanted (access_of i registers))
 MayAccess (atomic only) i registers = Orders i × Allows (atomic only) (wanted (access_of i registers))
 
+-- ## What follows a CASAL
+
+-- One that fails stores nothing, and then nothing says that a load before it comes before what the thread does later. So the
+-- next word is `DMB ISHLD`, whatever rights it runs with. This is said of the words alone, not of the registers: a thread on ARM64
+-- may come to the CASAL with a number that it has in no run where the threads take turns. See `order/README.md`.
+abbrev pub IsFollowed : Image → Registers → Instr → Type 0
+IsFollowed image registers (casal _ _ _ _) = HasWord image (wrap (registers.pc + 4)) 0xD50339BF
+IsFollowed _ _ _ = Unit
+
+abbrev pub is_exchange : Instr → Bool
+is_exchange (casal _ _ _ _) = true
+is_exchange _ = false
+
+-- It runs whatever SP is, and asks nothing of the next word.
+abbrev pub is_ordinary : Instr → Bool
+is_ordinary i = not (is_exchange i) && is_predictable i
+
+-- ## A step
+
 abbrev pub machine_of : Cpu Registers → Machine
 machine_of cpu = record { registers = cpu.registers; bytes = cpu.bytes }
 
@@ -67,7 +87,7 @@ arm64_chip = record {
   Registers = Registers;
   program_counter = λ registers. registers.pc;
   MayRun = λ image rights cpu.
-      (i : Instr) × IsNext image cpu.registers i × MayAccess rights i cpu.registers;
+      (i : Instr) × IsNext image cpu.registers i × IsFollowed image cpu.registers i × MayAccess rights i cpu.registers;
   Step = λ image _ before after.
       (i : Instr) × IsNext image before.registers i × (after ≡ cpu_of (execute i (machine_of before)));
   register = λ registers r. registers.x (number r) % 2 ^ 64;

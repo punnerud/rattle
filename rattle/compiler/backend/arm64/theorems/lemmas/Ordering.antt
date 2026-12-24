@@ -1,28 +1,24 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- **What the assembler writes for an atomic instruction gives just the event that the order proof uses**: an acquire, a release or a swap, of
--- the width's bytes at the address. And a compare-exchange that stores nothing goes on to its barrier.
+-- the width's bytes at the address.
 --
 -- To one thread, LDUR does what LDAR does, so only this and `Orders` tell them apart.
 
-from Arm64.Decode use Instr, Size, casal, decode, ldaddal, richer, swpal
+from Arm64.Decode use Instr, casal, ldaddal, richer, swpal
 use Arm64.Execute
-from Arm64.Execute use Access, Bytes, access_of, reads, writes
+from Arm64.Execute use Access, access_of, reads, writes
 from Arm64.Richer use load_acquire, store_release
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use
-    is_add, is_add_update, is_barrier_if_not, is_compare_swap, is_expected, is_load_acquire, is_movk, is_movz, is_store_release, is_subs, is_swap,
+    is_add, is_add_update, is_compare_swap, is_expected, is_load_acquire, is_load_barrier, is_movk, is_movz, is_store_release, is_subs, is_swap,
     number-lt
-from Rattle.arm64_order.specs.Graph use load_fence
-from Rattle.arm64_order.specs.Lemmas.Calls use chip, op_of
-from Rattle.arm64_order.specs.Lemmas.Fenced use StoresNothing, meets_barrier, next_at
-from Rattle.arm64_order.specs.Lemmas.Listed use ArePlaced, IsData
+from Rattle.arm64_order.specs.Lemmas.Calls use chip
 from Rattle.arm64_order.specs.Lemmas.Once use Once, by_code, later, no_access, no_more, now, one_more
-from Rattle.arm64_order.specs.Lemmas.OnArm64 use barrier_of, does
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use does
 from Rattle.arm64_order.specs.Lemmas.Stepped use Does, loads, quiet, stores, updates
 from Rattle.arm64_processor.specs.Chip use IsNext, Orders, arm64_chip
-from Rattle.arm64_theorems.specs.Lemmas.Formed use has_barriers, is_formed, words_of_all
 from Rattle.arm64_theory.specs.Lemmas.Memory use same_count
 from Rattle.arm64_theory.specs.Lemmas.Ordered use same_bytes
 from Rattle.assembler.specs.Encoding use address_words, atomic_word, last_bit, number, place_word, sign_extended, words_of
@@ -32,7 +28,6 @@ use Rattle.assembler.specs.Machine as Small
 use RattleFunction.Processor
 from RattleFunction.Processor use Cpu, Image, atomic
 from native.Bool use eqb
-from native.List use length
 from std.Bool use false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
@@ -107,25 +102,8 @@ is_ordered (Locked LockedOp.CompareSwap w a r) =
     let is = is_compare_swap w (number r) (omega only low) in
     after_address a (later (no_access (small_aside w) (is_expected w) λ _. refl) (now _ is refl
       (by_code _ (small_update w (number r) (omega only low)).2 is λ s. ap (updates (s.x 16 % 2 ^ 64)) (same_count w))
-      (one_more (no_access (omega) (is_subs 31 0 17 (omega)) λ _. refl) (
-        one_more (no_access (omega) is_barrier_if_not.0 λ _. refl) (
-          one_more (no_access (omega) is_barrier_if_not.1 λ _. refl) no_more)))))
+      (one_more (no_access (omega) is_load_barrier λ _. refl) (one_more (no_access (omega) (is_subs 31 0 17 (omega)) λ _. refl) no_more))))
 is_ordered _ = tt
-
--- **A compare-exchange of the assembler that stores nothing goes on to a barrier for loads**, wherever its program stands.
-pub meets_its_barrier : (program : List Instruction) (word_at : (address : ℕ) → ℕ) (base : ℕ)
-    → ArePlaced word_at base (words_of_all program) → base + 4 * length (words_of_all program) < 2 ^ 47
-    → (place : ℕ) → place < length (words_of_all program) → ¬ IsData (is_formed program) place
-    → (size : Size) (own t n : ℕ) → decode (word_at (base + 4 * place)) ≡ some (casal size own t n)
-    → (s : Registers) (first found second third : Bytes)
-    → s.pc + 4 ≡ base + 4 * place
-    → StoresNothing (word_at (base + 4 * place)) (next_at word_at s first) found
-    → barrier_of (word_at (next_at word_at (next_at word_at (next_at word_at (next_at word_at s first) found) second) third).pc)
-      ≡ some load_fence
-meets_its_barrier program word_at base placed fits place low is_code size own t n is s first found second third here nothing =
-    let (at, is_at, form) = has_barriers program word_at base placed fits place low is_code size own t n is in
-    meets_barrier word_at at s first found second third form (omega only (here, is_at))
-      (subst (λ a. StoresNothing (word_at a) (next_at word_at s first) found) is_at nothing)
 
 -- What an access is to the other threads when it may be an atomic one.
 abbrev in_order : Option Access → Does
@@ -139,7 +117,7 @@ in_order (some (Execute.updates address size)) = updates address size
 pub atomic_is_ordered : (image : Image) (only : Processor.Access) (cpu : Cpu Registers)
     → arm64_chip.MayRun image (atomic only) cpu
     → (i : Instr) × IsNext image cpu.registers i × (does (some (chip i)) cpu.registers ≡ in_order (access_of i cpu.registers))
-atomic_is_ordered image only cpu (i, next, may) = (i, next, by_kind i may.0)
+atomic_is_ordered image only cpu (i, next, _, may) = (i, next, by_kind i may.0)
   where
     by_kind : (i : Instr) → Orders i → does (some (chip i)) cpu.registers ≡ in_order (access_of i cpu.registers)
     by_kind (richer (load_acquire _ _ _)) _ = refl
