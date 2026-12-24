@@ -1,0 +1,207 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `_enter` as the runtime writes it, and once it is linked: the words that `Entered.antt` goes through, with a `BL` to
+-- `_lend` at word 33 and one to `_take_back` at word 56.
+
+from Arm64.Decode use decode, richer
+from Arm64.Richer use call
+from Arm64.RicherRuns use extended
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.CallingCode use all_but, no_detour, only_low
+from Rattle.arm64_darwin.specs.Lemmas.Entered use again_words, back_words, entry_words, goes_words
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Routed use all_fit
+from Rattle.arm64_runtime_words.specs.Lemmas.Others use is_call
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, has_words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use HasCode
+from Rattle.assembler.specs.Lemmas.Appends use get_or-back, get_or-front
+from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked, Reaches, through
+from Rattle.object.specs.Code use Code, little_endian, long_distance, overwrite, relocate, set_bits, word_at
+from Rattle.object.types use Branch26, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Darwin use enter
+from Rattle.runtime.specs.Written use code_in, named_by
+from Rattle.runtime.types use macos_arm64-words-Target as Target
+from RattleFunction.Processor use Image
+use native.List
+from native.List use get_or
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_or-div-two-pow, bit_or-mod-two-pow, bit_or-zero, zero-bit_or
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev pub enter_words : (lends takes_back : ℕ) → List ℕ
+enter_words lends takes_back =
+    entry_words ++ (lends ∷ (goes_words ++ (again_words ++ (takes_back ∷ back_words))))
+
+abbrev pub enter_code : (lend take_back : Symbol) → Code
+enter_code lend take_back = record {
+  bytes = code_bytes (enter_words 0x94000000 0x94000000);
+  relocations = [
+    record { offset = 132; field = Branch26; target = lend },
+    record { offset = 224; field = Branch26; target = take_back },
+  ];
+}
+
+-- What the runtime's own specification says that `_enter` is.
+pub is_what_is_written : (lend take_back : Target) (main : Symbol)
+    → code_in (enter lend take_back) main ≡ enter_code (named_by main lend) (named_by main take_back)
+unfolding code_bytes native.List.replicate little_endian
+is_what_is_written lend take_back main = refl
+
+-- `BL` over the distance from `at` to `to`.
+abbrev pub branch_word : (at to : ℕ) → ℕ
+branch_word at to =
+    bit_or (bit_and 0x94000000 0xFC000000)
+      (bit_and (long_distance at to / 4 % 2 ^ 26) (2 ^ 32 - 1 - 0xFC000000))
+
+filled_in : (address : Symbol → ℕ) (lend take_back : Symbol) (at : ℕ)
+    → relocate address at (enter_code lend take_back).relocations (enter_code lend take_back).bytes
+      ≡ code_bytes
+        (enter_words (branch_word (at + 132) (address lend) % 2 ^ 32)
+          (branch_word (at + 224) (address take_back) % 2 ^ 32))
+unfolding code_bytes overwrite set_bits little_endian word_at
+filled_in address lend take_back at = λ i.
+    code_bytes entry_words
+    ++ (only_low (branch_word (at + 132) (address lend)) i
+        ++ (code_bytes goes_words
+            ++ (code_bytes again_words
+                ++ (only_low (branch_word (at + 224) (address take_back)) i ++ code_bytes back_words))))
+
+-- ## What such a word means
+
+branch_adds : (n : ℕ)
+    → bit_or (bit_and 0x94000000 0xFC000000) (bit_and (n % 2 ^ 26) (2 ^ 32 - 1 - 0xFC000000)) ≡ 0x94000000 + n % 2 ^ 26
+branch_adds n =
+    let low = n % 2 ^ 26 in
+    let kept : bit_and low (2 ^ 26 - 1) ≡ low = bit_and-two-pow-sub-one 26 low ∙ omega only [] in
+    let is_low : low / 2 ^ 26 ≡ 0 = omega only [] in
+    let high : bit_or 0x94000000 low / 2 ^ 26 ≡ 37 =
+      bit_or-div-two-pow 26 0x94000000 low ∙ ap (bit_or 37) is_low ∙ bit_or-zero 37 in
+    let rest : bit_or 0x94000000 low % 2 ^ 26 ≡ low =
+      bit_or-mod-two-pow 26 0x94000000 low ∙ zero-bit_or (low % 2 ^ 26) ∙ omega only [] in
+    ap (bit_or 0x94000000) kept ∙ omega only (high, rest)
+
+-- The word at `at` is a `BL` to `to`.
+pub record IsCall (image : Image) (at to : ℕ) : Type 0 where
+  pub word : ℕ
+  pub imm26 : ℕ
+  pub has_word : HasWord image at word
+  pub means : decode word ≡ some (richer (call imm26))
+  pub leads : (at + extended 28 64 (4 * imm26)) % 2 ^ 64 ≡ to
+
+leads_there : (at to : ℕ)
+    → (at % 4 ≡ 0) × (to % 4 ≡ at % 4)
+    → (at < 2 ^ 47) × (to < 2 ^ 47)
+    → (at ≤ to + 2 ^ 27) × (to < at + 2 ^ 27)
+    → (at + extended 28 64 (4 * (long_distance at to / 4 % 2 ^ 26))) % 2 ^ 64 ≡ to
+leads_there at to whole low near = grind_qf only (whole, low, near)
+
+is_call_to : {image : Image} {at to : ℕ}
+    → (at % 4 ≡ 0) × (to % 4 ≡ at % 4)
+    → (at < 2 ^ 47) × (to < 2 ^ 47)
+    → (at ≤ to + 2 ^ 27) × (to < at + 2 ^ 27)
+    → HasWord image at (branch_word at to % 2 ^ 32)
+    → IsCall image at to
+is_call_to {image} {at} {to} whole low near there =
+    let imm = long_distance at to / 4 % 2 ^ 26 in
+    let same : branch_word at to % 2 ^ 32 ≡ 0x94000000 + imm = omega only (branch_adds (long_distance at to / 4)) in
+    record {
+      word = 0x94000000 + imm;
+      imm26 = imm;
+      has_word = subst (HasWord image at) same there;
+      means = is_call imm (omega only []);
+      leads = leads_there at to whole low near;
+    }
+
+enter_fits : (lends takes_back : ℕ) → lends < 2 ^ 32 → takes_back < 2 ^ 32 → AreWords (enter_words lends takes_back)
+enter_fits lends takes_back is_word is_too =
+    all_but entry_words
+      (and_word is_word
+        (all_but goes_words (all_but again_words (and_word is_too (all_fit back_words refl)) refl) refl))
+      refl
+
+pub record HasEnter (image : Image) (base to_lend to_take_back : ℕ) : Type 0 where
+  pub is_aligned : base % 4 ≡ 0
+  pub is_low : base + 296 < 2 ^ 47
+  pub has_entry : (k : ℕ) → k < 33 → HasWord image (base + 4 * k) (get_or entry_words k 0)
+  pub lends : IsCall image (base + 132) to_lend
+  pub goes : (j : ℕ) → j < 14 → HasWord image (base + 4 * (j + 34)) (get_or goes_words j 0)
+  pub asks_again : (j : ℕ) → j < 8 → HasWord image (base + 4 * (j + 48)) (get_or again_words j 0)
+  pub takes_back : IsCall image (base + 224) to_take_back
+  pub gives_back : (j : ℕ) → j < 17 → HasWord image (base + 4 * (j + 57)) (get_or back_words j 0)
+
+pub has_enter : {image : Image} {linked : Linked} {base : ℕ} (lend take_back : Symbol)
+    → HasCode image linked
+    → IsLoaded linked base (enter_code lend take_back)
+    → HasEnter image base (linked.address lend) (linked.address take_back)
+unfolding code_bytes little_endian
+has_enter {image} {linked} {base} lend take_back code loaded =
+    let first : Relocation Symbol = record { offset = 132; field = Branch26; target = lend } in
+    let second : Relocation Symbol = record { offset = 224; field = Branch26; target = take_back } in
+    let one : loaded.detours (base + 132) ≡ none =
+      no_detour linked _ Branch26 _ _ refl ((loaded.reaches 0 first (omega only tt)).1 refl) in
+    let two : loaded.detours (base + 224) ≡ none =
+      no_detour linked _ Branch26 _ _ refl ((loaded.reaches 1 second (omega only tt)).1 refl) in
+    let lend_near =
+      subst (λ (gap : Option ℕ). Reaches linked gap Branch26 (base + 132) (linked.address lend)) one
+        ((loaded.reaches 0 first (omega only tt)).1 refl) (omega only loaded.is_inside.1) in
+    let take_near =
+      subst (λ (gap : Option ℕ). Reaches linked gap Branch26 (base + 224) (linked.address take_back)) two
+        ((loaded.reaches 1 second (omega only tt)).1 refl) (omega only loaded.is_inside.1) in
+    let lends = branch_word (base + 132) (linked.address lend) % 2 ^ 32 in
+    let takes = branch_word (base + 224) (linked.address take_back) % 2 ^ 32 in
+    let words = enter_words lends takes in
+    let bytes = (enter_code lend take_back).bytes in
+    let after_goes = again_words ++ (takes ∷ back_words) in
+    let after_lend = goes_words ++ after_goes in
+    let by : (this that : Option ℕ) → List ℕ = λ this that.
+      relocate linked.address base
+        [
+          record { offset = 132; field = through this Branch26; target = lend },
+          record { offset = 224; field = through that Branch26; target = take_back },
+        ]
+        bytes in
+    let same : by (loaded.detours (base + 132)) (loaded.detours (base + 224)) ≡ code_bytes words =
+      ap (λ this. by this (loaded.detours (base + 224))) one ∙ ap (λ that. by none that) two
+      ∙ filled_in linked.address lend take_back base in
+    let text : HasText linked.text base (code_bytes words) =
+      subst (HasText linked.text base) same loaded.has_text in
+    let there : HasWords image base words =
+      has_words image linked words base code text (enter_fits lends takes (omega only) (omega only)) in
+    let few : (k : ℕ) → k < 74 → HasWord image (base + 4 * k) (get_or words k 0) = λ k inside.
+      Entering.word_of there k (omega only inside) in
+    record {
+      is_aligned = loaded.is_aligned;
+      is_low = omega only text.in_user_space;
+      has_entry = λ k inside.
+          subst (HasWord image (base + 4 * k)) (get_or-front entry_words (lends ∷ after_lend) k inside)
+            (few k (omega only inside));
+      lends =
+          is_call_to (omega only loaded.is_aligned, lend_near.2.2)
+            (omega only text.in_user_space, omega only (linked.in_user_space, (linked.has_symbol lend).1))
+            (lend_near.2.0, lend_near.2.1) (few 33 (omega only));
+      goes = λ j inside.
+          subst (HasWord image (base + 4 * (j + 34)))
+            (ap (λ n. get_or words n 0) {x = j + 34} {y = 34 + j} omega
+              ∙ get_or-back (entry_words ++ [ lends ]) after_lend j
+              ∙ get_or-front goes_words after_goes j inside)
+            (few (j + 34) (omega only inside));
+      asks_again = λ j inside.
+          subst (HasWord image (base + 4 * (j + 48)))
+            (ap (λ n. get_or words n 0) {x = j + 48} {y = 48 + j} omega
+              ∙ get_or-back (entry_words ++ (lends ∷ goes_words)) after_goes j
+              ∙ get_or-front again_words (takes ∷ back_words) j inside)
+            (few (j + 48) (omega only inside));
+      takes_back =
+          is_call_to (omega only loaded.is_aligned, take_near.2.2)
+            (omega only text.in_user_space, omega only (linked.in_user_space, (linked.has_symbol take_back).1))
+            (take_near.2.0, take_near.2.1) (few 56 (omega only));
+      gives_back = λ j inside.
+          subst (HasWord image (base + 4 * (j + 57)))
+            (ap (λ n. get_or words n 0) {x = j + 57} {y = 57 + j} omega
+              ∙ get_or-back (entry_words ++ (lends ∷ (goes_words ++ (again_words ++ [ takes ])))) back_words j)
+            (few (j + 57) (omega only inside));
+    }
