@@ -572,11 +572,20 @@ from Rattle.arm64_theory.specs.Lemmas.Memory use same_count
 """,
          """from Rattle.runtime_words.specs.Words use AreWords, is_udf, no_words, one_more
 """),
+        ("../runtime/proofs/Answers/Darwin.antt", "let bits = known.bits.result in", "let bits = 1 in"),
         ("../runtime/proofs/Answers/Darwin.antt",
-         """(
-      one_more are_words known.bits.ensures.is_word))""",
-         """(
-      one_more {w = 1} are_words (is_udf (omega only))))"""),
+         """    let found = known.word.ensures.value (omega only (known.loop-index-test.is, known.count-2.ensures.value.0)) in
+    let one_more_word =
+      take_more (take words.count words.words) known.loop-index.index bits (found ∙ ap some (sym known.bits.ensures.value)) in
+""", ""),
+        ("../runtime/proofs/Answers/Darwin.antt",
+         "(one_more are_words known.bits.ensures.is_word)",
+         "(one_more {w = 1} are_words (is_udf (omega only)))"),
+        ("../runtime/proofs/Answers/Darwin.antt",
+         """      ∙ sym (one_more_byte (take known.loop-index.index (take words.count words.words)) bits)
+      ∙ sym (ap bytes_of one_more_word)
+""", """      ∙ grind_qf only are_bytes
+"""),
     ]),
     ("a stub with a number that is no Word", "pushed-ending_in_jump-returns", ADAPTERS, [
         ("../abi/ffi/adapters/src/pushed.rt",

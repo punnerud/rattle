@@ -1024,6 +1024,131 @@ def wrong_routines(tree, proof):
     return sum(1 for *_, why in WRONG_ROUTINES if why)
 
 
+STEPS_PUSHED, STEPS_WORDS, RUNTIME = "../runtime/src/macos_arm64/pushed.rt", "../runtime/src/macos_arm64/words.rt", "../runtime/src/lib.rt"
+# One wrong step in each of these functions of `runtime`: another register, number, order or call. Every function promises the exact words that it adds. So all
+# of them are changed at once, and each one's own contract has to be refused.
+WRONG_STEPS = [
+    (STEPS_PUSHED, "macos_arm64-pushed-tail", "w.put(runtime_words::and_low_byte(0, 0));",
+     "w.put(runtime_words::and_low_byte(0, 1));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-open_frame", "w.put(runtime_words::stp(19, 5, STACK, SAVED + 16));",
+     "w.put(runtime_words::stp(19, 6, STACK, SAVED + 16));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-close_frame", "w.put(runtime_words::ldp(2, 3, STACK, SAVED));",
+     "w.put(runtime_words::ldp(3, 2, STACK, SAVED));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-head", "w.put(runtime_words::mov_reg(LIMIT, 1));\n    w.put(runtime_words::movz(LOCALS, 0, 0));",
+     "w.put(runtime_words::mov_reg(LIMIT, 0));\n    w.put(runtime_words::movz(LOCALS, 0, 0));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-take_asked", "w.jump(Jump::BCond(HS), enough);",
+     "w.jump(Jump::Cbnz(7), enough);"),
+    (STEPS_PUSHED, "macos_arm64-pushed-enter_code", "w.put(runtime_words::and_align16(STACK, 0));",
+     "w.put(runtime_words::and_align16(STACK, 1));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-go_to_entry", "None => w.put(runtime_words::blr(17)),",
+     "None => w.put(runtime_words::blr(16)),"),
+    (STEPS_PUSHED, "macos_arm64-pushed-write_call", "w.put(runtime_words::mov_sp(SP, 21));\n    close_call(w);",
+     "w.put(runtime_words::mov_sp(SP, 22));\n    close_call(w);"),
+    (STEPS_PUSHED, "macos_arm64-pushed-write_short_call", "w.put(runtime_words::mov_reg(19, 10));\n    w.constant(9, reserve);",
+     "w.put(runtime_words::mov_reg(19, 10));\n    w.constant(9, reserve / 2);"),
+    (STEPS_PUSHED, "macos_arm64-pushed-open_call", "w.put(runtime_words::stp(14, 15, STACK, 48));",
+     "w.put(runtime_words::stp(14, 14, STACK, 48));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-take_result", "w.put(runtime_words::str_x(ZERO, 20, 0));",
+     "w.put(runtime_words::str_x(9, 20, 0));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-close_call", "w.put(runtime_words::ldp(3, 5, STACK, 16));",
+     "w.put(runtime_words::ldp(5, 3, STACK, 16));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-copy_stack_arguments", "w.put(runtime_words::sub_imm(9, 9, 16));",
+     "w.put(runtime_words::sub_imm(9, 9, 8));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-load_and_call", "w.put(runtime_words::ldr_x(16, 19, block::CALLEE));",
+     "w.put(runtime_words::ldr_x(16, 19, block::RESULT_ADDRESS));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-enter", "write_enter(&mut w, Target::Hosted(\"_lend\"), Target::Hosted(\"_take_back\"));",
+     "write_enter(&mut w, Target::Hosted(\"_take_back\"), Target::Hosted(\"_lend\"));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-write_enter", "w.put(runtime_words::movz(5, 0, 0));\n    w.put(runtime_words::ldr_x(9, 21, LENT + 24));",
+     "w.put(runtime_words::movz(5, 1, 0));\n    w.put(runtime_words::ldr_x(9, 21, LENT + 24));"),
+    (STEPS_WORDS, "macos_arm64-words-impl-Words-call", "self.put(runtime_words::bl(0));",
+     "self.put(runtime_words::b(0));"),
+    (STEPS_WORDS, "macos_arm64-words-impl-Words-bind", "self.labels[label.index] = self.count;",
+     "self.labels[label.index] = 0;"),
+    (STEPS_WORDS, "macos_arm64-words-impl-Words-refer", "let offset = 4 * self.count as u32;",
+     "let offset = self.count as u32;"),
+    (STEPS_WORDS, "macos_arm64-words-impl-Words-finish", "let offset = 4 * (target as i64 - fixup.at as i64);",
+     "let offset = 4 * (fixup.at as i64 - target as i64);"),
+    (STEPS_WORDS, "macos_arm64-words-impl-Words-constant", "self.put(runtime_words::movk(rd, (value / 0x1_0000_0000_0000) as u32, 48));",
+     "self.put(runtime_words::movk(rd, (value / 0x1_0000_0000_0000) as u32, 32));"),
+    (MACOS, "macos_arm64-symbol_of", "Target::PointersStart => Symbol::Marker(Marker::PointersStart)",
+     "Target::PointersStart => Symbol::Marker(Marker::PointersEnd)"),
+    (MACOS, "macos_arm64-code_reserve", "    most + 16\n",
+     "    most\n"),
+    (MACOS, "macos_arm64-start_code", "pushed::head(stack, tables, reserve, slots)",
+     "pushed::head(tables, stack, reserve, slots)"),
+    (MACOS, "macos_arm64-spawn_code", "pushed::spawn_itself(code_reserve(reserve))",
+     "pushed::spawn_itself(reserve)"),
+    (RUNTIME, "table_bytes", "asked.max(4096).min(pages::ADDRESS_SPACE_BYTES)",
+     "asked.max(8192).min(pages::ADDRESS_SPACE_BYTES)"),
+    (MACOS, "macos_arm64-object", "&spawn_code(reserve), entry)",
+     "&spawn_code(reserve / 2), entry)"),
+    (MACOS, "macos_arm64-code_of", "symbol_of(reference.target, main))",
+     "symbol_of(reference.target, Symbol::Runtime(Runtime::Start)))"),
+    (STEPS_PUSHED, "macos_arm64-pushed-remap_pages", "    w.put(runtime_words::movz(0, 0, 0));\n    put_return(&mut w);\n    w\n}",
+     "    w.put(runtime_words::movz(0, 1, 0));\n    put_return(&mut w);\n    w\n}"),
+    (STEPS_PUSHED, "macos_arm64-pushed-keep", "w.put(runtime_words::mov_reg(27, LIMIT));",
+     "w.put(runtime_words::mov_reg(27, LOCALS));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-put_back", "w.put(runtime_words::mov_reg(LIMIT, 27));",
+     "w.put(runtime_words::mov_reg(LIMIT, 26));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-map_pages", "w.put(runtime_words::ldur_x(2, 19, -16));",
+     "w.put(runtime_words::ldur_x(2, 19, -8));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-unmap_pages", "w.put(runtime_words::add_reg(1, 7, 6));",
+     "w.put(runtime_words::add_reg(1, 7, 8));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-wait", "w.put(runtime_words::mov_w(2, 6));",
+     "w.put(runtime_words::mov_reg(2, 6));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-wake", "put_operation(&mut w, WAIT_OR_WAKE | WAKE_ALL);",
+     "put_operation(&mut w, WAIT_OR_WAKE);"),
+    (STEPS_PUSHED, "macos_arm64-pushed-put_operation", "w.put(runtime_words::movz(0, operation, 0));",
+     "w.put(runtime_words::movz(0, operation, 16));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-size_of_locals", "w.put(runtime_words::sub_reg(9, 9, 10));",
+     "w.put(runtime_words::sub_reg(9, 10, 9));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-size_region", "w.put(runtime_words::add_reg(1, 1, 8));\n    w.put(runtime_words::stp(7, 6, STACK, CALLED));",
+     "w.put(runtime_words::add_reg(1, 1, 8));\n    w.put(runtime_words::stp(6, 7, STACK, CALLED));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-map_region", "w.put(runtime_words::movz(2, 0, 0));\n    w.call(closes);",
+     "w.put(runtime_words::movz(2, 3, 0));\n    w.call(closes);"),
+    (STEPS_PUSHED, "macos_arm64-pushed-hand_over", "w.put(runtime_words::stlr_x(8, 9));",
+     "w.put(runtime_words::str_x(8, 9, 0));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-start_pthread", "w.put(runtime_words::dmb_ish());\n    w.call(creates);",
+     "w.call(creates);\n    w.put(runtime_words::dmb_ish());"),
+    (STEPS_PUSHED, "macos_arm64-pushed-detach_itself", "    w.call(knows_self);\n    w.call(detaches);",
+     "    w.call(detaches);\n    w.call(knows_self);"),
+    (STEPS_PUSHED, "macos_arm64-pushed-begin_thread", "w.put(runtime_words::ldr_x(10, 19, 0));\n    w.put(runtime_words::ldr_x(7, 19, 8));",
+     "w.put(runtime_words::ldr_x(7, 19, 0));\n    w.put(runtime_words::ldr_x(10, 19, 8));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-end_thread", "w.put(runtime_words::mov_reg(0, 3));\n    w.put(runtime_words::dmb_ish());",
+     "w.put(runtime_words::mov_reg(0, 4));\n    w.put(runtime_words::dmb_ish());"),
+    (STEPS_PUSHED, "macos_arm64-pushed-from_c", "w.put(runtime_words::add_imm(22, SP, SCRATCH_BYTES));",
+     "w.put(runtime_words::add_imm(22, SP, SCRATCH_BYTES - 16));"),
+    (STEPS_PUSHED, "macos_arm64-pushed-spawn_itself", "put_back(&mut w);\n\n    w.bind(begin);",
+     "w.bind(begin);\n    put_back(&mut w);\n"),
+]
+
+
+def wrong_steps(tree, proof):
+    keep, by_file, ats = OUT + "/wrong", {}, []
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    wrong = Proof(tree, keep)
+    for file, _, old, new in WRONG_STEPS: by_file.setdefault(file, []).append((old, new))
+    try:
+        for file, pairs in by_file.items(): ats.append((changed(tree, file, pairs), file))
+        wrong.interface("runtime")
+        code, said = wrong.contracts("runtime")
+        if code: raise Surprise(f"wrong steps: refused before the functions were read:\n{said[:3000]}")
+        try: wrong.theorem("runtime")
+        except Surprise as e: said = str(e)
+        else: raise Surprise("accepted, but every function has a wrong step")
+        refused.keep(OUT + "/said", "a wrong step in each function", said)
+        found = [refused.judge("error: " + part, text_in(tree)) for part in re.split(r"^.*?error: ", said, flags=re.M)[1:]]
+        for _, goal, *_ in WRONG_STEPS:
+            own = [it for it in found if it.claim.startswith(goal + "-")]
+            if not any(it.shown for it in own): raise Surprise(f"{goal}: a wrong step, but its contract isn't refused for that: {own[:1] or 'no error there'}")
+        print(f"refused in the contract of each of {len(WRONG_STEPS)} functions: a wrong step there", flush=True)
+    finally:
+        for at, file in ats: os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{file}"), at)
+    shutil.rmtree(keep)
+    return len(WRONG_STEPS)
+
+
 RUNS, PROGRAM = "theorems/specs/Runs.antt", "over/" + B + "codegen/specs/Program.antt"
 # What `codegen`'s lemmas must not take. The first is a control.
 WRONG_PROGRAMS = [
@@ -1289,7 +1414,7 @@ def main():
     word_with_stub(tree, proof)
     field_with_stub(tree, proof)
     programs = wrong_programs(tree, proof)
-    routines = wrong_routines(tree, proof)
+    routines = wrong_routines(tree, proof) + wrong_steps(tree, proof)
     macos = wrong_macos(tree, proof)
     first_value(tree, proof)
     ordering = order()
