@@ -268,7 +268,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     functions are joined, also where one generator hands over to the next, or that statics and thread locals start right.
     Nor is it shown for ARM64 that folding reads of constant statics, which runs before Quick,
     [keeps what a build does](../compiler/backend/arm64/README.md#what-isnt-shown). It's proved which reads it may replace, and by what.
-    In all, [26 crates](../tools/arm64-port/M7/UNCHECKED.md) have a theorem that is checked for x86-64 only, among them the passes
+    In all, [27 crates](../tools/arm64-port/M7/UNCHECKED.md) have a theorem that is checked for x86-64 only, among them the passes
     that optimize MIR.
 
 ### Before calling the Apple Silicon port complete
