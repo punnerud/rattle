@@ -102,8 +102,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   model has a meaning for. `codegen`, which puts whole programs together, has an accepted theorem for ARM64 too, about each function in an
   image of less than 2 GiB. **It isn't a proved program yet**: what the runtime's routines do isn't proved (M7.6).
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
-  baseline. O3, `--compact` and `--quick-arm64` still use the older encoder, which isn't proved, and a compiler built with one of those
-  has it for the baseline too.
+  baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the older O3 builds (`--m6-…`) still use
+  the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -283,7 +283,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   19 fail and 28 are skipped with each, nearly all because they need Linux or more than 2 GiB of memory.
   The interpreter has six of libSystem's functions, enough for all 726 upstream programs that it can run with macOS's std.
   A program that calls any other stops with that function's name.
-  Native `-O3` hasn't been run.
+  Of 921 of those tests with native `-O3`, 900 pass and 21 fail, 19 of them with the baseline too.
 - [x] **Everyday development**. [60 local checks](../tests/rattle-mac/development/)
   covered clean, incremental and watch builds, dependency and contract edits,
   compiler changes, diagnostics and rejected proofs.
