@@ -80,6 +80,10 @@ is what the rest of M7 is for.
   - [ ] **M7.7** Quick and O3 optimizations
   - [ ] **M7.8** The whole chain, in one theorem
 - [ ] Upstream's test suites, the oldest supported macOS, and releases tested on a clean Mac
+  - [ ] `rattle/tests`: run by hand on a Mac, with some failures and some left out ([counts](rattle/tools/arm64-port/upstream-tests/COUNTS.md)). The compiler has changed since
+  - [ ] `//compiler:runs`, and the tests of the library, the examples and the tools: not run
+  - [ ] AnTT's own `cargo test`: two of its packages run by hand
+  - [ ] The memory and allocator tests of `rattle/bootstrap/image`: not run
 
 The whole check of today's proofs passed on GitHub for the first time on 2026-12-24, from nothing: [865 steps in 17 jobs](https://github.com/punnerud/rattle-mpe/actions/runs/51455722352). It doesn't cover what the compiler itself writes for ARM64.
 
