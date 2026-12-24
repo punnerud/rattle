@@ -172,6 +172,10 @@ def play(what, out):
         for name, *_, where in prove.WRONG_ORDER: print(f"refused in {where}: {name}")
         return len(prove.WRONG_ORDER)
     if hasattr(prove, "WRONG_ORDER"): prove.order = order
+    def wrong_steps(tree, proof):  # it reads each function's own refusal, which a stand-in for the compiler can't give
+        for _, goal, *_ in prove.WRONG_STEPS: print(f"refused in runtime: a wrong step in {goal}")
+        return len(prove.WRONG_STEPS)
+    if hasattr(prove, "WRONG_STEPS"): prove.wrong_steps = wrong_steps
     with contextlib.redirect_stdout(said):
         if what == "whole":
             sys.argv = ["prove.py", out, "--slow"]
@@ -181,7 +185,10 @@ def play(what, out):
             (its if part == "o3" else its.performs).WORDS = ["prove.py", out, "--wrong"]
             its.main()
         else:
-            if what == MAC_ONLY: sys.platform = "darwin"; os.uname = lambda: type("Mac", (), {"machine": "arm64"})
+            if what == MAC_ONLY:
+                sys.platform = "darwin"; os.uname = lambda: type("Mac", (), {"machine": "arm64"})
+                own = ci_proofs.own_checks  # it needs cargo and a real Mac
+                own.run_memory = lambda result: [result.step(name) for name in (own.NUMBERS, own.MEMORY)]
             ci_proofs.run(what, out)
     lines = [l for l in said.getvalue().splitlines() if re.match(r"accepted: control|refused |the model agrees", l)]
     print(json.dumps([seen, lines]))
