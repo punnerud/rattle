@@ -46,6 +46,19 @@ SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "
 SEVERAL = {"wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")), "wrong_routines": ("the runtime", ("WRONG_ROUTINES",))}
 
 
+OPENED = {os.path.abspath(__file__)}  # each .py file that this process has opened, or its .pyc, so also one that a script loads in a way of its own
+sys.addaudithook(lambda event, about: OPENED.add(about[0]) if event == "open" and isinstance(about[0], str) and about[0].endswith((".py", ".pyc")) else None)
+
+
+def scripts():
+    """The scripts of the repository that this process has loaded, with their sums. `recheck` runs one in another process, which isn't here."""
+    def source(p):
+        try: return importlib.util.source_from_cache(p) if p.endswith(".pyc") else p
+        except ValueError: return p
+    found = {os.path.relpath(os.path.realpath(source(p)), REPO) for p in list(OPENED)}
+    return {p: sum_of(f"{REPO}/{p}") for p in sorted(found) if p.startswith("rattle/") and p.endswith(".py") and os.path.isfile(f"{REPO}/{p}")}
+
+
 def load(out="/none"):
     """prove.py as a module, with OUT as its folder."""
     os.environ.setdefault("RATTLE", "/none"); os.environ.setdefault("ANTT", "/none")
@@ -736,6 +749,7 @@ def run(job, out):
     except prove.Surprise as e:
         result.has["fault"] = str(e)[:20000]; result.write()
         sys.exit(f"FAILED: {job}: {e}")
+    result.has["scripts"] = scripts()
     result.has["finished"] = True; result.has["seconds"] = round(time.time() - start); result.write()
     print(f"{job}: all {len(result.has['steps'])} steps have the result that they should")
 
@@ -873,6 +887,21 @@ def lists_read(results):
     return found
 
 
+def other_scripts(results):
+    """Where a job loaded a script that isn't the commit's own, by the verdict's copy of the commit, or doesn't say which ones tried its wrong variants."""
+    ours = functools.cache(lambda p: sum_of(f"{REPO}/{p}") if os.path.isfile(f"{REPO}/{p}") else "")
+    silent = [f"{r['job']}: doesn't say which scripts it loaded" for r in results if "-wrong-" in r["job"] and r["finished"] and not r.get("scripts")]
+    return silent + [f"{r['job']}: ran {p} with the sum {sum}, and the commit has {ours(p) or 'no such file'}" for r in results for p, sum in r.get("scripts", {}).items() if ours(p) != sum]
+
+
+def behind_the_variants(results):
+    """The scripts below compiler/ that the jobs with wrong variants loaded, by part."""
+    found = {}
+    for r in results:
+        if "-wrong-" in r["job"]: found.setdefault(r["job"].split("-")[0], {}).update({p: sum for p, sum in r.get("scripts", {}).items() if p.startswith("rattle/compiler/")})
+    return found
+
+
 def broken(results, tools, lists={}):
     """Where a check that is put together has something of unknown origin: another checker, a step taken that doesn't count, or one that
     read a file which no step here made or took, and which isn't the list in `lists` for its side."""
@@ -939,6 +968,7 @@ def verdict(parts, folder, needs):
         try: results.append(mac.take(want["hardware"]) | {"commit": commit, "run": run}); from_mac = pin.pin()["run"]; needs["hardware"] = {"result": "success"}
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e: print(f"::error::the test on a Mac: {e} {getattr(e, 'stderr', '') or ''}", file=sys.stderr, flush=True)
     found = faults(want, results, needs, commit, run, tools, os.environ.get("REUSE") in ("yes", "together"))
+    found += other_scripts([r for r in results if not (from_mac and r["job"] == "hardware")])  # that one ran the pinned commit's
     if TOGETHER: found += broken(results, tools, lists_read(results))
     reused, count = sum(len(r.get("reused", {})) for r in results), sum(len(r["commands"]) for r in results)
     is_full = set(parts) >= set(PARTS) and not reused
@@ -970,6 +1000,8 @@ def verdict(parts, folder, needs):
         if part not in parts and os.path.exists(f"{ARM64}/{path}"): said += [f"**What {path} proves of {about} wasn't checked here**" + (f": that is part `{part}`." if has_script(part) else "."), ""]
     if more := not_here(parts): said += ["What isn't in this about x86-64:", "", *("- " + m for m in more), ""]
     said += ["```", *found[:200], "```", ""] if found else []
+    if behind := behind_the_variants(results):
+        said += ["The scripts that the jobs with wrong variants loaded:", "", *(f"- `{part}`: " + ", ".join(f"{p.removeprefix('rattle/compiler/')} ({sum[:16]})" for p, sum in sorted(its.items())) for part, its in sorted(behind.items())), ""]
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
     print("\n".join(said))
     if to := os.environ.get("GITHUB_STEP_SUMMARY"):

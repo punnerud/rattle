@@ -705,6 +705,23 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             with self.assertRaisesRegex(SystemExit, "macho is in UNPROVED, and has a theorem_test now"): ci_proofs.for_x86(ci_proofs.load())
         finally: ci_proofs.theorem_tests = kept
 
+    def test_the_scripts_that_a_job_loaded(self):
+        """One that a script loads in its own way is noted too, and the verdict names it and sees another version of it."""
+        base = "rattle/compiler/backend/arm64/"
+        with tempfile.TemporaryDirectory() as at:
+            code = ("import sys, importlib.util as u; sys.dont_write_bytecode = True; import ci_proofs; ci_proofs.load_script('o3', sys.argv[1]); "
+                    "s = u.spec_from_file_location('any', ci_proofs.ARM64 + '/targets.py'); u.module_from_spec(s); s.loader.get_code('any'); print(ci_proofs.json.dumps(ci_proofs.scripts()))")
+            its = json.loads(subprocess.run([sys.executable, "-B", "-c", code, at], cwd=os.path.dirname(os.path.abspath(ci_proofs.__file__)), check=True, capture_output=True, text=True).stdout.splitlines()[-1])
+        self.assertLessEqual({base + "prove.py", base + "performs/prove.py", base + "targets.py", "rattle/tools/ci-proofs/ci_proofs.py"}, set(its))
+        self.assertNotIn(base + "quick/prove.py", its)
+        job = {"job": "o3-wrong-1", "finished": True, "scripts": its}
+        self.assertEqual(ci_proofs.other_scripts([job]), [])
+        self.assertIn("doesn't say", ci_proofs.other_scripts([job | {"scripts": {}}])[0])
+        self.assertIn("and the commit has", ci_proofs.other_scripts([job | {"scripts": its | {base + "prove.py": "0"}}])[0])
+        self.assertIn("no such file", ci_proofs.other_scripts([job | {"scripts": {base + "gone.py": "0"}}])[0])
+        named = ci_proofs.behind_the_variants([job, {"job": "o3-ground", "scripts": {base + "other.py": "0"}}])
+        self.assertEqual((set(named), base + "targets.py" in named["o3"], base + "other.py" in named["o3"]), ({"o3"}, True, False))
+
     def test_the_verdict_says_what_is_unproved(self):
         with tempfile.TemporaryDirectory() as at:
             put(at + "/needs", "{}")

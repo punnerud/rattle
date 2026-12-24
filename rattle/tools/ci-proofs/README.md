@@ -184,6 +184,9 @@ The pin has to move, after a run with `from_nothing`,
 To move it, set `run`, `commit` and the three sums in `pin.json` to those of that run, and leave out `seed_step`. That is for a run that didn't note how it ran its steps, as the first pin's.
 We compared the two by reading: the same command, folder and exit code, but it gave the steps the runner's whole environment. The verdict says this while it is so.
 
+**The scripts.** Each job lists the `.py` files of the repository that it opened, with their sums. The verdict compares them with the commit's, and names those below
+`compiler/` that the jobs with wrong variants loaded. `recheck.py` runs in a process of its own, so it isn't in the list.
+
 **What isn't in the key**, and why: `prove.py` and `ci_proofs.py`, as the command they give is in it, and the list of steps and the verdict are made anew; `--threads`; the limit on
 memory and the runner's image, which can only make a step fail.
 
