@@ -1,0 +1,304 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `CVTDQ2PS`, `PSADBW` and `PMULUDQ`.
+
+from Arm64.Decode use richer
+use Arm64.Richer as Richer
+from Arm64.Richer use Cut, FloatAlone, Lanewise
+from Arm64.RicherRuns use float_from, gathered, lane_at, lanewise_result
+from Arm64.State use vector
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Packed use distance_words, product_words
+from Rattle.arm64_performs.specs.Lemmas.Gathered use are_lanes, first_lane, in_lanes, next_lane, split
+from Rattle.arm64_performs.specs.Lemmas.LaneRuns use LaneRun, by_lanes, seen
+from Rattle.arm64_performs.specs.Lemmas.PackedWords use is_lower_first, is_lower_second, is_pairs_16, is_pairs_32, is_pairs_8, is_product, is_scvtf, is_uabd
+from Rattle.arm64_performs.specs.Lemmas.Scalars use signed_alike_32
+from Rattle.arm64_performs.specs.Lemmas.Several use LaneRuns
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, put, sets_vector
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.machine.types use Width
+from RattleLanguage.Options use pair_up
+from Rattle.x64.specs.Packed use whole_val
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use vector-PackedOp as PackedOp, vector-Whole as Whole
+from Rattle.x64_theory.specs.Lemmas.Packed use cvtdq2ps_law, pmuludq_law, psadbw_law, whole-lt
+use RattleIeee.Convert as Convert
+from RattleIeee.Bits use to_bits
+from RattleIeee.Float use binary32
+from RattleLemmas.Digits use of_digits, to_digits
+from RattleLemmas.Floats use from_int
+from RattleLemmas.Lanes use distance_sums, join_lanes, lanes, lanewise, map_lanes, pair_sums
+from RattleLemmas.Memory use update
+from RattleLemmas.Proofs.Tests use eq_of_eqb
+from RattleLemmas.Widths use w32, w64, w8
+from native.Bits use two-pow-pos
+from native.Bool use eqb
+from native.List use length
+from native.Nat use add-mul-div_left, add-mul-mod_self_left, div-eq_of_lt, mod-eq_of_lt, mod-lt
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Whole numbers to single floats
+
+abbrev one_float : ℕ → ℕ
+one_float a = float_from 32 binary32 a
+
+same_float : (a : ℕ) → a < 2 ^ 32 → one_float a ≡ from_int binary32 w32 a
+unfolding from_int
+same_float a small = ap (λ n. to_bits binary32 (Convert.of_int binary32 n)) (signed_alike_32 a small)
+
+mod _ where
+  unfolding join_lanes lanes
+  with_itself : (f : ℕ → ℕ) (a : ℕ) → lanewise 16 w32 (λ x _. f x) a a ≡ map_lanes 16 w32 f a
+  with_itself f a = refl
+
+converts : (a b : ℕ) → in_lanes Width.W32 (λ x _. one_float x) b b % 2 ^ 128 ≡ whole_val (Whole.Packed PackedOp.Cvtdq2ps) a (b % 2 ^ 128)
+converts a b =
+    let same : in_lanes Width.W32 (λ x _. one_float x) b b ≡ whole_val (Whole.Packed PackedOp.Cvtdq2ps) a (b % 2 ^ 128) =
+      are_lanes Width.W32 (λ x _. one_float x) (λ x _. from_int binary32 w32 x) b b (λ x _ small _. ap (◌% 2 ^ 32) (same_float x small))
+      ∙ with_itself (from_int binary32 w32) (b % 2 ^ 128) ∙ sym (cvtdq2ps_law a (b % 2 ^ 128)) in
+    rw same (mod-eq_of_lt (whole-lt (Whole.Packed PackedOp.Cvtdq2ps) a (b % 2 ^ 128)))
+
+pub converts_runs : (d a b : ℕ) → LaneRun (by_lanes (Whole.Packed PackedOp.Cvtdq2ps) a) d a b (three_registers 0x4E20D800 d b 1)
+converts_runs d a b = record {
+  it = richer (Richer.float_alone FloatAlone.scvtf binary32 d b);
+  quiet = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl));
+  aside = λ _. refl;
+  means = λ small. (is_scvtf d b (omega only small), omega only small);
+  lands = λ core cpu second small stands is_second.
+      sets_vector d _ _
+        (converts (core.vec a) (vector cpu.registers b) ∙ ap (whole_val (Whole.Packed PackedOp.Cvtdq2ps) (core.vec a)) (seen cpu.registers b is_second)) stands;
+}
+
+-- ## Lanes of lanes that were gathered
+
+mod _ where
+  unfolding gathered
+  fits_8 : (f : ℕ → ℕ) → gathered 8 16 f % 2 ^ 128 ≡ gathered 8 16 f
+  fits_8 f = omega
+
+  fits_16 : (f : ℕ → ℕ) → gathered 16 8 f % 2 ^ 128 ≡ gathered 16 8 f
+  fits_16 f = omega
+
+  fits_32 : (f : ℕ → ℕ) → gathered 32 4 f % 2 ^ 128 ≡ gathered 32 4 f
+  fits_32 f = omega
+
+  fits_64 : (f : ℕ → ℕ) → gathered 64 2 f % 2 ^ 128 ≡ gathered 64 2 f
+  fits_64 f = omega
+
+  fits_half : (f : ℕ → ℕ) → gathered 32 2 f < 2 ^ 64
+  fits_half f = omega
+
+mod _ (count : ℕ) where
+  -- The lane at a place is what was put there.
+  gathered_at : (number : ℕ) (f : ℕ → ℕ) (i : ℕ) → i < number → lane_at count (gathered count number f) i ≡ f i % 2 ^ count
+  gathered_at zero f i never = absurd (omega only never)
+  gathered_at (suc number) f zero _ =
+      first_lane count (gathered count (suc number) f) ∙ ap (◌% 2 ^ count) (split count number f)
+      ∙ lowest (f 0 % 2 ^ count) (2 ^ count) (gathered count number (λ i. f (suc i))) (mod-lt (f 0) (two-pow-pos count))
+    where
+      lowest : (a p g : ℕ) → a < p → (a + p * g) % p ≡ a
+      lowest a p g small = add-mul-mod_self_left a p g ∙ mod-eq_of_lt small
+  gathered_at (suc number) f (suc i) below =
+      next_lane count (gathered count (suc number) f) i
+      ∙ ap (λ g. lane_at count g i) (ap (◌/ 2 ^ count) (split count number f)
+        ∙ others (f 0 % 2 ^ count) (2 ^ count) (gathered count number (λ i. f (suc i))) (mod-lt (f 0) (two-pow-pos count)))
+      ∙ gathered_at number (λ i. f (suc i)) i (omega only below)
+    where
+      others : (a p g : ℕ) → a < p → (a + p * g) / p ≡ g
+      others a p g small = add-mul-div_left a g (omega only small) ∙ rw (div-eq_of_lt small) omega
+
+-- Gathering looks at the lanes alone.
+alike : (count number : ℕ) (f g : ℕ → ℕ) → ((i : ℕ) → i < number → f i % 2 ^ count ≡ g i % 2 ^ count) → gathered count number f ≡ gathered count number g
+unfolding gathered
+alike _ zero _ _ _ = refl
+alike count (suc number) f g same =
+    ap₂ (λ low high. low + high * 2 ^ (count * number)) (alike count number f g (λ i below. same i (omega only below))) (same number (omega only []))
+
+-- What the last word leaves, where no word before it changes a register of x86's other than `d`.
+pub lands_at : {core : Core} {x q now bytes : ℕ → ℕ} (d value : ℕ)
+    → ((n : ℕ) → n < 16 → eqb n d ≡ false → now n ≡ q n)
+    → now d % 2 ^ 128 ≡ value
+    → Stands core x q bytes
+    → Stands (record core { vec = update core.vec d value }) x now bytes
+unfolding update
+lands_at {core} {x} {q} {now} d value others is_value old = record {
+  gpr = old.gpr;
+  vec = λ n is_ours. by_same n is_ours (eqb n d) refl;
+  same_bytes = old.same_bytes;
+}
+  where
+    by_same : (n : ℕ) → n < 16 → (same : Bool) → eqb n d ≡ same → now n % 2 ^ 128 ≡ update core.vec d value n
+    by_same n is_ours true is_same = let here : n ≡ d = eq_of_eqb n d is_same in rw (is_same, here) is_value
+    by_same n is_ours false differs = rw (differs, others n is_ours differs) (old.vec n is_ours)
+
+-- ## Distances
+
+abbrev AllBelow : (most : ℕ) → List ℕ → Type 0
+AllBelow _ [] = Unit
+AllBelow most (x ∷ rest) = (x < most) × AllBelow most rest
+
+still : (most : ℕ) (l : List ℕ) → AllBelow most l → map (◌% most) l ≡ l
+still most [] _ = refl
+still most (x ∷ rest) small = ap₂ (λ a b. a ∷ b) (mod-eq_of_lt small.0) (still most rest small.1)
+
+wider : (less most : ℕ) → less ≤ most → (l : List ℕ) → AllBelow less l → AllBelow most l
+wider less most more [] _ = tt
+wider less most more (x ∷ rest) small = (omega only (small.0, more), wider less most more rest small.1)
+
+sums_below : (most : ℕ) (l : List ℕ) → AllBelow most l → AllBelow (most + most) (pair_sums l)
+sums_below most [] _ = tt
+sums_below most (_ ∷ []) _ = tt
+sums_below most (x ∷ y ∷ rest) small = (omega only (small.0, small.1.0), sums_below most rest small.1.1)
+
+abbrev apart : (x y : ℕ) → ℕ
+apart x y = (x - y) + (y - x)
+
+apart_below : (number a b : ℕ) → AllBelow 256 (pair_up apart (to_digits 256 number a) (to_digits 256 number b))
+apart_below zero a b = tt
+apart_below (suc number) a b =
+    (let x : a % 256 < 256 = omega in let y : b % 256 < 256 = omega in omega only (x, y), apart_below number (a / 256) (b / 256))
+
+mod _ (count : ℕ) where
+  abbrev neighbours : (v i : ℕ) → ℕ
+  neighbours v i = lane_at count v (2 * i) + lane_at count v (2 * i + 1)
+
+  digit : (z p g : ℕ) → z < p → ((z + p * g) % p ≡ z) × ((z + p * g) / p ≡ g)
+  digit z p g below = (add-mul-mod_self_left z p g ∙ mod-eq_of_lt below,
+    add-mul-div_left z g (omega only below) ∙ rw (div-eq_of_lt below) (omega only []))
+
+  -- A number whose two lowest digits are `x` and `y`.
+  mod _ (x y after : ℕ) (small : (x < 2 ^ count) × (y < 2 ^ count)) where
+    abbrev high : ℕ
+    high = y + 2 ^ count * after
+
+    abbrev whole : ℕ
+    whole = x + 2 ^ count * high
+
+    at_0 : lane_at count whole 0 ≡ x
+    at_0 = first_lane count whole ∙ (digit x (2 ^ count) high small.0).0
+
+    up : (k : ℕ) → lane_at count whole (suc k) ≡ lane_at count high k
+    up k = next_lane count whole k ∙ ap (λ v. lane_at count v k) (digit x (2 ^ count) high small.0).1
+
+    at_1 : lane_at count whole 1 ≡ y
+    at_1 = up 0 ∙ first_lane count high ∙ (digit y (2 ^ count) after small.1).0
+
+    further : (k : ℕ) → lane_at count whole (suc (suc k)) ≡ lane_at count after k
+    further k = up (suc k) ∙ next_lane count high k ∙ ap (λ v. lane_at count v k) (digit y (2 ^ count) after small.1).1
+
+    others : (i : ℕ) → neighbours whole (suc i) ≡ neighbours after i
+    others i =
+        let even : 2 * suc i ≡ suc (suc (2 * i)) = omega in
+        let odd : 2 * suc i + 1 ≡ suc (suc (2 * i + 1)) = omega in
+        ap₂ (λ m n. lane_at count whole m + lane_at count whole n) even odd
+        ∙ ap₂ ◌+◌ (further (2 * i)) (further (2 * i + 1))
+
+  -- `UADDLP` of a number whose digits are `l`.
+  added : (most : ℕ) → most ≤ 2 ^ count → most + most ≤ 2 ^ (2 * count)
+      → (number : ℕ) (l : List ℕ) → length l ≡ number + number → AllBelow most l
+      → gathered (2 * count) number (neighbours (of_digits (2 ^ count) l)) ≡ of_digits (2 ^ (2 * count)) (pair_sums l)
+  unfolding gathered
+  added most fits both zero [] _ _ = refl
+  added most fits both zero (_ ∷ _) never _ = absurd (omega only never)
+  added most fits both (suc number) [] never _ = absurd (omega only never)
+  added most fits both (suc number) (_ ∷ []) never _ = absurd (omega only never)
+  added most fits both (suc number) (x ∷ y ∷ rest) long small =
+      let after = of_digits (2 ^ count) rest in
+      let short : (x < 2 ^ count) × (y < 2 ^ count) = (omega only (small.0, fits), omega only (small.1.0, fits)) in
+      split (2 * count) number (neighbours (whole x y after short))
+      ∙ ap₂ (λ (low high : ℕ). low + 2 ^ (2 * count) * high)
+          (ap₂ (λ m n. (m + n) % 2 ^ (2 * count)) (at_0 x y after short) (at_1 x y after short)
+            ∙ mod-eq_of_lt (omega only (small.0, small.1.0, both)))
+          (ap (gathered (2 * count) number) (λ at_ i. others x y after short i at_)
+            ∙ added most fits both number rest (omega only long) small.1.1)
+
+abbrev three_times : (v : ℕ) → ℕ
+three_times v =
+    let once = gathered 16 8 (neighbours 8 (v % 2 ^ 128)) in
+    let twice = gathered 32 4 (neighbours 16 (once % 2 ^ 128)) in
+    gathered 64 2 (neighbours 32 (twice % 2 ^ 128))
+
+mod _ (a b : ℕ) where
+  unfolding lanes join_lanes
+  abbrev each : List ℕ
+  each = pair_up apart (to_digits 256 16 (a % 2 ^ 128)) (to_digits 256 16 (b % 2 ^ 128))
+
+  bytes_are : in_lanes Width.W8 apart a b ≡ of_digits 256 each
+  bytes_are = are_lanes Width.W8 apart apart a b (λ _ _ _ _. refl) ∙ ap (of_digits 256) (still 256 each (apart_below 16 _ _))
+
+  added_are : three_times (in_lanes Width.W8 apart a b) ≡ distance_sums 16 (a % 2 ^ 128) (b % 2 ^ 128)
+  added_are =
+      let below = apart_below 16 (a % 2 ^ 128) (b % 2 ^ 128) in
+      let below_1 = sums_below 256 each below in
+      let below_2 = sums_below 512 (pair_sums each) below_1 in
+      let below_3 = sums_below 1024 (pair_sums (pair_sums each)) below_2 in
+      let one = ap (λ v. gathered 16 8 (neighbours 8 v)) (fits_8 _ ∙ bytes_are) ∙ added 8 256 omega omega 8 each refl below in
+      let two = ap (λ v. gathered 32 4 (neighbours 16 v)) (fits_16 _ ∙ one) ∙ added 16 512 omega omega 4 (pair_sums each) refl below_1 in
+      ap (λ v. gathered 64 2 (neighbours 32 v)) (fits_32 _ ∙ two)
+      ∙ added 32 1024 omega omega 2 (pair_sums (pair_sums each)) refl below_2
+      ∙ ap (of_digits (2 ^ 64)) (sym (still (2 ^ 64) (pair_sums (pair_sums (pair_sums each))) (wider 2048 (2 ^ 64) omega (pair_sums (pair_sums (pair_sums each))) below_3)))
+
+distances : (a b : ℕ)
+    → three_times (in_lanes Width.W8 apart a b) % 2 ^ 128 ≡ whole_val (Whole.Packed PackedOp.Psadbw) (a % 2 ^ 128) (b % 2 ^ 128)
+distances a b =
+    fits_64 _ ∙ added_are a b ∙ sym (psadbw_law (a % 2 ^ 128) (b % 2 ^ 128))
+
+pub distances_run : (d a b : ℕ) → LaneRuns (by_lanes (Whole.Packed PackedOp.Psadbw) a) d a b (distance_words d a b)
+distances_run d a b = record {
+  first = richer (Richer.lanewise true Lanewise.uabd 0 d a b);
+  others = [ richer (Richer.add_long_pairs 0 d d), richer (Richer.add_long_pairs 1 d d), richer (Richer.add_long_pairs 2 d d) ];
+  quiet = ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)),
+    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt))));
+  means = λ small. ((is_uabd d a b (omega only small), omega only small),
+    ((is_pairs_8 d small.0, omega only small), ((is_pairs_16 d small.0, omega only small), ((is_pairs_32 d small.0, omega only small), tt))));
+  lands = λ core cpu second small _ stands is_second.
+      let itself : eqb d d ≡ true = grind_qf in
+      lands_at d _ (λ n _ other. rw other refl)
+        (rw itself (distances (vector cpu.registers a) (vector cpu.registers b)
+          ∙ ap₂ (whole_val (Whole.Packed PackedOp.Psadbw)) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second))) stands;
+}
+
+-- ## Products
+
+-- A lane of the lower half that `XTN` leaves.
+lower : (f : ℕ → ℕ) (i : ℕ) → i < 2 → lane_at 32 (lane_at 64 (gathered 32 2 f % 2 ^ 128) 0) i ≡ f i % 2 ^ 32
+lower f i below =
+    let same : lane_at 64 (gathered 32 2 f % 2 ^ 128) 0 ≡ gathered 32 2 f = omega only (fits_half f) in
+    ap (λ v. lane_at 32 v i) same ∙ gathered_at 32 2 f i below
+
+abbrev lowest : (a i : ℕ) → ℕ
+lowest a i = lane_at 32 (lane_at 64 (gathered 32 2 (lane_at 64 a) % 2 ^ 128) 0) i
+
+abbrev times : (x y : ℕ) → ℕ
+times x y = x % 2 ^ 32 * (y % 2 ^ 32)
+
+products : (a b : ℕ)
+    → gathered 64 2 (λ i. lowest a i * lowest b i) % 2 ^ 128
+      ≡ whole_val (Whole.Packed PackedOp.Pmuludq) (a % 2 ^ 128) (b % 2 ^ 128)
+products a b =
+    fits_64 _
+    ∙ alike 64 2 _ (λ i. times (lane_at 64 a i) (lane_at 64 b i))
+        (λ i below. ap₂ (λ x y. x * y % 2 ^ 64) (lower (lane_at 64 a) i below) (lower (lane_at 64 b) i below))
+    ∙ are_lanes Width.W64 times times a b (λ _ _ _ _. refl)
+    ∙ sym (pmuludq_law (a % 2 ^ 128) (b % 2 ^ 128))
+
+pub products_run : (d a b : ℕ) → LaneRuns (by_lanes (Whole.Packed PackedOp.Pmuludq) a) d a b (product_words d a b)
+products_run d a b = record {
+  first = richer (Richer.cut false Cut.xtn 2 16 b);
+  others = [ richer (Richer.cut false Cut.xtn 2 17 a), richer (Richer.long false false 2 d 17 16) ];
+  quiet = ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)),
+    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt)));
+  means = λ small. ((is_lower_second b small.2, omega only small), ((is_lower_first a small.1, omega only small), ((is_product d small.0, omega only small), tt)));
+  lands = λ core cpu second small _ stands is_second.
+      let itself : eqb d d ≡ true = grind_qf in
+      let a_is : eqb a 16 ≡ false = grind_qf only small in
+      lands_at d _
+        (λ n is_ours other.
+          let one : eqb n 16 ≡ false = grind_qf only is_ours in
+          let two : eqb n 17 ≡ false = grind_qf only is_ours in
+          rw (other, two, one) refl)
+        (rw (itself, a_is) (products (vector cpu.registers a) (vector cpu.registers b)
+          ∙ ap₂ (whole_val (Whole.Packed PackedOp.Pmuludq)) (seen cpu.registers a (stands.vec a small.1)) (seen cpu.registers b is_second))) stands;
+}
