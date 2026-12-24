@@ -152,7 +152,7 @@ def of_script(its, part, crates):
     """performs/prove.py's and quick/prove.py's rows: a name, a file, the text, what takes its place, and who refuses it."""
     script = A + ("performs/prove.py" if part == "o3" else "quick/prove.py")
     for name, file, old, new, where in its.WRONG:
-        if part == "o3" and not isinstance(old, str):
+        if new is None or (part == "o3" and not isinstance(old, str)):
             for f in dict.fromkeys(f for f, *_ in old): edit(script, name, f, [(a, b) for g, a, b in old if g == f], False)
         else: edit(script, name, file, [(old, new)] if isinstance(old, str) else list(zip(old, new, strict=True)), False)
         if where is None: continue
