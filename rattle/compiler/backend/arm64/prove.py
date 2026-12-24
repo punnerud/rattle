@@ -826,7 +826,7 @@ WRONG_SYSTEM = [
     ("a `wake` that wakes one where all are asked for", "Sleeping", [("0xB4000068, 0xD2802020, 0xF2A02000,", "0xB4000068, 0xD2800020, 0xF2A02000,"),
      ("{value = 257}", "{value = 1}"), ("{i = movz 0 257 0}", "{i = movz 0 1 0}")], "Sleeping"),
     ("a `wait` that sleeps for ever if its timeout is over", "Sleeping", [("move 3 1, 0xB4000103,", "move 3 1, 0xB4000023,"),  # it goes on to the next word in both cases
-     ("start.registers.sp is_aligned is_low 11 3 8 19 e omega", "start.registers.sp is_aligned is_low 11 3 1 12 e omega"),
+     ("11 3 8 19 e omega", "11 3 1 12 e omega"),
      ("(for_none has_flag) (for_some has_flag)", "(for_some has_flag) (for_some has_flag)")], "Sleeping"),
     ("an `unmap_pages` that takes the rest of its last page", "../specs/Freed",
      [("inner_end address size = (address + size + 4095)", "inner_end address size = (address + size + 16383)")], "Unmapping"),
