@@ -11,7 +11,8 @@ RATTLE = lemmas.RATTLE
 JOBS = ("x86-original", "antt-tests")
 # What bazel/check_antt.sh lets every project file list.
 AXIOMS = {"Prim.Axiom.lem", "Prim.Axiom.ac"}
-TESTS = ["cargo", "test", "--locked", "--workspace", "--no-fail-fast"]
+# One rustc of antt-elab took 10 GB on a Mac, and the machine has 16. The other setting saves 8 GB of disk. A step gets no such variable from outside.
+TESTS = ["env", "CARGO_BUILD_JOBS=1", "CARGO_INCREMENTAL=0", "cargo", "test", "--locked", "--workspace", "--no-fail-fast"]
 
 
 def libraries():
