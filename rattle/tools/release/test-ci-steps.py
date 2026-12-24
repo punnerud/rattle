@@ -18,7 +18,7 @@ class Steps(unittest.TestCase):
 
     def test_the_workflows_name_all_of_their_tests(self):
         """A test is a step that goes on after a fault. The last of them is the one that calls ci-steps.py."""
-        for name, jobs in (("arm64-quick", 1), ("arm64-macos", 2)):
+        for name, jobs in (("arm64-quick", 1), ("arm64-macos", 2), ("arm64-darwin", 1)):
             text = (here.parents[2] / f".github/workflows/{name}.yml").read_text()
             found = 0
             for job in re.split(r"(?m)^  (?=[\w-]+:\n)", text.split("\njobs:\n")[1]):
