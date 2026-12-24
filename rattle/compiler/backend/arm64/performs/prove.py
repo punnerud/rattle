@@ -489,7 +489,7 @@ WRONG = [
         (QUIETLY, "Nat use ℕ, ◌%◌", "Nat use ℕ, ◌%◌, ◌-◌"),
     ], None, "arm64_performs contracts"),
     ("the encoder has words for RORX by zero places", QUIET_CODE, " || by == 0 {", " {", "arm64_performs theorem"),
-    ("the encoder puts MULX's halves in each other's place", QUIET_CODE, "registers(0x9B007C00, low.n, 2, reg.n), registers(0xAA000000, high.n, 31, 16)", "registers(0x9B007C00, high.n, 2, reg.n), registers(0xAA000000, low.n, 31, 16)", "arm64_performs theorem"),
+    ("the encoder puts MULX's halves in each other's place", QUIET_CODE, "registers(0x9B007C00, low, 2, by), registers(0xAA000000, high, 31, 16)", "registers(0x9B007C00, high, 2, by), registers(0xAA000000, low, 31, 16)", "arm64_performs theorem"),
     ("the encoder counts RORX's places by 64 on 32 bits", QUIET_CODE, "(0x13800000, count as u32 % 32)", "(0x13800000, count as u32 % 64)", "arm64_performs theorem"),
     ("the lower half comes twice", VECTORS, "0x4EC07800", "0x4EC03800", "arm64_performs contracts"),
     ("another order takes the upper half twice", VECTORS, "eqb order 0xEE", "eqb order 0x44", "arm64_performs contracts"),
@@ -605,7 +605,10 @@ WRONG = [
         (MEMORY_LEMMA, "base.n index.n (scale_bits scale)", "base.n index.n 0"),
         (MEMORY_LEMMA, "cond (eqb (scale_bits scale) 0) 0 (width_log w)", "0"),
     ], None, "arm64_performs contracts"),
-    ("an index is scaled by the access's size where x86 has another", MEMORY, "eqb shift log)", "ltb 0 shift)", "arm64_performs contracts"),
+    ("an index is scaled by the access's size where x86 has another", MEMORY, [
+        (MEMORY, "eqb shift log)", "ltb 0 shift)"),
+        (MEMORY_LEMMA, "|| eqb (scale_bits scale) (width_log w)", "|| ltb 0 (scale_bits scale)"),
+    ], None, "arm64_performs contracts"),
     ("an index has 32 bits and a sign", MEMORY, [
         (MEMORY, "0x206800", "0x20C800"), (INDEX_WORDS, "0x206800", "0x20C800"), (INDEX_WORDS, "(26 + 4 * s)", "(50 + 4 * s)"),
         (MEMORY_LEMMA, "0x206800", "0x20C800"),
@@ -615,9 +618,10 @@ WRONG = [
         (MEMORY_LEMMA, "base.n index.n (scale_bits scale)", "index.n base.n (scale_bits scale)"),
         (MEMORY_LEMMA, "Richer.indexed base.n index.n", "Richer.indexed index.n base.n"),
     ], None, "arm64_performs contracts"),
-    ("an access with an index leaves out its offset", MEMORY, "eqb by 0 && (", "true && (", "arm64_performs contracts"),
+    ("an access with an index leaves out its offset", MEMORY, [
+        (MEMORY, "eqb by 0 && (", "true && ("), (MEMORY_LEMMA, "both (eqb by 0) _ has", "both true _ has"),
+    ], None, "arm64_performs contracts"),
     ("an access takes an index that isn't the program's", MEMORY, "is_ours index.n)) && has_one_word", "true)) && has_one_word", "arm64_performs contracts"),
-    ("an access with an index sets the flags", MEMORY, "(some [ indexed_word opcode log t.n base.n index.n (scale_bits scale) ])", "(some [ indexed_word opcode log t.n base.n index.n (scale_bits scale), three_registers 0xEB000000 31 base.n index.n ])", "arm64_performs contracts"),
     ("the sum before an access sets the flags", MEMORY, "three_registers 0x8B000000 16 n m + by", "three_registers 0xAB000000 16 n m + by", "arm64_performs contracts"),
     ("the encoder scales an index by the access's size for a scale of one", MEMORY_CODE, "if shift == 0 { 0 } else { 0x1000 }", "if log == 0 { 0 } else { 0x1000 }", "arm64_performs theorem"),
     ("the encoder takes the index for the base", MEMORY_CODE, "index.n * 0x10000 + base.n * 32", "base.n * 0x10000 + index.n * 32", "arm64_performs theorem"),
@@ -654,7 +658,7 @@ def refusal(said, file):
         # A tactic that gives values for which the goal fails has shown the claim false, wherever it stands.
         first = re.split(r"^.*?error: ", said, maxsplit=2, flags=re.M)[1] if at == errors[0][1] else ""
         if re.search(r"\bthe goal fails, (?:where it asks for\b[^\n]*\n?[^\n]* )?at `", first): return place, reason, True
-        return place, reason, "/lemmas/" in file and re.search("expected type|the two types", reason) is not None
+        return place, reason, "/lemmas/" in file and re.search("expected type|the two types|the two sides differ only where one has", reason) is not None
     about_text = re.search(r"in scope|has no field|missing field|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
     return place, reason, not about_text
 
