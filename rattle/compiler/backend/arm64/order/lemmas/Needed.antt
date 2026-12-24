@@ -3,7 +3,7 @@
 -- What `Weak` asks of the needs of an access, for the accesses of the ARM64 model: `needs_before`, `needs_through` and `settled`. An
 -- access needs those that its instruction needs, and what it loads itself.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
 from Arm64.State use Registers
 from Rattle.arm64_order.specs.Lemmas.Needs use Needs, Reaches, Spot, by_address, by_branch, TakesFrom, by_value, felt, kept, loaded
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
@@ -12,7 +12,7 @@ from Rattle.arm64_order.specs.Lemmas.Stepped use
     Does, Parts, alike_found, code, covered, does_load, does_order, is_acquire_load, loads, own, puts, quiet, stores, updates
 from Rattle.arm64_order.specs.Lemmas.Threads use Code, History
 from Rattle.arm64_order.specs.Lemmas.Weak use writes_it
-from native.Decide use ℕ_discrete
+from native.Decide use dec_lt
 from std.Bool use Bool, false, true, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
@@ -24,7 +24,7 @@ mod _ {parts : Parts} {t : ℕ} {word : ℕ → ℕ} {keeps : (store load : ℕ)
   reaches_later (felt _ before _) = omega only (reaches_later before)
   reaches_later (kept before _ _ less _) = omega only (reaches_later before, less)
 
-  needs_later : {load store : ℕ} → Needs parts t word keeps load store → parts.number t load < parts.number t store
+  pub needs_later : {load store : ℕ} → Needs parts t word keeps load store → parts.number t load < parts.number t store
   needs_later (by_value reaches _) = reaches_later reaches
   needs_later (by_address _ low reaches _) = omega only (reaches_later reaches, low)
   needs_later (by_branch low reaches) = omega only (reaches_later reaches, low)
@@ -91,74 +91,85 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
   abbrev pub Writes : (t i : ℕ) → Type 0
   Writes t i = (a : ℕ) × (n : ℕ) × (on_arm64.writes t i (gave t) a ≡ some n)
 
-  -- An access needs what its instruction does, and what it loads itself. Where that finds a store of its own thread, it needs all that
+  -- An access needs what its instruction does, and what it loads itself. A store that loads nothing isn't among the needs: a load that
+  -- finds it may be done before it lands, and then what needs the load may be too. Where that finds a store of its own thread, it needs all that
   -- the store needed. `finds t load store` says that it does.
   pub data Need (finds : (thread load store : ℕ) → Type 0) (t : ℕ) : (i j : ℕ) → Type 0 where
-    directly : {i j : ℕ} → NeedsIt t i j → Need finds t i j
-    itself : {i j : ℕ} → i ≡ j → Need finds t i j
+    directly : {i j : ℕ} → NeedsIt t i j → Reads t i → Need finds t i j
+    itself : {i j : ℕ} → i ≡ j → Reads t i → Need finds t i j
     passed : {i j : ℕ} (later store : ℕ) → Need finds t later j → Reads t later → finds t later store → Need finds t i store
         → Need finds t i j
 
-  -- That a load finds a store of its thread, where the thread did what the machine does.
-  pub record IsOwn (finds : (thread load store : ℕ) → Type 0) : Type 0 where
-    pub is_kept : (t later store : ℕ) → finds t later store → keeps t store later
+  pub it_reads : {finds : (thread load store : ℕ) → Type 0} {t i j : ℕ} → Need finds t i j → Reads t i
+  it_reads (directly _ reads) = reads
+  it_reads (itself _ reads) = reads
+  it_reads (passed _ _ _ _ _ first) = it_reads first
+
+  -- That a load finds a store of its thread, where the thread did what the machine does. It reads what the store left (`keeps`), or
+  -- what an update left that found the same there, of this thread or another (`another`).
+  pub record IsOwn (finds another : (thread load store : ℕ) → Type 0) : Type 0 where
+    pub is_kept : (t later store : ℕ) → finds t later store → keeps t store later ⊎ another t later store
     pub is_before : (t later store : ℕ) → finds t later store → (store < later) × (parts.number t store < parts.number t later)
     pub did_write : (t later store : ℕ) → finds t later store → Writes t store
 
-  first_rises : (t low high : ℕ) → low ≤ high → parts.first t low ≤ parts.first t high
-  first_rises t low zero under = go low (omega only under)
-    where
-      go : (n : ℕ) → n ≡ 0 → parts.first t n ≤ parts.first t 0
-      go n is_first = subst⁻¹ (λ m. parts.first t m ≤ parts.first t 0) is_first omega
-  first_rises t low (suc high) under =
-      elim (ℕ_discrete low (suc high)) [
-        | yes same ↦ subst⁻¹ (λ n. parts.first t n ≤ parts.first t (suc high)) same omega
-        | no differs ↦ omega only (first_rises t low high (omega only (under, differs)), parts.rises t high)
-      ]
+  pub in_order : (t i j : ℕ) → parts.number t i < parts.number t j → i < j
+  in_order t i j less = elim (dec_lt i j) [
+    | yes it ↦ it
+    | no not_less ↦ absurd (omega only (less, parts.numbers_rise t j i (omega only not_less)))
+  ]
 
-  pub in_order : (t i j : ℕ) → IsOne t i → parts.number t i < parts.number t j → i < j
-  in_order t i j is_one less = go (parts.number t j) less (parts.is_begun t j)
-    where
-      go : (high : ℕ) → parts.number t i < high → parts.first t high ≤ j → i < j
-      go high under begun = omega only (is_one, first_rises t (suc (parts.number t i)) high under, begun)
+  -- Every need is one of Arm's dependencies, or goes by an update of the thread, which is itself a barrier to both sides, or by a
+  -- store that a later load found by way of an update. There all of `Ob` is on the way, and `by_another` of `Drawn` has it.
+  pub data Way (another : (thread load store : ℕ) → Type 0) (t : ℕ) : (i j : ℕ) → Type 0 where
+    same : {i j : ℕ} → i ≡ j → Way another t i j
+    depends : {i j : ℕ} → NeedsIt t i j → Way another t i j
+    by_update : {i j : ℕ} (between : ℕ) → i ≤ between → between ≤ j → Reads t between → Writes t between → Way another t i j
+    parted : {i j : ℕ} (later store : ℕ) → i ≤ store → Way another t i store → Writes t store → Reads t later → another t later store
+        → later ≤ j → Way another t later j → Way another t i j
 
-  -- Every need is one of Arm's dependencies or goes by an update, which is itself a barrier to both sides.
-  pub data Way (t i j : ℕ) : Type 0 where
-    same : i ≡ j → Way t i j
-    depends : NeedsIt t i j → Way t i j
-    by_update : (between : ℕ) → i ≤ between → between ≤ j → Reads t between → Writes t between → Way t i j
+  mod _ (finds another : (thread load store : ℕ) → Type 0) (owns : IsOwn finds another) (t : ℕ) where
+    abbrev W : (i j : ℕ) → Type 0
+    W = Way another t
 
-  mod _ (finds : (thread load store : ℕ) → Type 0) (owns : IsOwn finds) (t : ℕ) where
     -- The one that needs is not the earlier.
-    pub no_later : (i j : ℕ) → IsOne t i → Need finds t i j → i ≤ j
-    no_later i j is_one (directly it) = omega only (in_order t i j is_one (needs_later it))
-    no_later i j is_one (itself is_j) = omega only is_j
-    no_later i j is_one (passed later store then reads it first) =
-        omega only (no_later i store is_one first, (owns.is_before t later store it).0,
-          no_later later j reads.0 then)
+    pub no_later : (i j : ℕ) → Need finds t i j → i ≤ j
+    no_later i j (directly it _) = omega only (in_order t i j (needs_later it))
+    no_later i j (itself is_j _) = omega only is_j
+    no_later i j (passed later store then _ it first) =
+        omega only (no_later i store first, (owns.is_before t later store it).0, no_later later j then)
 
-    join : (i j later store : ℕ) → Reads t i → Writes t j → Reads t later → finds t later store → i ≤ store → later ≤ j
-        → Way t i store → Way t later j → Way t i j
-    join i j later store reads _ _ it _ then (same is_store) _ =
-        by_update store (omega only is_store) (omega only ((owns.is_before t later store it).0, then))
-          (subst (Reads t) is_store reads) (owns.did_write t later store it)
-    join i j later store _ _ _ it _ then (by_update between low high reads writes) _ =
-        by_update between low (omega only (high, (owns.is_before t later store it).0, then)) reads writes
-    join i j later store _ writes reads it first then (depends _) (same is_j) =
-        by_update j (omega only (first, (owns.is_before t later store it).0, then)) omega (subst (Reads t) is_j reads) writes
-    join i j later store _ _ _ it first _ (depends _) (by_update between low high reads writes) =
-        by_update between (omega only (first, (owns.is_before t later store it).0, low)) high reads writes
-    join i j later store _ _ _ it _ _ (depends one) (depends other) =
-        depends (through i store later j
-          (owns.is_kept t later store it) (owns.is_before t later store it).1 one other)
+    join : (i j later store : ℕ) → Reads t i → Writes t j → Reads t later → keeps t store later
+        → (store < later) × (parts.number t store < parts.number t later) → Writes t store → i ≤ store → later ≤ j
+        → W i store → W later j → W i j
+    join i j later store reads writes reads_it it less did low high (parted other one from first wrote reads_other by to then) next =
+        parted other one from first wrote reads_other by (omega only (to, less.0, high))
+          (join other j later store reads_other writes reads_it it less did to high then next)
+    join i j later store reads _ _ _ less did _ then (same is_store) _ =
+        by_update store (omega only is_store) (omega only (less.0, then)) (subst (Reads t) is_store reads) did
+    join i j later store _ _ _ _ less _ _ then (by_update between low high reads writes) _ =
+        by_update between low (omega only (high, less.0, then)) reads writes
+    join i j later store _ writes reads _ less _ first then (depends _) (same is_j) =
+        by_update j (omega only (first, less.0, then)) omega (subst (Reads t) is_j reads) writes
+    join i j later store _ _ _ _ less _ first _ (depends _) (by_update between low high reads writes) =
+        by_update between (omega only (first, less.0, low)) high reads writes
+    join i j later store _ _ _ it less _ _ _ (depends one) (depends other) =
+        depends (through i store later j it less.1 one other)
+    join i j later store reads _ reads_it it less did first _ (depends one) (parted other last from next wrote reads_other by to then) =
+        parted other last (omega only (first, less.0, from))
+          (join i last later store reads wrote reads_it it less did first from (depends one) next) wrote reads_other by to then
 
-    pub way_of : (i j : ℕ) → Reads t i → Writes t j → Need finds t i j → Way t i j
-    way_of _ _ _ _ (directly it) = depends it
-    way_of _ _ _ _ (itself is_j) = same is_j
+    pub way_of : (i j : ℕ) → Reads t i → Writes t j → Need finds t i j → W i j
+    way_of _ _ _ _ (directly it _) = depends it
+    way_of _ _ _ _ (itself is_j _) = same is_j
     way_of i j reads writes (passed later store then reads_it it first) =
-        join i j later store reads writes reads_it it (no_later i store reads.0 first) (no_later later j reads_it.0 then)
-          (way_of i store reads (owns.did_write t later store it) first)
-          (way_of later j reads_it writes then)
+        go (owns.is_kept t later store it) (way_of i store reads (owns.did_write t later store it) first) (way_of later j reads_it writes then)
+      where
+        go : keeps t store later ⊎ another t later store → W i store → W later j → W i j
+        go (inl kept_it) one other =
+            join i j later store reads writes reads_it kept_it (owns.is_before t later store it) (owns.did_write t later store it)
+              (no_later i store first) (no_later later j then) one other
+        go (inr by) one other =
+            parted later store (no_later i store first) one (owns.did_write t later store it) reads_it by (no_later later j then) other
 
   pub settled : (t j : ℕ) → IsOne t j → (other : History)
       → ((i a : ℕ) → Reads t i → NeedsIt t i j ⊎ (i ≡ j) → other i a ≡ gave t i a)
