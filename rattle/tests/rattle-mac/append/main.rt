@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+#![dialect(Rust)]
+
+//! `write_vectored_with` with `RWF_APPEND`, on files that weren't opened to append. macOS has no such flag, so std
+//! makes it of other calls. Two writers at once must not write over each other.
+
+use std::env;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, IoSlice, Read, Seek, SeekFrom, Write};
+use std::os::darwin::process::Command;
+use std::os::fd::AsRawFd;
+use std::thread;
+
+const LINES: usize = 5000;
+const APPEND: u32 = 0x10;
+const CURSOR: usize = usize::MAX;
+
+fn append(file: &File, text: &[u8], offset: usize) -> bool {
+    let (left, right) = text.split_at(1);
+    let parts = [IoSlice::new(left), IoSlice::new(right)];
+    matches!(io::write_vectored_with(file.as_raw_fd() as u32, &parts, offset, APPEND), Ok(count) if count == text.len())
+}
+
+fn many(file: &File, line: &[u8], offset: usize) -> bool {
+    let mut good = true;
+    for _ in 0..LINES {
+        good &= append(file, line, offset);
+    }
+    good
+}
+
+fn writable(path: &str) -> io::Result<File> {
+    OpenOptions::new().write(true).open(path)
+}
+
+/// How many whole lines of each writer the file has, and how many bytes.
+fn count(path: &str) -> io::Result<(usize, usize, usize)> {
+    let text = fs::read(path)?;
+    let of = |line: &[u8]| text.chunks(8).filter(|it| *it == line).count();
+    Ok((of(b"aaaaaaa\n"), of(b"bbbbbbb\n"), text.len()))
+}
+
+fn main() -> io::Result<()> {
+    let arguments: Vec<String> = env::args().collect();
+    if arguments.len() == 3 {
+        let offset = if arguments[2] == "cursor" { CURSOR } else { 0 };
+        let line: &[u8] = if arguments[1] == "a" { b"aaaaaaa\n" } else { b"bbbbbbb\n" };
+        std::process::exit(if many(&writable("lines")?, line, offset) { 0 } else { 1 });
+    }
+    let program = env::current_exe()?;
+    let program = program.to_str().unwrap();
+    for (name, offset) in [("cursor", CURSOR), ("offset", 0)] {
+        File::create("lines")?;
+        let file = writable("lines")?;
+        let (mut one, mut two) = (false, false);
+        thread::scope(|scope| {
+            scope.spawn(|| one = many(&file, b"aaaaaaa\n", offset));
+            scope.spawn(|| two = many(&file, b"bbbbbbb\n", offset));
+        });
+        println!("threads {name} {one} {two} {:?}", count("lines")?);
+
+        File::create("lines")?;
+        let mut first = Command::new(program).args(&["a", name]).spawn()?;
+        let mut second = Command::new(program).args(&["b", name]).spawn()?;
+        let done = (first.wait()?.code(), second.wait()?.code());
+        println!("processes {name} {done:?} {:?}", count("lines")?);
+    }
+
+    // At the cursor it moves to the end of what was written. At an offset it stays.
+    fs::write("small", b"0123")?;
+    let mut file = OpenOptions::new().read(true).write(true).open("small")?;
+    file.seek(SeekFrom::Start(1))?;
+    println!("offset {} {}", append(&file, b"45", 0), file.stream_position()?);
+    println!("cursor {} {}", append(&file, b"67", CURSOR), file.stream_position()?);
+    let appending = OpenOptions::new().append(true).open("small")?;
+    println!("opened to append {} {}", append(&appending, b"89", 0), append(&appending, b"ab", CURSOR));
+    file.write_all(b"X")?;
+    println!("{:?}", fs::read_to_string("small")?);
+    // A file that was opened to read stays that.
+    println!("opened to read {}", append(&File::open("small")?, b"no", 0));
+    // One that has no name any more can't be appended to in one step, so it isn't at all.
+    fs::remove_file("small")?;
+    println!("removed {}", append(&file, b"no", 0));
+    let mut text = String::new();
+    file.seek(SeekFrom::Start(0))?;
+    file.read_to_string(&mut text)?;
+    println!("{text:?}");
+    Ok(())
+}

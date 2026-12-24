@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Several builds at once, and builds that are killed: tools/prove/lock.sh, selfbuild.py's Slot, build.sh and rattle-prove.
 
-Run `python3 locks.py`. With RATTLE_BIN it also makes real builds. BASH_COMMAND is the bash for build.sh (default: `bash`).
+Run `python3 locks.py`. With RATTLE_BIN it also makes real builds. BUILD_BASH is the bash for build.sh (default: `bash`).
 macOS's own runs the rest.
 """
 import os
@@ -17,7 +17,7 @@ import unittest
 
 RATTLE = Path(__file__).resolve().parents[2]
 LOCK, SELFBUILD = RATTLE / "tools/prove/lock.sh", RATTLE / "tools/arm64-port/W6.3"
-BASH = os.environ.get("BASH_COMMAND", "bash")
+BASH = os.environ.get("BUILD_BASH", "bash")
 # Inside, `busy` can be made by one at a time only.
 INSIDE = 'mkdir "$1/busy" || echo TWO >> "$1/wrong"; (echo $$ >> "$1/in"; exec sleep "$2"); rmdir "$1/busy"'
 SHELL = f'. "{LOCK}"; take_lock "$1/lock" "$3" || exit 9; {INSIDE}; give_lock "$1/lock"'
