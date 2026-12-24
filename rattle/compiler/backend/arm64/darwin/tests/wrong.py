@@ -214,10 +214,10 @@ wrong |= {
     "a stub that loads another place of the page": (AC, "load_word = 0xF8438210", "load_word = 0xF8430210", "load_means"),
     "a C function with another's place in the page": (AK, "slot = 56", "slot = 48", "its_slot"),
     "a stub for the adapter's `_call_c`": (AW, "adapter_id\n              call_id stub_id", "adapter_id\n              stub_id call_id", "each"),
-    "a C function whose result changes": ("lemmas/Adapted.antt", "function.gives x ≡ number_of function", "function.gives x ≡ function.gives x", "implements"),
-    "a C function without room": (CA, "may_call it.name sp && room_for may_call rest sp", "room_for may_call rest sp", "suits_there"),
+    "a C function whose result changes": ("lemmas/Adapted.antt", "function.gives x ≡ number_of function", "function.gives x ≡ function.gives x", "gives_back"),
+    "a C function without room": (CA, "may_call it.name sp && room_for may_call rest sp", "room_for may_call rest sp", "has_quiet_room"),
     "a chip that doesn't know the C function": (CA, "computes = computes_at address_of called;", "computes = λ _. none;", "calls_c_inside"),
-    "a C function at `OSAtomicAdd32`": (CA, "        × ¬ (address_of it.name ≡ address_of add_symbol)", "        × ¬ (address_of it.name ≡ address_of error_symbol)", "suits_there"),
+    "a C function at `OSAtomicAdd32`": (CA, "        × ¬ (address_of it.name ≡ address_of add_symbol)", "        × ¬ (address_of it.name ≡ address_of error_symbol)", "is_darwin"),
     "a C function in the program's code": (CA, "is_outside : image.bytes (address_of it.name) ≡ none", "is_outside : image.bytes (address_of it.name) ≡ image.bytes (address_of it.name)", "calls_c_inside"),
     "an exit with the buffer as code": (LL2 + " " + LS2, "(move 0 7)", "(move 0 6)", "runs_exit"),
     # The arguments and the environment.
