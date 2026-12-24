@@ -16,6 +16,7 @@ TO_THEOREMS = ["arm64_theorems contracts"]
 ASSEMBLER = ["assembler contracts", "assembler theorem"]
 TABLES = ["tables contracts", "tables theorem"]
 RUNTIME = ["runtime contracts", "runtime theorem"]
+LINK = ["link contracts", "link theorem"]
 ADAPTERS = ["adapters contracts", "adapters theorem"]
 
 # (name, the lemma or function that has to refuse it, the steps, what to change)
@@ -739,6 +740,23 @@ pub arrives_at : {image"""),
   ]
 ]"""),
     ]),
+    ("the linker takes a branch that is too far", "reach-check_batch_in-returns-then-not-lands_in", LINK, [
+        ("../link/src/reach.rt",
+         """        if !lands_in(definition, layout) {
+            return Err(Error::TooFar(definition.declaration().name().clone()));""",
+         """        if !lands_in(definition, layout) {
+            return Ok(());""")]),
+    ("the linker asks whether a branch reaches across half the image", "reach-lands_in-returns-then-all_reach", LINK, [
+        ("../link/proofs/Answers/Reach.antt",
+         """        rw (← known.sizes.ensures.value, ← known.padded_total-size.ensures.value,
+            ← known.contents.ensures.value, ← known.relocations-relocations.ensures.value,
+            ← known.all_reach.ensures.value)
+          known.if-all_reach.is))""",
+         """        grind_qf only
+          (known.sizes.ensures.value, known.padded_total-size.ensures.value,
+           known.contents.ensures.value, known.relocations-relocations.ensures.value,
+           known.all_reach.ensures.value, known.if-all_reach.is)))"""),
+        ("../link/src/reach.rt", "if all_reach(relocations, size) {", "if all_reach(relocations, size / 2) {")]),
 ]
 
 # Those that do the same to one thread, and that no theorem refuses. There are none now.
@@ -782,4 +800,14 @@ mod _ (source"""),
   ]
 ]"""),
     ]),
+    ("control, the same proof with the linker's right question", LINK, [
+        ("../link/proofs/Answers/Reach.antt",
+         """        rw (← known.sizes.ensures.value, ← known.padded_total-size.ensures.value,
+            ← known.contents.ensures.value, ← known.relocations-relocations.ensures.value,
+            ← known.all_reach.ensures.value)
+          known.if-all_reach.is))""",
+         """        grind_qf only
+          (known.sizes.ensures.value, known.padded_total-size.ensures.value,
+           known.contents.ensures.value, known.relocations-relocations.ensures.value,
+           known.all_reach.ensures.value, known.if-all_reach.is)))""")]),
 ]
