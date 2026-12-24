@@ -683,6 +683,8 @@ WRONG_THEOREMS = [
     ("a word of the model may ask the system", [("decode (word_at s.pc) ≡ some i\n        → host.kernel.service_at s ≡ none", "decode (word_at s.pc) ≡ none\n        → host.kernel.service_at s ≡ none")], "InProcess"),
     ("the system may give another answer than the run has", [("host.kernel.Resumes asker (result_of s) (returned s)", "host.kernel.Resumes asker (negsuc 1) (returned s)")], "InProcess"),
     ("the last call before an access may have any answer", [("    → n ≤ parts.number t ((run", "    → n < parts.number t ((run")], "InProcess"),
+    ("an import may change X19", [("pub kept : (number : ℕ) → 19 ≤ number", "pub kept : (number : ℕ) → 20 ≤ number")], "InProcess"),
+    ("a looser kernel may lack an answer that the first gives", [("host.kernel.Resumes before result after ⊎ Also", "Also before result after ⊎ Also")], "Looser"),
     ("a word of the model may stand outside the image", [("        → decode (word_at address) ≡ some i → ⊥)", "        → decode (word_at address) ≡ some i → i ≡ i)")], "InProcess"),
     ("the pieces needn't reach all of a program's memory", [("(is_wide : 2 ^ 47 ≤ parts.limit)", "(is_wide : 2 ^ 46 ≤ parts.limit)")], "InProcess"),
     ("a store may stay in the buffer", [("one_step id landed.goes_on (flushes it [] waits)", "(_, stays)")], "Landed"),
@@ -699,7 +701,7 @@ def wrong_theorems(tree, proof):
     for name, edits, module in WRONG_THEOREMS:
         shutil.rmtree(keep, ignore_errors=True)
         subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
-        file = f"theorems/lemmas/{module}.antt" if module in ("Acting", "AtOnce", "Freed", "InProcess", "Landed", "Pieces", "Safe", "Unmapped") else LINKING
+        file = f"theorems/lemmas/{module}.antt" if module in ("Acting", "AtOnce", "Freed", "InProcess", "Landed", "Looser", "Pieces", "Safe", "Unmapped") else LINKING
         at = changed(tree, file, edits)
         code, said = Proof(tree, keep).contracts("arm64_theorems")
         os.remove(at); os.symlink(f"{HERE}/{file}", at)

@@ -88,9 +88,6 @@ wording was needed for it: a byte that one thread is about to read plainly may o
 - **`to_system`: the way from the program's call to `munmap` itself.** The theorem takes a program that gives pages back. It asks that the import's
   words reach `munmap` with the same request, and that is still to be proved. A call also has to lie between two `DMB ISH`, which only
   `unmap_pages` does so far: a thread's end and a start that fails have the first alone.
-- **`answers_fit`: the system's answers.** A run has its answers from `munmap` fixed beforehand, and the theorem asks that the kernel may give them, at
-  each call that a thread comes to in any order of the turns (`AnswersFit`). It can't be asked of the run at hand alone, as `NoRaces` is about all orders.
-  What is assumed of macOS says which form its answers have, and not that it may give each answer of that form. So this doesn't follow from it.
 
 It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started later. A
 program that starts a thread in the middle of its run isn't covered. And it takes that only a word outside the model asks the system (`asks`).
@@ -217,6 +214,21 @@ another unmaps it has a race, here and on x86. This is our own assumption about 
 - it answers 0 or -1, and may leave anything in the registers that C lets a call change (`returned`). If it fails, it frees nothing,
 - a load from a freed page gives 0 here, where a processor faults. A safe program has no such load,
 - where a store needs a load across the call, the two barriers order them (`by_fence`), and no dependency through the system is claimed.
+
+**The answers of `munmap`** (`answers_fit` in [`InProcess.antt`](../theorems/lemmas/InProcess.antt)). A run has its answers fixed beforehand, and the proof
+needs that the kernel may give them at each call, in every order of the turns. That is no assumption about macOS. `IsDarwin` says which form an answer
+has. [`Loosest.antt`](../darwin/lemmas/Loosest.antt) takes any kernel of which it holds and lets it also give every answer to `munmap` that has the form.
+Then `IsDarwin` holds of the looser kernel (`still_darwin`), each run under the first is a run under it with the same steps and answers (`runs_there`),
+and it gives what the proof needs (`fits`). `NoRaces` is about the words alone and names no kernel, so `never_race_on_macos` has it for a process under
+its own kernel. It asks `linked`, `starts` and `to_system` of the looser one, and a proof of these from `IsDarwin` gives that.
+- *What Apple says.* The manual page `munmap(2)` promises 0 on success and otherwise -1 with `errno`, and that the pages can't be referred to
+  afterwards. It says nothing of the registers, which are the C convention's, nor of what a failed call has done.
+- *What the source does.* We read xnu-12377.1.9, the newest that Apple had published, and no Mac runs exactly that. `munmap` gives 0 or `EINVAL`. A
+  range with a hole gives 0, though the manual page says `EINVAL`. The entries go one by one, and one kind of refusal can come after some are gone: at a
+  permanent mapping inside a submap (`vm_map_delete`). Pages that `mmap` gave us aren't that, as far as we can see.
+- *What we assume beyond the form.* A call that fails has freed nothing, and one that gives 0 has freed the whole range before the thread goes on.
+- *What would break it.* An answer other than 0 and -1, a lost SP, X19 to X29 or low half of V8 to V15, a return to another place than X30, a failure
+  after some of the pages are gone, or pages that go after the call is back.
 
 Mapping pages isn't here, nor are waits, wakes, thread starts and values through other calls.
 

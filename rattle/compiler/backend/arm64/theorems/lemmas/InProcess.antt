@@ -449,37 +449,42 @@ pub record KeepsCallers (s asker : Registers) : Type 0 where
   pub doubles : (number : ℕ) → 8 ≤ number → number < 16 → asker.q number ≡ s.q number
   pub to_come : (place : ℕ) → answer asker place ≡ answer s place
 
+-- `Asks` says where a thread asks for an unmapping. On macOS that is at `munmap` itself.
+--
 -- At the first word of the import, which the program's word stands for. The thread comes to `munmap` itself, and no byte changes.
-pub record ReachesSystem (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (now : Process (processor_of (wider more) abi))
+pub record ReachesSystem (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (Asks : Registers → Type 0) (now : Process (processor_of (wider more) abi))
     (t : ThreadId) (s : Registers) : Type 0 where
   pub next : Process (processor_of (wider more) abi)
   pub asker : Registers
   pub moved : HasMoved host now t (ready asker) next
   pub asks_it : host.kernel.service_at asker ≡ some (unmaps (asked_for s))
+  pub is_there : Asks asker
   pub keeps_callers : KeepsCallers s asker
 
 abbrev pub CallsReach : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
+    (Asks : Registers → Type 0)
     (origin : Process (processor_of (wider more) abi)) → Type 0
-CallsReach more abi host word_at origin =
+CallsReach more abi host word_at Asks origin =
     (now : Process (processor_of (wider more) abi)) → Goes host origin now → IsLanded host now → (t : ThreadId) (s : Registers)
-    → now.tasks t ≡ ready s → word_at s.pc ≡ call_of_munmap → ReachesSystem more abi host now t s
+    → now.tasks t ≡ ready s → word_at s.pc ≡ call_of_munmap → ReachesSystem more abi host Asks now t s
 
 -- **The system may give the answer that a thread takes at this call.** `s` is where the thread calls, and `asker` where its words come to `munmap`.
-abbrev pub FitsAt : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ) (s : Registers) → Type 0
-FitsAt more abi host word_at s =
-    word_at s.pc ≡ call_of_munmap → (asker : Registers) → host.kernel.service_at asker ≡ some (unmaps (asked_for s)) → KeepsCallers s asker
+abbrev pub FitsAt : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
+    (Asks : Registers → Type 0) (s : Registers) → Type 0
+FitsAt more abi host word_at Asks s =
+    word_at s.pc ≡ call_of_munmap → (asker : Registers) → host.kernel.service_at asker ≡ some (unmaps (asked_for s)) → Asks asker → KeepsCallers s asker
     → host.kernel.Resumes asker (result_of s) (returned s)
 
 -- It is asked at the calls that a thread comes to when the threads take turns. `NoRaces` is about each order of the turns, so this is too. It isn't
 -- said that the kernel may give every answer of the right form.
 abbrev pub AnswersFit : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
-    (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ) → Type 0
-AnswersFit more abi host word_at start parts ram =
+    (Asks : Registers → Type 0) (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ) → Type 0
+AnswersFit more abi host word_at Asks start parts ram =
     (turns : List ℕ) → Allowed (code (arm64 word_at) start parts) ram turns → (t n : ℕ)
     → (code (arm64 word_at) start parts).can t ((run (code (arm64 word_at) start parts) ram turns).slot t)
         ((run (code (arm64 word_at) start parts) ram turns).gave t) ≡ true
     → n ≤ parts.number t ((run (code (arm64 word_at) start parts) ram turns).slot t)
-    → FitsAt more abi host word_at (state (arm64 word_at) start parts t n ((run (code (arm64 word_at) start parts) ram turns).gave t))
+    → FitsAt more abi host word_at Asks (state (arm64 word_at) start parts t n ((run (code (arm64 word_at) start parts) ram turns).gave t))
 
 -- The pages that a thread has given back, in a call that hasn't returned.
 abbrev pub freeing : {processor : Processor} → Task processor → (address : ℕ) → Bool
@@ -502,7 +507,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     (apart : IsApart host origin)
     (writable_is_loaded : (address : ℕ) → host.is_loaded_writable address ≡ true → host.is_loaded address ≡ true)
     -- From such a place the thread's words go on to the system, with the same request, and it can answer as `Calls` says.
-    (to_system : CallsReach more abi host word_at origin) where
+    (Asks : Registers → Type 0) (to_system : CallsReach more abi host word_at Asks origin) where
   races : (labels : List Label) (now : Process (processor_of (wider more) abi))
       → ProcessSteps host origin labels now → now.ended ≡ none → HasNoRace host now source
   races = never_races.has_no_race
@@ -520,7 +525,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   Here s i = (eqb (word_at s.pc) call_of_munmap ≡ false) × (decode (word_at s.pc) ≡ some i)
 
   abbrev Fits : Registers → Type 0
-  Fits = FitsAt more abi host word_at
+  Fits = FitsAt more abi host word_at Asks
 
   abbrev IsCall : Registers → Type 0
   IsCall s = word_at s.pc ≡ call_of_munmap
@@ -738,7 +743,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           let there = to_system now from_origin landed t s is_at is_call in
           let (mid, kept) = keeps host there.next there.moved.is_landed t there.asker (asked_for s) there.moved.here there.asks_it (result_of s) in
           let (last, back) = returns host mid kept.is_landed t kept.here
-            (answers_fit is_call there.asker there.asks_it there.keeps_callers) in
+            (answers_fit is_call there.asker there.asks_it there.is_there there.keeps_callers) in
           (last, moved_twice (by_moved there.moved) (moved_twice (by_moved kept)
             (subst (λ task. Moved mid t (ready task) last)
               (sym (state_next (arm64 word_at) start parts t n h ∙ call_goes_on s (found_by t n h) is_call)) (by_moved back))))
@@ -871,7 +876,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               inr (record {
                 n = last; is_call = is_call; from = begun_at; to = j_in; asker = reached.asker;
                 is_at = given_back.here; 
-                resumes_there = answers_fit last omega is_call reached.asker reached.asks_it reached.keeps_callers;
+                resumes_there = answers_fit last omega is_call reached.asker reached.asks_it reached.is_there reached.keeps_callers;
               }),
               freed_too reached_freed (by_moved given_back) (λ a it. (are_gone a it, were_there a it)))
       ]
@@ -1374,7 +1379,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           ];
         })
 
-    mod _ (at_origin : IsSame (begins turns_code ram_first) origin) (answers_fit : AnswersFit more abi host word_at start parts ram_first) where
+    mod _ (at_origin : IsSame (begins turns_code ram_first) origin) (answers_fit : AnswersFit more abi host word_at Asks start parts ram_first) where
       pub same_run : (turns : List ℕ) → Allowed turns_code ram_first turns → (now : The) × IsSame (run turns_code ram_first turns) now
       unfolding run
       same_run _ at_first = (origin, at_origin)
