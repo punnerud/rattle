@@ -29,11 +29,13 @@ use crates::Crate;
 use jobs::Compiled;
 use limits::CRATES_PER_OPENING_THREAD;
 use link_versions::Versions;
-use mir_library::Bodies;
+use mir::Declaration;
+use mir_library::{Bodies, Defined, Visible};
 use object::Object;
 use objects::{Afterward, Policy, Shelved};
 use pool::{Pool, Started};
 use schedule::{STEPS_PER_CRATE, Schedule};
+use std::collections::{HashMap, HashSet};
 
 /// A build that defines this many symbols gives its memory back side by side, however short its source is.
 const DEFINITIONS_OF_A_BRIEF_BUILD: usize = 1024;
@@ -124,10 +126,52 @@ fn specialize(
     for bodies in &build.bodies {
         driver::add_crossings(bodies.functions(), bodies.declarations(), &mut crossings);
     }
+    add_crossing_types(&build.bodies, &crossings, &mut imported);
     imported.extend(crossings);
     match objects::compile_shelved(name, imported, own, &below, policy, limits, afterward, pool) {
         Ok(compiled) => bodies::noted(compiled, arguments.wants_notes()),
         Err(error) => Err(format!("error: {}", messages::build_error(&error, "main"))),
+    }
+}
+
+/// An adapter's plan reads the layout of what crosses from the types' own declarations, `extern "C" fn` among them.
+/// Those are the types that the crossings' signatures name, and what these name in turn.
+#[never_panics]
+fn add_crossing_types(crates: &[Bodies], crossings: &[ItemId], types: &mut HashSet<ItemId>) {
+    let (mut functions, mut pending) = (HashSet::new(), Vec::new());
+    functions.extend(crossings.iter().copied());
+    for bodies in crates {
+        for function in bodies.functions() {
+            if functions.contains(&function.id)
+                && let Some(signature) = function.signature()
+            {
+                let header = Defined {
+                    id: function.id,
+                    name: function.name.clone(),
+                    header: Some(signature.clone()),
+                    source: None,
+                };
+                header.add_mentioned(Visible::All, &mut pending);
+            }
+        }
+    }
+    if pending.is_empty() {
+        return;
+    }
+
+    let mut declarations = HashMap::new();
+    for bodies in crates {
+        for declared in bodies.declarations() {
+            if let Declaration::Type(_) | Declaration::Impl(_) = declared.declaration.get() {
+                declarations.insert(declared.id, declared);
+            }
+        }
+    }
+    while let Some(id) = pending.pop() {
+        if let Some(declared) = declarations.remove(&id) {
+            types.insert(id);
+            declared.add_mentioned(&mut pending);
+        }
     }
 }
 

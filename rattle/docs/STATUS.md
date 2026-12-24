@@ -148,6 +148,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     signed executables from the linker's layout, with a proof of what the file holds. The compiler doesn't use that writer yet.
     The x86 theorems of `resolve` and of `adapters`, the code between C and Rattle, are accepted again after the port broke them.
     For the release of 2026-12-23 the 13 main x86-64 theorems, those of the 8 crates below them that the port changed, and ARM64's were checked from nothing, with the compiler's `typing` step after each. 175 more crates with a theorem, which the port hasn't changed but for the list of targets, weren't run again, nor were the 96 in test folders.
+    **The first full check on GitHub** passed on 2026-12-24, from nothing: [865 steps in 17 jobs](https://github.com/punnerud/rattle-mpe/actions/runs/51455722352), of commit 30df9766d.
+    It accepted the ARM64 theorems of 22 crates for the proved baseline and the x86-64 theorems of the 13 main crates, with the contracts they need and the `typing` step after each.
+    It refused 17 wrong variants of the ARM64 baseline and six errors in the model of ARM64. It doesn't cover what the compiler itself writes for ARM64, nor the compiler that we ship.
+    For ARM64, `assembler` (31 of 32 modules) and `x64_linking` (14 of 28) are accepted in part. `macho` has no theorem. The x86-64 theorems of the other crates weren't run.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
@@ -176,16 +180,20 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     from the bytes of the Mach-O file, through loading and start, to the exit status that their MIR gives.
     The proof is about every file that our linker and `macho_image` make of them. The encoder that the compiler uses isn't in it,
     and neither are programs that call the system for anything but their end.
+    For Quick and O3, the crates that turn proved functions into a program (`specializing`, `specialized` and `backend`)
+    aren't checked for ARM64: their statements are about an x86 process on Linux. So it isn't shown yet that the right
+    functions are joined, also where one generator hands over to the next, or that statics and thread locals start right.
 
 ### Before calling the Apple Silicon port complete
 
 - [ ] **Upstream tests**. Run the [original suites](../tests) on Apple Silicon.
   Publish pass, fail and skip counts by suite. Explain each Linux-only exclusion.
-  Over all variants, 3,361 rows pass, 418 fail, 102 are skipped and 165 haven't run, each with a
+  Over all variants, 3,727 rows pass, 52 fail, 102 are skipped and 165 haven't run, each with a
   [count and reason](../tools/arm64-port/upstream-tests/COUNTS.md).
   Of the 953 native program and crate tests, 902 pass with the baseline compiler and 902 with the dev compiler.
   19 fail and 28 are skipped with each, nearly all because they need Linux or more than 2 GiB of memory.
-  Most of the other failures are one gap: the interpreter doesn't know macOS's system calls yet (365 rows).
+  The interpreter has six of libSystem's functions, enough for all 726 upstream programs that it can run with macOS's std.
+  A program that calls any other stops with that function's name.
   Native `-O3` hasn't been run.
 - [x] **Everyday development**. [60 local checks](../tests/rattle-mac/development/)
   covered clean, incremental and watch builds, dependency and contract edits,
